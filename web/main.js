@@ -678,24 +678,19 @@ async function main() {
     };
     // The host queues VM events until egui connects. Start the initial project as
     // soon as its inputs exist: the English built-in project and non-embedded
-    // project routes can load while the Wasm downloads (and a remote project's
-    // fetch already runs in early-preload.js); a localized built-in project waits
-    // for the locale pack below, then overlaps `start()` instead.
-    const earlyRoute = parseRouteFromLocation();
+    // project routes load while the Wasm downloads (a remote project's fetch
+    // already runs in early-preload.js). A localized built-in project and the
+    // embed/fullscreen documents keep their order (localization uses the locale
+    // `start()` initializes; embed `?autoplay` starts on install).
     const externalAssets = window.rustwarpExternalAssets;
-    let projectReady = null;
-    const startProjectEarly = localeReady => {
-        if (!overlapStartup || projectReady) return;
-        if (!canLoadProjectEarly(earlyRoute, startupParams, externalAssets?.initialLocale, localeReady)) return;
-        projectReady = loadInitialProject();
-    };
-    startProjectEarly(false);
+    const projectReady = overlapStartup && canLoadProjectEarly(
+        parseRouteFromLocation(), startupParams, externalAssets?.initialLocale,
+    ) ? loadInitialProject() : null;
     await wasmReady;
     mark('locale-install-start');
     await externalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
     mark('locale-install-end');
     measure('locale-install', 'locale-install-start', 'locale-install-end');
-    startProjectEarly(true);
     mark('ui-start');
     await start(canvas.id);
     mark('ui-start-return');

@@ -34,7 +34,7 @@ function routeFor(pathname, search = '', hash = '') {
     };
 }
 
-test('early project loading is used for default, localized and remote routes', () => {
+test('early project loading is used for the English built-in project and remote routes', () => {
     const params = search => new URLSearchParams(search);
     const editor = routeFor('/editor');
     const home = routeFor('/');
@@ -49,16 +49,16 @@ test('early project loading is used for default, localized and remote routes', (
     assert.equal(canLoadProjectEarly(home, params(''), 'en'), true);
     assert.equal(canLoadProjectEarly(routeFor('/player'), params(''), 'en'), true);
 
-    // A localized built-in project needs its locale pack before localizing the
-    // sprite/costume names; then it overlaps `start()` instead of following it.
+    // A localized built-in project is named through the locale that `start()`
+    // initializes, so it keeps its original order after `start()`. A missing
+    // external-assets script is not English either.
     assert.equal(canLoadProjectEarly(editor, params(''), 'ja'), false);
-    assert.equal(canLoadProjectEarly(editor, params(''), 'ja', true), true);
     assert.equal(canLoadProjectEarly(home, params(''), 'ja'), false);
-    assert.equal(canLoadProjectEarly(home, params(''), 'ja', true), true);
+    assert.equal(canLoadProjectEarly(editor, params(''), undefined), false);
 
-    // Remote projects (fetched by early-preload.js) and project_url never need
-    // the locale pack to deserialize; they start immediately.
-    for (const locale of ['en', 'ja']) {
+    // Remote projects (fetched by early-preload.js) and project_url do not need
+    // localization to deserialize; they start immediately in any locale.
+    for (const locale of ['en', 'ja', undefined]) {
         assert.equal(canLoadProjectEarly(remotePlayer, params(''), locale), true);
         assert.equal(canLoadProjectEarly(remoteEditor, params(''), locale), true);
         assert.equal(canLoadProjectEarly(hashPlayer, params(''), locale), true);
@@ -67,7 +67,7 @@ test('early project loading is used for default, localized and remote routes', (
 
     // An empty project_url is treated as absent by early-preload.js and host.js.
     assert.equal(canLoadProjectEarly(editor, params('?project_url='), 'ja'), false);
-    assert.equal(canLoadProjectEarly(editor, params('?project_url='), 'ja', true), true);
+    assert.equal(canLoadProjectEarly(editor, params('?project_url='), 'en'), true);
 });
 
 test('early project loading keeps the original order where installation has side effects', () => {

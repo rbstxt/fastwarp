@@ -114,13 +114,13 @@ export function hideSplash() {
  * - Fullscreen keeps the original order too: its document skips the
  *   provisional stage rect the light editor paints before the Wasm is ready.
  * - A localized built-in project names its sprites and costumes through the
- *   Wasm locale pack, so it starts only once that pack is installed
- *   (`localeReady`); the English built-in project and remote projects need no
- *   pack.
+ *   Wasm locale, which `start()` initializes from the URL; it keeps its
+ *   original order after `start()`, while the English built-in project and
+ *   remote projects need no localization before installation.
  */
-export function canLoadProjectEarly(route, params, initialLocale, localeReady = false) {
+export function canLoadProjectEarly(route, params, initialLocale) {
     if (route.embedded || route.fullscreen || params.get('pixeltest') === '1') return false;
     const remote = Boolean(route.projectId) || (params.get('project_url') || '').trim().length > 0;
     if (remote) return true;
-    return initialLocale === 'en' || localeReady;
+    return initialLocale === 'en';
 }
