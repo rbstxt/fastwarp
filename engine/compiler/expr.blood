@@ -1421,8 +1421,9 @@ fn compare(mut c: C, n: N) {
     c.b(0x40)
     let was = c.cold
     c.cold = true
-    side(mut c, n.a, b.m)
-    side(mut c, n.b, a.m)
+    // どちらかがNaNなら、真偽値も文字列("true")として比べる
+    vs(mut c, n.a)
+    vs(mut c, n.b)
     c.cold = was
     c.call_(slow_op(n.op))
     c.set_(r)
@@ -1431,16 +1432,6 @@ fn compare(mut c: C, n: N) {
     free(mut c, TI, r)
     free(mut c, TD, x)
     free(mut c, TD, y)
-}
-
-/// 比較の片側。真偽値と分かっていて相手が数値なら、TurboWarpは真偽値を数値として比べる
-fn side(mut c: C, i: u64, other: u64) {
-    if is_bool(c.ns[i].op) && (other & 56) == 0 {
-        nf(mut c, i)
-        c.b(0xBD)
-    } else {
-        vs(mut c, i)
-    }
 }
 
 fn has_call(c: C, i: u64) -> bool {
