@@ -18,3 +18,8 @@ pub fn has_locale_pack(lang: &str) -> bool {
 pub fn install_locale_pack(lang: &str, gui: Vec<u8>, blocks: Vec<u8>, addons: Vec<u8>) {
     rw_i18n::install_locale_pack(lang, gui, blocks, addons);
 }
+
+#[wasm_bindgen]
+pub fn install_addon_locale(lang: &str, json: &str) -> bool {
+    rw_addons::install_locale_bundle(lang, json)
+}

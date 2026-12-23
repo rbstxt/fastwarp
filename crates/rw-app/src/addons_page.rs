@@ -18,13 +18,27 @@ struct AddonsPageApp {
 
 impl AddonsPageApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
+        // The settings page only draws the bundled SVG icons. Installing the full image
+        // loader set, including the raster `image` crate, would link PNG/JPEG/GIF/WebP
+        // decoders that this page never calls into its Wasm module.
+        if !cc
+            .egui_ctx
+            .is_loader_installed(egui_extras::loaders::svg_loader::SvgLoader::ID)
+        {
+            cc.egui_ctx.add_image_loader(std::sync::Arc::new(
+                egui_extras::loaders::svg_loader::SvgLoader::default(),
+            ));
+        }
         prime_gpu_pipeline(cc);
+        // The first pass lays out every enabled card (most below the fold); skip text and
+        // icon rasterization for the clipped-out ones. Other pages keep the default.
+        rw_theme::text::set_cull_to_clip(&cc.egui_ctx, true);
         let locale = rw_i18n::detect_locale();
         rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let theme = Theme::detect(&cc.egui_ctx);
-        theme.install(&cc.egui_ctx);
+        // No costume text is drawn here; skip the seven embedded costume font faces.
+        theme.install_ui_only(&cc.egui_ctx);
         cc.egui_ctx
             .data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
@@ -84,6 +98,20 @@ impl eframe::App for AddonsPageApp {
     }
 }
 
+fn hide_addons_skeleton() {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(callback) =
+        js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("__rustwarpAddonsFirstPass"))
+            .and_then(|value| value.dyn_into::<js_sys::Function>())
+    else {
+        return;
+    };
+    let _ = callback.call0(&window);
+}
+
 /// アドオン設定ページ (`addons.html`) 向けの軽量エントリポイント。
 /// VM やステージレンダラーを起動せず、`egui_memory_ron` も永続化しない。
 /// タブ終了時は `pagehide` で即座に `WebRunner::destroy()` を呼び WebGL/WebGPU コンテキストを解放する。
@@ -109,6 +137,16 @@ pub async fn start_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue
             web_options(),
             Box::new(|cc| {
                 let app = AddonsPageApp::new(cc);
+                // Drop the static HTML skeleton at the end of the first egui pass, before
+                // eframe presents that frame, so the real page replaces it without a
+                // blank frame in between.
+                let first_pass = std::sync::Arc::new(std::sync::Once::new());
+                cc.egui_ctx.on_end_pass(
+                    "addons first pass",
+                    std::sync::Arc::new(move |_| {
+                        first_pass.call_once(hide_addons_skeleton);
+                    }),
+                );
                 cc.egui_ctx.request_repaint();
                 Ok(Box::new(app))
             }),

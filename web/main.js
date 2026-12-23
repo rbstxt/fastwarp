@@ -7,6 +7,7 @@ import init, {
     gui_message,
     gui_message_args,
     has_locale_pack,
+    install_addon_locale,
     install_locale_pack,
     install_paint_font,
     restart_addons,
@@ -627,6 +628,7 @@ async function main() {
         }
     }, false);
     const wasmAssetsApi = {
+        install_addon_locale,
         install_locale_pack,
         has_locale_pack,
         install_paint_font,

@@ -4,6 +4,7 @@ import init, {
     a11y_key,
     a11y_slider,
     has_locale_pack,
+    install_addon_locale,
     install_locale_pack,
     restart_addons,
     start_addons,
@@ -17,10 +18,27 @@ import {installDragReleaseGuards, installKeyboardGuards} from './ui-input-guards
 import {loadWasmStreaming, mark, measure} from './wasm-startup.js';
 import css from './style.css?raw';
 
+// The static HTML skeleton covers the empty canvas until egui's first pass is ready to
+// present. `AddonsPageApp` calls this at the end of that pass, so the browser swaps the
+// skeleton for the real settings page in one frame without a blank flash.
+const hideSkeleton = () => {
+    document.getElementById('rustwarp-addons-skeleton')?.remove();
+};
+window.__rustwarpAddonsFirstPass = () => {
+    hideSkeleton();
+    mark('addons-first-frame');
+};
+// If startup stalls or fails before the first pass, do not leave the skeleton up forever.
+setTimeout(hideSkeleton, 15000);
+
 const showError = error => {
+    hideSkeleton();
     showCrashMessage(error?.stack || error?.message || String(error));
 };
-window.rustwarpShowCrash = showCrashMessage;
+window.rustwarpShowCrash = (...args) => {
+    hideSkeleton();
+    return showCrashMessage(...args);
+};
 
 async function main() {
     const stylesheet = document.createElement('style');
@@ -30,6 +48,7 @@ async function main() {
 
     const env = probeEnvironment();
     if (!env.ok) {
+        hideSkeleton();
         showBrowserModal(env);
         return;
     }
@@ -62,7 +81,11 @@ async function main() {
 
     await wasmReady;
     mark('addons-locale-pack-start');
-    await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.({has_locale_pack, install_locale_pack});
+    await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.({
+        has_locale_pack,
+        install_addon_locale,
+        install_locale_pack,
+    });
     mark('addons-locale-pack-ready');
     measure('addons-locale-pack', 'addons-locale-pack-start', 'addons-locale-pack-ready');
     mark('addons-ui-start');
