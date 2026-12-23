@@ -256,7 +256,8 @@
       event_whenflagclicked: 'flag', event_whenkeypressed: 'key',
       event_whenbroadcastreceived: 'broadcast', event_whenthisspriteclicked: 'click',
       event_whenstageclicked: 'click', event_whenbackdropswitchesto: 'backdrop',
-      event_whenclonecreated: 'clone'
+      event_whenclonecreated: 'clone', control_start_as_clone: 'clone',
+      event_whentouchingobject: 'touching', event_whengreaterthan: 'greater'
     };
     ctx.trace = [];
     runtime.startHats = function (hat, opt, target) {
