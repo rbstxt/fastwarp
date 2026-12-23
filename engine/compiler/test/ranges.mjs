@@ -40,6 +40,10 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const definition = block('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true });
   blocks[proto].parent = definition;
   let work = loop;
+  if (kind === 'each') {
+    work = block('control_for_each', { VALUE: value(count), SUBSTACK: [2, add('total', item(variable('phase')))] },
+      { VARIABLE: ['phase', 'phase'] });
+  }
   if (kind === 'tree' || kind === 'helper') {
     const m = { ...mutation, proccode: 'take %s', argumentids: '["x"]' };
     const head = block('procedures_prototype', {}, {}, { shadow: true,
@@ -74,7 +78,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
 
 export async function checkRanges(bw, tw) {
   for (const args of [
-    ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
+    ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],

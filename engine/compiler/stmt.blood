@@ -968,8 +968,12 @@ fn while_(mut c: C, s: S) {
 }
 
 fn each(mut c: C, s: S) {
-    let n = local(mut c, TD)
-    c.f64(0.0)
+    // 上限は周ごとに評価するので、ここでは定数のときだけ狭める。
+    let r = int_bounds(c, s.b)
+    let narrow = !s.y && c.ns[s.b].op == Op.Num && r.lo <= r.hi && r.hi > 0
+    let ty = if narrow { TI } else { TD }
+    let n = local(mut c, ty)
+    if narrow { c.i32(0) } else { c.f64(0.0) }
     c.set_(n)
     if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
@@ -985,23 +989,35 @@ fn each(mut c: C, s: S) {
         c.b(0x40)
         c.nest += 1
         c.get_(n)
-        numx(mut c, s.b)
-        c.b(0x63)
-        c.b(0x45)
+        if narrow {
+            c.i32(r.hi)
+            c.b(0x4E)
+        } else {
+            numx(mut c, s.b)
+            c.b(0x63)
+            c.b(0x45)
+        }
         c.b(0x0D)
         c.b(1)
         release(mut c)
         c.get_(n)
-        c.f64(1.0)
-        c.b(0xA0)
+        if narrow {
+            c.i32(1)
+            c.b(0x6A)
+        } else {
+            c.f64(1.0)
+            c.b(0xA0)
+        }
         c.set_(n)
         let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
+        if narrow { c.b(0xB7) }
         if c.sm {
             note(mut c, s.a)
             c.mem(F64ST, off)
         } else {
             keep_var(mut c, s.a)
+            if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
         list_of(mut c, s.c)
         settle(mut c, top, m)
@@ -1011,7 +1027,7 @@ fn each(mut c: C, s: S) {
         end(mut c)
         end_flags(mut c, flags)
         c.have = move top
-        free(mut c, TD, n)
+        free(mut c, ty, n)
         return
     }
     let k = slot(mut c)
