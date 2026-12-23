@@ -6,7 +6,7 @@
 // 2. Starts fetching the project token & project.json / .sb3 right away
 // 3. Discovers and deduplicates MD5 asset filenames from project.json, prioritizing
 //    initial visible costumes first, then remaining costumes, then sounds last
-// 4. Fetches assets in parallel (concurrency pool = 12) backed by Cache Storage
+// 4. Fetches assets in parallel (concurrency pool = 32) backed by Cache Storage
 //    (`rustwarp-md5-assets-v1`) so repeat visits load with zero network roundtrips
 // 5. Exposes `window.__rustwarpPreload` for main.js / scratch-storage / scratch-audio
 
@@ -51,7 +51,10 @@ import {parseProjectJsonBytes} from './sb3-json.js';
     const PROJECT_HOST = 'https://projects.scratch.mit.edu';
     const ASSET_HOST = 'https://assets.scratch.mit.edu';
     const METADATA_HOSTS = ['trampoline.turbowarp.org', 'trampoline.turbowarp.xyz'];
-    const CONCURRENCY = 12;
+    // Scratch projects carry hundreds of small assets over one HTTP/2 origin; each fetch costs a
+    // round trip, so a small pool leaves the line idle between waves. 32 keeps the connection busy
+    // without flooding it (the engine's own asset loader allows 128).
+    const CONCURRENCY = 32;
     const MD5EXT_RE = /^[0-9a-f]{32}\.[a-z0-9]+$/i;
 
     const nativeFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
