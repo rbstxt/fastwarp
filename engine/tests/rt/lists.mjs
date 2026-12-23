@@ -452,10 +452,12 @@ for (const n of [10, 1000, 100000]) {
 
     // Sorted-list priority queue: insert near the middle, remove the first (highest priority) item.
     const midEnc = f64bits((n >> 1) + 1);
+    const pqVals = Array.from({length: reps}, (_, r) => 7e6 + r * 0.5);
+    const pqEnc = pqVals.map(v => f64bits(v));
     benchRow(n, 'middle/front', 'pqueue mid insert+front pop', reps, 1,
       () => { const r = new RT(); return {rt: r, obj: rtMakeList(r, base)}; },
-      (r, l, _a, count) => { for (let k = 0; k < count; k++) { r.e.rt_list_insert(l, midEnc, ev[k]); r.e.rt_list_delete(l, oneEnc); } },
+      (r, l, _a, count) => { for (let k = 0; k < count; k++) { r.e.rt_list_insert(l, midEnc, pqEnc[k]); r.e.rt_list_delete(l, oneEnc); } },
       () => ({obj: base.slice()}),
-      (arr, _a, count) => { for (let k = 0; k < count; k++) { arr.splice(n >> 1, 0, newVals[k]); arr.shift(); } });
+      (arr, _a, count) => { for (let k = 0; k < count; k++) { arr.splice(n >> 1, 0, pqVals[k]); arr.shift(); } });
   }
 }
