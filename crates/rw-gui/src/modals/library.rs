@@ -1754,7 +1754,7 @@ fn ordinary_item(
         // `.library-item { cursor: pointer }` (library-item.css:22) is inherited by the
         // `<button>` (the UA sheet does not change the cursor for buttons).
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(star_tooltip);
+        .on_hover_text(&star_tooltip);
     if let Some(base) = &card_a11y_id {
         rw_theme::a11y::button(
             ui.ctx(),
@@ -2728,7 +2728,7 @@ fn featured_item(
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(star_tooltip);
+        .on_hover_text(&star_tooltip);
     if let Some(base) = &card_a11y_id {
         rw_theme::a11y::button(
             ui.ctx(),
