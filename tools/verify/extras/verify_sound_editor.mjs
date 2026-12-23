@@ -601,14 +601,22 @@ async function clickPlay(page, wave, pause = 60) {
     // the first capture. Send the press/release and park the pointer so the next frame
     // paints the playing state, then let the caller's 180ms sleep capture it mid-play.
     const point = uiPoint(wave, 22, wave.h + 77);
+    const t0 = Date.now();
+    const mark = label => console.log(`[sound-click ${label}] ${Date.now() - t0}ms`);
     await page.mouse.move(point.x, point.y);
+    mark('move');
     await page.mouse.down();
+    mark('down');
     await page.mouse.up();
+    mark('up');
     // One frame lets egui turn the press/release into a click before the pointer parks;
     // the caller's 180ms sleep then captures the playhead mid-playback.
     await waitForFrames(page, 1);
+    mark('frame1');
     await page.mouse.move(900, 300);
+    mark('park');
     await sleep(pause);
+    mark('pause');
 }
 
 async function selectAll(page) {
@@ -723,10 +731,13 @@ async function runSuite(page, wave, canonical, tag, shots) {
     const playTrace = {};
     const t0 = Date.now();
     await clickPlay(page, wave, 40);
+    console.log(`[sound-play after-click] ${Date.now() - t0}ms`);
     await sleep(180);
     const playMid1 = await capturePlayButton('playing');
+    console.log(`[sound-play after-playbtn] ${Date.now() - t0}ms`);
     const playWave1 = await captureWave('playing-1');
     const t1 = Date.now();
+    console.log(`[sound-play after-wave1] ${Date.now() - t0}ms`);
     await sleep(320);
     const playWave2 = await captureWave('playing-2');
     const t2 = Date.now();
@@ -772,16 +783,20 @@ async function runSuite(page, wave, canonical, tag, shots) {
     // in the Reference the focused Play <button> would also fire its default click.
     if (tag === 'rw') {
         const keyboard = {};
+        const k0 = Date.now();
         await page.mouse.move(900, 300);
         await page.keyboard.press('Space');
         await sleep(180);
         const spacePlaying = await capturePlayButton('space-playing');
+        console.log(`[sound-kbd after-first] ${Date.now() - k0}ms`);
         keyboard.spaceStarted = Number(
             diffRegion(playIdle, spacePlaying, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3)
         );
         await page.keyboard.press('Space');
+        console.log(`[sound-kbd after-second-press] ${Date.now() - k0}ms`);
         await sleep(220);
         const spaceStopped = await capturePlayButton('space-stopped');
+        console.log(`[sound-kbd after-second-capture] ${Date.now() - k0}ms`);
         keyboard.spaceStopped = Number(
             diffRegion(playIdle, spaceStopped, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3)
         );
