@@ -64,7 +64,7 @@ benchmark and a separate deployment workflow that are not part of `.github/workf
   binary from 15.05 MB to 18.11 MB raw (+10.9% brotli-5), which slows the download on the startup path, so the size
   conscious settings stay.
 - **Wasm still dominates the page.** In the same run the 15.0 MB `rw_app_bg.wasm` is about 5.75 MB on the wire with
-  Brotli quality 3 and 85% of the cold transfer; the early BloodWarp precompile (`blood` chunk, `rt.wasm`,
+  Brotli quality 3 and 85% of the cold transfer; the early engine precompile (`blood` chunk, `rt.wasm`,
   `bwc.wasm`, about 297 KiB) starts fetching about 50 ms after the early project install, while the Wasm is still
   downloading. Deferring that precompile until after the first operable frame belongs to project loading, not the
   page shell.

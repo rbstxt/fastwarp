@@ -63,6 +63,15 @@ try {
     await page.route('https://assets.scratch.mit.edu/**', route => route.fulfill({
         contentType: 'image/svg+xml', body: TEXT_SVG, headers: {'access-control-allow-origin': '*'},
     }));
+    // Hold the font chunk back so the state while waiting for it can be checked.
+    let releaseFonts;
+    const fontsHeld = new Promise(resolve => {
+        releaseFonts = resolve;
+    });
+    await page.route(/\/render-fonts\.[0-9a-f]+\.js$/, async route => {
+        await fontsHeld;
+        await route.continue();
+    });
     // Capture the SVG documents the renderer turns into image blobs so the
     // embedded @font-face CSS can be asserted without private renderer fields.
     await page.addInitScript(() => {
@@ -87,6 +96,21 @@ try {
         await window.vm.loadProject(JSON.stringify(json));
         window.vm.start();
     }, project());
+    // While the fonts download, the skin is a load in flight (the green flag waits for those) and is no
+    // longer queued for the background drain.
+    await page.waitForFunction(() => {
+        const skin = window.vm.renderer._allSkins[window.vm.runtime.targets[1]?.sprite?.costumes[0]?.skinId];
+        return Boolean(skin?._rwLoadPromise) && window.vm.renderer._rwHydrating.has(skin._rwLoadPromise);
+    });
+    const waiting = await page.evaluate(() => {
+        const {renderer, runtime} = window.vm;
+        const skin = renderer._allSkins[runtime.targets[1].sprite.costumes[0].skinId];
+        window.__textLoad = skin._rwLoadPromise.then(() => Boolean(skin._svgImageLoaded));
+        return {queued: renderer._rwPendingSkins.has(skin), loaded: Boolean(skin._svgImageLoaded)};
+    });
+    assert.deepEqual(waiting, {queued: false, loaded: false});
+    releaseFonts();
+    assert.equal(await page.evaluate(() => window.__textLoad), true, 'the load ends when the text image is ready');
     await page.waitForFunction(() => window.__svgBlobs.some(entry =>
         entry.text.includes('@font-face {font-family: "Sans Serif";src: url("data:font/woff2;base64,')));
     assert.ok(fontRequests.length >= 1, 'loading an SVG with a font-family attribute fetches the render-fonts chunk');

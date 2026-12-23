@@ -65,5 +65,5 @@ test('webpack replaces the upstream font package and emits the inline woff2 rule
 test('fast-svg-skin waits for the font chunk before serializing a text SVG', () => {
     const source = read('fast-svg-skin.js');
     assert.match(source, /if \(!getRenderFonts\.loaded\(\) && getRenderFonts\.needsFonts\(svgData\)\)/);
-    assert.match(source, /getRenderFonts\.load\(\)\.then\(resume, resume\)/);
+    assert.match(source, /getRenderFonts\.load\(\)\.then\(/);
 });

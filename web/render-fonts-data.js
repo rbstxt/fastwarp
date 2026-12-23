@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The seven built-in SVGSkin fonts as data URIs. Loaded on demand by
-// ./render-fonts.js; the same woff2 files that BloodWarp uses, inlined as
+// ./render-fonts.js; the same woff2 files that the engine uses, inlined as
 // base64 by webpack (`?inline`) so inlineSvgFonts() can embed them in SVG
 // markup that is rasterized through an image element.
 import getRenderFonts from './render-fonts.js';

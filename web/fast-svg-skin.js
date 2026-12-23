@@ -326,8 +326,6 @@ export function installFastSvgSkin(renderer) {
 
         const cancelPendingLoad = skin => {
             skin._rwHydrateGen = (skin._rwHydrateGen || 0) + 1;
-            skin._rwFontGen = (skin._rwFontGen || 0) + 1;
-            skin._rwFontsWaiting = false;
             if (skin._svgImage) {
                 skin._svgImage.onload = null;
                 skin._svgImage.onerror = null;
@@ -340,22 +338,45 @@ export function installFastSvgSkin(renderer) {
             }
         };
 
-        const hydrateNow = (skin, svgData, rotationCenter, pending = null) => {
-            // Only SVGs with a font-family attribute need the built-in @font-face
-            // rules (serializeSvgToString -> inlineSvgFonts). The 556 KB of base64
-            // woff2 lives in a lazy chunk now; wait for it before serializing such
-            // a skin instead of shipping it in the main bundle for every page.
-            if (!getRenderFonts.loaded() && getRenderFonts.needsFonts(svgData)) {
-                if (!skin._rwFontsWaiting) {
-                    skin._rwFontsWaiting = true;
-                    const fontGen = skin._rwFontGen || 0;
-                    const resume = () => {
-                        if (skin._rwFontGen !== fontGen || !skin._rwFontsWaiting) return;
-                        skin._rwFontsWaiting = false;
-                        hydrateNow(skin, svgData, rotationCenter, pending);
-                    };
-                    getRenderFonts.load().then(resume, resume);
+        // Counts as one load in flight from the start of the font download until the image is ready, so
+        // the green flag waits for it and the background drain does not pick the skin up again.
+        const hydrateWithFonts = (skin, svgData, rotationCenter, pending) => {
+            cancelPendingLoad(skin);
+            skin._rwPendingSvg = null;
+            skin._renderer?._rwPendingSkins?.delete(skin);
+            skin._svgImageLoaded = false;
+            const tracker = skin._renderer?._rwHydrating;
+            const gen = skin._rwHydrateGen;
+            let resolveLoad;
+            const loadPromise = new Promise(resolve => {
+                resolveLoad = resolve;
+            });
+            const finishLoad = () => {
+                tracker?.delete(loadPromise);
+                resolveLoad();
+                skin._renderer?._rwOnHydrateComplete?.();
+            };
+            skin._rwFinishLoad = finishLoad;
+            skin._rwLoadPromise = loadPromise;
+            tracker?.add(loadPromise);
+            getRenderFonts.load().then(() => {
+                if (skin._rwHydrateGen !== gen) return; // replaced or disposed; already finished
+                skin._rwFinishLoad = null;
+                skin._rwLoadPromise = null;
+                try {
+                    hydrateNow(skin, svgData, rotationCenter, pending);
+                } catch {
+                    revokeBlob(skin);
+                    origSetSVG.call(skin, svgData, rotationCenter);
                 }
+                Promise.resolve(skin._rwLoadPromise).then(finishLoad);
+            });
+        };
+
+        const hydrateNow = (skin, svgData, rotationCenter, pending = null) => {
+            // The built-in fonts live in a lazy chunk; an SVG that names a font has to wait for it.
+            if (!getRenderFonts.loaded() && getRenderFonts.needsFonts(svgData)) {
+                hydrateWithFonts(skin, svgData, rotationCenter, pending);
                 return;
             }
             cancelPendingLoad(skin);
