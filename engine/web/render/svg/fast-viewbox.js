@@ -4,10 +4,12 @@
 
 export const SVG_HEAD_LIMIT = 4096;
 const NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?';
+const GAP = '(?:\\s*,\\s*|\\s+)';
 const VIEWBOX_VALUE_RE = new RegExp(
-    `^\\s*(${NUMBER})[\\s,]+(${NUMBER})[\\s,]+(${NUMBER})[\\s,]+(${NUMBER})\\s*$`);
-const VIEWBOX_ATTR_RE = /\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/;
-const VIEWBOX_COUNT_RE = /\bviewBox\s*=/g;
+    `^\\s*(${NUMBER})${GAP}(${NUMBER})${GAP}(${NUMBER})${GAP}(${NUMBER})\\s*$`);
+// Only the attribute itself: not `data-viewBox` or `x:viewBox`.
+const VIEWBOX_ATTR_RE = /\sviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+const VIEWBOX_COUNT_RE = /viewBox\s*=/g;
 
 // Reads the root viewBox without parsing XML, for the fast path of `_addSvg`. Returns a result
 // only when the document starts with its `<svg>` root (possibly after an XML declaration,
@@ -53,6 +55,8 @@ export const fastViewBox = text => {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
         return null;
     }
+    // The normal parser decides what a picture without an area is.
+    if (width <= 0 || height <= 0) return null;
     return {x, y, width, height};
 };
 

@@ -366,7 +366,14 @@ export class CostumeStore {
             open: async () => {
                 let text = svgText;
                 if (deferred) {
-                    const svgTag = loadSvgString(svgText, false);
+                    let svgTag;
+                    try {
+                        svgTag = loadSvgString(svgText, false);
+                    } catch (error) {
+                        // Broken after its first tag: show the same picture as for a missing file.
+                        console.warn(`costume ${costume.id}: ${error.message}`);
+                        svgTag = loadSvgString(new TextDecoder().decode(MISSING), false);
+                    }
                     const plain = serializeSvgToString(svgTag);
                     text = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain)) : plain;
                     costume.photo = text.includes('<image');
