@@ -1214,7 +1214,7 @@ priv fn lower_copy_data(src: u64, len: u64) -> u32 needs { std.Unsafe, Heap } {
             let span: u64 = scalar_span(src, i, len)
             if span == 2u64 {
                 let cp: u32 = scalar_at(src, i, len)
-                let low: u32 = std.text.lower_char(std.text.Char(cp)).to_u32()
+                let low: u32 = std.text.lower_char(std.text.Char(cp))
                 let v: u32 = low - 0x10000u32
                 wr16(dst + o * 2u64, (0xd800u16 + (v >> 10u32).to_u16()))
                 wr16(dst + (o + 1u64) * 2u64, (0xdc00u16 + (v & 1023u32).to_u16()))
