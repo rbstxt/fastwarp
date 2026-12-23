@@ -5,6 +5,7 @@
 
 import {loadSvgString, serializeSvgToString} from '@turbowarp/scratch-svg-renderer';
 import getRenderFonts from './render-fonts.js';
+import {perfSpan} from './perf-marks.js';
 
 const SVG_OPEN_RE = /<svg\b[^>]*>/i;
 const VIEWBOX_RE = /\bviewBox\s*=\s*["']\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[,\s]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[,\s]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[,\s]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*["']/i;
@@ -180,7 +181,9 @@ export function installFastSvgSkin(renderer) {
 
     const hydrateSkin = skin => {
         if (!skin || !skin._rwPendingSvg) return false;
+        const start = performance.now();
         skin._rwHydrate();
+        perfSpan('svg-hydrate-sync', start);
         return true;
     };
 

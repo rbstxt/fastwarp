@@ -11,6 +11,8 @@
 // Everything hooks in from outside (methods of `vm.runtime` and `vm.renderer`), so that the rest of
 // the editor stays as it is in RustWarp.
 
+import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
+
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
     event_whenkeypressed: 'key',
@@ -132,16 +134,24 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     }
 
     async function compile(wanted) {
+        const compileStart = perfMark('blood-compile-start');
         const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
+        perfMark('blood-modules-end');
         if (wanted !== state() || session) return null;
         if (usesAddonBlocks()) return refuse('addon blocks');
         const [rtBytes, bwcBytes] = await engineModules();
+        perfMark('blood-engine-modules-end');
         if (wanted !== state() || session) return null;
         const from = revision;
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
+        const jsonStart = perfMark('blood-tojson-start');
         const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+        perfSpan('blood-tojson', jsonStart);
+        perfMark('blood-tojson-end');
+        const assetsStart = perfMark('blood-assets-map-start');
         const assets = assetsByName();
+        perfSpan('blood-assets-map', assetsStart);
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
@@ -149,6 +159,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
+        const loadStart = perfMark('blood-load-data-start');
         const result = await loadProjectData({
             projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
             assetBytes: async name => {
@@ -163,6 +174,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
                 videoProvider: runtime.ioDevices.video,
             },
         });
+        perfSpan('blood-load-data', loadStart);
+        perfMark('blood-load-data-end');
+        perfDuration('blood-bwc-compile', result.timing?.compile);
+        perfDuration('blood-wasm-instantiate', result.timing?.instantiate);
+        perfDuration('blood-renderer-costumes', result.timing?.assets);
         const {runtime: twin, info} = result;
         const reason = info.unsupported?.length ? `unsupported blocks: ${info.unsupported.join(', ')}` :
             result.missing.length ? 'missing assets' : null;
@@ -181,6 +197,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             settings: null, disposed: false,
         };
         next.ready = openCostumes(next, looksAtPictures(projectBytes));
+        perfSpan('blood-compile', compileStart);
+        perfMark('blood-compile-end');
         return next;
     }
 
@@ -236,6 +254,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     // ---- Handing over
 
     function attach(next) {
+        perfMark('blood-attach-start');
         session = next;
         prepared = null;
         const {twin} = next;
@@ -262,6 +281,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             twin.input.mouseCanvas(mouse.getClientX(), mouse.getClientY(), undefined, size[0], size[1]);
         }
         api.running = true;
+        perfMark('blood-attach-end');
     }
 
     // scratch-vm takes over again, where BloodWarp left off.
@@ -507,6 +527,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         renderer.stale = true;
         renderer.drawFrame(twin.memory, twin.cmdPtr, twin.targetPointersBackToFront());
         twin.undrawn = false;
+        if (!session.firstPaintMarked) {
+            session.firstPaintMarked = true;
+            perfMark('blood-first-paint');
+        }
     }
 
     // ---- Monitors
@@ -655,7 +679,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (interpolator) interpolator.remember();
         current.stepTime = performance.now();
         current.frame++;
+        if (current.frame === 1) perfMark('blood-first-step-start');
         const done = twin.step() ?? [];
+        if (current.frame === 1) perfMark('blood-first-step-end');
         if (interpolator) interpolator.compare();
         else renderer.submit();
         runtime.emit('AFTER_EXECUTE');
@@ -699,6 +725,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         current.twin.greenFlag();
         runtime.ioDevices.clock.resetProjectTimer();
         runtime.emit('PROJECT_START');
+        perfMark('blood-flag-started');
     }
 
     async function greenFlag() {
@@ -710,15 +737,20 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             detach();
         } else original.stopAll();
         if (reason || refused.revision === revision) return original.greenFlag();
+        perfMark('blood-flag-prepare-start');
         const next = await prepare();
+        perfMark('blood-flag-prepared');
         if (turn !== flagTurn) return;
         // It may have been edited in the meantime.
         if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
         await next.ready;
+        perfMark('blood-flag-ready');
         if (turn !== flagTurn) return;
         if (next.disposed || next.state !== state()) return greenFlag();
         next.audio.begin();
+        perfMark('blood-flag-audio');
         attach(next);
+        perfMark('blood-flag-attached');
         start(next);
     }
 
