@@ -6,13 +6,16 @@ license = "GPL-3.0-only"
 description = "FastWarp Native: runs the engine's own WebAssembly as machine code, without a browser or V8"
 
 [dependencies]
-serde_json = "1"
+# raw_value: to read project.json without keeping it.
+serde_json = { version = "1", features = ["raw_value"] }
 anyhow = "1"
 wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std", "anyhow", "gc", "gc-null"] }
 libm = "0.2"
 # Correctly rounded f64 math (BSD-3-Clause OR Apache-2.0), for jsmath.rs.
 pxfm = "0.2.3"
 wasmparser = "0.244"
+# For .sb3 files (MIT OR Zlib OR Apache-2.0).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [[bin]]
 name = "fastwarp-run"

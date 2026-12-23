@@ -11,6 +11,7 @@ pub mod image_size;
 pub mod jsmath;
 pub mod project;
 pub mod render;
+pub mod sb3;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};
