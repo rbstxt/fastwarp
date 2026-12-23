@@ -95,6 +95,7 @@ jobs:
           web/tests/default-project-names.test.mjs
           web/tests/tw-config.test.mjs
           web/tests/startup-loading.test.mjs
+          web/tests/render-fonts.test.mjs
           web/tests/events-host-cache.test.mjs
           web/tests/monitors-visible-rows.test.mjs
           web/tests/workspace-binary-format.test.mjs
@@ -133,6 +134,11 @@ jobs:
           SMOKE_SPA_FALLBACK: "1"
           PROJECT_PAGE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5183 60917032 /tmp/http-project-page.log web/tests/project-page.mjs
+      - name: SVG text font loading test
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5185 editor.html /tmp/http-svg-fonts.log web/tests/svg-fonts.mjs
       - name: Accessibility mirror test
         env:
           SMOKE_TIMEOUT_MS: "120000"

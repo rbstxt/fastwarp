@@ -40,7 +40,7 @@ FastWarp への Issue と Pull Request の決まりです。公開の場では�
 
 ### 脆弱性
 
-脆弱性の内容は公開の Issue に書かないでください。「脆弱性を見つけたので、非公開の連絡先を知りたい」とだけ Issue に書いてください。折り返し連絡先を伝えます。作品ファイルをどう扱っているかは [docs/security.md](docs/security.md) にあります。
+公開の Issue に書かず、[GitHub の非公開報告](https://github.com/rbstxt/fastwarp/security/advisories/new)から送ってください。対象と報奨金は [SECURITY.md](SECURITY.md) にあります。
 
 ## Pull Request
 
