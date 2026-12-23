@@ -212,3 +212,33 @@ fn history_patches_only_the_removed_layer_and_handles_unpainted_changes() {
     assert!(editor.vector_damage.is_none());
     check_against_full(&editor);
 }
+
+#[test]
+fn boolean_results_replace_one_tree_and_restore_both_inputs_from_history() {
+    use geometry::BooleanOp::{Subtract, Union};
+    for operation in [Union, Subtract] {
+        let mut editor = editor_for("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>
+            <path d='M10 10h52v40h-52Z' fill='#cc3333'/>
+            <path d='M30 20h55v40h-55Z' fill='#2244cc'/>
+            <rect x='98' y='10' width='20' height='20' fill='green'/>
+        </svg>");
+        editor.selection = Selection::Vector(vec![0, 1]);
+        let before = editor.document.clone();
+        let action = Action::Boolean(operation);
+        assert!(editor.can(action));
+        vector::counters::reset();
+        editor.action(action);
+        assert_eq!(editor.scene_bounds.visual.len(), 2);
+        assert_eq!(vector::counters::ITEM_TREES.with(|c| c.get()), 1);
+        check_against_full(&editor);
+        let after = editor.document.clone();
+        vector::counters::reset();
+        editor.action(Action::Undo);
+        assert_eq!(editor.document, before);
+        check_against_full(&editor);
+        editor.action(Action::Redo);
+        assert_eq!(editor.document, after);
+        check_against_full(&editor);
+        assert_eq!(vector::counters::ITEM_TREES.with(|c| c.get()), 0);
+    }
+}
