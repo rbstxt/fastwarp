@@ -87,7 +87,15 @@ try {
     const until = (what, check) => page.waitForFunction(check).catch(async error => {
         throw new Error(`${what}: ${error.message}\n${JSON.stringify(await state())}\n${errors.join('\n')}`);
     });
-    const wait = ms => page.waitForTimeout(ms);
+    // That long, and the steps that belong to it: Bloodwarp holds steps back while the GPU is behind.
+    const wait = ms => page.evaluate(time => new Promise(resolve => {
+        const {vm} = window, end = performance.now() + time;
+        const session = vm.blood.session(), last = session?.frame + Math.ceil(time / 50);
+        requestAnimationFrame(function next() {
+            const held = session && vm.blood.session() === session && !vm.runtime.ioDevices.clock._paused && session.frame < last;
+            if (held || performance.now() < end) requestAnimationFrame(next); else resolve();
+        });
+    }), ms);
     const vm = action => page.evaluate(action);
     // The colour of the stage at a place in Scratch coordinates.
     const colour = (x, y) => page.evaluate(([left, top]) => {
