@@ -131,9 +131,16 @@ fn prim(mut c: C, v: u64, keep: bool) -> u64 {
     konst(mut c, r, keep || kind == 9.0)
 }
 
-fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
+pub fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
     let x = ex(mut c, b, k1)
     let y = ex(mut c, b, k2)
+    if c.ns[x].op == Op.Num && c.ns[y].op == Op.Num && (op is .Add | .Sub | .Mul | .Div) {
+        let p = c.ns[x].f
+        let q = c.ns[y].f
+        let r = if op == Op.Add { p + q } else { if op == Op.Sub { p - q } else { if op == Op.Mul { p * q } else { if q == 0.0 { std.f64.NAN } else { p / q } } } }
+        // Keep infinities and NaN for the runtime, where Boxing and comparison see them.
+        if r - r == 0.0 { return num(mut c, r) }
+    }
     node(mut c, op, m, x, y)
 }
 
