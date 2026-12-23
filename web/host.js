@@ -845,13 +845,13 @@ export function createHost(editorCanvas) {
         if (creating) {
             data = structuredClone(localizedDefaultProject ??= localizeDefaultProject(defaultProject));
         }
-        // Reject oversized archives before any inflater sees the bytes.
+        // Reject duplicated archive entries before any inflater sees the bytes.
         if (!creating) guardProjectInput(data);
         const preJson = creating ? null : await extractProjectJson(data);
         if (!loads.isCurrent(load)) return;
         if (preJson) {
             // Player mode skips workspace materialization and its block-graph walk.
-            guardProjectJson(preJson, undefined, {validateBlocks: inEditor});
+            guardProjectJson(preJson, {validateBlocks: inEditor});
             await yieldToBrowser();
             if (!loads.isCurrent(load)) return;
             if (!await security.precheckProjectJson(preJson) || !loads.isCurrent(load)) return;

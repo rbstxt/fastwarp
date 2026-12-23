@@ -74,7 +74,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
             libxrandr-dev libxi-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev pkg-config
+            libxcb-xfixes0-dev libasound2-dev libudev-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: clippy
@@ -94,6 +94,8 @@ jobs:
           echo "Clippy warnings: **$count**" >> "$GITHUB_STEP_SUMMARY"
           sort "$RUNNER_TEMP/clippy-warnings.txt" | uniq -c | sort -rn | head -60
           cat "$RUNNER_TEMP/clippy.err"
+      - name: Native app compiles
+        run: cargo check --locked -p rw-app
 
   wasm:
     name: Wasm check (wasm32-unknown-unknown)

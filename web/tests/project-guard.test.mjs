@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// Unit tests for web/project-guard.js: the malicious-project ceilings that stop FastWarp from
-// hanging on a block bomb, a zip bomb, or an oversized project.json.
+// Unit tests for web/project-guard.js: duplicate archive entries and the block-graph walk
+// (shared blocks, cycles and orphan cycles) that keep FastWarp from hanging on a broken graph.
 //
 // Run with: node --test web/tests/project-guard.test.mjs
 import assert from 'node:assert/strict';
@@ -11,7 +11,6 @@ import {encodeWorkspaceBinary} from '../workspace-binary.js';
 import {
     BLOCK_CYCLE_MESSAGE,
     BLOCK_SHARED_MESSAGE,
-    PROJECT_LIMITS,
     ProjectRejected,
     assertNoOrphanCycles,
     duplicateEntryNames,
@@ -19,8 +18,6 @@ import {
     guardProjectInput,
     guardProjectJson,
     guardSpriteJson,
-    guardSvgUpload,
-    scanSvgComplexity,
     scanZipEntries,
     traverseBlockGraph,
 } from '../project-guard.js';
@@ -103,29 +100,6 @@ function buildZip(entries) {
     return out;
 }
 
-/**
- * Rewrite the declared uncompressed size of the named central-directory entries, so a test can
- * claim a zip bomb without inflating one.
- */
-function patchUncompressedSizes(zip, sizesByName) {
-    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-    const eocd = zip.byteLength - 22;
-    const entryCount = view.getUint16(eocd + 10, true);
-    let pos = view.getUint32(eocd + 16, true);
-    for (let i = 0; i < entryCount; i++) {
-        const nameLen = view.getUint16(pos + 28, true);
-        const extraLen = view.getUint16(pos + 30, true);
-        const commentLen = view.getUint16(pos + 32, true);
-        const name = new TextDecoder().decode(
-            new Uint8Array(zip.buffer, zip.byteOffset + pos + 46, nameLen));
-        if (Object.hasOwn(sizesByName, name)) {
-            view.setUint32(pos + 24, sizesByName[name], true);
-        }
-        pos += 46 + nameLen + extraLen + commentLen;
-    }
-    return zip;
-}
-
 function crc32(bytes) {
     let crc = 0xffffffff;
     for (const byte of bytes) {
@@ -173,6 +147,19 @@ function chainGraph(length) {
     return {blocks, roots: ['c0']};
 }
 
+function nestedInputs(opcode, inputName, depth) {
+    // `depth` is the nesting of the innermost block. `n0` is a top-level block at depth 0.
+    const blocks = {};
+    for (let i = 0; i <= depth; i++) {
+        blocks[`n${i}`] = record({
+            opcode,
+            topLevel: i === 0,
+            inputs: i < depth ? {[inputName]: [2, `n${i + 1}`]} : {},
+        });
+    }
+    return blocks;
+}
+
 describe('traverseBlockGraph', () => {
     it('rejects the #700594743 shared-suffix DAG in linear time', () => {
         const {blocks, roots} = sharedSuffixBomb();
@@ -215,34 +202,10 @@ describe('traverseBlockGraph', () => {
         assert.equal(walk.order[1_410], 'c1410');
     });
 
-    it('rejects input nesting beyond the depth cap', () => {
-        const blocks = {};
-        const depth = 40;
-        blocks.root = record({topLevel: true, inputs: {NUM1: [3, 'n0', 'n0']}});
-        for (let i = 0; i < depth; i++) {
-            blocks[`n${i}`] = record({
-                opcode: 'operator_add',
-                inputs: {NUM1: [3, i + 1 < depth ? `n${i + 1}` : 'n0x', 'shadowMissing']},
-            });
-        }
-        assert.throws(
-            () => traverseBlockGraph(blocks, ['root'], {maxDepth: 10}),
-            (error) => error.message.includes('nesting'),
-        );
-    });
-
-    it('accepts nested inputs up to the depth cap', () => {
-        const blocks = {};
-        const depth = 8;
-        blocks.root = record({topLevel: true, inputs: {NUM1: [3, 'n0', 'n0']}});
-        for (let i = 0; i < depth; i++) {
-            blocks[`n${i}`] = record({
-                opcode: 'operator_add',
-                inputs: {NUM1: [3, i + 1 < depth ? `n${i + 1}` : 'math_number', 'missing']},
-            });
-        }
-        const walk = traverseBlockGraph(blocks, ['root'], {maxDepth: 10});
-        assert.equal(walk.blocks, depth + 1);
+    it('walks deeply nested inputs without recursion', () => {
+        const blocks = nestedInputs('operator_add', 'NUM1', 2_000);
+        const walk = traverseBlockGraph(blocks, ['n0']);
+        assert.equal(walk.blocks, 2_001);
     });
 
     it('does not count primitive literals as blocks', () => {
@@ -262,14 +225,6 @@ describe('traverseBlockGraph', () => {
     it('tolerates dangling ids like scratch-vm toXML does', () => {
         const blocks = {a: record({topLevel: true, next: 'missing', inputs: {NUM: [3, 'gone', 'gone']}})};
         assert.equal(traverseBlockGraph(blocks, ['a']).blocks, 1);
-    });
-
-    it('rejects a graph above the block cap', () => {
-        const {blocks, roots} = chainGraph(200);
-        assert.throws(
-            () => traverseBlockGraph(blocks, roots, {maxBlocks: 50}),
-            error => error.message.includes('maximum block limit'),
-        );
     });
 
     it('walks hydrated scratch-vm blocks the same way as serialized ones', () => {
@@ -308,62 +263,18 @@ describe('guardProjectJson', () => {
         assert.throws(() => guardProjectJson(project), ProjectRejected);
     });
 
-    function nestedInputs(opcode, inputName, depth) {
-        // `depth` is the nesting of the innermost block. `n0` is a top-level block at depth 0.
-        const blocks = {};
-        for (let i = 0; i <= depth; i++) {
-            blocks[`n${i}`] = record({
-                opcode,
-                topLevel: i === 0,
-                inputs: i < depth ? {[inputName]: [2, `n${i + 1}`]} : {},
-            });
-        }
-        return blocks;
-    }
-
-    it('rejects 501 nested control_forever blocks', () => {
-        const blocks = nestedInputs('control_forever', 'SUBSTACK', 501);
-        assert.throws(
-            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
-            error => error.message.includes('nesting'),
-        );
-    });
-
-    it('rejects 501 nested operator_add blocks', () => {
-        const blocks = nestedInputs('operator_add', 'NUM1', 501);
-        assert.throws(
-            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
-            error => error.message.includes('nesting'),
-        );
-    });
-
-    it('accepts 500 nested control_forever and operator_add blocks', () => {
+    it('accepts deeply nested control_forever and operator_add blocks', () => {
         for (const [opcode, input] of [['control_forever', 'SUBSTACK'], ['operator_add', 'NUM1']]) {
-            const blocks = nestedInputs(opcode, input, 500);
-            assert.equal(traverseBlockGraph(blocks, ['n0']).blocks, 501, opcode);
-            assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks}]}));
+            const blocks = nestedInputs(opcode, input, 600);
+            assert.equal(traverseBlockGraph(blocks, ['n0']).blocks, 601, opcode);
+            assert.deepEqual(
+                guardProjectJson({targets: [{isStage: true, blocks}]}),
+                {targets: 1, blocks: 601},
+            );
         }
     });
 
-    it('counts a numeric literal at the leaf as the shadow block it becomes', () => {
-        // `[1, [4, '0']]` is an unobscured math_number. scratch-vm's `deserializeInputDesc`
-        // installs that shadow one level deeper than the block holding it, and workspace
-        // encoding then walks the shadow. The literal is not a JSON record, so `walk.blocks`
-        // stays the record count.
-        const over = nestedInputs('operator_add', 'NUM1', 500);
-        over.n500.inputs = {NUM1: [1, [4, '0']]};
-        assert.throws(
-            () => guardProjectJson({targets: [{isStage: true, blocks: over}]}),
-            error => error.message.includes('nesting'),
-        );
-
-        const under = nestedInputs('operator_add', 'NUM1', 499);
-        under.n499.inputs = {NUM1: [1, [4, '0']]};
-        assert.equal(traverseBlockGraph(under, ['n0']).blocks, 500);
-        assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks: under}]}));
-    });
-
-    it('does not count a next chain of control_forever toward the nesting cap', () => {
+    it('does not count a next chain of control_forever toward nesting', () => {
         const blocks = {};
         for (let i = 0; i <= 501; i++) {
             blocks[`n${i}`] = record({
@@ -376,63 +287,21 @@ describe('guardProjectJson', () => {
         assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks}]}));
     });
 
-    it('accepts 60000 blocks in one target', () => {
-        // The runtime guard stays at 250_000. The editor view caps at 50_000 and reports the
-        // tail; this guard must still accept the project.
-        assert.equal(PROJECT_LIMITS.maxTargetBlocks, 250_000);
-        assert.equal(PROJECT_LIMITS.maxInputDepth, 500);
-        const {blocks, roots} = chainGraph(60_000);
-        assert.equal(traverseBlockGraph(blocks, roots).blocks, 60_000);
-        assert.equal(guardProjectJson({targets: [{isStage: true, blocks}]}).blocks, 60_000);
-    });
-
-    it('rejects a hugely nested input tree', () => {
-        const blocks = {};
-        const depth = 600;
-        blocks.root = record({topLevel: true, inputs: {SUBSTACK: [2, 'n0']}});
-        for (let i = 0; i < depth; i++) {
-            blocks[`n${i}`] = record({inputs: {SUBSTACK: [2, i + 1 < depth ? `n${i + 1}` : 'leaf']}});
-        }
-        const project = {targets: [{isStage: true, blocks}]};
-        assert.throws(() => guardProjectJson(project), error => error.message.includes('nesting'));
-    });
-
-    it('rejects a huge list', () => {
-        const project = {
-            targets: [{
-                isStage: true,
-                blocks: {},
-                lists: {big: ['big', new Array(PROJECT_LIMITS.maxListItems + 1).fill('x')]},
-            }],
-        };
-        assert.throws(() => guardProjectJson(project), error => error.message.includes('items'));
-    });
-
-    it('rejects too many targets', () => {
-        const project = {
-            targets: new Array(PROJECT_LIMITS.maxTargets + 1).fill(null).map(() => ({blocks: {}})),
-        };
-        assert.throws(() => guardProjectJson(project), error => error.message.includes('sprites'));
-    });
-
-    it('skips the block walk in player mode but keeps the other ceilings', () => {
+    it('skips the block walk in player mode', () => {
         const {blocks} = sharedSuffixBomb();
         const project = {targets: [{isStage: true, blocks}]};
-        assert.doesNotThrow(() => guardProjectJson(project, PROJECT_LIMITS, {validateBlocks: false}));
-        assert.throws(
-            () => guardProjectJson(
-                {targets: [{blocks, lists: {big: ['big', new Array(PROJECT_LIMITS.maxListItems + 1).fill('x')]}}]},
-                PROJECT_LIMITS,
-                {validateBlocks: false},
-            ),
-            error => error.message.includes('items'),
-        );
+        assert.doesNotThrow(() => guardProjectJson(project, {validateBlocks: false}));
     });
 });
 
 describe('guardProjectInput', () => {
     it('accepts the bundled default project object', () => {
         assert.equal(guardProjectInput({targets: []}).kind, 'object');
+    });
+
+    it('accepts a bare project.json string and bytes', () => {
+        assert.equal(guardProjectInput('{"targets":[]}').kind, 'json');
+        assert.equal(guardProjectInput(new TextEncoder().encode('{"targets":[]}')).kind, 'bare');
     });
 
     it('accepts a real-shaped .sb3 archive', () => {
@@ -446,57 +315,15 @@ describe('guardProjectInput', () => {
         assert.equal(info.entries.length, 3);
     });
 
-    it('rejects an archive above the compressed ceiling', () => {
-        const bytes = new Uint8Array(PROJECT_LIMITS.maxCompressedBytes + 1);
-        assert.throws(() => guardProjectInput(bytes), error => error.message.includes('archive'));
-    });
-
-    it('rejects a zip bomb from its central directory alone', () => {
-        // Three assets that each claim to inflate to 100 MB: 300 MB in total, with no inflation.
+    it('scanZipEntries reports the declared sizes without inflating', () => {
         const zip = buildZip([
             ['project.json', '{"targets":[]}'],
             ['a.png', new Uint8Array(1)],
-            ['b.png', new Uint8Array(1)],
-            ['c.png', new Uint8Array(1)],
         ]);
-        const bomb = patchUncompressedSizes(zip, {
-            'a.png': 100 * 1024 * 1024,
-            'b.png': 100 * 1024 * 1024,
-            'c.png': 100 * 1024 * 1024,
-        });
-        const started = performance.now();
-        assert.throws(() => guardProjectInput(bomb), error => error.message.includes('larger than'));
-        assert.ok(performance.now() - started < 50, 'a zip bomb must be rejected before inflation');
-    });
-
-    it('rejects an oversized project.json entry', () => {
-        const zip = patchUncompressedSizes(
-            buildZip([['project.json', '{"targets":[]}']]),
-            {'project.json': PROJECT_LIMITS.maxProjectJsonBytes + 1},
-        );
-        assert.throws(() => guardProjectInput(zip), error => error.message.includes('project.json'));
-    });
-
-    it('rejects a huge SVG costume', () => {
-        const zip = patchUncompressedSizes(
-            buildZip([['project.json', '{"targets":[]}'], ['c.svg', new Uint8Array(8)]]),
-            {'c.svg': PROJECT_LIMITS.maxSvgBytes + 1},
-        );
-        assert.throws(() => guardProjectInput(zip), error => error.message.includes('SVG'));
-    });
-
-    it('rejects too many archive entries', () => {
-        const entries = [['project.json', '{"targets":[]}']];
-        for (let i = 0; i < PROJECT_LIMITS.maxZipEntries; i++) {
-            entries.push([`${String(i).padStart(32, '0')}.png`, new Uint8Array(1)]);
-        }
-        const zip = buildZip(entries);
-        assert.throws(() => guardProjectInput(zip), error => error.message.includes('files'));
-    });
-
-    it('rejects a raw project.json above the JSON ceiling', () => {
-        const body = `{"targets":[],"pad":"${'x'.repeat(PROJECT_LIMITS.maxProjectJsonBytes)}"}`;
-        assert.throws(() => guardProjectInput(body), error => error.message.includes('project.json'));
+        const scan = scanZipEntries(zip);
+        assert.equal(scan.zip64, false);
+        assert.deepEqual(scan.entries.map(entry => entry.name), ['project.json', 'a.png']);
+        assert.equal(scan.totalUncompressed, new TextEncoder().encode('{"targets":[]}').length + 1);
     });
 });
 
@@ -611,15 +438,6 @@ describe('orphan block cycles (#39)', () => {
 });
 
 describe('guardSpriteJson (#50)', () => {
-    it('rejects a sprite with an oversized list', () => {
-        const sprite = {
-            isStage: false,
-            lists: {big: ['big', new Array(PROJECT_LIMITS.maxListItems + 1).fill('x')]},
-            blocks: {},
-        };
-        assert.throws(() => guardSpriteJson(sprite), error => error.message.includes('items'));
-    });
-
     it('rejects a sprite with a cyclic script', () => {
         const blocks = {
             a: record({topLevel: true, next: 'b'}),
@@ -631,47 +449,8 @@ describe('guardSpriteJson (#50)', () => {
         );
     });
 
-    it('rejects a sprite with too many costumes', () => {
-        const sprite = {costumes: new Array(PROJECT_LIMITS.maxCostumesPerTarget + 1).fill({}), blocks: {}};
-        assert.throws(() => guardSpriteJson(sprite), error => error.message.includes('costumes'));
-    });
-
     it('accepts a normal sprite', () => {
         const sprite = {costumes: [{name: 'c'}], sounds: [], lists: {}, blocks: {}, variables: {}};
-        assert.deepEqual(guardSpriteJson(sprite), {blocks: 0, costumes: 1, sounds: 0});
-    });
-});
-
-describe('SVG upload ceilings (#51)', () => {
-    it('counts elements and nesting depth', () => {
-        const flat = '<svg><g><rect/></g><rect/></svg>';
-        assert.deepEqual(scanSvgComplexity(flat), {elements: 4, depth: 3});
-        // Self-closing and close tags are balanced.
-        assert.deepEqual(scanSvgComplexity('<svg/>'), {elements: 1, depth: 1});
-        // Comments and CDATA do not count as elements.
-        assert.deepEqual(scanSvgComplexity('<svg><!-- <rect> --><![CDATA[<x>]]></svg>'), {elements: 1, depth: 1});
-    });
-
-    it('rejects an oversized SVG byte stream', () => {
-        const bytes = new Uint8Array(PROJECT_LIMITS.maxSvgBytes + 1);
-        assert.throws(() => guardSvgUpload(bytes), error => error.message.includes('SVG'));
-    });
-
-    it('rejects an SVG nested deeper than the editor cap', () => {
-        const depth = PROJECT_LIMITS.maxSvgDepth + 1;
-        const svg = `<svg>${'<g>'.repeat(depth)}</g>`.replace(/<\/g>$/g, '') + '</g>'.repeat(depth) + '</svg>';
-        assert.throws(() => guardSvgUpload(svg), error => error.message.includes('nesting'));
-    });
-
-    it('rejects an SVG with too many elements', () => {
-        const count = PROJECT_LIMITS.maxSvgElements + 1;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg">${'<rect/>'.repeat(count)}</svg>`;
-        assert.throws(() => guardSvgUpload(svg), error => error.message.includes('elements'));
-    });
-
-    it('accepts a normal costume SVG', () => {
-        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
-        assert.doesNotThrow(() => guardSvgUpload(svg));
-        assert.doesNotThrow(() => guardSvgUpload(new TextEncoder().encode(svg)));
+        assert.deepEqual(guardSpriteJson(sprite), {blocks: 0});
     });
 });

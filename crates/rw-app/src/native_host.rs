@@ -218,17 +218,16 @@ struct Sb3LoadMetadata {
     project_meta: Option<RemoteProjectMetadata>,
 }
 
-/// Spawn a worker that validates and parses an `.sb3` archive with the malicious-project ceilings.
+/// Spawn a worker that validates and parses an `.sb3` archive.
 ///
 /// `validate_blocks` is set in editor mode only: the player never builds a workspace, so a project
-/// TurboWarp's player runs must keep loading there. This runs the entire archive through
+/// TurboWarp's player runs must keep loading there. This runs the archive through
 /// `project_guard` before a single byte reaches V8.
 fn spawn_sb3_load(bytes: Vec<u8>, validate_blocks: bool) -> Result<JoinHandle<Result<PreparedProject, String>>, String> {
     std::thread::Builder::new()
         .name("rustwarp-sb3-load".into())
         .spawn(move || {
-            let limits = rw_host_core::ProjectLimits::default();
-            let parsed = Sb3Project::from_zip_bytes_limited(&bytes, limits, validate_blocks)
+            let parsed = Sb3Project::from_zip_bytes_limited(&bytes, validate_blocks)
                 .map_err(|err| err.to_string())?;
             let plan = plan_initial_asset_priority(&parsed.project_json);
             Ok(PreparedProject {
@@ -439,19 +438,17 @@ impl DesktopRuntimeState {
     /// Validate an `.sb3` archive with `rw-host-core`, reset per-project session state,
     /// and load it into the embedded V8 `scratch-vm`.
     ///
-    /// Validation runs the malicious-project ceilings first: archive/JSON size limits and, in
-    /// editor mode, the iterative single-owner block-graph walk. A rejected archive never reaches
-    /// V8, so it cannot freeze the UI mid-deserialize either.
+    /// Validation runs the correctness checks first: duplicated archive entries and, in editor
+    /// mode, the iterative single-owner block-graph walk. A rejected archive never reaches V8, so
+    /// it cannot freeze the UI mid-deserialize either.
     pub fn load_sb3_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let limits = rw_host_core::ProjectLimits::default();
         let mode = if self.in_editor {
             rw_host_core::ProjectLoadMode::Editor
         } else {
             rw_host_core::ProjectLoadMode::Player
         };
-        let parsed =
-            Sb3Project::from_zip_bytes_limited(bytes, limits, mode.validate_blocks())
-                .map_err(|err| err.to_string())?;
+        let parsed = Sb3Project::from_zip_bytes_limited(bytes, mode.validate_blocks())
+            .map_err(|err| err.to_string())?;
         let plan = plan_initial_asset_priority(&parsed.project_json);
         log::info!(
             "[rw-native-host] loading .sb3 ({} bytes, {} priority / {} deferred assets)",
@@ -1873,7 +1870,7 @@ impl DesktopRuntimeState {
             }
             Command::LoadProject { bytes } => {
                 // Inflate and validate on a worker thread so egui keeps painting; the VM command
-                // runs from `poll_sb3_load` once the archive has passed every ceiling.
+                // runs from `poll_sb3_load` once the archive has passed the project checks.
                 if let Err(message) = self.begin_sb3_load(bytes, Sb3LoadMetadata::default()) {
                     log::error!("[rw-native-host] LoadProject failed: {message}");
                     self.pending_events.push(Event::ProjectLoadEnd);
@@ -2195,8 +2192,8 @@ impl DesktopRuntimeState {
             UploadKind::Sprite => {
                 if assets::looks_like_zip(bytes) || (!is_image(format) && assets::has_sprite_magic(bytes))
                 {
-                    // `vm.addSprite` applies no malicious-project ceilings (bug #50): validate the
-                    // archive (sprite.json, duplicate entries, SVG complexity) before sending it.
+                    // `vm.addSprite` applies no project guard (bug #50): validate duplicate
+                    // entries and the `sprite.json` block graph before sending it.
                     assets::guard_sprite_archive(bytes, self.in_editor)?;
                     let args = json!({ "bytes": base64_strict(bytes) });
                     self.vm.send(Command::Raw {
@@ -3334,8 +3331,8 @@ mod tests {
         build_svg_sprite_sb3,
     };
 
-    /// A one-target Scratch 3 `project.json` with a valid costume, so a fixture that passes the
-    /// guard still satisfies scratch-parser's SB3 schema (`costumes` needs at least one item).
+    /// A one-target Scratch 3 `project.json` with a valid costume, so a fixture still satisfies
+    /// scratch-parser's SB3 schema (`costumes` needs at least one item).
     fn stage_project_json(blocks: Value, lists: Value) -> Value {
         json!({
             "targets": [{
@@ -3472,93 +3469,6 @@ mod tests {
     }
 
     #[test]
-    fn editor_load_rejects_a_deeply_nested_input_tree() {
-        let mut blocks = serde_json::Map::new();
-        let depth = 600usize;
-        blocks.insert(
-            "root".into(),
-            json!({"next": null, "topLevel": true, "inputs": {"SUBSTACK": [2, "s0"]}, "fields": {}}),
-        );
-        for i in 0..depth {
-            let child = if i + 1 < depth {
-                json!(format!("s{}", i + 1))
-            } else {
-                Value::Null
-            };
-            blocks.insert(
-                format!("s{i}"),
-                json!({"next": null, "topLevel": false, "inputs": {"SUBSTACK": [2, child]}, "fields": {}}),
-            );
-        }
-        let sb3 = sb3_with_project_json(stage_project_json(
-            Value::Object(blocks),
-            json!({}),
-        ));
-        let err = DesktopNativeRuntime::new_headless()
-            .expect("runtime")
-            .load_sb3_bytes(&sb3)
-            .expect_err("600 nested inputs must be rejected");
-        assert!(err.contains("nesting"), "got {err}");
-    }
-
-    #[test]
-    fn editor_load_rejects_a_huge_list_and_a_huge_svg() {
-        let limits = rw_host_core::ProjectLimits::default();
-        let project_json = stage_project_json(
-            json!({}),
-            json!({"big": ["big", vec!["x"; limits.max_list_items + 1]]}),
-        );
-        let err = DesktopNativeRuntime::new_headless()
-            .expect("runtime")
-            .load_sb3_bytes(&sb3_with_project_json(project_json))
-            .expect_err("a huge list must be rejected");
-        assert!(err.contains("items"), "got {err}");
-
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
-        let project_json = json!({
-            "targets": [{
-                "isStage": true, "name": "Stage", "currentCostume": 0,
-                "costumes": [{"name": "huge", "md5ext": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg",
-                    "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dataFormat": "svg"}],
-                "sounds": [], "blocks": {}, "variables": {}, "lists": {},
-            }],
-            "monitors": [], "meta": {"semver": "3.0.0"},
-        });
-        let mut sb3 = Sb3Project::new(
-            project_json,
-            HashMap::from([(
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg".to_owned(),
-                svg.as_bytes().to_vec(),
-            )]),
-        )
-        .to_zip_bytes()
-        .expect("build fixture");
-        // Declare the SVG as larger than the SVG ceiling: the header check must refuse it before
-        // inflating anything at all.
-        let eocd = sb3.len() - 22;
-        let entry_count = u16::from_le_bytes([sb3[eocd + 10], sb3[eocd + 11]]) as usize;
-        let mut pos = u32::from_le_bytes([
-            sb3[eocd + 16], sb3[eocd + 17], sb3[eocd + 18], sb3[eocd + 19],
-        ]) as usize;
-        for _ in 0..entry_count {
-            let name_len = u16::from_le_bytes([sb3[pos + 28], sb3[pos + 29]]) as usize;
-            let extra_len = u16::from_le_bytes([sb3[pos + 30], sb3[pos + 31]]) as usize;
-            let comment_len = u16::from_le_bytes([sb3[pos + 32], sb3[pos + 33]]) as usize;
-            let name = String::from_utf8_lossy(&sb3[pos + 46..pos + 46 + name_len]).to_string();
-            if name.ends_with(".svg") {
-                sb3[pos + 24..pos + 28]
-                    .copy_from_slice(&((limits.max_svg_bytes as u32) + 1).to_le_bytes());
-            }
-            pos += 46 + name_len + extra_len + comment_len;
-        }
-        let err = DesktopNativeRuntime::new_headless()
-            .expect("runtime")
-            .load_sb3_bytes(&sb3)
-            .expect_err("a huge SVG must be rejected from its header");
-        assert!(err.contains("SVG"), "got {err}");
-    }
-
-    #[test]
     fn background_sb3_load_keeps_the_ui_tickable_and_reports_errors_as_events() {
         let mut rt = DesktopNativeRuntime::new_headless().expect("runtime");
         // Valid project: the worker inflates/validates, the next tick loads it into V8.
@@ -3582,14 +3492,14 @@ mod tests {
         }
         assert!(loaded, "background load must finish and emit ProjectLoaded");
 
-        // Malicious project: the worker rejects it, and the UI gets a load error plus LoadEnd.
+        // Broken project graph: the worker rejects it, and the UI gets a load error plus LoadEnd.
         rt.with_state_mut(|state| {
             state
                 .begin_sb3_load(
                     sb3_with_project_json(shared_suffix_project_json(24, 20)),
                     Sb3LoadMetadata::default(),
                 )
-                .expect("queue malicious archive");
+                .expect("queue broken archive");
         });
         let mut error: Option<String> = None;
         for _ in 0..400 {

@@ -128,13 +128,11 @@
     // returns early only when nothing listens to `workspaceUpdate`. So the listener is attached
     // lazily, when the UI actually enters the editor, and `emitWorkspaceUpdate` is wrapped to
     // validate the graph first. `rw_core::Event::WorkspaceUpdate` is never emitted in player mode.
-    const WORKSPACE_LIMITS = {
-        maxBlocks: 250_000,
-        maxDepth: 500,
-    };
+    // `scratch-vm`'s `blocks.toXML` recurses once per nested input, so the native host keeps a
+    // depth guard around the recursive encoder it still calls. Block count is not capped.
+    const WORKSPACE_MAX_DEPTH = 500;
     const BLOCK_SHARED_MESSAGE = 'A block belongs to more than one script.';
     const BLOCK_CYCLE_MESSAGE = 'Project contains a loop in its scripts.';
-    const BLOCK_LIMIT_MESSAGE = 'Project exceeds the maximum block limit.';
     const BLOCK_DEPTH_MESSAGE = 'Project exceeds the maximum script nesting limit.';
 
     let inEditorMode = false;
@@ -197,13 +195,9 @@
                 throw new Error(onChain.has(id) ? BLOCK_CYCLE_MESSAGE : BLOCK_SHARED_MESSAGE);
             }
             owned.add(id);
-            if (owned.size > WORKSPACE_LIMITS.maxBlocks) {
+            if (frame.depth > WORKSPACE_MAX_DEPTH) {
                 throw new Error(
-                    `${BLOCK_LIMIT_MESSAGE.replace(/\.$/, '')} (${WORKSPACE_LIMITS.maxBlocks}).`);
-            }
-            if (frame.depth > WORKSPACE_LIMITS.maxDepth) {
-                throw new Error(
-                    `${BLOCK_DEPTH_MESSAGE.replace(/\.$/, '')} (${WORKSPACE_LIMITS.maxDepth}).`);
+                    `${BLOCK_DEPTH_MESSAGE.replace(/\.$/, '')} (${WORKSPACE_MAX_DEPTH}).`);
             }
             onChain.add(id);
             stack.push({id, depth: frame.depth, exit: true});

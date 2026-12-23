@@ -1,32 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// Property tests for `web/project-guard.js`: the pre-work ceilings on untrusted project input.
+// Property tests for `web/project-guard.js`: duplicate archive entries and the block-graph walk.
 //
 // Sources:
 //   reference/scratch-vm/src/serialization/sb3.js:41-99      input descriptor kinds and primitives
 //   reference/scratch-vm/src/engine/blocks.js:1171-1260      `toXML`, the walk this mirrors
 //   reference/scratch-vm/src/engine/blocks.js:1188-1190      dangling ids are tolerated
-//   reference/scratch-gui/src/addons/addons/debugger/userscript.js:709   the 200k-list warning
 //
 // The contract these properties pin: on *any* input a project can carry, the guard either accepts
 // or raises `ProjectRejected` with a message the invalid-project dialog can show. A `TypeError`
 // here is a crash in the load path, not a rejected project, and the whole point of the module is
-// to be the safe first stop for hostile input.
-//
-// Rejections that need a specific size (a zip bomb, a 200k list, a 500-deep script) are exercised
-// with scaled-down copies of `PROJECT_LIMITS`, so the generated inputs actually cross the ceiling
-// while the code path stays the same. The production numbers are pinned by
-// `web/tests/project-guard.test.mjs`.
+// to be the safe first stop for untrusted input.
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 
 import {
     BLOCK_CYCLE_MESSAGE,
-    BLOCK_DEPTH_MESSAGE,
-    BLOCK_LIMIT_MESSAGE,
     BLOCK_SHARED_MESSAGE,
-    PROJECT_LIMITS,
     ProjectRejected,
     assertNoOrphanCycles,
     duplicateEntryNames,
@@ -34,11 +25,9 @@ import {
     guardProjectInput,
     guardProjectJson,
     guardSpriteJson,
-    guardSvgUpload,
     isProjectJsonName,
     isSpriteJsonName,
     isSvgName,
-    scanSvgComplexity,
     scanZipEntries,
     traverseBlockGraph,
 } from "../../web/project-guard.js";
@@ -53,32 +42,6 @@ function rejection(fn) {
         throw new Error(`${error?.name ?? "Error"}: ${error?.message ?? error}`);
     }
 }
-
-/**
- * `PROJECT_LIMITS` scaled to single digits, so a generated project crosses every ceiling. Only
- * the numbers differ: `guardProjectJson`, `guardSpriteJson`, `guardProjectInput` and
- * `guardSvgUpload` check against whatever `limits` they are handed.
- */
-const TIGHT = {
-    ...PROJECT_LIMITS,
-    maxCompressedBytes: 8,
-    maxUncompressedTotal: 8,
-    maxEntryBytes: 4,
-    maxProjectJsonBytes: 8,
-    maxSvgBytes: 4,
-    maxSvgDepth: 1,
-    maxSvgElements: 2,
-    maxZipEntries: 1,
-    maxTargets: 1,
-    maxTotalBlocks: 2,
-    maxTargetBlocks: 2,
-    maxInputDepth: 1,
-    maxListItems: 1,
-    maxCostumesPerTarget: 1,
-    maxCostumesTotal: 1,
-    maxSoundsPerTarget: 1,
-    maxSoundsTotal: 1,
-};
 
 /** JSON-ish leaves a `project.json` may carry, including values a hostile file can send. */
 const leafGen = gen.oneOf(
@@ -149,12 +112,10 @@ propTest(
             }),
         ),
         projectJson => {
-            for (const limits of [PROJECT_LIMITS, TIGHT]) {
-                const message = rejection(() =>
-                    guardProjectJson(projectJson, limits, {validateBlocks: true}));
-                if (message === null) continue;
-                expect(message.length > 0).toBe(true);
-            }
+            const message = rejection(() =>
+                guardProjectJson(projectJson, {validateBlocks: true}));
+            if (message === null) return;
+            expect(message.length > 0).toBe(true);
         },
     ),
 );
@@ -165,13 +126,11 @@ propTest(
     property(
         gen.oneOf(leafGen, gen.array(leafGen, {maxLength: 3}), targetGen),
         spriteJson => {
-            for (const limits of [PROJECT_LIMITS, TIGHT]) {
-                for (const validateBlocks of [true, false]) {
-                    const message = rejection(() =>
-                        guardSpriteJson(spriteJson, limits, {validateBlocks}));
-                    if (message === null) continue;
-                    expect(message.length > 0).toBe(true);
-                }
+            for (const validateBlocks of [true, false]) {
+                const message = rejection(() =>
+                    guardSpriteJson(spriteJson, {validateBlocks}));
+                if (message === null) continue;
+                expect(message.length > 0).toBe(true);
             }
         },
     ),
@@ -240,90 +199,6 @@ propTest(
     }),
 );
 
-// `scanSvgComplexity` runs on uploaded costume text of any length and shape, so it must be total,
-// and the nesting it reports can never exceed the elements it counted.
-propTest(
-    "project-guard: scanSvgComplexity is total and stays within its own counts",
-    property(
-        gen.oneOf(
-            gen.string({maxLength: 40}),
-            gen.stringOf(gen.constantFrom("<", ">", "/", "!", "-", "[", "]", "?", "a", " "), {maxLength: 24}),
-            gen.stringOf(
-                gen.constantFrom("<g>", "</g>", "<rect/>", "<!-- x -->", "<![CDATA[x]]>", "<?xml?>"),
-                {maxLength: 8},
-            ),
-        ),
-        text => {
-            const scan = scanSvgComplexity(text);
-            expect(Number.isInteger(scan.elements)).toBe(true);
-            expect(Number.isInteger(scan.depth)).toBe(true);
-            expect(scan.elements >= 0).toBe(true);
-            expect(scan.depth >= 0 && scan.depth <= scan.elements).toBe(true);
-            // A document with no markup at all counts nothing.
-            if (!text.includes("<")) expect(scan).toEqual({elements: 0, depth: 0});
-        },
-    ),
-);
-
-// Nested markup: the depth the scan reports is the nesting the document really has, so
-// `maxSvgDepth` refuses exactly the markup the paint importer would. A well-formed chain of `n`
-// elements nests `n` deep.
-propTest(
-    "project-guard: scanSvgComplexity counts a well-formed nest exactly",
-    property(gen.int({min: 0, max: 40}), depth => {
-        const text = `${"<g>".repeat(depth)}<rect/>${"</g>".repeat(depth)}`;
-        const scan = scanSvgComplexity(text);
-        expect(scan.elements).toBe(depth + 1);
-        expect(scan.depth).toBe(depth + 1);
-    }),
-);
-
-// `guardSvgUpload` is the upload-path check for one costume (bug #51). It must accept or reject
-// every string and every byte string, and a rejection must name a limit the user can understand.
-propTest(
-    "project-guard: guardSvgUpload only ever accepts or rejects",
-    property(
-        gen.oneOf(
-            gen.string({maxLength: 40}),
-            gen.stringOf(gen.constantFrom("<g>", "</g>", "<rect/>"), {maxLength: 10}),
-            gen.bytes({maxLength: 20}),
-        ),
-        input => {
-            for (const limits of [PROJECT_LIMITS, TIGHT]) {
-                const message = rejection(() => guardSvgUpload(input, limits));
-                if (message === null) continue;
-                expect(message.includes("SVG")).toBe(true);
-            }
-        },
-    ),
-);
-
-// ... and the ceiling it enforces is the one it was given: a document at the ceiling passes, one
-// level or one element past it is refused with the matching message.
-propTest(
-    "project-guard: guardSvgUpload accepts exactly the documents under the ceiling",
-    property(gen.int({min: 0, max: 5}), depth => {
-        const text = `${"<g>".repeat(depth)}<rect/>${"</g>".repeat(depth)}`;
-        const elements = depth + 1;
-        expect(scanSvgComplexity(text)).toEqual({elements, depth: elements});
-
-        // `guardSvgUpload` checks bytes, then depth, then the element count.
-        expect(rejection(() =>
-            guardSvgUpload(text, {...PROJECT_LIMITS, maxSvgDepth: elements, maxSvgElements: elements})))
-            .toBe(null);
-        const tooDeep = rejection(() =>
-            guardSvgUpload(text, {...PROJECT_LIMITS, maxSvgDepth: elements - 1}));
-        expect(tooDeep.includes("nesting depth")).toBe(true);
-        const tooMany = rejection(() =>
-            guardSvgUpload(text, {...PROJECT_LIMITS, maxSvgElements: elements - 1}));
-        expect(tooMany.includes("SVG elements")).toBe(true);
-        // The byte ceiling is checked before anything is scanned.
-        const tooBig = rejection(() =>
-            guardSvgUpload(text, {...PROJECT_LIMITS, maxSvgBytes: text.length - 1}));
-        expect(tooBig.includes("SVG limit")).toBe(true);
-    }),
-);
-
 // `guardProjectInput` is the first thing a download meets: strings, ArrayBuffers, views, parsed
 // objects and arbitrary junk all reach it, and it must answer with a kind or a rejection.
 propTest(
@@ -341,14 +216,12 @@ propTest(
         ),
         data => {
             const kinds = ["json", "object", "bare", "zip", "unknown"];
-            for (const limits of [PROJECT_LIMITS, TIGHT]) {
-                let kind = null;
-                const message = rejection(() => {
-                    kind = guardProjectInput(data, limits).kind;
-                });
-                if (message === null) expect(kinds.includes(kind)).toBe(true);
-                else expect(message.length > 0).toBe(true);
-            }
+            let kind = null;
+            const message = rejection(() => {
+                kind = guardProjectInput(data).kind;
+            });
+            if (message === null) expect(kinds.includes(kind)).toBe(true);
+            else expect(message.length > 0).toBe(true);
         },
     ),
 );
@@ -379,8 +252,6 @@ propTest(
         gen.array(blockIdGen, {maxLength: 3}),
         (blocksMap, roots) => {
             let walk = null;
-            // Block ids here are at most 2 chars, so the generated maps hold a handful of records;
-            // a graph this small never reaches the production ceilings.
             const message = rejection(() => {
                 walk = traverseBlockGraph(blocksMap, roots);
             });
@@ -414,7 +285,7 @@ function linearScript(length) {
 
 /**
  * A script nested `depth` inputs deep: `b0` has an input naming `b1`, and so on, with the last
- * record a leaf. This is the shape `maxInputDepth` exists for.
+ * record a leaf.
  */
 function nestedScript(depth) {
     const blocks = {};
@@ -430,34 +301,24 @@ function nestedScript(depth) {
     return blocks;
 }
 
-// A `next` chain is walked iteratively and never counts toward the nesting depth
-// (`project-guard.js:546-550`), so a long linear script passes at `maxDepth: 1`.
+// A `next` chain is walked iteratively and without any block-count cap.
 propTest(
-    "project-guard: a linear next chain is one level deep whatever its length",
+    "project-guard: a linear next chain walks every record",
     property(gen.int({min: 1, max: 12}), length => {
         const blocks = linearScript(length);
-        const walk = traverseBlockGraph(blocks, ["b0"], {maxBlocks: length, maxDepth: 1});
+        const walk = traverseBlockGraph(blocks, ["b0"]);
         expect(walk.blocks).toBe(length);
-        // One more record than the ceiling refuses the walk.
-        const message = rejection(() =>
-            traverseBlockGraph(blocks, ["b0"], {maxBlocks: length - 1, maxDepth: 1}));
-        expect(message !== null).toBe(true);
-        expect(message.includes(BLOCK_LIMIT_MESSAGE.replace(/\.$/, ""))).toBe(true);
+        expect(walk.order.length).toBe(length);
     }),
 );
 
-// Nesting does count: a chain deeper than `maxDepth` is refused with the depth message, and a
-// chain exactly at the ceiling passes.
+// Nesting is walked without any depth cap.
 propTest(
-    "project-guard: nested inputs count toward maxInputDepth",
+    "project-guard: nested inputs are all walked",
     property(gen.int({min: 1, max: 6}), depth => {
         const blocks = nestedScript(depth);
-        const walk = traverseBlockGraph(blocks, ["n0"], {maxBlocks: 100, maxDepth: depth});
+        const walk = traverseBlockGraph(blocks, ["n0"]);
         expect(walk.blocks).toBe(depth);
-        const message = rejection(() =>
-            traverseBlockGraph(blocks, ["n0"], {maxBlocks: 100, maxDepth: depth - 1}));
-        expect(message !== null).toBe(true);
-        expect(message.includes(BLOCK_DEPTH_MESSAGE.replace(/\.$/, ""))).toBe(true);
     }),
 );
 
@@ -538,8 +399,7 @@ propTest(
     }),
 );
 
-// Names decide which entries the size ceilings and the JSON parse apply to; the predicates must
-// agree with each other and with the patterns scratch-parser uses.
+// The entry-name predicates must agree with each other and with the patterns scratch-parser uses.
 propTest(
     "project-guard: entry-name predicates agree with each other",
     property(gen.string({maxLength: 20}), name => {

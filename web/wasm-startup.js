@@ -100,3 +100,27 @@ export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
 export function hideSplash() {
     document.getElementById('rustwarp-splash')?.remove();
 }
+
+/**
+ * Whether `loadInitialProject()` can start before `start()` returns (normally
+ * while the Wasm is still downloading). `web/host.js` queues every VM event
+ * until egui polls it, and a remote project's fetch already runs in
+ * `web/early-preload.js`, so installing the project early only moves its
+ * deserialization and asset handoff into the Wasm download window.
+ *
+ * - Pixel tests drive frames themselves, and embed documents may start the
+ *   project the moment it is installed (`?autoplay`), so both keep the
+ *   original order.
+ * - Fullscreen keeps the original order too: its document skips the
+ *   provisional stage rect the light editor paints before the Wasm is ready.
+ * - A localized built-in project names its sprites and costumes through the
+ *   Wasm locale, which `start()` initializes from the URL; it keeps its
+ *   original order after `start()`, while the English built-in project and
+ *   remote projects need no localization before installation.
+ */
+export function canLoadProjectEarly(route, params, initialLocale) {
+    if (route.embedded || route.fullscreen || params.get('pixeltest') === '1') return false;
+    const remote = Boolean(route.projectId) || (params.get('project_url') || '').trim().length > 0;
+    if (remote) return true;
+    return initialLocale === 'en';
+}

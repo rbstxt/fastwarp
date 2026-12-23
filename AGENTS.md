@@ -3,8 +3,8 @@
 FastWarp is a Scratch editor in three parts. RustWarp and BloodWarp used to be repositories of their own; both are
 archived and everything happens here.
 
-- `crates/` — the user interface (was RustWarp): Rust, egui, one canvas. It only draws and edits. Limits on what a project
-  may contain do not belong here.
+- `crates/` — the user interface (was RustWarp): Rust, egui, one canvas. It only draws and edits. It never
+  rejects or cuts a project for its size or counts; it does repair broken block graphs (cycles, shared or missing blocks).
 - `engine/` — runs and draws the project (was BloodWarp): `compiler/` and `rt/` in Blood, `web/` in JavaScript. Its own
   guide is `engine/docs/architecture.md`.
 - `web/` — the page that joins the two; `web/blood/` hands a project over to the engine and back.
@@ -115,9 +115,10 @@ Work on the branch your task names. Commit in small logical steps with clear mes
 not rewrite shared history, never force-push.
 
 The public repository is `rbstxt/rustwarp` (remote `origin`). Heavy checks run in GitHub Actions
-(`.github/workflows/ci.yml`: native clippy/test/build, wasm32 release build + webpack, wasm size limit, host smoke
-test). Locally run only what you need to iterate (`cargo check`, a single crate's tests); do not run full
-release/wasm-opt/webpack/Playwright gates locally unless CI cannot cover them.
+(`.github/workflows/build.yml`: wasm32 release build + webpack, unit tests, wasm size limit, smoke tests;
+`.github/workflows/rust.yml`: `cargo test -p rw-blocks --lib`). Locally run only what you need to iterate
+(`cargo check`, a single crate's tests); do not run full release/wasm-opt/webpack/Playwright gates locally
+unless CI cannot cover them.
 
 - Task branches (`fix/*`, `feat/*`, `ci/*`): rebase on the latest `origin/integration`, push to `origin`, and open a
   pull request into `integration` (`gh pr create --base integration`). CI on the PR is the gate.

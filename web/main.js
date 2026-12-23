@@ -31,7 +31,16 @@ import {registerServiceWorker, scheduleServiceWorkerWarm} from './service-worker
 import {installDragReleaseGuards, installKeyboardGuards} from './ui-input-guards.js';
 import {installA11yMirror} from './a11y-mirror.js';
 import './player-chrome.js';
-import {hideSplash, loadWasmStreaming, mark, measure, profileStartup, startupParams, wasmMode} from './wasm-startup.js';
+import {
+    canLoadProjectEarly,
+    hideSplash,
+    loadWasmStreaming,
+    mark,
+    measure,
+    profileStartup,
+    startupParams,
+    wasmMode,
+} from './wasm-startup.js';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
 
 const overlapStartup = profileStartup && startupParams.has('overlap')
@@ -85,13 +94,6 @@ window.__rustwarpStartupMark = name => {
 // If the first frame never arrives (failed context, hung startup), the splash
 // must not stay over the page forever.
 setTimeout(hideSplash, 15000);
-
-function canLoadDefaultProjectEarly() {
-    const {playerOnly, fullscreen, projectId} = parseRouteFromLocation();
-    return !playerOnly && !fullscreen && !projectId &&
-        !startupParams.has('project_url') && startupParams.get('pixeltest') !== '1' &&
-        window.rustwarpExternalAssets?.initialLocale === 'en';
-}
 
 function observeEditorReady() {
     return new Promise(resolve => {
@@ -675,12 +677,20 @@ async function main() {
         mark('initial-project-end');
         measure('initial-project-load', 'initial-project-start', 'initial-project-end');
     };
-    // The host queues VM events until egui connects. Keep localized and remote
-    // projects behind the initial UI and VM locale setup.
-    const projectReady = overlapStartup && canLoadDefaultProjectEarly() ? loadInitialProject() : null;
+    // The host queues VM events until egui connects. Start the initial project as
+    // soon as its inputs exist: the English built-in project and non-embedded
+    // project routes load while the Wasm downloads (a remote project's fetch
+    // already runs in early-preload.js). A localized built-in project and the
+    // embed/fullscreen documents keep their order (localization uses the locale
+    // `start()` initializes; embed `?autoplay` starts on install).
+    const externalAssets = window.rustwarpExternalAssets;
+    const projectReady = overlapStartup && canLoadProjectEarly(
+        parseRouteFromLocation(), startupParams, externalAssets?.initialLocale,
+    ) ? loadInitialProject() : null;
+    projectReady?.catch(() => {}); // Reported where it is awaited, after the UI has started.
     await wasmReady;
     mark('locale-install-start');
-    await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
+    await externalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
     mark('locale-install-end');
     measure('locale-install', 'locale-install-start', 'locale-install-end');
     mark('ui-start');

@@ -9,41 +9,12 @@ use crate::definitions::{Definitions, Shape, definition};
 
 pub type Id = String;
 
-/// Hard caps applied while ingesting an untrusted workspace payload (P0 malicious-project defense).
-///
-/// Real projects stay far below these: the largest shipped sprite workspaces reach ~16k blocks.
-/// Anything above a cap is truncated deterministically (never silently expanded), so a hostile
-/// project cannot freeze, exhaust memory or overflow the stack in the editor.
-///
-/// One workspace is one target. The project guard still allows 250_000 block records in one
-/// sprite (`PROJECT_LIMITS.maxTargetBlocks` in `web/project-guard.js`,
-/// `ProjectLimits::max_target_blocks`): the runtime may run a project that large. Only this
-/// editor view is capped, at 50_000. `Layout::build` reserves `block_count * 48` `SolidVertex`
-/// values (28 bytes each; `geometry.rs`) and `block_count * 120` `u32` indices (`layout.rs`)
-/// before drawing anything. It triangulates offscreen blocks, and the first visible draw
-/// uploads that whole batch (`render.rs`). 250_000 blocks would reserve about 435 MiB of CPU
-/// vertex/index buffers; Paper Minecraft's ~15k blocks is about 26 MiB. Every kept block also
-/// allocates a `Measure` and an id. Records past 50_000 are still parsed and counted on
-/// [`IngestReport::dropped_blocks`], so the load notice reports the tail.
-pub(crate) const MAX_INGEST_BLOCKS: usize = 50_000;
-/// roxmltree node budget for one workspace document (elements, attributes, text nodes).
-pub(crate) const MAX_INGEST_XML_NODES: u32 = 1_500_000;
-/// `<mutation>` subtrees are stored as nested [`Xml`] and written/dropped recursively.
+/// `<mutation>` subtrees are stored as nested [`Xml`]. Parsing and serialization are iterative,
+/// but deriving `Clone`/`PartialEq`/`Debug` and dropping the tree still recurse, so mutation
+/// nesting keeps this depth bound. XML workspaces keep the bound for parsed mutations too.
 pub(crate) const MAX_MUTATION_DEPTH: usize = 32;
-/// Deepest nested input kept from one block graph.
-///
-/// Matches `PROJECT_LIMITS.maxInputDepth` in `web/project-guard.js` and
-/// `ProjectLimits::max_input_depth` (500). scratch-vm has no numeric cap. Its compiler walks
-/// `next` in a loop (`irgen.js` `walkStack`) and recurses for every input: value inputs through
-/// `descendInput` (`operator_add`) and statement inputs through `descendSubstack` →
-/// `descendStackedBlock` (`control_forever`'s `SUBSTACK`). Both kinds of input count here; `next`
-/// does not. 500 stays under a typical JS call-stack overflow, which is what those recursive
-/// walks hit. A block past this depth is dropped and reported, never kept silently.
-pub(crate) const MAX_INPUT_DEPTH: usize = 500;
-/// Largest compact `RWB1` workspace payload accepted from the web host.
-pub(crate) const MAX_INGEST_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
-/// What an ingestion pass had to drop or repair, so the UI can tell the user once.
+/// What an ingestion pass had to repair, so the UI can tell the user once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IngestReport {
     /// Blocks kept in the resulting workspace.
@@ -51,39 +22,30 @@ pub struct IngestReport {
     /// Declared roots that no longer exist in the payload (for example a root id repeated inside a
     /// `<next>` chain), so the editor can mention them instead of silently losing a stack.
     pub dropped_roots: usize,
-    /// Blocks dropped while the block budget was exhausted.
-    pub dropped_blocks: usize,
     /// Edges pointing back at an ancestor (an endless `next`/input loop when laid out).
     pub cycles: usize,
     /// Edges reusing a block that another parent already owns.
     pub shared: usize,
     /// Edges pointing at blocks that are not part of the payload.
     pub dangling: usize,
-    /// Blocks dropped because they exceeded [`MAX_INPUT_DEPTH`].
-    pub deep_inputs: usize,
-    /// Deepest input nesting that was kept.
-    pub max_depth: usize,
 }
 
 impl IngestReport {
     pub fn is_clean(&self) -> bool {
         self.dropped_roots == 0
-            && self.dropped_blocks == 0
             && self.cycles == 0
             && self.shared == 0
             && self.dangling == 0
-            && self.deep_inputs == 0
     }
 
-    /// One-line, user-facing description of what was repaired. `None` when nothing was dropped.
+    /// One-line, user-facing description of what was repaired. `None` when nothing was repaired.
     pub fn notice(&self) -> Option<String> {
         if self.is_clean() {
             return None;
         }
         let mut reasons = Vec::new();
-        let skipped = self.dropped_blocks + self.dropped_roots;
-        if skipped > 0 {
-            reasons.push(format!("{skipped} blocks skipped"));
+        if self.dropped_roots > 0 {
+            reasons.push(format!("{} missing scripts removed", self.dropped_roots));
         }
         if self.cycles > 0 {
             reasons.push(format!("{} block loops removed", self.cycles));
@@ -94,14 +56,8 @@ impl IngestReport {
         if self.dangling > 0 {
             reasons.push(format!("{} missing blocks unlinked", self.dangling));
         }
-        if self.deep_inputs > 0 {
-            reasons.push(format!(
-                "{} blocks past depth {} dropped",
-                self.deep_inputs, MAX_INPUT_DEPTH
-            ));
-        }
         Some(format!(
-            "This project's scripts are too large or malformed for the editor; {} were repaired so it stays responsive ({} blocks kept).",
+            "This project's scripts are malformed; {} were repaired so it stays responsive ({} blocks kept).",
             reasons.join(", "),
             self.blocks
         ))
@@ -207,8 +163,8 @@ impl Xml {
     /// `descendants()` once and links each element to its parent through the DOM's own parent
     /// pointers, which keeps hostile nesting from overflowing the wasm stack.
     ///
-    /// Subtrees deeper than [`MAX_MUTATION_DEPTH`] are dropped: `Xml` is serialized and dropped
-    /// recursively, so its depth has to stay bounded even for a truncated mutation.
+    /// Subtrees deeper than [`MAX_MUTATION_DEPTH`] are skipped: derived `Clone`/`PartialEq`/`Debug`
+    /// and drop of the nested [`Xml`] still recurse.
     fn parse(node: Node<'_, '_>) -> Self {
         let mut nodes: Vec<Self> = Vec::new();
         let mut index_of: HashMap<NodeId, usize> = HashMap::new();
@@ -367,23 +323,16 @@ fn parse_comment(node: Node<'_, '_>, block: Option<Id>) -> Comment {
 impl Workspace {
     /// Parse an untrusted Scratch workspace XML payload.
     ///
-    /// The document is parsed with a hard node budget, and the resulting graph is validated once
-    /// for cycles, shared children, dangling edges and excessive input nesting. Every walk here is
-    /// iterative, so the 1,411-block chain in `#700594743` decodes in linear time without any
-    /// recursion on the wasm stack.
+    /// The resulting graph is validated once for cycles, shared children, dangling edges and
+    /// missing roots. Every walk here is iterative, so the 1,411-block chain in `#700594743`
+    /// decodes in linear time without any recursion on the wasm stack.
     pub fn parse(xml: &str) -> Result<Self, roxmltree::Error> {
         Self::parse_reported(xml).map(|(workspace, _)| workspace)
     }
 
     /// [`Workspace::parse`] plus the [`IngestReport`] describing anything that had to be repaired.
     pub fn parse_reported(xml: &str) -> Result<(Self, IngestReport), roxmltree::Error> {
-        let document = Document::parse_with_options(
-            xml,
-            roxmltree::ParsingOptions {
-                allow_dtd: false,
-                nodes_limit: MAX_INGEST_XML_NODES,
-            },
-        )?;
+        let document = Document::parse(xml)?;
         let mut workspace = Self::default();
         let mut report = IngestReport::default();
         for node in document.root_element().children().filter(Node::is_element) {
@@ -421,10 +370,10 @@ impl Workspace {
     /// Enforce the invariants the rest of the editor relies on and record what had to change.
     ///
     /// A block may have at most one parent (the reference block model is a forest of stacks), the
-    /// graph must be acyclic, every referenced id must exist, and the total block count is capped.
-    /// Enforcing it once at ingest means every later pass (`Layout::build`, `descendants`,
-    /// drag/drop, `block_xml`) can walk the graph without re-checking and without risking an
-    /// infinite loop, an unbounded expansion, or a stack overflow.
+    /// graph must be acyclic, and every referenced id must exist. Enforcing it once at ingest
+    /// means every later pass (`Layout::build`, `descendants`, drag/drop, `block_xml`) can walk
+    /// the graph without re-checking and without risking an infinite loop, an unbounded expansion,
+    /// or a stack overflow.
     pub fn finish_ingest(&mut self, report: &mut IngestReport) {
         // 1. Drop edges that point at blocks the payload does not contain.
         let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
@@ -445,52 +394,24 @@ impl Workspace {
             }
         }
 
-        // A `next` edge continues the same stack. Every input nests one level, statement inputs
-        // included: scratch-vm recurses on `SUBSTACK` the same way it recurses on a reporter.
-        fn outgoing(block: &Block) -> Vec<(bool, Id)> {
-            let mut out: Vec<(bool, Id)> = Vec::new();
+        fn outgoing(block: &Block) -> Vec<Id> {
+            let mut out: Vec<Id> = Vec::new();
             for input in block.inputs.values() {
                 for child in input.active.iter().chain(input.shadow.iter()) {
-                    out.push((true, child.clone()));
+                    out.push(child.clone());
                 }
             }
             if let Some(next) = &block.next {
-                out.push((false, next.clone()));
+                out.push(next.clone());
             }
             out
         }
 
-        /// Collect blocks that this over-deep child will actually remove.
-        ///
-        /// `kept` is every block a surviving owner already reaches (ancestors on the walk path are
-        /// recorded there before their children run). A back-link or a shared child lands in that
-        /// set. Counting it used to inflate `deep_inputs` while cleanup left the block in place
-        /// through that owner. Stopping at the boundary also keeps the walk off the owner's other
-        /// children. `already` holds earlier rejections so a payload of over-deep branches stays
-        /// linear.
-        fn collect_subtree(
-            blocks: &BTreeMap<Id, Block>,
-            already: &BTreeSet<Id>,
-            kept: &HashMap<Id, Id>,
-            root: &Id,
-            out: &mut BTreeSet<Id>,
-        ) {
-            let mut pending = vec![root.clone()];
-            while let Some(id) = pending.pop() {
-                if already.contains(&id) || kept.contains_key(&id) || !out.insert(id.clone()) {
-                    continue;
-                }
-                let Some(block) = blocks.get(&id) else {
-                    continue;
-                };
-                pending.extend(outgoing(block).into_iter().map(|(_, child)| child));
-            }
-        }
-
         // 2. Iterative depth-first walk from every declared root, then from any block the roots did
         //    not reach (an orphan stack still needs an entry point). `on_stack` holds the current
-        //    path, which is what separates a real back-edge from a merely shared child. Keeping only
-        //    the discovering edge makes the result a forest, so every later traversal is linear.
+        //    path, which is what separates a real back-edge from a merely shared child. Keeping
+        //    only the discovering edge makes the result a forest, so every later traversal is
+        //    linear.
         #[derive(Clone, Copy)]
         enum Frame {
             Enter,
@@ -498,17 +419,15 @@ impl Workspace {
         }
 
         let mut owner: HashMap<Id, Id> = HashMap::new();
-        let mut discovered: Vec<Id> = Vec::with_capacity(self.blocks.len().min(MAX_INGEST_BLOCKS));
+        let mut discovered: Vec<Id> = Vec::with_capacity(self.blocks.len());
         let mut roots: Vec<Id> = Vec::new();
-        let mut stack: Vec<(Id, usize, Frame)> = Vec::new();
+        let mut stack: Vec<(Id, Frame)> = Vec::new();
         let mut on_stack: BTreeSet<Id> = BTreeSet::new();
-        // Blocks dropped for exceeding `MAX_INPUT_DEPTH`; never re-promoted to roots.
-        let mut rejected: BTreeSet<Id> = BTreeSet::new();
 
         let pending_roots: Vec<Id> = self.roots.clone();
         let mut next_root = 0usize;
         loop {
-            while let Some((id, depth, frame)) = stack.pop() {
+            while let Some((id, frame)) = stack.pop() {
                 match frame {
                     Frame::Exit => {
                         on_stack.remove(&id);
@@ -517,43 +436,11 @@ impl Workspace {
                         if !on_stack.insert(id.clone()) {
                             continue;
                         }
-                        stack.push((id.clone(), depth, Frame::Exit));
+                        stack.push((id.clone(), Frame::Exit));
                         let Some(block) = self.blocks.get(&id) else {
                             continue;
                         };
-                        let edges = outgoing(block);
-                        // The drop is per child, not per edge. One child can sit in both a
-                        // `SUBSTACK` (which deepens) and `next` (which does not). Deciding from
-                        // the edge that happens to be walked first, then keeping every edge whose
-                        // owner is this block, reports the drop and still leaves the over-depth
-                        // input in place.
-                        let mut drop_children = BTreeSet::new();
-                        for (deepens, child) in &edges {
-                            if *deepens
-                                && depth + 1 > MAX_INPUT_DEPTH
-                                && !on_stack.contains(child)
-                                && !owner.contains_key(child)
-                                && !rejected.contains(child)
-                            {
-                                drop_children.insert(child.clone());
-                            }
-                        }
-                        for child in &drop_children {
-                            if rejected.contains(child) {
-                                continue;
-                            }
-                            let mut dropped = BTreeSet::new();
-                            collect_subtree(&self.blocks, &rejected, &owner, child, &mut dropped);
-                            report.deep_inputs += dropped.len();
-                            rejected.extend(dropped);
-                        }
-                        for (deepens, child) in edges {
-                            let child_depth = if deepens { depth + 1 } else { depth };
-                            // A dropped child is removed from every parent edge, including the
-                            // same parent's `next`.
-                            if rejected.contains(&child) {
-                                continue;
-                            }
+                        for child in outgoing(block) {
                             if on_stack.contains(&child) {
                                 report.cycles += 1;
                                 continue;
@@ -562,20 +449,15 @@ impl Workspace {
                                 report.shared += 1;
                                 continue;
                             }
-                            if discovered.len() >= MAX_INGEST_BLOCKS {
-                                report.dropped_blocks += 1;
-                                continue;
-                            }
                             owner.insert(child.clone(), id.clone());
                             discovered.push(child.clone());
-                            report.max_depth = report.max_depth.max(child_depth);
-                            stack.push((child, child_depth, Frame::Enter));
+                            stack.push((child, Frame::Enter));
                         }
                     }
                 }
             }
 
-            // Next declared root, then the next never-reached, never-rejected block as a fresh root.
+            // Next declared root, then the next never-reached block as a fresh root.
             let mut next_seed = None;
             while next_root < pending_roots.len() {
                 let root = pending_roots[next_root].clone();
@@ -583,7 +465,7 @@ impl Workspace {
                 // A declared root that names no block cannot seed a stack: keeping it would put an
                 // id that is not in `blocks` into `roots` (and into `reachable`), so `roots` would
                 // stop being exactly the parentless blocks and `dropped_roots` would not count it.
-                if owner.contains_key(&root) || rejected.contains(&root) || !self.blocks.contains_key(&root) {
+                if owner.contains_key(&root) || !self.blocks.contains_key(&root) {
                     continue;
                 }
                 next_seed = Some(root);
@@ -593,26 +475,16 @@ impl Workspace {
                 next_seed = self
                     .blocks
                     .keys()
-                    .find(|id| !owner.contains_key(*id) && !rejected.contains(*id))
+                    .find(|id| !owner.contains_key(*id))
                     .cloned();
             }
             let Some(seed) = next_seed else {
                 break;
             };
-            if discovered.len() >= MAX_INGEST_BLOCKS {
-                // Budget exhausted: the remaining unreached stacks are skipped, not silently kept.
-                let remaining = self
-                    .blocks
-                    .keys()
-                    .filter(|id| !owner.contains_key(*id) && !rejected.contains(*id))
-                    .count();
-                report.dropped_blocks += remaining;
-                break;
-            }
             roots.push(seed.clone());
             owner.insert(seed.clone(), String::new());
             discovered.push(seed.clone());
-            stack.push((seed, 0, Frame::Enter));
+            stack.push((seed, Frame::Enter));
         }
 
         // 3. Apply the surviving edges: anything whose target is owned by a different block is cut,
@@ -712,9 +584,6 @@ impl Workspace {
                 if occupied {
                     continue;
                 }
-                if self.blocks.len() >= MAX_INGEST_BLOCKS {
-                    break;
-                }
                 let child_id = loop {
                     sequence += 1;
                     let candidate = format!("{id}-addon-shadow-{sequence}");
@@ -753,12 +622,12 @@ impl Workspace {
 
     /// Decode the compact "RWB1" binary workspace payload produced by `web/workspace-binary.js`.
     pub fn from_binary(data: &[u8]) -> Option<Self> {
-        Some(Self::decode_binary(data, MAX_INGEST_BLOCKS)?.0)
+        Some(Self::decode_binary(data)?.0)
     }
 
     /// [`Workspace::from_binary`] plus the [`IngestReport`] describing anything that was repaired.
     pub fn from_binary_reported(data: &[u8]) -> Option<(Self, IngestReport)> {
-        Self::decode_binary(data, MAX_INGEST_BLOCKS)
+        Self::decode_binary(data)
     }
 
     /// Mirror scratch-blocks' procedures.js populateArgumentOnPrototype_ for loaded prototypes.
@@ -810,9 +679,6 @@ impl Workspace {
                 let reporter = if let Some(id) = existing {
                     id
                 } else {
-                    if self.blocks.len() >= MAX_INGEST_BLOCKS {
-                        continue;
-                    }
                     loop {
                         sequence += 1;
                         let id = format!("rustwarp-prototype-argument-{sequence}");
@@ -868,18 +734,8 @@ impl Workspace {
         }
     }
 
-    /// Decode an `RWB1` payload, inserting at most `max_blocks` block records.
-    ///
-    /// The block array is the last section of the payload, so a later field cannot be read as
-    /// another block: nothing follows the array. Every record is still parsed, including ones
-    /// past `max_blocks`, because a record that cannot be parsed must reject the payload. An
-    /// early stop would accept a truncated tail. Records past the cap are not inserted.
-    /// [`Self::finish_ingest`] never sees them, so their count is added to
-    /// [`IngestReport::dropped_blocks`] after that pass.
-    fn decode_binary(data: &[u8], max_blocks: usize) -> Option<(Self, IngestReport)> {
-        if data.len() > MAX_INGEST_BINARY_BYTES {
-            return None;
-        }
+    /// Decode an `RWB1` payload and repair its block graph on ingest.
+    fn decode_binary(data: &[u8]) -> Option<(Self, IngestReport)> {
         const MAGIC: u32 = 0x5257_4231; // "RWB1"
         const NONE: u32 = u32::MAX;
 
@@ -922,23 +778,17 @@ impl Workspace {
         }
 
         const MAX_PREALLOC: usize = 65_536;
-        /// Bound on `<mutation>` elements read from one payload so a hostile binary cannot spend
-        /// unbounded time or memory building nested trees.
-        const MAX_XML_ELEMENTS: usize = 16_384;
 
         /// Read one pre-order serialized `<mutation>` subtree without recursion.
         ///
-        /// The encoder writes each node as `tag, attrs, text, child_count, children…`, so nesting is
-        /// bounded by [`MAX_MUTATION_DEPTH`] and the total element count by [`MAX_XML_ELEMENTS`];
-        /// a payload past either limit is rejected instead of building a tree that would overflow
-        /// the stack when it is later dropped or serialized.
+        /// The encoder writes each node as `tag, attrs, text, child_count, children…`. Nesting is
+        /// bounded by [`MAX_MUTATION_DEPTH`] because derived `Clone`/`PartialEq`/`Debug` and drop
+        /// of the nested tree still recurse.
         fn read_xml(r: &mut Reader<'_>, strings: &[String]) -> Option<Xml> {
-            let mut elements = 0usize;
             // `(node, children still to read)`
             let mut stack: Vec<(Xml, u16)> = Vec::new();
             loop {
-                elements += 1;
-                if elements > MAX_XML_ELEMENTS || stack.len() > MAX_MUTATION_DEPTH {
+                if stack.len() > MAX_MUTATION_DEPTH {
                     return None;
                 }
                 let tag = strings.get(r.u32()? as usize)?.clone();
@@ -1046,8 +896,7 @@ impl Workspace {
         }
 
         let block_count = r.u32()? as usize;
-        let mut skipped = 0usize;
-        for index in 0..block_count {
+        for _ in 0..block_count {
             let id = get_str(r.u32()?)?;
             let opcode = get_str(r.u32()?)?;
             let x = r.f32()?;
@@ -1098,23 +947,19 @@ impl Workspace {
                 None
             };
 
-            if index < max_blocks {
-                workspace.blocks.insert(
-                    id,
-                    Block {
-                        opcode,
-                        at: pos2(x, y),
-                        shadow,
-                        fields,
-                        inputs,
-                        next,
-                        mutation,
-                        attrs: BTreeMap::new(),
-                    },
-                );
-            } else {
-                skipped += 1;
-            }
+            workspace.blocks.insert(
+                id,
+                Block {
+                    opcode,
+                    at: pos2(x, y),
+                    shadow,
+                    fields,
+                    inputs,
+                    next,
+                    mutation,
+                    attrs: BTreeMap::new(),
+                },
+            );
         }
 
         let mut seen_roots = BTreeSet::new();
@@ -1123,20 +968,14 @@ impl Workspace {
             .retain(|id| workspace.blocks.contains_key(id) && seen_roots.insert(id.clone()));
         let mut report = IngestReport::default();
         workspace.finish_ingest(&mut report);
-        // Records never inserted are invisible to `finish_ingest`, so count them here.
-        report.dropped_blocks = report.dropped_blocks.saturating_add(skipped);
         Some((workspace, report))
     }
 
     pub fn add_root(&mut self, node: Node<'_, '_>) {
         let mut seen = BTreeSet::new();
-        // Also cap per call so a single hostile root cannot allocate the whole node budget's worth
-        // of blocks before `finish_ingest` gets a chance to trim it.
-        let budget = MAX_INGEST_BLOCKS.saturating_sub(self.blocks.len());
         let ids: HashMap<_, _> = node
             .descendants()
             .filter(|n| n.has_tag_name("block") || n.has_tag_name("shadow"))
-            .take(budget)
             .enumerate()
             .map(|(i, node)| {
                 let mut id = node
@@ -1911,8 +1750,6 @@ mod tests {
             report.is_clean(),
             "clean chain must not be repaired: {report:?}"
         );
-        // `next` continues a stack rather than nesting expressions.
-        assert_eq!(report.max_depth, 0);
     }
 
     #[test]
@@ -1998,23 +1835,23 @@ mod tests {
     }
 
     #[test]
-    fn deeply_nested_expression_payload_is_bounded() {
-        // Built as a graph rather than XML: the nesting cap is a graph property, and reaching it
-        // through the XML reader would first hit that reader's own depth limit.
+    fn deeply_nested_expression_payload_is_kept() {
+        // Built as a graph rather than XML: this checks that ingest does not cap input nesting.
         let mut workspace = Workspace::default();
         workspace.roots.push("e0".into());
-        let depth_cap = MAX_INPUT_DEPTH;
-        for index in 0..=depth_cap + 40 {
-            let child = format!("e{}", index + 1);
+        let depth = 600;
+        for index in 0..=depth {
             let mut inputs = BTreeMap::new();
-            inputs.insert(
-                "INPUT".to_owned(),
-                Input {
-                    statement: false,
-                    active: Some(child),
-                    shadow: None,
-                },
-            );
+            if index < depth {
+                inputs.insert(
+                    "INPUT".to_owned(),
+                    Input {
+                        statement: false,
+                        active: Some(format!("e{}", index + 1)),
+                        shadow: None,
+                    },
+                );
+            }
             workspace.blocks.insert(
                 format!("e{index}"),
                 Block {
@@ -2031,18 +1868,13 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(
             elapsed < std::time::Duration::from_millis(500),
-            "bounded ingest took {elapsed:?}"
+            "deep ingest took {elapsed:?}"
         );
-        assert!(report.deep_inputs > 0, "nesting must be capped: {report:?}");
-        assert!(
-            report.max_depth <= MAX_INPUT_DEPTH,
-            "kept depth {} exceeds the cap",
-            report.max_depth
-        );
+        assert!(report.is_clean(), "deep input must not be repaired: {report:?}");
         // Everything kept hangs off the single root; nothing was promoted to an overlapping root.
         assert_eq!(workspace.roots, vec!["e0".to_string()]);
         assert_eq!(workspace.descendants("e0").len(), workspace.blocks.len());
-        assert_eq!(workspace.blocks.len(), MAX_INPUT_DEPTH + 1);
+        assert_eq!(workspace.blocks.len(), depth + 1);
     }
 
     #[test]
@@ -2228,199 +2060,16 @@ mod tests {
     }
 
     #[test]
-    fn editor_block_cap_stays_below_the_project_guard() {
-        // `web/project-guard.js` `maxTargetBlocks` stays 250_000 so the runtime can open the
-        // project. This view keeps 50_000 and reports the rest. Depth still matches the guard.
-        assert_eq!(MAX_INGEST_BLOCKS, 50_000);
-        assert_eq!(MAX_INPUT_DEPTH, 500);
-        assert!(60_000 > MAX_INGEST_BLOCKS);
-        assert!(60_000 < 250_000);
-    }
-
-    #[test]
-    fn five_hundred_one_nested_control_forever_is_capped_and_reported() {
-        let mut workspace = nested_input_chain("control_forever", "SUBSTACK", true, 501);
-        let mut report = IngestReport::default();
-        workspace.finish_ingest(&mut report);
-        assert!(report.deep_inputs > 0, "{report:?}");
-        assert_eq!(report.max_depth, MAX_INPUT_DEPTH);
-        assert!(workspace.blocks.contains_key("n500"));
-        assert!(!workspace.blocks.contains_key("n501"));
-        assert_eq!(workspace.blocks.len(), MAX_INPUT_DEPTH + 1);
-        assert_eq!(workspace.roots, vec!["n0".to_string()]);
-        let notice = report.notice().expect("nesting past the cap must be announced");
-        assert!(notice.contains("depth 500"), "{notice}");
-    }
-
-    #[test]
-    fn over_depth_child_reachable_via_substack_and_next_is_removed_from_both() {
-        // The leaf sits at depth MAX_INPUT_DEPTH. Its `SUBSTACK` would place `extra` one past
-        // the cap; its `next` would place the same child at a legal depth. Dropping `extra`
-        // has to clear both edges. Keeping it on `next` used to leave the `SUBSTACK` too,
-        // because cleanup retains every edge owned by this block.
-        let mut workspace =
-            nested_input_chain("control_forever", "SUBSTACK", true, MAX_INPUT_DEPTH);
-        let leaf = format!("n{MAX_INPUT_DEPTH}");
-        workspace.blocks.get_mut(&leaf).expect("leaf").inputs.insert(
-            "SUBSTACK".into(),
-            Input {
-                statement: true,
-                active: Some("extra".into()),
-                shadow: None,
-            },
-        );
-        workspace.blocks.get_mut(&leaf).expect("leaf").next = Some("extra".into());
-        workspace.blocks.insert(
-            "extra".into(),
-            Block {
-                opcode: "motion_movesteps".into(),
-                next: Some("tail".into()),
-                ..Block::default()
-            },
-        );
-        workspace.blocks.insert(
-            "tail".into(),
-            Block {
-                opcode: "motion_movesteps".into(),
-                ..Block::default()
-            },
-        );
-
-        let mut report = IngestReport::default();
-        workspace.finish_ingest(&mut report);
-        assert!(report.deep_inputs >= 2, "child and its tail are dropped: {report:?}");
-        assert!(!workspace.blocks.contains_key("extra"));
-        assert!(!workspace.blocks.contains_key("tail"));
-        assert_eq!(workspace.blocks[&leaf].next, None);
-        assert_eq!(
-            workspace.blocks[&leaf]
-                .inputs
-                .get("SUBSTACK")
-                .and_then(|input| input.active.as_deref()),
-            None
-        );
-        for block in workspace.blocks.values() {
-            assert_ne!(block.next.as_deref(), Some("extra"));
-            assert_ne!(block.next.as_deref(), Some("tail"));
-            for input in block.inputs.values() {
-                assert_ne!(input.active.as_deref(), Some("extra"));
-                assert_ne!(input.shadow.as_deref(), Some("extra"));
-            }
-        }
-        assert!(report.notice().is_some());
-    }
-
-    #[test]
-    fn over_depth_back_link_and_shared_child_count_only_blocks_removed() {
-        // `over` is one past the cap. It points back at ancestor `n0` and at `kept`, which is
-        // already a root, plus an exclusive tail `gone` that also links back at `n0`. Cleanup
-        // keeps `n0` and `kept` through those owners. The drop count is only `over` and `gone`.
-        let mut workspace = nested_input_chain("operator_add", "NUM1", false, MAX_INPUT_DEPTH);
-        workspace.roots.insert(0, "kept".into());
-        workspace.blocks.insert(
-            "kept".into(),
-            Block {
-                opcode: "motion_movesteps".into(),
-                ..Block::default()
-            },
-        );
-        let leaf = format!("n{MAX_INPUT_DEPTH}");
-        workspace.blocks.get_mut(&leaf).expect("leaf").inputs.insert(
-            "NUM2".into(),
-            Input {
-                statement: false,
-                active: Some("over".into()),
-                shadow: None,
-            },
-        );
-        let mut over_inputs = BTreeMap::new();
-        over_inputs.insert(
-            "BACK".into(),
-            Input {
-                statement: false,
-                active: Some("n0".into()),
-                shadow: None,
-            },
-        );
-        over_inputs.insert(
-            "SHARED".into(),
-            Input {
-                statement: false,
-                active: Some("kept".into()),
-                shadow: None,
-            },
-        );
-        workspace.blocks.insert(
-            "over".into(),
-            Block {
-                opcode: "operator_add".into(),
-                inputs: over_inputs,
-                next: Some("gone".into()),
-                ..Block::default()
-            },
-        );
-        workspace.blocks.insert(
-            "gone".into(),
-            Block {
-                opcode: "motion_movesteps".into(),
-                next: Some("n0".into()),
-                ..Block::default()
-            },
-        );
-
-        let before = workspace.blocks.len();
-        let mut report = IngestReport::default();
-        workspace.finish_ingest(&mut report);
-        let removed = before - workspace.blocks.len();
-        assert_eq!(removed, 2, "only the exclusive over-depth blocks go away");
-        assert_eq!(
-            report.deep_inputs, removed,
-            "the notice must not count blocks a kept owner still reaches: {report:?}"
-        );
-        assert!(workspace.blocks.contains_key("n0"));
-        assert!(workspace.blocks.contains_key("kept"));
-        assert!(workspace.blocks.contains_key(&leaf));
-        assert!(!workspace.blocks.contains_key("over"));
-        assert!(!workspace.blocks.contains_key("gone"));
-        assert_eq!(workspace.blocks["n0"].next, None);
-        assert!(workspace.roots.iter().any(|id| id == "kept"));
-        assert!(workspace.roots.iter().any(|id| id == "n0"));
-        assert_eq!(
-            workspace.blocks[&leaf]
-                .inputs
-                .get("NUM2")
-                .and_then(|input| input.active.as_deref()),
-            None
-        );
-        assert_eq!(report.cycles, 0, "{report:?}");
-        assert_eq!(report.shared, 0, "{report:?}");
-    }
-
-    #[test]
-    fn five_hundred_one_nested_operator_add_is_capped_and_reported() {
-        let mut workspace = nested_input_chain("operator_add", "NUM1", false, 501);
-        let mut report = IngestReport::default();
-        workspace.finish_ingest(&mut report);
-        assert!(report.deep_inputs > 0, "{report:?}");
-        assert_eq!(report.max_depth, MAX_INPUT_DEPTH);
-        assert!(workspace.blocks.contains_key("n500"));
-        assert!(!workspace.blocks.contains_key("n501"));
-        assert_eq!(workspace.blocks.len(), MAX_INPUT_DEPTH + 1);
-        assert!(report.notice().is_some());
-    }
-
-    #[test]
-    fn five_hundred_nested_statement_and_value_inputs_are_kept() {
+    fn deeply_nested_statement_and_value_inputs_are_kept() {
         for (opcode, input, statement) in [
             ("control_forever", "SUBSTACK", true),
             ("operator_add", "NUM1", false),
         ] {
-            let mut workspace = nested_input_chain(opcode, input, statement, 500);
+            let mut workspace = nested_input_chain(opcode, input, statement, 600);
             let mut report = IngestReport::default();
             workspace.finish_ingest(&mut report);
             assert!(report.is_clean(), "{opcode} was repaired: {report:?}");
-            assert_eq!(report.max_depth, 500, "{opcode}");
-            assert_eq!(workspace.blocks.len(), 501, "{opcode}");
+            assert_eq!(workspace.blocks.len(), 601, "{opcode}");
         }
     }
 
@@ -2442,7 +2091,6 @@ mod tests {
         let mut report = IngestReport::default();
         workspace.finish_ingest(&mut report);
         assert!(report.is_clean(), "{report:?}");
-        assert_eq!(report.max_depth, 0);
         assert_eq!(workspace.blocks.len(), 502);
     }
 
@@ -2508,7 +2156,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_records_past_the_cap_are_consumed_and_reported() {
+    fn binary_records_are_all_read() {
         let payload = encode_blocks(&[
             BinBlock {
                 id: "b0",
@@ -2535,22 +2183,18 @@ mod tests {
                 field: Some(("DEGREES", "15")),
             },
         ]);
-        let (workspace, report) =
-            Workspace::decode_binary(&payload, 2).expect("the tail records still parse");
-        assert_eq!(workspace.blocks.len(), 2);
+        let (workspace, report) = Workspace::decode_binary(&payload).expect("payload decodes");
+        assert_eq!(workspace.blocks.len(), 4);
         assert_eq!(workspace.blocks["b0"].fields["LABEL"].text, "kept");
-        assert!(!workspace.blocks.contains_key("b2"));
-        assert!(!workspace.blocks.contains_key("b3"));
-        assert_eq!(workspace.blocks["b1"].next, None, "the edge into a skipped block is cut");
-        assert_eq!(report.dropped_blocks, 2, "{report:?}");
-        let notice = report.notice().expect("truncation must be announced");
-        assert!(notice.contains("skipped"), "{notice}");
+        assert_eq!(workspace.blocks["b2"].fields["STEPS"].text, "10");
+        assert_eq!(workspace.blocks["b3"].fields["DEGREES"].text, "15");
+        assert_eq!(workspace.blocks["b1"].next.as_deref(), Some("b2"));
+        assert!(report.is_clean(), "{report:?}");
 
-        // A short read of the same stream is a hard failure, not a silent prefix. Chopping the
-        // last record (variable-length, past the cap) must be observed.
+        // A short read of the same stream is a hard failure, not a silent prefix.
         assert!(
-            Workspace::decode_binary(&payload[..payload.len() - 8], 2).is_none(),
-            "an unreadable record past the cap must not be ignored"
+            Workspace::decode_binary(&payload[..payload.len() - 8]).is_none(),
+            "an unreadable record must not be ignored"
         );
     }
 
