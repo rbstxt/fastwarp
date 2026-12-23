@@ -36,8 +36,8 @@ source location written next to the assertion.
 | | `tools/verify/extras/verify_b12_extras.mjs` :: `b12_extra_5_...` | Arabic RTL question input layout | — | — |
 | | `tools/verify/extras/verify_b8_extras.mjs` :: `b8_extra_6_multilocale_labels_and_rtl_duration` | Sound editor multi-locale labels and RTL duration order | — | — |
 | (g) Zoom rendering — scale with zoom, crisp at max | `tools/verify/verify_zoom_pixeldiff.mjs` (all cases) | 20-case matrix `zmin 0.3 / zdefault 0.675 / z1.0 / z2.0 / zmax 3.0` × light/dark × en/ja against Reference TurboWarp, `>16/255` workspace ceilings 0.72–3.13%, 11-region breakdown | Covered; no gap | — (this file also probes the selected-shape paint stall that broke the b4 extras screenshots) |
-| (h) Extra animations — RustWarp fading/animating chrome that TurboWarp switches instantly | — | Nothing asserted timing: menu/context-menu/popup/modal open, tab switch, hover fill and wheel scroll were never compared across frames | egui's `Style::animation_time` (0.2 s) faded every area, window, popup, collapsing header and scroll bar; `ScrollAnimation` animated `scroll_to_rect`; `unprocessed_wheel_delta` spread a mouse-wheel notch over ~0.2 s; the stage-header toggle icons ran an invented `scale(0.92)` press animation | `vreg_11_no_extra_menu_animation` |
-| (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
+| (h) Extra animations — FastWarp fading/animating chrome that TurboWarp switches instantly | — | Nothing asserted timing: menu/context-menu/popup/modal open, tab switch, hover fill and wheel scroll were never compared across frames | egui's `Style::animation_time` (0.2 s) faded every area, window, popup, collapsing header and scroll bar; `ScrollAnimation` animated `scroll_to_rect`; `unprocessed_wheel_delta` spread a mouse-wheel notch over ~0.2 s; the stage-header toggle icons ran an invented `scale(0.92)` press animation | `vreg_11_no_extra_menu_animation` |
+| (i) Bundled addon chrome — a Scratch Addons UI element that FastWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that FastWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
 | (l) Sharing a script between sprites — dragging a block script from the workspace onto another sprite's tile copies it there, and the `of [sprite]` menu lists a renamed sprite | — | Nothing dragged a script out of the workspace: the sprite pane's drop path (`handleBlockDragEnd` → `shareBlocksToTarget`), the `.raised` drop-hover tile feedback and the block-to-tile hit test had no coverage, so a drop that did nothing, a copy that lost the script's shadow or a drag that deleted the source would have shipped silently. `vreg_13` left the `of [sprite]` dropdown out of scope because it needs a second target | No check called `vm.shareBlocksToTarget` from the UI, none asserted that a non-editing tile is raised while blocks are dragged, and nothing compared the `sensing_of` object menu with the live target list after a rename | `vreg_15_drag_script_to_sprite` |
@@ -60,7 +60,7 @@ adds the summary row when merging, so parallel check PRs do not conflict.
 - **`vreg_3_block_dropdown_plain`** — with `editor-searchable-dropdowns` off, clicking the
   `KEY_OPTION` pill opens a menu horizontally anchored to the pill, below it, ≥60px tall, and
   clicking the second row changes `KEY_OPTION`.
-- **`vreg_4_cards_reference_colors`** — for light and dark, compares RustWarp and Reference
+- **`vreg_4_cards_reference_colors`** — for light and dark, compares FastWarp and Reference
   TurboWarp pixel counts for the sprite tile selected/hover (fill `$ui-white`, accent `#ff4c4c`),
   unselected (`$ui-secondary` background), plus selected costume and sound tile fill/border.
 - **`vreg_5_define_args_reference`** — creates `define do %s with %n and %b` with text/number/boolean
@@ -79,14 +79,14 @@ adds the summary row when merging, so parallel check PRs do not conflict.
 - **`vreg_10_block_count_label`** — enables the `block-count` addon and asserts the label three ways
   per (locale, theme), for en/ja × light/dark:
   1. **Text** — Reference TurboWarp's span is `order: 1`, 8px after the feedback link, `12px/700`,
-     and RustWarp paints the identical string: `0 blocks` in English (`{num, plural, one {1 block}
+     and FastWarp paints the identical string: `0 blocks` in English (`{num, plural, one {1 block}
      other {# blocks}}`, `addons-l10n/en.json:112`) and `0 ブロック` in Japanese
      (`addons-l10n/ja.json:91`) — never `Blocks: N`.
   2. **Slot** — in pixels, the label ink starts the same distance after the **Feedback button's right
      edge** as in the reference (one `gap: 0.5rem`, `menu-bar.css:5-11`, plus the glyph's left side
      bearing), and it is not flush against the account-info group (the original P0). The comparison
      is deliberately relative: the two builds' Feedback labels differ by construction
-     (`RustWarp GitHub` vs the localized `TurboWarp Feedback`, `docs/pixel-parity.md:62`), which moves
+     (`FastWarp GitHub` vs the localized `TurboWarp Feedback`, `docs/pixel-parity.md:62`), which moves
      every absolute x in the band, so an absolute screen-rect diff can never be green.
   3. **Form** — the label's ink box (width/height/top row, `12px` bold inherited from `.menu-bar`,
      `menu-bar.css:31-33` + `css/units.css:25`) and its per-column glyph-coverage profile match the
@@ -147,14 +147,14 @@ adds the summary row when merging, so parallel check PRs do not conflict.
   2. **Drop-hover feedback** — with the script held over the sprite pane but not over a tile, the
      target tile carries `$drop-highlight` (`#FF8C8C`, `lib/themes/accent/red.js:16`) in both
      builds: `.raised` fills every non-editing tile while blocks are dragged
-     (`sprite-list.jsx:68-77`, `sprite-selector.css:88-95`; RustWarp
+     (`sprite-list.jsx:68-77`, `sprite-selector.css:88-95`; FastWarp
      `crates/rw-gui/src/target_pane/sprite_list.rs:283-295`). Zero such pixels at rest, ≥1200 while
      dragging, and the covered fraction of the tile within 0.25 of the reference. The tile must
      also repaint when the script leaves the workspace (≥300px) and while it hovers the tile
      (≥200px).
   3. **The copy** — on release over the tile TurboWarp shares the script
      (`containers/target-pane.jsx:163-171` → `vm.shareBlocksToTarget`,
-     `src/virtual-machine.js:1618-1645`; RustWarp `crates/rw-blocks/src/input.rs:888-906`): the
+     `src/virtual-machine.js:1618-1645`; FastWarp `crates/rw-blocks/src/input.rs:888-906`): the
      second sprite gains a top-level `motion_movesteps` whose `STEPS` shadow still holds `10`, the
      first sprite keeps its own script with the same value, and the two blocks are different ids
      (a copy, not a move).
@@ -163,14 +163,14 @@ adds the summary row when merging, so parallel check PRs do not conflict.
      `src/engine/blocks.js:1045-1066`, which would hide a bad menu), then the second sprite is
      renamed to `Robot 2` and the object pill is clicked at a point taken from the reporter's
      rendered ink. The menu must open in both builds, list `Stage` then `Robot 2` (scratch-gui
-     `lib/blocks.js:119-133,211-216`; RustWarp `crates/rw-blocks/src/toolbox.rs:1056-1067`), and
+     `lib/blocks.js:119-133,211-216`; FastWarp `crates/rw-blocks/src/toolbox.rs:1056-1067`), and
      clicking the second row must commit `OBJECT = 'Robot 2'` in the VM — a stale menu cannot pass,
      because its second row would select the old name.
 - **`vreg_17_costume_sound_rename`** — renames the current costume to `costume two` through the
   paint editor's name field and the current sound to `sound two` through the sound editor's name
   field, in both editors, and requires the whole chain. The default project has no sounds, so both
   builds first get the same 0.25s WAV sound named `snd1` through the VM.
-  1. **Fields located from pixels** — RustWarp's editors are egui canvases, so the name pill is
+  1. **Fields located from pixels** — FastWarp's editors are egui canvases, so the name pill is
      found from the two long horizontal border rows of the `2rem` input
      (`scratch-paint components/forms/input.css:4-17`, `scratch-gui
      components/sound-editor/sound-editor.css:55-57`; border `hsl(0,0,0,0.15)` over `#ffffff`),
@@ -190,7 +190,7 @@ adds the summary row when merging, so parallel check PRs do not conflict.
      the pill, located from its rendered secondary colour (`scratch-blocks/core/colours.js:34-45`;
      the shadow block's fill is `looks.secondary` / `sounds.secondary`), and the first row is
      selected. The shadow field must become the new name in both builds, the reference's
-     `.blocklyDropDownDiv .goog-menuitem` list must contain it, and RustWarp must have rasterized
+     `.blocklyDropDownDiv .goog-menuitem` list must contain it, and FastWarp must have rasterized
      the new option string after the menu opened.
   6. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall before and after,
      so a stale label call cannot pass both the growth and the parity check.
@@ -235,7 +235,7 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | Check | Result | Measured |
 | --- | --- | --- |
 | `vreg_1_block_field_commit` | pass | Enter/blur/Tab committed `42`/`7`/`9`; field pixels changed 72px |
-| `vreg_2_ask_prompt_focus_enter` | pass | `#answer` focused, typed `RustWarp`, `ANSWER='RustWarp'`, prompt hidden |
+| `vreg_2_ask_prompt_focus_enter` | pass | `#answer` focused, typed `FastWarp`, `ANSWER='FastWarp'`, prompt hidden |
 | `vreg_3_block_dropdown_plain` | pass | popup 180×315 anchored at the pill, second row selected `up arrow` |
 | `vreg_4_cards_reference_colors` | pass | selected sprite tile fill/accent 4582/3153 vs ref 4520/3166 (light) and 6872/3131 vs 6786/3147 (dark); unselected background 61126 vs 61158 (light), 59187 vs 59222 (dark); costume and sound tiles within the reference counts |
 | `vreg_5_define_args_reference` | pass | pink define bbox identical (338,106,311×63) in both; labels `textArg`, `numArg`, `boolArg` |
@@ -244,10 +244,10 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_8_locale_live_switch` | pass | `vm.getLocale()==='ja'`, block region changed 1237px, `歩動かす` / `ファイル` / `コード` painted without a reload |
 | `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 50ms, full 78ms, Settings modal 52ms |
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
-| `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
-| `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
-| `vreg_15_drag_script_to_sprite` | pass | run [46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208) (14/14): both builds place the two tiles at `(799,568)` / `(877,568)`, 70×68, and the script ink at `(339,121)` 99×36; the drop gives the target sprite a new top-level `motion_movesteps` whose `STEPS` shadow still holds `10` (the source keeps `vreg15_move`, different id); the target tile has 0 `$drop-highlight` px at rest and 3576 (RustWarp) / 3593 (reference) while the script is held over the pane — 75.1% / 75.5% of the tile — repainting 4317 / 4372 px when the script leaves the workspace and 5325 / 5671 px under the hover; the `of [sprite]` menu opens (RustWarp popup 173×91 painting `Stage` + `Robot 2`; reference rows `['Stage', 'Robot 2']`) and both commit `OBJECT = 'Robot 2'` |
-| `vreg_17_costume_sound_rename` | pass | run [46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253) (14/14): both builds locate the paint-editor field at `(215,112)` 128×32 and the sound-editor field at `(207,116)` 160×32, rename `costume1` → `costume two` and `snd1` → `sound two` in the VM, repaint the fields (539 / 526 and 696 / 681 px) and the lists (338 / 344 and 257 / 261 px), and widen the tile label ink `42×8` → `55×7` (costume) and `20×8` → `44×8` (sound) identically in both builds; the `switch costume to` menu lists `costume two` and the `play sound` menu lists `sound two`, `record...`, and selecting the first row sets the shadow field in both (`optionPainted: true` in RustWarp) |
+| `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (FastWarp) / 6971 (reference) px from the redo frame |
+| `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (FastWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
+| `vreg_15_drag_script_to_sprite` | pass | run [46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208) (14/14): both builds place the two tiles at `(799,568)` / `(877,568)`, 70×68, and the script ink at `(339,121)` 99×36; the drop gives the target sprite a new top-level `motion_movesteps` whose `STEPS` shadow still holds `10` (the source keeps `vreg15_move`, different id); the target tile has 0 `$drop-highlight` px at rest and 3576 (FastWarp) / 3593 (reference) while the script is held over the pane — 75.1% / 75.5% of the tile — repainting 4317 / 4372 px when the script leaves the workspace and 5325 / 5671 px under the hover; the `of [sprite]` menu opens (FastWarp popup 173×91 painting `Stage` + `Robot 2`; reference rows `['Stage', 'Robot 2']`) and both commit `OBJECT = 'Robot 2'` |
+| `vreg_17_costume_sound_rename` | pass | run [46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253) (14/14): both builds locate the paint-editor field at `(215,112)` 128×32 and the sound-editor field at `(207,116)` 160×32, rename `costume1` → `costume two` and `snd1` → `sound two` in the VM, repaint the fields (539 / 526 and 696 / 681 px) and the lists (338 / 344 and 257 / 261 px), and widen the tile label ink `42×8` → `55×7` (costume) and `20×8` → `44×8` (sound) identically in both builds; the `switch costume to` menu lists `costume two` and the `play sound` menu lists `sound two`, `record...`, and selecting the first row sets the shadow field in both (`optionPainted: true` in FastWarp) |
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
@@ -262,22 +262,22 @@ red delete badge overhangs the top-right corner (extending the accent bbox past 
 threshold, and the footer's 50%-accent row test stops below the glyphs once the label covers most
 of the row width. The measurement now takes the footer's own columns from its two top rows and the
 label is renamed to `Sprite Bot`, which fits the 69px tile (no ellipsis, so both builds measure the
-same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference). Re-run on the merged
+same ink; an ellipsized label is 48px in FastWarp vs 54px in the reference). Re-run on the merged
 head `b200d22` ([46520495838](https://github.com/rbstxt/rustwarp/actions/runs/46520495838)):
 13/13 again.
 
 `vreg_15_drag_script_to_sprite` was dispatched the same way on
 `test/verify-drag-to-sprite` ([46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208),
 `only=extras -f extras="vreg"`): **14/14 passed**, including the new check on its first run. No
-RustWarp difference turned up: the drag-to-sprite copy (script + `STEPS` shadow, source kept), the
+FastWarp difference turned up: the drag-to-sprite copy (script + `STEPS` shadow, source kept), the
 `$drop-highlight` raise of the target tile and the `of [sprite]` menu with the renamed second
 sprite all match the reference, with the tile rects and the script ink identical in both builds.
 
 `vreg_17` was dispatched the same way on `test/verify-asset-rename`
 ([46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253), `only=extras -f
 extras=vreg`): **14/14 passed** on the first run. The check passed unweakened — the fields, tile
-label inks and dropdown option lists all matched the reference, so it found no RustWarp bug in this
-area. Not asserted by design: the drop-down *frame* is 187×53 px in RustWarp vs 221×57 px in the
+label inks and dropdown option lists all matched the reference, so it found no FastWarp bug in this
+area. Not asserted by design: the drop-down *frame* is 187×53 px in FastWarp vs 221×57 px in the
 reference for `switch costume to` (a pre-existing menu-width difference outside this check's
 rename-propagation scope; it would be a separate menu-geometry check).
 
@@ -336,7 +336,7 @@ painted without a reload.
 
 `vreg_10_block_count_label` failed on every integration push run before this change
 ([46231262783](https://github.com/rbstxt/rustwarp/actions/runs/46231262783)):
-`en/light: RustWarp painted no block-count label match in []; ...; ja/light: menu-bar band 16.32% >
+`en/light: FastWarp painted no block-count label match in []; ...; ja/light: menu-bar band 16.32% >
 12% (2506px in 320x48)`. The product was already correct — PR #129 (`ac6e7bf`) had moved the label to
 `N blocks` one 8px bar gap after the Feedback button, and the captured frames show it there. Two
 defects were in the check:
@@ -351,7 +351,7 @@ defects were in the check:
    for the Make-a-Block flow).
 2. **Absolute screen-rect diff over an intentionally different label.** The pixel assertion was
    `diffRegion(refPng, rwPng, { x: 960, y: 0, w: 320, h: 48 }) <= 12%`. That band contains the
-   Feedback button, whose label is intentionally different (`RustWarp GitHub` vs the localized
+   Feedback button, whose label is intentionally different (`FastWarp GitHub` vs the localized
    `TurboWarp Feedback`, `docs/pixel-parity.md:62`); that difference alone moves the button's right
    edge by 21px (en) / 48px (ja) and shifts every label x with it. Measured on the same captures,
    the band diffs were 7.57% (en/light), 7.92% (en/dark), 16.32% (ja/light) and 16.84% (ja/dark) with
@@ -404,12 +404,12 @@ drag-reorder, add-sprite and keyboard navigation.
 Both jobs failed on every integration push for a long time. All four causes were harness bugs, not
 product bugs:
 
-- **RustWarp's chrome is an egui canvas, not DOM.** `paint-addons` clicked
+- **FastWarp's chrome is an egui canvas, not DOM.** `paint-addons` clicked
   `[class*="gui_tab_"]` and `.sa-paint-snap-group` / `.sa-onion-group` to switch tabs and open the
-  popovers. Those elements only exist in the Reference build, so on RustWarp every click was a
+  popovers. Those elements only exist in the Reference build, so on FastWarp every click was a
   no-op: the block workspace got captured as the "paint row" and the popover region never
-  contained a popover. Every RustWarp click now uses the geometry the Reference DOM reports for
-  the same theme/locale (`referenceChrome`, `clickRustWarp`), falling back to the documented
+  contained a popover. Every FastWarp click now uses the geometry the Reference DOM reports for
+  the same theme/locale (`referenceChrome`, `clickFastWarp`), falling back to the documented
   1280×720 positions (`--no-ref`) — the measurements `crates/rw-addons/src/paint.rs:33-40`
   records for the addon `.button-group`s.
 - **The Reference paint editor mounts on demand.** `scratch-gui` renders the costume editor only
@@ -419,7 +419,7 @@ product bugs:
   (`openReferenceCostumes`).
 - **`spl_3` left both editors at once.** The 300ms `CLOSE_DELAY` and the 1s collapse are
   wall-clock, and a SwiftShader screenshot costs about a second, so the second capture always
-  landed after the collapse: the reference measured 0px while RustWarp's earlier capture still saw
+  landed after the collapse: the reference measured 0px while FastWarp's earlier capture still saw
   the open drawer. The leave/wait/capture sequence now runs per editor (`closeTiming`).
 - **`spl_4` counted every mounted context menu.** `react-contextmenu` keeps one `<ContextMenu>` per
   sprite tile mounted and hides the others with inline `opacity: 0; pointer-events: none`
@@ -474,18 +474,18 @@ node tools/verify/extras/verify_sprite_list_behaviour.mjs \
 ## hide-flyout animation parity (`hf`)
 
 `tools/verify/extras/verify_hide_flyout.mjs` (workflow job `Verify Extras (hf)`) enables the
-addon in both Reference TurboWarp and RustWarp under the canonical environment
+addon in both Reference TurboWarp and FastWarp under the canonical environment
 (1280×720 CSS px, DPR 1, light theme, red accent, en), hovers the category rail, leaves to the
 workspace, and samples `.blocklyFlyout`'s live x offset every animation frame for the whole
 transition. It compares the normalised progress curve (`0` = the closed
 `margin-left: calc(0px - var(--sa-flyout-width) - 10px)` at hide-flyout/style.css:38-41, `1` = the
 open margin) against the reference with linear interpolation at shared times
 (`CURVE_VALUE_TOLERANCE = 0.09`, `END_STATE_TOLERANCE_PX = 2`) and asserts the end states match.
-The two editors run at different frame rates (a RustWarp wasm frame can take ~200 ms on the CI
+The two editors run at different frame rates (a FastWarp wasm frame can take ~200 ms on the CI
 software GPU), so the reference curve is placed on its own measured 25%/75% progress crossings
-and the RustWarp mirror publishes the transition instant (`slideElapsedMs`, `slideSeq`) next to
+and the FastWarp mirror publishes the transition instant (`slideElapsedMs`, `slideSeq`) next to
 the progress, so a slow frame moves the sample in time instead of distorting its value. The
-RustWarp sampler also keeps its frame loop running until the editor publishes the end of the
+FastWarp sampler also keeps its frame loop running until the editor publishes the end of the
 slide (`sliding === false` at the target progress) instead of stopping at a fixed window: with
 the 0.3 s default the first close-move frame can arrive after the whole window, which used to
 leave the close series empty (`closeSamples = 0`, delta `Infinity`, run 46410133449). The two
@@ -501,7 +501,7 @@ the start value still produces an empty series, which still fails.
 | `hf_modes` | "Palette area hover": same curve and the 32×32 lock (style.css:63-68) is present |
 | `hf_lock_load` | "Open by default": both editors start locked and ignore `mouseleave` (userscript.js:49-61, 83) |
 
-RustWarp paints the palette into its own canvas, so `rw-blocks` mirrors the live `.blocklyFlyout`
+FastWarp paints the palette into its own canvas, so `rw-blocks` mirrors the live `.blocklyFlyout`
 rect onto `window.__rwBlocksDebug` when the page defines it
 (`crates/rw-blocks/src/addon_hooks.rs::publish_debug_flyout`). The reference side reads the real
 `.blocklyFlyout` element.

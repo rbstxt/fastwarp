@@ -2,7 +2,7 @@
 
 [`paper-minecraft-web.mjs`](paper-minecraft-web.mjs) loads griffpatch's **Paper Minecraft**
 (Scratch `#10128407`, 30 targets / 748 costumes / 90 sounds / 4.8 MB `project.json`) into the
-RustWarp **editor** (`editor.html#10128407`; `/` alone is the player-only homepage since PR #102,
+FastWarp **editor** (`editor.html#10128407`; `/` alone is the player-only homepage since PR #102,
 `web/routing.js`) and plays it, run by
 [`.github/workflows/paper-minecraft-web.yml`](../../.github/workflows/paper-minecraft-web.yml).
 
@@ -33,7 +33,7 @@ the workflow run.
 
 `compare-reference` re-runs the same project in the pinned TurboWarp build (shared with
 `verify.yml`) and compares the splash frame statistics numerically; its findings are recorded as
-`WARN` rows so a reference-build problem cannot fail the RustWarp gate.
+`WARN` rows so a reference-build problem cannot fail the FastWarp gate.
 
 # Production E2E
 

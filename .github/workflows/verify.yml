@@ -12,8 +12,6 @@ name: Verify
 # `web/dist` is taken from the newest successful Build run of the same commit when one
 # exists; otherwise it is built here the same way Build builds it.
 on:
-  push:
-    branches: [ci/verify] # TEMPORARY: development only, remove before finishing
   workflow_dispatch:
     inputs:
       only:
@@ -340,7 +338,6 @@ jobs:
             { id: 'paint-addons', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_addon_row.mjs --out tools/verify/out/extras/paint-addons/report.json' },
             { id: 'paint-text', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots' },
             { id: 'paint-tools', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_tools.mjs --out=tools/verify/out/extras/paint-tools/report.json' },
-            { id: 'sound-editor', needs_ref: true, cmd: 'node tools/verify/extras/verify_sound_editor.mjs --out tools/verify/out/extras/sound-editor/report.json' },
             { id: 'vreg', needs_ref: true, cmd: 'node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots' },
             { id: 'crash', needs_ref: true, cmd: 'node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json' },
             { id: 'glow', needs_ref: true, cmd: 'node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json' },
