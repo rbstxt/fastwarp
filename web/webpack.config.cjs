@@ -137,15 +137,28 @@ module.exports = (_env, argv = {}) => ({
             // BloodWarp's own files (engine/).
             {
                 test: /engine[\\/](?:dist|web)[\\/].*\.(?:wasm|pack|woff2)$/,
+                resourceQuery: {not: [/inline/]},
                 type: 'asset/resource',
                 generator: {filename: 'blood/[name].[contenthash][ext]'},
+            },
+            // `?inline` builds a base64 data URI (web/render-fonts-data.js needs
+            // the woff2 bytes as data URIs for @font-face rules inside SVG markup).
+            {
+                test: /\.woff2$/,
+                resourceQuery: /inline/,
+                type: 'asset/inline',
             },
             {test: /\.svg$/, resourceQuery: /url/, type: 'asset/resource'},
         ],
     },
     resolveLoader: {alias: {'./tw-load-script-as-plain-text': workerLoader, 'worker-loader': workerLoader}},
     resolve: {
-        alias: {'rustwarp-addons$': fs.existsSync(addons) ? addons : false},
+        alias: {
+            'rustwarp-addons$': fs.existsSync(addons) ? addons : false,
+            // Loads the built-in SVGSkin fonts on demand instead of bundling
+            // 556 KB of base64 woff2 into the main bundle (web/render-fonts.js).
+            'scratch-render-fonts$': path.join(__dirname, 'render-fonts.js'),
+        },
         fallback: {buffer: require.resolve('buffer/'), events: require.resolve('events/'), fs: false},
     },
     plugins: [

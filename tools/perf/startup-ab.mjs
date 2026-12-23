@@ -469,9 +469,13 @@ function requestTable(sample) {
         '| Start (ms) | End (ms) | Type | Encoded (KiB) | URL |',
         '| ---: | ---: | --- | ---: | --- |',
     ];
-    const requests = sample.requests.toSorted((a, b) => a.startMs - b.startMs);
+    // data: and blob: images are in-page rasterization work, not network requests.
+    const requests = sample.requests
+        .filter(request => !/^(?:data|blob):/.test(request.url))
+        .toSorted((a, b) => a.startMs - b.startMs);
     for (const request of requests) {
-        lines.push(`| ${fmt(request.startMs)} | ${fmt(request.endMs)} | ${request.type} | ${fmt((request.encodedBytes || 0) / 1024, 1)} | ${requestLabel(request.url)} |`);
+        const label = requestLabel(request.url);
+        lines.push(`| ${fmt(request.startMs)} | ${fmt(request.endMs)} | ${request.type} | ${fmt((request.encodedBytes || 0) / 1024, 1)} | ${label.length > 140 ? label.slice(0, 137) + '…' : label} |`);
     }
     return lines;
 }

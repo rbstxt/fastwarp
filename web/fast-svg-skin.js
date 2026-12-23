@@ -4,6 +4,7 @@
 // preserving TurboWarp SVG normalization for complex vector art and custom fonts.
 
 import {loadSvgString, serializeSvgToString} from '@turbowarp/scratch-svg-renderer';
+import getRenderFonts from './render-fonts.js';
 
 const SVG_OPEN_RE = /<svg\b[^>]*>/i;
 const VIEWBOX_RE = /\bviewBox\s*=\s*["']\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[,\s]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[,\s]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[,\s]+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*["']/i;
@@ -325,6 +326,8 @@ export function installFastSvgSkin(renderer) {
 
         const cancelPendingLoad = skin => {
             skin._rwHydrateGen = (skin._rwHydrateGen || 0) + 1;
+            skin._rwFontGen = (skin._rwFontGen || 0) + 1;
+            skin._rwFontsWaiting = false;
             if (skin._svgImage) {
                 skin._svgImage.onload = null;
                 skin._svgImage.onerror = null;
@@ -338,6 +341,23 @@ export function installFastSvgSkin(renderer) {
         };
 
         const hydrateNow = (skin, svgData, rotationCenter, pending = null) => {
+            // Only SVGs with a font-family attribute need the built-in @font-face
+            // rules (serializeSvgToString -> inlineSvgFonts). The 556 KB of base64
+            // woff2 lives in a lazy chunk now; wait for it before serializing such
+            // a skin instead of shipping it in the main bundle for every page.
+            if (!getRenderFonts.loaded() && getRenderFonts.needsFonts(svgData)) {
+                if (!skin._rwFontsWaiting) {
+                    skin._rwFontsWaiting = true;
+                    const fontGen = skin._rwFontGen || 0;
+                    const resume = () => {
+                        if (skin._rwFontGen !== fontGen || !skin._rwFontsWaiting) return;
+                        skin._rwFontsWaiting = false;
+                        hydrateNow(skin, svgData, rotationCenter, pending);
+                    };
+                    getRenderFonts.load().then(resume, resume);
+                }
+                return;
+            }
             cancelPendingLoad(skin);
             skin._rwPendingSvg = null;
             skin._renderer?._rwPendingSkins?.delete(skin);
