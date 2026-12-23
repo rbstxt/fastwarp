@@ -14,7 +14,8 @@ export function mock() {
   const cmp = (a, b, f) => { let x = +a, y = +b; if (x === 0 && notz(a)) x = NaN; else if (y === 0 && notz(b)) y = NaN; return x !== x || y !== y ? f(lo(a), lo(b)) : f(x, y); };
   const L = l => { const p = d().getUint32(l, true), n = D.getUint32(l + 4, true), r = []; for (let i = 0; i < n; i++) r.push(dec(D.getBigInt64(p + i * 8, true))); return r; };
   const setL = (l, a) => { const p = alloc(a.length * 8 + 64); const w = a.map(enc); d(); w.forEach((x, i) => D.setBigInt64(p + i * 8, x, true)); D.setUint32(l, p, true); D.setUint32(l + 4, a.length, true); D.setUint32(l + 8, a.length + 8, true); D.setUint32(l + 12, a.every(x => typeof x === 'number' && x === x) ? 1 : 0, true); };
-  const ix = (i, n) => { if (typeof i === 'number') { i |= 0; return i < 1 || i > n ? -1 : i - 1; } if (i === 'last') return n - 1; if (i === 'random' || i === 'any') return n > 0 ? (Math.random() * n) | 0 : -1; i = (+i || 0) | 0; return i < 1 || i > n ? -1 : i - 1; };
+  const toNum = v => { if (typeof v === 'number') return Number.isNaN(v) ? 0 : v; const x = Number(v); return Number.isNaN(x) ? 0 : x; };
+  const ix = (i, n) => { if (typeof i !== 'number') { if (i === 'last') return n > 0 ? n - 1 : -1; if (i === 'random' || i === 'any') return n > 0 ? Math.floor(Math.random() * n) : -1; } i = Math.floor(toNum(i)); return i < 1 || i > n ? -1 : i - 1; };
   const fix10 = x => parseFloat(x.toFixed(10)), rad = x => Math.PI * x / 180;
   const offTan = a => { a %= 360; if (a === -270 || a === 90) return Infinity; if (a === -90 || a === 270) return -Infinity; return Math.tan(rad(a)); };
   const io = alloc(512), T = {}, log = [];
