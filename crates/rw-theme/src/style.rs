@@ -80,6 +80,13 @@ impl Theme {
         self.apply(ctx);
     }
 
+    /// Install the palette and GUI fonts only, leaving the costume fonts out.
+    /// Used by the standalone addon settings page, which never draws costume text.
+    pub fn install_ui_only(&self, ctx: &Context) {
+        fonts::install_ui_only(ctx);
+        self.apply(ctx);
+    }
+
     /// Apply a palette after changing theme preferences.
     pub fn apply(&self, ctx: &Context) {
         let mut style = Style::default();
