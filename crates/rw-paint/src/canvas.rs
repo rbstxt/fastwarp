@@ -2796,7 +2796,7 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
             let contour = Stroke::new(2.5, GUIDE);
             let selected = editor.selection.items();
             for (path, path_transform) in vector.selection_contours(selected) {
-                paint_path_outline(painter, map, &path, path_transform, contour);
+                paint_path_outline(painter, map, path, path_transform, contour);
             }
             // `<text>`/`<image>` are bounds items with no `_drawSelected`, so Paper falls back to
             // `_selectBounds` (src/item/Item.js:4774-4776, `_selectBounds: true`).
