@@ -45,6 +45,7 @@ export class Extensions {
         this.pack = null;
         this.decoded = new Map();
         this.sounding = 0;
+        this.counter = 0;
     }
 
     get audio () {
@@ -62,6 +63,8 @@ export class Extensions {
     value (ptr, kind, a, b) {
         const {runtime} = this, V = runtime.values, target = runtime.targetFromPtr(ptr >>> 0);
         switch (kind) {
+        case 40: return V.jsToBits(this.counter);
+        case 41: return runtime.rt.rt_undefined ? runtime.rt.rt_undefined() : V.allocateString('undefined');
         case 32: return V.jsToBits(this.tempo);
         case 33: {
             const code = typeof navigator === 'object' && navigator.language || 'en';
@@ -82,7 +85,7 @@ export class Extensions {
 
     /** Carries out a block; the answer is a handle to wait for, or 0. */
     run (ptr, kind, a, b) {
-        const {runtime} = this, V = runtime.values, num = runtime.rt.rt_num, target = runtime.targetFromPtr(ptr >>> 0);
+        const {runtime} = this, rt = runtime.rt, V = runtime.values, num = rt.rt_num, target = runtime.targetFromPtr(ptr >>> 0);
         if (!target) return 0;
         const number = num(a);
         const state = this.state(target);
@@ -112,8 +115,33 @@ export class Extensions {
         }
         case 19: return this.rest(this.seconds(number));
         case 20: return this.speak(target, state, String(V.bitsToJS(a)));
+        case 12: this.counter++; return 0;
+        case 13: this.counter = 0; return 0;
+        case 14: case 15: {
+            const name = V.bitsToJS(a);
+            let which = -1;
+            if (name === 'color') which = 0;
+            else if (name === 'saturation') which = 1;
+            else if (name === 'brightness') which = 2;
+            else if (name === 'transparency') which = 3;
+            if (which >= 0) {
+                const value = num(b);
+                if (kind === 14) rt.rt_pen_param(ptr, which, value);
+                else rt.rt_pen_param_change(ptr, which, value);
+            }
+            return 0;
+        }
         }
         return 0;
+    }
+
+    // Mirrors scratch-vm's pen _setPenColorToColor, which stores legacy _shade = brightness / 2.
+    setPenColor (target, color) {
+        const {rt, values} = this.runtime;
+        rt.rt_pen_color(target.ptr, color);
+        // Bring the lazily converted HSV parameters up to date, then remember the legacy shade.
+        rt.rt_pen_param_change(target.ptr, 0, 0);
+        this.state(target).shade = values.readF64(target.ptr + 152) / 2;
     }
 
     // Scratch 2's pen hue and shade, which set saturation and brightness as well.

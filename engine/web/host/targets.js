@@ -146,6 +146,8 @@ export class HostTarget {
         if (this.extensionState) clone.extensionState = Object.assign({}, this.extensionState);
         clone.setI32(TargetOffset.cloneId, nextCloneId++);
         clone.setI32(TargetOffset.isStage, 0);
+        // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
+        clone.setF64(TargetOffset.volume, 100);
 
         const varsSize = this.info.varsSize >>> 0;
         if (varsSize) {

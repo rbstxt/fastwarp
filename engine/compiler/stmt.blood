@@ -701,7 +701,7 @@ fn one_stmt(mut c: C, i: u64) {
         .PenStamp => self_only(mut c, RT_PEN_STAMP),
         .PenSize => nums(mut c, RT_PEN_SIZE, s.a),
         .PenSizeAdd => nums(mut c, RT_PEN_SIZE_CHANGE, s.a),
-        .PenColor => valued(mut c, RT_PEN_COLOR, s.a),
+        .PenColor => valued(mut c, H_PEN_COLOR_SET, s.a),
         .PenParam | .PenParamAdd => {
             c.get_(0)
             c.i32(s.a.to_i64())
@@ -1023,7 +1023,7 @@ fn glide(mut c: C, s: S) {
     numx(mut c, s.c)
     c.mem(F64ST, ey)
     c.get_(1)
-    now(mut c, 88)
+    c.call_(H_NOW)
     c.mem(F64ST, t0)
     c.get_(1)
     c.get_(0)
@@ -1044,7 +1044,7 @@ fn glide(mut c: C, s: S) {
     spin(mut c, l, false)
     place(mut c, l)
     let e = local(mut c, TD)
-    now(mut c, 88)
+    c.call_(H_NOW)
     load_slot(mut c, t0, F64LD)
     c.b(0xA1)
     c.tee_(e)

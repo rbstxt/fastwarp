@@ -202,7 +202,7 @@ pub fn write_info(mut c: C) {
         c.w("}")
     }
     c.w("],\"scripts\":[")
-    let hats: Vec<str> = ["flag", "key", "broadcast", "clone", "click", "backdrop", "greater"]
+    let hats: Vec<str> = ["flag", "key", "broadcast", "clone", "click", "backdrop", "greater", "touching"]
     for i in 0..c.scripts.len() {
         let s = c.scripts[i]
         if i > 0 { c.w(",") }
