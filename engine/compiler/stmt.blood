@@ -968,7 +968,7 @@ fn repeat(mut c: C, s: S) {
     let top = label(mut c)
     let done = label(mut c)
     place(mut c, top)
-    watch_check(mut c, top)
+    if c.warp && c.watch { watch_check(mut c, top) }
     load_slot(mut c, k, I64LD)
     c.tee_(n)
     c.i64(0)
@@ -1028,7 +1028,7 @@ fn while_(mut c: C, s: S) {
     let top = label(mut c)
     let done = label(mut c)
     place(mut c, top)
-    watch_check(mut c, top)
+    if c.warp && c.watch { watch_check(mut c, top) }
     if s.op != Sp.Forever {
         cond(mut c, s.a)
         if s.op == Sp.While { c.b(0x45) }
@@ -1112,7 +1112,7 @@ fn each(mut c: C, s: S) {
     let top = label(mut c)
     let done = label(mut c)
     place(mut c, top)
-    watch_check(mut c, top)
+    if c.warp && c.watch { watch_check(mut c, top) }
     load_slot(mut c, k, F64LD)
     c.tee_(n)
     numx(mut c, s.b)
