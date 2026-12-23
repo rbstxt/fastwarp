@@ -423,7 +423,31 @@ function clusterColumns(columns, gap = 2) {
 }
 
 function fractionsFor(clusters, wave) {
-    return clusters.map(c => Number(((c.x - wave.x) / wave.w).toFixed(4)));
+    // Waveform screenshots are clipped from the canonical waveform rect, so cluster x positions
+    // are already relative to the waveform's left edge (not page coordinates).
+    return clusters.map(c => Number((c.x / wave.w).toFixed(4)));
+}
+
+const fastCdpClients = new WeakMap();
+async function capturePngFast(page, clip) {
+    let client = fastCdpClients.get(page);
+    if (!client) {
+        client = await page.context().newCDPSession(page);
+        fastCdpClients.set(page, client);
+    }
+    try {
+        const {data} = await client.send('Page.captureScreenshot', {
+            format: 'png',
+            fromSurface: true,
+            captureBeyondViewport: false,
+            clip: {x: clip.x, y: clip.y, width: clip.width, height: clip.height, scale: 1},
+        });
+        return PNG.sync.read(Buffer.from(data, 'base64'));
+    } catch (error) {
+        fastCdpClients.delete(page);
+        await client.detach().catch(() => {});
+        return capturePngSafe(page, {clip});
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -630,8 +654,11 @@ async function runSuite(page, wave, canonical, tag, shots) {
         await writeFile(path, buf);
     };
     const captureWave = async name => {
-        const png = await capturePngSafe(page, {
-            clip: { x: canonical.x, y: canonical.y, width: canonical.w, height: canonical.h },
+        // CDP capture skips Playwright's screenshot stabilization; under SwiftShader that
+        // wait can exceed the whole 1.4s playback window and turn a playing capture into an
+        // ended one (or make the keyboard stop test press Space after playback already ended).
+        const png = await capturePngFast(page, {
+            x: canonical.x, y: canonical.y, width: canonical.w, height: canonical.h,
         });
         await saveShot(`wave-${name}`, png);
         return png;
@@ -646,8 +673,8 @@ async function runSuite(page, wave, canonical, tag, shots) {
     };
     const capturePlayButton = async name => {
         // 48px accent circle at +22 / (panel bottom + 77); 52px crop centred on it.
-        const png = await capturePngSafe(page, {
-            clip: { x: canonical.x - 4, y: canonical.y + canonical.h + 52, width: 52, height: 52 },
+        const png = await capturePngFast(page, {
+            x: canonical.x - 4, y: canonical.y + canonical.h + 52, width: 52, height: 52,
         });
         await saveShot(`play-${name}`, png);
         return png;
