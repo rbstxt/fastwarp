@@ -1375,7 +1375,6 @@ priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
     let sv: u64 = if is_str(v) { v } else { string_value_inner(v) }
     let p: u64 = str_ptr(sv)
     let len: f64 = rd32(p).to_f64()
-    if index != index { return empty_value() }
     let raw: f64 = index - 1.0
     if raw < 0.0 || raw >= len { return empty_value() }
     let i: f64 = std.f64.trunc(raw)
