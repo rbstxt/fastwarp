@@ -21,7 +21,7 @@ const read = name => readFileSync(new URL(name, ROOT), 'utf8');
 // wasm-startup.js reads location.search when it is evaluated; `?perf=1` is the
 // only thing that needs browser APIs and is off for an empty search.
 globalThis.location = {search: '', href: 'https://fastwarp.test/'};
-const {canLoadProjectEarly} = await import('../wasm-startup.js');
+const {canLoadProjectEarly, loadWasmStreaming} = await import('../wasm-startup.js');
 
 function routeFor(pathname, search = '', hash = '') {
     const route = resolveRoute({pathname, search, hash, protocol: 'https:'});
@@ -239,4 +239,334 @@ test('content-hashed root media and worker bundles are cached as immutable', () 
     assert.ok(rules.get('/*').includes('Cache-Control: no-cache'));
     assert.ok(rules.get('/images/*').includes('Cache-Control: public, max-age=86400'));
     assert.ok(rules.get('/*.wasm').includes('Content-Type: application/wasm'));
+});
+
+
+const recoveryMatch = /<script data-rustwarp-startup-recovery>([\s\S]*?)<\/script>/.exec(html);
+assert.ok(recoveryMatch, 'web/index.html must contain the startup recovery script');
+
+function runStartupRecovery() {
+    const windowListeners = new Map();
+    const documentListeners = new Map();
+    const timers = [];
+    const byId = new Map();
+    const store = new Map();
+    const inserted = [];
+    let nextTimer = 1;
+    const listen = (map, type, fn) => {
+        if (!map.has(type)) map.set(type, []);
+        map.get(type).push(fn);
+    };
+    const makeElement = tag => ({
+        tag,
+        style: {},
+        listeners: new Map(),
+        setAttribute(name, value) { this[name] = value; },
+        addEventListener(type, fn) { listen(this.listeners, type, fn); },
+        remove() { byId.delete(this.id); },
+    });
+    const splash = {
+        appendChild(element) {
+            byId.set(element.id, element);
+        },
+    };
+    byId.set('rustwarp-splash', splash);
+    const context = {
+        URL,
+        Number,
+        JSON,
+        setTimeout(fn, ms) {
+            const timer = {fn, ms, id: nextTimer++};
+            timers.push(timer);
+            return timer.id;
+        },
+        sessionStorage: {
+            getItem: key => store.has(key) ? store.get(key) : null,
+            setItem: (key, value) => store.set(key, String(value)),
+            removeItem: key => store.delete(key),
+        },
+        location: {href: 'https://fastwarp.test/editor'},
+        document: {
+            getElementById: id => byId.get(id) || null,
+            createElement: makeElement,
+            querySelectorAll: () => [],
+            head: {appendChild: element => inserted.push(element)},
+            addEventListener(type, fn) { listen(documentListeners, type, fn); },
+        },
+        addEventListener(type, fn) { listen(windowListeners, type, fn); },
+    };
+    context.window = context;
+    vm.runInNewContext(recoveryMatch[1], context, {filename: 'web/index.html startup recovery'});
+    return {
+        context,
+        timers,
+        store,
+        inserted,
+        emitWindow(type, event) {
+            for (const fn of windowListeners.get(type) || []) fn(event);
+        },
+        emitDocument(type, event) {
+            for (const fn of documentListeners.get(type) || []) fn(event);
+        },
+        runTimer(index = 0) {
+            const [timer] = timers.splice(index, 1);
+            timer?.fn();
+        },
+    };
+}
+
+test('startup recovery retries only the critical entry script with a fresh cache key', () => {
+    const harness = runStartupRecovery();
+    harness.emitWindow('error', {
+        target: {tagName: 'SCRIPT', src: 'https://fastwarp.test/external-assets.abcdef1234567890.js'},
+    });
+    harness.emitDocument('DOMContentLoaded');
+    harness.runTimer();
+    assert.equal(harness.timers.length, 0, 'non-critical bundles must not retry the page');
+    assert.equal(harness.inserted.length, 0);
+
+    harness.emitWindow('error', {
+        target: {tagName: 'SCRIPT', src: 'https://fastwarp.test/main.abcdef1234567890.js'},
+    });
+    assert.equal(harness.timers.length, 1);
+    assert.equal(harness.timers[0].ms, 2000);
+    assert.equal(harness.inserted.length, 0);
+    assert.match(
+        harness.store.get('fastwarp-startup-entry-retry') || '',
+        /main\.abcdef1234567890\.js/,
+    );
+    harness.runTimer();
+    assert.equal(harness.inserted.length, 1);
+    const retryUrl = new URL(harness.inserted[0].src);
+    assert.equal(retryUrl.pathname, '/main.abcdef1234567890.js');
+    assert.equal(retryUrl.searchParams.get('fastwarp-entry-retry'), '1');
+});
+
+test('startup recovery keeps the retry count when a cache-busted retry fails', () => {
+    const harness = runStartupRecovery();
+    harness.emitWindow('error', {
+        target: {tagName: 'SCRIPT', src: 'https://fastwarp.test/main.abcdef1234567890.js'},
+    });
+    harness.emitDocument('DOMContentLoaded');
+    harness.runTimer();
+    harness.runTimer();
+    assert.equal(harness.inserted.length, 1);
+
+    harness.emitWindow('error', {
+        target: {tagName: 'SCRIPT', src: harness.inserted[0].src},
+    });
+    assert.equal(harness.timers.length, 1);
+    assert.equal(harness.timers[0].ms, 4000);
+    assert.match(harness.store.get('fastwarp-startup-entry-retry') || '', /"count":2/);
+    harness.runTimer();
+    assert.equal(harness.inserted.length, 2);
+    assert.equal(new URL(harness.inserted[1].src).searchParams.get('fastwarp-entry-retry'), '2');
+});
+
+test('startup recovery uses DOMContentLoaded as a fallback without retrying a started app', () => {
+    const started = runStartupRecovery();
+    started.context.rustwarpShowCrash = () => {};
+    started.emitDocument('DOMContentLoaded');
+    assert.equal(started.timers.length, 1);
+    started.runTimer();
+    assert.equal(started.timers.length, 0);
+    assert.equal(started.inserted.length, 0);
+
+    const missing = runStartupRecovery();
+    missing.context.document.querySelectorAll = () => [
+        {src: 'https://fastwarp.test/main.abcdef1234567890.js'},
+    ];
+    missing.emitDocument('DOMContentLoaded');
+    assert.equal(missing.timers.length, 1);
+    assert.equal(missing.timers[0].ms, 0);
+    missing.runTimer();
+    assert.equal(missing.timers.length, 1);
+    assert.equal(missing.timers[0].ms, 2000);
+    missing.runTimer();
+    assert.equal(missing.inserted.length, 1);
+});
+
+test('asset router returns an uncached 404 for missing asset paths and delegates SPA routes', async () => {
+    const {default: worker} = await import('../../worker.js');
+    const delegated = [];
+    const env = {
+        ASSETS: {
+            async fetch(request) {
+                delegated.push(new URL(request.url).pathname);
+                return new Response('shell', {status: 200});
+            },
+        },
+    };
+    for (const path of [
+        '/main.abcdef1234567890.js',
+        '/rw_app_bg.abcdef1234567890.wasm',
+        '/static/i18n/ja.rwi18n',
+        '/blood/rt.abcdef1234567890.wasm',
+    ]) {
+        const response = await worker.fetch(new Request(`https://fastwarp.test${path}`), env);
+        assert.equal(response.status, 404, path);
+        assert.equal(response.headers.get('cache-control'), 'no-store', path);
+    }
+    assert.deepEqual(delegated, []);
+
+    for (const path of ['/', '/editor', '/60917032/editor', '/unknown-route']) {
+        const response = await worker.fetch(new Request(`https://fastwarp.test${path}`), env);
+        assert.equal(response.status, 200, path);
+    }
+    assert.deepEqual(delegated, ['/', '/editor', '/60917032/editor', '/unknown-route']);
+
+    const wrangler = readFileSync(new URL('../../wrangler.jsonc', import.meta.url), 'utf8');
+    assert.match(wrangler, /"main"\s*:\s*"worker\.js"/);
+    assert.match(wrangler, /"binding"\s*:\s*"ASSETS"/);
+});
+
+async function loadServiceWorkerHarness(fetchImpl) {
+    const listeners = new Map();
+    const stores = new Map();
+    const keyOf = key => typeof key === 'string' ? key : key.url;
+    const cacheFor = name => {
+        if (!stores.has(name)) stores.set(name, new Map());
+        const store = stores.get(name);
+        return {
+            async match(key) {
+                const entry = store.get(keyOf(key));
+                if (!entry) return null;
+                return new Response(entry.bytes, {status: 200, headers: entry.headers});
+            },
+            async put(key, response) {
+                store.set(keyOf(key), {
+                    bytes: new Uint8Array(await response.arrayBuffer()),
+                    headers: Object.fromEntries(response.headers),
+                });
+            },
+        };
+    };
+    const context = {
+        URL,
+        Request,
+        Response,
+        TextDecoder,
+        Set,
+        Promise,
+        Date,
+        Number,
+        console,
+        caches: {
+            open: async name => cacheFor(name),
+            keys: async () => [...stores.keys()],
+            delete: async name => stores.delete(name),
+        },
+        async fetch(...args) {
+            const response = await fetchImpl(...args);
+            Object.defineProperty(response, 'type', {value: 'basic'});
+            return response;
+        },
+    };
+    context.self = {
+        location: {href: 'https://fastwarp.test/', origin: 'https://fastwarp.test'},
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        skipWaiting: () => Promise.resolve(),
+        clients: {claim: () => Promise.resolve()},
+    };
+    vm.runInNewContext(read('sw.js'), context, {filename: 'web/sw.js'});
+    return {listeners, stores};
+}
+
+async function requestThroughServiceWorker(harness, url) {
+    const event = {
+        request: new Request(url),
+        respondWith(promise) { this.responsePromise = promise; },
+    };
+    harness.listeners.get('fetch')(event);
+    const response = await event.responsePromise;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return response;
+}
+
+function staticStore(harness) {
+    const name = [...harness.stores.keys()].find(key => key.startsWith('rustwarp-static-'));
+    return harness.stores.get(name) || new Map();
+}
+
+test('service worker does not cache an SPA shell returned for a hashed asset', async () => {
+    const harness = await loadServiceWorkerHarness(async () => new Response(
+        '<!doctype html><html><body>shell</body></html>',
+        {status: 200, headers: {'Content-Type': 'text/html'}},
+    ));
+    const response = await requestThroughServiceWorker(
+        harness,
+        'https://fastwarp.test/main.abcdef1234567890.js',
+    );
+    assert.match(await response.text(), /doctype html/);
+    assert.equal(staticStore(harness).size, 0, 'the fallback document must not poison the static cache');
+});
+
+test('service worker still caches a valid hashed script', async () => {
+    const harness = await loadServiceWorkerHarness(async () => new Response(
+        'console.log("valid bundle");',
+        {status: 200, headers: {'Content-Type': 'text/javascript'}},
+    ));
+    await requestThroughServiceWorker(
+        harness,
+        'https://fastwarp.test/main.abcdef1234567890.js',
+    );
+    const keys = [...staticStore(harness).keys()];
+    assert.deepEqual(keys, ['https://fastwarp.test/main.abcdef1234567890.js']);
+});
+
+test('wasm startup retries a failed stream with a fresh cache key and still passes a Response promise', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+    const originalWindow = globalThis.window;
+    const timers = [];
+    const statuses = [];
+    let nextTimer = 1;
+    globalThis.setTimeout = (fn, ms) => {
+        const timer = {fn, ms, id: nextTimer++};
+        timers.push(timer);
+        return timer.id;
+    };
+    globalThis.clearTimeout = id => {
+        const index = timers.findIndex(timer => timer.id === id);
+        if (index !== -1) timers.splice(index, 1);
+    };
+    const fetches = [];
+    globalThis.fetch = async (url, options) => {
+        fetches.push({url: String(url), options});
+        return new Response('replacement bytes', {status: 200});
+    };
+    globalThis.window = {
+        __rustwarpWasmSource: {source: Promise.resolve(new Response('bad bytes', {status: 200}))},
+        __rustwarpStartupStatus: text => statuses.push(text),
+    };
+    const inputs = [];
+    let calls = 0;
+    const init = async ({module_or_path}) => {
+        calls++;
+        inputs.push(module_or_path);
+        if (calls === 1) throw new TypeError('stream interrupted');
+    };
+    try {
+        const loading = loadWasmStreaming(init, '/rw_app_bg.abcdef1234567890.wasm', '/rw_app_bg.abcdef1234567890.wasm.gz');
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        assert.equal(calls, 1);
+        const retry = timers.find(timer => timer.ms === 2000);
+        assert.ok(retry, 'the first failure must schedule the short deployment-propagation retry');
+        retry.fn();
+        await loading;
+        assert.equal(calls, 2);
+        assert.equal(fetches.length, 1);
+        assert.match(fetches[0].url, /^https:\/\/fastwarp\.test\/rw_app_bg\.abcdef1234567890\.wasm\?/);
+        assert.match(fetches[0].url, /rustwarp-wasm-retry=1/);
+        assert.ok(inputs.every(input => input instanceof Promise));
+        assert.ok(statuses.includes('Retrying the editor download… (2/3)'));
+    } finally {
+        globalThis.fetch = originalFetch;
+        globalThis.setTimeout = originalSetTimeout;
+        globalThis.clearTimeout = originalClearTimeout;
+        if (hadWindow) globalThis.window = originalWindow;
+        else delete globalThis.window;
+    }
 });
