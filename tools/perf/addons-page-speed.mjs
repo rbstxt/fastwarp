@@ -120,17 +120,40 @@ async function openAndMeasure(page, cdp, url, cacheDisabled) {
     });
 }
 
-async function measure(browser, target) {
-    // A fresh context isolates HTTP, storage and service worker caches for the cold sample.
+async function newThrottledContext(browser) {
     const context = await browser.newContext({
         viewport: VIEWPORT, deviceScaleFactor: 1, locale: 'en-US', colorScheme: 'light',
     });
+    await context.addInitScript(installProbe);
+    return context;
+}
+
+async function measure(browser, target) {
+    const url = `${target.origin}/addons?perf=1`;
+    // Cold: a fresh context whose cache is disabled from the first request.
+    let context = await newThrottledContext(browser);
+    let cold;
     try {
-        await context.addInitScript(installProbe);
         const {page, cdp} = await openThrottledPage(context);
-        const cold = await openAndMeasure(page, cdp, `${target.origin}/addons?perf=1`, true);
-        // Let the first visit finish registering/activating its service worker, then clear
-        // only the persisted addon toggle so the warm visit starts from the default state.
+        cold = await openAndMeasure(page, cdp, url, true);
+    } finally {
+        await context.close();
+    }
+
+    // Warm: a fresh context loads the page once with caching enabled (filling the HTTP
+    // cache and the service worker cache, exactly as a returning visitor would), then
+    // the measured reload reopens it from those caches.
+    context = await newThrottledContext(browser);
+    let warm;
+    try {
+        const {page, cdp} = await openThrottledPage(context);
+        await cdp.send('Network.setCacheDisabled', {cacheDisabled: false});
+        const response = await page.goto(url, {waitUntil: 'commit', timeout: 60_000});
+        if (!response?.ok()) throw new Error(`Warm-up navigation returned HTTP ${response?.status() ?? 'no response'}`);
+        await page.waitForFunction(() => window.addonPerf?.settingsPaint !== null &&
+            Number.isFinite(window.addonPerf?.settingsPaint), undefined, {timeout});
+        // Let the first visit finish registering/activating its service worker and posting
+        // the shell/bundle warm message before the measured reload.
         await page.evaluate(async () => {
             try {
                 await Promise.race([
@@ -138,14 +161,13 @@ async function measure(browser, target) {
                     new Promise(resolve => setTimeout(resolve, 5000)),
                 ]);
             } catch {}
-            localStorage.removeItem('tw:addons');
         });
-        await page.waitForTimeout(500);
-        const warm = await openAndMeasure(page, cdp, `${target.origin}/addons?perf=1`, false);
-        return {cold, warm};
+        await page.waitForTimeout(1200);
+        warm = await openAndMeasure(page, cdp, url, false);
     } finally {
         await context.close();
     }
+    return {cold, warm};
 }
 
 function median(values) {
@@ -156,38 +178,39 @@ function median(values) {
 }
 
 const format = value => (value === null || value === undefined ? '—' : value.toFixed(1));
-const delta = (before, after) => {
+const delta = (before, after, unit = 'ms') => {
     if (before === null || after === null || before === undefined || after === undefined) return '—';
     const change = after - before;
     const percent = before === 0 ? 0 : (change / before) * 100;
-    return `${change >= 0 ? '+' : ''}${change.toFixed(1)} ms (${change >= 0 ? '+' : ''}${percent.toFixed(0)}%)`;
+    const sign = change >= 0 ? '+' : '';
+    return `${unit === 'bytes' ? `${sign}${change} bytes` : `${sign}${change.toFixed(1)} ms`} (${sign}${percent.toFixed(0)}%)`;
 };
 
 function summarize(results, browserVersion, shas) {
     const metrics = [
-        ['First contentful paint', sample => sample.fcp, format, delta],
-        ['First settings frame (egui page rasterized)', sample => sample.settingsPaint, format, delta],
-        ['Interactive: first switch applied', sample => sample.firstToggle, format, delta],
-        ['Wasm bytes on wire (cold)', sample => sample.wasm?.encodedBodySize ?? null, v => (v === null || v === undefined ? '—' : String(v)), (a, b) => (a === null || b === null ? '—' : `${b - a} bytes`)],
+        ['First contentful paint', sample => sample.fcp, format, 'ms'],
+        ['First settings frame (egui page rasterized)', sample => sample.settingsPaint, format, 'ms'],
+        ['Interactive: first switch applied', sample => sample.firstToggle, format, 'ms'],
+        ['Wasm bytes transferred (cold)', sample => sample.wasm?.encodedBodySize ?? null, v => (v === null || v === undefined ? '—' : String(v)), 'bytes'],
     ];
     const lines = [
         '## Addon Settings page speed',
         '',
         `Chromium ${browserVersion}, 1280×720 DPR 1, light, en-US. ${pairs} alternating pair(s) per metric; table shows medians.`,
         `Throttling for every sample: ${THROTTLE_LABEL}.`,
-        '`cold` = fresh browser context with CDP cache disabled; `warm` = same context reloaded with the cache enabled.',
+        '`cold` = fresh browser context with CDP cache disabled; `warm` = fresh context that loads the page once with the cache enabled, then reopens it (measured) with the cache enabled.',
         `base: \`${shas.base}\` — head: \`${shas.head}\``,
         '',
         '| Metric (ms unless noted) | base cold | head cold | Δ cold | base warm | head warm | Δ warm |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
     ];
-    for (const [label, select, fmt, diff] of metrics) {
+    for (const [label, select, fmt, unit] of metrics) {
         const value = (side, mode) => median(results[side][mode].map(select));
         const baseCold = value('base', 'cold');
         const headCold = value('head', 'cold');
         const baseWarm = value('base', 'warm');
         const headWarm = value('head', 'warm');
-        lines.push(`| ${label} | ${fmt(baseCold)} | ${fmt(headCold)} | ${diff(baseCold, headCold)} | ${fmt(baseWarm)} | ${fmt(headWarm)} | ${diff(baseWarm, headWarm)} |`);
+        lines.push(`| ${label} | ${fmt(baseCold)} | ${fmt(headCold)} | ${delta(baseCold, headCold, unit)} | ${fmt(baseWarm)} | ${fmt(headWarm)} | ${delta(baseWarm, headWarm, unit)} |`);
     }
     for (const [side, name] of [['base', 'base'], ['head', 'head']]) {
         for (const mode of ['cold', 'warm']) {

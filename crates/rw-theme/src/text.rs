@@ -30,6 +30,25 @@ pub fn set_rtl(rtl: bool) {
     RTL.store(rtl, Ordering::Relaxed);
 }
 
+/// Enable or disable skipping text runs that lie completely outside the painter clip.
+///
+/// Off by default so every other screen keeps rasterizing its text as before. The
+/// standalone addon settings page turns it on: its first pass lays out every enabled
+/// card (including those far below the fold), and only the visible ones need textures.
+pub fn set_cull_to_clip(ctx: &Context, enabled: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("rw_text_cull_to_clip"), enabled);
+    });
+}
+
+/// Whether clipped-out text runs may be skipped (see [`set_cull_to_clip`]).
+pub fn cull_to_clip(ctx: &Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(egui::Id::new("rw_text_cull_to_clip"))
+            .unwrap_or(false)
+    })
+}
+
 /// Whether the current UI text direction is right-to-left.
 pub fn is_rtl() -> bool {
     RTL.load(Ordering::Relaxed)

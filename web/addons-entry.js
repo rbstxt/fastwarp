@@ -24,7 +24,10 @@ const showError = error => {
     hideSkeleton();
     showCrashMessage(error?.stack || error?.message || String(error));
 };
-window.rustwarpShowCrash = showCrashMessage;
+window.rustwarpShowCrash = (...args) => {
+    hideSkeleton();
+    return showCrashMessage(...args);
+};
 
 async function main() {
     const stylesheet = document.createElement('style');

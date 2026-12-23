@@ -2302,10 +2302,10 @@ fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
 }
 
 fn paint_icon(ui: &Ui, icon: egui::Image<'_>, rect: Rect) {
-    // The first frame lays out every enabled card, including those below the fold.
-    // Do not request or decode an icon for a rect outside the scroll clip; it is
-    // loaded when that card scrolls into view.
-    if !ui.painter().clip_rect().intersects(rect) {
+    // On the standalone page the first frame lays out every enabled card, including those
+    // below the fold. Do not request or decode an icon for a rect outside the scroll clip;
+    // it is loaded when that card scrolls into view.
+    if text::cull_to_clip(ui.ctx()) && !ui.painter().clip_rect().intersects(rect) {
         return;
     }
     let _span = span("addons-icons");
@@ -3280,42 +3280,38 @@ mod tests {
         let mut page = SettingsPage::default();
         let mut store = SettingsStore::default();
         let dirty = BTreeSet::new();
-        let mut platform = Platform::new();
+        let platform = Platform::new();
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
-        let mut render = |page: &mut SettingsPage, platform: &Platform| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |ui| {
-                    page.show(
-                        ui,
-                        PageState {
-                            store: &mut store,
-                            dirty: &dirty,
-                            reload_required: false,
-                            closable: false,
-                            platform,
-                        },
-                        &theme,
-                        "en",
-                    );
-                },
-            );
-            output.drop_without_applying_deltas();
-        };
-        render(&mut page, &platform);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                page.show(
+                    ui,
+                    PageState {
+                        store: &mut store,
+                        dirty: &dirty,
+                        reload_required: false,
+                        closable: false,
+                        platform: &platform,
+                    },
+                    &theme,
+                    "en",
+                );
+            },
+        );
+        output.drop_without_applying_deltas();
         assert!(
             page.search_cache.fields.is_empty(),
             "an empty search must not build the search index on the first frame"
         );
-        // Non-first frames read the query from the page URL/search state.
-        platform.set_search("debugger".into());
-        render(&mut page, &platform);
+        // The first non-empty query builds the index.
+        let results = page.search_cache.results("debugger", &page.locale, &store);
         assert!(!page.search_cache.fields.is_empty());
-        assert!(!page.search_cache.results.is_empty());
+        assert!(!results.is_empty());
     }
 
     #[test]

@@ -29,6 +29,9 @@ impl AddonsPageApp {
             ));
         }
         prime_gpu_pipeline(cc);
+        // The first pass lays out every enabled card (most below the fold); skip text and
+        // icon rasterization for the clipped-out ones. Other pages keep the default.
+        rw_theme::text::set_cull_to_clip(&cc.egui_ctx, true);
         let locale = rw_i18n::detect_locale();
         rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
