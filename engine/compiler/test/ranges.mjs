@@ -28,7 +28,11 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : chain(add('total', residue), add('phase', value(stride)));
   const repeat = (times, substack) => block('control_repeat', { TIMES: value(times), SUBSTACK: [2, substack] });
-  const loop = kind === 'table'
+  const until = () => block('control_repeat_until', {
+    CONDITION: [2, block('operator_gt', { OPERAND1: expr('multiply', variable('phase'), variable('phase')), OPERAND2: value(count) })],
+    SUBSTACK: [2, body],
+  });
+  const loop = kind === 'square' ? until() : kind === 'table'
     ? repeat(count, chain(set('phase', value(start)), repeat(41, body)))
     : repeat(count, body);
   const mutation = { tagName: 'mutation', children: [], proccode: 'sample', argumentids: '[]', warp: String(warp) };
@@ -49,7 +53,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
 
 export async function checkRanges(bw, tw) {
   for (const args of [
-    ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
+    ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
     ['phase', 3, 0, 1, 9, false], ['table', 3], ['table', 1, -1], ['table', 2, 1],

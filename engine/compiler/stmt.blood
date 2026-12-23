@@ -858,7 +858,7 @@ fn repeat(mut c: C, s: S) {
         if_(mut c)
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
-        let active = counters(mut c, s.b, m, outside, r.hi)
+        let active = counters(mut c, s, m, outside, r.hi)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x03)
@@ -918,7 +918,11 @@ fn while_(mut c: C, s: S) {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
+        let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let active = counters(mut c, s, m, outside, 0)
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -938,6 +942,8 @@ fn while_(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         end(mut c)
+        c.solo = solo
+        end_counters(mut c, active)
         c.have = move top
         return
     }
