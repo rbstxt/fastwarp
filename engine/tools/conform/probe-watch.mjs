@@ -13,7 +13,7 @@ const elapsed = b => b.expr('operator_multiply', {
 });
 function build() {
     const b = new ProjectBuilder('watch_probe');
-    for (const v of ['tick', 'mark', 'done', 'spinwork', 'noop']) b.variable(v, 0);
+    for (const v of ['tick', 'mark', 'done', 'spinwork', 'noop', 'atdone']) b.variable(v, 0);
     const spinWork = b.procedure('spin_work', [], [
         // heavy-ish body without any loop: read days repeatedly? use a bounded warp loop inside? Keep simple
         b.stmt('control_repeat', {
@@ -34,6 +34,7 @@ function build() {
         b.stmt('event_broadcast', {BROADCAST_INPUT: b.broadcast('go')}),
         b.setVar('mark', days(b)),
         b.callProc(hold, []),
+        b.setVar('atdone', b.variableExpr('tick')),
         b.setVar('done', num(1))
     ], 40, 40);
     const [, bid] = b.broadcast('go');
