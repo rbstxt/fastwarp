@@ -15,8 +15,14 @@ async function capture(engine) {
   try {
     await page.evaluate(() => ref.flag());
     await page.evaluate(() => ref.step(2, { gpu: true, budget: 10000 }));
-    const shot = await page.evaluate(() => ref.shot());
-    return { shot, errors: [...errors, ...await page.evaluate(() => ref.errors ?? [])] };
+    let shot = '', local = null;
+    for (let tries = 0; tries < 20; tries++) {
+      shot = await page.evaluate(() => ref.shot());
+      local = regions(pngFromDataURL(shot));
+      if (local.middle.aInk > 50 && local.middle.bInk > 50 && local.priority.aInk > 50 && local.priority.bInk > 50) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return { shot, local, errors: [...errors, ...await page.evaluate(() => ref.errors ?? [])] };
   } finally {
     await page.close().catch(() => {});
   }
@@ -54,7 +60,7 @@ try {
   assert.deepEqual(tw.errors, []);
   assert.deepEqual(bw.errors, []);
   for (const [name, result] of [['tw', tw], ['bw', bw]]) {
-    const local = regions(pngFromDataURL(result.shot));
+    const local = result.local;
     // If the valid font is not really used, both boxes are the same fallback drawing.
     assert.ok(local.middle.aInk > 50, `${name}: valid font text is missing (${JSON.stringify(local)})`);
     assert.ok(local.middle.bInk > 50, `${name}: fallback text is missing (${JSON.stringify(local)})`);

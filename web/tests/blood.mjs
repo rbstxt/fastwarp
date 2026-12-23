@@ -87,7 +87,7 @@ try {
     page.on('pageerror', error => errors.push(error.stack ?? error.message));
     page.on('console', message => { if (/FastWarp/.test(message.text())) console.log(`[page] ${message.text()}`); });
     await page.route('https://assets.scratch.mit.edu/**', route => {
-        const url = route.request.url();
+        const url = route.request().url();
         const headers = {'access-control-allow-origin': '*'};
         if (url.includes(`${FONT_ID}.woff2`)) return route.fulfill({contentType: 'font/woff2', body: fontBytes, headers});
         if (url.includes(`${WHITE_ID}.svg`)) return route.fulfill({contentType: 'image/svg+xml', body: whiteSvg, headers});
