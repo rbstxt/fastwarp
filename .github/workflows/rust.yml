@@ -84,13 +84,28 @@ jobs:
         with:
           shared-key: clippy
           cache-workspace-crates: false
-      # Existing clippy warnings are reported by the job log but do not fail the check yet.
-      - run: >-
+      # Existing clippy warnings are counted and shown in the log, but do not fail the check yet.
+      - name: Clippy (count warnings)
+        continue-on-error: true
+        run: |
+          cargo clippy --locked --all-targets \
+            -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks \
+            -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render \
+            --message-format=json > "$RUNNER_TEMP/clippy.json" 2> "$RUNNER_TEMP/clippy.err" || true
+          jq -r 'select(.reason == "compiler-message" and .message.level == "warning") | .message.message' \
+            "$RUNNER_TEMP/clippy.json" > "$RUNNER_TEMP/clippy-warnings.txt"
+          count=$(wc -l < "$RUNNER_TEMP/clippy-warnings.txt" | tr -d ' ')
+          echo "::notice::clippy warnings: $count"
+          echo "Clippy warnings: **$count**" >> "$GITHUB_STEP_SUMMARY"
+          sort "$RUNNER_TEMP/clippy-warnings.txt" | uniq -c | sort -rn | head -60
+          cat "$RUNNER_TEMP/clippy.err"
+      - name: Clippy (-D warnings)
+        continue-on-error: true
+        run: >-
           cargo clippy --locked --all-targets
           -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks
           -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render
           -- -D warnings
-        continue-on-error: true
 
   wasm:
     name: Wasm check (wasm32-unknown-unknown)
