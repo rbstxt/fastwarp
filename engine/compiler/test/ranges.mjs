@@ -65,7 +65,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
       work = repeat(count, chain(add('phase', value(1)), call(variable('phase'))));
     }
   }
-  chain(definition, set('phase', value(start)), set('total', value(0)), work);
+  const resume = kind === 'resume' ? [block('control_wait', { DURATION: value(0) }), add('total', variable('phase'))] : [];
+  chain(definition, set('phase', value(start)), set('total', value(0)), work, ...resume);
   chain(block('event_whenflagclicked', {}, {}, { topLevel: true }), block('procedures_call', {}, {}, { mutation }));
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
   const samples = Array.from({ length: 41 }, (_, i) => (i * i - 11) / 8);
@@ -78,7 +79,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
 
 export async function checkRanges(bw, tw) {
   for (const args of [
-    ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
+    ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],

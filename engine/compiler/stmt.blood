@@ -462,6 +462,9 @@ fn one_stmt(mut c: C, i: u64) {
     let s = c.ss[i]
     if !quiet(s.op) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
+    // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
+    let region = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    if region { c.deferred = true }
     match s.op {
         .Set => {
             let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
@@ -475,7 +478,7 @@ fn one_stmt(mut c: C, i: u64) {
                 remember_bounds(mut c, s.a, r)
                 return
             }
-            let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
+            let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
             if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
                 integer(mut c, s.b)
                 c.b(0xB7)
@@ -485,7 +488,7 @@ fn one_stmt(mut c: C, i: u64) {
                 stored(mut c, s.b)
                 c.b(0xBF)
             }
-            if c.sm {
+            if c.sm && !c.deferred {
                 if !c.warp {
                     let t = local(mut c, TD)
                     c.tee_(t)
@@ -794,6 +797,10 @@ fn one_stmt(mut c: C, i: u64) {
             place(mut c, l)
         }
     }
+    if region {
+        flush(mut c)
+        c.deferred = false
+    }
 }
 
 fn branch(mut c: C, s: S) {
@@ -1012,10 +1019,10 @@ fn each(mut c: C, s: S) {
             c.b(0xA0)
         }
         c.set_(n)
-        let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
+        let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
         if narrow { c.b(0xB7) }
-        if c.sm {
+        if c.sm && !c.deferred {
             note(mut c, s.a)
             c.mem(F64ST, off)
         } else {

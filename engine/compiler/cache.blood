@@ -7,7 +7,7 @@
 /// 途中のメモリが古くても困らない。
 /// 分岐とループの決まり: 印4は、合流するすべての道でローカルが有効な変数にだけ残せる。そこで道が分かれる前に
 /// 「途中で知らないうちに変わる」変数を書き(split)、道の終わりで、残せない変数を書く(settle)。
-/// 中断しうる関数(状態機械)では、これまでどおり毎回メモリにも書く。リストの長さも毎回書く。
+/// 中断しうる関数では、中断のないwarpループの間だけ書き戻しを遅らせる。リストの長さは毎回書く。
 namespace bwc
 
 fn slot_of(mut c: C, v: u64) -> u64 {
@@ -396,7 +396,7 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
         }
         // 書くだけの変数も読み込んでおけば、ループの中では一度もメモリへ書かずに済む
         if c.vs[i].list && c.vs[i].fixed && still(c, i) { continue }
-        let held = !c.sm && !c.vs[i].list && (m[i] & 2) != 0
+        let held = (!c.sm || c.deferred) && !c.vs[i].list && (m[i] & 2) != 0
         if budget > 0 && ((m[i] & 1) != 0 || held) && (c.have[i] & 1) == 0 {
             read(mut c, i)
             c.b(0x1A)
