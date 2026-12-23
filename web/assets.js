@@ -344,6 +344,9 @@ async function updateBitmap(vm, index, bitmap, x, y, resolution, id) {
         };
         const timeout = setTimeout(() => {
             cleanup();
+            if (pendingBitmapAssets.get(costume) === previousAsset) {
+                pendingBitmapAssets.delete(costume);
+            }
             reject(new Error('The VM did not finish encoding the costume bitmap'));
         }, 10000);
         vm.on('targetsUpdate', check);

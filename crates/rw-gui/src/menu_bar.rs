@@ -2402,7 +2402,8 @@ mod tests {
                 rect.top() >= 0.0 && rect.top() < metrics::MENU_BAR_HEIGHT,
                 "File at ppp={ppp} must sit inside the 48px menu bar, got {rect:?}"
             );
-            file_top.push(rect.top());
+            // Where the label is put, not its ink: rounding glyphs to pixels differs by font.
+            file_top.push(file_y);
         }
 
         let delta = file_top[1] - file_top[0];

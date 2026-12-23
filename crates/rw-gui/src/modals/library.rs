@@ -4,7 +4,7 @@
 //! までを 1 つのフルスクリーンモーダルとして描く。
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use std::sync::Arc;
 
@@ -58,17 +58,54 @@ const FAVORITE_INSET: f32 = 8.0;
 // scratch-gui components/library-item/library-item.css:235-238 (`.favorite-icon` 32x32)
 const FAVORITE_SIZE: f32 = 32.0;
 
+/// LRU of library image URIs whose decoded textures stay cached across library opens.
+///
+/// Closing the library used to `forget_image` every one of them, so reopening the same tab
+/// re-fetched and re-decoded the whole screenful (and every row scrolled past) from scratch.
+/// Upstream keeps the browser's decoded `<img>` objects alive for the page, so a reopen is
+/// instant. The entries are capped at [`LIBRARY_URI_BUDGET`]; the oldest tile is forgotten when
+/// the cap is exceeded, which bounds GPU memory while keeping a reopened tab and its scroll-back
+/// warm.
+///
+/// Every visible and prefetched card touches its URI on every pass, so the hot path must not be a
+/// linear scan of the list. `last_used` maps a URI to a monotone touch counter: a touch is one
+/// borrowed hash lookup and a counter write. Only a URI not already cached (scrolling into tiles
+/// never seen before) walks the map to find the oldest entry to forget.
+#[derive(Default)]
+struct LibraryUriCache {
+    last_used: HashMap<String, u64>,
+    clock: u64,
+}
+
+impl LibraryUriCache {
+    /// Mark `uri` as used now and return the URIs that had to be forgotten to stay within `budget`.
+    fn touch(&mut self, uri: &str, budget: usize) -> Vec<String> {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(used) = self.last_used.get_mut(uri) {
+            *used = self.clock;
+            return Vec::new();
+        }
+        let mut evicted = Vec::new();
+        while self.last_used.len() >= budget {
+            let Some(oldest) = self
+                .last_used
+                .iter()
+                .min_by_key(|(_, used)| **used)
+                .map(|(uri, _)| uri.clone())
+            else {
+                break;
+            };
+            self.last_used.remove(&oldest);
+            evicted.push(oldest);
+        }
+        self.last_used.insert(uri.to_owned(), self.clock);
+        evicted
+    }
+}
+
 thread_local! {
-    /// Library card art and icons whose decoded textures stay cached across library opens.
-    ///
-    /// Closing the library used to `forget_image` every one of them, so reopening the same tab
-    /// re-fetched and re-decoded the whole screenful (and every row scrolled past) from scratch.
-    /// Upstream keeps the browser's decoded `<img>` objects alive for the page, so a reopen is
-    /// instant. The entries are retained in an MRU list capped at [`LIBRARY_URI_BUDGET`]; the
-    /// oldest tile is forgotten when the cap is exceeded, which bounds GPU memory while keeping a
-    /// reopened tab and its scroll-back warm. The thumbnail loader's own LRU still bounds the
-    /// textures themselves.
-    static LOADED_LIBRARY_URIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static LOADED_LIBRARY_URIS: RefCell<LibraryUriCache> =
+        RefCell::new(LibraryUriCache::default());
 }
 
 /// How many library image URIs stay decoded across library opens/closes.
@@ -79,22 +116,11 @@ thread_local! {
 const LIBRARY_URI_BUDGET: usize = 4 * 7 * 4 * 2;
 
 fn track_library_uri(ctx: &egui::Context, uri: &str) {
-    LOADED_LIBRARY_URIS.with(|set| {
-        let mut set = set.borrow_mut();
-        if let Some(index) = set.iter().position(|tracked| tracked == uri) {
-            // Move to the most-recently-used end so an actively painted tile stays warm.
-            if index + 1 != set.len() {
-                let uri = set.remove(index);
-                set.push(uri);
-            }
-            return;
-        }
-        while set.len() >= LIBRARY_URI_BUDGET {
-            let oldest = set.remove(0);
-            ctx.forget_image(&oldest);
-        }
-        set.push(uri.to_owned());
-    });
+    let evicted =
+        LOADED_LIBRARY_URIS.with(|cache| cache.borrow_mut().touch(uri, LIBRARY_URI_BUDGET));
+    for old in evicted {
+        ctx.forget_image(&old);
+    }
 }
 
 fn scratch_cdn_url(md5: &str) -> String {
@@ -895,6 +921,22 @@ fn grid(
             let time = ui.input(|i| i.time);
             let mut any_hovered = false;
             let mut hovered_sound_now: Option<usize> = None;
+            // A pass whose viewport moved since the previous one is a scroll frame. While the grid
+            // is still moving, tiles that already have a texture keep painting it instead of
+            // rasterizing every intermediate sub-pixel phase (`thumbnails::miss_action`); the
+            // settled phase is rasterized on the first pass where the viewport stops moving.
+            // The extension grid snaps its translation to device pixels (`library_scroll_translation`),
+            // so its keys do not change while scrolling and it keeps the normal path.
+            let scrolling = if kind == LibraryKind::Extension {
+                false
+            } else {
+                let viewport_id = egui::Id::new(("library-grid-viewport", kind as u8));
+                let previous_viewport = ui.data(|data| data.get_temp::<egui::Pos2>(viewport_id));
+                if previous_viewport != Some(viewport.min) {
+                    ui.data_mut(|data| data.insert_temp(viewport_id, viewport.min));
+                }
+                previous_viewport.is_some_and(|previous| previous != viewport.min)
+            };
 
             for cell in placed.visible_cells(clip.translate(-origin.to_vec2())) {
                 let rect = cell.outer.translate(origin.to_vec2());
@@ -929,6 +971,7 @@ fn grid(
                                 *favorite_copy,
                                 lib,
                                 pal,
+                                scrolling,
                                 action,
                             ) {
                                 lib.hovered = Some(*data_index);
@@ -945,6 +988,7 @@ fn grid(
                             pal,
                             time,
                             filter_changed,
+                            scrolling,
                             &mut hovered_sound_now,
                             action,
                         ) {
@@ -961,7 +1005,13 @@ fn grid(
             // stale-texture fallback in `thumbnails::load` covers the row that scrolls in before
             // its decode lands.
             // It runs after the visible cards, so their decodes are queued first.
-            prefetch_cells(ui, &placed, items, kind, clip, origin, prefetch_margin(clip));
+            // While the viewport is moving, rows ahead are not prefetched: their box geometry
+            // changes phase every frame, so any job queued now would decode an intermediate phase
+            // that is superseded before the row scrolls into view. The first settled pass
+            // prefetches them at their final geometry.
+            if !scrolling {
+                prefetch_cells(ui, &placed, items, kind, clip, origin, prefetch_margin(clip));
+            }
 
             if !any_hovered {
                 lib.hovered = None;
@@ -1279,6 +1329,7 @@ fn ordinary_item(
     pal: &Palette,
     time: f64,
     filter_changed: bool,
+    scrolling: bool,
     hovered_sound_now: &mut Option<usize>,
     action: &mut Option<Action>,
 ) -> bool {
@@ -1345,7 +1396,7 @@ fn ordinary_item(
             icon
         };
         track_library_uri(ui.ctx(), asset.uri);
-        paint_library_thumbnail(ui, image_container, asset.source(), None);
+        paint_library_thumbnail(ui, image_container, asset.source(), None, scrolling);
     } else {
         let base_url = item
             .md5ext
@@ -1360,7 +1411,9 @@ fn ordinary_item(
         };
         if !primary_url.is_empty() {
             track_library_uri(ui.ctx(), &primary_url);
-            if let Some(base) = base_url.as_deref() {
+            if let Some(base) = base_url.as_deref()
+                && base != primary_url.as_str()
+            {
                 track_library_uri(ui.ctx(), base);
             }
             let fallback_url = if is_hovered_card {
@@ -1373,6 +1426,7 @@ fn ordinary_item(
                 image_container,
                 egui::ImageSource::Uri(primary_url.as_str().into()),
                 fallback_url,
+                scrolling,
             );
             if ready && is_hovered_card {
                 lib.last_sprite_tex_url = Some(primary_url);
@@ -1385,26 +1439,24 @@ fn ordinary_item(
         pos2(content.center().x, image_container.bottom() + 4.0 + 9.0),
         vec2(content.width() * 0.8, 18.0),
     );
-    // `text-overflow: ellipsis` keeps the last retained character (`library-item.css:91-104`), so a
-    // space that fits stays in front of the `…` and pushes it one word gap to the right. The line is
-    // truncated to the whole 80% box, which leaves `text-align: center` no slack, so an elided name
-    // is inked from the name box's left edge. Measured in the TurboWarp capture: elided labels all
-    // start at tile.x + 31, the box at tile.x + 30.3 (content width 124 × 80% centered), plus the
-    // "A" left side bearing — e.g. "Anina Pop …" at x=399 for the tile at x=368.
-    let name = text::cached_gui_layout(
-        ui.ctx(),
-        &item.name,
-        TextStyle::gui(16.0),
-        Overflow::EllipsisKeepingSpace(name_rect.width()),
-    );
-    let name_pos = if name.elided {
+    // The label's layout, centred advance and per-word DOM offsets depend only on the name and
+    // the fixed card geometry, so they are computed once per name instead of on every pass.
+    let label = card_label(ui.ctx(), &item.name);
+    let name_pos = if label.elided {
+        // `text-overflow: ellipsis` keeps the last retained character (`library-item.css:91-104`),
+        // so a space that fits stays in front of the `…` and pushes it one word gap to the right.
+        // The line is truncated to the whole 80% box, which leaves `text-align: center` no slack,
+        // so an elided name is inked from the name box's left edge. Measured in the TurboWarp
+        // capture: elided labels all start at tile.x + 31, the box at tile.x + 30.3 (content width
+        // 124 × 80% centered), plus the "A" left side bearing — e.g. "Anina Pop …" at x=399 for
+        // the tile at x=368.
         pos2(
             if rtl {
-                name_rect.right() - name.size.x
+                name_rect.right() - label.layout.size.x
             } else {
                 name_rect.left()
             },
-            name_rect.center().y - name.size.y / 2.0,
+            name_rect.center().y - label.layout.size.y / 2.0,
         )
     } else {
         // CSS hangs trailing spaces at the end of a line (CSS Text 3 §4.1; Blink trims them from
@@ -1416,16 +1468,15 @@ fn ordinary_item(
         // kern left of the capture (`A Bass` is 50.37px through the canvas and 49.49px as DOM
         // text with Helvetica's (`A`, space) = -112/2048 em). Names with trailing whitespace
         // keep the canvas advance: the DOM probe would count the hung space.
-        let advance = name_centring_advance(ui.ctx(), &item.name, &name);
         pos2(
-            name_rect.center().x - advance / 2.0,
-            name_rect.center().y - name.size.y / 2.0,
+            name_rect.center().x - label.advance / 2.0,
+            name_rect.center().y - label.layout.size.y / 2.0,
         )
     };
     // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
     // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
     // glyph fringes (`max chroma 110`); the grayscale painter only reaches 30.
-    paint_card_name(ui, name_pos, &name, pal.text_primary, pal.ui_white, rtl);
+    paint_card_name(ui, name_pos, &label, pal.text_primary, pal.ui_white, rtl);
 
     // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {
@@ -1529,49 +1580,168 @@ fn ordinary_item(
     hovered
 }
 
-/// Paint a card label at the positions the reference's DOM text uses.
+/// The geometry of an ordinary `.library-item` name label.
+///
+/// The card is 160px with a 2px border and 16px (`1rem`) content padding on each side
+/// (`library-item.css:9-14,18-20`), and the name box is 80% of that content width
+/// (`library-item.css:91-104`).
+const CARD_NAME_WIDTH: f32 = ((ITEM_SIZE - 2.0 * ITEM_BORDER_WIDTH) - 2.0 * rw_theme::REM) * 0.8;
+
+/// Per-name label data for `ordinary_item`'s card title.
+///
+/// `ordinary_item` paints every visible card on every pass. The layout, the centred advance (a DOM
+/// measurement on the web) and the per-word kerning offsets only depend on the name, so deriving
+/// them once per name removes several heap allocations and cache lookups per card per frame.
+struct CardLabel {
+    layout: Arc<text::TextLayout>,
+    elided: bool,
+    /// `text-align: center` advance for a non-elided label.
+    advance: f32,
+    /// Each space-separated word with its Blink caret offset, when DOM word positioning applies.
+    word_runs: Option<Vec<(f32, Arc<text::TextLayout>)>>,
+}
+
+/// `(pixels_per_point bits, rtl, i18n revision)`: everything besides the name that the label
+/// geometry depends on.
+type CardLabelKey = (u32, bool, usize);
+
+thread_local! {
+    /// Names come from the library catalogue, so the set is bounded by the catalogue size. The
+    /// clear only guards against synthetic names growing it without bound.
+    static CARD_LABELS: RefCell<HashMap<String, Vec<(CardLabelKey, Arc<CardLabel>)>>> =
+        RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+thread_local! {
+    static CARD_LABEL_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// テスト用: `CardLabel` を組み立てた回数を返し、0 に戻す。
+#[cfg(test)]
+fn take_card_label_builds() -> u64 {
+    CARD_LABEL_BUILDS.with(|builds| builds.replace(0))
+}
+
+fn card_label(ctx: &egui::Context, name: &str) -> Arc<CardLabel> {
+    let key: CardLabelKey = (
+        ctx.pixels_per_point().to_bits(),
+        rw_i18n::is_rtl(),
+        rw_i18n::revision(),
+    );
+    let cached = CARD_LABELS.with(|cache| {
+        cache.borrow().get(name).and_then(|versions| {
+            versions
+                .iter()
+                .find(|(version, _)| *version == key)
+                .map(|(_, label)| Arc::clone(label))
+        })
+    });
+    if let Some(label) = cached {
+        return label;
+    }
+    #[cfg(test)]
+    CARD_LABEL_BUILDS.with(|builds| builds.set(builds.get() + 1));
+    let layout = text::cached_gui_layout(
+        ctx,
+        name,
+        TextStyle::gui(16.0),
+        Overflow::EllipsisKeepingSpace(CARD_NAME_WIDTH),
+    );
+    let advance = if layout.elided {
+        0.0
+    } else {
+        name_centring_advance(ctx, name, &layout)
+    };
+    let word_runs = if key.1 {
+        None
+    } else {
+        card_word_runs(ctx, &layout)
+    };
+    let label = Arc::new(CardLabel {
+        elided: layout.elided,
+        layout,
+        advance,
+        word_runs,
+    });
+    CARD_LABELS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache
+            .entry(name.to_owned())
+            .or_default()
+            .push((key, Arc::clone(&label)));
+    });
+    label
+}
+
+/// Per-word layouts at Blink's caret offsets for a multi-word label.
 ///
 /// Chromium's canvas text shapes a run word by word and drops the `kern` pairs that straddle a
 /// space, while `.library-item-name` (library-item.css:91-104) is DOM text and keeps them: with
 /// Helvetica's (`A`, space) = -112/2048 em, every `A …` name in the `library-sound` capture is
 /// 0.88px narrower than the same string painted through `fillText`. [`text::word_offsets`] reads
 /// Blink's caret positions for the run, so each word lands where the reference puts it while the
-/// canvas keeps the advances inside a word (which already match). Falls back to painting the
-/// whole run when the label is a single word or the document cannot be measured.
+/// canvas keeps the advances inside a word (which already match). `None` means "paint the whole
+/// run": a single-word label, an RTL locale or a platform without DOM measurement.
+fn card_word_runs(
+    ctx: &egui::Context,
+    layout: &text::TextLayout,
+) -> Option<Vec<(f32, Arc<text::TextLayout>)>> {
+    let line = layout.lines.first()?;
+    let offsets = text::word_offsets(&line.text, layout.style)?;
+    let words: Vec<&str> = line
+        .text
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if offsets.len() < 2 || words.len() != offsets.len() {
+        return None;
+    }
+    Some(
+        words
+            .into_iter()
+            .zip(offsets)
+            .map(|(word, offset)| {
+                (
+                    offset,
+                    text::cached_gui_layout(ctx, word, layout.style, Overflow::Visible),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Paint a card label at the positions the reference's DOM text uses.
+///
+/// The per-word caret offsets and layouts come from [`CardLabel::word_runs`], so a multi-word name
+/// paints word by word at Blink's DOM positions (see [`card_word_runs`]) without re-measuring the
+/// DOM or allocating on every frame; everything else paints the whole cached run.
 fn paint_card_name(
     ui: &Ui,
     position: egui::Pos2,
-    layout: &text::TextLayout,
+    label: &CardLabel,
     color: Color32,
     background: Color32,
     rtl: bool,
 ) {
-    if !rtl
-        && let Some(line) = layout.lines.first()
-        && let Some(offsets) = text::word_offsets(&line.text, layout.style)
-    {
-        let words: Vec<&str> = line
-            .text
-            .split(' ')
-            .filter(|word| !word.is_empty())
-            .collect();
-        if offsets.len() >= 2 && words.len() == offsets.len() {
-            for (word, offset) in words.into_iter().zip(offsets) {
-                let word_layout =
-                    text::cached_gui_layout(ui.ctx(), word, layout.style, Overflow::Visible);
-                paint_text_on_card(
-                    ui,
-                    egui::pos2(position.x + offset, position.y),
-                    &word_layout,
-                    color,
-                    background,
-                );
-            }
-            return;
+    if !rtl && let Some(runs) = &label.word_runs {
+        for (offset, word_layout) in runs {
+            paint_text_on_card(
+                ui,
+                egui::pos2(position.x + *offset, position.y),
+                word_layout,
+                color,
+                background,
+            );
         }
+        return;
     }
-    paint_text_on_card(ui, position, layout, color, background);
+    paint_text_on_card(ui, position, &label.layout, color, background);
 }
+
 
 /// Paint a label that sits on an opaque `$ui-white` library card through Blink's LCD rasterizer.
 ///
@@ -1702,17 +1872,23 @@ fn paint_library_thumbnail(
     rect: Rect,
     source: egui::ImageSource<'_>,
     fallback_url: Option<&str>,
+    scrolling: bool,
 ) -> bool {
     let baseline = featured_inline_metrics(ui).baseline.round();
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        thumbnails::load_boxed(ui.ctx(), source, rect, baseline)
+        thumbnails::load_boxed(ui.ctx(), source, rect, baseline, scrolling)
     {
         paint_sized_texture(ui, rect, texture, baseline);
         return true;
     }
     if let Some(fallback) = fallback_url
-        && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect, baseline)
+        && let Ok(egui::load::TexturePoll::Ready { texture }) = thumbnails::load_boxed(
+            ui.ctx(),
+            egui::ImageSource::Uri(fallback.into()),
+            rect,
+            baseline,
+            scrolling,
+        )
     {
         paint_sized_texture(ui, rect, texture, baseline);
     }
@@ -1807,7 +1983,7 @@ fn prefetch_one(
     if item.featured {
         let _ = thumbnails::load(ctx, source, rect);
     } else {
-        let _ = thumbnails::load_boxed(ctx, source, rect, baseline);
+        let _ = thumbnails::load_boxed(ctx, source, rect, baseline, false);
     }
 }
 
@@ -1983,6 +2159,7 @@ fn featured_item(
     favorite_copy: bool,
     lib: &mut LibraryUiState,
     pal: &Palette,
+    scrolling: bool,
     action: &mut Option<Action>,
 ) -> bool {
     let inner = Rect::from_min_size(
@@ -2030,7 +2207,7 @@ fn featured_item(
         if let Some(uri) = source.uri() {
             track_library_uri(ui.ctx(), uri);
         }
-        match thumbnails::load(ui.ctx(), source, image_rect) {
+        match thumbnails::load_with_scroll(ui.ctx(), source, image_rect, scrolling) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 ui.painter().add(
                     egui::epaint::RectShape::filled(image_rect, image_radius, Color32::WHITE)
@@ -2041,7 +2218,8 @@ fn featured_item(
             Err(_) if item.raw_icon.is_none() => {
                 let fallback = data::sprite_icon();
                 track_library_uri(ui.ctx(), fallback.uri);
-                painted_image = paint_library_thumbnail(ui, image_rect, fallback.source(), None);
+                painted_image =
+                    paint_library_thumbnail(ui, image_rect, fallback.source(), None, scrolling);
             }
             _ => {}
         }
@@ -3004,5 +3182,81 @@ mod tests {
                 "tag on row {row} at x={x} w={w} overflowed 760px"
             );
         }
+    }
+
+    /// Every visible and prefetched card touches its library URI on every pass. Touching a cached
+    /// URI must not evict anything, and a new URI evicts the least recently *touched* one (the
+    /// old Vec-based MRU order). The cache is a hash map keyed by touch counter, so a touch does
+    /// not scan or shift the other entries.
+    #[test]
+    fn perf_library_uri_cache_evicts_least_recently_used_without_scanning_per_touch() {
+        let mut cache = LibraryUriCache::default();
+        assert!(cache.touch("a", 2).is_empty());
+        assert!(cache.touch("b", 2).is_empty());
+        // Touching "a" again makes "b" the oldest.
+        assert!(cache.touch("a", 2).is_empty());
+        assert_eq!(cache.touch("c", 2), vec!["b".to_owned()]);
+        assert!(cache.last_used.contains_key("a"));
+        assert!(cache.last_used.contains_key("c"));
+        assert!(!cache.last_used.contains_key("b"));
+        // Repeated touches of cached URIs never evict or grow the cache.
+        for _ in 0..100 {
+            assert!(cache.touch("a", 2).is_empty());
+            assert!(cache.touch("c", 2).is_empty());
+        }
+        assert_eq!(cache.last_used.len(), 2);
+        // A zero budget never loops forever.
+        let mut empty = LibraryUriCache::default();
+        assert!(empty.touch("x", 0).is_empty());
+    }
+
+    /// `ordinary_item` is called for every visible card on every frame. The label layout, the
+    /// centred advance and the DOM word offsets depend only on the name, so they must be built
+    /// once per name and reused on the following frames instead of being re-measured per card.
+    #[test]
+    fn perf_card_labels_are_measured_once_and_reused_across_frames() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        CARD_LABELS.with(|cache| cache.borrow_mut().clear());
+        ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let _ = take_card_label_builds();
+            let first = card_label(ctx, "Anina Pop");
+            let first_ptr = Arc::as_ptr(&first);
+            let layout_ptr = Arc::as_ptr(&first.layout);
+            for _ in 0..30 {
+                let again = card_label(ctx, "Anina Pop");
+                assert_eq!(Arc::as_ptr(&again), first_ptr);
+            }
+            assert_eq!(
+                take_card_label_builds(),
+                1,
+                "an unchanged name must be measured once, not once per frame"
+            );
+            let other = card_label(ctx, "Abby");
+            assert_ne!(Arc::as_ptr(&other), first_ptr);
+            assert_eq!(
+                take_card_label_builds(),
+                1,
+                "a new name builds exactly one label"
+            );
+            let back = card_label(ctx, "Anina Pop");
+            assert_eq!(Arc::as_ptr(&back), first_ptr);
+            assert_eq!(Arc::as_ptr(&back.layout), layout_ptr);
+            assert_eq!(
+                take_card_label_builds(),
+                0,
+                "cached names are never rebuilt"
+            );
+
+            // Long names are elided at the fixed 99.2px card name width and get no centring advance.
+            let long = card_label(ctx, "A Costume Name That Is Far Too Long For One Card Label");
+            assert!(long.elided, "long labels must be ellipsized");
+            assert_eq!(long.advance, 0.0);
+            assert!(long.layout.size.x <= CARD_NAME_WIDTH + 0.01);
+            assert!((CARD_NAME_WIDTH - 99.2).abs() < 0.001);
+        })
+        .drop_without_applying_deltas();
     }
 }

@@ -3,6 +3,21 @@ import {ProjectRejected} from './project-guard.js';
 
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
+/**
+ * How much of the workspace frame cache a VM Blockly event invalidates.
+ * Returns `null` when blocks of every target may change (variable events, flyout/monitor
+ * listeners, cross-sprite drops) and `'editing'` for ordinary edits to the editing target.
+ */
+export function blockEventInvalidationScope(event, listener = event?.listener ?? 'workspace') {
+    const type = event?.type;
+    if (listener !== 'workspace' ||
+        type === 'var_create' || type === 'var_rename' || type === 'var_delete' ||
+        (type === 'endDrag' && event?.isOutside)) {
+        return null;
+    }
+    return 'editing';
+}
+
 function costumeInfo(costume) {
     return {
         name: costume.name,
@@ -136,8 +151,20 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         else reportError(new ProjectRejected(message), 'workspaceUpdate');
     };
     let cachedBlocksJson = null;
+    let blocksJsonGeneration = 0;
+    let lastSentBlocksJsonGeneration = -1;
+    let toolboxGeneration = 0;
+    let toolboxXmlKey = null;
+    let toolboxXml = '';
     const encodedWorkspaceCache = new Map();
     const extensionMenuFns = new Map();
+    const invalidateBlocksJsonCache = () => {
+        cachedBlocksJson = null;
+        blocksJsonGeneration++;
+        toolboxGeneration++;
+        toolboxXmlKey = null;
+        toolboxXml = '';
+    };
     const evaluateExtensionMenu = (opcode, fieldName) => {
         const fn = extensionMenuFns.get(`${opcode}\0${fieldName}`);
         if (typeof fn !== 'function') return null;
@@ -164,41 +191,176 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
         return cachedBlocksJson;
     };
+    const toolboxXmlFor = target => {
+        const kind = target ? (target.isStage ? 'stage' : 'sprite') : 'all';
+        const key = `${kind}:${toolboxGeneration}`;
+        if (toolboxXmlKey === key) return toolboxXml;
+        toolboxXml = runtime.getBlocksXML(target).map(category => category.xml).join('');
+        toolboxXmlKey = key;
+        return toolboxXml;
+    };
     const updateToolbox = (target = vm.editingTarget) => {
         if (!canEmit()) return;
+        // A load calls emitWorkspaceUpdate() during deserialization and then updateToolbox()
+        // again after PROJECT_LOADED; only the post-load call is needed by the editor.
+        if (typeof mode?.isLoading === 'function' && mode.isLoading()) return;
+        const generation = blocksJsonGeneration;
+        const sendBlocksJson = generation !== lastSentBlocksJsonGeneration;
+        if (sendBlocksJson) lastSentBlocksJsonGeneration = generation;
         emit('toolboxUpdate', {
             target: target?.id ?? null,
-            xml: runtime.getBlocksXML(target).map(category => category.xml).join(''),
-            blocks_json: getBlocksJson(),
+            xml: toolboxXmlFor(target),
+            // Unchanged definitions are omitted so the bridge does not re-serialize and
+            // re-parse the whole block grammar on every sprite switch. PROJECT_LOADED
+            // lowers lastSentBlocksJsonGeneration so the next update sends the full table.
+            blocks_json: sendBlocksJson ? getBlocksJson() : '',
         });
     };
 
-    let lastTargetsSignature = null;
+    let lastStructure = null;
+    let lastDynamic = null;
     let lastTargetsEmitAt = 0;
     let pendingTargetsPayload = null;
     let targetsFlushTimer = null;
 
-    const structuralSignature = (targetList, editingTarget) => {
-        let sig = `${editingTarget ?? ''}|${targetList.length}`;
-        for (let i = 0; i < targetList.length; i++) {
-            const t = targetList[i];
-            const c = t.costumes;
-            const s = t.sounds;
-            sig += `|${t.id}:${t.name}:${c.length}:${s.length}:`;
-            for (let j = 0; j < c.length; j++) {
-                sig += `${c[j].assetId ?? ''},${c[j].name};`;
+    const isOriginalTarget = target =>
+        !Object.prototype.hasOwnProperty.call(target, 'isOriginal') || target.isOriginal;
+    const targetName = target =>
+        typeof target.getName === 'function' ? target.getName() : target.name;
+    const targetCostumes = target =>
+        typeof target.getCostumes === 'function' ? target.getCostumes() : target.costumes;
+    const targetSounds = target =>
+        typeof target.getSounds === 'function' ? target.getSounds() : target.sounds;
+
+    // Compare against snapshots of the live targets instead of forcing scratch-vm's lazy
+    // `targetList` getter (which calls `toJSON()` for every target) on every targetsUpdate.
+    const structureMatches = (snapshot, editingTarget) => {
+        if (!snapshot || snapshot.editing !== editingTarget) return false;
+        const targets = runtime.targets;
+        let index = 0;
+        for (let i = 0; i < targets.length; i++) {
+            const t = targets[i];
+            if (!isOriginalTarget(t)) continue;
+            const saved = snapshot.targets[index++];
+            if (!saved || saved.id !== t.id || saved.name !== targetName(t)) return false;
+            const costumes = targetCostumes(t);
+            if (saved.costumes.length !== costumes.length) return false;
+            for (let j = 0; j < costumes.length; j++) {
+                const c = costumes[j];
+                const sc = saved.costumes[j];
+                if (sc.assetId !== (c.assetId ?? '') || sc.name !== c.name) return false;
             }
-            for (let j = 0; j < s.length; j++) {
-                sig += `${s[j].soundId ?? ''},${s[j].assetId ?? ''},${s[j].name};`;
-            }
-            if (t.variables) {
-                for (const id in t.variables) {
-                    const v = t.variables[id];
-                    sig += `${id}:${v.name}:${v.type ?? ''}:${v.isCloud ? 1 : 0};`;
+            const sounds = targetSounds(t);
+            if (saved.sounds.length !== sounds.length) return false;
+            for (let j = 0; j < sounds.length; j++) {
+                const s = sounds[j];
+                const ss = saved.sounds[j];
+                if (ss.soundId !== (s.soundId ?? '') ||
+                    ss.assetId !== (s.assetId ?? '') ||
+                    ss.name !== s.name) {
+                    return false;
                 }
             }
+            const variables = t.variables;
+            if ((saved.variables === null) !== !variables) return false;
+            if (variables) {
+                let count = 0;
+                for (const id in variables) {
+                    if (!Object.prototype.hasOwnProperty.call(variables, id)) continue;
+                    count++;
+                    const v = variables[id];
+                    const sv = saved.variables.get(id);
+                    if (!sv ||
+                        sv.name !== v.name ||
+                        sv.type !== (v.type ?? '') ||
+                        sv.isCloud !== Boolean(v.isCloud)) {
+                        return false;
+                    }
+                }
+                if (count !== saved.variables.size) return false;
+            }
         }
-        return sig;
+        return index === snapshot.targets.length;
+    };
+
+    const takeStructureSnapshot = editingTarget => {
+        const targets = runtime.targets;
+        const saved = [];
+        for (let i = 0; i < targets.length; i++) {
+            const t = targets[i];
+            if (!isOriginalTarget(t)) continue;
+            const costumes = targetCostumes(t);
+            const savedCostumes = new Array(costumes.length);
+            for (let j = 0; j < costumes.length; j++) {
+                const c = costumes[j];
+                savedCostumes[j] = {assetId: c.assetId ?? '', name: c.name};
+            }
+            const sounds = targetSounds(t);
+            const savedSounds = new Array(sounds.length);
+            for (let j = 0; j < sounds.length; j++) {
+                const s = sounds[j];
+                savedSounds[j] = {
+                    soundId: s.soundId ?? '',
+                    assetId: s.assetId ?? '',
+                    name: s.name,
+                };
+            }
+            let savedVariables = null;
+            if (t.variables) {
+                savedVariables = new Map();
+                for (const id in t.variables) {
+                    if (!Object.prototype.hasOwnProperty.call(t.variables, id)) continue;
+                    const v = t.variables[id];
+                    savedVariables.set(id, {
+                        name: v.name,
+                        type: v.type ?? '',
+                        isCloud: Boolean(v.isCloud),
+                    });
+                }
+            }
+            saved.push({
+                id: t.id,
+                name: targetName(t),
+                costumes: savedCostumes,
+                sounds: savedSounds,
+                variables: savedVariables,
+            });
+        }
+        return {editing: editingTarget, targets: saved};
+    };
+
+    const dynamicMatches = (snapshot, editingTarget) => {
+        if (!snapshot || snapshot.editing !== editingTarget) return false;
+        const targets = runtime.targets;
+        let index = 0;
+        for (let i = 0; i < targets.length; i++) {
+            const t = targets[i];
+            if (!isOriginalTarget(t)) continue;
+            const saved = snapshot.targets[index++];
+            if (!saved || saved.id !== t.id || saved.currentCostume !== t.currentCostume) return false;
+            if (t.id === editingTarget &&
+                (saved.size !== Math.round(t.size || 100) ||
+                    saved.visible !== Boolean(t.visible))) {
+                return false;
+            }
+        }
+        return index === snapshot.targets.length;
+    };
+
+    const takeDynamicSnapshot = editingTarget => {
+        const targets = runtime.targets;
+        const saved = [];
+        for (let i = 0; i < targets.length; i++) {
+            const t = targets[i];
+            if (!isOriginalTarget(t)) continue;
+            saved.push({
+                id: t.id,
+                currentCostume: t.currentCostume,
+                size: t.id === editingTarget ? Math.round(t.size || 100) : 0,
+                visible: t.id === editingTarget ? Boolean(t.visible) : false,
+            });
+        }
+        return {editing: editingTarget, targets: saved};
     };
 
     // scratch-vm engine/runtime.js:2596-2598 coalesces sprite changes per VM step.
@@ -221,11 +383,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             targetsFlushTimer = null;
         }
         if (!pendingTargetsPayload) return;
-        const {targetList, editingTarget, generation} = pendingTargetsPayload;
+        const {targetEvent, editingTarget, generation} = pendingTargetsPayload;
         pendingTargetsPayload = null;
         if (!canEmit() || generation !== mode?.vmGeneration?.()) return;
         lastTargetsEmitAt = performance.now();
-        const targets = targetList.map(targetInfo);
+        // Resolve scratch-vm's lazy targetList getter only now, when the snapshot is sent.
+        const targets = targetEvent.targetList.map(targetInfo);
         // A deferred metadata snapshot can predate an already delivered position.
         const position = editingPosition();
         if (position && position.target === editingTarget) {
@@ -239,23 +402,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         emit('targetsUpdate', {targets, editing_target: editingTarget});
     };
 
-    const dynamicSignature = (targetList, editingTarget) => {
-        let sig = `${editingTarget ?? ''}`;
-        for (let i = 0; i < targetList.length; i++) {
-            const t = targetList[i];
-            if (t.id === editingTarget) {
-                sig += `|E:${Math.round(t.size || 100)},${t.visible ? 1 : 0},${t.currentCostume}`;
-            } else {
-                sig += `|${t.currentCostume}`;
-            }
-        }
-        return sig;
-    };
-
-    let lastDynamicSignature = null;
-
-    vm.on('targetsUpdate', ({targetList, editingTarget}) => {
+    vm.on('targetsUpdate', targetEvent => {
         if (!canEmit()) return;
+        const editingTarget = targetEvent.editingTarget;
         const position = editingPosition();
         const generation = mode?.vmGeneration?.();
         if (position && (generation !== lastPositionGeneration || !lastPosition ||
@@ -266,19 +415,17 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         lastPosition = position;
         lastPositionGeneration = generation;
 
-        const sig = structuralSignature(targetList, editingTarget);
-        const dyn = dynamicSignature(targetList, editingTarget);
-        const running = runtime.threads.length > 0 || Boolean(vm.blood?.running);
-        const now = performance.now();
-        const structuralChange = sig !== lastTargetsSignature;
-        const dynamicChange = dyn !== lastDynamicSignature;
-        lastTargetsSignature = sig;
+        const structuralChange = !structureMatches(lastStructure, editingTarget);
+        const dynamicChange = !structuralChange && !dynamicMatches(lastDynamic, editingTarget);
         if (!structuralChange && !dynamicChange) {
             return;
         }
-        lastDynamicSignature = dyn;
+        if (structuralChange) lastStructure = takeStructureSnapshot(editingTarget);
+        lastDynamic = takeDynamicSnapshot(editingTarget);
+        const running = runtime.threads.length > 0 || Boolean(vm.blood?.running);
+        const now = performance.now();
         const minInterval = running ? 250 : 0;
-        pendingTargetsPayload = {targetList, editingTarget, generation};
+        pendingTargetsPayload = {targetEvent, editingTarget, generation};
         if (!running || structuralChange || now - lastTargetsEmitAt >= minInterval) {
             flushPendingTargets();
         } else {
@@ -432,9 +579,13 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     }
 
     vm.on('PROJECT_CHANGED', () => {
-        // In-project edits emit this too. Drop the cached frame only. Leave the latch so a
+        // During a Blockly edit `dispatchBlock` has already invalidated only the target whose
+        // workspace can change. Any other source (asset rename touching blocks of several
+        // targets, VM internals) drops every cached frame conservatively. Leave the latch so a
         // rejected graph is not re-checked on every change.
-        encodedWorkspaceCache.clear();
+        if (!(typeof mode?.isBlockDispatch === 'function' && mode.isBlockDispatch())) {
+            encodedWorkspaceCache.clear();
+        }
         emit('projectChanged');
     });
     let lastAssetProgressAt = 0;
@@ -480,11 +631,15 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     };
 
     runtime.on('RUNTIME_DISPOSED', () => {
-        cachedBlocksJson = null;
+        invalidateBlocksJsonCache();
+        lastSentBlocksJsonGeneration = -1;
         workspaceRejected = false;
         encodedWorkspaceCache.clear();
         extensionMenuFns.clear();
-        lastTargetsSignature = null;
+        lastStructure = null;
+        lastDynamic = null;
+        lastMonitorVisibility = null;
+        lastVisibleMonitorsKey = null;
         pendingTargetsPayload = null;
         if (targetsFlushTimer !== null) {
             clearTimeout(targetsFlushTimer);
@@ -522,7 +677,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     vm.renderer.on('UseHighQualityRenderChanged', enabled => emit('highQualityPenChanged', {enabled}));
 
     const updateExtension = type => category => {
-        cachedBlocksJson = null;
+        invalidateBlocksJsonCache();
         encodedWorkspaceCache.clear();
         const prepared = prepareCategoryForTransport(category, extensionMenuFns);
         emit(type, {id: category.id, category_json: JSON.stringify(prepared)});
@@ -531,36 +686,63 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     vm.on('EXTENSION_ADDED', updateExtension('extensionAdded'));
     vm.on('BLOCKSINFO_UPDATE', updateExtension('blocksInfoUpdate'));
     runtime.on('TOOLBOX_EXTENSIONS_NEED_UPDATE', () => {
-        cachedBlocksJson = null;
+        invalidateBlocksJsonCache();
         encodedWorkspaceCache.clear();
         updateToolbox();
     });
     let lastVisibleMonitorsKey = null;
+    let lastMonitorVisibility = null;
     runtime.on('PROJECT_LOADED', () => {
-        cachedBlocksJson = null;
+        invalidateBlocksJsonCache();
+        lastSentBlocksJsonGeneration = -1;
         // Same load that `installTargets` may just have rejected. Drop the cached
         // frame only. Clearing the latch here would raise the dialog again.
         encodedWorkspaceCache.clear();
-        lastTargetsSignature = null;
+        lastStructure = null;
+        lastDynamic = null;
+        lastMonitorVisibility = null;
         lastVisibleMonitorsKey = null;
         flushPendingTargets();
         emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(runtime.hasCloudData?.())});
     });
     vm.on('MONITORS_UPDATE', monitorMap => {
         if (!canEmit()) return;
-        const monitors = monitorMap.values().map(monitor => ({...monitor}));
+        const monitors = monitorMap.values();
         stage.updateMonitors(monitors);
-        // Keep runtime.monitorBlocks in sync when monitors are hidden/shown from the Stage.
-        for (let i = 0; i < monitors.length; i++) {
-            const monitor = monitors[i];
-            const block = runtime.monitorBlocks?.getBlock?.(monitor.id);
-            if (block) {
-                block.isMonitored = Boolean(monitor.visible);
+        // Monitor visibility almost never changes; only sync blocks and emit when it does.
+        const previous = lastMonitorVisibility;
+        let visibilityChanged = previous === null || previous.size !== monitors.length;
+        if (!visibilityChanged) {
+            for (let i = 0; i < monitors.length; i++) {
+                const monitor = monitors[i];
+                const was = previous.get(monitor.id);
+                if (was === undefined || was !== Boolean(monitor.visible)) {
+                    visibilityChanged = true;
+                    break;
+                }
             }
         }
+        if (!visibilityChanged) return;
+        const next = new Map();
+        for (let i = 0; i < monitors.length; i++) {
+            const monitor = monitors[i];
+            const visible = Boolean(monitor.visible);
+            next.set(monitor.id, visible);
+            // Keep runtime.monitorBlocks in sync when monitors are hidden/shown from the Stage.
+            const block = runtime.monitorBlocks?.getBlock?.(monitor.id);
+            if (block) {
+                block.isMonitored = visible;
+            }
+        }
+        lastMonitorVisibility = next;
         // Rust (rw-blocks) only reads `id` and `visible` for flyout checkboxes; avoid
         // flooding JSON every VM tick when only monitor values change.
-        const visibleKey = monitors.filter(m => m.visible).map(m => m.id).sort().join('\0');
+        const visibleIds = [];
+        for (let i = 0; i < monitors.length; i++) {
+            if (monitors[i].visible) visibleIds.push(monitors[i].id);
+        }
+        visibleIds.sort();
+        const visibleKey = visibleIds.join('\0');
         if (visibleKey !== lastVisibleMonitorsKey) {
             lastVisibleMonitorsKey = visibleKey;
             const minimal = monitors.map(m => ({id: m.id, visible: Boolean(m.visible)}));
@@ -626,11 +808,14 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
 
     return {
         updateToolbox,
-        invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
+        invalidateWorkspaceCache: targetId => {
+            if (targetId == null) encodedWorkspaceCache.clear();
+            else encodedWorkspaceCache.delete(targetId);
+        },
         beginProjectLoad,
         respondUnknownPlatform,
         closePlatformPrompts,
-        invalidateBlocksJson: () => { cachedBlocksJson = null; },
+        invalidateBlocksJson: invalidateBlocksJsonCache,
         evaluateExtensionMenu,
     };
 }
