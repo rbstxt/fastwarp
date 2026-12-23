@@ -5,6 +5,7 @@ import {findCover} from './cover.js';
 import {fontsFor} from './fonts.js';
 import {imageHeader} from './image-size.js';
 import {createTexture, uploadTexture} from './gl.js';
+import {fastViewBox} from './svg/fast-viewbox.js';
 
 const INDEX_OFFSET = 8;
 const PAD = 2;
@@ -181,6 +182,9 @@ export class CostumeStore {
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
         this.lazy = false;
+        // When the project reads pictures, every costume is opened before its start; parsing the
+        // drawings while they are added overlaps that work with the rest of the compile.
+        this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
         // Counts the changes to what a costume's outline is read from.
@@ -323,10 +327,19 @@ export class CostumeStore {
 
     async _addSvg (bytes, cx, cy) {
         const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+        // Most costumes have a complete viewBox on their root <svg>, which already fixes their
+        // size, offset and centre. Those are parsed, normalized, serialized and encoded when the
+        // costume is first opened (drawn, or opened by the idle loader) instead of for every
+        // costume of the project during the compile.
+        const fast = this.eagerSvg ? null : fastViewBox(text);
+        if (fast) return this._svgCostume(text, cx, cy, fast, true);
         const svgTag = loadSvgString(text, false);
         const plain = serializeSvgToString(svgTag);
         const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
-        const {x, y, width, height} = svgTag.viewBox.baseVal;
+        return this._svgCostume(svgText, cx, cy, svgTag.viewBox.baseVal, false);
+    }
+
+    _svgCostume (svgText, cx, cy, {x, y, width, height}, deferred) {
         const maxDimension = Math.ceil(Math.max(width, height));
         let maxTextureScale = 1;
         for (let testScale = 2; maxDimension * testScale <= this.maxTextureDimension; testScale *= 2) {
@@ -343,7 +356,7 @@ export class CostumeStore {
             pixelWidth: width,
             pixelHeight: height,
             source: new Image(),
-            photo: svgText.includes('<image'),
+            photo: deferred ? false : svgText.includes('<image'),
             imageLoaded: false,
             variants: new Map(),
             silhouette: null,
@@ -351,11 +364,27 @@ export class CostumeStore {
             largestMIPScale: 0,
             maxTextureScale,
             // Not waited for: the size is already known.
-            open: () => new Promise((resolve, reject) => {
-                costume.source.onload = resolve;
-                costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
-                costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(svgText)}`;
-            })
+            open: async () => {
+                let text = svgText;
+                if (deferred) {
+                    let svgTag;
+                    try {
+                        svgTag = loadSvgString(svgText, false);
+                    } catch (error) {
+                        // Broken after its first tag: show the same picture as for a missing file.
+                        console.warn(`costume ${costume.id}: ${error.message}`);
+                        svgTag = loadSvgString(new TextDecoder().decode(MISSING), false);
+                    }
+                    const plain = serializeSvgToString(svgTag);
+                    text = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
+                    costume.photo = text.includes('<image');
+                }
+                await new Promise((resolve, reject) => {
+                    costume.source.onload = resolve;
+                    costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
+                    costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                });
+            }
         };
         return costume;
     }

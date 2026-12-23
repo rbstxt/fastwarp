@@ -604,6 +604,7 @@ class Renderer {
         this.bubbles.dispose();
         this.costumes = new CostumeStore(this.gl, 2048, projectFonts);
         this.costumes.lazy = !!this.lazy;
+        this.costumes.eagerSvg = !!this.eagerSvg;
         this.costumes.onOutline = () => this.forgetLook();
         this.rt = null;
         this.bubbles = new BubbleStore(this.gl);
