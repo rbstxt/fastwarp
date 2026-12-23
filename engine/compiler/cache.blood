@@ -7,7 +7,7 @@
 /// 途中のメモリが古くても困らない。
 /// 分岐とループの決まり: 印4は、合流するすべての道でローカルが有効な変数にだけ残せる。そこで道が分かれる前に
 /// 「途中で知らないうちに変わる」変数を書き(split)、道の終わりで、残せない変数を書く(settle)。
-/// 中断しうる関数(状態機械)では、これまでどおり毎回メモリにも書く。リストの長さも毎回書く。
+/// 中断しうる関数では、中断のないwarpループの間だけ書き戻しを遅らせる。リストの長さは毎回書く。
 namespace bwc
 
 fn slot_of(mut c: C, v: u64) -> u64 {
@@ -36,7 +36,7 @@ pub fn read(mut c: C, v: u64) {
         return
     }
     if (c.have[v] & 1) != 0 {
-        c.get_(c.loc[v])
+        cached(mut c, v)
         return
     }
     let off = vaddr(mut c, v)
@@ -91,6 +91,8 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
     let old = c.loc.clone()
     for i in 0..c.vs.len() {
         if (m[i] & 2) == 0 { continue }
+        // 試し計算では各代入の範囲を追わない。
+        c.have[i] &= 255
         c.lt.push(TD)
         let t = c.np + c.lt.len() - 1
         c.get_(old[i])
@@ -109,9 +111,17 @@ pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
     was
 }
 
+/// リスト以外のlocdはループ中だけ有効なi32のカウンター。
+fn cached(mut c: C, v: u64) {
+    if !c.vs[v].list && c.locd[v] != NONE {
+        c.get_(c.locd[v])
+        c.b(0xB7)
+    } else { c.get_(c.loc[v]) }
+}
+
 fn write_back(mut c: C, v: u64) {
     let off = vaddr(mut c, v)
-    c.get_(c.loc[v])
+    cached(mut c, v)
     c.mem(F64ST, off)
 }
 
@@ -265,7 +275,7 @@ pub fn quiet(o: Sp) -> bool {
     o is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
 }
 
-/// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える
+/// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える 64: 代入が複数ある
 pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     let i = head
     while i != 0 {
@@ -273,6 +283,7 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
         if !quiet(s.op) { m[c.vs.len()] |= 1 }
         match s.op {
             .Set => {
+                if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
                 m[s.a] |= 2
                 see(c, s.b, mut m)
             }
@@ -306,6 +317,7 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
             }
             .Forever => walk(c, s.b, mut m),
             .For => {
+                if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
                 m[s.a] |= 2
                 see(c, s.b, mut m)
                 walk(c, s.c, mut m)
@@ -341,7 +353,10 @@ fn see_call(c: C, k: u64, mut m: Vec<u64>) {
     for i in 0..c.ps[p].an { see(c, c.args[k + 1 + i], mut m) }
     let n = c.vs.len() + 1
     for i in 0..n {
-        if c.mods[p * n + i] { m[i] |= 4 }
+        if c.mods[p * n + i] {
+            // 自己再帰の戻り値はローカルを直接更新する。
+            if p == c.p && p < c.carried.len() && c.carried[p].len() != 0 { m[i] |= 2 } else { m[i] |= 4 }
+        }
         if c.pokes[p * n + i] { m[i] |= 32 }
         if c.acc[p * n + i] { m[i] |= 16 }
     }
@@ -374,14 +389,14 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
     for i in 0..c.vs.len() {
-        if c.vs[i].list && (m[i] & 2) != 0 { set_length(mut c, i, NONE) }
+        if (m[i] & 2) != 0 { c.have[i] &= 255 }
         if (m[i] & 4) != 0 {
             c.have[i] = 0
             continue
         }
         // 書くだけの変数も読み込んでおけば、ループの中では一度もメモリへ書かずに済む
         if c.vs[i].list && c.vs[i].fixed && still(c, i) { continue }
-        let held = !c.sm && !c.vs[i].list && (m[i] & 2) != 0
+        let held = (!c.sm || c.deferred) && !c.vs[i].list && (m[i] & 2) != 0
         if budget > 0 && ((m[i] & 1) != 0 || held) && (c.have[i] & 1) == 0 {
             read(mut c, i)
             c.b(0x1A)
@@ -394,4 +409,120 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
         }
     }
     c.have.clone()
+}
+
+/// 変数のhave上位は範囲表の番号+1。リストの長さと同じく、合流と呼び出しで
+/// 保証が失われれば自動的に消える。変数とリストで領域を共有しない。
+pub fn var_bounds(c: C, v: u64) -> Bounds {
+    let k = c.have[v] >> 8
+    if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
+}
+
+pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
+    c.have[v] &= 255
+    if r.lo <= r.hi {
+        c.bounds.push(r)
+        c.have[v] |= c.bounds.len() << 8
+    }
+}
+
+/// 継続条件から得られる上限。x >= 0 なら x*x >= x なので、積の比較にも
+/// 同じ上限を使える。短絡評価で片側だけが真になればよい条件には使わない。
+fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
+    let n = c.ns[i]
+    if n.op == Op.Not { return guard_limit(c, n.a, v, !until, m) }
+    if (until && n.op == Op.Or) || (!until && n.op == Op.And) {
+        let a = guard_limit(c, n.a, v, until, m)
+        if a.lo <= a.hi { return a }
+        return guard_limit(c, n.b, v, until, m)
+    }
+    if !(n.op is .Lt | .Gt) { return unknown_bounds() }
+    let left = (n.op == Op.Gt) == until
+    let x = c.ns[if left { n.a } else { n.b }]
+    let k = if left { n.b } else { n.a }
+    let limit = c.ns[k]
+    if limit.op != Op.Num && !(limit.op == Op.Var && (m[limit.a] & 6) == 0) { return unknown_bounds() }
+    if x.op == Op.Var && x.a == v { return int_bounds(c, k) }
+    if x.op == Op.Mul && c.ns[x.a].op == Op.Var && c.ns[x.b].op == Op.Var && c.ns[x.a].a == v && c.ns[x.b].a == v { return int_bounds(c, k) }
+    unknown_bounds()
+}
+
+/// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
+/// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
+pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
+    let active: Vec<u64> = []
+    if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
+    let i = loop_stmt.b
+    while i != 0 {
+        let s = c.ss[i]
+        i = s.nx
+        if s.op != Sp.Set { continue }
+        let v = s.a
+        if (m[v] & 84) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        let n = c.ns[s.b]
+        if !(n.op is .Add | .Sub) || c.ns[n.a].op != Op.Var || c.ns[n.a].a != v { continue }
+        let rhs = c.ns[n.b]
+        if rhs.op != Op.Num && !(rhs.op == Op.Var && (m[rhs.a] & 6) == 0) { continue }
+        let step = int_bounds(c, n.b)
+        if step.lo > step.hi { continue }
+        let lo = if n.op == Op.Add { step.lo } else { -step.hi }
+        let hi = if n.op == Op.Add { step.hi } else { -step.lo }
+        let start = c.bounds[(before[v] >> 8) - 1]
+        let r = start
+        if loop_stmt.op == Sp.Repeat {
+            if start.lo + count * lo < -2147483648 || start.hi + count * hi > 2147483647 { continue }
+            if lo < 0 { r.lo += (count - 1) * lo }
+            if hi > 0 { r.hi += (count - 1) * hi }
+        } else {
+            if lo < 0 || start.lo < 0 { continue }
+            let limit = guard_limit(c, loop_stmt.a, v, loop_stmt.op == Sp.Until, m)
+            if limit.lo > limit.hi || limit.hi + hi > 2147483647 { continue }
+            // ループの先頭には最後の条件判定も含まれる。
+            if limit.hi + hi > r.hi { r.hi = limit.hi + hi }
+        }
+        remember_bounds(mut c, v, r)
+        let l = local(mut c, TI)
+        c.get_(c.loc[v])
+        c.b(0xAA)
+        c.set_(l)
+        c.locd[v] = l
+        active.push(v)
+    }
+    active
+}
+
+pub fn end_counters(mut c: C, active: Vec<u64>) {
+    for v in active {
+        cached(mut c, v)
+        c.set_(c.loc[v])
+        free(mut c, TI, c.locd[v])
+        c.locd[v] = NONE
+    }
+}
+
+/// 周回中に要素も長さも変わらず呼び先が触らないリストだけ、ALLNUMを先に読む。
+/// 外側で既に読んだものは再利用し、このループで確保した分だけ出口で返す。
+pub fn list_flags(mut c: C, m: Vec<u64>) -> Vec<u64> {
+    let flags: Vec<u64> = []
+    if !c.warp || c.sm { return flags }
+    for v in 0..c.vs.len() {
+        if (m[v] & 62) != 8 || !c.vs[v].list || (c.vs[v].m & 60) == 0 { continue }
+        if c.allnum[v] != NONE || c.ts[c.vs[v].t].clonable { continue }
+        let t = local(mut c, TI)
+        let off = vaddr(mut c, v)
+        c.mem(I32LD, off + 12)
+        c.i32(1)
+        c.b(0x71)
+        c.set_(t)
+        c.allnum[v] = t
+        flags.push(v)
+    }
+    flags
+}
+
+pub fn end_flags(mut c: C, flags: Vec<u64>) {
+    for v in flags {
+        free(mut c, TI, c.allnum[v])
+        c.allnum[v] = NONE
+    }
 }
