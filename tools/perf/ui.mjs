@@ -267,6 +267,8 @@ function buildFixture() {
             targets: SPRITE_COUNT + 1,
             heavySprite: 'Heavy Sprite',
             heavyBlocks: TOTAL_BLOCKS,
+            // scratch-vm turns every primitive input into a shadow block record in blocks._blocks.
+            heavyVmBlocks: TOTAL_BLOCKS + HEAVY_STACKS * (HEAVY_STACK_LENGTH - 1) + 1,
             heavyStacks: HEAVY_STACKS,
             heavyStackLength: HEAVY_STACK_LENGTH,
             heavyCostumes: HEAVY_COSTUMES,
@@ -800,7 +802,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
     const want = {
         targets: fixture.info.targets,
         heavyName: fixture.info.heavySprite,
-        blocks: fixture.info.heavyBlocks,
+        blocks: fixture.info.heavyVmBlocks,
         heavyCostumes: fixture.info.heavyCostumes,
         variables: fixture.info.globalVariables + fixture.info.runCounterVariable,
         lists: fixture.info.lists,
@@ -867,11 +869,29 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             mimeType: 'application/octet-stream',
             buffer: fixture.bytes,
         });
-        await waitUntil(page, waitForLoadCondition, want, {
-            timeoutMs: 90_000,
-            interval: 50,
-            label: `${side} large project load`,
-        });
+        try {
+            await waitUntil(page, waitForLoadCondition, want, {
+                timeoutMs: 90_000,
+                interval: 50,
+                label: `${side} large project load`,
+            });
+        } catch (error) {
+            const state = await page.evaluate(() => {
+                const vm = window.vm;
+                const targets = vm?.runtime?.targets || [];
+                const heavy = targets.find(target => target.sprite && target.sprite.name === 'Heavy Sprite');
+                const stage = targets.find(target => target.isStage);
+                return {
+                    targets: targets.length,
+                    heavyBlocks: heavy ? Object.keys(heavy.blocks?._blocks || {}).length : null,
+                    heavyCostumes: heavy?.getCostumes?.().length ?? null,
+                    variables: Object.keys(stage?.variables || {}).length,
+                    lists: Object.values(stage?.lists || {}).map(list => list.value.length),
+                    editing: vm?.editingTarget?.sprite?.name,
+                };
+            }).catch(evaluateError => ({evaluateError: evaluateError.message}));
+            throw new Error(`${error.message}; project state ${JSON.stringify(state)}`);
+        }
         await waitFrames(page, 2);
         const loadScene = await endScene(page, 'load');
         const loadWallMs = await page.evaluate(() => performance.now() - window.__uiSpeed.wallStart);
@@ -1477,7 +1497,9 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         for (const side of ['base', 'head']) {
             if (first[side]) lines.push(`- ${side}: ${summarizeChecks(first[side])}`);
         }
-        lines.push(`- 全 ${samples.length} サンプルで同じ確認が通りました(失敗したサンプルがあればジョブは失敗します)。`);
+        if (!failure && samples.length === pairs * 2) {
+            lines.push(`- 全 ${samples.length} サンプルで同じ確認が通りました。`);
+        }
     }
     const consoleErrors = samples.flatMap(sample => [
         ...(sample.errors?.main?.consoleErrors || []).map(text => `${sample.side}: ${text}`),
