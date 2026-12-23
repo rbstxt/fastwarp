@@ -41,7 +41,7 @@ node tools/corpus/fetch.mjs 1220329768
 node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps 3 1220329768
 ```
 
-Google Colab の GPU ランタイム（T4 で確認）でも測れます。ビルド済みの `rt.wasm` と `bwc.wasm` を `engine/dist/` に置き、リポジトリの直下で次を実行します。`1/1` を `1/4` のように変えると、作品を分けて測れます。
+Google Colab の GPU ランタイム（T4 で確認）でも測れます。ビルド済みの `rt.wasm` と `bwc.wasm` を `engine/dist/` に置き、リポジトリの直下で次を実行します。`1/1` を `1/4` のように変えると、作品を分けて測れます。割り当てられた機械のアドレスによっては Scratch が作品の取得を断るので、そのときは計測の前に止まります。
 
 ```sh
 REPS=5 sh engine/tools/conform/colab.sh 1/1
