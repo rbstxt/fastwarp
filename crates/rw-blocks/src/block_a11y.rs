@@ -36,14 +36,6 @@ const WINDOW_RADIUS: usize = 16;
 const SCRIPT_PREFIX: &str = "script.";
 const BLOCK_PREFIX: &str = "block.";
 
-/// A message from the DOM mirror's block tree items.
-#[derive(Clone, Debug)]
-pub(crate) enum TreeEvent {
-    Key { id: String, key: String },
-    Focus(String),
-    Activate(String),
-}
-
 /// Per-script non-shadow ordinals, rebuilt only when the layout changes so the per-frame
 /// registration never walks a large script.
 #[derive(Default)]
@@ -95,7 +87,6 @@ struct TreeCache {
 /// Per-editor state for the block tree mirror. Reset on project load and target switches.
 #[derive(Default)]
 pub(crate) struct State {
-    events: Vec<TreeEvent>,
     /// DOM item to focus with the next mirror patch (after a move, delete, or field edit).
     pending_focus: Option<String>,
     /// Linear tree index that should become selected after a deletion is laid out.
@@ -117,7 +108,6 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn reset(&mut self) {
-        self.events.clear();
         self.pending_focus = None;
         self.pending_select = None;
         self.return_focus_item = None;
@@ -486,30 +476,6 @@ pub(crate) fn first_editable_field(
 }
 
 impl Editor {
-    /// Queue a navigation/edit/delete key pressed on a focused tree item.
-    pub fn a11y_tree_key(&mut self, id: &str, key: &str) {
-        if rw_theme::a11y::enabled() {
-            self.a11y.events.push(TreeEvent::Key {
-                id: id.to_owned(),
-                key: key.to_owned(),
-            });
-        }
-    }
-
-    /// Queue DOM focus landing on a tree item (Tab into the tree or a mirror focus request).
-    pub fn a11y_tree_focus(&mut self, id: &str) {
-        if rw_theme::a11y::enabled() {
-            self.a11y.events.push(TreeEvent::Focus(id.to_owned()));
-        }
-    }
-
-    /// Queue click/Enter/Space activation of a tree item (run the script, like a click).
-    pub fn a11y_tree_activate(&mut self, id: &str) {
-        if rw_theme::a11y::enabled() {
-            self.a11y.events.push(TreeEvent::Activate(id.to_owned()));
-        }
-    }
-
     fn a11y_valid_block(&self, block_id: &str) -> bool {
         self.workspace
             .blocks
@@ -532,11 +498,12 @@ impl Editor {
         rt: &mut dyn Runtime,
     ) {
         if !rw_theme::a11y::enabled() {
-            self.a11y.events.clear();
             return;
         }
-        let events = std::mem::take(&mut self.a11y.events);
-        if events.is_empty() {
+        // Block-tree actions share the mirror's single key queue with the library grid and
+        // dialogs; take only the script./block. items and leave the rest untouched.
+        let actions = rw_theme::a11y::take_keys_for(&[SCRIPT_PREFIX, BLOCK_PREFIX]);
+        if actions.is_empty() {
             return;
         }
         self.a11y.keyboard_frame = true;
@@ -547,24 +514,24 @@ impl Editor {
             && self.field.is_none()
             && self.dialog.is_none()
             && !ui.ctx().text_edit_focused();
-        for event in events {
-            match event {
-                TreeEvent::Focus(item) => self.focus_tree_item(ui, workspace, &item),
-                TreeEvent::Activate(item) => {
+        for action in actions {
+            match action.key {
+                "focus" => self.focus_tree_item(ui, workspace, &action.id),
+                "activate" => {
                     if !interactive {
                         continue;
                     }
-                    if let Some(block) = split_item(&item).map(str::to_owned)
+                    if let Some(block) = split_item(&action.id).map(str::to_owned)
                         && self.a11y_valid_block(&block)
                     {
                         self.a11y_activate_block(&block, rt);
                     }
                 }
-                TreeEvent::Key { id, key } => {
+                key => {
                     if !interactive {
                         continue;
                     }
-                    self.apply_a11y_key(ui, workspace, &id, &key, rt);
+                    self.apply_a11y_key(ui, workspace, &action.id, key, rt);
                 }
             }
         }
@@ -1142,6 +1109,10 @@ mod tests {
         }
     }
 
+    fn push_test_key(id: &str, key: &'static str) {
+        rw_theme::a11y::push_key(id, key, false, false);
+    }
+
     fn layout_for(workspace: &Workspace) -> Layout {
         let theme = Theme::default();
         let ctx = Context::default();
@@ -1455,13 +1426,13 @@ mod tests {
         );
 
         // Tab landing on the tree selects the focused block.
-        editor.a11y_tree_focus("script.hat");
+        push_test_key("script.hat", "focus");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(editor.selected_block.as_deref(), Some("hat"));
         assert_eq!(frame.focus, None);
 
         // Down moves to the next item, updates the tab stop and requests DOM focus.
-        editor.a11y_tree_key("script.hat", "next");
+        push_test_key("script.hat", "next");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(editor.selected_block.as_deref(), Some("change"));
         assert_eq!(frame.focus.as_deref(), Some("block.change"));
@@ -1474,7 +1445,7 @@ mod tests {
         assert_eq!(tabbable, ["block.change"]);
 
         // Enter opens the block's first input field in screen order.
-        editor.a11y_tree_key("block.change", "edit");
+        push_test_key("block.change", "edit");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(frame.focus, None);
         let field = editor.field.as_ref().expect("field editor opened by Enter");
@@ -1486,7 +1457,7 @@ mod tests {
         assert_eq!(frame.focus.as_deref(), Some("block.change"));
 
         // Enter on a block with only an inline shadow number edits that number.
-        editor.a11y_tree_key("block.move", "edit");
+        push_test_key("block.move", "edit");
         let _ = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         let field = editor.field.as_ref().expect("shadow number field opened");
         assert_eq!(field.block, "ten");
@@ -1497,7 +1468,7 @@ mod tests {
         assert_eq!(frame.focus.as_deref(), Some("block.move"));
 
         // Delete removes the block and moves selection and focus to the healed neighbour.
-        editor.a11y_tree_key("block.move", "delete");
+        push_test_key("block.move", "delete");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert!(!editor.workspace.blocks.contains_key("move"));
         assert_eq!(editor.selected_block.as_deref(), Some("change"));
@@ -1512,7 +1483,7 @@ mod tests {
 
         // Enter on a block without an editable field runs it and returns focus to its item.
         runtime.0.clear();
-        editor.a11y_tree_key("script.hat", "edit");
+        push_test_key("script.hat", "edit");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(frame.focus.as_deref(), Some("script.hat"));
         assert_eq!(
@@ -1522,7 +1493,7 @@ mod tests {
 
         // Space / click activation sends the same stackclick as clicking the block.
         runtime.0.clear();
-        editor.a11y_tree_activate("script.hat");
+        push_test_key("script.hat", "activate");
         let _ = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(
             runtime.0,
@@ -1663,12 +1634,12 @@ mod tests {
         });
         let _ = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         // Focus the block item, as the DOM mirror does after Tab/arrow navigation.
-        editor.a11y_tree_focus("block.move");
+        push_test_key("block.move", "focus");
         let _ = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(editor.selected_block.as_deref(), Some("move"));
 
         // Cmd/Ctrl+C runs the canvas copy shortcut and returns focus to the same item.
-        editor.a11y_tree_key("block.move", "shortcut");
+        push_test_key("block.move", "shortcut");
         let frame = run_frame_events(
             &ctx,
             &theme,
@@ -1682,7 +1653,7 @@ mod tests {
         assert_eq!(frame.focus.as_deref(), Some("block.move"));
 
         // Cmd/Ctrl+V pastes a new script; the new block is selected and focused.
-        editor.a11y_tree_key("block.move", "shortcut");
+        push_test_key("block.move", "shortcut");
         let frame = run_frame_events(
             &ctx,
             &theme,
@@ -1707,7 +1678,7 @@ mod tests {
         assert_eq!(ids, ["script.flag", "block.move", imported_item.as_str()]);
 
         // Cmd/Ctrl+Z undoes the paste and returns focus to the surviving neighbour.
-        editor.a11y_tree_key(&imported_item, "shortcut");
+        push_test_key(&imported_item, "shortcut");
         let frame = run_frame_events(
             &ctx,
             &theme,
@@ -1721,7 +1692,7 @@ mod tests {
         assert_eq!(frame.focus.as_deref(), Some("block.move"));
 
         // Cmd/Ctrl+X cuts the focused block and focuses the item that remains.
-        editor.a11y_tree_key("block.move", "shortcut");
+        push_test_key("block.move", "shortcut");
         let frame = run_frame_events(
             &ctx,
             &theme,

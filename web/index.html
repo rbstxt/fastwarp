@@ -21,6 +21,120 @@
             }
         })();
     </script>
+    <script data-rustwarp-startup-recovery>
+        (() => {
+            const retryCounts = new Map();
+            const retryRun = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+            const retryDelays = [2000, 4000, 8000];
+            let entriesReady = false;
+            let failedUrl = null;
+            let scheduled = false;
+            const criticalPath = pathname =>
+                /\/(?:main|addons-entry)\.[0-9a-f]{8,}\.js$/i.test(pathname);
+            const writeStatus = text => {
+                const splash = document.getElementById('rustwarp-splash') ||
+                    document.getElementById('rustwarp-addons-skeleton');
+                if (!splash) return;
+                let note = document.getElementById('rustwarp-startup-status');
+                if (!text) {
+                    note?.remove();
+                    return;
+                }
+                if (!note) {
+                    note = document.createElement('div');
+                    note.id = 'rustwarp-startup-status';
+                    note.setAttribute('role', 'status');
+                    note.style.fontSize = '14px';
+                    note.style.lineHeight = '1.4';
+                    splash.appendChild(note);
+                }
+                note.textContent = text;
+            };
+            window.__rustwarpStartupStatus = writeStatus;
+            const clearRetries = () => retryCounts.clear();
+            const readCount = url => retryCounts.get(url) || 0;
+            const writeCount = (url, count) => retryCounts.set(url, count);
+            const insertRetry = (url, count) => {
+                const retryUrl = new URL(url);
+                retryUrl.searchParams.set('fastwarp-entry-retry', `${retryRun}-${count}`);
+                const script = document.createElement('script');
+                script.src = retryUrl.href;
+                script.addEventListener('load', () => {
+                    if (!window.rustwarpShowCrash) return;
+                    clearRetries();
+                    writeStatus('');
+                }, {once: true});
+                document.head.appendChild(script);
+            };
+            // The Service Worker may have served a page from before the last release, whose files are
+            // gone. It has fetched the current page meanwhile, so loading once more gets that one.
+            const reloadOnce = () => {
+                try {
+                    const key = 'fastwarp-startup-reload';
+                    if (Date.now() - Number(sessionStorage.getItem(key)) < 60000) return false;
+                    sessionStorage.setItem(key, String(Date.now()));
+                    location.reload();
+                    return true;
+                } catch {
+                    return false;
+                }
+            };
+            const schedule = url => {
+                if (scheduled) return;
+                scheduled = true;
+                const count = readCount(url);
+                if (count === 1 && reloadOnce()) return;
+                if (count >= retryDelays.length) {
+                    writeStatus('FastWarp could not load the updated editor. Check your connection and reload this page in a moment.');
+                    return;
+                }
+                writeCount(url, count + 1);
+                writeStatus(`Retrying the editor download… (${count + 1}/${retryDelays.length})`);
+                setTimeout(() => {
+                    if (window.rustwarpShowCrash) {
+                        clearRetries();
+                        writeStatus('');
+                        return;
+                    }
+                    scheduled = false;
+                    insertRetry(url, count + 1);
+                }, retryDelays[count]);
+            };
+            const criticalUrl = target => {
+                try {
+                    const url = new URL(target.src, location.href);
+                    return criticalPath(url.pathname) ? `${url.origin}${url.pathname}` : null;
+                } catch {
+                    return null;
+                }
+            };
+            window.addEventListener('error', event => {
+                const target = event.target;
+                if (!target || target.tagName !== 'SCRIPT') return;
+                const url = criticalUrl(target);
+                if (!url) return;
+                if (entriesReady) schedule(url);
+                else failedUrl ||= url;
+            }, true);
+            document.addEventListener('DOMContentLoaded', () => {
+                setTimeout(() => {
+                    entriesReady = true;
+                    if (window.rustwarpShowCrash) {
+                        clearRetries();
+                        return;
+                    }
+                    let url = failedUrl;
+                    if (!url) {
+                        for (const script of document.querySelectorAll('script[src]')) {
+                            url = criticalUrl(script);
+                            if (url) break;
+                        }
+                    }
+                    if (url) schedule(url);
+                }, 0);
+            }, {once: true});
+        })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="google" value="notranslate">
     <!-- scratch-gui src/playground/index.ejs:7 (`htmlWebpackPlugin.options.APP_NAME` is "TurboWarp"). -->
@@ -156,6 +270,108 @@
         @media (prefers-reduced-motion: reduce) {
             .splash-spinner::after { animation: none; }
         }
+        <% } else { %>
+        /* Static skeleton for /addons: paints the page header, search box, group headings
+           and card rows from the HTML shell so the page is not blank while its Wasm
+           downloads. web/addons-entry.js removes #rustwarp-addons-skeleton at the end of
+           the first egui pass, in the same commit that presents the real frame. Colours
+           match rw-theme's palettes (scratch-gui lib/themes/gui/{light,dark}.js). */
+        #rustwarp-addons-skeleton {
+            position: fixed;
+            inset: 0;
+            z-index: 2;
+            background: #ffffff;
+            pointer-events: none;
+            overflow: hidden;
+        }
+        html[data-theme="dark"] #rustwarp-addons-skeleton { background: #111111; }
+        .rw-sk-header {
+            height: 54px;
+            box-sizing: border-box;
+            padding: 8px 20px 0;
+            background: #e9f1fc;
+            display: flex;
+            justify-content: center;
+        }
+        html[data-theme="dark"] .rw-sk-header { background: #1e1e1e; }
+        .rw-sk-header-inner {
+            width: 100%;
+            max-width: 1280px;
+            margin: 0 auto;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .rw-sk-search {
+            width: 203px;
+            height: 38px;
+            box-sizing: border-box;
+            border: 1px solid rgba(0, 0, 0, 0.15);
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            padding: 0 14px;
+        }
+        html[data-theme="dark"] .rw-sk-search { border-color: rgba(255, 255, 255, 0.15); }
+        .rw-sk-search-text {
+            font: 14px "Helvetica Neue", Helvetica, Arial, sans-serif;
+            color: #757575;
+        }
+        html[data-theme="dark"] .rw-sk-search-text { color: #b4b4b4; }
+        .rw-sk-button {
+            width: 108px;
+            height: 36px;
+            margin-top: 1px;
+            box-sizing: border-box;
+            border: 1px solid rgba(0, 0, 0, 0.15);
+            border-radius: 4px;
+        }
+        html[data-theme="dark"] .rw-sk-button { border-color: rgba(255, 255, 255, 0.15); }
+        .rw-sk-section {
+            max-width: 1320px;
+            margin: 0 auto;
+            padding: 10px 20px 0;
+            box-sizing: border-box;
+        }
+        @media (max-width: 700px) {
+            .rw-sk-header { padding-left: 5px; padding-right: 5px; }
+            .rw-sk-section { padding-left: 5px; padding-right: 5px; }
+        }
+        .rw-sk-group {
+            height: 26px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .rw-sk-card {
+            height: 54px;
+            box-sizing: border-box;
+            border: 1px solid rgba(0, 0, 0, 0.15);
+            border-radius: 5px;
+            background: #ffffff;
+            margin-bottom: 10px;
+            padding: 0 10px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        html[data-theme="dark"] .rw-sk-card {
+            background: #111111;
+            border-color: rgba(255, 255, 255, 0.15);
+        }
+        .rw-sk-icon, .rw-sk-line, .rw-sk-switch {
+            flex: none;
+            background: rgba(0, 0, 0, 0.12);
+        }
+        html[data-theme="dark"] .rw-sk-icon,
+        html[data-theme="dark"] .rw-sk-line,
+        html[data-theme="dark"] .rw-sk-switch { background: rgba(255, 255, 255, 0.14); }
+        .rw-sk-icon { width: 24px; height: 24px; border-radius: 5px; }
+        .rw-sk-line { height: 12px; border-radius: 6px; }
+        .rw-sk-switch { width: 40px; height: 22px; border-radius: 12px; background: rgba(0, 0, 0, 0.25); }
+        html[data-theme="dark"] .rw-sk-switch { background: rgba(255, 255, 255, 0.28); }
+        .rw-sk-card .rw-sk-icon { width: 16px; height: 16px; border-radius: 4px; }
         <% } %>
     </style>
     <script>
@@ -204,6 +420,54 @@
     <!-- scratch-gui playground/addon-settings.jsx:17-31 renders settings directly. -->
     <% if (isAddons) { %>
     <canvas id="rustwarp-canvas" aria-label="Addon Settings"></canvas>
+    <div id="rustwarp-addons-skeleton" aria-hidden="true">
+        <div class="rw-sk-header">
+            <div class="rw-sk-header-inner">
+                <div class="rw-sk-search"><span class="rw-sk-search-text">Search</span></div>
+                <div class="rw-sk-button"></div>
+            </div>
+        </div>
+        <div class="rw-sk-section">
+            <div class="rw-sk-group">
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 104px"></div>
+            </div>
+            <div class="rw-sk-card">
+                <div class="rw-sk-switch"></div>
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 128px"></div>
+            </div>
+            <div class="rw-sk-group">
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 132px"></div>
+            </div>
+            <div class="rw-sk-card">
+                <div class="rw-sk-switch"></div>
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 176px"></div>
+            </div>
+            <div class="rw-sk-card">
+                <div class="rw-sk-switch"></div>
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 148px"></div>
+            </div>
+            <div class="rw-sk-card">
+                <div class="rw-sk-switch"></div>
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 196px"></div>
+            </div>
+            <div class="rw-sk-card">
+                <div class="rw-sk-switch"></div>
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 120px"></div>
+            </div>
+            <div class="rw-sk-card">
+                <div class="rw-sk-switch"></div>
+                <div class="rw-sk-icon"></div>
+                <div class="rw-sk-line" style="width: 164px"></div>
+            </div>
+        </div>
+    </div>
     <% } else { %>
     <!-- scratch-gui playground/index.ejs:88-89 and playground/embed.ejs:50-52. -->
     <div class="splash-screen" id="rustwarp-splash">

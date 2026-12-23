@@ -529,6 +529,19 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 Sense::click(),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand);
+                        if rw_theme::a11y::enabled() {
+                            rw_theme::a11y::disclosure(
+                                ui.ctx(),
+                                "restore.interval",
+                                &rw_i18n::t_args(
+                                    "tw.restorePoints.intervalControl",
+                                    "Restore points interval: {time}",
+                                    &[("time", &selected_label)],
+                                ),
+                                select_rect,
+                                dropdown_open,
+                            );
+                        }
                         ui.painter().rect(
                             select_rect,
                             CornerRadius::same(4),
@@ -715,6 +728,16 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                         Sense::click(),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand);
+                                rw_theme::a11y::button(
+                                    ui.ctx(),
+                                    &format!("restore.load.{}", point.id),
+                                    &rw_i18n::t_args(
+                                        "tw.restorePoints.loadOne",
+                                        "Load restore point: {title}",
+                                        &[("title", &point.label)],
+                                    ),
+                                    row,
+                                );
 
                                 let exp_resp = restore_icon_button(
                                     ui,
@@ -749,6 +772,28 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     &pal,
                                 );
 
+                                rw_theme::a11y::button_with_disabled(
+                                    ui.ctx(),
+                                    &format!("restore.export.{}", point.id),
+                                    &rw_i18n::t_args(
+                                        "tw.restorePoints.exportOne",
+                                        "Export restore point: {title}",
+                                        &[("title", &point.label)],
+                                    ),
+                                    export_rect,
+                                    is_exporting,
+                                );
+                                rw_theme::a11y::button_with_disabled(
+                                    ui.ctx(),
+                                    &format!("restore.delete.{}", point.id),
+                                    &rw_i18n::t_args(
+                                        "tw.restorePoints.deleteOne",
+                                        "Delete restore point: {title}",
+                                        &[("title", &point.label)],
+                                    ),
+                                    delete_rect,
+                                    is_exporting,
+                                );
                                 if exp_resp.clicked() && !is_exporting {
                                     export_id = Some(point.id);
                                 } else if del_resp.clicked() && !is_exporting {
@@ -931,6 +976,12 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     Sense::click(),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand);
+                            rw_theme::a11y::button(
+                                ui.ctx(),
+                                "restore.deleteAll",
+                                &delete_all_label,
+                                delete_all_rect,
+                            );
                             ui.painter().rect(
                                 delete_all_rect,
                                 CornerRadius::same(4),
@@ -1008,6 +1059,16 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         )
                         .on_hover_cursor(CursorIcon::PointingHand);
                     let selected = *minutes == new_interval;
+                    let option_label = restore_interval_label(*minutes);
+                    rw_theme::a11y::radio(
+                        ui.ctx(),
+                        &format!("restore.interval.option.{minutes}"),
+                        &option_label,
+                        "restore.interval.options",
+                        item_rect,
+                        selected,
+                        false,
+                    );
                     if resp.hovered() || selected {
                         ui.painter().rect_filled(
                             item_rect,
@@ -1551,6 +1612,13 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                                 let resp = ui
                                     .interact(rect, ui.scope_id().with(("about-link", url)), Sense::click())
                                     .on_hover_cursor(CursorIcon::PointingHand);
+                                rw_theme::a11y::link(
+                                    ui.ctx(),
+                                    &format!("about.link.{url}"),
+                                    label,
+                                    url,
+                                    rect,
+                                );
                                 paint_text_line(
                                     ui,
                                     rect,
@@ -1684,6 +1752,14 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                     um.initialized = true;
                     resp.request_focus();
                 }
+                rw_theme::a11y::textbox(
+                    ui.ctx(),
+                    "modal.username.input",
+                    &rw_i18n::t("tw.usernameModal.input", "Username"),
+                    &um.value,
+                    input_rect,
+                    focused,
+                );
                 if (resp.has_focus() || resp.lost_focus())
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && is_valid_username(&um.value)
@@ -1763,6 +1839,9 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary.gamma_multiply(ok_alpha));
                 text::paint_aligned(ui.painter(), ok_rect.center(), Align2::CENTER_CENTER, &ok_label, btn_style, Color32::WHITE.gamma_multiply(ok_alpha));
 
+                rw_theme::a11y::button(ui.ctx(), "modal.username.reset", &reset_label, reset_rect);
+                rw_theme::a11y::button(ui.ctx(), "modal.username.cancel", &cancel_label, cancel_rect);
+                rw_theme::a11y::button_with_disabled(ui.ctx(), "modal.username.ok", &ok_label, ok_rect, !valid);
                 if reset_resp.clicked() {
                     reset = true;
                 } else if cancel_resp.clicked() {
