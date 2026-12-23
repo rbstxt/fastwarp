@@ -43,7 +43,7 @@ the Rust crates above; its VM (`rw-native-runtime`) runs the same pinned `scratc
 current project to WebAssembly, draws it on a second stage canvas and copies coordinates, looks, variables, lists
 and the pen layer back into `scratch-vm` when the editor needs them (ten times a second for the sprite pane, and
 in full before saving or editing). `scratch-vm` keeps the edited project and runs the project itself when the engine
-cannot: an unsupported block or extension, custom fonts, the compiler switched off in settings or `?nocompile`,
+cannot: an unsupported block or extension, the compiler switched off in settings or `?nocompile`,
 `?engine=vm`, stage recording, missing assets, or a lost graphics context. `web/blood/index.js` documents the
 handoff; the engine's compiler, runtime, host and renderer are under `engine/`.
 
