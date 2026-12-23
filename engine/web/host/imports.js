@@ -82,9 +82,18 @@ export function createHostImports (runtime) {
 
         broadcast: (ptr, value, wait) => {
             const name = str(value);
-            // Without a wait nothing keeps the started threads after this call.
+            // Without a wait nothing keeps the started threads after this call;
+            // with a wait the handle holds them until it is finished.
             const started = runtime.startHats('broadcast', name, null, !wait);
-            return wait ? threadHandle(started) : 0;
+            if (!wait) return 0;
+            const handle = threadHandle(started);
+            if (handle) {
+                for (let i = 0; i < started.length; i++) {
+                    started[i].recyclable = true;
+                    started[i].held = true;
+                }
+            }
+            return handle;
         },
         busy: handle => runtime.handleBusy(handle | 0),
 

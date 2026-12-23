@@ -66,6 +66,7 @@ export class CompiledThread {
         this.recyclable = !!recyclable;
         this._status = STATUS_RUNNING;
         this._flags = 0;
+        this.held = false;
         this.serial = nextThreadSerial++;
         this._id = undefined;
         this.descPtr = this.scheduler.acquireDesc();
@@ -408,8 +409,9 @@ export class Scheduler {
     }
 
     _poolThread (thread) {
-        if (!thread.recyclable || this.inThreads || this.threadPool.length >= 4096) return;
+        if (!thread.recyclable || thread.held || this.inThreads || this.threadPool.length >= 4096) return;
         thread.recyclable = false;
+        thread.held = false;
         thread.script = null;
         thread.target = null;
         thread.topBlock = 0;

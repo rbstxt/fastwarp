@@ -589,6 +589,13 @@ export class HostRuntime {
             }
             if (!anyRunning) {
                 this._releaseHandle(id | 0);
+                for (let i = 0; i < list.length; i++) {
+                    const thread = list[i];
+                    thread.held = false;
+                    if (thread.recyclable && thread.cleanedUp && !thread.inThreads && !thread.executing) {
+                        this.scheduler._poolThread(thread);
+                    }
+                }
                 return 0;
             }
             const values = this.values;
