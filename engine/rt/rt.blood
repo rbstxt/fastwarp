@@ -715,7 +715,12 @@ priv fn parse_js_string_num(p: u64) -> f64 needs { std.Unsafe, Heap } {
         if kind == 111u16 || kind == 79u16 { radix = 8u32 }
         if radix != 0u32 {
             if lo + 2u64 == hi { return std.f64.NAN }
-            let value: f64 = 0.0
+            // Digits go into `bits` until 60 of its bits are in use; the rest only scale it. Rounding once a
+            // digit instead would round texts of more than 53 bits several times over.
+            let width: u64 = if radix == 16u32 { 4u64 } else if radix == 8u32 { 3u64 } else { 1u64 }
+            let bits: u64 = 0u64
+            let more: u64 = 0u64
+            let rest: bool = false
             let any: bool = false
             let bad: bool = false
             let j: u64 = lo + 2u64
@@ -724,11 +729,22 @@ priv fn parse_js_string_num(p: u64) -> f64 needs { std.Unsafe, Heap } {
                 let d: u32 = if radix == 16u32 { hex_digit(c) } else if c >= 48u16 && c < 48u16 + radix.to_u16() { (c - 48u16).to_u32() } else { 255u32 }
                 if d >= radix { bad = true } else {
                     any = true
-                    value = value * radix.to_f64() + d.to_f64()
+                    if bits < 0x0800_0000_0000_0000u64 { bits = (bits << width) | d.to_u64() } else {
+                        more += width
+                        if d != 0u32 { rest = true }
+                    }
                 }
                 j += 1u64
             }
             if bad || !any { return std.f64.NAN }
+            // Whatever was left out only has to keep an exact half from being one.
+            if rest { bits = bits | 1u64 }
+            let value: f64 = bits.to_f64()
+            if more > 1024u64 { more = 1024u64 }
+            while more > 0u64 {
+                value = value * 2.0
+                more -= 1u64
+            }
             return value
         }
     }

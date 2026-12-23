@@ -456,6 +456,25 @@ section('casts and comparisons', () => {
   console.log(`  ${cases + pairs} randomized cast/compare cases`);
 });
 
+section('texts in base 2, 8 and 16', () => {
+  const rt = sharedRT;
+  // A private generator, so that later sections keep their sequence.
+  let state = 7654321;
+  const next = n => { state = state * 16807 % 2147483647; return state % n; };
+  const texts = ['0x2c25d28cbeff7180', '0x20000000000001', '0x200000000000011', '0x20000000000002fffffffffff', '0x2000000000000100000000000', '0x2000000000000100000000001',
+    '0x' + 'f'.repeat(256), '0x' + 'f'.repeat(255), '0x' + '0'.repeat(300) + '7', '0b1' + '0'.repeat(1023), '0b1' + '0'.repeat(1024), '0o' + '7'.repeat(400)];
+  for (let i = 0; i < 6000; i++) {
+    const [prefix, digits] = [['0x', '0123456789abcdefABCDEF'], ['0b', '01'], ['0o', '01234567']][i % 3];
+    let s = prefix;
+    for (let k = 1 + next(prefix === '0b' ? 120 : 40); k > 0; k--) s += next(3) ? digits[next(digits.length)] : '0';
+    texts.push(s);
+  }
+  for (const s of texts) {
+    const got = rt.e.rt_num(rt.enc(s)), want = oracleToNumber(s);
+    check(sameNum(got, want), 'rt_num radix', `${s} got ${got} want ${want}`);
+  }
+});
+
 section('text operators', () => {
   const rt = sharedRT;
   for (let i = 0; i < 8000; i++) {
