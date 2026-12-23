@@ -63,8 +63,8 @@ export class Player {
         return this.renderer;
     }
 
-    load (id, onProgress) {
-        return this.open(options => loadProject(id, Object.assign(options, {saved: this.headless})), onProgress);
+    load (id, onProgress, config) {
+        return this.open(options => loadProject(id, Object.assign(options, {saved: this.headless}, config ? {config} : {})), onProgress);
     }
 
     loadFile (file, onProgress) {
@@ -449,7 +449,7 @@ function installReferenceAPI (player) {
     const ref = {
         errors: [],
         player,
-        async load (id, {virtual = false, seed = 1} = {}) {
+        async load (id, {virtual = false, seed = 1, config = null} = {}) {
             player.headless = true;
             player.stopLoop();
             if (virtual) {
@@ -462,7 +462,7 @@ function installReferenceAPI (player) {
                 Date.now = () => Math.floor(1.7e12 + q());
             }
             const t0 = realNow();
-            const result = await player.load(id);
+            const result = await player.load(id, undefined, config);
             player.stopLoop();
             this.errors = result.runtime.errors;
             ref.errors = this.errors;

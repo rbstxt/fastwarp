@@ -2568,38 +2568,107 @@ priv fn list_set_start(l: u64, data: u64, cap: u32, gap: u32) needs { std.Unsafe
     wr32(l + 12u64, (list_flags(l) & 3u32) | (gap << 2u32))
 }
 
+// Give every slot back to the end of the block: no prefix, full capacity, no items.
+@overflow(wrap)
+priv fn list_reset(l: u64) needs { std.Unsafe, Heap } {
+    let flags: u32 = list_flags(l)
+    let gap: u32 = list_gap(l)
+    let data: u64 = list_data(l)
+    let cap: u32 = list_cap(l)
+    wr32(l, (data - gap.to_u64() * 8u64).to_u32())
+    wr32(l + 4u64, 0u32)
+    wr32(l + 8u64, cap + gap)
+    wr32(l + 12u64, (flags & 3u32) | ALLNUM)
+}
+
 @overflow(wrap)
 priv fn list_release(l: u64) needs { std.Unsafe, Heap } {
     let data: u64 = list_data(l)
     if data != 0u64 && (list_flags(l) & STATIC) == 0u32 { fixed_free_inner((data - list_gap(l).to_u64() * 8u64).to_u32()) }
 }
 
+// Moves for list storage. Each 16-byte register holds two slots. Forward is safe
+// when dst <= src; backward is safe when dst >= src. Each register is stored
+// before the next is loaded so only one vector is live at a time.
+@overflow(wrap)
+priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
+    let i: u64 = 0u64
+    while i + 8u64 <= words {
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
+        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
+        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
+        i += 8u64
+    }
+    while i + 2u64 <= words {
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        i += 2u64
+    }
+    while i < words {
+        wr64(dst + i * 8u64, rd64(src + i * 8u64))
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
+    let i: u64 = words
+    while i >= 8u64 {
+        i -= 8u64
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(a)
+        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(b)
+        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(c)
+        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(d)
+    }
+    while i >= 2u64 {
+        i -= 2u64
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+    }
+    while i > 0u64 {
+        i -= 1u64
+        wr64(dst + i * 8u64, rd64(src + i * 8u64))
+    }
+}
+
 @overflow(wrap)
 priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap } {
     let cap: u32 = list_cap(l)
     if cap >= mincap { return true }
+    let len: u64 = list_len(l).to_u64()
     let gap: u32 = list_gap(l)
     // A queue: enough was taken from the front to move back instead of growing.
-    if gap != 0u32 && gap >= list_len(l) / 2u32 && cap + gap >= mincap {
+    if gap != 0u32 && gap >= list_len(l) / 2u32 && cap + gap >= mincap && len <= cap.to_u64() {
         let from: u64 = list_data(l)
         let start: u64 = from - gap.to_u64() * 8u64
-        copy_bytes(start, from, list_len(l).to_u64() * 8u64)
+        list_copy_fwd(start, from, len)
         list_set_start(l, start, cap + gap, 0u32)
         return true
     }
-    let newcap64: u64 = if cap.to_u64() * 2u64 > mincap.to_u64() { cap.to_u64() * 2u64 } else { mincap.to_u64() }
+    let needcap: u64 = if mincap.to_u64() > len { mincap.to_u64() } else { len }
+    let newcap64: u64 = if cap.to_u64() * 2u64 > needcap { cap.to_u64() * 2u64 } else { needcap }
     let nc: u64 = if newcap64 < 4u64 { 4u64 } else { newcap64 }
     if nc > 0x1fff_ffffu64 { return false }
     let bytes: u64 = nc * 8u64
     if bytes > 0xffff_ffffu64 { return false }
     let ndata: u32 = block_alloc(bytes)
     if ndata == 0u32 { return false }
-    let len: u64 = list_len(l).to_u64()
     let old: u64 = list_data(l)
-    if old != 0u64 && len != 0u64 { copy_bytes(ndata.to_u64(), old, len * 8u64) }
+    if old != 0u64 && len != 0u64 { list_copy_fwd(ndata.to_u64(), old, len) }
     list_release(l)
+    let lim: u32 = list_limit()
+    let capf: u64 = if lim != 0xffff_ffffu32 && nc > lim.to_u64() { lim.to_u64() } else { nc }
     wr32(l, ndata)
-    wr32(l + 8u64, nc.to_u32())
+    wr32(l + 8u64, capf.to_u32())
     wr32(l + 12u64, list_flags(l) & ALLNUM)
     true
 }
@@ -2644,8 +2713,8 @@ priv fn rng_next() -> f64 needs { std.Unsafe, Heap } {
     (z >> 11u64).to_f64() / 9007199254740992.0
 }
 
-// TurboWarp compiled-list index semantics: exact string commands, then Number,
-// truthiness fallback to zero, and finally signed 32-bit truncation.
+// Scratch cast.toListIndex semantics: exact string commands, then Number (NaN is 0)
+// and Math.floor, with no 32-bit wrap. Larger than the list is simply out of range.
 @overflow(wrap)
 priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
     if is_str(idx) {
@@ -2658,11 +2727,16 @@ priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
             return std.f64.trunc(rng_next() * length.to_f64()).to_i64()
         }
     }
-    let n0: f64 = value_num_nan(idx)
-    let n: f64 = if n0 == 0.0 || n0 != n0 { 0.0 } else { n0 }
-    let ii: i64 = js_int32_number(n)
-    if ii < 1 || ii > length.to_i64() { -1 } else { ii - 1 }
+    let n: f64 = value_num(idx).floor()
+    if n < 1.0 || n > length.to_f64() { return -1 }
+    (n - 1.0).to_i64()
 }
+
+// The effective list length limit: 200000 when scratch-vm's list limit applies, or
+// 0xffffffff when the runtime option removes it.
+@overflow(wrap)
+@inline(always)
+priv fn list_limit() -> u32 needs { std.Unsafe, Heap } { rd32(IO + 104u64) }
 
 @overflow(wrap)
 priv fn list_get_inner(l: u64, idx: u64) -> u64 needs { std.Unsafe, Heap } {
@@ -2678,15 +2752,14 @@ pub fn rt_list_get(l: u32, idx: u64) -> u64 {
     provide { std.Unsafe, Heap } {
         if l == 0u32 { return empty_value() }
         let a: u64 = l.to_u64()
-        // Numeric fast path from jsexecute.js: positive numbers index directly
-        // after int32 truncation; undefined past the end is the empty string.
+        // Numeric fast path: Math.floor, then one comparison against the length.
+        // Anything else (NaN, below 1, or past the end) is the empty string.
         if is_num(idx) {
-            let x: f64 = std.f64.from_bits(idx)
-            if x >= 1.0 {
-                let ii: i64 = js_int32_number(x) - 1
-                if ii >= 0 && ii < list_len(a).to_i64() { return rd64(list_data(a) + ii.to_u64() * 8u64) }
-                return empty_value()
+            let fl: f64 = std.f64.from_bits(idx).floor()
+            if fl >= 1.0 && fl <= list_len(a).to_f64() {
+                return rd64(list_data(a) + (fl - 1.0).to_u64() * 8u64)
             }
+            return empty_value()
         }
         list_get_inner(a, idx)
     }
@@ -2699,12 +2772,52 @@ pub fn rt_list_push(l: u32, v: u64) {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
-        if len == 0xffff_ffffu32 { return }
-        if !list_grow_inner(a, len + 1u32) { return }
+        if len >= list_limit() { return }
+        if list_cap(a) < len + 1u32 {
+            if !list_grow_inner(a, len + 1u32) { return }
+        }
         wr64(list_data(a) + len.to_u64() * 8u64, v)
         wr32(a + 4u64, len + 1u32)
         list_note_value(a, v)
     }
+}
+
+// A new block with the new item already in its slot. Used when an insert cannot shift in place.
+@overflow(wrap)
+priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsafe, Heap } {
+    let len: u32 = list_len(l)
+    let cap: u32 = list_cap(l)
+    let mincap: u64 = len.to_u64() + 1u64
+    let doubled: u64 = cap.to_u64() * 2u64
+    let want: u64 = if doubled > mincap { doubled } else { mincap }
+    let nc: u64 = if want < 4u64 { 4u64 } else { want }
+    if nc > 0x1fff_ffffu64 { return false }
+    let bytes: u64 = nc * 8u64
+    if bytes > 0xffff_ffffu64 { return false }
+    let ndata: u32 = block_alloc(bytes)
+    if ndata == 0u32 { return false }
+    let start: u64 = ndata.to_u64()
+    // Inserts in the front half keep the spare slots before the items: the next ones shift
+    // just the shorter prefix into them instead of reallocating or moving the whole rest.
+    let head: u64 = 0u64
+    if index * 2u64 < len.to_u64() && nc > mincap { head = nc - mincap }
+    let dst: u64 = start + head * 8u64
+    let old: u64 = list_data(l)
+    if index != 0u64 { list_copy_fwd(dst, old, index) }
+    let rest: u64 = len.to_u64() - index
+    if rest != 0u64 { list_copy_fwd(dst + (index + 1u64) * 8u64, old + index * 8u64, rest) }
+    let keep: u32 = list_flags(l) & ALLNUM
+    list_release(l)
+    wr64(dst + index * 8u64, v)
+    let lim: u32 = list_limit()
+    let capn: u64 = nc - head
+    let capf: u64 = if lim != 0xffff_ffffu32 && capn > lim.to_u64() { lim.to_u64() } else { capn }
+    wr32(l, dst.to_u32())
+    wr32(l + 4u64, len + 1u32)
+    wr32(l + 8u64, capf.to_u32())
+    wr32(l + 12u64, keep | (head.to_u32() << 2u32))
+    list_note_value(l, v)
+    true
 }
 
 @overflow(wrap)
@@ -2717,26 +2830,72 @@ pub fn rt_list_insert(l: u32, idx: u64, v: u64) {
         if len == 0xffff_ffffu32 { return }
         let index: i64 = list_index(idx, len + 1u32)
         if index < 0 { return }
-        let gap: u32 = list_gap(a)
-        if gap != 0u32 && index < len.to_i64() / 2 {
-            let start: u64 = list_data(a) - 8u64
-            copy_bytes(start, start + 8u64, index.to_u64() * 8u64)
-            list_set_start(a, start, list_cap(a) + 1u32, gap - 1u32)
-            wr64(start + index.to_u64() * 8u64, v)
+        let limit: u32 = list_limit()
+        if index.to_u64() >= limit.to_u64() { return }
+        let iu: u64 = index.to_u64()
+        let len64: u64 = len.to_u64()
+        let data: u64 = list_data(a)
+        // scratch-vm inserts first and then pops the last item when the list is at
+        // its limit, so an over-full list keeps its length and loses the old last item.
+        if len >= limit {
+            let cnt: u64 = len64 - iu - 1u64
+            if cnt != 0u64 { list_copy_bwd(data + (iu + 1u64) * 8u64, data + iu * 8u64, cnt) }
+            wr64(data + iu * 8u64, v)
+            list_note_value(a, v)
+            return
+        }
+        if iu * 2u64 < len64 {
+            let gap: u32 = list_gap(a)
+            if gap != 0u32 {
+                let start: u64 = data - 8u64
+                if iu != 0u64 { list_copy_fwd(start, data, iu) }
+                list_set_start(a, start, list_cap(a) + 1u32, gap - 1u32)
+                wr64(start + iu * 8u64, v)
+                wr32(a + 4u64, len + 1u32)
+                list_note_value(a, v)
+                return
+            }
+            let spare: u32 = list_cap(a) - len
+            if spare != 0u32 {
+                // Turn the spare slots at the back into a prefix gap in one move:
+                // the prefix shifts right by spare-1, the suffix by spare.
+                let start: u64 = data + (spare.to_u64() - 1u64) * 8u64
+                let rest: u64 = len64 - iu
+                if rest != 0u64 { list_copy_bwd(start + (iu + 1u64) * 8u64, data + iu * 8u64, rest) }
+                if spare > 1u32 && iu != 0u64 { list_copy_bwd(start, data, iu) }
+                list_set_start(a, start, len + 1u32, spare - 1u32)
+                wr64(start + iu * 8u64, v)
+                wr32(a + 4u64, len + 1u32)
+                list_note_value(a, v)
+                return
+            }
+            let _ = list_insert_realloc(a, iu, v)
+            return
+        }
+        if list_cap(a) >= len + 1u32 {
+            let cnt: u64 = len64 - iu
+            if cnt != 0u64 {
+                list_copy_bwd(data + (iu + 1u64) * 8u64, data + iu * 8u64, cnt)
+            }
+            wr64(data + iu * 8u64, v)
             wr32(a + 4u64, len + 1u32)
             list_note_value(a, v)
             return
         }
-        if !list_grow_inner(a, len + 1u32) { return }
-        let data: u64 = list_data(a)
-        let i: i64 = len.to_i64()
-        while i > index {
-            wr64(data + i.to_u64() * 8u64, rd64(data + (i - 1).to_u64() * 8u64))
-            i -= 1
+        let gap: u32 = list_gap(a)
+        if gap != 0u32 && gap >= len / 2u32 {
+            // One pass: slide the prefix and suffix down around the new slot.
+            let start: u64 = data - gap.to_u64() * 8u64
+            if iu != 0u64 { list_copy_fwd(start, data, iu) }
+            let rest: u64 = len64 - iu
+            if rest != 0u64 { list_copy_fwd(start + (iu + 1u64) * 8u64, data + iu * 8u64, rest) }
+            list_set_start(a, start, list_cap(a) + gap, 0u32)
+            wr64(start + iu * 8u64, v)
+            wr32(a + 4u64, len + 1u32)
+            list_note_value(a, v)
+            return
         }
-        wr64(data + index.to_u64() * 8u64, v)
-        wr32(a + 4u64, len + 1u32)
-        list_note_value(a, v)
+        let _ = list_insert_realloc(a, iu, v)
     }
 }
 
@@ -2746,7 +2905,16 @@ pub fn rt_list_replace(l: u32, idx: u64, v: u64) {
     provide { std.Unsafe, Heap } {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
-        let index: i64 = list_index(idx, list_len(a))
+        let len: u32 = list_len(a)
+        if is_num(idx) {
+            let fl: f64 = std.f64.from_bits(idx).floor()
+            if fl >= 1.0 && fl <= len.to_f64() {
+                wr64(list_data(a) + (fl - 1.0).to_u64() * 8u64, v)
+                list_note_value(a, v)
+            }
+            return
+        }
+        let index: i64 = list_index(idx, len)
         if index < 0 { return }
         wr64(list_data(a) + index.to_u64() * 8u64, v)
         list_note_value(a, v)
@@ -2760,25 +2928,25 @@ pub fn rt_list_delete(l: u32, idx: u64) {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         if is_str(idx) && exact_ascii_word(str_ptr(idx), "all") {
-            wr32(a + 4u64, 0u32)
-            wr32(a + 12u64, list_flags(a) | ALLNUM)
+            list_reset(a)
             return
         }
         let len: u32 = list_len(a)
         let index: i64 = list_index(idx, len)
         if index < 0 { return }
         let data: u64 = list_data(a)
-        let gap: u32 = list_gap(a)
-        if index < len.to_i64() / 2 && gap < 0x0fff_ffffu32 {
-            let j: i64 = index
-            while j > 0 {
-                wr64(data + j.to_u64() * 8u64, rd64(data + (j - 1).to_u64() * 8u64))
-                j -= 1
+        let iu: u64 = index.to_u64()
+        if iu * 2u64 < len.to_u64() {
+            let gap: u32 = list_gap(a)
+            if gap < 0x0fff_ffffu32 && list_cap(a) > 0u32 {
+                if iu != 0u64 { list_copy_bwd(data + 8u64, data, iu) }
+                list_set_start(a, data + 8u64, list_cap(a) - 1u32, gap + 1u32)
+                wr32(a + 4u64, len - 1u32)
+                return
             }
-            list_set_start(a, data + 8u64, list_cap(a) - 1u32, gap + 1u32)
-        } else {
-            copy_bytes(data + index.to_u64() * 8u64, data + (index + 1).to_u64() * 8u64, (len.to_i64() - index - 1).to_u64() * 8u64)
         }
+        let cnt: u64 = len.to_u64() - iu - 1u64
+        if cnt != 0u64 { list_copy_fwd(data + iu * 8u64, data + (iu + 1u64) * 8u64, cnt) }
         wr32(a + 4u64, len - 1u32)
     }
 }
@@ -2787,11 +2955,16 @@ pub fn rt_list_delete(l: u32, idx: u64) {
 @export("rt_list_clear")
 pub fn rt_list_clear(l: u32) {
     provide { std.Unsafe, Heap } {
-        if l != 0u32 {
-            wr32(l.to_u64() + 4u64, 0u32)
-            wr32(l.to_u64() + 12u64, list_flags(l.to_u64()) | ALLNUM)
-        }
+        if l != 0u32 { list_reset(l.to_u64()) }
     }
+}
+
+// Text of a string is "nan" after lowercasing, the only word a NaN matches.
+@overflow(wrap)
+priv fn list_text_is_nan_lower(p: u64) -> bool needs { std.Unsafe, Heap } {
+    if rd32(p) != 3u32 { return false }
+    let d: u64 = str_data(p)
+    lower_unit(rd16(d)) == 110u16 && lower_unit(rd16(d + 2u64)) == 97u16 && lower_unit(rd16(d + 4u64)) == 110u16
 }
 
 @overflow(wrap)
@@ -2805,19 +2978,112 @@ priv fn list_find_inner(l: u32, item: u64) -> f64 needs { std.Unsafe, Heap } {
     let numeric: u32 = compare_number(item)
     let needle: f64 = rdf64(SCRATCH_NUM)
     if numeric == 1u32 && (list_flags(a) & ALLNUM) != 0u32 {
-        // ALLNUM promises finite non-NaN f64 elements, so this stays a tight
-        // word loop and never enters the string/compare slow path.
+        // ALLNUM promises f64 elements that are not NaN; compare two lanes at once.
+        let nv: simd<f64, 2> = std.simd.f64x2.splat(needle)
+        let i: u64 = 0u64
+        while i + 8u64 <= len {
+            let v0: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(data + i * 8u64).read()
+            let v1: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(data + i * 8u64 + 16u64).read()
+            let v2: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(data + i * 8u64 + 32u64).read()
+            let v3: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(data + i * 8u64 + 48u64).read()
+            let m01: u32 = (v0 == nv).bitmask() | ((v1 == nv).bitmask() << 2u32)
+            let m23: u32 = (v2 == nv).bitmask() | ((v3 == nv).bitmask() << 2u32)
+            let mask: u32 = m01 | (m23 << 4u32)
+            if mask != 0u32 {
+                let off: u64 = 0u64
+                let t: u32 = mask
+                while (t & 1u32) == 0u32 {
+                    t = t >> 1u32
+                    off += 1u64
+                }
+                return (i + off + 1u64).to_f64()
+            }
+            i += 8u64
+        }
+        while i + 2u64 <= len {
+            let v: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(data + i * 8u64).read()
+            let mask: u32 = (v == nv).bitmask()
+            if mask != 0u32 { return (if (mask & 1u32) != 0u32 { i + 1u64 } else { i + 2u64 }).to_f64() }
+            i += 2u64
+        }
+        if i < len {
+            if std.f64.from_bits(rd64(data + i * 8u64)) == needle { return (i + 1u64).to_f64() }
+        }
+        return 0.0
+    }
+
+    if numeric == 1u32 {
+        // The item reads as a number. Elements compare by number, except text that cannot
+        // be read as one: only "true"/"false" items and +/-Infinity can still match by text.
+        let text_possible: bool = is_bool(item) || needle == std.f64.INFINITY || needle == std.f64.NEG_INFINITY
         let i: u64 = 0u64
         while i < len {
-            let ev: u64 = rd64(data + i * 8u64)
-            if std.f64.from_bits(ev) == needle { return (i + 1u64).to_f64() }
+            let e: u64 = rd64(data + i * 8u64)
+            if is_num(e) {
+                if std.f64.from_bits(e) == needle { return (i + 1u64).to_f64() }
+            } else if is_bool(e) {
+                let b: f64 = if (e & 1u64) == 1u64 { 1.0 } else { 0.0 }
+                if b == needle { return (i + 1u64).to_f64() }
+            } else {
+                let p: u64 = str_ptr(e)
+                let sn: f64 = string_num(p)
+                if sn == sn {
+                    if sn == 0.0 && is_not_actually_zero_str(p) {
+                        if text_possible && compare_text_values(e, item) == 0 { return (i + 1u64).to_f64() }
+                    } else if sn == needle {
+                        return (i + 1u64).to_f64()
+                    }
+                } else if text_possible && compare_text_values(e, item) == 0 {
+                    return (i + 1u64).to_f64()
+                }
+            }
+            i += 1u64
+        }
+        return 0.0
+    }
+    if is_num(item) {
+        // A NaN item matches NaN numbers and text that lowers to "nan".
+        let i: u64 = 0u64
+        while i < len {
+            let e: u64 = rd64(data + i * 8u64)
+            if is_num(e) {
+                let x: f64 = std.f64.from_bits(e)
+                if x != x { return (i + 1u64).to_f64() }
+            } else if is_str(e) {
+                if list_text_is_nan_lower(str_ptr(e)) { return (i + 1u64).to_f64() }
+            }
+            i += 1u64
+        }
+        return 0.0
+    }
+    // A text item that is not a number, or one that only looks like zero.
+    let ip: u64 = str_ptr(item)
+    let ilen: u64 = rd32(ip).to_u64()
+    let idata: u64 = str_data(ip)
+    let isn: f64 = string_num(ip)
+    if isn == 0.0 && is_not_actually_zero_str(ip) {
+        // Whitespace text equals only the very same text.
+        let i: u64 = 0u64
+        while i < len {
+            let e: u64 = rd64(data + i * 8u64)
+            if is_str(e) {
+                let ep: u64 = str_ptr(e)
+                if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) { return (i + 1u64).to_f64() }
+            }
             i += 1u64
         }
         return 0.0
     }
     let i: u64 = 0u64
     while i < len {
-        if eq_inner(rd64(data + i * 8u64), item) == 1u32 { return (i + 1u64).to_f64() }
+        let e: u64 = rd64(data + i * 8u64)
+        if is_str(e) {
+            let ep: u64 = str_ptr(e)
+            if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) { return (i + 1u64).to_f64() }
+            if compare_text_values(e, item) == 0 { return (i + 1u64).to_f64() }
+        } else if compare_text_values(e, item) == 0 {
+            return (i + 1u64).to_f64()
+        }
         i += 1u64
     }
     0.0
@@ -2835,6 +3101,45 @@ pub fn rt_list_find(l: u32, item: u64) -> f64 {
 @export("rt_list_has")
 pub fn rt_list_has(l: u32, item: u64) -> u32 {
     provide { std.Unsafe, Heap } {
+        if l == 0u32 { return 0u32 }
+        let a: u64 = l.to_u64()
+        let len: u64 = list_len(a).to_u64()
+        let data: u64 = list_data(a)
+        if len == 0u64 || data == 0u64 { return 0u32 }
+        // TurboWarp's contains runs a strict indexOf before listFind. Keep that exact
+        // pass cheap: it settles exact numbers and strings without case folding.
+        let numeric: u32 = compare_number(item)
+        if numeric == 1u32 && (list_flags(a) & ALLNUM) != 0u32 {
+            return if list_find_inner(l, item) != 0.0 { 1u32 } else { 0u32 }
+        }
+        let i: u64 = 0u64
+        if is_num(item) {
+            let x: f64 = std.f64.from_bits(item)
+            if x == x {
+                while i < len {
+                    let e: u64 = rd64(data + i * 8u64)
+                    if is_num(e) && std.f64.from_bits(e) == x { return 1u32 }
+                    i += 1u64
+                }
+            }
+        } else if is_bool(item) {
+            while i < len {
+                if rd64(data + i * 8u64) == item { return 1u32 }
+                i += 1u64
+            }
+        } else {
+            let ip: u64 = str_ptr(item)
+            let ilen: u64 = rd32(ip).to_u64()
+            let idata: u64 = str_data(ip)
+            while i < len {
+                let e: u64 = rd64(data + i * 8u64)
+                if is_str(e) {
+                    let ep: u64 = str_ptr(e)
+                    if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) { return 1u32 }
+                }
+                i += 1u64
+            }
+        }
         if list_find_inner(l, item) != 0.0 { 1u32 } else { 0u32 }
     }
 }
@@ -2865,40 +3170,232 @@ priv fn write_value_text(v: u64, dst: u64) -> u32 needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
+priv fn list_copy_units(dst: u64, src: u64, units: u64) needs { std.Unsafe, Heap } {
+    let i: u64 = 0u64
+    while i + 8u64 <= units {
+        let v: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 2u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 2u64).write(v)
+        i += 8u64
+    }
+    if i + 4u64 <= units {
+        wr64(dst + i * 2u64, rd64(src + i * 2u64))
+        i += 4u64
+    }
+    while i < units {
+        wr16(dst + i * 2u64, rd16(src + i * 2u64))
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn list_free_chunks(head: u32) needs { std.Unsafe, Heap } {
+    let c: u64 = head.to_u64()
+    while c != 0u64 {
+        let next: u32 = rd32(c)
+        fixed_free_inner(c.to_u32())
+        c = next.to_u64()
+    }
+}
+
+const LIST_STRING_CHUNK: u64 = 16384
+const LIST_STRING_UNITS: u64 = 8184
+
+@overflow(wrap)
 @export("rt_list_string")
 pub fn rt_list_string(l: u32) -> u64 {
     provide { std.Unsafe, Heap } {
         if l == 0u32 { return empty_value() }
         let a: u64 = l.to_u64()
-        let len: u64 = list_len(a).to_u64()
+        let len64: u64 = list_len(a).to_u64()
         let data: u64 = list_data(a)
-        if len == 0u64 { return empty_value() }
+        if len64 == 0u64 || data == 0u64 { return empty_value() }
+
+        // One cheap look at the elements: is every text one unit, and are there numbers?
         let allsingle: bool = true
-        let total: u64 = 0u64
+        let has_num: bool = false
+        let known: u64 = 0u64
         let i: u64 = 0u64
-        while i < len {
-            let n: u32 = value_text_len(rd64(data + i * 8u64))
-            if n != 1u32 { allsingle = false }
-            total += n.to_u64()
+        while i < len64 {
+            let v: u64 = rd64(data + i * 8u64)
+            if is_str(v) {
+                let n: u32 = rd32(str_ptr(v))
+                if n != 1u32 { allsingle = false }
+                known += n.to_u64()
+            } else if is_bool(v) {
+                allsingle = false
+                known += if (v & 1u64) == 1u64 { 4u64 } else { 5u64 }
+            } else {
+                has_num = true
+                let x: f64 = std.f64.from_bits(v)
+                if !(x == 0.0 || (x >= 1.0 && x <= 9.0 && x == x.floor())) { allsingle = false }
+            }
             i += 1u64
         }
-        let spaces: bool = !allsingle
-        if spaces { total += len - 1u64 }
-        if total == 0u64 { return empty_value() }
-        if total > 0x3fff_ffffu64 { return empty_value() }
+
+        if allsingle {
+            if len64 > 0x3fff_ffffu64 { return empty_value() }
+            let out: u32 = alloc_string(len64.to_u32())
+            if out == rd32(ctrl(C_EMPTY)) { return empty_value() }
+            let dst: u64 = str_data(out.to_u64())
+            i = 0u64
+            while i < len64 {
+                let v: u64 = rd64(data + i * 8u64)
+                if is_str(v) {
+                    wr16(dst + i * 2u64, rd16(str_data(str_ptr(v))))
+                } else {
+                    let x: f64 = std.f64.from_bits(v)
+                    wr16(dst + i * 2u64, if x == 0.0 { 48u16 } else { (48u32 + x.to_u32()).to_u16() })
+                }
+                i += 1u64
+            }
+            return box_str_ptr(out)
+        }
+
+        if !has_num {
+            let total: u64 = known + len64 - 1u64
+            if total > 0x3fff_ffffu64 { return empty_value() }
+            if total == 0u64 { return empty_value() }
+            let out: u32 = alloc_string(total.to_u32())
+            if out == rd32(ctrl(C_EMPTY)) { return empty_value() }
+            let dst: u64 = str_data(out.to_u64())
+            let pos: u64 = 0u64
+            i = 0u64
+            while i < len64 {
+                if i != 0u64 {
+                    wr16(dst + pos * 2u64, 32u16)
+                    pos += 1u64
+                }
+                let v: u64 = rd64(data + i * 8u64)
+                if is_str(v) {
+                    let p: u64 = str_ptr(v)
+                    let n: u32 = rd32(p)
+                    if n != 0u32 { list_copy_units(dst + pos * 2u64, str_data(p), n.to_u64()) }
+                    pos += n.to_u64()
+                } else {
+                    let word: str = if (v & 1u64) == 1u64 { "true" } else { "false" }
+                    for c in 0..word.len() {
+                        wr16(dst + pos * 2u64, word.byte(c).to_u16())
+                        pos += 1u64
+                    }
+                }
+                i += 1u64
+            }
+            return box_str_ptr(out)
+        }
+
+        // Small lists with numbers: two passes cost less than a temporary buffer.
+        if len64 <= 16u64 {
+            let total: u64 = len64 - 1u64
+            i = 0u64
+            while i < len64 {
+                total += value_text_len(rd64(data + i * 8u64)).to_u64()
+                i += 1u64
+            }
+            if total > 0x3fff_ffffu64 { return empty_value() }
+            if total == 0u64 { return empty_value() }
+            let out: u32 = alloc_string(total.to_u32())
+            if out == rd32(ctrl(C_EMPTY)) { return empty_value() }
+            let dst: u64 = str_data(out.to_u64())
+            let pos: u64 = 0u64
+            i = 0u64
+            while i < len64 {
+                if i != 0u64 {
+                    wr16(dst + pos * 2u64, 32u16)
+                    pos += 1u64
+                }
+                pos += write_value_text(rd64(data + i * 8u64), dst + pos * 2u64).to_u64()
+                i += 1u64
+            }
+            return box_str_ptr(out)
+        }
+
+        // Long lists with numbers: build in temporary chunks so each number is spelled once.
+        let head: u32 = 0u32
+        let tail: u32 = 0u32
+        let cur: u64 = 0u64
+        let used: u64 = 0u64
+        let total: u64 = 0u64
+        let failed: bool = false
+        i = 0u64
+        while i < len64 && !failed {
+            let v: u64 = rd64(data + i * 8u64)
+            let sep: u64 = if i != 0u64 { 1u64 } else { 0u64 }
+            let n: u32 = 0u32
+            let src: u64 = 0u64
+            let istrue: bool = false
+            if is_str(v) {
+                let p: u64 = str_ptr(v)
+                n = rd32(p)
+                src = str_data(p)
+            } else if is_bool(v) {
+                istrue = (v & 1u64) == 1u64
+                n = if istrue { 4u32 } else { 5u32 }
+            } else {
+                n = js_number_units(std.f64.from_bits(v))
+                src = SCRATCH_TEXT
+            }
+            let need: u64 = sep + n.to_u64()
+            if need > 0x3fff_ffffu64 - total {
+                failed = true
+            } else if need != 0u64 {
+                if cur == 0u64 || used + need > LIST_STRING_UNITS {
+                    let bytes: u64 = if 16u64 + need * 2u64 > LIST_STRING_CHUNK { 16u64 + need * 2u64 } else { LIST_STRING_CHUNK }
+                    let nc: u32 = block_alloc(bytes)
+                    if nc == 0u32 {
+                        failed = true
+                    } else {
+                        wr32(nc.to_u64(), 0u32)
+                        wr32(nc.to_u64() + 4u64, 0u32)
+                        if head == 0u32 { head = nc } else { wr32(tail.to_u64(), nc) }
+                        tail = nc
+                        cur = nc.to_u64()
+                        used = 0u64
+                    }
+                }
+                if !failed {
+                    let at: u64 = cur + 16u64 + used * 2u64
+                    if sep != 0u64 {
+                        wr16(at, 32u16)
+                        used += 1u64
+                        at += 2u64
+                    }
+                    if is_bool(v) {
+                        let word: str = if istrue { "true" } else { "false" }
+                        for c in 0..word.len() { wr16(at + c * 2u64, word.byte(c).to_u16()) }
+                    } else if n != 0u32 {
+                        list_copy_units(at, src, n.to_u64())
+                    }
+                    used += n.to_u64()
+                    wr32(cur + 4u64, used.to_u32())
+                    total += need
+                }
+            }
+            if !failed { i += 1u64 }
+        }
+        if failed {
+            list_free_chunks(head)
+            return empty_value()
+        }
+        if total == 0u64 || total > 0x3fff_ffffu64 {
+            list_free_chunks(head)
+            return empty_value()
+        }
         let out: u32 = alloc_string(total.to_u32())
+        if out == rd32(ctrl(C_EMPTY)) {
+            list_free_chunks(head)
+            return empty_value()
+        }
         let dst: u64 = str_data(out.to_u64())
         let pos: u64 = 0u64
-        i = 0u64
-        while i < len {
-            if spaces && i != 0u64 {
-                wr16(dst + pos * 2u64, 32u16)
-                pos += 1u64
-            }
-            let n: u32 = write_value_text(rd64(data + i * 8u64), dst + pos * 2u64)
-            pos += n.to_u64()
-            i += 1u64
+        let c: u64 = head.to_u64()
+        while c != 0u64 {
+            let next: u32 = rd32(c)
+            let u: u64 = rd32(c + 4u64).to_u64()
+            if u != 0u64 { list_copy_units(dst + pos * 2u64, c + 16u64, u) }
+            pos += u
+            c = next.to_u64()
         }
+        list_free_chunks(head)
         box_str_ptr(out)
     }
 }
@@ -2914,14 +3411,17 @@ pub fn rt_list_copy(dst: u32, src: u32) {
         let len: u32 = list_len(s)
         let ndata: u32 = 0u32
         if len != 0u32 {
+            if len > 0x1fff_ffffu32 { return }
             ndata = block_alloc(len.to_u64() * 8u64)
             if ndata == 0u32 { return }
-            copy_bytes(ndata.to_u64(), list_data(s), len.to_u64() * 8u64)
+            list_copy_fwd(ndata.to_u64(), list_data(s), len.to_u64())
         }
         list_release(d)
+        let lim: u32 = list_limit()
+        let capf: u32 = if lim != 0xffff_ffffu32 && len > lim { lim } else { len }
         wr32(d, ndata)
         wr32(d + 4u64, len)
-        wr32(d + 8u64, len)
+        wr32(d + 8u64, capf)
         wr32(d + 12u64, list_flags(s) & ALLNUM)
     }
 }
@@ -4181,6 +4681,7 @@ pub fn rt_init() {
         wrf64(IO + 40u64, 360.0)
         wr32(IO + 48u64, 1u32)
         wr32(IO + 52u64, 1u32)
+        wr32(IO + 104u64, 0xffff_ffffu32)
 
         zero_bytes(CMD, 100u64)
         wr32(CMD + 40u64, 0xffff_ffffu32)
