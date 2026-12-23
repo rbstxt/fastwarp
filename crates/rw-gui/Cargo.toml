@@ -12,6 +12,9 @@ egui.workspace = true
 # `http` feature をここで有効にすると、rw-app の install_image_loaders が
 # https:// の画像（Scratch ライブラリのサムネイル）も読めるようになる。
 egui_extras = { workspace = true, features = ["http"] }
+# Scratch serves avatars and thumbnails as whatever the author uploaded, often under the wrong content type.
+# egui_extras decodes the formats enabled here.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # ライブラリのタイルは、参照の `<img>` と同じ「実際に描くデバイス画素サイズ」で
 # SVG を一度だけラスタライズする（`target_pane/thumbnails.rs`）。
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
