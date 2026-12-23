@@ -110,7 +110,7 @@ fn small_modulus(c: C, n: N) -> f64 {
     if k > 0.0 && k <= 2097152.0 && k == k.floor() { k } else { 0.0 }
 }
 
-/// 積まれたf64をkで割った余り。rt_modの近道をその場で行い、余りが正と分からなければ関数へ回す
+/// 積まれたf64をkで割った余り。rt_modの近道をその場で行い、負の端数だけ関数へ回す
 fn modulo(mut c: C, k: f64) {
     let t = local(mut c, TD)
     let r = local(mut c, TD)
@@ -134,9 +134,25 @@ fn modulo(mut c: C, k: f64) {
     c.b(TD)
     c.get_(r)
     c.b(0x05)
+    c.get_(r)
+    c.f64(0.0)
+    c.b(0x61)
+    c.get_(t)
+    c.b(0x99)
+    c.f64(2147483648.0)
+    c.b(0x63)
+    c.b(0x71)
+    c.b(0x04)
+    c.b(TD)
+    // rt_modと同じく、割り切れたときの0は元の数の符号を持つ
+    c.f64(0.0)
+    c.get_(t)
+    c.b(0xA6)
+    c.b(0x05)
     c.get_(t)
     c.f64(k)
     c.call_(FMOD)
+    c.b(0x0B)
     c.b(0x0B)
     free(mut c, TD, t)
     free(mut c, TD, r)

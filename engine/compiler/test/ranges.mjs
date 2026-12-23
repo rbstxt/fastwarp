@@ -23,7 +23,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const table = { LIST: ['samples', 'samples'] };
   const item = index => [3, block('data_itemoflist', { INDEX: index }, table), [10, '']];
   const residue = expr('mod', variable('phase'), value(divisor));
-  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'table'
+  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : kind === 'modrec'
       ? chain(add('phase', value(1)), set('total', expr('mod',
@@ -101,6 +101,7 @@ export async function checkRanges(bw, tw) {
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
     ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1],
+    ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2],
     ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
@@ -110,7 +111,11 @@ export async function checkRanges(bw, tw) {
     const p = project(...args);
     if (args[0] === 'table' && args[1] === 4) p.targets[0].lists.samples[1].splice(3, 4, '1.0', ' ', '水', -2);
     const expected = await tw(p), actual = bw(p);
-    for (const v of ['phase', 'total']) assert.ok(Object.is(actual[v], expected[v]) || actual[v] === expected[v], args.join(' ') + ' ' + v + ': ' + actual[v] + '/' + expected[v]);
+    for (const v of ['phase', 'total']) {
+      const bit = args[0] === 'zeromod' && v === 'total';
+      const same = Object.is(actual[v], expected[v]) || (!bit && actual[v] === expected[v]);
+      assert.ok(same, args.join(' ') + ' ' + v + ': ' + actual[v] + '/' + expected[v]);
+    }
   }
 }
 
