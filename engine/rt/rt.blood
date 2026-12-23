@@ -5,7 +5,7 @@ extern service Heap {
 }
 
 extern service ListMem {
-    fn move(dst: u64, src: u64, bytes: u64) -> u64 = "bwrt_memmove";
+    fn copy(dst: u64, src: u64, bytes: u64) -> u64 = "bwrt_memmove";
 }
 
 // Memory map. The first megabyte is unused by Blood's static data in this module.
@@ -1899,7 +1899,7 @@ priv fn list_release(l: u64) needs { std.Unsafe, Heap } {
 @overflow(wrap)
 priv fn list_memmove(dst: u64, src: u64, words: u64) {
     provide { std.Unsafe, Heap, ListMem } {
-        if words != 0u64 { let _ = ListMem.move(dst, src, words * 8u64) }
+        if words != 0u64 { let _ = ListMem.copy(dst, src, words * 8u64) }
     }
 }
 
