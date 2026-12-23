@@ -884,7 +884,14 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         iteration,
         scenes: {},
         checks: {},
+        timings: {},
         errors: {main: {pageErrors: [], consoleErrors: []}, variable: {pageErrors: [], consoleErrors: []}},
+    };
+    let markAt = Date.now();
+    const mark = name => {
+        const now = Date.now();
+        sample.timings[name] = +((now - markAt) / 1000).toFixed(2);
+        markAt = now;
     };
     let activePage = null;
     let activeScene = 'startup';
@@ -923,6 +930,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         }
         sample.scenes.startup = {frames: startupFrames, wallMs: readyAt, maxWasm: startupScene.maxWasm};
         sample.checks.startup = {readyAtMs: +readyAt.toFixed(1), frames: startupFrames.length};
+        mark('startup');
 
         const probed = await page.evaluate(installHostProbes);
         if (!probed) throw new Error('host probes could not be installed');
@@ -1007,6 +1015,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             variables: state.variables,
             lists: state.listItems,
         };
+        mark('load');
 
         // Establish Start Sprite as the selected target before measuring the heavy selection.
         if (state.editingId !== state.startId) {
@@ -1075,6 +1084,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             workspaceChangedPixels: workspaceChanged.changed,
             poll: selectScene.poll,
         };
+        mark('selectHeavy');
 
         // 4. Drag the first heavy stack's hat block on the workspace.
         activeScene = 'blockDrag';
@@ -1108,6 +1118,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         }
         sample.scenes.blockDrag = {frames: groupFrames(dragScene.frames), maxWasm: dragScene.maxWasm};
         sample.checks.blockDrag = {blockId, from: blockBefore, to: blockAfter};
+        mark('blockDrag');
 
         // 5. Pan the workspace with the wheel and verify the workspace pixels changed.
         activeScene = 'workspaceScroll';
@@ -1132,6 +1143,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             maxWasm: workspaceScrollScene.maxWasm,
         };
         sample.checks.workspaceScroll = {changedPixels: workspaceScrollDiff.changed};
+        mark('workspaceScroll');
 
         // 6. Open the Costumes tab and scroll the costume list; verify the real scroll offset moved.
         activeScene = 'costumeScroll';
@@ -1171,6 +1183,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             offsetAfter,
             spans: costumeScene.spans,
         };
+        mark('costumeScroll');
 
         // 7. Vector editor: pick the Line tool, draw across the costume, and commit with Select.
         activeScene = 'vectorLine';
@@ -1205,6 +1218,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             lenBefore: svgBefore.len,
             lenAfter: svgAfter.len,
         };
+        mark('vectorLine');
 
         // 8. Sprite list: scroll it, verify pixels moved, and verify the first tile is another sprite.
         activeScene = 'spriteScroll';
@@ -1262,6 +1276,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             before: 'Start Sprite',
             after: afterScrollTarget.name,
         };
+        mark('spriteScroll');
 
         // 9. Idle: one second without input; count actual GPU / WebGL draws.
         activeScene = 'idle';
@@ -1273,6 +1288,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             drawsPerSec: +idle.stats.drawsPerSec.toFixed(2),
             rafPerSec: +idle.stats.rafPerSec.toFixed(1),
         };
+        mark('idle');
 
         sample.maxWasmTotal = await page.evaluate(() => window.__uiSpeed.maxWasmTotal);
         if (diagnostics.pageErrors.length) {
@@ -1305,6 +1321,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         );
         await waitFrames(page, 2);
         await endScene(page, 'startup');
+        mark('variableSetupReady');
         const probed = await page.evaluate(installHostProbes);
         if (!probed) throw new Error('host probes could not be installed on the variable page');
         await page.evaluate(() => {
@@ -1323,6 +1340,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         });
         await waitFrames(page, 2);
         await endScene(page, 'variableSetup');
+        mark('variableLoad');
 
         // Open the Variables tab. Its width is text-dependent, so try the likely centers; only a
         // real getVariables invocation from the addon controller proves the tab opened.
@@ -1358,6 +1376,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             click: variableTabClick,
             changedPixels: panelDiff.changed,
         };
+        mark('variableTab');
 
         // 10. Run the project while the variable manager tab is open.
         activeScene = 'variableRun';
@@ -1386,6 +1405,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         const afterRun = await page.evaluate(() => ({
             counter: Number(window.vm.runtime.getTargetForStage().variables.runcounter?.value ?? NaN),
             threads: window.vm.runtime.threads?.length ?? 0,
+            bloodRunning: Boolean(window.vm.blood?.running || window.vm.blood?.status === 'bloodwarp'),
             getVariables: window.__uiSpeed.invokes.filter(item => item.method === 'getVariables').length,
         }));
         const runDelta = afterRun.counter - beforeRun.counter;
@@ -1393,7 +1413,9 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         if (!(Number.isFinite(runDelta) && runDelta >= 2)) {
             throw new Error(`project did not keep running during the window (Run Counter ${beforeRun.counter} -> ${afterRun.counter})`);
         }
-        if (!(afterRun.threads > 0)) throw new Error('project has no running threads after green flag');
+        if (!(afterRun.threads > 0 || afterRun.bloodRunning)) {
+            throw new Error(`project reports neither VM threads nor a running BloodWarp engine (threads ${afterRun.threads}, blood ${afterRun.bloodRunning})`);
+        }
         if (!(getVariablesDelta >= 2)) {
             throw new Error(`variable manager did not poll getVariables while running (${getVariablesDelta} calls)`);
         }
@@ -1406,9 +1428,11 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             counterBefore: beforeRun.counter,
             counterAfter: afterRun.counter,
             threads: afterRun.threads,
+            bloodRunning: afterRun.bloodRunning,
             getVariablesCalls: getVariablesDelta,
             wallMs: +runWallMs.toFixed(1),
         };
+        mark('variableRun');
         const maxWasmHere = await page.evaluate(() => window.__uiSpeed.maxWasmTotal);
         sample.maxWasmTotal = Math.max(sample.maxWasmTotal || 0, maxWasmHere);
         if (diagnostics.pageErrors.length) {
@@ -1643,6 +1667,7 @@ async function main() {
                     return `${scene}=${Number.isFinite(value) ? value.toFixed(2) : 'n/a'}`;
                 }).join(' ');
                 console.log(`  ${side} sample ${iteration} done in ${((Date.now() - started) / 1000).toFixed(1)} s: ${brief}`);
+                console.log(`  ${side} sample ${iteration} timings (s): ${JSON.stringify(sample.timings)}`);
             }
         }
     } catch (error) {
