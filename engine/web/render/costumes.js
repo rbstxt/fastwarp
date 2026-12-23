@@ -167,9 +167,10 @@ const resizeNearest = (image, newWidth, newHeight) => {
 };
 
 export class CostumeStore {
-    constructor (gl, maxTextureDimension = 2048) {
+    constructor (gl, maxTextureDimension = 2048, projectFonts = null) {
         this.gl = gl;
         this.maxTextureDimension = maxTextureDimension;
+        this.projectFonts = projectFonts;
         this.costumes = [];
         this.atlas = new TextureAtlas(gl, 1024);
         // Everything that owns a texture: shared pages and single large images.
@@ -324,7 +325,7 @@ export class CostumeStore {
         const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
         const svgTag = loadSvgString(text, false);
         const plain = serializeSvgToString(svgTag);
-        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain)) : plain;
+        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
         const {x, y, width, height} = svgTag.viewBox.baseVal;
         const maxDimension = Math.ceil(Math.max(width, height));
         let maxTextureScale = 1;

@@ -4,6 +4,7 @@ import {tightBounds} from './hull.js';
 import {ortho, Affine, computeDrawableAffine, moveDrawableAffine, aabbFromAffine, Bounds} from './math.js';
 import {convertEffects, tintColor, transformColor, transformPoint} from './effects.js';
 import {CostumeStore} from './costumes.js';
+import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
 import {createProgram, spriteSources, uniformLocations, createTexture, setTextureFilter} from './gl.js';
@@ -596,11 +597,12 @@ class Renderer {
     }
 
     // Forget the previous project: its textures, bubbles and pen marks.
-    reset (width = this.stageWidth, height = this.stageHeight) {
+    reset (width = this.stageWidth, height = this.stageHeight, projectFonts = null) {
         if (this.video) this.video.dispose();
+        resetDocumentFonts(projectFonts);
         this.costumes.dispose();
         this.bubbles.dispose();
-        this.costumes = new CostumeStore(this.gl);
+        this.costumes = new CostumeStore(this.gl, 2048, projectFonts);
         this.costumes.lazy = !!this.lazy;
         this.costumes.onOutline = () => this.forgetLook();
         this.rt = null;
