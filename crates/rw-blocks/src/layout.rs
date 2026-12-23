@@ -666,9 +666,9 @@ impl Layout {
                     visual.quaternary = shade(visual.quaternary);
                     visual.empty_color = shade(visual.empty_color);
                     // The CSS `filter` reaches each input's whole field group
-                    // (`zebra-striping/userscript.js:28-41`), which includes the label glyphs,
-                    // the dropdown chevron and the dropdown box, so those colours take the same
-                    // `brightness() saturate()` transform as the block path.
+                    // (`zebra-striping/userscript.js:28-41`): the dropdown chevron and box take
+                    // the same `brightness() saturate()` transform as the block path. Block label
+                    // text (`FieldLabel`) is not a `fieldGroup_` and stays crisp white.
                     visual.arrow_color = shade(visual.arrow_color);
                     for decoration in &mut visual.decorations {
                         match decoration {
@@ -678,7 +678,7 @@ impl Layout {
                                 *fill = shade(*fill);
                                 *border = shade(*border);
                             }
-                            Visual::Text { color, .. } => *color = shade(*color),
+                            Visual::Text { .. } => {}
                             // Multi-colour SVG field icons (green flag, rotate arrows) are left
                             // untinted; a single brightness/saturate on their fill would not match
                             // the CSS filter's per-pixel result.
