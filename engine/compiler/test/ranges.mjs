@@ -36,6 +36,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
           set('u', expr('mod', variable('u'), value(divisor))),
           set('v', expr('mod', variable('v'), value(divisor))),
           set('w', expr('mod', variable('w'), value(divisor))))
+        : kind === 'ordermod'
+          ? chain(add('u', value(-7)), set('total', expr('mod', expr('add', variable('total'), variable('u')), value(divisor))))
         : kind === 'infmod' || kind === 'nanmod'
           ? (() => {
             const inf = () => expr('multiply', value(1e308), value(10));
@@ -82,7 +84,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
       work = repeat(count, chain(add('phase', value(1)), call(variable('phase'))));
     }
   }
-  const finish = kind === 'ringmod' ? [set('total', expr('add', variable('u'), expr('add', variable('v'), variable('w'))))] : [];
+  const finish = kind === 'ringmod' ? [set('total', expr('add', variable('u'), expr('add', variable('v'), variable('w'))))]
+    : kind === 'ordermod' ? [set('total', expr('divide', value(1), variable('total')))] : [];
   const resume = kind === 'resume' ? [block('control_wait', { DURATION: value(0) }), add('total', variable('phase'))] : [];
   chain(definition, set('phase', value(start)), set('total', value(0)),
     set('u', value(start)), set('v', value(Number(start) + 1)), set('w', value(Number(start) + 2)), work, ...finish, ...resume);
@@ -100,7 +103,7 @@ export async function checkRanges(bw, tw) {
   for (const args of [
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
-    ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1],
+    ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1], ['ordermod', 4, 21],
     ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2], ['evenmod', 20, 0, 0.5],
     ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
