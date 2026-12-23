@@ -21,7 +21,12 @@ pub const TAG_STR: u64 = 0xfffa_0000_0000_0000
 pub const LOW32: u64 = 0xffff_ffff
 // String header word +4: low byte = number cache (0 unknown, 1 number, 2 NaN,
 // 3 number whose own text this is, 4 number spelled differently).
+// Bits 8..: STR_EXT (shared buffer), and for comparisons STR_CMP (numeric reading,
+// including a non-digit zero, has been decided) / STR_CMP_NAN (Scratch compares it as text).
 pub const STR_EXT: u32 = 0x100
+pub const STR_CMP: u32 = 0x200
+pub const STR_CMP_NAN: u32 = 0x400
+pub const STR_KEEP: u32 = 0xffff_ff00
 pub const STR_FORWARD: u32 = 0xffff_ffff
 pub const ALLNUM: u32 = 1
 pub const STATIC: u32 = 2
@@ -807,10 +812,10 @@ priv fn string_num(p: u64) -> f64 needs { std.Unsafe, Heap } {
     if state != 0u32 { return rdf64(p + 8u64) }
     let n: f64 = parse_js_string_num(p)
     if n == n {
-        wr32(p + 4u64, (flags & STR_EXT) | 1u32)
+        wr32(p + 4u64, (flags & STR_KEEP) | 1u32)
         wrf64(p + 8u64, n)
     } else {
-        wr32(p + 4u64, (flags & STR_EXT) | 2u32)
+        wr32(p + 4u64, (flags & STR_KEEP) | 2u32)
         wrf64(p + 8u64, std.f64.NAN)
     }
     n
@@ -920,8 +925,12 @@ pub fn rt_canon(v: u64) -> u64 {
                 let len: u32 = js_number_units(n)
                 same = len == rd32(p) && utf16_equal_exact(str_data(p), len.to_u64(), SCRATCH_TEXT, len.to_u64())
             }
-            wr32(p + 4u64, (flags & STR_EXT) | (if same { 3u32 } else { 4u32 }))
-            if !same { return v }
+            if same {
+                wr32(p + 4u64, (flags & (STR_KEEP ^ STR_CMP_NAN)) | STR_CMP | 3u32)
+            } else {
+                wr32(p + 4u64, (flags & STR_KEEP) | 4u32)
+                return v
+            }
         }
         n.to_bits()
     }
@@ -947,21 +956,56 @@ pub fn rt_eq_join(a: u64, b: u64, c: u64) -> u32 {
     }
 }
 
+// The UTF-16 unit of letter `index` of v without building a one-letter string.
+// 0x10000 means that there is no such letter (so its text is empty).
+@overflow(wrap)
+priv fn letter_code(index: f64, v: u64) -> u32 needs { std.Unsafe, Heap } {
+    let i: f64 = if index >= 0.0 && index < 2147483648.0 { index } else { js_int32_number(index).to_f64() }
+    if is_str(v) {
+        let p: u64 = str_ptr(v)
+        if i < 1.0 || i >= rd32(p).to_f64() + 1.0 { return 0x10000u32 }
+        return rd16(str_data(p) + (i.to_u64() - 1u64) * 2u64).to_u32()
+    }
+    let l: u64 = letter_inner(i, v)
+    let p: u64 = str_ptr(l)
+    if rd32(p) == 1u32 { rd16(str_data(p)).to_u32() } else { 0x10000u32 }
+}
+
+// Compare letter `index` of v with the one-character constant `unit` (its lower-case
+// ASCII code): op 0 equal, 1 less, 2 greater. An absent letter is the empty string,
+// which is less than any character. A tab is the number zero in Scratch, so it equals
+// the character "0" and is neither less nor greater. All other single non-numeric
+// characters compare by their case-folded unit, as TurboWarp's cast does.
+@overflow(wrap)
+priv fn letter_cmp_inner(index: f64, v: u64, unit: u32, op: u32) -> u32 needs { std.Unsafe, Heap } {
+    let raw: u32 = letter_code(index, v)
+    if raw > 0xffffu32 {
+        return if op == 1u32 { 1u32 } else { 0u32 }
+    }
+    let c: u32 = lower_unit(raw.to_u16()).to_u32()
+    if raw == 9u32 && unit == 48u32 {
+        return if op == 0u32 { 1u32 } else { 0u32 }
+    }
+    if op == 0u32 { return if c == unit { 1u32 } else { 0u32 } }
+    if op == 1u32 { return if c < unit { 1u32 } else { 0u32 } }
+    if c > unit { 1u32 } else { 0u32 }
+}
+
 // Is letter `index` of v the character `unit` (a lower-case letter or a symbol)?
 @overflow(wrap)
 @export("rt_letter_is")
 pub fn rt_letter_is(index: f64, v: u64, unit: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        let i: f64 = if index >= 0.0 && index < 2147483648.0 { index } else { js_int32_number(index).to_f64() }
-        if is_str(v) {
-            // The usual case needs no one-letter text at all.
-            let p: u64 = str_ptr(v)
-            if i < 1.0 || i >= rd32(p).to_f64() + 1.0 { return 0u32 }
-            return (if lower_unit(rd16(str_data(p) + (i.to_u64() - 1u64) * 2u64)).to_u32() == unit { 1u32 } else { 0u32 })
-        }
-        let l: u64 = letter_inner(i, v)
-        let p: u64 = str_ptr(l)
-        if rd32(p) == 1u32 && lower_unit(rd16(str_data(p))).to_u32() == unit { 1u32 } else { 0u32 }
+        letter_cmp_inner(index, v, unit, 0u32)
+    }
+}
+
+// Compare letter `index` of v with a one-character constant: op 0 equal, 1 less, 2 greater.
+@overflow(wrap)
+@export("rt_letter_cmp")
+pub fn rt_letter_cmp(index: f64, v: u64, unit: u32, op: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        letter_cmp_inner(index, v, unit, op)
     }
 }
 
@@ -1004,10 +1048,37 @@ priv fn utf16_equal_exact(ap: u64, alen: u64, bp: u64, blen: u64) -> bool needs 
     true
 }
 
+// Four UTF-16 units in a u64, all below 128, with ASCII A-Z lowered. Lanes stay
+// independent: the high bit guards each lane's subtraction, and the upper-case
+// lanes get 32 added through the high-bit mask shifted back to bit 5.
+@overflow(wrap)
+@inline(always)
+priv fn lower_ascii_word(w: u64) -> u64 {
+    let hi: u64 = 0x8000_8000_8000_8000u64
+    let x: u64 = w | 0x0020_0020_0020_0020u64
+    let ge97: u64 = ((x | hi) - 0x0061_0061_0061_0061u64) & hi
+    let ge123: u64 = ((x | hi) - 0x007b_007b_007b_007bu64) & hi
+    let in_range: u64 = ge97 & (ge123 ^ hi)
+    let low_bits: u64 = (w << 10u64) & hi
+    let upper: u64 = in_range & (low_bits ^ hi) & hi
+    w + (upper >> 10u64)
+}
+
 @overflow(wrap)
 priv fn lower_compare_units(ap: u64, alen: u64, bp: u64, blen: u64) -> i32 needs { std.Unsafe, Heap } {
     let n: u64 = if alen < blen { alen } else { blen }
     let i: u64 = 0u64
+    // Skip equal text four units at a time; for pure ASCII also skip words that
+    // differ only in case without lower_unit on each character.
+    while i + 4u64 <= n {
+        let wa: u64 = rd64(ap + i * 2u64)
+        let wb: u64 = rd64(bp + i * 2u64)
+        if wa != wb {
+            if ((wa | wb) & 0xff80_ff80_ff80_ff80u64) != 0u64 { break }
+            if lower_ascii_word(wa) != lower_ascii_word(wb) { break }
+        }
+        i += 4u64
+    }
     while i < n {
         let ca: u16 = lower_unit(rd16(ap + i * 2u64))
         let cb: u16 = lower_unit(rd16(bp + i * 2u64))
@@ -1034,6 +1105,30 @@ priv fn is_not_actually_zero_str(p: u64) -> bool needs { std.Unsafe, Heap } {
     true
 }
 
+// Numerical reading of a string for comparisons, remembered in the header:
+// STR_CMP says it is known and STR_CMP_NAN says Scratch compares the text instead
+// (a number that is NaN, or zero text without a digit or tab such as "" or " ").
+@overflow(wrap)
+priv fn string_cmp_nan(p: u64) -> bool needs { std.Unsafe, Heap } {
+    let flags: u32 = rd32(p + 4u64)
+    if (flags & STR_CMP) != 0u32 { return (flags & STR_CMP_NAN) != 0u32 }
+    let n: f64 = string_num(p)
+    let nan: bool = n != n || (n == 0.0 && is_not_actually_zero_str(p))
+    let f2: u32 = rd32(p + 4u64) & (STR_KEEP ^ STR_CMP_NAN)
+    wr32(p + 4u64, f2 | STR_CMP | (if nan { STR_CMP_NAN } else { 0u32 }))
+    nan
+}
+
+// 0 unknown, 1 numeric, 2 compared as text. Never parses the text.
+@overflow(wrap)
+@inline(always)
+priv fn cached_cmp_kind(p: u64) -> u32 needs { std.Unsafe, Heap } {
+    let flags: u32 = rd32(p + 4u64)
+    if (flags & STR_CMP) == 0u32 { return 0u32 }
+    if (flags & STR_CMP_NAN) != 0u32 { return 2u32 }
+    1u32
+}
+
 // Numeric interpretation used by comparisons. Returns numeric flag in the low bit
 // encoded as 1/0; the number itself is written at SCRATCH_NUM.
 pub const SCRATCH_NUM: u64 = 4480
@@ -1046,8 +1141,12 @@ priv fn compare_number(v: u64) -> u32 needs { std.Unsafe, Heap } {
         n = (v & 1u64).to_f64()
     } else {
         let p: u64 = str_ptr(v)
-        n = string_num(p)
-        if n == 0.0 && is_not_actually_zero_str(p) { n = std.f64.NAN }
+        if string_cmp_nan(p) {
+            n = std.f64.NAN
+        } else {
+            let flags: u32 = rd32(p + 4u64)
+            n = if (flags & 255u32) == 2u32 { std.f64.NAN } else { rdf64(p + 8u64) }
+        }
     }
     wrf64(SCRATCH_NUM, n)
     if n == n { 1u32 } else { 0u32 }
@@ -1172,26 +1271,27 @@ priv fn eq_inner(a: u64, b: u64) -> u32 needs { std.Unsafe, Heap } {
         let q: u64 = str_ptr(b)
         let len: u32 = rd32(p)
         let qlen: u32 = rd32(q)
-        if len != 0u32 && qlen != 0u32 {
-            let c: u16 = rd16(str_data(p))
-            let d: u16 = rd16(str_data(q))
-            if len == qlen {
-                // Identical text is equal whichever way it is read.
-                if c == d && utf16_equal_exact(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) { return 1u32 }
-                if len == 1u32 && c != 9u16 && d != 9u16 { return (if lower_unit(c) == lower_unit(d) { 1u32 } else { 0u32 }) }
-            }
-            // If either text cannot be a number at all, only the folded text matters.
-            if non_numeric_start(c) || non_numeric_start(d) {
-                if len != qlen { return 0u32 }
-                return (if lower_compare_units(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) == 0 { 1u32 } else { 0u32 })
-            }
+        // An empty text equals only another empty text; otherwise it compares as text.
+        if len == 0u32 || qlen == 0u32 { return if len == qlen { 1u32 } else { 0u32 } }
+        let c: u16 = rd16(str_data(p))
+        let d: u16 = rd16(str_data(q))
+        if len == qlen {
+            // Identical text is equal whichever way it is read.
+            if c == d && utf16_equal_exact(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) { return 1u32 }
+            if len == 1u32 && c != 9u16 && d != 9u16 { return (if lower_unit(c) == lower_unit(d) { 1u32 } else { 0u32 }) }
         }
-    }
-    if is_str(a) && is_str(b) {
+        // A text remembered as non-numeric, or one that cannot start a number,
+        // compares only by its folded text.
+        if cached_cmp_kind(p) == 2u32 || cached_cmp_kind(q) == 2u32 || non_numeric_start(c) || non_numeric_start(d) {
+            if len != qlen { return 0u32 }
+            return (if lower_compare_units(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) == 0 { 1u32 } else { 0u32 })
+        }
         // Two plain decimals that are clearly different need no exact reading.
-        let x: f64 = rough_num(str_ptr(a))
-        let y: f64 = rough_num(str_ptr(b))
-        if (x - y).abs() > (x.abs() + y.abs()) * 0.000000000001 { return 0u32 }
+        if (rd32(p + 4u64) & 255u32) == 0u32 || (rd32(q + 4u64) & 255u32) == 0u32 {
+            let x: f64 = rough_num(p)
+            let y: f64 = rough_num(q)
+            if (x - y).abs() > (x.abs() + y.abs()) * 0.000000000001 { return 0u32 }
+        }
     }
     let an: u32 = compare_number(a)
     let na: f64 = rdf64(SCRATCH_NUM)
@@ -1223,6 +1323,18 @@ pub fn rt_lt(a: u64, b: u64) -> u32 {
             let y: f64 = std.f64.from_bits(b)
             if x == x && y == y { return (if x < y { 1u32 } else { 0u32 }) }
         }
+        if is_str(a) && is_str(b) {
+            if a == b { return 0u32 }
+            let p: u64 = str_ptr(a)
+            let q: u64 = str_ptr(b)
+            // Empty text and text compared as text need no number reading at all.
+            if rd32(p) == 0u32 || rd32(q) == 0u32 || cached_cmp_kind(p) == 2u32 || cached_cmp_kind(q) == 2u32 {
+                return (if compare_text_values(a, b) < 0 { 1u32 } else { 0u32 })
+            }
+            if cached_cmp_kind(p) == 1u32 && cached_cmp_kind(q) == 1u32 {
+                return (if rdf64(p + 8u64) < rdf64(q + 8u64) { 1u32 } else { 0u32 })
+            }
+        }
         let an: u32 = compare_number(a)
         let na: f64 = rdf64(SCRATCH_NUM)
         let bn: u32 = compare_number(b)
@@ -1240,6 +1352,17 @@ pub fn rt_gt(a: u64, b: u64) -> u32 {
             let x: f64 = std.f64.from_bits(a)
             let y: f64 = std.f64.from_bits(b)
             if x == x && y == y { return (if x > y { 1u32 } else { 0u32 }) }
+        }
+        if is_str(a) && is_str(b) {
+            if a == b { return 0u32 }
+            let p: u64 = str_ptr(a)
+            let q: u64 = str_ptr(b)
+            if rd32(p) == 0u32 || rd32(q) == 0u32 || cached_cmp_kind(p) == 2u32 || cached_cmp_kind(q) == 2u32 {
+                return (if compare_text_values(a, b) > 0 { 1u32 } else { 0u32 })
+            }
+            if cached_cmp_kind(p) == 1u32 && cached_cmp_kind(q) == 1u32 {
+                return (if rdf64(p + 8u64) > rdf64(q + 8u64) { 1u32 } else { 0u32 })
+            }
         }
         let an: u32 = compare_number(a)
         let na: f64 = rdf64(SCRATCH_NUM)
@@ -1476,6 +1599,85 @@ priv fn contains_at(ap: u64, alen: u64, bp: u64, blen: u64, at: u64) -> bool nee
     true
 }
 
+// Does one of the four 16-bit lanes of w equal unit?
+@overflow(wrap)
+@inline(always)
+priv fn swar_has_unit(w: u64, unit: u16) -> bool {
+    let z: u64 = w ^ (0x0001_0001_0001_0001u64 * unit.to_u64())
+    ((((z - 0x0001_0001_0001_0001u64) & (~z)) & 0x8000_8000_8000_8000u64) != 0u64)
+}
+
+// Write lower_unit of each UTF-16 unit of the needle into dst (same length).
+@overflow(wrap)
+priv fn lower_needle_into(src: u64, blen: u64, dst: u64) needs { std.Unsafe, Heap } {
+    let k: u64 = 0u64
+    while k < blen {
+        let c: u16 = rd16(src + k * 2u64)
+        let f: u16 = if c < 128u16 {
+            if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
+        } else {
+            lower_unit(c)
+        }
+        wr16(dst + k * 2u64, f)
+        k += 1u64
+    }
+}
+
+// First position at or after start and below total where the folded haystack unit is
+// unit, or total. A pure-ASCII word is rejected four units at a time; a word with a
+// non-ASCII unit checks its units with lower_unit (a non-ASCII letter can lower to ASCII).
+@overflow(wrap)
+priv fn find_unit(ad: u64, start: u64, total: u64, unit: u16) -> u64 needs { std.Unsafe, Heap } {
+    let i: u64 = start
+    let is_ascii: bool = unit < 128u16
+    let is_lower: bool = unit >= 97u16 && unit <= 122u16
+    let upper: u16 = if is_lower { unit - 32u16 } else { 0u16 }
+    while i + 4u64 <= total {
+        let w: u64 = rd64(ad + i * 2u64)
+        if (w & 0xff80_ff80_ff80_ff80u64) == 0u64 {
+            if is_ascii && (swar_has_unit(w, unit) || (is_lower && swar_has_unit(w, upper))) {
+                let k: u64 = 0u64
+                while k < 4u64 {
+                    let c: u16 = rd16(ad + (i + k) * 2u64)
+                    let f: u16 = if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
+                    if f == unit { return i + k }
+                    k += 1u64
+                }
+            }
+        } else {
+            let k: u64 = 0u64
+            while k < 4u64 {
+                if lower_unit(rd16(ad + (i + k) * 2u64)) == unit { return i + k }
+                k += 1u64
+            }
+        }
+        i += 4u64
+    }
+    while i < total {
+        if lower_unit(rd16(ad + i * 2u64)) == unit { return i }
+        i += 1u64
+    }
+    total
+}
+
+// Compare the rest of the needle, already lowered, at candidate position at.
+@overflow(wrap)
+priv fn contains_match(ad: u64, nd: u64, blen: u64, at: u64) -> bool needs { std.Unsafe, Heap } {
+    let j: u64 = 1u64
+    while j < blen {
+        let c: u16 = rd16(ad + (at + j) * 2u64)
+        let n: u16 = rd16(nd + j * 2u64)
+        if c < 128u16 {
+            let f: u16 = if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
+            if f != n { return false }
+        } else if lower_unit(c) != n {
+            return false
+        }
+        j += 1u64
+    }
+    true
+}
+
 @overflow(wrap)
 @export("rt_contains")
 pub fn rt_contains(a: u64, b: u64) -> u32 {
@@ -1488,25 +1690,34 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
         let blen: u64 = rd32(bp).to_u64()
         if blen == 0u64 { return 1u32 }
         if blen > alen { return 0u32 }
-        let i: u64 = 0u64
-        if blen == 1u64 {
-            let unit: u16 = lower_unit(rd16(str_data(bp)))
-            let ad: u64 = str_data(ap)
-            while i < alen {
-                let c: u16 = rd16(ad + i * 2u64)
-                if c < 128u16 {
-                    let f: u16 = if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
-                    if f == unit { return 1u32 }
-                } else if lower_unit(c) == unit {
-                    return 1u32
+        let ad: u64 = str_data(ap)
+        let bd: u64 = str_data(bp)
+        // Lower the needle once. Up to 128 units fit in the scratch text.
+        let nd: u64 = SCRATCH_TEXT
+        if blen > 128u64 {
+            let made: u32 = alloc_string(blen.to_u32())
+            if made == rd32(ctrl(C_EMPTY)) {
+                let i: u64 = 0u64
+                while i + blen <= alen {
+                    if contains_at(ad, alen, bd, blen, i) { return 1u32 }
+                    i += 1u64
                 }
-                i += 1u64
+                return 0u32
             }
-            return 0u32
+            nd = str_data(made.to_u64())
         }
-        while i + blen <= alen {
-            if contains_at(str_data(ap), alen, str_data(bp), blen, i) { return 1u32 }
-            i += 1u64
+        lower_needle_into(bd, blen, nd)
+        let first: u16 = rd16(nd)
+        if blen == 1u64 {
+            return if find_unit(ad, 0u64, alen, first) < alen { 1u32 } else { 0u32 }
+        }
+        let total: u64 = alen - blen + 1u64
+        let pos: u64 = 0u64
+        while pos < total {
+            let at: u64 = find_unit(ad, pos, total, first)
+            if at >= total { return 0u32 }
+            if contains_match(ad, nd, blen, at) { return 1u32 }
+            pos = at + 1u64
         }
         0u32
     }
@@ -3580,6 +3791,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_eq_join(sv, sv, sv)
         let _ = rt_canon(sv)
         let _ = rt_letter_is(1.0, sv, 0u32)
+        let _ = rt_letter_cmp(1.0, sv, 0u32, 0u32)
         let _ = rt_length(sv)
         let _ = rt_contains(sv, sv)
         let _ = rt_mod(1.0, 1.0)

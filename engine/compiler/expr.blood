@@ -1237,20 +1237,33 @@ fn leaf_or_item(mut c: C, i: u64) {
     cast(mut c, c.ns[i].m)
 }
 
+/// letter(i, s) compared with a one-character constant, without building the
+/// one-character text: op 0 equal, 1 less, 2 greater. The constant may be on either side.
+fn letter_compare(mut c: C, n: N, op: u64) -> bool {
+    let la = c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0
+    let lb = c.ns[n.b].op == Op.Letter && one_char(c, n.a) > 0
+    if !la && !lb { return false }
+    let l = c.ns[if la { n.a } else { n.b }]
+    let unit = one_char(c, if la { n.b } else { n.a })
+    numx(mut c, l.a)
+    if whole(c, l.a) { unwrapped(mut c) }
+    val(mut c, l.b)
+    c.i32(unit.to_i64())
+    if op == 0u64 {
+        c.call_(RT_LETTER_IS)
+    } else {
+        let k = if la { op } else { if op == 1u64 { 2u64 } else { 1u64 } }
+        c.i32(k.to_i64())
+        c.call_(RT_LETTER_CMP)
+    }
+    true
+}
+
 fn compare(mut c: C, n: N) {
     let a = c.ns[n.a]
     let b = c.ns[n.b]
+    if letter_compare(mut c, n, if n.op == Op.Eq { 0u64 } else { if n.op == Op.Lt { 1u64 } else { 2u64 } }) { return }
     if n.op == Op.Eq {
-        let la = a.op == Op.Letter && one_char(c, n.b) > 0
-        if la || (b.op == Op.Letter && one_char(c, n.a) > 0) {
-            let l = if la { a } else { b }
-            numx(mut c, l.a)
-            if whole(c, l.a) { unwrapped(mut c) }
-            val(mut c, l.b)
-            c.i32(one_char(c, if la { n.b } else { n.a }).to_i64())
-            c.call_(RT_LETTER_IS)
-            return
-        }
         if a.op == Op.Join {
             val(mut c, a.a)
             val(mut c, a.b)
@@ -1383,15 +1396,18 @@ fn pre(mut c: C, i: u64) {
         lift(mut c, n.b)
         return
     }
-    if n.op == Op.Eq && !calls {
+    if !calls && (n.op is .Lt | .Gt | .Eq) {
         // compareが専用の処理にまとめる形。中身だけを先に出す
-        let l = c.ns[n.a].op == Op.Join || (c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0)
-        if l || (c.ns[n.b].op == Op.Letter && one_char(c, n.a) > 0) {
-            let j = c.ns[if l { n.a } else { n.b }]
-            c.imp[if l { n.a } else { n.b }] = false
+        let la = c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0
+        let lb = c.ns[n.b].op == Op.Letter && one_char(c, n.a) > 0
+        let joined = n.op == Op.Eq && c.ns[n.a].op == Op.Join
+        if joined || la || lb {
+            let which = if joined || la { n.a } else { n.b }
+            let j = c.ns[which]
+            c.imp[which] = false
             lift(mut c, j.a)
             lift(mut c, j.b)
-            lift(mut c, if l { n.b } else { n.a })
+            lift(mut c, if which == n.a { n.b } else { n.a })
             return
         }
     }
