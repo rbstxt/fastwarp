@@ -1878,17 +1878,46 @@ priv fn list_release(l: u64) needs { std.Unsafe, Heap } {
     if data != 0u64 && (list_flags(l) & STATIC) == 0u32 { fixed_free_inner((data - list_gap(l).to_u64() * 8u64).to_u32()) }
 }
 
-// Moves for list storage. Large moves use wasm's native memory.copy; small ones stay inline.
-@overflow(wrap)
-priv fn list_memmove(dst: u64, doff: u64, src: u64, soff: u64, n: u64) = @intrinsic("rt_memmove");
-
+// Moves for list storage. Each 16-byte register holds two slots. Forward is safe
+// when dst <= src; backward is safe when dst >= src.
 @overflow(wrap)
 priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
-    if words >= 8u64 {
-        list_memmove(dst, 0u64, src, 0u64, words * 8u64)
-        return
-    }
     let i: u64 = 0u64
+    while i + 16u64 <= words {
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
+        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
+        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
+        let e: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 64u64).read()
+        let f: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 80u64).read()
+        let g: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 96u64).read()
+        let h: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 112u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 64u64).write(e)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 80u64).write(f)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 96u64).write(g)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 112u64).write(h)
+        i += 16u64
+    }
+    while i + 8u64 <= words {
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
+        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
+        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
+        i += 8u64
+    }
+    while i + 2u64 <= words {
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        i += 2u64
+    }
     while i < words {
         wr64(dst + i * 8u64, rd64(src + i * 8u64))
         i += 1u64
@@ -1897,11 +1926,42 @@ priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap }
 
 @overflow(wrap)
 priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
-    if words >= 8u64 {
-        list_memmove(dst, 0u64, src, 0u64, words * 8u64)
-        return
-    }
     let i: u64 = words
+    while i >= 16u64 {
+        i -= 16u64
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
+        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
+        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
+        let e: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 64u64).read()
+        let f: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 80u64).read()
+        let g: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 96u64).read()
+        let h: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 112u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 64u64).write(e)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 80u64).write(f)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 96u64).write(g)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 112u64).write(h)
+    }
+    while i >= 8u64 {
+        i -= 8u64
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
+        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
+        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
+    }
+    while i >= 2u64 {
+        i -= 2u64
+        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
+    }
     while i > 0u64 {
         i -= 1u64
         wr64(dst + i * 8u64, rd64(src + i * 8u64))
@@ -2356,6 +2416,45 @@ pub fn rt_list_find(l: u32, item: u64) -> f64 {
 @export("rt_list_has")
 pub fn rt_list_has(l: u32, item: u64) -> u32 {
     provide { std.Unsafe, Heap } {
+        if l == 0u32 { return 0u32 }
+        let a: u64 = l.to_u64()
+        let len: u64 = list_len(a).to_u64()
+        let data: u64 = list_data(a)
+        if len == 0u64 || data == 0u64 { return 0u32 }
+        // TurboWarp's contains runs a strict indexOf before listFind. Keep that exact
+        // pass cheap: it settles exact numbers and strings without case folding.
+        let numeric: u32 = compare_number(item)
+        if numeric == 1u32 && (list_flags(a) & ALLNUM) != 0u32 {
+            return if list_find_inner(l, item) != 0.0 { 1u32 } else { 0u32 }
+        }
+        let i: u64 = 0u64
+        if is_num(item) {
+            let x: f64 = std.f64.from_bits(item)
+            if x == x {
+                while i < len {
+                    let e: u64 = rd64(data + i * 8u64)
+                    if is_num(e) && std.f64.from_bits(e) == x { return 1u32 }
+                    i += 1u64
+                }
+            }
+        } else if is_bool(item) {
+            while i < len {
+                if rd64(data + i * 8u64) == item { return 1u32 }
+                i += 1u64
+            }
+        } else {
+            let ip: u64 = str_ptr(item)
+            let ilen: u64 = rd32(ip).to_u64()
+            let idata: u64 = str_data(ip)
+            while i < len {
+                let e: u64 = rd64(data + i * 8u64)
+                if is_str(e) {
+                    let ep: u64 = str_ptr(e)
+                    if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) { return 1u32 }
+                }
+                i += 1u64
+            }
+        }
         if list_find_inner(l, item) != 0.0 { 1u32 } else { 0u32 }
     }
 }
