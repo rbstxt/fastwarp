@@ -2038,9 +2038,10 @@ async function main() {
         browser = await chromium.launch({channel: 'chromium', headless: true, args: launchArgs});
         browserVersion = browser.version();
         for (let pair = 0; pair < pairs; pair++) {
-            // Pair 0: base, head(, head-off); pair 1 reversed: A B C C B A.
+            // Two sides alternate A B B A. Three sides rotate through all positions so no side
+            // is stuck in the same slot: A B C / B C A / C A B.
             const order = a11yOff
-                ? (pair % 2 === 0 ? ['base', 'head', 'head-off'] : ['head-off', 'head', 'base'])
+                ? [['base', 'head', 'head-off'], ['head', 'head-off', 'base'], ['head-off', 'base', 'head']][pair % 3]
                 : (pair % 2 === 0 ? ['base', 'head'] : ['head', 'base']);
             for (const side of order) {
                 const iteration = samples.filter(sample => sample.side === side).length + 1;

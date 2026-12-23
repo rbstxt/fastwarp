@@ -44,11 +44,11 @@ function tallProject(count) {
     return json;
 }
 
-function projectWithMove() {
+function projectWithMove(steps = 10) {
     const json = project();
     const blocks = json.targets[1].blocks;
     blocks.up.next = 'move';
-    blocks.move = block('motion_movesteps', {parent: 'up', inputs: {STEPS: number(10)}});
+    blocks.move = block('motion_movesteps', {parent: 'up', inputs: {STEPS: number(steps)}});
     return json;
 }
 
@@ -330,10 +330,10 @@ try {
     const chord = (key, shift = false) => page.keyboard.press(`${modKey}+${shift ? 'Shift+' : ''}${key}`);
 
     await section('workspace blocks are exposed as a script-then-block tree with reading text', async () => {
-        await open(projectWithMove());
+        await open(projectWithMove(10));
         await page.waitForFunction(() =>
             document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
-            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]')?.textContent.trim() === 'move 10 steps');
         const tree = await treeitems();
         assert.deepEqual(tree.map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);
         assert.deepEqual(tree.map(item => item.name), ['when flag clicked', 'forever', 'change count by 1', 'move 10 steps']);
@@ -370,10 +370,10 @@ try {
     });
 
     await section('keyboard-only block navigation, input editing, delete, run and Tab out', async () => {
-        await open(projectWithMove());
+        await open(projectWithMove(11));
         await page.waitForFunction(() =>
             document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
-            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]')?.textContent.trim() === 'move 11 steps');
         assert.ok(await enterTreeFromKeyboard(), 'Tab enters the block tree');
         await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
         let current = await activeBlock();
@@ -397,7 +397,7 @@ try {
         assert.equal((await activeBlock()).name, 'change count by 1');
         await page.keyboard.press('ArrowDown');
         await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
-        assert.equal((await activeBlock()).name, 'move 10 steps');
+        assert.equal((await activeBlock()).name, 'move 11 steps');
 
         // Left goes to the script item, Right enters its first block, End/Home jump to the ends.
         await page.keyboard.press('ArrowLeft');
@@ -449,10 +449,10 @@ try {
     });
 
     await section('clipboard and history shortcuts work from a focused block and return focus to the tree', async () => {
-        await open(projectWithMove());
+        await open(projectWithMove(12));
         await page.waitForFunction(() =>
             document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
-            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]')?.textContent.trim() === 'move 12 steps');
         assert.ok(await enterTreeFromKeyboard(), 'Tab enters the block tree');
         await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
         await page.keyboard.press('End');
@@ -468,7 +468,7 @@ try {
         await waitCount(5);
         await page.waitForFunction(() => {
             const el = document.activeElement;
-            return el?.dataset?.a11yRole === 'treeitem' && el.textContent.trim() === 'move 10 steps' &&
+            return el?.dataset?.a11yRole === 'treeitem' && el.textContent.trim() === 'move 12 steps' &&
                 el.dataset.a11yId?.startsWith('script.') && el.dataset.a11yId !== 'script.flag';
         });
         const pastedId = await page.evaluate(() => document.activeElement.dataset.a11yId);
@@ -506,7 +506,7 @@ try {
         await waitCount(4);
         await page.waitForFunction(() => {
             const el = document.activeElement;
-            return el?.dataset?.a11yRole === 'treeitem' && el.textContent.trim() === 'move 10 steps' &&
+            return el?.dataset?.a11yRole === 'treeitem' && el.textContent.trim() === 'move 12 steps' &&
                 el.dataset.a11yId?.startsWith('script.') && el.dataset.a11yId !== 'script.flag';
         });
 
