@@ -1,0 +1,516 @@
+name: Verify
+
+# FastWarp editor verification against the pinned Reference TurboWarp build.
+#
+# Runs every check by hand (`workflow_dispatch`). Each batch suite, extras check and zoom
+# group is its own job so one long job never hides the rest of the suite.
+#
+#   gh workflow run verify.yml
+#   gh workflow run verify.yml -f only=extras -f extras="vreg spl"
+#   gh workflow run verify.yml -f only=zoom-pixeldiff
+#
+# `web/dist` is taken from the newest successful Build run of the same commit when one
+# exists; otherwise it is built here the same way Build builds it.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Job subset: all (full suite), batches, extras, zoom-pixeldiff or crash"
+        type: choice
+        required: false
+        default: "all"
+        options:
+          - all
+          - batches
+          - extras
+          - zoom-pixeldiff
+          - crash
+      extras:
+        description: "Extras ids for all/extras (space or comma separated, e.g. 'vreg spl'); empty runs every extras job"
+        required: false
+        default: ""
+      suite:
+        description: "Batch suite for batches (all or batch1..batch12)"
+        required: false
+        default: "all"
+      build_reference:
+        description: "Build the pinned Reference TurboWarp when it is not cached"
+        type: boolean
+        required: false
+        default: true
+      save_screenshots:
+        description: "Save batch verify screenshots as artifacts (debugging)"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  # A dispatch or development push is superseded by the next one on the same ref.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
+  VERIFY_GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist
+
+jobs:
+  build-web:
+    name: Prepare web/dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reuse web-dist from a successful Build run of this commit
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          reused=0
+          run_id=$(gh run list -R "$GITHUB_REPOSITORY" -w build.yml -c "$GITHUB_SHA" -s success -L 1 \
+            --json databaseId -q '.[0].databaseId' 2>/dev/null || true)
+          if [ -n "$run_id" ] && [ "$run_id" != "null" ]; then
+            echo "Build run $run_id matches $GITHUB_SHA"
+            rm -rf web/dist
+            if gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n web-dist -D web/dist &&
+               [ -f web/dist/editor.html ] &&
+               sh tools/ci/check-build-sha.sh "$GITHUB_SHA" web/dist; then
+              reused=1
+            else
+              echo "Build artifact is not usable for this commit; building web/dist here."
+              rm -rf web/dist
+            fi
+          fi
+          echo "reused=$reused" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: pkg
+        if: steps.reuse.outputs.reused != '1'
+        with:
+          path: web/pkg
+          # The fallback build must bake this commit's SHA into the wasm, so the pkg cache is
+          # per-commit here (the same reason Build's artifact has to pass the SHA guard above).
+          key: pkg-${{ github.sha }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+
+      - if: steps.reuse.outputs.reused != '1' && steps.pkg.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+
+      - if: steps.reuse.outputs.reused != '1' && steps.pkg.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          cache-workspace-crates: false
+
+      - if: steps.reuse.outputs.reused != '1' && steps.pkg.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+
+      - name: Build editor wasm
+        if: steps.reuse.outputs.reused != '1' && steps.pkg.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
+          sh web/build.sh --release
+
+      - uses: ./.github/actions/engine-wasm
+        if: steps.reuse.outputs.reused != '1'
+
+      - uses: actions/setup-node@v4
+        if: steps.reuse.outputs.reused != '1'
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+
+      - name: Build web/dist
+        if: steps.reuse.outputs.reused != '1'
+        working-directory: web
+        run: |
+          npm ci
+          npx webpack --mode production
+          cd ..
+          sh tools/ci/check-build-sha.sh "$GITHUB_SHA" web/dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 3
+
+  build-reference:
+    name: Build Reference TurboWarp (cached)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'zoom-pixeldiff' || inputs.only == 'crash' || inputs.only == 'extras' || inputs.build_reference != false }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore cached Reference TurboWarp build
+        id: ref-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/pixeldiff/out/scratch-gui/build
+            tools/pixeldiff/out/scratch-gui/.pixel-reference-commit
+          key: turbowarp-ref-build-${{ env.TURBOWARP_REF_COMMIT }}
+      - name: Setup Node.js for scratch-gui build
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Clone and build pinned TurboWarp scratch-gui
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        env:
+          NODE_ENV: development
+          SOURCEMAP: "false"
+          NODE_OPTIONS: --openssl-legacy-provider
+        run: |
+          mkdir -p tools/pixeldiff/out/scratch-gui
+          cd tools/pixeldiff/out/scratch-gui
+          git init
+          git remote add origin https://github.com/TurboWarp/scratch-gui.git
+          git fetch --depth 1 origin "${TURBOWARP_REF_COMMIT}"
+          git checkout --detach FETCH_HEAD
+          npm ci
+          npm run build
+          printf '%s\n' "${TURBOWARP_REF_COMMIT}" > .pixel-reference-commit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+          retention-days: 3
+
+  verify-batches:
+    name: Verify Batches (${{ matrix.suite }})
+    needs: [build-web]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'batches' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [batch1, batch2, batch3, batch4, batch5, batch6, batch7, batch8, batch9, batch10, batch11, batch12]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
+      - name: Run verify_batches (${{ matrix.suite }})
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+        run: |
+          set -uo pipefail
+          REQ_SUITE="${{ inputs.suite || 'all' }}"
+          if [ "$REQ_SUITE" != "all" ] && [ "$REQ_SUITE" != "${{ matrix.suite }}" ]; then
+            echo "Skipping ${{ matrix.suite }} (suite=$REQ_SUITE)"
+            exit 0
+          fi
+          mkdir -p tools/verify/out/batches
+          SHOT_FLAG="--no-screenshots"
+          if [ "${{ inputs.save_screenshots }}" = "true" ]; then
+            SHOT_FLAG=""
+          fi
+          node tools/verify/verify_batches.mjs \
+            --suite="${{ matrix.suite }}" \
+            --build="${RUSTWARP_BUILD_DIR}" \
+            --out="tools/verify/out/batches/${{ matrix.suite }}.json" \
+            $SHOT_FLAG
+      - name: Upload batch report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-batches-${{ matrix.suite }}
+          path: tools/verify/out/batches
+          if-no-files-found: ignore
+          retention-days: 7
+
+  extras-plan:
+    name: Plan extras matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Select extras
+        id: plan
+        env:
+          WANTED: ${{ inputs.extras }}
+        run: |
+          node - >> "$GITHUB_OUTPUT" <<'JS'
+          const all = [
+            { id: 'b4', needs_ref: true, cmd: 'node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/extras/b4.json' },
+            { id: 'b5', needs_ref: false, cmd: 'node tools/verify/extras/verify_b5_extras.mjs --out tools/verify/out/extras/b5.json' },
+            { id: 'b6', needs_ref: false, cmd: 'node tools/verify/extras/verify_b6_extras.mjs --out tools/verify/out/extras/b6.json --no-screenshots' },
+            { id: 'b7', needs_ref: true, cmd: 'node tools/verify/extras/verify_b7_extras.mjs --out tools/verify/out/extras/b7.json' },
+            { id: 'b8', needs_ref: false, cmd: 'node tools/verify/extras/verify_b8_extras.mjs --out tools/verify/out/extras/b8.json' },
+            { id: 'b9', needs_ref: false, cmd: 'node tools/verify/extras/verify_b9_extras.mjs --out tools/verify/out/extras/b9.json' },
+            { id: 'b10', needs_ref: false, cmd: 'node tools/verify/extras/verify_b10_extras.mjs --out tools/verify/out/extras/b10.json --no-shots' },
+            { id: 'b11', needs_ref: false, cmd: 'node tools/verify/extras/verify_b11_extras.mjs --out tools/verify/out/extras/b11.json' },
+            { id: 'b12', needs_ref: false, cmd: 'node tools/verify/extras/verify_b12_extras.mjs --out tools/verify/out/extras/b12.json --no-shots' },
+            { id: 'w4', needs_ref: false, cmd: 'node tools/verify/extras/verify_w4_extras.mjs --out tools/verify/out/extras/w4.json --no-shots' },
+            { id: 'paint-addons', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_addon_row.mjs --out tools/verify/out/extras/paint-addons/report.json' },
+            { id: 'paint-text', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots' },
+            { id: 'paint-tools', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_tools.mjs --out=tools/verify/out/extras/paint-tools/report.json' },
+            { id: 'sound-editor', needs_ref: true, cmd: 'node tools/verify/extras/verify_sound_editor.mjs --out tools/verify/out/extras/sound-editor/report.json' },
+            { id: 'vreg', needs_ref: true, cmd: 'node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots' },
+            { id: 'crash', needs_ref: true, cmd: 'node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json' },
+            { id: 'glow', needs_ref: true, cmd: 'node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json' },
+            { id: 'spl', needs_ref: true, cmd: 'node tools/verify/extras/verify_sprite_list_behaviour.mjs --out=tools/verify/out/extras/spl/report.json --shots' },
+            { id: 'drag', needs_ref: true, cmd: 'node tools/verify/extras/verify_drag_parity.mjs --out tools/verify/out/extras/drag.json' },
+            { id: 'hf', needs_ref: true, cmd: 'node tools/verify/extras/verify_hide_flyout.mjs --build=web/dist --ref-build=tools/pixeldiff/out/scratch-gui/build --out=tools/verify/out/extras/hf.json' },
+          ];
+          const wanted = (process.env.WANTED || '').split(/[\s,]+/).filter(Boolean);
+          const unknown = wanted.filter(id => !all.some(extra => extra.id === id));
+          if (unknown.length > 0) {
+            console.error(`unknown extras ids: ${unknown.join(', ')} (known: ${all.map(e => e.id).join(', ')})`);
+            process.exit(1);
+          }
+          const selected = wanted.length > 0 ? all.filter(extra => wanted.includes(extra.id)) : all;
+          console.log(`matrix=${JSON.stringify({ extra: selected })}`);
+          JS
+
+  verify-extras:
+    name: Verify Extras (${{ matrix.extra.id }})
+    needs: [extras-plan, build-web, build-reference]
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'extras') && always() && needs.build-web.result == 'success' && needs.extras-plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.extras-plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Download Reference TurboWarp build
+        if: ${{ matrix.extra.needs_ref && needs.build-reference.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
+      - name: Run ${{ matrix.extra.id }} extra verification
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          mkdir -p tools/verify/out/extras
+          ${{ matrix.extra.cmd }}
+      - name: Upload extra report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-extras-${{ matrix.extra.id }}
+          path: |
+            tools/verify/out/extras/${{ matrix.extra.id }}.json
+            tools/verify/out/extras/user-regressions-shots
+            tools/verify/out/extras/${{ matrix.extra.id }}/**
+            tools/verify/out/extras/${{ matrix.extra.id }}-shots
+            tools/verify/out/extras/crash-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify-crash:
+    name: Verify Extras (crash)
+    needs: [build-web, build-reference]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.only == 'crash' && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Download Reference TurboWarp build
+        uses: actions/download-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Run crash extra verification
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          mkdir -p tools/verify/out/extras
+          node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json
+      - name: Upload crash report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-extras-crash
+          path: |
+            tools/verify/out/extras/crash.json
+            tools/verify/out/extras/crash-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify-zoom-pixeldiff:
+    name: Verify Multi-Zoom Pixeldiff (${{ matrix.group.id }})
+    needs: [build-web, build-reference]
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'zoom-pixeldiff') && always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { id: "light-en", filter: "light_en" }
+          - { id: "light-ja", filter: "light_ja" }
+          - { id: "dark-en", filter: "dark_en" }
+          - { id: "dark-ja", filter: "dark_ja" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Download Reference TurboWarp build
+        uses: actions/download-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
+      - name: Run Multi-Zoom Pixeldiff verification (${{ matrix.group.id }})
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          mkdir -p tools/verify/out/zoom-pixeldiff/${{ matrix.group.id }}
+          node tools/verify/verify_zoom_pixeldiff.mjs \
+            --build="${RUSTWARP_BUILD_DIR}" \
+            --ref="${TURBOWARP_BUILD_DIR}" \
+            --filter="${{ matrix.group.filter }}" \
+            --out="tools/verify/out/zoom-pixeldiff/${{ matrix.group.id }}/report.json" \
+            --shots="tools/verify/out/zoom-pixeldiff/${{ matrix.group.id }}/shots"
+      - name: Append Multi-Zoom Pixeldiff summary
+        if: always()
+        run: |
+          f="tools/verify/out/zoom-pixeldiff/${{ matrix.group.id }}/summary.md"
+          if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload Multi-Zoom Pixeldiff artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-zoom-pixeldiff-${{ matrix.group.id }}
+          path: tools/verify/out/zoom-pixeldiff/${{ matrix.group.id }}
+          if-no-files-found: ignore
+          retention-days: 7
