@@ -1058,10 +1058,18 @@ impl Editor {
                     || input.smooth_scroll_delta != Vec2::ZERO
                     || input.zoom_delta() != 1.0
             });
-        let rebuild = match &self.a11y.cache {
-            Some(cache) => cache.key != key && (!motion || keyboard),
-            None => true,
-        };
+        let needs_rebuild = self
+            .a11y
+            .cache
+            .as_ref()
+            .is_none_or(|cache| cache.key != key);
+        let rebuild = needs_rebuild && (!motion || keyboard);
+        if needs_rebuild && !rebuild {
+            // A frozen window must be refreshed once the scroll / drag / zoom stops even if no
+            // further input event arrives to trigger another frame.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(80));
+        }
         if rebuild {
             self.rebuild_workspace_a11y_cache(key, anchor, view, viewport);
         }
