@@ -1,8 +1,10 @@
 # ScratchBench's performance suite (github.com/gradylink/scratch-bench, MIT) in TurboWarp and in FastWarp's engine.
+# It shows which abilities are slow. The engine must never recognize a test: whatever makes one faster has to make
+# other projects that use the same blocks faster too.
 name: ScratchBench
 on:
   workflow_dispatch:
-  push: { branches: [bench/scratchbench] }
+  pull_request: { paths: ["engine/compiler/*.blood", "engine/rt/**", "engine/web/host/**", "engine/tools/conform/scratchbench.mjs", .github/workflows/scratchbench.yml] }
 permissions: { contents: read }
 concurrency: { group: "scratchbench-${{ github.ref }}", cancel-in-progress: true }
 jobs:
@@ -17,7 +19,7 @@ jobs:
       - name: Build the suite
         run: |
           git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
-          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench 526b1a3 || git fetch -q https://github.com/gradylink/scratch-bench main
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench "$(git ls-remote https://github.com/gradylink/scratch-bench main | cut -f1)"
           git checkout -q FETCH_HEAD && git log -1 --oneline
           mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
           ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
@@ -29,4 +31,5 @@ jobs:
         run: |
           set -o pipefail
           lscpu | grep 'Model name'
-          node tools/conform/scratchbench.mjs --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
+          node tools/conform/scratchbench.mjs --reps 3 | tee result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"

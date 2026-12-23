@@ -29,8 +29,15 @@ async function run(engine) {
   } finally { await br.close(); s.close(); }
 }
 for (let i = 0; i < reps; i++) for (const e of i % 2 ? ['bw', 'tw'] : ['tw', 'bw']) await run(e);
-console.log('test\tTurboWarp\tFastWarp\tratio\tchecksums');
+console.log('| test | TurboWarp ops/ms | FastWarp ops/ms | ratio | checksum |\n| --- | ---: | ---: | ---: | --- |');
+const groups = {};
 for (const id of new Set([...Object.keys(runs.tw), ...Object.keys(runs.bw)])) {
-  const a = median(runs.tw[id] ?? []), b = median(runs.bw[id] ?? []);
-  console.log([id, a, b, a && b ? (b / a).toFixed(2) : '-', sums.tw[id]?.[0] === sums.bw[id]?.[0] ? 'same' : `${sums.tw[id]?.[0]} / ${sums.bw[id]?.[0]}`].join('\t'));
+  const a = median(runs.tw[id] ?? []), b = median(runs.bw[id] ?? []), [x, y] = [sums.tw[id]?.[0], sums.bw[id]?.[0]];
+  if (a && b) (groups[id.split('_')[0]] ??= []).push(Math.log(b / a));
+  // The scheduler's checksums are counts of what fitted in the time, so they differ from run to run.
+  const same = x === y || id.startsWith('sched_') ? '' : `DIFFERENT: ${x} / ${y}`;
+  if (same) process.exitCode = 1;
+  console.log(`| ${id} | ${a} | ${b} | ${a && b ? (b / a).toFixed(2) : '-'} | ${same} |`);
 }
+console.log('\n| group | FastWarp / TurboWarp (geometric mean) |\n| --- | ---: |');
+for (const [name, logs] of Object.entries(groups)) console.log(`| ${name} | ${Math.exp(logs.reduce((p, q) => p + q, 0) / logs.length).toFixed(2)} |`);
