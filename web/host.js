@@ -14,6 +14,7 @@ import {blockEventInvalidationScope, connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
+import {perfMark, perfSpan} from './perf-marks.js';
 import {localizeDefaultProject} from './default-project/names.js';
 import {
     guardProjectInput,
@@ -758,9 +759,11 @@ export function createHost(editorCanvas) {
         return enqueue(async () => {
             if (!loads.isCurrent(load)) return;
             loads.activate(load);
+            perfMark('request-start');
             try {
                 const {data, title: nextTitle = 'Project'} = await waitForDownload(load, () => read(load));
                 if (!loads.isCurrent(load)) return;
+                perfMark('request-read-end');
                 await installProject(load, data, nextTitle, opts);
             } catch (error) {
                 if (!loads.isCurrent(load)) return;
@@ -841,20 +844,28 @@ export function createHost(editorCanvas) {
     }
 
     async function installProject(load, data, nextTitle, opts) {
+        perfMark('install-start');
         const creating = data === defaultProject;
         if (creating) {
             data = structuredClone(localizedDefaultProject ??= localizeDefaultProject(defaultProject));
         }
         // Reject duplicated archive entries before any inflater sees the bytes.
         if (!creating) guardProjectInput(data);
+        perfMark('install-input-guard-end');
         const preJson = creating ? null : await extractProjectJson(data);
+        perfMark('install-extract-json-end');
         if (!loads.isCurrent(load)) return;
         if (preJson) {
             // Player mode skips workspace materialization and its block-graph walk.
             guardProjectJson(preJson, {validateBlocks: inEditor});
+            perfMark('install-block-guard-end');
             await yieldToBrowser();
+            perfMark('install-yield-end');
             if (!loads.isCurrent(load)) return;
+            const precheckStart = perfMark('install-precheck-start');
             if (!await security.precheckProjectJson(preJson) || !loads.isCurrent(load)) return;
+            perfSpan('install-precheck', precheckStart);
+            perfMark('install-precheck-end');
         }
 
         const previousStage = vm.runtime.getTargetForStage();
@@ -887,17 +898,23 @@ export function createHost(editorCanvas) {
         // stage (`installTargets` repoints cloud while `canUseVm()` is still false).
         editor.beginProjectLoad();
         vm.quit();
+        perfMark('install-deserialize-start');
 
         const fastStatus = await tryFastLoadSb3(vm, data, json =>
             loads.isCurrent(load) && security.precheckProjectJson(json));
         if (!loads.isCurrent(load) || fastStatus === 'aborted') return;
         if (fastStatus !== 'loaded') {
+            perfMark('install-fallback-start');
             await vm.loadProject(data);
+            perfMark('install-fallback-end');
             if (!loads.isCurrent(load)) return;
         }
+        perfMark('install-deserialize-end');
         const wasEditor = inEditor;
         renderer.draw();
+        perfMark('install-draw-end');
         await renderer._rwWaitHydratingSkins?.();
+        perfMark('install-skins-end');
         if (!loads.isCurrent(load)) return;
         if (inEditor && !wasEditor) vm.emitWorkspaceUpdate();
 
@@ -932,6 +949,7 @@ export function createHost(editorCanvas) {
             }, 50);
         }
         emit('projectLoaded');
+        perfMark('install-project-loaded');
         // Re-send definitions after the Rust project reset, and send the workspace last.
         invalidateBlocksJson();
         updateToolbox();
@@ -939,11 +957,14 @@ export function createHost(editorCanvas) {
             for (const frame of load.binary) emitBinary(frame);
             if (load.binary.length > 0) onEvents?.();
         }
+        perfMark('install-workspace-end');
         stage.warmup(
             Number(vm.runtime.stageWidth) || 480,
             Number(vm.runtime.stageHeight) || 360,
         );
+        perfMark('install-warmup-end');
         vm.start();
+        perfMark('install-end');
         if (opts.autoplay) vm.greenFlag();
     }
 

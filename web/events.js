@@ -1,5 +1,6 @@
 import {encodeWorkspaceBinary, frameWorkspaceBinary} from './workspace-binary.js';
 import {ProjectRejected} from './project-guard.js';
+import {perfMark, perfSpan} from './perf-marks.js';
 
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
@@ -388,7 +389,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         if (!canEmit() || generation !== mode?.vmGeneration?.()) return;
         lastTargetsEmitAt = performance.now();
         // Resolve scratch-vm's lazy targetList getter only now, when the snapshot is sent.
+        const targetsStart = perfMark('targets-encode-start');
         const targets = targetEvent.targetList.map(targetInfo);
+        perfSpan('targets-encode', targetsStart);
         // A deferred metadata snapshot can predate an already delivered position.
         const position = editingPosition();
         if (position && position.target === editingTarget) {
@@ -485,7 +488,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
                 let frame = encodedWorkspaceCache.get(targetId);
                 if (!frame) {
                     try {
+                        const encodeStart = perfMark('workspace-encode-start');
                         const blob = encodeWorkspaceBinary(vm);
+                        perfSpan('workspace-encode', encodeStart);
                         if (blob) {
                             frame = frameWorkspaceBinary(targetId, blob);
                             encodedWorkspaceCache.set(targetId, frame);

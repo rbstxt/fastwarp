@@ -112,6 +112,10 @@ import {resolveRoute} from './routing.js';
         discoveredAssets: 0,
         projectBytes: 0,
     };
+    // `?perf=1` timeline marks (see web/perf-marks.js); silent otherwise.
+    const mark = name => {
+        if (perf) performance.mark(`rustwarp:${name}`);
+    };
 
     // Map<md5ext, Promise<Uint8Array | null>>
     const assetPromises = new Map();
@@ -236,7 +240,10 @@ import {resolveRoute} from './routing.js';
 
     async function preloadAssetsWithPool(md5List) {
         stats.discoveredAssets = md5List.length;
-        if (md5List.length === 0) return;
+        if (md5List.length === 0) {
+            mark('preload-assets-end');
+            return;
+        }
 
         let cursor = 0;
         const workerCount = Math.min(CONCURRENCY, md5List.length);
@@ -250,6 +257,7 @@ import {resolveRoute} from './routing.js';
             })());
         }
         await Promise.all(workers);
+        mark('preload-assets-end');
     }
 
     // State for one-shot initial fetch deduplication with web/projects.js.
@@ -302,8 +310,10 @@ import {resolveRoute} from './routing.js';
         } else if (route.projectId) {
             let token = route.token;
             if (!token) {
+                mark('preload-meta-start');
                 metaPromise = fetchMeta(route.projectId);
                 const meta = await metaPromise;
+                mark('preload-meta-end');
                 if (!meta || !meta.ok) return null;
                 token = meta.json?.project_token ?? null;
             }
@@ -315,10 +325,12 @@ import {resolveRoute} from './routing.js';
         }
 
         try {
+            mark('preload-project-start');
             const response = await nativeFetch(fetchUrl);
             if (!response.ok) return null;
             const contentType = response.headers.get('content-type') || 'application/octet-stream';
             const buffer = await response.arrayBuffer();
+            mark('preload-project-fetch-end');
             const bytes = new Uint8Array(buffer);
             stats.projectBytes = bytes.byteLength;
             projectBufferValue = buffer;
@@ -326,6 +338,7 @@ import {resolveRoute} from './routing.js';
             if (looksLikeJson(bytes)) {
                 try {
                     const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+                    mark('preload-project-parse-end');
                     projectJsonValue = parsed;
                     const md5s = collectPrioritizedMd5s(parsed);
                     assetsReadyPromise = preloadAssetsWithPool(md5s);

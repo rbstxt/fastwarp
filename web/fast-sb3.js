@@ -10,6 +10,7 @@ import {
     guardSpriteJson,
     isSpriteJsonName,
 } from './project-guard.js';
+import {perfMark, perfSpan} from './perf-marks.js';
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
@@ -305,10 +306,13 @@ export async function extractProjectJson(data) {
         }
     }
     if (!projectEntry) return null;
+    const extractStart = perfMark('extract-json-start');
     try {
         const fastZip = createFastZip(bytes, entries);
         const text = await fastZip.file(projectEntry.name).async('string');
-        return JSON.parse(stripBackspaceControlChars(text));
+        const parsed = JSON.parse(stripBackspaceControlChars(text));
+        perfSpan('extract-json', extractStart);
+        return parsed;
     } catch {
         return null;
     }
@@ -335,6 +339,7 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
 
     const entries = parseZipEntries(bytes);
     if (!entries) return 'fallback';
+    perfMark('sb3-scan-end');
 
     let projectEntry = entries.get('project.json');
     if (!projectEntry) {
@@ -348,6 +353,7 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
     if (!projectEntry) return 'fallback';
 
     const fastZip = createFastZip(bytes, entries);
+    const parseStart = perfMark('sb3-parse-start');
     let projectJson;
     try {
         const text = await fastZip.file(projectEntry.name).async('string');
@@ -355,12 +361,15 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
     } catch {
         return 'fallback';
     }
+    perfSpan('sb3-parse', parseStart);
+    perfMark('sb3-parse-end');
 
     // Only handle Scratch 3 projects on the fast path; let scratch-vm handle SB1/SB2.
     if (!projectJson || !Array.isArray(projectJson.targets)) return 'fallback';
 
     // Validate (and automatically repair via @turbowarp/sb3fix when possible).
     let validated;
+    const validateStart = perfMark('sb3-validate-start');
     try {
         validated = await new Promise((resolve, reject) => {
             validate(false, projectJson, (err, res) => (err ? reject(err) : resolve(res)));
@@ -368,10 +377,14 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
     } catch {
         return 'fallback';
     }
+    perfSpan('sb3-validate', validateStart);
+    perfMark('sb3-validate-end');
     if (!validated || validated.projectVersion !== 3) return 'fallback';
 
     if (typeof precheck === 'function') {
+        const precheckStart = perfMark('sb3-precheck-start');
         const ok = await precheck(validated);
+        perfSpan('sb3-precheck', precheckStart);
         if (!ok) return 'aborted';
     }
 
@@ -402,8 +415,11 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
     }
 
     try {
+        const deserializeStart = perfMark('sb3-deserialize-start');
         await vm.deserializeProject(validated, fastZip);
+        perfSpan('sb3-deserialize', deserializeStart);
         vm.runtime.handleProjectLoaded();
+        perfMark('sb3-deserialize-end');
         return 'loaded';
     } finally {
         if (storage && origCreateAsset) {
