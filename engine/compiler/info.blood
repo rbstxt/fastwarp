@@ -96,11 +96,11 @@ fn fonts(mut c: C) {
     while fs != 0 && i < c.js[fs].nx {
         if i > fs + 1 { c.w(",") }
         c.w("{\"system\":")
-        c.field_(i, "system", "false")
+        c.field_(i, "system", "null")
         c.w(",\"family\":")
-        c.field_(i, "family", "\"\"")
+        c.field_(i, "family", "null")
         c.w(",\"fallback\":")
-        c.field_(i, "fallback", "\"sans-serif\"")
+        c.field_(i, "fallback", "null")
         c.w(",\"md5ext\":")
         c.field_(i, "md5ext", "null")
         c.w("}")

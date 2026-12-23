@@ -11,12 +11,14 @@ let documentOwner = null;
 const xmlEscape = text => text.replace(/[<>&'"]/g, c => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'}[c]));
 
 // scratch-storage Asset.encodeDataURI, whose result TurboWarp puts in its @font-face rules.
+let byteCharacters = null;
 const base64 = bytes => {
+    if (!byteCharacters) byteCharacters = Array.from({length: 256}, (_, i) => String.fromCharCode(i));
     let out = '';
     for (let at = 0; at < bytes.length; at += 32766) {
         const end = Math.min(at + 32766, bytes.length);
         let binary = '';
-        for (let i = at; i < end; i++) binary += String.fromCharCode(bytes[i]);
+        for (let i = at; i < end; i++) binary += byteCharacters[bytes[i]];
         out += btoa(binary);
     }
     return out;
