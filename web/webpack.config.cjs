@@ -12,6 +12,7 @@ const STATIC_ASSETS = [
     ['images/192.png', path.join(__dirname, 'images', '192.png')],
     ['images/512.png', path.join(__dirname, 'images', '512.png')],
     ['images/apple-touch-icon.png', path.join(__dirname, 'images', 'apple-touch-icon.png')],
+    ['images/card.png', path.join(__dirname, 'images', 'card.png')],
     ['_headers', path.join(__dirname, '_headers')],
     ['_redirects', path.join(__dirname, '_redirects')],
     ['sw.js', path.join(__dirname, 'sw.js')],

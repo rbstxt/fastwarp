@@ -175,6 +175,23 @@ export class HostAudio {
         return {input, output: merger, left, right};
     }
 
+    // Panning mixes both channels into one and lowers the sound by 3 dB, so like scratch-audio
+    // (effects/Effect.js, `_isPatch`) a sound that is not panned goes around it, in stereo.
+    routePan (player, panned) {
+        if (player.routed && panned === Boolean(player.panNodes)) return;
+        const output = this.output || player.gain.context.destination;
+        if (player.routed) player.gain.disconnect();
+        if (player.panNodes) player.panNodes.output.disconnect();
+        player.panNodes = panned ? this.makePanGraph(player.gain.context) : null;
+        if (panned) {
+            player.gain.connect(player.panNodes.input);
+            player.panNodes.output.connect(output);
+        } else {
+            player.gain.connect(output);
+        }
+        player.routed = true;
+    }
+
     applyEffects (player) {
         const target = player.target;
         const pitch = target.soundEffects ? target.soundEffects.pitch : 0;
@@ -182,6 +199,7 @@ export class HostAudio {
         player.rate = Math.pow(2, ((pitch / 10) / 12));
         if (player.source) player.source.playbackRate.value = player.rate;
         if (player.gain) player.gain.gain.value = Math.max(0, Math.min(1, target.volume / 100));
+        if (player.gain) this.routePan(player, pan !== 0);
         if (player.panNodes) {
             const p = (Math.max(-100, Math.min(100, pan)) + 100) / 200;
             player.panNodes.left.gain.value = Math.cos(p * Math.PI / 2);
@@ -219,15 +237,11 @@ export class HostAudio {
         if (late > 0.02 && late >= buffer.duration) return false;
         const source = ctx.createBufferSource();
         const gain = ctx.createGain();
-        const pan = this.makePanGraph(ctx);
         source.buffer = buffer;
         source.playbackRate.value = player.rate;
         source.connect(gain);
-        gain.connect(pan.input);
-        pan.output.connect(this.output || ctx.destination);
         player.source = source;
         player.gain = gain;
-        player.panNodes = pan;
         this.applyEffects(player);
         source.onended = () => {
             if (!player.stopped) player.done = true;
