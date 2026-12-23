@@ -13,6 +13,7 @@ on:
       early_end: { description: "End of the first profiled frame window", default: "20" }
       steady_start: { description: "Start of the steady frame window", default: "40" }
       steady_end: { description: "End of the steady frame window", default: "100" }
+      profile_load: { description: "Also CPU-profile project compilation/loading", default: "false" }
 permissions: { contents: read, actions: read }
 jobs:
   plan:
@@ -41,6 +42,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
+        with: { symbols: "true" }
       - name: Install the browser harness
         working-directory: engine
         run: sh tools/ref/setup.sh && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
@@ -60,7 +62,8 @@ jobs:
           EARLY_END: "${{ inputs.early_end || 20 }}"
           STEADY_START: "${{ inputs.steady_start || 40 }}"
           STEADY_END: "${{ inputs.steady_end || 100 }}"
-        run: node tools/conform/profile-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --corpus-root replay --early-end "$EARLY_END" --steady-start "$STEADY_START" --steady-end "$STEADY_END" --out "out/profile-$ID.json"
+          PROFILE_LOAD: "${{ inputs.profile_load || false }}"
+        run: node tools/conform/profile-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --corpus-root replay --early-end "$EARLY_END" --steady-start "$STEADY_START" --steady-end "$STEADY_END" --profile-load "$PROFILE_LOAD" --out "out/profile-$ID.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "replay-profile-${{ matrix.id }}", path: "engine/out/profile-${{ matrix.id }}.json", if-no-files-found: error }
@@ -92,6 +95,10 @@ jobs:
                 for (const x of w.owners.slice(0, 10)) console.log(`- ${x.name}: ${x.ms} ms (${x.pct}%)`);
                 console.log('functions:');
                 for (const x of w.functions.slice(0, 10)) console.log(`- ${x.name}: ${x.ms} ms (${x.pct}%)`);
+                if (w.paths?.length) {
+                  console.log('browser/wasm paths:');
+                  for (const x of w.paths.slice(0, 8)) console.log(`- ${x.name}: ${x.ms} ms (${x.pct}%)`);
+                }
               }
             }
           }

@@ -3,7 +3,7 @@
 //
 // usage: node tools/conform/profile-replay.mjs --manifest jobs.json --recordings DIR --ids a,b
 //          [--corpus-root replay] [--early-end 20] [--steady-start 40] [--steady-end 100]
-//          [--out out/profile-replay.json]
+//          [--out out/profile-replay.json] [--profile-load]
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve, basename } from 'node:path';
 import { serve } from '../ref/server.mjs';
@@ -135,7 +135,7 @@ function analyzeProfile(profile, maps, frames) {
   const parent = new Map();
   for (const node of profile.nodes ?? []) for (const child of node.children ?? []) parent.set(child, node.id);
   const sanitizer = makeSanitizer(maps);
-  const categories = {}, functions = {}, owners = {}, ownersByCategory = {};
+  const categories = {}, functions = {}, owners = {}, ownersByCategory = {}, paths = {};
   let total = 0, sampled = 0;
 
   const describe = frame => {
@@ -165,6 +165,20 @@ function analyzeProfile(profile, maps, frames) {
     return null;
   };
 
+  const pathOf = id => {
+    const parts = [];
+    for (let q = id, depth = 0; q && depth < 16 && parts.length < 5; q = parent.get(q), depth++) {
+      const frame = nodes.get(q)?.callFrame;
+      if (!frame) continue;
+      const d = describe(frame);
+      if (d.category === 'ignore' || d.category === 'harness') continue;
+      const label = `${d.name} [${d.category}]`;
+      if (parts[parts.length - 1] !== label) parts.push(label);
+      if (d.category === 'generated' && parts.length > 1) break;
+    }
+    return parts.join(' <- ');
+  };
+
   (profile.samples ?? []).forEach((id, i) => {
     const node = nodes.get(id);
     if (!node) return;
@@ -181,6 +195,10 @@ function analyzeProfile(profile, maps, frames) {
       const key = `${owner} / ${d.category}`;
       ownersByCategory[key] = (ownersByCategory[key] ?? 0) + ms;
     }
+    if (d.category === 'browser' || d.category === 'wasm-other') {
+      const path = pathOf(id);
+      if (path) paths[path] = (paths[path] ?? 0) + ms;
+    }
   });
 
   const top = (obj, n = 30) => Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, n)
@@ -192,6 +210,7 @@ function analyzeProfile(profile, maps, frames) {
     functions: top(functions),
     owners: top(owners),
     ownersByCategory: top(ownersByCategory, 40),
+    paths: top(paths, 20),
   };
 }
 
@@ -252,12 +271,13 @@ async function profileOne(entry, recording, corpusId, opt) {
     await page.addScriptTag({ url: `http://127.0.0.1:${server.address().port}/tools/conform/replay-page.js` });
 
     const cdp = await page.context().newCDPSession(page);
-    await startProfiler(cdp);
+    const profileLoad = ['1', 'true', 'yes'].includes(String(opt['profile-load'] ?? '').toLowerCase());
+    if (profileLoad) await startProfiler(cdp);
     const loadInfo = await page.evaluate(async id => {
       Replay.install();
       return ref.load(id, { virtual: false, seed: 1 });
     }, corpusId);
-    const loadProfile = await stopProfiler(cdp);
+    const loadProfile = profileLoad ? await stopProfiler(cdp) : { nodes: [], samples: [], timeDeltas: [] };
 
     await page.evaluate(([rec]) => Replay.prepare('bw', rec, { withDrawing: false }), [recording]);
 
@@ -267,10 +287,10 @@ async function profileOne(entry, recording, corpusId, opt) {
     const steadyEnd = Math.min(+(opt['steady-end'] ?? 100), total);
     const budgetMs = +(opt.budget ?? Math.max(10_000, Math.round(total * 1000 / (recording.framerate || 30)) + 8_000));
     const tracker = frameTracker(page);
+    await startProfiler(cdp);
     const done = page.evaluate(([rec, id, budget]) => Replay.run(rec, { id, budgetMs: budget, withDrawing: false }), [recording, entry.id, budgetMs])
       .catch(error => ({ error: String(error && error.message || error).slice(0, 800) }));
 
-    await startProfiler(cdp);
     const earlyStopped = await tracker.waitFor(earlyEnd, done);
     const earlyProfile = await stopProfiler(cdp);
 
