@@ -41,6 +41,15 @@ fn costumes_label(state: &AppState) -> String {
     }
 }
 
+fn tab_a11y_id(tab: EditorTab) -> &'static str {
+    match tab {
+        EditorTab::Code => "tab.code",
+        EditorTab::Costumes => "tab.costumes",
+        EditorTab::Sounds => "tab.sounds",
+        EditorTab::Variables => "tab.variables",
+    }
+}
+
 /// Code / Costumes / Sounds (/ Variables) のタブを描き、タブ列の右端 x を返す。
 ///
 /// `list` は `.tab-list`（`Layout::tab_list`、基準ビューポートで `0,48 250x44`）。
@@ -197,6 +206,7 @@ fn draw_tab(
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    rw_theme::a11y::tab(ui.ctx(), tab_a11y_id(*tab), label, rect, selected);
     let hovered = response.hovered();
 
     // `border-radius: 1rem 1rem 0 0` (gui.css:82).

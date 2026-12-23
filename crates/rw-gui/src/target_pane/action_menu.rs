@@ -118,6 +118,11 @@ struct DrawerAnim {
 }
 
 fn start_transition(state: &mut MenuState, now: f64, to: f32) {
+    if rw_theme::reduced_motion() {
+        state.max_height = to;
+        state.anim = None;
+        return;
+    }
     state.anim = Some(DrawerAnim {
         start: now,
         from: state.max_height,
@@ -219,7 +224,11 @@ pub fn show(
     // `.more-buttons` の `max-height` を CSS の `transition: max-height 1s` どおりに進める。
     // 表示高さは `min(内容高, max-height)`（`overflow-y: hidden`）。
     if let Some(anim) = state.anim {
-        let elapsed = now - anim.start;
+        let elapsed = if rw_theme::reduced_motion() {
+            TRANSITION_SECS
+        } else {
+            now - anim.start
+        };
         state.max_height = max_height_at(anim.from, anim.to, elapsed);
         if elapsed >= TRANSITION_SECS {
             state.max_height = anim.to;
@@ -331,7 +340,7 @@ pub fn show(
             let hover_t = ui.ctx().animate_bool_with_time_and_easing(
                 button_id.with("hover"),
                 is_hovered,
-                HOVER_FADE_SECS,
+                rw_theme::animation_seconds(HOVER_FADE_SECS),
                 css_ease,
             );
             buttons_painter.rect_filled(rect, radius, lerp_color(dark, hover_color, hover_t));
@@ -355,7 +364,7 @@ pub fn show(
     let hover_t = ui.ctx().animate_bool_with_time_and_easing(
         id.with("main-hover"),
         main_hovered,
-        HOVER_FADE_SECS,
+        rw_theme::animation_seconds(HOVER_FADE_SECS),
         css_ease,
     );
     // `.main-button { transition: transform, box-shadow 0.5s }`: only the box-shadow ring gets the
@@ -363,7 +372,7 @@ pub fn show(
     let ring_t = ui.ctx().animate_bool_with_time_and_easing(
         id.with("main-ring"),
         main_hovered,
-        RING_FADE_SECS,
+        rw_theme::animation_seconds(RING_FADE_SECS),
         css_ease,
     );
     let scale = if main_hovered { 1.1 } else { 1.0 };

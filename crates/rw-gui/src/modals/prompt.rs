@@ -509,6 +509,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let cancel_resp = ui
                     .interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                rw_theme::a11y::button(
+                    ui.ctx(),
+                    "modal.prompt.cancel",
+                    &cancel_label,
+                    cancel_rect,
+                );
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(BUTTON_RADIUS),
@@ -530,6 +536,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let ok_resp = ui
                     .interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                rw_theme::a11y::button(ui.ctx(), "modal.prompt.ok", &ok_label, ok_rect);
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(BUTTON_RADIUS), pal.looks_secondary);
                 if ok_resp.has_focus() {
                     ui.painter().rect_stroke(ok_rect, CornerRadius::same(BUTTON_RADIUS), focus_ring, StrokeKind::Outside);

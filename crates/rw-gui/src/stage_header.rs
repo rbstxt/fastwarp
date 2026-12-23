@@ -579,6 +579,19 @@ fn show_editor_buttons(
                 }
             }
         };
+        let (selected, icon) = match *item {
+            ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
+            ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
+        };
+        let a11y_id = match *item {
+            ToggleItem::HideStage => "stage.hide",
+            ToggleItem::Size(StageSizeMode::Small, _) => "stage.size.small",
+            ToggleItem::Size(StageSizeMode::Large | StageSizeMode::Constrained, _) => {
+                "stage.size.large"
+            }
+            ToggleItem::Size(StageSizeMode::Full, _) => "stage.size.full",
+        };
+        rw_theme::a11y::toggle(ui.ctx(), a11y_id, &tooltip, rect, selected);
         let id = ui.scope_id().with(("stage_size_toggle", index));
         let response = ui
             .interact(rect, id, Sense::click())
@@ -600,10 +613,6 @@ fn show_editor_buttons(
         if response.clicked() || focus_requested {
             response.request_focus();
         }
-        let (selected, icon) = match *item {
-            ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
-            ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
-        };
         let dom_last = index + 1 == count;
         // scratch-gui components/toggle-buttons/toggle-buttons.css:79-81 (:active).
         let pressed = response.contains_pointer()
@@ -787,6 +796,13 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
         Icon::Settings => rw_i18n::t("tw.openAdvanced", "Open advanced settings"),
         _ => String::new(),
     };
+    let a11y_id = match icon {
+        Icon::Fullscreen => "stage.fullscreen",
+        Icon::Unfullscreen => "stage.exitFullscreen",
+        Icon::Settings => "stage.settings",
+        _ => "stage.button",
+    };
+    rw_theme::a11y::button(ui.ctx(), a11y_id, &tooltip, rect);
     let mut response = ui
         .interact(
             rect,

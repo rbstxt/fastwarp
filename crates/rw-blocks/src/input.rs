@@ -256,7 +256,10 @@ impl Editor {
             let elapsed_steps = ((now - start_time) / 0.060 + 1.0) as f32;
             let remaining = (target - start_scroll) * 0.3_f32.powf(elapsed_steps);
             // hide-flyout/userscript.js:212-222 skips scrolling on category-click open.
-            if std::mem::take(&mut self.flyout_skip_scroll_animation) || remaining.abs() < 1.0 {
+            if std::mem::take(&mut self.flyout_skip_scroll_animation)
+                || remaining.abs() < 1.0
+                || rw_theme::reduced_motion()
+            {
                 self.flyout_scroll = target;
                 self.flyout_scroll_target = None;
             } else {

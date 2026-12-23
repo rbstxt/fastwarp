@@ -94,6 +94,7 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                 let ok_resp = ui
                     .interact(ok, ui.scope_id().with("confirm-ok"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                rw_theme::a11y::button(ui.ctx(), "modal.confirm.ok", &request.confirm_label, ok);
                 let fill = if request.danger {
                     pal.data_primary
                 } else {
@@ -111,6 +112,7 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                 let cancel_resp = ui
                     .interact(cancel, ui.scope_id().with("confirm-cancel"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                rw_theme::a11y::button(ui.ctx(), "modal.confirm.cancel", &cancel_label, cancel);
                 ui.painter().rect(
                     cancel,
                     CornerRadius::same(4),
@@ -264,6 +266,7 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 let resp = ui
                     .interact(button, ui.scope_id().with("view-restore-points"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                rw_theme::a11y::button(ui.ctx(), "modal.invalid.restorePoints", &btn_label, button);
                 ui.painter().rect(
                     button,
                     CornerRadius::same(4),

@@ -306,8 +306,8 @@ pub fn pixel_capture_sections(
     );
     // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
     // `:focus-visible` ring. Its colour depends on the platform and the scheme, so on wasm32 the
-    // browser paints it from `web/project-page-focus.js`, positioned by the same probe the DOM
-    // focus proxy reads (`page_focus_items_json`). Native has no browser, so keep the canonical
+    // browser paints it from `web/a11y-mirror.js`, positioned by the semantic registry
+    // (`rw_theme::a11y::textbox`). Native has no browser, so keep the canonical
     // capture colour there.
     //
     // `reference/stage-player/reference.png` paints the Linux Chromium ring: a 2px band just
@@ -650,102 +650,6 @@ pub fn probe_json() -> String {
     PAGE_PROBE.with(|slot| slot.borrow().to_json())
 }
 
-/// One focusable element the project page hosts in its DOM focus-proxy shadow tree.
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Debug)]
-pub struct PageFocusItem {
-    /// Stable order for the Tab sequence (assigned in visual reading order).
-    pub order: usize,
-    /// `input` (the Scratch URL field) or `link` (an `<a href>`).
-    pub kind: &'static str,
-    /// Accessible label / field value.
-    pub text: String,
-    /// Absolute CSS-pixel rect on the page (`[x, y, w, h]`), used to position the proxy.
-    pub rect: [f32; 4],
-    /// Activation target: the URL to open for a link, or empty for the input.
-    pub href: String,
-    /// Whether the element currently has keyboard focus.
-    pub focused: bool,
-    /// Whether the field is a `type="text"` input (for the proxy's `value` handling).
-    pub value: String,
-}
-
-/// Every focusable project-page element, in DOM (Tab) order, for the wasm host's focus proxy.
-///
-/// The project page is drawn on the single egui canvas, which eframe makes one focusable
-/// element, so a real browser Tab never reaches the individual links/input the way TurboWarp's
-/// DOM does (`playground/render-interface.jsx` renders them as real `<a>`/`<input>` nodes).
-/// `web/project-page-focus.js` mirrors this list into a visually transparent DOM shadow tree so
-/// Tab and Shift+Tab walk the same elements in the same order with a visible ring.
-///
-/// Returns `{ "dark": bool, "covered": bool, "items": [...] }`: `dark` drives the proxy's `color-scheme` so the
-/// browser paints the native `<input>` focus ring for the same theme TurboWarp uses.
-#[cfg(target_arch = "wasm32")]
-pub fn page_focus_items_json() -> String {
-    PAGE_PROBE.with(|slot| {
-        let probe = slot.borrow();
-        let mut items = Vec::new();
-        let mut order = 0usize;
-        if let Some(rect) = probe.project_input {
-            items.push(PageFocusItem {
-                order,
-                kind: "input",
-                text: probe.project_input_text.clone(),
-                rect: probe.project_input_box.unwrap_or(rect),
-                href: String::new(),
-                focused: probe.project_input_focused,
-                value: probe.project_input_text.clone(),
-            });
-            order += 1;
-        }
-        if let Some(rect) = probe.view_on_scratch {
-            items.push(PageFocusItem {
-                order,
-                kind: "link",
-                text: rw_i18n::t("tw.viewOnScratch", "View project on Scratch"),
-                rect,
-                href: probe.view_on_scratch_url.clone(),
-                focused: probe.view_on_scratch_focused,
-                value: String::new(),
-            });
-            order += 1;
-        }
-        for (rect, url) in &probe.links {
-            items.push(PageFocusItem {
-                order,
-                kind: "link",
-                text: url.clone(),
-                rect: *rect,
-                href: url.clone(),
-                focused: false,
-                value: String::new(),
-            });
-            order += 1;
-        }
-        items.sort_by_key(|item| item.order);
-        let items = items
-            .iter()
-            .map(|item| {
-                serde_json::json!({
-                    "order": item.order,
-                    "kind": item.kind,
-                    "text": item.text,
-                    "rect": item.rect,
-                    "href": item.href,
-                    "focused": item.focused,
-                    "value": item.value,
-                })
-            })
-            .collect::<Vec<_>>();
-        serde_json::json!({
-            "dark": probe.project_input_dark,
-            "covered": probe.project_input_covered,
-            "items": items,
-        })
-        .to_string()
-    })
-}
-
 /// `.center` の外側のフッター上端を Playwright に知らせる。
 ///
 /// `{isHomepage && <Footer />}`（render-interface.jsx:302）の描画は
@@ -838,8 +742,8 @@ pub fn project_input(
         // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
         // `:focus-visible` ring. Its colour is platform- and scheme-dependent (macOS Chrome dark
         // paints a light blue, Linux captures `#101010`/`#eeeeee`), so on wasm32 the browser draws
-        // it from `web/project-page-focus.js` at the same rect; see `project_page`'s
-        // `page_focus_items_json`. Native has no browser, so keep the canonical capture colour.
+        // it from `web/a11y-mirror.js` at the same rect (`rw_theme::a11y::textbox`). Native has no
+        // browser, so keep the canonical capture colour.
         #[cfg(not(target_arch = "wasm32"))]
         {
             let ring = if theme.color_scheme == rw_theme::Mode::Dark {
@@ -1018,9 +922,8 @@ pub fn project_input(
     }
 
     probe(|p| p.project_input = Some(rect_array(outer)));
-    // The DOM focus proxy positions a transparent `<input>` over this field and mirrors its
-    // value/focus, so the page's Tab order matches TurboWarp's real `<input>`. The proxy also
-    // needs the page's `color-scheme` so the browser's native focus ring matches the theme.
+    // The accessibility mirror places a transparent `<input>` over this field from the shared
+    // semantic registry, so the page's Tab order and accessible value match TurboWarp's `<input>`.
     {
         let focused = ui.memory(|m| m.has_focus(input_id));
         let text = ui
@@ -1028,6 +931,14 @@ pub fn project_input(
             .data(|d| d.get_temp::<String>(input_id))
             .unwrap_or_default();
         let dark = theme.color_scheme == rw_theme::Mode::Dark;
+        rw_theme::a11y::textbox(
+            ui.ctx(),
+            "page.input",
+            "Project URL",
+            &text,
+            rect,
+            focused,
+        );
         probe(|p| {
             p.project_input_text = text;
             p.project_input_focused = focused;
@@ -1583,6 +1494,15 @@ fn paint_inline_runs(
             }
             if let InlineAction::OpenUrl(url) = &action {
                 probe(|p| p.links.push((rect_array(rect), url.clone())));
+                if rw_theme::a11y::enabled() && ui.clip_rect().intersects(rect) {
+                    rw_theme::a11y::link(
+                        ui.ctx(),
+                        &format!("page.link.{id_salt}.{idx}"),
+                        &text_str,
+                        url,
+                        rect,
+                    );
+                }
             }
             if resp.clicked() {
                 match action {
@@ -1737,8 +1657,15 @@ fn description(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
-                // DOM focus proxy: mirror this link's rect, URL and keyboard focus so Tab reaches
-                // it like TurboWarp's real `<a href>`.
+                if rw_theme::a11y::enabled() && ui.clip_rect().intersects(link_rect) {
+                    rw_theme::a11y::link(
+                        ui.ctx(),
+                        "page.view_on_scratch",
+                        &view_on_scratch,
+                        &link_url,
+                        link_rect,
+                    );
+                }
                 {
                     let focused = resp.has_focus();
                     let url = link_url.clone();

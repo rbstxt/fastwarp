@@ -201,6 +201,7 @@ pub fn modal<R>(
     spec: &ModalSpec,
     content: impl FnOnce(&mut Ui, Rect) -> R,
 ) -> ModalFrame<R> {
+    rw_theme::a11y::begin_modal(&spec.title);
     let pal = palette(theme);
     let screen = ctx.content_rect();
     let fullscreen = spec.fullscreen;
@@ -300,6 +301,15 @@ pub fn modal<R>(
                     (center.y - title_layout.size.y / 2.0).round()
                 },
             );
+            if rw_theme::a11y::enabled() {
+                rw_theme::a11y::heading(
+                    ui.ctx(),
+                    &format!("modal.{id}.heading"),
+                    &spec.title,
+                    2,
+                    Rect::from_min_size(title_pos, title_layout.size),
+                );
+            }
             // `.header` has the opaque `$ui-modal-header-background` fill, so Blink paints the
             // title with LCD (subpixel) coverage; `paint_opaque` reproduces its fringes.
             #[cfg(target_arch = "wasm32")]
@@ -337,6 +347,14 @@ pub fn modal<R>(
                 let resp = ui
                     .interact(button, ui.scope_id().with("modal-back"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::button(
+                        ui.ctx(),
+                        &format!("modal.back.{:x}", resp.id.value()),
+                        &rw_i18n::t("gui.modal.back", "Back"),
+                        button,
+                    );
+                }
                 if rtl {
                     let icon_rect = Rect::from_center_size(
                         pos2(button.right() - 12.0, button.center().y),
@@ -393,6 +411,14 @@ pub fn modal<R>(
                     let resp = ui
                         .interact(help_rect, ui.scope_id().with("modal-help"), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if rw_theme::a11y::enabled() {
+                        rw_theme::a11y::button(
+                            ui.ctx(),
+                            &format!("modal.help.{:x}", resp.id.value()),
+                            &rw_i18n::t("gui.modal.help", "Help"),
+                            help_rect,
+                        );
+                    }
                     if rtl {
                         egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg"))
                             .paint_at(
@@ -539,12 +565,20 @@ fn draw_close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str, animate
     let resp = ui
         .interact(button, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::button(
+            ui.ctx(),
+            &format!("modal.close.{:x}", resp.id.value()),
+            &rw_i18n::t("gui.modal.close", "Close"),
+            button,
+        );
+    }
     // scratch-gui components/close-button/close-button.css:15,18-20,36-38
     let hover = if animate {
         ui.ctx().animate_bool_with_time_and_easing(
             resp.id.with("hover"),
             resp.hovered(),
-            0.15,
+            rw_theme::animation_seconds(0.15),
             rw_theme::css_ease_out,
         )
     } else {

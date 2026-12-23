@@ -1210,10 +1210,17 @@ pub fn received_blocks_glow_alpha(ctx: &egui::Context, target_id: &str) -> Optio
     if glow.target_id != target_id {
         return None;
     }
-    let progress = ((now - glow.started_at) / RECEIVED_BLOCKS_GLOW_SECS) as f32;
-    if progress >= 1.0 {
+    let elapsed = (now - glow.started_at).max(0.0);
+    if elapsed >= RECEIVED_BLOCKS_GLOW_SECS {
         return None;
     }
+    if rw_theme::reduced_motion() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            (RECEIVED_BLOCKS_GLOW_SECS - elapsed).max(0.0),
+        ));
+        return Some(1.0);
+    }
+    let progress = (elapsed / RECEIVED_BLOCKS_GLOW_SECS) as f32;
     ctx.request_repaint();
     Some(if progress < 0.10 {
         rw_theme::css_ease(progress / 0.10)
@@ -1253,6 +1260,10 @@ pub(super) fn target_hovered(pointer: Option<Pos2>, rect: Rect) -> bool {
 pub(super) fn sprite_wiggle_angle(ctx: &egui::Context, id: egui::Id, hovered: bool) -> f32 {
     let key = id.with("raised-hover-start");
     if !hovered {
+        ctx.data_mut(|d| d.remove_temp::<f64>(key));
+        return 0.0;
+    }
+    if rw_theme::reduced_motion() {
         ctx.data_mut(|d| d.remove_temp::<f64>(key));
         return 0.0;
     }
