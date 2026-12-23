@@ -232,10 +232,10 @@ pub fn take_frame() -> Frame {
 /// Radio groups form one Tab stop: the checked radio when there is one, otherwise the first
 /// enabled radio of the group (so a group whose selection is temporarily empty stays reachable).
 fn fix_radio_tab_stops(items: &mut [Item]) {
-    let mut groups_with_checked = std::collections::HashSet::new();
+    let mut groups_with_checked: std::collections::HashSet<String> = std::collections::HashSet::new();
     for item in items.iter() {
         if item.role == Role::Radio && !item.disabled && item.checked == Some(true) {
-            groups_with_checked.insert(item.group.as_deref().unwrap_or(""));
+            groups_with_checked.insert(item.group.clone().unwrap_or_default());
         }
     }
     let mut seen_groups = std::collections::HashSet::new();
