@@ -187,13 +187,11 @@
             padding: 0 14px;
         }
         html[data-theme="dark"] .rw-sk-search { border-color: rgba(255, 255, 255, 0.15); }
-        .rw-sk-search::before {
-            content: "";
-            width: 86px;
-            height: 10px;
-            border-radius: 5px;
-            background: rgba(87, 94, 117, 0.45);
+        .rw-sk-search-text {
+            font: 14px "Helvetica Neue", Helvetica, Arial, sans-serif;
+            color: #757575;
         }
+        html[data-theme="dark"] .rw-sk-search-text { color: #b4b4b4; }
         .rw-sk-button {
             width: 108px;
             height: 36px;
@@ -299,7 +297,7 @@
     <div id="rustwarp-addons-skeleton" aria-hidden="true">
         <div class="rw-sk-header">
             <div class="rw-sk-header-inner">
-                <div class="rw-sk-search"></div>
+                <div class="rw-sk-search"><span class="rw-sk-search-text">Search</span></div>
                 <div class="rw-sk-button"></div>
             </div>
         </div>

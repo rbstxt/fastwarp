@@ -43,7 +43,21 @@ const launch = {
 };
 
 function installProbe() {
-    window.addonPerf = {settingsPaint: null, firstToggle: null};
+    window.addonPerf = {firstVisible: null, settingsPaint: null, firstToggle: null};
+    // The updated head paints a static skeleton from the HTML before the Wasm is ready.
+    // Record the first animation frame that shows it; on a build without the skeleton
+    // the fallback below is the first egui frame.
+    const watchSkeleton = () => {
+        if (window.addonPerf.firstVisible !== null) return;
+        if (document.getElementById('rustwarp-addons-skeleton')) {
+            // This animation frame paints the skeleton; its callback time is the first
+            // visible content (one frame before eframe would otherwise show anything).
+            window.addonPerf.firstVisible = performance.now();
+        } else if (document.readyState === 'loading') {
+            requestAnimationFrame(watchSkeleton);
+        }
+    };
+    requestAnimationFrame(watchSkeleton);
     const fillText = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (label, ...rest) {
         if (label === 'Debugger') {
@@ -52,6 +66,9 @@ function installProbe() {
             // after eframe has submitted the first frame.
             requestAnimationFrame(() => {
                 window.addonPerf.settingsPaint = performance.now();
+                if (window.addonPerf.firstVisible === null) {
+                    window.addonPerf.firstVisible = window.addonPerf.settingsPaint;
+                }
             });
         }
         return fillText.call(this, label, ...rest);
@@ -111,6 +128,7 @@ async function openAndMeasure(page, cdp, url, cacheDisabled) {
         return {
             firstPaint: paint('first-paint'),
             fcp: paint('first-contentful-paint'),
+            firstVisible: window.addonPerf.firstVisible,
             addonsFirstFrame: firstFrame,
             settingsPaint: window.addonPerf.settingsPaint,
             firstToggle: window.addonPerf.firstToggle,
@@ -188,7 +206,7 @@ const delta = (before, after, unit = 'ms') => {
 
 function summarize(results, browserVersion, shas) {
     const metrics = [
-        ['First contentful paint', sample => sample.fcp, format, 'ms'],
+        ['First visible content (skeleton paint; base: first settings frame)', sample => sample.firstVisible, format, 'ms'],
         ['First settings frame (egui page rasterized)', sample => sample.settingsPaint, format, 'ms'],
         ['Interactive: first switch applied', sample => sample.firstToggle, format, 'ms'],
         ['Wasm bytes transferred (cold)', sample => sample.wasm?.encodedBodySize ?? null, v => (v === null || v === undefined ? '—' : String(v)), 'bytes'],
@@ -199,6 +217,7 @@ function summarize(results, browserVersion, shas) {
         `Chromium ${browserVersion}, 1280×720 DPR 1, light, en-US. ${pairs} alternating pair(s) per metric; table shows medians.`,
         `Throttling for every sample: ${THROTTLE_LABEL}.`,
         '`cold` = fresh browser context with CDP cache disabled; `warm` = fresh context that loads the page once with the cache enabled, then reopens it (measured) with the cache enabled.',
+        'First visible content is the first animation frame showing the HTML skeleton; a build without the skeleton renders a blank page until its first settings frame, which is used as its fallback.',
         `base: \`${shas.base}\` — head: \`${shas.head}\``,
         '',
         '| Metric (ms unless noted) | base cold | head cold | Δ cold | base warm | head warm | Δ warm |',
@@ -260,8 +279,8 @@ async function main() {
                 }
                 results[side].cold.push(sample.cold);
                 results[side].warm.push(sample.warm);
-                console.log(`${side} pair ${pair + 1}/${pairs}: cold FCP ${sample.cold.fcp?.toFixed(1)} / settings ${sample.cold.settingsPaint.toFixed(1)} / toggle ${sample.cold.firstToggle.toFixed(1)} ms; ` +
-                    `warm FCP ${sample.warm.fcp?.toFixed(1)} / settings ${sample.warm.settingsPaint.toFixed(1)} / toggle ${sample.warm.firstToggle.toFixed(1)} ms`);
+                console.log(`${side} pair ${pair + 1}/${pairs}: cold visible ${sample.cold.firstVisible?.toFixed(1)} / settings ${sample.cold.settingsPaint.toFixed(1)} / toggle ${sample.cold.firstToggle.toFixed(1)} ms; ` +
+                    `warm visible ${sample.warm.firstVisible?.toFixed(1)} / settings ${sample.warm.settingsPaint.toFixed(1)} / toggle ${sample.warm.firstToggle.toFixed(1)} ms`);
                 await appendFile(join(output, 'samples.jsonl'), JSON.stringify({side, pair: pair + 1, ...sample}) + '\n');
             }
         }
