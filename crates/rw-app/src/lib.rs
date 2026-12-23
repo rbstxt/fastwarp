@@ -930,6 +930,36 @@ fn split_wheel_events(events: &mut Vec<egui::Event>) {
     *events = split;
 }
 
+/// Tell `web/ui-input-guards.js` where a pinch zooms the blocks or the costume, as
+/// `[left, top, right, bottom, ...]` in CSS pixels from the canvas corner.
+#[cfg(target_arch = "wasm32")]
+fn publish_pinch_areas(ctx: &egui::Context, blocked: bool) {
+    thread_local! {
+        static SENT: std::cell::RefCell<Option<Vec<f32>>> = const { std::cell::RefCell::new(None) };
+    }
+    let areas = rw_theme::pinch::take_areas();
+    let zoom = ctx.zoom_factor();
+    let flat: Vec<f32> = if blocked { &[][..] } else { &areas[..] }
+        .iter()
+        .flat_map(|r| [r.left(), r.top(), r.right(), r.bottom()])
+        .map(|v| v * zoom)
+        .collect();
+    SENT.with(|sent| {
+        let mut sent = sent.borrow_mut();
+        if sent.as_ref() == Some(&flat) {
+            return;
+        }
+        if let Some(window) = web_sys::window() {
+            let _ = js_sys::Reflect::set(
+                &window,
+                &"__rustwarpPinchAreas".into(),
+                &js_sys::Float32Array::from(&flat[..]),
+            );
+        }
+        *sent = Some(flat);
+    });
+}
+
 #[cfg(target_arch = "wasm32")]
 impl RustWarpApp {
     fn web_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
@@ -1033,6 +1063,7 @@ impl eframe::App for RustWarpApp {
         let _scroll_perf = rw_gui::scroll_span("app-ui");
         let ctx = ui.ctx().clone();
         rw_theme::a11y::begin_frame();
+        rw_theme::pinch::begin_frame();
         #[cfg(target_arch = "wasm32")]
         let perf_start = web_assets::take_startup_first_pass().then(perf_now);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1720,6 +1751,8 @@ impl eframe::App for RustWarpApp {
         let popup_rects = rw_theme::foreground_popups(&ctx);
         let popup_open = !popup_rects.is_empty();
         rt.set_stage_input_blocked(overlay_blocking, popup_open, &popup_rects);
+        #[cfg(target_arch = "wasm32")]
+        publish_pinch_areas(&ctx, overlay_blocking);
 
         let in_editor = !state.player_only && !state.embedded;
         let editor_drag_style = in_editor && !state.fullscreen;
