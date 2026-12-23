@@ -96,8 +96,8 @@ benchmark and a separate deployment workflow that are not part of `.github/workf
 - **SVG costumes parse when first needed.** The scratch-render preview does not pre-hydrate hidden
   costumes while a project is being installed: the first draw hydrates the costumes it shows on
   demand, and background prehydration resumes in visible-first order once the freshly installed
-  project's BloodWarp compile has settled (it shares the main thread with the compile and the
-  green flag otherwise). BloodWarp reads each SVG
+  project's BloodWarp compile has settled and no green flag start is waiting on it (the parsing
+  shares the main thread with the compile, the flag and `openAll` otherwise). BloodWarp reads each SVG
   costume's size from a complete root `viewBox` without parsing
   (`engine/web/render/svg/fast-viewbox.js`) and parses, normalizes and serializes the drawing when
   the costume is first opened; projects whose scripts read pictures (all costumes are opened before

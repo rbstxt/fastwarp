@@ -232,6 +232,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         idle(more);
     }
 
+    // Counts greenFlag calls that are waiting for a compile, opening costumes or attaching. The
+    // compile-settled callback only runs when no start is under way: work the host defers until
+    // then (background SVG hydration) must not land in the middle of a green flag start.
+    let flagPreparing = 0;
+    const notifySettled = () => {
+        if (flagPreparing > 0 || typeof onCompileSettled !== 'function') return;
+        try {
+            onCompileSettled();
+        } catch {
+            // A listener must not break the compile queue.
+        }
+    };
+
     // One at a time: they share the renderer, and only the newest is of use.
     function prepare() {
         const wanted = state();
@@ -240,14 +253,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const promise = queue.then(() => (wanted === state() && !session ? compile(wanted) : null)).catch(error => {
             console.warn('[FastWarp] BloodWarp could not take this project', error);
             return wanted === state() ? refuse(String(error?.message ?? error)) : null;
-        }).finally(() => {
-            if (typeof onCompileSettled !== 'function') return;
-            try {
-                onCompileSettled();
-            } catch {
-                // A listener must not break the compile queue.
-            }
-        });
+        }).finally(notifySettled);
         queue = promise;
         prepared = {state: wanted, promise};
         return promise;
@@ -755,21 +761,27 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             detach();
         } else original.stopAll();
         if (reason || refused.revision === revision) return original.greenFlag();
-        perfMark('blood-flag-prepare-start');
-        const next = await prepare();
-        perfMark('blood-flag-prepared');
-        if (turn !== flagTurn) return;
-        // It may have been edited in the meantime.
-        if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
-        await next.ready;
-        perfMark('blood-flag-ready');
-        if (turn !== flagTurn) return;
-        if (next.disposed || next.state !== state()) return greenFlag();
-        next.audio.begin();
-        perfMark('blood-flag-audio');
-        attach(next);
-        perfMark('blood-flag-attached');
-        start(next);
+        flagPreparing++;
+        try {
+            perfMark('blood-flag-prepare-start');
+            const next = await prepare();
+            perfMark('blood-flag-prepared');
+            if (turn !== flagTurn) return;
+            // It may have been edited in the meantime.
+            if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
+            await next.ready;
+            perfMark('blood-flag-ready');
+            if (turn !== flagTurn) return;
+            if (next.disposed || next.state !== state()) return greenFlag();
+            next.audio.begin();
+            perfMark('blood-flag-audio');
+            attach(next);
+            perfMark('blood-flag-attached');
+            start(next);
+        } finally {
+            flagPreparing--;
+            notifySettled();
+        }
     }
 
     function toggleScript(topBlockId, options = {}) {
