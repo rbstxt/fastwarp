@@ -3,9 +3,25 @@ import * as SS from '@turbowarp/scratch-storage'; import { BitmapAdapter } from 
 const ScratchStorage = SS.ScratchStorage ?? SS.default?.ScratchStorage ?? SS.default;
 // 計測台。フレームは自前で1つずつ進め、CPU時間とGPU完了までの時間を別々に取る。
 const realNow = performance.now.bind(performance), realDate = Date.now.bind(Date);
+const castNum = v => { if (typeof v === 'number') return Number.isNaN(v) ? 0 : v; const n = Number(v); return Number.isNaN(n) ? 0 : n; };
+// Official Scratch uses parseFloat(x.toFixed(10)) for sin/cos/tan; TurboWarp here still rounds with Math.round.
+const officialTrig = vm => {
+  const prim = vm.runtime._primitives, orig = prim.operator_mathop;
+  prim.operator_mathop = args => {
+    const op = String(args.OPERATOR).toLowerCase();
+    if (op !== 'sin' && op !== 'cos' && op !== 'tan') return orig(args);
+    const n = castNum(args.NUM);
+    if (op === 'sin') return parseFloat(Math.sin((Math.PI * n) / 180).toFixed(10));
+    if (op === 'cos') return parseFloat(Math.cos((Math.PI * n) / 180).toFixed(10));
+    let angle = n % 360;
+    if (angle === -270 || angle === 90) return Infinity;
+    if (angle === -90 || angle === 270) return -Infinity;
+    return parseFloat(Math.tan((Math.PI * angle) / 180).toFixed(10));
+  };
+};
 window.ref = {
   sounds: [], timers: [],
-  async load (id, { virtual = false, seed = 1 } = {}) {
+  async load (id, { virtual = false, seed = 1, compiler = true, scratch = false } = {}) {
     if (virtual) { 
       let s = seed, calls = 0; this.reseed = () => { s = seed; };
       Math.random = () => (s = s * 16807 % 2147483647) / 2147483647; this.t = 1e6;
@@ -16,7 +32,7 @@ window.ref = {
       const wait = window.setTimeout.bind(window);
       window.setTimeout = (f, ms, ...rest) => this.stepping && ms > 0 ? -this.timers.push({ f: () => f(...rest), end: this.t + ms }) : wait(f, ms, ...rest);
       performance.now = q; Date.now = () => Math.floor(1.7e12 + q()); }
-    const canvas = document.querySelector('canvas'); const vm = this.vm = new VM(); const storage = new ScratchStorage();
+    const canvas = document.querySelector('canvas'); const vm = this.vm = new VM(); if (!compiler) vm.setCompilerOptions({enabled: false}); if (scratch) officialTrig(vm); const storage = new ScratchStorage();
     storage.addWebStore([storage.AssetType.ImageVector, storage.AssetType.ImageBitmap, storage.AssetType.Sound], a => `${location.origin}/corpus/${id}/assets/${a.assetId}.${a.dataFormat}`);
     vm.attachStorage(storage); this.render = new Render(canvas); vm.attachRenderer(this.render); try { vm.attachAudioEngine(new Audio()); } catch {} vm.attachV2BitmapAdapter(new BitmapAdapter());
     this.fps = 30; vm.setFramerate = (f => function (n) { return f.call(this, n); })(vm.setFramerate);

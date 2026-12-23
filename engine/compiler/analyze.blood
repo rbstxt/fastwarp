@@ -173,7 +173,6 @@ fn json_value(mut c: C, k: u64, r: R, keep: bool) -> u64 {
     if k == 2 { return TAG_BOOL }
     let n = number(c, r)
     if k == 3 { return n.v.to_bits() }
-    if k == 4 && n.ok && n.canon && !(keep && conflicts(c, r)) { return n.v.to_bits() }
     if k == 0 { return literal(mut c, R { s: 0, e: 0 }) }
     literal(mut c, r)
 }
@@ -300,7 +299,7 @@ fn list(mut c: C, i: u64, at: u64) {
             y = y * 10 + (c.src[f] - '0').to_u64()
             f += 1
         }
-        if f > q && (f == q + 1 || c.src[q] != '0') && (if ch == '"' { c.src[f] == '"' && !v.keep } else { c.src[f] == ',' || c.src[f] == ']' }) {
+        if ch != '"' && f > q && (f == q + 1 || c.src[q] != '0') && (c.src[f] == ',' || c.src[f] == ']') {
             xs.push(y.to_f64().to_bits())
             m |= 1
             p = if ch == '"' { f + 1 } else { f }
@@ -390,8 +389,8 @@ fn grow(mut c: C, v: u64, m: u64) {
     }
 }
 
-/// 入れたあとの種類。storedが数値へ直すことがある
-fn kept(c: C, i: u64) -> u64 { c.ns[i].m | (if strung(c, i) { 1 } else { 0 }) }
+/// 入れたあとの種類。値をそのまま入れるので式の種類と同じ
+fn kept(c: C, i: u64) -> u64 { c.ns[i].m }
 
 /// 必ずある要素か: 長さの変わらないリストの、範囲内の定数の番号
 fn present(c: C, n: N) -> bool { c.vs[n.a].fixed && fixed_index(c, n.b) && c.ns[n.b].f < (c.vs[n.a].n + 1).to_f64() }

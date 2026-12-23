@@ -147,7 +147,10 @@ fn oper(mut c: C, o: Op) {
         .Sqrt => c.b(0x9F),
         .Sin => turn(mut c, H_SIN),
         .Cos => turn(mut c, H_COS),
-        .Tan => c.call_(H_TAN),
+        .Tan => {
+            c.call_(H_TAN)
+            fix10(mut c)
+        },
         .Asin => degrees(mut c, H_ASIN),
         .Acos => degrees(mut c, H_ACOS),
         .Atan => degrees(mut c, H_ATAN),
@@ -177,11 +180,52 @@ fn turn(mut c: C, f: u64) {
     c.f64(180.0)
     c.b(0xA3)
     c.call_(f)
+    fix10(mut c)
+}
+
+/// ScratchのparseFloat(x.toFixed(10))。y = x * 1e10の乗算誤差は高々0.5 ulp(y) < |y|*2^-52で、
+/// 小数部と0.5の差が|y|*1e-15より大きければMath.round(y)/1e10は厳密な10桁丸めと一致する。
+/// 差がその範囲(またはNaN/無限大)のときだけrt_fix10で厳密に計算する。x=0はtoFixedが符号を落とす。
+fn fix10(mut c: C) {
+    let x = local(mut c, TD)
+    let y = local(mut c, TD)
+    let w = local(mut c, TD)
+    c.tee_(x)
+    c.f64(0.0)
+    c.b(0x61)
+    if_(mut c)
+    c.f64(0.0)
+    else_(mut c)
+    c.get_(x)
     c.f64(10000000000.0)
     c.b(0xA2)
+    c.tee_(y)
+    c.b(0x9C)
+    c.set_(w)
+    c.get_(y)
+    c.get_(w)
+    c.b(0xA1)
+    c.f64(0.5)
+    c.b(0xA1)
+    c.b(0x99)
+    c.get_(y)
+    c.b(0x99)
+    c.f64(0.000000000000001)
+    c.b(0xA2)
+    c.b(0x64)
+    if_(mut c)
+    c.get_(y)
     round(mut c)
     c.f64(10000000000.0)
     c.b(0xA3)
+    else_(mut c)
+    c.get_(x)
+    c.call_(RT_FIX10)
+    end(mut c)
+    end(mut c)
+    free(mut c, TD, w)
+    free(mut c, TD, y)
+    free(mut c, TD, x)
 }
 
 fn degrees(mut c: C, f: u64) {
@@ -823,29 +867,10 @@ pub fn plain_number(c: C, i: u64) -> bool {
     is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
 }
 
-/// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く
-pub fn strung(c: C, i: u64) -> bool {
-    let n = c.ns[i]
-    !c.conflict && (n.m & 16) != 0 && !(n.op is .Join | .Str | .Contents)
-}
-
-/// 変数・リスト・引数へ入れる値(i64)。数値の表示とまったく同じ文字列は数値にして入れる。
-/// 作品からは見分けがつかず、以後の計算で毎回読み直さずに済む(名前が数字のコスチュームがある作品ではしない)
+/// 変数・リスト・引数へ入れる値(i64)。scratch-vmと同じく、数値の表示そのものの
+/// 文字列も文字列のまま入れる(計算結果だけが数値になる)。
 pub fn stored(mut c: C, i: u64) {
     val(mut c, i)
-    if !strung(c, i) { return }
-    let t = local(mut c, TL)
-    c.tee_(t)
-    c.i64(TAG_STR - 1)
-    c.b(0x56)
-    c.b(0x04)
-    c.b(TL)
-    c.get_(t)
-    c.call_(FCANON)
-    c.b(0x05)
-    c.get_(t)
-    c.b(0x0B)
-    free(mut c, TL, t)
 }
 
 /// 任意の値(i64)
