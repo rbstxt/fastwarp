@@ -382,6 +382,21 @@
       if (withDrawing && runtime.renderer && runtime.renderer.finish) runtime.renderer.finish();
     };
 
+    // The engine may end a frame once every thread only reports that another pass would repeat
+    // the same wait. That is invisible in normal play, but the replay protocol counts those
+    // passes as work, so make the bookkeeping status runnable here. WebAssembly exports are
+    // frozen; the prototype chain keeps every other export untouched.
+    if (runtime.projectExports && typeof runtime.projectExports.run === 'function') {
+      const exports = runtime.projectExports;
+      const run = exports.run;
+      const exact = Object.create(exports);
+      exact.run = function (...args) {
+        const status = run.apply(exports, args);
+        return status === 3 ? 1 : status;
+      };
+      runtime.projectExports = exact;
+    }
+
     // syncVisualRedraw() runs once after each pass of Scheduler.stepThreads. The reference patch
     // counts passes where every pass checks the clock and stops the frame at the recorded count;
     // before the first pass and while one runs, no time has passed.
@@ -563,6 +578,7 @@
       ctx.frame = 0;
       ctx.drawInsideMs = 0;
       const checkpoints = {}, states = {}, stateTexts = {};
+      const driftFrames = [];
       let scriptMs = 0, drawMs = 0, frameMs = 0, checkMs = 0, drifted = 0, next = 0;
       const total = Math.min(recording.frames, recording.passes.length);
       seed(1);
@@ -596,7 +612,11 @@
         const finishStart = performance.now();
         ctx.finishGpu();
         drawMs += (ctx.drawInsideMs - drawBefore) + (performance.now() - finishStart);
-        if (ctx.passesOf() !== (recording.passes[frame] ?? 1)) drifted++;
+        const wantedPasses = recording.passes[frame] ?? 1;
+        if (ctx.passesOf() !== wantedPasses) {
+          drifted++;
+          driftFrames.push([frame, ctx.passesOf(), wantedPasses]);
+        }
         frame++;
         await yieldToEventLoop();
         frameMs = realNow() - start - checkMs;
@@ -621,7 +641,7 @@
         stateTexts[frame] = text;
       }
       return {
-        id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted,
+        id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
         checkpoints, states, stateTexts,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };

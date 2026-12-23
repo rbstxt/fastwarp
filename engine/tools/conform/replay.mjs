@@ -49,6 +49,46 @@ function describeField(stage, field, i) {
   if (field.includes('#')) return `list ${field.slice(0, field.indexOf('#'))}`;
   return fieldName(stage, i);
 }
+function parseListField(field) {
+  if (!field || !field.includes('#')) return null;
+  if (field.includes('=') && field.indexOf('=') < field.indexOf('#')) return null;
+  const hash = field.indexOf('#');
+  const hash2 = field.indexOf('#', hash + 1);
+  if (hash2 < 0) return null;
+  const lengthText = field.slice(hash + 1, hash2);
+  if (!/^\d+$/.test(lengthText)) return null;
+  const length = +lengthText;
+  const items = length === 0 ? [] : field.slice(hash2 + 1).split('\x1e');
+  return { name: field.slice(0, hash), length, items };
+}
+function diffListField(twField, bwField, target) {
+  const tw = parseListField(twField), bw = parseListField(bwField);
+  if (!tw || !bw || tw.name !== bw.name) return null;
+  if (tw.length !== bw.length) {
+    return {
+      target,
+      field: `list ${tw.name} length`,
+      tw: String(tw.length), bw: String(bw.length),
+    };
+  }
+  for (let i = 0; i < Math.max(tw.items.length, bw.items.length); i++) {
+    if (tw.items[i] === bw.items[i]) continue;
+    return {
+      target,
+      field: `list ${tw.name}[${i + 1}]`,
+      tw: (tw.items[i] ?? '(absent)').slice(0, 160),
+      bw: (bw.items[i] ?? '(absent)').slice(0, 160),
+      listIndex: i + 1,
+      listLength: tw.length,
+    };
+  }
+  return {
+    target,
+    field: `list ${tw.name}`,
+    tw: twField.slice(0, 160),
+    bw: bwField.slice(0, 160),
+  };
+}
 function diffState(a, b) {
   if (a === b) return null;
   const ar = a.split('\x1d'), br = b.split('\x1d');
@@ -67,6 +107,8 @@ function diffState(a, b) {
     const target = stage ? 'Stage' : `${af[0]} ${af[1]}`;
     for (let i = 0; i < Math.max(af.length, bf.length); i++) {
       if (af[i] !== bf[i]) {
+        const list = af[i] !== undefined && bf[i] !== undefined ? diffListField(af[i], bf[i], target) : null;
+        if (list) return list;
         return {
           target,
           field: describeField(stage, af[i] ?? bf[i] ?? '', i),
