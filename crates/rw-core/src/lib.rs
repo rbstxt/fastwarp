@@ -621,6 +621,10 @@ pub struct AppState {
     /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
     pub thumbnail_project_gen: u64,
     pub next_thumbnail_gen: u64,
+    /// サムネイル台帳（`costume_thumbnails` / `costume_thumbnail_gen`）か `targets` が
+    /// 変わるたびに増える番号。`rw-gui` はこれが前フレームから変わっていないとき、
+    /// 大量のキャッシュキーを全件照合せずに済ませる。
+    pub thumbnail_revision: u64,
     /// Project fonts managed by TurboWarp's fontManager (synced via `Event::CostumeFontsChanged`).
     pub costume_fonts: Vec<CostumeFont>,
     /// 新規追加されたサウンド（ライブラリ/サプライズ/アップロード/録音）を次の TargetsUpdate で自動選択する。
@@ -704,6 +708,7 @@ impl Default for AppState {
             costume_thumbnail_gen: std::collections::HashMap::new(),
             thumbnail_project_gen: 0,
             next_thumbnail_gen: 0,
+            thumbnail_revision: 0,
             costume_fonts: Vec::new(),
             select_last_sound_on_next_update: false,
             modals: Modals::default(),
@@ -782,6 +787,7 @@ impl AppState {
             // its raster again when it is painted instead of being treated as a failed asset.
             self.costume_thumbnails.remove(&key);
             self.costume_thumbnail_gen.remove(&key);
+            self.thumbnail_revision = self.thumbnail_revision.wrapping_add(1);
         }
     }
 
@@ -807,6 +813,7 @@ impl AppState {
                 self.costume_thumbnails.clear();
                 self.costume_thumbnail_gen.clear();
                 self.thumbnail_project_gen = self.thumbnail_project_gen.wrapping_add(1);
+                self.thumbnail_revision = self.thumbnail_revision.wrapping_add(1);
                 self.select_last_sound_on_next_update = false;
                 self.project_changed = false;
                 self.compile_errors.clear();
@@ -1293,6 +1300,7 @@ impl AppState {
                 }
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
+                self.thumbnail_revision = self.thumbnail_revision.wrapping_add(1);
             }
             Event::EditingTargetPosition { target, x, y, direction } => {
                 if self.editing_target.as_ref() == Some(target)
@@ -1355,6 +1363,7 @@ impl AppState {
                             },
                         );
                         self.trim_thumbnail_bytes();
+                        self.thumbnail_revision = self.thumbnail_revision.wrapping_add(1);
                     }
                 }
             }
