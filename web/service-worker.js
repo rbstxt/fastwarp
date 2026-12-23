@@ -9,7 +9,7 @@ export function registerServiceWorker() {
     if (!serviceWorkerAllowed()) return;
     const register = () => {
         navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(error => {
-            console.warn('[RustWarp] Service Worker registration failed', error);
+            console.warn('[FastWarp] Service Worker registration failed', error);
         });
     };
     if (document.readyState === 'complete') {

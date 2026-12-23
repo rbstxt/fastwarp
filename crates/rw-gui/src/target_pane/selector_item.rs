@@ -29,7 +29,7 @@ pub struct ItemOptions<'a> {
     /// Upstream renders `.sprite-image-outer` whenever `props.costumeURL` is truthy
     /// (`components/sprite-selector-item/sprite-selector-item.jsx:33-46`), and a sprite's costume
     /// URL is available synchronously from the asset it already holds (`lib/get-costume-url.js`).
-    /// The layout therefore never moves. RustWarp receives the pixels asynchronously, so the
+    /// The layout therefore never moves. FastWarp receives the pixels asynchronously, so the
     /// preview area must be reserved from the moment the sprite *has* a costume; keying it on the
     /// raster (`thumbnail.is_some()`) put the label at the top of the tile until the image landed
     /// and then jumped it to the bottom (bug: `thumb.png`).

@@ -441,7 +441,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         let description = rw_i18n::t_args(
                             "tw.restorePoints.description",
                             "{APP_NAME} periodically saves restore points on your computer to help recover your project if you forget to save. This is intended as a last resort for recovery. Your computer may silently delete these restore points at any time. DO NOT rely on this feature.",
-                            &[("APP_NAME", "RustWarp")],
+                            &[("APP_NAME", "FastWarp")],
                         );
                         y += paragraph_aligned(ui, area, y, &description, &pal, rtl);
 
@@ -1411,9 +1411,11 @@ const ABOUT_LINK_LINE_HEIGHT: f32 = 24.0;
 // Vertical chrome allowance above/below scrollable body: top margin (50) + header (50) + border/bottom margin (50).
 const ABOUT_VIEWPORT_CHROME_RESERVE: f32 = 150.0;
 
-const ABOUT_CREDITS: [&str; 3] = [
+const ABOUT_CREDITS: [&str; 5] = [
+    "Editor UI from RustWarp (github.com/rbstxt/rustwarp)", // keep-name
+    "Project engine and stage from Bloodwarp (github.com/rbstxt/bloodwarp)",
     // Upstream attribution (GPL-3.0). Names the authors and their site, not this
-    // app; the paragraph above already says RustWarp is not affiliated with the
+    // app; the paragraph above already says FastWarp is not affiliated with the
     // project it is built on.
     "Upstream editor by GarboMuffin and contributors (turbowarp.org)",
     "Scratch — Scratch Foundation and MIT Media Lab",
@@ -1421,8 +1423,8 @@ const ABOUT_CREDITS: [&str; 3] = [
 ];
 
 const ABOUT_LINKS: [(&str, &str); 4] = [
-    ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp"),
-    ("github.com/rbstxt/rustwarp/issues", "https://github.com/rbstxt/rustwarp/issues"),
+    ("github.com/rbstxt/fastwarp", "https://github.com/rbstxt/fastwarp"),
+    ("github.com/rbstxt/fastwarp/issues", "https://github.com/rbstxt/fastwarp/issues"),
     ("turbowarp.org", "https://turbowarp.org/"),
     ("scratch.mit.edu", "https://scratch.mit.edu/"),
 ];
@@ -1430,15 +1432,15 @@ const ABOUT_LINKS: [(&str, &str); 4] = [
 fn about_copy(locale_code: &str) -> (&'static str, &'static str, &'static str) {
     if locale_code.starts_with("ja") {
         (
-            "RustWarp は Rust で再実装された独立プロジェクトであり、TurboWarp および Scratch のプロジェクトと互換性があります。RustWarp は TurboWarp または Scratch と提携・推奨・後援関係にはありません。",
+            "FastWarp は Rust で再実装された独立プロジェクトであり、TurboWarp および Scratch のプロジェクトと互換性があります。FastWarp は TurboWarp または Scratch と提携・推奨・後援関係にはありません。",
             "Scratch は Scratch Foundation が MIT メディアラボの Lifelong Kindergarten グループと共同で進めているプロジェクトです。scratch.mit.edu から無料で利用できます。",
-            "RustWarp は GNU 一般公衆利用許諾書（GNU GPL v3.0）の下で提供されるフリーソフトウェアであり、無保証です。",
+            "FastWarp は GNU 一般公衆利用許諾書（GNU GPL v3.0）の下で提供されるフリーソフトウェアであり、無保証です。",
         )
     } else {
         (
-            "RustWarp is an independent project rewritten in Rust, compatible with TurboWarp and Scratch projects. RustWarp is not affiliated with, endorsed by, or sponsored by TurboWarp or Scratch.",
+            "FastWarp is an independent project rewritten in Rust, compatible with TurboWarp and Scratch projects. FastWarp is not affiliated with, endorsed by, or sponsored by TurboWarp or Scratch.",
             "Scratch is a project of the Scratch Foundation, in collaboration with the Lifelong Kindergarten Group at the MIT Media Lab. It is available for free at scratch.mit.edu.",
-            "RustWarp is free software licensed under the GNU General Public License v3.0. This program comes with absolutely no warranty.",
+            "FastWarp is free software licensed under the GNU General Public License v3.0. This program comes with absolutely no warranty.",
         )
     }
 }
@@ -1803,20 +1805,20 @@ mod tests {
     fn about_modal_links_and_disclaimer_rules() {
         assert_eq!(
             ABOUT_LINKS[0],
-            ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp")
+            ("github.com/rbstxt/fastwarp", "https://github.com/rbstxt/fastwarp")
         );
         assert_eq!(
             ABOUT_LINKS[1],
             (
-                "github.com/rbstxt/rustwarp/issues",
-                "https://github.com/rbstxt/rustwarp/issues"
+                "github.com/rbstxt/fastwarp/issues",
+                "https://github.com/rbstxt/fastwarp/issues"
             )
         );
-        // Every link the About modal opens must belong to RustWarp, Scratch, or
-        // the TurboWarp project RustWarp is built on top of.
+        // Every link the About modal opens must belong to FastWarp, Scratch, or
+        // the TurboWarp project FastWarp is built on top of.
         for (label, url) in ABOUT_LINKS {
             assert!(
-                url.starts_with("https://github.com/rbstxt/rustwarp")
+                url.starts_with("https://github.com/rbstxt/fastwarp")
                     || url.starts_with("https://turbowarp.org/")
                     || url.starts_with("https://scratch.mit.edu/"),
                 "unexpected About link {label} -> {url}"

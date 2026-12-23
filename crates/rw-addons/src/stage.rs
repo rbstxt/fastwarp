@@ -1326,7 +1326,7 @@ fn js_round(value: f64) -> i64 {
 
 impl Addons {
     /// Build the Timing rows in display order, honouring the active sort. Port of
-    /// `updateLogRows` + `sortRows` (`TableRows.js:24-32,117-146`) using the RustWarp timer
+    /// `updateLogRows` + `sortRows` (`TableRows.js:24-32,117-146`) using the FastWarp timer
     /// payload, then applying the label/avg/percent derivations from `getRowLabel`-`getRowNumbers`.
     fn timing_rows(&self, _show_ratio: bool) -> Vec<TimingRow> {
         let timers = &self.runtime.debugger_state.timers;

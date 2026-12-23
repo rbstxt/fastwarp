@@ -82,7 +82,7 @@ const INLINE_MESSAGE_PAD_X: f32 = 0.5 * REM; // scratch-gui components/alerts/in
 const SAVE_STATUS_PAD_X: f32 = 0.5 * REM; // scratch-gui components/menu-bar/save-status.css:5
 /// `$project-title-inactive` = rgba(255,255,255,.25) (scratch-gui css/colors.css).
 const WHITE_25: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 64);
-const FEEDBACK_URL: &str = "https://github.com/rbstxt/rustwarp";
+const FEEDBACK_URL: &str = "https://github.com/rbstxt/fastwarp";
 /// `.author-info { margin-left: .25rem; margin-right: .6875rem }` (scratch-gui components/menu-bar/menu-bar.css:118-121).
 const AUTHOR_MARGIN_LEFT: f32 = 0.25 * REM;
 const AUTHOR_MARGIN_RIGHT: f32 = 0.6875 * REM;
@@ -548,7 +548,7 @@ fn show_mode(
     } else {
         rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page")
     };
-    let feedback_label = "RustWarp GitHub".to_owned();
+    let feedback_label = "FastWarp GitHub".to_owned();
     let community_width = BUTTON_PAD_X * rem
         + community_icon
         + BUTTON_ICON_GAP * rem
@@ -1372,7 +1372,7 @@ fn edit_entries(state: &AppState, menu: &MenuBarState, player: bool) -> Vec<Entr
         Action::ChangeUsername,
     ));
     // Use the capability checked by scratch-gui components/menu-bar/menu-bar.jsx:803-808.
-    // The tw-disable-cloud-variables addon clears this flag in RustWarp.
+    // The tw-disable-cloud-variables addon clears this flag in FastWarp.
     // 能力が無いときもリファレンスは行を残して無効表示にする
     // （menu-bar.jsx:814-841 の `styles.disabled` と "Cloud Variables are not Available"）。
     entries.push(if state.can_use_cloud_variables {
@@ -2388,7 +2388,7 @@ mod tests {
                 "Addons",
                 "Advanced",
                 "See Project Page",
-                "RustWarp GitHub",
+                "FastWarp GitHub",
                 "1 block",
             ] {
                 assert_eq!(text_top(name), file_y, "{name} at ppp={ppp}");
@@ -2441,7 +2441,7 @@ mod tests {
         );
         let (_, plain_feedback) = plain_texts
             .iter()
-            .find(|(t, _)| t == "RustWarp GitHub")
+            .find(|(t, _)| t == "FastWarp GitHub")
             .expect("Feedback button label");
 
         // Enabled addon: `msg("blocks", {num})` -> "{num, plural, one {1 block} other {# blocks}}"
@@ -2464,14 +2464,14 @@ mod tests {
         assert_eq!(count_text, "1 block");
         let (_, feedback_one) = one_texts
             .iter()
-            .find(|(t, _)| t == "RustWarp GitHub")
+            .find(|(t, _)| t == "FastWarp GitHub")
             .expect("Feedback button label");
         // The span is a `.main-menu` flex child after the Feedback `.menu-bar-item`: one
         // `gap: 0.5rem` (8px) to the right of that item, whose button label starts `.75rem` inside
         // the button (`button.css:10-11`); `.main-menu { flex-grow: 1 }` keeps the trailing buttons
         // where they were (components/menu-bar/menu-bar.css:5-11,38-46).
         let feedback_item_right =
-            feedback_one.left() + text_width(&ctx, "RustWarp GitHub") + BUTTON_PAD_X;
+            feedback_one.left() + text_width(&ctx, "FastWarp GitHub") + BUTTON_PAD_X;
         assert!(
             (count_rect.left() - (feedback_item_right + GAP)).abs() < 0.01,
             "block count must start one gap after the Feedback item: count={count_rect:?} \
@@ -2765,8 +2765,8 @@ mod tests {
             "Player menu bar must render author username in AuthorInfo: {texts:?}"
         );
         assert!(
-            texts.iter().any(|(t, _)| t == "RustWarp GitHub"),
-            "Menu bar must render 'RustWarp GitHub' instead of 'TurboWarp Feedback': {texts:?}"
+            texts.iter().any(|(t, _)| t == "FastWarp GitHub"),
+            "Menu bar must render 'FastWarp GitHub' instead of 'TurboWarp Feedback': {texts:?}"
         );
         assert!(
             !texts.iter().any(|(t, _)| t.contains("TurboWarp")),

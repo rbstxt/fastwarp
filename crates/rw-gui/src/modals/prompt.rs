@@ -117,7 +117,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let spec = frame::ModalSpec::new(request.title.clone()).prompt(WIDTH);
     // `props.showCloudOption` (scratch-gui containers/blocks.jsx:602) is the ported
     // `PromptKind::Variable::show_cloud_option`; `canUseCloud` is false when the user disabled
-    // cloud variables (lib/cloud-manager-hoc.jsx:78-87), which RustWarp tracks as
+    // cloud variables (lib/cloud-manager-hoc.jsx:78-87), which FastWarp tracks as
     // `cloud_variables_enabled`. The `tw-disable-cloud-variables` addon clears that flag in
     // `Addons::before_frame_settings`, so it hides the option too. A missing cloud *server* only
     // stops syncing: TurboWarp still lets you create the variable (tw.cantUseCloud message).

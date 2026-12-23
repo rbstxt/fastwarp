@@ -170,7 +170,7 @@ fn footer_content_bottom(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32)
     let disclaimer = rw_i18n::t_args(
         "tw.footer.disclaimer",
         "{APP_NAME} is not affiliated with Scratch, the Scratch Team, or the Scratch Foundation.",
-        &[("APP_NAME", "RustWarp")],
+        &[("APP_NAME", "FastWarp")],
     );
     // `.footer-text { margin: 5px 0 10px 0 }` の最初の 5px。
     let mut y = y + FOOTER_TEXT_MARGIN_TOP;
@@ -188,7 +188,7 @@ fn footer_content_bottom(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32)
     // margin collapsing: 下 10px と次の上 5px は相殺して 10px。
     y += FOOTER_TEXT_MARGIN_BOTTOM;
 
-    // TurboWarp の免責に加えて、RustWarp は TurboWarp とも無関係であることを書く
+    // TurboWarp の免責に加えて、FastWarp は TurboWarp とも無関係であることを書く
     // （upstream には無い文なので、ロケールごとに自前の文言を持つ）。
     y += centered_paragraph(
         ui,
@@ -376,10 +376,10 @@ fn footer_columns(
     top - y
 }
 
-/// 「RustWarp は TurboWarp とも提携していません」の一文。
+/// 「FastWarp は TurboWarp とも提携していません」の一文。
 ///
 /// TurboWarp 自身の免責（`tw.footer.disclaimer`）には無い文なので、翻訳テーブルには
-/// 入れず、RustWarp 側で en / ja を持つ（他のロケールは英語にフォールバック）。
+/// 入れず、FastWarp 側で en / ja を持つ（他のロケールは英語にフォールバック）。
 fn turbowarp_disclaimer() -> String {
     let locale = rw_i18n::locale_code();
     let text = if locale.starts_with("ja") {
@@ -398,12 +398,12 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
             "https://turbowarp.org/credits.html",
         )],
         vec![
-            // RustWarp のブランド（upstream は `TurboWarp Desktop`）。リリース後は
+            // FastWarp のブランド（upstream は `TurboWarp Desktop`）。リリース後は
             // `/releases/latest` へ向ける。
             (
-                "RustWarp Desktop".to_owned(),
-                // TODO(release v0.1.0): switch to https://github.com/rbstxt/rustwarp/releases/latest
-                "https://github.com/rbstxt/rustwarp",
+                "FastWarp Desktop".to_owned(),
+                // TODO(release v0.1.0): switch to https://github.com/rbstxt/fastwarp/releases/latest
+                "https://github.com/rbstxt/fastwarp",
             ),
             // Packager は TurboWarp のものなので、名前もリンクもそのまま
             // （`{/* Do not translate */}`、render-interface.jsx:135-140）。
@@ -427,11 +427,11 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
         vec![
             (
                 rw_i18n::t("tw.feedback", "Feedback & Bugs"),
-                "https://github.com/rbstxt/rustwarp/issues",
+                "https://github.com/rbstxt/fastwarp/issues",
             ),
             (
                 rw_i18n::t("tw.code", "Source Code"),
-                "https://github.com/rbstxt/rustwarp",
+                "https://github.com/rbstxt/fastwarp",
             ),
             (
                 rw_i18n::t("tw.privacy", "Privacy Policy"),

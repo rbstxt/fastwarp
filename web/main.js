@@ -41,7 +41,7 @@ const overlapStartup = profileStartup && startupParams.has('overlap')
 // deferred bundles finish evaluating. The Wasm reports the end of the first
 // egui pass through this callback: the pass has recorded the first editor frame
 // but eframe has not submitted it yet, so removing the splash there lands in the
-// same browser commit as that frame. RustWarp only installs the first-pass path
+// same browser commit as that frame. FastWarp only installs the first-pass path
 // when the hook exists, so it is defined for every load while the marks and
 // measures stay `?perf=1`-only.
 window.__rustwarpStartupMark = name => {
@@ -301,7 +301,7 @@ function installDeferredAudioDecode(vm) {
                 try {
                     fn(...args);
                 } catch (error) {
-                    console.error('[RustWarp] DeferredSoundPlayer listener error', error);
+                    console.error('[FastWarp] DeferredSoundPlayer listener error', error);
                 }
             }
             return true;
@@ -553,7 +553,7 @@ async function main() {
     // `routing.js` owns both spellings, so the standalone settings page is detected the same
     // way as everywhere else. `/<id>/embed` is served by the shell document, not
     // `embed.html`, so its title has to be set here (the embed document's template title is
-    // already `Embedded Project - RustWarp`, from `webpack.config.cjs` `PAGE_TITLES`).
+    // already `Embedded Project - FastWarp`, from `webpack.config.cjs` `PAGE_TITLES`).
     const documentRoute = resolveRoute({
         pathname: location.pathname,
         search: location.search,
@@ -591,11 +591,11 @@ async function main() {
     if (!isAddonsPage) installProjectPageFocus();
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
-        console.warn('[RustWarp] UI WebGL context lost');
+        console.warn('[FastWarp] UI WebGL context lost');
     }, false);
     let restartingUi = false;
     canvas.addEventListener('webglcontextrestored', async () => {
-        console.info('[RustWarp] UI WebGL context restored');
+        console.info('[FastWarp] UI WebGL context restored');
         if (restartingUi) return;
         restartingUi = true;
         try {
@@ -607,7 +607,7 @@ async function main() {
                 window.rustwarpHost?.resyncState?.();
             }
         } catch (error) {
-            console.error('[RustWarp] UI WebGL restart failed', error);
+            console.error('[FastWarp] UI WebGL restart failed', error);
             window.rustwarpHost?.notify?.();
         } finally {
             restartingUi = false;
@@ -630,7 +630,7 @@ async function main() {
         addon: addon_message,
     };
     if (isAddonsPage) {
-        document.title = 'Addon Settings - RustWarp';
+        document.title = 'Addon Settings - FastWarp';
         await wasmReady;
         await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
         await start_addons(canvas.id);
@@ -640,7 +640,7 @@ async function main() {
     // embed document. `/<id>/embed` has no document of its own, so it reaches this
     // shell through Pages' fallback: apply the embed title here. Rust never syncs the
     // document title in embedded mode (`crates/rw-app/src/lib.rs` `sync_document_title`).
-    if (isEmbedDocument) document.title = 'Embedded Project - RustWarp';
+    if (isEmbedDocument) document.title = 'Embedded Project - FastWarp';
 
     let editorReady;
     if (profileStartup) {
@@ -742,7 +742,7 @@ async function main() {
 }
 
 main().catch(error => {
-    console.error('[RustWarp] Startup failed', error);
+    console.error('[FastWarp] Startup failed', error);
     hideSplash();
     // Before `start()` resolved there is no Rust screen to raise, so this goes straight to the DOM
     // copy (`window.rustwarpCaptureCrash` would reject for the same reason).

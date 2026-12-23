@@ -3,7 +3,7 @@ name = "rw-stage-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared Rust + wgpu 30 port of TurboWarp scratch-render for Web (wasm32) and Native RustWarp"
+description = "Shared Rust + wgpu 30 port of TurboWarp scratch-render for Web (wasm32) and Native FastWarp"
 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }

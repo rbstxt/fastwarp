@@ -1,6 +1,6 @@
-// Headless RustWarp host bridge inside V8.
+// Headless FastWarp host bridge inside V8.
 // Wires TurboWarp's scratch-vm to rw_core::Command / rw_core::Event JSON messages.
-// Licensed under GPL-3.0-only (RustWarp).
+// Licensed under GPL-3.0-only (FastWarp).
 (function initNativeHost(g) {
     'use strict';
 

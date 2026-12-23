@@ -605,7 +605,7 @@ pub fn show(
                     placeholder: None,
                     // `.sprite-selector-item` renders `.sprite-image-outer` as soon as the sprite
                     // has a costume (`sprite-selector-item.jsx:33-46`), so the label is always at
-                    // the bottom even before RustWarp's asynchronous raster arrives
+                    // the bottom even before FastWarp's asynchronous raster arrives
                     // (bug `thumb.png`: the label jumped from the top when the image landed).
                     has_preview: !sprite.costumes.is_empty(),
                     background_tint: if is_raised || raised_alpha > 0.0 {

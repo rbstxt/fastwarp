@@ -6,7 +6,7 @@
 //!
 //! Portions of the IMA ADPCM decoder are ported from Scratch's `scratch-audio`
 //! (`src/ADPCMSoundDecoder.js`), copyright MIT / Scratch Foundation, licensed GPL-3.0-only
-//! in RustWarp.
+//! in FastWarp.
 
 use std::fmt;
 use std::sync::Arc;

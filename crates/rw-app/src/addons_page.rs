@@ -29,7 +29,7 @@ impl AddonsPageApp {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             // scratch-gui addons/settings/settings.jsx:47-62 uses the addon settings catalog.
             let title = rw_addons::settings_title(rw_i18n::locale_code());
-            let title = format!("{title} - RustWarp");
+            let title = format!("{title} - FastWarp");
             document.set_title(&title);
         }
         let pending_system_prefs = std::rc::Rc::new(std::cell::Cell::new(None));

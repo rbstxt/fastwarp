@@ -29,13 +29,13 @@ fn platform_app_data_dir() -> Option<PathBuf> {
         PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("RustWarp")
+            .join("FastWarp")
     })
 }
 
 #[cfg(target_os = "windows")]
 fn platform_app_data_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("RustWarp").join("data"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("FastWarp").join("data"))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

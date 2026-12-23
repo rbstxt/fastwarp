@@ -355,7 +355,7 @@ try {
         painted.includes(PROJECT_TITLE) &&
             painted.some(text => text.includes('ParityAuthor')) &&
             painted.some(text => /\bby\b/.test(text)) &&
-            (await page.title()) === `${PROJECT_TITLE} - RustWarp`,
+            (await page.title()) === `${PROJECT_TITLE} - FastWarp`,
         {title: await page.title(), painted: painted.filter(t => /Parity|\bby\b/.test(t))},
         'render-interface.jsx:186-197 + lib/tw-project-meta-fetcher-hoc.jsx:88',
     );
@@ -550,7 +550,7 @@ try {
 
     // The document is as tall as its content, not as tall as the window: TurboWarp's
     // `html, body` are content-sized (`playground/interface.css:46-63`), so growing the
-    // viewport must not add scrollable space below the footer. RustWarp used to
+    // viewport must not add scrollable space below the footer. FastWarp used to
     // allocate the document height through the vertical egui layout, which wrapped the
     // oversize child into a new column and grew `min_size` with the viewport (measured:
     // document height ~ 1448 + windowHeight / 2, so the page scrolled far past the text).

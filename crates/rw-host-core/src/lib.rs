@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Shared Web (`wasm32-unknown-unknown`) and Native host orchestration core for RustWarp.
+//! Shared Web (`wasm32-unknown-unknown`) and Native host orchestration core for FastWarp.
 //!
 //! This crate consolidates host-side logic previously duplicated across `web/*.js` and native
 //! shells behind thin platform traits ([`platform::PlatformIo`]):

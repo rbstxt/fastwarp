@@ -22,7 +22,7 @@
 //   /<unknown>              player page (`WildcardRouter.parseURL` falls through
 //                           to `parsePageType('…')` -> player for every page type
 //                           it does not know). turbowarp.org answers these with a
-//                           real 404 page before the shell runs; RustWarp's Pages
+//                           real 404 page before the shell runs; FastWarp's Pages
 //                           SPA fallback has no 404 document yet, so the client
 //                           falls back to the player page instead of the editor.
 //                           `index.html` is the upstream player document too
@@ -132,10 +132,10 @@ const truthyParam = (params, name) => params.has(name) &&
  * hash only sets the project id; it never selects a page type (`/editor#104` stays
  * in the editor, `/#104` is the player because the player is `index.html`).
  *
- * `?embed` / `?player` / `?fullscreen` are a RustWarp extension for its own
+ * `?embed` / `?player` / `?fullscreen` are a FastWarp extension for its own
  * static host: turbowarp.org ignores them (production leaves `/?embed` on the
  * homepage and `/editor?embed` in the editor), so they only apply to the bare `/`
- * entry point and are honoured with the same truthy rule RustWarp has always used.
+ * entry point and are honoured with the same truthy rule FastWarp has always used.
  *
  * The bare `/` entry point is the homepage: `isPlayerOnly` with the default
  * project, `ProjectInput` / description / featured / footer, exactly like
@@ -163,7 +163,7 @@ export function resolveRoute({
 
     let mode = pathMode;
     if (!mode) {
-        // The mode query params are a RustWarp-only extension and only make sense on `/`.
+        // The mode query params are a FastWarp-only extension and only make sense on `/`.
         if (bareRoot && truthyParam(params, 'fullscreen')) mode = MODE.fullscreen;
         else if (bareRoot && truthyParam(params, 'embed')) mode = MODE.embed;
         else if (bareRoot && truthyParam(params, 'player')) mode = MODE.player;
@@ -173,7 +173,7 @@ export function resolveRoute({
         else if (hashRoute?.projectId) mode = MODE.player;
         // `WildcardRouter.parseURL` calls `parsePageType(parts[0])`, whose final
         // `else` is the player page: `/foo` and `/104/foo` are player pages
-        // upstream (after the server answered 404, which RustWarp does not do yet).
+        // upstream (after the server answered 404, which FastWarp does not do yet).
         else if (segment) mode = MODE.player;
         else mode = homeMode;
     }

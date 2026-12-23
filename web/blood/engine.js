@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The parts of Bloodwarp the editor uses. ./files.js has to come first: it says where its files are.
+import './files.js';
+
+export {createRenderer} from './engine/render/index.js';
+export {loadProjectData, looksAtPictures} from './engine/host/loader.js';
+export {default as HostAudio} from './engine/host/audio.js';
+export {default as Interpolator} from './engine/host/interpolate.js';
+export {domKeyToScratch} from './engine/host/input.js';
+export {engine as engineModules} from './engine/host/net.js';

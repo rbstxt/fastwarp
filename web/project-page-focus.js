@@ -3,7 +3,7 @@
 // `playground/render-interface.jsx` renders the input, the "View project on Scratch" link,
 // the linked `@user` / `#tag` / URL tokens and the featured cards as real DOM nodes, so a
 // browser Tab / Shift+Tab walks them in source order and each one shows the native focus ring.
-// RustWarp draws that page inside the single egui canvas, which eframe makes one focusable
+// FastWarp draws that page inside the single egui canvas, which eframe makes one focusable
 // element (`eframe-0.37 web/web_runner.rs` `canvas.set_tab_index(0)`), so Tab never reaches the
 // individual elements.
 //

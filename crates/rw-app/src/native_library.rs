@@ -108,7 +108,7 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         .into();
     let mut response = agent
         .get(url)
-        .header("User-Agent", "RustWarp")
+        .header("User-Agent", "FastWarp")
         .call()
         .map_err(|error| format!("GET {url} failed: {error}"))?;
     response

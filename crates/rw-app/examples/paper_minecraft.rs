@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Reproducible end-to-end verification harness for griffpatch's *Paper Minecraft*
-//! (Scratch project `10128407`) on the **pure native** RustWarp stack
+//! (Scratch project `10128407`) on the **pure native** FastWarp stack
 //! (`rw-app` → `rw-native-runtime` (embedded V8 + TurboWarp `scratch-vm`) → `rw-stage-render`).
 //!
 //! It exercises exactly the desktop code path, in this order:

@@ -1984,12 +1984,12 @@ pub(crate) fn category_label_style() -> rw_theme::text::TextStyle {
 /// The visible name of a toolbox category.
 ///
 /// scratch-vm's `tw` extension reports `name: 'TurboWarp'`
-/// (`scratch-vm/src/extensions/tw/index.js`) and RustWarp renders that category
+/// (`scratch-vm/src/extensions/tw/index.js`) and FastWarp renders that category
 /// label in its own palette, so the label is rebranded while the id stays `tw`
 /// (the VM, palette colors and CSS all key off the id).
 fn branded_category_name(id: &str, name: String) -> String {
     if id == "tw" && name == "TurboWarp" {
-        "RustWarp".to_owned()
+        "FastWarp".to_owned()
     } else {
         name
     }
@@ -2540,12 +2540,12 @@ mod tests {
     #[test]
     fn tw_category_renders_as_rustwarp_without_changing_its_id() {
         // scratch-vm/src/extensions/tw/index.js reports `name: 'TurboWarp'`.
-        assert_eq!(branded_category_name("tw", "TurboWarp".to_owned()), "RustWarp");
+        assert_eq!(branded_category_name("tw", "TurboWarp".to_owned()), "FastWarp");
         // The id stays `tw` and every other category keeps its upstream name.
         assert_eq!(branded_category_name("pen", "Pen".to_owned()), "Pen");
         assert_eq!(
-            branded_category_name("tw", "Blöcke von RustWarp".to_owned()),
-            "Blöcke von RustWarp"
+            branded_category_name("tw", "Blöcke von FastWarp".to_owned()),
+            "Blöcke von FastWarp"
         );
     }
 
@@ -2553,7 +2553,7 @@ mod tests {
     fn addon_category_name_follows_the_locale_even_when_the_xml_says_addons() {
         let _locale = rw_i18n::test_util::locale_guard("en");
         // scratch-vm/src/engine/runtime.js:2822-2828 formats `tw.blocks.addons` once, when the
-        // category is created, so the extension XML RustWarp receives carries that default.
+        // category is created, so the extension XML FastWarp receives carries that default.
         assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "Addons");
         assert_eq!(addon_category_name("addons", "Addons".to_owned()), "Addons");
         // Every other category keeps the name from its own extension metadata.

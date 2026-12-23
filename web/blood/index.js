@@ -1,0 +1,951 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Runs and draws the project with Bloodwarp (./engine) while scratch-vm keeps the project being
+// edited. The green flag compiles the current project; from then on a second canvas above
+// scratch-render's shows it, and what the scripts did is written back into scratch-vm whenever the
+// editor needs it: ten times a second for the sprite pane, in full before saving or editing on.
+//
+// scratch-vm itself runs the project when Bloodwarp cannot: an unsupported block, custom fonts, the
+// compiler switched off in the settings, or `?engine=vm`.
+//
+// Everything hooks in from outside (methods of `vm.runtime` and `vm.renderer`), so that the rest of
+// the editor stays as it is in RustWarp.
+
+const HAT_OPCODES = {
+    event_whenflagclicked: 'flag',
+    event_whenkeypressed: 'key',
+    event_whenbroadcastreceived: 'broadcast',
+    control_start_as_clone: 'clone',
+    event_whenthisspriteclicked: 'click',
+    event_whenstageclicked: 'click',
+    event_whenbackdropswitchesto: 'backdrop',
+    event_whengreaterthan: 'greater',
+};
+const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'];
+const ROTATION_STYLES = ['all around', 'left-right', "don't rotate"];
+// How often the sprite pane is told where sprites are, in ms.
+const PANE_INTERVAL = 100;
+// A shown list longer than this is compared less often than every frame.
+const LONG_LIST = 2000;
+const GUEST_LIST_ITEMS = 20000;
+
+const idle = callback => (typeof requestIdleCallback === 'function' ?
+    requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
+
+export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
+    const {runtime} = vm;
+    const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
+
+    let engine = null; // a promise of the modules in ./engine, once somebody needs them
+    let tools = null; // the modules themselves
+    let renderer = null; // Bloodwarp's
+    let session = null; // the project now running, or null while scratch-vm is in charge
+    let prepared = null; // {state, promise} for the next green flag
+    let queue = Promise.resolve();
+    let revision = 0; // counts changes to the project
+    let drift = 0; // counts frames in which scratch-vm's scripts may have changed its numbers
+    let quiet = 0; // > 0 while changes come from here
+    let flagTurn = 0;
+    let broken = false;
+    let held = false; // somebody films scratch-render's canvas
+    let picked = null; // the sprite or clone last pointed at
+    let dragged = null;
+    let size = null;
+    let pausedAt = 0;
+    let pausedFor = 0;
+    let lastPane = 0;
+    let glowing = [];
+    const refused = {revision: -1, reason: null};
+
+    const quietly = action => {
+        quiet++;
+        try { return action(); } finally { quiet--; }
+    };
+    const now = () => (pausedAt || Date.now()) - pausedFor;
+
+    const state = () => `${revision}/${drift}`;
+
+    const load = () => (engine ||= import(/* webpackChunkName: "blood" */ './engine.js').then(modules => (tools = modules)).catch(error => {
+        engine = null;
+        throw error;
+    }));
+
+    // ---- Which engine runs it
+
+    function whyNot() {
+        if (!enabled) return 'switched off';
+        if (broken) return 'graphics lost';
+        if (held && !session) return 'being recorded';
+        if (runtime.compilerOptions?.enabled === false) return 'compiler disabled';
+        if (runtime.fontManager?.fonts?.length) return 'custom fonts';
+        return null;
+    }
+
+    // Blocks the debugger addon adds are ordinary custom block calls in the project data.
+    function usesAddonBlocks() {
+        const codes = runtime.addonBlocks;
+        if (!codes || Object.keys(codes).length === 0) return false;
+        for (const target of runtime.targets) {
+            if (!target.isOriginal) continue;
+            for (const block of Object.values(target.blocks._blocks)) {
+                if (block.opcode === 'procedures_call' && Object.hasOwn(codes, block.mutation?.proccode)) return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- Compiling
+
+    const settings = () => ({
+        framerate: runtime.frameLoop.framerate,
+        turbo: Boolean(runtime.turboMode),
+        hq: Boolean(vm.renderer.useHighQualityRender),
+        interpolation: Boolean(runtime.interpolationEnabled),
+        maxClones: runtime.runtimeOptions.maxClones,
+        fencing: runtime.runtimeOptions.fencing !== false,
+        miscLimits: runtime.runtimeOptions.miscLimits !== false,
+        width: runtime.stageWidth,
+        height: runtime.stageHeight,
+    });
+
+    function assetsByName() {
+        const assets = new Map();
+        for (const target of runtime.targets) {
+            if (!target.isOriginal) continue;
+            for (const item of [...target.sprite.costumes, ...target.sprite.sounds]) {
+                const asset = item.broken?.asset ?? item.asset;
+                const name = item.broken?.md5 ?? item.md5 ?? `${item.assetId}.${item.dataFormat}`;
+                if (asset?.data) assets.set(name, asset.data);
+            }
+        }
+        return assets;
+    }
+
+    async function compile(wanted) {
+        const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
+        if (wanted !== state() || session) return null;
+        if (usesAddonBlocks()) return refuse('addon blocks');
+        const [rtBytes, bwcBytes] = await engineModules();
+        if (wanted !== state() || session) return null;
+        const from = revision;
+
+        const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
+        const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+        const assets = assetsByName();
+        if (!renderer) {
+            renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
+            renderer.lazy = true;
+        }
+        const audioEngine = runtime.audioEngine;
+        const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
+        audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
+        const result = await loadProjectData({
+            projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
+            assetBytes: async name => {
+                if (!assets.has(name)) throw new Error(`missing asset ${name}`);
+                return assets.get(name);
+            },
+            env: {
+                now,
+                perfNow: () => performance.now(),
+                random: () => Math.random(),
+                username: () => String(runtime.ioDevices.userData.getUsername() ?? ''),
+            },
+        });
+        const {runtime: twin, info} = result;
+        const reason = info.unsupported?.length ? `unsupported blocks: ${info.unsupported.join(', ')}` :
+            result.missing.length ? 'missing assets' : null;
+        if (reason) {
+            audio.dispose();
+            return from === revision ? refuse(reason) : null;
+        }
+        pairs.forEach((pair, index) => { pair.twin = twin.targets[index]; });
+        if (renderer.setHQ) renderer.setHQ(Boolean(twin.config.hq));
+        // The sounds are decoded once everything needed for the first picture is done.
+        idle(() => audio.begin());
+        const next = {
+            state: wanted, revision: from, twin, info, audio, pairs,
+            interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
+            settings: null, disposed: false,
+        };
+        next.ready = openCostumes(next, looksAtPictures(projectBytes));
+        return next;
+    }
+
+    function refuse(reason) {
+        refused.revision = revision;
+        refused.reason = reason;
+        console.info(`[FastWarp] scratch-vm runs this project (${reason})`);
+        return null;
+    }
+
+    // Opens the pictures nobody has needed yet. Scripts that look at pictures wait until all are open.
+    async function openCostumes(next, needed) {
+        const {costumes} = renderer;
+        if (needed) return costumes.openAll();
+        const more = async () => {
+            if (next.disposed || !costumes.closed.size) return;
+            await costumes.openSome(session === next ? 1 : 8);
+            idle(more);
+        };
+        idle(more);
+    }
+
+    // One at a time: they share the renderer, and only the newest is of use.
+    function prepare() {
+        const wanted = state();
+        if (prepared?.state === wanted) return prepared.promise;
+        forget();
+        const promise = queue.then(() => (wanted === state() && !session ? compile(wanted) : null)).catch(error => {
+            console.warn('[FastWarp] Bloodwarp could not take this project', error);
+            return wanted === state() ? refuse(String(error?.message ?? error)) : null;
+        });
+        queue = promise;
+        prepared = {state: wanted, promise};
+        return promise;
+    }
+
+    function forget() {
+        const old = prepared;
+        prepared = null;
+        old?.promise.then(next => next && next !== session && dispose(next));
+    }
+
+    function dispose(old) {
+        if (old.disposed) return;
+        old.disposed = true;
+        old.twin.disposed = true;
+        old.twin.onAsk = null;
+        old.twin.stopAll();
+        old.audio.dispose();
+    }
+
+    // ---- Handing over
+
+    function attach(next) {
+        session = next;
+        prepared = null;
+        const {twin} = next;
+        twin.monitors = monitorsOf(next);
+        twin.onAsk = question => {
+            if (session !== next || question === next.question) return;
+            next.question = question;
+            runtime.emit('QUESTION', question);
+        };
+        next.question = null;
+        const stopAll = twin.stopAll.bind(twin);
+        twin.stopAll = () => {
+            stopAll();
+            if (session === next) runtime.emit('PROJECT_STOP_ALL');
+        };
+        for (const variable of next.info.targets[0]?.variables ?? []) {
+            const mine = runtime.getTargetForStage().variables[variable.id];
+            if (mine?.isCloud) next.cloud.set(variable, mine.value);
+        }
+        canvas.hidden = false;
+        follow(next, true);
+        const {mouse} = runtime.ioDevices;
+        if (size && Number.isFinite(mouse.getClientX())) {
+            twin.input.mouseCanvas(mouse.getClientX(), mouse.getClientY(), undefined, size[0], size[1]);
+        }
+        api.running = true;
+    }
+
+    // scratch-vm takes over again, where Bloodwarp left off.
+    function detach() {
+        const old = session;
+        if (!old) return;
+        pull(true);
+        const pen = penPicture(old);
+        session = null;
+        api.running = false;
+        picked = dragged = null;
+        if (old.question !== null) runtime.emit('QUESTION', null);
+        showGlows([]);
+        const byTwin = new Map(old.pairs.map(pair => [pair.twin, pair.target]));
+        quietly(() => {
+            for (const twin of old.twin.executableTargets) {
+                const target = byTwin.get(twin);
+                if (target && !target.isStage && runtime.targets.includes(target)) target.goToFront();
+            }
+            for (const {target} of old.pairs) {
+                if (runtime.targets.includes(target)) target.updateAllDrawableProperties();
+            }
+            putPen(pen);
+        });
+        dispose(old);
+        renderer.reset();
+        canvas.hidden = true;
+        runtime._cloneCounter = 0;
+        runtime._refreshTargets = true;
+        runtime._emitProjectRunStatus(0);
+        vm.renderer.draw();
+    }
+
+    function penPicture({twin}) {
+        try {
+            const {gl, penFramebuffer: framebuffer} = renderer;
+            const width = Math.round(twin.stageWidth * renderer.penQuality);
+            const height = Math.round(twin.stageHeight * renderer.penQuality);
+            const pixels = new Uint8Array(width * height * 4);
+            renderer.flushPen(twin.memory, twin.cmdPtr);
+            const before = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, before);
+            if (!pixels.some(value => value)) return null;
+            const image = new ImageData(width, height);
+            for (let y = 0; y < height; y++) {
+                for (let from = (height - 1 - y) * width * 4, to = y * width * 4, end = to + (width * 4); to < end; from += 4, to += 4) {
+                    const alpha = pixels[from + 3];
+                    if (!alpha) continue;
+                    // Colours are multiplied by their alpha on the GPU and are not in ImageData.
+                    for (let i = 0; i < 3; i++) image.data[to + i] = Math.min(255, Math.round(pixels[from + i] * 255 / alpha));
+                    image.data[to + 3] = alpha;
+                }
+            }
+            const picture = document.createElement('canvas');
+            picture.width = width;
+            picture.height = height;
+            picture.getContext('2d').putImageData(image, 0, 0);
+            return {picture, scale: renderer.penQuality};
+        } catch (error) {
+            console.warn('[FastWarp] pen layer', error);
+            return null;
+        }
+    }
+
+    function putPen(pen) {
+        const extension = runtime.ext_pen;
+        if (!extension) return;
+        const skin = extension._getPenLayerID();
+        if (!(skin >= 0)) return;
+        const render = vm.renderer;
+        render.penClear(skin);
+        if (!pen) return;
+        const picture = render.createBitmapSkin(pen.picture, pen.scale);
+        const drawable = render.createDrawable('pen');
+        render.updateDrawableSkinId(drawable, picture);
+        render.updateDrawablePosition(drawable, [0, 0]);
+        render.penStamp(skin, drawable);
+        render.destroyDrawable(drawable, 'pen');
+        render.destroySkin(picture);
+    }
+
+    // ---- Keeping both in step
+
+    /** Writes what the scripts did into scratch-vm. In full: with every variable and list. */
+    function pull(full = false) {
+        if (!session) return;
+        const {twin: {values}} = session;
+        values.refresh();
+        let moved = false;
+        for (const {target, twin} of session.pairs) {
+            const set = (key, value) => {
+                if (target[key] === value) return;
+                target[key] = value;
+                moved = true;
+            };
+            if (!target.isStage) {
+                set('x', twin.x);
+                set('y', twin.y);
+                set('direction', twin.direction);
+                set('size', twin.size);
+                set('visible', twin.visible);
+                set('draggable', twin.draggable);
+                set('rotationStyle', ROTATION_STYLES[twin.rotationStyle]);
+            }
+            set('currentCostume', twin.costumeIndex);
+            if (!full) continue;
+            target.volume = twin.volume;
+            EFFECTS.forEach((name, index) => {
+                target.effects[name] = values.readF64(twin.ptr + 40 + (index * 8));
+            });
+            for (const variable of twin.info.variables ?? []) {
+                const mine = target.variables[variable.id];
+                if (mine) mine.value = twin.readVariable(variable);
+            }
+            for (const list of twin.info.lists ?? []) {
+                const mine = target.variables[list.id];
+                if (!mine) continue;
+                mine.value = twin.readListItems(list, 0, twin.listLength(list));
+                mine._monitorUpToDate = false;
+            }
+        }
+        if (moved) runtime._refreshTargets = true;
+    }
+
+    const pairOf = target => session?.pairs.find(pair => pair.target === target);
+
+    function pushVariable(target, id) {
+        const pair = pairOf(target);
+        const mine = target?.variables[id];
+        if (!pair || !mine) return;
+        const {twin} = pair;
+        const variable = twin.variableById(id);
+        if (variable) return twin.writeVariable(variable, mine.value);
+        const list = twin.listById(id);
+        if (!list) return;
+        const {rt, values} = session.twin;
+        rt.rt_list_clear(list.addr >>> 0);
+        for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
+        values.refresh();
+    }
+
+    // `keys`: which of the sprite's numbers were changed from outside.
+    function pushLook(target, keys, twin = pairOf(target)?.twin) {
+        if (!twin) return;
+        const {rt} = session.twin;
+        if (keys.has('x') || keys.has('y')) rt.rt_goto(twin.ptr, target.x, target.y);
+        if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
+        if (keys.has('size')) rt.rt_size(twin.ptr, target.size);
+        if (keys.has('visible')) rt.rt_show(twin.ptr, target.visible ? 1 : 0);
+        if (keys.has('rotationStyle')) rt.rt_rotation_style(twin.ptr, Math.max(0, ROTATION_STYLES.indexOf(target.rotationStyle)));
+        if (keys.has('draggable')) twin.setDraggable(target.draggable);
+        if (keys.has('currentCostume')) rt.rt_costume_index(twin.ptr, target.currentCostume);
+        if (keys.has('effects')) EFFECTS.forEach((name, index) => rt.rt_effect_set(twin.ptr, index, target.effects[name]));
+        session.twin.pictureChanged = true;
+    }
+
+    // Scripts clicked while the project runs belong to scratch-vm, but work on the same numbers.
+    const LOOKS = ['x', 'y', 'direction', 'size', 'visible', 'rotationStyle', 'draggable', 'currentCostume'];
+    function runGuests() {
+        let items = 0;
+        for (const {twin} of session.pairs) for (const list of twin.info.lists ?? []) items += twin.listLength(list);
+        const lists = items <= GUEST_LIST_ITEMS;
+        pull(false);
+        const before = session.pairs.map(({target, twin}) => {
+            const variables = new Map();
+            for (const variable of twin.info.variables ?? []) {
+                const mine = target.variables[variable.id];
+                if (mine) variables.set(variable.id, mine.value = twin.readVariable(variable));
+            }
+            if (lists) {
+                for (const list of twin.info.lists ?? []) {
+                    const mine = target.variables[list.id];
+                    if (!mine) continue;
+                    mine.value = twin.readListItems(list, 0, twin.listLength(list));
+                    variables.set(list.id, mine.value.slice());
+                }
+            }
+            return {target, variables, look: LOOKS.map(key => target[key]), effects: {...target.effects}};
+        });
+        runtime.updateCurrentMSecs();
+        const done = runtime.sequencer.stepThreads();
+        for (const {target, variables, look, effects} of before) {
+            for (const [id, old] of variables) {
+                const value = target.variables[id]?.value;
+                const same = Array.isArray(old) ?
+                    old.length === value?.length && old.every((item, index) => Object.is(item, value[index])) :
+                    Object.is(old, value);
+                if (!same) pushVariable(target, id);
+            }
+            const keys = new Set(LOOKS.filter((key, index) => !Object.is(target[key], look[index])));
+            if (EFFECTS.some(name => target.effects[name] !== effects[name])) keys.add('effects');
+            if (keys.size) pushLook(target, keys);
+        }
+        return done;
+    }
+
+    // Settings may change while the project runs.
+    function follow(current, first = false) {
+        const {twin} = current;
+        const next = settings();
+        const last = current.settings;
+        current.settings = next;
+        if (!first && last && Object.keys(next).every(key => next[key] === last[key])) return;
+        if (twin.turboMode !== next.turbo) twin.setTurboMode(next.turbo);
+        twin.fencing = next.fencing;
+        twin.miscLimits = next.miscLimits;
+        twin.config.maxClones = next.maxClones;
+        twin.config.framerate = next.framerate;
+        twin.currentStepTime = 1000 / (next.framerate || 60);
+        if (first || last.hq !== next.hq) renderer.setHQ(next.hq);
+        setInterpolation(current, next.interpolation && next.framerate !== 0);
+        if (first && size) renderer.resize(size[0], size[1]);
+        // The stage was compiled at another size.
+        if (!first && (last.width !== next.width || last.height !== next.height)) detach();
+    }
+
+    function setInterpolation(current, on) {
+        if (on === Boolean(current.interpolator)) return;
+        current.interpolator = on ? new tools.Interpolator(current.twin) : null;
+        current.twin.deferDraw = on;
+        if (!on) paint();
+    }
+
+    /** Draws now, whatever the last step left undone. */
+    function paint() {
+        if (!session) return;
+        const {twin} = session;
+        renderer.stale = true;
+        renderer.drawFrame(twin.memory, twin.cmdPtr, twin.targetPointersBackToFront());
+        twin.undrawn = false;
+    }
+
+    // ---- Monitors
+
+    function monitorsOf(current) {
+        const {twin} = current;
+        const find = record => {
+            const target = record.targetId ? runtime.getTargetById(record.targetId) : runtime.getTargetForStage();
+            return current.pairs.find(pair => pair.target === target)?.twin;
+        };
+        const read = (record, owner) => {
+            const {values, ioPtr: io} = twin;
+            switch (record.opcode) {
+            case 'data_variable': {
+                const variable = owner.variableById(record.id);
+                return variable ? owner.readVariable(variable) : undefined;
+            }
+            case 'data_listcontents': return readList(record, owner);
+            case 'sensing_answer': return values.readValue(io + 72);
+            case 'sensing_timer': return values.readF64(io + 24);
+            case 'sensing_username': return values.readValue(io + 64);
+            case 'sensing_loudness': return current.audio.getLoudness();
+            case 'sensing_current': return runtime._primitives.sensing_current(record.params ?? {});
+            case 'motion_xposition': return Number(owner.x.toFixed(10));
+            case 'motion_yposition': return Number(owner.y.toFixed(10));
+            case 'motion_direction': return owner.direction;
+            case 'looks_size': return Math.round(owner.size);
+            case 'sound_volume': return owner.volume;
+            case 'looks_costumenumbername':
+            case 'looks_backdropnumbername':
+                return record.params?.NUMBER_NAME === 'name' ? owner.currentCostume.name : owner.costumeIndex + 1;
+            default: return undefined;
+            }
+        };
+        const readList = (record, owner) => {
+            const list = owner.listById(record.id);
+            if (!list) return undefined;
+            const length = owner.listLength(list), old = current.shown.get(record.id);
+            if (old && old.length === length && length > LONG_LIST && current.frame % 15) return old;
+            const items = owner.readListItems(list, 0, length);
+            if (old && old.length === length && items.every((item, index) => Object.is(item, old[index]))) return old;
+            current.shown.set(record.id, items);
+            return items;
+        };
+        return {
+            update() {
+                for (const record of runtime._monitorState.map.values()) {
+                    if (!record.visible) continue;
+                    const owner = find(record);
+                    const value = owner && read(record, owner);
+                    if (value !== undefined && !Object.is(value, record.value)) runtime.requestUpdateMonitor({id: record.id, value});
+                }
+            },
+            setVisible(id, visible) {
+                quietly(() => runtime.monitorBlocks.changeBlock({id, element: 'checkbox', value: visible}, runtime));
+            },
+        };
+    }
+
+    // ---- The glow around running scripts
+
+    // The compiler lists each sprite's hats in the order of the project data.
+    function topsOf(current) {
+        if (current.tops) return current.tops;
+        const tops = current.tops = new Map();
+        const byTarget = new Map();
+        for (const script of current.twin.scripts) {
+            if (!byTarget.has(script.target)) byTarget.set(script.target, []);
+            byTarget.get(script.target).push(script);
+        }
+        for (const [index, scripts] of byTarget) {
+            const {target} = current.pairs[index];
+            const hats = Object.values(target.blocks._blocks).filter(block => block.topLevel && HAT_OPCODES[block.opcode]);
+            if (hats.length !== scripts.length || !hats.every((hat, i) => HAT_OPCODES[hat.opcode] === scripts[i].hat)) continue;
+            hats.forEach((hat, i) => tops.set(scripts[i].index, hat.id));
+        }
+        return tops;
+    }
+
+    function showGlows(next) {
+        for (const id of glowing) if (!next.includes(id)) runtime.glowScript(id, false);
+        for (const id of next) if (!glowing.includes(id)) runtime.glowScript(id, true);
+        glowing = next;
+    }
+
+    function glow(done) {
+        const {twin} = session;
+        const index = session.pairs.findIndex(pair => pair.target === runtime._editingTarget);
+        if (index < 0) return showGlows([]);
+        const tops = topsOf(session);
+        const next = new Set();
+        for (const threads of [twin.threads, done]) {
+            for (const {script} of threads) {
+                // A "when timer > …" hat is asked every frame, which is not running.
+                if (script.target === index && script.hat !== 'greater' && tops.has(script.index)) next.add(tops.get(script.index));
+            }
+        }
+        showGlows([...next]);
+    }
+
+    // ---- Every frame
+
+    const original = {
+        step: runtime._step.bind(runtime),
+        interpolate: runtime._renderInterpolatedPositions.bind(runtime),
+        greenFlag: runtime.greenFlag.bind(runtime),
+        stopAll: runtime.stopAll.bind(runtime),
+        startHats: runtime.startHats.bind(runtime),
+        toggleScript: runtime.toggleScript.bind(runtime),
+        precompile: runtime.precompile?.bind(runtime),
+        toJSON: vm.toJSON.bind(vm),
+        postIOData: vm.postIOData.bind(vm),
+        postSpriteInfo: vm.postSpriteInfo.bind(vm),
+        setVariableValue: vm.setVariableValue.bind(vm),
+        startDrag: vm.startDrag.bind(vm),
+        stopDrag: vm.stopDrag.bind(vm),
+        quit: vm.quit.bind(vm),
+        attachRenderer: vm.attachRenderer.bind(vm),
+    };
+
+    function step() {
+        const paused = Boolean(runtime.ioDevices.clock._paused);
+        if (paused) {
+            pausedAt ||= Date.now();
+            return;
+        }
+        if (pausedAt) {
+            pausedFor += Date.now() - pausedAt;
+            pausedAt = 0;
+        }
+        const guests = runtime.threads.length > 0;
+        if (revision !== session.revision && !guests && session.twin.threads.length === 0) {
+            // Edited, and nothing is running any more: the editor's own stage shows the edit.
+            detach();
+            return original.step();
+        }
+        follow(session);
+        if (!session) return original.step();
+        const current = session, {twin, interpolator} = current;
+        // Wait for the GPU instead of running ahead of it, so that what is shown stays current.
+        if (twin.held || ((!interpolator || interpolator.behind) && renderer.isBehind())) return;
+        runtime.threads = runtime.threads.filter(thread => !thread.isKilled);
+        runtime.updateThreadMap();
+        runtime.emit('BEFORE_EXECUTE');
+        const guestsDone = guests ? runGuests() : [];
+        if (interpolator) interpolator.remember();
+        current.stepTime = performance.now();
+        current.frame++;
+        const done = twin.step() ?? [];
+        if (interpolator) interpolator.compare();
+        else renderer.submit();
+        runtime.emit('AFTER_EXECUTE');
+        if (session !== current) return;
+
+        runtime._cloneCounter = twin.cloneCounter;
+        if (guests || runtime._scriptGlowsPreviousFrame.length) runtime._updateGlows(guestsDone);
+        const asked = threads => threads.reduce((count, {script}) => count + (script.hat === 'greater' ? 0 : 1), 0);
+        runtime._emitProjectRunStatus(asked(twin.threads) + asked(done) + runtime.threads.length + guestsDone.length);
+        for (const [variable, last] of current.cloud) {
+            const value = current.pairs[0].twin.readVariable(variable);
+            if (Object.is(value, last)) continue;
+            current.cloud.set(variable, value);
+            runtime.ioDevices.cloud.requestUpdateVariable(variable.name, value);
+        }
+        if (inEditor()) {
+            glow(done);
+            const time = performance.now();
+            if (time - lastPane >= PANE_INTERVAL) {
+                lastPane = time;
+                pull(false);
+            }
+        }
+        if (runtime._refreshTargets) {
+            runtime.emit('TARGETS_UPDATE', false);
+            runtime._refreshTargets = false;
+        }
+        if (runtime._monitorState.dirty) {
+            runtime.emit('MONITORS_UPDATE', runtime._monitorState.shallowClone());
+            runtime._monitorState.dirty = false;
+        }
+        if (twin.errors.length > current.errors) {
+            console.warn('[FastWarp]', ...twin.errors.slice(current.errors, current.errors + 3));
+            current.errors = twin.errors.length;
+        }
+    }
+
+    // ---- What the editor calls
+
+    function start(current) {
+        current.twin.greenFlag();
+        runtime.ioDevices.clock.resetProjectTimer();
+        runtime.emit('PROJECT_START');
+    }
+
+    async function greenFlag() {
+        const turn = ++flagTurn;
+        const reason = whyNot();
+        if (session && !reason && session.revision === revision) return start(session);
+        if (session) {
+            session.twin.stopAll();
+            detach();
+        } else original.stopAll();
+        if (reason || refused.revision === revision) return original.greenFlag();
+        const next = await prepare();
+        if (turn !== flagTurn) return;
+        // It may have been edited in the meantime.
+        if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
+        await next.ready;
+        if (turn !== flagTurn) return;
+        if (next.disposed || next.state !== state()) return greenFlag();
+        next.audio.begin();
+        attach(next);
+        start(next);
+    }
+
+    function toggleScript(topBlockId, options = {}) {
+        if (!session) return original.toggleScript(topBlockId, options);
+        const {twin} = session;
+        const target = options.target ?? runtime._editingTarget;
+        const index = session.pairs.findIndex(pair => pair.target === target);
+        if (index >= 0 && revision === session.revision && twin.threads.length > 0) {
+            const script = twin.scripts.find(each => each.target === index && topsOf(session).get(each.index) === topBlockId);
+            if (script && script.hat !== 'greater') {
+                const owner = session.pairs[index].twin;
+                const running = twin.threads.filter(thread => thread.script === script && thread.target === owner && thread.alive);
+                if (running.length) for (const thread of running) twin.scheduler._stopThread(thread);
+                else twin.scheduler._pushThread(script, owner, {stackClick: true});
+                return;
+            }
+        }
+        if (twin.threads.length === 0) detach();
+        return original.toggleScript(topBlockId, options);
+    }
+
+    function startHats(opcode, fields, target) {
+        if (!session) return original.startHats(opcode, fields, target);
+        const {twin} = session;
+        if (opcode === 'event_whenkeypressed') twin.startHats('key', fields.KEY_OPTION);
+        else if (opcode === 'event_whenbroadcastreceived') twin.startHats('broadcast', fields.BROADCAST_OPTION);
+        else if (opcode === 'event_whenbackdropswitchesto') twin.startHats('backdrop', fields.BACKDROP);
+        else if (opcode === 'event_whenthisspriteclicked' || opcode === 'event_whenstageclicked') {
+            const clicked = picked && !picked.disposed ? picked : twin.getTargetForStage();
+            if (clicked.isStage === (opcode === 'event_whenstageclicked')) twin.startHats('click', null, clicked);
+        }
+        return [];
+    }
+
+    function pressKey({twin}, {key, isDown}) {
+        const name = tools.domKeyToScratch(key);
+        const scratch = name.length === 1 ? name.toUpperCase() : name;
+        if (!scratch) return;
+        const {input} = twin;
+        if (isDown) {
+            input.lastKeyPressed = name;
+            input.keys.add(scratch);
+        } else input.keys.delete(scratch);
+        input.updateKeyByte(scratch);
+    }
+
+    function postIOData(device, data) {
+        if (session && !pausedAt) {
+            const {twin} = session;
+            if (device === 'mouse' && typeof data.x === 'number' && data.canvasWidth > 0) {
+                twin.input.mouseCanvas(data.x, data.y, undefined, data.canvasWidth, data.canvasHeight);
+            }
+            if (device === 'mouse' && typeof data.isDown !== 'undefined') {
+                twin.input.isDown = Boolean(data.isDown);
+                twin.values.writeI32(twin.ioPtr + 16, data.isDown ? 1 : 0);
+            }
+            if (device === 'keyboard' && data.key) pressKey(session, data);
+        }
+        original.postIOData(device, data);
+        if (session && device === 'cloud' && data.varUpdate) {
+            for (const variable of session.cloud.keys()) {
+                if (variable.name !== data.varUpdate.name) continue;
+                const stage = runtime.getTargetForStage();
+                pushVariable(stage, variable.id);
+                session.cloud.set(variable, stage.variables[variable.id].value);
+            }
+        }
+    }
+
+    function wrapRenderer(render) {
+        const methods = {};
+        for (const name of ['resize', 'pick', 'extractColor', 'extractDrawableScreenSpace', 'getBounds', 'requestSnapshot']) {
+            methods[name] = render[name].bind(render);
+        }
+        const fresh = drawable => {
+            const target = session && runtime.targets.find(each => each.drawableID === drawable);
+            if (!target) return;
+            pull(false);
+            quietly(() => target.updateAllDrawableProperties());
+        };
+        render.resize = (width, height) => {
+            methods.resize(width, height);
+            size = [width, height];
+            if (!session) return;
+            renderer.resize(width, height);
+            paint();
+        };
+        render.pick = (x, y, ...rest) => {
+            if (!session || !size) return methods.pick(x, y, ...rest);
+            const {twin} = session;
+            const pointers = twin.targetPointersBackToFront();
+            const at = renderer.pick(twin.memory,
+                Math.floor(twin.stageWidth * ((x / size[0]) - 0.5)),
+                Math.ceil(twin.stageHeight * (0.5 - (y / size[1]))), pointers);
+            picked = twin.targetFromPtr(pointers[at]) ?? twin.getTargetForStage();
+            if (picked.isStage) return -1;
+            const {target} = session.pairs.find(pair => pair.twin === picked.original);
+            target.x = picked.x;
+            target.y = picked.y;
+            target.draggable = picked.draggable;
+            return target.drawableID;
+        };
+        render.extractDrawableScreenSpace = drawable => {
+            fresh(drawable);
+            return methods.extractDrawableScreenSpace(drawable);
+        };
+        render.getBounds = drawable => {
+            // Everything scratch-vm runs itself asks for this too, with numbers that are current.
+            if (session && !runtime.sequencer.activeThread && !quiet) fresh(drawable);
+            return methods.getBounds(drawable);
+        };
+        render.extractColor = (x, y, radius) => {
+            if (!session || !size) return methods.extractColor(x, y, radius);
+            const {twin} = session;
+            const side = radius * 2;
+            const picture = document.createElement('canvas');
+            picture.width = picture.height = side;
+            const context = picture.getContext('2d');
+            const [scaleX, scaleY] = [canvas.width / twin.stageWidth, canvas.height / twin.stageHeight];
+            paint();
+            context.drawImage(canvas,
+                (Math.round(twin.stageWidth * x / size[0]) - radius) * scaleX,
+                (Math.round(twin.stageHeight * y / size[1]) - radius) * scaleY,
+                side * scaleX, side * scaleY, 0, 0, side, side);
+            const {data} = context.getImageData(0, 0, side, side);
+            const at = ((radius * side) + radius) * 4;
+            return {
+                data: new Uint8Array(data.buffer), width: side, height: side,
+                color: {r: data[at], g: data[at + 1], b: data[at + 2], a: data[at + 3]},
+            };
+        };
+        render.requestSnapshot = callback => {
+            if (!session) return methods.requestSnapshot(callback);
+            paint();
+            callback(canvas.toDataURL());
+        };
+    }
+
+    const api = {
+        running: false,
+        /** The canvas people see. */
+        get canvas() { return session ? canvas : vm.renderer.canvas; },
+        /** 'bloodwarp', or why scratch-vm is running the project. */
+        get status() {
+            if (session) return 'bloodwarp';
+            return whyNot() ?? (refused.revision === revision ? refused.reason : 'idle');
+        },
+        /** Whether the green flag will (try to) use Bloodwarp. */
+        get willRun() { return !whyNot() && refused.revision !== revision; },
+        /** Keeps the project on the canvas it is on, for recordings. */
+        hold(value) { held = value; },
+        pull,
+        pushVariable: (target, id) => session && pushVariable(target, id),
+        session: () => session,
+    };
+    if (!enabled) return api;
+
+    runtime._step = function () {
+        if (session) return step();
+        original.step();
+        // Scripts that scratch-vm ran have changed the project's numbers.
+        if (runtime._nonMonitorThreadCount > 0) drift++;
+    };
+    runtime._renderInterpolatedPositions = function () {
+        if (!session) return original.interpolate();
+        const {interpolator, stepTime} = session;
+        if (!interpolator || pausedAt) return;
+        const time = (performance.now() - stepTime) * runtime.frameLoop.framerate / 1000;
+        interpolator.draw(Math.max(0, Math.min(1, time)));
+    };
+    runtime.greenFlag = greenFlag;
+    runtime.stopAll = () => {
+        flagTurn++;
+        if (!session) return original.stopAll();
+        const {twin} = session;
+        runtime.threads = [];
+        runtime.updateThreadMap();
+        twin.stopAll();
+        twin.requestRedraw();
+        if (pausedAt) paint();
+    };
+    runtime.toggleScript = toggleScript;
+    runtime.startHats = startHats;
+    runtime.precompile = () => {
+        if (!api.willRun) return original.precompile?.();
+        prepare().then(next => {
+            if (!next && refused.revision === revision && runtime.threads.length === 0) original.precompile?.();
+        });
+    };
+    vm.toJSON = (...options) => {
+        pull(true);
+        return original.toJSON(...options);
+    };
+    vm.postIOData = postIOData;
+    vm.postSpriteInfo = data => {
+        if (!session) return original.postSpriteInfo(data);
+        const target = vm._dragTarget ?? vm.editingTarget;
+        const twin = vm._dragTarget && dragged && !dragged.disposed ? dragged : pairOf(target)?.twin;
+        quietly(() => original.postSpriteInfo(data));
+        for (const key of ['x', 'y']) if (typeof data[key] === 'number') target[key] = data[key];
+        pushLook(target, new Set(Object.keys(data)), twin);
+    };
+    vm.setVariableValue = (targetId, id, value) => {
+        const known = original.setVariableValue(targetId, id, value);
+        if (known && session) pushVariable(runtime.getTargetById(targetId), id);
+        return known;
+    };
+    vm.startDrag = id => {
+        original.startDrag(id);
+        if (!session || !vm._dragTarget) return;
+        const twin = pairOf(vm._dragTarget)?.twin;
+        dragged = picked?.original === twin ? picked : twin;
+        if (!dragged) return;
+        dragged.dragging = true;
+        session.twin.layer(dragged, 0, 0);
+    };
+    vm.stopDrag = id => {
+        original.stopDrag(id);
+        if (dragged) dragged.dragging = false;
+        dragged = null;
+    };
+    vm.quit = () => {
+        flagTurn++;
+        detach();
+        forget();
+        revision++;
+        return original.quit();
+    };
+    vm.attachRenderer = render => {
+        detach();
+        original.attachRenderer(render);
+        wrapRenderer(render);
+    };
+    wrapRenderer(vm.renderer);
+    runtime.on('PROJECT_CHANGED', () => { if (!quiet) revision++; });
+    runtime.on('PROJECT_LOADED', () => { revision++; });
+    runtime.on('ANSWER', answer => {
+        if (!session) return;
+        session.question = null;
+        session.twin.submitAnswer(answer);
+    });
+    canvas.addEventListener('webglcontextlost', () => {
+        broken = true;
+        if (!session) return;
+        const old = session;
+        pull(true);
+        session = null;
+        api.running = false;
+        dispose(old);
+        canvas.hidden = true;
+        for (const {target} of old.pairs) target.updateAllDrawableProperties();
+        vm.renderer.draw();
+    });
+    return api;
+}

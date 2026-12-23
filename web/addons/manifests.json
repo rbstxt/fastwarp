@@ -3088,7 +3088,7 @@
         },
         {
           "type": "warning",
-          "text": "The \"RustWarp keys\" will only work in RustWarp, not in Scratch.",
+          "text": "The \"FastWarp keys\" will only work in FastWarp, not in Scratch.",
           "id": "twKeysWarn"
         }
       ],
@@ -3109,7 +3109,7 @@
         },
         {
           "dynamic": true,
-          "name": "Show RustWarp keys",
+          "name": "Show FastWarp keys",
           "id": "twKeys",
           "type": "boolean",
           "default": false

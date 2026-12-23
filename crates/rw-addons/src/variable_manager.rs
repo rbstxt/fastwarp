@@ -246,7 +246,7 @@ pub fn paint_tab_icon(ui: &Ui, rect: Rect, color: Color32) {
 
 /// `.sa-var-manager-searchbox { background-image: url("search.svg") }` (style.css:27): the
 /// material search glyph, which the reference fills with `#D3D3D3`
-/// (`addons/variable-manager/search.svg`). The RustWarp copy of that glyph has no `fill`, so the
+/// (`addons/variable-manager/search.svg`). The FastWarp copy of that glyph has no `fill`, so the
 /// colour is set on the root (paths that opt out keep their own `fill="none"`).
 fn search_icon() -> egui::Image<'static> {
     const FILL: &str = "#D3D3D3";

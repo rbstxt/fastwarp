@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn css_ease_matches_the_css_cubic_bezier() {
         // `ease` = cubic-bezier(0.25, 0.1, 0.25, 1), the default timing function used by every
-        // transition RustWarp keeps (scratch-gui components/library/library.css:43 etc.).
+        // transition FastWarp keeps (scratch-gui components/library/library.css:43 etc.).
         assert_eq!(css_ease(0.0), 0.0);
         assert_eq!(css_ease(1.0), 1.0);
         // Reference values computed from the curve; `ease` is steeper than linear at the start.

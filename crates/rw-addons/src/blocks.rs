@@ -4114,7 +4114,7 @@ mod tests {
 
     /// The labels come from scratch-gui's addon l10n (`editor-devtools/make-space`,
     /// `block-switching/control_if`), so the Japanese editor shows the translated text rather
-    /// than RustWarp's old English defaults.
+    /// than FastWarp's old English defaults.
     #[test]
     fn addon_block_menu_labels_follow_the_locale() {
         with_locale("ja", || {

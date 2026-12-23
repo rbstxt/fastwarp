@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Compact binary encoder for RustWarp host -> WASM events (workspaces, thumbnails,
+// Compact binary encoder for FastWarp host -> WASM events (workspaces, thumbnails,
 // sound PCM buffers, and saved .sb3 archives). Eliminates multi-megabyte XML generation,
 // JSON escaping, and double JSON/XML parsing on massive projects.
 

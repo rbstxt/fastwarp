@@ -7,7 +7,7 @@
 //! (`error-boundary.jsx:24-31`); later ones are console-only so the screen cannot be swapped out
 //! while the user is looking at it.
 //!
-//! RustWarp reaches it from three places, all funnelled through [`rw_core::capture_crash`] (which
+//! FastWarp reaches it from three places, all funnelled through [`rw_core::capture_crash`] (which
 //! keeps the first error only), and `rw-app` renders this module instead of the editor while
 //! [`rw_core::crash_message`] is `Some`:
 //!
@@ -112,7 +112,7 @@ const BUTTON_PADDING_X: f32 = 32.0;
 ///   `0,0 1280x321` with the body starting at the top. Pass `fill_height = false` there.
 ///
 /// Pass `event_id` for the Sentry event the reference shows via `props.eventId`
-/// (`crash-message.jsx:44-55`). RustWarp has no reporter, so callers pass `None`.
+/// (`crash-message.jsx:44-55`). FastWarp has no reporter, so callers pass `None`.
 ///
 /// Returns the painted surface height so a caller can continue the page below it.
 pub fn show(
@@ -257,7 +257,7 @@ pub fn show(
     paint_button_label(&painter, btn_rect, &reload_label, btn_style, theme.motion_primary);
     if resp.clicked() {
         // `containers/error-boundary.jsx:44-46` reloads `origin + pathname`; `tw.reload` reloads the
-        // document, which is the same page for every route RustWarp serves.
+        // document, which is the same page for every route FastWarp serves.
         rt.send(Command::Raw {
             method: "tw.reload".into(),
             args_json: "[]".into(),

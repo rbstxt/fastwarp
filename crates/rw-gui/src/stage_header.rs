@@ -50,7 +50,7 @@ const BORDER_WIDTH: f32 = 1.0;
 /// `.button:focus::before` (components/toggle-buttons/toggle-buttons.css:41-49) の対象のボタンを
 /// 撮影時だけ focus させるための egui temp-data キー。
 ///
-/// pixeldiff の RustWarp 側ドライバはシナリオのクリックを再現せず `stage_size` を直接設定する
+/// pixeldiff の FastWarp 側ドライバはシナリオのクリックを再現せず `stage_size` を直接設定する
 /// （`crates/rw-app/src/pixel_test.rs`）。リファレンスはトグルを実際にクリックするので、その
 /// DOM ボタンが `:focus` を持ち、1px `$looks-secondary` のリングが写る。撮影時だけ同じ
 /// フォーカス状態を作る。

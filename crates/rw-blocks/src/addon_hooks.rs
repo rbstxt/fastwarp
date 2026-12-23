@@ -1151,7 +1151,7 @@ impl Editor {
             let view = self.view(self.workspace_rect);
             let root = self.layout.block(root).unwrap_or(block);
             let base = self.layout.block(base).unwrap_or(block);
-            // Scratch's RTL SVG path extends left of its group origin, whereas RustWarp
+            // Scratch's RTL SVG path extends left of its group origin, whereas FastWarp
             // stores the left edge (block_svg.js:366–382, block_render_svg_vertical.js:1171–1173).
             let root_x = if rw_i18n::is_rtl() {
                 root.at.x + root.measure.outline.size.x

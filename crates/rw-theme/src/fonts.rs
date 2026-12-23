@@ -151,9 +151,9 @@ costume_fonts! {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const REGULAR: &str = "RustWarp UI Regular";
-const BOLD: &str = "RustWarp UI Bold";
-const MEDIUM: &str = "RustWarp UI Medium";
+const REGULAR: &str = "FastWarp UI Regular";
+const BOLD: &str = "FastWarp UI Bold";
+const MEDIUM: &str = "FastWarp UI Medium";
 
 /// Install the editor and costume font families before the first egui frame.
 pub fn install(ctx: &Context) {

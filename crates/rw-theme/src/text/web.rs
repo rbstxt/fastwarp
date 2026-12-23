@@ -179,7 +179,7 @@ impl Canvas {
         // back with `getImageData`, Chromium would also switch a GPU canvas to CPU mid-session
         // anyway, leaving the first cached textures rasterized differently from later ones.
         // Pinning `willReadFrequently` keeps all runs on the reference's rasterizer and makes
-        // the switch impossible. Every other text rasterizer in RustWarp already pins CPU
+        // the switch impossible. Every other text rasterizer in FastWarp already pins CPU
         // readback (`text/opaque.rs:110`, `rw-gui` menu-bar/backpack label tiles,
         // `rw-blocks` `browser_text`, `rw-paint` `text_raster`).
         attributes.set_will_read_frequently(true);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// Unit tests for web/project-guard.js: the malicious-project ceilings that stop RustWarp from
+// Unit tests for web/project-guard.js: the malicious-project ceilings that stop FastWarp from
 // hanging on a block bomb, a zip bomb, or an oversized project.json.
 //
 // Run with: node --test web/tests/project-guard.test.mjs

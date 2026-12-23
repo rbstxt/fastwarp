@@ -1,6 +1,6 @@
 # rw-i18n
 
-TurboWarp's translations for RustWarp. Message ids are the ones scratch-gui uses with react-intl, so
+TurboWarp's translations for FastWarp. Message ids are the ones scratch-gui uses with react-intl, so
 ported components keep their upstream ids:
 
 ```rust
@@ -84,14 +84,14 @@ npm or the reference checkout.
 
 ### Branding pass
 
-RustWarp reuses TurboWarp's translations, so upstream strings name the editor "TurboWarp". Every value is passed
-through `applyBranding()` in `tools/gen.mjs` before it is written: the product name becomes **RustWarp**, with
+FastWarp reuses TurboWarp's translations, so upstream strings name the editor "TurboWarp". Every value is passed
+through `applyBranding()` in `tools/gen.mjs` before it is written: the product name becomes **FastWarp**, with
 `TurboWarp Packager` as the only exception (a different product, linked to `https://packager.turbowarp.org/`).
 
 TurboWarp host names (`extensions.turbowarp.org`, `docs.turbowarp.org`, `https://turbowarp.org/`) are lowercase and
 untouched: they are real links to TurboWarp services the editor still uses. The "not affiliated with TurboWarp"
 disclaimers live in Rust (`crates/rw-gui/src/modals/dialogs.rs`), not in generated translation data. `{APP_NAME}`
-placeholders expand at lookup time through `rw_i18n::APP_NAME` (also `RustWarp`), so they follow the same rule for
+placeholders expand at lookup time through `rw_i18n::APP_NAME` (also `FastWarp`), so they follow the same rule for
 every locale.
 
 A full regeneration also picks up unrelated upstream translation changes. To re-apply only the branding rule to the
@@ -135,5 +135,5 @@ can be wrapped in a per-locale compressed blob without changing the public API.
 ## License
 
 The extracted strings and the generator logic come from scratch-gui, scratch-l10n, scratch-blocks and Scratch
-Addons (GPL-3.0 / BSD-3-Clause). RustWarp is GPL-3.0-only; upstream copyright notices are retained in the source
+Addons (GPL-3.0 / BSD-3-Clause). FastWarp is GPL-3.0-only; upstream copyright notices are retained in the source
 files and this README.

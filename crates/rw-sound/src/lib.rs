@@ -1,4 +1,4 @@
-//! # RustWarp サウンドエディタ
+//! # FastWarp サウンドエディタ
 //!
 //! TurboWarp (scratch-gui) の「音」タブ右側のサウンドエディタを再現する。
 //! サウンド一覧（asset panel）は `rw-gui::asset_list` の担当で、このクレートは詳細ペインだけを描く。

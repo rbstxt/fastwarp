@@ -62,7 +62,7 @@ export class CloudProvider {
             }
             this.connection = new WebSocket(this.cloudHost);
         } catch (e) {
-            console.warn('[RustWarp] WebSocket unavailable for cloud variables', e);
+            console.warn('[FastWarp] WebSocket unavailable for cloud variables', e);
             this.connection = null;
             return;
         }

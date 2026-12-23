@@ -19,7 +19,7 @@ pub struct UrlConfig {
     ///
     /// TurboWarp keeps this in `projectState.projectId` from the route, so the
     /// project input shows `.../projects/<id>` even when the load fails (an unshared
-    /// project or a legal takedown). RustWarp's `project_id` only arrives with the
+    /// project or a legal takedown). FastWarp's `project_id` only arrives with the
     /// metadata event, so the route id is kept separately.
     pub requested_project_id: Option<String>,
 }
@@ -63,7 +63,7 @@ impl UrlConfig {
         // The bare `/` document is the homepage (player-only, default project), like
         // turbowarp.org's player document; `/editor` is the editor.
         let root_home = path_lower.trim_matches('/').is_empty();
-        // `?embed` / `?player` / `?fullscreen` are a RustWarp-only extension; production
+        // `?embed` / `?player` / `?fullscreen` are a FastWarp-only extension; production
         // ignores them (`/?embed` stays the homepage). Like `web/routing.js` they apply
         // only to the bare `/` entry point.
         let root_param = |name: &str| root_home && param_truthy(name);
@@ -82,7 +82,7 @@ impl UrlConfig {
         // unknown page type is the player page (`/foo`, `/104/foo`). `index.html`
         // is the player document upstream as well. `/addons` is a separate document
         // and never reaches the VM. turbowarp.org answers unknown paths with a real
-        // 404 before the shell runs; RustWarp's Pages fallback has no 404 document
+        // 404 before the shell runs; FastWarp's Pages fallback has no 404 document
         // yet, so the client falls back to the player instead of the editor.
         let unknown_page = !matches!(
             wildcard_segment,
@@ -165,7 +165,7 @@ impl UrlConfig {
 ///
 /// Upstream keeps the raw string and evaluates `maxScaleParam ? Math.min(...) : innerWidth`
 /// (screen-utils.js:57-62), so a missing/empty/`0`/`NaN` value keeps the viewport width.
-/// RustWarp stores the parsed number and applies the same falsy rule in
+/// FastWarp stores the parsed number and applies the same falsy rule in
 /// `fullscreen_stage_dimensions`. `None` means "no usable cap".
 pub fn parse_max_scale(pathname: &str, search: &str, hash: &str) -> Option<f32> {
     let _ = (pathname, hash);
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(UrlConfig::parse("/0", "", "").requested_project_id, None);
     }
 
-    /// `?embed` / `?player` / `?fullscreen` are a RustWarp-only extension; production
+    /// `?embed` / `?player` / `?fullscreen` are a FastWarp-only extension; production
     /// ignores them, so they apply only to the bare `/` and never move a pathname
     /// document out of its mode (matching `web/routing.js`).
     #[test]

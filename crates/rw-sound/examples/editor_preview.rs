@@ -91,12 +91,12 @@ impl eframe::App for Preview {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("RustWarp sound editor preview")
+            .with_title("FastWarp sound editor preview")
             .with_inner_size([629.0, 592.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "RustWarp sound editor preview",
+        "FastWarp sound editor preview",
         options,
         Box::new(|cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);

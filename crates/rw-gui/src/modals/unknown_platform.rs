@@ -93,7 +93,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let p2 = rw_i18n::t_args(
                 "tw.unknownPlatform.2",
                 "Compatibility with {APP_NAME} is not guaranteed. You can continue at your own risk, but we may not be able to help if you encounter any problems.",
-                &[("APP_NAME", "RustWarp")],
+                &[("APP_NAME", "FastWarp")],
             );
             let g2 = text::layout(
                 ui.ctx(),

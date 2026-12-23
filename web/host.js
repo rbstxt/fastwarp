@@ -48,6 +48,7 @@ import {
 } from './tw-config.js';
 import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
+import {connectBlood} from './blood/index.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
 import {fixOrderOfItemsInFolders, getFolderFromName, setFolderOfName} from './addons/runtime.js';
@@ -246,7 +247,7 @@ export function createHost(editorCanvas) {
                     // `emitCostumeThumbnail` answers failures itself, so reaching here is a bug or
                     // a removed VM. Log it once; never raise an editor alert.
                     if (job.gen === loads.generation() && thumbErrorsLogged++ === 0) {
-                        console.warn('[RustWarp] getCostumeThumbnail:', error);
+                        console.warn('[FastWarp] getCostumeThumbnail:', error);
                     }
                 })
                 .finally(() => {
@@ -287,7 +288,7 @@ export function createHost(editorCanvas) {
             message: operation ? `${operation}: ${message}` : message,
             operation: operation || null,
         });
-        console.error('[RustWarp]', operation, error);
+        console.error('[FastWarp]', operation, error);
     }
 
     /**
@@ -311,8 +312,8 @@ export function createHost(editorCanvas) {
     // WP-11: Expose Scratch.gui stub for unsandboxed extensions (scratch-gui lib/tw-extension-gui-api.js:8-39).
     vm.on('CREATE_UNSANDBOXED_EXTENSION_API', Scratch => {
         Scratch.gui = {
-            getBlockly: () => Promise.reject(new Error('RustWarp does not use DOM ScratchBlocks')),
-            getBlocklyEagerly: () => Promise.reject(new Error('RustWarp does not use DOM ScratchBlocks')),
+            getBlockly: () => Promise.reject(new Error('FastWarp does not use DOM ScratchBlocks')),
+            getBlocklyEagerly: () => Promise.reject(new Error('FastWarp does not use DOM ScratchBlocks')),
         };
     });
 
@@ -325,10 +326,10 @@ export function createHost(editorCanvas) {
 
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
-        console.warn('[RustWarp] Stage WebGL context lost');
+        console.warn('[FastWarp] Stage WebGL context lost');
     }, false);
     canvas.addEventListener('webglcontextrestored', () => {
-        console.info('[RustWarp] Stage WebGL context restored');
+        console.info('[FastWarp] Stage WebGL context restored');
         try {
             const w = vm.runtime.stageWidth || 480;
             const h = vm.runtime.stageHeight || 360;
@@ -376,7 +377,7 @@ export function createHost(editorCanvas) {
         const audioEngine = new AudioEngine();
         vm.attachAudioEngine(audioEngine);
     } catch (error) {
-        console.warn('[RustWarp] Audio initialization failed:', error);
+        console.warn('[FastWarp] Audio initialization failed:', error);
     }
     const editorAudio = getEditorAudioContext();
     const audioSupported = Boolean(vm.runtime.audioEngine && editorAudio);
@@ -455,6 +456,7 @@ export function createHost(editorCanvas) {
 
     const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
     const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
+    const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {inEditor: () => inEditor});
     // The editor is the only mode that materializes a block workspace; the player / fullscreen /
     // embed modes skip it, exactly like TurboWarp's player (web/project-guard.js).
     const workspaceMode = {
@@ -474,7 +476,7 @@ export function createHost(editorCanvas) {
         evaluateExtensionMenu,
     } = connectEvents(vm, stage, emitVm, reportError, emitVmBinary, workspaceMode);
     vm.on('PROJECT_RUN_START', () => {
-        renderer._rwPrioritizeRunSkins?.(vm, 0);
+        if (!blood.running) renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
     // `tw-state-manager-hoc.jsx:401-481` mirrors runtime settings into `location.search`.
     // `syncUrlParams` is hoisted below; the listeners fire after startup, so the ordering
@@ -1078,7 +1080,7 @@ export function createHost(editorCanvas) {
         'tw.reload': () => window.location.reload(),
         // `ProjectInput` の Enter は TurboWarp では `setProjectId` → `location.href = '/<id>'`
         // （`lib/tw-navigation-utils.js:5-11`、wildcard ルーティング）。新しい文書として
-        // 読み込むので、履歴は `[/, /<id>]` になる。RustWarp のプレイヤー画面も同じ
+        // 読み込むので、履歴は `[/, /<id>]` になる。FastWarp のプレイヤー画面も同じ
         // 遷移にして、ホスト内ロード（`loadProjectId`）で URL だけ書き換えるのではなく
         // 実際にその URL を開く。
         'tw.openProjectRoute': id => {
@@ -1455,7 +1457,7 @@ export function createHost(editorCanvas) {
             }
             startingGreenFlag = true;
             try {
-                await renderer._rwPrioritizeRunSkins?.(vm, 400);
+                if (!blood.willRun) await renderer._rwPrioritizeRunSkins?.(vm, 400);
                 if (generation === loads.generation() && loads.canUseVm()) vm.greenFlag();
             } finally {
                 startingGreenFlag = false;

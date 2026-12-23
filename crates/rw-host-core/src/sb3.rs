@@ -122,7 +122,7 @@ pub struct Sb3Project {
     pub assets: HashMap<String, Vec<u8>>,
 }
 
-/// Two-tier asset loading plan matching RustWarp's fast-load architecture (`web/early-preload.js`).
+/// Two-tier asset loading plan matching FastWarp's fast-load architecture (`web/early-preload.js`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetLoadPlan {
     /// Current stage backdrop and each sprite's active `currentCostume` (needed for first frame).
@@ -1174,7 +1174,7 @@ mod tests {
             .unwrap();
 
         // Append a ZIP archive comment and update the EOCD comment length field.
-        let comment = b"RustWarp archive comment";
+        let comment = b"FastWarp archive comment";
         let comment_len_off = bytes.len() - 2;
         bytes[comment_len_off..comment_len_off + 2]
             .copy_from_slice(&(comment.len() as u16).to_le_bytes());

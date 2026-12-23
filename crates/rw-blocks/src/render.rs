@@ -1568,12 +1568,12 @@ impl CallbackTrait for PaintWorkspace {
                         path_fills: None,
                         vertex_len: self.solid.vertices.len(),
                         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("RustWarp workspace solid vertices"),
+                            label: Some("FastWarp workspace solid vertices"),
                             contents: bytemuck::cast_slice(&self.solid.vertices),
                             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         }),
                         indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("RustWarp workspace solid indices"),
+                            label: Some("FastWarp workspace solid indices"),
                             contents: bytemuck::cast_slice(&self.solid.indices),
                             usage: wgpu::BufferUsages::INDEX,
                         }),
@@ -1849,13 +1849,13 @@ impl CallbackTrait for PaintWorkspace {
             .entry((self.slot, self.format))
             .or_insert_with(|| {
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("RustWarp workspace view"),
+                    label: Some("FastWarp workspace view"),
                     size: size_of::<Uniform>() as u64,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
                 let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("RustWarp workspace view"),
+                    label: Some("FastWarp workspace view"),
                     layout: view_bgl,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
@@ -2073,7 +2073,7 @@ impl GpuTextAtlas {
         let width = max_dim.min(MAX_ATLAS_WIDTH);
         let height = max_dim.min(MAX_ATLAS_HEIGHT);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("RustWarp block text atlas"),
+            label: Some("FastWarp block text atlas"),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -2099,7 +2099,7 @@ impl GpuTextAtlas {
             })
             .collect();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("RustWarp block text sampler"),
+            label: Some("FastWarp block text sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
@@ -2108,13 +2108,13 @@ impl GpuTextAtlas {
             ..Default::default()
         });
         let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("RustWarp atlas mip sampler"),
+            label: Some("FastWarp atlas mip sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("RustWarp block text atlas bind group"),
+            label: Some("FastWarp block text atlas bind group"),
             layout: atlas_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -2142,11 +2142,11 @@ impl GpuTextAtlas {
     /// strictly BEFORE subsequent `queue.write_texture` / `copy_external_image_to_texture` calls.
     fn clear_all_mips(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut clear_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("RustWarp block text atlas clear"),
+            label: Some("FastWarp block text atlas clear"),
         });
         for view in &self.mip_views {
             let _rpass = clear_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("RustWarp atlas mip clear pass"),
+                label: Some("FastWarp atlas mip clear pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -2188,7 +2188,7 @@ impl GpuTextAtlas {
     ) {
         for level in 1..ATLAS_MIPS as usize {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("RustWarp atlas mip bg"),
+                label: Some("FastWarp atlas mip bg"),
                 layout: mip_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -2202,7 +2202,7 @@ impl GpuTextAtlas {
                 ],
             });
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("RustWarp atlas mip pass"),
+                label: Some("FastWarp atlas mip pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.mip_views[level],
                     depth_slice: None,
@@ -2938,12 +2938,12 @@ fn build_text_batch(
     }
 
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("RustWarp workspace text vertices"),
+        label: Some("FastWarp workspace text vertices"),
         contents: bytemuck::cast_slice(&verts),
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
     });
     let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("RustWarp workspace text indices"),
+        label: Some("FastWarp workspace text indices"),
         contents: bytemuck::cast_slice(&idxs),
         usage: wgpu::BufferUsages::INDEX,
     });
@@ -2978,7 +2978,7 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     let module = device.create_shader_module(wgpu::include_wgsl!("blocks.wgsl"));
 
     let view_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("RustWarp workspace view bgl"),
+        label: Some("FastWarp workspace view bgl"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -2992,7 +2992,7 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     });
 
     let atlas_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("RustWarp block text atlas bgl"),
+        label: Some("FastWarp block text atlas bgl"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -3014,13 +3014,13 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     });
 
     let solid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("RustWarp solid pipeline layout"),
+        label: Some("FastWarp solid pipeline layout"),
         bind_group_layouts: &[Some(&view_bgl)],
         immediate_size: 0,
     });
 
     let text_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("RustWarp text pipeline layout"),
+        label: Some("FastWarp text pipeline layout"),
         bind_group_layouts: &[Some(&view_bgl), Some(&atlas_bgl)],
         immediate_size: 0,
     });
@@ -3028,7 +3028,7 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
 
     let solid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("RustWarp block geometry"),
+        label: Some("FastWarp block geometry"),
         layout: Some(&solid_layout),
         vertex: wgpu::VertexState {
             module: &module,
@@ -3063,7 +3063,7 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     });
 
     let grid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("RustWarp procedural grid"),
+        label: Some("FastWarp procedural grid"),
         layout: Some(&solid_layout),
         vertex: wgpu::VertexState {
             module: &module,
@@ -3089,7 +3089,7 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     });
 
     let text = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("RustWarp block text atlas"),
+        label: Some("FastWarp block text atlas"),
         layout: Some(&text_layout),
         vertex: wgpu::VertexState {
             module: &module,
@@ -3120,7 +3120,7 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
 
     #[cfg(target_arch = "wasm32")]
     let mip_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("RustWarp mip bgl"),
+        label: Some("FastWarp mip bgl"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -3142,13 +3142,13 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
     });
     #[cfg(target_arch = "wasm32")]
     let mip_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("RustWarp mip pipeline layout"),
+        label: Some("FastWarp mip pipeline layout"),
         bind_group_layouts: &[Some(&mip_bgl)],
         immediate_size: 0,
     });
     #[cfg(target_arch = "wasm32")]
     let mip = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("RustWarp atlas mipmap generator"),
+        label: Some("FastWarp atlas mipmap generator"),
         layout: Some(&mip_layout),
         vertex: wgpu::VertexState {
             module: &module,

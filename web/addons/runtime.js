@@ -383,7 +383,7 @@ export function installEditorRuntime(vm, host) {
                 maxDurationTimer = setTimeout(() => stopMediaRecorder(), secs * 1000);
                 recorder.start(1000);
             } catch (error) {
-                console.error("[RustWarp] MediaRecorder failed:", error);
+                console.error("[FastWarp] MediaRecorder failed:", error);
                 detachListeners();
                 releaseStreams();
                 activeRecorder = null;
@@ -421,6 +421,7 @@ export function installEditorRuntime(vm, host) {
     }
 
     function getVariablesPayload() {
+        vm.blood?.pull(true);
         const local = [];
         const global = [];
         const pushTarget = (target, isLocal, dest) => {
@@ -485,6 +486,7 @@ export function installEditorRuntime(vm, host) {
                 runtime.ioDevices?.cloud?.requestUpdateVariable?.(variable.name, variable.value);
             }
         }
+        vm.blood?.pushVariable(target, id);
         runtime.emitProjectChanged();
         return true;
     }
@@ -711,7 +713,7 @@ export function installEditorRuntime(vm, host) {
             try {
                 args = JSON.parse(json) ?? {};
             } catch (error) {
-                console.error(`[RustWarp] Invalid addon invoke payload for ${method}:`, error);
+                console.error(`[FastWarp] Invalid addon invoke payload for ${method}:`, error);
                 return false;
             }
         }

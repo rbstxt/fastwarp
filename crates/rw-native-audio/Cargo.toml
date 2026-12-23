@@ -3,7 +3,7 @@ name = "rw-native-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure-Rust real-time audio engine implementing Scratch/TurboWarp scratch-audio behavior for Native RustWarp"
+description = "Pure-Rust real-time audio engine implementing Scratch/TurboWarp scratch-audio behavior for Native FastWarp"
 
 [features]
 default = ["hardware-output", "hardware-input"]

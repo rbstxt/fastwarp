@@ -195,7 +195,7 @@ pub const EXTENSION_TAGS: &[Tag] = &[
     Tag {
         tag: "tw",
         id: "gui.libraryTags.tw",
-        default: "RustWarp",
+        default: "FastWarp",
     },
 ];
 
@@ -738,7 +738,7 @@ pub fn builtin_extensions() -> Vec<Item> {
             incompatible_with_scratch: true,
             ..ext(
                 "tw.twExtension.name",
-                "RustWarp Blocks",
+                "FastWarp Blocks",
                 "tw",
                 &TW_SVG,
                 None,

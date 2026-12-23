@@ -41,7 +41,7 @@ pub(crate) fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
     let device = &render.device;
     let queue = &render.queue;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("RustWarp GPU warm-up"),
+        label: Some("FastWarp GPU warm-up"),
         size: wgpu::Extent3d {
             width: 1,
             height: 1,
@@ -56,11 +56,11 @@ pub(crate) fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("RustWarp GPU warm-up"),
+        label: Some("FastWarp GPU warm-up"),
     });
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("RustWarp GPU warm-up"),
+            label: Some("FastWarp GPU warm-up"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
                 depth_slice: None,

@@ -84,14 +84,14 @@ const htmlPages = [
  * (`title: \`${APP_NAME} - Run Scratch projects faster\`` for the player,
  * editor and fullscreen documents, `Embedded Project - ${APP_NAME}` for the
  * embed and `Addon Settings - ${APP_NAME}` for the settings document).
- * RustWarp previously shipped a bare `RustWarp` for every document.
+ * FastWarp previously shipped a bare `FastWarp` for every document.
  */
 const PAGE_TITLES = {
-    'index.html': 'RustWarp - Run Scratch projects faster',
-    'editor.html': 'RustWarp - Run Scratch projects faster',
-    'fullscreen.html': 'RustWarp - Run Scratch projects faster',
-    'embed.html': 'Embedded Project - RustWarp',
-    'addons.html': 'Addon Settings - RustWarp',
+    'index.html': 'FastWarp - Run Scratch projects faster',
+    'editor.html': 'FastWarp - Run Scratch projects faster',
+    'fullscreen.html': 'FastWarp - Run Scratch projects faster',
+    'embed.html': 'Embedded Project - FastWarp',
+    'addons.html': 'Addon Settings - FastWarp',
 };
 
 module.exports = (_env, argv = {}) => ({
@@ -133,6 +133,12 @@ module.exports = (_env, argv = {}) => ({
                 test: /rw_(?:app|addons_page)_bg\.wasm$/,
                 type: 'asset/resource',
                 generator: {filename: '[name].[contenthash][ext]'},
+            },
+            // Bloodwarp's own files (web/blood).
+            {
+                test: /blood[\\/]engine[\\/].*\.(?:wasm|pack|woff2)$/,
+                type: 'asset/resource',
+                generator: {filename: 'blood/[name].[contenthash][ext]'},
             },
             {test: /\.svg$/, resourceQuery: /url/, type: 'asset/resource'},
         ],

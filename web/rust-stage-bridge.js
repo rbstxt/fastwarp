@@ -2,7 +2,7 @@
 // Batches per-frame property & pen updates into a flat Float32Array command queue whose opcodes
 // match `crates/rw-stage-render/src/batch.rs` 1:1 for zero-overhead wasm dispatch.
 //
-// License: GPL-3.0-only (RustWarp).
+// License: GPL-3.0-only (FastWarp).
 
 /**
  * Flat Float32Array command opcodes matching `crates/rw-stage-render/src/batch.rs::flat_op`.
@@ -291,7 +291,7 @@ function resolveWasmStageInstance(wasmBackend, xLeft, xRight, yBottom, yTop) {
             return new wasmBackend(xLeft, xRight, yBottom, yTop);
         }
     } catch (error) {
-        console.warn('[RustWarp] Failed to instantiate wasm stage renderer backend:', error);
+        console.warn('[FastWarp] Failed to instantiate wasm stage renderer backend:', error);
     }
     return null;
 }
@@ -1063,10 +1063,10 @@ export function attachRustStageRendererIfRequested(vm) {
     });
 
     if (adapter.isRustBackendActive) {
-        console.info('[RustWarp] ?renderer=rust active: bound RustStageRendererAdapter to window.__rwStageWasm.');
+        console.info('[FastWarp] ?renderer=rust active: bound RustStageRendererAdapter to window.__rwStageWasm.');
     } else {
         console.info(
-            '[RustWarp] ?renderer=rust active: RustStageRendererAdapter attached with batched Float32Array queue ' +
+            '[FastWarp] ?renderer=rust active: RustStageRendererAdapter attached with batched Float32Array queue ' +
             '(window.__rwStageWasm not bound yet; falling back safely to legacy renderer).',
         );
     }

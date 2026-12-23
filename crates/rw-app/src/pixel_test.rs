@@ -134,7 +134,7 @@ impl Driver {
                             }
                             if js_sys::Date::now() >= deadline {
                                 return Err(JsValue::from_str(
-                                    "Timed out waiting for the RustWarp editor or its assets",
+                                    "Timed out waiting for the FastWarp editor or its assets",
                                 ));
                             }
                             next_frame().await?;

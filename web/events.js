@@ -268,7 +268,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
 
         const sig = structuralSignature(targetList, editingTarget);
         const dyn = dynamicSignature(targetList, editingTarget);
-        const running = runtime.threads.length > 0;
+        const running = runtime.threads.length > 0 || Boolean(vm.blood?.running);
         const now = performance.now();
         const structuralChange = sig !== lastTargetsSignature;
         const dynamicChange = dyn !== lastDynamicSignature;

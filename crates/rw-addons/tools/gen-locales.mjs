@@ -15,7 +15,7 @@
  *   - reference/scratch-gui/src/addons/addons-l10n-settings/<code>.json
  * Both are merged; the bundle takes precedence over the settings bundle, which
  * matches how TurboWarp layers them (`addons.js`). Only keys whose addon is in
- * `web/addons/manifests.json` (the RustWarp catalog) are kept, and only the
+ * `web/addons/manifests.json` (the FastWarp catalog) are kept, and only the
  * `/<addon>/@<field>` keys, matching `build.rs`'s filter.
  *
  * The reference checkout is found at $RUSTWARP_REFERENCE, `../../../reference`

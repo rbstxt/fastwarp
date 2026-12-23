@@ -23,7 +23,7 @@ fn v8_boots_turbowarp_vm_with_compiler_enabled() {
             r#"(() => {
                 const enc = new TextEncoder();
                 const dec = new TextDecoder();
-                const roundtrip = dec.decode(enc.encode('RustWarp ⚡ V8'));
+                const roundtrip = dec.decode(enc.encode('FastWarp ⚡ V8'));
                 const b64 = atob(btoa('TurboWarp123!'));
                 const u = new URL('/path?foo=bar#hash', 'https://turbowarp.org');
                 const rnd = new Uint8Array(8);
@@ -40,7 +40,7 @@ fn v8_boots_turbowarp_vm_with_compiler_enabled() {
         )
         .expect("eval shims");
 
-    assert_eq!(shim_check["roundtrip"], "RustWarp ⚡ V8");
+    assert_eq!(shim_check["roundtrip"], "FastWarp ⚡ V8");
     assert_eq!(shim_check["b64"], "TurboWarp123!");
     assert_eq!(shim_check["url"], "https://turbowarp.org/path?foo=bar#hash");
     assert_eq!(shim_check["foo"], "bar");

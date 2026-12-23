@@ -3404,14 +3404,14 @@ thread_local! {
 
 #[cfg(target_arch = "wasm32")]
 fn sync_document_title(state: &AppState) {
-    // scratch-gui playground/render-interface.jsx:190-198 (product name: RustWarp)
+    // scratch-gui playground/render-interface.jsx:190-198 (product name: FastWarp)
     let Some(document) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
     document.set_title(&project_page::document_title(
         &state.project_title,
         state.is_default_title,
-        "RustWarp",
+        "FastWarp",
     ));
 }
 

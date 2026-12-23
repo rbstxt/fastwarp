@@ -2231,7 +2231,7 @@ impl Editor {
     /// `Blockly.BlockAnimations.disposeUiEffect` (scratch-blocks/core/block_animations.js:35-51).
     ///
     /// The reference deep-clones the block's `<g>` into the parent SVG at
-    /// `workspace.getSvgXY(svgGroup)` and animates that clone. RustWarp snapshots the doomed stack,
+    /// `workspace.getSvgXY(svgGroup)` and animates that clone. FastWarp snapshots the doomed stack,
     /// remembers the dispose origin, the clone's `getBBox()` size and the workspace scale, then
     /// `draw_dispose_effects` paints it shrinking and sliding down for 150 ms.
     fn spawn_dispose_effect(&mut self, id: &str) {
@@ -3177,7 +3177,7 @@ mod tests {
     /// Dragging a block takes its attached comments with it: scratch-blocks keeps every icon of the
     /// dragged tree in `dragIconData_` and moves them with the block
     /// (core/block_dragger.js:135-152,203-204,418-424), and `ScratchBubble.moveDuringDrag` follows the
-    /// icon (core/scratch_bubble.js:650-667). RustWarp stores those comments in `drag.workspace`, so
+    /// icon (core/scratch_bubble.js:650-667). FastWarp stores those comments in `drag.workspace`, so
     /// `draw_comments` must paint them from there while the drag is live.
     #[test]
     fn dragging_a_block_keeps_its_attached_comment_in_the_drag_workspace() {

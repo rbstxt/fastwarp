@@ -10,7 +10,7 @@
 //! `rw_theme::text` paints through a *transparent* Canvas2D tile, which Chromium
 //! rasterizes with grayscale coverage only. That is the remaining `menu_bar` pixeldiff:
 //! the reference shows coloured fringes (RGB channels diverge along glyph edges) while
-//! RustWarp paints equal channels.
+//! FastWarp paints equal channels.
 //!
 //! Painting the run onto an opaque tile filled with the local surface colour makes the
 //! browser use the same LCD rasterizer it uses for the reference DOM, exactly like

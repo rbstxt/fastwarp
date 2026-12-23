@@ -1,5 +1,5 @@
 // Minimal browser-shim globals for running TurboWarp's scratch-vm inside embedded V8.
-// Licensed under GPL-3.0-only (RustWarp).
+// Licensed under GPL-3.0-only (FastWarp).
 (function installNativeShims(g) {
     'use strict';
 
@@ -342,7 +342,7 @@
     // Minimal DOM / navigator / location stubs
     // -------------------------------------------------------------------------
     g.navigator = {
-        userAgent: 'RustWarp-Native/0.1 (V8)',
+        userAgent: 'FastWarp-Native/0.1 (V8)',
         language: 'en-US',
         languages: ['en-US', 'en'],
         hardwareConcurrency: 4,

@@ -530,7 +530,7 @@ impl SettingsPage {
         );
         if feedback_resp.clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
-                "https://github.com/rbstxt/rustwarp/issues",
+                "https://github.com/rbstxt/fastwarp/issues",
             ));
         }
         // `Addons::open_settings` opens `addons.html` in a separate tab on the web
@@ -2840,7 +2840,7 @@ fn erf(x: f32) -> f32 {
 ///
 /// `epaint::Shadow` blurs *inward* (`RectShape::blur_width` widens the feather ring inside the
 /// rect), so its penumbra disappears outside the element and it darkens the inner half of a
-/// translucent 1px border — RustWarp drew `rgb(185,185,185)` along a card's bottom border where the
+/// translucent 1px border — FastWarp drew `rgb(185,185,185)` along a card's bottom border where the
 /// reference draws the flat 15% black over white `rgb(217,217,217)`
 /// (settings.css:203-212 `box-shadow: 0 2px 5px $shadow`, `$ui-black-transparent` border).
 ///

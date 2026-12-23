@@ -491,11 +491,11 @@ async function main() {
                 html.slice(html.indexOf('<title>'), html.indexOf('<title>') + 40));
             const config = await readFile(join(ROOT, 'web', 'webpack.config.cjs'), 'utf8');
             const expected = {
-                'index.html': 'RustWarp - Run Scratch projects faster',
-                'editor.html': 'RustWarp - Run Scratch projects faster',
-                'fullscreen.html': 'RustWarp - Run Scratch projects faster',
-                'embed.html': 'Embedded Project - RustWarp',
-                'addons.html': 'Addon Settings - RustWarp',
+                'index.html': 'FastWarp - Run Scratch projects faster',
+                'editor.html': 'FastWarp - Run Scratch projects faster',
+                'fullscreen.html': 'FastWarp - Run Scratch projects faster',
+                'embed.html': 'Embedded Project - FastWarp',
+                'addons.html': 'Addon Settings - FastWarp',
             };
             const missing = Object.entries(expected)
                 .filter(([, title]) => !config.includes(`'${title}'`))
@@ -530,7 +530,7 @@ async function main() {
     // `WildcardRouter.parseURL` -> `parsePageType`: every page type that is not
     // `fullscreen` or `editor` is the player page. turbowarp.org answers the
     // unknown paths with a 404 page before the shell runs, but the client-side
-    // fallback (used while RustWarp has no 404 document) must not boot the editor.
+    // fallback (used while FastWarp has no 404 document) must not boot the editor.
     await add('Model', 'unknown_paths_are_player',
         '`/foo`, `/104/foo` and `/index.html` resolve to the player page', async () => {
             const resolved = [];
@@ -583,7 +583,7 @@ async function main() {
             return {ok: true};
         });
 
-    // The `?embed` / `?player` / `?fullscreen` query strings are a RustWarp-only
+    // The `?embed` / `?player` / `?fullscreen` query strings are a FastWarp-only
     // extension for its static host; turbowarp.org ignores them, so they must not
     // switch an editor or project document out of its pathname mode.
     await add('Model', 'mode_query_only_on_root',
@@ -740,7 +740,7 @@ async function main() {
             // reference/scratch-gui/src/playground/index.ejs:4-12 is the whole head
             // of turbowarp.org: charset, viewport, google, description, title,
             // apple-touch-icon and manifest. TurboWarp ships no `og:*` or `twitter:*`
-            // tags, so RustWarp must not either.
+            // tags, so FastWarp must not either.
             const response = await request('/editor');
             const html = response.body;
             const head = html.slice(0, html.indexOf('</head>'));
@@ -755,10 +755,10 @@ async function main() {
             const meta = name => tags.find(tag => tag.name === 'meta' && tag.attrs.name === name)?.attrs.content ?? null;
             const link = rel => tags.find(tag => tag.name === 'link' && tag.attrs.rel === rel)?.attrs.href ?? null;
 
-            expect('title', /<title>RustWarp - Run Scratch projects faster<\/title>/.test(head),
+            expect('title', /<title>FastWarp - Run Scratch projects faster<\/title>/.test(head),
                 /<title>([^<]*)<\/title>/.exec(head)?.[1] ?? null);
             expect('description is TurboWarp\'s text',
-                meta('description') === 'RustWarp is a Scratch mod with a compiler to run projects faster, ' +
+                meta('description') === 'FastWarp is a Scratch mod with a compiler to run projects faster, ' +
                     'dark mode for your eyes, a bunch of addons to improve the editor, and more.',
                 String(meta('description')));
             expect('apple-touch-icon', link('apple-touch-icon') === '/images/apple-touch-icon.png',
@@ -785,11 +785,11 @@ async function main() {
                 statuses['/manifest.webmanifest'].type.includes('application/manifest+json'),
                 statuses['/manifest.webmanifest'].type);
             const manifest = JSON.parse((await request('/manifest.webmanifest')).body);
-            expect('manifest name', manifest.name === 'RustWarp' && manifest.short_name === 'RustWarp',
+            expect('manifest name', manifest.name === 'FastWarp' && manifest.short_name === 'FastWarp',
                 `${manifest.name} / ${manifest.short_name}`);
             expect('manifest icons', manifest.icons?.map(icon => icon.src).join(',') === 'images/192.png,images/512.png',
                 JSON.stringify(manifest.icons));
-            return {title: 'RustWarp - Run Scratch projects faster', statuses};
+            return {title: 'FastWarp - Run Scratch projects faster', statuses};
         });
 
     const browser = await chromium.launch({
@@ -903,13 +903,13 @@ async function main() {
                         return Boolean(data.projectInput && data.featured && data.footerTop);
                     }, null, {timeout: TIMEOUT});
                     await page.waitForFunction(
-                        () => document.title === 'RustWarp - Run Scratch projects faster',
+                        () => document.title === 'FastWarp - Run Scratch projects faster',
                         null, {timeout: 30_000});
                     const state = await measure(page);
                     // `render-interface.jsx`: isHomepage = isPlayerOnly && !isFullScreen.
                     expect('homepage (player) mode', state.playerOnly === true, String(state.playerOnly));
                     expect('pathname /', state.pathname === '/', state.pathname);
-                    expect('default title', state.title === 'RustWarp - Run Scratch projects faster', state.title);
+                    expect('default title', state.title === 'FastWarp - Run Scratch projects faster', state.title);
                     expect('default fps', state.runtime.fps === 30, String(state.runtime.fps));
                     expect('turbo off', state.runtime.turbo === false, String(state.runtime.turbo));
                     const probe = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
@@ -1001,7 +1001,7 @@ async function main() {
                         waitUntil: 'domcontentloaded', timeout: TIMEOUT,
                     });
                     await waitForEditor(page);
-                    await page.waitForFunction(() => document.title === 'URL Title - RustWarp',
+                    await page.waitForFunction(() => document.title === 'URL Title - FastWarp',
                         null, {timeout: 30_000});
                     return {title: await page.title()};
                 } finally {
@@ -1117,7 +1117,7 @@ async function main() {
                 try {
                     await page.goto(`${site.origin}/104`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
                     await waitForEditor(page);
-                    await page.waitForFunction(() => document.title === 'Routing Meta - RustWarp',
+                    await page.waitForFunction(() => document.title === 'Routing Meta - FastWarp',
                         null, {timeout: 30_000});
                     const noindex = await page.evaluate(() =>
                         Boolean(document.querySelector('meta[name="robots"][content="noindex"]')));
@@ -1295,14 +1295,14 @@ async function main() {
                     // The wasm UI owns `document.title`; it sets the default title once
                     // the project metadata event has been applied.
                     await page.waitForFunction(
-                        () => document.title === 'RustWarp - Run Scratch projects faster',
+                        () => document.title === 'FastWarp - Run Scratch projects faster',
                         null, {timeout: 30_000},
                     );
                     await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
                         type: 'raw', method: 'setProjectTitle', args_json: '["Routing smoke"]',
                     })));
                     await page.evaluate(() => window.rustwarpHost.resyncState());
-                    await page.waitForFunction(() => document.title === 'Routing smoke - RustWarp',
+                    await page.waitForFunction(() => document.title === 'Routing smoke - FastWarp',
                         null, {timeout: 30_000});
                     return {ok: true};
                 } finally {
@@ -1455,11 +1455,11 @@ async function main() {
         await add('Titles', 'shell_titles',
             'every document starts with the TurboWarp-shaped `<title>`', async () => {
                 const expected = {
-                    '/': 'RustWarp - Run Scratch projects faster',
-                    '/editor': 'RustWarp - Run Scratch projects faster',
-                    '/fullscreen': 'RustWarp - Run Scratch projects faster',
-                    '/embed': 'Embedded Project - RustWarp',
-                    '/addons': 'Addon Settings - RustWarp',
+                    '/': 'FastWarp - Run Scratch projects faster',
+                    '/editor': 'FastWarp - Run Scratch projects faster',
+                    '/fullscreen': 'FastWarp - Run Scratch projects faster',
+                    '/embed': 'Embedded Project - FastWarp',
+                    '/addons': 'Addon Settings - FastWarp',
                 };
                 const titles = {};
                 for (const [pathname, title] of Object.entries(expected)) {
@@ -1497,7 +1497,7 @@ async function main() {
                     });
                     await waitForEditor(embed);
                     const embedTitle = await embed.title();
-                    expect('/10128407/embed title', embedTitle === 'Embedded Project - RustWarp',
+                    expect('/10128407/embed title', embedTitle === 'Embedded Project - FastWarp',
                         embedTitle);
                     titles['/10128407/embed'] = embedTitle;
                 } finally {
@@ -1511,7 +1511,7 @@ async function main() {
                     });
                     const initial = await page.title();
                     expect('project page starts on the default title',
-                        initial === 'RustWarp - Run Scratch projects faster', initial);
+                        initial === 'FastWarp - Run Scratch projects faster', initial);
                 } finally {
                     await page.close();
                 }
@@ -1615,7 +1615,7 @@ async function main() {
 
 function renderMarkdown(report) {
     const lines = [
-        '# RustWarp routing / asset resolution',
+        '# FastWarp routing / asset resolution',
         '',
         `Build: \`${report.build}\`  `,
         `Generated: ${report.generatedAt}`,

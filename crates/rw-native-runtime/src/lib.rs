@@ -1,6 +1,6 @@
 //! Native headless TurboWarp runtime powered by embedded V8 (`v8` / `rusty_v8`).
 //!
-//! Stage 1 of the RustWarp Pure Native Edition:
+//! Stage 1 of the FastWarp Pure Native Edition:
 //! - Embeds V8 with full JIT (Sparkplug / Maglev / TurboFan) enabled.
 //! - Loads TurboWarp's `scratch-vm` (including the TurboWarp JS compiler) with minimal
 //!   browser shims and Rust renderer, audio, and extension bindings.

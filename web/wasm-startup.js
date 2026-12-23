@@ -70,7 +70,7 @@ export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
         try {
             return await initializeWasm(init, gzipWasmResponse(wasmGzUrl), wasmGzUrl);
         } catch (error) {
-            console.warn('[RustWarp] Streaming .wasm.gz load failed; trying .wasm', error);
+            console.warn('[FastWarp] Streaming .wasm.gz load failed; trying .wasm', error);
         }
     }
     // Early preloading is optional. wasm-bindgen can also fall back to arrayBuffer
@@ -82,7 +82,7 @@ export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
         try {
             module = await early.source;
         } catch (error) {
-            console.warn('[RustWarp] Early .wasm compile failed; trying standard initialization', error);
+            console.warn('[FastWarp] Early .wasm compile failed; trying standard initialization', error);
         }
         if (!module) return initializeWasm(init, fetch(wasmUrl), wasmUrl);
         measure('wasm-compile-stream', 'wasm-headers', 'wasm-compile-end');

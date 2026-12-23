@@ -1,6 +1,6 @@
 // Keep scratch-vm's built-in block metadata, interpreter dispatch and compiler
 // registration. Override the methods that need a native implementation.
-// Licensed under GPL-3.0-only (RustWarp).
+// Licensed under GPL-3.0-only (FastWarp).
 (function (g) {
     'use strict';
 

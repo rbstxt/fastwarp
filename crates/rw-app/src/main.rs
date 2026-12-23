@@ -69,7 +69,7 @@ mod desktop {
 
     fn print_usage() {
         println!(
-            "RustWarp Native Desktop Editor\n\
+            "FastWarp Native Desktop Editor\n\
              \n\
              USAGE:\n\
                rustwarp [OPTIONS] [project.sb3 | project-id | project-url]\n\
@@ -282,12 +282,12 @@ mod desktop {
 
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_title("RustWarp")
+                .with_title("FastWarp")
                 .with_inner_size([1280.0, 720.0]),
             ..Default::default()
         };
         eframe::run_native(
-            "RustWarp",
+            "FastWarp",
             options,
             Box::new(move |cc| Ok(Box::new(NativeDesktopApp::new(cc, &cli)))),
         )

@@ -11,6 +11,7 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
 
     function cleanup(recording) {
         clearTimeout(recording.timer);
+        vm.blood?.hold(false);
         runtime.off('PROJECT_START', recording.begin);
         runtime.off('PROJECT_STOP_ALL', stop);
         const {engine, audioDestination, micSource, mic, stream} = recording;
@@ -81,7 +82,8 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
 
         function prepare() {
             try {
-                const stream = recording.stream = runtime.renderer.canvas.captureStream();
+                const stream = recording.stream = (vm.blood?.canvas ?? runtime.renderer.canvas).captureStream();
+                vm.blood?.hold(true);
                 const engine = recording.engine = runtime.audioEngine;
                 if (options.audio && engine) {
                     const destination = engine.audioContext.createMediaStreamDestination();

@@ -4216,7 +4216,7 @@ impl Editor {
                 // `changeToASelectMode()` *before* pasting. `hocs/copy-paste-hoc.jsx:61-64`
                 // clears the selection and then returns early when the clipboard is empty, so
                 // the mode switch (and the selection clear) happen even with nothing to paste.
-                // RustWarp's `Action::Paste` cannot run then - `can()` needs a clipboard - so
+                // FastWarp's `Action::Paste` cannot run then - `can()` needs a clipboard - so
                 // without this the shortcut did nothing at all.
                 self.paste_mode();
                 action = Some(Action::Paste);
@@ -5213,7 +5213,7 @@ mod tests {
     /// `Cmd/Ctrl+V` must switch to a selection tool even when the clipboard is empty:
     /// `scratch-paint hocs/keyboard-shortcuts-hoc.jsx:88-90` calls `changeToASelectMode()`
     /// (":119-127") *before* `onPasteFromClipboard`, and `hocs/copy-paste-hoc.jsx:61-64` only
-    /// returns after clearing the selection when there is nothing to paste. RustWarp's
+    /// returns after clearing the selection when there is nothing to paste. FastWarp's
     /// `Action::Paste` is gated on `clipboard.is_some()` (see `can`), so without the explicit
     /// switch the shortcut was a complete no-op in that case.
     #[test]

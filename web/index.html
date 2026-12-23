@@ -24,7 +24,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="google" value="notranslate">
     <!-- scratch-gui src/playground/index.ejs:7 (`htmlWebpackPlugin.options.APP_NAME` is "TurboWarp"). -->
-    <meta name="description" content="RustWarp is a Scratch mod with a compiler to run projects faster, dark mode for your eyes, a bunch of addons to improve the editor, and more.">
+    <meta name="description" content="FastWarp is a Scratch mod with a compiler to run projects faster, dark mode for your eyes, a bunch of addons to improve the editor, and more.">
     <!-- scratch-gui src/playground/index.ejs:8; turbowarp.org serves
          "TurboWarp - Run Scratch projects faster" here (webpack.config.cjs PAGE_TITLES). -->
     <title><%= title %></title>
@@ -41,7 +41,7 @@
     <link rel="icon" href="/favicon.ico">
     <style>
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
-        #stage-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
+        #stage-canvas, #blood-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
         <% if (!isAddons) { %>
         /* scratch-gui playground/index.ejs:14-51,132-142; playground/embed.ejs:9-40. */
         .splash-screen {
@@ -142,12 +142,13 @@
     <!-- scratch-gui playground/index.ejs:88-89 and playground/embed.ejs:50-52. -->
     <div class="splash-screen" id="rustwarp-splash">
         <div class="splash-spinner" aria-hidden="true"></div>
-        <noscript><h1>RustWarp requires JavaScript</h1></noscript>
+        <noscript><h1>FastWarp requires JavaScript</h1></noscript>
     </div>
     <div id="stage" hidden>
         <canvas id="stage-canvas" aria-label="Scratch stage"></canvas>
+        <canvas id="blood-canvas" aria-label="Running project" hidden></canvas>
     </div>
-    <canvas id="rustwarp-canvas" aria-label="RustWarp editor"></canvas>
+    <canvas id="rustwarp-canvas" aria-label="FastWarp editor"></canvas>
     <div id="stage-overlays" hidden>
         <div id="monitors"></div>
         <div id="target-highlight" hidden></div>

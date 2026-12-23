@@ -13,7 +13,7 @@
 //! (and 470M+ duplicate-id checks). TurboWarp's player opens it in ~2 s because a player never
 //! builds a block workspace; an editor that eagerly serializes it hangs instead.
 //!
-//! RustWarp therefore (1) never materializes a workspace outside editor mode
+//! FastWarp therefore (1) never materializes a workspace outside editor mode
 //! (`crates/rw-native-runtime/js/host.js`), and (2) rejects pathological input here, before any
 //! heavy work, with an iterative single-owner walk that visits each block record at most once.
 //!
@@ -875,7 +875,7 @@ pub enum ProjectLoadMode {
     /// The editor builds a block workspace, so the block graph must be walked.
     Editor,
     /// Player / fullscreen / embed: TurboWarp's player never builds a workspace, and neither
-    /// does RustWarp, so the block-graph walk is skipped.
+    /// does FastWarp, so the block-graph walk is skipped.
     Player,
 }
 

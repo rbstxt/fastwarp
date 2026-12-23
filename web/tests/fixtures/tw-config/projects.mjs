@@ -77,7 +77,7 @@ export function stageProject({comments = {}, sprites = []} = {}) {
         ],
         monitors: [],
         extensions: [],
-        meta: {semver: '3.0.0', vm: '2.1.46', agent: 'RustWarp tw-config test'},
+        meta: {semver: '3.0.0', vm: '2.1.46', agent: 'FastWarp tw-config test'},
     };
 }
 

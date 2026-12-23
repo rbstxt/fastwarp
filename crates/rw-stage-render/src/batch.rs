@@ -2,7 +2,7 @@
 // Shared identically between Web (`web/rust-stage-bridge.js` -> `wasm.rs`) and Native V8
 // (`crates/rw-native-runtime/js/shims.js` -> `isolate.rs`).
 //
-// License: GPL-3.0-only (RustWarp).
+// License: GPL-3.0-only (FastWarp).
 
 use crate::drawable::DrawableId;
 use crate::effects::GraphicEffect;

@@ -145,7 +145,7 @@ export function installFastSvgSkin(renderer) {
     const RUN_FAST_RASTER_MAX_SKINS = 320;
     const RUN_FAST_RASTER_WAVE_SIZE = 32;
 
-    const isVmRunning = () => Boolean(attachedVm?.runtime?.threads?.length > 0);
+    const isVmRunning = () => Boolean(attachedVm?.runtime?.threads?.length > 0 || attachedVm?.blood?.running);
     const isBgPaused = () => prioritizingRun || isVmRunning();
 
     const cancelBg = () => {

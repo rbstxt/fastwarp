@@ -290,7 +290,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 rw_i18n::t_args(
                                     "tw.customExtensionModal.unsandboxedWarning2",
                                     "Unsandboxed extensions can corrupt your project, delete your settings, phish for passwords, and other bad things. The {APP_NAME} developers are not responsible for any resulting issues.",
-                                    &[("APP_NAME", "RustWarp")],
+                                    &[("APP_NAME", "FastWarp")],
                                 )
                             );
                             y += warning_box(ui, content, y, &text, &pal, true);
@@ -332,7 +332,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 rw_i18n::t_args(
                                     "tw.customExtensionModal.unsandboxedWarning2",
                                     "Unsandboxed extensions can corrupt your project, delete your settings, phish for passwords, and other bad things. The {APP_NAME} developers are not responsible for any resulting issues.",
-                                    &[("APP_NAME", "RustWarp")],
+                                    &[("APP_NAME", "FastWarp")],
                                 )
                             );
                             y += warning_box(ui, content, y, &text, &pal, true);

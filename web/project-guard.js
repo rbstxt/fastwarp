@@ -12,7 +12,7 @@
 // opens it in ~2 s because a player never builds a block workspace; an editor that eagerly
 // serializes the workspace hangs instead.
 //
-// So RustWarp:
+// So FastWarp:
 //   1. never materializes a workspace outside editor mode (web/events.js, web/host.js, and
 //      crates/rw-native-runtime/js/host.js), and
 //   2. rejects pathological graphs before any heavy work, here, with an iterative single-owner

@@ -67,7 +67,7 @@ window.rustwarpRootFontSize = () => parseFloat(getComputedStyle(document.documen
 // scratch-gui components/stage/stage.css:7-13,23-25: `.stage` has
 // `border-radius: $space` (8px) and `border: 1px solid $ui-black-transparent`, so the inner
 // stage content (the `<canvas>`) is clipped at the *content box* of an 8px-radiussed box: an
-// effective 7px corner. RustWarp positions the DOM `#stage` at the inner (content) rect because
+// effective 7px corner. FastWarp positions the DOM `#stage` at the inner (content) rect because
 // egui paints the 1px border itself, so the DOM clip must use the CSS inner radius
 // (`8px - 1px = 7px`) instead of `web/style.css`'s outer `0.5rem` to keep the white corner the
 // same shape as TurboWarp (bug #16).

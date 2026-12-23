@@ -584,7 +584,7 @@ fn filter_bar(
             .chain(tags.iter())
             .map(|tag| {
                 let label = if tag.tag == "tw" {
-                    rw_i18n::t(tag.id, "RustWarp")
+                    rw_i18n::t(tag.id, "FastWarp")
                 } else {
                     rw_i18n::t(tag.id, tag.default)
                 };

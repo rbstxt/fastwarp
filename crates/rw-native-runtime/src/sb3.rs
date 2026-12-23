@@ -293,7 +293,7 @@ pub fn build_movement_and_math_sb3(steps: u32) -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp Native Stage 1"
+            "agent": "FastWarp Native Stage 1"
         }
     });
 
@@ -372,7 +372,7 @@ pub fn build_stored_settings_sb3(json: &str) -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp stored settings"
+            "agent": "FastWarp stored settings"
         }
     });
 
@@ -595,7 +595,7 @@ pub fn build_compute_benchmark_sb3(iterations: u32) -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp Native Stage 1 Benchmark"
+            "agent": "FastWarp Native Stage 1 Benchmark"
         }
     });
 
@@ -711,7 +711,7 @@ pub fn build_keyboard_test_sb3() -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp Native Stage 1"
+            "agent": "FastWarp Native Stage 1"
         }
     });
 
@@ -786,7 +786,7 @@ pub fn build_svg_sprite_sb3() -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp Stage 2B"
+            "agent": "FastWarp Stage 2B"
         }
     });
 
@@ -949,7 +949,7 @@ pub fn build_pen_motion_sb3() -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp Stage 2B Pen"
+            "agent": "FastWarp Stage 2B Pen"
         }
     });
 
@@ -1055,7 +1055,7 @@ pub fn build_two_sprite_touching_sb3() -> Vec<u8> {
         "meta": {
             "semver": "3.0.0",
             "vm": "2.1.46",
-            "agent": "RustWarp Stage 2B Touching"
+            "agent": "FastWarp Stage 2B Touching"
         }
     });
 

@@ -347,10 +347,10 @@ static ADDONS: Namespace = Namespace::new(data::ADDONS_KEYS, data::ADDONS_EN, da
 /// The product name every `{APP_NAME}` placeholder expands to.
 ///
 /// TurboWarp's translations say `{APP_NAME}` wherever they name the editor, and
-/// `tools/gen.mjs` rewrites the literal "TurboWarp" occurrences to "RustWarp"
+/// `tools/gen.mjs` rewrites the literal "TurboWarp" occurrences to "FastWarp"
 /// (except for "TurboWarp Packager" and the "not affiliated with TurboWarp"
 /// disclaimers). This constant is what a placeholder becomes at lookup time.
-pub const APP_NAME: &str = "RustWarp";
+pub const APP_NAME: &str = "FastWarp";
 
 /// The gui translation for the current locale. English uses the call-site
 /// default (the English source string), exactly like react-intl's
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn no_turbowarp_branding_in_visible_messages() {
-        // RustWarp is a Rust rewrite, not TurboWarp: no user-visible string may
+        // FastWarp is a Rust rewrite, not TurboWarp: no user-visible string may
         // name the editor "TurboWarp". Regenerate with
         // `node crates/rw-i18n/tools/gen.mjs --rebrand-only` after pulling new
         // translations. The only allowed mention is "TurboWarp Packager", which
@@ -738,16 +738,16 @@ mod tests {
 
     #[test]
     fn app_name_placeholder_is_rustwarp() {
-        assert_eq!(APP_NAME, "RustWarp");
+        assert_eq!(APP_NAME, "FastWarp");
         // tw.extensionGallery.name is "{APP_NAME} Extension Gallery" upstream.
         with_locale("ja", || {
             let gallery = t("tw.extensionGallery.name", "{APP_NAME} Extension Gallery");
-            assert_eq!(gallery, "RustWarp拡張機能ギャラリー");
+            assert_eq!(gallery, "FastWarp拡張機能ギャラリー");
             let help = t(
                 "tw.settingsModal.storeProjectOptionsHelp",
                 "Stores the selected settings in the project so they will be automatically applied when {APP_NAME} loads this project. Warp timer and disable compiler will not be saved.",
             );
-            assert!(help.contains("RustWarp"), "{help}");
+            assert!(help.contains("FastWarp"), "{help}");
             assert!(!help.contains("TurboWarp"), "{help}");
         });
     }

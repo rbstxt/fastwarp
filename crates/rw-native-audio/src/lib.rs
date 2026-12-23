@@ -1,5 +1,5 @@
 //! Pure-Rust real-time audio engine implementing Scratch / TurboWarp `scratch-audio`
-//! semantics for Native RustWarp.
+//! semantics for Native FastWarp.
 //!
 //! # Architecture
 //! - [`decode`]: Pure-Rust WAV (PCM + Scratch IMA ADPCM) and MP3 decoding via `symphonia`

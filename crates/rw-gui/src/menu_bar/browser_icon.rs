@@ -5,7 +5,7 @@
 //! 893-897,913-917, settings-menu.jsx:38-39,51-52）。つまり Chromium がデバイス解像度で
 //! Skia を使ってベクタをラスタライズしている。
 //!
-//! RustWarp の `egui::Image` 経路は同じ SVG バイト列を `resvg` + `tiny-skia` で
+//! FastWarp の `egui::Image` 経路は同じ SVG バイト列を `resvg` + `tiny-skia` で
 //! ラスタライズする（egui_extras-0.37.0/src/loaders/svg_loader.rs,
 //! egui_extras-0.37.0/src/image.rs `load_svg_bytes_with_size`）。輪郭の
 //! アンチエイリアス被覆が Skia と一致しないため、メニューバー全体で各アイコンの輪郭に

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// RustWarp Service Worker:
+// FastWarp Service Worker:
 // - Cache-First for content-hashed immutable bundles and legacy .wasm.gz assets
 // - Browser HTTP cache for .wasm so it can retain compiled code alongside the response
 // - Stale-While-Revalidate for the HTML app shell at every router route

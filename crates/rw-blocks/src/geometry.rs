@@ -173,7 +173,7 @@ pub(crate) struct Mouth {
 /// Largest chord error allowed when flattening an authored curve, in **device pixels**.
 ///
 /// scratch-blocks renders the authored SVG path through the browser's own rasterizer, so a corner
-/// or input cap is a true circular arc at every zoom. RustWarp bakes the path into triangles once,
+/// or input cap is a true circular arc at every zoom. FastWarp bakes the path into triangles once,
 /// so the subdivision has to follow the on-screen radius: [`Flatten::arc_segments`] keeps the
 /// sagitta of every chord below this many device pixels, which is well inside a pixel's coverage
 /// (Skia resolves a 1px band over ±0.5 px, so 0.05 px of chord error is invisible while the ~1 px

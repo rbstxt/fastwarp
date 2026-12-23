@@ -52,7 +52,7 @@ pub fn clear_crash() {
 /// The boundary wraps the whole editor at `containers/gui.jsx:216`
 /// (`ErrorBoundaryHOC('Top Level App')`), so every error it catches reports the same top-level React
 /// tree: the first two trimmed lines of `errorInfo.componentStack`, joined with a space and followed
-/// by ` ...` (`containers/error-boundary.jsx:60-69`). RustWarp has no React tree, but its crash
+/// by ` ...` (`containers/error-boundary.jsx:60-69`). FastWarp has no React tree, but its crash
 /// screen is the same top-level boundary, so it renders the same continuation instead of a shorter
 /// `.error-message` paragraph that would shift every centred box.
 const TOP_LEVEL_COMPONENT_STACK: &str =

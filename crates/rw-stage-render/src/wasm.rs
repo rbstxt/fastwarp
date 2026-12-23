@@ -1,7 +1,7 @@
 // `wasm-bindgen` exports for Web (`?renderer=rust`) consumers of `rw-stage-render`.
 // Compiled strictly on `wasm32-unknown-unknown` with zero native-only rasterizer deps.
 //
-// License: GPL-3.0-only (RustWarp).
+// License: GPL-3.0-only (FastWarp).
 
 use wasm_bindgen::prelude::*;
 

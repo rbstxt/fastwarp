@@ -1,4 +1,4 @@
-# Cloudflare Pages redirects / rewrites for RustWarp.
+# Cloudflare Pages redirects / rewrites for FastWarp.
 #
 # This file deliberately carries no rules. Every page the router supports is
 # served either by a real file or by Pages' own SPA fallback:

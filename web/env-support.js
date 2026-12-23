@@ -6,7 +6,7 @@ import unsupportedBrowserIcon from '../assets/gui/components/browser-modal/unsup
 import unsupportedWebGlImage from '../assets/gui/components/webgl-modal/unsupported.png?url';
 import reloadIcon from '../assets/gui/components/crash-message/reload.svg?url';
 
-const APP_NAME = 'RustWarp';
+const APP_NAME = 'FastWarp';
 
 const ENV_STYLE_ID = 'rw-env-support-styles';
 const ENV_CSS = `
@@ -327,10 +327,10 @@ export function checkInvalidEmbed() {
     const p3 = document.createElement('p');
     p3.append("If you are seeing this page even though you aren't embedding anything, let us know on ");
     const feedbackLink = document.createElement('a');
-    feedbackLink.href = 'https://github.com/rbstxt/rustwarp/issues';
+    feedbackLink.href = 'https://github.com/rbstxt/fastwarp/issues';
     feedbackLink.target = '_blank';
     feedbackLink.rel = 'noreferrer';
-    feedbackLink.textContent = 'github.com/rbstxt/rustwarp/issues';
+    feedbackLink.textContent = 'github.com/rbstxt/fastwarp/issues';
     p3.append(feedbackLink, '.');
 
     root.append(heading, p1, code1, p2, code2, p3);

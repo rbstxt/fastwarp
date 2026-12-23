@@ -1,4 +1,4 @@
-# Cloudflare Pages static headers for RustWarp (no Functions / Workers / R2).
+# Cloudflare Pages static headers for FastWarp (no Functions / Workers / R2).
 # Rules are ordered from general to specific so exact paths take precedence.
 #
 # Every router page type and every wildcard `/<id>…` route serves the same
@@ -37,6 +37,15 @@
   Cache-Control: public, max-age=31536000, immutable
 
 /early-preload.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/blood.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+# Bloodwarp's compiler, runtime, fonts and instruments.
+/blood/*
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 

@@ -230,7 +230,7 @@ pub fn sections(
     let intro = rw_i18n::t_args(
         "tw.home.description",
         "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-        &[("APP_NAME", "RustWarp")],
+        &[("APP_NAME", "FastWarp")],
     );
     let size = rw_theme::typography::PARAGRAPH_FONT_SIZE * rw_theme::player_rem_scale(ui.ctx());
     let intro_style = TextStyle::gui(size).line_height(size * 1.5); // css/typography.css:10-12
@@ -359,7 +359,7 @@ pub fn pixel_capture_sections(
     let intro = rw_i18n::t_args(
         "tw.home.description",
         "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-        &[("APP_NAME", "RustWarp")],
+        &[("APP_NAME", "FastWarp")],
     );
     let intro_layout = text::layout(
         ui.ctx(),
@@ -820,7 +820,7 @@ pub fn project_input(
         ui.ctx()
             .data_mut(|d| d.insert_temp(last_id_key, effective_id.clone()));
         // `componentDidUpdate`: 既定プロジェクト以外になったら `this.input.blur()`（相手は
-        // ページ遷移なので、RustWarp でもフォーカス枠と tooltip を消す）。
+        // ページ遷移なので、FastWarp でもフォーカス枠と tooltip を消す）。
         let is_default_project = effective_id
             .as_deref()
             .is_none_or(|id| id.is_empty() || id == "0");
@@ -980,7 +980,7 @@ pub fn project_input(
             d.insert_temp(focus_orig_key, text_val.clone());
         });
         // `handleKeyDown` → `this.input.blur()`（project-input.jsx:72-77）。
-        // ページ遷移しない RustWarp でも、読み込み後はフォーカス枠と tooltip を消す。
+        // ページ遷移しない FastWarp でも、読み込み後はフォーカス枠と tooltip を消す。
         if pressed_enter {
             ui.memory_mut(|m| m.surrender_focus(input_id));
         }
@@ -1167,7 +1167,7 @@ fn cloud_variable_badge(
     let body_template = rw_i18n::t_args(
         "tw.usesCloudVariables2",
         "{APP_NAME}'s cloud variables are not connected to Scratch's. Anyone can {changeTheirUsername} to anything, so beware of impersonation.",
-        &[("APP_NAME", "RustWarp"), ("changeTheirUsername", sentinel)],
+        &[("APP_NAME", "FastWarp"), ("changeTheirUsername", sentinel)],
     );
     let row2_runs: Vec<InlineRun> = if let Some((before, after)) = body_template.split_once(sentinel)
     {
@@ -2356,7 +2356,7 @@ fn paint_project_card(
 
 /// `ProjectInput.extractProjectId`（project-input.jsx:65-68）は最初の `\d+` を返す。
 ///
-/// RustWarp では Scratch / TurboWarp / RustWarp の URL も受け付けるが、任意の
+/// FastWarp では Scratch / TurboWarp / FastWarp の URL も受け付けるが、任意の
 /// `.sb3` URL（`https://example.com/w4-12345.sb3`）からは数字を拾わない
 /// （`LoadProjectUrl` に回す）。
 pub fn extract_scratch_id(input: &str) -> Option<String> {
@@ -2369,9 +2369,9 @@ pub fn extract_scratch_id(input: &str) -> Option<String> {
     if !bare.is_empty() && bare.bytes().all(|b| b.is_ascii_digit()) {
         return Some(bare.to_owned());
     }
-    // Known Scratch / TurboWarp / RustWarp project URLs only — never steal digits from arbitrary `.sb3` URLs!
+    // Known Scratch / TurboWarp / FastWarp project URLs only — never steal digits from arbitrary `.sb3` URLs!
     let lower = trimmed.to_ascii_lowercase();
-    let after_host = ["scratch.mit.edu/projects/", "turbowarp.org/", "rustwarp.1zworks.com/"]
+    let after_host = ["scratch.mit.edu/projects/", "turbowarp.org/", "fastwarp.1zworks.com/"]
         .iter()
         .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
     let digits: String = after_host
@@ -2421,16 +2421,16 @@ mod tests {
     fn document_title_matches_render_interface() {
         // render-interface.jsx:186-197
         assert_eq!(
-            document_title("Weekend", false, "RustWarp"),
-            "Weekend - RustWarp"
+            document_title("Weekend", false, "FastWarp"),
+            "Weekend - FastWarp"
         );
         assert_eq!(
-            document_title("Run Scratch projects faster", true, "RustWarp"),
-            "RustWarp - Run Scratch projects faster"
+            document_title("Run Scratch projects faster", true, "FastWarp"),
+            "FastWarp - Run Scratch projects faster"
         );
         assert_eq!(
-            document_title("", false, "RustWarp"),
-            "RustWarp - Run Scratch projects faster"
+            document_title("", false, "FastWarp"),
+            "FastWarp - Run Scratch projects faster"
         );
     }
 
@@ -2562,7 +2562,7 @@ mod tests {
             Some("60917032")
         );
         assert_eq!(
-            extract_scratch_id("https://rustwarp.1zworks.com/#60917032").as_deref(),
+            extract_scratch_id("https://fastwarp.1zworks.com/#60917032").as_deref(),
             Some("60917032")
         );
         assert_eq!(

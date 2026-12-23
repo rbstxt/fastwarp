@@ -24,10 +24,10 @@
  * Without flags the reference checkout is found at $RUSTWARP_REFERENCE,
  * `../../../reference` or the standard TurboWarp checkout. Missing npm packages
  * are fetched once with `npm pack` into `tools/.cache/` (git-ignored); the packed
- * data is committed under `data/`, so building RustWarp never needs npm.
+ * data is committed under `data/`, so building FastWarp never needs npm.
  *
  * Every extracted value goes through `applyBranding()` (see below) before it is
- * written: RustWarp is a Rust rewrite and must not present itself as TurboWarp
+ * written: FastWarp is a Rust rewrite and must not present itself as TurboWarp
  * in user-visible text. `--rebrand-only` re-applies that step to the committed
  * tables in place, so branding fixes never drag in unrelated translation drift
  * (and never need the reference checkout or npm).
@@ -193,14 +193,14 @@ function writeFile(file, bytes) {
 /**
  * Product name substitutions applied to every user-visible string.
  *
- * RustWarp reuses TurboWarp's translations and addon catalog, but its UI must
+ * FastWarp reuses TurboWarp's translations and addon catalog, but its UI must
  * not present itself as TurboWarp, so strings that name the editor become
- * RustWarp. "TurboWarp Packager" is the one exception: it is a different
+ * FastWarp. "TurboWarp Packager" is the one exception: it is a different
  * product, and its link must keep working.
  *
  * Only the editor name is substituted. Host names (`extensions.turbowarp.org`,
  * `docs.turbowarp.org`, `https://turbowarp.org/`) are lowercase and stay
- * untouched because they are real links to TurboWarp services RustWarp uses.
+ * untouched because they are real links to TurboWarp services FastWarp uses.
  * The "not affiliated with TurboWarp" disclaimers are Rust copy in the About
  * modal (`crates/rw-gui/src/modals/dialogs.rs`), not translation data.
  *
@@ -220,7 +220,7 @@ export function applyBranding(value) {
             return `\u0000${protectedSpans.length - 1}\u0000`;
         });
     }
-    out = out.replaceAll('TurboWarp', 'RustWarp');
+    out = out.replaceAll('TurboWarp', 'FastWarp');
     return out.replace(/\u0000(\d+)\u0000/g, (_, index) => protectedSpans[Number(index)]);
 }
 
@@ -318,7 +318,7 @@ function writeTableBlob(rows) {
  * Rewrites the committed `data/` tables with the current branding rules.
  *
  * Translations are regenerated from upstream packages, which move independently
- * of RustWarp's branding: a full `gen.mjs` run would also pull in every unrelated
+ * of FastWarp's branding: a full `gen.mjs` run would also pull in every unrelated
  * upstream translation change. This mode touches only strings that still name
  * TurboWarp, so a branding fix stays a small, reviewable diff.
  */
@@ -364,7 +364,7 @@ function rebrandOnly() {
         };
         writeFile(sourcesFile, `${JSON.stringify(sources, null, 2)}\n`);
     }
-    console.log(`rebrand: ${changedRows} messages in ${changedFiles} tables now say RustWarp`);
+    console.log(`rebrand: ${changedRows} messages in ${changedFiles} tables now say FastWarp`);
 }
 
 if (hasFlag('--rebrand-only')) {

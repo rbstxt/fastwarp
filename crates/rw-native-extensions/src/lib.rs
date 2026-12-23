@@ -9,7 +9,7 @@
 //! 6. [`makeymakey`] (`makeymakey`)
 //!
 //! Hardware-bridge extensions (`microbit`, `ev3`, `wedo2`, `boost`, `gdxfor`, Scratch Link)
-//! are intentionally excluded per RustWarp's unified architecture scope.
+//! are intentionally excluded per FastWarp's unified architecture scope.
 //!
 //! Ported from `reference/scratch-vm/src/extensions/scratch3_*` (GPL-3.0-only).
 

@@ -5935,7 +5935,7 @@ fn fill_polygon(painter: &Painter, polygon: &[Pos2], color: Color32) {
 
 /// Compute the screen-space rect for an inline text/number field editor matching
 /// `scratch-blocks`'s `FieldTextInput.resizeEditor_` (`field_textinput.js:495-530`)
-/// and RustWarp's `layout.rs` pill metrics.
+/// and FastWarp's `layout.rs` pill metrics.
 fn inline_pill_rect(
     base_rect: Rect,
     text_width: f32,

@@ -16,7 +16,7 @@ async function main() {
     const stylesheet = document.createElement('style');
     stylesheet.textContent = css;
     document.head.append(stylesheet);
-    document.title = 'Addon Settings - RustWarp';
+    document.title = 'Addon Settings - FastWarp';
 
     const env = probeEnvironment();
     if (!env.ok) {

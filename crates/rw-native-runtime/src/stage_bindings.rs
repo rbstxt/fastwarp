@@ -1,7 +1,7 @@
 //! V8 native host callbacks bridging `scratch-vm`'s renderer calls directly to
 //! `rw_stage_render::StageRenderer` stored in the V8 isolate slot.
 //!
-//! Licensed under GPL-3.0-only (RustWarp).
+//! Licensed under GPL-3.0-only (FastWarp).
 
 use rw_stage_render::{
     ID_NONE, NativeSvgRasterizer, PenAttributes, Rectangle, StageRenderer, TextBubbleKind,
