@@ -1,0 +1,72 @@
+# Temporary experiment: wasm-opt size levels on the current cargo opt-level s.
+name: Wasm Variants 2
+
+on:
+  push:
+    branches: [perf/startup]
+    paths: ['.github/workflows/wasm-variants2.yml']
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  variant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: s-O2
+            wasm_opt: "-O2"
+          - name: s-Os
+            wasm_opt: "-Os"
+          - name: s-Oz
+            wasm_opt: "-Oz"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm-var-${{ matrix.name }}
+          cache-workspace-crates: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - name: Build variant
+        env:
+          WASM_OPT_FLAGS: ${{ matrix.wasm_opt }}
+          VARIANT: ${{ matrix.name }}
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
+          set -x
+          CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+          CARGO_PROFILE_RELEASE_LTO=fat \
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+          RUSTFLAGS="-C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
+            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release
+          rm -rf /tmp/variant && mkdir -p /tmp/variant
+          wasm-bindgen --target web --out-dir /tmp/variant target/wasm32-unknown-unknown/release/rw_app.wasm
+          # shellcheck disable=SC2086
+          wasm-opt $WASM_OPT_FLAGS \
+            --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+            -o /tmp/variant/rw_app_bg.opt.wasm /tmp/variant/rw_app_bg.wasm
+          ls -l /tmp/variant/rw_app_bg.opt.wasm
+          node -e '
+          const fs = require("fs"), zlib = require("zlib");
+          const b = fs.readFileSync(process.argv[1]);
+          const gz = zlib.gzipSync(b, {level: 9}).length;
+          const br = zlib.brotliCompressSync(b, {params: {[zlib.constants.BROTLI_PARAM_QUALITY]: 5}}).length;
+          console.log("VARIANT_RESULT " + JSON.stringify({variant: process.argv[2], raw: b.length, gzip: gz, brotli5: br}));
+          ' /tmp/variant/rw_app_bg.opt.wasm "$VARIANT" | tee -a "$GITHUB_STEP_SUMMARY"
