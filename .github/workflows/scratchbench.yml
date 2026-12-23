@@ -1,0 +1,32 @@
+# ScratchBench's performance suite (github.com/gradylink/scratch-bench, MIT) in TurboWarp and in FastWarp's engine.
+name: ScratchBench
+on:
+  workflow_dispatch:
+  push: { branches: [bench/scratchbench] }
+permissions: { contents: read }
+concurrency: { group: "scratchbench-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - name: Build the suite
+        run: |
+          git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench 526b1a3 || git fetch -q https://github.com/gradylink/scratch-bench main
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
+          dir="$GITHUB_WORKSPACE/engine/corpus/scratchbench"; mkdir -p "$dir/assets"
+          unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - working-directory: engine
+        run: |
+          set -o pipefail
+          lscpu | grep 'Model name'
+          node tools/conform/scratchbench.mjs --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
