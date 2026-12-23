@@ -894,8 +894,9 @@ mod tests {
     use egui::{Context, vec2};
     use rw_core::{AppState, Command, Event};
     use rw_theme::Theme;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
+    #[derive(Default)]
     struct RecordingRuntime(Vec<Value>);
 
     impl Runtime for RecordingRuntime {
