@@ -592,6 +592,55 @@ section('lists', () => {
   check(rt.e.rt_list_find(zl, rt.enc(0)) === 2, 'ALLNUM +/-0 find second', `got ${rt.e.rt_list_find(zl, rt.enc(0))}`);
 });
 
+section('list comparison details', () => {
+  const rt = sharedRT;
+  // Values where TurboWarp's compiled listFind differs from plain equality.
+  const pool = [0, -0, 1, -1, 1e21, Infinity, -Infinity, NaN, true, false, '', ' ', '\t', '0', '-0', '0.0', '00', '1', '1.0', '01', ' 1 ', '1e3', '0x10', 'NaN', 'nan', 'Infinity', 'infinity', 'INFINITY', '-Infinity', '-infinity', 'true', 'TRUE', 'false', 'FALSE', 'abc', 'ABC'];
+  const l = newList(rt), model = [];
+  for (const v of pool) { rt.e.rt_list_push(l, rt.enc(v)); model.push(v); }
+  for (const item of pool) {
+    const want = oracleListFind(model, item) + 1;
+    check(rt.e.rt_list_find(l, rt.enc(item)) === want, 'list find comparison', `${JSON.stringify(item)} want ${want} got ${rt.e.rt_list_find(l, rt.enc(item))}`);
+    check(rt.e.rt_list_has(l, rt.enc(item)) === (want !== 0 ? 1 : 0), 'list has comparison', `${JSON.stringify(item)} want ${want}`);
+  }
+  // ALLNUM SIMD widths and the lanes around them.
+  for (const n of [1, 2, 3, 7, 8, 9, 15, 16, 17, 63, 64, 65, 130]) {
+    const q = newList(rt);
+    for (let i = 0; i < n; i++) rt.e.rt_list_push(q, f64bits(n - i + 0.5));
+    check((rt.u32[(q + 12) / 4] & 1) === 1, 'ALLNUM stays set', `n ${n}`);
+    for (const k of [0, 1, 2, 3, 7, 8, 9, n >> 1, n - 1]) {
+      if (k < 0 || k >= n) continue;
+      check(rt.e.rt_list_find(q, f64bits(n - k + 0.5)) === k + 1, 'ALLNUM find lanes', `n ${n} k ${k}`);
+      check(rt.e.rt_list_has(q, f64bits(n - k + 0.5)) === 1, 'ALLNUM has lanes', `n ${n} k ${k}`);
+    }
+    check(rt.e.rt_list_find(q, f64bits(-0.25)) === 0, 'ALLNUM find absent', `n ${n}`);
+    // A NaN or a string drops ALLNUM and still uses the exact rules.
+    rt.e.rt_list_push(q, rt.enc('x'));
+    check((rt.u32[(q + 12) / 4] & 1) === 0, 'ALLNUM cleared by string', `n ${n}`);
+    rt.e.rt_list_replace(q, rt.enc(n + 1), rt.enc(NaN));
+    check(rt.e.rt_list_find(q, rt.enc(NaN)) === n + 1, 'find NaN added after ALLNUM', `n ${n}`);
+    rt.e.rt_list_clear(q);
+    check(rt.u32[(q + 4) / 4] === 0 && (rt.u32[(q + 12) / 4] & 1) === 1, 'clear resets length and ALLNUM', `n ${n}`);
+    rt.e.rt_list_push(q, f64bits(n + 0.25));
+    check(rt.e.rt_list_find(q, f64bits(n + 0.25)) === 1, 'find after clear', `n ${n}`);
+  }
+  // List contents: numbers count as one-unit text when they print one unit, like compiled TurboWarp.
+  const strCases = [
+    [1, 2, 3], [0, -0, 9], [-1, 10, 100, 1.5], [true, false, '', ' ', 'a', 'b'],
+    ['a', 'b', 1, 2], ['ab', '', 'x'], [Infinity, -Infinity, NaN],
+    Array.from({length: 300}, (_, i) => i % 5 === 0 ? 'long text ' + i : i * 1e-7),
+    Array.from({length: 5000}, (_, i) => i % 2 ? 'x' : i - 2500),
+  ];
+  for (const list of strCases) {
+    const q = newList(rt);
+    for (const v of list) rt.e.rt_list_push(q, rt.enc(v));
+    const got = rt.readstr(rt.e.rt_list_string(q));
+    const want = oracleListContents(list);
+    check(got === want, 'list contents cases', `len ${list.length} got ${got.slice(0, 40)} want ${want.slice(0, 40)}`);
+    rt.e.rt_list_drop(q);
+  }
+});
+
 section('targets motion costumes', () => {
   const rt = sharedRT;
   rt.metrics([[100, 80, 50, 40], [30, 20, 15, 10], [10, 200, 5, 100]]);
