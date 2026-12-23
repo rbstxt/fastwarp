@@ -383,7 +383,7 @@ pub fn show(
                     let mut slots = [None, None, None, None];
                     for (slot, &member_idx) in slots.iter_mut().zip(members.iter().take(4)) {
                         if let Some(sp) = sprite_at(member_idx) {
-                            *slot = thumbnails::source(state, &sp.id, sp.current_costume);
+                            *slot = thumbnails::source(state, sp, sp.current_costume);
                         }
                     }
                     (None, Some(slots))
@@ -592,7 +592,7 @@ pub fn show(
                         alpha,
                     );
                 }
-                let thumbnail = thumbnails::source(state, &sprite.id, sprite.current_costume);
+                let thumbnail = thumbnails::source(state, sprite, sprite.current_costume);
                 let options = ItemOptions {
                     name: label,
                     details: None,
@@ -851,7 +851,7 @@ pub fn show(
             Some(DisplayItem::Item { real_index, .. }) => {
                 if let Some(sprite) = sprite_at(*real_index)
                     && let Some(source) =
-                        thumbnails::source(state, &sprite.id, sprite.current_costume)
+                        thumbnails::source(state, sprite, sprite.current_costume)
                 {
                     paint_drag_image(ui.ctx(), theme, drag.pos, source);
                 }

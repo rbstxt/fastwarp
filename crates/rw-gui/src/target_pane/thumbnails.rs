@@ -132,6 +132,108 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// 置換・削除で不要になったテクスチャ URI。次回の `sync_cache` で `ctx.forget_image` する。
     static STALE_URIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// 最後にキャッシュの全件照合をしたときの `(thumbnail_project_gen, thumbnail_revision)`。
+    /// どちらも変わっていないフレームは、キャッシュのキーを 1 件も照合しない。
+    static SYNCED_REVISION: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    /// `target id -> costume index -> Settled`: tiles `request_at` already confirmed need no
+    /// request, for one `(thumbnail_revision, raster bucket)`. Lets every visible/prefetched tile
+    /// on every frame return with one borrowed lookup instead of cloning its key and probing the
+    /// four state/cache maps.
+    static SETTLED: RefCell<HashMap<String, HashMap<usize, Settled>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// A tile `request_at` confirmed needs no request at `revision` (an `AppState::thumbnail_revision`)
+/// and `bucket` (the vector-raster size the current zoom wants).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Settled {
+    revision: u64,
+    bucket: u32,
+}
+
+fn settled_hit(target: &str, index: usize, revision: u64, bucket: u32) -> bool {
+    SETTLED.with(|settled| {
+        settled
+            .borrow()
+            .get(target)
+            .and_then(|costumes| costumes.get(&index))
+            .is_some_and(|entry| entry.revision == revision && entry.bucket == bucket)
+    })
+}
+
+fn mark_settled(target: &str, index: usize, revision: u64, bucket: u32) {
+    SETTLED.with(|settled| {
+        let mut settled = settled.borrow_mut();
+        if let Some(costumes) = settled.get_mut(target) {
+            costumes.insert(index, Settled { revision, bucket });
+        } else {
+            settled.insert(
+                target.to_owned(),
+                HashMap::from([(index, Settled { revision, bucket })]),
+            );
+        }
+    });
+}
+
+/// テスト用: `sync_cache` の全件照合で照合したキャッシュ項目数。
+#[cfg(test)]
+thread_local! {
+    static SYNC_VISITS: Cell<u64> = const { Cell::new(0) };
+    static SATISFIED_WRITES: Cell<u64> = const { Cell::new(0) };
+    static SETTLED_HITS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// テスト用: `request_at` が `SETTLED` の近道で戻った回数を返し、0 に戻す。
+#[cfg(test)]
+pub(crate) fn take_settled_hits() -> u64 {
+    SETTLED_HITS.with(|hits| hits.replace(0))
+}
+
+#[cfg(test)]
+fn count_sync_visit() {
+    SYNC_VISITS.with(|visits| visits.set(visits.get() + 1));
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn count_sync_visit() {}
+
+/// テスト用: これまでに `sync_cache` が照合したキャッシュ項目数を返し、0 に戻す。
+#[cfg(test)]
+pub(crate) fn take_sync_visits() -> u64 {
+    SYNC_VISITS.with(|visits| visits.replace(0))
+}
+
+/// テスト用: `source` が `SATISFIED` を書き換えた回数を返し、0 に戻す。
+#[cfg(test)]
+pub(crate) fn take_satisfied_writes() -> u64 {
+    SATISFIED_WRITES.with(|writes| writes.replace(0))
+}
+
+/// テスト用: `LAST_TARGET_SOURCE` に残っているターゲット ID。
+#[cfg(test)]
+pub(crate) fn last_target_source_keys_for_test() -> Vec<String> {
+    LAST_TARGET_SOURCE.with(|last| last.borrow().keys().cloned().collect())
+}
+
+/// テスト用: スレッドローカルのサムネイルキャッシュを空にする。
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    PROJECT_GEN.with(|generation| generation.set(0));
+    LAST_RUNNING_REQUEST.with(|t| t.set(-1.0));
+    RUNNING_ALLOW_PASS.with(|p| p.set(u64::MAX));
+    REQUESTED.with(|requests| requests.borrow_mut().clear());
+    SOURCES.with(|sources| sources.borrow_mut().clear());
+    SATISFIED.with(|satisfied| satisfied.borrow_mut().clear());
+    INFLIGHT_SIZE.with(|inflight| inflight.borrow_mut().clear());
+    REQUESTED_BUCKET.with(|bucket| bucket.borrow_mut().clear());
+    LAST_TARGET_SOURCE.with(|last| last.borrow_mut().clear());
+    STALE_URIS.with(|stale| stale.borrow_mut().clear());
+    SYNCED_REVISION.with(|synced| synced.set(None));
+    SETTLED.with(|settled| settled.borrow_mut().clear());
+    SYNC_VISITS.with(|visits| visits.set(0));
+    SATISFIED_WRITES.with(|writes| writes.set(0));
+    SETTLED_HITS.with(|hits| hits.set(0));
 }
 
 /// The part of a costume-thumbnail URI that identifies the *costume*, not one raster of it:
@@ -168,6 +270,12 @@ fn uri_still_referenced(uri: &str) -> bool {
 
 /// プロジェクト切替・コスチューム編集／削除で不要になったサムネイルの
 /// リクエスト状態と GPU テクスチャを解放する。毎フレーム先頭で呼ぶ。
+///
+/// The full reconciliation walks every cached key, which is O(targets + cached thumbnails) and
+/// would otherwise run on every frame of a large project (a 1,036-costume sprite leaves ~1,000
+/// entries in each of the six caches once scrolled through). `AppState::thumbnail_revision` only
+/// advances when `targets` or the thumbnail table actually changes, so on an unchanged frame this
+/// is an O(1) check plus flushing any URIs `source` retired since the last pass.
 pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
     let _perf = crate::scroll_span("thumbnail-sync");
     let project_changed = PROJECT_GEN.with(|generation| {
@@ -179,12 +287,16 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         }
     });
     if project_changed {
+        SYNCED_REVISION.with(|synced| {
+            synced.set(Some((state.thumbnail_project_gen, state.thumbnail_revision)))
+        });
         LAST_RUNNING_REQUEST.with(|t| t.set(-1.0));
         RUNNING_ALLOW_PASS.with(|p| p.set(u64::MAX));
         REQUESTED.with(|requests| requests.borrow_mut().clear());
         SATISFIED.with(|satisfied| satisfied.borrow_mut().clear());
         INFLIGHT_SIZE.with(|inflight| inflight.borrow_mut().clear());
         REQUESTED_BUCKET.with(|bucket| bucket.borrow_mut().clear());
+        SETTLED.with(|settled| settled.borrow_mut().clear());
         SOURCES.with(|sources| {
             for cached in sources.borrow_mut().drain().map(|(_, v)| v) {
                 ctx.forget_image(&cached.uri);
@@ -203,6 +315,13 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         return;
     }
 
+    let revision = (state.thumbnail_project_gen, state.thumbnail_revision);
+    if SYNCED_REVISION.with(|synced| synced.get()) == Some(revision) {
+        forget_retired(ctx);
+        return;
+    }
+    SYNCED_REVISION.with(|synced| synced.set(Some(revision)));
+
     let targets_by_id: std::collections::HashMap<&str, &rw_core::Target> =
         state.targets.iter().map(|t| (t.id.as_str(), t)).collect();
 
@@ -210,6 +329,7 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         let mut requests = requests.borrow_mut();
         if !requests.is_empty() {
             requests.retain(|(target_id, index), state| {
+                count_sync_visit();
                 targets_by_id
                     .get(target_id.as_str())
                     .and_then(|t| t.costumes.get(*index))
@@ -218,6 +338,7 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         }
     });
     let still_exists = |key: &(String, usize)| {
+        count_sync_visit();
         targets_by_id
             .get(key.0.as_str())
             .is_some_and(|t| key.1 < t.costumes.len())
@@ -225,12 +346,26 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
     SATISFIED.with(|satisfied| satisfied.borrow_mut().retain(|key, _| still_exists(key)));
     INFLIGHT_SIZE.with(|inflight| inflight.borrow_mut().retain(|key, _| still_exists(key)));
     REQUESTED_BUCKET.with(|bucket| bucket.borrow_mut().retain(|key, _| still_exists(key)));
+    SETTLED.with(|settled| {
+        settled.borrow_mut().retain(|target_id, costumes| {
+            count_sync_visit();
+            let Some(target) = targets_by_id.get(target_id.as_str()) else {
+                return false;
+            };
+            costumes.retain(|index, _| {
+                count_sync_visit();
+                *index < target.costumes.len()
+            });
+            !costumes.is_empty()
+        });
+    });
 
     let mut candidates = Vec::new();
     LAST_TARGET_SOURCE.with(|last| {
         let mut last = last.borrow_mut();
         if !last.is_empty() {
             last.retain(|target_id, (uri, _)| {
+                count_sync_visit();
                 if targets_by_id.contains_key(target_id.as_str()) {
                     true
                 } else {
@@ -244,6 +379,7 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         let mut sources = sources.borrow_mut();
         if !sources.is_empty() {
             sources.retain(|key, cached| {
+                count_sync_visit();
                 if state.costume_thumbnails.contains_key(key) {
                     true
                 } else {
@@ -263,20 +399,32 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
     }
 }
 
+/// Forget the URIs `source` retired since the last pass without walking the long-lived caches.
+fn forget_retired(ctx: &egui::Context) {
+    let retired: Vec<String> = STALE_URIS.with(|stale| stale.borrow_mut().drain(..).collect());
+    for uri in retired {
+        if !uri_still_referenced(&uri) {
+            ctx.forget_image(&uri);
+        }
+    }
+}
+
 /// サムネイルのテクスチャ。まだ届いていなければ `None`
 /// （カレントコスチュームの切替直後・再生中は最後に有効だったサムネイルを保持して灰色チラつきを防ぐ）。
-pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSource<'static>> {
-    let key = (target.to_owned(), index);
-    let owner = state.targets.iter().find(|t| t.id == target);
-    let is_current_costume =
-        owner.is_some_and(|t| t.current_costume == index && !t.costumes.is_empty());
+///
+/// `target` is the costume's owner itself: every caller already holds the `Target` it is painting,
+/// so looking up the tile must not walk `state.targets` (a 300-sprite project paid 300 id
+/// comparisons per visible tile per frame when this took an id).
+pub fn source(state: &AppState, target: &Target, index: usize) -> Option<ImageSource<'static>> {
+    let key = (target.id.clone(), index);
+    let is_current_costume = target.current_costume == index && !target.costumes.is_empty();
 
     // `Some(None)` is a failure reply: nothing to paint, and (importantly) the tile must not
     // keep asking. `None` is "not arrived yet".
     let Some(thumbnail) = state.costume_thumbnails.get(&key) else {
         if is_current_costume {
             return LAST_TARGET_SOURCE
-                .with(|last| last.borrow().get(target).map(|(_, src)| src.clone()));
+                .with(|last| last.borrow().get(&target.id).map(|(_, src)| src.clone()));
         }
         return None;
     };
@@ -294,7 +442,7 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
     let Some(image) = thumbnail.image.as_deref() else {
         if is_current_costume {
             return LAST_TARGET_SOURCE
-                .with(|last| last.borrow().get(target).map(|(_, src)| src.clone()));
+                .with(|last| last.borrow().get(&target.id).map(|(_, src)| src.clone()));
         }
         return None;
     };
@@ -302,17 +450,26 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
     // actually on screen so `request_at` only asks again once the device pixel ratio outgrows it.
     let raster = image.longest_side().min(THUMBNAIL_MAX_PX);
     SATISFIED.with(|satisfied| {
-        satisfied
-            .borrow_mut()
-            .insert(key.clone(), (generation, raster));
+        let mut satisfied = satisfied.borrow_mut();
+        let unchanged = satisfied
+            .get(&key)
+            .is_some_and(|(gen_at, raster_at)| *gen_at == generation && *raster_at == raster);
+        // The value only changes when a new raster arrives; rewriting the same entry every frame
+        // (and cloning its key to do so) is pure hash-map churn.
+        if !unchanged {
+            #[cfg(test)]
+            SATISFIED_WRITES.with(|writes| writes.set(writes.get() + 1));
+            satisfied.insert(key.clone(), (generation, raster));
+        }
     });
     // Only clear the in-flight marker once a raster at least as large as the request arrives;
     // an older, smaller payload that is still on screen must not look like the reply.
     INFLIGHT_SIZE.with(|inflight| {
         let mut inflight = inflight.borrow_mut();
-        if inflight
-            .get(&key)
-            .is_none_or(|(gen_at, wanted)| *gen_at != generation || raster >= *wanted)
+        if !inflight.is_empty()
+            && inflight
+                .get(&key)
+                .is_some_and(|(gen_at, wanted)| *gen_at != generation || raster >= *wanted)
         {
             inflight.remove(&key);
         }
@@ -327,8 +484,9 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
         {
             return (cached.uri.clone(), cached.source.clone());
         }
-        let asset_id = owner
-            .and_then(|t| t.costumes.get(index))
+        let asset_id = target
+            .costumes
+            .get(index)
             .map_or("", |costume| costume.asset_id.as_str());
         // `w`/`h` in the URI let the loader size the texture without a header inside the payload.
         // The generation is unique per arrived raster, so it doubles as the cache-busting hash and
@@ -359,8 +517,9 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
     if is_current_costume {
         LAST_TARGET_SOURCE.with(|last| {
             let mut last = last.borrow_mut();
-            let same = last.get(target).is_some_and(|(old_uri, _)| *old_uri == uri);
-            if !same && let Some((old_uri, _)) = last.insert(target.to_owned(), (uri, src.clone()))
+            let same = last.get(&target.id).is_some_and(|(old_uri, _)| *old_uri == uri);
+            if !same
+                && let Some((old_uri, _)) = last.insert(target.id.clone(), (uri, src.clone()))
             {
                 STALE_URIS.with(|stale| stale.borrow_mut().push(old_uri));
             }
@@ -428,13 +587,21 @@ pub fn request_at(
     if index >= target.costumes.len() {
         return;
     }
+    let wanted = thumbnail_bucket(ctx);
+    let revision = state.thumbnail_revision;
+    // Fast path: the previous evaluation confirmed there is nothing to ask for, and neither the
+    // thumbnail table/targets (revision) nor the zoom's raster size (bucket) has changed since.
+    if settled_hit(&target.id, index, revision, wanted) {
+        #[cfg(test)]
+        SETTLED_HITS.with(|hits| hits.set(hits.get() + 1));
+        return;
+    }
     let key = (target.id.clone(), index);
     let asset_id = target.costumes[index].asset_id.as_str();
     let is_vector = target.costumes[index]
         .data_format
         .eq_ignore_ascii_case("svg");
     let generation = state.costume_thumbnail_gen.get(&key).copied().unwrap_or(0);
-    let wanted = thumbnail_bucket(ctx);
 
     // Only a reply for the *current* asset counts; anything else is "not arrived yet".
     let current = state
@@ -451,6 +618,7 @@ pub fn request_at(
             INFLIGHT_SIZE.with(|inflight| {
                 inflight.borrow_mut().remove(&key);
             });
+            mark_settled(&target.id, index, revision, wanted);
             return;
         }
         Some(_) if !is_vector => {
@@ -464,6 +632,7 @@ pub fn request_at(
             INFLIGHT_SIZE.with(|inflight| {
                 inflight.borrow_mut().remove(&key);
             });
+            mark_settled(&target.id, index, revision, wanted);
             return;
         }
         Some(_) => {
@@ -481,6 +650,7 @@ pub fn request_at(
                 REQUESTED_BUCKET.with(|bucket| {
                     bucket.borrow_mut().remove(&key);
                 });
+                mark_settled(&target.id, index, revision, wanted);
                 return;
             }
             // A newer request at this bucket already came back with a payload that is still too
@@ -492,6 +662,7 @@ pub fn request_at(
                     .is_some_and(|(gen_at, asked)| *asked == wanted && *gen_at != generation)
             });
             if gave_up {
+                mark_settled(&target.id, index, revision, wanted);
                 return;
             }
         }
@@ -590,6 +761,39 @@ pub fn request_visible(ctx: &egui::Context, state: &AppState, rt: &mut dyn Runti
     }
 }
 
+/// What the library loader does when the raster key it wants is not in the texture cache yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MissAction {
+    /// Queue a decode for the wanted key.
+    Enqueue,
+    /// A texture for the same image (an earlier sub-pixel phase, or an earlier generation) is
+    /// already available. Keep painting it and wait for the scroll to settle before rasterizing
+    /// the wanted phase.
+    Defer,
+    /// A decode for the same image is already queued under another key. Do not queue a second one.
+    WaitForQueued,
+}
+
+/// Decide what to do on a cache miss for a library tile.
+///
+/// Library tiles are keyed by their sub-pixel device-pixel phase (`load`'s key), so while the grid
+/// scrolls every tile asks for a new key on every frame. Without this policy each intermediate
+/// phase is rasterized (SVG parse + render, or bitmap decode) and uploaded even though
+/// `ready_by_uri` keeps painting the previous texture the whole time and the next scroll frame
+/// supersedes it before it is ever shown. At rest (`scrolling == false`) the wanted key is always
+/// queued, so the settled raster is unchanged.
+pub(crate) fn miss_action(scrolling: bool, has_stale: bool, queued_same_uri: bool) -> MissAction {
+    if !scrolling {
+        MissAction::Enqueue
+    } else if has_stale {
+        MissAction::Defer
+    } else if queued_same_uri {
+        MissAction::WaitForQueued
+    } else {
+        MissAction::Enqueue
+    }
+}
+
 /// Load at the same size and with the same filtering as the regular egui image.
 ///
 /// `rect` is the CSS-pixel box the image is painted into. SVGs are rasterized once, at exactly
@@ -600,12 +804,29 @@ pub(crate) fn load(
     source: ImageSource<'_>,
     rect: egui::Rect,
 ) -> egui::load::TextureLoadResult {
+    load_with_scroll(ctx, source, rect, false)
+}
+
+/// [`load`] for the library grid, whose tiles are keyed by their sub-pixel scroll phase.
+///
+/// `scrolling` is true on a frame where the grid's viewport moved since the previous pass; while
+/// it is set, tiles that already have a texture keep it instead of rasterizing every intermediate
+/// phase (see [`miss_action`]). Costume thumbnails in the sprite and asset lists never pass
+/// `true`: their scroll offsets are rounded to whole pixels, so their keys do not change while
+/// scrolling.
+pub(crate) fn load_with_scroll(
+    ctx: &egui::Context,
+    source: ImageSource<'_>,
+    rect: egui::Rect,
+    scrolling: bool,
+) -> egui::load::TextureLoadResult {
     #[cfg(target_arch = "wasm32")]
     {
-        return deferred::load(ctx, source, rect, None);
+        return deferred::load(ctx, source, rect, None, scrolling);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let _ = scrolling;
         // Look the URI up before touching the payload: the cache hit must not pay for copying or
         // even validating a multi-megabyte raster every frame.
         if let Some(uri) = source.uri()
@@ -755,19 +976,23 @@ pub(crate) fn library_image_rect(
 }
 
 /// Rasterize a library tile in the same box it will occupy when painted.
+///
+/// `scrolling` is forwarded to [`load_with_scroll`]: while the grid is still moving, a tile that
+/// already has a texture keeps it instead of rasterizing every intermediate scroll phase.
 pub(crate) fn load_boxed(
     ctx: &egui::Context,
     source: ImageSource<'_>,
     rect: egui::Rect,
     baseline: f32,
+    scrolling: bool,
 ) -> egui::load::TextureLoadResult {
     #[cfg(target_arch = "wasm32")]
     {
-        deferred::load(ctx, source, rect, Some(baseline))
+        deferred::load(ctx, source, rect, Some(baseline), scrolling)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = baseline;
+        let _ = (baseline, scrolling);
         egui::Image::new(source).load_for_size(ctx, rect.size())
     }
 }
@@ -1121,6 +1346,7 @@ mod deferred {
         source: ImageSource<'_>,
         box_rect: egui::Rect,
         baseline: Option<f32>,
+        scrolling: bool,
     ) -> TextureLoadResult {
         let (uri, bytes) = match source {
             ImageSource::Texture(texture) => return Ok(TexturePoll::Ready { texture }),
@@ -1218,6 +1444,41 @@ mod deferred {
                         }
                         return Ok(TexturePoll::Ready { texture });
                     }
+                }
+            }
+            let queued_same_uri = cache.jobs.iter().any(|job| job.uri.as_str() == &*uri);
+            match super::miss_action(scrolling, stale.is_some(), queued_same_uri) {
+                super::MissAction::Enqueue => {}
+                super::MissAction::WaitForQueued => {
+                    return Ok(stale.map_or(
+                        TexturePoll::Pending { size: None },
+                        |texture| TexturePoll::Ready { texture },
+                    ));
+                }
+                super::MissAction::Defer => {
+                    // Drop queued decodes for older phases of this same image: the tile keeps
+                    // painting its previous texture meanwhile and queues the current phase once
+                    // the grid stops moving.
+                    let mut dropped = Vec::new();
+                    cache.jobs.retain(|job| {
+                        if job.uri.as_str() == &*uri {
+                            dropped.push(job.key);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for old in dropped {
+                        cache.entries.remove(&old);
+                        cache.inflight.remove(&old);
+                    }
+                    // Make sure another pass runs after the scroll settles even if the last
+                    // scroll frame did not schedule one itself.
+                    ctx.request_repaint_after(std::time::Duration::from_millis(32));
+                    return Ok(stale.map_or(
+                        TexturePoll::Pending { size: None },
+                        |texture| TexturePoll::Ready { texture },
+                    ));
                 }
             }
             // Remote loaders repaint when the fetch finishes. Check for bytes before enqueuing
@@ -2005,5 +2266,356 @@ mod raster_size_tests {
         );
         // A pathological ppp is clamped.
         assert_eq!(thumbnail_raster_size(10_000.0), THUMBNAIL_MAX_PX);
+    }
+}
+
+#[cfg(test)]
+mod perf_regression {
+    use std::sync::Arc;
+
+    use rw_bridge::Runtime;
+    use rw_core::{AppState, Costume, CostumeThumbnail, Event, Target, ThumbnailImage};
+
+    use super::{
+        SOURCES, MissAction, last_target_source_keys_for_test, miss_action, request_at,
+        reset_for_test, source, sync_cache, take_satisfied_writes, take_settled_hits,
+        take_sync_visits,
+    };
+
+    #[derive(Default)]
+    struct CountingRuntime {
+        requests: Vec<(String, usize, Option<u32>)>,
+    }
+
+    impl Runtime for CountingRuntime {
+        fn send(&mut self, cmd: rw_core::Command) {
+            if let rw_core::Command::GetCostumeThumbnail {
+                target,
+                index,
+                size,
+            } = cmd
+            {
+                self.requests.push((target, index, size));
+            }
+        }
+
+        fn poll(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
+    }
+
+    fn costume(asset_id: &str) -> Costume {
+        Costume {
+            name: format!("costume-{asset_id}"),
+            asset_id: asset_id.to_owned(),
+            data_format: "svg".to_owned(),
+            ..Costume::default()
+        }
+    }
+
+    fn sprite(id: &str, costumes: Vec<Costume>) -> Target {
+        Target {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            costumes,
+            ..Target::default()
+        }
+    }
+
+    fn raster(side: u32) -> ThumbnailImage {
+        ThumbnailImage {
+            width: side,
+            height: side,
+            rgba: Arc::from(vec![255u8; (side * side * 4) as usize]),
+        }
+    }
+
+    /// A sprite's tile is painted from the `Target` the caller already holds; the thumbnail cache
+    /// must not search the project's target list (300 sprites × every visible tile × every frame).
+    #[test]
+    fn thumbnail_source_reads_its_target_without_searching_the_project() {
+        reset_for_test();
+        let ctx = egui::Context::default();
+        let target = sprite("sprite-a", vec![costume("asset-a")]);
+        let mut state = AppState {
+            thumbnail_project_gen: 101,
+            ..AppState::default()
+        };
+        // 300 unrelated sprites: a lookup by id would have had to walk all of them.
+        state.targets = (0..300)
+            .map(|i| sprite(&format!("other-{i}"), vec![costume("other")]))
+            .collect();
+        state.costume_thumbnails.insert(
+            ("sprite-a".to_owned(), 0),
+            CostumeThumbnail {
+                asset_id: "asset-a".to_owned(),
+                image: Some(Arc::new(raster(4))),
+            },
+        );
+        state.costume_thumbnail_gen.insert(("sprite-a".to_owned(), 0), 7);
+        sync_cache(&ctx, &state);
+        let _ = take_sync_visits();
+        let _ = take_satisfied_writes();
+
+        // `target` is deliberately not in `state.targets`: the old id lookup returned `None`
+        // here, and a tile always paid the full scan when it was present.
+        let first = source(&state, &target, 0).expect("thumbnail for the given target");
+        let first_uri = first.uri().expect("bytes URI").to_owned();
+        assert_eq!(take_satisfied_writes(), 1);
+        for _ in 0..20 {
+            let again = source(&state, &target, 0).expect("cached thumbnail");
+            assert_eq!(again.uri(), Some(first_uri.as_str()));
+        }
+        assert_eq!(
+            take_satisfied_writes(),
+            0,
+            "an unchanged reply must not rewrite SATISFIED every frame"
+        );
+
+        // A new raster generation updates the URI and writes the cache once.
+        state.costume_thumbnail_gen.insert(("sprite-a".to_owned(), 0), 8);
+        let updated = source(&state, &target, 0).expect("updated thumbnail");
+        assert_ne!(updated.uri(), Some(first_uri.as_str()));
+        assert_eq!(take_satisfied_writes(), 1);
+    }
+
+    /// After a 1,036-costume sprite has been scrolled through, the six thumbnail caches hold
+    /// ~1,000 entries each. On frames where `TargetsUpdate` / `CostumeThumbnail` did not change
+    /// anything (`thumbnail_revision` unchanged), `sync_cache` must not walk or hash any of them.
+    #[test]
+    fn thumbnail_sync_skips_every_cache_walk_on_unchanged_frames() {
+        reset_for_test();
+        let ctx = egui::Context::default();
+        let mut state = AppState {
+            thumbnail_project_gen: 202,
+            ..AppState::default()
+        };
+        state.targets = (0..300)
+            .map(|i| sprite(&format!("sprite-{i}"), vec![costume("asset-a"), costume("asset-b")]))
+            .collect();
+        let mut generation = 1000u64;
+        for target in &state.targets {
+            for index in 0..2 {
+                generation += 1;
+                let asset = if index == 0 { "asset-a" } else { "asset-b" };
+                let key = (target.id.clone(), index);
+                state.costume_thumbnails.insert(
+                    key.clone(),
+                    CostumeThumbnail {
+                        asset_id: asset.to_owned(),
+                        image: Some(Arc::new(raster(4))),
+                    },
+                );
+                state.costume_thumbnail_gen.insert(key, generation);
+            }
+        }
+        state.next_thumbnail_gen = generation;
+        sync_cache(&ctx, &state);
+        for target in &state.targets {
+            for index in 0..2 {
+                assert!(source(&state, target, index).is_some());
+            }
+        }
+        let cached_sources = SOURCES.with(|sources| sources.borrow().len());
+        assert_eq!(cached_sources, 600);
+        let _ = take_sync_visits();
+        let _ = take_satisfied_writes();
+
+        for _ in 0..10 {
+            sync_cache(&ctx, &state);
+            for target in &state.targets {
+                assert!(source(&state, target, target.current_costume).is_some());
+            }
+        }
+        assert_eq!(
+            take_sync_visits(),
+            0,
+            "unchanged frames must not visit cached thumbnail keys"
+        );
+        assert_eq!(take_satisfied_writes(), 0);
+
+        // A thumbnail reply advances the revision, so the next frame reconciles once.
+        state.apply(&Event::CostumeThumbnail {
+            target: "sprite-0".to_owned(),
+            index: 0,
+            asset_id: "asset-a".to_owned(),
+            image: Some(Arc::new(raster(8))),
+        });
+        assert!(state.thumbnail_revision > 0, "a thumbnail reply must bump the revision");
+        sync_cache(&ctx, &state);
+        assert!(
+            take_sync_visits() > 0,
+            "a changed frame must reconcile the caches"
+        );
+        sync_cache(&ctx, &state);
+        assert_eq!(
+            take_sync_visits(),
+            0,
+            "the following unchanged frame reconciles nothing"
+        );
+
+        // Removing a sprite bumps the revision too: its entries are pruned from every cache.
+        let mut remaining = state.targets.clone();
+        remaining.retain(|target| target.id != "sprite-0");
+        let editing = state.editing_target.clone();
+        state.apply(&Event::TargetsUpdate {
+            targets: remaining,
+            editing_target: editing,
+        });
+        sync_cache(&ctx, &state);
+        assert!(take_sync_visits() > 0);
+        SOURCES.with(|sources| {
+            assert!(
+                sources.borrow().keys().all(|(id, _)| id != "sprite-0"),
+                "SOURCES kept entries for a removed sprite"
+            );
+        });
+        assert!(
+            last_target_source_keys_for_test().iter().all(|id| id != "sprite-0"),
+            "LAST_TARGET_SOURCE kept an entry for a removed sprite"
+        );
+
+        // Project load clears everything and forgets the textures.
+        state.apply(&Event::ProjectLoaded);
+        sync_cache(&ctx, &state);
+        assert!(SOURCES.with(|sources| sources.borrow().is_empty()));
+        assert_eq!(take_sync_visits(), 0, "project change returns before reconciling");
+    }
+
+    /// During a trackpad/wheel scroll the grid's sub-pixel phase changes every frame. A tile that
+    /// already has a texture painted on screen must not be re-rasterized for each intermediate
+    /// phase; once the grid stops, the settled phase is rasterized exactly once.
+    #[test]
+    fn thumbnail_scroll_policy_rasters_each_tile_once_per_scroll_instead_of_once_per_frame() {
+        const TILES: usize = 28;
+        const MOVING_FRAMES: u32 = 42;
+        const ALREADY_PAINTED: usize = 14;
+
+        // Model of the texture cache: which phase each tile has ready and queued.
+        let mut ready: Vec<Option<u32>> = (0..TILES)
+            .map(|tile| (tile < ALREADY_PAINTED).then_some(0))
+            .collect();
+        let mut queued: Vec<Option<u32>> = vec![None; TILES];
+        let mut decodes = 0usize;
+
+        for frame in 1..=MOVING_FRAMES {
+            let wanted = frame;
+            for tile in 0..TILES {
+                let has_stale = ready[tile].is_some_and(|phase| phase != wanted);
+                let queued_same_uri = queued[tile].is_some_and(|phase| phase != wanted);
+                match miss_action(true, has_stale, queued_same_uri) {
+                    MissAction::Enqueue => {
+                        decodes += 1;
+                        queued[tile] = Some(wanted);
+                    }
+                    MissAction::WaitForQueued => {}
+                    MissAction::Defer => {
+                        assert!(has_stale, "Defer must only be chosen when a texture is painted");
+                        queued[tile] = None;
+                    }
+                }
+            }
+            // The decoder finishes within the frame so a superseded job cannot hide the next one.
+            for tile in 0..TILES {
+                if queued[tile].is_some() {
+                    ready[tile] = queued[tile];
+                    queued[tile] = None;
+                }
+            }
+        }
+        assert_eq!(
+            decodes,
+            TILES - ALREADY_PAINTED,
+            "tiles already on screen must keep their texture while the grid moves; only \
+             never-loaded tiles decode, and each of them only once"
+        );
+
+        // First settled frame: every tile rasterizes the final phase once.
+        let mut settled_decodes = 0usize;
+        let wanted = MOVING_FRAMES + 1;
+        for tile in 0..TILES {
+            let has_stale = ready[tile].is_some_and(|phase| phase != wanted);
+            let queued_same_uri = queued[tile].is_some_and(|phase| phase != wanted);
+            if miss_action(false, has_stale, queued_same_uri) == MissAction::Enqueue {
+                settled_decodes += 1;
+            }
+        }
+        assert_eq!(settled_decodes, TILES);
+        let old_decodes = MOVING_FRAMES as usize * TILES + TILES;
+        assert!(
+            decodes + settled_decodes < old_decodes / 10,
+            "scroll rasterizations: {} vs {old_decodes} before",
+            decodes + settled_decodes
+        );
+
+        // At rest the wanted phase is always enqueued: pixel parity after settling is unchanged.
+        assert_eq!(miss_action(false, true, false), MissAction::Enqueue);
+        assert_eq!(miss_action(true, true, false), MissAction::Defer);
+        assert_eq!(miss_action(true, true, true), MissAction::Defer);
+        assert_eq!(miss_action(true, false, true), MissAction::WaitForQueued);
+        assert_eq!(miss_action(true, false, false), MissAction::Enqueue);
+    }
+
+    /// Every visible and prefetched tile asks `request_at` on every frame. Once a tile's reply is
+    /// known to satisfy the current zoom, later frames with nothing changed must return through
+    /// the settled fast path instead of cloning the key and probing the state and request maps.
+    #[test]
+    fn settled_tiles_skip_the_per_frame_request_lookups_until_something_changes() {
+        reset_for_test();
+        let ctx = egui::Context::default();
+        let target = sprite("sprite-a", vec![costume("asset-a")]);
+        let mut state = AppState {
+            thumbnail_project_gen: 303,
+            ..AppState::default()
+        };
+        state.targets = vec![target.clone()];
+        state.next_thumbnail_gen = 5000;
+        let mut rt = CountingRuntime::default();
+
+        // First frame: nothing has arrived, so one request is sent.
+        request_at(&ctx, 1.0, &state, &mut rt, &target, 0);
+        assert_eq!(rt.requests.len(), 1);
+        assert_eq!(rt.requests[0].2, Some(96));
+
+        // The reply arrives (revision advances) and is painted once so SATISFIED knows its raster.
+        state.apply(&Event::CostumeThumbnail {
+            target: "sprite-a".to_owned(),
+            index: 0,
+            asset_id: "asset-a".to_owned(),
+            image: Some(Arc::new(raster(96))),
+        });
+        assert!(source(&state, &target, 0).is_some());
+        let _ = take_settled_hits();
+        // This frame confirms the reply satisfies the 96px bucket and marks the tile settled.
+        request_at(&ctx, 1.1, &state, &mut rt, &target, 0);
+        assert_eq!(rt.requests.len(), 1, "a satisfied tile must not request again");
+        assert_eq!(take_settled_hits(), 0);
+
+        // Following frames with nothing changed take the settled fast path.
+        for frame in 0..20 {
+            request_at(&ctx, 1.2 + frame as f64 * 0.1, &state, &mut rt, &target, 0);
+        }
+        assert_eq!(rt.requests.len(), 1);
+        assert_eq!(
+            take_settled_hits(),
+            20,
+            "settled tiles must not re-probe the cache maps every frame"
+        );
+
+        // Zooming in needs a larger raster bucket, so the settled entry no longer applies.
+        // `set_pixels_per_point` takes effect at the next pass.
+        ctx.set_pixels_per_point(8.0);
+        ctx.run_ui(egui::RawInput::default(), |_ui| {})
+            .drop_without_applying_deltas();
+        assert_eq!(ctx.pixels_per_point(), 8.0);
+        request_at(&ctx, 5.0, &state, &mut rt, &target, 0);
+        assert_eq!(
+            rt.requests.len(),
+            2,
+            "a larger zoom bucket must request a sharper raster"
+        );
+        assert_eq!(rt.requests[1].2, Some(256));
     }
 }
