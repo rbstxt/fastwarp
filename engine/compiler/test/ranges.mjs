@@ -103,7 +103,7 @@ export async function checkRanges(bw, tw) {
   for (const args of [
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
-    ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1], ['ordermod', 4, 21],
+    ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1], ['ordermod', 4, 21, 3, 7],
     ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2], ['evenmod', 20, 0, 0.5],
     ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
