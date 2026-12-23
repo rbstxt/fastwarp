@@ -521,6 +521,9 @@ async function loadServiceWorkerHarness(fetchImpl) {
                     headers: Object.fromEntries(response.headers),
                 });
             },
+            async delete(key) {
+                return store.delete(keyOf(key));
+            },
         };
     };
     const context = {
@@ -570,7 +573,33 @@ function staticStore(harness) {
     return harness.stores.get(name) || new Map();
 }
 
-test('service worker does not cache an SPA shell returned for a hashed asset', async () => {
+test('service worker recovers an SPA shell returned for a hashed asset', async () => {
+    const fetched = [];
+    const harness = await loadServiceWorkerHarness(async input => {
+        const url = new URL(typeof input === 'string' ? input : input.url);
+        fetched.push(`${url.pathname}${url.search}`);
+        if (url.pathname.startsWith('/fastwarp-asset-retry/')) {
+            return new Response('console.log("replacement bundle");', {
+                status: 200,
+                headers: {'Content-Type': 'text/javascript'},
+            });
+        }
+        return new Response(
+            '<!doctype html><html><body>shell</body></html>',
+            {status: 200, headers: {'Content-Type': 'text/html'}},
+        );
+    });
+    const response = await requestThroughServiceWorker(
+        harness,
+        'https://fastwarp.test/main.abcdef1234567890.js',
+    );
+    assert.equal(await response.text(), 'console.log("replacement bundle");');
+    assert.equal(fetched[0], '/main.abcdef1234567890.js');
+    assert.match(fetched[1], /^\/fastwarp-asset-retry\/.+\/main\.abcdef1234567890\.js$/);
+    assert.equal(staticStore(harness).size, 1, 'the validated replacement repairs the static cache');
+});
+
+test('service worker does not cache an SPA shell when the retry cannot recover it', async () => {
     const harness = await loadServiceWorkerHarness(async () => new Response(
         '<!doctype html><html><body>shell</body></html>',
         {status: 200, headers: {'Content-Type': 'text/html'}},
@@ -581,6 +610,41 @@ test('service worker does not cache an SPA shell returned for a hashed asset', a
     );
     assert.match(await response.text(), /doctype html/);
     assert.equal(staticStore(harness).size, 0, 'the fallback document must not poison the static cache');
+});
+
+test('service worker replaces a poisoned cached shell instead of serving it', async () => {
+    let originalRequests = 0;
+    const harness = await loadServiceWorkerHarness(async input => {
+        const url = new URL(typeof input === 'string' ? input : input.url);
+        if (url.pathname.startsWith('/fastwarp-asset-retry/')) {
+            return new Response('console.log("replacement bundle");', {
+                status: 200,
+                headers: {'Content-Type': 'text/javascript'},
+            });
+        }
+        originalRequests++;
+        if (originalRequests > 1) {
+            return new Response('<!doctype html><html><body>shell</body></html>', {
+                status: 200,
+                headers: {'Content-Type': 'text/html'},
+            });
+        }
+        return new Response('console.log("first valid bundle");', {
+            status: 200,
+            headers: {'Content-Type': 'text/javascript'},
+        });
+    });
+    const url = 'https://fastwarp.test/main.abcdef1234567890.js';
+    await requestThroughServiceWorker(harness, url);
+    staticStore(harness).set(url, {
+        bytes: new TextEncoder().encode('<!doctype html><html><body>shell</body></html>'),
+        headers: {'content-type': 'text/html'},
+    });
+
+    const response = await requestThroughServiceWorker(harness, url);
+    assert.equal(await response.text(), 'console.log("replacement bundle");');
+    const repaired = staticStore(harness).get(url);
+    assert.equal(new TextDecoder().decode(repaired.bytes), 'console.log("replacement bundle");');
 });
 
 test('service worker still caches a valid hashed script', async () => {
