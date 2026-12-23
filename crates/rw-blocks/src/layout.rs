@@ -196,8 +196,13 @@ pub(crate) struct SolidBatch {
     chunk_geometry: Vec<Vec<Option<ChunkGeometry>>>,
     /// Vertex slice of each block's outline, per script; empty outside the covered window.
     path_vertices: Vec<Vec<Range<usize>>>,
+    /// Released vertex/index ranges that new chunks can be baked into.
+    free_vertices: Vec<Range<usize>>,
+    free_indices: Vec<Range<u32>>,
     live_vertices: usize,
     live_indices: usize,
+    /// True for workspaces that use chunked covering (over 1000 blocks).
+    pub(crate) large: bool,
     /// Monotonic revision bumped by every change to vertices or indices.
     pub revision: u64,
     /// Revision of the last full rewrite; an uploader older than this must upload everything.
@@ -220,8 +225,11 @@ impl SolidBatch {
             indices: Vec::new(),
             chunk_geometry: Vec::new(),
             path_vertices: Vec::new(),
+            free_vertices: Vec::new(),
+            free_indices: Vec::new(),
             live_vertices: 0,
             live_indices: 0,
+            large: false,
             revision: 0,
             full_revision: 0,
             changes: Vec::new(),
@@ -246,6 +254,19 @@ impl SolidBatch {
             .get(script)
             .and_then(|chunks| chunks.get(chunk))
             .is_some_and(Option::is_some)
+    }
+
+    /// Every `(script, chunk)` whose solid geometry is currently held.
+    pub fn held_chunks(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.chunk_geometry
+            .iter()
+            .enumerate()
+            .flat_map(|(script, chunks)| {
+                chunks
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(chunk, geometry)| geometry.is_some().then_some((script, chunk)))
+            })
     }
 
     /// Index slice of one [`Chunk`], empty when the batch does not hold it.
@@ -300,6 +321,66 @@ impl SolidBatch {
         self.indices.len().saturating_sub(self.live_indices)
     }
 
+    fn alloc_vertices(&mut self, len: usize) -> usize {
+        if len == 0 {
+            return self.vertices.len();
+        }
+        let mut best: Option<usize> = None;
+        for (index, range) in self.free_vertices.iter().enumerate() {
+            let available = range.end - range.start;
+            if available >= len
+                && best.is_none_or(|b| {
+                    available
+                        < self.free_vertices[b].end - self.free_vertices[b].start
+                })
+            {
+                best = Some(index);
+            }
+        }
+        if let Some(index) = best {
+            let range = self.free_vertices.swap_remove(index);
+            if range.end - range.start > len {
+                self.free_vertices.push(range.start + len..range.end);
+            }
+            range.start
+        } else {
+            let start = self.vertices.len();
+            self.vertices
+                .resize(start + len, SolidVertex::solid([0.0, 0.0], [0, 0, 0, 0]));
+            start
+        }
+    }
+
+    fn alloc_indices(&mut self, len: usize) -> usize {
+        if len == 0 {
+            return self.indices.len();
+        }
+        let mut best: Option<usize> = None;
+        for (index, range) in self.free_indices.iter().enumerate() {
+            let available = (range.end - range.start) as usize;
+            if available >= len
+                && best.is_none_or(|b| {
+                    available
+                        < (self.free_indices[b].end - self.free_indices[b].start) as usize
+                })
+            {
+                best = Some(index);
+            }
+        }
+        if let Some(index) = best {
+            let range = self.free_indices.swap_remove(index);
+            if (range.end - range.start) as usize > len {
+                self.free_indices
+                    .push(range.start + len as u32..range.end);
+            }
+            range.start as usize
+        } else {
+            let start = self.indices.len();
+            self.indices.resize(start + len, 0);
+            start
+        }
+    }
+
     fn drop_chunk(&mut self, script: usize, chunk: usize, blocks: Range<usize>) {
         if let Some(geometry) = self
             .chunk_geometry
@@ -309,6 +390,8 @@ impl SolidBatch {
         {
             self.live_vertices -= geometry.vertices.len();
             self.live_indices -= geometry.indices.len();
+            self.free_vertices.push(geometry.vertices);
+            self.free_indices.push(geometry.indices);
             for block in blocks {
                 if let Some(path) = self
                     .path_vertices
@@ -347,6 +430,8 @@ pub(crate) struct TextScene {
     pub unique_strings: Vec<String>,
     pub runs: Vec<TextRun>,
     pub script_run_ranges: Vec<Range<usize>>,
+    /// Run range of each script's [`Chunk`], aligned with [`Layout::scripts`].
+    pub chunk_run_ranges: Vec<Vec<Range<usize>>>,
     pub weight: Weight,
     pub shadow: bool,
     /// Monotonic revision bumped by `Layout::translate_script` for surgical GPU text vertex updates.
@@ -506,6 +591,9 @@ pub(crate) struct Layout {
     cover_dirty: std::cell::Cell<bool>,
     /// Viewport of the last `cover` call, so a second call in the same frame does not prefetch twice.
     cover_world: std::cell::Cell<Option<Rect>>,
+    /// egui time until which the recent wheel gesture keeps driving one frame per tick so large
+    /// workspaces advance the viewport in small steps and prefetch stays ahead of it.
+    scroll_active_until: std::cell::Cell<f64>,
     flatten: Flatten,
     /// Drag insertion marker: this block paints as one flat fill.
     marker: Option<(Id, Color32)>,
@@ -676,6 +764,7 @@ impl Layout {
             cover_pending: Default::default(),
             cover_dirty: Default::default(),
             cover_world: Default::default(),
+            scroll_active_until: Default::default(),
             flatten,
             marker: marker.map(|(id, _)| (id.to_owned(), palette.insertion_marker())),
             text: Arc::new(TextScene::default()),
@@ -687,6 +776,7 @@ impl Layout {
             unique_strings: Vec::with_capacity(256),
             runs: Vec::with_capacity(block_count * 2),
             script_run_ranges: Vec::with_capacity(workspace.roots.len()),
+            chunk_run_ranges: Vec::with_capacity(workspace.roots.len()),
             weight: text_style.weight,
             shadow: shadow_text,
             revision: 0,
@@ -963,6 +1053,11 @@ impl Layout {
             result.scripts.push(script);
         }
 
+        text_scene.chunk_run_ranges = result
+            .scripts
+            .iter()
+            .map(|script| script.chunks.iter().map(|chunk| chunk.runs.clone()).collect())
+            .collect();
         result.text = Arc::new(text_scene);
         result.spatial = SpatialGrid::build(&result.scripts);
         result
@@ -976,6 +1071,18 @@ impl Layout {
     /// Whether the margin of the current window is still being prefetched.
     pub(crate) fn cover_pending(&self) -> bool {
         self.cover_pending.get()
+    }
+
+    pub(crate) fn is_large(&self) -> bool {
+        self.block_index.len() > WHOLE_GEOMETRY_BLOCKS
+    }
+
+    pub(crate) fn note_scroll_activity(&self, now: f64) {
+        self.scroll_active_until.set(now + 0.12);
+    }
+
+    pub(crate) fn scroll_active(&self, now: f64) -> bool {
+        now < self.scroll_active_until.get()
     }
 
     /// Make sure [`Layout::solid`] holds everything that shows in `world`.
@@ -1037,6 +1144,7 @@ impl Layout {
             let mut solid_guard = self.solid.borrow_mut();
             let solid = Arc::make_mut(&mut *solid_guard);
             solid.ensure_scripts(&self.scripts);
+            solid.large = true;
             if need_prune {
                 for (si, script) in self.scripts.iter().enumerate() {
                     for (ci, chunk) in script.chunks.iter().enumerate() {
@@ -1114,6 +1222,7 @@ impl Layout {
             let mut solid_guard = self.solid.borrow_mut();
             let solid = Arc::make_mut(&mut *solid_guard);
             solid.ensure_scripts(&self.scripts);
+            solid.large = true;
             for (si, ci) in work {
                 self.bake_chunk(solid, si, ci, &mut scratch, true);
             }
@@ -1137,6 +1246,7 @@ impl Layout {
     fn bake(&self, window: Rect) -> SolidBatch {
         let mut solid = SolidBatch::new(self.solid_lineage.clone());
         solid.ensure_scripts(&self.scripts);
+        solid.large = self.block_index.len() > WHOLE_GEOMETRY_BLOCKS;
         let mut scratch = TriangulateScratch::default();
         for (si, script) in self.scripts.iter().enumerate() {
             if !script.bounds.expand(CULL_MARGIN).intersects(window) {
@@ -1163,15 +1273,34 @@ impl Layout {
         record: bool,
     ) {
         let chunk = &self.scripts[script_idx].chunks[chunk_idx];
-        let v_start = solid.vertices.len();
-        let i_start = solid.indices.len() as u32;
+        let mut vertices: Vec<SolidVertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut paths: Vec<(usize, Range<usize>)> = Vec::with_capacity(chunk.blocks.len());
         for index in chunk.blocks.clone() {
-            let path = self.bake_block(&self.scripts[script_idx].blocks[index], solid, scratch);
-            solid.path_vertices[script_idx][index] = path;
+            let path = self.bake_block(
+                &self.scripts[script_idx].blocks[index],
+                &mut vertices,
+                &mut indices,
+                scratch,
+            );
+            paths.push((index, path));
+        }
+        let v_start = solid.alloc_vertices(vertices.len());
+        let i_start = solid.alloc_indices(indices.len());
+        solid.vertices[v_start..v_start + vertices.len()].copy_from_slice(&vertices);
+        for (slot, &index) in solid.indices[i_start..i_start + indices.len()]
+            .iter_mut()
+            .zip(&indices)
+        {
+            *slot = index + v_start as u32;
+        }
+        for (block, path) in paths {
+            solid.path_vertices[script_idx][block] =
+                path.start + v_start..path.end + v_start;
         }
         let geometry = ChunkGeometry {
-            vertices: v_start..solid.vertices.len(),
-            indices: i_start..solid.indices.len() as u32,
+            vertices: v_start..v_start + vertices.len(),
+            indices: i_start as u32..(i_start + indices.len()) as u32,
         };
         solid.live_vertices += geometry.vertices.len();
         solid.live_indices += geometry.indices.len();
@@ -1249,6 +1378,8 @@ impl Layout {
         debug_assert_eq!(write_i, solid.live_indices);
         solid.vertices.truncate(write_v);
         solid.indices.truncate(write_i);
+        solid.free_vertices.clear();
+        solid.free_indices.clear();
         solid.revision = solid.revision.wrapping_add(1);
         solid.full_revision = solid.revision;
         solid.changes.clear();
@@ -1257,11 +1388,13 @@ impl Layout {
         });
     }
 
-    /// Append one block's geometry and return the vertex slice of its outline.
+    /// Append one block's geometry to `vertices`/`indices` and return the vertex slice of its
+    /// outline.
     fn bake_block(
         &self,
         block: &PlacedBlock,
-        solid: &mut SolidBatch,
+        vertices: &mut Vec<SolidVertex>,
+        indices: &mut Vec<u32>,
         scratch: &mut TriangulateScratch,
     ) -> Range<usize> {
         let at = block.at;
@@ -1270,7 +1403,7 @@ impl Layout {
             .marker
             .as_ref()
             .and_then(|(id, color)| (*id == block.id).then_some(*color));
-        let path_start = solid.vertices.len();
+        let path_start = vertices.len();
         triangulate_outline(
             &visual.outline,
             at.to_vec2(),
@@ -1280,19 +1413,19 @@ impl Layout {
             } else {
                 Stroke::new(1.0, visual.colors[2])
             },
-            &mut solid.vertices,
-            &mut solid.indices,
+            vertices,
+            indices,
             scratch,
         );
-        let path = path_start..solid.vertices.len();
+        let path = path_start..vertices.len();
         for (empty, offset) in &visual.empty {
             triangulate_outline(
                 empty,
                 at.to_vec2() + *offset,
                 visual.empty_color,
                 Stroke::NONE,
-                &mut solid.vertices,
-                &mut solid.indices,
+                vertices,
+                indices,
                 scratch,
             );
         }
@@ -1300,16 +1433,16 @@ impl Layout {
             match decoration {
                 Visual::Separator { rect, color } => {
                     push_rect(
-                        &mut solid.vertices,
-                        &mut solid.indices,
+                        vertices,
+                        indices,
                         rect.translate(at.to_vec2()),
                         *color,
                     );
                 }
                 Visual::DropdownBox { rect, fill, border } => {
                     push_rounded_rect(
-                        &mut solid.vertices,
-                        &mut solid.indices,
+                        vertices,
+                        indices,
                         rect.translate(at.to_vec2()),
                         CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
                         *fill,
@@ -1324,8 +1457,8 @@ impl Layout {
                     off,
                 } => {
                     push_matrix(
-                        &mut solid.vertices,
-                        &mut solid.indices,
+                        vertices,
+                        indices,
                         *local_at + at.to_vec2(),
                         cells,
                         *off,
@@ -1334,8 +1467,8 @@ impl Layout {
                 }
                 Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
                     push_dropdown_arrow(
-                        &mut solid.vertices,
-                        &mut solid.indices,
+                        vertices,
+                        indices,
                         rect.translate(at.to_vec2()),
                         1.0,
                         visual.arrow_color,

@@ -49,6 +49,8 @@ struct Group {
     script: usize,
     opacity: f32,
     ranges: Vec<Range<u32>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    chunks: Vec<(usize, usize)>,
     filters: Range<usize>,
     decoration: Range<usize>,
     ink: Rect,
@@ -119,11 +121,13 @@ impl Scene {
         for (idx, bounds) in group_scripts {
             let script = &layout.scripts[idx];
             let mut ranges = Vec::new();
+            let mut chunks = Vec::new();
             let mut ink = Rect::NOTHING;
             for (index, chunk) in script.chunks.iter().enumerate() {
                 let indices = solid.chunk_indices(idx, index);
                 if !indices.is_empty() && chunk.ink.intersects(world) {
                     push_coalesced(&mut ranges, indices);
+                    chunks.push((idx, index));
                     ink = ink.union(view.rect(chunk.ink));
                 }
             }
@@ -171,6 +175,7 @@ impl Scene {
                 script: idx,
                 opacity: script.opacity,
                 ranges,
+                chunks,
                 filters: filter_start..start,
                 decoration: start..scene.decorations.len(),
                 ink,
@@ -272,16 +277,31 @@ impl Scene {
                     }
                 }
                 #[cfg(target_arch = "wasm32")]
-                if let Some((atlas, batch)) = text
-                    && let Some(range) = batch.script_index_ranges.get(group.script)
-                    && !range.is_empty()
-                {
-                    pass.set_pipeline(&blocks.text);
-                    pass.set_bind_group(0, view_binding, &[]);
-                    pass.set_bind_group(1, &atlas.bind_group, &[]);
-                    pass.set_vertex_buffer(0, batch.vertices.slice(..));
-                    pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(range.clone(), 0, 0..1);
+                if let Some((atlas, batch)) = text {
+                    let mut ranges: Vec<Range<u32>> = Vec::new();
+                    if batch.chunked {
+                        for &(script_idx, chunk_idx) in &group.chunks {
+                            if let Some(range) = batch
+                                .chunk_index_ranges
+                                .get(script_idx)
+                                .and_then(|chunks| chunks.get(chunk_idx))
+                            {
+                                push_coalesced(&mut ranges, range.clone());
+                            }
+                        }
+                    } else if let Some(range) = batch.script_index_ranges.get(group.script) {
+                        push_coalesced(&mut ranges, range.clone());
+                    }
+                    if !ranges.is_empty() {
+                        pass.set_pipeline(&blocks.text);
+                        pass.set_bind_group(0, view_binding, &[]);
+                        pass.set_bind_group(1, &atlas.bind_group, &[]);
+                        pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                        pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for range in ranges {
+                            pass.draw_indexed(range, 0, 0..1);
+                        }
+                    }
                 }
                 decorations.draw(&mut pass, pipelines, view_binding, group.decoration.clone());
             }
