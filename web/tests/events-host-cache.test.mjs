@@ -397,3 +397,28 @@ describe('monitor visibility updates', () => {
         assert.equal(monitorsUpdate().length, 2);
     });
 });
+
+describe('glow transition events', () => {
+    it('emits each glow state change once and resets its latch on project load', () => {
+        const host = setup();
+        const {vm, runtime, events} = host;
+        const glows = () => events.filter(event => event.type === 'scriptGlow' || event.type === 'blockGlow');
+        vm.emit('SCRIPT_GLOW_ON', {id: 'hat'});
+        vm.emit('SCRIPT_GLOW_ON', {id: 'hat'});
+        vm.emit('SCRIPT_GLOW_OFF', {id: 'hat'});
+        vm.emit('SCRIPT_GLOW_OFF', {id: 'hat'});
+        vm.emit('BLOCK_GLOW_ON', {id: 'move'});
+        vm.emit('BLOCK_GLOW_ON', {id: 'move'});
+        assert.deepEqual(glows(), [
+            {type: 'scriptGlow', id: 'hat', active: true},
+            {type: 'scriptGlow', id: 'hat', active: false},
+            {type: 'blockGlow', id: 'move', active: true},
+        ]);
+        runtime.emit('PROJECT_LOADED');
+        vm.emit('SCRIPT_GLOW_ON', {id: 'hat'});
+        assert.deepEqual(glows().at(-1), {type: 'scriptGlow', id: 'hat', active: true});
+        runtime.emit('RUNTIME_DISPOSED');
+        vm.emit('BLOCK_GLOW_OFF', {id: 'move'});
+        assert.equal(glows().length, 4);
+    });
+});
