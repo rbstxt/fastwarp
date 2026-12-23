@@ -115,13 +115,15 @@ impl Scene {
             let font = Arc::new(painter.ctx().fonts(|fonts| fonts.image()));
             (font, shapes.into_iter())
         };
+        let solid = layout.solid();
         for (idx, bounds) in group_scripts {
             let script = &layout.scripts[idx];
             let mut ranges = Vec::new();
             let mut ink = Rect::NOTHING;
-            for chunk in &script.chunks {
-                if !chunk.indices.is_empty() && chunk.ink.intersects(world) {
-                    push_coalesced(&mut ranges, chunk.indices.clone());
+            for (index, chunk) in script.chunks.iter().enumerate() {
+                let indices = solid.chunk_indices(idx, index);
+                if !indices.is_empty() && chunk.ink.intersects(world) {
+                    push_coalesced(&mut ranges, indices);
                     ink = ink.union(view.rect(chunk.ink));
                 }
             }

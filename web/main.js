@@ -686,6 +686,7 @@ async function main() {
     const projectReady = overlapStartup && canLoadProjectEarly(
         parseRouteFromLocation(), startupParams, externalAssets?.initialLocale,
     ) ? loadInitialProject() : null;
+    projectReady?.catch(() => {}); // Reported where it is awaited, after the UI has started.
     await wasmReady;
     mark('locale-install-start');
     await externalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);

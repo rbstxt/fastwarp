@@ -200,7 +200,7 @@ pub fn show(
             let key = thumb_key.clone()?;
             thumbnail_aspect_ratio(state.costume_thumbnails.get(&key)?.image.as_deref()?)
         });
-    let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
+    let source = stage.and_then(|s| thumbnails::source(state, s, s.current_costume));
     if source.is_none() {
         painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
     }
@@ -236,10 +236,9 @@ pub fn show(
                 // 1265/1266.
                 blend_fractional_margins(&painter, fitted, card_bg);
             }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {
-                ui.ctx().request_repaint();
-            }
-            Err(_) => {}
+            // The thumbnail loader requests a repaint itself when the raster is stored
+            // (`deferred::store` / `drain`), so pending must not busy-loop this pane at frame rate.
+            Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
         }
     }
     painter.rect(

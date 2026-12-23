@@ -72,9 +72,6 @@ pub(crate) struct PlacedBlock {
     /// `bounds` widened for everything painted outside the outline (1wu stroke, glyph ink,
     /// chevrons, icons), used by the per-frame viewport culling.
     pub ink: Rect,
-    /// Solid index slice for this block inside [`SolidBatch`].
-    pub index_range: Range<u32>,
-    pub path_vertices: Range<usize>,
     /// Text runs for this block inside [`TextScene`].
     pub run_range: Range<usize>,
     /// Fallback SVG icons for this block inside [`Layout::fallback_images`].
@@ -99,8 +96,6 @@ pub(crate) struct Chunk {
     pub ink: Rect,
     /// Range into [`Script::blocks`].
     pub blocks: Range<usize>,
-    /// Solid index range for the member blocks.
-    pub indices: Range<u32>,
     /// Text run range for the member blocks.
     pub runs: Range<usize>,
     /// Fallback image range for the member blocks.
@@ -151,21 +146,48 @@ fn renders_as_shadow(block: &Block) -> bool {
     (block.shadow || block.opcode == "procedures_prototype") && !is_shadow_argument_reporter(block)
 }
 
-/// Unified world-space solid geometry for the entire workspace (blocks, borders, sockets,
-/// separators, dropdown boxes, matrices, and dropdown arrows) uploaded once per layout.
+/// Unified world-space solid geometry (blocks, borders, sockets, separators, dropdown boxes,
+/// matrices, and dropdown arrows) for the part of a workspace [`Layout::cover`] was asked for,
+/// uploaded once per batch.
 #[derive(Clone, Default)]
 pub(crate) struct SolidBatch {
     pub vertices: Vec<SolidVertex>,
     pub indices: Vec<u32>,
     /// Vertex slice per script (used when translating flyout/workspace scripts).
     pub script_vertex_ranges: Vec<Range<usize>>,
-    /// Index slice per script (used for per-script frustum culling & draw-call coalescing).
-    pub script_index_ranges: Vec<Range<u32>>,
+    /// Index slice per script and [`Chunk`]; empty for chunks outside the covered window.
+    chunk_index_ranges: Vec<Vec<Range<u32>>>,
+    /// Vertex slice of each block's outline, per script; empty outside the covered window.
+    path_vertices: Vec<Vec<Range<usize>>>,
     /// Monotonic revision bumped by `Layout::translate_script` for surgical GPU vertex updates.
     pub revision: u64,
     /// `(revision, script_idx)` log of recent script translations for partial `queue.write_buffer`.
     pub translated_scripts: Vec<(u64, usize)>,
 }
+
+impl SolidBatch {
+    /// Index slice of one [`Chunk`], empty when the batch does not hold it.
+    pub fn chunk_indices(&self, script: usize, chunk: usize) -> Range<u32> {
+        self.chunk_index_ranges
+            .get(script)
+            .and_then(|chunks| chunks.get(chunk))
+            .cloned()
+            .unwrap_or(0..0)
+    }
+
+    /// Vertex slice of one block's outline, empty when the batch does not hold it.
+    pub fn path_vertices(&self, (script, block): (usize, usize)) -> Range<usize> {
+        self.path_vertices
+            .get(script)
+            .and_then(|blocks| blocks.get(block))
+            .cloned()
+            .unwrap_or(0..0)
+    }
+}
+
+/// Workspaces up to this many blocks keep the geometry of every block, so panning them never
+/// rebuilds anything. Larger ones hold what is near the viewport: a rounded block takes some 27 KB.
+const WHOLE_GEOMETRY_BLOCKS: usize = 1000;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextRun {
@@ -214,7 +236,7 @@ pub(crate) struct Script {
 ///
 /// The chunks let painting, text rasterization and hit-testing skip whole screenfuls of a very tall
 /// stack with one rectangle test instead of walking every block in it.
-fn build_chunks(script: &Script, index_start: u32, run_start: usize) -> Vec<Chunk> {
+fn build_chunks(script: &Script, run_start: usize) -> Vec<Chunk> {
     let mut chunks = Vec::with_capacity(script.blocks.len().div_ceil(CHUNK_BLOCKS));
     for (chunk_idx, blocks) in script.blocks.chunks(CHUNK_BLOCKS).enumerate() {
         let first = chunk_idx * CHUNK_BLOCKS;
@@ -225,8 +247,6 @@ fn build_chunks(script: &Script, index_start: u32, run_start: usize) -> Vec<Chun
         let ink = blocks
             .iter()
             .fold(Rect::NOTHING, |acc, block| acc.union(block.ink));
-        let indices = blocks.first().map_or(index_start, |b| b.index_range.start)
-            ..blocks.last().map_or(index_start, |b| b.index_range.end);
         let runs = blocks.first().map_or(run_start, |b| b.run_range.start)
             ..blocks.last().map_or(run_start, |b| b.run_range.end);
         let images = blocks.first().map_or(0, |b| b.image_range.start)
@@ -235,7 +255,6 @@ fn build_chunks(script: &Script, index_start: u32, run_start: usize) -> Vec<Chun
             bounds,
             ink,
             blocks: first..last,
-            indices,
             runs,
             images,
         });
@@ -335,7 +354,12 @@ pub(crate) struct Layout {
     pub scripts: Vec<Script>,
     pub bounds: Option<Rect>,
     pub(crate) block_index: FxHashMap<Id, (usize, usize)>,
-    pub(crate) solid: Arc<SolidBatch>,
+    solid: std::cell::RefCell<Arc<SolidBatch>>,
+    /// The part of the workspace `solid` holds; `None` until [`Layout::cover`] first runs.
+    window: std::cell::Cell<Option<Rect>>,
+    flatten: Flatten,
+    /// Drag insertion marker: this block paints as one flat fill.
+    marker: Option<(Id, Color32)>,
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
@@ -362,7 +386,8 @@ impl TintedSolid {
             *cached = None;
             return None;
         }
-        let source = Arc::downgrade(&layout.solid);
+        let solid = layout.solid();
+        let source = Arc::downgrade(&solid);
         if let Some(previous) = cached.as_ref()
             && Weak::ptr_eq(&previous.source, &source)
             && &previous.running == running
@@ -382,7 +407,8 @@ impl TintedSolid {
                 } else {
                     block.measure.colors[1] // scratch-blocks core/block_svg.js:225–228 and block_render_svg_vertical.js:525–531
                 };
-                Some((block.path_vertices.clone(), fill))
+                let at = *layout.block_index.get(id)?;
+                Some((solid.path_vertices(at), fill))
             })
             .collect();
         let fills = (!fills.is_empty()).then_some(fills);
@@ -491,20 +517,15 @@ impl Layout {
             scripts: Vec::with_capacity(workspace.roots.len()),
             bounds: None,
             block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
-            solid: Arc::new(SolidBatch::default()),
+            solid: Default::default(),
+            window: Default::default(),
+            flatten,
+            marker: marker.map(|(id, _)| (id.to_owned(), palette.insertion_marker())),
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
         };
 
-        let mut solid = SolidBatch {
-            vertices: Vec::with_capacity(block_count * 48),
-            indices: Vec::with_capacity(block_count * 120),
-            script_vertex_ranges: Vec::with_capacity(workspace.roots.len()),
-            script_index_ranges: Vec::with_capacity(workspace.roots.len()),
-            revision: 0,
-            translated_scripts: Vec::new(),
-        };
         let mut text_scene = TextScene {
             unique_strings: Vec::with_capacity(256),
             runs: Vec::with_capacity(block_count * 2),
@@ -519,7 +540,6 @@ impl Layout {
         let mut measures: FxHashMap<&str, Arc<Measure>> =
             FxHashMap::with_capacity_and_hasher(block_count, Default::default());
         let mut visiting: FxHashSet<&str> = FxHashSet::default();
-        let mut scratch = TriangulateScratch::default();
         let default_def = Definition::default();
         let rtl = rw_i18n::is_rtl();
 
@@ -602,8 +622,6 @@ impl Layout {
                 settings.enabled("zebra-striping") && appearance != StackAppearance::Flyout
             });
 
-            let v_start = solid.vertices.len();
-            let i_start = solid.indices.len() as u32;
             let t_start = text_scene.runs.len();
             let img_start = result.fallback_images.len();
 
@@ -689,7 +707,6 @@ impl Layout {
                     measure.colors[2]
                 };
                 let bounds = measure.outline.bounds().translate(at.to_vec2());
-                let block_i_start = solid.indices.len() as u32;
                 let block_t_start = text_scene.runs.len();
                 let block_img_start = result.fallback_images.len();
                 let mut item = PlacedBlock {
@@ -697,8 +714,6 @@ impl Layout {
                     at,
                     bounds,
                     ink: bounds.expand(CULL_MARGIN).union(measure.ink_bounds(at)),
-                    index_range: block_i_start..block_i_start,
-                    path_vertices: solid.vertices.len()..solid.vertices.len(),
                     run_range: block_t_start..block_t_start,
                     image_range: block_img_start..block_img_start,
                     measure: visual,
@@ -706,38 +721,8 @@ impl Layout {
                 };
                 script.bounds = script.bounds.union(item.bounds);
                 let visual = &item.measure;
-                let is_marker = marker.is_some_and(|(marker_id, _)| id == marker_id);
-                triangulate_outline(
-                    &visual.outline,
-                    at.to_vec2(),
-                    if is_marker {
-                        palette.insertion_marker()
-                    } else {
-                        visual.colors[0]
-                    },
-                    if is_marker {
-                        Stroke::NONE
-                    } else {
-                        Stroke::new(1.0, stroke)
-                    },
-                    &mut solid.vertices,
-                    &mut solid.indices,
-                    &mut scratch,
-                );
-                item.path_vertices.end = solid.vertices.len();
-                for (empty, offset) in &visual.empty {
-                    triangulate_outline(
-                        empty,
-                        at.to_vec2() + *offset,
-                        visual.empty_color,
-                        Stroke::NONE,
-                        &mut solid.vertices,
-                        &mut solid.indices,
-                        &mut scratch,
-                    );
-                }
-                // Bake all solid decorations (separators, dropdown boxes, matrices, dropdown arrows)
-                // and collect deduplicated world-space text runs directly into the GPU batches.
+                // Collect deduplicated world-space text runs and the images egui paints. Solid shapes
+                // are baked by `cover`.
                 for decoration in &visual.decorations {
                     match decoration {
                         Visual::Text {
@@ -771,59 +756,18 @@ impl Layout {
                                 });
                             }
                         }
-                        Visual::Separator { rect, color } => {
-                            push_rect(
-                                &mut solid.vertices,
-                                &mut solid.indices,
-                                rect.translate(at.to_vec2()),
-                                *color,
-                            );
-                        }
-                        Visual::DropdownBox { rect, fill, border } => {
-                            push_rounded_rect(
-                                &mut solid.vertices,
-                                &mut solid.indices,
-                                rect.translate(at.to_vec2()),
-                                CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
-                                *fill,
-                                Stroke::new(1.0, *border),
-                                &mut scratch,
-                                flatten,
-                            );
-                        }
-                        Visual::Matrix {
-                            at: local_at,
-                            cells,
-                            off,
-                        } => {
-                            push_matrix(
-                                &mut solid.vertices,
-                                &mut solid.indices,
-                                *local_at + at.to_vec2(),
-                                cells,
-                                *off,
-                                1.0,
-                            );
-                        }
+                        Visual::Separator { .. }
+                        | Visual::DropdownBox { .. }
+                        | Visual::Matrix { .. } => {}
                         Visual::Image {
                             source,
                             rect,
                             flip_x,
                         } => {
-                            let world_rect = rect.translate(at.to_vec2());
-                            if source == "dropdown-arrow.svg" {
-                                push_dropdown_arrow(
-                                    &mut solid.vertices,
-                                    &mut solid.indices,
-                                    world_rect,
-                                    1.0,
-                                    visual.arrow_color,
-                                    flatten,
-                                );
-                            } else {
+                            if source != "dropdown-arrow.svg" {
                                 result.fallback_images.push(ImageInstance {
                                     source: source.clone(),
-                                    rect: world_rect,
+                                    rect: rect.translate(at.to_vec2()),
                                     opacity,
                                     flip_x: *flip_x,
                                 });
@@ -840,7 +784,6 @@ impl Layout {
                     };
                     (child.as_str(), at + *offset, Some(tertiary), surround)
                 }));
-                item.index_range = block_i_start..solid.indices.len() as u32;
                 item.run_range = block_t_start..text_scene.runs.len();
                 item.image_range = block_img_start..result.fallback_images.len();
                 result
@@ -848,15 +791,11 @@ impl Layout {
                     .insert(item.id.clone(), (result.scripts.len(), script.blocks.len()));
                 script.blocks.push(item);
             }
-            let v_end = solid.vertices.len();
-            let i_end = solid.indices.len() as u32;
             let t_end = text_scene.runs.len();
             script.image_range = img_start..result.fallback_images.len();
-            let chunks = build_chunks(&script, i_start, t_start);
+            let chunks = build_chunks(&script, t_start);
             script.chunks = chunks;
 
-            solid.script_vertex_ranges.push(v_start..v_end);
-            solid.script_index_ranges.push(i_start..i_end);
             text_scene.script_run_ranges.push(t_start..t_end);
 
             result.bounds = Some(
@@ -867,10 +806,152 @@ impl Layout {
             result.scripts.push(script);
         }
 
-        result.solid = Arc::new(solid);
         result.text = Arc::new(text_scene);
         result.spatial = SpatialGrid::build(&result.scripts);
         result
+    }
+
+    /// The geometry [`Layout::cover`] last built.
+    pub(crate) fn solid(&self) -> Arc<SolidBatch> {
+        Arc::clone(&self.solid.borrow())
+    }
+
+    /// Make sure [`Layout::solid`] holds everything that shows in `world`.
+    ///
+    /// Small workspaces are baked whole, once. Larger ones are baked for the viewport and as much
+    /// again around it, and baked anew when the viewport leaves that window.
+    pub(crate) fn cover(&self, world: Rect) {
+        if self.window.get().is_some_and(|window| window.contains_rect(world)) {
+            return;
+        }
+        let window = if self.block_index.len() <= WHOLE_GEOMETRY_BLOCKS {
+            Rect::EVERYTHING
+        } else {
+            crate::render::expand_pack_world(world)
+        };
+        let batch = self.bake(window);
+        *self.solid.borrow_mut() = Arc::new(batch);
+        self.window.set(Some(window));
+        *self.visibility.borrow_mut() = Default::default();
+    }
+
+    fn bake(&self, window: Rect) -> SolidBatch {
+        let mut solid = SolidBatch::default();
+        let mut scratch = TriangulateScratch::default();
+        for script in &self.scripts {
+            let v_start = solid.vertices.len();
+            let mut chunks = Vec::new();
+            let mut paths = Vec::new();
+            if script.bounds.expand(CULL_MARGIN).intersects(window) {
+                chunks.reserve_exact(script.chunks.len());
+                paths.resize(script.blocks.len(), 0..0);
+                for chunk in &script.chunks {
+                    let i_start = solid.indices.len() as u32;
+                    if chunk.ink.intersects(window) {
+                        for index in chunk.blocks.clone() {
+                            paths[index] =
+                                self.bake_block(&script.blocks[index], &mut solid, &mut scratch);
+                        }
+                    }
+                    chunks.push(i_start..solid.indices.len() as u32);
+                }
+            }
+            solid.script_vertex_ranges.push(v_start..solid.vertices.len());
+            solid.chunk_index_ranges.push(chunks);
+            solid.path_vertices.push(paths);
+        }
+        solid
+    }
+
+    /// Append one block's geometry and return the vertex slice of its outline.
+    fn bake_block(
+        &self,
+        block: &PlacedBlock,
+        solid: &mut SolidBatch,
+        scratch: &mut TriangulateScratch,
+    ) -> Range<usize> {
+        let at = block.at;
+        let visual = &block.measure;
+        let marker = self
+            .marker
+            .as_ref()
+            .and_then(|(id, color)| (*id == block.id).then_some(*color));
+        let path_start = solid.vertices.len();
+        triangulate_outline(
+            &visual.outline,
+            at.to_vec2(),
+            marker.unwrap_or(visual.colors[0]),
+            if marker.is_some() {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0, visual.colors[2])
+            },
+            &mut solid.vertices,
+            &mut solid.indices,
+            scratch,
+        );
+        let path = path_start..solid.vertices.len();
+        for (empty, offset) in &visual.empty {
+            triangulate_outline(
+                empty,
+                at.to_vec2() + *offset,
+                visual.empty_color,
+                Stroke::NONE,
+                &mut solid.vertices,
+                &mut solid.indices,
+                scratch,
+            );
+        }
+        for decoration in &visual.decorations {
+            match decoration {
+                Visual::Separator { rect, color } => {
+                    push_rect(
+                        &mut solid.vertices,
+                        &mut solid.indices,
+                        rect.translate(at.to_vec2()),
+                        *color,
+                    );
+                }
+                Visual::DropdownBox { rect, fill, border } => {
+                    push_rounded_rect(
+                        &mut solid.vertices,
+                        &mut solid.indices,
+                        rect.translate(at.to_vec2()),
+                        CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
+                        *fill,
+                        Stroke::new(1.0, *border),
+                        scratch,
+                        self.flatten,
+                    );
+                }
+                Visual::Matrix {
+                    at: local_at,
+                    cells,
+                    off,
+                } => {
+                    push_matrix(
+                        &mut solid.vertices,
+                        &mut solid.indices,
+                        *local_at + at.to_vec2(),
+                        cells,
+                        *off,
+                        1.0,
+                    );
+                }
+                Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
+                    push_dropdown_arrow(
+                        &mut solid.vertices,
+                        &mut solid.indices,
+                        rect.translate(at.to_vec2()),
+                        1.0,
+                        visual.arrow_color,
+                        self.flatten,
+                    );
+                }
+                Visual::Image { .. } | Visual::Text { .. } => {}
+            }
+        }
+        path
     }
 
     /// Translate one script's bounds, blocks, solid vertices, text runs, and images by `delta`
@@ -895,17 +976,23 @@ impl Layout {
         for img in &mut self.fallback_images[img_range] {
             img.rect = img.rect.translate(delta);
         }
-        let solid = Arc::make_mut(&mut self.solid);
-        let v_range = solid.script_vertex_ranges[script_idx].clone();
-        for v in &mut solid.vertices[v_range] {
-            v.pos[0] += delta.x;
-            v.pos[1] += delta.y;
+        if self.window.get() == Some(Rect::EVERYTHING) {
+            let solid = Arc::make_mut(self.solid.get_mut());
+            let v_range = solid.script_vertex_ranges[script_idx].clone();
+            for v in &mut solid.vertices[v_range] {
+                v.pos[0] += delta.x;
+                v.pos[1] += delta.y;
+            }
+            solid.revision = solid.revision.wrapping_add(1);
+            if solid.translated_scripts.len() >= 128 {
+                solid.translated_scripts.drain(..64);
+            }
+            solid.translated_scripts.push((solid.revision, script_idx));
+        } else {
+            // The script may have entered or left the window: bake again when next drawn.
+            self.window.set(None);
+            *self.solid.get_mut() = Default::default();
         }
-        solid.revision = solid.revision.wrapping_add(1);
-        if solid.translated_scripts.len() >= 128 {
-            solid.translated_scripts.drain(..64);
-        }
-        solid.translated_scripts.push((solid.revision, script_idx));
         let text = Arc::make_mut(&mut self.text);
         let t_range = text.script_run_ranges[script_idx].clone();
         for run in &mut text.runs[t_range] {
@@ -2289,6 +2376,144 @@ mod tests {
 
     use super::*;
 
+    struct Counting;
+    static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+            use std::sync::atomic::Ordering::Relaxed;
+            let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
+            PEAK.fetch_max(now, Relaxed);
+            unsafe { std::alloc::System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+            LIVE.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
+            unsafe { std::alloc::System.dealloc(p, l) }
+        }
+    }
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// Scripts shaped like a large 3D engine's: long chains whose inputs nest several reporters deep.
+    fn large_workspace_xml(scripts: usize, chain: usize) -> String {
+        fn number(id: &mut usize) -> String {
+            *id += 1;
+            format!(
+                r#"<shadow type="math_number" id="n{id}"><field name="NUM">12.5</field></shadow>"#
+            )
+        }
+        fn sum(id: &mut usize, depth: usize) -> String {
+            if depth == 0 {
+                return number(id);
+            }
+            *id += 1;
+            let own = *id;
+            let (a, b) = (sum(id, depth - 1), number(id));
+            format!(
+                r#"<block type="operator_add" id="o{own}"><value name="NUM1">{a}</value><value name="NUM2">{b}</value></block>"#
+            )
+        }
+        let mut id = 0;
+        let mut out = String::from("<xml>");
+        for script in 0..scripts {
+            for link in 0..chain {
+                id += 1;
+                let at = if link == 0 {
+                    format!(r#" x="{}" y="0""#, script * 900)
+                } else {
+                    String::new()
+                };
+                let input = sum(&mut id, 6);
+                out += &format!(
+                    r#"<block type="motion_movesteps" id="m{id}"{at}><value name="STEPS">{input}</value>"#
+                );
+                if link + 1 < chain {
+                    out += "<next>";
+                }
+            }
+            out += "</block>";
+            out += &"</next></block>".repeat(chain - 1);
+        }
+        out + "</xml>"
+    }
+
+    #[test]
+    fn a_large_workspace_stays_small_in_memory() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let mark = |what: &str| {
+            let live = LIVE.load(Relaxed);
+            let peak = PEAK.swap(live, Relaxed);
+            eprintln!("{what}: live {live}, peak {peak} bytes");
+        };
+        let ctx = Context::default();
+        let theme = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        theme.install(&ctx);
+        let xml = large_workspace_xml(50, 20);
+        mark("start");
+        let ws = Workspace::parse(&xml).expect("valid workspace");
+        mark("parsed");
+        let mut out = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            mark("fonts");
+            let started = std::time::Instant::now();
+            out = Some(Layout::build(
+                ui.ctx(),
+                &ws,
+                &Definitions::new(),
+                Palette::new(&theme, false, false),
+                None,
+                |_, _| Vec::new(),
+            ));
+            eprintln!("built in {:?}", started.elapsed());
+            mark("laid out");
+        })
+        .drop_without_applying_deltas();
+        let layout = out.expect("layout built");
+        let blocks = layout.block_index.len();
+        assert!(blocks > WHOLE_GEOMETRY_BLOCKS);
+
+        let before = LIVE.load(Relaxed);
+        let viewport = Rect::from_min_size(pos2(1000.0, 500.0), vec2(800.0, 600.0));
+        layout.cover(viewport);
+        let near = LIVE.load(Relaxed).saturating_sub(before);
+        let window = layout.solid();
+        let whole = layout.bake(Rect::EVERYTHING);
+        let all = LIVE.load(Relaxed).saturating_sub(before + near);
+        eprintln!("{blocks} blocks: near the viewport {near} bytes, all of them {all} bytes");
+        assert!(near * 5 < all, "{near} of {all} bytes baked for one viewport");
+
+        // What the viewport shows is the same as if everything had been baked.
+        let mut shown = 0;
+        for (si, script) in layout.scripts.iter().enumerate() {
+            for (ci, chunk) in script.chunks.iter().enumerate() {
+                if !chunk.ink.intersects(viewport) {
+                    continue;
+                }
+                shown += 1;
+                let corners = |batch: &SolidBatch| -> Vec<([f32; 2], [u8; 4])> {
+                    let range = batch.chunk_indices(si, ci);
+                    batch.indices[range.start as usize..range.end as usize]
+                        .iter()
+                        .map(|&index| {
+                            let vertex = batch.vertices[index as usize];
+                            (vertex.pos, vertex.color)
+                        })
+                        .collect()
+                };
+                assert!(!corners(&window).is_empty());
+                assert_eq!(corners(&window), corners(&whole));
+            }
+        }
+        assert!(shown > 0);
+
+        // Panning a little keeps the batch; leaving the window bakes another one.
+        layout.cover(viewport.translate(vec2(100.0, 100.0)));
+        assert!(Arc::ptr_eq(&window, &layout.solid()));
+        layout.cover(viewport.translate(vec2(5000.0, 0.0)));
+        assert!(!Arc::ptr_eq(&window, &layout.solid()));
+    }
+
     fn build_layout(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
         let _locale = rw_i18n::test_util::locale_guard("en");
         build_layout_in_current_locale(xml, mode, blocks)
@@ -2423,28 +2648,29 @@ mod tests {
             </block>
         </xml>"#;
         let layout = build_layout(xml, Mode::Light, BlockTheme::Three);
-        let def = layout.block("def").unwrap();
         let arg = layout.block("arg").unwrap();
+        layout.cover(Rect::EVERYTHING);
         let mut cached = None;
         let tinted =
             TintedSolid::resolve(&mut cached, &layout, &BTreeSet::new(), Some("def")).unwrap();
-        let mut vertices = layout.solid.vertices.clone();
+        let solid = layout.solid();
+        let def_vertices = solid.path_vertices(layout.block_index["def"]);
+        let mut vertices = solid.vertices.clone();
         for (range, fill) in tinted.iter() {
             tint_vertices(&mut vertices[range.clone()], *fill);
         }
         assert!(
-            vertices[def.path_vertices.clone()]
+            vertices[def_vertices.clone()]
                 .iter()
                 .any(|v| { v.color == Color32::from_rgb(0xff, 0xff, 0x80).to_array() })
         );
-        for (index, (before, after)) in layout
-            .solid
+        for (index, (before, after)) in solid
             .vertices
             .iter()
             .zip(&vertices)
             .enumerate()
         {
-            if !def.path_vertices.contains(&index) || before.extrude[0].abs() == 1.0 {
+            if !def_vertices.contains(&index) || before.extrude[0].abs() == 1.0 {
                 assert_eq!(before.color, after.color);
             }
         }
@@ -2748,8 +2974,10 @@ mod tests {
             }
 
             // Verify GPU SolidBatch actually emitted primary, secondary, and tertiary vertices
-            let v_range = layout.solid.script_vertex_ranges[0].clone();
-            let script_verts = &layout.solid.vertices[v_range];
+            layout.cover(Rect::EVERYTHING);
+            let solid = layout.solid();
+            let v_range = solid.script_vertex_ranges[0].clone();
+            let script_verts = &solid.vertices[v_range];
             assert!(
                 script_verts.iter().any(|v| v.color == c.primary.to_array()),
                 "{:?} GPU batch missing primary fill vertices",

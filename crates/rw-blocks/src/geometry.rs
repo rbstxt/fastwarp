@@ -191,6 +191,12 @@ pub(crate) struct Flatten {
     pub px_per_wu: f32,
 }
 
+impl Default for Flatten {
+    fn default() -> Self {
+        Self::CANONICAL
+    }
+}
+
 impl Flatten {
     /// The default workspace zoom (`scratch-gui/src/lib/layout-constants.js:39`) at DPR 1.
     pub const CANONICAL: Self = Self { px_per_wu: 0.675 };

@@ -493,8 +493,8 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
             target.current_costume
         }
     };
-    let Some(source) = thumbnails::source(state, &target.id, costume_index)
-        .or_else(|| thumbnails::source(state, &target.id, target.current_costume))
+    let Some(source) = thumbnails::source(state, target, costume_index)
+        .or_else(|| thumbnails::source(state, target, target.current_costume))
     else {
         return;
     };
