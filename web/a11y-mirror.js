@@ -111,7 +111,7 @@ function createNode(item) {
         el.type = 'button';
     }
     el.dataset.a11yId = item.id;
-    return {el, key, item: null};
+    return {el, key, item};
 }
 
 function setBoolAttr(el, name, value) {
