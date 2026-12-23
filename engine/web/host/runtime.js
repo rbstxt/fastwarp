@@ -100,7 +100,7 @@ export class HostRuntime {
         this.values.writeF64(io + 40, this.stageHeight);
         this.values.writeI32(io + 48, this.fencing ? 1 : 0);
         this.values.writeI32(io + 52, this.miscLimits ? 1 : 0);
-        this._ioListLimit = this.miscLimits && this.listLimit ? 200000 : 0xffffffff;
+        this._ioListLimit = this.listLimit ? 200000 : 0xffffffff;
         this.values.writeI32(io + 104, this._ioListLimit);
         this.values.writeI32(io + 56, this.config.hq ? 1 : 0);
         this.values.writeI32(io + 60, this.turboMode ? 1 : 0);
@@ -193,7 +193,7 @@ export class HostRuntime {
 
     updateFrameIO () {
         const fencing = this.fencing ? 1 : 0, miscLimits = this.miscLimits ? 1 : 0, turbo = this.turboMode ? 1 : 0;
-        const listLimit = this.miscLimits && this.listLimit ? 200000 : 0xffffffff;
+        const listLimit = this.listLimit ? 200000 : 0xffffffff;
         if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && listLimit === this._ioListLimit) return;
         const listLimitChanged = listLimit !== this._ioListLimit;
         this._ioFencing = fencing;

@@ -302,13 +302,18 @@ console.log('ok - holes in costumes');
     assert.equal(word(), 200000, 'enabling the list limit reaches the engine');
     runtime.miscLimits = false;
     runtime.updateFrameIO();
-    assert.equal(word(), 0xffffffff, 'miscLimits false removes the list limit');
+    assert.equal(word(), 200000, 'miscLimits is independent of the list limit');
     runtime.miscLimits = true;
     runtime.updateFrameIO();
-    assert.equal(word(), 200000, 'turning the other limits back on restores it');
+    assert.equal(word(), 200000, 'turning the other limits back on keeps it');
     runtime.listLimit = false;
     runtime.updateFrameIO();
     assert.equal(word(), 0xffffffff, 'turning the list limit off removes it live');
+    runtime.listLimit = true;
+    runtime.updateFrameIO();
+    runtime.miscLimits = false;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'the list limit stays on with miscLimits false');
     console.log('ok - list limit option');
 }
 
