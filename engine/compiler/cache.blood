@@ -481,6 +481,107 @@ fn bounded_range(lo: i64, hi: i64) -> Bounds {
     Bounds { lo: lo, hi: hi }
 }
 
+/// envで表した周回先頭の値を使う整数式の範囲。
+fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
+    let n = c.ns[i]
+    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
+        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
+    }
+    if n.op == Op.Var { return env[n.a] }
+    if n.op == Op.Len {
+        let k = c.vs[n.a].n
+        if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+    }
+    if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
+    let a = env_bounds(c, n.a, env)
+    if a.lo > a.hi { return unknown_bounds() }
+    let b = env_bounds(c, n.b, env)
+    if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Add { return bounded_range(a.lo + b.lo, a.hi + b.hi) }
+    if n.op == Op.Sub { return bounded_range(a.lo - b.hi, a.hi - b.lo) }
+    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
+    if n.op == Op.Mul { return bounded_range(a.lo * b.lo, a.hi * b.hi) }
+    if b.lo == 0 { return unknown_bounds() }
+    bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+}
+
+/// 本体直下の代入だけを数える。戻り値は、本体が代入だけの列か。
+fn direct_writes(c: C, body: u64, mut writes: Vec<u64>, mut last: Vec<u64>) -> bool {
+    let plain = true
+    let i = body
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            writes[s.a] += 1
+            last[s.a] = i
+        } else {
+            plain = false
+        }
+        i = s.nx
+    }
+    plain
+}
+
+/// 整数ローカルへの移し替えを1つ出す。
+fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
+    remember_bounds(mut c, v, r)
+    let l = local(mut c, TI)
+    c.get_(c.loc[v])
+    c.b(0xAA)
+    c.set_(l)
+    c.locd[v] = l
+    active.push(v)
+}
+
+/// 加算などのあとに剰余で丸める代入列。剰余で終わる変数どうしが互いを読んでいても、
+/// 周回先頭の上限を先に仮定し、1周を順に写して不変条件になることを確かめる。
+fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut active: Vec<u64>) {
+    let writes = Vec.filled<u64>(c.vs.len(), 0)
+    let last = Vec.filled<u64>(c.vs.len(), 0)
+    if !direct_writes(c, body, mut writes, mut last) { return }
+    let top = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    let cand = Vec.filled<bool>(c.vs.len(), false)
+    let any = false
+    for v in 0..c.vs.len() {
+        if writes[v] == 0 || c.locd[v] != NONE {
+            top[v] = var_bounds(c, v)
+            continue
+        }
+        if writes[v] < 2 || (m[v] & 20) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        let n = c.ns[c.ss[last[v]].b]
+        if n.op != Op.Mod || c.ns[n.b].op != Op.Num { continue }
+        let kf = c.ns[n.b].f
+        if !(kf > 0.0 && kf <= 2147483647.0 && kf == kf.floor()) { continue }
+        let k = kf.to_i64()
+        let start = c.bounds[(before[v] >> 8) - 1]
+        if start.lo < 0 { continue }
+        top[v] = Bounds { lo: 0, hi: if start.hi > k - 1 { start.hi } else { k - 1 } }
+        cand[v] = true
+        any = true
+    }
+    if !any { return }
+    // 周回先頭の仮定から、本体の代入を順に写す。候補へ入る値はすべて整数で、
+    // 最後の値が仮定した範囲に戻らなければ、どの候補も使わない。
+    let cur = top.clone()
+    let ok = true
+    let i = body
+    while i != 0 {
+        let s = c.ss[i]
+        let r = env_bounds(c, s.b, cur)
+        if cand[s.a] && r.lo > r.hi { ok = false }
+        cur[s.a] = r
+        i = s.nx
+    }
+    for v in 0..c.vs.len() {
+        if !cand[v] { continue }
+        if cur[v].lo > cur[v].hi || cur[v].lo < top[v].lo || cur[v].hi > top[v].hi { ok = false }
+    }
+    if !ok { return }
+    for v in 0..c.vs.len() {
+        if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], mut active) }
+    }
+}
+
 /// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
 /// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
 pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
@@ -537,14 +638,9 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
             // ループの先頭には最後の条件判定も含まれる。
             if limit.hi + hi > r.hi { r.hi = limit.hi + hi }
         }
-        remember_bounds(mut c, v, r)
-        let l = local(mut c, TI)
-        c.get_(c.loc[v])
-        c.b(0xAA)
-        c.set_(l)
-        c.locd[v] = l
-        active.push(v)
+        activate_integer(mut c, v, r, mut active)
     }
+    mod_recurrences(mut c, loop_stmt.b, m, before, mut active)
     active
 }
 

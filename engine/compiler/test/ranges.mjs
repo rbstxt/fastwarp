@@ -28,7 +28,12 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
     : kind === 'modrec'
       ? chain(add('phase', value(1)), set('total', expr('mod',
         expr('add', expr('multiply', variable('total'), value(31)), variable('phase')), value(divisor))))
-      : chain(add('total', residue), add('phase', value(stride)));
+      : kind === 'ringmod'
+        ? chain(add('u', variable('v')), add('v', variable('w')), add('w', value(1)),
+          set('u', expr('mod', variable('u'), value(divisor))),
+          set('v', expr('mod', variable('v'), value(divisor))),
+          set('w', expr('mod', variable('w'), value(divisor))))
+        : chain(add('total', residue), add('phase', value(stride)));
   const repeat = (times, substack) => block('control_repeat', { TIMES: value(times), SUBSTACK: [2, substack] });
   const until = () => block('control_repeat_until', {
     CONDITION: [2, block('operator_gt', { OPERAND1: expr('multiply', variable('phase'), variable('phase')), OPERAND2: value(count) })],
@@ -68,12 +73,14 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
       work = repeat(count, chain(add('phase', value(1)), call(variable('phase'))));
     }
   }
+  const finish = kind === 'ringmod' ? [set('total', expr('add', variable('u'), expr('add', variable('v'), variable('w'))))] : [];
   const resume = kind === 'resume' ? [block('control_wait', { DURATION: value(0) }), add('total', variable('phase'))] : [];
-  chain(definition, set('phase', value(start)), set('total', value(0)), work, ...resume);
+  chain(definition, set('phase', value(start)), set('total', value(0)),
+    set('u', value(1)), set('v', value(2)), set('w', value(3)), work, ...finish, ...resume);
   chain(block('event_whenflagclicked', {}, {}, { topLevel: true }), block('procedures_call', {}, {}, { mutation }));
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
   const samples = Array.from({ length: 41 }, (_, i) => (i * i - 11) / 8);
-  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: { phase: ['phase', 0], total: ['total', 0] },
+  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: { phase: ['phase', 0], total: ['total', 0], u: ['u', 0], v: ['v', 0], w: ['w', 0] },
     lists: { samples: ['samples', samples] }, broadcasts: {}, comments: {}, currentCostume: 0,
     costumes: [{ name: 'c', assetId, md5ext: assetId + '.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }],
     sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [],
@@ -84,6 +91,7 @@ export async function checkRanges(bw, tw) {
   for (const args of [
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
+    ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
@@ -98,7 +106,7 @@ export async function checkRanges(bw, tw) {
 
 if (process.argv.includes('--time')) {
   const { bw } = await import('./fuzz.mjs');
-  for (const [kind, count] of [['phase', 5000000], ['modrec', 5000000], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
+  for (const [kind, count] of [['phase', 5000000], ['modrec', 5000000], ['ringmod', 2000000], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
     const p = project(kind, count);
     const expected = bw(p).total;
     const times = [];
