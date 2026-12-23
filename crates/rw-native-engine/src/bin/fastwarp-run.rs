@@ -2,7 +2,8 @@
 //!
 //! `fastwarp-run --engine engine/dist flag-dump project.json` compiles the project, runs its green-flag
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
-//! and list as JSON. Numbers are printed as their IEEE bits so that -0 and NaN survive.
+//! and list as JSON. Numbers are printed as their IEEE bits so that -0 and NaN survive, and text that is not
+//! valid UTF-16 as its units.
 
 use anyhow::{Result, bail};
 use rw_native_engine::values::Value;
@@ -137,6 +138,13 @@ fn encode(p: &mut NativeProject, bits: u64) -> Result<serde_json::Value> {
     Ok(match Value::from_bits(bits) {
         Value::Number(n) => serde_json::json!({ "n": format!("{:016x}", n.to_bits()) }),
         Value::Bool(b) => b.into(),
-        Value::Str(ptr) => p.mem().string(ptr).into(),
+        // JSON made by serde cannot carry half a surrogate pair (letter 1 of an emoji), so such text goes as its units.
+        Value::Str(ptr) => {
+            let units = p.mem().units(ptr);
+            match String::from_utf16(&units) {
+                Ok(text) => text.into(),
+                Err(_) => serde_json::json!({ "u": units }),
+            }
+        }
     })
 }
