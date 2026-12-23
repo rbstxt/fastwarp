@@ -64,6 +64,7 @@ export class HostRuntime {
         this.currentMSecs = this.projectTimerStart;
 
         this.extensions = new Extensions(this);
+        this.videoSensing = null;
         this.edgeAddresses = (info.edges || []).map(addr => addr >>> 0);
         this.scripts = (info.scripts || []).map((script, index) => Object.assign({}, script, {
             index,
@@ -313,7 +314,7 @@ export class HostRuntime {
     }
 
     greenFlag () {
-        this.stopAll();
+        this.stopAll(true);
         this.updateCurrentMSecs();
         this.resetProjectTimer();
         for (const addr of this.edgeAddresses) this.values.writeF64(addr, 0);
@@ -324,10 +325,19 @@ export class HostRuntime {
         }
         this.clearAsk();
         this.resetAnswer();
+        if (this.videoSensing) this.videoSensing.reset();
         this.startHats('flag');
     }
 
-    stopAll () {
+    dispose () {
+        if (this.videoSensing) {
+            this.videoSensing.dispose();
+            this.videoSensing = null;
+        }
+    }
+
+    stopAll (keepVideo = false) {
+        if (this.videoSensing && !keepVideo) this.videoSensing.stop();
         if (this.audio) this.audio.stopAll();
         this.clearAsk();
         const survivors = [];
@@ -490,6 +500,7 @@ export class HostRuntime {
         }
 
         this.updateFrameIO();
+        if (this.videoSensing) this.videoSensing.step();
         // Edge-activated hats are evaluated before every execution pass.
         this.startHats('touching');
         this.startHats('greater');

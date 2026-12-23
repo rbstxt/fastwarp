@@ -105,6 +105,13 @@ export async function fetchProjectMeta(id, signal) {
 }
 
 async function fetchProject(url, signal) {
+    // web/early-preload.js already fetched the initial route's project bytes; take that buffer
+    // directly instead of copying it through a synthetic Response and a second fetch.
+    const preloaded = await globalThis.__rustwarpPreload?.takeProjectBuffer?.(url);
+    if (preloaded) {
+        signal?.throwIfAborted?.();
+        return preloaded;
+    }
     const response = await fetch(url, {signal});
     if (!response.ok) throw new ProjectFetchError(`Could not load project: HTTP ${response.status}`);
     return response.arrayBuffer();

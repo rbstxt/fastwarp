@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="300" viewBox="0 0 860 300" role="img" aria-label="軽い作品も含めた 108 本の中央値は 1.9 倍" font-family="-apple-system,'Hiragino Sans','Noto Sans JP','Yu Gothic',Meiryo,sans-serif" font-size="13">
+<rect width="860" height="300" fill="#191919"/>
+<text x="24" y="34" font-size="18" font-weight="600" fill="#efefef">軽い作品も含めた 108 本の中央値は 1.9 倍</text>
+<text x="24" y="56" fill="#9c9c9c">速さの倍率ごとの作品数。待ち時間だけの作品は除く</text>
+<path d="M70 262v-46q0 -4 4 -4h16q4 0 4 4v46z" fill="#338ced"><title>1倍未満: 10 本</title></path>
+<text x="82" y="204" text-anchor="middle" font-weight="600" fill="#efefef">10</text>
+<text x="82" y="282" text-anchor="middle" fill="#9c9c9c">1倍未満</text>
+<path d="M186 262v-141q0 -4 4 -4h16q4 0 4 4v141z" fill="#338ced"><title>1～1.5倍: 29 本</title></path>
+<text x="198" y="109" text-anchor="middle" font-weight="600" fill="#efefef">29</text>
+<text x="198" y="282" text-anchor="middle" fill="#9c9c9c">1～1.5倍</text>
+<path d="M302 262v-86q0 -4 4 -4h16q4 0 4 4v86z" fill="#338ced"><title>1.5～2倍: 18 本</title></path>
+<text x="314" y="164" text-anchor="middle" font-weight="600" fill="#efefef">18</text>
+<text x="314" y="282" text-anchor="middle" fill="#9c9c9c">1.5～2倍</text>
+<path d="M418 262v-146q0 -4 4 -4h16q4 0 4 4v146z" fill="#338ced"><title>2～3倍: 30 本</title></path>
+<text x="430" y="104" text-anchor="middle" font-weight="600" fill="#efefef">30</text>
+<text x="430" y="282" text-anchor="middle" fill="#9c9c9c">2～3倍</text>
+<path d="M534 262v-81q0 -4 4 -4h16q4 0 4 4v81z" fill="#338ced"><title>3～5倍: 17 本</title></path>
+<text x="546" y="169" text-anchor="middle" font-weight="600" fill="#efefef">17</text>
+<text x="546" y="282" text-anchor="middle" fill="#9c9c9c">3～5倍</text>
+<path d="M650 262v-16q0 -4 4 -4h16q4 0 4 4v16z" fill="#338ced"><title>5～10倍: 4 本</title></path>
+<text x="662" y="234" text-anchor="middle" font-weight="600" fill="#efefef">4</text>
+<text x="662" y="282" text-anchor="middle" fill="#9c9c9c">5～10倍</text>
+
+<text x="778" y="254" text-anchor="middle" font-weight="600" fill="#efefef">0</text>
+<text x="778" y="282" text-anchor="middle" fill="#9c9c9c">10倍以上</text>
+<path d="M24 262H836" stroke="#383838"/>
+</svg>

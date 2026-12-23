@@ -1,4 +1,50 @@
+// True when a pinch at this point zooms the blocks or the costume. The Rust UI publishes the
+// areas (rw_theme::pinch) as [left, top, right, bottom, ...] from the canvas corner, in CSS px.
+function zoomsContent(canvas, target, x, y) {
+    if (!canvas || target !== canvas) return false;
+    const areas = window.__rustwarpPinchAreas;
+    if (!areas?.length) return false;
+    const rect = canvas.getBoundingClientRect();
+    const left = x - rect.left;
+    const top = y - rect.top;
+    for (let i = 0; i < areas.length; i += 4) {
+        if (left >= areas[i] && top >= areas[i + 1] && left < areas[i + 2] && top < areas[i + 3]) return true;
+    }
+    return false;
+}
+
+// iOS Safari sends GestureEvents along with the touches of the same pinch.
+let touchPinching = false;
+
+// Pinch and Ctrl+wheel zoom the blocks or the costume when they are over them, as in Scratch.
+// Everywhere else they zoom the page: keep them out of eframe and the project VM, and never
+// cancel the browser default. Safari uses GestureEvent, Chromium uses Ctrl+wheel.
+export function installPageZoomGuards(target, canvas = null) {
+    const capture = {capture: true, passive: true};
+    const passThrough = event => event.stopPropagation();
+    // One gesture keeps its first choice: a pinch must not switch between page and content.
+    let gestureInContent = false;
+    target.addEventListener('gesturestart', event => {
+        gestureInContent = !touchPinching &&
+            zoomsContent(canvas, event.target, event.clientX, event.clientY);
+    }, capture);
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+        target.addEventListener(type, event => {
+            if (!gestureInContent) passThrough(event);
+        }, capture);
+    }
+    target.addEventListener('wheel', event => {
+        if ((event.ctrlKey || event.metaKey) &&
+            !zoomsContent(canvas, event.target, event.clientX, event.clientY)) passThrough(event);
+    }, capture);
+    target.addEventListener('keydown', event => {
+        if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
+        if (['+', '=', '-', '0'].includes(event.key)) passThrough(event);
+    }, capture);
+}
+
 export function installKeyboardGuards(canvas, isAddonsPage) {
+    installPageZoomGuards(window, canvas);
     let findBarEnabled = true;
     const syncFindBarFromStorage = () => {
         if (isAddonsPage) {
@@ -241,6 +287,65 @@ export function installDragReleaseGuards(canvas) {
         lastX = e.clientX;
         lastY = e.clientY;
     }, true);
+    // Two fingers release the original drag once. Over the blocks or the costume the pinch then
+    // zooms and pans them, sent to egui as the trackpad events it already understands. Anywhere
+    // else the whole pinch (including the last finger lifting) belongs to the browser.
+    let pinching = false;
+    let contentPinch = null;
+    const measure = touches => {
+        const [a, b] = touches;
+        return {
+            x: (a.clientX + b.clientX) / 2,
+            y: (a.clientY + b.clientY) / 2,
+            distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+        };
+    };
+    const sendPinch = (from, to) => {
+        const at = {bubbles: true, cancelable: true, clientX: to.x, clientY: to.y};
+        synthesizing = true;
+        try {
+            canvas.dispatchEvent(new MouseEvent('mousemove', at));
+            if (from.x !== to.x || from.y !== to.y) {
+                canvas.dispatchEvent(new WheelEvent('wheel', {...at, deltaX: from.x - to.x, deltaY: from.y - to.y}));
+            }
+            if (from.distance > 0 && to.distance > 0 && from.distance !== to.distance) {
+                // eframe turns this into a zoom by exp(-deltaY / 100).
+                canvas.dispatchEvent(new WheelEvent('wheel', {
+                    ...at, ctrlKey: true, deltaY: -100 * Math.log(to.distance / from.distance),
+                }));
+            }
+        } finally {
+            synthesizing = false;
+        }
+    };
+    const handlePinch = event => {
+        if (synthesizing) return;
+        if (!pinching && event.touches.length >= 2 && (activeTouch || event.target === canvas)) {
+            pinching = touchPinching = true;
+            const all = [...event.touches].slice(0, 2);
+            contentPinch = all.every(touch => zoomsContent(canvas, touch.target, touch.clientX, touch.clientY)) ?
+                measure(all) : null;
+            if (activeTouch) release(true);
+        }
+        if (pinching) {
+            event.stopImmediatePropagation();
+            if (contentPinch) {
+                if (event.cancelable) event.preventDefault();
+                if (event.type === 'touchmove' && event.touches.length >= 2) {
+                    const now = measure(event.touches);
+                    sendPinch(contentPinch, now);
+                    contentPinch = now;
+                }
+            }
+            if (!event.touches.length) {
+                pinching = touchPinching = false;
+                contentPinch = null;
+            }
+        }
+    };
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+        window.addEventListener(type, handlePinch, {capture: true, passive: false});
+    }
     canvas.addEventListener('touchstart', e => {
         if (synthesizing) return;
         activeTouch = true;

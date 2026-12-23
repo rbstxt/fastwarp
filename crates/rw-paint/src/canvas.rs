@@ -141,6 +141,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     if rect.width() <= 2.0 || rect.height() <= 2.0 {
         return;
     }
+    rw_theme::pinch::zooms_content(rect);
     let is_bitmap = editor.document.is_bitmap();
     let size_id = ui.scope_id().with("paint-canvas-size");
     let prior_size = ui
@@ -2339,7 +2340,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             }
             let visible = map.visible();
             #[cfg(target_arch = "wasm32")]
-            let has_text = vector.contains_text();
+            let has_text = editor.scene_has_text;
             #[cfg(target_arch = "wasm32")]
             let font_state = if has_text {
                 crate::text_raster::font_state_for_canvas(ui.ctx())
