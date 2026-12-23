@@ -273,6 +273,22 @@ fn elem(mut c: C, l: u64, t: u64) {
     c.b(0x6A)
 }
 
+/// 固定長のリストで、どの周でも1始まりの添字が範囲内と分かる場合。
+pub fn in_bounds(c: C, l: u64, i: u64) -> bool {
+    if !c.vs[l].fixed { return false }
+    let r = int_bounds(c, i)
+    r.lo >= 1 && r.lo <= r.hi && r.hi <= c.vs[l].n.to_i64()
+}
+
+fn load_known(mut c: C, n: N, op: u8) {
+    read_data(mut c, n.a)
+    index(mut c, n.b)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.mem(op, 0)
+}
+
 /// 範囲内か: t <u len
 fn inside(mut c: C, l: u64, t: u64) {
     need_data(mut c, l)
@@ -330,6 +346,11 @@ fn nx(mut c: C, i: u64) {
         cast(mut c, n.m)
         return
     }
+    if in_bounds(c, n.a, n.b) {
+        load_known(mut c, n, F64LD)
+        cast(mut c, c.vs[n.a].m)
+        return
+    }
     if c.tight {
         get_slow(mut c, n)
         to_num(mut c)
@@ -345,7 +366,7 @@ fn nx(mut c: C, i: u64) {
     c.mem(F64LD, 0)
     cast(mut c, c.vs[n.a].m)
     c.b(0x05)
-    if fixed_index(c, n.b) { c.f64(0.0) } else {
+    if fixed_index(c, n.b) || fits(c, n.b) { c.f64(0.0) } else {
         aside(mut c, n)
         to_num(mut c)
     }
@@ -432,6 +453,10 @@ fn get_value(mut c: C, n: N) {
         c.b(0xBD)
         return
     }
+    if in_bounds(c, n.a, n.b) {
+        load_known(mut c, n, I64LD)
+        return
+    }
     if c.tight {
         get_slow(mut c, n)
         return
@@ -445,7 +470,7 @@ fn get_value(mut c: C, n: N) {
     elem(mut c, n.a, t)
     c.mem(I64LD, 0)
     c.b(0x05)
-    if fixed_index(c, n.b) {
+    if fixed_index(c, n.b) || fits(c, n.b) {
         let s = str_value(mut c, 0)
         c.i64(s)
     } else {
@@ -482,6 +507,10 @@ pub fn nf(mut c: C, i: u64) {
         let k = place_of(c, n.b)
         if k != NONE {
             item(mut c, n.a, k)
+            return
+        }
+        if in_bounds(c, n.a, n.b) {
+            load_known(mut c, n, F64LD)
             return
         }
         let t = local(mut c, TI)

@@ -334,14 +334,18 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let m = c.ns[x].m
     let t = local(mut c, TI)
     pre(mut c, i)
+    let direct = in_bounds(c, l, i)
+    let numeric = fits(c, i)
     index(mut c, i)
     c.set_(t)
     let h = hold(mut c, x)
-    need_data(mut c, l)
-    c.get_(t)
-    read(mut c, l)
-    c.b(0x49)
-    if_(mut c)
+    if !direct {
+        need_data(mut c, l)
+        c.get_(t)
+        read(mut c, l)
+        c.b(0x49)
+        if_(mut c)
+    }
     read_data(mut c, l)
     c.get_(t)
     c.i32(3)
@@ -349,14 +353,16 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     c.b(0x6A)
     put(mut c, h)
     unmark(mut c, l, h, m)
-    else_(mut c)
-    laddr(mut c, l)
-    c.cold = true
-    vs(mut c, i)
-    c.cold = false
-    held(mut c, h)
-    c.call_(RT_LIST_REPLACE)
-    end(mut c)
+    if !numeric {
+        else_(mut c)
+        laddr(mut c, l)
+        c.cold = true
+        vs(mut c, i)
+        c.cold = false
+        held(mut c, h)
+        c.call_(RT_LIST_REPLACE)
+    }
+    if !direct { end(mut c) }
     drop_items(mut c, l)
     free(mut c, TI, t)
     drop_held(mut c, h)
