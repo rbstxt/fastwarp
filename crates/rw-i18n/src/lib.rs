@@ -352,6 +352,28 @@ static ADDONS: Namespace = Namespace::new(data::ADDONS_KEYS, data::ADDONS_EN, da
 /// disclaimers). This constant is what a placeholder becomes at lookup time.
 pub const APP_NAME: &str = "FastWarp";
 
+/// FastWarp-only GUI messages that are not part of scratch-gui's upstream catalog.
+/// English is the call-site default; Japanese is provided here, and every other
+/// locale falls back to the English default.
+fn fastwarp_gui_message(id: &str, japanese: bool) -> Option<&'static str> {
+    let (english, japanese) = match id {
+        "paint.paintEditor.union" => ("Union", "合体"),
+        "paint.paintEditor.subtract" => ("Subtract", "型抜き"),
+        "paint.paintEditor.intersect" => ("Intersect", "交差"),
+        "paint.paintEditor.exclude" => ("Exclude", "中マド"),
+        "paint.paintEditor.booleanNeedSelection" => (
+            "Select two or more shapes, a group, or a compound path",
+            "2つ以上の図形、グループ、または複合パスを選択してください",
+        ),
+        "paint.paintEditor.booleanNonPath" => (
+            "Text, bitmaps, and other non-path objects can't be combined",
+            "文字やビットマップなど、パスにできないものを含んでいます",
+        ),
+        _ => return None,
+    };
+    Some(if japanese { japanese } else { english })
+}
+
 /// The gui translation for the current locale. English uses the call-site
 /// default (the English source string), exactly like react-intl's
 /// `defaultMessage`.
@@ -359,6 +381,10 @@ fn gui_message(id: &str) -> Option<&'static str> {
     let index = current_index();
     if index == data::EN_INDEX {
         return None;
+    }
+    let code = data::LOCALES.get(index)?.code;
+    if let Some(message) = fastwarp_gui_message(id, matches!(code, "ja" | "ja-hira")) {
+        return Some(message);
     }
     GUI.message_with_fallback(index, regional_fallback_index(index), id)
 }
@@ -569,6 +595,33 @@ mod tests {
                 ]),
                 "Der Fehler wurde unter der ID abc gespeichert."
             );
+        });
+    }
+
+    #[test]
+    fn fastwarp_boolean_messages_are_japanese_and_fall_back_to_english() {
+        with_locale("ja", || {
+            assert_eq!(t("paint.paintEditor.union", "Union"), "合体");
+            assert_eq!(t("paint.paintEditor.subtract", "Subtract"), "型抜き");
+            assert_eq!(t("paint.paintEditor.intersect", "Intersect"), "交差");
+            assert_eq!(t("paint.paintEditor.exclude", "Exclude"), "中マド");
+            assert_eq!(
+                t(
+                    "paint.paintEditor.booleanNeedSelection",
+                    "Select two or more shapes, a group, or a compound path"
+                ),
+                "2つ以上の図形、グループ、または複合パスを選択してください"
+            );
+        });
+        with_locale("en", || {
+            assert_eq!(t("paint.paintEditor.union", "Union"), "Union");
+            assert_eq!(t("paint.paintEditor.exclude", "Exclude"), "Exclude");
+        });
+        with_locale("de", || {
+            assert_eq!(t("paint.paintEditor.union", "Union"), "Union");
+            assert_eq!(t("paint.paintEditor.subtract", "Subtract"), "Subtract");
+            assert_eq!(t("paint.paintEditor.intersect", "Intersect"), "Intersect");
+            assert_eq!(t("paint.paintEditor.exclude", "Exclude"), "Exclude");
         });
     }
 

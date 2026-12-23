@@ -2,7 +2,10 @@ use kurbo::{
     Affine, BezPath, Cap, Ellipse, Join, Line, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point,
     QuadBez, Rect, Shape, Stroke, StrokeOpts, Vec2,
 };
-use linesweeper::{FillRule, topology::Topology};
+use linesweeper::{
+    BinaryOp, FillRule,
+    topology::{BinaryWindingNumber, Topology},
+};
 
 const COINCIDE_EPS: f64 = 1e-3;
 const HANDLE_RATIO: f64 = 1.0 / 3.0;
@@ -136,6 +139,99 @@ pub(crate) fn union(a: &BezPath, b: &BezPath) -> Option<BezPath> {
         }
     }
     (!combined.is_empty()).then_some(combined)
+}
+
+/// Boolean operations between filled paths. `Subtract` removes the following shapes from the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BooleanOp {
+    Union,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+fn normalized_contours(path: &BezPath, rule: FillRule) -> Option<BezPath> {
+    if path.elements().is_empty() {
+        return Some(BezPath::new());
+    }
+    let topology = Topology::from_path(path, 1e-5).ok()?;
+    let mut combined = BezPath::new();
+    for contour in topology
+        .contours(|winding| rule.is_inside(*winding))
+        .into_contours()
+    {
+        if !contour.path.is_empty() {
+            combined.extend(contour.path.elements().iter().copied());
+        }
+    }
+    Some(combined)
+}
+
+/// Combine filled shapes in z-order (bottom to top). Each input carries its own fill rule;
+/// `Subtract` keeps the first shape and removes every following shape from it.
+pub(crate) fn boolean_operation(shapes: &[(BezPath, bool)], op: BooleanOp) -> Option<BezPath> {
+    let (first, rest) = shapes.split_first()?;
+    let first_rule = if first.1 {
+        FillRule::EvenOdd
+    } else {
+        FillRule::NonZero
+    };
+    let mut acc = normalized_contours(&closed(&first.0), first_rule)?;
+    let mut acc_rule = FillRule::NonZero;
+    for (path, even_odd) in rest {
+        let next = closed(path);
+        let next_rule = if *even_odd {
+            FillRule::EvenOdd
+        } else {
+            FillRule::NonZero
+        };
+        if acc.elements().is_empty() {
+            acc = match op {
+                BooleanOp::Union | BooleanOp::Exclude => normalized_contours(&next, next_rule)?,
+                BooleanOp::Intersect | BooleanOp::Subtract => BezPath::new(),
+            };
+            acc_rule = FillRule::NonZero;
+            continue;
+        }
+        if next.elements().is_empty() {
+            match op {
+                BooleanOp::Intersect | BooleanOp::Subtract => {
+                    acc = BezPath::new();
+                }
+                BooleanOp::Union | BooleanOp::Exclude => {}
+            }
+            acc_rule = FillRule::NonZero;
+            continue;
+        }
+        let topology = Topology::from_paths_binary(&acc, &next, 1e-5).ok()?;
+        let binary_op = match op {
+            BooleanOp::Union => BinaryOp::Union,
+            BooleanOp::Subtract => BinaryOp::Difference,
+            BooleanOp::Intersect => BinaryOp::Intersection,
+            BooleanOp::Exclude => BinaryOp::Xor,
+        };
+        let mut combined = BezPath::new();
+        for contour in topology
+            .contours(|w: &BinaryWindingNumber| {
+                let a = acc_rule.is_inside(w.shape_a);
+                let b = next_rule.is_inside(w.shape_b);
+                match binary_op {
+                    BinaryOp::Union => a || b,
+                    BinaryOp::Difference => a && !b,
+                    BinaryOp::Intersection => a && b,
+                    BinaryOp::Xor => a != b,
+                }
+            })
+            .into_contours()
+        {
+            if !contour.path.is_empty() {
+                combined.extend(contour.path.elements().iter().copied());
+            }
+        }
+        acc = combined;
+        acc_rule = FillRule::NonZero;
+    }
+    Some(acc)
 }
 
 /// True if two filled paths overlap or touch geometrically.
@@ -1252,5 +1348,167 @@ mod tests {
             &rect_path,
             Rect::new(130.0, 130.0, 170.0, 170.0)
         ));
+    }
+
+    fn boolean(shapes: &[(&BezPath, bool)], op: BooleanOp) -> BezPath {
+        boolean_operation(
+            &shapes
+                .iter()
+                .map(|(path, even_odd)| ((*path).clone(), *even_odd))
+                .collect::<Vec<_>>(),
+            op,
+        )
+        .expect("boolean topology")
+    }
+
+    fn net_area(path: &BezPath) -> f64 {
+        path.area().abs()
+    }
+
+    fn filled(path: &BezPath, x: f64, y: f64) -> bool {
+        contains_with_rule(path, Point::new(x, y), false)
+    }
+
+    fn assert_area(path: &BezPath, expected: f64) {
+        let actual = net_area(path);
+        assert!(
+            (actual - expected).abs() < 0.5,
+            "area {actual} != expected {expected} ({path:?})"
+        );
+    }
+
+    #[test]
+    fn boolean_rectangles_union_subtract_intersect_exclude() {
+        let a = rectangle((0.0, 0.0).into(), (100.0, 100.0).into());
+        let b = rectangle((50.0, 0.0).into(), (150.0, 100.0).into());
+        let union = boolean(&[(&a, false), (&b, false)], BooleanOp::Union);
+        let subtract = boolean(&[(&a, false), (&b, false)], BooleanOp::Subtract);
+        let intersect = boolean(&[(&a, false), (&b, false)], BooleanOp::Intersect);
+        let exclude = boolean(&[(&a, false), (&b, false)], BooleanOp::Exclude);
+        assert_area(&union, 15000.0);
+        assert_area(&subtract, 5000.0);
+        assert_area(&intersect, 5000.0);
+        assert_area(&exclude, 10000.0);
+        for (point, union_in, subtract_in, intersect_in, exclude_in) in [
+            ((25.0, 50.0), true, true, false, true),
+            ((75.0, 50.0), true, false, true, false),
+            ((125.0, 50.0), true, false, false, true),
+        ] {
+            assert_eq!(filled(&union, point.0, point.1), union_in);
+            assert_eq!(filled(&subtract, point.0, point.1), subtract_in);
+            assert_eq!(filled(&intersect, point.0, point.1), intersect_in);
+            assert_eq!(filled(&exclude, point.0, point.1), exclude_in);
+        }
+    }
+
+    #[test]
+    fn boolean_circle_and_rectangle_conserve_area() {
+        let circle = ellipse((0.0, 0.0).into(), (100.0, 100.0).into());
+        let rect = rectangle((50.0, 25.0).into(), (150.0, 75.0).into());
+        let union = boolean(&[(&circle, false), (&rect, false)], BooleanOp::Union);
+        let subtract = boolean(&[(&circle, false), (&rect, false)], BooleanOp::Subtract);
+        let intersect = boolean(&[(&circle, false), (&rect, false)], BooleanOp::Intersect);
+        let exclude = boolean(&[(&circle, false), (&rect, false)], BooleanOp::Exclude);
+        let circle_area = net_area(&circle);
+        let rect_area = net_area(&rect);
+        assert!((circle_area - std::f64::consts::PI * 2500.0).abs() < 2.0);
+        assert!((net_area(&union) + net_area(&intersect) - (circle_area + rect_area)).abs() < 0.5);
+        assert!((net_area(&subtract) + net_area(&intersect) - circle_area).abs() < 0.5);
+        assert!((net_area(&exclude) - (circle_area + rect_area - 2.0 * net_area(&intersect))).abs() < 0.5);
+        assert!(filled(&union, 25.0, 50.0));
+        assert!(!filled(&subtract, 75.0, 50.0));
+        assert!(filled(&subtract, 25.0, 50.0));
+        assert!(filled(&intersect, 75.0, 50.0));
+        assert!(!filled(&intersect, 25.0, 50.0));
+        assert!(!filled(&exclude, 75.0, 50.0));
+        assert!(filled(&exclude, 25.0, 50.0));
+        assert!(filled(&exclude, 125.0, 50.0));
+    }
+
+    #[test]
+    fn boolean_containment_makes_a_hole_for_subtract_and_exclude() {
+        let outer = rectangle((0.0, 0.0).into(), (100.0, 100.0).into());
+        let inner = rectangle((25.0, 25.0).into(), (75.0, 75.0).into());
+        let union = boolean(&[(&outer, false), (&inner, false)], BooleanOp::Union);
+        let subtract = boolean(&[(&outer, false), (&inner, false)], BooleanOp::Subtract);
+        let intersect = boolean(&[(&outer, false), (&inner, false)], BooleanOp::Intersect);
+        let exclude = boolean(&[(&outer, false), (&inner, false)], BooleanOp::Exclude);
+        assert_area(&union, 10000.0);
+        assert_area(&subtract, 7500.0);
+        assert_area(&intersect, 2500.0);
+        assert_area(&exclude, 7500.0);
+        for path in [&subtract, &exclude] {
+            assert!(filled(path, 10.0, 10.0));
+            assert!(!filled(path, 50.0, 50.0), "hole must stay hollow");
+        }
+        assert!(!filled(&union, 10.0, 10.0));
+        assert!(filled(&intersect, 50.0, 50.0));
+    }
+
+    #[test]
+    fn boolean_disjoint_and_edge_overlap_shapes() {
+        let a = rectangle((0.0, 0.0).into(), (40.0, 80.0).into());
+        let b = rectangle((60.0, 0.0).into(), (100.0, 80.0).into());
+        let union = boolean(&[(&a, false), (&b, false)], BooleanOp::Union);
+        let intersect = boolean(&[(&a, false), (&b, false)], BooleanOp::Intersect);
+        let subtract = boolean(&[(&a, false), (&b, false)], BooleanOp::Subtract);
+        let exclude = boolean(&[(&a, false), (&b, false)], BooleanOp::Exclude);
+        assert_area(&union, 6400.0);
+        assert!(net_area(&intersect) < 0.01);
+        assert_area(&subtract, 3200.0);
+        assert_area(&exclude, 6400.0);
+        assert!(filled(&union, 20.0, 40.0));
+        assert!(filled(&union, 80.0, 40.0));
+
+        let left = rectangle((0.0, 0.0).into(), (50.0, 50.0).into());
+        let right = rectangle((50.0, 0.0).into(), (100.0, 50.0).into());
+        let union = boolean(&[(&left, false), (&right, false)], BooleanOp::Union);
+        let intersect = boolean(&[(&left, false), (&right, false)], BooleanOp::Intersect);
+        let subtract = boolean(&[(&left, false), (&right, false)], BooleanOp::Subtract);
+        let exclude = boolean(&[(&left, false), (&right, false)], BooleanOp::Exclude);
+        assert_area(&union, 5000.0);
+        assert!(net_area(&intersect) < 0.01);
+        assert_area(&subtract, 2500.0);
+        assert_area(&exclude, 5000.0);
+    }
+
+    #[test]
+    fn boolean_three_shapes_and_empty_intersection() {
+        let a = rectangle((0.0, 0.0).into(), (60.0, 60.0).into());
+        let b = rectangle((40.0, 0.0).into(), (100.0, 60.0).into());
+        let c = rectangle((80.0, 0.0).into(), (140.0, 60.0).into());
+        let shapes = [(&a, false), (&b, false), (&c, false)];
+        let union = boolean(&shapes, BooleanOp::Union);
+        let subtract = boolean(&shapes, BooleanOp::Subtract);
+        let intersect = boolean(&shapes, BooleanOp::Intersect);
+        assert_area(&union, 140.0 * 60.0);
+        // A - B leaves x 0..40; subtracting C (x >= 80) changes nothing.
+        assert_area(&subtract, 40.0 * 60.0);
+        assert!(net_area(&intersect) < 0.01);
+        assert!(filled(&union, 130.0, 30.0));
+        assert!(!filled(&subtract, 130.0, 30.0));
+
+        let far = rectangle((200.0, 0.0).into(), (260.0, 60.0).into());
+        let none = boolean(&[(&a, false), (&far, false)], BooleanOp::Intersect);
+        assert!(none.elements().is_empty());
+    }
+
+    #[test]
+    fn boolean_respects_evenodd_fill_rule() {
+        // Both squares are drawn clockwise, so nonzero would fill the inner square.
+        let compound = BezPath::from_svg("M0 0 H100 V100 H0 Z M25 25 H75 V75 H25 Z").unwrap();
+        let normalized = boolean(&[(&compound, true)], BooleanOp::Union);
+        let wrong_rule = boolean(&[(&compound, false)], BooleanOp::Union);
+        assert_area(&normalized, 7500.0);
+        assert_area(&wrong_rule, 12500.0);
+        assert!(filled(&normalized, 10.0, 10.0));
+        assert!(!filled(&normalized, 50.0, 50.0));
+        assert!(filled(&wrong_rule, 50.0, 50.0));
+
+        let patch = rectangle((80.0, 25.0).into(), (140.0, 75.0).into());
+        let union = boolean(&[(&compound, true), (&patch, false)], BooleanOp::Union);
+        assert!(filled(&union, 130.0, 50.0));
+        assert!(filled(&union, 10.0, 10.0));
+        assert!(!filled(&union, 50.0, 50.0));
     }
 }
