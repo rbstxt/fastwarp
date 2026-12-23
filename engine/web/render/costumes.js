@@ -371,7 +371,7 @@ export class CostumeStore {
             silhouetteScale: 0,
             largestMIPScale: 0,
             maxTextureScale,
-            sourceSize: bytes.length,
+            sourceSize: svgText.length,
             // Not waited for: the size is already known.
             open: async () => {
                 let text = svgText;
@@ -416,9 +416,9 @@ export class CostumeStore {
     _visibleRegion (costume, mipScale) {
         const width = Math.floor(costume.width * mipScale), height = Math.floor(costume.height * mipScale);
         if (width * height < 200000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
-        // A whole costume of at most a megapixel makes a small enough texture as it is; finding the
-        // part that shows would draw the drawing a second time just to measure it.
-        if (costume.width <= 1024 && costume.height <= 1024 && costume.width * costume.height <= 1048576) return null;
+        // Finding the part that shows draws the drawing a second time. While there is room, a texture
+        // of at most a megapixel is cheaper to keep whole than to measure first.
+        if (!costume.cover && width * height <= 1048576 && this.bytes < TEXTURE_BUDGET / 2) return null;
         const {box} = costume.cover ||= findCover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
