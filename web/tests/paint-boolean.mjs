@@ -90,7 +90,8 @@ try {
 
     // Initial editor boot loads the default project; replace it through the host so the Rust UI
     // follows the normal project-loaded path rather than mutating the VM behind its back.
-    await send({type: 'loadProjectId', id: '987654321'});
+    // A token skips metadata trampoline lookups, like host-smoke.mjs's test load.
+    await send({type: 'loadProjectId', id: '987654321?token=smoke'});
     await page.waitForFunction(() => window.vm.runtime.targets.some(target => target.getName() === 'BooleanTest'));
     const spriteId = await page.evaluate(() => window.vm.runtime.targets.find(target => target.getName() === 'BooleanTest').id);
     await send({type: 'setEditingTarget', id: spriteId});
