@@ -2589,7 +2589,7 @@ fn chrome_color_picker(
     }
     if rw_theme::a11y::enabled() {
         if let Some(value) = rw_theme::a11y::take_slider_value(&format!("{a11y_prefix}hue")) {
-            hsv.h = (value / 360.0).clamp(0.0, 1.0);
+            hsv.h = (value as f32 / 360.0).clamp(0.0, 1.0);
             hsv_changed = true;
         }
         rw_theme::a11y::slider(
