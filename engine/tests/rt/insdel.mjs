@@ -2,6 +2,7 @@
 // element bytes, sizes from 10 to 100000, positions from front to end, and repeated patterns.
 // Run in CI (GitHub Actions) against the built runtime; no dependencies.
 import fs from 'node:fs';
+import os from 'node:os';
 import {performance} from 'node:perf_hooks';
 
 const WASM = new URL('../../dist/rt.wasm', import.meta.url);
@@ -28,6 +29,7 @@ function median(a) { const s = [...a].sort((x, y) => x - y); return s[s.length >
 function ns(fn, reps) { const t = performance.now(); fn(reps); return (performance.now() - t) * 1e6 / reps; }
 
 // ------------------------------------------------------------ fixed per-call probes
+console.log(`cpu: ${os.cpus()[0]?.model ?? 'unknown'}`);
 console.log('\n== fixed probes (ns/call, JS->wasm boundary included) ==');
 {
   const rt = freshRT(), val = f64bits(9.5), one = f64bits(1);
@@ -35,8 +37,9 @@ console.log('\n== fixed probes (ns/call, JS->wasm boundary included) ==');
   const probe = (name, setup, batch, reps) => {
     const times = [];
     for (let k = 0; k < 3; k++) {
+      const warm = setup();
+      batch(warm, 100);
       const state = setup();
-      batch(state, 100);
       const t = performance.now();
       batch(state, reps);
       times.push((performance.now() - t) * 1e6 / reps);
@@ -44,12 +47,13 @@ console.log('\n== fixed probes (ns/call, JS->wasm boundary included) ==');
     console.log(`  ${name}: ${median(times).toFixed(1)}`);
   };
   probe('wasm call only (rt_list_grow(0,0))', () => null, (_s, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_grow(0, 0); }, 20000);
-  probe('push at end with spare cap (no grow)', () => rt.fill(5000), (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_push(l, val); }, 2000);
-  probe('insert at end with spare cap (no shift)', () => rt.fill(5000), (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_insert(l, f64bits(5001 + i), val); }, 2000);
-  probe('delete last (0 moved)', () => rt.fill(8000), (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_delete(l, f64bits(8000 - i)); }, 3000);
-  probe('delete first (0 moved, gap grows)', () => rt.fill(8000), (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_delete(l, one); }, 3000);
+  probe('push at end with spare cap (no grow)', () => rt.fill(5000), (s, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_push(s, val); }, 2000);
+  probe('insert at end with spare cap (no shift)', () => ({l: rt.fill(5000), idx: Array.from({length: 2100}, (_, i) => f64bits(5001 + i))}), (s, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_insert(s.l, s.idx[i], val); }, 2000);
+  probe('delete last (0 moved)', () => ({l: rt.fill(8000), idx: Array.from({length: 3100}, (_, i) => f64bits(8000 - i))}), (s, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_delete(s.l, s.idx[i]); }, 3000);
+  probe('delete first (0 moved, gap grows)', () => rt.fill(8000), (s, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_delete(s, one); }, 3000);
   probe('insert front with existing gap (0 moved)', () => { const l = rt.fill(8000); for (let i = 0; i < 5000; i++) rt.e.rt_list_delete(l, one); return l; }, (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_insert(l, one, val); }, 3000);
-  probe('replace middle (0 moved)', () => rt.fill(5000), (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_replace(l, f64bits(2500), val); }, 20000);
+  const midIdx = f64bits(2500);
+  probe('replace middle (0 moved)', () => rt.fill(5000), (l, count) => { for (let i = 0; i < count; i++) rt.e.rt_list_replace(l, midIdx, val); }, 20000);
 }
 
 // ------------------------------------------------------------ single operation on a fresh list

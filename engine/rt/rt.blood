@@ -2004,6 +2004,11 @@ priv fn rng_next() -> f64 needs { std.Unsafe, Heap } {
 // and Math.floor, with no 32-bit wrap. Larger than the list is simply out of range.
 @overflow(wrap)
 priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
+    if is_num(idx) {
+        let n: f64 = std.f64.from_bits(idx).floor()
+        if n < 1.0 || n > length.to_f64() { return -1 }
+        return (n - 1.0).to_i64()
+    }
     if is_str(idx) {
         let p: u64 = str_ptr(idx)
         if exact_ascii_word(p, "last") {
@@ -2084,10 +2089,10 @@ priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsa
     let ndata: u32 = block_alloc(bytes)
     if ndata == 0u32 { return false }
     let start: u64 = ndata.to_u64()
-    // Inserts in the front half keep the spare slots before the items: the next ones shift
-    // just the shorter prefix into them instead of reallocating or moving the whole rest.
+    // Inserts in the front half split the spare slots: half before the items, so the next
+    // front inserts shift just the shorter prefix, and half after them for appends.
     let head: u64 = 0u64
-    if index * 2u64 < len.to_u64() && nc > mincap { head = nc - mincap }
+    if index * 2u64 < len.to_u64() && nc > mincap { head = (nc - mincap) / 2u64 }
     let dst: u64 = start + head * 8u64
     let old: u64 = list_data(l)
     if index != 0u64 { list_copy_fwd(dst, old, index) }
@@ -2144,13 +2149,16 @@ pub fn rt_list_insert(l: u32, idx: u64, v: u64) {
             }
             let spare: u32 = list_cap(a) - len
             if spare != 0u32 {
-                // Turn the spare slots at the back into a prefix gap in one move:
-                // the prefix shifts right by spare-1, the suffix by spare.
-                let start: u64 = data + (spare.to_u64() - 1u64) * 8u64
+                // Split the spare slots: move the list right by k slots, which leaves k-1
+                // slots as a prefix gap and spare-k slots at the back. Half each keeps
+                // alternating front inserts and appends from moving the whole list each time.
+                let k: u32 = spare / 2u32
+                if k == 0u32 { k = 1u32 }
+                let start: u64 = data + (k.to_u64() - 1u64) * 8u64
                 let rest: u64 = len64 - iu
                 if rest != 0u64 { list_copy_bwd(start + (iu + 1u64) * 8u64, data + iu * 8u64, rest) }
-                if spare > 1u32 && iu != 0u64 { list_copy_bwd(start, data, iu) }
-                list_set_start(a, start, len + 1u32, spare - 1u32)
+                if k > 1u32 && iu != 0u64 { list_copy_bwd(start, data, iu) }
+                list_set_start(a, start, len + 1u32, k - 1u32)
                 wr64(start + iu * 8u64, v)
                 wr32(a + 4u64, len + 1u32)
                 list_note_value(a, v)
