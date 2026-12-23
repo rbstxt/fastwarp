@@ -31,7 +31,7 @@ async function capture(engine) {
 // Every costume puts the same two lines in a 220x96 box whose stage position is exact.
 // In the middle row, the left box uses FontTest Pixel and the right box a font whose asset is absent.
 // Above them, a custom font deliberately named Pixel sits next to Scratch's built-in Pixel.
-const W = 220, H = 96, LEFT = 10, RIGHT = 250, MIDDLE = 132, TOP = 22;
+const W = 220, H = 96, LEFT = 10, RIGHT = 250, MIDDLE = 132, TOP = 12;
 function regions(png) {
   assert.equal(png.width, 480);
   assert.equal(png.height, 360);
