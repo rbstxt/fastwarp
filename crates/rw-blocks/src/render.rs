@@ -1593,21 +1593,8 @@ impl CallbackTrait for PaintWorkspace {
             let need_recreate = vertex_capacity < self.solid.vertices.len()
                 || index_capacity < self.solid.indices.len();
             if need_recreate {
-                if vertex_capacity == 0 && self.solid.large {
-                    // Large workspaces keep a window plus reclaimed slots around; leave headroom
-                    // so the buffers are not recreated (a full copy) in the middle of a scroll.
-                    vertex_capacity = grown_capacity(
-                        self.solid.vertices.len().saturating_mul(2),
-                        0,
-                    );
-                    index_capacity = grown_capacity(
-                        self.solid.indices.len().saturating_mul(2),
-                        0,
-                    );
-                } else {
-                    vertex_capacity = grown_capacity(self.solid.vertices.len(), vertex_capacity);
-                    index_capacity = grown_capacity(self.solid.indices.len(), index_capacity);
-                }
+                vertex_capacity = grown_capacity(self.solid.vertices.len(), vertex_capacity);
+                index_capacity = grown_capacity(self.solid.indices.len(), index_capacity);
                 let vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("FastWarp workspace solid vertices"),
                     size: (vertex_capacity * size_of::<SolidVertex>()) as u64,

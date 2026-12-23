@@ -201,8 +201,6 @@ pub(crate) struct SolidBatch {
     free_indices: Vec<Range<u32>>,
     live_vertices: usize,
     live_indices: usize,
-    /// True for workspaces that use chunked covering (over 1000 blocks).
-    pub(crate) large: bool,
     /// Monotonic revision bumped by every change to vertices or indices.
     pub revision: u64,
     /// Revision of the last full rewrite; an uploader older than this must upload everything.
@@ -229,7 +227,6 @@ impl SolidBatch {
             free_indices: Vec::new(),
             live_vertices: 0,
             live_indices: 0,
-            large: false,
             revision: 0,
             full_revision: 0,
             changes: Vec::new(),
@@ -1133,7 +1130,6 @@ impl Layout {
             let mut solid_guard = self.solid.borrow_mut();
             let solid = Arc::make_mut(&mut *solid_guard);
             solid.ensure_scripts(&self.scripts);
-            solid.large = true;
             if need_prune {
                 for (si, script) in self.scripts.iter().enumerate() {
                     for (ci, chunk) in script.chunks.iter().enumerate() {
@@ -1211,7 +1207,6 @@ impl Layout {
             let mut solid_guard = self.solid.borrow_mut();
             let solid = Arc::make_mut(&mut *solid_guard);
             solid.ensure_scripts(&self.scripts);
-            solid.large = true;
             for (si, ci) in work {
                 self.bake_chunk(solid, si, ci, &mut scratch, true);
             }
@@ -1235,7 +1230,6 @@ impl Layout {
     fn bake(&self, window: Rect) -> SolidBatch {
         let mut solid = SolidBatch::new(self.solid_lineage.clone());
         solid.ensure_scripts(&self.scripts);
-        solid.large = self.block_index.len() > WHOLE_GEOMETRY_BLOCKS;
         let mut scratch = TriangulateScratch::default();
         for (si, script) in self.scripts.iter().enumerate() {
             if !script.bounds.expand(CULL_MARGIN).intersects(window) {
@@ -1262,34 +1256,53 @@ impl Layout {
         record: bool,
     ) {
         let chunk = &self.scripts[script_idx].chunks[chunk_idx];
-        let mut vertices: Vec<SolidVertex> = Vec::new();
-        let mut indices: Vec<u32> = Vec::new();
-        let mut paths: Vec<(usize, Range<usize>)> = Vec::with_capacity(chunk.blocks.len());
-        for index in chunk.blocks.clone() {
-            let path = self.bake_block(
-                &self.scripts[script_idx].blocks[index],
-                &mut vertices,
-                &mut indices,
-                scratch,
-            );
-            paths.push((index, path));
-        }
-        let v_start = solid.alloc_vertices(vertices.len());
-        let i_start = solid.alloc_indices(indices.len());
-        solid.vertices[v_start..v_start + vertices.len()].copy_from_slice(&vertices);
-        for (slot, &index) in solid.indices[i_start..i_start + indices.len()]
-            .iter_mut()
-            .zip(&indices)
-        {
-            *slot = index + v_start as u32;
-        }
-        for (block, path) in paths {
-            solid.path_vertices[script_idx][block] =
-                path.start + v_start..path.end + v_start;
-        }
-        let geometry = ChunkGeometry {
-            vertices: v_start..v_start + vertices.len(),
-            indices: i_start as u32..(i_start + indices.len()) as u32,
+        let geometry = if solid.free_vertices.is_empty() && solid.free_indices.is_empty() {
+            // Fresh buffers grow by appending directly, without a per-chunk staging copy.
+            let v_start = solid.vertices.len();
+            let i_start = solid.indices.len() as u32;
+            for index in chunk.blocks.clone() {
+                let path = self.bake_block(
+                    &self.scripts[script_idx].blocks[index],
+                    &mut solid.vertices,
+                    &mut solid.indices,
+                    scratch,
+                );
+                solid.path_vertices[script_idx][index] = path;
+            }
+            ChunkGeometry {
+                vertices: v_start..solid.vertices.len(),
+                indices: i_start..solid.indices.len() as u32,
+            }
+        } else {
+            let mut vertices: Vec<SolidVertex> = Vec::new();
+            let mut indices: Vec<u32> = Vec::new();
+            let mut paths: Vec<(usize, Range<usize>)> = Vec::with_capacity(chunk.blocks.len());
+            for index in chunk.blocks.clone() {
+                let path = self.bake_block(
+                    &self.scripts[script_idx].blocks[index],
+                    &mut vertices,
+                    &mut indices,
+                    scratch,
+                );
+                paths.push((index, path));
+            }
+            let v_start = solid.alloc_vertices(vertices.len());
+            let i_start = solid.alloc_indices(indices.len());
+            solid.vertices[v_start..v_start + vertices.len()].copy_from_slice(&vertices);
+            for (slot, &index) in solid.indices[i_start..i_start + indices.len()]
+                .iter_mut()
+                .zip(&indices)
+            {
+                *slot = index + v_start as u32;
+            }
+            for (block, path) in paths {
+                solid.path_vertices[script_idx][block] =
+                    path.start + v_start..path.end + v_start;
+            }
+            ChunkGeometry {
+                vertices: v_start..v_start + vertices.len(),
+                indices: i_start as u32..(i_start + indices.len()) as u32,
+            }
         };
         solid.live_vertices += geometry.vertices.len();
         solid.live_indices += geometry.indices.len();
