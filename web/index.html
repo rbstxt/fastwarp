@@ -34,9 +34,60 @@
     <link rel="apple-touch-icon" href="/images/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.webmanifest">
     <% if (!isAddons) { %>
-    <link rel="preconnect" href="https://projects.scratch.mit.edu" crossorigin>
-    <link rel="preconnect" href="https://assets.scratch.mit.edu" crossorigin>
-    <link rel="preconnect" href="https://trampoline.turbowarp.org" crossorigin>
+    <script data-rustwarp-preconnect>
+        // Only preconnect to the origins this route will actually fetch. The
+        // default editor, embed and fullscreen documents use the bundled project
+        // and no Scratch/TurboWarp host, so connecting to all three origins there
+        // only opened unused DNS/TCP/TLS connections while the Wasm downloaded.
+        // The route rules mirror `web/routing.js` (checked by
+        // web/tests/startup-loading.test.mjs).
+        (() => {
+            const params = new URLSearchParams(location.search);
+            const path = location.pathname.replace(/\/+$/, '');
+            const truthy = name => params.has(name) &&
+                !['0', 'false', 'no', 'off'].includes((params.get(name) || '').toLowerCase());
+            const segment = path.replace(/^\/(?:\d+\/)?/, '').split('/')[0]
+                .toLowerCase().replace(/\.html$/, '');
+            const hosts = [];
+            const projectUrl = (params.get('project_url') || '').trim();
+            if (segment === 'addons') {
+                // The settings page never loads a VM or project.
+            } else if (projectUrl) {
+                // `web/early-preload.js` / `web/projects.js`: project_url takes precedence.
+                hosts.push('https://assets.scratch.mit.edu');
+                try {
+                    const absolute = /^(https?|data):/i.test(projectUrl) ? projectUrl : 'https://' + projectUrl;
+                    const url = new URL(absolute, location.href);
+                    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== location.origin) {
+                        hosts.push(url.origin);
+                    }
+                } catch {
+                    // Malformed project_url: projects.js reports it after startup.
+                }
+            } else if (/^\/\d+(?:\/|$)/.test(path) || /^#\d/.test(location.hash || '')) {
+                // `/<id>…` or legacy `#<id>`: metadata (trampoline), project JSON and assets.
+                hosts.push(
+                    'https://projects.scratch.mit.edu',
+                    'https://assets.scratch.mit.edu',
+                    'https://trampoline.turbowarp.org',
+                );
+            } else if (!(path === '' && (truthy('fullscreen') || truthy('embed'))) &&
+                segment !== 'editor' && segment !== 'fullscreen' && segment !== 'embed') {
+                // Player documents without an id (homepage, `/?player`, `/player`,
+                // `/index.html`, unknown paths) fetch the featured studio and its
+                // thumbnails from the trampoline. `/editor`, `/embed` and
+                // `/fullscreen` with the bundled project never do.
+                hosts.push('https://trampoline.turbowarp.org');
+            }
+            for (const href of hosts) {
+                const link = document.createElement('link');
+                link.rel = 'preconnect';
+                link.href = href;
+                link.crossOrigin = '';
+                document.head.appendChild(link);
+            }
+        })();
+    </script>
     <% } %>
     <link rel="icon" href="/favicon.ico">
     <style>

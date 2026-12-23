@@ -44,12 +44,44 @@
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
+/iframe-extension-worker.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/js/extension-worker/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
 # BloodWarp's compiler, runtime, fonts and instruments.
 /blood/*
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /external-assets.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+# Content-hashed media emitted by webpack `asset/resource` at the site root
+# (`[contenthash].[ext]`): Scratch's bundled sounds, the question/loader icons
+# and other UI images. No unhashed file uses these extensions; the unhashed
+# `/images/*.png` rule below is more specific and replaces this value.
+/*.mp3
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.wav
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.gif
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.svg
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.png
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
