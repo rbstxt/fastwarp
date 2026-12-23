@@ -1168,12 +1168,13 @@ section('hot-path timings', () => {
   }
   for (let w = 0; w < 2; w++) { appendRun(30000, false); appendRun(30000, true); }
   const a100a = appendRun(100000, false), legacy = appendRun(100000, true);
-  const a200 = appendRun(200000, false), a100b = appendRun(100000, false);
-  const a100 = Math.min(a100a[0], a100b[0]), legacy100 = legacy[0], a200ms = a200[0];
-  console.log(`  join5 append 100k chars+spaces: ${a100.toFixed(2)} ms (nested rt_join ${legacy100.toFixed(2)} ms), ${(Math.min(a100a[1], a100b[1]) / 100000).toFixed(1)} B/iter`);
-  console.log(`  join5 append 200k chars+spaces: ${a200ms.toFixed(2)} ms (ratio ${(a200ms / Math.max(a100, 0.01)).toFixed(2)}), ${(a200[1] / 200000).toFixed(1)} B/iter`);
+  const a200a = appendRun(200000, false), a100b = appendRun(100000, false), a200b = appendRun(200000, false);
+  const a100 = Math.min(a100a[0], a100b[0]), legacy100 = legacy[0], a200ms = Math.min(a200a[0], a200b[0]);
+  const b100 = Math.min(a100a[1], a100b[1]), b200 = Math.min(a200a[1], a200b[1]);
+  console.log(`  join5 append 100k chars+spaces: ${a100.toFixed(2)} ms (nested rt_join ${legacy100.toFixed(2)} ms), ${(b100 / 100000).toFixed(1)} B/iter`);
+  console.log(`  join5 append 200k chars+spaces: ${a200ms.toFixed(2)} ms (ratio ${(a200ms / Math.max(a100, 0.01)).toFixed(2)}), ${(b200 / 200000).toFixed(1)} B/iter`);
   check(a100 <= legacy100 * 2.5 + 5, 'join5 append close to nested rt_join', `join5 ${a100.toFixed(2)} ms, nested ${legacy100.toFixed(2)} ms`);
-  check(a200[1] < 200000 * 128 && Math.min(a100a[1], a100b[1]) < 100000 * 128, 'join5 append allocates linearly', `${a100a[1]} / ${a200[1]} bytes`);
+  check(b200 < 200000 * 128 && b100 < 100000 * 128, 'join5 append allocates linearly', `${b100} / ${b200} bytes`);
   check(a200ms <= a100 * 3.0 + 10, 'join5 append scales roughly linearly', `100k ${a100.toFixed(2)} ms, 200k ${a200ms.toFixed(2)} ms`);
 });
 
