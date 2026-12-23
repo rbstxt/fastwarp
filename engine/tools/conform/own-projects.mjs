@@ -758,7 +758,7 @@ function lexer() {
               set('go', N(1)),
               repeatUntil(or(eq(V('go'), N(0)), eq(lenL('ops'), N(0))), [
                 ifThen(eq(lenL('ops'), N(0)), [set('go', N(0))]),
-                ifThen(gt(lenL('ops'), N(0)), [apply()]),
+                ifThen(gt(lenL('ops'), N(0)), apply()),
               ]),
               set('ans', mod(plus(times(V('ans'), N(131)), floor(plus(times(item('vals', N(1)), N(1000)), N(0.5)))), N(MODH))),
               clearL('vals'), d.inc('count'),
