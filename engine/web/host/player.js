@@ -541,6 +541,10 @@ function installReferenceAPI (player) {
             player.runtime.drawFrame();
             return player.runtime.renderer.screenshot();
         },
+        list (name) {
+            for (const t of player.runtime.targets) for (const v of t.info.lists || []) if (v.name === name) return t.readListItems(v, 0, t.listLength(v));
+            return null;
+        },
         state (looks = false) {
             return player.runtime.targets.map(t => ({
                 name: t.name,

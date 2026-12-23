@@ -17,15 +17,15 @@ async function run(engine) {
         due = Math.max(due + 1000 / 30, performance.now());
         await new Promise(done => setTimeout(done, due - performance.now()));
       }
-      return { state: ref.state(false), errors: ref.errors ?? [], took: performance.now() - start };
+      return { lines: ref.list('output') ?? [], errors: ref.errors ?? [], took: performance.now() - start };
     }, LIMIT_MS);
-    const flat = JSON.stringify(out.state).match(/"(?:algo|app|sched|loops|vars|math|str|lists?)[a-z0-9]*_[^"|]+ \| [^"]*"/g) ?? [];
+    const flat = out.lines.map(String).filter(x => / \| /.test(x) && !x.startsWith('id |'));
     for (const line of flat) {
-      const [id, , , rate, , sum] = JSON.parse(line).split(' | ');
+      const [id, , , rate, , sum] = line.split(' | ');
       (runs[engine][id] ??= []).push(+rate); (sums[engine][id] ??= []).push(sum);
     }
     console.error(engine, flat.length, 'tests', Math.round(out.took / 1000), 's', [...errors, ...out.errors].join(' ; ').slice(0, 400));
-    if (!flat.length) console.error(JSON.stringify(out.state).slice(0, 1500));
+    if (!flat.length) throw new Error('no results');
   } finally { await br.close(); s.close(); }
 }
 for (let i = 0; i < reps; i++) for (const e of i % 2 ? ['bw', 'tw'] : ['tw', 'bw']) await run(e);
