@@ -1,6 +1,6 @@
 # `vreg_18_sound_editor_effects`
 
-Drives the sound editor's effect row in RustWarp and Reference TurboWarp in the reference order —
+Drives the sound editor's effect row in FastWarp and Reference TurboWarp in the reference order —
 Faster, Slower, Louder, Softer, Reverse, Robot (`reference/scratch-gui/src/components/sound-editor/
 sound-editor.jsx:287-345`) — then Undo once and Redo once
 (`containers/sound-editor.jsx:249-316`, `lib/audio/audio-effects.js:36-59`), and requires the VM and
@@ -16,7 +16,7 @@ the pixels to follow every step.
 2. **Controls located from the reference DOM** — the six `[role="button"]` IconButtons of the
    `.effects` row (title text = label, `icon-button.jsx:14-38`), the `<button title="Undo">` /
    `title="Redo"` pair and the `.waveform-container` rect are read from Reference TurboWarp.
-   RustWarp is clicked at the same offsets from the waveform panel **it** painted (located from the
+   FastWarp is clicked at the same offsets from the waveform panel **it** painted (located from the
    panel's 1px `$ui-black-transparent` border over the `hsla(300,53%,60%,0.15)` fill,
    `sound-editor.css:62-69`), so no coordinate is hard-coded and a shifted pane cannot move a click
    onto a different control. The painted panel must also match the reference DOM rect within 3px on
@@ -38,40 +38,12 @@ the pixels to follow every step.
    bytes, Redo exactly the Robot ones, in both builds, and each also repaints the panel by ≥500px.
    The byte digest is what makes this meaningful for Robot, which does not change the length.
 
-## Measured result (pass)
-
-Final dispatch (after merging `origin/integration` with #239's modular layout):
-[46540086176](https://github.com/rbstxt/rustwarp/actions/runs/46540086176) —
-`gh workflow run verify.yml --ref test/verify-sound-effects -f only=extras -f extras=vreg` —
-`Verify Extras (vreg)`, **16/16 passed**, `vreg_18` PASS in 21.8 s. Earlier dispatches of the same
-check: [46532187977](https://github.com/rbstxt/rustwarp/actions/runs/46532187977) (check still in
-the runner, 15/15), [46534616338](https://github.com/rbstxt/rustwarp/actions/runs/46534616338) and
-[46535997297](https://github.com/rbstxt/rustwarp/actions/runs/46535997297) (modular layout, 15/15
-and 16/16) — all PASS, with identical measurements.
-
-Both builds locate the same waveform panel at `(168,190)` 597×161 and report the same
-`sounds[0]` numbers after every step:
-
-| step | rustwarp count (diff px) | reference count (diff px) |
-| --- | --- | --- |
-| Faster | 11025 → 8750 (3214) | 11025 → 8750 (3231) |
-| Slower | 8750 → 11024 (3190) | 8750 → 11024 (3201) |
-| Louder | 11024 → 11024 (8131) | 11024 → 11024 (8188) |
-| Softer | 11024 → 11024 (9764) | 11024 → 11024 (9808) |
-| Reverse | 11024 → 11024 (25234) | 11024 → 11024 (25279) |
-| Robot | 11024 → 11024 (9041) | 11024 → 11024 (9131) |
-| Undo | 11024 → 11024, pre-Robot bytes restored (9041) | same (9131) |
-| Redo | 11024 → 11024, Robot bytes restored (9041) | same (9131) |
-
-Faster/Slower ratios are `0.79365` / `1.25989` in both builds (the `2^(-4/12)` / `2^(4/12)` pitch
-ratio of `lib/audio/audio-effects.js:36`); `rate` stays 44100 throughout.
-
-Two observations worth recording (not failures):
+## Notes
 
 - The stored WAV digests match across the two builds for Faster, Slower, Louder, Softer and
-  Reverse, and for the Robot Undo/Redo round-trip within each build; Robot's own output differs
-  slightly (`919e4c82` vs `8dbea637`), which is the expected Web Audio ring-modulator/compressor
-  difference — the check only requires the digest to *change* and to come back on Undo, never that
+  Reverse, and for the Robot Undo/Redo round-trip within each build. Robot's own output differs
+  slightly between the two builds, which is the expected Web Audio ring-modulator/compressor
+  difference; the check only requires the digest to *change* and to come back on Undo, never that
   the two builds produce identical samples for Robot.
-- Faster/Slower really do repaint ~3.2k pixels of the panel: the chunk-average window is 9.3% of
-  the duration before and 11.7% after, which shifts the decay curve by a few px.
+- Faster/Slower repaint about 3.2k pixels of the panel: the chunk-average window is 9.3% of the
+  duration before and 11.7% after, which shifts the decay curve by a few pixels.

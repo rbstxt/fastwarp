@@ -1,7 +1,7 @@
 # FastWarp — agent guide
 
 FastWarp is a Scratch editor in three parts. RustWarp and BloodWarp used to be repositories of their own; both are
-archived and everything happens here.
+now developed here, and the old repositories are being archived.
 
 - `crates/` — the user interface (was RustWarp): Rust, egui, one canvas. It only draws and edits. It never
   rejects or cuts a project for its size or counts; it does repair broken block graphs (cycles, shared or missing blocks).
@@ -10,7 +10,8 @@ archived and everything happens here.
 - `web/` — the page that joins the two; `web/blood/` hands a project over to the engine and back.
 
 Workflows: `build.yml` (the site), `rust.yml` (crates), `engine.yml` (engine), and by hand `projects.yml` and `speed.yml`
-(real projects against TurboWarp). `deploy/old-domains` redirects the two old addresses.
+(real projects against TurboWarp and their speed). `deploy/old-domains` redirects the two old addresses
+(`rustwarp.1zworks.com` and `bloodwarp.1zworks.com`) to <https://fastwarp.1zworks.com/>.
 
 # The user interface
 
@@ -20,14 +21,17 @@ the costume editor (scratch-paint) and the sound editor.
 
 ## What stays in JavaScript
 
-The project runtime and stage rendering are TurboWarp's own packages, unchanged:
-scratch-vm, scratch-render, scratch-audio, scratch-storage, scratch-svg-renderer.
-Everything else (menu bar, block editor, costume editor, sound editor, sprite pane, modals, addons) is drawn and
-handled in Rust with egui 0.37 + wgpu 30, compiled to wasm32 and running in the same page as the JS runtime.
+TurboWarp's packages stay in use: `scratch-vm` keeps the project being edited and runs projects BloodWarp cannot,
+`scratch-render` draws the editing stage, and `scratch-audio`, `scratch-storage` and `scratch-svg-renderer`
+serve the host. When BloodWarp runs a project, `web/blood/` compiles it to WebAssembly and draws it on its own
+WebGL2 canvas. Everything else (menu bar, block editor, costume editor, sound editor, sprite pane, modals,
+addons) is drawn and handled in Rust with egui 0.37 + wgpu 30, compiled to wasm32 and running in the same page
+as the JavaScript host.
 
 ```
 browser page (web/)
-├─ <canvas> scratch-render stage (below)
+├─ <canvas> scratch-render stage (editing)
+├─ <canvas> BloodWarp stage (running; web/blood)
 ├─ <canvas> egui app (above; transparent where the stage is)
 └─ scratch-vm (JS)  <— window.rustwarpHost —>  rw-bridge (Rust)
 ```
@@ -40,11 +44,11 @@ They are git-ignored; use the absolute path from any worktree. The source of tru
 in `reference/scratch-gui/src` (and scratch-blocks / scratch-paint for their parts). Copy exact numbers, colors,
 radii, shadows, font sizes and line heights from there; never eyeball.
 
-## Crates and who owns them
+## Crates and directories
 
-See `docs/ownership.md`. Edit only the paths your task owns. If you need a change in a path you do not own
-(for example a new field in `rw-core::AppState` or a new `Command`), make the smallest additive change, keep it
-backward compatible, and list it under "Cross-boundary edits" in your final report.
+`docs/architecture.md` maps every crate and directory. Edit only the paths your task needs; if a change in a
+shared crate is required (for example a new field in `rw-core::AppState` or a new `Command`), keep it the smallest
+additive change and mention it in your final report.
 
 - `rw-core` – shared state (`AppState`), `Command` (UI → runtime) and `Event` (runtime → UI). No UI deps.
 - `rw-bridge` – `Runtime` trait; `WebRuntime` talks to `window.rustwarpHost`; `NullRuntime` for native/tests.
@@ -57,7 +61,10 @@ backward compatible, and list it under "Cross-boundary edits" in your final repo
 - `rw-addons` – reimplementation of the addons bundled in TurboWarp.
 - `rw-app` – app shell and layout; native binary and wasm entry `start(canvas_id)`.
 - `web/` – JS host page that loads TurboWarp's runtime and the wasm app.
-- `tools/pixeldiff/` – reference screenshots of real TurboWarp and pixel comparison against RustWarp.
+- `engine/` – BloodWarp engine: compiler and runtime in Blood (`engine/compiler/`, `engine/rt/`), JavaScript host
+  and WebGL2 renderer in `engine/web/`. See `engine/docs/architecture.md`.
+- `tools/pixeldiff/` – reference screenshots of real TurboWarp and pixel comparison against FastWarp.
+- `deploy/old-domains/` – Cloudflare Worker that redirects the two old host names.
 
 ## Assets
 
@@ -114,31 +121,26 @@ run at startup.
 Work on the branch your task names. Commit in small logical steps with clear messages. Do not touch `main`, do
 not rewrite shared history, never force-push.
 
-The public repository is `rbstxt/rustwarp` (remote `origin`). Heavy checks run in GitHub Actions
-(`.github/workflows/build.yml`: wasm32 release build + webpack, unit tests, wasm size limit, smoke tests;
-`.github/workflows/rust.yml`: `cargo test -p rw-blocks --lib`). Locally run only what you need to iterate
-(`cargo check`, a single crate's tests); do not run full release/wasm-opt/webpack/Playwright gates locally
-unless CI cannot cover them.
+The public repository is `rbstxt/fastwarp` (remote `origin`), and `main` is the only long-lived branch. Open pull
+requests against `main` (`gh pr create --base main`); CI on the pull request is the gate.
 
-- Task branches (`fix/*`, `feat/*`, `ci/*`): rebase on the latest `origin/integration`, push to `origin`, and open a
-  pull request into `integration` (`gh pr create --base integration`). CI on the PR is the gate.
-- Only the integrator merges into `integration`, and only when the PR's CI is green.
-- **The merge gate is every check in `.github/workflows/`, not whatever the PR page happens to show.** `CI` and
-  `CI gate` are always-run and cheap, so they go green while a pixel gate is still measuring; a PR that touches
-  `crates/rw-gui|rw-paint|rw-sound|rw-addons|rw-app|rw-theme`, `tools/pixeldiff`, `assets/gui` must show
-  `Canonical scenario pixeldiff` green before it is merged. Confirm with `gh pr checks <n>` and read the failing
-  job's `##[error]` line, never a summary count.
-- A pixel gate that fails on a PR may be failing on `integration` already. Before blaming the PR (or merging anyway
-  "because it is pre-existing"), check the same job on the `integration` push run: `gh run list --branch integration`
-  then `gh run view <id> --log`. If it fails there, stop merging and fix `integration` first.
-- A gate that has `paths:` triggers only runs when those paths change. A PR whose diff misses them still inherits the
-  regression it introduces for everyone else, so re-run the gate by hand
-  (`gh workflow run pixeldiff-scenarios.yml --ref <branch>`) when in doubt.
+Heavy checks run in GitHub Actions:
+
+- `.github/workflows/build.yml` builds the wasm32 release (`sh web/build.sh --release`), builds `web/dist` with
+  webpack, runs the `node --test` unit tests, enforces the 25 MiB wasm size limit, and runs the Playwright smoke
+  tests: BloodWarp (`web/tests/blood.mjs`), the editor (`web/tests/host-smoke.mjs`) and the player page.
+- `.github/workflows/rust.yml` runs `cargo test --locked -p <crates> --lib` in crate groups, Clippy (warnings are
+  reported but do not fail the job yet), `cargo check --locked -p rw-app`, and a wasm32 `cargo check`.
+- `.github/workflows/engine.yml` builds the engine and runs its runtime, host, fuzz and browser checks.
+- `projects.yml` and `speed.yml` are started by hand for real projects against TurboWarp.
+
+Locally run only what you need to iterate (`cargo check`, a single crate's tests); do not run full
+release/wasm-opt/webpack/Playwright gates locally. When a job fails, read its failing step in the run log.
 
 Before finishing, make sure `git status` is clean, your branch is pushed, and its CI is green.
 
 ## License
 
-TurboWarp's scratch-gui, scratch-blocks, scratch-paint and the Scratch Addons code are GPL-3.0, so RustWarp is
-GPL-3.0-only. Porting their logic and reusing their assets is fine; keep upstream copyright notices where you port
-substantial code.
+TurboWarp's scratch-gui, scratch-blocks, scratch-paint and the Scratch Addons code are GPL-3.0, so FastWarp is
+GPL-3.0-only. The engine under `engine/` is MPL-2.0 with its own notices in `engine/LICENSES`. Porting their logic
+and reusing their assets is fine; keep upstream copyright notices where you port substantial code.

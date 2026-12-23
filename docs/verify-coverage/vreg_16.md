@@ -1,13 +1,12 @@
 # vreg_16 — costume-editor keyboard actions
 
 File: `tools/verify/extras/vreg/16_paint_keyboard_actions.mjs`
-Job: `Verify Extras (vreg)` (`gh workflow run verify.yml -f only=extras -f extras=vreg`)
 
 ## What it asserts
 
 Opens the Costumes tab on a seeded vector costume (480×360 SVG with a 200×120 `#ff1744`
 rectangle, imported at 2x into the 960×720 project artboard, `scratch-paint helper/layer.js:5-10`)
-in RustWarp **and** Reference TurboWarp, then drives the paint editor's keyboard contract:
+in FastWarp **and** Reference TurboWarp, then drives the paint editor's keyboard contract:
 
 | step | reference |
 | --- | --- |
@@ -43,40 +42,16 @@ in RustWarp **and** Reference TurboWarp, then drives the paint editor's keyboard
 Out of scope: pages that need a text input focused, resize/rotate handles, and the bitmap editor's
 `Ctrl/Cmd+A` select-all.
 
-## Measured result
+## Notes
 
-**Pass** on `test/verify-paint-keyboard` at the head merged with `origin/integration`
-(`10787eb9`, modular layout): run
-[46538084168](https://github.com/rbstxt/rustwarp/actions/runs/46538084168) (`only=extras -f extras=vreg`,
-16/16 checks green; `vreg_16` in 23.7s). The same numbers were measured before the modular move on
-[46527416684](https://github.com/rbstxt/rustwarp/actions/runs/46527416684) and
-[46532110265](https://github.com/rbstxt/rustwarp/actions/runs/46532110265):
-
-| step | RustWarp | Reference TurboWarp |
-| --- | --- | --- |
-| located shape | `(372,342)` 309×185, 57165 px | `(372,342)` 309×185, 57165 px |
-| canvas zoom | 0.77 | 0.77 (`paper.view.zoom` 0.775) |
-| ArrowRight | `+1.29` project px / `+1px` painted | `+1.29` / `+1px` |
-| Shift+ArrowRight | `+19.35` project px / `+15px` (ratio 15) | `+19.35` / `+15px` (ratio 15) |
-| Delete | costume ink 0, 0 painted shape px | ink 0, 0 painted px, paper items 2 → 1 |
-| Ctrl/Cmd+Z | pre-delete bounds `(300.65..700.65, 240..480)` restored, `dx=0`, red px ×1.01 | same bounds, `dx=0`, paper items 1 → 2 |
-| Escape | selection overlay 1394 → 0 guide px, pointer off the shape | 1357 → 0 guide px, paper 0 selected |
-
-## Finding from the first dispatch (46525146833) — not asserted here
-
-With the select tool over an **unselected** vector item, RustWarp paints a 1px `#009dec` outline
-around its bounds (`crates/rw-paint/src/canvas.rs:1858-1869`). TurboWarp's select tool draws nothing
-for a hovered item (no hover highlight in
-`reference/scratch-paint/src/helper/selection-tools/select-tool.js` or `move-tool.js`); the same frame
-measured 992 guide pixels in RustWarp against 0 in the reference.
-
-That is an extra-chrome difference of the same class as `vreg_11` (RustWarp drawing something
-TurboWarp does not), unrelated to the keyboard contract, so `vreg_16` leaves the pointer over the
-shape for one capture and then moves it off before measuring, and records the hover outline as
-`details.rustwarp.steps.escape.guidesHoveringShape` (992) vs `details.reference...` (0). The keyboard
-contract itself already matched on that first run.
-
-The same dispatch failed for two harness reasons, both fixed: the artboard is a transparent
-checkerboard (a white-rect locator matched the whole paint panel — the calibration now comes from the
-painted shape vs the exported costume), and paper keeps a guide item (so "0 items after Delete" was
-wrong — item counts are now compared as deltas).
+- **Hover outline is not asserted here.** With the select tool over an **unselected** vector item,
+  FastWarp paints a 1px `#009dec` outline around its bounds (`crates/rw-paint/src/canvas.rs:1858-1869`),
+  while TurboWarp's select tool draws nothing for a hovered item (no hover highlight in
+  `reference/scratch-paint/src/helper/selection-tools/select-tool.js` or `move-tool.js`). That is an
+  extra-chrome difference of the same class as `vreg_11`, unrelated to the keyboard contract, so the
+  check leaves the pointer over the shape for one capture and moves it off before measuring, recording
+  the hover outline as `details.rustwarp.steps.escape.guidesHoveringShape` versus the reference's
+  value. The keyboard contract itself matched.
+- **Calibration.** The artboard is a transparent checkerboard, so a white-rectangle locator would match
+  the whole paint panel; the calibration instead compares the painted shape with the exported costume.
+  Paper keeps its own guide item, so item counts are compared as deltas rather than against zero.
