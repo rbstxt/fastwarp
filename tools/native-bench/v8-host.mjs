@@ -2,7 +2,9 @@
 // A baseline for FastWarp Native: the same wasm and the same scheduler, but V8 instead of a Rust host.
 // It runs a project the way engine/tools/conform/scratchbench.mjs does in the browser: green flag, then a real
 // 30 fps clock (step once, wait for the next 1/30 s slot) until no thread is left or the time limit has passed.
-// usage: node tools/native-bench/v8-host.mjs DIR [--limit SECONDS] [--list output] [--json]
+// usage: node tools/native-bench/v8-host.mjs DIR [--limit SECONDS] [--list output] [--json] [--stream] [--timing] [--frames N]
+//   --stream prints each new item of the list as "[PROJECT] <text>" after the step that added it, --timing one JSON line
+//   on stderr at the end, --frames stops after N steps: the command line of fastwarp-run, for scratchbench.mjs.
 //   DIR holds project.json and assets/ (tools/native-bench/suite.sh makes one); needs engine/dist/{rt,bwc}.wasm.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,8 +17,9 @@ const args = process.argv.slice(2), flag = (name, fallback) => {
     const i = args.indexOf(name);
     return i === -1 ? fallback : args.splice(i, 2)[1];
 };
-const json = args.includes('--json') && args.splice(args.indexOf('--json'), 1);
-const limitMs = +flag('--limit', 420) * 1000, listName = flag('--list', 'output');
+const has = name => args.includes(name) && !!args.splice(args.indexOf(name), 1);
+const json = has('--json'), stream = has('--stream'), printTiming = has('--timing');
+const limitMs = +flag('--limit', 420) * 1000, listName = flag('--list', 'output'), maxFrames = +flag('--frames', Infinity);
 const dir = args[0];
 if (!dir) { console.error('usage: node tools/native-bench/v8-host.mjs DIR [--limit SECONDS] [--list output] [--json]'); process.exit(2); }
 const engineDist = new URL('../../engine/dist/', import.meta.url).pathname;
@@ -71,13 +74,28 @@ const {runtime, timing} = result, loadMs = performance.now() - t0;
 if (result.missing.length) console.error('missing assets:', result.missing.join(', '));
 if (result.info.unsupported?.length) console.error('unsupported blocks:', result.info.unsupported.join(', '));
 
-let rssPeak = process.memoryUsage().rss, frames = 0;
+const findList = () => {
+    for (const t of runtime.targets) for (const v of t.info.lists || []) if (v.name === listName) return {length: t.listLength(v), read: first => t.readListItems(v, first, t.listLength(v) - first)};
+    return {length: 0, read: () => []};
+};
+let printed = 0;
+const flush = () => {
+    const list = findList();
+    if (list.length < printed) printed = 0; // the project cleared it
+    if (list.length === printed) return;
+    process.stdout.write(list.read(printed).map(x => `[PROJECT] ${x}\n`).join(''));
+    printed = list.length;
+};
+
+let rssPeak = process.memoryUsage().rss, frames = 0, firstStepMs = null;
 runtime.greenFlag();
 const start = performance.now();
 let due = start, threads = 1;
-while (threads && performance.now() - start < limitMs) {
+while (threads && frames < maxFrames && performance.now() - start < limitMs) {
     runtime.step();
+    firstStepMs ??= performance.now() - start;
     frames++;
+    if (stream) flush();
     threads = runtime.threads.length;
     await null; // as ref.step does after each step
     const rss = process.memoryUsage().rss;
@@ -87,11 +105,10 @@ while (threads && performance.now() - start < limitMs) {
 }
 const took = performance.now() - start;
 
-const list = name => {
-    for (const t of runtime.targets) for (const v of t.info.lists || []) if (v.name === name) return t.readListItems(v, 0, t.listLength(v));
-    return null;
-};
-const lines = (list(listName) ?? []).map(String);
+// compile_ms: bwc.wasm making the project's wasm. engine_ms: V8 taking in rt.wasm, bwc.wasm and the project's wasm
+// (its optimizing compiler runs later, in the background).
+if (printTiming) console.error(JSON.stringify({engine_ms: timing.instantiate, compile_ms: timing.compile, load_ms: loadMs, first_step_ms: firstStepMs, frames, rss_peak_mb: rssPeak / 2 ** 20}));
+const lines = findList().read(0).map(String);
 const rows = lines.filter(x => / \| /.test(x) && !x.startsWith('id |')).map(line => {
     const [id, , , rate, , sum] = line.split(' | ');
     return {id, rate: +rate, sum, line};
@@ -101,10 +118,10 @@ const summary = {
     timing, rssPeakMB: +(rssPeak / 2 ** 20).toFixed(1), node: process.version
 };
 if (json) console.log(JSON.stringify(summary));
-else {
+else if (!stream) {
     for (const line of lines) console.log(line);
     console.log(`\n${rows.length} tests, ${frames} frames, ${(took / 1000).toFixed(1)} s wall${threads ? ` (time limit, ${threads} threads left)` : ''}, ` +
         `load ${Math.round(loadMs)} ms (compile ${Math.round(timing.compile)} ms), peak RSS ${summary.rssPeakMB} MB, node ${process.version}`);
     if (runtime.errors.length) console.log('errors:', runtime.errors.join(' ; ').slice(0, 600));
 }
-if (!rows.length) process.exitCode = 1;
+if (!rows.length && !stream) process.exitCode = 1;

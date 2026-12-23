@@ -1,6 +1,8 @@
 // TurboWarp's own VM (engine/tools/ref/dist/vm.cjs, compiler on, default options) in Node, with no renderer,
 // stepped by the same real 30 fps clock as v8-host.mjs and engine/tools/conform/scratchbench.mjs.
-// usage: node tools/native-bench/tw-host.mjs DIR [--limit SECONDS] [--list output] [--json]
+// usage: node tools/native-bench/tw-host.mjs DIR [--limit SECONDS] [--list output] [--json] [--stream] [--timing] [--frames N]
+//   --stream prints each new item of the list as "[PROJECT] <text>" after the step that added it, --timing one JSON line
+//   on stderr at the end, --frames stops after N steps: the command line of fastwarp-run, for scratchbench.mjs.
 //   needs `node engine/tools/ref/build-node.mjs` (engine/tools/ref/dist/vm.cjs).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,8 +12,9 @@ const args = process.argv.slice(2), flag = (name, fallback) => {
     const i = args.indexOf(name);
     return i === -1 ? fallback : args.splice(i, 2)[1];
 };
-const json = args.includes('--json') && args.splice(args.indexOf('--json'), 1);
-const limitMs = +flag('--limit', 420) * 1000, listName = flag('--list', 'output');
+const has = name => args.includes(name) && !!args.splice(args.indexOf(name), 1);
+const json = has('--json'), stream = has('--stream'), timing = has('--timing');
+const limitMs = +flag('--limit', 420) * 1000, listName = flag('--list', 'output'), maxFrames = +flag('--frames', Infinity);
 const dir = args[0];
 if (!dir) { console.error('usage: node tools/native-bench/tw-host.mjs DIR [--limit SECONDS] [--list output] [--json]'); process.exit(2); }
 const req = createRequire(import.meta.url);
@@ -39,13 +42,28 @@ const loadMs = performance.now() - t0;
 const rt = vm.runtime;
 rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
 
-let rssPeak = process.memoryUsage().rss, frames = 0;
+const findList = () => {
+    for (const t of rt.targets) for (const v of Object.values(t.variables)) if (v.type === 'list' && v.name === listName) return v.value;
+    return [];
+};
+let printed = 0;
+const flush = () => {
+    const list = findList();
+    let text = '';
+    if (list.length < printed) printed = 0; // the project cleared it
+    while (printed < list.length) text += `[PROJECT] ${list[printed++]}\n`;
+    if (text) process.stdout.write(text);
+};
+
+let rssPeak = process.memoryUsage().rss, frames = 0, firstStepMs = null;
 vm.greenFlag();
 const start = performance.now();
 let due = start, threads = 1;
-while (threads && performance.now() - start < limitMs) {
+while (threads && frames < maxFrames && performance.now() - start < limitMs) {
     rt._step();
+    firstStepMs ??= performance.now() - start;
     frames++;
+    if (stream) flush();
     threads = rt.threads.length;
     await null;
     const rss = process.memoryUsage().rss;
@@ -55,8 +73,8 @@ while (threads && performance.now() - start < limitMs) {
 }
 const took = performance.now() - start;
 
-let lines = [];
-for (const t of rt.targets) for (const v of Object.values(t.variables)) if (v.type === 'list' && v.name === listName) lines = v.value.map(String);
+if (timing) console.error(JSON.stringify({load_ms: loadMs, first_step_ms: firstStepMs, frames, rss_peak_mb: rssPeak / 2 ** 20}));
+const lines = findList().map(String);
 const rows = lines.filter(x => / \| /.test(x) && !x.startsWith('id |')).map(line => {
     const [id, , , rate, , sum] = line.split(' | ');
     return {id, rate: +rate, sum, line};
@@ -64,10 +82,10 @@ const rows = lines.filter(x => / \| /.test(x) && !x.startsWith('id |')).map(line
 const summary = {rows, errors, frames, threadsLeft: threads, wallMs: Math.round(took), loadMs: Math.round(loadMs), rssPeakMB: +(rssPeak / 2 ** 20).toFixed(1), node: process.version};
 console.log = quiet;
 if (json) console.log(JSON.stringify(summary));
-else {
+else if (!stream) {
     for (const line of lines) console.log(line);
     console.log(`\n${rows.length} tests, ${frames} frames, ${(took / 1000).toFixed(1)} s wall${threads ? ` (time limit, ${threads} threads left)` : ''}, ` +
         `load ${Math.round(loadMs)} ms, peak RSS ${summary.rssPeakMB} MB, node ${process.version}`);
     if (errors.length) console.log('errors:', errors.join(' ; ').slice(0, 600));
 }
-if (!rows.length) process.exitCode = 1;
+if (!rows.length && !stream) process.exitCode = 1;
