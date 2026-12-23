@@ -447,6 +447,40 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     unknown_bounds()
 }
 
+/// ループで書き換わる変数を含む式の範囲。selfだけは、これから成り立たせる範囲rで読む。
+/// ほかの書き換わる変数は、すでに整数ローカルへ直して範囲が分かっているものだけを使う。
+fn loop_expr_bounds(c: C, i: u64, me: u64, r: Bounds, m: Vec<u64>) -> Bounds {
+    let n = c.ns[i]
+    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
+        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
+    }
+    if n.op == Op.Var {
+        if n.a == me { return r }
+        if (m[n.a] & 2) != 0 && c.locd[n.a] == NONE { return unknown_bounds() }
+        return var_bounds(c, n.a)
+    }
+    if n.op == Op.Len {
+        let k = c.vs[n.a].n
+        if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+    }
+    if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
+    let a = loop_expr_bounds(c, n.a, me, r, m)
+    if a.lo > a.hi { return unknown_bounds() }
+    let b = loop_expr_bounds(c, n.b, me, r, m)
+    if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Add { return bounded_range(a.lo + b.lo, a.hi + b.hi) }
+    if n.op == Op.Sub { return bounded_range(a.lo - b.hi, a.hi - b.lo) }
+    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
+    if n.op == Op.Mul { return bounded_range(a.lo * b.lo, a.hi * b.hi) }
+    if b.lo == 0 { return unknown_bounds() }
+    bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+}
+
+fn bounded_range(lo: i64, hi: i64) -> Bounds {
+    if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
+    Bounds { lo: lo, hi: hi }
+}
+
 /// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
 /// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
 pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
@@ -460,6 +494,29 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
         let v = s.a
         if (m[v] & 84) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
         let n = c.ns[s.b]
+        // x = … % 正の整数 が毎周の代入なら、xは最初の値と剰余の範囲の和集合に収まる。
+        // 入力もその範囲で負にならない整数と示せるときだけ、xを整数ローカルで持つ。
+        if n.op == Op.Mod && c.ns[n.b].op == Op.Num {
+            let kf = c.ns[n.b].f
+            if kf > 0.0 && kf <= 2147483647.0 && kf == kf.floor() {
+                let k = kf.to_i64()
+                let start = c.bounds[(before[v] >> 8) - 1]
+                if start.lo >= 0 {
+                    let r = Bounds { lo: 0, hi: if start.hi > k - 1 { start.hi } else { k - 1 } }
+                    let input = loop_expr_bounds(c, n.a, v, r, m)
+                    if input.lo >= 0 && input.lo <= input.hi {
+                        remember_bounds(mut c, v, r)
+                        let l = local(mut c, TI)
+                        c.get_(c.loc[v])
+                        c.b(0xAA)
+                        c.set_(l)
+                        c.locd[v] = l
+                        active.push(v)
+                    }
+                }
+            }
+        }
+        if c.locd[v] != NONE { continue }
         if !(n.op is .Add | .Sub) || c.ns[n.a].op != Op.Var || c.ns[n.a].a != v { continue }
         let rhs = c.ns[n.b]
         if rhs.op != Op.Num && !(rhs.op == Op.Var && (m[rhs.a] & 6) == 0) { continue }

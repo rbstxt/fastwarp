@@ -25,7 +25,10 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const residue = expr('mod', variable('phase'), value(divisor));
   const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
-    : chain(add('total', residue), add('phase', value(stride)));
+    : kind === 'modrec'
+      ? chain(add('phase', value(1)), set('total', expr('mod',
+        expr('add', expr('multiply', variable('total'), value(31)), variable('phase')), value(divisor))))
+      : chain(add('total', residue), add('phase', value(stride)));
   const repeat = (times, substack) => block('control_repeat', { TIMES: value(times), SUBSTACK: [2, substack] });
   const until = () => block('control_repeat_until', {
     CONDITION: [2, block('operator_gt', { OPERAND1: expr('multiply', variable('phase'), variable('phase')), OPERAND2: value(count) })],
@@ -80,7 +83,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
 export async function checkRanges(bw, tw) {
   for (const args of [
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
-    ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
+    ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
+    ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
     ['phase', 3, 0, 1, 9, false], ['table', 3], ['table', 4], ['table', 1, -1], ['table', 2, 1],
@@ -94,7 +98,7 @@ export async function checkRanges(bw, tw) {
 
 if (process.argv.includes('--time')) {
   const { bw } = await import('./fuzz.mjs');
-  for (const [kind, count] of [['phase', 5000000], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
+  for (const [kind, count] of [['phase', 5000000], ['modrec', 5000000], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
     const p = project(kind, count);
     const expected = bw(p).total;
     const times = [];
