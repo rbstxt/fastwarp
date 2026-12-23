@@ -219,8 +219,8 @@ impl State {
                 }
             } else {
                 let (a, b) = ((low - start) / step, (high - start) / step);
-                from = from.max(a.min(b).floor() - 1.0);
-                to = to.min(a.max(b).ceil() + 1.0);
+                from = from.max(math::floor(a.min(b)) - 1.0);
+                to = to.min(math::ceil(a.max(b)) + 1.0);
             }
         }
         if !(from <= to) {
@@ -364,6 +364,19 @@ struct Scene {
     age: u32,
 }
 
+/// Points of the sprite that last asked for a color, because projects ask for one color after the other.
+#[derive(Default)]
+struct Asker {
+    /// State, its version, the costume's revision and the box in question.
+    key: (usize, u32, u32, [i32; 4]),
+    /// One bit per point; rows are filled when they are needed.
+    rows: Vec<u64>,
+    done: Vec<bool>,
+    columns: Vec<i32>,
+    /// `columns` holds for all rows.
+    straight: bool,
+}
+
 /// Something that a color question can see.
 struct Layer {
     /// Index into the states; `usize::MAX` is the pen layer.
@@ -389,6 +402,7 @@ pub struct CpuRenderer {
     pen: pen::Pen,
     pen_state: State,
     scene: Scene,
+    asker: Asker,
     /// Rows of the asking sprite, one bit per point.
     rows: Vec<u64>,
     rows_done: Vec<bool>,
@@ -404,7 +418,7 @@ impl Default for CpuRenderer {
 /// The pen layer as a drawable: as large as the stage, in its middle.
 fn pen_state(width: f64, height: f64) -> State {
     let look = Look { x: 0.0, y: 0.0, direction: 90.0, size: 100.0, effects: [0.0; 7], costume: u32::MAX, style: 0, visible: true };
-    let costume = Costume { kind: Kind::Empty, size: [width, height], center: [width / 2.0, height / 2.0], bytes: None, revision: 0 };
+    let costume = Costume { kind: Kind::Empty, size: [width, height], center: [width / 2.0, height / 2.0], radius: 0.0, bytes: None, revision: 0 };
     State::new(look, &costume, true)
 }
 
@@ -421,6 +435,7 @@ impl CpuRenderer {
             pen: pen::Pen::new(width, height),
             pen_state: pen_state(width, height),
             scene: Scene::default(),
+            asker: Asker::default(),
             rows: Vec::new(),
             rows_done: Vec::new(),
             other_row: Vec::new(),
@@ -429,7 +444,7 @@ impl CpuRenderer {
     }
 
     /// Asks `source` for a costume's file when its pixels are needed, instead of keeping a copy of every
-    /// file. Call it before `add_costume`.
+    /// file. Call it after `reset`, which forgets it like the costumes, and before `add_costume`.
     pub fn set_source(&mut self, source: Source) { self.costumes.source = Some(source); }
 
     /// Tells that the project has no block that looks at colors. The pen layer is then not kept at all.
@@ -446,6 +461,7 @@ impl CpuRenderer {
             self.places.clear();
             self.scene.others.clear();
             self.scene.asker = 0;
+            self.asker.done.clear();
         }
     }
 
@@ -484,6 +500,23 @@ impl CpuRenderer {
             state.moved();
         }
         Some(place)
+    }
+
+    /// Whether a target is too far away to touch anything in a box, whichever way it is turned, so that
+    /// nothing has to be worked out for it. Not said of those that change the pictures by being asked about.
+    #[inline]
+    fn is_far(&self, mem: &[u8], target: u32, asked: &Bounds) -> bool {
+        let t: &[u8; 192] = mem[target as usize..][..192].try_into().unwrap();
+        let f = |at: usize| f64::from_le_bytes(t[at..at + 8].try_into().unwrap());
+        let i = |at: usize| i32::from_le_bytes(t[at..at + 4].try_into().unwrap());
+        let Some(costume) = self.costumes.get(i(188).wrapping_add(i(96)) as u32) else { return true };
+        let (x, y, scale) = (f(0), f(8), f(24).abs() / 100.0);
+        if !costume.is_shown(scale) || f(64) != 0.0 {
+            return false;
+        }
+        // From the center to the farthest corner, with room for all rounding.
+        let reach = costume.radius * scale + 3.0;
+        x + reach < asked.left || x - reach > asked.right || y + reach < asked.bottom || y - reach > asked.top
     }
 
     /// `updateCPURenderAttributes`: Scratch makes sure of a picture for the target's size here. It can only
@@ -652,6 +685,7 @@ impl Renderer for CpuRenderer {
             self.states.clear();
             self.places.clear();
             self.scene.asker = 0;
+            self.asker.done.clear();
         }
         metrics
     }
@@ -690,7 +724,7 @@ impl Renderer for CpuRenderer {
         let Some(asked) = self.asked_box(asker) else { return false };
         self.near.clear();
         for &other in others {
-            if other == target || !is_visible(mem, other) {
+            if other == target || !is_visible(mem, other) || self.is_far(mem, other, &asked) {
                 continue;
             }
             let Some(place) = self.prepare(mem, other) else { continue };
@@ -784,7 +818,7 @@ impl Renderer for CpuRenderer {
             seen += 1;
             if meets(&asked, &state.snapped) {
                 self.near.push((place, intersection(&asked, &state.snapped)));
-            } else if meets(&asked, &snap(state.aabb)) {
+            } else if state.hull.is_some() && meets(&asked, &snap(state.aabb)) {
                 // Left out because its hull is smaller than its box: that holds for this asker's place only.
                 whole_scene = false;
             }
@@ -905,17 +939,35 @@ impl Renderer for CpuRenderer {
         }
         let state = &self.states[asker];
         let Some(reach) = state.local_reach() else { return false };
-        let Some([left, right, bottom, top]) = whole(&intersection(&area, &state.reach)) else { return false };
-        let row = &mut self.rows;
-        row.clear();
-        row.resize(((right - left) as usize + 1).div_ceil(64), 0);
-        for y in bottom..=top {
-            row.fill(0);
-            state.touching_row(size, &reach, y, left, right, left, row);
+        let Some(all @ [left, right, bottom, top]) = whole(&intersection(&asked, &state.reach)) else { return false };
+        let Some([from, to, low, high]) = whole(&intersection(&area, &state.reach)) else { return false };
+        let points = &mut self.asker;
+        let stride = ((right - left) as usize + 1).div_ceil(64);
+        let key = (asker, state.version, state.revision, all);
+        if points.key != key || points.done.is_empty() {
+            points.key = key;
+            points.done.clear();
+            points.done.resize((top - bottom) as usize + 1, false);
+            points.rows.clear();
+            points.rows.resize(points.done.len() * stride, 0);
+            points.straight = state.mask & SHAPE == 0
+                && state.outline.as_ref().is_some_and(|o| o.columns(&state.affine, state.nearest, all, &mut points.columns));
+        }
+        for y in low..=high {
+            let k = (y - bottom) as usize;
+            let row = &mut points.rows[k * stride..][..stride];
+            if !points.done[k] {
+                points.done[k] = true;
+                match &state.outline {
+                    Some(outline) if points.straight => outline.touching_columns(&state.affine, state.nearest, y as f64, left, &points.columns, row),
+                    _ => state.touching_row(size, &reach, y, left, right, left, row),
+                }
+            }
             for (i, word) in row.iter().enumerate() {
-                let mut word = *word;
+                let (mut word, first) = (*word, left + i as i32 * 64);
                 while word != 0 {
-                    if shows(left + i as i32 * 64 + word.trailing_zeros() as i32, y) {
+                    let x = first + word.trailing_zeros() as i32;
+                    if x >= from && x <= to && shows(x, y) {
                         return true;
                     }
                     word &= word - 1;

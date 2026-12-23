@@ -152,3 +152,267 @@ fn answers_like_scratch_render() {
     let asked = play(&serde_json::from_str(&text).unwrap());
     println!("questions and how many were answered with yes: {asked:?}");
 }
+
+fn drawing(renderer: &mut CpuRenderer, id: u32, width: u32, height: u32, body: &str) {
+    let text = format!("<svg viewBox='0 0 {width} {height}'>{body}</svg>");
+    let spec = CostumeSpec { bytes: Some(text.as_bytes()), format: "svg", cx: width as f64 / 2.0, cy: height as f64 / 2.0, res: 1.0 };
+    renderer.add_costume(id, &spec);
+}
+
+/// A square of 20 in one color, and a backdrop without anything on it.
+fn squares(color: &str) -> (World, CpuRenderer) {
+    let (mut world, mut renderer) = (World::new(), CpuRenderer::default());
+    drawing(&mut renderer, 0, 20, 20, &format!("<rect width='20' height='20' fill='{color}'/>"));
+    drawing(&mut renderer, 1, 480, 360, "");
+    world.simple(0, 0.0, 0.0, 1);
+    world.simple(1, 0.0, 0.0, 0);
+    (world, renderer)
+}
+
+fn sees(world: &World, renderer: &mut CpuRenderer, color: u32) -> bool {
+    renderer.touching_color(&world.mem, &ColorQuery { cmd: 0, target: target(1), color, mask: None, targets: &[target(0), target(1)] })
+}
+
+const RED_DOT: [f32; 10] = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+/// The square, stamped at (x, 0) with these effects.
+fn stamp(x: f32, effects: [f32; 7]) -> [f32; 16] {
+    let mut s = [0.0; 16];
+    s[1] = x;
+    s[3..5].copy_from_slice(&[90.0, 100.0]);
+    s[6..13].copy_from_slice(&effects);
+    s
+}
+
+#[test]
+fn pen_is_painted_when_somebody_looks() {
+    let (mut world, mut renderer) = squares("#00f");
+    world.commands(true, &[(false, &[&RED_DOT])]);
+    renderer.flush_pen(&world.mem, CMD);
+    assert!(renderer.pen.layer.is_empty());
+    assert!(sees(&world, &mut renderer, 0xFF0000));
+    assert!(sees(&world, &mut renderer, 0xFFFFFF));
+    assert!(!sees(&world, &mut renderer, 0x0000FF));
+
+    // The same frame again changes nothing.
+    let before = renderer.pen.revision;
+    renderer.draw_frame(&world.mem, CMD, &[target(0), target(1)]);
+    assert_eq!((renderer.pen.revision, renderer.pen.log.runs.len()), (before, 1));
+    assert!(sees(&world, &mut renderer, 0xFF0000));
+
+    // More on top of it, in the order it was drawn.
+    let mut green = RED_DOT;
+    (green[0], green[1]) = (0.0, 1.0);
+    world.commands(false, &[(false, &[&green]), (true, &[&stamp(100.0, [0.0; 7])])]);
+    renderer.flush_pen(&world.mem, CMD);
+    assert!(sees(&world, &mut renderer, 0x00FF00));
+    world.simple(1, 95.0, 0.0, 0);
+    assert!(sees(&world, &mut renderer, 0x0000FF));
+
+    // A wipe alone leaves nothing.
+    world.commands(true, &[]);
+    renderer.flush_pen(&world.mem, CMD);
+    assert!(!sees(&world, &mut renderer, 0x0000FF));
+    assert!(sees(&world, &mut renderer, 0xFFFFFF));
+}
+
+#[test]
+fn stamps_show_effects() {
+    let (mut world, mut renderer) = squares("#f00");
+    // Color 66.7 turns red into green; brightness 100 makes white, ghost 50 lets white through.
+    let color = |c: f32, brightness: f32, ghost: f32| [c, 0.0, 0.0, 0.0, 0.0, brightness, ghost];
+    world.commands(true, &[(true, &[&stamp(-60.0, color(200.0 / 3.0, 0.0, 0.0)), &stamp(0.0, color(0.0, 100.0, 0.0)), &stamp(60.0, color(0.0, 0.0, 50.0)), &stamp(120.0, color(0.0, 0.0, 100.0))])]);
+    let (width, height, picture) = renderer.snapshot(&world.mem, CMD, &[]);
+    assert_eq!((width, height), (480, 360));
+    let at = |x: i32| picture[((180 * 480 + 240 + x) * 4) as usize..][..4].to_vec();
+    assert_eq!(at(-60), [0, 255, 0, 255]);
+    assert_eq!(at(0), [255, 255, 255, 255]);
+    let half = at(60);
+    assert!(half[0] == 255 && half[1].abs_diff(128) <= 1 && half[2] == half[1], "{half:?}");
+    assert_eq!(at(120), [255; 4]);
+    // Its edges are where the square's are.
+    assert_eq!((at(-71), at(-70), at(-51), at(-50)), (vec![255; 4], vec![0, 255, 0, 255], vec![0, 255, 0, 255], vec![255; 4]));
+}
+
+#[test]
+fn pen_commands_do_not_pile_up() {
+    let (mut world, mut renderer) = squares("#00f");
+    let lines: Vec<&[f32]> = vec![&RED_DOT; 20_000];
+    world.commands(false, &[(false, &lines)]);
+    for _ in 0..60 {
+        renderer.flush_pen(&world.mem, CMD);
+        assert!(renderer.pen.log.lines.len() <= 5 << 20);
+    }
+    assert!(!renderer.pen.layer.is_empty());
+    assert!(sees(&world, &mut renderer, 0xFF0000));
+    renderer.never_reads_pen();
+    world.commands(true, &[]);
+    renderer.flush_pen(&world.mem, CMD);
+    assert!(sees(&world, &mut renderer, 0xFF0000));
+}
+
+#[test]
+fn costumes_wait_until_they_are_asked_about() {
+    let (mut world, mut renderer) = squares("#f00");
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let note = asked.clone();
+    renderer.set_source(Box::new(move |id| {
+        note.lock().unwrap().push(id);
+        Some(b"<svg viewBox='0 0 8 8'><rect width='4' height='8'/></svg>".to_vec())
+    }));
+    drawing(&mut renderer, 2, 8, 8, "");
+    world.simple(2, 100.0, 0.0, 2);
+    // Boxes that do not meet need no pixels.
+    assert!(!renderer.touching_targets(&world.mem, target(2), &[target(1)]));
+    assert!(asked.lock().unwrap().is_empty());
+    world.simple(2, 3.0, 0.0, 2);
+    assert!(renderer.touching_targets(&world.mem, target(2), &[target(1)]));
+    assert_eq!(*asked.lock().unwrap(), [2]);
+    // The right half is empty.
+    assert!(!renderer.touching_point(&world.mem, target(2), 6.0, 0.0));
+    assert!(renderer.touching_point(&world.mem, target(2), 0.0, 0.0));
+    assert_eq!(*asked.lock().unwrap(), [2]);
+}
+
+#[test]
+fn missing_and_empty_costumes() {
+    let mut renderer = CpuRenderer::default();
+    let mut add = |bytes: Option<&[u8]>, format: &str| renderer.add_costume(0, &CostumeSpec { bytes, format, cx: 3.0, cy: 4.0, res: 1.0 });
+    let stand_in = Metrics { width: 40.0, height: 40.0, center_x: 20.0, center_y: 20.0 };
+    assert_eq!(add(None, "png"), stand_in);
+    assert_eq!(add(Some(b"<svg"), "svg"), stand_in);
+    assert_eq!(add(Some(b"nonsense"), "png"), stand_in);
+    assert_eq!(add(Some(b"<svg viewBox='0 0 0 0'/>"), "svg"), Metrics::default());
+    let mut world = World::new();
+    world.simple(1, 0.0, 0.0, 0);
+    assert!(!renderer.touching_point(&world.mem, target(1), 0.0, 0.0));
+    assert!(renderer.touch_bounds(&world.mem, target(1)).is_some());
+    world.simple(1, 0.0, 0.0, 7);
+    assert_eq!(renderer.touch_bounds(&world.mem, target(1)), None);
+}
+
+#[test]
+fn bitmaps_of_every_kind() {
+    use super::costume::decode_bitmap;
+    // Two by two in each: red, green, blue, and white or nothing.
+    let (red, green, blue, white) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]);
+    let gif = unbase64("R0lGODlhAgACAIEAAP8AAAD/AAAA/wAAACH5BAEAAAMALAAAAAACAAIAAAIDRDQFADs=");
+    let p = decode_bitmap(&gif).unwrap();
+    assert_eq!((p.size(), p.at(0, 0), p.at(1, 0), p.at(0, 1)), ((2, 2), red, green, blue));
+    // 24 bits, rows from the bottom, each filled up to 8 bytes.
+    let mut bmp = b"BM".to_vec();
+    for v in [70, 0, 54, 40, 2, 2, 1 | 24 << 16, 0, 16, 0, 0, 0, 0] {
+        bmp.extend((v as u32).to_le_bytes());
+    }
+    bmp.extend([255, 0, 0, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0]);
+    let p = decode_bitmap(&bmp).unwrap();
+    assert_eq!((p.size(), p.at(0, 0), p.at(1, 0), p.at(0, 1), p.at(1, 1)), ((2, 2), red, green, blue, white));
+}
+
+/// How long typical questions take: `cargo test --release render_cpu -- --ignored --nocapture speed`.
+#[test]
+#[ignore]
+fn speed() {
+    let time = |name: &str, n: usize, f: &mut dyn FnMut(usize)| {
+        f(0);
+        let mut runs: Vec<f64> = (0..5)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                (0..n).for_each(&mut *f);
+                t.elapsed().as_secs_f64() * 1e6 / n as f64
+            })
+            .collect();
+        runs.sort_by(f64::total_cmp);
+        println!("{name}: {:.3} us", runs[2]);
+    };
+    let (mut world, mut renderer) = (World::new(), CpuRenderer::default());
+    drawing(&mut renderer, 0, 480, 360, "<rect width='480' height='360' fill='#8cf'/>");
+    drawing(&mut renderer, 1, 40, 50, "<ellipse cx='20' cy='25' rx='20' ry='25' fill='#f00'/>");
+    drawing(&mut renderer, 2, 30, 6, "<path d='M0 3 L30 0 L30 6 Z' fill='#000'/>");
+    drawing(&mut renderer, 3, 32, 32, "<rect width='32' height='32' fill='#642'/>");
+    drawing(&mut renderer, 4, 30, 60, "<rect width='30' height='60' rx='6' fill='#00f'/>");
+    world.simple(0, 0.0, 0.0, 0);
+    for i in 0..300 {
+        world.simple(2 + i, (i as f64 * 37.0) % 480.0 - 240.0, (i as f64 * 53.0) % 200.0 - 20.0, 1);
+        world.simple(400 + i, (i % 16) as f64 * 32.0 - 240.0, -180.0 + (i / 16) as f64 * 32.0 - 400.0 * (i > 63) as i32 as f64, 3);
+    }
+    let balloons: Vec<u32> = (2..302).map(target).collect();
+    time("a dart that misses 300 balloons", 2000, &mut |k| {
+        world.set(1, (k % 400) as f64 - 200.0, -150.0, k as f64, 100.0, 2, 0, true, &[0.0; 7]);
+        assert!(!renderer.touching_targets(&world.mem, target(1), &balloons));
+    });
+    time("a dart among 300 balloons", 2000, &mut |k| {
+        world.set(1, (k % 400) as f64 - 200.0, (k % 180) as f64 - 60.0, k as f64, 100.0, 2, 0, true, &[0.0; 7]);
+        renderer.touching_targets(&world.mem, target(1), &balloons);
+    });
+    time("300 balloons that move, asked about once", 500, &mut |k| {
+        for i in 0..300 {
+            world.f64(target(2 + i) as usize, ((i * 37 + k) % 480) as f64 - 240.0);
+        }
+        renderer.touching_targets(&world.mem, target(1), &balloons);
+    });
+    let mut scene = vec![target(0)];
+    scene.extend((400..700).map(target));
+    scene.push(target(1));
+    time("a player who moves and does not touch a color, 300 blocks", 1000, &mut |k| {
+        world.simple(1, (k % 300) as f64 - 150.0, -40.0, 4);
+        let query = ColorQuery { cmd: 0, target: target(1), color: 0x00FF00, mask: None, targets: &scene };
+        assert!(!renderer.touching_color(&world.mem, &query));
+    });
+    time("another color at the same place", 1000, &mut |k| {
+        let query = ColorQuery { cmd: 0, target: target(1), color: 0x123400 + k as u32 % 7, mask: None, targets: &scene };
+        assert!(!renderer.touching_color(&world.mem, &query));
+    });
+    time("the same after a block has moved", 1000, &mut |k| {
+        world.f64(target(400) as usize, (k % 100) as f64);
+        let query = ColorQuery { cmd: 0, target: target(1), color: 0x00FF00, mask: None, targets: &scene };
+        assert!(!renderer.touching_color(&world.mem, &query));
+    });
+    time("touching edge while turning", 2000, &mut |k| {
+        world.set(1, 0.0, 0.0, k as f64, 100.0, 1, 0, true, &[0.0; 7]);
+        renderer.touch_bounds(&world.mem, target(1)).unwrap();
+    });
+    let lines: Vec<[f32; 10]> = (0..5000).map(|i| [0.5, 0.2, 1.0, 1.0, 3.0, 25.0, (i * 7 % 480) as f32 - 240.0, (i * 11 % 360) as f32 - 180.0, 15.0, 20.0]).collect();
+    let mut lines: Vec<&[f32]> = lines.iter().map(|l| &l[..]).collect();
+    time("5000 pen lines, wiped each frame, nobody looks", 50, &mut |_| {
+        lines.rotate_left(1);
+        world.commands(true, &[(false, &lines)]);
+        renderer.flush_pen(&world.mem, CMD);
+    });
+    time("5000 pen lines, wiped each frame, one color question", 50, &mut |_| {
+        lines.rotate_left(1);
+        world.commands(true, &[(false, &lines)]);
+        let query = ColorQuery { cmd: CMD, target: target(1), color: 0x00FF00, mask: None, targets: &scene };
+        renderer.touching_color(&world.mem, &query);
+    });
+}
+
+/// What is painted lies where questions find it, whichever way a sprite is turned.
+#[test]
+fn pictures_agree_with_touching() {
+    let (mut world, mut renderer) = (World::new(), CpuRenderer::default());
+    drawing(&mut renderer, 0, 60, 40, "<path d='M0 0 H60 V10 H20 V40 H0 Z' fill='#102030'/>");
+    for (direction, size, style, effects) in [
+        (90.0, 100.0, 0, [0.0; 7]),
+        (30.0, 250.0, 0, [0.0; 7]),
+        (-120.0, 180.0, 1, [0.0; 7]),
+        (0.0, 60.0, 0, [0.0; 7]),
+        (90.0, 300.0, 0, [0.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        (200.0, 300.0, 0, [0.0, 0.0, 90.0, 0.0, 0.0, 0.0, 0.0]),
+        (90.0, 300.0, 0, [0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0]),
+    ] {
+        world.set(1, 31.0, -17.0, direction, size, 0, style, true, &effects);
+        let (w, _, picture) = renderer.snapshot(&world.mem, CMD, &[target(1)]);
+        let (mut painted, mut other) = (0, 0);
+        for y in -179..180 {
+            for x in -240..240 {
+                let at = ((180 - y) * w as i32 + x + 240) as usize * 4;
+                let paint = picture[at] < 128;
+                painted += paint as i32;
+                other += (paint != renderer.touching_point(&world.mem, target(1), x as f64, y as f64)) as i32;
+            }
+        }
+        // Edges differ: pixels have their middle between the points that questions look at.
+        assert!(painted > 300 && other * 6 < painted, "{direction} {size} {effects:?}: {other} of {painted}");
+    }
+}

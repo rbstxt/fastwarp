@@ -49,6 +49,8 @@ pub struct Costume {
     pub kind: Kind,
     pub size: [f64; 2],
     pub center: [f64; 2],
+    /// From the center to the farthest corner.
+    pub radius: f64,
     /// Kept only without a `set_source`.
     pub bytes: Option<Arc<[u8]>>,
     /// Counts the changes of `largest`.
@@ -70,7 +72,7 @@ impl Costume {
         let known = spec.bytes.and_then(|bytes| {
             if spec.format.eq_ignore_ascii_case("svg") { Costume::svg(bytes, spec.cx, spec.cy, fonts) } else { Costume::bitmap(bytes, spec) }
         });
-        match known {
+        let mut costume = match known {
             Some(mut costume) => {
                 if keep && !matches!(costume.kind, Kind::Empty) {
                     costume.bytes = spec.bytes.map(Arc::from);
@@ -82,7 +84,10 @@ impl Costume {
                 costume.bytes = Some(Arc::from(MISSING.as_bytes()));
                 costume
             }
-        }
+        };
+        let far = |k: usize| costume.center[k].abs().max((costume.size[k] - costume.center[k]).abs());
+        costume.radius = far(0).hypot(far(1));
+        costume
     }
 
     fn bitmap(bytes: &[u8], spec: &CostumeSpec<'_>) -> Option<Costume> {
@@ -94,7 +99,7 @@ impl Costume {
         let shift = (spec.res == 1.0) as usize;
         let (width, height) = ((w << shift) as f64 / 2.0, (h << shift) as f64 / 2.0);
         let center = |c: f64, size: f64| (if c.is_nan() { size / 2.0 } else { c * (1 << shift) as f64 / 2.0 }) as f32 as f64;
-        Some(Costume { kind: Kind::Bitmap { shift }, size: [width, height], center: [center(spec.cx, width), center(spec.cy, height)], bytes: None, revision: 0 })
+        Some(Costume { kind: Kind::Bitmap { shift }, size: [width, height], center: [center(spec.cx, width), center(spec.cy, height)], radius: 0.0, bytes: None, revision: 0 })
     }
 
     fn svg(bytes: &[u8], cx: f64, cy: f64, fonts: &mut Fonts) -> Option<Costume> {
@@ -102,7 +107,7 @@ impl Costume {
         let (view, measured) = svg::view_box(&text, fonts)?;
         let [x, y, width, height] = view;
         if width == 0.0 || height == 0.0 {
-            return Some(Costume { kind: Kind::Empty, size: [width, height], center: [0.0; 2], bytes: None, revision: 0 });
+            return Some(Costume { kind: Kind::Empty, size: [width, height], center: [0.0; 2], radius: 0.0, bytes: None, revision: 0 });
         }
         let side = width.max(height).ceil();
         let mut max_scale = 1.0;
@@ -114,6 +119,7 @@ impl Costume {
             kind: Kind::Svg { view, measured, max_scale, largest: 0.0 },
             size: [width, height],
             center: [center(cx, width, x), center(cy, height, y)],
+            radius: 0.0,
             bytes: None,
             revision: 0,
         })
@@ -142,6 +148,15 @@ impl Costume {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Whether `show` would change nothing at this scale.
+    #[inline]
+    pub fn is_shown(&self, scale: f64) -> bool {
+        match self.kind {
+            Kind::Svg { max_scale, largest, .. } => scale.min(max_scale) <= largest,
+            _ => true,
         }
     }
 
@@ -304,8 +319,12 @@ fn decode_jpeg(b: &[u8]) -> Option<Raw> {
     let orientation = Jpeg::read(b)?.orientation;
     let options = DecoderOptions::default().set_strict_mode(false).jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(b, options);
-    let data = decoder.decode().ok()?;
+    let mut data = decoder.decode().ok()?;
     let (w, h) = decoder.dimensions()?;
+    // Grey pictures stay grey whatever is asked for.
+    if data.len() == w * h {
+        data = data.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
+    }
     if data.len() != w * h * 4 {
         return None;
     }

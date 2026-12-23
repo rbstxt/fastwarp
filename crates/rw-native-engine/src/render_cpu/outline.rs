@@ -45,6 +45,18 @@ pub struct Outline {
 /// Which texture coordinates can touch at all: left, right, top, bottom.
 pub type Reach = [f64; 4];
 
+/// `Math.floor(Math.fround(v) * last)` with `getLocalPosition`'s care near 0, in steps that the compiler
+/// can do for several numbers at once.
+#[inline(always)]
+fn texel(v: f64, last: f64) -> i32 {
+    let v = v as f32 as f64;
+    let v = if v.abs() < 1e-6 { 0.0 } else { v };
+    let v = (v * last).max(-2.0).min(1e9);
+    // SAFETY: the line above leaves only numbers that fit; `max` turns NaN into -2.
+    let t: i32 = unsafe { v.to_int_unchecked() };
+    t - (t as f64 > v) as i32
+}
+
 impl Outline {
     pub fn new(picture: &Picture) -> Outline {
         let (w, h) = picture.size();
@@ -133,27 +145,78 @@ impl Outline {
         let row_of = |x: i32| floor_i32(m.local(x as f64, y)[1] as f64 * h1) + add;
         // Rounding keeps the order, so equal ends mean equal rows between them.
         let (first, last) = (row_of(x0), row_of(x1));
-        let y4 = y * m.i4;
-        if first == last {
-            if first as u32 >= bits.height as u32 {
-                return;
+        if first == last && first as u32 >= bits.height as u32 {
+            return;
+        }
+        let (y4, y5) = (y * m.i4, y * m.i5);
+        let mut columns = [0i32; 64];
+        let mut x = x0;
+        while x <= x1 {
+            let count = ((x1 - x) as usize + 1).min(64);
+            for (i, to) in columns[..count].iter_mut().enumerate() {
+                *to = texel(0.5 - ((x + i as i32) as f64 * m.i0 + y4 + m.i12), w1);
             }
-            let row = bits.row(first);
-            for x in x0..=x1 {
-                let v = (0.5 - (x as f64 * m.i0 + y4 + m.i12)) as f32;
-                let v = if (v as f64).abs() < 1e-6 { 0.0 } else { v };
-                let tx = floor_i32(v as f64 * w1) + add;
-                if (tx as u32) < bits.width as u32 {
-                    let k = (x - base) as usize;
-                    out[k >> 6] |= (row[tx as usize >> 6] >> (tx & 63) & 1) << (k & 63);
+            let mut word = 0u64;
+            if first == last {
+                let row = bits.row(first);
+                for (i, tx) in columns[..count].iter().enumerate() {
+                    let tx = (tx + add) as u32;
+                    if tx < bits.width as u32 {
+                        word |= (row[tx as usize >> 6] >> (tx & 63) & 1) << i;
+                    }
+                }
+            } else {
+                let mut rows = [0i32; 64];
+                for (i, to) in rows[..count].iter_mut().enumerate() {
+                    *to = texel((x + i as i32) as f64 * m.i1 + y5 + m.i13 + 0.5, h1);
+                }
+                for (i, (tx, ty)) in columns[..count].iter().zip(&rows).enumerate() {
+                    word |= (bits.get(tx + add, ty + add) as u64) << i;
                 }
             }
-        } else {
-            for x in x0..=x1 {
-                let p = m.local(x as f64, y);
-                let (tx, ty) = (floor_i32(p[0] as f64 * w1) + add, floor_i32(p[1] as f64 * h1) + add);
-                let k = (x - base) as usize;
-                out[k >> 6] |= (bits.get(tx, ty) as u64) << (k & 63);
+            let k = (x - base) as usize;
+            out[k >> 6] |= word << (k & 63);
+            if k & 63 != 0 && word >> (64 - (k & 63)) != 0 {
+                out[(k >> 6) + 1] |= word >> (64 - (k & 63));
+            }
+            x += count as i32;
+        }
+    }
+
+    /// For costumes that are not turned: the column of texels that each x from `x0` to `x1` falls into, if it
+    /// is the same in all rows from `y0` to `y1`.
+    pub fn columns(&self, m: &Affine, nearest: bool, [x0, x1, y0, y1]: [i32; 4], out: &mut Vec<i32>) -> bool {
+        // Below this the slant is only the rounding of the sine of 180 degrees.
+        if m.i4.abs() > 1e-12 || m.i1.abs() > 1e-12 {
+            return false;
+        }
+        let (add, w1) = (!nearest as i32, (self.nearest.width - 1) as f64);
+        let at = |x: i32, y: i32| texel(0.5 - (x as f64 * m.i0 + y as f64 * m.i4 + m.i12), w1) + add;
+        out.clear();
+        out.extend((x0..=x1).map(|x| at(x, y0)));
+        // Rounding keeps the order, so what is the same in the first and last row is so in all of them.
+        (x0..=x1).zip(&*out).all(|(x, first)| at(x, y1) == *first)
+    }
+
+    /// `touching_row` for the columns that `columns` found, from x0 = `base` on.
+    pub fn touching_columns(&self, m: &Affine, nearest: bool, y: f64, base: i32, columns: &[i32], out: &mut [u64]) {
+        let bits = if nearest { &self.nearest } else { self.linear() };
+        let h1 = (self.nearest.height - 1) as f64;
+        // The slant is far too small to matter here but for rounding, which the ends tell.
+        let row_of = |x: i32| floor_i32(m.local(x as f64, y)[1] as f64 * h1) + !nearest as i32;
+        let (first, last) = (row_of(base), row_of(base + columns.len() as i32 - 1));
+        if first != last {
+            return self.touching_row(m, nearest, y, base, base + columns.len() as i32 - 1, base, out);
+        }
+        if first as u32 >= bits.height as u32 {
+            return;
+        }
+        let row = bits.row(first);
+        for (word, columns) in out.iter_mut().zip(columns.chunks(64)) {
+            for (i, tx) in columns.iter().enumerate() {
+                if (*tx as u32) < bits.width as u32 {
+                    *word |= (row[*tx as usize >> 6] >> (tx & 63) & 1) << i;
+                }
             }
         }
     }

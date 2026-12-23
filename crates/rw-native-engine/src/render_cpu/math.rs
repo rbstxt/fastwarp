@@ -1,7 +1,7 @@
 //! Boxes and matrices, rounded where scratch-render's `Float32Array`s round (Drawable.js, Rectangle.js,
 //! twgl's `m4.inverse`; MPL-2.0 parts of TurboWarp/scratch-render). Tests on texel borders depend on it.
 
-use crate::jsmath::{cos, js_round, sin};
+use crate::jsmath::{cos, sin};
 use crate::render::Bounds;
 
 #[inline(always)]
@@ -27,8 +27,29 @@ pub fn floor_i32(v: f64) -> i32 {
     t - (t as f64 > v) as i32
 }
 
+/// `f64::floor` is a call on x86-64 without SSE4.1; this is not. (-0 may come out as 0.)
+#[inline(always)]
+pub fn floor(v: f64) -> f64 {
+    if v.abs() < 1e15 {
+        let t = v as i64 as f64;
+        if t > v { t - 1.0 } else { t }
+    } else {
+        v
+    }
+}
+
+#[inline(always)]
+pub fn ceil(v: f64) -> f64 { -floor(-v) }
+
+/// `Math.round`: halves go up.
+#[inline(always)]
+fn round(v: f64) -> f64 {
+    let r = ceil(v);
+    if r - 0.5 > v { r - 1.0 } else { r }
+}
+
 pub fn snap(b: Bounds) -> Bounds {
-    Bounds { left: b.left.floor(), right: b.right.ceil(), top: b.top.ceil(), bottom: b.bottom.floor() }
+    Bounds { left: floor(b.left), right: ceil(b.right), top: ceil(b.top), bottom: floor(b.bottom) }
 }
 
 /// `Rectangle.clamp`
@@ -95,7 +116,7 @@ impl Affine {
 
     /// The same as `new` when only the position changed. `exact`: high quality pen, which keeps fractions.
     pub fn place(&mut self, x: f64, y: f64, exact: bool) {
-        let (x, y) = if exact { (x, y) } else { (js_round(x), js_round(y)) };
+        let (x, y) = if exact { (x, y) } else { (round(x), round(y)) };
         self.m12 = fround(self.offset_x + fround(x));
         self.m13 = fround(self.offset_y + fround(y));
         // twgl's m4.inverse after leaving out what is 0 or 1; products of two f32 are exact in f64.

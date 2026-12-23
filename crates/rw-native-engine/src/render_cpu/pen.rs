@@ -155,9 +155,12 @@ impl Pen {
 #[inline(always)]
 fn blend(px: &mut [u8], c: [f32; 4]) {
     let keep = 1.0 - c[3];
-    for (d, s) in px.iter_mut().zip(c) {
-        *d = (s * 255.0 + *d as f32 * keep + 0.5) as u8;
-    }
+    let px: &mut [u8; 4] = px.try_into().unwrap();
+    *px = std::array::from_fn(|k| {
+        let v = c[k] * 255.0 + px[k] as f32 * keep + 0.5;
+        // SAFETY: NaN becomes 0 and the rest fits.
+        unsafe { v.max(0.0).min(255.0).to_int_unchecked::<i32>() as u8 }
+    });
 }
 
 /// Draws one line: r, g, b, a premultiplied, thickness, length, x0, -y0, dx, -dy.
@@ -173,55 +176,47 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, l: &[f32]) {
     if !(reach > 0.0 && reach.is_finite() && length.is_finite() && x0.is_finite() && y0.is_finite() && nx.is_finite() && ny.is_finite()) {
         return;
     }
-    let (x1, y1) = (x0 + nx * length, y0 + ny * length);
-    // Corners of the straight part, for the ends of each row.
-    let (ox, oy) = (-ny * reach, nx * reach);
-    let corners = [(x0 + ox, y0 + oy), (x1 + ox, y1 + oy), (x1 - ox, y1 - oy), (x0 - ox, y0 - oy)];
+    let y1 = y0 + ny * length;
     let first = (y0.min(y1) - reach).ceil().max(0.0) as usize;
     let last = (y0.max(y1) + reach).floor().min(height as f32 - 1.0);
     if last < 0.0 {
         return;
     }
+    // Up to here the line covers whole pixels.
+    let inner = if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 };
     let solid = color.map(|v| (v * 255.0 + 0.5) as u8);
+    let (side, ahead) = (1.0 / -ny, 1.0 / nx);
     for y in first..=last as usize {
-        let fy = y as f32;
-        let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
-        let mut add = |x: f32| {
-            left = left.min(x);
-            right = right.max(x);
-        };
-        for (cx, cy) in [(x0, y0), (x1, y1)] {
-            let rest = reach * reach - (fy - cy) * (fy - cy);
-            if rest >= 0.0 {
-                add(cx - rest.sqrt());
-                add(cx + rest.sqrt());
+        // The part of the row in the rectangle around the line: not too far to the side, nor past the ends.
+        let py = y as f32 - y0;
+        let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
+        for (slope, inverse, low, high) in [(-ny, side, -reach - py * nx, reach - py * nx), (nx, ahead, -reach - py * ny, length + reach - py * ny)] {
+            if slope.abs() > 1e-3 {
+                let (a, b) = (low * inverse, high * inverse);
+                left = left.max(a.min(b));
+                right = right.min(a.max(b));
             }
         }
-        for i in 0..4 {
-            let (a, b) = (corners[i], corners[(i + 1) % 4]);
-            if (a.1 - fy) * (b.1 - fy) <= 0.0 && a.1 != b.1 {
-                add(a.0 + (fy - a.1) / (b.1 - a.1) * (b.0 - a.0));
-            }
-        }
+        let (left, right) = (left + x0, right + x0);
         let (from, to) = ((left - 1.0).max(0.0), (right + 1.0).min(width as f32 - 1.0));
         if from > to {
             continue;
         }
         let row = &mut layer[y * width * 4..][..width * 4];
-        let py = fy - y0;
         for x in from as usize..=to as usize {
             let px = x as f32 - x0;
             let along = px * nx + py * ny;
             let off = along - along.clamp(0.0, length);
             let across = py * nx - px * ny;
-            let cover = reach - (off * off + across * across).sqrt();
-            if cover <= 0.0 {
+            let distance = off * off + across * across;
+            if distance >= reach * reach {
                 continue;
             }
             let to = &mut row[x * 4..x * 4 + 4];
-            if cover >= 1.0 {
+            if distance <= inner {
                 if color[3] == 1.0 { to.copy_from_slice(&solid) } else { blend(to, color) }
             } else {
+                let cover = (reach - distance.sqrt()).clamp(0.0, 1.0);
                 blend(to, color.map(|v| v * cover));
             }
         }
