@@ -358,7 +358,7 @@ try {
                 searchName: search?.getAttribute('aria-label'),
                 allRole: allTag?.getAttribute('role'),
                 allSelected: allTag?.getAttribute('aria-selected'),
-                backgroundInert: Boolean(background?.inert),
+                backgroundRemovedOrInert: !background || Boolean(background.inert),
                 totalNodes: root.children.length,
             };
         });
@@ -370,7 +370,9 @@ try {
         assert.ok(library.searchName.length > 0);
         assert.equal(library.allRole, 'tab');
         assert.equal(library.allSelected, 'true');
-        assert.equal(library.backgroundInert, true);
+        // The fullscreen library skips drawing the covered editor, so its controls are removed
+        // from the mirror (or, if present, inert); either way they cannot be reached.
+        assert.equal(library.backgroundRemovedOrInert, true);
 
         // Tab moves from the Back button into the search field.
         await page.keyboard.press('Tab');
@@ -441,7 +443,10 @@ try {
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
         await page.waitForFunction(id => document.activeElement?.dataset?.a11yId === id, openerId);
-        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]')?.inert);
+        await page.waitForFunction(() => {
+            const background = document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]');
+            return Boolean(background && !background.inert);
+        });
         await page.waitForTimeout(200);
     });
 
