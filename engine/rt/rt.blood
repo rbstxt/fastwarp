@@ -1812,6 +1812,18 @@ priv fn long_or_ext(v: u64) -> bool needs { std.Unsafe, Heap } {
     (rd32(p + 4u64) & STR_EXT) != 0u32 || rd32(p) >= 48u32
 }
 
+@overflow(wrap)
+@inline(always)
+priv fn empty_text(v: u64) -> bool needs { std.Unsafe, Heap } {
+    is_str(v) && rd32(str_ptr(v)) == 0u32
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn as_text(v: u64) -> u64 needs { std.Unsafe, Heap } {
+    if is_str(v) { v } else { string_value_inner(v) }
+}
+
 /// join(a, join(b, join(c, join(d, e)))) in one allocation and copy, unless a
 /// leaf is a long/growing text: then keep the nested join order so appends to a
 /// shared buffer stay amortized O(1).
@@ -1820,9 +1832,21 @@ priv fn long_or_ext(v: u64) -> bool needs { std.Unsafe, Heap } {
 pub fn rt_join5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
     provide { std.Unsafe, Heap } {
         if long_or_ext(a) || long_or_ext(b) || long_or_ext(c) || long_or_ext(d) || long_or_ext(e) {
-            let r: u64 = join_inner(d, e)
-            r = join_inner(c, r)
-            r = join_inner(b, r)
+            // Join b..e in the old nested order, skipping empty-string no-ops so the
+            // common 3-leaf shape (acc, char, space) joins like nested rt_join did.
+            let r: u64 = if empty_text(d) {
+                if empty_text(e) { d } else { as_text(e) }
+            } else {
+                if empty_text(e) { as_text(d) } else { join_inner(d, e) }
+            }
+            if !empty_text(c) {
+                r = if empty_text(r) { as_text(c) } else { join_inner(c, r) }
+            }
+            if !empty_text(b) {
+                r = if empty_text(r) { as_text(b) } else { join_inner(b, r) }
+            }
+            if empty_text(a) { return r }
+            if empty_text(r) { return as_text(a) }
             return join_inner(a, r)
         }
         let av: u64 = if is_str(a) { a } else { string_value_inner(a) }
