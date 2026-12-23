@@ -1209,8 +1209,8 @@ pub fn int_bounds(c: C, i: u64) -> Bounds {
     }
     if n.op == Op.Var { return var_bounds(c, n.a) }
     if n.op == Op.Len {
-        let k = length(c, n.a)
-        if k != NONE && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+        let k = c.vs[n.a].n
+        if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
     }
     if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
     let a = int_bounds(c, n.a)

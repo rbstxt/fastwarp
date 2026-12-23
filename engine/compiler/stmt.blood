@@ -858,6 +858,7 @@ fn repeat(mut c: C, s: S) {
         if_(mut c)
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, r.hi)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
@@ -883,6 +884,7 @@ fn repeat(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
         end(mut c)
@@ -920,6 +922,7 @@ fn while_(mut c: C, s: S) {
         walk(c, s.b, mut m)
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, 0)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
@@ -944,6 +947,7 @@ fn while_(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
         return
     }
@@ -973,6 +977,7 @@ fn each(mut c: C, s: S) {
         walk(c, s.c, mut m)
         m[s.a] |= 2
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -1004,6 +1009,7 @@ fn each(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         end(mut c)
+        end_flags(mut c, flags)
         c.have = move top
         free(mut c, TD, n)
         return
@@ -1844,6 +1850,7 @@ pub fn emit(mut c: C) -> Vec<u8> {
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
     mod_sets(mut c)
     recursive_vars(mut c)
+    c.allnum = Vec.filled<u64>(c.vs.len(), NONE)
     helpers(mut c)
     for i in 0..c.scripts.len() { script(mut c, i) }
     for i in 0..c.ps.len() { proc_code(mut c, i) }

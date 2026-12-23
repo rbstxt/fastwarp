@@ -499,3 +499,30 @@ pub fn end_counters(mut c: C, active: Vec<u64>) {
         c.locd[v] = NONE
     }
 }
+
+/// 周回中に要素も長さも変わらず呼び先が触らないリストだけ、ALLNUMを先に読む。
+/// 外側で既に読んだものは再利用し、このループで確保した分だけ出口で返す。
+pub fn list_flags(mut c: C, m: Vec<u64>) -> Vec<u64> {
+    let flags: Vec<u64> = []
+    if !c.warp || c.sm { return flags }
+    for v in 0..c.vs.len() {
+        if (m[v] & 62) != 8 || !c.vs[v].list || (c.vs[v].m & 60) == 0 { continue }
+        if c.allnum[v] != NONE || c.ts[c.vs[v].t].clonable { continue }
+        let t = local(mut c, TI)
+        let off = vaddr(mut c, v)
+        c.mem(I32LD, off + 12)
+        c.i32(1)
+        c.b(0x71)
+        c.set_(t)
+        c.allnum[v] = t
+        flags.push(v)
+    }
+    flags
+}
+
+pub fn end_flags(mut c: C, flags: Vec<u64>) {
+    for v in flags {
+        free(mut c, TI, c.allnum[v])
+        c.allnum[v] = NONE
+    }
+}

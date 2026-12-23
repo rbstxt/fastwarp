@@ -332,6 +332,26 @@ fn settled(c: C, i: u64) -> bool { c.ns[i].op is .Get | .Arg }
 /// 演算の中の値としてNaNになりうるか
 pub fn shaky(c: C, i: u64) -> bool { !settled(c, i) && c.bail[i] }
 
+/// 範囲内の要素。ALLNUMをループの手前で確かめてあれば値の型を毎回調べずに済む。
+fn cast_item(mut c: C, v: u64) {
+    let m = c.vs[v].m
+    if c.allnum[v] == NONE {
+        cast(mut c, m)
+        return
+    }
+    let t = local(mut c, TD)
+    c.set_(t)
+    c.get_(c.allnum[v])
+    c.b(0x04)
+    c.b(TD)
+    c.get_(t)
+    c.b(0x05)
+    c.get_(t)
+    cast(mut c, m)
+    c.b(0x0B)
+    free(mut c, TD, t)
+}
+
 /// 演算の中の値
 fn nx(mut c: C, i: u64) {
     let n = c.ns[i]
@@ -362,7 +382,7 @@ fn nx(mut c: C, i: u64) {
     }
     if in_bounds(c, n.a, n.b) {
         load_known(mut c, n, F64LD)
-        cast(mut c, c.vs[n.a].m)
+        cast_item(mut c, n.a)
         return
     }
     if c.tight {
@@ -378,7 +398,7 @@ fn nx(mut c: C, i: u64) {
     c.b(TD)
     elem(mut c, n.a, t)
     c.mem(F64LD, 0)
-    cast(mut c, c.vs[n.a].m)
+    cast_item(mut c, n.a)
     c.b(0x05)
     if fixed_index(c, n.b) || fits(c, n.b) { c.f64(0.0) } else {
         aside(mut c, n)

@@ -78,9 +78,10 @@ export async function checkRanges(bw, tw) {
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
-    ['phase', 3, 0, 1, 9, false], ['table', 3], ['table', 1, -1], ['table', 2, 1],
+    ['phase', 3, 0, 1, 9, false], ['table', 3], ['table', 4], ['table', 1, -1], ['table', 2, 1],
   ]) {
     const p = project(...args);
+    if (args[0] === 'table' && args[1] === 4) p.targets[0].lists.samples[1].splice(3, 4, '1.0', ' ', '水', -2);
     const expected = await tw(p), actual = bw(p);
     for (const v of ['phase', 'total']) assert.equal(actual[v], expected[v], args.join(' ') + ' ' + v);
   }
