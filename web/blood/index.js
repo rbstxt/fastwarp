@@ -200,7 +200,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     // Opens the pictures nobody has needed yet. Scripts that look at pictures wait until all are open.
     async function openCostumes(next, needed) {
         const {costumes} = renderer;
-        if (needed) return costumes.openAll();
+        if (needed) {
+            const start = perfMark('blood-open-all-start');
+            try {
+                return await costumes.openAll();
+            } finally {
+                perfSpan('blood-open-all', start);
+            }
+        }
         const more = async () => {
             if (next.disposed || !costumes.closed.size) return;
             await costumes.openSome(session === next ? 1 : 8);

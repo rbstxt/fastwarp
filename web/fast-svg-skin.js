@@ -134,6 +134,9 @@ export function installFastSvgSkin(renderer) {
     const pendingSkins = new Set();
     let attachedVm = null;
     let detached = false;
+    // True from the start of installing a project until its first stage draw has been launched:
+    // parsing hidden costumes while the project is still being installed only delays that draw.
+    let bgSuppressed = false;
     let idleScheduled = false;
     let idleHandle = null;
     let bgQueue = [];
@@ -164,15 +167,16 @@ export function installFastSvgSkin(renderer) {
 
     const scheduleBgDrain = (urgent = false) => {
         if (detached || idleScheduled) return;
-        // Pause low-priority background DOMParser hydration while VM threads are actively running
-        // or while Green Flag startup priming is in progress.
-        if (!urgent && isBgPaused()) return;
+        // Pause low-priority background DOMParser hydration while VM threads are actively running,
+        // while Green Flag startup priming is in progress, or until the project being installed has
+        // finished installing: the visible costumes are hydrated on demand by the first draw.
+        if (!urgent && (bgSuppressed || isBgPaused())) return;
         if (bgCursor >= bgQueue.length && pendingSkins.size === 0) return;
         idleScheduled = true;
         const run = () => {
             idleScheduled = false;
             idleHandle = null;
-            if (!urgent && isBgPaused()) return;
+            if (!urgent && (bgSuppressed || isBgPaused())) return;
             drainBgBatch(IDLE_BATCH_SIZE);
         };
         idleHandle = setTimeout(run, 0);
@@ -187,7 +191,7 @@ export function installFastSvgSkin(renderer) {
     };
 
     const drainBgBatch = batchSize => {
-        if (isBgPaused()) return;
+        if (bgSuppressed || isBgPaused()) return;
         let started = 0;
         while (started < batchSize && hydrating.size < IDLE_MAX_IN_FLIGHT && bgCursor < bgQueue.length) {
             const skin = bgQueue[bgCursor++];
@@ -207,7 +211,7 @@ export function installFastSvgSkin(renderer) {
                 }
             }
         }
-        if (!isBgPaused() && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
+        if (!bgSuppressed && !isBgPaused() && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
             scheduleBgDrain(false);
         }
     };
@@ -648,7 +652,8 @@ export function installFastSvgSkin(renderer) {
     renderer._rwHydrateNeighbors = hydrateNeighbors;
     renderer._rwScheduleBg = () => scheduleBgDrain(false);
     renderer._rwOnHydrateComplete = () => {
-        if (!isBgPaused() && hydrating.size < IDLE_MAX_IN_FLIGHT && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
+        if (!bgSuppressed && !isBgPaused() && hydrating.size < IDLE_MAX_IN_FLIGHT &&
+            (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
             scheduleBgDrain(false);
         }
     };
@@ -686,11 +691,13 @@ export function installFastSvgSkin(renderer) {
     };
     renderer._rwResetPrehydrate = () => {
         prioritizingRun = false;
+        bgSuppressed = true;
         cancelBg();
         hydrating.clear();
         pendingSkins.clear();
     };
     renderer._rwStartBackgroundPrehydrate = (vm = attachedVm) => {
+        bgSuppressed = false;
         cancelBg();
         const {currentSkins, penOrdered, priority, rest} = indexTargets(vm);
         bgQueue = [...currentSkins, ...penOrdered, ...priority, ...rest];

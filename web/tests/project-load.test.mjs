@@ -15,7 +15,7 @@ import {createPreloadHandoff} from '../preload-handoff.js';
 import {parseProjectJsonBytes, parseProjectJsonText, stripBackspaceControlChars} from '../sb3-json.js';
 import {ProjectRejected, scanZipEntries} from '../project-guard.js';
 import {inspectProjectInput, tryFastLoadProject} from '../fast-sb3.js';
-import {looksAtPictures} from '../../engine/web/host/looks-at-pictures.js';
+import {fastViewBox} from '../../engine/web/render/svg/fast-viewbox.js';
 
 const project = {
     targets: [{
@@ -122,50 +122,37 @@ describe('project.json text preparation', () => {
     });
 });
 
-describe('looksAtPictures', () => {
-    const reference = bytes => /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce)"/.test(new TextDecoder('latin1').decode(bytes));
-    const encode = text => new TextEncoder().encode(text);
+describe('fastViewBox (BloodWarp costume fast path)', () => {
+    test('reads a complete root viewBox without parsing XML', () => {
+        assert.deepEqual(fastViewBox('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20" viewBox="0 0 10 20"><rect/></svg>'),
+            {x: 0, y: 0, width: 10, height: 20});
+        assert.deepEqual(fastViewBox('<svg viewBox=\'-5.5, 2.25, 1e2, 3.5E1\'/>'),
+            {x: -5.5, y: 2.25, width: 100, height: 35});
+        assert.deepEqual(fastViewBox('<?xml version="1.0" encoding="UTF-8"?>\n<!-- exported -->\n<svg\n viewBox="1,2,3,4" width="3" height="4">'),
+            {x: 1, y: 2, width: 3, height: 4});
+        assert.deepEqual(fastViewBox('\n<svg viewBox="0 0 60 60" xmlns="http://www.w3.org/2000/svg"></svg>'),
+            {x: 0, y: 0, width: 60, height: 60});
+    });
 
-    test('matches the decoded-string scan for quoted opcodes only', () => {
+    test('leaves drawings without a complete root viewBox to the normal parser', () => {
         const cases = [
-            '{"blocks":{"a":{"opcode":"sensing_touchingobject"}}}',
-            '{"opcode":"sensing_touchingcolor"}',
-            '{"opcode":"sensing_coloristouchingcolor"}',
-            '{"opcode":"motion_ifonedgebounce"}',
-            '{"opcode":"xsensing_touchingobject"}',
-            '{"text":"sensing_touchingobjectx"}',
-            '{"note":"a string mentioning motion_ifonedgebounce is still quoted"}',
-            'sensing_touchingobject',
-            '{"opcode":"looks_say"}',
             '',
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+            '<svg viewbox="0 0 10 10"/>',
+            '<svg viewBox="0 0 10"/>',
+            '<svg viewBox="0 0 10 10 10 10"/>',
+            '<svg viewBox="0 0 10 10 junk"/>',
+            '<svg viewBox="0 0 10 10" viewBox="0 0 10 10"/>',
+            '<svg:svg viewBox="0 0 10 10"/>',
+            '<svgx viewBox="0 0 10 10"/>',
+            '<g><svg viewBox="0 0 10 10"/></g>',
+            '<?xml version="1.0"<svg viewBox="0 0 10 10"/>',
+            '<!DOCTYPE svg<svg viewBox="0 0 10 10"/>',
+            `<svg ${'a="1" '.repeat(1000)} viewBox="0 0 10 10"/>`,
         ];
         for (const text of cases) {
-            const bytes = encode(text);
-            assert.equal(looksAtPictures(bytes), reference(bytes), text);
+            assert.equal(fastViewBox(text), null, text.slice(0, 80));
         }
-    });
-
-    test('agrees with the reference on random byte strings', () => {
-        const pieces = ['"', 'sensing_touchingobject', 'sensing_touchingcolor', 'sensing_coloristouchingcolor',
-            'motion_ifonedgebounce', 'ensing_touchingobject', 'x', '{', '}', ':', 's', 'm'];
-        let seed = 123456789;
-        const next = () => {
-            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-            return seed;
-        };
-        for (let round = 0; round < 500; round++) {
-            let text = '';
-            const parts = next() % 6;
-            for (let i = 0; i < parts; i++) text += pieces[next() % pieces.length];
-            const bytes = new TextEncoder().encode(text);
-            assert.equal(looksAtPictures(bytes), reference(bytes), text);
-        }
-    });
-
-    test('treats very large projects as picture-aware without scanning', () => {
-        const length = 0x4000001;
-        const bytes = {length, indexOf() { throw new Error('must not scan'); }};
-        assert.equal(looksAtPictures(bytes), true);
     });
 });
 

@@ -14,7 +14,7 @@
 // when opened with `?perf=1` (web/perf-marks.js). `LOAD_SPEED_PROFILE=1` additionally records a
 // V8 CPU profile of one head sample per scenario and reports the largest self-time functions.
 
-import {appendFile, mkdir, writeFile} from 'node:fs/promises';
+import {appendFile, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
@@ -207,6 +207,9 @@ function installProbe() {
         await LB.waitUntil(() => LB.projectLoadedCount >= expectedCount);
         await LB.nextFrames(2);
         LB.stagePaintedAt = performance.now();
+        // Press the green flag the moment the first stage frame has been requested, from inside
+        // the page so a busy main thread cannot delay the press behind a DevTools round trip.
+        LB.sendGreenFlag();
         return LB.stagePaintedAt;
     };
     LB.sendGreenFlag = () => {
@@ -409,7 +412,6 @@ async function runLoad(page, scenario, synthetic, origin, diagnostics) {
         await page.goto(`${origin}${scenario.path(id)}?perf=1&nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     }
     await page.evaluate(() => window.__loadBench.markProjectPainted(1));
-    await page.evaluate(() => window.__loadBench.sendGreenFlag());
     const started = await page.evaluate(() => window.__loadBench.waitStarted());
     if (scenario.kind !== 'public') {
         await page.evaluate(() => window.__loadBench.waitTicks());
@@ -475,8 +477,25 @@ async function measureSample(browser, {side, pair, origin, scenarioName, scenari
     }
 }
 
-async function profileSample(browser, {origin, scenarioName, scenario, synthetic, outputDir}) {
+async function profileSample(browser, {origin, scenarioName, scenario, synthetic, outputDir, distDir}) {
     const context = await newContext(browser, scenario.kind === 'synthetic' ? synthetic : null);
+    const sourceCache = new Map();
+    const lineOf = async (url, lineNumber, columnNumber) => {
+        try {
+            const pathname = new URL(url).pathname;
+            if (!/\.js$/.test(pathname)) return '';
+            if (!sourceCache.has(pathname)) {
+                sourceCache.set(pathname, readFile(join(distDir, pathname.replace(/^\/+/, '')), 'utf8')
+                    .then(text => text.split('\n')).catch(() => []));
+            }
+            const lines = await sourceCache.get(pathname);
+            const line = lines[lineNumber] ?? '';
+            const start = Math.max(0, columnNumber - 90);
+            return line.slice(start, columnNumber + 140).replace(/\s+/g, ' ').trim();
+        } catch {
+            return '';
+        }
+    };
     try {
         const page = await context.newPage();
         const diagnostics = attachDiagnostics(page);
@@ -496,16 +515,31 @@ async function profileSample(browser, {origin, scenarioName, scenario, synthetic
             const frame = byNode.get(profile.samples[i]);
             if (!frame) continue;
             total += delta;
-            const url = frame.url || '';
-            const file = url.startsWith('http') ? url.replace(/^https?:\/\/[^/]+\//, '').slice(0, 80) : url.slice(0, 60);
-            const line = frame.lineNumber >= 0 ? `:${frame.lineNumber + 1}` : '';
-            const key = `${frame.functionName || '(anonymous)'} @ ${file || '(native)'}${line}`;
+            const key = `${frame.functionName || '(anonymous)'}\u0000${frame.url || ''}\u0000${frame.lineNumber}\u0000${frame.columnNumber}`;
             selfTime.set(key, (selfTime.get(key) || 0) + delta);
         }
-        const top = [...selfTime.entries()]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 36)
-            .map(([name, us]) => ({name, ms: +(us / 1000).toFixed(1), percent: +(100 * us / (total || 1)).toFixed(1)}));
+        const ranked = [...selfTime.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30);
+        const top = [];
+        for (const [key, us] of ranked) {
+            const [functionName, url, lineNumber, columnNumber] = key.split('\u0000');
+            const file = url.startsWith('http') ? url.replace(/^https?:\/\/[^/]+\//, '').split(/[?#]/)[0].slice(0, 70) : (url || '(native)');
+            let where = file;
+            let snippet = '';
+            if (url.startsWith('http') && /\.js/.test(file)) {
+                const line = Number(lineNumber) + 1;
+                where = `${file}:${line}:${Number(columnNumber) + 1}`;
+                snippet = await lineOf(url, Number(lineNumber), Number(columnNumber));
+            } else if (functionName) {
+                where = `${file} (${functionName})`;
+            }
+            top.push({
+                name: functionName || '(anonymous)',
+                where,
+                snippet,
+                ms: +(us / 1000).toFixed(1),
+                percent: +(100 * us / (total || 1)).toFixed(1),
+            });
+        }
         await writeFile(join(outputDir, `profile-${scenarioName}.json`), JSON.stringify({scenario: scenarioName, totalMs: +(total / 1000).toFixed(1), top}, null, 2) + '\n');
         return {scenario: scenarioName, totalMs: +(total / 1000).toFixed(1), top};
     } finally {
@@ -669,8 +703,9 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         for (const profile of profiles) {
             lines.push(`#### ${profile.scenario} (${profile.totalMs} ms sampled)`);
             lines.push('```');
-            for (const row of profile.top.slice(0, 24)) {
-                lines.push(`${String(row.ms).padStart(8)} ms ${String(row.percent).padStart(5)}%  ${row.name}`);
+            for (const row of profile.top.slice(0, 26)) {
+                lines.push(`${String(row.ms).padStart(7)} ms ${String(row.percent).padStart(4)}%  ${row.name}  @ ${row.where}`);
+                if (row.snippet) lines.push(`                       ${row.snippet.slice(0, 180)}`);
             }
             lines.push('```');
             lines.push('');
@@ -729,6 +764,7 @@ async function main() {
                     scenario,
                     synthetic,
                     outputDir,
+                    distDir: headDir,
                 });
                 profiles.push(profile);
                 console.log(`[profile] ${scenarioName}: ${profile.totalMs} ms sampled, top: ${profile.top[0]?.name} ${profile.top[0]?.ms} ms`);

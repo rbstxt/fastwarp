@@ -814,6 +814,7 @@ export function createHost(editorCanvas) {
         // skipped because the previous attempt's negative cache said they were broken.
         resetThumbnailFailures();
         if (load.previousStage && vm.runtime.getTargetForStage() === load.previousStage) {
+            renderer._rwStartBackgroundPrehydrate?.(vm);
             loads.restore(load.previousVmOwner);
             vm.start();
             return;
@@ -830,6 +831,7 @@ export function createHost(editorCanvas) {
         emit('hasCloudVariablesChanged', {has_cloud_variables: false});
         emitProjectMetadata(true);
         renderer.draw();
+        renderer._rwStartBackgroundPrehydrate?.(vm);
         vm.start();
     }
 
