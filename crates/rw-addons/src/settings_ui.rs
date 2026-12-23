@@ -112,6 +112,12 @@ pub struct SettingsPage {
     error: Option<String>,
     json: String,
     viewport_width: f32,
+    /// Scroll offset of the add-on list at the end of the last frame.
+    last_scroll_offset: f32,
+    /// Keyboard scrolling target for the add-on list (`PageDown`/`Home`/arrows).
+    a11y_scroll: Option<f32>,
+    /// Whether the next visible add-on control should take focus after a keyboard scroll.
+    a11y_focus_after_scroll: bool,
 }
 
 #[derive(Default)]
@@ -292,20 +298,40 @@ impl SettingsPage {
         body.spacing_mut().item_spacing = Vec2::ZERO;
         body.visuals_mut().override_text_color = Some(colors.text);
 
-        egui::ScrollArea::vertical()
+        if rw_theme::a11y::enabled() {
+            let current = self.last_scroll_offset;
+            for key in rw_theme::a11y::drain_keys() {
+                let next = match key.key {
+                    "ArrowDown" => current + 80.0,
+                    "ArrowUp" => current - 80.0,
+                    "PageDown" => current + 420.0,
+                    "PageUp" => current - 420.0,
+                    "Home" => 0.0,
+                    "End" => 1.0e7,
+                    _ => continue,
+                };
+                self.a11y_scroll = Some(next.max(0.0));
+            }
+        }
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_salt("addons-list")
-            .auto_shrink([false; 2])
-            .show(&mut body, |ui| {
-                ui.add_space(ADDONS_PADDING);
-                let section =
-                    Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 0.0));
-                ui.scope_builder(UiBuilder::new().max_rect(section), |ui| {
-                    ui.set_min_width(width);
-                    self.list(ui, state.store, state.dirty, state.platform, &colors);
-                    self.footer(ui, state.store, &colors, state.platform);
-                });
-                ui.add_space(ADDONS_PADDING);
+            .auto_shrink([false; 2]);
+        if let Some(offset) = self.a11y_scroll.take() {
+            scroll_area = scroll_area.vertical_scroll_offset(offset);
+            self.a11y_focus_after_scroll = true;
+        }
+        let scroll_output = scroll_area.show(&mut body, |ui| {
+            ui.add_space(ADDONS_PADDING);
+            let section =
+                Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 0.0));
+            ui.scope_builder(UiBuilder::new().max_rect(section), |ui| {
+                ui.set_min_width(width);
+                self.list(ui, state.store, state.dirty, state.platform, &colors);
+                self.footer(ui, state.store, &colors, state.platform);
             });
+            ui.add_space(ADDONS_PADDING);
+        });
+        self.last_scroll_offset = scroll_output.state.offset.y;
 
         // settings.css:52-57: the positioned header casts its shadow over the scrolling cards.
         paint_box_shadow(
@@ -882,13 +908,15 @@ impl SettingsPage {
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if rw_theme::a11y::enabled() {
                 let addon_name = self.locale.addon(&addon.id, "name", &addon.name);
-                rw_theme::a11y::switch(
-                    ui.ctx(),
-                    &format!("addons.addon.{}.toggle", addon.id),
-                    &addon_name,
-                    label,
-                    enabled,
-                );
+                let toggle_id = format!("addons.addon.{}.toggle", addon.id);
+                rw_theme::a11y::switch(ui.ctx(), &toggle_id, &addon_name, label, enabled);
+                if self.a11y_focus_after_scroll && label.top() >= HEADER_HEIGHT {
+                    let screen = ui.ctx().content_rect();
+                    if label.top() < screen.bottom() && label.bottom() > screen.top() {
+                        rw_theme::a11y::request_focus(&toggle_id);
+                        self.a11y_focus_after_scroll = false;
+                    }
+                }
             }
             if toggle.clicked() {
                 // `addons/settings/settings.jsx:566-574`: `setAddonEnabled` runs only when

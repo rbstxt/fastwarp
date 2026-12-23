@@ -453,8 +453,8 @@ try {
             const root = document.getElementById('rustwarp-a11y-mirror');
             const search = root.querySelector('[data-a11y-id="addons.search"]');
             const sw = root.querySelector('[data-a11y-id^="addons.addon."][data-a11y-id$=".toggle"]');
-            const group = root.querySelector('[data-a11y-id="addons.group.others"]');
-            const footer = root.querySelector('[data-a11y-id="addons.footer.0"]');
+            const group = root.querySelector('[data-a11y-id^="addons.group."]');
+            const headerButton = root.querySelector('[data-a11y-id="addons.searchButton"]');
             const names = Array.from(root.children).filter(el => el.dataset.a11yRole !== 'heading' && el.dataset.a11yRole !== 'alert').map(el => (el.getAttribute('aria-label') || el.textContent || '').trim());
             const ids = Array.from(root.children).map(el => el.dataset.a11yId);
             return {
@@ -463,10 +463,11 @@ try {
                 searchName: search?.getAttribute('aria-label') ?? '',
                 switchRole: sw?.getAttribute('role'),
                 switchChecked: sw?.getAttribute('aria-checked'),
+                groupId: group?.dataset.a11yId ?? '',
                 groupRole: group?.tagName.toLowerCase(),
                 groupExpanded: group?.getAttribute('aria-expanded'),
-                footerRole: footer?.tagName.toLowerCase(),
-                footerName: footer?.textContent ?? '',
+                headerRole: headerButton?.tagName.toLowerCase(),
+                headerName: headerButton?.textContent ?? '',
                 uniqueIds: new Set(ids).size === ids.length,
                 emptyNames: names.filter(name => !name.length).length,
             };
@@ -476,19 +477,36 @@ try {
         assert.ok(pageInfo.searchName.length > 0);
         assert.equal(pageInfo.switchRole, 'switch');
         assert.ok(pageInfo.switchChecked === 'true' || pageInfo.switchChecked === 'false');
+        assert.ok(pageInfo.groupId.startsWith('addons.group.'), `a group disclosure is visible (${pageInfo.groupId})`);
         assert.equal(pageInfo.groupRole, 'button');
         assert.equal(pageInfo.groupExpanded, 'true');
-        assert.equal(pageInfo.footerRole, 'button');
-        assert.ok(pageInfo.footerName.length > 0);
+        assert.equal(pageInfo.headerRole, 'button');
+        assert.ok(pageInfo.headerName.length > 0);
         assert.equal(pageInfo.uniqueIds, true);
         assert.equal(pageInfo.emptyNames, 0);
 
-        // Collapse / expand the "others" group with the keyboard.
-        await node('addons.group.others').focus();
+        // Collapse and expand the first group with the keyboard (the disclosure stays focused).
+        await node(pageInfo.groupId).focus();
         await page.keyboard.press('Enter');
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="addons.group.others"]')?.getAttribute('aria-expanded') === 'false');
+        await page.waitForFunction(id => document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`)?.getAttribute('aria-expanded') === 'false', pageInfo.groupId);
         await page.keyboard.press('Space');
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="addons.group.others"]')?.getAttribute('aria-expanded') === 'true');
+        await page.waitForFunction(id => document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`)?.getAttribute('aria-expanded') === 'true', pageInfo.groupId);
+
+        // PageDown scrolls the virtualised list and hands focus to the first card now on screen.
+        await page.keyboard.press('PageDown');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            if (!/^addons\.addon\..*\.toggle$/.test(active?.dataset?.a11yId ?? '')) return false;
+            const rect = active.getBoundingClientRect();
+            return rect.top >= 54 && rect.bottom <= window.innerHeight + 1;
+        });
+        await page.keyboard.press('Home');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            if (!/^addons\.addon\..*\.toggle$/.test(active?.dataset?.a11yId ?? '')) return false;
+            const rect = active.getBoundingClientRect();
+            return rect.top < window.innerHeight && rect.bottom > 54;
+        });
     });
 
     assert.deepEqual(errors, []);
