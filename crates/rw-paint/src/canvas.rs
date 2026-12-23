@@ -1398,7 +1398,7 @@ mod tests {
         #[test]
         fn brush_merge_across_intervening_shape_matches_full_render() {
             let svg = vector_svg(
-                r##"<rect x="20" y="40" width="30" height="40" fill="#cc3333"/><rect x="57" y="50" width="18" height="20" fill="#2244cc"/><rect x="70" y="40" width="30" height="40" fill="#cc3333"/>"##,
+                r##"<path d="M20 40h30v40h-30Z" fill="#cc3333"/><path d="M57 50h18v20h-18Z" fill="#2244cc"/><path d="M70 40h30v40h-30Z" fill="#cc3333"/>"##,
             );
             let (mut editor, grid) = pixel_editor(&svg, Mode::Brush);
             let before = grid.render(&editor);
@@ -1417,7 +1417,7 @@ mod tests {
 
             // When the intervening shape overlaps the older item, that item must stay separate.
             let blocked = vector_svg(
-                r##"<rect x="20" y="40" width="30" height="40" fill="#cc3333"/><rect x="38" y="50" width="18" height="20" fill="#2244cc"/><rect x="70" y="40" width="30" height="40" fill="#cc3333"/>"##,
+                r##"<path d="M20 40h30v40h-30Z" fill="#cc3333"/><path d="M38 50h18v20h-18Z" fill="#2244cc"/><path d="M70 40h30v40h-30Z" fill="#cc3333"/>"##,
             );
             let (mut editor, grid) = pixel_editor(&blocked, Mode::Brush);
             let before = grid.render(&editor);

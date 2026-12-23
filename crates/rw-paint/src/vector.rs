@@ -3967,10 +3967,11 @@ mod tests {
         let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
         let point = ARTBOARD.center();
         assert_eq!(vector.fill_hit_at(point, 2.0), Some(0));
+        // Missing bounds are treated conservatively (no pruning).
         let none = [None];
         assert_eq!(
             vector.fill_hit_at_with_bounds(point, 2.0, Some(&none)),
-            None
+            Some(0)
         );
         let away = [Some(Rect::new(0.0, 0.0, 10.0, 10.0))];
         assert_eq!(

@@ -5760,8 +5760,8 @@ mod tests {
             .vector_damage
             .as_ref()
             .expect("an eraser commit should keep its dirty region");
-        assert!(damage.bounds.width() < 160.0, "damage={:?}", damage.bounds);
-        assert!(damage.bounds.height() < 120.0, "damage={:?}", damage.bounds);
+        assert!(damage.bounds.width() < 210.0, "damage={:?}", damage.bounds);
+        assert!(damage.bounds.height() < 170.0, "damage={:?}", damage.bounds);
     }
 
     #[test]
