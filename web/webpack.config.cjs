@@ -205,7 +205,7 @@ module.exports = (_env, argv = {}) => ({
             filename,
             chunks: filename === 'addons.html'
                 ? ['external-assets', 'addons-entry']
-                : ['early-preload', 'external-assets', 'main', 'addons-prefetch'],
+                : ['early-preload', 'external-assets', 'addons-prefetch', 'main'],
             chunksSortMode: 'manual',
             templateParameters(compilation, assets) {
                 const prefix = filename === 'addons.html' ? 'rw_addons_page_bg' : 'rw_app_bg';

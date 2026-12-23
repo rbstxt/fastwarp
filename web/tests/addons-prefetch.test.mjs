@@ -1,43 +1,111 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// The addon settings page is prefetched from the editor only at idle, only on the
-// editor route, never with Save-Data, and never under perf/pixeltest automation.
+// The addon settings page is prefetched once, only after an explicit intent trigger
+// (menu bar hook or focus on the mirrored Addons button), and never with Save-Data.
 
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {parseAddonsAssets, prefetchAddonsAssets, shouldPrefetchAddons} from '../addons-prefetch.js';
-import {resolveRoute} from '../routing.js';
+import {
+    createAddonsPrefetch,
+    installAddonsPrefetch,
+    parseAddonsAssets,
+    prefetchAddonsAssets,
+    saveDataEnabled,
+} from '../addons-prefetch.js';
 
-const routeFor = (pathname, search = '') => resolveRoute({pathname, search, hash: '', protocol: 'https:'});
+const HTML = '<script defer src=/external-assets.211f236a47ae7fadf425.js></script>' +
+    '<script>fetch("/rw_addons_page_bg.f059151079e3ab7612cf.wasm")</script>' +
+    '<script defer src=/addons-entry.33120ba59bc1826c2b1f.js></script>';
 
-test('addons prefetch is limited to the editor route', () => {
-    assert.equal(shouldPrefetchAddons({route: routeFor('/editor'), saveData: false, params: new URLSearchParams()}), true);
-    assert.equal(shouldPrefetchAddons({route: routeFor('/104/editor'), saveData: false, params: new URLSearchParams()}), true);
-    for (const path of ['/', '/104', '/addons', '/embed', '/fullscreen', '/104/fullscreen']) {
-        assert.equal(
-            shouldPrefetchAddons({route: routeFor(path), saveData: false, params: new URLSearchParams()}),
-            false,
-            path,
-        );
+const navigatorWith = saveData => ({connection: saveData === undefined ? undefined : {saveData}});
+
+function recordingFetch(calls, html = HTML) {
+    return async (url, init) => {
+        calls.push({url, init});
+        if (url === '/addons') {
+            return {ok: true, text: async () => html};
+        }
+        return {ok: true, body: null, arrayBuffer: async () => new ArrayBuffer(0)};
+    };
+}
+
+test('Save-Data is detected from the connection', () => {
+    assert.equal(saveDataEnabled(navigatorWith(true)), true);
+    assert.equal(saveDataEnabled(navigatorWith(false)), false);
+    assert.equal(saveDataEnabled(navigatorWith(undefined)), false);
+});
+
+test('creating the prefetcher does not fetch anything before intent', () => {
+    const calls = [];
+    createAddonsPrefetch({
+        fetchImpl: recordingFetch(calls),
+        navigatorImpl: navigatorWith(false),
+        baseUrl: 'https://fastwarp.test/',
+    });
+    assert.deepEqual(calls, []);
+});
+
+test('the first intent fetches the addons page, bundle and Wasm once', async () => {
+    const calls = [];
+    const prefetch = createAddonsPrefetch({
+        fetchImpl: recordingFetch(calls),
+        navigatorImpl: navigatorWith(false),
+        baseUrl: 'https://fastwarp.test/',
+    });
+    assert.equal(typeof prefetch.trigger, 'function');
+    const done = prefetch.trigger();
+    assert.ok(done instanceof Promise);
+    assert.equal(prefetch.trigger(), false);
+    await done;
+    assert.deepEqual(calls.map(call => call.url), [
+        '/addons',
+        'https://fastwarp.test/addons-entry.33120ba59bc1826c2b1f.js',
+        'https://fastwarp.test/rw_addons_page_bg.f059151079e3ab7612cf.wasm',
+    ]);
+    for (const {init} of calls) {
+        assert.equal(init.priority, 'low');
+        assert.equal(init.credentials, 'same-origin');
     }
 });
 
-test('Save-Data and automation flags disable the addons prefetch', () => {
-    const route = routeFor('/editor');
-    assert.equal(shouldPrefetchAddons({route, saveData: true, params: new URLSearchParams()}), false);
-    for (const query of ['perf=1', 'pixeltest=1', 'noprefetch=1']) {
-        assert.equal(shouldPrefetchAddons({route, saveData: false, params: new URLSearchParams(query)}), false, query);
-    }
-    assert.equal(shouldPrefetchAddons({route, saveData: false, params: null}), true);
+test('Save-Data keeps the prefetch idle', () => {
+    const calls = [];
+    const prefetch = createAddonsPrefetch({
+        fetchImpl: recordingFetch(calls),
+        navigatorImpl: navigatorWith(true),
+        baseUrl: 'https://fastwarp.test/',
+    });
+    assert.equal(prefetch.trigger(), false);
+    assert.deepEqual(calls, []);
+});
+
+test('the focus trigger only reacts to the mirrored Addons button', async () => {
+    const calls = [];
+    let listener = null;
+    const windowImpl = {};
+    const prefetch = installAddonsPrefetch({
+        fetchImpl: recordingFetch(calls),
+        navigatorImpl: navigatorWith(false),
+        baseUrl: 'https://fastwarp.test/',
+        windowImpl,
+        documentImpl: {addEventListener: (type, callback) => {
+            assert.equal(type, 'focusin');
+            listener = callback;
+        }},
+    });
+    assert.equal(typeof windowImpl.__rustwarpAddonsPrefetchIntent, 'function');
+    assert.equal(listener({target: {getAttribute: name => name === 'data-a11y-id' ? 'menubar.file' : null}}), undefined);
+    assert.deepEqual(calls, []);
+    await listener({target: {getAttribute: name => name === 'data-a11y-id' ? 'menubar.addons' : null}});
+    // The Rust hook is the same one-shot trigger.
+    windowImpl.__rustwarpAddonsPrefetchIntent();
+    assert.equal(calls.filter(call => call.url === '/addons').length, 1);
+    assert.equal(prefetch.trigger(), false);
 });
 
 test('addons assets are read from the hashed document', () => {
-    const html = '<script defer src=/external-assets.211f236a47ae7fadf425.js></script>' +
-        '<script>fetch("/rw_addons_page_bg.f059151079e3ab7612cf.wasm")</script>' +
-        '<script defer src=/addons-entry.33120ba59bc1826c2b1f.js></script>' +
-        '<script defer src=/main.c6bdc7eba6114e72b1b8.js></script>';
-    assert.deepEqual(parseAddonsAssets(html), {
+    assert.deepEqual(parseAddonsAssets(HTML), {
         js: '/addons-entry.33120ba59bc1826c2b1f.js',
         wasm: '/rw_addons_page_bg.f059151079e3ab7612cf.wasm',
     });
@@ -65,12 +133,16 @@ test('both addons assets are fetched at low priority', async () => {
     }
 });
 
-test('a failed asset or missing hashes never reject', async () => {
-    const fakeFetch = async () => ({ok: false, body: null});
-    await assert.doesNotReject(prefetchAddonsAssets({
-        assets: {js: '/addons-entry.abc12345.js', wasm: null},
+test('a failed or empty addons document never rejects or fetches assets', async () => {
+    const calls = [];
+    const prefetch = createAddonsPrefetch({
+        fetchImpl: async (url, init) => {
+            calls.push({url, init});
+            return {ok: false, text: async () => ''};
+        },
+        navigatorImpl: navigatorWith(false),
         baseUrl: 'https://fastwarp.test/',
-        fetchImpl: fakeFetch,
-    }));
-    await assert.doesNotReject(prefetchAddonsAssets({assets: {js: null, wasm: null}, baseUrl: 'https://fastwarp.test/'}));
+    });
+    await prefetch.trigger();
+    assert.deepEqual(calls.map(call => call.url), ['/addons']);
 });
