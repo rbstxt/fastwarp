@@ -155,6 +155,7 @@ export class Scheduler {
         this.descPool = [];
         this.deferredDescs = [];
         this.framePools = new Map();
+        this.holdTable = false;
         this._initThreadTable();
     }
 
@@ -264,6 +265,7 @@ export class Scheduler {
     }
 
     _tableSet (index, desc) {
+        if (this.holdTable) return;
         if (index >= this.tableCap) this._ensureTable(index + 1);
         const values = this.runtime.values;
         values.refresh();
@@ -274,6 +276,7 @@ export class Scheduler {
     }
 
     _tableAppend (desc) {
+        if (this.holdTable) return;
         const values = this.runtime.values;
         values.refresh();
         const si = this.statePtr >> 2;
@@ -285,6 +288,7 @@ export class Scheduler {
     }
 
     syncThreads () {
+        this.holdTable = false;
         const threads = this.runtime.threads;
         const n = threads.length;
         this._ensureTable(n);
@@ -301,6 +305,7 @@ export class Scheduler {
     }
 
     clearThreads () {
+        this.holdTable = false;
         const values = this.runtime.values;
         values.refresh();
         values.u32[(this.statePtr >> 2) + (S_COUNT >> 2)] = 0;
@@ -329,6 +334,11 @@ export class Scheduler {
     _mapGet (target, index) {
         const slots = target && target._threadSlots;
         return slots ? slots[index] : undefined;
+    }
+
+    clearThreadMap () {
+        for (const target of this.runtime.targets) target._threadSlots = undefined;
+        for (const target of this.runtime.executableTargets) target._threadSlots = undefined;
     }
 
     threadDone (thread) {

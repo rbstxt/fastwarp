@@ -382,7 +382,11 @@ export class HostRuntime {
         for (const thread of this.threads) thread.inThreads = false;
         this.threads = [];
         this.threadMap.clear();
-        this.scheduler.clearThreads();
+        this.scheduler.clearThreadMap();
+        // A pass already running in generated code finishes its old thread table
+        // this pass; threads started afterwards wait for the next pass.
+        if (!this.scheduler.inThreads) this.scheduler.clearThreads();
+        else this.scheduler.holdTable = true;
     }
 
     touchingObject (target, object) {
@@ -518,6 +522,7 @@ export class HostRuntime {
             }
             this.threads = kept;
             this.threadMap.clear();
+            this.scheduler.clearThreadMap();
             for (const thread of this.threads) this.scheduler._mapAdd(thread);
             this.scheduler.syncThreads();
         }
