@@ -1941,10 +1941,12 @@ async function runCheck5(browser, rwUrl, shot) {
 
             if (moveTopOk) {
                 // Now Run is display item 0 at y=140 -> right-click and click "move to bottom".
+                // Same menu shape: [duplicate, export, move to bottom, delete, ...], row 2.
                 const topMenu = await openContextMenuAt(75, 140, { x: 0, y: 100, w: 340, h: 360 });
                 const bottomItem = menuItemCenter(topMenu.texts, moveBottomRe, topMenu.bbox);
                 if (bottomItem && topMenu.bbox) {
-                    await page.mouse.click(topMenu.bbox.x + 65, bottomItem.y);
+                    topClick = { x: topMenu.bbox.x + 65, y: topMenu.bbox.y + 5 + 2 * 32 + 16 };
+                    await page.mouse.click(topClick.x, topClick.y);
                     await waitForFrames(page, 10);
                     await page.waitForTimeout(250);
                     costumesAfterBottom = await costumeNames();

@@ -875,23 +875,34 @@ async function runSuite(page, wave, canonical, tag, shots) {
         if (msg.type() === 'error') copyToNewConsole.push(msg.text());
     };
     page.on('console', copyToNewListener);
-    let copyToNewPoint = uiPoint(wave, TOOL.copyToNew + toolbarShift, TOOLBAR_DY);
+    const baseCopyToNewPoint = uiPoint(wave, TOOL.copyToNew + toolbarShift, TOOLBAR_DY);
     const toolCursorXs = [];
-    for (let dx = -40; dx <= 40; dx += 2) {
-        await page.mouse.move(copyToNewPoint.x + dx, copyToNewPoint.y);
-        await waitForFrames(page, 2);
+    for (let dx = -90; dx <= 90; dx += 6) {
+        await page.mouse.move(baseCopyToNewPoint.x + dx, baseCopyToNewPoint.y);
+        await page.waitForTimeout(220);
         const cursor = await page.evaluate(() => document.getElementById('rustwarp-canvas')?.style.cursor ?? null);
-        if (cursor === 'pointer') toolCursorXs.push(copyToNewPoint.x + dx);
+        if (cursor === 'pointer') toolCursorXs.push(baseCopyToNewPoint.x + dx);
     }
+    let copyToNewPoint = baseCopyToNewPoint;
     if (toolCursorXs.length > 0) {
-        copyToNewPoint = {
-            x: Math.round((toolCursorXs[0] + toolCursorXs[toolCursorXs.length - 1]) / 2),
-            y: copyToNewPoint.y,
-        };
-        await clickAt(page, copyToNewPoint, 400);
-    } else {
-        await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
+        // Find the contiguous pointer run containing the guess; a 64px run is one button, a
+        // 128px run is Paste+CopyToNew, whose rightmost 64px belongs to CopyToNew.
+        const runs = [];
+        for (const x of toolCursorXs) {
+            if (runs.length && x <= runs[runs.length - 1].at(-1) + 6) runs[runs.length - 1].push(x);
+            else runs.push([x]);
+        }
+        const run = runs.find(r => baseCopyToNewPoint.x >= r[0] && baseCopyToNewPoint.x <= r.at(-1)) ?? runs.at(-1);
+        copyToNewPoint = { x: Math.round(run.at(-1) - 32), y: baseCopyToNewPoint.y };
     }
+    await page.mouse.move(copyToNewPoint.x, copyToNewPoint.y);
+    await page.waitForTimeout(250);
+    await page.mouse.down();
+    await page.waitForTimeout(120);
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    await page.mouse.move(900, 300);
+    await sleep(150);
     try {
         await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
     } catch (error) {

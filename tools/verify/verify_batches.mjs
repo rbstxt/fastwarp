@@ -4820,10 +4820,10 @@ async function runBatch10({ baseUrl, editorUrl }, browser) {
             await page.clock.install({ time: clockStart });
             await page.clock.pauseAt(new Date(clockStart.getTime() + 5000));
             await page.mouse.click(30, 665);
-            // Step past the modal's first egui frame so t0 shows the spinner, not the page before it.
-            await page.clock.runFor(300);
+            // Step past the modal's first egui frames so t0 shows the spinner, not the page before it.
+            await page.clock.runFor(450);
             const spinPng0 = await capturePng(page, shot('b10_spinner_t0'));
-            await page.clock.runFor(250);
+            await page.clock.runFor(200);
             const spinPng1 = await capturePng(page, shot('b10_spinner_t1'));
             gallery.resolve();
             await page.clock.resume();
