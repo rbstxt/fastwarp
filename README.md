@@ -2,17 +2,17 @@
 
 # FastWarp
 
-[TurboWarp](https://turbowarp.org/) に見た目が似た Scratch エディターです。作品の実行と描画には、専用のエンジン BloodWarp（[engine/](engine)）を使っています。
+[TurboWarp](https://turbowarp.org/) に見た目が似た Scratch エディターです。作品の実行と描画には、専用のエンジン（[engine/](engine)）を使っています。
 
 <https://fastwarp.1zworks.com/>
 
-- UI（[crates/](crates)、旧 RustWarp）は、メニューバー、ブロックエディター、コスチューム・音エディター、スプライト一覧、ダイアログ、アドオンを Rust で描画しています。
-- 緑の旗を押すと、BloodWarp が作品を WebAssembly にコンパイルし、ステージ上で実行・描画します。
-- 編集中の作品の保持と保存、および BloodWarp で動かせない作品の実行は `scratch-vm` が担います。
+- UI（[crates/](crates)）は、メニューバー、ブロックエディター、コスチューム・音エディター、スプライト一覧、ダイアログ、アドオンを Rust で描画しています。
+- 緑の旗を押すと、エンジンが作品を WebAssembly にコンパイルし、ステージ上で実行・描画します。
+- 編集中の作品の保持と保存、およびエンジンで動かせない作品の実行は `scratch-vm` が担います。
 
 ## 速さ
 
-TurboWarp を 1 としたときの、BloodWarp の速さです。TurboWarp で 1 フレームに 16.7 ミリ秒を超えてかかった重い作品 15 本のうち、9 本が 2 倍以上でした（中央値 2.3 倍）。
+TurboWarp を 1 としたときの、FastWarp の速さです。TurboWarp で 1 フレームに 16.7 ミリ秒を超えてかかった重い作品 15 本のうち、9 本が 2 倍以上でした（中央値 2.3 倍）。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/speed/heavy-dark.svg">
@@ -26,7 +26,7 @@ TurboWarp を 1 としたときの、BloodWarp の速さです。TurboWarp で 1
   <img src="docs/speed/all-light.svg" alt="速さの倍率ごとの作品数" width="860">
 </picture>
 
-- **10 倍以上は待ち時間だけの作品です。** 118 本のうち 9 本は 72～492 倍と出ましたが、TurboWarp が音や時刻を待つ間も回し続ける空のループを、BloodWarp が途中でやめるためです。CPU の使用は減りますが、作品の進みは速くならないので、図には入れていません。残る 1 本は測れませんでした。
+- **10 倍以上は待ち時間だけの作品です。** 118 本のうち 9 本は 72～492 倍と出ましたが、TurboWarp が音や時刻を待つ間も回し続ける空のループを、FastWarp が途中でやめるためです。CPU の使用は減りますが、作品の進みは速くならないので、図には入れていません。残る 1 本は測れませんでした。
 - **測り方**: GPU で描画する同じ Mac の同じブラウザーで、2 つのエンジンを 1 つずつ、順番を入れ替えながら 3 回動かし、両方が到達したフレームだけを比べました。測ったのは 1 フレームの処理に JavaScript と WebAssembly が使った時間で、GPU が描き終わるまでの時間と読み込み時間は含みません。
 - **限界**: 作品は重いものや有名なものを選んだので、Scratch 全体の平均ではありません。操作なしで最初の最大 10 秒だけを測っています。
 
@@ -43,31 +43,31 @@ TurboWarp を 1 としたときの、BloodWarp の速さです。TurboWarp で 1
 | `/<作品ID>` | 指定した Scratch 作品のプレイヤー |
 | `/<作品ID>/editor` | 指定した Scratch 作品をエディターで開く |
 
-URL に `?engine=vm` を付けると、BloodWarp を使わずに `scratch-vm` で実行します。どちらのエンジンが動いているかと `scratch-vm` に切り替わった理由は、ブラウザの開発者コンソールで `vm.blood.status` を実行すると確認できます。BloodWarp 実行中は `'bloodwarp'`、待機中は `'idle'`、切り替え時はその理由の文字列が返ります。
+URL に `?engine=vm` を付けると、FastWarp のエンジンを使わずに `scratch-vm` で実行します。どちらのエンジンが動いているかと `scratch-vm` に切り替わった理由は、ブラウザの開発者コンソールで `vm.blood.status` を実行すると確認できます。待機中は `'idle'`、`scratch-vm` に切り替わったときは理由の文字列が返ります。
 
 ## 2 つのエンジンの連携
 
 ```
 ブラウザページ (web/)
 ├─ <canvas> scratch-render のステージ: 編集中
-├─ <canvas> BloodWarp のステージ: 実行中 (web/blood)
+├─ <canvas> FastWarp のエンジンのステージ: 実行中 (web/blood)
 ├─ <canvas> egui アプリ: ステージ部分だけ透過
-└─ scratch-vm (JS)  <->  window.rustwarpHost  <->  rw-bridge (Rust)
+└─ scratch-vm (JS)  <->  JS の橋渡し (web/host.js)  <->  rw-bridge (Rust)
 ```
 
 `web/blood/index.js` が `vm`、`vm.runtime`、`vm.renderer` に外側からフックして連携しています。
 
-1. 作品の読み込み直後に BloodWarp が作品をコンパイルします。読み込み後に編集した場合は、次に緑の旗を押したときにコンパイルします。
-2. 実行中は、入力、実行設定、モニター、質問欄、クラウド変数、スプライト一覧の値を BloodWarp 側とやり取りします。
+1. 作品の読み込み直後にエンジンが作品をコンパイルします。読み込み後に編集した場合は、次に緑の旗を押したときにコンパイルします。
+2. 実行中は、入力、実行設定、モニター、質問欄、クラウド変数、スプライト一覧の値をエンジン側とやり取りします。
 3. 作品を編集したあと、動いているスクリプトがすべて止まると、座標、見た目、変数、リスト、ペンレイヤーを `scratch-vm` へ書き戻し、次の緑の旗まで `scratch-render` のステージを表示します。
 
 次のいずれかに当てはまる場合は、自動で `scratch-vm` が作品を実行します。
 
-- ビデオモーションセンサーやカスタム拡張など、BloodWarp 未対応のブロックを使っている
+- カスタム拡張など、エンジンが未対応のブロックを使っている
 - カスタムフォント、またはデバッガーアドオンのブロックを使っている
 - 詳細設定の「コンパイラを無効にする」が有効になっている、または URL に `?nocompile` が付いている
 - URL に `?engine=vm` が付いている
-- ステージ録画の開始中に緑の旗を押した、アセットが欠けている、WebGL コンテキストが失われたなど、BloodWarp 側で続行できない
+- ステージ録画の開始中に緑の旗を押した、アセットが欠けている、WebGL コンテキストが失われたなど、エンジン側で続行できない
 
 既知の制限:
 
@@ -91,18 +91,18 @@ npm run build
 
 | 場所 | 中身 | 検査 |
 | --- | --- | --- |
-| [crates/](crates) | 画面（Rust、egui）。旧 RustWarp | `rust.yml` |
-| [engine/](engine) | 作品の実行と描画（Blood、JavaScript）。旧 BloodWarp | `engine.yml` |
+| [crates/](crates) | 画面（Rust、egui） | `rust.yml` |
+| [engine/](engine) | 作品の実行と描画（Blood、JavaScript） | `engine.yml` |
 | [web/](web) | 両者をつなぐページ。連携部分は `web/blood` | `build.yml` |
 | [docs/](docs)、[tools/](tools) | 設計の文書と、検証・計測の道具 | |
 
-BloodWarp 連携の動作確認テストを実行するには、あらかじめ `tools/pixeldiff` で Playwright と Chromium を入れておき、リポジトリルートから次を実行します。
+エンジン連携の動作確認テストを実行するには、あらかじめ `tools/pixeldiff` で Playwright と Chromium を入れておき、リポジトリルートから次を実行します。
 
 ```sh
 bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/tests/blood.mjs
 ```
 
-`web/dist` を別途配信している場合は、`web/` から `node tests/blood.mjs` で単体実行できます。接続先は環境変数 `RUSTWARP_URL` で変更でき、既定は `http://127.0.0.1:5174/` です。
+`web/dist` を別途配信している場合は、`web/` から `node tests/blood.mjs` で単体実行できます。接続先の既定は `http://127.0.0.1:5174/` です。
 
 ## 公開
 
@@ -115,7 +115,7 @@ npx wrangler deploy
 
 ## ライセンス
 
-FastWarp のライセンスは GPL-3.0-only です（[LICENSE](LICENSE)）。`engine` にある BloodWarp は MPL-2.0 で、同梱フォントのライセンスと合わせて [engine/LICENSES](engine/LICENSES) に収録しています。
+FastWarp のライセンスは GPL-3.0-only です（[LICENSE](LICENSE)）。`engine` にあるエンジンは MPL-2.0 で、同梱フォントのライセンスと合わせて [engine/LICENSES](engine/LICENSES) に収録しています。
 
 FastWarp は TurboWarp、Scratch Foundation、Scratch Addons の GPL-3.0 コードおよびアセットを流用・移植しており、流用元の著作権表示を保持しています。
 
@@ -131,3 +131,7 @@ TurboWarp のランタイムパッケージ（`scratch-vm`、`scratch-render`、
 FastWarp は非公式かつ独立したプロジェクトであり、TurboWarp、Scratch、Scratch Foundation、MIT Scratch Team のいずれとも提携しておらず、推奨やサポートも受けていません。「Scratch」はマサチューセッツ工科大学（MIT）の商標です。FastWarp は Scratch 作品との互換性を説明する目的でのみこの名称を使用しています。
 
 FastWarp に関する不具合や問題は、TurboWarp や Scratch Team ではなく、[このリポジトリの Issue](https://github.com/rbstxt/fastwarp/issues) に報告してください。
+
+## 貢献する
+
+Issue と Pull Request の決まりは [CONTRIBUTING.md](CONTRIBUTING.md) にあります。

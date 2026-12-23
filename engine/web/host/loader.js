@@ -134,6 +134,10 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
 
     if (renderer.reset) renderer.reset(runtime.stageWidth, runtime.stageHeight);
     if (renderer.bindRuntime) renderer.bindRuntime(rt);
+    if (info.videoSensing && !(info.unsupported && info.unsupported.length)) {
+        const {createVideoSensing} = await import('./video-sensing.js');
+        runtime.videoSensing = createVideoSensing(runtime);
+    }
     let costumeCount = 0;
     for (const target of info.targets || []) costumeCount += (target.costumes || []).length;
     const metricsPtr = costumeCount ? rt.rt_metrics(costumeCount) >>> 0 : 0;
@@ -211,7 +215,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
 }
 
 // Blocks that look at the pictures themselves, which must then all be ready before the start.
-const LOOKS = /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce)"/;
+const LOOKS = /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce|videoSensing_(?:videoOn|whenMotionGreaterThan))"/;
 export const looksAtPictures = bytes => bytes.length > 0x4000000 || LOOKS.test(new TextDecoder('latin1').decode(bytes));
 
 // Reading the whole project just to check it takes as long as compiling it, so look closely only at

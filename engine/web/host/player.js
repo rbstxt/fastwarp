@@ -81,6 +81,7 @@ export class Player {
         const result = await load({renderer: this.renderer, audio, env: this.env, onProgress});
         if (turn !== this.turn) {
             audio.dispose();
+            result.runtime?.dispose?.();
             throw new Error(SUPERSEDED);
         }
         this.installRuntime(result);
@@ -91,6 +92,7 @@ export class Player {
         this.stopLoop();
         if (this.runtime) {
             this.runtime.stopAll();
+            this.runtime.dispose?.();
             this.runtime.disposed = true;
         }
         if (this.audio) this.audio.dispose();
@@ -538,6 +540,10 @@ function installReferenceAPI (player) {
             player.runtime.renderer.stale = true;
             player.runtime.drawFrame();
             return player.runtime.renderer.screenshot();
+        },
+        list (name) {
+            for (const t of player.runtime.targets) for (const v of t.info.lists || []) if (v.name === name) return t.readListItems(v, 0, t.listLength(v));
+            return null;
         },
         state (looks = false) {
             return player.runtime.targets.map(t => ({
