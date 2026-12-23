@@ -193,6 +193,12 @@ pub fn write_info(mut c: C) {
         c.field_(g.j, "volume", "100")
         c.w(",\"tempo\":")
         c.field_(g.j, "tempo", "60")
+        if c.video && t == 0 {
+            c.w(",\"videoTransparency\":")
+            c.field_(g.j, "videoTransparency", "50")
+            c.w(",\"videoState\":")
+            c.field_(g.j, "videoState", "\"on\"")
+        }
         c.w("}")
     }
     c.w("],\"scripts\":[")
@@ -228,7 +234,9 @@ pub fn write_info(mut c: C) {
         c.raw(c.unsup[i])
         c.w("\"")
     }
-    c.w("],\"monitors\":[")
+    c.w("]")
+    if c.video { c.w(",\"videoSensing\":true") }
+    c.w(",\"monitors\":[")
     let ms = c.get(0, "monitors")
     let i = ms + 1
     while ms != 0 && i < c.js[ms].nx {

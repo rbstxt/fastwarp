@@ -264,6 +264,8 @@ class Renderer {
         this.boundSamplers = [];
         // Set when something other than the project changed the picture: a new size, bubble or image.
         this.stale = true;
+        // The video sensing preview layer, created only by projects that use the extension.
+        this.video = null;
         this._quadModel = new Float32Array(16);
         this._quadUniforms = new Map();
         this._programs = new Map();
@@ -595,6 +597,7 @@ class Renderer {
 
     // Forget the previous project: its textures, bubbles and pen marks.
     reset (width = this.stageWidth, height = this.stageHeight) {
+        if (this.video) this.video.dispose();
         this.costumes.dispose();
         this.bubbles.dispose();
         this.costumes = new CostumeStore(this.gl);
@@ -1238,6 +1241,7 @@ class Renderer {
             if (!ready) this._targetState(v, ptr, state);
             if (!state.isStage && !penShown) {
                 penShown = true;
+                if (this.video) this.video.draw(fbScaleX, fbScaleY);
                 if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
             }
             const costume = this.costumes.costumes[state.globalCostume];
@@ -1252,7 +1256,10 @@ class Renderer {
             }
             this._addInstance(state, placeX, placeY, 0, 0);
         }
-        if (!penShown && !this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
+        if (!penShown) {
+            if (this.video) this.video.draw(fbScaleX, fbScaleY);
+            if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
+        }
         this._flushInstances();
         this._drawBubbles(v, targetPtrs, fbScaleX, fbScaleY);
         this.drawStats.totalDrawCalls += this.drawStats.drawCalls;
@@ -1634,6 +1641,7 @@ class Renderer {
 
     dispose () {
         const gl = this.gl;
+        if (this.video) this.video.dispose();
         this.costumes.dispose();
         this.bubbles.dispose();
         for (const program of this._programs.values()) gl.deleteProgram(program);

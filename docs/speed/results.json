@@ -1,6 +1,6 @@
 {
  "run": "https://github.com/rbstxt/bloodwarp/actions/runs/51394471724",
- "commit": "rbstxt/bloodwarp@28947f61（統合前のリポジトリ。エンジンのコードは engine/ と同じ）",
+ "commit": "[28947f61](https://github.com/rbstxt/fastwarp/commit/28947f61)",
  "machine": [
   "Apple M1 (Virtual), ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)"
  ],
