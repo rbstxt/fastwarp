@@ -2857,6 +2857,7 @@ fn pack_text_items(
     mip_bgl: &wgpu::BindGroupLayout,
     _scene: &TextScene,
     to_pack: &[PackItem],
+    build_scale: f32,
     allow_reset: bool,
 ) -> PackTextOutcome {
     let atlas_w = atlas.shelf.width;
@@ -3258,6 +3259,7 @@ fn build_text_batch(
         mip_bgl,
         scene,
         &to_pack,
+        build_scale,
         true,
     );
     let overflowed = matches!(outcome, PackTextOutcome::Overflowed);
@@ -3434,6 +3436,7 @@ fn extend_text_batch_chunks(
             mip_bgl,
             scene,
             &to_pack,
+            build_scale,
             false,
         );
         if matches!(outcome, PackTextOutcome::NeedsReset) {

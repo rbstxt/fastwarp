@@ -1332,8 +1332,8 @@ impl Layout {
         if solid.dead_vertices() == 0 && solid.dead_indices() == 0 {
             return;
         }
-        // Appended chunks can sit at any offset order, so move them forward in their old buffer
-        // order; that guarantees a destination never overwrites a chunk not copied yet.
+        // Chunks can sit at any offset order, so move vertices and indices forward in their own
+        // old buffer order; that guarantees a destination never overwrites an unprocessed chunk.
         let mut live: Vec<(usize, usize, ChunkGeometry)> = Vec::new();
         for (si, script) in self.scripts.iter().enumerate() {
             for (ci, _) in script.chunks.iter().enumerate() {
@@ -1342,36 +1342,55 @@ impl Layout {
                 }
             }
         }
-        live.sort_by_key(|(_, _, geometry)| geometry.vertices.start);
+        let mut new_vertices: Vec<Vec<Option<Range<usize>>>> = self
+            .scripts
+            .iter()
+            .map(|script| vec![None; script.chunks.len()])
+            .collect();
+        let mut by_vertices = live.clone();
+        by_vertices.sort_by_key(|(_, _, geometry)| geometry.vertices.start);
         let mut write_v = 0usize;
-        let mut write_i = 0usize;
-        for (si, ci, geometry) in live {
-            let v_len = geometry.vertices.len();
-            let i_len = geometry.indices.len();
+        for (si, ci, geometry) in &by_vertices {
+            let geometry = geometry;
             let delta = write_v as isize - geometry.vertices.start as isize;
             if geometry.vertices.start != write_v {
-                solid.vertices.copy_within(geometry.vertices.clone(), write_v);
-            }
-            if geometry.indices.start as usize != write_i {
                 solid
-                    .indices
-                    .copy_within(geometry.indices.start as usize..geometry.indices.end as usize, write_i);
+                    .vertices
+                    .copy_within(geometry.vertices.clone(), write_v);
             }
-            for index in &mut solid.indices[write_i..write_i + i_len] {
-                *index = (*index as isize + delta) as u32;
-            }
-            for block in self.scripts[si].chunks[ci].blocks.clone() {
-                let path = &mut solid.path_vertices[si][block];
+            for block in self.scripts[*si].chunks[*ci].blocks.clone() {
+                let path = &mut solid.path_vertices[*si][block];
                 if !path.is_empty() {
                     path.start = (path.start as isize + delta) as usize;
                     path.end = (path.end as isize + delta) as usize;
                 }
             }
+            new_vertices[*si][*ci] =
+                Some(write_v..write_v + geometry.vertices.len());
+            write_v += geometry.vertices.len();
+        }
+        let mut by_indices = live;
+        by_indices.sort_by_key(|(_, _, geometry)| geometry.indices.start);
+        let mut write_i = 0usize;
+        for (si, ci, geometry) in by_indices {
+            let new_vertices = new_vertices[si][ci]
+                .clone()
+                .expect("held chunk has a compacted vertex range");
+            let delta = new_vertices.start as isize - geometry.vertices.start as isize;
+            let i_len = geometry.indices.len();
+            if geometry.indices.start as usize != write_i {
+                solid.indices.copy_within(
+                    geometry.indices.start as usize..geometry.indices.end as usize,
+                    write_i,
+                );
+            }
+            for index in &mut solid.indices[write_i..write_i + i_len] {
+                *index = (*index as isize + delta) as u32;
+            }
             solid.chunk_geometry[si][ci] = Some(ChunkGeometry {
-                vertices: write_v..write_v + v_len,
+                vertices: new_vertices,
                 indices: write_i as u32..(write_i + i_len) as u32,
             });
-            write_v += v_len;
             write_i += i_len;
         }
         debug_assert_eq!(write_v, solid.live_vertices);
