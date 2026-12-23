@@ -2605,7 +2605,11 @@ mod perf_regression {
         );
 
         // Zooming in needs a larger raster bucket, so the settled entry no longer applies.
+        // `set_pixels_per_point` takes effect at the next pass.
         ctx.set_pixels_per_point(8.0);
+        ctx.run_ui(egui::RawInput::default(), |_ui| {})
+            .drop_without_applying_deltas();
+        assert_eq!(ctx.pixels_per_point(), 8.0);
         request_at(&ctx, 5.0, &state, &mut rt, &target, 0);
         assert_eq!(
             rt.requests.len(),
