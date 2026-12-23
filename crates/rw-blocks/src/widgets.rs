@@ -370,20 +370,6 @@ fn corner_mask_mesh(
 }
 
 impl Editor {
-    /// Bound the glow texture maps by entry count and total pixels while keeping recently used
-    /// (and currently glowing/executing) entries across blink-off/blink-on transitions.
-    fn prune_glow_cache(&mut self, stepping: bool) {
-        if stepping {
-            let executing = &self.executing_blocks;
-            prune_scene_glows(&mut self.stepping_textures, |id| {
-                executing.iter().any(|active| active.as_str() == id)
-            });
-        } else {
-            let glowing = &self.script_glows;
-            prune_scene_glows(&mut self.stack_glow_textures, |id| glowing.contains(id));
-        }
-    }
-
     /// The rounded `.injectionDiv` corners for a fill at `radius`.
     ///
     /// scratch-gui/src/components/blocks/blocks.css:21-36 rounds the stage-facing side by 8px
@@ -492,7 +478,10 @@ impl Editor {
         };
         // Keep short-lived glow textures across blink-off/blink-on transitions; the cache is
         // bounded by entry count and pixels below (and evicts least-recently-used entries).
-        self.prune_glow_cache(false);
+        {
+            let glowing = &self.script_glows;
+            prune_scene_glows(&mut self.stack_glow_textures, |id| glowing.contains(id));
+        }
         let mut grouped_glows = Vec::new();
         let stack_glows: Vec<_> =
             self.script_glows
@@ -602,7 +591,12 @@ impl Editor {
             .filter(|settings| settings.enabled("editor-stepping"))
             .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
         {
-            self.prune_glow_cache(true);
+            {
+                let executing = &self.executing_blocks;
+                prune_scene_glows(&mut self.stepping_textures, |id| {
+                    executing.iter().any(|active| active.as_str() == id)
+                });
+            }
             let mut active: Vec<_> = self
                 .executing_blocks
                 .iter()
