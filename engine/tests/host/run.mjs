@@ -537,7 +537,7 @@ await (async () => {
         const runtime = await compileBuilt(b);
         runtime.greenFlag();
         stepBuilt(runtime, 1);
-        assert.equal(readBuiltVar(runtime, 'out:saw'), 0);
+        assert.equal(readBuiltVar(runtime, 'out:saw'), '0');
         assert.ok(readBuiltVar(runtime, 'out:elapsed') >= 0.09, `elapsed ${readBuiltVar(runtime, 'out:elapsed')}`);
         const target = builtTarget(runtime);
         assert.equal(target.x, 40);
