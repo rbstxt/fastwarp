@@ -711,7 +711,7 @@ export function installA11yMirror(options = {}) {
                 focusEl(hint);
             } else if (savedNode && canFocus(savedNode)) {
                 focusEl(savedNode);
-            } else if (depth > 0) {
+            } else if (depth > 0 && (opener || openerId)) {
                 focusInitial(null);
             } else if (opener || openerId) {
                 // The opener itself is gone (for example a dropdown entry that closed with its
