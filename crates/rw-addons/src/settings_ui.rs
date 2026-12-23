@@ -112,8 +112,9 @@ pub struct SettingsPage {
     error: Option<String>,
     json: String,
     viewport_width: f32,
-    /// Scroll offset of the add-on list at the end of the last frame.
+    /// Scroll offset and scrollable range of the add-on list at the end of the last frame.
     last_scroll_offset: f32,
+    a11y_max_scroll: f32,
     /// Keyboard scrolling target for the add-on list (`PageDown`/`Home`/arrows).
     a11y_scroll: Option<f32>,
     /// Whether the next visible add-on control should take focus after a keyboard scroll.
@@ -307,10 +308,11 @@ impl SettingsPage {
                     "PageDown" => current + 420.0,
                     "PageUp" => current - 420.0,
                     "Home" => 0.0,
-                    "End" => 1.0e7,
+                    "End" => self.a11y_max_scroll,
                     _ => continue,
                 };
-                self.a11y_scroll = Some(next.max(0.0));
+                let max = self.a11y_max_scroll.max(current);
+                self.a11y_scroll = Some(next.clamp(0.0, max));
             }
         }
         let mut scroll_area = egui::ScrollArea::vertical()
@@ -332,6 +334,7 @@ impl SettingsPage {
             ui.add_space(ADDONS_PADDING);
         });
         self.last_scroll_offset = scroll_output.state.clamped_offset().y;
+        self.a11y_max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
 
         // settings.css:52-57: the positioned header casts its shadow over the scrolling cards.
         paint_box_shadow(
