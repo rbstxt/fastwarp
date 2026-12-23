@@ -570,13 +570,15 @@ async function clickPlay(page, wave, pause = 60) {
 }
 
 async function selectAll(page) {
-    await page.keyboard.press(`${MOD}+A`);
+    // Use physical `KeyA`/`KeyZ` so Chromium reports lowercase `event.key` to the Reference
+    // sound editor (it matches `event.key === 'a'/'z'` exactly; `Control+A` would send 'A').
+    await page.keyboard.press(`${MOD}+KeyA`);
     await sleep(120);
     await waitForFrames(page, 2);
 }
 
 async function keyboardUndo(page) {
-    await page.keyboard.press(`${MOD}+Z`);
+    await page.keyboard.press(`${MOD}+KeyZ`);
     await sleep(120);
 }
 
@@ -865,7 +867,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
 
     // --- Rename field (components/forms/buffered-input-hoc.jsx) ---
     await clickAt(page, uiPoint(wave, TOOL.name + toolbarShift / 2, TOOLBAR_DY), 150);
-    await page.keyboard.press(`${MOD}+A`);
+    await page.keyboard.press(`${MOD}+KeyA`);
     await sleep(40);
     await page.keyboard.type(RENAMED_SOUND, { delay: 15 });
     await sleep(40);
