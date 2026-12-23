@@ -22,6 +22,8 @@ pub const LOW32: u64 = 0xffff_ffff
 // String header word +4: low byte = number cache (0 unknown, 1 number, 2 NaN,
 // 3 number whose own text this is, 4 number spelled differently).
 pub const STR_EXT: u32 = 0x100
+// The undefined value marker; higher bits are free for comparison caches and must be kept.
+pub const STR_UNDEF: u32 = 0x4000
 pub const STR_FORWARD: u32 = 0xffff_ffff
 pub const ALLNUM: u32 = 1
 pub const STATIC: u32 = 2
@@ -805,10 +807,10 @@ priv fn string_num(p: u64) -> f64 needs { std.Unsafe, Heap } {
     if state != 0u32 { return rdf64(p + 8u64) }
     let n: f64 = parse_js_string_num(p)
     if n == n {
-        wr32(p + 4u64, (flags & STR_EXT) | 1u32)
+        wr32(p + 4u64, (flags & STR_EXT) | (flags & STR_UNDEF) | 1u32)
         wrf64(p + 8u64, n)
     } else {
-        wr32(p + 4u64, (flags & STR_EXT) | 2u32)
+        wr32(p + 4u64, (flags & STR_EXT) | (flags & STR_UNDEF) | 2u32)
         wrf64(p + 8u64, std.f64.NAN)
     }
     n
@@ -871,7 +873,7 @@ pub fn rt_bool(v: u64) -> u32 {
         if is_bool(v) { return (v & 1u64).to_u32() }
         let p: u64 = str_ptr(v)
         if rd32(p) == 0u32 { return 0u32 }
-        if (rd32(p + 4u64) & 0x200u32) != 0u32 { return 0u32 }
+        if (rd32(p + 4u64) & STR_UNDEF) != 0u32 { return 0u32 }
         if rd32(p) == 1u32 && rd16(str_data(p)) == 48u16 { return 0u32 }
         if ascii_eq_false(p) { return 0u32 }
         1u32
@@ -927,7 +929,7 @@ pub fn rt_canon(v: u64) -> u64 {
                 let len: u32 = js_number_units(n)
                 same = len == rd32(p) && utf16_equal_exact(str_data(p), len.to_u64(), SCRATCH_TEXT, len.to_u64())
             }
-            wr32(p + 4u64, (flags & STR_EXT) | (if same { 3u32 } else { 4u32 }))
+            wr32(p + 4u64, (flags & STR_EXT) | (flags & STR_UNDEF) | (if same { 3u32 } else { 4u32 }))
             if !same { return v }
         }
         n.to_bits()
@@ -3152,7 +3154,8 @@ priv fn gc_word(addr: u64, pages: u64, from: u8) needs { std.Unsafe, Heap } {
     let dst: u32 = alloc_string(len)
     let d: u64 = dst.to_u64()
     copy_units(d + 16u64, str_data(p), len.to_u64())
-    wr32(d + 4u64, rd32(p + 4u64) & 255u32)
+    let oflags: u32 = rd32(p + 4u64)
+    wr32(d + 4u64, (oflags & 255u32) | (oflags & STR_UNDEF))
     wrf64(d + 8u64, rdf64(p + 8u64))
     wr32(p, dst)
     wr32(p + 4u64, STR_FORWARD)
@@ -3491,7 +3494,7 @@ pub fn rt_init() {
             wrf64(empty.to_u64() + 8u64, 0.0)
         }
         let u: u32 = fixed_string_constant("undefined")
-        if u != 0u32 { wr32(u.to_u64() + 4u64, 0x202u32) }
+        if u != 0u32 { wr32(u.to_u64() + 4u64, 2u32 | STR_UNDEF) }
         wr32(ctrl(C_EMPTY), empty)
         wr32(ctrl(C_TRUE), t)
         wr32(ctrl(C_FALSE), f)
