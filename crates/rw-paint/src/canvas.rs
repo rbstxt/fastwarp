@@ -2433,6 +2433,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 let viewport_tree = if editor.drag_scene.is_none() && has_text {
                     vector.viewport_scene(
                         tree,
+                        &mut editor.viewport_cache,
                         &editor.project_fonts,
                         kurbo::Affine::scale(scale)
                             * kurbo::Affine::translate(-world_origin.to_vec2()),

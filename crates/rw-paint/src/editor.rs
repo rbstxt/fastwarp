@@ -467,6 +467,8 @@ pub struct Editor {
     /// scene holds a picture in place of text the browser draws (Japanese, bold, system fonts).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) scene_has_text: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) viewport_cache: Option<vector::ViewportCache>,
     pub(crate) drag_scene: Option<DragScene>,
     pub(crate) shape_preview: Option<Arc<resvg::usvg::Tree>>,
     pub(crate) line_preview_endpoints: Option<[Point; 2]>,
@@ -553,6 +555,8 @@ impl Default for Editor {
             scene: None,
             scene_bounds: vector::SceneBounds::default(),
             scene_has_text: false,
+            #[cfg(target_arch = "wasm32")]
+            viewport_cache: None,
             drag_scene: None,
             shape_preview: None,
             line_preview_endpoints: None,
@@ -1313,12 +1317,16 @@ impl Editor {
         self.scene = scene;
         self.scene_has_text =
             matches!(&self.document, Document::Vector(vector) if vector.contains_text());
+        #[cfg(target_arch = "wasm32")]
+        if !self.scene_has_text {
+            self.viewport_cache = None;
+        }
         match (&self.document, self.scene.as_deref()) {
             (Document::Vector(vector), Some(tree)) => {
                 self.scene_bounds = tree.bounds(vector.items.len());
                 self.vector_artwork_bounds = self.scene_bounds.artwork;
                 self.can_patch_vector =
-                    vector.has_independent_items() && self.scene_bounds.supports_partial;
+                    matches!(tree, RenderScene::Items(_)) && self.scene_bounds.supports_partial;
             }
             _ => {
                 self.scene_bounds = vector::SceneBounds::default();
@@ -1363,6 +1371,21 @@ impl Editor {
     }
 
     fn invalidate_vector_items(&mut self, indices: &[usize]) {
+        self.refresh_vector_items(indices, false);
+    }
+
+    fn refresh_properties(&mut self, indices: &[usize]) {
+        if let Document::Vector(vector) = &mut self.document
+            && let Some(scene) = self.scene.as_mut().and_then(Arc::get_mut)
+            && vector.update_properties(scene, &mut self.scene_bounds, indices, &self.project_fonts)
+        {
+            self.vector_artwork_bounds = self.scene_bounds.artwork;
+        } else {
+            self.rebuild_scene();
+        }
+    }
+
+    fn refresh_vector_items(&mut self, indices: &[usize], properties_only: bool) {
         let before = vector::union_bounds(
             indices
                 .iter()
@@ -1370,7 +1393,11 @@ impl Editor {
         );
         let was_patchable = self.can_patch_vector;
         self.drag_scene = None;
-        self.rebuild_scene();
+        if properties_only {
+            self.refresh_properties(indices);
+        } else {
+            self.rebuild_scene();
+        }
         let after = vector::union_bounds(
             indices
                 .iter()
@@ -1464,8 +1491,7 @@ impl Editor {
         }
         sorted_active.sort_unstable();
 
-        // Reuse the installed parts for both static and active runs. Keep the
-        // old subset path for documents rendered as one SVG.
+        // Reuse the installed parts for both static and active runs.
         let Some(scene) = self.scene.as_deref() else { return false };
         let mut layers = Vec::new();
         let mut active_layer_indices = Vec::new();
@@ -1479,13 +1505,7 @@ impl Editor {
                 end += 1;
             }
             let indices: Vec<_> = (start..end).collect();
-            let tree = if let Some(subset) = scene.subset(&indices) {
-                subset
-            } else if let Ok(tree) = original.tree_for_indices(&indices, &self.project_fonts, false) {
-                RenderScene::Whole(tree)
-            } else {
-                return false;
-            };
+            let Some(tree) = scene.subset(&indices) else { return false };
             if active {
                 active_layer_indices.push(layers.len());
                 active_item_groups.push(indices);
@@ -1757,7 +1777,7 @@ impl Editor {
                 vector.set_outline_width(self.selection.items(), w);
             }
             let selected = self.selection.items().to_vec();
-            self.invalidate_vector_items(&selected);
+            self.refresh_vector_items(&selected, true);
             document_changed = true;
         } else if self.document.is_bitmap() && field == ColorField::Fill {
             document_changed = self.sync_floating_style();
@@ -1832,7 +1852,7 @@ impl Editor {
             }
         }
         if before != self.document {
-            self.invalidate_vector_items(&selected);
+            self.refresh_vector_items(&selected, true);
             self.record_changed(before);
         }
     }
@@ -2191,7 +2211,7 @@ impl Editor {
         {
             vector.apply_property(self.selection.items(), "font-family", font);
             let selected = self.selection.items().to_vec();
-            self.invalidate_vector_items(&selected);
+            self.refresh_vector_items(&selected, true);
         } else if self.document.is_bitmap() {
             self.sync_floating_style();
         }
@@ -3669,8 +3689,9 @@ impl Editor {
             }
             _ => {}
         }
-        if self.drag_scene.take().is_some() && gesture.changed != Some(false) {
-            self.rebuild_scene();
+        if let Some(drag) = self.drag_scene.take() && gesture.changed != Some(false) {
+            let indices: Vec<_> = drag.active_item_groups.into_iter().flatten().collect();
+            self.refresh_properties(&indices);
         }
         let tracked = gesture.changed;
         if tracked == Some(true) || (tracked.is_none() && known_changed) {
@@ -4316,7 +4337,7 @@ impl Editor {
         };
         match invalidation {
             TextInvalidation::Full => self.invalidate(),
-            TextInvalidation::VectorItem(index) => self.invalidate_vector_items(&[index]),
+            TextInvalidation::VectorItem(index) => self.refresh_vector_items(&[index], true),
             TextInvalidation::BitmapRect(rect) => self.invalidate_bitmap_rect(rect),
         }
         true

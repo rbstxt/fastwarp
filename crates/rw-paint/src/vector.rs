@@ -11,6 +11,8 @@ use resvg::{tiny_skia, usvg};
 use crate::{ARTBOARD, fonts, geometry, text_raster};
 
 mod scene;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use scene::ViewportCache;
 pub(crate) use scene::{RenderScene, SceneSource};
 
 /// Hard cap on SVG element nesting depth. Deeper SVGs cannot be parsed or drawn safely because
@@ -2296,17 +2298,6 @@ impl Vector {
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) fn has_independent_items(&self) -> bool {
-        fn has_references(node: &Element) -> bool {
-            node.tag == "use" || node.tag == "style" || node.children.iter().any(|child| {
-                matches!(child, Content::Element(element) if has_references(element))
-            })
-        }
-        self.root_attrs.is_empty()
-            && !self.resources.iter().any(has_references)
-            && !self.items.iter().any(|item| has_references(&item.node))
-    }
-
     pub(crate) fn reset_gesture_preview(&mut self, original: &Self, item: Option<usize>) {
         self.items.truncate(original.items.len());
         self.resources.truncate(original.resources.len());
@@ -2690,14 +2681,27 @@ impl Vector {
             }
             let transform = item.transform;
             if transform.determinant().abs() > 1e-9 {
-                match item.node.fill_at(
-                    transform.inverse() * point,
-                    tolerance / transform.determinant().abs().sqrt(),
+                let local = transform.inverse() * point;
+                let tol = tolerance / transform.determinant().abs().sqrt();
+                // Avoid detaching every leaf above the hit. The read-only hover
+                // predicate expects local coordinates, so keep the exact mutating
+                // walk for groups and transformed elements.
+                if !matches!(item.node.tag.as_str(), "g" | "a" | "svg" | "switch" | "text")
+                    && item.node.affine() == Affine::IDENTITY
+                    && !item.node.fill_hit_at(local, tol, InheritedStyle::default())
+                {
+                    continue;
+                }
+                let mut candidate = item.clone();
+                match candidate.node.fill_at(
+                    local,
+                    tol,
                     &color,
                     opacity.as_deref(),
                     InheritedStyle::default(),
                 ) {
                     FillOutcome::Hit => {
+                        *item = candidate;
                         matched = Some(index);
                         break;
                     }
@@ -5031,6 +5035,24 @@ mod tests {
                 samples[2]
             });
             println!("paint {count} items, median us [SVG, XML, usvg, bounds, raster] {medians:?}");
+
+            let start = Instant::now();
+            let mut scene = vector.render_scene(&fonts).unwrap();
+            let mut bounds = scene.bounds(count);
+            let cold = start.elapsed().as_micros();
+            let mut edits = Vec::new();
+            for _ in 0..5 {
+                vector.items[count / 2].transform *= Affine::translate((0.25, 0.0));
+                let start = Instant::now();
+                assert!(vector.update_properties(&mut scene, &mut bounds, &[count / 2], &fonts));
+                edits.push(start.elapsed().as_nanos());
+            }
+            edits.sort_unstable();
+            let start = Instant::now();
+            let pixels = render(&scene, 960, 720, 1.0, 0.0, 0.0).unwrap();
+            let raster = start.elapsed().as_micros();
+            std::hint::black_box((&bounds, &pixels));
+            println!("paint {count} items, cold scene {cold} us, median update {} ns, raster {raster} us", edits[2]);
         }
     }
 
