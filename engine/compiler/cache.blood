@@ -441,7 +441,7 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     let x = c.ns[if left { n.a } else { n.b }]
     let k = if left { n.b } else { n.a }
     let limit = c.ns[k]
-    if limit.op != Op.Num && !(limit.op == Op.Var && (m[limit.a] & 6) == 0) { return unknown_bounds() }
+    if !const_num(c, k).ok && !(limit.op == Op.Var && (m[limit.a] & 6) == 0) { return unknown_bounds() }
     if x.op == Op.Var && x.a == v { return int_bounds(c, k) }
     if x.op == Op.Mul && c.ns[x.a].op == Op.Var && c.ns[x.b].op == Op.Var && c.ns[x.a].a == v && c.ns[x.b].a == v { return int_bounds(c, k) }
     unknown_bounds()
@@ -462,7 +462,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
         let n = c.ns[s.b]
         if !(n.op is .Add | .Sub) || c.ns[n.a].op != Op.Var || c.ns[n.a].a != v { continue }
         let rhs = c.ns[n.b]
-        if rhs.op != Op.Num && !(rhs.op == Op.Var && (m[rhs.a] & 6) == 0) { continue }
+        if !const_num(c, n.b).ok && !(rhs.op == Op.Var && (m[rhs.a] & 6) == 0) { continue }
         let step = int_bounds(c, n.b)
         if step.lo > step.hi { continue }
         let lo = if n.op == Op.Add { step.lo } else { -step.hi }

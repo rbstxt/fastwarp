@@ -35,7 +35,7 @@ fn pure_cond(c: C, i: u64, top: bool) -> u64 {
     if n.op is .And | .Or { return 1 + pure_cond(c, n.a, top) + pure_cond(c, n.b, top) }
     if n.op == Op.Not { return 1 + pure_cond(c, n.a, top) }
     if n.op is .Lt | .Gt | .Eq {
-        if c.ns[n.a].op == Op.Str || c.ns[n.b].op == Op.Str { return NO }
+        if (c.ns[n.a].op == Op.Str && !const_num(c, n.a).ok) || (c.ns[n.b].op == Op.Str && !const_num(c, n.b).ok) { return NO }
         return 1 + pure_num(c, n.a, top) + pure_num(c, n.b, top)
     }
     NO

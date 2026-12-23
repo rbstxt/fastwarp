@@ -387,9 +387,9 @@ fn clear(mut c: C, l: u64) {
 
 /// 反復回数をi64で積む: i=x; i>=0.5; i-- の回数
 fn times(mut c: C, x: u64) {
-    let n = c.ns[x]
-    if n.op == Op.Num && n.f.abs() < 1.0e15 {
-        let k = (n.f + 0.5).floor()
+    let v = const_num(c, x)
+    if v.ok && v.v.abs() < 1.0e15 {
+        let k = (v.v + 0.5).floor()
         c.i64(if k > 0.0 { k.to_u64() } else { 0 })
         return
     }
@@ -506,7 +506,11 @@ fn one_stmt(mut c: C, i: u64) {
                 c.mem(F64ST, off)
             } else {
                 keep_var(mut c, s.a)
-                remember_bounds(mut c, s.a, r)
+                if (r.lo <= r.hi && is_arith(c.ns[s.b].op)) || plain_number(c, s.b) {
+                    remember_bounds(mut c, s.a, r)
+                } else {
+                    remember_bounds(mut c, s.a, unknown_bounds())
+                }
             }
         }
         .Push => push(mut c, s.a, s.b),
@@ -980,7 +984,7 @@ fn while_(mut c: C, s: S) {
 fn each(mut c: C, s: S) {
     // 上限は周ごとに評価するので、ここでは定数のときだけ狭める。
     let r = int_bounds(c, s.b)
-    let narrow = !s.y && c.ns[s.b].op == Op.Num && r.lo <= r.hi && r.hi > 0
+    let narrow = !s.y && const_num(c, s.b).ok && r.lo <= r.hi && r.hi > 0
     let ty = if narrow { TI } else { TD }
     let n = local(mut c, ty)
     if narrow { c.i32(0) } else { c.f64(0.0) }
