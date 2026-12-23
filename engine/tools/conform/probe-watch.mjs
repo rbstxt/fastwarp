@@ -13,10 +13,10 @@ const elapsed = b => b.expr('operator_multiply', {
 function build() {
     const b = new ProjectBuilder('watch_probe');
     for (const v of ['tick', 'mark', 'done', 'noop', 'atdone']) b.variable(v, 0);
-    const hold = b.procedure('hold', [], [
+    const hold = b.procedure('hold', [['ms', 's']], [
         b.setVar('mark', days(b)),
         b.stmt('control_repeat_until', {
-            CONDITION: b.expr('operator_gt', {OPERAND1: elapsed(b), OPERAND2: num(700)}),
+            CONDITION: b.expr('operator_gt', {OPERAND1: elapsed(b), OPERAND2: b.argExpr('ms')}),
             SUBSTACK: b.chain([b.changeVar('noop', num(1))])
         })
     ], {warp: true, x: 40, y: 350});
@@ -27,7 +27,7 @@ function build() {
         b.stmt('control_wait', {DURATION: num(0)}),
         b.setVar('tick', num(0)),
         b.stmt('event_broadcast', {BROADCAST_INPUT: b.broadcast('go')}),
-        b.callProc(hold, []),
+        b.callProc(hold, [num(700)]),
         b.callProc(snap, []),
         b.setVar('done', num(1))
     ], {warp: false, x: 40, y: 200});
