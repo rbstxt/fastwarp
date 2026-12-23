@@ -43,6 +43,12 @@ pub fn paint_opaque_raw(
     foreground: Color32,
     background: Color32,
 ) -> Option<()> {
+    // On the addon settings page runs completely outside the painter's clip (its first
+    // frame lays out every enabled card, most below the fold) are invisible: skip the
+    // Canvas2D rasterization and texture upload until they scroll into view.
+    if super::cull_to_clip(painter.ctx()) && !painter.clip_rect().intersects(rect.expand(2.0)) {
+        return Some(());
+    }
     let (texture, dst) = tile(painter, rect, layout, foreground, background)?;
     painter.image(
         texture.id(),
@@ -65,6 +71,9 @@ pub fn paint_opaque_into(
     foreground: Color32,
     background: Color32,
 ) -> Option<()> {
+    if super::cull_to_clip(painter.ctx()) && !painter.clip_rect().intersects(rect.expand(2.0)) {
+        return Some(());
+    }
     let (texture, dst) = tile(painter, rect, layout, foreground, background)?;
     painter.set(
         idx,
