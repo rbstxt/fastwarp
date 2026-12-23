@@ -33,6 +33,15 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
           set('u', expr('mod', variable('u'), value(divisor))),
           set('v', expr('mod', variable('v'), value(divisor))),
           set('w', expr('mod', variable('w'), value(divisor))))
+        : kind === 'infmod' || kind === 'nanmod'
+          ? (() => {
+            const inf = () => expr('multiply', value(1e308), value(10));
+            const initial = kind === 'infmod' ? inf() : expr('subtract', inf(), inf());
+            const even = block('operator_equals', {
+              OPERAND1: expr('mod', variable('phase'), value(2)), OPERAND2: value(0) });
+            const branch = block('control_if', { CONDITION: [2, even], SUBSTACK: [2, add('total', value(1))] });
+            return chain(set('phase', initial), branch);
+          })()
         : chain(add('total', residue), add('phase', value(stride)));
   const repeat = (times, substack) => block('control_repeat', { TIMES: value(times), SUBSTACK: [2, substack] });
   const until = () => block('control_repeat_until', {
@@ -76,7 +85,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const finish = kind === 'ringmod' ? [set('total', expr('add', variable('u'), expr('add', variable('v'), variable('w'))))] : [];
   const resume = kind === 'resume' ? [block('control_wait', { DURATION: value(0) }), add('total', variable('phase'))] : [];
   chain(definition, set('phase', value(start)), set('total', value(0)),
-    set('u', value(1)), set('v', value(2)), set('w', value(3)), work, ...finish, ...resume);
+    set('u', value(start)), set('v', value(Number(start) + 1)), set('w', value(Number(start) + 2)), work, ...finish, ...resume);
   chain(block('event_whenflagclicked', {}, {}, { topLevel: true }), block('procedures_call', {}, {}, { mutation }));
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
   const samples = Array.from({ length: 41 }, (_, i) => (i * i - 11) / 8);
@@ -92,6 +101,7 @@ export async function checkRanges(bw, tw) {
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
     ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1],
+    ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
@@ -100,7 +110,7 @@ export async function checkRanges(bw, tw) {
     const p = project(...args);
     if (args[0] === 'table' && args[1] === 4) p.targets[0].lists.samples[1].splice(3, 4, '1.0', ' ', '水', -2);
     const expected = await tw(p), actual = bw(p);
-    for (const v of ['phase', 'total']) assert.equal(actual[v], expected[v], args.join(' ') + ' ' + v);
+    for (const v of ['phase', 'total']) assert.ok(Object.is(actual[v], expected[v]) || actual[v] === expected[v], args.join(' ') + ' ' + v + ': ' + actual[v] + '/' + expected[v]);
   }
 }
 
