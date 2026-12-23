@@ -24,6 +24,7 @@
     <script data-rustwarp-startup-recovery>
         (() => {
             const retryCounts = new Map();
+            const retryRun = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
             const retryDelays = [2000, 4000, 8000];
             let entriesReady = false;
             let failedUrl = null;
@@ -55,7 +56,7 @@
             const writeCount = (url, count) => retryCounts.set(url, count);
             const insertRetry = (url, count) => {
                 const retryUrl = new URL(url);
-                retryUrl.searchParams.set('fastwarp-entry-retry', String(count));
+                retryUrl.searchParams.set('fastwarp-entry-retry', `${retryRun}-${count}`);
                 const script = document.createElement('script');
                 script.src = retryUrl.href;
                 script.addEventListener('load', () => {

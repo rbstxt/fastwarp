@@ -250,7 +250,6 @@ function runStartupRecovery() {
     const documentListeners = new Map();
     const timers = [];
     const byId = new Map();
-    const store = new Map();
     const inserted = [];
     let nextTimer = 1;
     const listen = (map, type, fn) => {
@@ -280,11 +279,6 @@ function runStartupRecovery() {
             timers.push(timer);
             return timer.id;
         },
-        sessionStorage: {
-            getItem: key => store.has(key) ? store.get(key) : null,
-            setItem: (key, value) => store.set(key, String(value)),
-            removeItem: key => store.delete(key),
-        },
         location: {href: 'https://fastwarp.test/editor'},
         document: {
             getElementById: id => byId.get(id) || null,
@@ -300,7 +294,6 @@ function runStartupRecovery() {
     return {
         context,
         timers,
-        store,
         inserted,
         emitWindow(type, event) {
             for (const fn of windowListeners.get(type) || []) fn(event);
@@ -335,7 +328,7 @@ test('startup recovery retries only the critical entry script with a fresh cache
     assert.equal(harness.inserted.length, 1);
     const retryUrl = new URL(harness.inserted[0].src);
     assert.equal(retryUrl.pathname, '/main.abcdef1234567890.js');
-    assert.equal(retryUrl.searchParams.get('fastwarp-entry-retry'), '1');
+    assert.match(retryUrl.searchParams.get('fastwarp-entry-retry'), /-1$/);
 });
 
 test('startup recovery keeps the retry count when a cache-busted retry fails', () => {
@@ -355,7 +348,7 @@ test('startup recovery keeps the retry count when a cache-busted retry fails', (
     assert.equal(harness.timers[0].ms, 4000);
     harness.runTimer();
     assert.equal(harness.inserted.length, 2);
-    assert.equal(new URL(harness.inserted[1].src).searchParams.get('fastwarp-entry-retry'), '2');
+    assert.match(new URL(harness.inserted[1].src).searchParams.get('fastwarp-entry-retry'), /-2$/);
 });
 
 test('startup recovery uses DOMContentLoaded as a fallback without retrying a started app', () => {
@@ -554,7 +547,7 @@ test('wasm startup retries a failed stream with a fresh cache key and still pass
         assert.equal(calls, 2);
         assert.equal(fetches.length, 1);
         assert.match(fetches[0].url, /^https:\/\/fastwarp\.test\/rw_app_bg\.abcdef1234567890\.wasm\?/);
-        assert.match(fetches[0].url, /rustwarp-wasm-retry=1/);
+        assert.match(fetches[0].url, /rustwarp-wasm-retry=[^&]*-1/);
         assert.ok(inputs.every(input => input instanceof Promise));
         assert.ok(statuses.includes('Retrying the editor download… (2/3)'));
     } finally {

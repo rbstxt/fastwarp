@@ -47,9 +47,11 @@ async function requireOkWasmResponse(responsePromise) {
     return response;
 }
 
+const wasmRetryRun = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
 function retriedWasmUrl(wasmUrl, attempt) {
     const url = new URL(wasmUrl, location.href);
-    url.searchParams.set('rustwarp-wasm-retry', String(attempt));
+    url.searchParams.set('rustwarp-wasm-retry', `${wasmRetryRun}-${attempt}`);
     return url.href;
 }
 
