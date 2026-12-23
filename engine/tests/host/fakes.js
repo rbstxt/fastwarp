@@ -1,6 +1,7 @@
 import {stringPointerBits, bitsToNumber, isStringBits} from '../../web/host/values.js';
 import HostRuntime from '../../web/host/runtime.js';
 import createFallbackRenderer from '../../web/host/fallback-renderer.js';
+import {TARGET_BYTES} from '../../web/host/targets.js';
 
 export class FakeRT {
     constructor (pages = 8) {
@@ -99,7 +100,7 @@ export class FakeRT {
 }
 
 export function makeTarget (rt, runtimelessValues, index, name, isStage = false) {
-    const ptr = rt.rt_alloc(256);
+    const ptr = rt.rt_alloc(TARGET_BYTES);
     const varsSize = 16;
     const vars = rt.rt_alloc(varsSize);
     const dv = new DataView(rt.memory.buffer);
