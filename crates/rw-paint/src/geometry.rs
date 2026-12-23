@@ -194,11 +194,8 @@ pub(crate) fn boolean_operation(shapes: &[(BezPath, bool)], op: BooleanOp) -> Op
             continue;
         }
         if next.elements().is_empty() {
-            match op {
-                BooleanOp::Intersect | BooleanOp::Subtract => {
-                    acc = BezPath::new();
-                }
-                BooleanOp::Union | BooleanOp::Exclude => {}
+            if op == BooleanOp::Intersect {
+                acc = BezPath::new();
             }
             acc_rule = FillRule::NonZero;
             continue;
@@ -1375,6 +1372,20 @@ mod tests {
             (actual - expected).abs() < 0.5,
             "area {actual} != expected {expected} ({path:?})"
         );
+    }
+
+    #[test]
+    fn an_empty_shape_only_empties_an_intersection() {
+        let a = rectangle((0.0, 0.0).into(), (100.0, 100.0).into());
+        let empty = BezPath::new();
+        for (op, expected) in [
+            (BooleanOp::Union, 10_000.0),
+            (BooleanOp::Subtract, 10_000.0),
+            (BooleanOp::Exclude, 10_000.0),
+            (BooleanOp::Intersect, 0.0),
+        ] {
+            assert_area(&boolean(&[(&a, false), (&empty, false)], op), expected);
+        }
     }
 
     #[test]
