@@ -157,6 +157,18 @@ const MEDIUM: &str = "FastWarp UI Medium";
 
 /// Install the editor and costume font families before the first egui frame.
 pub fn install(ctx: &Context) {
+    install_with(ctx, true);
+}
+
+/// Install only the GUI families, without the seven costume `FontFace`s.
+///
+/// The addon settings page never draws costume text, so skipping the costume fonts
+/// keeps their embedded WOFF2 data (about 417 KB) out of its Wasm module.
+pub fn install_ui_only(ctx: &Context) {
+    install_with(ctx, false);
+}
+
+fn install_with(ctx: &Context, costume_fonts: bool) {
     let mut definitions = FontDefinitions::default();
     let mut regular = vec![];
     let mut bold = vec![];
@@ -179,7 +191,11 @@ pub fn install(ctx: &Context) {
     }
 
     #[cfg(target_arch = "wasm32")]
-    crate::text::register_web_fonts();
+    if costume_fonts {
+        crate::text::register_web_fonts();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = costume_fonts;
 
     regular.extend(
         definitions.families[&FontFamily::Proportional]
@@ -198,27 +214,29 @@ pub fn install(ctx: &Context) {
         .families
         .insert(FontFamily::Proportional, regular.clone());
 
-    for font in CostumeFont::ALL {
-        let name = font.name();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            definitions
-                .font_data
-                .insert(name.into(), Arc::new(FontData::from_static(font.sfnt())));
-            let mut fallback = vec![name.to_owned()];
-            fallback.extend(regular.iter().cloned());
+    if cfg!(not(target_arch = "wasm32")) || costume_fonts {
+        for font in CostumeFont::ALL {
+            let name = font.name();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                definitions
+                    .font_data
+                    .insert(name.into(), Arc::new(FontData::from_static(font.sfnt())));
+                let mut fallback = vec![name.to_owned()];
+                fallback.extend(regular.iter().cloned());
+                definitions
+                    .families
+                    .insert(FontFamily::Name(name.into()), fallback);
+            }
+            // The web build rasterizes GUI and block text with Canvas2D, which uses the
+            // WOFF2 `FontFace`s registered by `text::register_web_fonts`. egui's decoded
+            // SFNT copies are only used by the native text engine, and linking them cost
+            // about 1 MiB of the Wasm payload (fonts.rs `sfnt`).
+            #[cfg(target_arch = "wasm32")]
             definitions
                 .families
-                .insert(FontFamily::Name(name.into()), fallback);
+                .insert(FontFamily::Name(name.into()), regular.clone());
         }
-        // The web build rasterizes GUI and block text with Canvas2D, which uses the
-        // WOFF2 `FontFace`s registered by `text::register_web_fonts`. egui's decoded
-        // SFNT copies are only used by the native text engine, and linking them cost
-        // about 1 MiB of the Wasm payload (fonts.rs `sfnt`).
-        #[cfg(target_arch = "wasm32")]
-        definitions
-            .families
-            .insert(FontFamily::Name(name.into()), regular.clone());
     }
 
     ctx.set_fonts(definitions);

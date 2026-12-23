@@ -138,6 +138,17 @@ pub fn library_catalog_json(kind: &str) -> Option<String> {
     rw_gui::modals::data::library_catalog_json(kind).map(str::to_owned)
 }
 
+/// Installs the addon labels and setting messages fetched for the active locale
+/// (`static/i18n/addons/<locale>.json`) and paints the updated UI.
+#[wasm_bindgen]
+pub fn install_addon_locale(lang: &str, json: &str) -> bool {
+    let installed = rw_addons::install_locale_bundle(lang, json);
+    if installed {
+        request_repaint();
+    }
+    installed
+}
+
 /// Installs an externally fetched costume font and repaints the costume editor if visible.
 #[wasm_bindgen]
 pub fn install_paint_font(name: &str, bytes: Vec<u8>) {

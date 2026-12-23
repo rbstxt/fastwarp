@@ -33,6 +33,12 @@ pub use settings::{Capabilities, SettingChange, SettingsError, SettingsStore};
 use platform::Platform;
 use runtime::RuntimeState;
 
+/// Install one locale's addon labels and setting messages from a JSON bundle.
+/// Used by the standalone settings page, whose Wasm keeps only English embedded.
+pub fn install_locale_bundle(lang: &str, json: &str) -> bool {
+    locales::install_bundle(lang, json)
+}
+
 /// Page heading used by the addon settings document.
 pub fn settings_title(locale: &str) -> &'static str {
     let mut messages = locales::Locale::default();
