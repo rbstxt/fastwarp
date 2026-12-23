@@ -255,7 +255,7 @@ impl Editor {
         // and packs the chunks the viewport is about to enter; request the next frame until the
         // queued pan has been applied in full.
         if self.layout.is_large() && self.pending_workspace_pan != Vec2::ZERO && self.drag.is_none() {
-            const LARGE_PAN_STEP: f32 = 60.0;
+            const LARGE_PAN_STEP: f32 = 38.0;
             let pending = self.pending_workspace_pan;
             let step = if pending.length() > LARGE_PAN_STEP {
                 pending * (LARGE_PAN_STEP / pending.length())

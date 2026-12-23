@@ -1597,11 +1597,11 @@ impl CallbackTrait for PaintWorkspace {
                     // Large workspaces keep a window plus reclaimed slots around; leave headroom
                     // so the buffers are not recreated (a full copy) in the middle of a scroll.
                     vertex_capacity = grown_capacity(
-                        self.solid.vertices.len().saturating_mul(3),
+                        self.solid.vertices.len().saturating_mul(2),
                         0,
                     );
                     index_capacity = grown_capacity(
-                        self.solid.indices.len().saturating_mul(3),
+                        self.solid.indices.len().saturating_mul(2),
                         0,
                     );
                 } else {

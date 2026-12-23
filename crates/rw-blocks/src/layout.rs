@@ -410,8 +410,9 @@ impl SolidBatch {
 const WHOLE_GEOMETRY_BLOCKS: usize = 1000;
 
 /// Placed blocks [`Layout::prefetch`] may bake ahead of the viewport in one frame while the margin
-/// is being filled. One block takes roughly 36 µs, so this stays around two milliseconds.
-pub(crate) const COVER_PREFETCH_BLOCKS: usize = 64;
+/// is being filled. One chunk per frame keeps each scroll frame's bake work small, and the
+/// bounded pan steps below give the margin several frames to absorb bursts of entering chunks.
+pub(crate) const COVER_PREFETCH_BLOCKS: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextRun {
