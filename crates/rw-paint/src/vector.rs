@@ -4951,6 +4951,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run separately on CI to report edit phase timings"]
+    fn paint_scene_phases() {
+        use std::time::Instant;
+
+        let fonts = fonts::ProjectFonts::default();
+        for count in [100, 1000, 5000] {
+            let mut svg = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>");
+            for i in 0..count {
+                svg.push_str(&format!(
+                    "<rect x='{}' y='{}' width='4' height='6' fill='#cc3333'/>",
+                    (i % 96) * 5, (i / 96) * 6,
+                ));
+            }
+            svg.push_str("</svg>");
+            let mut vector = Vector::import(&svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+            assert_eq!(vector.items.len(), count);
+            let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            for sample in 0..6 {
+                vector.items[count / 2].transform *= Affine::translate((0.25, 0.0));
+                let start = Instant::now();
+                let svg = vector.svg(
+                    Point::ORIGIN, [vector.board.width(), vector.board.height()],
+                    Affine::IDENTITY, true, false, Some((&fonts, None)),
+                );
+                let written = Instant::now();
+                let xml = parse_svg_with_depth_limit(&svg, MAX_SVG_DEPTH + 4).unwrap();
+                let parsed = Instant::now();
+                let tree = usvg::Tree::from_xmltree(&xml, &fonts::svg_options_with_crisp(&fonts, false)).unwrap();
+                let converted = Instant::now();
+                let bounds = compute_scene_bounds(&tree, count);
+                let bounded = Instant::now();
+                let pixels = render(&tree, 960, 720, 1.0, 0.0, 0.0).unwrap();
+                let rendered = Instant::now();
+                std::hint::black_box((&bounds, &pixels));
+                if sample != 0 {
+                    let marks = [start, written, parsed, converted, bounded, rendered];
+                    for (times, pair) in times.iter_mut().zip(marks.windows(2)) {
+                        times.push((pair[1] - pair[0]).as_micros());
+                    }
+                }
+            }
+            let medians = times.map(|mut samples| {
+                samples.sort_unstable();
+                samples[2]
+            });
+            println!("paint {count} items, median us [SVG, XML, usvg, bounds, raster] {medians:?}");
+        }
+    }
+
+    #[test]
     fn subset_scene_bounds_match_full_bounds() {
         let vector = Vector::import(&grid_svg(30), (240.0, 180.0).into(), ARTBOARD).unwrap();
         let full_tree = vector.tree().unwrap();
