@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { serve } from '../ref/server.mjs';
 import { launch, openProject } from './common.mjs';
 import { compareImages } from './images.mjs';
-import { pngFromDataURL } from './png.mjs';
+import { encodePng, pngFromDataURL } from './png.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 
 const id = '../tests/visual/custom_font';
 const server = await serve();
@@ -70,6 +71,29 @@ try {
   }
   const comparison = compareImages(tw.shot, bw.shot);
   assert.ok(!comparison.error, comparison.error);
+  mkdirSync('out/fonts', { recursive: true });
+  const twPng = pngFromDataURL(tw.shot), bwPng = pngFromDataURL(bw.shot);
+  writeFileSync('out/fonts/tw.png', encodePng(twPng));
+  writeFileSync('out/fonts/bw.png', encodePng(bwPng));
+  if (comparison.diff) writeFileSync('out/fonts/diff.png', encodePng(comparison.diff));
+  const cross = (x, y) => {
+    let over = 0, total = 0;
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+      const at = ((y + yy) * twPng.width + x + xx) * 4;
+      let pd = 0;
+      for (let c = 0; c < 4; c++) {
+        const d = Math.abs(twPng.data[at + c] - bwPng.data[at + c]);
+        pd = Math.max(pd, d);
+        total += d;
+      }
+      if (pd > 8) over++;
+    }
+    return { shareOver8: +(over / (W * H)).toFixed(5), mean: +(total / (W * H * 4)).toFixed(3) };
+  };
+  console.log('font boxes', JSON.stringify({
+    valid: cross(LEFT, MIDDLE), missing: cross(RIGHT, MIDDLE),
+    customPixel: cross(LEFT, TOP), builtInPixel: cross(RIGHT, TOP)
+  }));
   assert.ok(comparison.shareOver8 <= 0.01, `shareOver8 ${comparison.shareOver8}, apart ${comparison.shareApart}, mean ${comparison.meanDiff}`);
   console.log(`fonts ok - shareOver8 ${comparison.shareOver8}, apart ${comparison.shareApart}, mean ${comparison.meanDiff}`);
 } finally {
