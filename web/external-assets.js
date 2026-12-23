@@ -171,7 +171,7 @@
     const fontPromises = new Map();
     const installedFonts = new Set();
     let activeWasm = null;
-    let installedAddonLocale = null;
+    const installedAddonLocales = new Set();
     let fontsPreloadStarted = false;
 
     function prefetchLocale(lang) {
@@ -250,16 +250,21 @@
         if (!wasmModule || !bundle || typeof wasmModule.install_addon_locale !== 'function') {
             return false;
         }
-        if (installedAddonLocale === bundle.lang) {
+        if (installedAddonLocales.has(bundle.lang)) {
             return true;
         }
         try {
             const installed = Boolean(wasmModule.install_addon_locale(bundle.lang, bundle.json));
-            if (installed) installedAddonLocale = bundle.lang;
+            if (installed) installedAddonLocales.add(bundle.lang);
             return installed;
         } catch {
             return false;
         }
+    }
+
+    async function loadAddonLocale(lang, wasmModule) {
+        const bundle = await prefetchAddonLocale(lang);
+        return bundle ? installAddonLocaleIntoWasm(wasmModule || activeWasm, bundle) : false;
     }
 
     function installPackIntoWasm(wasmModule, pack) {
@@ -279,12 +284,8 @@
         const resolved = matchBrowserLocale(lang);
         if (!resolved || resolved.slug === 'en') return false;
         if (wasm && typeof wasm.has_locale_pack === 'function' && wasm.has_locale_pack(resolved.code)) {
-            // Switching back to an already loaded locale pack still needs its addon
-            // labels/messages installed if another locale replaced them since.
-            if (installedAddonLocale !== resolved.code) {
-                const addonBundle = await prefetchAddonLocale(resolved.code);
-                if (addonBundle) installAddonLocaleIntoWasm(wasm || activeWasm, addonBundle);
-            }
+            // The addon bundle downloads separately and may have failed last time.
+            await loadAddonLocale(resolved.code, wasm);
             return true;
         }
 
@@ -292,18 +293,16 @@
         const fetches = [prefetchLocale(resolved.code)];
         if (parentSlug) fetches.push(prefetchLocale(parentSlug));
 
-        let results;
-        const combined = Promise.all([Promise.all(fetches), prefetchAddonLocale(resolved.code)]);
-        if (timeoutMs > 0) {
-            const timeout = new Promise(resolve => setTimeout(() => resolve(null), timeoutMs));
-            results = await Promise.race([combined, timeout]);
-            if (!results) return false;
-        } else {
-            results = await combined;
-        }
+        // The addon bundle installs itself whenever it arrives, even after the timeout, and a
+        // slow one must not cost the UI its own locale pack.
+        const addonLocale = loadAddonLocale(resolved.code, wasm);
+        const timeout = timeoutMs > 0 ?
+            new Promise(resolve => setTimeout(() => resolve(null), timeoutMs)) : null;
+        const withTimeout = promise => (timeout ? Promise.race([promise, timeout]) : promise);
+        const packs = await withTimeout(Promise.all(fetches));
+        if (!packs) return false;
 
         let installedMain = false;
-        const [packs, addonBundle] = results;
         const [mainPack, parentPack] = packs;
         if (parentPack) {
             installPackIntoWasm(wasm, parentPack);
@@ -311,10 +310,6 @@
         if (mainPack) {
             installedMain = installPackIntoWasm(wasm, mainPack);
         }
-        if (addonBundle) {
-            installAddonLocaleIntoWasm(wasm || activeWasm, addonBundle);
-        }
-
         if (installedMain && syncVm && document.documentElement.lang === resolved.code) {
             if (window.rustwarpHost?.send && wasm && typeof wasm.vm_locale_messages_json === 'function') {
                 try {
@@ -331,6 +326,7 @@
             window.rustwarpHost?.notify?.();
         }
 
+        await withTimeout(addonLocale);
         return installedMain;
     }
 

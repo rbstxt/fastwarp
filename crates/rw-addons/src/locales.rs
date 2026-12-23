@@ -1,5 +1,6 @@
 use std::borrow::Cow;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 
@@ -14,16 +15,18 @@ struct Installed {
     addons: AddonMessages,
 }
 
-fn installed() -> &'static Mutex<Option<Installed>> {
-    static INSTALLED: OnceLock<Mutex<Option<Installed>>> = OnceLock::new();
-    INSTALLED.get_or_init(|| Mutex::new(None))
-}
+/// Every bundle installed so far. Keeping them all means switching between languages never
+/// drops the active one, whatever order the downloads finish in.
+static INSTALLED: Mutex<Vec<Installed>> = Mutex::new(Vec::new());
+/// Bumped on every install so a `Locale` that was set before its bundle arrived refreshes.
+static INSTALL_VERSION: AtomicU32 = AtomicU32::new(0);
 
 fn installed_for(name: &str, base: &str) -> Option<(Labels, AddonMessages)> {
-    let guard = installed().lock().ok()?;
-    let installed = guard.as_ref()?;
-    (installed.lang == name || installed.lang == base)
-        .then_some((installed.labels, installed.addons))
+    let installed = INSTALLED.lock().ok()?;
+    let find = |lang: &str| installed.iter().find(|entry| entry.lang == lang);
+    find(name)
+        .or_else(|| find(base))
+        .map(|entry| (entry.labels, entry.addons))
 }
 
 /// Install one locale's addon labels and messages from a JSON bundle at runtime.
@@ -69,14 +72,16 @@ pub fn install_bundle(lang: &str, json: &str) -> bool {
     addons.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let labels: Labels = Box::leak(labels.into_boxed_slice());
     let addons: AddonMessages = Box::leak(addons.into_boxed_slice());
-    let Ok(mut slot) = installed().lock() else {
+    let Ok(mut installed) = INSTALLED.lock() else {
         return false;
     };
-    *slot = Some(Installed {
+    installed.retain(|entry| entry.lang != lang);
+    installed.push(Installed {
         lang,
         labels,
         addons,
     });
+    INSTALL_VERSION.fetch_add(1, Ordering::Relaxed);
     true
 }
 
@@ -85,14 +90,17 @@ pub struct Locale {
     name: String,
     labels: Labels,
     addons: AddonMessages,
+    install_version: u32,
 }
 
 impl Locale {
-    /// Returns whether the locale changed.
+    /// Returns whether the locale, or the messages installed for it, changed.
     pub fn set(&mut self, locale: &str) -> bool {
-        if self.name.eq_ignore_ascii_case(locale) {
+        let install_version = INSTALL_VERSION.load(Ordering::Relaxed);
+        if self.name.eq_ignore_ascii_case(locale) && self.install_version == install_version {
             return false;
         }
+        self.install_version = install_version;
         self.name = locale.to_ascii_lowercase();
         let base = self.name.split('-').next().unwrap_or("en").to_owned();
         if let Some((labels, addons)) = installed_for(&self.name, &base) {
@@ -157,15 +165,35 @@ mod tests {
         // Missing labels fall back to the embedded English table, like a missing translation.
         assert_eq!(locale.label("reset"), "Reset");
         assert_eq!(locale.addon("zzaddon", "name", "Original"), "ZZ Name");
-        assert_eq!(locale.addon("zzaddon", "description", "Original"), "ZZ Desc");
+        assert_eq!(
+            locale.addon("zzaddon", "description", "Original"),
+            "ZZ Desc"
+        );
         // Addons without a translation keep their manifest text.
         assert_eq!(locale.addon("other", "name", "Other"), "Other");
 
         // A base-language bundle ("zz") serves regional locales such as "zz-other".
-        assert!(install_bundle("zz", r#"{"labels":{"search":"ZZ BASE"},"addons":{}}"#));
+        assert!(install_bundle(
+            "zz",
+            r#"{"labels":{"search":"ZZ BASE"},"addons":{}}"#
+        ));
         assert!(locale.set("zz-other"));
         assert_eq!(locale.label("search"), "ZZ BASE");
         assert_eq!(locale.addon("zzaddon", "name", "Original"), "Original");
+    }
+
+    #[test]
+    fn a_bundle_arriving_after_the_locale_was_set_is_picked_up() {
+        let mut locale = Locale::default();
+        assert!(locale.set("zy"));
+        assert_eq!(locale.label("search"), "Search");
+        assert!(install_bundle("zy", r#"{"labels":{"search":"LATE"}}"#));
+        assert!(locale.set("zy"));
+        assert_eq!(locale.label("search"), "LATE");
+        // Another language finishing its download later must not drop this one.
+        assert!(install_bundle("zx", r#"{"labels":{"search":"OTHER"}}"#));
+        locale.set("zy");
+        assert_eq!(locale.label("search"), "LATE");
     }
 
     #[test]
