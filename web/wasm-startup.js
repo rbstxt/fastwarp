@@ -51,7 +51,8 @@ const wasmRetryRun = `${Date.now().toString(36)}-${Math.random().toString(36).sl
 
 function retriedWasmUrl(wasmUrl, attempt) {
     const url = new URL(wasmUrl, location.href);
-    url.searchParams.set('rustwarp-wasm-retry', `${wasmRetryRun}-${attempt}`);
+    url.pathname = `/fastwarp-asset-retry/${wasmRetryRun}-${attempt}${url.pathname}`;
+    url.search = '';
     return url.href;
 }
 
@@ -59,7 +60,7 @@ async function initializeWasmWithRetries(init, firstResponse, wasmUrl) {
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
         const url = attempt === 0 ? wasmUrl : retriedWasmUrl(wasmUrl, attempt);
-        const response = attempt === 0 ? firstResponse : fetch(url, {priority: 'high'});
+        const response = attempt === 0 ? firstResponse : fetch(url, {priority: 'high', cache: 'reload'});
         try {
             await initializeWasm(init, requireOkWasmResponse(response), url);
             return;

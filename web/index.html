@@ -56,7 +56,8 @@
             const writeCount = (url, count) => retryCounts.set(url, count);
             const insertRetry = (url, count) => {
                 const retryUrl = new URL(url);
-                retryUrl.searchParams.set('fastwarp-entry-retry', `${retryRun}-${count}`);
+                retryUrl.pathname = `/fastwarp-asset-retry/${retryRun}-${count}${retryUrl.pathname}`;
+                retryUrl.search = '';
                 const script = document.createElement('script');
                 script.src = retryUrl.href;
                 script.addEventListener('load', () => {
@@ -103,7 +104,13 @@
             const criticalUrl = target => {
                 try {
                     const url = new URL(target.src, location.href);
-                    return criticalPath(url.pathname) ? `${url.origin}${url.pathname}` : null;
+                    let pathname = url.pathname;
+                    if (pathname.startsWith('/fastwarp-asset-retry/')) {
+                        const rest = pathname.slice('/fastwarp-asset-retry/'.length);
+                        const slash = rest.indexOf('/');
+                        if (slash > 0) pathname = rest.slice(slash);
+                    }
+                    return criticalPath(pathname) ? `${url.origin}${pathname}` : null;
                 } catch {
                     return null;
                 }
