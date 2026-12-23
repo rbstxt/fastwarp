@@ -32,7 +32,12 @@ pub fn bwc_alloc(n: u32) -> u32 { provide { Heap } { Heap.alloc(n + 16, 16) } }
 
 /// project.jsonを最後まで変換する。番地は0起点で、emitが底上げする
 @export("bwc_parse")
-pub fn bwc_parse(ptr: u32, len: u32) -> u32 {
+pub fn bwc_parse(ptr: u32, len: u32) -> u32 { parse_opts(ptr, len, 1) }
+
+@export("bwc_parse_opts")
+pub fn bwc_parse_opts(ptr: u32, len: u32, watch: u32) -> u32 { parse_opts(ptr, len, watch) }
+
+fn parse_opts(ptr: u32, len: u32, watch: u32) -> u32 {
     provide { std.Unsafe, Heap } {
         let src: Vec<u8> = Vec.with_capacity(len.to_u64() + len.to_u64() / 4 + 4096)
         let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(ptr.to_u64())
@@ -42,6 +47,7 @@ pub fn bwc_parse(ptr: u32, len: u32) -> u32 {
         for i in (words * 8)..len.to_u64() { src.push(s.add(i).read()) }
         src.push(' ')
         let c = C.new(move src)
+        c.watch = watch != 0u32
         // 空文字は必ず0番
         let e = lit(mut c, "")
         let _ = str_id(mut c, e)

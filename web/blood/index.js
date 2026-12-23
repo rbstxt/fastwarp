@@ -116,6 +116,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         maxClones: runtime.runtimeOptions.maxClones,
         fencing: runtime.runtimeOptions.fencing !== false,
         miscLimits: runtime.runtimeOptions.miscLimits !== false,
+        warpTimer: runtime.compilerOptions?.warpTimer !== false,
         width: runtime.stageWidth,
         height: runtime.stageHeight,
     });
@@ -532,9 +533,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         twin.currentStepTime = 1000 / (next.framerate || 60);
         if (first || last.hq !== next.hq) renderer.setHQ(next.hq);
         setInterpolation(current, next.interpolation && next.framerate !== 0);
-        if (first && size) renderer.resize(size[0], size[1]);
-        // The stage was compiled at another size.
-        if (!first && (last.width !== next.width || last.height !== next.height)) detach();
+        if (first || size) renderer.resize(size[0], size[1]);
+        // The watchdog is chosen at compile time; run the project again under the new option.
+        if (!first && (last.width !== next.width || last.height !== next.height || last.warpTimer !== next.warpTimer)) detach();
     }
 
     function setInterpolation(current, on) {

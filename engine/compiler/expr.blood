@@ -55,7 +55,7 @@ fn leaf_f(mut c: C, i: u64) {
         let k = n.a - c.ps[c.p].a0
         if c.sm {
             c.get_(1)
-            c.mem(F64LD, 16 + k * 8)
+            c.mem(F64LD, 32 + k * 8)
         } else {
             c.get_(1 + k)
         }
@@ -80,7 +80,7 @@ fn leaf_v(mut c: C, i: u64) {
         let k = n.a - c.ps[c.p].a0
         if c.sm {
             c.get_(1)
-            c.mem(I64LD, 16 + k * 8)
+            c.mem(I64LD, 32 + k * 8)
         } else {
             c.get_(1 + k)
             c.b(0xBD)

@@ -13,7 +13,14 @@ pub const FDIGIT: u64 = IMPORTS + 8
 pub const FLT: u64 = IMPORTS + 9
 pub const FGT: u64 = IMPORTS + 10
 pub const FTHREADS: u64 = IMPORTS + 11
-pub const FIRST: u64 = IMPORTS + 12
+pub const FREC: u64 = IMPORTS + 12
+pub const FIRST: u64 = IMPORTS + 13
+
+// Wasm globals (0 is the IO pointer set by the start helper).
+const G_CD: u8 = 1; // loop checks left before asking the host for the time
+const G_START: u8 = 2; // f64: when this step's first warp block started
+const G_NEXT: u8 = 3; // checks between clock reads
+const G_LAST: u8 = 4; // f64: time of the last clock read
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -91,7 +98,7 @@ fn waits(o: Sp) -> bool { o is .Set | .If | .Forever | .Until | .While | .WaitUn
 
 fn slot(mut c: C) -> u64 {
     c.slots += 1
-    8 + c.slots * 8
+    24 + c.slots * 8
 }
 
 fn store_slot(mut c: C, s: u64, op: u8, l: u64) {
@@ -108,18 +115,36 @@ fn load_slot(mut c: C, s: u64, op: u8) {
 /// ワープ中なら「詰まったときだけ」、そうでなければ必ず中断し、lから続ける
 fn spin(mut c: C, l: u64, still: bool) {
     if c.warp {
-        c.call_(FSTUCK)
-        if_(mut c)
-        pause(mut c, l)
-        end(mut c)
+        if c.watch { watch_check(mut c, l) }
         goto(mut c, l)
     } else {
         if still { idle(mut c, l) } else { pause(mut c, l) }
     }
 }
 
+/// ワープ中の500ms監視。時計は間隔をあけて見て、超えていたらlへ中断する
+fn watch_check(mut c: C, l: u64) {
+    if !c.watch { return }
+    c.b(0x23)
+    c.b(G_CD)
+    c.i32(1)
+    c.b(0x6B)
+    c.b(0x24)
+    c.b(G_CD)
+    c.b(0x23)
+    c.b(G_CD)
+    c.i32(0)
+    c.b(0x48)
+    if_(mut c)
+    c.call_(FSTUCK)
+    if_(mut c)
+    pause(mut c, l)
+    end(mut c)
+    end(mut c)
+}
+
 /// ループの終わりの中断(TurboWarpのyieldLoop)
-fn loop_end(mut c: C, l: u64, force: bool, still: bool) { if !c.warp || force { spin(mut c, l, still) } else { goto(mut c, l) } }
+fn loop_end(mut c: C, l: u64, force: bool, still: bool) { if !c.warp { spin(mut c, l, still) } else { goto(mut c, l) } }
 
 fn retire(mut c: C) {
     c.b(0x08)
@@ -164,7 +189,9 @@ pub fn list_of(mut c: C, head: u64) {
 fn in_loop(mut c: C, head: u64, top: u64) {
     let again = c.again
     c.again = top
+    c.bdepth += 1
     list_of(mut c, head)
+    c.bdepth -= 1
     c.again = again
 }
 
@@ -188,16 +215,39 @@ fn wait_slot(mut c: C) -> u64 {
     store_slot(mut c, s, I32ST, h)
     let l = label(mut c)
     place(mut c, l)
-    load_slot(mut c, s, I32LD)
-    c.call_(H_BUSY)
-    c.tee_(h)
-    if_(mut c)
-    c.get_(1)
-    c.i32(l.to_i64())
-    c.mem(I32ST, 0)
-    c.get_(h)
-    c.b(0x0F)
-    end(mut c)
+    if c.warp && c.watch {
+        // In warp mode Scratch keeps re-checking the started threads within the step; only the
+        // 500ms watchdog lets other threads run.
+        c.b(0x02)
+        c.b(0x40)
+        c.nest += 1
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+        load_slot(mut c, s, I32LD)
+        c.call_(H_BUSY)
+        c.set_(h)
+        c.get_(h)
+        c.b(0x45)
+        c.b(0x0D)
+        c.b(1)
+        watch_check(mut c, l)
+        c.b(0x0C)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+    } else {
+        load_slot(mut c, s, I32LD)
+        c.call_(H_BUSY)
+        c.tee_(h)
+        if_(mut c)
+        c.get_(1)
+        c.i32(l.to_i64())
+        c.mem(I32ST, 0)
+        c.get_(h)
+        c.b(0x0F)
+        end(mut c)
+    }
     free(mut c, TI, h)
     s
 }
@@ -818,13 +868,17 @@ fn branch(mut c: C, s: S) {
         if_(mut c)
         release(mut c)
         let before = c.have.clone()
+        c.bdepth += 1
         list_of(mut c, s.b)
+        c.bdepth -= 1
         settle(mut c, before, m)
         let then = std.mem.take(mut c.have)
         c.have = before.clone()
         if s.c != 0 {
             else_(mut c)
+            c.bdepth += 1
             list_of(mut c, s.c)
+            c.bdepth -= 1
             settle(mut c, before, m)
         }
         end(mut c)
@@ -838,10 +892,14 @@ fn branch(mut c: C, s: S) {
     if_(mut c)
     goto(mut c, other)
     end(mut c)
+    c.bdepth += 1
     list_of(mut c, s.b)
+    c.bdepth -= 1
     if s.c != 0 { goto(mut c, done) }
     place(mut c, other)
+    c.bdepth += 1
     list_of(mut c, s.c)
+    c.bdepth -= 1
     place(mut c, done)
 }
 
@@ -876,7 +934,9 @@ fn repeat(mut c: C, s: S) {
         c.b(0x03)
         c.b(0x40)
         c.nest += 1
+        c.bdepth += 1
         list_of(mut c, s.b)
+        c.bdepth -= 1
         settle(mut c, top, m)
         c.get_(n)
         if narrow {
@@ -908,6 +968,7 @@ fn repeat(mut c: C, s: S) {
     let top = label(mut c)
     let done = label(mut c)
     place(mut c, top)
+    watch_check(mut c, top)
     load_slot(mut c, k, I64LD)
     c.tee_(n)
     c.i64(0)
@@ -950,7 +1011,9 @@ fn while_(mut c: C, s: S) {
             c.b(1)
             release(mut c)
         }
+        c.bdepth += 1
         list_of(mut c, s.b)
+        c.bdepth -= 1
         settle(mut c, top, m)
         c.b(0x0C)
         c.b(0)
@@ -965,6 +1028,7 @@ fn while_(mut c: C, s: S) {
     let top = label(mut c)
     let done = label(mut c)
     place(mut c, top)
+    watch_check(mut c, top)
     if s.op != Sp.Forever {
         cond(mut c, s.a)
         if s.op == Sp.While { c.b(0x45) }
@@ -1030,7 +1094,9 @@ fn each(mut c: C, s: S) {
             keep_var(mut c, s.a)
             if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
+        c.bdepth += 1
         list_of(mut c, s.c)
+        c.bdepth -= 1
         settle(mut c, top, m)
         c.b(0x0C)
         c.b(0)
@@ -1046,6 +1112,7 @@ fn each(mut c: C, s: S) {
     let top = label(mut c)
     let done = label(mut c)
     place(mut c, top)
+    watch_check(mut c, top)
     load_slot(mut c, k, F64LD)
     c.tee_(n)
     numx(mut c, s.b)
@@ -1170,10 +1237,21 @@ fn call_stmt(mut c: C, s: S) {
     let q = c.args[k]
     let p = c.ps[q]
     if p.body == 0 || inline_set(mut c, k, p) { return }
-    if !c.warp && q == c.p {
-        let l = label(mut c)
-        pause(mut c, l)
-        place(mut c, l)
+    if !c.warp && c.sm && c.ps[q].rec && c.bdepth <= 5 {
+        let rl = label(mut c)
+        c.get_(1)
+        c.get_(1)
+        c.mem(I32LD, 20)
+        if c.bdepth != 0 {
+            c.i32(c.bdepth.to_i64())
+            c.b(0x6A)
+        }
+        c.i32((q + 1u64).to_i64())
+        c.call_(FREC)
+        if_(mut c)
+        pause(mut c, rl)
+        end(mut c)
+        place(mut c, rl)
     }
     if !p.y {
         call_plain(mut c, k)
@@ -1188,10 +1266,27 @@ fn call_stmt(mut c: C, s: S) {
     leb5(mut c.o, q, false)
     c.call_(RT_ALLOC)
     c.set_(f)
+    // 呼び出し元のフレーム、呼ぶ手続き、このフレームの深さ(if/ループの段も数える)
+    c.get_(f)
+    c.get_(1)
+    c.mem(I32ST, 12)
+    c.get_(f)
+    c.i32((q + 1u64).to_i64())
+    c.mem(I32ST, 16)
+    c.get_(f)
+    c.get_(1)
+    c.mem(I32LD, 20)
+    if c.bdepth != 0 {
+        c.i32(c.bdepth.to_i64())
+        c.b(0x6A)
+    }
+    c.i32(1)
+    c.b(0x6A)
+    c.mem(I32ST, 20)
     for i in 0..p.an {
         c.get_(f)
         stored(mut c, c.args[k + 1 + i])
-        c.mem(I64ST, 16 + i * 8)
+        c.mem(I64ST, 32 + i * 8)
     }
     store_slot(mut c, 4, I32ST, f)
     let l = label(mut c)
@@ -1285,7 +1380,7 @@ fn script(mut c: C, i: u64) {
     c.inproc = false
     c.retv = false
     body(mut c, s.t, false, s.y, 2, 0, s.body, "ii>i")
-    c.scripts[i].frame = if s.y { 16 + c.slots * 8 } else { 0 }
+    c.scripts[i].frame = if s.y { 32 + c.slots * 8 } else { 0 }
 }
 
 /// 数値でないかもしれない引数を何度も計算に使うなら、数値にしたものを頭で1回だけ作っておく
@@ -1307,6 +1402,18 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
+    if y && c.p == NONE {
+        // スクリプトのフレームはスタックの一番下(深さ1)
+        c.get_(1)
+        c.i32(0)
+        c.mem(I32ST, 12)
+        c.get_(1)
+        c.i32(0)
+        c.mem(I32ST, 16)
+        c.get_(1)
+        c.i32(1)
+        c.mem(I32ST, 20)
+    }
     let recursive = c.p != NONE && c.carried[c.p].len() != 0
     if recursive {
         let p = c.ps[c.p]
@@ -1341,7 +1448,7 @@ fn proc_code(mut c: C, i: u64) {
     c.retv = p.ret && !p.y
     if p.y {
         body(mut c, p.t, p.warp, true, 2, p.an, p.body, "ii>i")
-        c.ps[i].frame = 16 + c.slots * 8
+        c.ps[i].frame = 32 + c.slots * 8
     } else {
         let sig = "i"
         for k in 0..p.an { sig.push("f") }
@@ -1363,6 +1470,16 @@ fn helpers(mut c: C) {
     // run(func, T, frame): 途中の「スレッド終了」をここで受け止める
     begin(mut c, 3)
     let ty = sigtype(mut c, "ii>i")
+    // このスレッドの1ステップ分のワープ監視を新しく始める
+    c.i32(0)
+    c.b(0x24)
+    c.b(G_CD)
+    c.i32(0)
+    c.b(0x24)
+    c.b(G_NEXT)
+    c.f64(0.0)
+    c.b(0x24)
+    c.b(G_START)
     c.b(0x06)
     c.b(TI)
     c.get_(1)
@@ -1445,31 +1562,85 @@ fn helpers(mut c: C) {
     c.get_(1)
     c.call_(RT_MOD)
     finish(mut c, "ff>f", 2)
-    // 100回に1回だけ時計を見て、500ms以上たっていれば1
+    // ワープ監視: 呼ばれたら時計を見る。始まっていなければ開始時刻を入れて0。
+    // 経過が500msを超えていれば1。間隔は前回の計測時間に合わせて1〜4096周に変える
     begin(mut c, 0)
+    let wt = local(mut c, TD)
+    let wd = local(mut c, TD)
+    let wn = local(mut c, TI)
     c.b(0x23)
-    c.b(1)
-    c.i32(1)
-    c.b(0x6A)
+    c.b(G_START)
+    c.f64(0.0)
+    c.b(0x61)
+    if_(mut c)
+    c.call_(H_NOW)
+    c.set_(wt)
+    c.get_(wt)
     c.b(0x24)
-    c.b(1)
-    c.b(0x23)
-    c.b(1)
-    c.i32(100)
-    c.b(0x46)
-    c.b(0x04)
-    c.b(TI)
+    c.b(G_START)
+    c.get_(wt)
+    c.b(0x24)
+    c.b(G_LAST)
+    c.i32(1)
+    c.b(0x24)
+    c.b(G_NEXT)
     c.i32(0)
     c.b(0x24)
-    c.b(1)
+    c.b(G_CD)
+    c.i32(0)
+    c.b(0x0F)
+    end(mut c)
     c.call_(H_NOW)
-    now(mut c, 96)
+    c.set_(wt)
+    c.get_(wt)
+    c.b(0x23)
+    c.b(G_LAST)
+    c.b(0xA1)
+    c.set_(wd)
+    c.get_(wt)
+    c.b(0x24)
+    c.b(G_LAST)
+    c.get_(wd)
+    c.f64(2.0)
+    c.b(0x64)
+    if_(mut c)
+    c.i32(1)
+    c.b(0x24)
+    c.b(G_NEXT)
+    else_(mut c)
+    c.get_(wd)
+    c.f64(0.25)
+    c.b(0x63)
+    if_(mut c)
+    c.b(0x23)
+    c.b(G_NEXT)
+    c.i32(1)
+    c.b(0x6A)
+    c.set_(wn)
+    c.get_(wn)
+    c.i32(4096)
+    c.b(0x4A)
+    if_(mut c)
+    c.i32(4096)
+    c.set_(wn)
+    end(mut c)
+    c.get_(wn)
+    c.b(0x24)
+    c.b(G_NEXT)
+    end(mut c)
+    end(mut c)
+    c.b(0x23)
+    c.b(G_NEXT)
+    c.i32(1)
+    c.b(0x6B)
+    c.b(0x24)
+    c.b(G_CD)
+    c.get_(wt)
+    c.b(0x23)
+    c.b(G_START)
     c.b(0xA1)
     c.f64(500.0)
     c.b(0x64)
-    c.b(0x05)
-    c.i32(0)
-    c.b(0x0B)
     finish(mut c, ">i", 0)
     // spin(func, T, frame, cmd, 期限): スレッドが1つだけの時の周回。中断したら、絵が変わるか、
     // スレッドが増えるか、期限が来るまで続ける。時計はホストに聞くので、1周が短いと分かったら
@@ -1570,6 +1741,62 @@ fn helpers(mut c: C) {
     finish(mut c, "iiiif>i", 5)
     texts(mut c)
     threads(mut c)
+    rec(mut c)
+}
+
+/// rec(frame, siteDepth, cid): アクティブな手続き呼び出しの直近6段に同じ proccode があるか。
+/// フレームの +12 が呼び出し元、+16 が呼ばれた手続きの番号、+20 がその本体の深さ。
+fn rec(mut c: C) {
+    begin(mut c, 3)
+    let p = local(mut c, TI)
+    let bd = local(mut c, TI)
+    let dist = local(mut c, TI)
+    c.get_(0)
+    c.set_(p)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    // if p == 0 break
+    c.get_(p)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    // dist = site - (load(p+20) - 1)
+    c.get_(p)
+    c.mem(I32LD, 20)
+    c.set_(bd)
+    c.get_(1)
+    c.get_(bd)
+    c.b(0x6B)
+    c.i32(1)
+    c.b(0x6A)
+    c.tee_(dist)
+    c.i32(6)
+    c.b(0x4A)
+    c.b(0x0D)
+    c.b(1)
+    // if load(p+16) == cid return 1
+    c.get_(p)
+    c.mem(I32LD, 16)
+    c.get_(2)
+    c.b(0x46)
+    if_(mut c)
+    c.i32(1)
+    c.b(0x0F)
+    end(mut c)
+    // p = load(p+12); continue
+    c.get_(p)
+    c.mem(I32LD, 12)
+    c.set_(p)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    c.i32(0)
+    finish(mut c, "iii>i", 3)
 }
 
 /// threads(state): 1周分のスレッド巡回。stateは表の番地・件数と集計結果を持つ。

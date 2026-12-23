@@ -487,7 +487,7 @@ function installReferenceAPI (player) {
                     miscLimits: result.runtime.miscLimits,
                     fencing: result.runtime.fencing
                 },
-                compilerOptions: {enabled: true, warpTimer: false},
+                compilerOptions: {enabled: true, warpTimer: true},
                 size: [result.runtime.stageWidth, result.runtime.stageHeight],
                 hq: !!result.runtime.config.hq,
                 renderer: (result.runtime.renderer.stats && result.runtime.renderer.stats().renderer) || 'bloodwarp'

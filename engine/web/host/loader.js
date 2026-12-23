@@ -79,7 +79,9 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
     writeBytes(bm, inputPtr, projectBytes);
-    const ctx = bwc.bwc_parse(inputPtr, projectBytes.length) >>> 0;
+    const ctx = (config && config.warpTimer === false && bwc.bwc_parse_opts ?
+        bwc.bwc_parse_opts(inputPtr, projectBytes.length, 0) :
+        bwc.bwc_parse(inputPtr, projectBytes.length)) >>> 0;
     if (!ctx) throw new Error('bwc_parse failed');
     const staticSize = bwc.bwc_size(ctx) >>> 0;
     const base = rt.rt_alloc(staticSize) >>> 0;
