@@ -521,7 +521,7 @@ pub fn show_kind(
                     match kind {
                         AssetKind::Costumes => {
                             for (slot, &m) in slots.iter_mut().zip(members.iter().take(4)) {
-                                *slot = thumbnails::source(state, &target.id, m);
+                                *slot = thumbnails::source(state, target, m);
                             }
                         }
                         AssetKind::Sounds => {
@@ -627,7 +627,7 @@ pub fn show_kind(
                         };
                         (
                             costume_details(costume),
-                            thumbnails::source(state, &target.id, index),
+                            thumbnails::source(state, target, index),
                             None,
                         )
                     }
@@ -839,7 +839,7 @@ pub fn show_kind(
                 real_index, label, ..
             }) => {
                 let source = match kind {
-                    AssetKind::Costumes => thumbnails::source(state, &target.id, *real_index),
+                    AssetKind::Costumes => thumbnails::source(state, target, *real_index),
                     AssetKind::Sounds => Some(sound_icon.clone()),
                 };
                 Some(widgets::DragPreview {

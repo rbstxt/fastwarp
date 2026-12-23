@@ -35,3 +35,17 @@ jobs:
           cache-workspace-crates: false
       - run: cargo test -p rw-blocks --lib a_large_workspace -- --nocapture --test-threads 1
       - run: cargo test -p rw-blocks --lib -- --test-threads 1
+
+  # Native compile of rw-gui + its regression tests that count cache walks / rasterizations.
+  gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: false
+      - run: cargo test -p rw-gui --lib perf_ -- --test-threads 1
