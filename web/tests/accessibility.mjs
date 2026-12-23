@@ -72,12 +72,14 @@ try {
     };
     const section = async (name, run) => { await run(); console.log(`ok - ${name}`); };
 
-    await page.evaluate(() => { window.__rustwarpA11yDebug.live.polite.length = 0; });
-    await open();
-    await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="stage.greenFlag"]'));
-    await page.waitForTimeout(400);
-
     await section('project load is announced through the persistent live region', async () => {
+        // Load through the host (not vm.loadProject directly) so the Rust runtime receives the
+        // normal projectLoaded event, and clear the history first to observe this announcement.
+        await page.evaluate(() => {
+            window.__rustwarpA11yDebug.live.polite.length = 0;
+            document.getElementById('rustwarp-a11y-live-polite').textContent = '';
+            window.rustwarpHost.send(JSON.stringify({type: 'raw', method: 'loadDefaultProject', args_json: '[]'}));
+        });
         await page.waitForFunction(() => window.__rustwarpA11yDebug.live.polite.some(text => /project/i.test(text)));
         await page.waitForFunction(() => /project/i.test(document.getElementById('rustwarp-a11y-live-polite')?.textContent ?? ''));
         const live = await page.evaluate(() => ({
@@ -87,6 +89,10 @@ try {
         assert.equal(live.polite, 'polite');
         assert.equal(live.assertive, 'assertive');
     });
+
+    await open();
+    await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="stage.greenFlag"]'));
+    await page.waitForTimeout(400);
 
     await section('Tab reaches the major editor controls in screen order', async () => {
         await page.evaluate(() => document.activeElement?.blur?.());
