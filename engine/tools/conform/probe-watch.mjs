@@ -5,7 +5,6 @@ import {launch, openProject} from './common.mjs';
 
 const root = new URL('../../corpus/probe/watch_probe/', import.meta.url).pathname;
 const num = v => [4, String(v)];
-const str = v => [10, String(v)];
 const days = b => b.expr('sensing_dayssince2000');
 const elapsed = b => b.expr('operator_multiply', {
     NUM1: b.expr('operator_subtract', {NUM1: days(b), NUM2: b.variableExpr('mark')}),
@@ -13,14 +12,7 @@ const elapsed = b => b.expr('operator_multiply', {
 });
 function build() {
     const b = new ProjectBuilder('watch_probe');
-    for (const v of ['tick', 'mark', 'done', 'spinwork', 'noop', 'atdone']) b.variable(v, 0);
-    const spinWork = b.procedure('spin_work', [], [
-        // heavy-ish body without any loop: read days repeatedly? use a bounded warp loop inside? Keep simple
-        b.stmt('control_repeat', {
-            TIMES: num(2000),
-            SUBSTACK: b.chain([b.changeVar('spinwork', num(1))])
-        })
-    ], {warp: true, x: 40, y: 500});
+    for (const v of ['tick', 'mark', 'done', 'noop', 'atdone']) b.variable(v, 0);
     const hold = b.procedure('hold', [], [
         b.setVar('mark', days(b)),
         b.stmt('control_repeat_until', {
@@ -28,27 +20,35 @@ function build() {
             SUBSTACK: b.chain([b.changeVar('noop', num(1))])
         })
     ], {warp: true, x: 40, y: 350});
-    b.flag([
+    const snap = b.procedure('snap', [], [
+        b.setVar('atdone', b.variableExpr('tick'))
+    ], {warp: true, x: 40, y: 450});
+    const tests = b.procedure('tests', [], [
         b.stmt('control_wait', {DURATION: num(0)}),
         b.setVar('tick', num(0)),
         b.stmt('event_broadcast', {BROADCAST_INPUT: b.broadcast('go')}),
-        b.setVar('mark', days(b)),
         b.callProc(hold, []),
-        b.setVar('atdone', b.variableExpr('tick')),
+        b.callProc(snap, []),
         b.setVar('done', num(1))
-    ], 40, 40);
+    ], {warp: false, x: 40, y: 200});
+    b.flag([b.callProc(tests, [])], 40, 40);
     const [, bid] = b.broadcast('go');
     const hat = b.block('event_whenbroadcastreceived', {topLevel: true, x: 300, y: 40, fields: {BROADCAST_OPTION: ['go', bid]}});
-    const first = b.chain([
-        b.stmt('control_forever', {SUBSTACK: b.chain([b.changeVar('tick', num(1))])})
-    ]);
+    const spark = b.changeVar('tick', num(1));
+    const first = b.chain([b.stmt('control_forever', {SUBSTACK: b.chain([spark])})]);
     b.blocks[hat].next = first;
     b.blocks[first].parent = hat;
     const project = b.json();
+    // move ticker hat to a second sprite (like ctrl_T), variables stay on Stage
     project.targets[0].variables = project.targets[1].variables;
     project.targets[0].lists = project.targets[1].lists;
     project.targets[1].variables = {};
     project.targets[1].lists = {};
+    const moved = {};
+    for (const id of [hat, first, spark]) { moved[id] = project.targets[1].blocks[id]; delete project.targets[1].blocks[id]; }
+    const base = project.targets[1];
+    project.targets.push({...structuredClone(base), name: 'ticker', variables: {}, blocks: moved, layerOrder: 2});
+    base.layerOrder = 1;
     mkdirSync(root, {recursive: true});
     b.write(root);
     writeFileSync(root + 'project.json', JSON.stringify(project));
@@ -61,8 +61,9 @@ try {
     for (let i = 0; i < 10; i++) {
         const r = await page.evaluate(() => ref.step(1, {gpu: false}));
         const state = await page.evaluate(() => ref.state(false));
+        const order = await page.evaluate(() => ref.player.runtime.threads.map(t => (t.target?.name || '?') + ':' + (t.script?.index ?? '?')).join(','));
         const vars = Object.fromEntries(state.find(t => t.name === 'Stage').vars);
-        console.log('frame', i, 'cpu', r.cpu?.[0], 'threads', r.threads, JSON.stringify(vars));
+        console.log('frame', i, 'cpu', r.cpu?.[0], 'threads', order, JSON.stringify(vars));
         if (vars.done === 1) break;
         await new Promise(ok => setTimeout(ok, 20));
     }
