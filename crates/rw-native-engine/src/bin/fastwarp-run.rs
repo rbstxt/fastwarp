@@ -12,6 +12,11 @@ use wasmtime::{Config, Engine, Module, OptLevel};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(i) = args.iter().position(|a| a == "--math") {
+        let v = args.remove(i + 1);
+        args.remove(i);
+        rw_native_engine::jsmath::set_profile(if v == "legacy" { rw_native_engine::jsmath::Profile::Legacy } else { rw_native_engine::jsmath::Profile::Chrome });
+    }
     let mut dist = std::path::PathBuf::from("engine/dist");
     if let Some(i) = args.iter().position(|a| a == "--engine") {
         dist = args.remove(i + 1).into();
@@ -36,10 +41,33 @@ fn main() -> Result<()> {
                 flag_dump(&mut p)?;
             }
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] flag-dump project.json..."),
+        // Writes what bwc.wasm makes for a project: project.wasm (exceptions rewritten for wasmtime are not
+        // applied), image.bin placed at the address in base.txt, and info.json.
+        Some("compile") if args.len() == 3 => {
+            let json = std::fs::read(&args[1])?;
+            let out = std::path::Path::new(&args[2]);
+            std::fs::create_dir_all(out)?;
+            let (ctx, size) = compiler.parse(&json)?;
+            // The base must be what rt_alloc would answer in a fresh runtime; load a project to find it.
+            let options = Options { seed: Some(1), virtual_clock: Some(0.0) };
+            let p = NativeProject::load(&engine, &rt_module, &mut compiler, &json, &options)?;
+            let _ = (ctx, size);
+            let c = compiler_output(&mut compiler, &json, p.image.0)?;
+            std::fs::write(out.join("project.wasm"), &c.wasm)?;
+            std::fs::write(out.join("image.bin"), &c.image)?;
+            std::fs::write(out.join("info.json"), serde_json::to_vec_pretty(&c.info)?)?;
+            std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
+            eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
+        }
+        _ => bail!("usage: fastwarp-run [--engine DIR] flag-dump project.json... | compile project.json OUTDIR"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())
+}
+
+fn compiler_output(compiler: &mut Compiler, json: &[u8], base: u32) -> Result<rw_native_engine::Compiled> {
+    let (ctx, _) = compiler.parse(json)?;
+    compiler.emit(ctx, base)
 }
 
 fn flag_dump(p: &mut NativeProject) -> Result<()> {
