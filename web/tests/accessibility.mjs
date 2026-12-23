@@ -346,26 +346,43 @@ try {
     await section('a mouse-opened prompt keeps egui autofocus so typing and Enter submit without clicking first', async () => {
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="menubar.advanced"]'));
         await clickMirror('menubar.advanced');
+        console.log('  .. clicked Advanced');
         await page.waitForFunction(() => {
             const root = document.getElementById('rustwarp-a11y-mirror');
             return root?.getAttribute('role') === 'dialog' && /advanced settings/i.test(root.getAttribute('aria-label') ?? '');
         });
+        console.log('  .. settings open');
         await clickMirror('settings.help.0');
+        const helpState = await page.evaluate(() => {
+            const help = document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]');
+            const box = help?.getBoundingClientRect().toJSON();
+            return {expanded: help?.getAttribute('aria-expanded'), box};
+        });
+        console.log('  .. clicked help', JSON.stringify(helpState));
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded') === 'true');
+        console.log('  .. help open');
         const linkId = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id^="settings.fpsLink."]')?.dataset.a11yId ?? '');
         assert.ok(linkId, 'the custom framerate link is mirrored');
         await clickMirror(linkId);
+        console.log('  .. clicked fps link');
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
+        console.log('  .. prompt open');
         // The mirror must not pull focus back to a button: egui's autofocused input receives keys.
         const promptFocus = await page.evaluate(() => ({
             mirror: Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')),
             tag: document.activeElement?.tagName ?? '',
+            value: document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')?.value,
         }));
+        console.log('  .. prompt focus', JSON.stringify(promptFocus));
         assert.equal(promptFocus.mirror, false, `mouse-opened prompt keeps DOM focus off the mirror (${promptFocus.tag})`);
+        // The prompt selects its initial value on the frame after autofocus; let it settle.
+        await page.waitForTimeout(250);
         await page.keyboard.type('45');
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')?.value === '45');
+        console.log('  .. typed 45');
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
+        console.log('  .. prompt closed');
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked') === 'true');
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
@@ -391,6 +408,7 @@ try {
             tag: document.activeElement?.tagName ?? '',
         }));
         assert.equal(promptFocus.mirror, false, `keyboard-opened prompt keeps DOM focus off the mirror (${promptFocus.tag})`);
+        await page.waitForTimeout(250);
         await page.keyboard.type('50');
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')?.value === '50');
         await page.keyboard.press('Enter');
