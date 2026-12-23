@@ -163,6 +163,18 @@ pub fn take_frame() -> Frame {
                 egui::pos2(round2(item.rect.max.x), round2(item.rect.max.y)),
             );
         }
+        // The host keys items by id; a repeated id would look changed on every frame. The last
+        // one drawn is on top, so keep that.
+        let mut seen = std::collections::HashSet::with_capacity(items.len());
+        let mut unique: Vec<bool> = items
+            .iter()
+            .rev()
+            .map(|item| seen.insert(item.id.as_str()))
+            .collect();
+        drop(seen);
+        if unique.contains(&false) {
+            items.retain(|_| unique.pop().unwrap_or(true));
+        }
         items.sort_by(|a, b| {
             order_key(a)
                 .partial_cmp(&order_key(b))
@@ -376,6 +388,21 @@ mod tests {
         assert!(frame.items[0].inert);
         assert!(frame.items[1].inert);
         assert!(!frame.items[2].inert);
+        set_enabled(false);
+    }
+
+    #[test]
+    fn repeated_ids_keep_only_the_last_item() {
+        let ctx = ctx();
+        set_enabled(true);
+        begin_frame();
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
+        button(&ctx, "same", "First", rect);
+        button(&ctx, "other", "Other", rect.translate(egui::vec2(50.0, 0.0)));
+        button(&ctx, "same", "Last", rect);
+        let frame = take_frame();
+        let names: Vec<&str> = frame.items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["Last", "Other"]);
         set_enabled(false);
     }
 }

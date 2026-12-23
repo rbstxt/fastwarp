@@ -233,8 +233,8 @@ try {
         await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]')?.inert);
     });
 
-    await section('the focus ring is visible for keyboard focus', async () => {
-        await page.evaluate(() => document.activeElement?.blur?.());
+    await section('Tab leaves the canvas, with a visible focus ring', async () => {
+        await page.evaluate(() => document.getElementById('rustwarp-canvas').focus());
         let outline = null;
         for (let i = 0; i < 6 && !outline; i++) {
             await page.keyboard.press('Tab');

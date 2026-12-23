@@ -102,10 +102,8 @@ function createNode(item) {
         el.spellcheck = false;
         el.autocomplete = 'off';
         // Real text entry stays in the egui canvas; the mirror only reads the value aloud.
+        // Enter moves focus into the canvas field (see `bindActivation`).
         el.addEventListener('beforeinput', event => event.preventDefault());
-        el.addEventListener('keydown', event => {
-            if (event.key === 'Enter') event.preventDefault();
-        });
     } else if (key.startsWith('heading')) {
         el = document.createElement(`h${key.slice('heading'.length)}`);
     } else {
@@ -243,6 +241,15 @@ export function installA11yMirror(options = {}) {
         }
     }
 
+    // egui swallows Tab while the canvas itself has focus (after any click on it), which would trap
+    // keyboard users there. Let the browser move focus instead. Text fields focus eframe's text
+    // agent, not the canvas, so Tab between block inputs still reaches egui.
+    const releaseTab = event => {
+        if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (canvas && document.activeElement === canvas) event.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', releaseTab, {capture: true});
+
     const nodes = new Map();
     const queue = [];
     let scheduled = false;
@@ -321,7 +328,7 @@ export function installA11yMirror(options = {}) {
         });
         el.addEventListener('keydown', event => {
             if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
-            if (entry.item.role === 'textbox') return;
+            if (entry.item.role === 'textbox' && event.key !== 'Enter') return;
             event.preventDefault();
             event.stopPropagation();
             if (!event.repeat) activate(id);
@@ -473,6 +480,7 @@ export function installA11yMirror(options = {}) {
         nodes.clear();
         queue.length = 0;
         root.remove();
+        window.removeEventListener('keydown', releaseTab, {capture: true});
         canvasObserver?.disconnect();
         bodyObserver?.disconnect();
         document.getElementById(LIVE_ID)?.remove();
