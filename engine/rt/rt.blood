@@ -2151,8 +2151,15 @@ priv fn rng_next() -> f64 needs { std.Unsafe, Heap } {
     (z >> 11u64).to_f64() / 9007199254740992.0
 }
 
-// TurboWarp compiled-list index semantics: exact string commands, then Number,
-// truthiness fallback to zero, and finally signed 32-bit truncation.
+// A list index as a whole number, 0 for whatever cannot be one. Cast.toListIndex does not wrap to 32 bits as
+// TurboWarp's compiled code does: item 4294967297 is out of range, not item 1.
+@overflow(wrap)
+priv fn whole_index(x: f64) -> i64 {
+    if x >= 1.0 && x < 4294967296.0 { return std.f64.trunc(x).to_i64() }
+    0
+}
+
+// Cast.toListIndex: exact string commands, then Number, truthiness fallback to zero, and the whole part.
 @overflow(wrap)
 priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
     if is_str(idx) {
@@ -2167,7 +2174,7 @@ priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
     }
     let n0: f64 = value_num_nan(idx)
     let n: f64 = if n0 == 0.0 || n0 != n0 { 0.0 } else { n0 }
-    let ii: i64 = js_int32_number(n)
+    let ii: i64 = whole_index(n)
     if ii < 1 || ii > length.to_i64() { -1 } else { ii - 1 }
 }
 
@@ -2185,12 +2192,11 @@ pub fn rt_list_get(l: u32, idx: u64) -> u64 {
     provide { std.Unsafe, Heap } {
         if l == 0u32 { return empty_value() }
         let a: u64 = l.to_u64()
-        // Numeric fast path from jsexecute.js: positive numbers index directly
-        // after int32 truncation; undefined past the end is the empty string.
+        // Positive numbers index directly; past the end is the empty string.
         if is_num(idx) {
             let x: f64 = std.f64.from_bits(idx)
             if x >= 1.0 {
-                let ii: i64 = js_int32_number(x) - 1
+                let ii: i64 = whole_index(x) - 1
                 if ii >= 0 && ii < list_len(a).to_i64() { return rd64(list_data(a) + ii.to_u64() * 8u64) }
                 return empty_value()
             }

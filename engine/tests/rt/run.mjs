@@ -189,7 +189,7 @@ function oracleListContents(list) {
 }
 function oracleListIndex(index, length) {
   if (index === 'last') return length - 1;
-  index = (+index || 0) | 0;
+  index = Math.floor(+index || 0); // Cast.toListIndex: not wrapped to 32 bits
   return index < 1 || index > length ? -1 : index - 1;
 }
 function oracleMod(n, modulus) {
@@ -569,7 +569,7 @@ section('lists', () => {
   const rt = sharedRT;
   const l = newList(rt);
   const model = [];
-  const idxPool = [-2147483649, -2, -1, 0, 0.5, 1, 1.5, 2, 3, 10, 4294967297, NaN, Infinity, '0', '1', '2', 'last', 'all', 'zzz', '', true, false];
+  const idxPool = [-2147483649, -4294967295, -2, -1, 0, 0.5, 1, 1.5, 2, 3, 10, 2147483649, 4294967297, 8589934594.5, 1e300, NaN, Infinity, '4294967297', '-4294967295', '0', '1', '2', 'last', 'all', 'zzz', '', true, false];
   for (let step = 0; step < 5000; step++) {
     const op = ri(8);
     const idx = choice(idxPool);
@@ -594,7 +594,7 @@ section('lists', () => {
       }
     } else if (op === 4) {
       const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
-      const ii = typeof idx === 'number' && idx >= 1 ? model[(idx | 0) - 1] : (oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)]);
+      const ii = model[oracleListIndex(idx, model.length)];
       const want = ii === undefined ? '' : ii;
       check(Object.is(got, want) || got === want, 'list get', `${step} idx ${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
     } else if (op === 5) {
