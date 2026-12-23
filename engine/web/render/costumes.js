@@ -197,11 +197,16 @@ export class CostumeStore {
 
     // `region` is the part of the whole picture that `source` holds: left, top, and the whole size.
     _store (costume, level, source, width, height, region = [0, 0, width, height]) {
+        const st = globalThis.__storeStat || (globalThis.__storeStat = {insert: 0, upload: 0, stores: 0});
+        st.stores++;
+        let tp = performance.now();
         const entry = this.atlas.insert(source, width, height);
+        st.insert += performance.now() - tp; tp = performance.now();
         let holder = entry && entry.page;
         if (!holder) {
             const texture = createTexture(this.gl, 1, 1);
             uploadTexture(this.gl, texture, source);
+            st.upload += performance.now() - tp;
             holder = {texture, bytes: width * height * 4, lastUse: 0, variants: []};
         }
         if (!this.holders.has(holder)) {

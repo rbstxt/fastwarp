@@ -7,6 +7,9 @@ const MARGIN = 2; // pixels of that size: rounding and smoothing at the edges
 const MOST = 12; // rectangles per costume; past this the plain box is cheaper
 
 let canvas = null;
+// TEMP instrumentation
+const cs = () => globalThis.__coverStat || (globalThis.__coverStat = {calls: 0, prove: 0, paint: 0, read: 0, scan: 0, color: 0, opaque: 0, merge: 0, ppaint: 0, pread: 0, pscan: 0, holes: 0});
+const tt = () => performance.now();
 
 const NOTHING = [];
 // The outermost pixels of a drawing with a fractional size are half transparent.
@@ -72,13 +75,17 @@ export const findCover = costume => {
     // Shrinking a bitmap could lose single dots, so bitmaps are read at full size.
     const w = Math.max(1, type === 'bitmap' ? costume.pixelWidth : Math.floor(width * scale));
     const h = Math.max(1, type === 'bitmap' ? costume.pixelHeight : Math.floor(height * scale));
+    const st = cs(); st.calls++;
     canvas ||= document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const context = canvas.getContext('2d', {willReadFrequently: true});
     if (type !== 'bitmap') context.setTransform(scale, 0, 0, scale, 0, 0);
+    let tp = tt();
     context.drawImage(source, 0, 0);
+    st.paint += tt() - tp; tp = tt();
     const data = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
+    st.read += tt() - tp; tp = tt();
 
     const filled = new Uint8Array(CELLS * CELLS);
     let left = w, right = -1, top = h, bottom = -1, strongest = 0;
@@ -106,13 +113,16 @@ export const findCover = costume => {
             bottom = y;
         }
     }
+    st.scan += tt() - tp; tp = tt();
     const color = onlyColor(data, strongest);
+    st.color += tt() - tp; tp = tt();
     // Cells that hide everything below them, smoothing at the edges included.
     const opaque = new Uint8Array(CELLS * CELLS);
     if (strongest >>> 24 === 255 && w >= CELLS && h >= CELLS) {
         opaque.fill(1);
         clearHoles(opaque, data, w, h);
     }
+    st.opaque += tt() - tp; tp = tt();
     if (right < 0) return {box: [], cells: [], filled, color: null, opaque: null, solid: NOTHING};
     const kept = filled.slice();
     const box = [
@@ -125,6 +135,7 @@ export const findCover = costume => {
     const cover = {box, cells: worth ? cells : box, filled: kept, color, opaque, solid: NOTHING, wanted: 0};
     if (type === 'bitmap') cover.solid = solidRects(opaque);
     else cover.unproven = opaque.includes(1);
+    st.merge += tt() - tp;
     return cover;
 };
 
@@ -138,12 +149,18 @@ export const proveSolid = costume => {
     const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
     canvas.width = w;
     canvas.height = h;
+    const st = cs(); st.prove++;
     const context = canvas.getContext('2d', {willReadFrequently: true});
+    let tp = tt();
     context.setTransform(scale, 0, 0, scale, 0.5, 0.5);
     context.drawImage(source, 0, 0);
-    clearHoles(cover.opaque, new Uint32Array(context.getImageData(0, 0, w, h).data.buffer), w, h);
+    st.ppaint += tt() - tp; tp = tt();
+    const px = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
+    st.pread += tt() - tp; tp = tt();
+    clearHoles(cover.opaque, px, w, h);
     cover.solid = solidRects(cover.opaque);
     cover.unproven = false;
+    st.pscan += tt() - tp;
 };
 
 /**
