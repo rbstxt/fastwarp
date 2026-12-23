@@ -12,7 +12,6 @@ for (const id of ids) {
     const r = new Uint32Array(e.memory.buffer, c, 14), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
     const w = b(0), info = JSON.parse(new TextDecoder().decode(b(4)));
     fs.mkdirSync(root + 'out/wasm', { recursive: true }); fs.writeFileSync(`${root}out/wasm/${id}.wasm`, w);
-    console.log(info.procedures.map((name, i) => (110 + info.scripts.length + i) + ' ' + name).join('\n'));
     let ok = 'ok'; try { new WebAssembly.Module(w); } catch (x) { ok = x.message; }
     console.log(id, `parse ${(t1 - t0).toFixed(0)}ms emit ${(t2 - t1).toFixed(1)}ms wasm ${(w.length / 1024).toFixed(0)}KB image ${(r[3] / 1e6).toFixed(1)}MB scripts ${info.scripts.length} unsup [${info.unsupported}] ${ok}`);
   } catch (x) { console.log(id, 'FAIL', x.message, new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.__blood_last_trap_ptr?.() >>> 0 || 0, 200)).split('\0')[0]); }

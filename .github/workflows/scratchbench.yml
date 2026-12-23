@@ -26,10 +26,10 @@ jobs:
           dir="$GITHUB_WORKSPACE/engine/corpus/scratchbench"; mkdir -p "$dir/assets"
           unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
       - working-directory: engine
-        name: Inspect generated code
-        run: |
-          node compiler/try.mjs scratchbench
-          npm exec --yes --package=wabt -- wasm2wat --enable-exceptions out/wasm/scratchbench.wasm > /tmp/project.wat
-          awk '/^  \(func / { if (length(line)) print line; line="" } /^  \(table / {print line; exit} {gsub(/^ +/,""); line=line" "$0}' /tmp/project.wat | grep -E 'func \(;1(3[1-9]|6[1-6]|8[23]);' | cut -c1-24000
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - working-directory: engine
-        run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs && node compiler/test/ranges.mjs --time
+        run: |
+          set -o pipefail
+          lscpu | grep 'Model name'
+          node tools/conform/scratchbench.mjs --reps 3 | tee result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"

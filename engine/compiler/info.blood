@@ -218,13 +218,6 @@ pub fn write_info(mut c: C) {
         c.n(s.frame)
         c.w("}")
     }
-    c.w("],\"procedures\":[")
-    for j in 0..c.ps.len() {
-        if j > 0 { c.w(",") }
-        c.w("\"")
-        c.raw(c.ps[j].code)
-        c.w("\"")
-    }
     // 変数・リストのブロック内のリストの位置(複製用)は lists の addr - vars で分かる
     c.w("],\"edges\":[")
     let first = true
