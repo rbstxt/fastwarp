@@ -974,7 +974,7 @@ fn fast_repeat(mut c: C, s: S, r: Bounds) {
     c.get_(n)
     c.get_(ch)
     if !narrow { c.b(0xAC) }
-    c.b(0x6B)
+    if narrow { c.b(0x6B) } else { c.b(0x7D) }
     c.tee_(stop)
     if narrow { c.i32(0); c.b(0x48) } else { c.i64(0); c.b(0x53) }
     if_(mut c)
