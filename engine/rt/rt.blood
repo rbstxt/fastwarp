@@ -994,10 +994,202 @@ pub fn rt_string(v: u64) -> u64 {
 priv fn lower_unit(c: u16) -> u16 {
     if c >= 65u16 && c <= 90u16 { return c + 32u16 }
     if c < 128u16 { return c }
-    // JavaScript lowers this one to two characters, so it never equals a plain i.
+    // JavaScript lowers this one to two characters (lower_full), so it never equals a plain i.
     if c == 0x130u16 { return c }
     if c >= 0xd800u16 && c <= 0xdfffu16 { return c }
     std.text.lower_char(std.text.Char(c.to_u32())).to_u16()
+}
+
+// The rest of String.prototype.toLowerCase: what is not one unit for one. U+0130 becomes two, a sigma at the
+// end of a word is written differently, and letters beyond U+FFFF are two units each. Text that holds any of
+// these is lowered unit by unit through lower_full; everything else never gets here.
+@overflow(wrap)
+priv fn lower_special(c: u16) -> bool {
+    if c < 0x130u16 { return false }
+    if c == 0x130u16 || c == 0x3a3u16 { return true }
+    // The first units of every plane-1 block that has capital letters.
+    c == 0xd801u16 || c == 0xd803u16 || c == 0xd806u16 || c == 0xd81bu16 || c == 0xd83au16
+}
+
+@overflow(wrap)
+priv fn has_lower_special(d: u64, len: u64) -> bool needs { std.Unsafe, Heap } {
+    let i: u64 = 0u64
+    while i + 4u64 <= len {
+        if (rd64(d + i * 2u64) & 0xff00_ff00_ff00_ff00u64) != 0u64 {
+            for k in 0..4u64 { if lower_special(rd16(d + (i + k) * 2u64)) { return true } }
+        }
+        i += 4u64
+    }
+    while i < len {
+        if lower_special(rd16(d + i * 2u64)) { return true }
+        i += 1u64
+    }
+    false
+}
+
+// How far below its small letter a capital beyond U+FFFF lies. Both have the same first unit.
+@overflow(wrap)
+priv fn pair_shift(hi: u16, lo: u16) -> u16 {
+    if hi == 0xd801u16 {
+        if lo >= 0xdc00u16 && lo <= 0xdc27u16 { return 0x28u16 } // Deseret
+        if lo >= 0xdcb0u16 && lo <= 0xdcd3u16 { return 0x28u16 } // Osage
+        if lo >= 0xdd70u16 && lo <= 0xdd95u16 && lo != 0xdd7bu16 && lo != 0xdd8bu16 && lo != 0xdd93u16 { return 0x27u16 } // Vithkuqi
+    }
+    if hi == 0xd803u16 {
+        if lo >= 0xdc80u16 && lo <= 0xdcb2u16 { return 0x40u16 } // Old Hungarian
+        if lo >= 0xdd50u16 && lo <= 0xdd65u16 { return 0x20u16 } // Garay
+    }
+    if hi == 0xd806u16 && lo >= 0xdca0u16 && lo <= 0xdcbfu16 { return 0x20u16 } // Warang Citi
+    if hi == 0xd81bu16 {
+        if lo >= 0xde40u16 && lo <= 0xde5fu16 { return 0x20u16 } // Medefaidrin
+        if lo >= 0xdea0u16 && lo <= 0xdeb8u16 { return 0x1bu16 } // Beria Erfe
+    }
+    if hi == 0xd83au16 && lo >= 0xdd00u16 && lo <= 0xdd21u16 { return 0x22u16 } // Adlam
+    0u16
+}
+
+// Unicode's Case_Ignorable (the marks and apostrophes a word may hold), without the marks of scripts that have
+// no capitals.
+@overflow(wrap)
+priv fn case_ignorable(c: u16) -> bool {
+    if c < 0x80u16 { return c == 0x27u16 || c == 0x2eu16 || c == 0x3au16 || c == 0x5eu16 || c == 0x60u16 }
+    if c < 0x2b0u16 { return c == 0xa8u16 || c == 0xadu16 || c == 0xafu16 || c == 0xb4u16 || c == 0xb7u16 || c == 0xb8u16 }
+    if c <= 0x36fu16 { return true }
+    if c < 0x590u16 { return c == 0x374u16 || c == 0x375u16 || c == 0x37au16 || c == 0x384u16 || c == 0x385u16 || c == 0x387u16 || (c >= 0x483u16 && c <= 0x489u16) || c == 0x559u16 || c == 0x55fu16 }
+    if c < 0x1d00u16 { return c == 0x10fcu16 || (c >= 0x1ab0u16 && c <= 0x1aceu16) || (c >= 0x1c78u16 && c <= 0x1c7du16) }
+    if c < 0x1f00u16 { return (c >= 0x1d2cu16 && c <= 0x1d6au16) || c == 0x1d78u16 || (c >= 0x1d9bu16 && c <= 0x1dffu16) }
+    if c < 0x2000u16 { return c == 0x1fbdu16 || (c >= 0x1fbfu16 && c <= 0x1fc1u16) || (c >= 0x1fcdu16 && c <= 0x1fcfu16) || (c >= 0x1fddu16 && c <= 0x1fdfu16) || (c >= 0x1fedu16 && c <= 0x1fefu16) || c == 0x1ffdu16 || c == 0x1ffeu16 }
+    if c < 0x2100u16 { return (c >= 0x200bu16 && c <= 0x200fu16) || c == 0x2018u16 || c == 0x2019u16 || c == 0x2024u16 || c == 0x2027u16 || (c >= 0x202au16 && c <= 0x202eu16) || (c >= 0x2060u16 && c <= 0x206fu16 && c != 0x2065u16) || c == 0x2071u16 || c == 0x207fu16 || (c >= 0x2090u16 && c <= 0x209cu16) || (c >= 0x20d0u16 && c <= 0x20f0u16) }
+    if c >= 0xfe00u16 { return c <= 0xfe0fu16 || c == 0xfe13u16 || (c >= 0xfe20u16 && c <= 0xfe2fu16) || c == 0xfe52u16 || c == 0xfe55u16 || c == 0xfeffu16 || c == 0xff07u16 || c == 0xff0eu16 || c == 0xff1au16 || c == 0xff3eu16 || c == 0xff40u16 || c == 0xff70u16 || c == 0xff9eu16 || c == 0xff9fu16 || c == 0xffe3u16 || (c >= 0xfff9u16 && c <= 0xfffbu16) }
+    false
+}
+
+// Unicode's Cased, for units that are not case_ignorable.
+@overflow(wrap)
+priv fn cased(c: u16) -> bool {
+    if c < 0x80u16 { return (c >= 65u16 && c <= 90u16) || (c >= 97u16 && c <= 122u16) }
+    if c < 0x2b0u16 { return c == 0xaau16 || c == 0xb5u16 || c == 0xbau16 || (c >= 0xc0u16 && c != 0xd7u16 && c != 0xf7u16 && c != 0x1bbu16 && !(c >= 0x1c0u16 && c <= 0x1c3u16) && c != 0x294u16 && c != 0x295u16) }
+    if c < 0x370u16 { return false }
+    if c < 0x590u16 { return c != 0x378u16 && c != 0x379u16 && c != 0x37eu16 && c != 0x38bu16 && c != 0x38du16 && c != 0x3a2u16 && c != 0x3f6u16 && c != 0x482u16 && c != 0x530u16 && !(c >= 0x557u16 && c <= 0x55fu16) && c < 0x589u16 }
+    if c < 0x10a0u16 { return false }
+    if c < 0x1100u16 { return c != 0x10fbu16 }
+    if c < 0x1d00u16 { return (c >= 0x13a0u16 && c <= 0x13fdu16) || (c >= 0x1c80u16 && c <= 0x1cbfu16) }
+    if c < 0x2000u16 { return !(c >= 0x1dc0u16 && c <= 0x1dffu16) }
+    if c < 0x2c00u16 { return c == 0x2102u16 || c == 0x2107u16 || (c >= 0x210au16 && c <= 0x2113u16) || c == 0x2115u16 || (c >= 0x2119u16 && c <= 0x211du16) || c == 0x2124u16 || c == 0x2126u16 || c == 0x2128u16 || (c >= 0x212au16 && c <= 0x2134u16 && c != 0x212eu16) || c == 0x2139u16 || (c >= 0x213cu16 && c <= 0x213fu16) || (c >= 0x2145u16 && c <= 0x2149u16) || c == 0x214eu16 || (c >= 0x2160u16 && c <= 0x2184u16 && c != 0x2180u16 && c != 0x2181u16 && c != 0x2182u16) || (c >= 0x24b6u16 && c <= 0x24e9u16) }
+    if c < 0x2d30u16 { return !(c >= 0x2ce5u16 && c <= 0x2ceau16) && !(c >= 0x2ceeu16 && c <= 0x2cf1u16) && !(c >= 0x2cf4u16 && c <= 0x2cffu16) }
+    if c < 0xa640u16 { return false }
+    if c < 0xa7ffu16 { return c <= 0xa66du16 || (c >= 0xa680u16 && c <= 0xa69bu16) || (c >= 0xa722u16 && c != 0xa788u16 && c != 0xa789u16 && c != 0xa78au16 && c != 0xa78fu16) }
+    if c < 0xab30u16 { return false }
+    if c <= 0xabbfu16 { return c != 0xab5bu16 && c < 0xab69u16 || c >= 0xab70u16 }
+    if c < 0xfb00u16 { return false }
+    c <= 0xfb17u16 || (c >= 0xff21u16 && c <= 0xff3au16) || (c >= 0xff41u16 && c <= 0xff5au16)
+}
+
+// Is the character whose last unit is at `last` a cased letter? Beyond U+FFFF, every character of the blocks
+// lower_special names counts, though a few of their signs are not letters.
+@overflow(wrap)
+priv fn cased_end(d: u64, last: u64) -> bool needs { std.Unsafe, Heap } {
+    let c: u16 = rd16(d + last * 2u64)
+    if c >= 0xdc00u16 && c <= 0xdfffu16 { return last > 0u64 && rd16(d + (last - 1u64) * 2u64) > 0x3a3u16 && lower_special(rd16(d + (last - 1u64) * 2u64)) }
+    cased(c)
+}
+
+// Does the sigma at i end a word? A letter stands before it and none after it, whatever marks lie between.
+@overflow(wrap)
+priv fn final_sigma(d: u64, len: u64, i: u64) -> bool needs { std.Unsafe, Heap } {
+    let j: u64 = i
+    while j > 0u64 && case_ignorable(rd16(d + (j - 1u64) * 2u64)) { j -= 1u64 }
+    if j == 0u64 || !cased_end(d, j - 1u64) { return false }
+    j = i + 1u64
+    while j < len && case_ignorable(rd16(d + j * 2u64)) { j += 1u64 }
+    if j == len { return true }
+    let c: u16 = rd16(d + j * 2u64)
+    if c >= 0xd800u16 && c <= 0xdbffu16 { return j + 1u64 == len || rd16(d + (j + 1u64) * 2u64) < 0xdc00u16 || !cased_end(d, j + 1u64) }
+    !cased(c)
+}
+
+// What the unit at i becomes: one unit, or two with the second in the high half.
+@overflow(wrap)
+priv fn lower_full(d: u64, len: u64, i: u64) -> u32 needs { std.Unsafe, Heap } {
+    let c: u16 = rd16(d + i * 2u64)
+    if c == 0x130u16 { return 0x0307_0069u32 }
+    if c == 0x3a3u16 {
+        if final_sigma(d, len, i) { return 0x3c2u32 }
+        return 0x3c3u32
+    }
+    if c >= 0xdc00u16 && c <= 0xdfffu16 && i > 0u64 { return (c + pair_shift(rd16(d + (i - 1u64) * 2u64), c)).to_u32() }
+    lower_unit(c).to_u32()
+}
+
+// lower_compare_units from unit `from` on, where the texts are the same up to there and hold no U+0130 before it.
+@overflow(wrap)
+priv fn lower_compare_full(ap: u64, alen: u64, bp: u64, blen: u64, from: u64) -> i32 needs { std.Unsafe, Heap } {
+    let i: u64 = from
+    let j: u64 = from
+    let pa: u32 = 0u32 // the second unit still to come
+    let pb: u32 = 0u32
+    while (pa != 0u32 || i < alen) && (pb != 0u32 || j < blen) {
+        let ca: u32 = pa
+        if ca == 0u32 {
+            ca = lower_full(ap, alen, i)
+            i += 1u64
+        }
+        let cb: u32 = pb
+        if cb == 0u32 {
+            cb = lower_full(bp, blen, j)
+            j += 1u64
+        }
+        pa = ca >> 16u32
+        pb = cb >> 16u32
+        ca = ca & 0xffffu32
+        cb = cb & 0xffffu32
+        if ca < cb { return -1 }
+        if ca > cb { return 1 }
+    }
+    if pb != 0u32 || j < blen { return -1 }
+    if pa != 0u32 || i < alen { return 1 }
+    0
+}
+
+// Does the lower case of a hold the lower case of b?
+@overflow(wrap)
+priv fn contains_full(ap: u64, alen: u64, bp: u64, blen: u64) -> bool needs { std.Unsafe, Heap } {
+    let at: u64 = 0u64
+    let second: bool = false // start at the second unit of what the unit `at` becomes
+    while at < alen {
+        let i: u64 = at
+        let j: u64 = 0u64
+        let pa: u32 = 0u32
+        let pb: u32 = 0u32
+        if second {
+            pa = 0x307u32
+            i += 1u64
+        }
+        let same: bool = true
+        while same && (pb != 0u32 || j < blen) {
+            let cb: u32 = pb
+            if cb == 0u32 {
+                cb = lower_full(bp, blen, j)
+                j += 1u64
+            }
+            pb = cb >> 16u32
+            if pa == 0u32 && i >= alen { same = false } else {
+                let ca: u32 = pa
+                if ca == 0u32 {
+                    ca = lower_full(ap, alen, i)
+                    i += 1u64
+                }
+                pa = ca >> 16u32
+                if (ca & 0xffffu32) != (cb & 0xffffu32) { same = false }
+            }
+        }
+        if same { return true }
+        if !second && rd16(ap + at * 2u64) == 0x130u16 { second = true } else {
+            second = false
+            at += 1u64
+        }
+    }
+    false
 }
 
 @overflow(wrap)
@@ -1022,10 +1214,15 @@ priv fn lower_compare_units(ap: u64, alen: u64, bp: u64, blen: u64) -> i32 needs
     let n: u64 = if alen < blen { alen } else { blen }
     let i: u64 = 0u64
     while i < n {
-        let ca: u16 = lower_unit(rd16(ap + i * 2u64))
-        let cb: u16 = lower_unit(rd16(bp + i * 2u64))
-        if ca < cb { return -1 }
-        if ca > cb { return 1 }
+        let ra: u16 = rd16(ap + i * 2u64)
+        let rb: u16 = rd16(bp + i * 2u64)
+        if ra != rb || ra >= 0x130u16 {
+            if lower_special(ra) || lower_special(rb) { return lower_compare_full(ap, alen, bp, blen, i) }
+            let ca: u16 = lower_unit(ra)
+            let cb: u16 = lower_unit(rb)
+            if ca < cb { return -1 }
+            if ca > cb { return 1 }
+        }
         i += 1u64
     }
     if alen < blen { -1 } else if alen > blen { 1 } else { 0 }
@@ -1193,9 +1390,9 @@ priv fn eq_inner(a: u64, b: u64) -> u32 needs { std.Unsafe, Heap } {
                 if c == d && utf16_equal_exact(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) { return 1u32 }
                 if len == 1u32 && c != 9u16 && d != 9u16 { return (if lower_unit(c) == lower_unit(d) { 1u32 } else { 0u32 }) }
             }
-            // If either text cannot be a number at all, only the folded text matters.
+            // If either text cannot be a number at all, only the folded text matters. Texts of different lengths
+            // can be equal (U+0130 lowers to two units); others part at the first unit that differs.
             if non_numeric_start(c) || non_numeric_start(d) {
-                if len != qlen { return 0u32 }
                 return (if lower_compare_units(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) == 0 { 1u32 } else { 0u32 })
             }
         }
@@ -1431,6 +1628,9 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
         let alen: u64 = rd32(ap).to_u64()
         let blen: u64 = rd32(bp).to_u64()
         if blen == 0u64 { return 1u32 }
+        if has_lower_special(str_data(ap), alen) || has_lower_special(str_data(bp), blen) {
+            return (if contains_full(str_data(ap), alen, str_data(bp), blen) { 1u32 } else { 0u32 })
+        }
         if blen > alen { return 0u32 }
         let i: u64 = 0u64
         if blen == 1u64 {

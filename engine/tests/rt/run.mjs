@@ -475,6 +475,23 @@ section('texts in base 2, 8 and 16', () => {
   }
 });
 
+section('lower case that is not one unit for one', () => {
+  const rt = sharedRT;
+  let state = 1234567;
+  const next = n => { state = state * 16807 % 2147483647; return state % n; };
+  const parts = ['\u0130', 'i\u0307', '\u0307', 'i', '\u03a3', '\u03a3', '\u03c3', '\u03c2', 'A', 'b', '\u0391', '\u03ac', '\u0416', '1', ' ', "'", '.', '-', '\u0301', '\u2019',
+    '\u{10400}', '\u{10428}', '\ud801', '\udc00', '\u{104b0}', '\u{10570}', '\u{10c80}', '\u{118a0}', '\u{16e40}', '\u{1e900}', '\ud83d\ude00'];
+  const text = () => { let s = ''; for (let k = next(7); k > 0; k--) s += parts[next(parts.length)]; return s; };
+  for (let i = 0; i < 20000; i++) {
+    const a = text(), b = [text, () => a.toLowerCase(), () => a.toLowerCase().slice(1), () => a.slice(0, 2), () => a.toUpperCase()][next(5)]();
+    const ea = rt.enc(a), eb = rt.enc(b), of = `${JSON.stringify(a)} / ${JSON.stringify(b)}`;
+    check(rt.e.rt_eq(ea, eb) === (oracleEq(a, b) ? 1 : 0), 'rt_eq lower case', of);
+    check(rt.e.rt_lt(ea, eb) === (oracleLt(a, b) ? 1 : 0), 'rt_lt lower case', of);
+    check(rt.e.rt_gt(ea, eb) === (oracleGt(a, b) ? 1 : 0), 'rt_gt lower case', of);
+    check(rt.e.rt_contains(ea, eb) === (a.toLowerCase().includes(b.toLowerCase()) ? 1 : 0), 'contains lower case', of);
+  }
+});
+
 section('text operators', () => {
   const rt = sharedRT;
   for (let i = 0; i < 8000; i++) {
