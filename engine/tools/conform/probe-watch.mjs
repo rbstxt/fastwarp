@@ -70,7 +70,7 @@ try {
     console.log('errors', errors);
     // Parity trace: log thread order and ctrl_tick near the watchdog checks.
     const p2 = await browser.newPage({viewport: {width: 480, height: 360}});
-    await p2.goto(`http://127.0.0.1:${server.address().port}/bw`);
+    await p2.goto(`http://127.0.0.1:${server.address().port}/web/index.html?headless`);
     await p2.evaluate(() => ref.load('parity', {virtual: false}));
     await p2.evaluate(() => ref.flag());
     const ring = [];
