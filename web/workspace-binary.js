@@ -232,64 +232,20 @@ export function encodeWorkspaceBinary(vm) {
     }
     const roots = Array.from(rootIds);
     const walk = traverseBlockGraph(blocksMap, roots);
+    const inWalk = new Set(walk.order);
 
-    const orderedBlocks = new Array(walk.order.length);
-    const assigned = new Map();
+    // Comments attached to blocks, in walk order. Standalone comments are collected below.
+    const blockCommentIds = [];
     for (let i = 0; i < walk.order.length; i++) {
         const origId = walk.order[i];
         const block = blocksMap[origId];
-        assigned.set(origId, origId);
         if (block.comment && Object.prototype.hasOwnProperty.call(targetComments, block.comment)) {
-            comments.push({comment: targetComments[block.comment], blockId: origId});
-        }
-        const bx = Number(block.x);
-        const by = Number(block.y);
-        orderedBlocks[i] = {
-            id: origId,
-            opcode: block.opcode || '',
-            x: block.topLevel && Number.isFinite(bx) ? bx : 0,
-            y: block.topLevel && Number.isFinite(by) ? by : 0,
-            shadow: Boolean(block.shadow),
-            fields: block.fields,
-            inputs: [],
-            next: null,
-            mutation: block.mutation || null,
-        };
-    }
-
-    for (let i = 0; i < walk.order.length; i++) {
-        const origId = walk.order[i];
-        const block = blocksMap[origId];
-        const entry = orderedBlocks[i];
-        if (block.inputs) {
-            for (const key in block.inputs) {
-                if (!Object.prototype.hasOwnProperty.call(block.inputs, key)) continue;
-                const inp = block.inputs[key];
-                if (!inp || (!inp.block && !inp.shadow)) continue;
-                let activeId = null;
-                let shadowId = null;
-                if (inp.block && assigned.has(inp.block)) {
-                    const child = blocksMap[inp.block];
-                    const childAssigned = assigned.get(inp.block);
-                    if (child.shadow) shadowId = childAssigned;
-                    else activeId = childAssigned;
-                }
-                if (inp.shadow && inp.shadow !== inp.block && assigned.has(inp.shadow)) {
-                    const shBlock = blocksMap[inp.shadow];
-                    const shAssigned = assigned.get(inp.shadow);
-                    if (shBlock.shadow) shadowId = shAssigned;
-                    else if (!activeId) activeId = shAssigned;
-                }
-                entry.inputs.push({name: inp.name || key, active: activeId, shadow: shadowId});
-            }
-        }
-        if (block.next && assigned.has(block.next)) {
-            entry.next = assigned.get(block.next);
+            blockCommentIds.push(origId);
         }
     }
 
     // Write body first so the string table is completely populated before writing the header.
-    const body = new BinWriter(Math.max(2048, orderedBlocks.length * 48));
+    const body = new BinWriter(Math.max(2048, walk.order.length * 48));
 
     // Variables
     body.u32(variables.length);
@@ -302,11 +258,24 @@ export function encodeWorkspaceBinary(vm) {
     }
 
     // Comments
-    body.u32(comments.length);
-    for (let i = 0; i < comments.length; i++) {
-        const {comment: c, blockId} = comments[i];
-        body.u32(intern(c.id || `comment-${i}`));
-        body.u32(blockId == null ? NONE_U32 : intern(blockId));
+    body.u32(comments.length + blockCommentIds.length);
+    let commentIndex = 0;
+    for (let i = 0; i < comments.length; i++, commentIndex++) {
+        const c = comments[i].comment;
+        body.u32(intern(c.id || `comment-${commentIndex}`));
+        body.u32(NONE_U32);
+        body.u32(intern(c.text || ''));
+        body.f32(c.x ?? 0);
+        body.f32(c.y ?? 0);
+        body.f32(c.width ?? 160);
+        body.f32(c.height ?? 80);
+        body.u8(c.minimized ? 1 : 0);
+    }
+    for (let i = 0; i < blockCommentIds.length; i++, commentIndex++) {
+        const blockId = blockCommentIds[i];
+        const c = targetComments[blocksMap[blockId].comment];
+        body.u32(intern(c.id || `comment-${commentIndex}`));
+        body.u32(intern(blockId));
         body.u32(intern(c.text || ''));
         body.f32(c.x ?? 0);
         body.f32(c.y ?? 0);
@@ -321,49 +290,83 @@ export function encodeWorkspaceBinary(vm) {
         body.u32(intern(roots[i]));
     }
 
-    // Blocks
-    body.u32(orderedBlocks.length);
-    for (let i = 0; i < orderedBlocks.length; i++) {
-        const b = orderedBlocks[i];
-        body.u32(intern(b.id));
-        body.u32(intern(b.opcode));
-        body.f32(b.x);
-        body.f32(b.y);
-        const flags = (b.shadow ? 1 : 0) | (b.next != null ? 2 : 0) | (b.mutation ? 4 : 0);
-        body.u8(flags);
-        if (b.next != null) body.u32(intern(b.next));
+    // Blocks, already in traversal order. Everything is written directly from the VM's block
+    // records instead of materializing an ordered block/input/field copy first.
+    body.u32(walk.order.length);
+    for (let i = 0; i < walk.order.length; i++) {
+        const origId = walk.order[i];
+        const block = blocksMap[origId];
+        body.u32(intern(origId));
+        body.u32(intern(block.opcode || ''));
+        const bx = Number(block.x);
+        const by = Number(block.y);
+        body.f32(block.topLevel && Number.isFinite(bx) ? bx : 0);
+        body.f32(block.topLevel && Number.isFinite(by) ? by : 0);
+        const nextId = block.next && inWalk.has(block.next) ? block.next : null;
+        const mutation = block.mutation || null;
+        body.u8((block.shadow ? 1 : 0) | (nextId != null ? 2 : 0) | (mutation ? 4 : 0));
+        if (nextId != null) body.u32(intern(nextId));
 
         // Fields
-        const fieldList = [];
-        if (b.fields) {
-            for (const fk in b.fields) {
-                if (!Object.prototype.hasOwnProperty.call(b.fields, fk)) continue;
-                const f = b.fields[fk];
-                if (f) fieldList.push(f);
+        let fieldCount = 0;
+        if (block.fields) {
+            for (const fk in block.fields) {
+                if (Object.prototype.hasOwnProperty.call(block.fields, fk) && block.fields[fk]) {
+                    fieldCount++;
+                }
             }
         }
-        body.u16(fieldList.length);
-        for (let j = 0; j < fieldList.length; j++) {
-            const f = fieldList[j];
-            body.u32(intern(f.name));
-            body.u32(intern(f.value == null ? '' : String(f.value)));
-            body.u32(f.id ? intern(f.id) : NONE_U32);
-            body.u32(typeof f.variableType === 'string' ? intern(f.variableType) : NONE_U32);
+        body.u16(fieldCount);
+        if (fieldCount > 0) {
+            for (const fk in block.fields) {
+                if (!Object.prototype.hasOwnProperty.call(block.fields, fk)) continue;
+                const f = block.fields[fk];
+                if (!f) continue;
+                body.u32(intern(f.name));
+                body.u32(intern(f.value == null ? '' : String(f.value)));
+                body.u32(f.id ? intern(f.id) : NONE_U32);
+                body.u32(typeof f.variableType === 'string' ? intern(f.variableType) : NONE_U32);
+            }
         }
 
         // Inputs
-        body.u16(b.inputs.length);
-        for (let j = 0; j < b.inputs.length; j++) {
-            const inp = b.inputs[j];
-            body.u32(intern(inp.name));
-            body.u32(inp.active != null ? intern(inp.active) : NONE_U32);
-            body.u32(inp.shadow != null ? intern(inp.shadow) : NONE_U32);
-            const isStatement = inp.name.startsWith('SUBSTACK') || inp.name === 'custom_block';
-            body.u8(isStatement ? 1 : 0);
+        let inputCount = 0;
+        if (block.inputs) {
+            for (const key in block.inputs) {
+                if (!Object.prototype.hasOwnProperty.call(block.inputs, key)) continue;
+                const inp = block.inputs[key];
+                if (inp && (inp.block || inp.shadow)) inputCount++;
+            }
+        }
+        body.u16(inputCount);
+        if (inputCount > 0) {
+            for (const key in block.inputs) {
+                if (!Object.prototype.hasOwnProperty.call(block.inputs, key)) continue;
+                const inp = block.inputs[key];
+                if (!inp || (!inp.block && !inp.shadow)) continue;
+                let activeId = null;
+                let shadowId = null;
+                if (inp.block && inWalk.has(inp.block)) {
+                    const child = blocksMap[inp.block];
+                    if (child.shadow) shadowId = inp.block;
+                    else activeId = inp.block;
+                }
+                if (inp.shadow && inp.shadow !== inp.block && inWalk.has(inp.shadow)) {
+                    const shBlock = blocksMap[inp.shadow];
+                    if (shBlock.shadow) shadowId = inp.shadow;
+                    else if (!activeId) activeId = inp.shadow;
+                }
+                const name = inp.name || key;
+                body.u32(intern(name));
+                body.u32(activeId != null ? intern(activeId) : NONE_U32);
+                body.u32(shadowId != null ? intern(shadowId) : NONE_U32);
+                const isStatement = name.startsWith('SUBSTACK') || name === 'custom_block';
+                body.u8(isStatement ? 1 : 0);
+            }
         }
 
-        if (b.mutation) {
-            encodeMutation(body, intern, b.mutation);
+        if (mutation) {
+            encodeMutation(body, intern, mutation);
         }
     }
 

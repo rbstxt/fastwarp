@@ -10,7 +10,7 @@ import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {createStageRecorder} from './stage-recording.js';
 import {download} from './download.js';
-import {connectEvents} from './events.js';
+import {blockEventInvalidationScope, connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
@@ -334,6 +334,7 @@ export function createHost(editorCanvas) {
             const w = vm.runtime.stageWidth || 480;
             const h = vm.runtime.stageHeight || 360;
             const hq = Boolean(renderer.useHighQualityRender);
+            renderer._rwDetachVm?.();
             const oldOverlay = renderer.overlayContainer;
             const nextRenderer = new Renderer(canvas, -w / 2, w / 2, -h / 2, h / 2);
             installFastSvgSkin(nextRenderer);
@@ -457,6 +458,10 @@ export function createHost(editorCanvas) {
     const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
     const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
     const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {inEditor: () => inEditor});
+    // Set while a BlockEvent is being applied to the VM. Its synchronous PROJECT_CHANGED must
+    // not discard cached workspace frames of unrelated sprites; dispatchBlock already dropped
+    // exactly the caches the event can change.
+    let inBlockDispatch = false;
     // The editor is the only mode that materializes a block workspace; the player / fullscreen /
     // embed modes skip it, exactly like TurboWarp's player (web/project-guard.js).
     const workspaceMode = {
@@ -464,6 +469,8 @@ export function createHost(editorCanvas) {
         canEmit: canEmitVm,
         canPrompt: loads.canPrompt,
         vmGeneration: loads.vmGeneration,
+        isBlockDispatch: () => inBlockDispatch,
+        isLoading: () => loads.vmLoad() !== null,
         onWorkspaceRejected: message => emitVm('projectLoadError', {kind: 'invalid', message}),
     };
     const {
@@ -926,6 +933,7 @@ export function createHost(editorCanvas) {
         }
         emit('projectLoaded');
         // Re-send definitions after the Rust project reset, and send the workspace last.
+        invalidateBlocksJson();
         updateToolbox();
         if (inEditor) {
             for (const frame of load.binary) emitBinary(frame);
@@ -1017,24 +1025,31 @@ export function createHost(editorCanvas) {
     }
 
     function dispatchBlock(event, listener = event.listener ?? 'workspace') {
-        invalidateWorkspaceCache();
-        const data = decodeBlockEvent(event);
-        switch (listener) {
-        case 'workspace':
-            vm.blockListener(data);
-            break;
-        case 'flyout':
-            vm.flyoutBlockListener(data);
-            vm.monitorBlockListener(data);
-            break;
-        case 'variable':
-            vm.variableListener(data);
-            break;
-        case 'monitor':
-            vm.monitorBlockListener(data);
-            break;
-        default:
-            throw new Error(`Unknown Blockly listener: ${listener}`);
+        const scope = blockEventInvalidationScope(event, listener);
+        if (scope === 'editing' && vm.editingTarget) invalidateWorkspaceCache(vm.editingTarget.id);
+        else invalidateWorkspaceCache();
+        inBlockDispatch = true;
+        try {
+            const data = decodeBlockEvent(event);
+            switch (listener) {
+            case 'workspace':
+                vm.blockListener(data);
+                break;
+            case 'flyout':
+                vm.flyoutBlockListener(data);
+                vm.monitorBlockListener(data);
+                break;
+            case 'variable':
+                vm.variableListener(data);
+                break;
+            case 'monitor':
+                vm.monitorBlockListener(data);
+                break;
+            default:
+                throw new Error(`Unknown Blockly listener: ${listener}`);
+            }
+        } finally {
+            inBlockDispatch = false;
         }
     }
 
