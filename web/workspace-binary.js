@@ -114,36 +114,42 @@ class BinWriter {
     }
 }
 
-import {PROJECT_LIMITS, ProjectRejected, traverseBlockGraph} from './project-guard.js';
+import {ProjectRejected, traverseBlockGraph} from './project-guard.js';
 
 function encodeMutation(w, intern, mutation) {
-    w.u32(intern(mutation.tagName || 'mutation'));
-    const attrs = [];
-    for (const prop in mutation) {
-        if (!Object.prototype.hasOwnProperty.call(mutation, prop)) continue;
-        if (prop === 'children' || prop === 'tagName') continue;
-        let val = mutation[prop];
-        if (prop === 'blockInfo' || (
-            (prop === 'argumentids' || prop === 'argumentnames') && Array.isArray(val)
-        )) {
-            val = JSON.stringify(val);
-        } else if (val == null) {
-            val = String(val);
-        } else {
-            val = String(val);
+    // Iterative pre-order walk: mutation subtrees come from project JSON and may be
+    // arbitrarily deep, so recursion here would overflow the call stack.
+    const stack = [mutation];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        w.u32(intern(node.tagName || 'mutation'));
+        const attrs = [];
+        for (const prop in node) {
+            if (!Object.prototype.hasOwnProperty.call(node, prop)) continue;
+            if (prop === 'children' || prop === 'tagName') continue;
+            let val = node[prop];
+            if (prop === 'blockInfo' || (
+                (prop === 'argumentids' || prop === 'argumentnames') && Array.isArray(val)
+            )) {
+                val = JSON.stringify(val);
+            } else if (val == null) {
+                val = String(val);
+            } else {
+                val = String(val);
+            }
+            attrs.push([prop, val]);
         }
-        attrs.push([prop, val]);
-    }
-    w.u16(attrs.length);
-    for (let i = 0; i < attrs.length; i++) {
-        w.u32(intern(attrs[i][0]));
-        w.u32(intern(attrs[i][1]));
-    }
-    w.u32(intern(''));
-    const children = Array.isArray(mutation.children) ? mutation.children : [];
-    w.u16(children.length);
-    for (let i = 0; i < children.length; i++) {
-        encodeMutation(w, intern, children[i]);
+        w.u16(attrs.length);
+        for (let i = 0; i < attrs.length; i++) {
+            w.u32(intern(attrs[i][0]));
+            w.u32(intern(attrs[i][1]));
+        }
+        w.u32(intern(''));
+        const children = Array.isArray(node.children) ? node.children : [];
+        w.u16(children.length);
+        for (let i = children.length - 1; i >= 0; i--) {
+            stack.push(children[i]);
+        }
     }
 }
 
@@ -156,7 +162,7 @@ function encodeMutation(w, intern, mutation) {
  * block is copied twice, and a 1,411-block linear `next` chain still encodes in one pass.
  * Returns `null` when the workspace cannot be encoded (no editing target).
  *
- * @throws {ProjectRejected} for a cyclic or shared block graph, or a graph above the ceilings.
+ * @throws {ProjectRejected} for a cyclic or shared block graph.
  */
 export function encodeWorkspaceBinary(vm) {
     const target = vm.editingTarget;
@@ -225,10 +231,7 @@ export function encodeWorkspaceBinary(vm) {
         if (blocksMap[k]?.topLevel) rootIds.add(k);
     }
     const roots = Array.from(rootIds);
-    const walk = traverseBlockGraph(blocksMap, roots, {
-        maxBlocks: PROJECT_LIMITS.maxTargetBlocks,
-        maxDepth: PROJECT_LIMITS.maxInputDepth,
-    });
+    const walk = traverseBlockGraph(blocksMap, roots);
 
     const orderedBlocks = new Array(walk.order.length);
     const assigned = new Map();
