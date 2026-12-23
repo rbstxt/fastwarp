@@ -1186,20 +1186,19 @@ impl Layout {
             let solid_guard = self.solid.borrow();
             let solid = &**solid_guard;
             self.scripts.iter().enumerate().any(|(si, script)| {
-                script.bounds.expand(CULL_MARGIN).intersects(bake_world)
-                    && script.chunks.iter().enumerate().any(|(ci, chunk)| {
-                        if !chunk.ink.intersects(bake_world) {
-                            return false;
-                        }
-                        if initial {
-                            !solid.is_chunk_complete(si, ci)
-                        } else {
-                            chunk.blocks.clone().any(|block| {
-                                script.blocks[block].ink.intersects(world)
-                                    && !solid.is_block_baked(si, block)
-                            })
-                        }
-                    })
+                script.chunks.iter().enumerate().any(|(ci, chunk)| {
+                    if !chunk.ink.intersects(bake_world) {
+                        return false;
+                    }
+                    if initial {
+                        !solid.is_chunk_complete(si, ci)
+                    } else {
+                        chunk.blocks.clone().any(|block| {
+                            script.blocks[block].ink.intersects(world)
+                                && !solid.is_block_baked(si, block)
+                        })
+                    }
+                })
             })
         };
         if !need_prune && !need_visible {
@@ -1229,9 +1228,6 @@ impl Layout {
             }
             if need_visible {
                 for (si, script) in self.scripts.iter().enumerate() {
-                    if !script.bounds.expand(CULL_MARGIN).intersects(bake_world) {
-                        continue;
-                    }
                     for (ci, chunk) in script.chunks.iter().enumerate() {
                         if !chunk.ink.intersects(bake_world) {
                             continue;
@@ -1304,9 +1300,6 @@ impl Layout {
             let solid_guard = self.solid.borrow();
             let solid = &**solid_guard;
             for (si, script) in self.scripts.iter().enumerate() {
-                if !script.bounds.expand(CULL_MARGIN).intersects(target) {
-                    continue;
-                }
                 for (ci, chunk) in script.chunks.iter().enumerate() {
                     if chunk.ink.intersects(target) && !solid.is_chunk_complete(si, ci) {
                         let distance = chunk.bounds.center().distance_sq(center);
@@ -1346,9 +1339,6 @@ impl Layout {
 
     fn has_missing_chunk(&self, solid: &SolidBatch, window: Rect) -> bool {
         self.scripts.iter().enumerate().any(|(si, script)| {
-            if !script.bounds.expand(CULL_MARGIN).intersects(window) {
-                return false;
-            }
             script.chunks.iter().enumerate().any(|(ci, chunk)| {
                 chunk.ink.intersects(window) && !solid.is_chunk_complete(si, ci)
             })
@@ -1360,9 +1350,6 @@ impl Layout {
         solid.ensure_scripts(&self.scripts);
         let mut scratch = TriangulateScratch::default();
         for (si, script) in self.scripts.iter().enumerate() {
-            if !script.bounds.expand(CULL_MARGIN).intersects(window) {
-                continue;
-            }
             for (ci, chunk) in script.chunks.iter().enumerate() {
                 if chunk.ink.intersects(window) {
                     self.bake_chunk(&mut solid, si, ci, &mut scratch, false);
