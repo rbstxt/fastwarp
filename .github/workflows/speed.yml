@@ -1,41 +1,43 @@
-# TEMPORARY single-job speed measurement; revert before PR.
+# TEMPORARY: measure main's engine and this branch's renderer back to back on one machine; revert before PR.
 name: Speed
 on:
   workflow_dispatch:
     inputs:
       ids: { description: "Project IDs separated by spaces", default: "" }
       reps: { description: "Repetitions of each project", default: "3" }
-      source: { description: "branch or main code", default: "branch" }
 permissions: { contents: read, actions: read }
 defaults: { run: { working-directory: engine } }
 
 jobs:
-  measure-ids:
+  measure-both:
     runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - name: Take the newest wasm
-        env: { GH_TOKEN: "${{ github.token }}", SOURCE: "${{ inputs.source }}" }
+      - name: Take main's and this branch's newest wasm
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          echo "source $SOURCE head $(git rev-parse HEAD)"
-          if [ "$SOURCE" = main ]; then
-            git fetch -q --depth 1 origin main
-            git checkout -q FETCH_HEAD -- engine/web engine/tools
-            echo "using main engine/web $(git rev-parse FETCH_HEAD)"
-            BRANCH=main
-          else
-            echo "using branch engine/web at $(git rev-parse HEAD)"
-            BRANCH="$GITHUB_REF_NAME"
-          fi
-          gh run list -w engine.yml -b "$BRANCH" -s success -L 1 --json databaseId,headSha
-          gh run download "$(gh run list -w engine.yml -b "$BRANCH" -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
+          set -e
+          echo "branch $GITHUB_REF_NAME head $(git rev-parse HEAD)"
+          mkdir -p /tmp/measure/branch-dist /tmp/measure/main-dist /tmp/measure/main /tmp/measure/branch
+          cp -R web /tmp/measure/branch/engine-web
+          cp -R tools /tmp/measure/branch/engine-tools
+          echo "branch wasm:"
+          gh run list -w engine.yml -b "$GITHUB_REF_NAME" -s success -L 1 --json databaseId,headSha
+          gh run download "$(gh run list -w engine.yml -b "$GITHUB_REF_NAME" -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D /tmp/measure/branch-dist
+          echo "main wasm:"
+          gh run list -w engine.yml -b main -s success -L 1 --json databaseId,headSha
+          gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D /tmp/measure/main-dist
+          git fetch -q --depth 1 origin main
+          echo "main code $(git rev-parse FETCH_HEAD)"
+          git -C .. archive FETCH_HEAD engine/web engine/tools | tar -x -C /tmp/measure/main
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
-      - name: Measure
+      - name: Measure main then branch
         env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}" }
         run: |
+          set -e
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
           ids=$(node -e '
@@ -44,4 +46,20 @@ jobs:
             console.log(ids.join(" "));')
           [ -n "$ids" ] || exit 0
           node tools/corpus/fetch.mjs $ids
-          node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps "$REPS" $ids
+          run_pass() {
+            label=$1; web=$2; tools=$3; dist=$4
+            echo "===== measuring $label ====="
+            rm -rf web1
+            mv web web1
+            cp -R "$web" web
+            rm -rf tools/conform tools/corpus tools/serve.mjs
+            cp -R "$tools/conform" tools/conform
+            cp -R "$tools/corpus" tools/corpus
+            cp "$tools/serve.mjs" tools/serve.mjs
+            mkdir -p dist
+            cp "$dist/rt.wasm" "$dist/bwc.wasm" dist/
+            node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps "$REPS" $ids
+            echo "===== done $label ====="
+          }
+          run_pass main /tmp/measure/main/engine/web /tmp/measure/main/engine/tools /tmp/measure/main-dist
+          run_pass branch /tmp/measure/branch/engine-web /tmp/measure/branch/engine-tools /tmp/measure/branch-dist
