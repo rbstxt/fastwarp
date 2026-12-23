@@ -408,6 +408,14 @@ impl SettingsPage {
             // settings.css:92-100 (`.search-container` background `$ui-secondary`).
             .background(colors.theme.ui_secondary),
         );
+        rw_theme::a11y::searchbox(
+            ui.ctx(),
+            "addons.search",
+            tip,
+            &self.search,
+            search,
+            response.has_focus() || self.autofocus_ring,
+        );
         if response.changed() {
             platform.clear_search();
         }
@@ -486,6 +494,16 @@ impl SettingsPage {
         let clear = ui
             .interact(button, search_id.with("button"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        rw_theme::a11y::button(
+            ui.ctx(),
+            "addons.searchButton",
+            if self.search.is_empty() {
+                tip
+            } else {
+                self.locale.label("clear")
+            },
+            button,
+        );
         let (icon, size) = if self.search.is_empty() {
             (icon_tinted!("search", colors.icon), 24.0) // icons/search.svg is 24x24
         } else {
@@ -513,6 +531,13 @@ impl SettingsPage {
         let feedback_resp = ui
             .interact(feedback, search_id.with("feedback"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        rw_theme::a11y::link(
+            ui.ctx(),
+            "addons.feedback",
+            title,
+            "https://github.com/rbstxt/fastwarp/issues",
+            feedback,
+        );
         paint_bordered_box(
             ui.painter(),
             feedback,
@@ -548,7 +573,7 @@ impl SettingsPage {
                 vec2(close_w, 32.0),
             );
             if close_rect.left() > feedback.right() + 8.0 {
-                return css_button(
+                let clicked = css_button(
                     ui,
                     close_rect,
                     search_id.with("close"),
@@ -556,6 +581,8 @@ impl SettingsPage {
                     colors,
                 )
                 .clicked();
+                rw_theme::a11y::button(ui.ctx(), "addons.close", &close_label, close_rect);
+                return clicked;
             }
         }
         false
@@ -635,21 +662,30 @@ impl SettingsPage {
         if !ui.is_rect_visible(rect) {
             return false;
         }
+        let label_text = self
+            .locale
+            .label(match category {
+                "new" => "groupNew",
+                "danger" => "groupDanger",
+                _ => "groupOthers",
+            })
+            .replace("{number}", &count.to_string());
+        if rw_theme::a11y::enabled() {
+            rw_theme::a11y::disclosure(
+                ui.ctx(),
+                &format!("addons.group.{category}"),
+                &label_text,
+                rect,
+                open,
+            );
+        }
         let icon = Rect::from_min_size(rect.min + vec2(6.0, 1.0), vec2(GROUP_ICON, GROUP_ICON));
         if response.hovered() {
             ui.painter()
                 .rect_filled(icon, 5, colors.theme.ui_black_transparent);
         }
         paint_expand(ui, icon, colors.icon, open, GROUP_ICON);
-        let key = match category {
-            "new" => "groupNew",
-            "danger" => "groupDanger",
-            _ => "groupOthers",
-        };
-        let label = self
-            .locale
-            .label(key)
-            .replace("{number}", &count.to_string());
+        let label = label_text;
         let x = rect.left() + 38.0;
         let cy = rect.center().y;
         let style = TextStyle::gui(16.0);
@@ -789,6 +825,15 @@ impl SettingsPage {
                 );
                 let reset_response =
                     ui.interact(reset, ui.scope_id().with("reset"), Sense::click());
+                if rw_theme::a11y::enabled() {
+                    let addon_name = self.locale.addon(&addon.id, "name", &addon.name);
+                    rw_theme::a11y::button(
+                        ui.ctx(),
+                        &format!("addons.addon.{}.reset", addon.id),
+                        &format!("{}: {}", self.locale.label("reset"), addon_name),
+                        reset,
+                    );
+                }
                 css_tooltip(ui, &reset_response, self.locale.label("reset"), colors);
                 if reset_response.hovered() {
                     ui.painter()
@@ -835,6 +880,16 @@ impl SettingsPage {
             let toggle = ui
                 .interact(label, ui.scope_id().with("enabled"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if rw_theme::a11y::enabled() {
+                let addon_name = self.locale.addon(&addon.id, "name", &addon.name);
+                rw_theme::a11y::switch(
+                    ui.ctx(),
+                    &format!("addons.addon.{}.toggle", addon.id),
+                    &addon_name,
+                    label,
+                    enabled,
+                );
+            }
             if toggle.clicked() {
                 // `addons/settings/settings.jsx:566-574`: `setAddonEnabled` runs only when
                 // `!value || !manifest.tags.includes('danger') || confirm(enableDangerous)`.
@@ -1088,6 +1143,15 @@ impl SettingsPage {
                     &credit.name,
                 );
                 if let Some(link) = &credit.link {
+                    if rw_theme::a11y::enabled() {
+                        rw_theme::a11y::link(
+                            ui.ctx(),
+                            &format!("addons.addon.{}.credit.{index}", addon.id),
+                            &credit.name,
+                            link,
+                            name_rect,
+                        );
+                    }
                     text::paint_baseline(
                         ui.painter(),
                         pos2(x, baseline),
@@ -1370,6 +1434,14 @@ impl SettingsPage {
                     .scope_id()
                     .with(("preset", addon.id.as_str(), preset.id.as_str()));
                 let response = css_button(ui, button, id, &label, colors);
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::button(
+                        ui.ctx(),
+                        &format!("addons.preset.{}.{}", addon.id, preset.id),
+                        &label,
+                        button,
+                    );
+                }
                 css_tooltip(ui, &response, &tip, colors);
                 let pressed = response.clicked();
                 if pressed {
@@ -1398,11 +1470,31 @@ impl SettingsPage {
     ) {
         let mut update: Option<Value> = None;
         let key_id = setting.id.as_str();
+        let setting_name = if rw_theme::a11y::enabled() {
+            self.locale
+                .addon(
+                    &addon.id,
+                    &format!("settings-name-{}", setting.id),
+                    &setting.name,
+                )
+                .to_owned()
+        } else {
+            String::new()
+        };
         match setting.kind {
             SettingKind::Boolean => {
                 let mut checked = value.as_bool().unwrap_or(false);
                 let rect = Rect::from_min_size(pos2(x, cy - 10.0), vec2(20.0, 20.0));
                 let id = ui.scope_id().with((key_id, "checkbox"));
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::checkbox(
+                        ui.ctx(),
+                        &format!("addons.setting.{}.{}.toggle", addon.id, key_id),
+                        &setting_name,
+                        rect,
+                        checked,
+                    );
+                }
                 if fancy_checkbox(ui, rect, id, &mut checked, colors) {
                     update = Some(json!(checked));
                 }
@@ -1436,6 +1528,17 @@ impl SettingsPage {
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if rw_theme::a11y::enabled() {
+                        rw_theme::a11y::radio(
+                            ui.ctx(),
+                            &format!("addons.setting.{}.{}.option.{}", addon.id, key_id, display_value(&choice.id)),
+                            &format!("{setting_name}: {label}"),
+                            &format!("addons.setting.{}.{}", addon.id, key_id),
+                            rect,
+                            selected,
+                            false,
+                        );
+                    }
                     let fill = if selected {
                         colors.theme.looks_secondary
                     } else {
@@ -1488,6 +1591,16 @@ impl SettingsPage {
                         Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let was_open = self.open_color_popup == Some(popup_id);
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::disclosure(
+                        ui.ctx(),
+                        &format!("addons.setting.{}.{}.swatch", addon.id, key_id),
+                        &format!("{setting_name}: color"),
+                        swatch,
+                        was_open,
+                    );
+                }
                 ui.painter().rect(
                     swatch,
                     CornerRadius {
@@ -1500,7 +1613,6 @@ impl SettingsPage {
                     Stroke::NONE,
                     StrokeKind::Inside,
                 );
-                let was_open = self.open_color_popup == Some(popup_id);
                 if swatch_response.clicked() {
                     self.open_color_popup = if was_open { None } else { Some(popup_id) };
                     if !was_open {
@@ -1523,7 +1635,12 @@ impl SettingsPage {
                                     // `<input type="color">` opens Chromium's colour chooser,
                                     // not an in-page panel: reproduce its controls in the same
                                     // order and arrangement (see `chrome_color_picker`).
-                                    if chrome_color_picker(ui, &mut color, colors) {
+                                    if chrome_color_picker(
+                                        ui,
+                                        &mut color,
+                                        colors,
+                                        &format!("addons.setting.{}.{}.", addon.id, key_id),
+                                    ) {
                                         let [nr, ng, nb, _] = color.to_srgba_unmultiplied();
                                         let hex = format!("#{nr:02x}{ng:02x}{nb:02x}");
                                         self.drafts.insert(hex_id, hex.clone());
@@ -1550,6 +1667,16 @@ impl SettingsPage {
                                                 .font(FontId::monospace(13.0))
                                                 .text_color(colors.text),
                                         );
+                                        if rw_theme::a11y::enabled() {
+                                            rw_theme::a11y::textbox(
+                                                ui.ctx(),
+                                                &format!("addons.setting.{}.{}.hex", addon.id, key_id),
+                                                "Hex",
+                                                draft.as_str(),
+                                                hex_response.rect,
+                                                hex_response.has_focus(),
+                                            );
+                                        }
                                         let commit = hex_response.lost_focus()
                                             || (hex_response.has_focus()
                                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -1602,6 +1729,7 @@ impl SettingsPage {
                     colors,
                     4,
                     10.0,
+                    &setting_name,
                 ) {
                     self.drafts.remove(&hex_id);
                     update = Some(Value::Null);
@@ -1697,6 +1825,16 @@ impl SettingsPage {
                     )
                     .id(id),
                 );
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::textbox(
+                        ui.ctx(),
+                        &format!("addons.setting.{}.{}.value", addon.id, key_id),
+                        &setting_name,
+                        draft.as_str(),
+                        input,
+                        response.has_focus(),
+                    );
+                }
                 let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if numeric {
                     let spinner = Rect::from_min_size(
@@ -1762,6 +1900,7 @@ impl SettingsPage {
                     colors,
                     20,
                     11.0,
+                    &setting_name,
                 ) {
                     self.drafts.remove(&id);
                     update = Some(Value::Null);
@@ -1782,8 +1921,18 @@ impl SettingsPage {
         colors: &Colors<'_>,
         right_radius: u8,
         icon_inset: f32,
+        a11y_name: &str,
     ) -> bool {
         let response = ui.interact(rect, id, Sense::click());
+        if rw_theme::a11y::enabled() {
+            let name = format!("{}: {}", self.locale.label("reset"), a11y_name);
+            rw_theme::a11y::button(
+                ui.ctx(),
+                &format!("addons.reset.{:x}", id.value()),
+                &name,
+                rect,
+            );
+        }
         css_tooltip(ui, &response, self.locale.label("reset"), colors);
         ui.painter().rect(
             rect,
@@ -1841,6 +1990,9 @@ impl SettingsPage {
             let rect = Rect::from_min_size(pos2(x, top), vec2(width, 32.0));
             let id = ui.scope_id().with(("footer", index, label));
             clicked[index] = css_button(ui, rect, id, label, colors).clicked();
+            if rw_theme::a11y::enabled() {
+                rw_theme::a11y::button(ui.ctx(), &format!("addons.footer.{index}"), label, rect);
+            }
             x += width + 10.0;
         }
         ui.advance_cursor_after_rect(Rect::from_min_size(
@@ -1911,6 +2063,7 @@ impl SettingsPage {
             pos2(rect.left(), rect.top()),
             colors.text.gamma_multiply(0.8),
         );
+        rw_theme::a11y::toggle(ui.ctx(), "addons.version", &version, rect, self.debug);
         if response.clicked() {
             self.debug = !self.debug;
         }
@@ -1981,6 +2134,7 @@ impl SettingsPage {
                                 button,
                                 colors,
                             );
+                            rw_theme::a11y::button(ui.ctx(), "addons.reloadNow", button, button_rect);
                             response.clicked() && !modal_open
                         })
                         .inner
@@ -2032,16 +2186,19 @@ impl SettingsPage {
             .shadow(colors.shadow);
         if let Some(error) = &self.error {
             let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
+            let error_title = rw_i18n::t("tw.addons.importErrorTitle", "Import error");
             let outcome = egui::Modal::new(ui.scope_id().with("addon-settings-error"))
                 .frame(modal_frame)
                 .show(ui.ctx(), |ui| {
+                    rw_theme::a11y::begin_modal(&error_title);
                     ui.set_min_width(300.0);
-                    ui.add(
+                    let msg = ui.add(
                         text::Label::new(error)
                             .style(TextStyle::gui(14.0))
                             .wrap()
                             .color(colors.text),
                     );
+                    rw_theme::a11y::alert(ui.ctx(), "addons.error.message", error, msg.rect);
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let rect = Rect::from_min_size(
@@ -2049,8 +2206,9 @@ impl SettingsPage {
                             vec2(width_of(ui, &ok_label, 14.0) + 26.0, 32.0),
                         );
                         ui.advance_cursor_after_rect(rect);
-                        css_button(ui, rect, ui.scope_id().with("error-ok"), &ok_label, colors)
-                            .clicked()
+                        let resp = css_button(ui, rect, ui.scope_id().with("error-ok"), &ok_label, colors);
+                        rw_theme::a11y::button(ui.ctx(), "addons.error.ok", &ok_label, rect);
+                        resp.clicked()
                     })
                     .inner
                 });
@@ -2060,33 +2218,42 @@ impl SettingsPage {
             return;
         }
         let Some(dialog) = &self.dialog else { return };
+        let dialog_title = match dialog {
+            Dialog::ResetAll => rw_i18n::t("tw.addons.resetAllTitle", "Reset all add-ons"),
+            Dialog::Danger(_) => rw_i18n::t("tw.addons.enableTitle", "Enable add-on"),
+            Dialog::Import => self.locale.label("import").to_owned(),
+            Dialog::Export => self.locale.label("export").to_owned(),
+        };
         let outcome = egui::Modal::new(ui.scope_id().with("addon-settings-confirm"))
             .frame(modal_frame)
             .show(ui.ctx(), |ui| {
+                rw_theme::a11y::begin_modal(&dialog_title);
                 ui.set_min_width(340.0);
                 ui.set_max_width(460.0);
                 match dialog {
                     Dialog::ResetAll => {
-                        ui.add(
+                        let msg = ui.add(
                             text::Label::new(self.locale.label("confirmResetAll"))
                                 .style(TextStyle::gui(14.0))
                                 .wrap()
                                 .color(colors.text),
                         );
+                        rw_theme::a11y::heading(ui.ctx(), "addons.dialog.heading", &dialog_title, 2, msg.rect);
                     }
                     Dialog::Danger(_) => {
                         // Native fallback for the browser `confirm()`; the web page never sets
                         // this variant because `Platform::confirm` answers it directly.
-                        ui.add(
+                        let msg = ui.add(
                             text::Label::new(self.locale.label("enableDangerous"))
                                 .style(TextStyle::gui(14.0))
                                 .wrap()
                                 .color(colors.text),
                         );
+                        rw_theme::a11y::heading(ui.ctx(), "addons.dialog.heading", &dialog_title, 2, msg.rect);
                     }
                     Dialog::Import | Dialog::Export => {
                         let export = matches!(dialog, Dialog::Export);
-                        ui.add(
+                        let heading = ui.add(
                             text::Label::new(self.locale.label(if export {
                                 "export"
                             } else {
@@ -2095,14 +2262,23 @@ impl SettingsPage {
                             .style(TextStyle::gui(16.0).bold())
                             .color(colors.text),
                         );
+                        rw_theme::a11y::heading(ui.ctx(), "addons.dialog.heading", &dialog_title, 2, heading.rect);
                         ui.add_space(8.0);
                         // The JSON body is monospace in both TurboWarp and the browser's textarea.
-                        ui.add(
+                        let json_resp = ui.add(
                             TextEdit::multiline(&mut self.json)
                                 .desired_rows(10)
                                 .desired_width(420.0)
                                 .font(FontId::monospace(13.0))
                                 .text_color(colors.text),
+                        );
+                        rw_theme::a11y::textbox(
+                            ui.ctx(),
+                            "addons.dialog.json",
+                            &dialog_title,
+                            &self.json,
+                            json_resp.rect,
+                            json_resp.has_focus(),
                         );
                     }
                 }
@@ -2125,6 +2301,7 @@ impl SettingsPage {
                         );
                         let response =
                             ui.interact(rect, ui.scope_id().with("dialog-accept"), Sense::click());
+                        rw_theme::a11y::button(ui.ctx(), "addons.dialog.accept", &accept_label, rect);
                         ui.painter().rect_filled(
                             rect,
                             4,
@@ -2149,14 +2326,15 @@ impl SettingsPage {
                             vec2(width_of(ui, &cancel_label, 14.0) + 26.0, 32.0),
                             Sense::hover(),
                         );
-                        css_button(
+                        let resp = css_button(
                             ui,
                             rect,
                             ui.scope_id().with("dialog-cancel"),
                             &cancel_label,
                             colors,
-                        )
-                        .clicked()
+                        );
+                        rw_theme::a11y::button(ui.ctx(), "addons.dialog.cancel", &cancel_label, rect);
+                        resp.clicked()
                     };
                     (cancel, accept)
                 })
@@ -2322,7 +2500,12 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
 /// quarter ramps to black (`kHueAndSaturationGradientEnd = 0.75`), then the eye-dropper button,
 /// the 24x24 current colour and the hue slider, then the R/G/B strips with their value boxes and
 /// the Hex row. Returns true while any control changes the colour.
-fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) -> bool {
+fn chrome_color_picker(
+    ui: &mut Ui,
+    color: &mut Color32,
+    colors: &Colors<'_>,
+    a11y_prefix: &str,
+) -> bool {
     // `ColorChooserView` metrics in DIPs: `kHueAndSaturationWidth = 240`,
     // `kHueAndSaturationHeight = 180`, a 24px current-colour swatch, a 16px slider row.
     const FIELD_WIDTH: f32 = 240.0;
@@ -2334,6 +2517,7 @@ fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) ->
     const VALUE_WIDTH: f32 = 50.0;
     let mut hsv = rgb_to_hsv(*color);
     let mut changed = false;
+    let mut hsv_changed = false;
     let block = ui
         .allocate_exact_size(vec2(FIELD_WIDTH, 0.0), Sense::hover())
         .0;
@@ -2357,7 +2541,7 @@ fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) ->
         } else {
             (1.0 - (fy - FIELD_GRADIENT) / (1.0 - FIELD_GRADIENT)).clamp(0.0, 1.0)
         };
-        changed = true;
+        hsv_changed = true;
     }
     paint_marker(
         ui,
@@ -2372,6 +2556,14 @@ fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) ->
     // Eye-dropper, current colour, hue slider.
     let glass = Rect::from_min_size(pos2(left, y), vec2(SWATCH, SWATCH));
     let glass_response = ui.interact(glass, ui.scope_id().with("color-dropper"), Sense::click());
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::button(
+            ui.ctx(),
+            &format!("{a11y_prefix}dropper"),
+            &rw_i18n::t("tw.settings.colorDropper", "Eyedropper"),
+            glass,
+        );
+    }
     paint_eyedropper(ui, glass, colors.icon);
     let swatch = glass.translate(vec2(SWATCH + 8.0, 0.0));
     ui.painter().rect(
@@ -2393,7 +2585,24 @@ fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) ->
     paint_hue_slider(ui, track);
     if let Some(pos) = pointer_pos(ui, &track_response).filter(|p| track.contains(*p)) {
         hsv.h = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
-        changed = true;
+        hsv_changed = true;
+    }
+    if rw_theme::a11y::enabled() {
+        if let Some(value) = rw_theme::a11y::take_slider_value(&format!("{a11y_prefix}hue")) {
+            hsv.h = (value / 360.0).clamp(0.0, 1.0);
+            hsv_changed = true;
+        }
+        rw_theme::a11y::slider(
+            ui.ctx(),
+            &format!("{a11y_prefix}hue"),
+            &rw_i18n::t("tw.settings.hue", "Hue"),
+            track,
+            0.0,
+            360.0,
+            f64::from(hsv.h) * 360.0,
+            1.0,
+            false,
+        );
     }
     paint_knob(
         ui,
@@ -2403,7 +2612,13 @@ fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) ->
     y += SWATCH + 8.0;
 
     // R / G / B strips with their value boxes.
-    let mut channels = [color.r(), color.g(), color.b()];
+    let mut channels = if hsv_changed {
+        changed = true;
+        let (r, g, b) = hsv_to_rgb(hsv.h, hsv.s, hsv.v);
+        [r, g, b]
+    } else {
+        [color.r(), color.g(), color.b()]
+    };
     for (index, label) in ["R", "G", "B"].iter().enumerate() {
         text::paint_aligned(
             ui.painter(),
@@ -2430,6 +2645,29 @@ fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) ->
             let t = ((pos.x - strip.left()) / strip.width()).clamp(0.0, 1.0);
             channels[index] = (t * 255.0).round() as u8;
             changed = true;
+        }
+        if rw_theme::a11y::enabled() {
+            let channel_id = format!("{a11y_prefix}channel.{index}");
+            if let Some(value) = rw_theme::a11y::take_slider_value(&channel_id) {
+                channels[index] = value.clamp(0.0, 255.0).round() as u8;
+                changed = true;
+            }
+            let channel_name = match index {
+                0 => rw_i18n::t("tw.settings.red", "Red"),
+                1 => rw_i18n::t("tw.settings.green", "Green"),
+                _ => rw_i18n::t("tw.settings.blue", "Blue"),
+            };
+            rw_theme::a11y::slider(
+                ui.ctx(),
+                &channel_id,
+                &channel_name,
+                strip,
+                0.0,
+                255.0,
+                f64::from(channels[index]),
+                1.0,
+                false,
+            );
         }
         paint_knob(
             ui,

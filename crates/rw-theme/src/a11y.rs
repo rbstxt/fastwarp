@@ -25,6 +25,11 @@ pub enum Role {
     Heading,
     Menuitem,
     MenuitemCheckbox,
+    Switch,
+    Radio,
+    Searchbox,
+    Slider,
+    Alert,
 }
 
 impl Role {
@@ -38,11 +43,16 @@ impl Role {
             Self::Heading => "heading",
             Self::Menuitem => "menuitem",
             Self::MenuitemCheckbox => "menuitemcheckbox",
+            Self::Switch => "switch",
+            Self::Radio => "radio",
+            Self::Searchbox => "searchbox",
+            Self::Slider => "slider",
+            Self::Alert => "alert",
         }
     }
 
     pub fn is_interactive(self) -> bool {
-        !matches!(self, Self::Heading)
+        !matches!(self, Self::Heading | Self::Alert)
     }
 }
 
@@ -67,18 +77,30 @@ pub struct Item {
     pub focused: bool,
     /// True while a modal covers this item (the background is inert).
     pub inert: bool,
+    /// Radio group key (radios with the same key move together with the arrow keys).
+    pub group: Option<String>,
+    /// Slider value range (`Role::Slider`).
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub now: Option<f64>,
+    pub step: Option<f64>,
+    /// Slider orientation: vertical when true (default horizontal).
+    pub vertical: bool,
 }
 
 /// Items collected for one frame, in DOM (Tab) order.
 pub struct Frame {
     pub items: Vec<Item>,
     pub modal_title: Option<String>,
+    /// Number of modal layers drawn this frame (the topmost is `modal_title`).
+    pub modal_depth: usize,
 }
 
 struct State {
     items: Vec<Item>,
     modal_start: Option<usize>,
     modal_title: Option<String>,
+    modal_depth: usize,
 }
 
 impl State {
@@ -87,6 +109,7 @@ impl State {
             items: Vec::new(),
             modal_start: None,
             modal_title: None,
+            modal_depth: 0,
         }
     }
 }
@@ -94,6 +117,18 @@ impl State {
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<State> = const { RefCell::new(State::new()) };
+    static KEYS: RefCell<Vec<KeyAction>> = const { RefCell::new(Vec::new()) };
+    static SLIDER_INPUTS: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
+    static FOCUS_REQUEST: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// A key pressed on a mirrored control that the canvas has to handle itself (grid arrows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyAction {
+    pub id: String,
+    pub key: &'static str,
+    pub shift: bool,
+    pub ctrl: bool,
 }
 
 /// Whether the host installed the DOM mirror for this thread.
@@ -117,6 +152,7 @@ pub fn begin_frame() {
         state.items.clear();
         state.modal_start = None;
         state.modal_title = None;
+        state.modal_depth = 0;
     });
 }
 
@@ -128,6 +164,7 @@ pub fn begin_modal(title: &str) {
     }
     STATE.with(|state| {
         let mut state = state.borrow_mut();
+        state.modal_depth = state.modal_depth.saturating_add(1);
         state.modal_start = Some(state.items.len());
         state.modal_title = if title.is_empty() {
             None
@@ -143,17 +180,20 @@ pub fn take_frame() -> Frame {
         return Frame {
             items: Vec::new(),
             modal_title: None,
+            modal_depth: 0,
         };
     }
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         let modal_start = state.modal_start.take();
         let modal_title = state.modal_title.take();
+        let modal_depth = state.modal_depth;
         let mut items = std::mem::take(&mut state.items);
         if items.is_empty() {
             return Frame {
                 items,
                 modal_title,
+                modal_depth,
             };
         }
         for (index, item) in items.iter_mut().enumerate() {
@@ -183,6 +223,7 @@ pub fn take_frame() -> Frame {
         Frame {
             items,
             modal_title,
+            modal_depth,
         }
     })
 }
@@ -222,6 +263,12 @@ fn base(role: Role, id: &str, name: &str, rect: Rect) -> Item {
         tabbable: role.is_interactive(),
         focused: false,
         inert: false,
+        group: None,
+        min: None,
+        max: None,
+        now: None,
+        step: None,
+        vertical: false,
     }
 }
 
@@ -238,6 +285,22 @@ pub fn button(ctx: &egui::Context, id: &str, name: &str, rect: Rect) {
         return;
     }
     push(base(Role::Button, id, name, rect));
+}
+
+/// Register a button that may be disabled (`aria-disabled` + removed from the Tab order).
+pub fn button_disabled(
+    ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    rect: Rect,
+    disabled: bool,
+) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Button, id, name, rect);
+    item.disabled = disabled;
+    push(item);
 }
 
 /// Register a toggle button (`aria-pressed`).
@@ -301,6 +364,24 @@ pub fn checkbox(ctx: &egui::Context, id: &str, name: &str, rect: Rect, checked: 
     push(item);
 }
 
+/// Register a checkbox that may be disabled.
+pub fn checkbox_disabled(
+    ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    rect: Rect,
+    checked: bool,
+    disabled: bool,
+) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Checkbox, id, name, rect);
+    item.checked = Some(checked);
+    item.disabled = disabled;
+    push(item);
+}
+
 /// Register a menu entry. `checked` selects the `menuitemcheckbox` role.
 pub fn menuitem(
     ctx: &egui::Context,
@@ -346,6 +427,15 @@ pub fn textbox(ctx: &egui::Context, id: &str, name: &str, value: &str, rect: Rec
     push(item);
 }
 
+/// Register an alert / status message (not focusable; a newly inserted `role=alert` node is
+/// announced by assistive technology).
+pub fn alert(ctx: &egui::Context, id: &str, name: &str, rect: Rect) {
+    if !active(ctx, rect) {
+        return;
+    }
+    push(base(Role::Alert, id, name, rect));
+}
+
 /// Register a heading (not focusable, but exposed to assistive technology).
 pub fn heading(ctx: &egui::Context, id: &str, name: &str, level: u8, rect: Rect) {
     if !active(ctx, rect) {
@@ -354,6 +444,140 @@ pub fn heading(ctx: &egui::Context, id: &str, name: &str, level: u8, rect: Rect)
     let mut item = base(Role::Heading, id, name, rect);
     item.level = Some(level.clamp(1, 6));
     push(item);
+}
+
+/// Register a switch (`role=switch`, `aria-checked`).
+pub fn switch(ctx: &egui::Context, id: &str, name: &str, rect: Rect, checked: bool) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Switch, id, name, rect);
+    item.checked = Some(checked);
+    push(item);
+}
+
+/// Register a radio option. Radios sharing `group` form one Tab stop and arrow with the
+/// arrow keys; only the checked radio is tabbable, like a native radio group.
+pub fn radio(
+    ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    group: &str,
+    rect: Rect,
+    checked: bool,
+    disabled: bool,
+) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Radio, id, name, rect);
+    item.checked = Some(checked);
+    item.disabled = disabled;
+    item.group = Some(group.to_owned());
+    item.tabbable = checked && !disabled;
+    push(item);
+}
+
+/// Register a slider. Keyboard changes arrive through [`take_slider_value`].
+pub fn slider(
+    ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    rect: Rect,
+    min: f64,
+    max: f64,
+    now: f64,
+    step: f64,
+    vertical: bool,
+) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Slider, id, name, rect);
+    item.min = Some(min);
+    item.max = Some(max);
+    item.now = Some(now);
+    item.step = Some(step.max(f64::MIN_POSITIVE));
+    item.vertical = vertical;
+    push(item);
+}
+
+/// Register a search field.
+pub fn searchbox(ctx: &egui::Context, id: &str, name: &str, value: &str, rect: Rect, focused: bool) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Searchbox, id, name, rect);
+    item.value = Some(value.to_owned());
+    item.focused = focused;
+    push(item);
+}
+
+/// Queue a key pressed on a mirrored control (grid navigation).
+pub fn push_key(id: &str, key: &'static str, shift: bool, ctrl: bool) {
+    if !enabled() {
+        return;
+    }
+    KEYS.with(|keys| {
+        keys.borrow_mut().push(KeyAction {
+            id: id.to_owned(),
+            key,
+            shift,
+            ctrl,
+        })
+    });
+}
+
+/// Take the keys queued since the last frame.
+pub fn drain_keys() -> Vec<KeyAction> {
+    if !enabled() {
+        return Vec::new();
+    }
+    KEYS.with(|keys| std::mem::take(&mut *keys.borrow_mut()))
+}
+
+/// Queue a slider value chosen with the keyboard on the mirrored slider.
+pub fn push_slider_value(id: &str, value: f64) {
+    if !enabled() || !value.is_finite() {
+        return;
+    }
+    SLIDER_INPUTS.with(|inputs| inputs.borrow_mut().push((id.to_owned(), value)));
+}
+
+/// Take a keyboard-chosen value for `id`, if any arrived since the last frame.
+pub fn take_slider_value(id: &str) -> Option<f64> {
+    if !enabled() {
+        return None;
+    }
+    SLIDER_INPUTS.with(|inputs| {
+        let mut inputs = inputs.borrow_mut();
+        let index = inputs.iter().position(|(item, _)| item == id)?;
+        Some(inputs.remove(index).1)
+    })
+}
+
+/// Drop slider values nobody consumed this frame so they cannot apply to a later modal.
+pub fn clear_slider_values() {
+    if !enabled() {
+        return;
+    }
+    SLIDER_INPUTS.with(|inputs| inputs.borrow_mut().clear());
+}
+
+/// Ask the DOM mirror to focus `id` after the next patch.
+pub fn request_focus(id: &str) {
+    if !enabled() {
+        return;
+    }
+    FOCUS_REQUEST.with(|request| *request.borrow_mut() = Some(id.to_owned()));
+}
+
+/// Take the pending focus request for the host patch.
+pub fn take_focus_request() -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    FOCUS_REQUEST.with(|request| request.borrow_mut().take())
 }
 
 #[cfg(test)]
@@ -404,5 +628,115 @@ mod tests {
         let names: Vec<&str> = frame.items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["Last", "Other"]);
         set_enabled(false);
+    }
+
+    #[test]
+    fn stacked_modals_report_depth_and_keep_only_the_top_layer_active() {
+        let ctx = ctx();
+        set_enabled(true);
+        begin_frame();
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
+        button(&ctx, "page", "Page", rect);
+        begin_modal("Library");
+        button(&ctx, "library", "Library card", rect);
+        begin_modal("Confirm");
+        button(&ctx, "confirm", "OK", rect);
+        let frame = take_frame();
+        assert_eq!(frame.modal_depth, 2);
+        assert_eq!(frame.modal_title.as_deref(), Some("Confirm"));
+        let page = frame.items.iter().find(|item| item.id == "page").unwrap();
+        let library = frame.items.iter().find(|item| item.id == "library").unwrap();
+        let confirm = frame.items.iter().find(|item| item.id == "confirm").unwrap();
+        assert!(page.inert);
+        assert!(library.inert);
+        assert!(!confirm.inert);
+        // A frame with no modal reports depth zero again.
+        begin_frame();
+        let frame = take_frame();
+        assert_eq!(frame.modal_depth, 0);
+        assert_eq!(frame.modal_title, None);
+        set_enabled(false);
+    }
+
+    #[test]
+    fn switch_radio_slider_searchbox_and_alert_register_their_roles_and_states() {
+        let ctx = ctx();
+        set_enabled(true);
+        begin_frame();
+        let rect = |y: f32| Rect::from_min_size(egui::pos2(10.0, y), egui::vec2(80.0, 24.0));
+        switch(&ctx, "sw", "Turbo mode", rect(10.0), true);
+        radio(&ctx, "r1", "A", "group", rect(40.0), false, false);
+        radio(&ctx, "r2", "B", "group", rect(70.0), true, false);
+        slider(&ctx, "sl", "Volume", rect(100.0), 0.0, 100.0, 42.0, 2.0, true);
+        searchbox(&ctx, "q", "Search", "cat", rect(130.0), true);
+        alert(&ctx, "al", "Saved", rect(160.0));
+        let frame = take_frame();
+        let find = |id: &str| frame.items.iter().find(|item| item.id == id).unwrap();
+        let sw = find("sw");
+        assert_eq!(sw.role, Role::Switch);
+        assert_eq!(sw.checked, Some(true));
+        assert!(sw.tabbable);
+        assert_eq!(find("r1").role, Role::Radio);
+        assert_eq!(find("r1").checked, Some(false));
+        assert_eq!(find("r1").group.as_deref(), Some("group"));
+        assert!(!find("r1").tabbable, "only the checked radio is a Tab stop");
+        assert!(find("r2").tabbable);
+        let sl = find("sl");
+        assert_eq!(sl.role, Role::Slider);
+        assert_eq!(sl.min, Some(0.0));
+        assert_eq!(sl.max, Some(100.0));
+        assert_eq!(sl.now, Some(42.0));
+        assert!(sl.vertical);
+        let q = find("q");
+        assert_eq!(q.role, Role::Searchbox);
+        assert_eq!(q.value.as_deref(), Some("cat"));
+        let al = find("al");
+        assert_eq!(al.role, Role::Alert);
+        assert!(!al.tabbable);
+        assert!(!al.role.is_interactive());
+        set_enabled(false);
+    }
+
+    #[test]
+    fn keyboard_requests_queue_only_while_the_mirror_is_enabled() {
+        let ctx = ctx();
+        set_enabled(false);
+        request_focus("x");
+        push_slider_value("x", 1.0);
+        push_key("x", "ArrowRight", false, false);
+        assert_eq!(take_focus_request(), None);
+        assert_eq!(take_slider_value("x"), None);
+        assert!(drain_keys().is_empty());
+
+        set_enabled(true);
+        request_focus("library.cell.4");
+        assert_eq!(take_focus_request().as_deref(), Some("library.cell.4"));
+        assert_eq!(take_focus_request(), None);
+        push_slider_value("hue", 120.0);
+        push_slider_value("hue", 130.0);
+        assert_eq!(take_slider_value("hue"), Some(120.0));
+        clear_slider_values();
+        assert_eq!(take_slider_value("hue"), None);
+        push_key("library.cell.0", "ArrowDown", true, false);
+        let keys = drain_keys();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].id, "library.cell.0");
+        assert_eq!(keys[0].key, "ArrowDown");
+        assert!(keys[0].shift);
+        assert!(!keys[0].ctrl);
+        btn_disabled_role_check(&ctx);
+        set_enabled(false);
+    }
+
+    fn btn_disabled_role_check(ctx: &egui::Context) {
+        begin_frame();
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
+        button_disabled(ctx, "off", "Off", rect, true);
+        checkbox_disabled(ctx, "cb", "Option", rect, false, true);
+        let frame = take_frame();
+        for item in &frame.items {
+            assert!(item.disabled);
+            assert!(!item.tabbable);
+        }
     }
 }

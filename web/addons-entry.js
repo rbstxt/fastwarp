@@ -1,4 +1,14 @@
-import init, {has_locale_pack, install_locale_pack, restart_addons, start_addons} from './pkg/rw_addons_page.js';
+import init, {
+    a11y_activate,
+    a11y_dismiss,
+    a11y_key,
+    a11y_slider,
+    has_locale_pack,
+    install_locale_pack,
+    restart_addons,
+    start_addons,
+} from './pkg/rw_addons_page.js';
+import {installA11yMirror} from './a11y-mirror.js';
 import wasmUrl from './pkg/rw_addons_page_bg.wasm';
 import wasmGzUrl from './pkg/rw_addons_page_bg.wasm.gz';
 import {probeEnvironment, showBrowserModal, showCrashMessage} from './env-support.js';
@@ -30,6 +40,12 @@ async function main() {
     const canvas = document.getElementById('rustwarp-canvas');
     installKeyboardGuards(canvas, true);
     installDragReleaseGuards(canvas);
+    installA11yMirror({
+        activate: a11y_activate,
+        key: a11y_key,
+        slider: a11y_slider,
+        dismiss: a11y_dismiss,
+    });
     canvas.addEventListener('webglcontextlost', event => event.preventDefault());
     let restarting = false;
     canvas.addEventListener('webglcontextrestored', async () => {

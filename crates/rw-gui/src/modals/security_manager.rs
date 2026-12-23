@@ -131,6 +131,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 .interact(hit, ui.scope_id().with("sm-unsandboxed-row"), Sense::click())
                                 .on_hover_cursor(CursorIcon::PointingHand);
                             let chk = frame::checkbox(ui, check, sm.unsandboxed, &pal, "sm-unsandboxed");
+                            rw_theme::a11y::checkbox(
+                                ui.ctx(),
+                                "security.unsandboxed",
+                                &label,
+                                hit,
+                                sm.unsandboxed,
+                            );
                             if hit_resp.clicked() || chk {
                                 sm.unsandboxed = !sm.unsandboxed;
                             }
@@ -356,6 +363,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let deny_resp = ui
                     .interact(deny_rect, ui.scope_id().with("sm-deny"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+                rw_theme::a11y::button_disabled(
+                    ui.ctx(),
+                    "security.deny",
+                    &deny_label,
+                    deny_rect,
+                    !enabled,
+                );
                 ui.painter().rect(
                     deny_rect,
                     CornerRadius::same(BTN_RADIUS),
@@ -375,6 +389,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let allow_resp = ui
                     .interact(allow_rect, ui.scope_id().with("sm-allow"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+                rw_theme::a11y::button_disabled(
+                    ui.ctx(),
+                    "security.allow",
+                    &allow_label,
+                    allow_rect,
+                    !enabled,
+                );
                 ui.painter().rect(
                     allow_rect,
                     CornerRadius::same(BTN_RADIUS),

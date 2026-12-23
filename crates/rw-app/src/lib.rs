@@ -208,6 +208,8 @@ impl RustWarpApp {
         });
         #[cfg(target_arch = "wasm32")]
         web_assets::register_repaint_ctx(cc.egui_ctx.clone());
+        #[cfg(target_arch = "wasm32")]
+        a11y_host::set_repaint_ctx(cc.egui_ctx.clone());
         let locale = rw_i18n::detect_locale();
         rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());

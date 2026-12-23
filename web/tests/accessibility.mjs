@@ -262,6 +262,241 @@ try {
         assert.equal(outline.tabIndex, 0);
     });
 
+    await section('Advanced Settings takes focus, traps Tab, exposes checkboxes and closes with Escape back to its opener', async () => {
+        await node('menubar.advanced').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.getElementById('rustwarp-a11y-mirror')?.getAttribute('role') === 'dialog');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            return Boolean(active && active.closest && active.closest('#rustwarp-a11y-mirror') && !active.inert);
+        });
+        const opened = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const active = document.activeElement;
+            const toggle = root.querySelector('[data-a11y-id="settings.toggle.0"]');
+            const help = root.querySelector('[data-a11y-id="settings.help.0"]');
+            const store = root.querySelector('[data-a11y-id="settings.storeProjectOptions"]');
+            const stageWidth = root.querySelector('[data-a11y-id="settings.stage.width"]');
+            const background = root.querySelector('[data-a11y-id="tab.code"]');
+            return {
+                activeId: active?.dataset?.a11yId ?? '',
+                activeName: active?.getAttribute('aria-label') || active?.textContent?.trim() || '',
+                toggleRole: toggle?.getAttribute('role'),
+                toggleChecked: toggle?.getAttribute('aria-checked'),
+                helpRole: help?.getAttribute('role'),
+                helpExpanded: help?.getAttribute('aria-expanded'),
+                storeRole: store?.tagName.toLowerCase(),
+                stageWidthRole: stageWidth?.getAttribute('role'),
+                backgroundInert: Boolean(background?.inert),
+                backgroundHidden: background?.getAttribute('aria-hidden'),
+            };
+        });
+        assert.ok(opened.activeId && !opened.activeId.startsWith('menubar.'), `focus moved into the dialog (${opened.activeId})`);
+        assert.ok(opened.activeName.length > 0);
+        assert.equal(opened.toggleRole, 'checkbox');
+        assert.ok(opened.toggleChecked === 'true' || opened.toggleChecked === 'false');
+        assert.equal(opened.helpRole, 'button');
+        assert.equal(opened.helpExpanded, 'false');
+        assert.equal(opened.storeRole, 'button');
+        assert.equal(opened.stageWidthRole, 'textbox');
+        assert.equal(opened.backgroundInert, true);
+        assert.equal(opened.backgroundHidden, 'true');
+
+        // The help disclosure toggles with Enter.
+        await node('settings.help.0').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded') === 'true');
+
+        // Tab wraps inside the dialog instead of reaching the inert editor behind it.
+        const bounds = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const list = Array.from(root.children).filter(el => {
+                if (el === root) return false;
+                if (el.tabIndex < 0 || el.disabled || el.inert) return false;
+                const role = el.dataset.a11yRole;
+                return role !== 'heading' && role !== 'alert';
+            }).map(el => el.dataset.a11yId);
+            return {first: list[0], last: list[list.length - 1], count: list.length};
+        });
+        assert.ok(bounds.count > 4, `settings dialog has tab stops (${bounds.count})`);
+        await node(bounds.last).focus();
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.a11yId), bounds.first);
+        assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest('#rustwarp-a11y-mirror') && !document.activeElement.inert)), true);
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.a11yId), bounds.last);
+
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'menubar.advanced');
+        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]')?.inert);
+    });
+
+    await section('the sprite library opens from its mirrored button, navigates the grid with arrows, scrolls to the focused card and closes with Escape', async () => {
+        await page.waitForTimeout(200);
+        const openerId = await page.evaluate(() => {
+            const list = Array.from(document.querySelectorAll('#rustwarp-a11y-mirror > *'));
+            const el = list.find(item => !item.inert && item.dataset.a11yRole === 'button' && (item.textContent || '').trim() === 'Choose a Sprite');
+            if (!el) return null;
+            el.focus({preventScroll: true});
+            return el.dataset.a11yId;
+        });
+        assert.ok(openerId, 'the sprite add button is mirrored');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.getElementById('rustwarp-a11y-mirror')?.getAttribute('role') === 'dialog' && /choose a sprite/i.test(document.getElementById('rustwarp-a11y-mirror')?.getAttribute('aria-label') ?? ''));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.search"]'));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.cell.0"]'));
+
+        const library = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const search = root.querySelector('[data-a11y-id="library.search"]');
+            const allTag = root.querySelector('[data-a11y-id="library.tag.all"]');
+            const active = document.activeElement;
+            const heading = root.querySelector('[data-a11y-role="heading"]');
+            const background = root.querySelector('[data-a11y-id="tab.code"]');
+            return {
+                activeRole: active?.dataset?.a11yRole,
+                activeInert: Boolean(active?.inert),
+                dialogName: root.getAttribute('aria-label'),
+                heading: heading?.textContent?.trim() ?? '',
+                searchRole: search?.getAttribute('role'),
+                searchType: search?.getAttribute('type'),
+                searchName: search?.getAttribute('aria-label'),
+                allRole: allTag?.getAttribute('role'),
+                allSelected: allTag?.getAttribute('aria-selected'),
+                backgroundInert: Boolean(background?.inert),
+                totalNodes: root.children.length,
+            };
+        });
+        assert.ok(library.activeRole, `initial focus is on a mirrored control (${library.activeRole})`);
+        assert.equal(library.activeInert, false);
+        assert.ok(library.dialogName.length > 0 && library.heading.length > 0);
+        assert.equal(library.searchRole, 'searchbox');
+        assert.equal(library.searchType, 'search');
+        assert.ok(library.searchName.length > 0);
+        assert.equal(library.allRole, 'tab');
+        assert.equal(library.allSelected, 'true');
+        assert.equal(library.backgroundInert, true);
+
+        // Tab moves from the Back button into the search field.
+        await page.keyboard.press('Tab');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'library.search');
+
+        // Tag pills are tabs: the arrow keys move the selection.
+        await node('library.tag.all').focus();
+        const nextTag = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const tabs = Array.from(root.children).filter(el => el.dataset.a11yRole === 'tab' && !el.inert).map(el => el.dataset.a11yId);
+            return tabs[1];
+        });
+        assert.ok(nextTag && nextTag !== 'library.tag.all', 'another library tag exists');
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(id => document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`)?.getAttribute('aria-selected') === 'true', nextTag);
+        await page.keyboard.press('ArrowLeft');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.tag.all"]')?.getAttribute('aria-selected') === 'true');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.cell.0"]'));
+
+        // Tab from the tag bar reaches the first card.
+        await page.keyboard.press('Tab');
+        let firstCell = null;
+        for (let i = 0; i < 80 && !firstCell; i++) {
+            firstCell = await page.evaluate(() => {
+                const id = document.activeElement?.dataset?.a11yId ?? '';
+                return /^library\.cell\.\d+$/.test(id) ? id : null;
+            });
+            if (!firstCell) await page.keyboard.press('Tab');
+        }
+        assert.ok(firstCell, 'Tab reaches the first library card');
+        const startIndex = Number(firstCell.split('.')[2]);
+
+        // Right arrow moves to the next card in the row.
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(start => {
+            const id = document.activeElement?.dataset?.a11yId ?? '';
+            return /^library\.cell\.\d+$/.test(id) && Number(id.split('.')[2]) > start;
+        }, startIndex);
+
+        // End jumps to the last card; the virtualised grid scrolls it into view and focuses it.
+        await page.keyboard.press('End');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            if (!/^library\.cell\.\d+$/.test(active?.dataset?.a11yId ?? '')) return false;
+            const rect = active.getBoundingClientRect();
+            return rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        }, null, {timeout: 15000});
+        const afterEnd = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const active = document.activeElement;
+            const rect = active.getBoundingClientRect();
+            const cards = Array.from(root.children).filter(el => /^library\.cell\.\d+$/.test(el.dataset.a11yId ?? ''));
+            return {
+                id: active.dataset.a11yId,
+                index: Number(active.dataset.a11yId.split('.')[2]),
+                top: rect.top,
+                bottom: rect.bottom,
+                nodes: root.children.length,
+                cards: cards.length,
+                screenHeight: window.innerHeight,
+            };
+        });
+        assert.ok(afterEnd.index > startIndex + 5, `End reached a later card (${startIndex} -> ${afterEnd.index})`);
+        assert.ok(afterEnd.top >= 0 && afterEnd.bottom <= afterEnd.screenHeight + 1, 'focused card is on screen');
+        assert.ok(afterEnd.nodes < 300 && afterEnd.cards < 60, `DOM stays virtualised (${afterEnd.cards} cards, ${afterEnd.nodes} nodes)`);
+
+        // Escape closes the library and returns focus to the button that opened it.
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+        await page.waitForFunction(id => document.activeElement?.dataset?.a11yId === id, openerId);
+        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]')?.inert);
+        await page.waitForTimeout(200);
+    });
+
+    await section('the add-on settings page exposes its search, group disclosures and switches and operates them with the keyboard', async () => {
+        await page.goto(new URL('addons.html', site).href);
+        await page.waitForFunction(() => window.__rustwarpA11yDebug && document.querySelectorAll('#rustwarp-a11y-mirror > *').length > 4);
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="addons.search"]'));
+        const pageInfo = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const search = root.querySelector('[data-a11y-id="addons.search"]');
+            const sw = root.querySelector('[data-a11y-id^="addons.addon."][data-a11y-id$=".toggle"]');
+            const group = root.querySelector('[data-a11y-id="addons.group.others"]');
+            const footer = root.querySelector('[data-a11y-id="addons.footer.0"]');
+            const names = Array.from(root.children).filter(el => el.dataset.a11yRole !== 'heading' && el.dataset.a11yRole !== 'alert').map(el => (el.getAttribute('aria-label') || el.textContent || '').trim());
+            const ids = Array.from(root.children).map(el => el.dataset.a11yId);
+            return {
+                searchRole: search?.getAttribute('role'),
+                searchType: search?.getAttribute('type'),
+                searchName: search?.getAttribute('aria-label') ?? '',
+                switchRole: sw?.getAttribute('role'),
+                switchChecked: sw?.getAttribute('aria-checked'),
+                groupRole: group?.getAttribute('role'),
+                groupExpanded: group?.getAttribute('aria-expanded'),
+                footerRole: footer?.tagName.toLowerCase(),
+                footerName: footer?.textContent ?? '',
+                uniqueIds: new Set(ids).size === ids.length,
+                emptyNames: names.filter(name => !name.length).length,
+            };
+        });
+        assert.equal(pageInfo.searchRole, 'searchbox');
+        assert.equal(pageInfo.searchType, 'search');
+        assert.ok(pageInfo.searchName.length > 0);
+        assert.equal(pageInfo.switchRole, 'switch');
+        assert.ok(pageInfo.switchChecked === 'true' || pageInfo.switchChecked === 'false');
+        assert.equal(pageInfo.groupRole, 'button');
+        assert.equal(pageInfo.groupExpanded, 'true');
+        assert.equal(pageInfo.footerRole, 'button');
+        assert.ok(pageInfo.footerName.length > 0);
+        assert.equal(pageInfo.uniqueIds, true);
+        assert.equal(pageInfo.emptyNames, 0);
+
+        // Collapse / expand the "others" group with the keyboard.
+        await node('addons.group.others').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="addons.group.others"]')?.getAttribute('aria-expanded') === 'false');
+        await page.keyboard.press('Space');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="addons.group.others"]')?.getAttribute('aria-expanded') === 'true');
+    });
+
     assert.deepEqual(errors, []);
 } finally {
     if (process.env.SHOT) await browser.contexts()[0]?.pages()[0]?.screenshot({path: process.env.SHOT}).catch(() => {});

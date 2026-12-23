@@ -325,6 +325,7 @@ fn paint_waveform_box(
         let resp = ui
             .interact(btn_rect, Id::unique("rw_recorder_retry"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        rw_theme::a11y::button(ui.ctx(), "recorder.retry", &btn_label, btn_rect);
         painter.rect_filled(btn_rect, 4.0, theme.looks_secondary);
         text::paint_aligned(
             &painter,
@@ -416,8 +417,43 @@ fn paint_audio_trimmer(
         )
     });
 
+    if rw_theme::a11y::enabled() {
+        if let Some(value) = rw_theme::a11y::take_slider_value("recorder.trimStart") {
+            let max_start = (state.trim_end - MIN_TRIM_LENGTH).max(0.0);
+            state.trim_start = value.clamp(0.0, max_start);
+        }
+        if let Some(value) = rw_theme::a11y::take_slider_value("recorder.trimEnd") {
+            let min_end = (state.trim_start + MIN_TRIM_LENGTH).min(1.0);
+            state.trim_end = value.clamp(min_end, 1.0);
+        }
+    }
+
     let x0 = inner.left() + (state.trim_start * f64::from(inner.width())) as f32;
     let x1 = inner.left() + (state.trim_end * f64::from(inner.width())) as f32;
+    let left_slider_rect = Rect::from_min_max(pos2(x0 - 8.0, inner.top()), pos2(x0 + 8.0, inner.bottom()));
+    let right_slider_rect = Rect::from_min_max(pos2(x1 - 8.0, inner.top()), pos2(x1 + 8.0, inner.bottom()));
+    rw_theme::a11y::slider(
+        ui.ctx(),
+        "recorder.trimStart",
+        &rw_i18n::t("tw.recorder.trimStart", "Trim start"),
+        left_slider_rect,
+        0.0,
+        1.0,
+        state.trim_start,
+        0.01,
+        false,
+    );
+    rw_theme::a11y::slider(
+        ui.ctx(),
+        "recorder.trimEnd",
+        &rw_i18n::t("tw.recorder.trimEnd", "Trim end"),
+        right_slider_rect,
+        0.0,
+        1.0,
+        state.trim_end,
+        0.01,
+        false,
+    );
     let top_y = inner.top() + TOP_HANDLE_OFFSET_Y;
     let bottom_y = inner.bottom() + BOTTOM_HANDLE_OFFSET_Y;
 
@@ -659,6 +695,7 @@ fn paint_record_main_button(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    rw_theme::a11y::button_disabled(ui.ctx(), "recorder.record", &label, hit_rect, !enabled);
 
     let circle_center = pos2(row.center().x, row.top() + 8.0 + MAIN_BTN_SIZE / 2.0);
     let opacity = if enabled { 1.0 } else { 0.25 };
@@ -731,6 +768,7 @@ fn paint_playback_main_button(
     let resp = ui
         .interact(hit_rect, Id::unique("rw_recorder_play_btn"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(ui.ctx(), "recorder.play", &label, hit_rect);
 
     let icon_center = pos2(row.center().x, row.top() + 8.0 + MAIN_BTN_SIZE / 2.0);
     let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(MAIN_BTN_SIZE));
@@ -825,6 +863,7 @@ fn paint_playback_footer(
     let rerecord_resp = ui
         .interact(rerecord_rect, Id::unique("rw_recorder_rerecord"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(ui.ctx(), "recorder.rerecord", &rerecord_label, rerecord_rect);
     let painter = ui.painter().clone();
     painter.rect(
         rerecord_rect,
@@ -896,6 +935,7 @@ fn paint_playback_footer(
     if can_save {
         save_resp = save_resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    rw_theme::a11y::button_disabled(ui.ctx(), "recorder.save", &save_label, save_rect, !can_save);
     let save_alpha = if can_save { 1.0 } else { 0.5 };
     painter.rect_filled(
         save_rect,

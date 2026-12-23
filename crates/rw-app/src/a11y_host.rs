@@ -14,6 +14,7 @@ struct HostState {
     sent: HashMap<String, Item>,
     order: Vec<String>,
     modal: Option<String>,
+    modal_depth: usize,
     defer_since: Option<f64>,
 }
 
@@ -23,20 +24,40 @@ impl HostState {
             sent: HashMap::new(),
             order: Vec::new(),
             modal: None,
+            modal_depth: 0,
             defer_since: None,
         }
     }
 }
 
 thread_local! {
+    static REPAINT_CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
     static HOST: RefCell<HostState> = RefCell::new(HostState::new());
     static PENDING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static PENDING_ESCAPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Remember the egui context so mirror callbacks (activation, keys, Escape, sliders) can wake
+/// the UI from JavaScript. Called by both the editor app and the add-on settings page.
+pub fn set_repaint_ctx(ctx: egui::Context) {
+    REPAINT_CTX.with(|slot| *slot.borrow_mut() = Some(ctx));
+}
+
+fn request_repaint() {
+    REPAINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// Drop all diff state (a fresh `RustWarpApp` after a UI restart resends everything).
 pub fn reset() {
     HOST.with(|host| *host.borrow_mut() = HostState::new());
     PENDING.with(|pending| pending.borrow_mut().clear());
+    PENDING_ESCAPE.with(|escape| escape.set(false));
+    rw_theme::a11y::drain_keys();
+    rw_theme::a11y::clear_slider_values();
 }
 
 /// Whether the page installed the DOM mirror.
@@ -76,6 +97,17 @@ pub fn inject_pending(input: &mut egui::RawInput) {
         return;
     }
     let ids = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+    if PENDING_ESCAPE.with(|escape| escape.replace(false)) {
+        for pressed in [true, false] {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
     if ids.is_empty() {
         return;
     }
@@ -163,6 +195,9 @@ pub fn sync_frame(ctx: &egui::Context) {
         host.defer_since = None;
         host.apply(frame);
     });
+    // Inputs nobody consumed this frame must not apply to a later modal.
+    rw_theme::a11y::drain_keys();
+    rw_theme::a11y::clear_slider_values();
 }
 
 fn wire_item(item: &Item) -> Value {
@@ -206,6 +241,24 @@ fn wire_item(item: &Item) -> Value {
     if let Some(level) = item.level {
         map.insert("level".to_owned(), Value::from(level));
     }
+    if let Some(group) = &item.group {
+        map.insert("group".to_owned(), Value::String(group.clone()));
+    }
+    if let Some(min) = item.min {
+        map.insert("min".to_owned(), Value::from(min));
+    }
+    if let Some(max) = item.max {
+        map.insert("max".to_owned(), Value::from(max));
+    }
+    if let Some(now) = item.now {
+        map.insert("now".to_owned(), Value::from(now));
+    }
+    if let Some(step) = item.step {
+        map.insert("step".to_owned(), Value::from(step));
+    }
+    if item.vertical {
+        map.insert("vertical".to_owned(), Value::Bool(true));
+    }
     if item.focused {
         map.insert("focused".to_owned(), Value::Bool(true));
     }
@@ -236,6 +289,7 @@ fn js_sync(_json: &str) {}
 impl HostState {
     fn has_changes(&self, frame: &Frame) -> bool {
         if self.modal != frame.modal_title
+            || self.modal_depth != frame.modal_depth
             || self.order.len() != frame.items.len()
             || self.sent.len() != frame.items.len()
         {
@@ -283,7 +337,15 @@ impl HostState {
                 .zip(items.iter())
                 .any(|(id, item)| id != &item.id);
         let modal_changed = self.modal != frame.modal_title;
-        if upsert.is_empty() && remove.is_empty() && !order_changed && !modal_changed {
+        let depth_changed = self.modal_depth != frame.modal_depth;
+        let focus = rw_theme::a11y::take_focus_request();
+        if upsert.is_empty()
+            && remove.is_empty()
+            && !order_changed
+            && !modal_changed
+            && !depth_changed
+            && focus.is_none()
+        {
             return;
         }
 
@@ -314,6 +376,10 @@ impl HostState {
                 None => Value::Null,
             },
         );
+        patch.insert("modalDepth".to_owned(), Value::from(frame.modal_depth as u64));
+        if let Some(focus) = focus {
+            patch.insert("focus".to_owned(), Value::String(focus));
+        }
         let json = Value::Object(patch).to_string();
         js_sync(&json);
 
@@ -327,6 +393,7 @@ impl HostState {
             self.order = items.iter().map(|item| item.id.clone()).collect();
         }
         self.modal = frame.modal_title;
+        self.modal_depth = frame.modal_depth;
     }
 }
 
@@ -335,5 +402,43 @@ impl HostState {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn a11y_activate(id: String) {
     queue_activation(id);
-    crate::web_assets::request_repaint();
+    request_repaint();
+}
+
+/// Called from the DOM mirror when a control moved with the arrow keys (grid navigation).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_key(id: String, key: String, shift: bool, ctrl: bool) {
+    let key: &'static str = match key.as_str() {
+        "ArrowLeft" => "ArrowLeft",
+        "ArrowRight" => "ArrowRight",
+        "ArrowUp" => "ArrowUp",
+        "ArrowDown" => "ArrowDown",
+        "Home" => "Home",
+        "End" => "End",
+        "PageUp" => "PageUp",
+        "PageDown" => "PageDown",
+        _ => return,
+    };
+    rw_theme::a11y::push_key(&id, key, shift, ctrl);
+    request_repaint();
+}
+
+/// Called from the DOM mirror when a slider was changed with the keyboard.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_slider(id: String, value: f64) {
+    rw_theme::a11y::push_slider_value(&id, value);
+    request_repaint();
+}
+
+/// Called from the DOM mirror when Escape was pressed on a focused mirror control.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_dismiss() {
+    if !rw_theme::a11y::enabled() {
+        return;
+    }
+    PENDING_ESCAPE.with(|escape| escape.set(true));
+    request_repaint();
 }

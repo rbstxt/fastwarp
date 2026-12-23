@@ -42,15 +42,20 @@ export function installKeyboardGuards(canvas, isAddonsPage) {
         Boolean(el && el.tagName === 'INPUT' && el.previousElementSibling === canvas && el.style.pointerEvents === 'none');
     const isRealDomInput = el => {
         if (!el || el === document.body || el === document.documentElement || el === canvas) return false;
+        if (el.closest && el.closest('#rustwarp-a11y-mirror')) return false;
         if (isEframeTextAgent(el)) return false;
         return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
     };
+    // Focused mirror controls handle Escape themselves (through `a11y_dismiss`); forwarding
+    // Escape to the canvas here would move DOM focus to the canvas.
+    const isMirrorControl = el => Boolean(el && el.closest && el.closest('#rustwarp-a11y-mirror'));
 
     let forwardingEscape = false;
 
     document.addEventListener('keydown', event => {
         const active = document.activeElement;
         if (isRealDomInput(active)) return;
+        if (isMirrorControl(active) && event.key === 'Escape') return;
 
         if (!forwardingEscape && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Escape') {
             const hasOpenDomPopup = Boolean(

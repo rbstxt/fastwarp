@@ -159,6 +159,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     let active = ext.tab == tab;
+                    let tab_key = match tab {
+                        CustomExtensionTab::Url => "url",
+                        CustomExtensionTab::File => "file",
+                        CustomExtensionTab::Text => "text",
+                    };
+                    rw_theme::a11y::tab(
+                        ui.ctx(),
+                        &format!("ext.tab.{tab_key}"),
+                        &label,
+                        rect,
+                        active,
+                    );
                     let border = if active { pal.looks_secondary } else { pal.ui_tertiary };
                     ui.painter().rect_filled(rect, 0, pal.ui_white);
                     ui.painter().line_segment(
@@ -213,6 +225,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             .id(egui::Id::unique("custom-extension-url"))
                             .hint_text("https://extensions.turbowarp.org/..."),
                         );
+                        rw_theme::a11y::textbox(
+                            ui.ctx(),
+                            "ext.url",
+                            &rw_i18n::t("tw.customExtensionModal.urlLabel", "Extension URL"),
+                            &ext.url,
+                            input,
+                            url_resp.has_focus(),
+                        );
                         if (url_resp.has_focus() || url_resp.lost_focus())
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))
                             && has_valid_input(ext)
@@ -251,6 +271,15 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         let drop_resp = ui
                             .interact(drop, ui.scope_id().with("ext-file-drop"), Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        rw_theme::a11y::button(
+                            ui.ctx(),
+                            "ext.fileDrop",
+                            &rw_i18n::t(
+                                "tw.customExtensionModal.chooseFiles",
+                                "Select extension JavaScript files",
+                            ),
+                            drop,
+                        );
                         let drop_border = if drop_resp.hovered() {
                             pal.looks_secondary
                         } else {
@@ -318,8 +347,19 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
                         );
-                        ui.add(TextInput::unframed(&mut ext.text, area.shrink(INPUT_PAD), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
+                        let text_resp = ui.add(TextInput::unframed(&mut ext.text, area.shrink(INPUT_PAD), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
             .id(egui::Id::unique("custom-extension-text")).multiline_rows(5).hint_text("class Extension {\n  // ...\n}\nScratch.extensions.register(new Extension());"));
+                        rw_theme::a11y::textbox(
+                            ui.ctx(),
+                            "ext.text",
+                            &rw_i18n::t(
+                                "tw.customExtensionModal.textLabel",
+                                "Extension JavaScript source code",
+                            ),
+                            &ext.text,
+                            area,
+                            text_resp.has_focus(),
+                        );
                         y += TEXT_CODE_HEIGHT + SECTION_GAP;
                         y += unsandboxed(ui, content, y, ext, &pal, rtl);
                         if ext.unsandboxed {
@@ -363,6 +403,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if valid {
                     resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
+                rw_theme::a11y::button_disabled(
+                    ui.ctx(),
+                    "ext.load",
+                    &load_label,
+                    button,
+                    !valid,
+                );
                 let fill = if valid {
                     pal.looks_secondary
                 } else {
@@ -497,6 +544,13 @@ fn unsandboxed(
         .interact(row_hit, ui.scope_id().with("ext-unsandboxed-row"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let chk = frame::checkbox(ui, check, ext.unsandboxed, pal, "ext-unsandboxed");
+    rw_theme::a11y::checkbox(
+        ui.ctx(),
+        "ext.unsandboxed",
+        &label,
+        row_hit,
+        ext.unsandboxed,
+    );
     if row_resp.clicked() || chk {
         ext.unsandboxed = !ext.unsandboxed;
     }

@@ -111,6 +111,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let resp = ui
                 .interact(btn_rect, ui.scope_id().with("unknown-platform-continue"), sense)
                 .on_hover_cursor(if can_close { CursorIcon::PointingHand } else { CursorIcon::Default });
+            rw_theme::a11y::button_disabled(
+                ui.ctx(),
+                "unknownPlatform.continue",
+                &label,
+                btn_rect,
+                !can_close,
+            );
             let alpha = if can_close { 1.0 } else { BUTTON_DISABLED_OPACITY };
             ui.painter().rect(
                 btn_rect,

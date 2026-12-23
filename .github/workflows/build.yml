@@ -98,6 +98,7 @@ jobs:
           web/tests/events-host-cache.test.mjs
           web/tests/monitors-visible-rows.test.mjs
           web/tests/workspace-binary-format.test.mjs
+          web/tests/a11y-nav.test.mjs
           deploy/old-domains/test.mjs
       - name: Check wasm size
         run: |

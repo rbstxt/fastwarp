@@ -1,5 +1,8 @@
 import init, {
     a11y_activate,
+    a11y_dismiss,
+    a11y_key,
+    a11y_slider,
     addon_message,
     gui_message,
     gui_message_args,
@@ -591,7 +594,14 @@ async function main() {
     const canvas = document.getElementById('rustwarp-canvas');
     installKeyboardGuards(canvas, isAddonsPage);
     installDragReleaseGuards(canvas);
-    if (!isAddonsPage) installA11yMirror({activate: a11y_activate});
+    if (!isAddonsPage) {
+        installA11yMirror({
+            activate: a11y_activate,
+            key: a11y_key,
+            slider: a11y_slider,
+            dismiss: a11y_dismiss,
+        });
+    }
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         console.warn('[FastWarp] UI WebGL context lost');
