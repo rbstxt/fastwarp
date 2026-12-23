@@ -2704,10 +2704,22 @@ mod tests {
 
         // Scrolling far enough for new tiles only rasterizes the newly exposed tiles; returning
         // to the starting view reuses the earlier tiles.
+        let before_tiles = editor
+            .stack_glow_textures
+            .get("hat")
+            .map(stack_glow::SceneGlow::tile_coords);
         editor.pan.y -= 500.0;
         frame(&mut editor, &[]);
-        let (_, _, rasters) = take();
-        assert!(rasters > 0, "newly exposed tiles are built once");
+        let after_pan = editor.pan;
+        let after_tiles = editor
+            .stack_glow_textures
+            .get("hat")
+            .map(stack_glow::SceneGlow::tile_coords);
+        let (_, walks_far, rasters) = take();
+        assert!(
+            rasters > 0,
+            "newly exposed tiles are built once: pan {after_pan:?} walks {walks_far} tiles before {before_tiles:?} after {after_tiles:?}"
+        );
         editor.pan.y += 500.0;
         frame(&mut editor, &[]);
         let (_, walks, rasters) = take();

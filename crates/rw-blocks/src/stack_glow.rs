@@ -117,6 +117,13 @@ impl SceneGlow {
         self.glow.as_ref().map_or(0, StackGlow::pixels)
     }
 
+    #[cfg(test)]
+    pub(crate) fn tile_coords(&self) -> Vec<(i32, i32)> {
+        self.glow
+            .as_ref()
+            .map_or_else(Vec::new, StackGlow::tile_coords)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape(
         &mut self,
@@ -558,6 +565,11 @@ impl StackGlow {
         let clip = painter.clip_rect();
         let now = painter.ctx().cumulative_frame_nr();
         self.shape_for_view(view, clip, now).ok().flatten()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tile_coords(&self) -> Vec<(i32, i32)> {
+        self.tiles.keys().copied().collect()
     }
 
     pub(crate) fn group_images(&self) -> Vec<crate::render::group_opacity::Image> {
