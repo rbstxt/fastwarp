@@ -3255,8 +3255,8 @@ impl Editor {
                 if gesture.original.is_none() {
                     gesture.original = Some(self.document.clone());
                 }
+                let mut any_changed = false;
                 if let Some(Document::Vector(orig_vector)) = &gesture.original {
-                    let mut any_changed = false;
                     if let Some(ctrl) = *control {
                         if let Some((path, transform)) = orig_vector.anchors_at(&primary.path)
                             && transform.determinant().abs() > 1e-9
@@ -3332,8 +3332,8 @@ impl Editor {
                         }
                         any_changed = differs;
                     }
-                    gesture.changed = Some(any_changed);
                 }
+                gesture.changed = Some(any_changed);
             }
             GestureKind::Paint {
                 points,
