@@ -135,21 +135,36 @@ jobs:
           path: web/dist
           retention-days: 2
 
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        name: Choose measurement groups
+        env:
+          GROUP: ${{ inputs.group || 'all' }}
+        run: |
+          node -e '
+            const all = [
+              {group: "synthetic", scenarios: "synthetic-editor,synthetic-player,synthetic-sb3"},
+              {group: "appel", scenarios: "appel-editor,appel-player"},
+              {group: "minecraft", scenarios: "minecraft-editor"},
+            ];
+            const wanted = process.env.GROUP || "all";
+            const picked = wanted === "all" ? all : all.filter(entry => entry.group === wanted);
+            if (picked.length === 0) throw new Error("unknown group " + wanted);
+            console.log("matrix=" + JSON.stringify({include: picked}));
+          ' >> "$GITHUB_OUTPUT"
+
   measure:
-    needs: [resolve, build]
-    if: inputs.group == 'all' || inputs.group == '' || inputs.group == matrix.group
+    needs: [resolve, build, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - group: synthetic
-            scenarios: synthetic-editor,synthetic-player,synthetic-sb3
-          - group: appel
-            scenarios: appel-editor,appel-player
-          - group: minecraft
-            scenarios: minecraft-editor
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
