@@ -368,7 +368,13 @@ try {
         const linkId = linkInfo.id;
         assert.ok(linkId, 'the custom framerate link is mirrored');
         console.log('  .. fps link', JSON.stringify(linkInfo));
-        await clickMirror(linkId);
+        // Move, hover, then press like a real pointer; the link lives inside the scrolling settings
+        // body, so give egui one frame with the pointer over it before pressing.
+        await page.mouse.move(linkInfo.box.x + linkInfo.box.width / 2, linkInfo.box.y + linkInfo.box.height / 2);
+        await page.waitForTimeout(120);
+        await page.mouse.down();
+        await page.waitForTimeout(60);
+        await page.mouse.up();
         console.log('  .. clicked fps link');
         await page.waitForTimeout(600);
         const afterLink = await page.evaluate(() => {
@@ -382,7 +388,7 @@ try {
             };
         });
         console.log('  .. after fps link', JSON.stringify(afterLink));
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'), null, {timeout: 15000});
         console.log('  .. prompt open');
         // The mirror must not pull focus back to a button: egui's autofocused input receives keys.
         const promptFocus = await page.evaluate(() => ({
