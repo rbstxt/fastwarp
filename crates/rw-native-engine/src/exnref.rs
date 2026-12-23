@@ -106,10 +106,10 @@ fn function(body: &[u8], offset: usize) -> Result<Vec<u8>> {
     }
     let code_start = locals.original_position() - offset;
     // A function with no `try` is copied as it is.
-    if !ops(&fb)?.iter().any(|(op, _)| matches!(op, Operator::Try { .. })) {
+    let ops = ops(&fb)?;
+    if !ops.iter().any(|(op, _)| matches!(op, Operator::Try { .. })) {
         return Ok(body.to_vec());
     }
-    let ops = ops(&fb)?;
 
     // First pass: what each `try` catches, by the index of its operator.
     let mut catches: Vec<(usize, Catch)> = Vec::new();

@@ -63,6 +63,82 @@ pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
     Ok(module?)
 }
 
+/// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
+///
+/// A file holds a checksum, the length of the wasm, the wasm and its machine code. The wasm is compared as a whole,
+/// so two projects can never be mixed up; the checksum finds files cut short or damaged.
+pub fn compile_cached(engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module> {
+    use std::hash::{Hash, Hasher};
+    let hash = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
+        let mut h = std::hash::DefaultHasher::new();
+        f(&mut h);
+        h.finish()
+    };
+    // Also covers the version of wasmtime, its settings and the processor's features.
+    let path = dir.join(format!("{:016x}.fwcode", hash(&|h| { engine.precompile_compatibility_hash().hash(h); h.write(wasm); })));
+    let checksum = |rest: &[u8]| hash(&|h| h.write(rest)).to_le_bytes();
+    let read = || -> Option<Module> {
+        let file = std::fs::read(&path).ok()?;
+        let (sum, rest) = file.split_first_chunk::<8>()?;
+        let (len, body) = rest.split_first_chunk::<8>()?;
+        let (stored, code) = body.split_at_checked(u64::from_le_bytes(*len) as usize)?;
+        if checksum(rest) != *sum || stored != wasm {
+            return None;
+        }
+        // SAFETY: `code` is what the lines below got from `Module::serialize`, unchanged by the checksum. Whoever
+        // can write to the user's cache directory on purpose can run code as that user anyway.
+        unsafe { Module::deserialize(engine, code) }.ok()
+    };
+    if let Some(module) = read() {
+        // The time of last use, by which `evict` chooses.
+        let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        return Ok(module);
+    }
+    let module = compile(engine, wasm)?;
+    // A cache that cannot be written is no reason not to run.
+    let write = || -> Result<()> {
+        let code = module.serialize()?;
+        let rest = [&(wasm.len() as u64).to_le_bytes()[..], wasm, &code].concat();
+        std::fs::create_dir_all(dir)?;
+        let part = path.with_extension(format!("{}.part", std::process::id()));
+        std::fs::write(&part, [&checksum(&rest)[..], &rest].concat())?;
+        // Other processes see the whole file or none.
+        std::fs::rename(&part, &path)?;
+        evict(dir)
+    };
+    let _ = write();
+    Ok(module)
+}
+
+/// Keeps the files used last, 64 of them.
+fn evict(dir: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "fwcode") {
+            files.push((path.metadata()?.modified()?, path));
+        }
+    }
+    files.sort_by(|a, b| b.cmp(a));
+    for (_, path) in files.iter().skip(64) {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// From now on, keeps the machine code of projects in this directory. Off unless called.
+pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
+
+/// The module of a project, from the cache if there is one.
+pub fn compile_project(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    match CODE_CACHE.get() {
+        Some(dir) => compile_cached(engine, wasm, dir),
+        None => compile(engine, wasm),
+    }
+}
+
 /// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.
 pub fn trim() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

@@ -22,6 +22,10 @@ fn main() -> Result<()> {
         dist = Some(args.remove(i + 1).into());
         args.remove(i);
     }
+    if let Some(i) = args.iter().position(|a| a == "--code-cache") {
+        engine::set_code_cache(args.remove(i + 1).into());
+        args.remove(i);
+    }
     if args.first().is_some_and(|a| a == "precompile") {
         let dir = dist.unwrap_or_else(|| "engine/dist".into());
         println!("{}", engine::precompile(&dir, args.get(1).map(std::path::Path::new))?.display());
@@ -77,7 +81,7 @@ fn main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())
