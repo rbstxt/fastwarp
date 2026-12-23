@@ -7,6 +7,7 @@ on:
       ids: { description: "Project IDs separated by spaces (empty: all in tools/corpus/projects.json)", default: "" }
       reps: { description: "Repetitions of each project", default: "3" }
       wasm_ref: { description: "Branch whose newest successful Engine wasm to measure (empty: the dispatched branch)", default: "" }
+      runner: { description: "macOS runner label", default: "macos-15" }
 permissions: { contents: read, actions: read }
 defaults: { run: { working-directory: engine } }
 
@@ -14,7 +15,7 @@ jobs:
   # A whole table divides the corpus over five Macs.
   measure:
     if: inputs.ids == ''
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -49,7 +50,7 @@ jobs:
   # A few named projects run on one Mac, so they do not hold the others in the queue.
   measure-ids:
     if: inputs.ids != ''
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
