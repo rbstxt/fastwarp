@@ -489,7 +489,7 @@ function randText(maxLen, chunks) {
   for (let i = 0; i < n; i++) s += choice(chunks);
   return s;
 }
-const textChunks = ['a', 'B', 'c', 'D', 'e', 'F', ' ', '0', '9', '_', '-', '+', '.', '\t', 'é', 'É', 'ä', 'Ä', 'ω', 'Ω', 'я', 'Я', 'Ａ', 'ａ', '中', '🙂'];
+const textChunks = ['a', 'B', 'c', 'D', 'e', 'F', ' ', '0', '9', '_', '-', '+', '.', '\t', 'é', 'É', 'ä', 'Ä', 'ω', 'Ω', 'я', 'Я', 'Ａ', 'ａ', '中', '🙂', 'Σ', 'σ', 'ς', 'İ', 'i', '\u0307', '\u00a0', '\u3000', '\ufeff'];
 
 section('string compare, contains and letter edges', () => {
   const rt = sharedRT;
@@ -504,7 +504,7 @@ section('string compare, contains and letter edges', () => {
       check(gt === (oracleGt(a, b) ? 1 : 0), `${label} gt`, `${JSON.stringify(a)} / ${JSON.stringify(b)} got ${gt} want ${oracleGt(a, b)}`);
     }
   };
-  const fixedStrings = ['', '0', '\t', ' ', 'false', 'FALSE', 'abc', 'ABC', 'AbC', 'ä', 'Ä', 'é', 'É', 'Ω', 'ω', 'Σ', 'σ', 'ς', 'Я', 'я', 'Ａ', 'ａ', 'Ё', 'ё', 'Р', 'р', 'Ϋ', 'ϋ', 'Ｂ', 'ｂ', '中', '🙂', '\uD83D', '\uDE00', 'i', 'ß', 'SS', '12', ' 12 ', '1e3', '1000', '0x10', '16', 'NaN', 'nan', 'Infinity', 'infinity', '-0', '1', '01', '1.0', '1.', '.5', '+1', '-1', 'a'.repeat(19) + 'B', 'A'.repeat(19) + 'b'];
+  const fixedStrings = ['', '0', '\t', ' ', 'false', 'FALSE', 'abc', 'ABC', 'AbC', 'ä', 'Ä', 'é', 'É', 'Ω', 'ω', 'Σ', 'σ', 'ς', 'ΟΔΟΣ', 'οδος', 'οδοσ', 'ΣΑΣ', 'σας', 'σασ', 'ΑΣ\'', 'ας\'', 'İstanbul', 'İ', 'i', 'i\u0307', 'Я', 'я', 'Ａ', 'ａ', 'Ё', 'ё', 'Р', 'р', 'Ϋ', 'ϋ', 'Ｂ', 'ｂ', '中', '🙂', '\uD83D', '\uDE00', '\uD801\uDC00', '\uD801\uDC28', 'ß', 'SS', '12', ' 12 ', '1e3', '1000', '0x10', '16', 'NaN', 'nan', 'Infinity', 'infinity', '-0', '1', '01', '1.0', '1.', '.5', '+1', '-1', 'a'.repeat(19) + 'B', 'A'.repeat(19) + 'b', '\u00a05', '\u30005', '\ufeff5', '\u00a0', '\u3000', '\ufeff', '\u00a0-1.5', '\u3000 5 \u00a0'];
   for (const a of fixedStrings) for (const b of fixedStrings) compareOnce(a, b, 'string fixed');
   for (let i = 0; i < 3000; i++) compareOnce(randText(48, textChunks), randText(48, textChunks), 'string varied');
   console.log(`  ${fixedStrings.length * fixedStrings.length + 3000} string compare pairs`);
@@ -555,13 +555,46 @@ section('string compare, contains and letter edges', () => {
       searchOnce(hay, sub, 'contains substring');
     }
   }
-  // Protected edge cases: simple one-unit folding leaves these exactly as before.
-  check(rt.e.rt_contains(enc('İ'), enc('i')) === 0, 'contains İ / i', '');
+  // JS toLowerCase expansion and context rules in contains/compare/list search.
+  check(rt.e.rt_contains(enc('İstanbul'), enc('i')) === 1, 'contains İstanbul / i', '');
+  check(rt.e.rt_contains(enc('İstanbul'), enc('i\u0307')) === 1, 'contains İstanbul / i+dot', '');
+  check(rt.e.rt_contains(enc('İ'), enc('i')) === 1, 'contains İ / i', '');
   check(rt.e.rt_contains(enc('İ'), enc('İ')) === 1, 'contains İ / İ', '');
+  check(rt.e.rt_contains(enc('i'), enc('İ')) === 1, 'contains i / İ', '');
+  check(rt.e.rt_contains(enc('i\u0307'), enc('İ')) === 1, 'contains i+dot / İ', '');
+  check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('ς')) === 1, 'contains ΟΔΟΣ / ς', '');
+  check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('σ')) === 0, 'contains ΟΔΟΣ / σ', '');
+  check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('οδος')) === 1, 'contains ΟΔΟΣ / οδος', '');
+  check(rt.e.rt_eq(enc('ΟΔΟΣ'), enc('οδος')) === 1 && rt.e.rt_eq(enc('ΟΔΟΣ'), enc('οδοσ')) === 0, 'eq final sigma', '');
+  check(rt.e.rt_eq(enc('ΣΑΣ'), enc('σας')) === 1 && rt.e.rt_eq(enc('ΣΑΣ'), enc('σασ')) === 0, 'eq ΣΑΣ', '');
+  check(rt.e.rt_lt(enc('ΣΑΣ'), enc('σασ')) === 1 && rt.e.rt_gt(enc('ΣΑΣ'), enc('σας')) === 0, 'order ΣΑΣ', '');
+  check(rt.e.rt_eq(enc('İ'), enc('i')) === 0 && rt.e.rt_eq(enc('İ'), enc('i\u0307')) === 1, 'eq İ', '');
+  check(rt.e.rt_lt(enc('İ'), enc('i')) === 0 && rt.e.rt_gt(enc('İ'), enc('i')) === 1, 'order İ / i', '');
+  check(rt.e.rt_lt(enc('İ'), enc('j')) === 1 && rt.e.rt_gt(enc('İ'), enc('h')) === 1, 'order İ / j,h', '');
+  check(rt.e.rt_eq(enc('\uD801\uDC00'), enc('\uD801\uDC28')) === 1, 'eq astral case', '');
+  check(rt.e.rt_contains(enc('\uD801\uDC00'), enc('\uD801\uDC28')) === 1, 'contains astral case', '');
   check(rt.e.rt_contains(enc('😀x'), enc('😀')) === 1, 'contains surrogate pair', '');
   check(rt.e.rt_contains(enc('😀x'), enc('\uD83D')) === 1, 'contains high surrogate unit', '');
   check(rt.e.rt_contains(enc('😀x'), enc('\uDE00')) === 1, 'contains low surrogate unit', '');
-  check(rt.e.rt_eq(enc('İ'), enc('i')) === 0 && rt.e.rt_eq(enc('İ'), enc('İ')) === 1, 'eq İ', '');
+  // JS trim whitespace around numbers in every comparison direction.
+  for (const s of ['\u00a05', '\u30005', '\ufeff5', '\u3000 5 \u00a0', '\u00a0+5', '\u16805', '\u20005', '\u200a5', '\u20285', '\u20295', '\u202f5', '\u205f5']) {
+    check(rt.e.rt_eq(enc(s), f64bits(5)) === 1 && rt.e.rt_gt(enc(s), f64bits(4)) === 1 && rt.e.rt_lt(enc(s), f64bits(6)) === 1, 'trim space compare', JSON.stringify(s));
+    check(rt.e.rt_num(enc(s)) === 5 && rt.e.rt_num_nan(enc(s)) === 5, 'trim space number', JSON.stringify(s));
+  }
+  for (const s of ['\u00a0', '\u3000', '\ufeff', '\u2003']) {
+    check(rt.e.rt_eq(enc(s), f64bits(0)) === 0 && rt.e.rt_gt(enc(s), f64bits(0)) === 1 && rt.e.rt_lt(enc(s), f64bits(0)) === 0, 'whitespace only compare', JSON.stringify(s));
+  }
+  // List search uses the same JS lower-casing.
+  const searchList = rt.e.rt_alloc(16);
+  rt.u32[(searchList + 12) / 4] = 1;
+  const listVals = ['É', 'ΣΑΣ', 'İ', 'x', 'é', 'σας', 'i\u0307', 'ΟΔΟΣ'];
+  for (const v of listVals) rt.e.rt_list_push(searchList, enc(v));
+  for (const item of ['é', 'É', 'σας', 'σασ', 'i\u0307', 'i', 'İ', 'οδος', 'οδοσ', 'not']) {
+    const at = oracleListFind(listVals, item) + 1;
+    const got = rt.e.rt_list_find(searchList, enc(item));
+    check(got === at, 'list find lower', `${JSON.stringify(item)} got ${got} want ${at}`);
+    check(rt.e.rt_list_has(searchList, enc(item)) === (at ? 1 : 0), 'list has lower', JSON.stringify(item));
+  }
 
   const letterOf = (idx, v) => {
     const x = idx - 1, s = String(v);
@@ -570,9 +603,9 @@ section('string compare, contains and letter edges', () => {
   };
   // Compiled TurboWarp casts a non-constant letter index with `| 0` (NUMBER_INDEX).
   const toIndex32 = x => Number.isFinite(x) ? (Math.trunc(x) | 0) : 0;
-  const letterVals = ['', 'abc', 'ABC', 'AbC', '0', '09', '\t', ' \t', 'a\tb', 'ÄÖÜ', 'äöü', 'Ωσς', 'ΟΣ', 'Привет', '日本語', '😀x', 'a'.repeat(64) + 'Z', 'A'.repeat(65), 0, -0, 5, -1, 1.5, 1e21, NaN, Infinity, true, false];
+  const letterVals = ['', 'abc', 'ABC', 'AbC', '0', '09', '\t', ' \t', 'a\tb', 'ÄÖÜ', 'äöü', 'Ωσς', 'ΟΣ', 'İ', 'İstanbul', 'Привет', '日本語', '😀x', 'a'.repeat(64) + 'Z', 'A'.repeat(65), 0, -0, 5, -1, 1.5, 1e21, NaN, Infinity, true, false];
   const letterIdxs = [NaN, -Infinity, -1, -0, 0, 0.5, 1, 1.5, 2, 2.5, 3, 4, 10, 64, 65, 66, Infinity];
-  const letterUnits = [32, 33, 48, 49, 57, 65, 97, 122, 233, 228, 0x3c9, 0x44f, 0x65e5, 0xd83d, 0xde00, 0xffff];
+  const letterUnits = [32, 33, 48, 49, 57, 65, 97, 104, 105, 106, 122, 233, 228, 0x3c9, 0x44f, 0x65e5, 0xd83d, 0xde00, 0xffff];
   for (const v of letterVals) {
     const ev = enc(v);
     for (const idx of letterIdxs) {

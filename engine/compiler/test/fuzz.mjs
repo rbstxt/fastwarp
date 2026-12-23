@@ -100,6 +100,12 @@ function targeted() {
     set('lcmpabs', X('operator_lt', { OPERAND1: letter(num(30), v('s')), OPERAND2: str('a') })),
     set('ltab', X('operator_equals', { OPERAND1: letter(num(1), str('\t')), OPERAND2: num(0) })),
     set('ltablt', X('operator_lt', { OPERAND1: letter(num(1), str('\t')), OPERAND2: num(0) })),
+    set('nbsp_eq', X('operator_equals', { OPERAND1: str('\u00a05'), OPERAND2: num(5) })),
+    set('ideo_eq', X('operator_equals', { OPERAND1: str('\u30005'), OPERAND2: num(5) })),
+    set('bom_eq', X('operator_equals', { OPERAND1: str('\ufeff5'), OPERAND2: num(5) })),
+    set('sigma_eq', X('operator_equals', { OPERAND1: str('ΟΔΟΣ'), OPERAND2: str('οδος') })),
+    set('sigma_neq', X('operator_equals', { OPERAND1: str('ΟΔΟΣ'), OPERAND2: str('οδοσ') })),
+    set('idot_eq', X('operator_equals', { OPERAND1: str('İ'), OPERAND2: str('i\u0307') })),
     set('idx', num(2)),
     replace('L', add(v('idx'), num(1)), add(item('L', add(v('idx'), num(1))), num(10))),
     replace('L', str('last'), add(item('L', str('last')), num(5))),
@@ -112,7 +118,7 @@ function targeted() {
     set('chain', join(str('a'), join(v('s'), join(num(12), join(letter(num(1), v('s')), str('!')))))),
     set('chain3', join(str('x'), join(v('t'), num(7))))
   ]);
-  const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '', lcmpeq: false, lcmplt: false, lcmpgt: false, lcmpabs: false, ltab: false, ltablt: false };
+  const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '', lcmpeq: false, lcmplt: false, lcmpgt: false, lcmpabs: false, ltab: false, ltablt: false, nbsp_eq: false, ideo_eq: false, bom_eq: false, sigma_eq: false, sigma_neq: false, idot_eq: false };
   const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
   return project;
 }

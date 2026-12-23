@@ -1175,12 +1175,32 @@ fn key(mut c: C, a: u64) {
     c.call_(H_KEY)
 }
 
+/// 先頭の文字がJSのtrimで消える空白か
+fn js_space_at(c: C, r: R) -> bool {
+    if r.s >= r.e { return false }
+    let b = c.src[r.s]
+    if b < 128 { return b == 32 || (b >= 9 && b <= 13) }
+    let left = r.e - r.s
+    let v: u64 = if b < 224 {
+        if left < 2 { return false }
+        ((b & 31).to_u64() << 6) | (c.src[r.s + 1].to_u64() & 63u64)
+    } else if b < 240 {
+        if left < 3 { return false }
+        ((b & 15).to_u64() << 12) | ((c.src[r.s + 1].to_u64() & 63u64) << 6) | (c.src[r.s + 2].to_u64() & 63u64)
+    } else {
+        if left < 4 { return false }
+        ((b & 7).to_u64() << 18) | ((c.src[r.s + 1].to_u64() & 63u64) << 12) | ((c.src[r.s + 2].to_u64() & 63u64) << 6) | (c.src[r.s + 3].to_u64() & 63u64)
+    }
+    v == 0xa0 || v == 0x1680 || (v >= 0x2000 && v <= 0x200a) || v == 0x2028 || v == 0x2029 || v == 0x202f || v == 0x205f || v == 0x3000 || v == 0xfeff
+}
+
 /// 数字でも特別な綴りでもない文字列定数か(数値や真偽値と等しくなりえない)
 fn wordy(c: C, i: u64) -> bool {
     let n = c.ns[i]
     if n.op != Op.Str { return false }
     let r = c.strs[n.a].r
     if r.s == r.e { return true }
+    if js_space_at(c, r) { return false }
     let x = c.src[r.s]
     if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x >= 128 || x == '_') { return false }
     let y = x | 32

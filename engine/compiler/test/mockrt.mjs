@@ -23,6 +23,7 @@ export function mock() {
     if (!ch) return +(op === 1);
     const raw = ch.charCodeAt(0);
     if (raw === 9 && unit === 48) return +(op === 0);
+    if (raw === 0x130) return +(op === 0 ? 0 : op === 1 ? 105 < unit : unit <= 105);
     let low = ch.toLowerCase();
     if (low.length !== 1) low = ch;
     const c = low.charCodeAt(0);

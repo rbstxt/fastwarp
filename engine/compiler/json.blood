@@ -246,15 +246,49 @@ pub struct Num { ok: bool, canon: bool, v: f64 }
 
 const BAD: Num = Num { ok: false, canon: false, v: 0.0 }
 
+// Length of the JS whitespace scalar at byte i (0 if none).
+fn ws_len(c: C, i: u64, end: u64) -> u64 {
+    let b = c.src[i]
+    if b == 32u8 || (b >= 9u8 && b <= 13u8) { return 1u64 }
+    if i + 1u64 < end && b == 0xc2u8 && c.src[i + 1u64] == 0xa0u8 { return 2u64 }
+    if i + 2u64 < end {
+        let b1 = c.src[i + 1u64]
+        let b2 = c.src[i + 2u64]
+        if b == 0xe1u8 && b1 == 0x9au8 && b2 == 0x80u8 { return 3u64 }
+        if b == 0xe2u8 && b1 == 0x80u8 && ((b2 >= 0x80u8 && b2 <= 0x8au8) || b2 == 0xa8u8 || b2 == 0xa9u8 || b2 == 0xafu8) { return 3u64 }
+        if b == 0xe2u8 && b1 == 0x81u8 && b2 == 0x9fu8 { return 3u64 }
+        if b == 0xe3u8 && b1 == 0x80u8 && b2 == 0x80u8 { return 3u64 }
+        if b == 0xefu8 && b1 == 0xbbu8 && b2 == 0xbfu8 { return 3u64 }
+    }
+    0u64
+}
+
 pub fn number(c: C, r: R) -> Num {
-    let i = r.s
-    let n = r.e
-    if i >= n { return BAD }
+    let rs = r.s
+    let re = r.e
+    let trimmed = false
+    while rs < re {
+        let w = ws_len(c, rs, re)
+        if w == 0u64 { break }
+        rs += w
+        trimmed = true
+    }
+    while re > rs {
+        let w: u64 = if re - rs >= 3u64 && ws_len(c, re - 3u64, re) == 3u64 { 3u64 }
+            else { if re - rs >= 2u64 && ws_len(c, re - 2u64, re) == 2u64 { 2u64 }
+            else { if ws_len(c, re - 1u64, re) == 1u64 { 1u64 } else { 0u64 } } }
+        if w == 0u64 { break }
+        re -= w
+        trimmed = true
+    }
+    let i = rs
+    let n = re
+    if i >= n { return if trimmed { Num { ok: true, canon: false, v: 0.0 } } else { BAD } }
     let neg = c.src[i] == '-'
     if neg { i += 1 }
     if i >= n { return BAD }
     if c.src[i] == 'I' {
-        if eqs(c, R { s: i, e: n }, "Infinity") { return Num { ok: true, canon: true, v: if neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY } } }
+        if eqs(c, R { s: i, e: n }, "Infinity") { return Num { ok: true, canon: !trimmed, v: if neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY } } }
         return BAD
     }
     let first = i
@@ -266,7 +300,7 @@ pub fn number(c: C, r: R) -> Num {
         i += 1
     }
     let ints = i - first
-    let canon = ints == 1 || (ints > 1 && c.src[first] != '0')
+    let canon = !trimmed && (ints == 1 || (ints > 1 && c.src[first] != '0'))
     let whole = m > 0
     let frac: u64 = 0
     if i < n && c.src[i] == '.' {
@@ -301,7 +335,7 @@ pub fn number(c: C, r: R) -> Num {
         return Num { ok: true, canon: canon && (whole || v >= 0.000001), v: if neg { -v } else { v } }
     }
     let o: Vec<u8> = []
-    for k in r.s..r.e { o.push(c.src[k]) }
+    for k in rs..re { o.push(c.src[k]) }
     let s = o.to_str() ?? "0"
     let v = std.num.parse_f64(s) ?? 0.0
     let a = v.abs()
