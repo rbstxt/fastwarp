@@ -17,7 +17,7 @@
       "vars": [
         [
           "local",
-          100
+          "100"
         ],
         [
           "out:touching_tester",
@@ -33,7 +33,7 @@
         ],
         [
           "out:original_done",
-          1
+          "1"
         ],
         [
           "out:clone_scripts",
@@ -124,6 +124,6 @@
       ]
     }
   ],
-  "capturedWith": "TurboWarp pinned tools/ref",
+  "capturedWith": "TurboWarp interpreter with official Scratch math",
   "seed": 1234567
 }

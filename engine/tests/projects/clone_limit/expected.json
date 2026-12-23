@@ -17,11 +17,11 @@
       "vars": [
         [
           "out:made",
-          1
+          "1"
         ],
         [
           "out:after",
-          1
+          "1"
         ]
       ],
       "lists": []
@@ -5127,6 +5127,6 @@
       "lists": []
     }
   ],
-  "capturedWith": "TurboWarp pinned tools/ref",
+  "capturedWith": "TurboWarp interpreter with official Scratch math",
   "seed": 1234567
 }
