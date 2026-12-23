@@ -1,9 +1,9 @@
 # Scratch Parity Test (git.rotur.dev/Mist/scratch-parity): 2740 checks of what official Scratch does, run in
-# TurboWarp and in FastWarp's engine. The engine must never recognize a check; fix the behaviour it describes.
+# TurboWarp and in FastWarp's engine. Raise --min when more pass. The engine must never recognize a check; fix the behaviour it describes.
 name: Parity
 on:
   workflow_dispatch:
-  pull_request: { paths: ["engine/compiler/*.blood", "engine/rt/**", "engine/web/host/**", "engine/tools/conform/parity.mjs", .github/workflows/parity.yml] }
+  pull_request: { paths: ["engine/compiler/*.blood", "engine/rt/**", "engine/web/**", "engine/tools/conform/parity.mjs", .github/workflows/parity.yml] }
 permissions: { contents: read }
 concurrency: { group: "parity-${{ github.ref }}", cancel-in-progress: true }
 jobs:
@@ -28,5 +28,5 @@ jobs:
         run: |
           set -o pipefail
           lscpu | grep 'Model name'
-          node tools/conform/parity.mjs | tee result.md
+          node tools/conform/parity.mjs --min 2655 | tee result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"
