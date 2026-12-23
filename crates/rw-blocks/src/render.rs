@@ -1908,7 +1908,15 @@ impl CallbackTrait for PaintWorkspace {
                             .and_then(|batch| batch.chunk_vertex_ranges.get(script_idx))
                             .and_then(|chunks| chunks.get(chunk_idx))
                             .is_some_and(|range| !range.is_empty());
-                        has_runs && !has_text
+                        // Pack text for a margin chunk only once it actually enters the viewport;
+                        // its geometry prefetch frame stays small, and the text adds at most a
+                        // frame's worth of runs when the chunk becomes visible.
+                        let visible = self
+                            .visibility
+                            .visible_chunks
+                            .iter()
+                            .any(|&(s, c)| s == script_idx && c == chunk_idx);
+                        has_runs && visible && !has_text
                     })
                     .collect();
                 if !missing.is_empty()
