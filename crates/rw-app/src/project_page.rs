@@ -2219,11 +2219,12 @@ fn paint_project_card(
     if !proj.thumbnail.is_empty() {
         // TurboWarp's `<img>` shows nothing (a transparent box over the card's grey well) while
         // the thumbnail loads — `studioview.css:118-126` only paints the `::before` well under
-        // it. egui's `Image` draws a spinner by default; suppress it so a freshly opened
-        // Featured Projects grid matches the skeleton cards instead of spinning.
-        egui::Image::new(featured_thumbnail_src(&proj.thumbnail))
-            .show_loading_spinner(false)
-            .paint_at(ui, thumb_rect);
+        // it, and so does a thumbnail that failed.
+        rw_gui::remote_image::paint(
+            ui,
+            egui::Image::new(featured_thumbnail_src(&proj.thumbnail)),
+            thumb_rect,
+        );
     }
     ui.painter()
         .rect_filled(thumb_rect, 0.0, document_foreground(theme).gamma_multiply(0.1));
