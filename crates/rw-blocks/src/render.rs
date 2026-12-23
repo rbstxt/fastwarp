@@ -7,7 +7,7 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rw_theme::{
     blocks::BlockTheme,
     text::{self, Font, Overflow, TextDirection, TextStyle},
@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::SolidVertex,
-    layout::{Layout, PathFills, SolidBatch, TextScene, tint_vertices},
+    layout::{Layout, PathFills, SolidBatch, SolidChange, TextScene, tint_vertices},
     model::Id,
 };
 
@@ -623,6 +623,11 @@ pub(crate) fn draw(
     let painter = painter.with_clip_rect(clip);
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
     layout.cover(world);
+    layout.prefetch(world, crate::layout::COVER_PREFETCH_BLOCKS);
+    if layout.cover_pending() {
+        // Keep painting the margin ahead of the viewport until it is filled, then stop.
+        painter.ctx().request_repaint();
+    }
     let solid = &layout.solid();
     let now = painter.ctx().input(|i| i.time);
 
@@ -787,10 +792,12 @@ pub(crate) fn draw(
         };
         if !visibility.ranges.is_empty() {
             let mut mesh = emit_solid_mesh(solid, &visibility.ranges);
-            for (script, range) in layout.scripts.iter().zip(&solid.script_vertex_ranges) {
+            for (script_idx, script) in layout.scripts.iter().enumerate() {
                 if script.opacity < 1.0 {
-                    for vertex in &mut mesh.vertices[range.clone()] {
-                        vertex.color = vertex.color.gamma_multiply(script.opacity);
+                    for range in solid.script_vertex_runs(script_idx) {
+                        for vertex in &mut mesh.vertices[range] {
+                            vertex.color = vertex.color.gamma_multiply(script.opacity);
+                        }
                     }
                 }
             }
@@ -1379,12 +1386,20 @@ struct TextVertex {
 }
 
 struct GpuSolidBatch {
-    source: Weak<SolidBatch>,
+    /// Weak handle on the owning `Layout`'s lineage token.
+    source: Weak<()>,
     uploaded_revision: u64,
     path_fills: Option<PathFills>,
-    vertex_len: usize,
+    vertex_capacity: usize,
+    index_capacity: usize,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+}
+
+/// Capacity for a resized GPU buffer: enough for `needed`, at least double the previous buffer.
+fn grown_capacity(needed: usize, previous: usize) -> usize {
+    let target = needed.max(previous.saturating_mul(2)).max(256);
+    target.checked_next_power_of_two().unwrap_or(needed)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1507,7 +1522,9 @@ struct PaintWorkspace {
 impl PaintWorkspace {
     fn solid_key(&self) -> (usize, egui::Id) {
         // A slot can tint its own vertex buffer without changing another callback's colors.
-        (Arc::as_ptr(&self.solid) as usize, self.slot)
+        // The key follows the layout lineage, not the batch allocation, so partial uploads can
+        // update the same GPU buffers when the batch is rebuilt or extended.
+        (Arc::as_ptr(&self.solid.lineage) as usize, self.slot)
     }
 }
 
@@ -1553,32 +1570,44 @@ impl CallbackTrait for PaintWorkspace {
         #[cfg(target_arch = "wasm32")]
         perf::span("first-paint-pipelines", perf_pipelines);
 
-        // 1. Upload unified solid geometry ONCE per Layout, and apply surgical script
-        // translations via partial `queue.write_buffer` when `Layout::translate_script` ran.
+        // 1. Upload unified solid geometry: create the buffers once per Layout lineage, then
+        // replay only the logged changes (appended chunks, script translations) or the whole
+        // batch after a compaction.
         if !self.solid.indices.is_empty() {
             let key = self.solid_key();
-            let need_recreate = gpu
+            let (mut vertex_capacity, mut index_capacity) = gpu
                 .solid_batches
                 .get(&key)
-                .is_none_or(|b| b.vertex_len != self.solid.vertices.len());
+                .map_or((0, 0), |batch| (batch.vertex_capacity, batch.index_capacity));
+            let need_recreate = vertex_capacity < self.solid.vertices.len()
+                || index_capacity < self.solid.indices.len();
             if need_recreate {
+                vertex_capacity = grown_capacity(self.solid.vertices.len(), vertex_capacity);
+                index_capacity = grown_capacity(self.solid.indices.len(), index_capacity);
+                let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("FastWarp workspace solid vertices"),
+                    size: (vertex_capacity * size_of::<SolidVertex>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let indices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("FastWarp workspace solid indices"),
+                    size: (index_capacity * size_of::<u32>()) as u64,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&self.solid.vertices));
+                queue.write_buffer(&indices, 0, bytemuck::cast_slice(&self.solid.indices));
                 gpu.solid_batches.insert(
                     key,
                     GpuSolidBatch {
-                        source: Arc::downgrade(&self.solid),
+                        source: Arc::downgrade(&self.solid.lineage),
                         uploaded_revision: self.solid.revision,
                         path_fills: None,
-                        vertex_len: self.solid.vertices.len(),
-                        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("FastWarp workspace solid vertices"),
-                            contents: bytemuck::cast_slice(&self.solid.vertices),
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        }),
-                        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("FastWarp workspace solid indices"),
-                            contents: bytemuck::cast_slice(&self.solid.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        }),
+                        vertex_capacity,
+                        index_capacity,
+                        vertices,
+                        indices,
                     },
                 );
             }
@@ -1599,42 +1628,71 @@ impl CallbackTrait for PaintWorkspace {
                     bytemuck::cast_slice(vertices),
                 );
             };
-            if fills_changed && let Some(old_fills) = &batch.path_fills {
-                for (range, _) in old_fills.iter() {
-                    if !range.is_empty() {
-                        write_vertices(range.start, &self.solid.vertices[range.clone()]);
-                    }
-                }
-            }
+            let write_indices = |start: usize, indices: &[u32]| {
+                queue.write_buffer(
+                    &batch.indices,
+                    (start * size_of::<u32>()) as u64,
+                    bytemuck::cast_slice(indices),
+                );
+            };
+            let mut full_rewrite = false;
             if geometry_changed {
-                let first_logged = self
-                    .solid
-                    .translated_scripts
-                    .first()
-                    .map_or(u64::MAX, |&(rev, _)| rev);
-                if batch.uploaded_revision.wrapping_add(1) >= first_logged {
-                    for &(rev, script_idx) in &self.solid.translated_scripts {
-                        if rev <= batch.uploaded_revision {
-                            continue;
-                        }
-                        if let Some(v_range) = self.solid.script_vertex_ranges.get(script_idx)
-                            && v_range.start < v_range.end
-                            && v_range.end <= self.solid.vertices.len()
-                        {
-                            let byte_offset = (v_range.start * size_of::<SolidVertex>()) as u64;
-                            queue.write_buffer(
-                                &batch.vertices,
-                                byte_offset,
-                                bytemuck::cast_slice(&self.solid.vertices[v_range.clone()]),
-                            );
+                let incremental = !need_recreate
+                    && self.solid.full_revision <= batch.uploaded_revision
+                    && self.solid.changes.first().is_some_and(|first| {
+                        batch.uploaded_revision.wrapping_add(1) >= first.revision()
+                    });
+                if incremental {
+                    for change in &self.solid.changes {
+                        match change {
+                            SolidChange::Appended {
+                                revision,
+                                vertices,
+                                indices,
+                            } if *revision > batch.uploaded_revision => {
+                                write_vertices(vertices.start, &self.solid.vertices[vertices.clone()]);
+                                write_indices(
+                                    indices.start as usize,
+                                    &self.solid.indices
+                                        [indices.start as usize..indices.end as usize],
+                                );
+                            }
+                            SolidChange::Translated { revision, script }
+                                if *revision > batch.uploaded_revision =>
+                            {
+                                for v_range in self.solid.script_vertex_runs(*script) {
+                                    if v_range.start < v_range.end
+                                        && v_range.end <= self.solid.vertices.len()
+                                    {
+                                        write_vertices(v_range.start, &self.solid.vertices[v_range]);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 } else {
+                    full_rewrite = true;
                     queue.write_buffer(
                         &batch.vertices,
                         0,
                         bytemuck::cast_slice(&self.solid.vertices),
                     );
+                    queue.write_buffer(
+                        &batch.indices,
+                        0,
+                        bytemuck::cast_slice(&self.solid.indices),
+                    );
+                }
+            }
+            if fills_changed
+                && !full_rewrite
+                && let Some(old_fills) = &batch.path_fills
+            {
+                for (range, _) in old_fills.iter() {
+                    if !range.is_empty() && range.end <= self.solid.vertices.len() {
+                        write_vertices(range.start, &self.solid.vertices[range.clone()]);
+                    }
                 }
             }
             if (geometry_changed || fills_changed)
@@ -2284,7 +2342,8 @@ fn build_text_batch(
     // of the raster cache key.
     let mut chunk_map: FxHashMap<(u32, u32, bool), RasterRun> = FxHashMap::default();
     let mut to_pack: Vec<PackItem> = Vec::new();
-    let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
+    // Identifies one string chunk at one subpixel phase without cloning its text per run.
+    let mut seen_pack: FxHashSet<(u32, u32, bool, usize, u8)> = FxHashSet::default();
 
     let push_chunk = |chunk_text: &str,
                       x_offset_wu: f32,
@@ -2467,14 +2526,18 @@ fn build_text_batch(
         let raster = chunk_map
             .entry(pair)
             .or_insert_with(|| raster_run(run, pair.1));
-        for chunk in &raster.chunks {
-            let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
-            let key = chunk_key(chunk, x);
-            if seen_pack.insert(key.clone(), ()).is_none() {
-                to_pack.push(PackItem {
-                    key,
-                    ..chunk.clone()
-                });
+        for (chunk_idx, chunk) in raster.chunks.iter().enumerate() {
+            let phase = if chunk.raster_scale == 1.0 {
+                let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
+                let x_px = f64::from(x) * f64::from(build_scale) + f64::from(raster_origin_x);
+                text_x_phase(x_px)
+            } else {
+                0
+            };
+            if seen_pack.insert((pair.0, pair.1, pair.2, chunk_idx, phase)) {
+                let mut item = chunk.clone();
+                item.key.phase_x = phase;
+                to_pack.push(item);
             }
         }
     };
