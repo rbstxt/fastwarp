@@ -20,9 +20,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - name: Take the newest wasm built on main
+      - name: Take the newest wasm built on this branch
+        id: wasm
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
+        run: |
+          id=$(gh run list -w engine.yml -b "$GITHUB_REF_NAME" -s success -L 1 --json databaseId -q '.[0].databaseId')
+          echo "run=$id" >> "$GITHUB_OUTPUT"
+          gh run view "$id" --json headSha,displayTitle,createdAt -q '"wasm from \(.displayTitle) commit \(.headSha) at \(.createdAt)"'
+      - run: gh run download "${{ steps.wasm.outputs.run }}" -n wasm -D dist
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
       - name: Measure
         env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", PART: "${{ matrix.part }}/5" }
