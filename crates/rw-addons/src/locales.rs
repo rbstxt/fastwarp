@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -6,6 +7,78 @@ type Labels = &'static [(&'static str, &'static str)];
 type AddonMessages = &'static [((&'static str, &'static str), &'static str)];
 
 include!(concat!(env!("OUT_DIR"), "/addon_locales.rs"));
+
+struct Installed {
+    lang: String,
+    labels: Labels,
+    addons: AddonMessages,
+}
+
+fn installed() -> &'static Mutex<Option<Installed>> {
+    static INSTALLED: OnceLock<Mutex<Option<Installed>>> = OnceLock::new();
+    INSTALLED.get_or_init(|| Mutex::new(None))
+}
+
+fn installed_for(name: &str, base: &str) -> Option<(Labels, AddonMessages)> {
+    let guard = installed().lock().ok()?;
+    let installed = guard.as_ref()?;
+    (installed.lang == name || installed.lang == base)
+        .then_some((installed.labels, installed.addons))
+}
+
+/// Install one locale's addon labels and messages from a JSON bundle at runtime.
+///
+/// The bundle has the shape `{"labels": {key: text}, "addons": {"id/@key": text}}`
+/// (emitted by webpack as `static/i18n/addons/<locale>.json`). The standalone addon
+/// settings page fetches only the active locale instead of embedding all seventeen;
+/// the strings are leaked once per installed locale so everything keeps borrowing
+/// `&'static str`.
+pub fn install_bundle(lang: &str, json: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Bundle {
+        #[serde(default)]
+        labels: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        addons: std::collections::BTreeMap<String, String>,
+    }
+    let lang = lang.trim().to_ascii_lowercase();
+    if lang.is_empty() {
+        return false;
+    }
+    let Ok(bundle) = serde_json::from_str::<Bundle>(json) else {
+        return false;
+    };
+    fn leak(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
+    }
+    let mut labels: Vec<(&'static str, &'static str)> = bundle
+        .labels
+        .into_iter()
+        .map(|(key, value)| (leak(key), leak(value)))
+        .collect();
+    labels.sort_unstable_by_key(|&(key, _)| key);
+    let mut addons: Vec<((&'static str, &'static str), &'static str)> = bundle
+        .addons
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let key = leak(key);
+            let (id, message) = key.split_once("/@")?;
+            Some(((id, message), leak(value)))
+        })
+        .collect();
+    addons.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let labels: Labels = Box::leak(labels.into_boxed_slice());
+    let addons: AddonMessages = Box::leak(addons.into_boxed_slice());
+    let Ok(mut slot) = installed().lock() else {
+        return false;
+    };
+    *slot = Some(Installed {
+        lang,
+        labels,
+        addons,
+    });
+    true
+}
 
 #[derive(Default)]
 pub struct Locale {
@@ -21,9 +94,14 @@ impl Locale {
             return false;
         }
         self.name = locale.to_ascii_lowercase();
-        let base = self.name.split('-').next().unwrap_or("en");
-        self.labels = select(LABELS, &self.name, base).unwrap_or_default();
-        self.addons = select(ADDONS, &self.name, base).unwrap_or_default();
+        let base = self.name.split('-').next().unwrap_or("en").to_owned();
+        if let Some((labels, addons)) = installed_for(&self.name, &base) {
+            self.labels = labels;
+            self.addons = addons;
+        } else {
+            self.labels = select(LABELS, &self.name, &base).unwrap_or_default();
+            self.addons = select(ADDONS, &self.name, &base).unwrap_or_default();
+        }
         true
     }
 
@@ -56,5 +134,43 @@ pub fn display_value(value: &Value) -> Cow<'_, str> {
     match value {
         Value::String(value) => Cow::Borrowed(value),
         _ => Cow::Owned(value.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_bundle_installs_and_falls_back() {
+        let json = r#"{
+            "labels": {"search": "RUNTIME SEARCH", "extra": "RUNTIME EXTRA"},
+            "addons": {
+                "zzaddon/@name": "ZZ Name",
+                "zzaddon/@description": "ZZ Desc"
+            }
+        }"#;
+        assert!(install_bundle("zz-test", json));
+        let mut locale = Locale::default();
+        assert!(locale.set("zz-test"));
+        assert_eq!(locale.label("search"), "RUNTIME SEARCH");
+        // Missing labels fall back to the embedded English table, like a missing translation.
+        assert_eq!(locale.label("reset"), "Reset");
+        assert_eq!(locale.addon("zzaddon", "name", "Original"), "ZZ Name");
+        assert_eq!(locale.addon("zzaddon", "description", "Original"), "ZZ Desc");
+        // Addons without a translation keep their manifest text.
+        assert_eq!(locale.addon("other", "name", "Other"), "Other");
+
+        // A base-language bundle ("zz") serves regional locales such as "zz-other".
+        assert!(install_bundle("zz", r#"{"labels":{"search":"ZZ BASE"},"addons":{}}"#));
+        assert!(locale.set("zz-other"));
+        assert_eq!(locale.label("search"), "ZZ BASE");
+        assert_eq!(locale.addon("zzaddon", "name", "Original"), "Original");
+    }
+
+    #[test]
+    fn malformed_bundle_is_rejected() {
+        assert!(!install_bundle("zz-bad", "not json"));
+        assert!(!install_bundle("", "{}"));
     }
 }

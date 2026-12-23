@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Measures the standalone addon settings page (`/addons`) on two builds served on
+// loopback, under the same CDP network throttle and CPU slowdown, alternating the
+// order of the two builds (A B / B A ...). Every sample is taken with an empty cache
+// and then again with the cache enabled in the same context.
+//
+// Usage: node tools/perf/addons-page-speed.mjs
+// Env: ADDONS_SPEED_BASE (base web/dist), ADDONS_SPEED_HEAD (head web/dist),
+//      ADDONS_SPEED_PAIRS (default 5), ADDONS_SPEED_OUTPUT (default perf-results/addons-page),
+//      ADDONS_SPEED_BASE_SHA / ADDONS_SPEED_HEAD_SHA (optional build-sha.txt check).
+
+import {appendFile, mkdir, readFile, writeFile} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {chromium} from '../pixeldiff/node_modules/playwright/index.mjs';
+import {serveDist} from './startup-server.mjs';
+
+const baseDir = resolve(process.env.ADDONS_SPEED_BASE || 'perf-dist/base');
+const headDir = resolve(process.env.ADDONS_SPEED_HEAD || 'perf-dist/head');
+const pairs = Number(process.env.ADDONS_SPEED_PAIRS || 5);
+const output = process.env.ADDONS_SPEED_OUTPUT || 'perf-results/addons-page';
+const timeout = 180_000;
+const VIEWPORT = {width: 1280, height: 720};
+
+// One fixed throttling profile for both builds: roughly "Slow 4G" and a 4x CPU slowdown.
+// CDP throughput is in bytes per second.
+const THROTTLE = Object.freeze({
+    latency: 150,
+    downloadThroughput: 500 * 1024,
+    uploadThroughput: 250 * 1024,
+    cpuRate: 4,
+});
+const THROTTLE_LABEL = 'CDP 150 ms RTT, 4 Mbps down / 2 Mbps up, CPU ×4';
+
+const launch = {
+    channel: 'chromium',
+    headless: true,
+    args: process.platform === 'darwin' ? ['--enable-unsafe-webgpu'] : [
+        '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu',
+        '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader',
+        '--ignore-gpu-blocklist',
+    ],
+};
+
+function installProbe() {
+    window.addonPerf = {settingsPaint: null, firstToggle: null};
+    const fillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (label, ...rest) {
+        if (label === 'Debugger') {
+            CanvasRenderingContext2D.prototype.fillText = fillText;
+            // The addon title was rasterized within the egui pass. The next RAF runs
+            // after eframe has submitted the first frame.
+            requestAnimationFrame(() => {
+                window.addonPerf.settingsPaint = performance.now();
+            });
+        }
+        return fillText.call(this, label, ...rest);
+    };
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+        const result = setItem.call(this, key, value);
+        if (key === 'tw:addons' && window.addonPerf.firstToggle === null &&
+            JSON.parse(value).debugger?.enabled === true) {
+            window.addonPerf.firstToggle = performance.now();
+        }
+        return result;
+    };
+}
+
+async function openThrottledPage(context) {
+    const page = await context.newPage();
+    page.on('pageerror', error => console.error('pageerror:', error.message));
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Network.enable');
+    await cdp.send('Emulation.setCPUThrottlingRate', {rate: THROTTLE.cpuRate});
+    await cdp.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: THROTTLE.latency,
+        downloadThroughput: THROTTLE.downloadThroughput,
+        uploadThroughput: THROTTLE.uploadThroughput,
+    });
+    return {page, cdp};
+}
+
+async function openAndMeasure(page, cdp, url, cacheDisabled) {
+    await cdp.send('Network.setCacheDisabled', {cacheDisabled});
+    const response = await page.goto(url, {waitUntil: 'commit', timeout: 60_000});
+    if (!response?.ok()) throw new Error(`Navigation returned HTTP ${response?.status() ?? 'no response'}`);
+    await page.waitForFunction(() => window.addonPerf?.settingsPaint !== null &&
+        Number.isFinite(window.addonPerf?.settingsPaint), undefined, {timeout});
+    // The first switch is the Debugger card at the top of the list (1280×720).
+    await page.mouse.click(46, 116);
+    await page.waitForFunction(() => Number.isFinite(window.addonPerf?.firstToggle), undefined, {timeout});
+    return page.evaluate(() => {
+        const paint = name => performance.getEntriesByName(name, 'paint')[0]?.startTime ?? null;
+        const firstFrame = performance.getEntriesByName('rustwarp:addons-first-frame')[0]?.startTime ?? null;
+        const phases = {};
+        for (const {name, duration, startTime} of performance.getEntriesByType('measure')) {
+            if (name.startsWith('rustwarp:') && startTime < window.addonPerf.settingsPaint) {
+                const phase = name.slice('rustwarp:'.length);
+                phases[phase] = (phases[phase] ?? 0) + duration;
+            }
+        }
+        const resources = performance.getEntriesByType('resource').map(entry => ({
+            name: entry.name.split('/').pop(),
+            transferSize: entry.transferSize,
+            encodedBodySize: entry.encodedBodySize,
+            decodedBodySize: entry.decodedBodySize,
+        }));
+        const wasm = resources.find(entry => /^rw_addons_page_bg\..*\.wasm(?:\.gz)?$/.test(entry.name)) ?? null;
+        return {
+            firstPaint: paint('first-paint'),
+            fcp: paint('first-contentful-paint'),
+            addonsFirstFrame: firstFrame,
+            settingsPaint: window.addonPerf.settingsPaint,
+            firstToggle: window.addonPerf.firstToggle,
+            phases,
+            wasm,
+        };
+    });
+}
+
+async function measure(browser, target) {
+    // A fresh context isolates HTTP, storage and service worker caches for the cold sample.
+    const context = await browser.newContext({
+        viewport: VIEWPORT, deviceScaleFactor: 1, locale: 'en-US', colorScheme: 'light',
+    });
+    try {
+        await context.addInitScript(installProbe);
+        const {page, cdp} = await openThrottledPage(context);
+        const cold = await openAndMeasure(page, cdp, `${target.origin}/addons?perf=1`, true);
+        // Let the first visit finish registering/activating its service worker, then clear
+        // only the persisted addon toggle so the warm visit starts from the default state.
+        await page.evaluate(async () => {
+            try {
+                await Promise.race([
+                    navigator.serviceWorker?.ready,
+                    new Promise(resolve => setTimeout(resolve, 5000)),
+                ]);
+            } catch {}
+            localStorage.removeItem('tw:addons');
+        });
+        await page.waitForTimeout(500);
+        const warm = await openAndMeasure(page, cdp, `${target.origin}/addons?perf=1`, false);
+        return {cold, warm};
+    } finally {
+        await context.close();
+    }
+}
+
+function median(values) {
+    const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+const format = value => (value === null || value === undefined ? '—' : value.toFixed(1));
+const delta = (before, after) => {
+    if (before === null || after === null || before === undefined || after === undefined) return '—';
+    const change = after - before;
+    const percent = before === 0 ? 0 : (change / before) * 100;
+    return `${change >= 0 ? '+' : ''}${change.toFixed(1)} ms (${change >= 0 ? '+' : ''}${percent.toFixed(0)}%)`;
+};
+
+function summarize(results, browserVersion, shas) {
+    const metrics = [
+        ['First contentful paint', sample => sample.fcp, format, delta],
+        ['First settings frame (egui page rasterized)', sample => sample.settingsPaint, format, delta],
+        ['Interactive: first switch applied', sample => sample.firstToggle, format, delta],
+        ['Wasm bytes on wire (cold)', sample => sample.wasm?.encodedBodySize ?? null, v => (v === null || v === undefined ? '—' : String(v)), (a, b) => (a === null || b === null ? '—' : `${b - a} bytes`)],
+    ];
+    const lines = [
+        '## Addon Settings page speed',
+        '',
+        `Chromium ${browserVersion}, 1280×720 DPR 1, light, en-US. ${pairs} alternating pair(s) per metric; table shows medians.`,
+        `Throttling for every sample: ${THROTTLE_LABEL}.`,
+        '`cold` = fresh browser context with CDP cache disabled; `warm` = same context reloaded with the cache enabled.',
+        `base: \`${shas.base}\` — head: \`${shas.head}\``,
+        '',
+        '| Metric (ms unless noted) | base cold | head cold | Δ cold | base warm | head warm | Δ warm |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+    ];
+    for (const [label, select, fmt, diff] of metrics) {
+        const value = (side, mode) => median(results[side][mode].map(select));
+        const baseCold = value('base', 'cold');
+        const headCold = value('head', 'cold');
+        const baseWarm = value('base', 'warm');
+        const headWarm = value('head', 'warm');
+        lines.push(`| ${label} | ${fmt(baseCold)} | ${fmt(headCold)} | ${diff(baseCold, headCold)} | ${fmt(baseWarm)} | ${fmt(headWarm)} | ${diff(baseWarm, headWarm)} |`);
+    }
+    for (const [side, name] of [['base', 'base'], ['head', 'head']]) {
+        for (const mode of ['cold', 'warm']) {
+            const phases = new Set(results[side][mode].flatMap(sample => Object.keys(sample.phases)));
+            if (!phases.size) continue;
+            lines.push('', `### ${name} ${mode} phases (median ms)`, '', '| Phase | ms |', '| --- | ---: |');
+            for (const phase of [...phases].sort()) {
+                lines.push(`| \`${phase}\` | ${format(median(results[side][mode].map(sample => sample.phases[phase])))} |`);
+            }
+        }
+    }
+    return lines.join('\n') + '\n';
+}
+
+async function checkBuildSha(directory, expected) {
+    if (!expected) return;
+    const actual = (await readFile(join(directory, 'build-sha.txt'), 'utf8')).trim();
+    if (actual !== expected) {
+        throw new Error(`${directory} was built from ${actual}, expected ${expected}`);
+    }
+}
+
+async function main() {
+    if (!Number.isInteger(pairs) || pairs < 1) throw new Error('ADDONS_SPEED_PAIRS must be a positive integer');
+    const shas = {
+        base: process.env.ADDONS_SPEED_BASE_SHA || 'unknown',
+        head: process.env.ADDONS_SPEED_HEAD_SHA || 'unknown',
+    };
+    await checkBuildSha(baseDir, process.env.ADDONS_SPEED_BASE_SHA);
+    await checkBuildSha(headDir, process.env.ADDONS_SPEED_HEAD_SHA);
+    await mkdir(output, {recursive: true});
+    const servers = {base: await serveDist(baseDir), head: await serveDist(headDir)};
+    const results = {base: {cold: [], warm: []}, head: {cold: [], warm: []}};
+    let browser;
+    try {
+        browser = await chromium.launch(launch);
+        for (let pair = 0; pair < pairs; pair++) {
+            // ABBA…: alternate which build is measured first so runner drift cancels out.
+            const order = pair % 2 === 0 ? ['base', 'head'] : ['head', 'base'];
+            for (const side of order) {
+                const target = {origin: servers[side].origin};
+                let sample;
+                try {
+                    sample = await measure(browser, target);
+                } catch (error) {
+                    throw new Error(`${side}, pair ${pair + 1}`, {cause: error});
+                }
+                results[side].cold.push(sample.cold);
+                results[side].warm.push(sample.warm);
+                console.log(`${side} pair ${pair + 1}/${pairs}: cold FCP ${sample.cold.fcp?.toFixed(1)} / settings ${sample.cold.settingsPaint.toFixed(1)} / toggle ${sample.cold.firstToggle.toFixed(1)} ms; ` +
+                    `warm FCP ${sample.warm.fcp?.toFixed(1)} / settings ${sample.warm.settingsPaint.toFixed(1)} / toggle ${sample.warm.firstToggle.toFixed(1)} ms`);
+                await appendFile(join(output, 'samples.jsonl'), JSON.stringify({side, pair: pair + 1, ...sample}) + '\n');
+            }
+        }
+        const summary = summarize(results, browser.version(), shas);
+        await writeFile(join(output, 'summary.md'), summary);
+        await writeFile(join(output, 'samples.json'), JSON.stringify({throttle: THROTTLE, shas, results}, null, 2));
+        if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
+        console.log(summary);
+    } finally {
+        await browser?.close();
+        await Promise.all(Object.values(servers).map(server => server.close()));
+    }
+}
+
+await main();

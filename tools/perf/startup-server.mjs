@@ -16,8 +16,9 @@ const contentTypes = {
     '.mp3': 'audio/mpeg',
     '.wav': 'audio/wav',
     '.wasm': 'application/wasm',
+    '.json': 'application/json; charset=utf-8',
 };
-const compressible = new Set(['.html', '.js', '.css', '.svg', '.ttf', '.wasm']);
+const compressible = new Set(['.html', '.js', '.css', '.svg', '.ttf', '.wasm', '.json']);
 
 function parseHeaders(source) {
     const rules = [];
