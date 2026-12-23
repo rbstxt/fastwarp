@@ -22,22 +22,44 @@ env:
   RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
-  blocks:
+  test:
+    name: Test (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gui, crates: -p rw-gui }
+          - { name: blocks, crates: -p rw-blocks }
+          - { name: paint, crates: -p rw-paint }
+          - { name: addons, crates: -p rw-addons }
+          - name: others
+            crates: -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-sound -p rw-host-core -p rw-stage-render
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install Linux libraries and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev pkg-config fonts-liberation fonts-noto-cjk
+          sudo fc-cache -f
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: test-${{ matrix.name }}
           cache-workspace-crates: false
-      - run: cargo test -p rw-blocks --lib a_large_workspace -- --nocapture --test-threads 1
-      - run: cargo test -p rw-blocks --lib -- --test-threads 1
+      # The memory measurement runs first on its own so its peak numbers stay readable.
+      - if: matrix.name == 'blocks'
+        run: cargo test --locked -p rw-blocks --lib a_large_workspace -- --nocapture --test-threads 1
+      - run: cargo test --locked ${{ matrix.crates }} --lib -- --test-threads 1
 
-  # Native compile of rw-gui + its regression tests that count cache walks / rasterizations.
-  gui:
+  clippy:
+    name: Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -45,9 +67,50 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: clippy
           cache-workspace-crates: false
-      # rfd links against wayland-client on Linux.
-      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev
-      - run: cargo test -p rw-gui --lib perf_ -- --test-threads 1
+      # Existing clippy warnings are counted and shown in the log, but do not fail the check yet.
+      - name: Clippy (count warnings)
+        continue-on-error: true
+        run: |
+          cargo clippy --locked --all-targets \
+            -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks \
+            -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render \
+            --message-format=json > "$RUNNER_TEMP/clippy.json" 2> "$RUNNER_TEMP/clippy.err" || true
+          jq -r 'select(.reason == "compiler-message" and .message.level == "warning") | .message.message' \
+            "$RUNNER_TEMP/clippy.json" > "$RUNNER_TEMP/clippy-warnings.txt"
+          count=$(wc -l < "$RUNNER_TEMP/clippy-warnings.txt" | tr -d ' ')
+          echo "::notice::clippy warnings: $count"
+          echo "Clippy warnings: **$count**" >> "$GITHUB_STEP_SUMMARY"
+          sort "$RUNNER_TEMP/clippy-warnings.txt" | uniq -c | sort -rn | head -60
+          cat "$RUNNER_TEMP/clippy.err"
+
+  wasm:
+    name: Wasm check (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm-check
+          cache-workspace-crates: false
+      - run: >-
+          cargo check --locked --lib --target wasm32-unknown-unknown
+          -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks
+          -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render
+          -p rw-app
