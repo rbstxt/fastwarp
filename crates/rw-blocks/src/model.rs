@@ -542,8 +542,10 @@ mod workspace_xml {
             root_seen: BTreeSet::new(),
             root_index: 0,
         };
+        let mut root = false;
         loop {
             let event = reader.read_event().map_err(|error| error.to_string())?;
+            root |= matches!(event, Event::Start(_) | Event::Empty(_));
             match event {
                 Event::Start(start) => parser.start(&start)?,
                 Event::Empty(start) => {
@@ -570,6 +572,10 @@ mod workspace_xml {
         }
         if parser.stack.len() != 1 {
             return Err("unclosed XML element".into());
+        }
+        // Without this an empty payload would replace the scripts on screen with nothing.
+        if !root {
+            return Err("no root element".into());
         }
         let mut report = IngestReport::default();
         parser.workspace.finish_ingest(&mut report);
@@ -2336,6 +2342,14 @@ mod tests {
         }
         xml.push_str("</xml>");
         xml
+    }
+
+    #[test]
+    fn payloads_without_a_whole_document_are_errors() {
+        for xml in ["", "  ", "<!-- -->", "<xml>", "<xml><block></xml>"] {
+            assert!(Workspace::parse(xml).is_err(), "{xml:?}");
+        }
+        assert!(Workspace::parse("<xml/>").unwrap().blocks.is_empty());
     }
 
     #[test]
