@@ -1,0 +1,38 @@
+name: 機能の提案
+description: 機能、文書、開発の進め方についての提案。
+title: "提案: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        機能や文書の提案です。大きな変更は、実装の前にここで相談してください。
+
+        出す前に [既存の Issue](https://github.com/rbstxt/fastwarp/issues) を検索してください。同じ提案があれば、新しい Issue は立てず、その Issue に書いてください。1 つの Issue に 1 つの提案だけを書いてください。
+  - type: checkboxes
+    id: before
+    attributes:
+      label: 出す前の確認
+      options:
+        - label: 既存の Issue を検索し、同じ提案がないことを確かめた。
+          required: true
+        - label: この Issue には 1 つの提案だけを書く。
+          required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提案の内容
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: なぜ必要か
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 補足
+    validations:
+      required: false

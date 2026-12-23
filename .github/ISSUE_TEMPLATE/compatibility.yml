@@ -1,0 +1,92 @@
+name: 互換性の問題
+description: TurboWarp や Scratch と動作や見た目が違うとき。既知の制限と既存の Issue を先に確かめてください。
+title: "互換性: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        TurboWarp や Scratch と動作や見た目が違い、まだ知られていないものは Issue にしてよいです。
+
+        出す前に、次を確かめてください。
+
+        - [README.md](https://github.com/rbstxt/fastwarp/blob/main/README.md) の「既知の制限」
+        - [engine/README.md](https://github.com/rbstxt/fastwarp/blob/main/engine/README.md)
+        - [既存の Issue](https://github.com/rbstxt/fastwarp/issues)
+
+        同じ問題が既にあるときは、新しい Issue は立てず、その Issue に環境と作品を足してください。1 つの Issue に 1 つの問題だけを書いてください。
+
+        他人の作品ファイルは添付せず、Scratch の作品 URL を書いてください。未公開の自作品を添付すると、そのファイルは公開されます。
+
+        URL に `?engine=vm` を付けると、専用エンジンを使わずに実行します。付けても起きるかどうかで、エンジンの問題か UI の問題かを切り分けます。
+  - type: checkboxes
+    id: before
+    attributes:
+      label: 出す前の確認
+      options:
+        - label: README.md の「既知の制限」と engine/README.md を読んだ。
+          required: true
+        - label: 既存の Issue を検索し、同じ問題がないことを確かめた。同じ問題がある場合は、このフォームではなく既存の Issue に書く。
+          required: true
+        - label: この Issue には 1 つの問題だけを書く。
+          required: true
+        - label: 他人の作品ファイルは添付しない。未公開の自作品を添付する場合は、公開されることを理解している。
+          required: true
+  - type: textarea
+    id: project
+    attributes:
+      label: 作品の URL、または最小の作品
+      description: Scratch の作品 URL を書いてください。最小の作品を自分で作った場合は、その内容か、未公開なら添付してよいです。添付すると公開されます。
+      placeholder: https://scratch.mit.edu/projects/123456789
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 手順
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: TurboWarp または Scratch での結果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: FastWarp での結果
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 画面の画像
+      description: 見た目の違いなら、両方の画像をこの欄に貼ってください。
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: 環境
+      description: ブラウザーと版、OS、使った URL。
+      placeholder: |
+        ブラウザー:
+        OS:
+        URL:
+    validations:
+      required: true
+  - type: dropdown
+    id: engine-vm
+    attributes:
+      label: URL に ?engine=vm を付けても起きるか
+      options:
+        - 付けても起きる
+        - 付けると起きない
+        - 試していない
+    validations:
+      required: true

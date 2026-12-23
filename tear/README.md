@@ -4,7 +4,7 @@ Property and model tests written with [tear](https://github.com/anomalyco/tear),
 GitHub Actions (`.github/workflows/tear.yml`). Never run them locally.
 
 - `rust/` — a standalone crate (not a workspace member) with `tear-pbt` property tests in
-  `rust/tests/<target>.rs`, depending on the RustWarp crates by path.
+  `rust/tests/<target>.rs`, depending on the FastWarp crates by path.
 - `js/` — Bun tests for `web/` modules: property tests (`*.test.ts`, `@anomaly/tear/pbt/bun`)
   and model tests (`*.tear.ts`, run with `bunx tear test`).
 
