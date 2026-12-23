@@ -90,11 +90,11 @@ impl SceneGlow {
     ) -> Option<Shape> {
         let clip = painter.clip_rect();
         let pixels_per_point = painter.pixels_per_point();
-        let source = layout.map(|layout| Arc::downgrade(&layout.solid));
+        let source = layout.map(|layout| Arc::downgrade(&layout.solid()));
         if let Some(previous) = &self.key
             && let Some(source) = &source
             && previous.source.ptr_eq(source)
-            && layout.is_some_and(|layout| previous.revision == layout.solid.revision)
+            && layout.is_some_and(|layout| previous.revision == layout.solid().revision)
             && previous.root == root
             && previous.skipped == skipped
             && previous.view.origin == view.origin
@@ -108,7 +108,7 @@ impl SceneGlow {
         let shape = draw(&mut self.glow);
         self.key = layout.zip(source).map(|(layout, source)| SceneGlowKey {
             source,
-            revision: layout.solid.revision,
+            revision: layout.solid().revision,
             root: root.to_owned(),
             skipped: skipped.to_vec(),
             view,
@@ -587,8 +587,6 @@ mod tests {
             at: Pos2::ZERO,
             bounds,
             ink: bounds,
-            index_range: 0..0,
-            path_vertices: 0..0,
             run_range: 0..0,
             image_range: 0..0,
             measure: Arc::new(layout::Measure {

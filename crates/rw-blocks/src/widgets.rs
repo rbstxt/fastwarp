@@ -551,6 +551,10 @@ impl Editor {
             wp.extend(stack_glows);
             None
         };
+        // The tint names vertices, so the batch it is for has to exist first.
+        self.layout.cover(
+            Rect::from_min_max(view.world(workspace.min), view.world(workspace.max)).expand(2.0),
+        );
         let tinted_solid = layout::TintedSolid::resolve(
             &mut self.tinted_solid,
             &self.layout,
