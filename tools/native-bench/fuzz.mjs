@@ -5,7 +5,8 @@
 //   engine  the same wasm answers so in the browser as well: a fault in engine/ (or its host)
 //   turbowarp  as `engine`, but TurboWarp's compiler differs from Scratch in the same way
 // usage: node tools/native-bench/fuzz.mjs [seed] [count] [size] [num|odd] [--shrink] [--show N] [--avoid a,b]
-//   --avoid: leaves known differences out of odd projects; `known` is all of them (the list is in fuzz-odd.mjs).
+//   --avoid: leaves known differences out of odd projects (the list is in fuzz-odd.mjs; `known` is all of them), and
+//     `wrap` out of the others too.
 //   num: engine/compiler/test/fuzz.mjs's numeric projects; odd: those of fuzz-odd.mjs; neither: its usual ones.
 //   Needs engine/dist and engine/tools/ref/dist/vm.cjs. FASTWARP_RUN names the binary; the maths follow this Node's V8.
 import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process';
@@ -24,7 +25,8 @@ const v8 = parseFloat(process.versions.v8), math = process.env.FASTWARP_MATH ?? 
 // fuzz.mjs runs its own loop only when it is the main module, and reads its seed and mode from process.argv.
 process.argv[1] = ''; process.argv[2] = String(seed); process.argv[5] = mode;
 const { gen, dump } = await import(root + 'engine/compiler/test/fuzz.mjs');
-const make = k => (mode === 'odd' ? genOdd(+seed * 100003 + k, +size, avoid) : gen(+size));
+const tame = p => (avoid.includes('wrap') ? JSON.parse(JSON.stringify(p), (k, v) => (typeof v === 'string' && Math.abs(Number(v)) >= 2 ** 31 && isFinite(Number(v)) ? '7' : v)) : p);
+const make = k => (mode === 'odd' ? genOdd(+seed * 100003 + k, +size, avoid) : tame(gen(+size)));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-fuzz-'));
 process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
