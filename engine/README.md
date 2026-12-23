@@ -28,6 +28,7 @@ node tools/serve.mjs     # 検査用のプレイヤー http://127.0.0.1:8620/
 - 実行時の部品の検査（`tests/rt`、`tests/host`）
 - ランダムに作った作品をTurboWarpと両方で動かし、結果を比べる（`compiler/test/fuzz.mjs`）
 - 小さな作品をブラウザで動かし、TurboWarpの結果と比べる（`tools/conform/micro.mjs`）
+- カスタムフォントを使う合成作品の描画をTurboWarpと画素比較する（`tools/conform/fonts.mjs`）
 - プレイヤーの画面操作（`tools/conform/player.mjs`）
 - ビデオモーションセンサーの計算と、偽カメラを使ったプレビュー・権限・停止の確認（`tests/host/video-motion.mjs`、`tools/conform/video.mjs`）
 
