@@ -1532,24 +1532,28 @@ mod tests {
         };
         let anchor = Rect::from_min_size(Pos2::new(1000.0, 500.0), Vec2::new(60.0, 32.0));
         let popover_id = egui::Id::unique("rw_direction_popover");
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)));
-        ctx.run_ui(input, |ui| {
-            rw_theme::begin_frame_popups(ui.ctx(), false);
-            ui.data_mut(|d| {
-                d.insert_temp(
-                    popover_id,
-                    PopoverState {
-                        open: true,
-                        ..Default::default()
-                    },
-                );
-                d.insert_temp(egui::Id::unique("rw_direction_anchor"), anchor);
-            });
-            popover(ui, Some(&target), false, &theme, &mut rt);
-        })
-        .drop_without_applying_deltas();
-        let popups = rw_theme::foreground_popups(&ctx);
+        let mut popups = Vec::new();
+        // An egui `Area` reports its settled outer rect on the pass after its first layout.
+        for _ in 0..2 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)));
+            ctx.run_ui(input, |ui| {
+                rw_theme::begin_frame_popups(ui.ctx(), false);
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        popover_id,
+                        PopoverState {
+                            open: true,
+                            ..Default::default()
+                        },
+                    );
+                    d.insert_temp(egui::Id::unique("rw_direction_anchor"), anchor);
+                });
+                popover(ui, Some(&target), false, &theme, &mut rt);
+            })
+            .drop_without_applying_deltas();
+            popups = rw_theme::foreground_popups(&ctx);
+        }
         assert_eq!(popups.len(), 1, "open popover must register exactly one rect");
         let [x, y, w, h] = popups[0];
         assert!(
@@ -1563,7 +1567,13 @@ mod tests {
             Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(dial_center),
             "dial center must be inside the registered foreground popup {popups:?}"
         );
-        assert!((x + w / 2.0 - anchor.center().x).abs() <= 1.0);
-        assert!((y + h - (anchor.top() - 4.0)).abs() <= 1.0);
+        assert!(
+            (x + w / 2.0 - anchor.center().x).abs() <= 1.0,
+            "popover must be centred on the anchor: rect={popups:?} anchor={anchor:?}"
+        );
+        assert!(
+            (y + h - (anchor.top() - 4.0)).abs() <= 1.0,
+            "popover tip must end 4px above the anchor: rect={popups:?} anchor={anchor:?}"
+        );
     }
 }
