@@ -93,7 +93,8 @@ jobs:
         id: pkg
         with:
           path: web/pkg
-          key: pkg-${{ matrix.side }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+          # The wasm embeds the commit SHA, so the cache must be per commit as well as per source tree.
+          key: pkg-${{ matrix.side }}-${{ matrix.ref }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
       - if: steps.pkg.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@master
         with:
