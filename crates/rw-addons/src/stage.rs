@@ -397,7 +397,9 @@ impl Addons {
             icon!("pause")
         };
         // scratch-gui addons/pause/style.css:2-5 (width/height: 2rem = 32px, padding: 0.375rem = 6px => 20px icon)
-        if stage_icon(ui, theme, 32.0, 20.0, image, label).clicked() {
+        let response = stage_icon(ui, theme, 32.0, 20.0, image, label);
+        rw_theme::a11y::toggle(ui.ctx(), "stage.pause", label, response.rect, self.runtime.paused);
+        if response.clicked() {
             self.invoke("togglePause", &json!({}));
         }
     }
@@ -639,7 +641,7 @@ impl Addons {
         let progress = rw_theme::css_ease(ui.ctx().animate_value_with_time(
             id.with("expand"),
             if open { 1.0 } else { 0.0 },
-            0.25,
+            rw_theme::animation_seconds(0.25),
         ));
         let animated_track = if rtl {
             Rect::from_min_size(

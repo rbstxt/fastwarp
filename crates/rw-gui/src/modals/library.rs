@@ -568,7 +568,7 @@ fn filter_bar(
     let progress = rw_theme::css_ease(ui.ctx().animate_value_with_time(
         egui::Id::unique("library-search-width"),
         if expanded { 1.0 } else { 0.0 },
-        0.2,
+        rw_theme::animation_seconds(0.2),
     ));
     const FILTER_INPUT_WIDTH: f32 = 11.5 * rw_theme::REM;
     const FILTER_INPUT_FOCUS_WIDTH: f32 = 18.75 * rw_theme::REM;

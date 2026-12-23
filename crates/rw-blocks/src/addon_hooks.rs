@@ -206,7 +206,7 @@ impl Editor {
                 .pointer_hover_pos()
                 .is_some_and(|pointer| area.contains(pointer));
             let target = if !zoom.autohide || hovered { 1.0 } else { 0.0 };
-            if zoom.speed_secs <= 0.001 {
+            if zoom.speed_secs <= 0.001 || rw_theme::reduced_motion() {
                 self.zoom_controls_alpha = target;
             } else if (self.zoom_controls_alpha - target).abs() > 0.005 {
                 let step = dt / zoom.speed_secs;
@@ -409,6 +409,7 @@ impl Editor {
     /// Interrupting a running transition restarts from the current interpolated `margin`
     /// (CSS Transitions Level 1 §4.2), which `flyout_progress` already holds.
     fn set_flyout_open(&mut self, now: f64, open: bool, duration: f64) {
+        let duration = if rw_theme::reduced_motion() { 0.0 } else { duration };
         self.flyout_visible = open;
         let to = if open { 1.0 } else { 0.0 };
         let from = self.flyout_progress;

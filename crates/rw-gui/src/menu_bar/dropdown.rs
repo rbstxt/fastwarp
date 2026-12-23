@@ -419,6 +419,18 @@ pub(crate) fn show(
                 if !item.intersects(inner) {
                     continue;
                 }
+                if rw_theme::a11y::enabled() {
+                    let checked = matches!(style, MenuStyle::Language | MenuStyle::Themed)
+                        .then_some(entry.checked);
+                    rw_theme::a11y::menuitem(
+                        ctx,
+                        &format!("menu.{:x}.{index}", id.value()),
+                        &entry.label,
+                        item.intersect(inner),
+                        checked,
+                        entry.disabled,
+                    );
+                }
                 let hovered = pointer_inside
                     && !pointer_on_scrollbar
                     && pointer.is_some_and(|p| item.contains(p));
