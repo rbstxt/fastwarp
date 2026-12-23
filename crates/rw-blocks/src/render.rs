@@ -1466,6 +1466,7 @@ struct GpuTextBatch {
     chunked: bool,
     chunk_vertex_ranges: Vec<Vec<Range<usize>>>,
     chunk_index_ranges: Vec<Vec<Range<u32>>>,
+    chunk_text_revision: Vec<Vec<u64>>,
     raster_cache: RasterCache,
 }
 
@@ -1870,6 +1871,13 @@ impl CallbackTrait for PaintWorkspace {
             {
                 gpu.text_batches.insert(batch_key, batch);
             }
+            if let Some(batch) = gpu.text_batches.get_mut(&batch_key)
+                && batch.chunked
+                && batch.chunk_text_revision.len() != self.solid.chunk_revisions().len()
+            {
+                // A freshly rebuilt batch already contains the text quads of every held chunk.
+                batch.chunk_text_revision = self.solid.chunk_revisions().to_vec();
+            }
             // Large workspaces add text chunk by chunk as geometry is prefetched, so panning
             // never rebuilds the whole text batch for the new window.
             let can_extend = gpu.text_batches.get(&batch_key).is_some_and(|batch| {
@@ -1879,22 +1887,9 @@ impl CallbackTrait for PaintWorkspace {
                     && batch.raster_origin_x == raster_origin_x
             });
             if can_extend {
-                let missing: Vec<(usize, usize)> = held_chunks
-                    .iter()
-                    .copied()
-                    .filter(|&(script_idx, chunk_idx)| {
-                        let has_runs = self
-                            .text
-                            .chunk_run_ranges
-                            .get(script_idx)
-                            .and_then(|chunks| chunks.get(chunk_idx))
-                            .is_some_and(|range| !range.is_empty());
-                        let has_text = gpu
-                            .text_batches
-                            .get(&batch_key)
-                            .and_then(|batch| batch.chunk_vertex_ranges.get(script_idx))
-                            .and_then(|chunks| chunks.get(chunk_idx))
-                            .is_some_and(|range| !range.is_empty());
+                let mut tasks: Vec<(usize, usize, Vec<Range<usize>>, u64)> = Vec::new();
+                if let Some(batch) = gpu.text_batches.get(&batch_key) {
+                    for &(script_idx, chunk_idx) in &held_chunks {
                         // Pack text for a margin chunk only once it actually enters the viewport;
                         // its geometry prefetch frame stays small, and the text adds at most a
                         // frame's worth of runs when the chunk becomes visible.
@@ -1903,10 +1898,63 @@ impl CallbackTrait for PaintWorkspace {
                             .visible_chunks
                             .iter()
                             .any(|&(s, c)| s == script_idx && c == chunk_idx);
-                        has_runs && visible && !has_text
-                    })
-                    .collect();
-                if !missing.is_empty()
+                        if !visible {
+                            continue;
+                        }
+                        let revision = self.solid.chunk_revision(script_idx, chunk_idx);
+                        let text_revision = batch
+                            .chunk_text_revision
+                            .get(script_idx)
+                            .and_then(|chunks| chunks.get(chunk_idx))
+                            .copied();
+                        if text_revision == Some(revision) {
+                            continue;
+                        }
+                        let Some(block_range) = self
+                            .text
+                            .chunk_block_ranges
+                            .get(script_idx)
+                            .and_then(|chunks| chunks.get(chunk_idx))
+                        else {
+                            continue;
+                        };
+                        let mut runs: Vec<Range<usize>> = Vec::new();
+                        for block in block_range.clone() {
+                            if !self.solid.is_block_baked(script_idx, block) {
+                                continue;
+                            }
+                            let Some(run_range) = self
+                                .text
+                                .block_run_ranges
+                                .get(script_idx)
+                                .and_then(|blocks| blocks.get(block))
+                            else {
+                                continue;
+                            };
+                            if run_range.is_empty() {
+                                continue;
+                            }
+                            if let Some(last) = runs.last_mut()
+                                && last.end == run_range.start
+                            {
+                                last.end = run_range.end;
+                            } else {
+                                runs.push(run_range.clone());
+                            }
+                        }
+                        if !runs.is_empty()
+                            || self
+                                .text
+                                .chunk_run_ranges
+                                .get(script_idx)
+                                .and_then(|chunks| chunks.get(chunk_idx))
+                                .is_some_and(|range| !range.is_empty())
+                        {
+                            tasks.push((script_idx, chunk_idx, runs, revision));
+                        }
+                    }
+                }
+                if !tasks.is_empty()
                     && let Some(mut batch) = gpu.text_batches.remove(&batch_key)
                 {
                     let build_scale = batch.zoom_state.built_scale;
@@ -1921,7 +1969,7 @@ impl CallbackTrait for PaintWorkspace {
                         &mut batch,
                         build_scale,
                         raster_origin_x,
-                        &missing,
+                        &tasks,
                     ) {
                         atlas.reset(device, queue);
                         let preserve = Some((
@@ -1946,6 +1994,9 @@ impl CallbackTrait for PaintWorkspace {
                             preserve,
                         ) {
                             batch = fresh;
+                        }
+                        if batch.chunked {
+                            batch.chunk_text_revision = self.solid.chunk_revisions().to_vec();
                         }
                     }
                     gpu.text_batches.insert(batch_key, batch);
@@ -3356,6 +3407,7 @@ fn build_text_batch(
         chunked,
         chunk_vertex_ranges,
         chunk_index_ranges,
+        chunk_text_revision: Vec::new(),
         raster_cache: if chunked {
             cache
         } else {
@@ -3379,32 +3431,29 @@ fn extend_text_batch_chunks(
     batch: &mut GpuTextBatch,
     build_scale: f32,
     raster_origin_x: f32,
-    chunks: &[(usize, usize)],
+    tasks: &[(usize, usize, Vec<Range<usize>>, u64)],
 ) -> bool {
     let limits = text_cell_limits(atlas.shelf.width, atlas.shelf.height);
     let mut to_pack: Vec<PackItem> = Vec::new();
     let mut seen_pack: FxHashSet<(u32, u32, bool, usize, u8)> = FxHashSet::default();
     let mut cache = std::mem::take(&mut batch.raster_cache);
-    for &(script_idx, chunk_idx) in chunks {
-        let Some(runs) = scene
-            .chunk_run_ranges
-            .get(script_idx)
-            .and_then(|chunks| chunks.get(chunk_idx))
-            .and_then(|range| scene.runs.get(range.clone()))
-        else {
-            continue;
-        };
-        for run in runs {
-            collect_run_items(
-                scene,
-                run,
-                &mut cache,
-                &mut seen_pack,
-                &mut to_pack,
-                build_scale,
-                raster_origin_x,
-                &limits,
-            );
+    for &(_, _, ref ranges, _) in tasks {
+        for range in ranges {
+            let Some(runs) = scene.runs.get(range.clone()) else {
+                continue;
+            };
+            for run in runs {
+                collect_run_items(
+                    scene,
+                    run,
+                    &mut cache,
+                    &mut seen_pack,
+                    &mut to_pack,
+                    build_scale,
+                    raster_origin_x,
+                    &limits,
+                );
+            }
         }
     }
     if !to_pack.is_empty() {
@@ -3425,26 +3474,23 @@ fn extend_text_batch_chunks(
         }
     }
     let shadow_col = Color32::from_black_alpha(TEXT_SHADOW_ALPHA).to_array();
-    for &(script_idx, chunk_idx) in chunks {
+    for &(script_idx, chunk_idx, ref ranges, revision) in tasks {
         let v_start = batch.cpu_verts.len();
         let i_start = batch.cpu_indices.len() as u32;
-        if let Some(runs) = scene
-            .chunk_run_ranges
-            .get(script_idx)
-            .and_then(|chunks| chunks.get(chunk_idx))
-            .and_then(|range| scene.runs.get(range.clone()))
-        {
-            emit_text_run_quads(
-                scene,
-                runs,
-                &cache,
-                atlas,
-                build_scale,
-                raster_origin_x,
-                shadow_col,
-                &mut batch.cpu_verts,
-                &mut batch.cpu_indices,
-            );
+        for range in ranges {
+            if let Some(runs) = scene.runs.get(range.clone()) {
+                emit_text_run_quads(
+                    scene,
+                    runs,
+                    &cache,
+                    atlas,
+                    build_scale,
+                    raster_origin_x,
+                    shadow_col,
+                    &mut batch.cpu_verts,
+                    &mut batch.cpu_indices,
+                );
+            }
         }
         if let Some(slot) = batch
             .chunk_vertex_ranges
@@ -3459,6 +3505,13 @@ fn extend_text_batch_chunks(
             .and_then(|chunks| chunks.get_mut(chunk_idx))
         {
             *slot = i_start..batch.cpu_indices.len() as u32;
+        }
+        if let Some(slot) = batch
+            .chunk_text_revision
+            .get_mut(script_idx)
+            .and_then(|chunks| chunks.get_mut(chunk_idx))
+        {
+            *slot = revision;
         }
     }
     batch.raster_cache = cache;
