@@ -1878,27 +1878,17 @@ priv fn list_release(l: u64) needs { std.Unsafe, Heap } {
     if data != 0u64 && (list_flags(l) & STATIC) == 0u32 { fixed_free_inner((data - list_gap(l).to_u64() * 8u64).to_u32()) }
 }
 
-// Fixed-size moves for list storage. Each 16-byte register holds two slots. Forward is safe
-// when dst <= src; backward is safe when dst >= src.
+// Moves for list storage. Large moves use wasm's native memory.copy; small ones stay inline.
+@overflow(wrap)
+priv fn list_memmove(dst: u64, doff: u64, src: u64, soff: u64, n: u64) = @intrinsic("rt_memmove");
+
 @overflow(wrap)
 priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
+    if words >= 8u64 {
+        list_memmove(dst, 0u64, src, 0u64, words * 8u64)
+        return
+    }
     let i: u64 = 0u64
-    while i + 8u64 <= words {
-        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
-        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
-        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
-        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
-        i += 8u64
-    }
-    while i + 2u64 <= words {
-        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
-        i += 2u64
-    }
     while i < words {
         wr64(dst + i * 8u64, rd64(src + i * 8u64))
         i += 1u64
@@ -1907,23 +1897,11 @@ priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap }
 
 @overflow(wrap)
 priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
+    if words >= 8u64 {
+        list_memmove(dst, 0u64, src, 0u64, words * 8u64)
+        return
+    }
     let i: u64 = words
-    while i >= 8u64 {
-        i -= 8u64
-        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
-        let b: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 16u64).read()
-        let c: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 32u64).read()
-        let d: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64 + 48u64).read()
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 16u64).write(b)
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 32u64).write(c)
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64 + 48u64).write(d)
-    }
-    while i >= 2u64 {
-        i -= 2u64
-        let a: simd<i32, 4> = std.ffi.Ptr.from_raw<simd<i32, 4>>(src + i * 8u64).read()
-        std.ffi.MutPtr.from_raw<simd<i32, 4>>(dst + i * 8u64).write(a)
-    }
     while i > 0u64 {
         i -= 1u64
         wr64(dst + i * 8u64, rd64(src + i * 8u64))
