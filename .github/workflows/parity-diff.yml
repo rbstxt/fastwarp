@@ -58,7 +58,7 @@ jobs:
       - name: Run the parity suite
         working-directory: engine
         env: { ENGINE: "${{ matrix.engine }}", SECONDS: "${{ inputs.seconds || 300 }}" }
-        run: node tools/conform/parity.mjs --engine "$ENGINE" --seconds "$SECONDS" --out "out/parity-$ENGINE.json"
+        run: node tools/conform/parity-diff.mjs --engine "$ENGINE" --seconds "$SECONDS" --out "out/parity-$ENGINE.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "parity-${{ matrix.engine }}", path: "engine/out/parity-${{ matrix.engine }}.json", if-no-files-found: error }
@@ -71,6 +71,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: "parity-*", path: engine/out, merge-multiple: true }
       - working-directory: engine
-        run: node tools/conform/parity-summary.mjs out/parity-tw.json out/parity-bw.json --out out/parity-summary.json --md out/parity-summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node tools/conform/parity-diff-summary.mjs out/parity-tw.json out/parity-bw.json --out out/parity-summary.json --md out/parity-summary.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: parity-summary, path: "engine/out/parity-summary.*" }
