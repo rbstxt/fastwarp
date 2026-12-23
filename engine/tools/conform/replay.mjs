@@ -253,6 +253,7 @@ function comparePair(tw, bw) {
     agreedThrough,
     firstDiffFrame: firstDiff,
     detail,
+    diffs,
     traceDiff,
   };
 }
