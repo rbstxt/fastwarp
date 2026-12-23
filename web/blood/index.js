@@ -34,7 +34,7 @@ const GUEST_LIST_ITEMS = 20000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -240,6 +240,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         const promise = queue.then(() => (wanted === state() && !session ? compile(wanted) : null)).catch(error => {
             console.warn('[FastWarp] BloodWarp could not take this project', error);
             return wanted === state() ? refuse(String(error?.message ?? error)) : null;
+        }).finally(() => {
+            if (typeof onCompileSettled !== 'function') return;
+            try {
+                onCompileSettled();
+            } catch {
+                // A listener must not break the compile queue.
+            }
         });
         queue = promise;
         prepared = {state: wanted, promise};

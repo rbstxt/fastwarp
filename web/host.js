@@ -457,7 +457,10 @@ export function createHost(editorCanvas) {
 
     const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
     const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
-    const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {inEditor: () => inEditor});
+    const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {
+        inEditor: () => inEditor,
+        onCompileSettled: () => afterBloodCompile(),
+    });
     // Set while a BlockEvent is being applied to the VM. Its synchronous PROJECT_CHANGED must
     // not discard cached workspace frames of unrelated sprites; dispatchBlock already dropped
     // exactly the caches the event can change.
@@ -669,6 +672,9 @@ export function createHost(editorCanvas) {
 
     let precompileTimer = null;
     let startingGreenFlag = false;
+    // Set when the freshly installed project waits for its BloodWarp compile before background
+    // SVG hydration may start (see afterBloodCompile).
+    let afterCompilePrehydrate = null;
     let audio = null;
     let projectLoading = false;
     let pendingLoadEndConfirm = false;
@@ -809,10 +815,23 @@ export function createHost(editorCanvas) {
 
     // Only the latest request may resume the frame loop. If it failed after a
     // deserializer changed the VM, clear those targets before resuming.
+    // Background SVG hydration parses hidden costumes on the main thread. While the BloodWarp
+    // compile of a freshly installed project is still running, that work would delay the compile
+    // and the green flag; start it once the compile has settled instead.
+    function afterBloodCompile() {
+        const pending = afterCompilePrehydrate;
+        if (!pending) return;
+        afterCompilePrehydrate = null;
+        if (loads.isCurrent(pending) && loads.canUseVm()) {
+            renderer._rwStartBackgroundPrehydrate?.(vm);
+        }
+    }
+
     function recoverVm(load) {
         // The recovered VM's assets are the ones that were just failing; a later retry must not be
         // skipped because the previous attempt's negative cache said they were broken.
         resetThumbnailFailures();
+        afterCompilePrehydrate = null;
         if (load.previousStage && vm.runtime.getTargetForStage() === load.previousStage) {
             renderer._rwStartBackgroundPrehydrate?.(vm);
             loads.restore(load.previousVmOwner);
@@ -903,6 +922,7 @@ export function createHost(editorCanvas) {
         resetThumbnailFailures();
         binaryEvents.length = 0;
         renderer._rwResetPrehydrate?.();
+        afterCompilePrehydrate = null;
         stage.finishPress();
         audio?.stopSoundPreview();
         audio?.['soundRecorder.cancel']?.();
@@ -953,11 +973,21 @@ export function createHost(editorCanvas) {
         emitProjectMetadata(!opts.explicitTitle && resolvedTitle === 'Project' && !normalizedMeta?.title);
         for (const [type, payload] of load.events) emit(type, payload);
         renderer.draw();
-        renderer._rwStartBackgroundPrehydrate?.(vm);
-        if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
+        const willPrecompile = Boolean(vm.runtime.compilerOptions?.enabled) &&
+            typeof vm.runtime.precompile === 'function';
+        if (willPrecompile && blood.willRun) {
+            // Wait for the engine compile to settle before hydrating hidden costumes in the
+            // background; the compile runs right after this load and must not share the main
+            // thread with SVG parsing.
+            afterCompilePrehydrate = load;
+        } else {
+            renderer._rwStartBackgroundPrehydrate?.(vm);
+        }
+        if (willPrecompile) {
             precompileTimer = setTimeout(() => {
                 precompileTimer = null;
                 if (loads.isCurrent(load) && !startingGreenFlag && vm.runtime.threads.length === 0) {
+                    if (!blood.willRun && afterCompilePrehydrate === load) afterBloodCompile();
                     try {
                         vm.runtime.precompile();
                     } catch {
@@ -1511,7 +1541,10 @@ export function createHost(editorCanvas) {
             }
             startingGreenFlag = true;
             try {
-                if (!blood.willRun) await renderer._rwPrioritizeRunSkins?.(vm, 400);
+                if (!blood.willRun) {
+                    if (afterCompilePrehydrate) afterBloodCompile();
+                    await renderer._rwPrioritizeRunSkins?.(vm, 400);
+                }
                 if (generation === loads.generation() && loads.canUseVm()) vm.greenFlag();
             } finally {
                 startingGreenFlag = false;
