@@ -1,0 +1,8977 @@
+{
+ "run": "https://github.com/rbstxt/bloodwarp/actions/runs/51394471724",
+ "commit": "[28947f61](https://github.com/rbstxt/fastwarp/commit/28947f61)",
+ "machine": [
+  "Apple M1 (Virtual), ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)"
+ ],
+ "results": [
+  {
+   "id": "1350569804",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.563,
+     "passes": false,
+     "waits": false,
+     "tw": 1,
+     "bw": 0.64,
+     "twP95": 26.545,
+     "bwP95": 12.98,
+     "twLate": 0.037,
+     "bwLate": 0.037,
+     "twPasses": 5,
+     "bwPasses": 4,
+     "frames": [
+      80,
+      80
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.471,
+     "passes": false,
+     "waits": false,
+     "tw": 0.625,
+     "bw": 0.425,
+     "twP95": 17.325,
+     "bwP95": 18.56,
+     "twLate": 0.025,
+     "bwLate": 0.033,
+     "twPasses": 5,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.472,
+     "passes": false,
+     "waits": false,
+     "tw": 0.795,
+     "bw": 0.54,
+     "twP95": 26.265,
+     "bwP95": 15.18,
+     "twLate": 0.042,
+     "bwLate": 0.025,
+     "twPasses": 5,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1294767233",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.757,
+     "passes": false,
+     "waits": false,
+     "tw": 20.94,
+     "bw": 7.595,
+     "twP95": 28.98,
+     "bwP95": 15.29,
+     "twLate": 0.017,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.743,
+     "passes": false,
+     "waits": false,
+     "tw": 18.17,
+     "bw": 6.625,
+     "twP95": 24.135,
+     "bwP95": 12.34,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.663,
+     "passes": false,
+     "waits": false,
+     "tw": 18.32,
+     "bw": 6.88,
+     "twP95": 25.37,
+     "bwP95": 21.08,
+     "twLate": 0.008,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1252288958",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.396,
+     "passes": false,
+     "waits": false,
+     "tw": 9.415,
+     "bw": 3.93,
+     "twP95": 16.16,
+     "bwP95": 16.47,
+     "twLate": 0.009,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.091,
+     "passes": false,
+     "waits": false,
+     "tw": 7.935,
+     "bw": 3.795,
+     "twP95": 16.22,
+     "bwP95": 14.89,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      110,
+      110
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.184,
+     "passes": false,
+     "waits": false,
+     "tw": 8.485,
+     "bw": 3.885,
+     "twP95": 15.35,
+     "bwP95": 10.355,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1223861865",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.062,
+     "passes": false,
+     "waits": false,
+     "tw": 9.2,
+     "bw": 3.005,
+     "twP95": 17.005,
+     "bwP95": 11.775,
+     "twLate": 0.01,
+     "bwLate": 0.01,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      104,
+      104
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.51,
+     "passes": false,
+     "waits": false,
+     "tw": 8.76,
+     "bw": 3.49,
+     "twP95": 19.665,
+     "bwP95": 9.145,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.402,
+     "passes": false,
+     "waits": false,
+     "tw": 10.58,
+     "bw": 3.11,
+     "twP95": 25.475,
+     "bwP95": 7.185,
+     "twLate": 0.029,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      103,
+      103
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1133343819",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.404,
+     "passes": false,
+     "waits": false,
+     "tw": 10.555,
+     "bw": 4.39,
+     "twP95": 18.24,
+     "bwP95": 9.185,
+     "twLate": 0.017,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.51,
+     "passes": false,
+     "waits": false,
+     "tw": 10.14,
+     "bw": 4.04,
+     "twP95": 15.17,
+     "bwP95": 8.66,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.42,
+     "passes": false,
+     "waits": false,
+     "tw": 10.26,
+     "bw": 4.24,
+     "twP95": 20.835,
+     "bwP95": 9.49,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1440134756",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.664,
+     "passes": false,
+     "waits": false,
+     "tw": 2.375,
+     "bw": 3.575,
+     "twP95": 86.61,
+     "bwP95": 14.865,
+     "twLate": 0.137,
+     "bwLate": 0.02,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      102,
+      102
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.489,
+     "passes": false,
+     "waits": false,
+     "tw": 2.555,
+     "bw": 5.22,
+     "twP95": 35.995,
+     "bwP95": 28.055,
+     "twLate": 0.058,
+     "bwLate": 0.017,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.407,
+     "passes": false,
+     "waits": false,
+     "tw": 2.405,
+     "bw": 5.905,
+     "twP95": 34.725,
+     "bwP95": 36.76,
+     "twLate": 0.058,
+     "bwLate": 0.058,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1143869507",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.97,
+     "passes": false,
+     "waits": false,
+     "tw": 7.185,
+     "bw": 1.81,
+     "twP95": 8.61,
+     "bwP95": 2.135,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9,
+     "bwPasses": 10,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 5.42,
+     "passes": false,
+     "waits": false,
+     "tw": 5.935,
+     "bw": 1.095,
+     "twP95": 7.765,
+     "bwP95": 2.035,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9,
+     "bwPasses": 10,
+     "frames": [
+      62,
+      62
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.357,
+     "passes": false,
+     "waits": false,
+     "tw": 1.71,
+     "bw": 1.26,
+     "twP95": 3.96,
+     "bwP95": 1.955,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9,
+     "bwPasses": 10,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "773175240",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.002,
+     "passes": false,
+     "waits": false,
+     "tw": 8.77,
+     "bw": 4.38,
+     "twP95": 12.515,
+     "bwP95": 5.635,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.167,
+     "passes": false,
+     "waits": false,
+     "tw": 10.705,
+     "bw": 4.94,
+     "twP95": 13.375,
+     "bwP95": 6.335,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      106,
+      106
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.094,
+     "passes": false,
+     "waits": false,
+     "tw": 10.155,
+     "bw": 4.85,
+     "twP95": 13.51,
+     "bwP95": 5.775,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      109,
+      109
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "600000129",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 329.067,
+     "passes": false,
+     "waits": true,
+     "tw": 24.68,
+     "bw": 0.075,
+     "twP95": 25.015,
+     "bwP95": 0.12,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 298901,
+     "bwPasses": 3,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 223.409,
+     "passes": false,
+     "waits": true,
+     "tw": 24.575,
+     "bw": 0.11,
+     "twP95": 25.045,
+     "bwP95": 0.17,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 298919,
+     "bwPasses": 3,
+     "frames": [
+      71,
+      71
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 223.318,
+     "passes": false,
+     "waits": true,
+     "tw": 24.565,
+     "bw": 0.11,
+     "twP95": 24.99,
+     "bwP95": 0.14,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 298141,
+     "bwPasses": 3,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1384172208",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": null,
+     "passes": false,
+     "waits": false,
+     "tw": null,
+     "bw": 0.46,
+     "twP95": null,
+     "bwP95": 140.695,
+     "twLate": null,
+     "bwLate": 0.155,
+     "twPasses": null,
+     "bwPasses": 5,
+     "frames": [
+      0,
+      84
+     ],
+     "errors": [
+      "no frames after skip (30 stepped)",
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": null,
+     "passes": false,
+     "waits": false,
+     "tw": null,
+     "bw": 0.45,
+     "twP95": null,
+     "bwP95": 138.985,
+     "twLate": null,
+     "bwLate": 0.128,
+     "twPasses": null,
+     "bwPasses": 5,
+     "frames": [
+      0,
+      86
+     ],
+     "errors": [
+      "no frames after skip (27 stepped)",
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": null,
+     "passes": false,
+     "waits": false,
+     "tw": null,
+     "bw": 0.44,
+     "twP95": null,
+     "bwP95": 139.19,
+     "twLate": null,
+     "bwLate": 0.138,
+     "twPasses": null,
+     "bwPasses": 5,
+     "frames": [
+      0,
+      87
+     ],
+     "errors": [
+      "no frames after skip (30 stepped)",
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "612229554",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.377,
+     "passes": false,
+     "waits": false,
+     "tw": 1.515,
+     "bw": 1.1,
+     "twP95": 2.7,
+     "bwP95": 1.655,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.669,
+     "passes": false,
+     "waits": false,
+     "tw": 1.97,
+     "bw": 1.18,
+     "twP95": 2.515,
+     "bwP95": 1.63,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.695,
+     "passes": false,
+     "waits": false,
+     "tw": 2.06,
+     "bw": 1.215,
+     "twP95": 3,
+     "bwP95": 1.57,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "948573479",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 6.032,
+     "passes": false,
+     "waits": false,
+     "tw": 1.87,
+     "bw": 0.31,
+     "twP95": 2.16,
+     "bwP95": 0.44,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 5.515,
+     "passes": false,
+     "waits": false,
+     "tw": 1.82,
+     "bw": 0.33,
+     "twP95": 2.32,
+     "bwP95": 1.11,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      74,
+      74
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 5.758,
+     "passes": false,
+     "waits": false,
+     "tw": 1.785,
+     "bw": 0.31,
+     "twP95": 2.2,
+     "bwP95": 1.03,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      77,
+      77
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "113321949",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.333,
+     "passes": false,
+     "waits": false,
+     "tw": 0.14,
+     "bw": 0.105,
+     "twP95": 0.275,
+     "bwP95": 0.2,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 3,
+     "frames": [
+      68,
+      68
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.3,
+     "passes": false,
+     "waits": false,
+     "tw": 0.13,
+     "bw": 0.1,
+     "twP95": 0.245,
+     "bwP95": 0.15,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      62,
+      62
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.182,
+     "passes": false,
+     "waits": false,
+     "tw": 0.13,
+     "bw": 0.11,
+     "twP95": 0.25,
+     "bwP95": 0.205,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      65,
+      65
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "788908450",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.927,
+     "passes": false,
+     "waits": false,
+     "tw": 2.525,
+     "bw": 1.31,
+     "twP95": 3.705,
+     "bwP95": 2.38,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.167,
+     "passes": false,
+     "waits": false,
+     "tw": 2.925,
+     "bw": 1.35,
+     "twP95": 3.755,
+     "bwP95": 2.22,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.952,
+     "passes": false,
+     "waits": false,
+     "tw": 3.055,
+     "bw": 1.565,
+     "twP95": 4.38,
+     "bwP95": 2.16,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "148769358",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.931,
+     "passes": false,
+     "waits": false,
+     "tw": 0.28,
+     "bw": 0.145,
+     "twP95": 25.125,
+     "bwP95": 0.255,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      85,
+      85
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.622,
+     "passes": false,
+     "waits": false,
+     "tw": 0.3,
+     "bw": 0.185,
+     "twP95": 25.105,
+     "bwP95": 0.265,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      86,
+      86
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.848,
+     "passes": false,
+     "waits": false,
+     "tw": 0.305,
+     "bw": 0.165,
+     "twP95": 25.135,
+     "bwP95": 0.27,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      90,
+      90
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1276487642",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 4.145,
+     "passes": false,
+     "waits": false,
+     "tw": 9.015,
+     "bw": 2.175,
+     "twP95": 10.64,
+     "bwP95": 3.815,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      112,
+      112
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.112,
+     "passes": false,
+     "waits": false,
+     "tw": 8.215,
+     "bw": 2.64,
+     "twP95": 11.58,
+     "bwP95": 3.53,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 4.062,
+     "passes": false,
+     "waits": false,
+     "tw": 6.54,
+     "bw": 1.61,
+     "twP95": 10.925,
+     "bwP95": 3.125,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "725184661",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.433,
+     "passes": false,
+     "waits": false,
+     "tw": 3.565,
+     "bw": 1.465,
+     "twP95": 7.51,
+     "bwP95": 2.385,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.368,
+     "passes": false,
+     "waits": false,
+     "tw": 5.405,
+     "bw": 1.605,
+     "twP95": 7.53,
+     "bwP95": 3.065,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 6,
+     "frames": [
+      110,
+      110
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.053,
+     "passes": false,
+     "waits": false,
+     "tw": 4.305,
+     "bw": 1.41,
+     "twP95": 8.23,
+     "bwP95": 2.545,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1290458909",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.53,
+     "passes": false,
+     "waits": false,
+     "tw": 1.515,
+     "bw": 0.99,
+     "twP95": 2.8,
+     "bwP95": 1.595,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.84,
+     "passes": false,
+     "waits": false,
+     "tw": 1.95,
+     "bw": 1.06,
+     "twP95": 3.06,
+     "bwP95": 1.365,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.856,
+     "passes": false,
+     "waits": false,
+     "tw": 1.94,
+     "bw": 1.045,
+     "twP95": 3.115,
+     "bwP95": 1.45,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "689125651",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.507,
+     "passes": false,
+     "waits": false,
+     "tw": 0.52,
+     "bw": 0.345,
+     "twP95": 0.99,
+     "bwP95": 0.52,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      112,
+      112
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.387,
+     "passes": false,
+     "waits": false,
+     "tw": 0.52,
+     "bw": 0.375,
+     "twP95": 0.99,
+     "bwP95": 0.645,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.443,
+     "passes": false,
+     "waits": false,
+     "tw": 0.505,
+     "bw": 0.35,
+     "twP95": 0.845,
+     "bwP95": 0.57,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "510068047",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1,
+     "passes": false,
+     "waits": false,
+     "tw": 0.08,
+     "bw": 0.08,
+     "twP95": 0.115,
+     "bwP95": 0.15,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 3,
+     "bwPasses": 3,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1,
+     "passes": false,
+     "waits": false,
+     "tw": 0.075,
+     "bw": 0.075,
+     "twP95": 0.13,
+     "bwP95": 0.115,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 3,
+     "bwPasses": 3,
+     "frames": [
+      67,
+      67
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.938,
+     "passes": false,
+     "waits": false,
+     "tw": 0.075,
+     "bw": 0.08,
+     "twP95": 0.125,
+     "bwP95": 0.125,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 3,
+     "bwPasses": 3,
+     "frames": [
+      65,
+      65
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "411210603",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.537,
+     "passes": false,
+     "waits": false,
+     "tw": 0.685,
+     "bw": 0.27,
+     "twP95": 1.07,
+     "bwP95": 0.41,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      76,
+      76
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3,
+     "passes": false,
+     "waits": false,
+     "tw": 0.66,
+     "bw": 0.22,
+     "twP95": 1.05,
+     "bwP95": 0.35,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      74,
+      74
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.37,
+     "passes": false,
+     "waits": false,
+     "tw": 0.64,
+     "bw": 0.27,
+     "twP95": 1.05,
+     "bwP95": 0.395,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      76,
+      76
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1094166213",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.773,
+     "passes": false,
+     "waits": false,
+     "tw": 2.455,
+     "bw": 1.385,
+     "twP95": 4.7,
+     "bwP95": 3.64,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 52,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.634,
+     "passes": false,
+     "waits": false,
+     "tw": 2.28,
+     "bw": 1.395,
+     "twP95": 4.65,
+     "bwP95": 3.525,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 52,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.77,
+     "passes": false,
+     "waits": false,
+     "tw": 2.54,
+     "bw": 1.435,
+     "twP95": 4.575,
+     "bwP95": 2.715,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 52,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "335899468",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.32,
+     "passes": false,
+     "waits": false,
+     "tw": 0.515,
+     "bw": 1.61,
+     "twP95": 0.765,
+     "bwP95": 6.07,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      107,
+      107
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.276,
+     "passes": false,
+     "waits": false,
+     "tw": 0.535,
+     "bw": 1.935,
+     "twP95": 0.875,
+     "bwP95": 4.975,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      110,
+      110
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.639,
+     "passes": false,
+     "waits": false,
+     "tw": 0.53,
+     "bw": 0.83,
+     "twP95": 1.4,
+     "bwP95": 5.77,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      111,
+      111
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1369125518",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 10.824,
+     "passes": false,
+     "waits": false,
+     "tw": 6.44,
+     "bw": 0.595,
+     "twP95": 242.985,
+     "bwP95": 15.11,
+     "twLate": 0.236,
+     "bwLate": 0.036,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      55,
+      55
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.995,
+     "passes": false,
+     "waits": false,
+     "tw": 1.87,
+     "bw": 1.88,
+     "twP95": 80.675,
+     "bwP95": 18.9,
+     "twLate": 0.083,
+     "bwLate": 0.033,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.981,
+     "passes": false,
+     "waits": false,
+     "tw": 2.085,
+     "bw": 2.125,
+     "twP95": 59.62,
+     "bwP95": 25.715,
+     "twLate": 0.083,
+     "bwLate": 0.033,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1389090246",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 448.182,
+     "passes": false,
+     "waits": true,
+     "tw": 24.65,
+     "bw": 0.055,
+     "twP95": 25.045,
+     "bwP95": 0.095,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 31187,
+     "bwPasses": 3,
+     "frames": [
+      78,
+      78
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 494.8,
+     "passes": false,
+     "waits": true,
+     "tw": 24.74,
+     "bw": 0.05,
+     "twP95": 25.755,
+     "bwP95": 0.11,
+     "twLate": 0.013,
+     "bwLate": 0,
+     "twPasses": 28930,
+     "bwPasses": 3,
+     "frames": [
+      77,
+      77
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 491.8,
+     "passes": false,
+     "waits": true,
+     "tw": 24.59,
+     "bw": 0.05,
+     "twP95": 25.07,
+     "bwP95": 0.1,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 34874,
+     "bwPasses": 3,
+     "frames": [
+      83,
+      83
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1258942019",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.595,
+     "passes": false,
+     "waits": false,
+     "tw": 0.665,
+     "bw": 0.185,
+     "twP95": 1.765,
+     "bwP95": 0.355,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      56,
+      56
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.537,
+     "passes": false,
+     "waits": false,
+     "tw": 0.725,
+     "bw": 0.205,
+     "twP95": 1.675,
+     "bwP95": 0.475,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      62,
+      62
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.9,
+     "passes": false,
+     "waits": false,
+     "tw": 0.725,
+     "bw": 0.25,
+     "twP95": 1.68,
+     "bwP95": 0.72,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      67,
+      67
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1226237909",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.92,
+     "passes": false,
+     "waits": false,
+     "tw": 3.45,
+     "bw": 0.88,
+     "twP95": 7.28,
+     "bwP95": 1.415,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.847,
+     "passes": false,
+     "waits": false,
+     "tw": 1.145,
+     "bw": 0.62,
+     "twP95": 2.495,
+     "bwP95": 1.595,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      112,
+      112
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.924,
+     "passes": false,
+     "waits": false,
+     "tw": 1.01,
+     "bw": 0.525,
+     "twP95": 2.275,
+     "bwP95": 1.16,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      111,
+      111
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1186414251",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.801,
+     "passes": false,
+     "waits": false,
+     "tw": 33.905,
+     "bw": 12.105,
+     "twP95": 53.415,
+     "bwP95": 28.075,
+     "twLate": 0.517,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.325,
+     "passes": false,
+     "waits": false,
+     "tw": 26.02,
+     "bw": 11.19,
+     "twP95": 29.245,
+     "bwP95": 19.355,
+     "twLate": 0.017,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.534,
+     "passes": false,
+     "waits": false,
+     "tw": 26.17,
+     "bw": 17.055,
+     "twP95": 36.03,
+     "bwP95": 32.315,
+     "twLate": 0.083,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1444810493",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.026,
+     "passes": false,
+     "waits": false,
+     "tw": 3.77,
+     "bw": 3.675,
+     "twP95": 31.27,
+     "bwP95": 26.72,
+     "twLate": 0.042,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      119,
+      119
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.026,
+     "passes": false,
+     "waits": false,
+     "tw": 3.535,
+     "bw": 3.445,
+     "twP95": 25.71,
+     "bwP95": 21.51,
+     "twLate": 0.033,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.615,
+     "passes": false,
+     "waits": false,
+     "tw": 2.945,
+     "bw": 4.785,
+     "twP95": 19.54,
+     "bwP95": 26.88,
+     "twLate": 0.042,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1248315967",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.947,
+     "passes": false,
+     "waits": false,
+     "tw": 0.27,
+     "bw": 0.285,
+     "twP95": 500.945,
+     "bwP95": 501.06,
+     "twLate": 0.385,
+     "bwLate": 0.385,
+     "twPasses": 5,
+     "bwPasses": 4,
+     "frames": [
+      13,
+      13
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.361,
+     "passes": false,
+     "waits": false,
+     "tw": 0.415,
+     "bw": 0.305,
+     "twP95": 501.135,
+     "bwP95": 500.445,
+     "twLate": 0.385,
+     "bwLate": 0.385,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      13,
+      13
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.277,
+     "passes": false,
+     "waits": false,
+     "tw": 0.3,
+     "bw": 0.235,
+     "twP95": 501,
+     "bwP95": 500.925,
+     "twLate": 0.385,
+     "bwLate": 0.385,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      13,
+      13
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "861541218",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.78,
+     "passes": false,
+     "waits": false,
+     "tw": 9.72,
+     "bw": 5.46,
+     "twP95": 17.63,
+     "bwP95": 11.305,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 7,
+     "frames": [
+      63,
+      63
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.155,
+     "passes": false,
+     "waits": false,
+     "tw": 9.925,
+     "bw": 8.59,
+     "twP95": 21.37,
+     "bwP95": 10.62,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 7,
+     "frames": [
+      60,
+      60
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.428,
+     "passes": false,
+     "waits": false,
+     "tw": 10.53,
+     "bw": 7.375,
+     "twP95": 16.415,
+     "bwP95": 9.97,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 7,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "613688710",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.51,
+     "passes": false,
+     "waits": false,
+     "tw": 11.32,
+     "bw": 3.225,
+     "twP95": 16.48,
+     "bwP95": 10.205,
+     "twLate": 0.017,
+     "bwLate": 0.017,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.375,
+     "passes": false,
+     "waits": false,
+     "tw": 9.95,
+     "bw": 4.19,
+     "twP95": 16.17,
+     "bwP95": 10.1,
+     "twLate": 0.017,
+     "bwLate": 0.017,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.657,
+     "passes": false,
+     "waits": false,
+     "tw": 8.835,
+     "bw": 3.325,
+     "twP95": 16.845,
+     "bwP95": 13.955,
+     "twLate": 0.025,
+     "bwLate": 0.017,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "531881458",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.071,
+     "passes": false,
+     "waits": false,
+     "tw": 0.645,
+     "bw": 0.21,
+     "twP95": 1.065,
+     "bwP95": 0.32,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      93,
+      93
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.341,
+     "passes": false,
+     "waits": false,
+     "tw": 0.685,
+     "bw": 0.205,
+     "twP95": 0.95,
+     "bwP95": 0.325,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      103,
+      103
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 4.167,
+     "passes": false,
+     "waits": false,
+     "tw": 0.75,
+     "bw": 0.18,
+     "twP95": 1.18,
+     "bwP95": 0.315,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      108,
+      108
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "60917032",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.855,
+     "passes": false,
+     "waits": false,
+     "tw": 3.34,
+     "bw": 1.17,
+     "twP95": 5.535,
+     "bwP95": 1.895,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.941,
+     "passes": false,
+     "waits": false,
+     "tw": 5.025,
+     "bw": 1.275,
+     "twP95": 8.105,
+     "bwP95": 2.2,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.169,
+     "passes": false,
+     "waits": false,
+     "tw": 5.165,
+     "bw": 1.63,
+     "twP95": 7.955,
+     "bwP95": 2.56,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "843162693",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.468,
+     "passes": false,
+     "waits": false,
+     "tw": 2.74,
+     "bw": 1.11,
+     "twP95": 4.835,
+     "bwP95": 2.5,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.426,
+     "passes": false,
+     "waits": false,
+     "tw": 3.375,
+     "bw": 0.985,
+     "twP95": 6.77,
+     "bwP95": 2.29,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.388,
+     "passes": false,
+     "waits": false,
+     "tw": 2.83,
+     "bw": 1.185,
+     "twP95": 6.725,
+     "bwP95": 1.98,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "370105959",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2,
+     "passes": false,
+     "waits": false,
+     "tw": 2.66,
+     "bw": 1.33,
+     "twP95": 3.835,
+     "bwP95": 1.75,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.578,
+     "passes": false,
+     "waits": false,
+     "tw": 2.41,
+     "bw": 0.935,
+     "twP95": 3.665,
+     "bwP95": 1.735,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.115,
+     "passes": false,
+     "waits": false,
+     "tw": 2.75,
+     "bw": 1.3,
+     "twP95": 4.15,
+     "bwP95": 1.94,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "665532536",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.429,
+     "passes": false,
+     "waits": false,
+     "tw": 0.4,
+     "bw": 0.28,
+     "twP95": 1.565,
+     "bwP95": 2.74,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      96,
+      96
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.456,
+     "passes": false,
+     "waits": false,
+     "tw": 0.415,
+     "bw": 0.285,
+     "twP95": 3.17,
+     "bwP95": 4.595,
+     "twLate": 0,
+     "bwLate": 0.011,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      90,
+      90
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.029,
+     "passes": false,
+     "waits": false,
+     "tw": 0.35,
+     "bw": 0.34,
+     "twP95": 2.245,
+     "bwP95": 5.58,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      90,
+      90
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "364079313",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.821,
+     "passes": false,
+     "waits": false,
+     "tw": 0.435,
+     "bw": 0.53,
+     "twP95": 7.985,
+     "bwP95": 14.435,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      106,
+      106
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.774,
+     "passes": false,
+     "waits": false,
+     "tw": 0.445,
+     "bw": 0.575,
+     "twP95": 8.885,
+     "bwP95": 12.005,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      99,
+      99
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.182,
+     "passes": false,
+     "waits": false,
+     "tw": 0.585,
+     "bw": 0.495,
+     "twP95": 9.315,
+     "bwP95": 11.32,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      99,
+      99
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1268851318",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.699,
+     "passes": false,
+     "waits": false,
+     "tw": 1.495,
+     "bw": 0.88,
+     "twP95": 2.835,
+     "bwP95": 1.485,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.122,
+     "passes": false,
+     "waits": false,
+     "tw": 1.015,
+     "bw": 0.905,
+     "twP95": 2.155,
+     "bwP95": 1.665,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.695,
+     "passes": false,
+     "waits": false,
+     "tw": 1.195,
+     "bw": 0.705,
+     "twP95": 2.225,
+     "bwP95": 1.835,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "694489222",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.698,
+     "passes": false,
+     "waits": false,
+     "tw": 0.535,
+     "bw": 0.315,
+     "twP95": 1.355,
+     "bwP95": 2.145,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      85,
+      85
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.952,
+     "passes": false,
+     "waits": false,
+     "tw": 0.615,
+     "bw": 0.315,
+     "twP95": 1.73,
+     "bwP95": 7.14,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      70,
+      70
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.383,
+     "passes": false,
+     "waits": false,
+     "tw": 0.56,
+     "bw": 0.235,
+     "twP95": 1.185,
+     "bwP95": 4.61,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      82,
+      82
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "659181915",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.31,
+     "passes": false,
+     "waits": false,
+     "tw": 0.19,
+     "bw": 0.145,
+     "twP95": 0.325,
+     "bwP95": 0.245,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.563,
+     "passes": false,
+     "waits": false,
+     "tw": 0.25,
+     "bw": 0.16,
+     "twP95": 0.84,
+     "bwP95": 0.235,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      56,
+      56
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.424,
+     "passes": false,
+     "waits": false,
+     "tw": 0.235,
+     "bw": 0.165,
+     "twP95": 0.42,
+     "bwP95": 0.39,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "453249279",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 5.274,
+     "passes": false,
+     "waits": false,
+     "tw": 2.215,
+     "bw": 0.42,
+     "twP95": 3.505,
+     "bwP95": 0.74,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 6.266,
+     "passes": false,
+     "waits": false,
+     "tw": 2.475,
+     "bw": 0.395,
+     "twP95": 3.53,
+     "bwP95": 0.73,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      57,
+      57
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 5.738,
+     "passes": false,
+     "waits": false,
+     "tw": 2.41,
+     "bw": 0.42,
+     "twP95": 5.615,
+     "bwP95": 0.74,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      71,
+      71
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1382315430",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 308.75,
+     "passes": false,
+     "waits": true,
+     "tw": 24.7,
+     "bw": 0.08,
+     "twP95": 25.065,
+     "bwP95": 0.18,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 240207,
+     "bwPasses": 4,
+     "frames": [
+      69,
+      69
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 328.333,
+     "passes": false,
+     "waits": true,
+     "tw": 24.625,
+     "bw": 0.075,
+     "twP95": 25.08,
+     "bwP95": 0.175,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 285279,
+     "bwPasses": 4,
+     "frames": [
+      62,
+      62
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 328.267,
+     "passes": false,
+     "waits": true,
+     "tw": 24.62,
+     "bw": 0.075,
+     "twP95": 25.065,
+     "bwP95": 0.185,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 263478,
+     "bwPasses": 4,
+     "frames": [
+      72,
+      72
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1005095581",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.882,
+     "passes": false,
+     "waits": false,
+     "tw": 1.47,
+     "bw": 0.51,
+     "twP95": 2.07,
+     "bwP95": 0.82,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      71,
+      71
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.707,
+     "passes": false,
+     "waits": false,
+     "tw": 1.57,
+     "bw": 0.58,
+     "twP95": 2.74,
+     "bwP95": 1.03,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.879,
+     "passes": false,
+     "waits": false,
+     "tw": 1.475,
+     "bw": 0.785,
+     "twP95": 3.55,
+     "bwP95": 1.32,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      68,
+      68
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "556175837",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 4.121,
+     "passes": false,
+     "waits": false,
+     "tw": 4.595,
+     "bw": 1.115,
+     "twP95": 8.495,
+     "bwP95": 2.335,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      102,
+      102
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.36,
+     "passes": false,
+     "waits": false,
+     "tw": 4.2,
+     "bw": 1.25,
+     "twP95": 6.34,
+     "bwP95": 2.335,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      102,
+      102
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.415,
+     "passes": false,
+     "waits": false,
+     "tw": 3.995,
+     "bw": 1.17,
+     "twP95": 6.99,
+     "bwP95": 2.005,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      98,
+      98
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "620920951",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.122,
+     "passes": false,
+     "waits": false,
+     "tw": 0.735,
+     "bw": 0.655,
+     "twP95": 1.045,
+     "bwP95": 1.89,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.913,
+     "passes": false,
+     "waits": false,
+     "tw": 0.63,
+     "bw": 0.69,
+     "twP95": 1.01,
+     "bwP95": 1.965,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.796,
+     "passes": false,
+     "waits": false,
+     "tw": 0.625,
+     "bw": 0.785,
+     "twP95": 0.94,
+     "bwP95": 1.765,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1450857317",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 4.667,
+     "passes": false,
+     "waits": false,
+     "tw": 3.43,
+     "bw": 0.735,
+     "twP95": 40.345,
+     "bwP95": 6.185,
+     "twLate": 0.05,
+     "bwLate": 0.008,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.869,
+     "passes": false,
+     "waits": false,
+     "tw": 2.08,
+     "bw": 0.725,
+     "twP95": 18.635,
+     "bwP95": 6.225,
+     "twLate": 0.017,
+     "bwLate": 0.008,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.987,
+     "passes": false,
+     "waits": false,
+     "tw": 1.5,
+     "bw": 0.755,
+     "twP95": 23.5,
+     "bwP95": 5.515,
+     "twLate": 0.025,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1440095571",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.944,
+     "passes": false,
+     "waits": false,
+     "tw": 3.015,
+     "bw": 3.195,
+     "twP95": 4.325,
+     "bwP95": 5.27,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 7,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.997,
+     "passes": false,
+     "waits": false,
+     "tw": 3.045,
+     "bw": 3.055,
+     "twP95": 4.04,
+     "bwP95": 6.05,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 7,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.046,
+     "passes": false,
+     "waits": false,
+     "tw": 3.5,
+     "bw": 3.345,
+     "twP95": 10.28,
+     "bwP95": 5.32,
+     "twLate": 0,
+     "bwLate": 0.008,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1292835331",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.461,
+     "passes": true,
+     "waits": false,
+     "tw": 24.65,
+     "bw": 24.715,
+     "twP95": 25.085,
+     "bwP95": 25.1,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 10848,
+     "bwPasses": 15888,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.431,
+     "passes": true,
+     "waits": false,
+     "tw": 24.705,
+     "bw": 24.72,
+     "twP95": 25.09,
+     "bwP95": 25.18,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 10935,
+     "bwPasses": 15660,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.439,
+     "passes": true,
+     "waits": false,
+     "tw": 24.65,
+     "bw": 24.65,
+     "twP95": 26.635,
+     "bwP95": 25.195,
+     "twLate": 0.017,
+     "bwLate": 0.008,
+     "twPasses": 11210,
+     "bwPasses": 16127,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1243081774",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.591,
+     "passes": false,
+     "waits": false,
+     "tw": 23.725,
+     "bw": 14.915,
+     "twP95": 25.215,
+     "bwP95": 17.885,
+     "twLate": 0.008,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.659,
+     "passes": false,
+     "waits": false,
+     "tw": 24.92,
+     "bw": 15.025,
+     "twP95": 35.99,
+     "bwP95": 17.165,
+     "twLate": 0.067,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.635,
+     "passes": false,
+     "waits": false,
+     "tw": 24.155,
+     "bw": 14.77,
+     "twP95": 36.735,
+     "bwP95": 18.395,
+     "twLate": 0.058,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1220329768",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 4.247,
+     "passes": false,
+     "waits": false,
+     "tw": 49.345,
+     "bw": 11.62,
+     "twP95": 320.53,
+     "bwP95": 72.74,
+     "twLate": 0.556,
+     "bwLate": 0.476,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      63,
+      63
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.929,
+     "passes": false,
+     "waits": false,
+     "tw": 32.295,
+     "bw": 8.22,
+     "twP95": 283.885,
+     "bwP95": 72.865,
+     "twLate": 0.494,
+     "bwLate": 0.39,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      77,
+      77
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.603,
+     "passes": false,
+     "waits": false,
+     "tw": 34.215,
+     "bw": 21.35,
+     "twP95": 281.28,
+     "bwP95": 74.73,
+     "twLate": 0.514,
+     "bwLate": 0.431,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      72,
+      72
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1156784152",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.734,
+     "passes": false,
+     "waits": false,
+     "tw": 49.985,
+     "bw": 13.385,
+     "twP95": 51.09,
+     "bwP95": 35.535,
+     "twLate": 1,
+     "bwLate": 0.111,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      18,
+      18
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.041,
+     "passes": false,
+     "waits": false,
+     "tw": 49.375,
+     "bw": 16.235,
+     "twP95": 50.325,
+     "bwP95": 19.955,
+     "twLate": 1,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      21,
+      21
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.612,
+     "passes": false,
+     "waits": false,
+     "tw": 49.685,
+     "bw": 19.025,
+     "twP95": 51.36,
+     "bwP95": 27.46,
+     "twLate": 1,
+     "bwLate": 0.045,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      22,
+      22
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1367127226",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.415,
+     "passes": false,
+     "waits": false,
+     "tw": 2.575,
+     "bw": 1.82,
+     "twP95": 11.875,
+     "bwP95": 3.145,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      57,
+      57
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 5.742,
+     "passes": false,
+     "waits": false,
+     "tw": 11.14,
+     "bw": 1.94,
+     "twP95": 13.51,
+     "bwP95": 2.495,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 5.235,
+     "passes": false,
+     "waits": false,
+     "tw": 11.255,
+     "bw": 2.15,
+     "twP95": 13.64,
+     "bwP95": 2.88,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      57,
+      57
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "600000221",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 9.986,
+     "passes": false,
+     "waits": false,
+     "tw": 7.19,
+     "bw": 0.72,
+     "twP95": 8.96,
+     "bwP95": 0.97,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 9.168,
+     "passes": false,
+     "waits": false,
+     "tw": 7.655,
+     "bw": 0.835,
+     "twP95": 9.195,
+     "bwP95": 0.985,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      60,
+      60
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 11.231,
+     "passes": false,
+     "waits": false,
+     "tw": 7.3,
+     "bw": 0.65,
+     "twP95": 9.34,
+     "bwP95": 0.9,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 6,
+     "bwPasses": 6,
+     "frames": [
+      65,
+      65
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "775204207",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.055,
+     "passes": false,
+     "waits": false,
+     "tw": 34.375,
+     "bw": 16.73,
+     "twP95": 35.11,
+     "bwP95": 31.74,
+     "twLate": 1,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.869,
+     "passes": false,
+     "waits": false,
+     "tw": 34.86,
+     "bw": 18.65,
+     "twP95": 39.355,
+     "bwP95": 33.08,
+     "twLate": 1,
+     "bwLate": 0.042,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.823,
+     "passes": false,
+     "waits": false,
+     "tw": 34.41,
+     "bw": 18.875,
+     "twP95": 35.425,
+     "bwP95": 30.64,
+     "twLate": 1,
+     "bwLate": 0.017,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "481420453",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.242,
+     "passes": false,
+     "waits": false,
+     "tw": 0.615,
+     "bw": 0.495,
+     "twP95": 5.535,
+     "bwP95": 2.28,
+     "twLate": 0.009,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      112,
+      112
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.107,
+     "passes": false,
+     "waits": false,
+     "tw": 0.57,
+     "bw": 0.515,
+     "twP95": 4.395,
+     "bwP95": 2.44,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.178,
+     "passes": false,
+     "waits": false,
+     "tw": 0.49,
+     "bw": 0.225,
+     "twP95": 5.655,
+     "bwP95": 1.825,
+     "twLate": 0.01,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      100,
+      100
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1208688951",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 96.692,
+     "passes": false,
+     "waits": false,
+     "tw": 12.57,
+     "bw": 0.13,
+     "twP95": 12.995,
+     "bwP95": 3.655,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 29239,
+     "bwPasses": 4,
+     "frames": [
+      58,
+      58
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 108.696,
+     "passes": false,
+     "waits": false,
+     "tw": 12.5,
+     "bw": 0.115,
+     "twP95": 13.02,
+     "bwP95": 0.185,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 30349,
+     "bwPasses": 4,
+     "frames": [
+      63,
+      63
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 79.469,
+     "passes": false,
+     "waits": false,
+     "tw": 12.715,
+     "bw": 0.16,
+     "twP95": 13.21,
+     "bwP95": 0.88,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 30209,
+     "bwPasses": 4,
+     "frames": [
+      58,
+      58
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "108566337",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 158.935,
+     "passes": false,
+     "waits": true,
+     "tw": 24.635,
+     "bw": 0.155,
+     "twP95": 24.995,
+     "bwP95": 0.26,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 19467,
+     "bwPasses": 3,
+     "frames": [
+      67,
+      67
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 104.489,
+     "passes": false,
+     "waits": true,
+     "tw": 24.555,
+     "bw": 0.235,
+     "twP95": 24.925,
+     "bwP95": 0.375,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 22316,
+     "bwPasses": 3,
+     "frames": [
+      65,
+      65
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 174.821,
+     "passes": false,
+     "waits": true,
+     "tw": 24.475,
+     "bw": 0.14,
+     "twP95": 24.97,
+     "bwP95": 0.235,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 22821,
+     "bwPasses": 3,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "206806888",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.159,
+     "passes": false,
+     "waits": false,
+     "tw": 1.36,
+     "bw": 0.63,
+     "twP95": 2.27,
+     "bwP95": 1.01,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      111,
+      111
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.463,
+     "passes": false,
+     "waits": false,
+     "tw": 0.9,
+     "bw": 0.615,
+     "twP95": 2.305,
+     "bwP95": 1.075,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      110,
+      110
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.167,
+     "passes": false,
+     "waits": false,
+     "tw": 1.105,
+     "bw": 0.51,
+     "twP95": 2.485,
+     "bwP95": 1.2,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "17783489",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.992,
+     "passes": false,
+     "waits": false,
+     "tw": 1.96,
+     "bw": 0.655,
+     "twP95": 3.145,
+     "bwP95": 1.46,
+     "twLate": 0,
+     "bwLate": 0.015,
+     "twPasses": 8,
+     "bwPasses": 10,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 4.108,
+     "passes": false,
+     "waits": false,
+     "tw": 3.245,
+     "bw": 0.79,
+     "twP95": 3.775,
+     "bwP95": 2.01,
+     "twLate": 0,
+     "bwLate": 0.016,
+     "twPasses": 9,
+     "bwPasses": 10,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.417,
+     "passes": false,
+     "waits": false,
+     "tw": 2.99,
+     "bw": 0.875,
+     "twP95": 3.9,
+     "bwP95": 1.795,
+     "twLate": 0,
+     "bwLate": 0.015,
+     "twPasses": 8,
+     "bwPasses": 10,
+     "frames": [
+      67,
+      67
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "617936215",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.665,
+     "passes": false,
+     "waits": false,
+     "tw": 2.115,
+     "bw": 1.27,
+     "twP95": 4.205,
+     "bwP95": 2.54,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.642,
+     "passes": false,
+     "waits": false,
+     "tw": 2.175,
+     "bw": 1.325,
+     "twP95": 3.385,
+     "bwP95": 2.735,
+     "twLate": 0,
+     "bwLate": 0.018,
+     "twPasses": 9,
+     "bwPasses": 4,
+     "frames": [
+      112,
+      112
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.488,
+     "passes": false,
+     "waits": false,
+     "tw": 2.135,
+     "bw": 1.435,
+     "twP95": 3.975,
+     "bwP95": 2.61,
+     "twLate": 0,
+     "bwLate": 0.009,
+     "twPasses": 9,
+     "bwPasses": 4,
+     "frames": [
+      111,
+      111
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "941196370",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.435,
+     "passes": true,
+     "waits": false,
+     "tw": 24.57,
+     "bw": 24.545,
+     "twP95": 25.005,
+     "bwP95": 24.995,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 268502,
+     "bwPasses": 384812,
+     "frames": [
+      99,
+      99
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.503,
+     "passes": true,
+     "waits": false,
+     "tw": 24.515,
+     "bw": 24.65,
+     "twP95": 24.99,
+     "bwP95": 25.025,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 258379,
+     "bwPasses": 390444,
+     "frames": [
+      98,
+      98
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.17,
+     "passes": true,
+     "waits": false,
+     "tw": 24.6,
+     "bw": 24.63,
+     "twP95": 25.005,
+     "bwP95": 25,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 255009,
+     "bwPasses": 298844,
+     "frames": [
+      90,
+      90
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1105546538",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.389,
+     "passes": false,
+     "waits": false,
+     "tw": 0.91,
+     "bw": 0.655,
+     "twP95": 1.425,
+     "bwP95": 0.995,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      57,
+      57
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.756,
+     "passes": false,
+     "waits": false,
+     "tw": 1.185,
+     "bw": 0.675,
+     "twP95": 1.32,
+     "bwP95": 0.995,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      54,
+      54
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.483,
+     "passes": false,
+     "waits": false,
+     "tw": 1.09,
+     "bw": 0.735,
+     "twP95": 1.295,
+     "bwP95": 0.97,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      70,
+      70
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "739643982",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.669,
+     "passes": false,
+     "waits": false,
+     "tw": 6.3,
+     "bw": 2.36,
+     "twP95": 7.32,
+     "bwP95": 3.495,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      108,
+      108
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.111,
+     "passes": false,
+     "waits": false,
+     "tw": 5.615,
+     "bw": 2.66,
+     "twP95": 6.875,
+     "bwP95": 3.865,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      109,
+      109
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.072,
+     "passes": false,
+     "waits": false,
+     "tw": 5.76,
+     "bw": 2.78,
+     "twP95": 7.165,
+     "bwP95": 3.92,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "261202949",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.182,
+     "passes": false,
+     "waits": false,
+     "tw": 1.235,
+     "bw": 1.045,
+     "twP95": 4.675,
+     "bwP95": 7.995,
+     "twLate": 0.017,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.207,
+     "passes": false,
+     "waits": false,
+     "tw": 1.165,
+     "bw": 0.965,
+     "twP95": 4.16,
+     "bwP95": 7.04,
+     "twLate": 0.017,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.155,
+     "passes": false,
+     "waits": false,
+     "tw": 1.005,
+     "bw": 0.87,
+     "twP95": 3.675,
+     "bwP95": 8.05,
+     "twLate": 0.008,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "435842045",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.295,
+     "passes": false,
+     "waits": false,
+     "tw": 0.79,
+     "bw": 0.61,
+     "twP95": 0.98,
+     "bwP95": 0.825,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.343,
+     "passes": false,
+     "waits": false,
+     "tw": 0.725,
+     "bw": 0.54,
+     "twP95": 0.98,
+     "bwP95": 0.745,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.263,
+     "passes": false,
+     "waits": false,
+     "tw": 0.72,
+     "bw": 0.57,
+     "twP95": 0.925,
+     "bwP95": 0.725,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "409012136",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.528,
+     "passes": false,
+     "waits": false,
+     "tw": 12.335,
+     "bw": 8.075,
+     "twP95": 13.91,
+     "bwP95": 8.71,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9844,
+     "bwPasses": 19684,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.157,
+     "passes": false,
+     "waits": false,
+     "tw": 14.3,
+     "bw": 4.53,
+     "twP95": 21.435,
+     "bwP95": 5.015,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 19684,
+     "bwPasses": 9844,
+     "frames": [
+      110,
+      110
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 5.467,
+     "passes": false,
+     "waits": false,
+     "tw": 14.925,
+     "bw": 2.73,
+     "twP95": 21.245,
+     "bwP95": 2.96,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 19684,
+     "bwPasses": 4924,
+     "frames": [
+      103,
+      103
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "187139359",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.23,
+     "passes": false,
+     "waits": false,
+     "tw": 0.825,
+     "bw": 0.37,
+     "twP95": 1.245,
+     "bwP95": 2.135,
+     "twLate": 0.009,
+     "bwLate": 0.018,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      109,
+      109
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.227,
+     "passes": false,
+     "waits": false,
+     "tw": 0.835,
+     "bw": 0.375,
+     "twP95": 1.14,
+     "bwP95": 1.195,
+     "twLate": 0.01,
+     "bwLate": 0.019,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      105,
+      105
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.315,
+     "passes": false,
+     "waits": false,
+     "tw": 0.845,
+     "bw": 0.365,
+     "twP95": 1.55,
+     "bwP95": 0.855,
+     "twLate": 0.009,
+     "bwLate": 0.018,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      109,
+      109
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "912017951",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.268,
+     "passes": false,
+     "waits": false,
+     "tw": 2.96,
+     "bw": 1.305,
+     "twP95": 25.08,
+     "bwP95": 24.7,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 8,
+     "frames": [
+      105,
+      105
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.382,
+     "passes": false,
+     "waits": false,
+     "tw": 2.965,
+     "bw": 1.245,
+     "twP95": 25.155,
+     "bwP95": 24.875,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 8,
+     "frames": [
+      103,
+      103
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.586,
+     "passes": false,
+     "waits": false,
+     "tw": 2.205,
+     "bw": 1.39,
+     "twP95": 24.97,
+     "bwP95": 24.795,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 8,
+     "frames": [
+      97,
+      97
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1122286759",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 72.162,
+     "passes": false,
+     "waits": false,
+     "tw": 24.535,
+     "bw": 0.34,
+     "twP95": 24.98,
+     "bwP95": 1.605,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 200008,
+     "bwPasses": 23,
+     "frames": [
+      63,
+      63
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 61.937,
+     "passes": false,
+     "waits": false,
+     "tw": 24.465,
+     "bw": 0.395,
+     "twP95": 24.955,
+     "bwP95": 2.575,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 217550,
+     "bwPasses": 24,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 76.969,
+     "passes": false,
+     "waits": false,
+     "tw": 24.63,
+     "bw": 0.32,
+     "twP95": 25.025,
+     "bwP95": 1.915,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 214992,
+     "bwPasses": 23,
+     "frames": [
+      76,
+      76
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1396680067",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.644,
+     "passes": false,
+     "waits": false,
+     "tw": 0.6,
+     "bw": 0.365,
+     "twP95": 61.78,
+     "bwP95": 3.775,
+     "twLate": 0.221,
+     "bwLate": 0.021,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      95,
+      95
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.388,
+     "passes": false,
+     "waits": false,
+     "tw": 0.59,
+     "bw": 0.425,
+     "twP95": 62.5,
+     "bwP95": 49.875,
+     "twLate": 0.158,
+     "bwLate": 0.067,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.384,
+     "passes": false,
+     "waits": false,
+     "tw": 0.505,
+     "bw": 0.365,
+     "twP95": 50.875,
+     "bwP95": 38.275,
+     "twLate": 0.117,
+     "bwLate": 0.067,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1393314031",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.078,
+     "passes": false,
+     "waits": false,
+     "tw": 26.88,
+     "bw": 24.925,
+     "twP95": 34.375,
+     "bwP95": 39.3,
+     "twLate": 0.067,
+     "bwLate": 0.075,
+     "twPasses": 8,
+     "bwPasses": 4468,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.105,
+     "passes": false,
+     "waits": false,
+     "tw": 27.555,
+     "bw": 24.93,
+     "twP95": 38.375,
+     "bwP95": 39.43,
+     "twLate": 0.125,
+     "bwLate": 0.075,
+     "twPasses": 8,
+     "bwPasses": 3048,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 389.903,
+     "passes": true,
+     "waits": false,
+     "tw": 27.735,
+     "bw": 24.925,
+     "twP95": 56.4,
+     "bwP95": 42.41,
+     "twLate": 0.167,
+     "bwLate": 0.092,
+     "twPasses": 10,
+     "bwPasses": 3504,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1258946197",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.762,
+     "passes": false,
+     "waits": false,
+     "tw": 0.37,
+     "bw": 0.21,
+     "twP95": 0.9,
+     "bwP95": 0.45,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.9,
+     "passes": false,
+     "waits": false,
+     "tw": 0.435,
+     "bw": 0.15,
+     "twP95": 1.34,
+     "bwP95": 0.335,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.552,
+     "passes": false,
+     "waits": false,
+     "tw": 0.37,
+     "bw": 0.145,
+     "twP95": 1.055,
+     "bwP95": 0.34,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1133344014",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.082,
+     "passes": false,
+     "waits": false,
+     "tw": 6.195,
+     "bw": 2.975,
+     "twP95": 10.93,
+     "bwP95": 6.585,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.135,
+     "passes": false,
+     "waits": false,
+     "tw": 6.32,
+     "bw": 2.96,
+     "twP95": 10.255,
+     "bwP95": 7.835,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.989,
+     "passes": false,
+     "waits": false,
+     "tw": 7.47,
+     "bw": 3.755,
+     "twP95": 12.18,
+     "bwP95": 6.685,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1204954985",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.746,
+     "passes": false,
+     "waits": false,
+     "tw": 37.69,
+     "bw": 13.725,
+     "twP95": 60.005,
+     "bwP95": 23.665,
+     "twLate": 0.692,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.239,
+     "passes": false,
+     "waits": false,
+     "tw": 33.995,
+     "bw": 15.185,
+     "twP95": 54.625,
+     "bwP95": 27.84,
+     "twLate": 0.558,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.3,
+     "passes": false,
+     "waits": false,
+     "tw": 30.73,
+     "bw": 13.36,
+     "twP95": 41.555,
+     "bwP95": 28.36,
+     "twLate": 0.25,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1133344062",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.6,
+     "passes": false,
+     "waits": false,
+     "tw": 15.58,
+     "bw": 9.735,
+     "twP95": 25.285,
+     "bwP95": 17.98,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.467,
+     "passes": false,
+     "waits": false,
+     "tw": 15.495,
+     "bw": 10.565,
+     "twP95": 27.105,
+     "bwP95": 17.67,
+     "twLate": 0.009,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      111,
+      111
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.402,
+     "passes": false,
+     "waits": false,
+     "tw": 14.825,
+     "bw": 10.575,
+     "twP95": 33.64,
+     "bwP95": 17.975,
+     "twLate": 0.053,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1201938491",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.877,
+     "passes": true,
+     "waits": false,
+     "tw": 200,
+     "bw": 49.795,
+     "twP95": 200.815,
+     "bwP95": 200.995,
+     "twLate": 1,
+     "bwLate": 0.525,
+     "twPasses": 546,
+     "bwPasses": 527,
+     "frames": [
+      40,
+      40
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.167,
+     "passes": true,
+     "waits": false,
+     "tw": 199.97,
+     "bw": 189.915,
+     "twP95": 201.755,
+     "bwP95": 216.595,
+     "twLate": 1,
+     "bwLate": 0.694,
+     "twPasses": 537,
+     "bwPasses": 1105,
+     "frames": [
+      36,
+      36
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.969,
+     "passes": true,
+     "waits": false,
+     "tw": 199.98,
+     "bw": 50.295,
+     "twP95": 203.02,
+     "bwP95": 201.115,
+     "twLate": 1,
+     "bwLate": 0.553,
+     "twPasses": 533,
+     "bwPasses": 532,
+     "frames": [
+      38,
+      38
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "868045282",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.687,
+     "passes": false,
+     "waits": false,
+     "tw": 3.425,
+     "bw": 2.03,
+     "twP95": 6.07,
+     "bwP95": 6.49,
+     "twLate": 0.009,
+     "bwLate": 0.009,
+     "twPasses": 26,
+     "bwPasses": 27,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.169,
+     "passes": false,
+     "waits": false,
+     "tw": 4.295,
+     "bw": 1.98,
+     "twP95": 6.795,
+     "bwP95": 5.795,
+     "twLate": 0.009,
+     "bwLate": 0.009,
+     "twPasses": 26,
+     "bwPasses": 27,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.101,
+     "passes": false,
+     "waits": false,
+     "tw": 4.37,
+     "bw": 2.08,
+     "twP95": 10.095,
+     "bwP95": 7.025,
+     "twLate": 0.009,
+     "bwLate": 0.009,
+     "twPasses": 26,
+     "bwPasses": 27,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "622435399",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.447,
+     "passes": false,
+     "waits": false,
+     "tw": 2.52,
+     "bw": 1.03,
+     "twP95": 5.025,
+     "bwP95": 1.515,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 8,
+     "bwPasses": 10,
+     "frames": [
+      119,
+      119
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.018,
+     "passes": false,
+     "waits": false,
+     "tw": 2.565,
+     "bw": 0.85,
+     "twP95": 5.245,
+     "bwP95": 1.65,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 8,
+     "bwPasses": 11,
+     "frames": [
+      89,
+      89
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.621,
+     "passes": false,
+     "waits": false,
+     "tw": 2.18,
+     "bw": 1.345,
+     "twP95": 4.595,
+     "bwP95": 2.485,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 8,
+     "bwPasses": 10,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "425020125",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.798,
+     "passes": false,
+     "waits": false,
+     "tw": 14.95,
+     "bw": 18.745,
+     "twP95": 29.255,
+     "bwP95": 31.58,
+     "twLate": 0.008,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.771,
+     "passes": false,
+     "waits": false,
+     "tw": 15.195,
+     "bw": 19.71,
+     "twP95": 28.275,
+     "bwP95": 30.175,
+     "twLate": 0.008,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.831,
+     "passes": false,
+     "waits": false,
+     "tw": 15.135,
+     "bw": 18.205,
+     "twP95": 27.945,
+     "bwP95": 27.495,
+     "twLate": 0.008,
+     "bwLate": 0.008,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "389464290",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.382,
+     "passes": false,
+     "waits": false,
+     "tw": 0.525,
+     "bw": 0.38,
+     "twP95": 7.895,
+     "bwP95": 6.4,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.103,
+     "passes": false,
+     "waits": false,
+     "tw": 0.59,
+     "bw": 0.535,
+     "twP95": 1.71,
+     "bwP95": 4.76,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.139,
+     "passes": false,
+     "waits": false,
+     "tw": 0.615,
+     "bw": 0.54,
+     "twP95": 6.355,
+     "bwP95": 6.32,
+     "twLate": 0.009,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      110,
+      110
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "704676520",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.698,
+     "passes": false,
+     "waits": false,
+     "tw": 1.7,
+     "bw": 0.63,
+     "twP95": 2.59,
+     "bwP95": 3.185,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      86,
+      86
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.298,
+     "passes": false,
+     "waits": false,
+     "tw": 1.715,
+     "bw": 0.52,
+     "twP95": 2.68,
+     "bwP95": 2.66,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      106,
+      106
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.347,
+     "passes": false,
+     "waits": false,
+     "tw": 1.64,
+     "bw": 0.49,
+     "twP95": 2.67,
+     "bwP95": 2.1,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      93,
+      93
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "356286226",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.6,
+     "passes": false,
+     "waits": false,
+     "tw": 0.92,
+     "bw": 0.575,
+     "twP95": 1.285,
+     "bwP95": 1.02,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      108,
+      108
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.269,
+     "passes": false,
+     "waits": false,
+     "tw": 0.755,
+     "bw": 0.595,
+     "twP95": 1.17,
+     "bwP95": 1.055,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.385,
+     "passes": false,
+     "waits": false,
+     "tw": 0.755,
+     "bw": 0.545,
+     "twP95": 1.25,
+     "bwP95": 1.025,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "802749986",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.742,
+     "passes": false,
+     "waits": false,
+     "tw": 2.18,
+     "bw": 0.795,
+     "twP95": 2.865,
+     "bwP95": 1.745,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.073,
+     "passes": false,
+     "waits": false,
+     "tw": 1.42,
+     "bw": 0.685,
+     "twP95": 2.54,
+     "bwP95": 1.405,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      105,
+      105
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.083,
+     "passes": false,
+     "waits": false,
+     "tw": 1.125,
+     "bw": 0.54,
+     "twP95": 2.23,
+     "bwP95": 1.175,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "668054871",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.159,
+     "passes": false,
+     "waits": false,
+     "tw": 1.31,
+     "bw": 1.13,
+     "twP95": 13.23,
+     "bwP95": 16.585,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.359,
+     "passes": false,
+     "waits": false,
+     "tw": 1.665,
+     "bw": 1.225,
+     "twP95": 16.145,
+     "bwP95": 14.035,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.31,
+     "passes": false,
+     "waits": false,
+     "tw": 1.65,
+     "bw": 1.26,
+     "twP95": 16.28,
+     "bwP95": 13.215,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "557412338",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 196.72,
+     "passes": false,
+     "waits": true,
+     "tw": 24.59,
+     "bw": 0.125,
+     "twP95": 25.04,
+     "bwP95": 0.295,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 132787,
+     "bwPasses": 3,
+     "frames": [
+      55,
+      55
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 204.333,
+     "passes": false,
+     "waits": true,
+     "tw": 24.52,
+     "bw": 0.12,
+     "twP95": 25.015,
+     "bwP95": 0.245,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 142255,
+     "bwPasses": 3,
+     "frames": [
+      59,
+      59
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 169.621,
+     "passes": false,
+     "waits": true,
+     "tw": 24.595,
+     "bw": 0.145,
+     "twP95": 25.04,
+     "bwP95": 0.245,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 142225,
+     "bwPasses": 3,
+     "frames": [
+      62,
+      62
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "643725125",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.237,
+     "passes": false,
+     "waits": false,
+     "tw": 2.865,
+     "bw": 0.885,
+     "twP95": 5.975,
+     "bwP95": 1.725,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      83,
+      83
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.314,
+     "passes": false,
+     "waits": false,
+     "tw": 3.215,
+     "bw": 0.97,
+     "twP95": 7.145,
+     "bwP95": 1.755,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      82,
+      82
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.134,
+     "passes": false,
+     "waits": false,
+     "tw": 2.635,
+     "bw": 1.235,
+     "twP95": 5.415,
+     "bwP95": 1.745,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      79,
+      79
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "621621130",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.77,
+     "passes": false,
+     "waits": false,
+     "tw": 12.57,
+     "bw": 16.32,
+     "twP95": 17.3,
+     "bwP95": 21.825,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.968,
+     "passes": false,
+     "waits": false,
+     "tw": 13.685,
+     "bw": 14.135,
+     "twP95": 25.41,
+     "bwP95": 23.065,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.908,
+     "passes": false,
+     "waits": false,
+     "tw": 13.98,
+     "bw": 15.395,
+     "twP95": 24.925,
+     "bwP95": 22.05,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1369481773",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.079,
+     "passes": false,
+     "waits": false,
+     "tw": 3.31,
+     "bw": 1.075,
+     "twP95": 4.875,
+     "bwP95": 1.57,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 4.625,
+     "passes": false,
+     "waits": false,
+     "tw": 2.96,
+     "bw": 0.64,
+     "twP95": 4.415,
+     "bwP95": 1.45,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.774,
+     "passes": false,
+     "waits": false,
+     "tw": 3.135,
+     "bw": 1.13,
+     "twP95": 3.93,
+     "bwP95": 1.885,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1142822045",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.375,
+     "passes": false,
+     "waits": false,
+     "tw": 0.77,
+     "bw": 0.56,
+     "twP95": 1.225,
+     "bwP95": 0.86,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.04,
+     "passes": false,
+     "waits": false,
+     "tw": 0.645,
+     "bw": 0.62,
+     "twP95": 0.995,
+     "bwP95": 1.035,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      107,
+      107
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.243,
+     "passes": false,
+     "waits": false,
+     "tw": 0.715,
+     "bw": 0.575,
+     "twP95": 1.275,
+     "bwP95": 1.03,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "718204440",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.649,
+     "passes": false,
+     "waits": false,
+     "tw": 7.1,
+     "bw": 2.68,
+     "twP95": 11.5,
+     "bwP95": 6.72,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      95,
+      95
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.055,
+     "passes": false,
+     "waits": false,
+     "tw": 5.94,
+     "bw": 2.89,
+     "twP95": 10.465,
+     "bwP95": 5.78,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      97,
+      97
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 4.113,
+     "passes": false,
+     "waits": false,
+     "tw": 7.815,
+     "bw": 1.9,
+     "twP95": 11.195,
+     "bwP95": 4.145,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      101,
+      101
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "597883145",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.446,
+     "passes": false,
+     "waits": false,
+     "tw": 1.46,
+     "bw": 1.01,
+     "twP95": 2.78,
+     "bwP95": 1.62,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.323,
+     "passes": false,
+     "waits": false,
+     "tw": 1.87,
+     "bw": 0.805,
+     "twP95": 3.975,
+     "bwP95": 1.965,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.671,
+     "passes": false,
+     "waits": false,
+     "tw": 1.345,
+     "bw": 0.805,
+     "twP95": 4.095,
+     "bwP95": 1.52,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 6,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1140186832",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.031,
+     "passes": false,
+     "waits": false,
+     "tw": 0.675,
+     "bw": 0.655,
+     "twP95": 25.295,
+     "bwP95": 24.9,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.753,
+     "passes": false,
+     "waits": false,
+     "tw": 0.675,
+     "bw": 0.385,
+     "twP95": 25.17,
+     "bwP95": 24.98,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      103,
+      103
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.063,
+     "passes": false,
+     "waits": false,
+     "tw": 0.59,
+     "bw": 0.555,
+     "twP95": 25.16,
+     "bwP95": 24.945,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "416376052",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.929,
+     "passes": false,
+     "waits": false,
+     "tw": 2.72,
+     "bw": 1.41,
+     "twP95": 24.825,
+     "bwP95": 24.855,
+     "twLate": 0,
+     "bwLate": 0.009,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.719,
+     "passes": false,
+     "waits": false,
+     "tw": 3.67,
+     "bw": 1.35,
+     "twP95": 24.805,
+     "bwP95": 24.795,
+     "twLate": 0.009,
+     "bwLate": 0.009,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      114,
+      114
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.282,
+     "passes": false,
+     "waits": false,
+     "tw": 5.055,
+     "bw": 2.215,
+     "twP95": 24.855,
+     "bwP95": 24.815,
+     "twLate": 0.009,
+     "bwLate": 0.009,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1441624190",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.151,
+     "passes": false,
+     "waits": false,
+     "tw": 0.42,
+     "bw": 0.365,
+     "twP95": 104.65,
+     "bwP95": 6.205,
+     "twLate": 0.092,
+     "bwLate": 0.026,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      76,
+      76
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.371,
+     "passes": false,
+     "waits": false,
+     "tw": 0.61,
+     "bw": 0.445,
+     "twP95": 13.06,
+     "bwP95": 9.175,
+     "twLate": 0.017,
+     "bwLate": 0.025,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.476,
+     "passes": false,
+     "waits": false,
+     "tw": 0.76,
+     "bw": 0.515,
+     "twP95": 20.87,
+     "bwP95": 9.365,
+     "twLate": 0.025,
+     "bwLate": 0.008,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1396193141",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.698,
+     "passes": true,
+     "waits": false,
+     "tw": 24.705,
+     "bw": 24.67,
+     "twP95": 25.105,
+     "bwP95": 25.1,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 2414,
+     "bwPasses": 6503,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.256,
+     "passes": true,
+     "waits": false,
+     "tw": 24.82,
+     "bw": 24.64,
+     "twP95": 25.91,
+     "bwP95": 24.995,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 1905,
+     "bwPasses": 6158,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.916,
+     "passes": true,
+     "waits": false,
+     "tw": 24.64,
+     "bw": 24.7,
+     "twP95": 25.015,
+     "bwP95": 25.045,
+     "twLate": 0,
+     "bwLate": 0.008,
+     "twPasses": 2660,
+     "bwPasses": 7776,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1287955754",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.852,
+     "passes": true,
+     "waits": false,
+     "tw": 24.67,
+     "bw": 24.68,
+     "twP95": 25.125,
+     "bwP95": 25.17,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 70418,
+     "bwPasses": 60025,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.838,
+     "passes": true,
+     "waits": false,
+     "tw": 24.615,
+     "bw": 24.645,
+     "twP95": 25.045,
+     "bwP95": 25.095,
+     "twLate": 0.008,
+     "bwLate": 0,
+     "twPasses": 74285,
+     "bwPasses": 62338,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.633,
+     "passes": true,
+     "waits": false,
+     "tw": 24.6,
+     "bw": 24.73,
+     "twP95": 25.055,
+     "bwP95": 27.805,
+     "twLate": 0,
+     "bwLate": 0.025,
+     "twPasses": 70987,
+     "bwPasses": 45163,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1240343042",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.202,
+     "passes": true,
+     "waits": false,
+     "tw": 24.8,
+     "bw": 24.84,
+     "twP95": 25.335,
+     "bwP95": 25.275,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9372,
+     "bwPasses": 20671,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.084,
+     "passes": true,
+     "waits": false,
+     "tw": 24.82,
+     "bw": 24.81,
+     "twP95": 25.44,
+     "bwP95": 25.41,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 10008,
+     "bwPasses": 20849,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.095,
+     "passes": true,
+     "waits": false,
+     "tw": 24.93,
+     "bw": 24.89,
+     "twP95": 25.38,
+     "bwP95": 26.095,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 9489,
+     "bwPasses": 19850,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1214868119",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 0.794,
+     "passes": false,
+     "waits": false,
+     "tw": 12.48,
+     "bw": 15.71,
+     "twP95": 23.21,
+     "bwP95": 22.4,
+     "twLate": 0.017,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.746,
+     "passes": false,
+     "waits": false,
+     "tw": 13.93,
+     "bw": 7.98,
+     "twP95": 27.34,
+     "bwP95": 20.605,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 0.991,
+     "passes": false,
+     "waits": false,
+     "tw": 12.63,
+     "bw": 12.74,
+     "twP95": 25.625,
+     "bwP95": 17.155,
+     "twLate": 0,
+     "bwLate": 0.017,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1150661875",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.252,
+     "passes": false,
+     "waits": false,
+     "tw": 43.03,
+     "bw": 19.11,
+     "twP95": 53.755,
+     "bwP95": 31.585,
+     "twLate": 1,
+     "bwLate": 0.025,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.253,
+     "passes": false,
+     "waits": false,
+     "tw": 54.015,
+     "bw": 16.605,
+     "twP95": 73.59,
+     "bwP95": 27.35,
+     "twLate": 1,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.668,
+     "passes": false,
+     "waits": false,
+     "tw": 49.15,
+     "bw": 18.425,
+     "twP95": 75.855,
+     "bwP95": 31.445,
+     "twLate": 1,
+     "bwLate": 0.017,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1389086066",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.967,
+     "passes": false,
+     "waits": false,
+     "tw": 0.445,
+     "bw": 0.15,
+     "twP95": 0.705,
+     "bwP95": 0.255,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      99,
+      99
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.706,
+     "passes": false,
+     "waits": false,
+     "tw": 0.63,
+     "bw": 0.17,
+     "twP95": 0.89,
+     "bwP95": 0.25,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.686,
+     "passes": false,
+     "waits": false,
+     "tw": 0.47,
+     "bw": 0.175,
+     "twP95": 0.905,
+     "bwP95": 0.32,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      109,
+      109
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1059423894",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.756,
+     "passes": false,
+     "waits": false,
+     "tw": 4.38,
+     "bw": 2.495,
+     "twP95": 13.335,
+     "bwP95": 13.19,
+     "twLate": 0,
+     "bwLate": 0.011,
+     "twPasses": 1524,
+     "bwPasses": 11629,
+     "frames": [
+      94,
+      94
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.056,
+     "passes": false,
+     "waits": false,
+     "tw": 3.82,
+     "bw": 1.25,
+     "twP95": 13.805,
+     "bwP95": 12.455,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 1476,
+     "bwPasses": 5,
+     "frames": [
+      93,
+      93
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.381,
+     "passes": false,
+     "waits": false,
+     "tw": 3.39,
+     "bw": 2.455,
+     "twP95": 13.76,
+     "bwP95": 12.935,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 1419,
+     "bwPasses": 1707,
+     "frames": [
+      91,
+      91
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "767782783",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 196.56,
+     "passes": false,
+     "waits": true,
+     "tw": 24.57,
+     "bw": 0.125,
+     "twP95": 25.015,
+     "bwP95": 0.21,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 313092,
+     "bwPasses": 5,
+     "frames": [
+      69,
+      69
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 170.034,
+     "passes": false,
+     "waits": true,
+     "tw": 24.655,
+     "bw": 0.145,
+     "twP95": 25.03,
+     "bwP95": 0.24,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 325382,
+     "bwPasses": 5,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 158.226,
+     "passes": false,
+     "waits": true,
+     "tw": 24.525,
+     "bw": 0.155,
+     "twP95": 24.97,
+     "bwP95": 0.24,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 309547,
+     "bwPasses": 5,
+     "frames": [
+      52,
+      52
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "475073453",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.233,
+     "passes": false,
+     "waits": false,
+     "tw": 1.985,
+     "bw": 1.61,
+     "twP95": 2.465,
+     "bwP95": 1.74,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      111,
+      111
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.202,
+     "passes": false,
+     "waits": false,
+     "tw": 1.965,
+     "bw": 1.635,
+     "twP95": 2.72,
+     "bwP95": 1.83,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      94,
+      94
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.266,
+     "passes": false,
+     "waits": false,
+     "tw": 2.045,
+     "bw": 1.615,
+     "twP95": 2.76,
+     "bwP95": 1.725,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "10128407",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.265,
+     "passes": false,
+     "waits": false,
+     "tw": 0.62,
+     "bw": 0.49,
+     "twP95": 0.88,
+     "bwP95": 0.72,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.226,
+     "passes": false,
+     "waits": false,
+     "tw": 0.57,
+     "bw": 0.465,
+     "twP95": 0.885,
+     "bwP95": 0.62,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.298,
+     "passes": false,
+     "waits": false,
+     "tw": 0.61,
+     "bw": 0.47,
+     "twP95": 0.815,
+     "bwP95": 0.78,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "322341152",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.437,
+     "passes": false,
+     "waits": false,
+     "tw": 1.25,
+     "bw": 0.87,
+     "twP95": 32.335,
+     "bwP95": 19.43,
+     "twLate": 0.044,
+     "bwLate": 0.009,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      113,
+      113
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.682,
+     "passes": false,
+     "waits": false,
+     "tw": 2.91,
+     "bw": 1.085,
+     "twP95": 32.25,
+     "bwP95": 9.83,
+     "twLate": 0.043,
+     "bwLate": 0.009,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.56,
+     "passes": false,
+     "waits": false,
+     "tw": 1.895,
+     "bw": 1.215,
+     "twP95": 31.915,
+     "bwP95": 20.945,
+     "twLate": 0.042,
+     "bwLate": 0.017,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      119,
+      119
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "412737809",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.684,
+     "passes": false,
+     "waits": false,
+     "tw": 0.16,
+     "bw": 0.095,
+     "twP95": 0.215,
+     "bwP95": 0.13,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      69,
+      69
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.55,
+     "passes": false,
+     "waits": false,
+     "tw": 0.155,
+     "bw": 0.1,
+     "twP95": 0.285,
+     "bwP95": 0.165,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.684,
+     "passes": false,
+     "waits": false,
+     "tw": 0.16,
+     "bw": 0.095,
+     "twP95": 0.25,
+     "bwP95": 0.115,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 5,
+     "bwPasses": 5,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "351018410",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.107,
+     "passes": false,
+     "waits": false,
+     "tw": 2.845,
+     "bw": 1.35,
+     "twP95": 3.66,
+     "bwP95": 1.66,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      118,
+      118
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.901,
+     "passes": false,
+     "waits": false,
+     "tw": 2.405,
+     "bw": 1.265,
+     "twP95": 3.595,
+     "bwP95": 1.66,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.692,
+     "passes": false,
+     "waits": false,
+     "tw": 2.335,
+     "bw": 1.38,
+     "twP95": 3.17,
+     "bwP95": 1.61,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "404486600",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.041,
+     "passes": false,
+     "waits": false,
+     "tw": 1.755,
+     "bw": 0.86,
+     "twP95": 3.085,
+     "bwP95": 1.425,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.807,
+     "passes": false,
+     "waits": false,
+     "tw": 1.635,
+     "bw": 0.905,
+     "twP95": 3.195,
+     "bwP95": 2.075,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.847,
+     "passes": false,
+     "waits": false,
+     "tw": 1.57,
+     "bw": 0.85,
+     "twP95": 2.485,
+     "bwP95": 1.705,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1044907724",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.61,
+     "passes": false,
+     "waits": false,
+     "tw": 1.805,
+     "bw": 0.5,
+     "twP95": 3.97,
+     "bwP95": 1.165,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      61,
+      61
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 3.036,
+     "passes": false,
+     "waits": false,
+     "tw": 0.85,
+     "bw": 0.28,
+     "twP95": 4.11,
+     "bwP95": 1.03,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      68,
+      68
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.786,
+     "passes": false,
+     "waits": false,
+     "tw": 0.78,
+     "bw": 0.28,
+     "twP95": 3.8,
+     "bwP95": 1.125,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      65,
+      65
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "418138335",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.029,
+     "passes": false,
+     "waits": false,
+     "tw": 0.175,
+     "bw": 0.17,
+     "twP95": 0.29,
+     "bwP95": 0.385,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      67,
+      67
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.029,
+     "passes": false,
+     "waits": false,
+     "tw": 0.175,
+     "bw": 0.17,
+     "twP95": 0.395,
+     "bwP95": 0.305,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      66,
+      66
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1,
+     "passes": false,
+     "waits": false,
+     "tw": 0.175,
+     "bw": 0.175,
+     "twP95": 0.265,
+     "bwP95": 0.255,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      68,
+      68
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "723124599",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.67,
+     "passes": false,
+     "waits": false,
+     "tw": 2.255,
+     "bw": 1.35,
+     "twP95": 3.535,
+     "bwP95": 2.15,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      117,
+      117
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.53,
+     "passes": false,
+     "waits": false,
+     "tw": 2.035,
+     "bw": 1.33,
+     "twP95": 2.96,
+     "bwP95": 2.345,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.73,
+     "passes": false,
+     "waits": false,
+     "tw": 2.18,
+     "bw": 1.26,
+     "twP95": 3.31,
+     "bwP95": 2.54,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      119,
+      119
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "1045449083",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.337,
+     "passes": false,
+     "waits": false,
+     "tw": 5.455,
+     "bw": 4.08,
+     "twP95": 11.005,
+     "bwP95": 8.24,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      116,
+      116
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.476,
+     "passes": false,
+     "waits": false,
+     "tw": 6.185,
+     "bw": 4.19,
+     "twP95": 11.355,
+     "bwP95": 8.38,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      120,
+      120
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.706,
+     "passes": false,
+     "waits": false,
+     "tw": 3.455,
+     "bw": 2.025,
+     "twP95": 11.09,
+     "bwP95": 5.655,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      119,
+      119
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "579241548",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.121,
+     "passes": false,
+     "waits": false,
+     "tw": 1.23,
+     "bw": 0.58,
+     "twP95": 4.31,
+     "bwP95": 1.055,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      71,
+      71
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.303,
+     "passes": false,
+     "waits": false,
+     "tw": 1.405,
+     "bw": 0.61,
+     "twP95": 3.465,
+     "bwP95": 1.14,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      94,
+      94
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.007,
+     "passes": false,
+     "waits": false,
+     "tw": 1.385,
+     "bw": 0.69,
+     "twP95": 3.83,
+     "bwP95": 1.165,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 5,
+     "frames": [
+      82,
+      82
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "700399250",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 2.02,
+     "passes": false,
+     "waits": false,
+     "tw": 11.505,
+     "bw": 5.695,
+     "twP95": 24.9,
+     "bwP95": 15.545,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      109,
+      109
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.782,
+     "passes": false,
+     "waits": false,
+     "tw": 13.38,
+     "bw": 4.81,
+     "twP95": 25.06,
+     "bwP95": 22.315,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      119,
+      119
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.266,
+     "passes": false,
+     "waits": false,
+     "tw": 12.96,
+     "bw": 5.72,
+     "twP95": 24.92,
+     "bwP95": 18.745,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      115,
+      115
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "554544190",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 3.595,
+     "passes": false,
+     "waits": false,
+     "tw": 0.755,
+     "bw": 0.21,
+     "twP95": 1.06,
+     "bwP95": 0.365,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      73,
+      73
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.18,
+     "passes": false,
+     "waits": false,
+     "tw": 0.545,
+     "bw": 0.25,
+     "twP95": 0.89,
+     "bwP95": 0.41,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      74,
+      74
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 2.882,
+     "passes": false,
+     "waits": false,
+     "tw": 0.735,
+     "bw": 0.255,
+     "twP95": 1.345,
+     "bwP95": 0.535,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 4,
+     "bwPasses": 4,
+     "frames": [
+      55,
+      55
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "456999999",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 1.276,
+     "passes": false,
+     "waits": false,
+     "tw": 0.185,
+     "bw": 0.145,
+     "twP95": 0.395,
+     "bwP95": 0.235,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 3,
+     "bwPasses": 3,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.333,
+     "passes": false,
+     "waits": false,
+     "tw": 0.18,
+     "bw": 0.135,
+     "twP95": 0.395,
+     "bwP95": 0.185,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 3,
+     "bwPasses": 3,
+     "frames": [
+      58,
+      58
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    },
+    {
+     "ratio": 1.423,
+     "passes": false,
+     "waits": false,
+     "tw": 0.185,
+     "bw": 0.13,
+     "twP95": 0.375,
+     "bwP95": 0.245,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 3,
+     "bwPasses": 3,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      0,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "298703640",
+   "cpu": "Apple M1 (Virtual)",
+   "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)",
+   "reps": [
+    {
+     "ratio": 259.421,
+     "passes": false,
+     "waits": true,
+     "tw": 24.645,
+     "bw": 0.095,
+     "twP95": 25.08,
+     "bwP95": 0.185,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 261576,
+     "bwPasses": 8,
+     "frames": [
+      64,
+      64
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 259.158,
+     "passes": false,
+     "waits": true,
+     "tw": 24.62,
+     "bw": 0.095,
+     "twP95": 25.07,
+     "bwP95": 0.2,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 256803,
+     "bwPasses": 8,
+     "frames": [
+      59,
+      59
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    },
+    {
+     "ratio": 213.609,
+     "passes": false,
+     "waits": true,
+     "tw": 24.565,
+     "bw": 0.115,
+     "twP95": 25.04,
+     "bwP95": 0.265,
+     "twLate": 0,
+     "bwLate": 0,
+     "twPasses": 261967,
+     "bwPasses": 8,
+     "frames": [
+      56,
+      56
+     ],
+     "errors": [
+      null,
+      null,
+      1,
+      0
+     ]
+    }
+   ]
+  }
+ ]
+}
