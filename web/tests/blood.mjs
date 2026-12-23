@@ -36,8 +36,11 @@ function project({unsupported = false} = {}) {
         loose: block('data_setvariableto', {topLevel: true, x: 300, y: 0, inputs: {VALUE: text('loose')}, fields: {VARIABLE: ['last', 'last']}}),
     };
     if (unsupported) {
-        blocks.move.next = 'video';
-        blocks.video = block('videoSensing_videoToggle', {parent: 'move', inputs: {VIDEO_STATE: text('off')}});
+        // translate_getTranslate is still reported as unsupported by the compiler; the custom
+        // block is kept behind an unpressed key so scratch-vm never sends a translation request.
+        blocks.translateKey = block('event_whenkeypressed', {next: 'translateSet', topLevel: true, x: 600, y: 0, ...key('z')});
+        blocks.translateSet = block('data_setvariableto', {parent: 'translateKey', inputs: {VALUE: [2, 'translate']}, fields: {VARIABLE: ['last', 'last']}});
+        blocks.translate = block('translate_getTranslate', {parent: 'translateSet', inputs: {WORDS: text('hello')}});
     }
     return {
         targets: [
@@ -45,7 +48,7 @@ function project({unsupported = false} = {}) {
             {isStage: false, name: 'Red', variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
         ],
         monitors: [{id: 'count', mode: 'default', opcode: 'data_variable', params: {VARIABLE: 'count'}, spriteName: null, value: 0, width: 0, height: 0, x: 5, y: 5, visible: true, sliderMin: 0, sliderMax: 100, isDiscrete: true}],
-        extensions: unsupported ? ['pen', 'videoSensing'] : ['pen'],
+        extensions: unsupported ? ['pen', 'translate'] : ['pen'],
         meta: {semver: '3.0.0', vm: '0.2.0', agent: ''},
     };
 }
@@ -257,7 +260,7 @@ try {
         await vm(() => window.vm.greenFlag());
         await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 5);
         const now = await state();
-        assert.match(now.status, /unsupported blocks: videoSensing/);
+        assert.match(now.status, /unsupported blocks: translate_getTranslate/);
         assert.equal(now.shown, false);
         await vm(() => window.vm.stopAll());
         await wait(100);

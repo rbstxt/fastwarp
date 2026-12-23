@@ -69,16 +69,16 @@ async function loadFiles(directory, rules, files = new Map(), prefix = '/') {
     return files;
 }
 
-export async function serveDist(directory, {spaFallback = false} = {}) {
+export async function serveDist(directory) {
     const rules = parseHeaders(await readFile(join(directory, '_headers'), 'utf8'));
     const files = await loadFiles(directory, rules);
     const server = createServer((request, response) => {
         const {pathname} = new URL(request.url, 'http://localhost');
-        // With `spaFallback`, extensionless paths without a document of their own (`/<id>`,
-        // `/<id>/editor`, ...) get the root shell, like Cloudflare Pages serves the SPA shell.
-        const page = !/\.[^/]*$/.test(pathname);
-        const file = files.get(pathname === '/' ? '/index.html' : pathname) || files.get(pathname + '.html') ||
-            (spaFallback && page ? files.get('/index.html') : null);
+        let file = files.get(pathname === '/' ? '/index.html' : pathname) || files.get(pathname + '.html');
+        // Cloudflare Pages' SPA fallback (`not_found_handling` in wrangler.jsonc):
+        // extension-less routes such as `/60917032` and `/60917032/editor` serve the
+        // root index.html, while a missing asset path stays a 404.
+        if (!file && !/\.[a-z0-9]+$/i.test(pathname)) file = files.get('/index.html');
         if (!file) {
             response.writeHead(404).end();
             return;

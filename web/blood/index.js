@@ -110,6 +110,16 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         return false;
     }
 
+    function usesVideoSensing() {
+        for (const target of runtime.targets) {
+            if (!target.isOriginal) continue;
+            for (const block of Object.values(target.blocks._blocks)) {
+                if (String(block.opcode).startsWith('videoSensing_')) return true;
+            }
+        }
+        return false;
+    }
+
     // ---- Compiling
 
     const settings = () => ({
@@ -179,6 +189,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
                 perfNow: () => performance.now(),
                 random: () => Math.random(),
                 username: () => String(runtime.ioDevices.userData.getUsername() ?? ''),
+                videoProvider: runtime.ioDevices.video,
             },
         });
         perfSpan('blood-load-data', loadStart);
@@ -190,6 +201,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         const reason = info.unsupported?.length ? `unsupported blocks: ${info.unsupported.join(', ')}` :
             result.missing.length ? 'missing assets' : null;
         if (reason) {
+            twin.dispose?.();
             audio.dispose();
             return from === revision ? refuse(reason) : null;
         }
@@ -260,6 +272,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         old.twin.disposed = true;
         old.twin.onAsk = null;
         old.twin.stopAll();
+        old.twin.dispose?.();
         old.audio.dispose();
     }
 
@@ -413,6 +426,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
                 if (!mine) continue;
                 mine.value = twin.readListItems(list, 0, twin.listLength(list));
                 mine._monitorUpToDate = false;
+            }
+        }
+        const video = session.twin.videoSensing;
+        if (video) {
+            const stage = runtime.getTargetForStage();
+            if (stage) {
+                if (stage.videoState !== video.videoState || stage.videoTransparency !== video.transparency) {
+                    stage.videoState = video.videoState;
+                    stage.videoTransparency = video.transparency;
+                    // scratch-vm's own preview has to look the same once it is in charge again.
+                    runtime.ext_videoSensing?.updateVideoDisplay();
+                    moved = true;
+                }
             }
         }
         if (moved) runtime._refreshTargets = true;
@@ -910,6 +936,21 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         preload,
     };
     if (!enabled) return api;
+
+    // scratch-vm keeps the videoSensing extension once a project has used it, and turns the camera
+    // on for every project loaded afterwards. Projects without its blocks must not ask for it.
+    // This listener runs before the extension's own, which is added when the extension loads.
+    const videoDevice = runtime.ioDevices.video;
+    let cameraAllowed = true;
+    if (videoDevice) {
+        const enableVideo = videoDevice.enableVideo;
+        videoDevice.enableVideo = function () { return cameraAllowed ? enableVideo.call(this) : null; };
+        runtime.on('PROJECT_LOADED', () => {
+            cameraAllowed = usesVideoSensing();
+            if (!cameraAllowed) videoDevice.disableVideo();
+            queueMicrotask(() => { cameraAllowed = true; });
+        });
+    }
 
     runtime._step = function () {
         if (session) return step();

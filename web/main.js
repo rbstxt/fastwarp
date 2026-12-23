@@ -690,8 +690,9 @@ async function main() {
     // embed/fullscreen documents keep their order (localization uses the locale
     // `start()` initializes; embed `?autoplay` starts on install).
     const externalAssets = window.rustwarpExternalAssets;
+    const playerRoute = parseRouteFromLocation();
     const projectReady = overlapStartup && canLoadProjectEarly(
-        parseRouteFromLocation(), startupParams, externalAssets?.initialLocale,
+        playerRoute, startupParams, externalAssets?.initialLocale,
     ) ? loadInitialProject() : null;
     projectReady?.catch(() => {}); // Reported where it is awaited, after the UI has started.
     await wasmReady;
@@ -751,7 +752,10 @@ async function main() {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }
     perfMark('main-ready');
-    if (!eagerPaintFonts) schedulePaintFonts();
+    // Only the editor can open the Costumes tab. Player pages never register the
+    // fonts, so the 2.5 s idle fallback would download the seven costume TTFs
+    // (~500 KB compressed) for nothing while the player is starting a project.
+    if (!eagerPaintFonts && !playerRoute.playerOnly) schedulePaintFonts();
     scheduleServiceWorkerWarm();
     if (profileStartup) {
         console.table(performance.getEntriesByType('measure')

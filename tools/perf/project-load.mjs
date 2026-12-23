@@ -793,8 +793,8 @@ async function main() {
     await writeFile(join(outputDir, 'samples.jsonl'), '');
 
     const servers = {
-        base: await serveDist(baseDir, {spaFallback: true}),
-        head: await serveDist(headDir, {spaFallback: true}),
+        base: await serveDist(baseDir),
+        head: await serveDist(headDir),
     };
     let browser = null;
     let browserVersion = 'unknown';

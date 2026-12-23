@@ -1,6 +1,19 @@
 pub(crate) fn web_options() -> eframe::WebOptions {
     use eframe::{egui_wgpu, wgpu};
     let mut options = eframe::WebOptions::default();
+    // eframe maps touchstart/move to pointer events. Cancelling either can
+    // suppress native pinch before a second finger lands. CSS controls panning.
+    // Keep cancelling touchend to avoid a duplicate compatibility mouse click.
+    options.should_prevent_default = Box::new(|event| {
+        !matches!(
+            event,
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } | egui::Event::PointerMoved(_)
+        )
+    });
     // egui's default queues two frames. One frame of latency keeps the first
     // paint and the frames after it responsive on software GPU runners.
     options.wgpu_options.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
