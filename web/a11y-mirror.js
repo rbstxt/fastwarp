@@ -384,6 +384,11 @@ export function installA11yMirror(options = {}) {
                     event.stopPropagation();
                     const repeatable = action !== 'edit' && action !== 'delete';
                     if (!event.repeat || repeatable) sendTreeKey(id, action);
+                    if (action === 'edit' && !event.repeat) {
+                        // eframe only hands focus to its text agent while its canvas is focused.
+                        // The editor moves focus back to this item when the block has no field.
+                        canvas?.focus({preventScroll: true});
+                    }
                     return;
                 }
                 if (key === ' ' || key === 'Spacebar') {

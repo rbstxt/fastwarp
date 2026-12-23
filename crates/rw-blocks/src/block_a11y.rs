@@ -301,14 +301,14 @@ fn sort_in_reading_order<T>(mut items: Vec<(Pos2, usize, T)>) -> Vec<T> {
 fn join_reading(pieces: Vec<(Pos2, usize, String)>) -> String {
     let mut out = String::new();
     for text in sort_in_reading_order(pieces) {
-        let text = text.trim();
-        if text.is_empty() {
-            continue;
+        // Some translations use non-breaking spaces inside labels ("x\u{a0}position"); collapse
+        // every whitespace run to one ordinary space for speech.
+        for word in text.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
         }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(text);
     }
     out
 }
@@ -607,10 +607,15 @@ impl Editor {
         let Some((owner, field)) = first_editable_field(&self.workspace, &self.layout, block)
         else {
             // No editable field (for example a hat or a plain reporter): Enter acts like click.
+            // The mirror moved DOM focus to the canvas for the edit attempt, so ask for it back.
+            self.a11y.pending_focus = Some(item.to_owned());
             self.a11y_activate_block(block, rt);
+            ui.ctx().request_repaint();
             return;
         };
         let Some(placed) = self.layout.block(&owner) else {
+            self.a11y.pending_focus = Some(item.to_owned());
+            ui.ctx().request_repaint();
             return;
         };
         let at = placed.at;
@@ -1058,6 +1063,10 @@ mod tests {
             join_reading(vec![(pos2(0.0, 0.0), 0, "   ".to_owned())]),
             ""
         );
+        assert_eq!(
+            join_reading(vec![(pos2(0.0, 0.0), 0, "x\u{a0}position".to_owned())]),
+            "x position"
+        );
     }
 
     #[test]
@@ -1270,6 +1279,16 @@ mod tests {
             .map(|item| item.id.as_str())
             .collect();
         assert_eq!(ids, ["script.hat", "block.change"]);
+
+        // Enter on a block without an editable field runs it and returns focus to its item.
+        runtime.0.clear();
+        editor.a11y_tree_key("script.hat", "edit");
+        let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
+        assert_eq!(frame.focus.as_deref(), Some("script.hat"));
+        assert_eq!(
+            runtime.0,
+            vec![json!({"type":"ui","element":"stackclick","blockId":"hat"})]
+        );
 
         // Space / click activation sends the same stackclick as clicking the block.
         runtime.0.clear();
