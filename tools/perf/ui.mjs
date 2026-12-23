@@ -422,6 +422,8 @@ function buildFixture() {
             globalVariables: GLOBAL_VARIABLES,
             runCounterVariable: 1,
             blinkCountVariable: 1,
+            // scratch-vm keeps broadcast messages in `target.variables` alongside variables/lists.
+            broadcastMessages: 1,
             lists: LONG_LISTS,
             listItems: LIST_ITEMS,
             blocks: {
@@ -1123,7 +1125,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         blocks: fixture.info.heavyVmBlocks,
         heavyCostumes: fixture.info.heavyCostumes,
         variables: fixture.info.globalVariables + fixture.info.runCounterVariable +
-            fixture.info.blinkCountVariable + fixture.info.lists,
+            fixture.info.blinkCountVariable + fixture.info.broadcastMessages + fixture.info.lists,
         lists: fixture.info.lists,
         listItems: fixture.info.listItems,
     };
@@ -1895,7 +1897,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head samples), same runner, alternating order A B B A …; a fresh browser context per sample.`,
         '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は UI パス(egui の app-ui)または GPU 提出を行ったフレームの rAF / 初回 ResizeObserver コールバック内の JS + wasm 実行時間(フレームごとに合算)です。待機時の行だけ全 rAF ティックです。',
         '- 比 = base ÷ head(1 超で head が速い)。値は各サンプルのフレーム分布の p50 / p95 の中央値、ばらつきはサンプル間の最小–最大です。',
-        `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム、実行中のまま残る長いスクリプトと放送で点滅する短いスクリプト)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable + fixture.info.blinkCountVariable}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
+        `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム、実行中のまま残る長いスクリプトと放送で点滅する短いスクリプト)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable + fixture.info.blinkCountVariable}、放送 ${fixture.info.broadcastMessages}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
         '',
         '| 場面 | base p50 / p95 (ms) | head p50 / p95 (ms) | 比 p50 / p95 (base÷head) | ばらつき p50 base / head (ms) | ばらつき p95 base / head (ms) | wasm最大 base / head (MiB) |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
