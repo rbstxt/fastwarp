@@ -38,6 +38,7 @@ fn main() -> Result<()> {
         let read_ms = t1.elapsed().as_secs_f64() * 1000.0;
         let p = NativeProject::load_once(&engine, modules, json, &Options::default())?;
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        engine::trim();
         let (rss, rss_peak) = engine::rss_mb();
         let t = &p.timing;
         println!(

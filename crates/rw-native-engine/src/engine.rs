@@ -50,6 +50,40 @@ pub fn engine() -> Result<Engine> {
     Ok(Engine::new(&config)?)
 }
 
+/// Compiles a module on as many threads as its size is worth: each one costs about a megabyte of memory
+/// while it lasts. They end here, and what the compiler freed goes back to the system soon after.
+pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = (1 + wasm.len() / 0x1000).min(cores).min(8);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
+    // Wasmtime spreads the functions over the pool that it is called from.
+    let module = pool.install(|| Module::new(engine, wasm));
+    drop(pool);
+    trim_later();
+    Ok(module?)
+}
+
+/// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            safe fn malloc_trim(pad: usize) -> i32;
+        }
+        malloc_trim(0);
+    }
+}
+
+/// `trim` takes about a millisecond and stops other threads that allocate, so it waits until the project runs.
+fn trim_later() {
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            trim();
+        });
+    }
+}
+
 pub struct Modules {
     pub rt: Module,
     pub bwc: Module,
@@ -64,7 +98,7 @@ pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
             let (wasm, code) = embedded.context("this build has no engine built in: give its directory with --engine")?;
             return Ok(match precompiled(engine, code) {
                 Some(m) => m,
-                None => Module::new(engine, wasm)?,
+                None => compile(engine, wasm)?,
             });
         };
         let path = dir.join(name);
@@ -74,7 +108,7 @@ pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
                 return Ok(m);
             }
         }
-        Ok(Module::new(engine, wasm)?)
+        compile(engine, &wasm)
     };
     Ok(Modules { rt: load("rt.wasm")?, bwc: load("bwc.wasm")? })
 }

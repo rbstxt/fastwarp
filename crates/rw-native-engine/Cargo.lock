@@ -700,6 +700,7 @@ dependencies = [
  "anyhow",
  "libm",
  "pxfm",
+ "rayon",
  "rustix",
  "serde_json",
  "wasmparser 0.244.0",

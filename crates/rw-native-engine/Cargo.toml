@@ -13,6 +13,8 @@ libm = "0.2"
 # Correctly rounded f64 math (BSD-3-Clause OR Apache-2.0), for jsmath.rs.
 pxfm = "0.2.3"
 wasmparser = "0.244"
+# Wasmtime compiles functions in parallel with it; engine.rs decides on how many threads.
+rayon = "1"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 rustix = { version = "1", default-features = false, features = ["mm"] }
