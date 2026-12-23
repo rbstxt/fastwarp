@@ -995,10 +995,11 @@ async function checkFindBar(browser, rwUrl) {
         await waitForFrames(page, 4);
         const base = await capturePngSafe(page, { savePath: shot('vreg6_base') });
 
+        // Clear before opening so the row label's first paint (cached afterwards) is captured.
+        await clearTextTelemetry(page);
         await page.mouse.click(330, 72);
         await waitForFrames(page, 6);
         await page.waitForTimeout(200);
-        await clearTextTelemetry(page);
         await page.keyboard.type('flag');
         await waitForFrames(page, 8);
         await page.waitForTimeout(200);

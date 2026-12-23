@@ -2423,7 +2423,9 @@ async function runBatch5({ baseUrl, editorUrl }, browser) {
         let playerResult = {};
         try {
             const page = await ctxPlayer.newPage();
-            await page.goto(`${baseUrl}?player=1`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            // Use ?engine=vm: clicking the green-flag overlay starts the project, and this check reads
+            // scratch-vm target coordinates while dragging.
+            await page.goto(`${baseUrl}?player=1&engine=vm`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             // Dismiss green-flag overlay by clicking stage center once
             const box = await page.locator('#stage').boundingBox();
@@ -4814,7 +4816,8 @@ async function runBatch10({ baseUrl, editorUrl }, browser) {
             await page.clock.install({ time: clockStart });
             await page.clock.pauseAt(new Date(clockStart.getTime() + 5000));
             await page.mouse.click(30, 665);
-            await page.clock.runFor(150);
+            // Step past the modal's first egui frame so t0 shows the spinner, not the page before it.
+            await page.clock.runFor(300);
             const spinPng0 = await capturePng(page, shot('b10_spinner_t0'));
             await page.clock.runFor(250);
             const spinPng1 = await capturePng(page, shot('b10_spinner_t1'));

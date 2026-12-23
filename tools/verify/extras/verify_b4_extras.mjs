@@ -1009,6 +1009,10 @@ function checkResult(id, title, pass, details, reason = null) {
 // ---------------------------------------------------------------------------
 async function runCheck1(browser, rwUrl, refUrl, shot) {
     const id = 'b4_extra_1_dpr2_raw_svg_blob';
+    // fast-svg-skin.js hooks scratch-render, so this check measures the scratch-vm/renderer path.
+    const vmUrl = new URL(rwUrl);
+    vmUrl.searchParams.set('engine', 'vm');
+    rwUrl = vmUrl.href;
     const title = 'fast-svg-skin.js DPR 2 raw-svg-blob explicit width/height + pixelated + touching color + stage diff < 1%';
     const sb3 = buildDpr2RawSvgSb3();
     const sb3Bytes = Array.from(sb3);
@@ -1179,6 +1183,10 @@ async function runCheck1(browser, rwUrl, refUrl, shot) {
 // ---------------------------------------------------------------------------
 async function runCheck2(browser, rwUrl, shot) {
     const id = 'b4_extra_2_frame0_pen_stamp_race';
+    // fast-svg-skin.js runs on the scratch-vm / scratch-render path; BloodWarp has its own renderer.
+    const vmUrl = new URL(rwUrl);
+    vmUrl.searchParams.set('engine', 'vm');
+    rwUrl = vmUrl.href;
     const title = 'fast-svg-skin.js Frame-0 pen_stamp fallback race: 9 scaled embedded-<image> SVGs -> 0/9 blank stamps';
     const sb3 = buildPenStampRaceSb3();
     const sb3Bytes = Array.from(sb3);
@@ -1720,7 +1728,10 @@ async function runCheck5(browser, rwUrl, shot) {
                 }
             }
             const texts = await getTextTelemetry(page);
-            return { bbox: menuBox, changed: diff.changed, texts: [...texts.fillTexts, ...texts.measureTexts] };
+            // Painted labels in paint order: measureTexts repeats every row and would double
+            // the list length, halving the derived row pitch.
+            const labels = [...new Set(texts.fillTexts)];
+            return { bbox: menuBox, changed: diff.changed, texts: labels.length > 0 ? labels : [...new Set(texts.measureTexts)] };
         };
 
         // 5b: Right-click Hero folder -> rename folder to "Squad"

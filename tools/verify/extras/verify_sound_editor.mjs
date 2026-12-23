@@ -554,8 +554,8 @@ async function dragSelection(page, wave, fromFrac, toFrac) {
     await waitForFrames(page, 3);
 }
 
-async function clickTool(page, wave, name, pause = 120) {
-    await clickAt(page, uiPoint(wave, TOOL[name], TOOLBAR_DY), pause);
+async function clickTool(page, wave, name, pause = 120, shift = 0) {
+    await clickAt(page, uiPoint(wave, TOOL[name] + shift, TOOLBAR_DY), pause);
 }
 
 async function clickEffect(page, wave, name, pause = 120) {
@@ -585,6 +585,22 @@ async function keyboardUndo(page) {
 
 async function runSuite(page, wave, canonical, tag, shots) {
     const trace = { steps: {}, frames: {}, measurements: {} };
+    // TOOL x offsets come from the macOS reference capture, where the name input's
+    // intrinsic width is 139px. Chromium on Linux resolves the same CSS font stack with
+    // different average glyph widths, so every control after the name input shifts right.
+    const nameInputWidth = await page.evaluate(() => {
+        const input = document.createElement('input');
+        input.style.cssText = 'all:initial;position:absolute;left:-10000px;visibility:hidden;'
+            + 'box-sizing:border-box;height:2rem;padding:0 0.75rem;'
+            + 'font-family:"Helvetica Neue", Helvetica, Arial, sans-serif;font-size:10px;font-weight:700;'
+            + 'border-width:1px;border-style:solid;border-radius:2rem;';
+        document.body.append(input);
+        const width = input.getBoundingClientRect().width;
+        input.remove();
+        return width;
+    });
+    const toolbarShift = nameInputWidth - 139.0;
+    trace.nameInputWidth = nameInputWidth;
     const saveShot = async (name, png) => {
         if (!shots) return;
         const path = join(SHOTS_DIR, `${tag}-${name}.png`);
@@ -625,10 +641,10 @@ async function runSuite(page, wave, canonical, tag, shots) {
     const playIdle = await capturePlayButton('idle');
 
     // --- Disabled Copy/Paste/Delete (sound-editor.jsx:214-238, 313-322) ---
-    await clickTool(page, wave, 'delete');
+    await clickTool(page, wave, 'delete', 120, toolbarShift);
     await sleep(250);
     const afterDisabledDelete = await readSound(page);
-    await clickTool(page, wave, 'paste');
+    await clickTool(page, wave, 'paste', 120, toolbarShift);
     await sleep(250);
     const afterDisabledPaste = await readSound(page);
     trace.measurements.disabledButtons = {
@@ -731,14 +747,14 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await waitForAssetChange(page, beforeReverse.assetId);
     const reversed = await readSound(page);
     const toolbarAfterReverse = await captureToolbar('after-reverse');
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, reversed.assetId);
     const undone = await readSound(page);
     const toolbarAfterUndo = await captureToolbar('after-undo');
-    await clickTool(page, wave, 'redo', 200);
+    await clickTool(page, wave, 'redo', 200, toolbarShift);
     await waitForAssetChange(page, undone.assetId);
     const redone = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, redone.assetId);
     const afterSecondUndo = await readSound(page);
     trace.steps.reverse = reversed;
@@ -746,8 +762,8 @@ async function runSuite(page, wave, canonical, tag, shots) {
     trace.steps.reverseRedone = redone;
     trace.steps.reverseUndoneAgain = afterSecondUndo;
     trace.measurements.undoRedo = {
-        undoEnabledDiff: Number(diffRegion(toolbarIdle, toolbarAfterReverse, { x: 195, y: 0, w: 75, h: 50 }, 18).ratio.toFixed(4)),
-        redoEnabledDiff: Number(diffRegion(toolbarAfterReverse, toolbarAfterUndo, { x: 195, y: 0, w: 75, h: 50 }, 18).ratio.toFixed(4)),
+        undoEnabledDiff: Number(diffRegion(toolbarIdle, toolbarAfterReverse, { x: 190, y: 0, w: 150, h: 50 }, 18).ratio.toFixed(4)),
+        redoEnabledDiff: Number(diffRegion(toolbarAfterReverse, toolbarAfterUndo, { x: 190, y: 0, w: 150, h: 50 }, 18).ratio.toFixed(4)),
         undoRestoredChecksum: undone?.qhash === baseline.qhash,
         undoRestoredCount: undone?.sampleCount === baseline.sampleCount,
         redoMatchesEffect: redone?.qhash === reversed.qhash,
@@ -772,7 +788,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await clickEffect(page, wave, 'louder', 200);
     await waitForAssetChange(page, beforeLouder.assetId);
     const louder = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, louder.assetId);
     trace.steps.louder = louder;
     trace.steps.louderUndone = await readSound(page);
@@ -784,7 +800,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await waitForAssetChange(page, beforeMute.assetId);
     const muted = await readSound(page);
     const waveMuted = await captureWave('muted');
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, muted.assetId);
     const mutedUndone = await readSound(page);
     trace.steps.mute = muted;
@@ -800,23 +816,23 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await clickEffect(page, wave, 'fadeIn', 200);
     await waitForAssetChange(page, beforeFade.assetId);
     const faded = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, faded.assetId);
     trace.steps.fadeIn = faded;
 
     // --- Copy + Paste (replace a selection) ---
     await dragSelection(page, wave, 0.1, 0.3);
-    await clickTool(page, wave, 'copy', 150);
+    await clickTool(page, wave, 'copy', 150, toolbarShift);
     const toolbarCopied = await captureToolbar('copied');
     trace.measurements.pasteEnabledDiff = Number(
-        diffRegion(toolbarSelected, toolbarCopied, { x: 370, y: 0, w: 60, h: 50 }, 18).ratio.toFixed(4)
+        diffRegion(toolbarSelected, toolbarCopied, { x: 350, y: 0, w: 120, h: 50 }, 18).ratio.toFixed(4)
     );
     await dragSelection(page, wave, 0.5, 0.7);
     const beforePaste = await readSound(page);
-    await clickTool(page, wave, 'paste', 200);
+    await clickTool(page, wave, 'paste', 200, toolbarShift);
     await waitForAssetChange(page, beforePaste.assetId);
     const pasted = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, pasted.assetId);
     trace.steps.pasted = pasted;
     trace.steps.pasteUndone = await readSound(page);
@@ -824,16 +840,16 @@ async function runSuite(page, wave, canonical, tag, shots) {
     // --- Delete (containers/sound-editor.jsx:158-178) ---
     await dragSelection(page, wave, 0.1, 0.3);
     const beforeDelete = await readSound(page);
-    await clickTool(page, wave, 'delete', 200);
+    await clickTool(page, wave, 'delete', 200, toolbarShift);
     await waitForAssetChange(page, beforeDelete.assetId);
     const deleted = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, deleted.assetId);
     trace.steps.deleted = deleted;
 
     // --- Copy to New (containers/sound-editor.jsx:317-322) ---
     await dragSelection(page, wave, 0.1, 0.3);
-    await clickTool(page, wave, 'copyToNew', 400);
+    await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
     await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
     await sleep(250);
     const copyToNew = await readSound(page, 1);
@@ -845,7 +861,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await sleep(300);
 
     // --- Rename field (components/forms/buffered-input-hoc.jsx) ---
-    await clickAt(page, uiPoint(wave, TOOL.name, TOOLBAR_DY), 150);
+    await clickAt(page, uiPoint(wave, TOOL.name + toolbarShift / 2, TOOLBAR_DY), 150);
     await page.keyboard.press(`${MOD}+A`);
     await sleep(40);
     await page.keyboard.type(RENAMED_SOUND, { delay: 15 });

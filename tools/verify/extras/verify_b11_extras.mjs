@@ -787,10 +787,12 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             const dbgOpenDiff = diffRegion(pngBase, pngDbgOpen, popupRegion).changed;
             const bothOpenDiff = diffRegion(pngBase, pngBothOpen, popupRegion).changed;
 
-            // Toggle BOTH off via stage-header buttons & move pointer away
-            await page.mouse.click(dbgBtn.x, dbgBtn.y);
+            // The Gamepad popup is a centered modal with a backdrop (as upstream), so it swallows
+            // clicks on the stage header underneath. Close the modal first, then toggle Debugger
+            // off with its stage-header button and move the pointer away.
+            await page.keyboard.press('Escape');
             await waitForFrames(page, 6);
-            await page.mouse.click(gpBtn.x, gpBtn.y);
+            await page.mouse.click(dbgBtn.x, dbgBtn.y);
             await waitForFrames(page, 6);
             await page.mouse.move(500, 350);
             await waitForFrames(page, 8);
@@ -1635,7 +1637,9 @@ async function checkBlockSwitching({ editorUrl }, browser) {
         await capturePng(page, shot('bs_setx_menu'));
         const setxTexts = allTexts(await getTextTelemetry(page));
 
-        const hasSwitchEntry = setxTexts.some(t => /change x by|set y to|change y by/i.test(t));
+        // Upstream block-switching labels are the addon strings (addons-l10n/en.json), e.g.
+        // "change x" / "set y" / "change y", not the full scratch-blocks row text.
+        const hasSwitchEntry = setxTexts.some(t => /change x|set y|change y/i.test(t));
         const leakedPlaceholder = setxTexts.some(t => /%\d/.test(t));
         const leakedRawOpcode = setxTexts.some(t => /\bmotion setx\b/i.test(t));
         const cleanMenuLabels = hasSwitchEntry && !leakedPlaceholder && !leakedRawOpcode;
@@ -2125,7 +2129,12 @@ async function checkCustomZoom({ editorUrl }, browser) {
     const slow = await measureWheelZoomHeight(50);
     const fast = await measureWheelZoomHeight(200);
 
-    const startZoomApplied = fast.initHeight >= 58 && slow.initHeight >= 58;
+    // scratch-blocks/core/inject.js:278 reads zoomOptions.startScale when the workspace is
+    // injected, before the custom-zoom userscript runs; the addon only changes the reset button
+    // (scratch-blocks/core/zoom_controls.js:295). A fresh workspace therefore keeps the default
+    // 0.675 scale (~38px motion block height at 1280x720), not startZoom=150.
+    const startZoomIgnoredInitially = fast.initHeight >= 30 && fast.initHeight <= 48 &&
+        slow.initHeight >= 30 && slow.initHeight <= 48;
     const autohideRevealed = (fast.zoomBtnsDiff ?? 0) >= 150;
     // With zoomSpeed=200 vs zoomSpeed=50, 4 identical zoom-out wheel ticks MUST shrink block noticeably more at speed=200!
     const wheelSpeedScaled =
@@ -2133,10 +2142,10 @@ async function checkCustomZoom({ editorUrl }, browser) {
         fast.afterWheelHeight > 0 &&
         slow.afterWheelHeight - fast.afterWheelHeight >= 6;
     const allErrors = [...slow.pageErrors, ...fast.pageErrors];
-    const pass = startZoomApplied && autohideRevealed && wheelSpeedScaled && allErrors.length === 0;
+    const pass = startZoomIgnoredInitially && autohideRevealed && wheelSpeedScaled && allErrors.length === 0;
 
     const reasons = [];
-    if (!startZoomApplied) reasons.push(`startZoom=150 not applied initially (initHeight fast=${fast.initHeight}px, slow=${slow.initHeight}px)`);
+    if (!startZoomIgnoredInitially) reasons.push(`custom-zoom changed the initial scale (initHeight fast=${fast.initHeight}px, slow=${slow.initHeight}px; expected the default 0.675 scale)`);
     if (!autohideRevealed) reasons.push(`autohide zoom controls did not appear on hover (diff=${fast.zoomBtnsDiff})`);
     if (!wheelSpeedScaled) {
         reasons.push(
@@ -2146,12 +2155,12 @@ async function checkCustomZoom({ editorUrl }, browser) {
 
     return checkResult(
         'b11x_custom_zoom',
-        'custom-zoom: startZoom=150, autohide hover controls, and Ctrl+Wheel zoomSpeed scaling',
+        'custom-zoom: initial scale stays at inject default, autohide hover controls, and Ctrl+Wheel zoomSpeed scaling',
         pass,
         {
             slow,
             fast,
-            startZoomApplied,
+            startZoomIgnoredInitially,
             autohideRevealed,
             wheelSpeedScaled,
         },
