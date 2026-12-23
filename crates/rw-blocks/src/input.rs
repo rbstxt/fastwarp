@@ -224,15 +224,10 @@ impl Editor {
                     };
                     self.zoom_to(pointer, workspace, self.zoom * zoom.powf(speed_scale));
                 } else if !modifiers.ctrl && !modifiers.command {
-                    let delta = if modifiers.shift && wheel.x == 0.0 && wheel.y != 0.0 {
-                        vec2(wheel.y, 0.0)
+                    if modifiers.shift && wheel.x == 0.0 && wheel.y != 0.0 {
+                        self.pan.x += wheel.y;
                     } else {
-                        wheel
-                    };
-                    if self.layout.is_large() {
-                        self.pending_workspace_pan += delta;
-                    } else {
-                        self.pan += delta;
+                        self.pan += wheel;
                     }
                 }
             }
@@ -250,25 +245,6 @@ impl Editor {
             if (workspace.contains(pointer) || in_flyout) && (wheel.x != 0.0 || wheel.y != 0.0) {
                 ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
             }
-        }
-        // A wheel notch moves a large workspace in bounded per-frame steps. The prefetcher bakes
-        // and packs the chunks the viewport is about to enter; request the next frame until the
-        // queued pan has been applied in full.
-        if self.layout.is_large() && self.pending_workspace_pan != Vec2::ZERO && self.drag.is_none() {
-            const LARGE_PAN_STEP: f32 = 38.0;
-            let pending = self.pending_workspace_pan;
-            let step = if pending.length() > LARGE_PAN_STEP {
-                pending * (LARGE_PAN_STEP / pending.length())
-            } else {
-                pending
-            };
-            self.pending_workspace_pan -= step;
-            self.pan += step;
-            if self.pending_workspace_pan != Vec2::ZERO {
-                ui.ctx().request_repaint();
-            }
-        } else if !self.layout.is_large() {
-            self.pending_workspace_pan = Vec2::ZERO;
         }
         if let Some(target) = self.flyout_scroll_target {
             let target = target.min(self.flyout_limit(flyout));
