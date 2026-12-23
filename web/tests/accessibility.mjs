@@ -361,10 +361,27 @@ try {
         console.log('  .. clicked help', JSON.stringify(helpState));
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded') === 'true');
         console.log('  .. help open');
-        const linkId = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id^="settings.fpsLink."]')?.dataset.a11yId ?? '');
+        const linkInfo = await page.evaluate(() => {
+            const el = document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id^="settings.fpsLink."]');
+            return {id: el?.dataset.a11yId ?? '', box: el?.getBoundingClientRect().toJSON(), text: el?.textContent ?? ''};
+        });
+        const linkId = linkInfo.id;
         assert.ok(linkId, 'the custom framerate link is mirrored');
+        console.log('  .. fps link', JSON.stringify(linkInfo));
         await clickMirror(linkId);
         console.log('  .. clicked fps link');
+        await page.waitForTimeout(600);
+        const afterLink = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const ids = Array.from(root.children).map(el => el.dataset.a11yId).filter(id => /prompt|modal\.back|modal\.close|fpsLink/.test(id ?? ''));
+            return {
+                label: root.getAttribute('aria-label'),
+                depth: window.__rustwarpA11yDebug?.lastPatch?.modalDepth,
+                ids,
+                active: document.activeElement?.tagName + '#' + (document.activeElement?.id ?? '') + '.' + (document.activeElement?.dataset?.a11yId ?? ''),
+            };
+        });
+        console.log('  .. after fps link', JSON.stringify(afterLink));
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
         console.log('  .. prompt open');
         // The mirror must not pull focus back to a button: egui's autofocused input receives keys.
