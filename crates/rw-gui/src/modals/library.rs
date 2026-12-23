@@ -1087,7 +1087,9 @@ fn grid(
             if let Some(target) = target_cell
                 && !target_focused
             {
-                let rect = placed.cells[target].outer.translate(grid_rect.min.to_vec2());
+                // `scroll_to_rect` expects the same coordinates as the items drawn this pass:
+                // the content origin `origin` already includes the current scroll offset.
+                let rect = placed.cells[target].outer.translate(origin.to_vec2());
                 ui.scroll_to_rect(rect, Some(egui::Align::Center));
                 ui.ctx().request_repaint();
             }
