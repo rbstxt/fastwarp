@@ -9,9 +9,11 @@ pub mod compile;
 pub mod engine;
 pub mod exnref;
 pub mod image_size;
+pub mod input;
 pub mod jsmath;
 pub mod project;
 pub mod render;
+pub mod sb3;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};
