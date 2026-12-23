@@ -1587,7 +1587,6 @@ pub fn rt_fix10(x: f64) -> f64 {
             dlen += 1u64
         }
         let out = std.bytes.Bytes.new()
-        if neg { out.push_byte(45u8) }
         if dlen <= 10u64 {
             out.push_byte(48u8)
             out.push_byte(46u8)
