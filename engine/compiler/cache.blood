@@ -483,6 +483,8 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
         remember_bounds(mut c, v, r)
         let l = local(mut c, TI)
         c.get_(c.loc[v])
+        c.b(0xBD)
+        to_num(mut c)
         c.b(0xAA)
         c.set_(l)
         c.locd[v] = l

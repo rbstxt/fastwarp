@@ -293,7 +293,12 @@ pub fn integer(mut c: C, i: u64) {
     }
     if n.op == Op.Var {
         let r = var_bounds(c, n.a)
-        if r.lo == r.hi { c.i32(r.lo) } else if c.locd[n.a] != NONE { c.get_(c.locd[n.a]) } else {
+        if r.lo == r.hi { c.i32(r.lo) } else if c.locd[n.a] != NONE { c.get_(c.locd[n.a]) } else if (c.vs[n.a].m & 48) != 0 {
+            // The variable may still hold a numeric string; bounds only give its range.
+            vs(mut c, i)
+            to_num(mut c)
+            c.b(0xAA)
+        } else {
             read(mut c, n.a)
             c.b(0xAA)
         }
@@ -428,13 +433,6 @@ fn nx(mut c: C, i: u64) {
         return
     }
     if n.op != Op.Get {
-        if is_leaf(n.op) && (n.m & 48) != 0 {
-            // 変数や引数が数値でない値(数値の文字列など)を持っていても、
-            // ここは数値の演算の中なのでその場で数値に直す。式全体をやり直さない
-            vs(mut c, i)
-            to_num(mut c)
-            return
-        }
         nf(mut c, i)
         return
     }

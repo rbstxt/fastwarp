@@ -506,11 +506,7 @@ fn one_stmt(mut c: C, i: u64) {
                 c.mem(F64ST, off)
             } else {
                 keep_var(mut c, s.a)
-                if (r.lo <= r.hi && is_arith(c.ns[s.b].op)) || plain_number(c, s.b) {
-                    remember_bounds(mut c, s.a, r)
-                } else {
-                    remember_bounds(mut c, s.a, unknown_bounds())
-                }
+                remember_bounds(mut c, s.a, r)
             }
         }
         .Push => push(mut c, s.a, s.b),
