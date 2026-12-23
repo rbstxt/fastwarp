@@ -1192,3 +1192,35 @@ fn index_types(mut c: C) {
         analyze_stack(mut c, c.scripts[i].body, mut st, mut exits, false, NONE)
     }
 }
+
+pub fn unknown_bounds() -> Bounds { Bounds { lo: 1, hi: 0 } }
+
+fn bounded(lo: i64, hi: i64) -> Bounds {
+    if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
+    Bounds { lo: lo, hi: hi }
+}
+
+/// 各段で範囲を検査する。i32同士の和・差・積は解析中のi64では溢れない。
+/// 乗算と剰余は -0 が生じない符号の組み合わせに限る。
+pub fn int_bounds(c: C, i: u64) -> Bounds {
+    let n = c.ns[i]
+    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
+        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
+    }
+    if n.op == Op.Var { return var_bounds(c, n.a) }
+    if n.op == Op.Len {
+        let k = length(c, n.a)
+        if k != NONE && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+    }
+    if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
+    let a = int_bounds(c, n.a)
+    if a.lo > a.hi { return unknown_bounds() }
+    let b = int_bounds(c, n.b)
+    if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Add { return bounded(a.lo + b.lo, a.hi + b.hi) }
+    if n.op == Op.Sub { return bounded(a.lo - b.hi, a.hi - b.lo) }
+    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
+    if n.op == Op.Mul { return bounded(a.lo * b.lo, a.hi * b.hi) }
+    if b.lo == 0 { return unknown_bounds() }
+    bounded(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+}

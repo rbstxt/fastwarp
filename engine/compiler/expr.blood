@@ -214,6 +214,40 @@ fn round(mut c: C) {
     free(mut c, TD, r)
 }
 
+/// int_boundsで全ての段の値がi32に収まると分かった式だけを積む。
+pub fn integer(mut c: C, i: u64) {
+    let n = c.ns[i]
+    if n.op == Op.Num {
+        c.i32(n.f.to_i64())
+        return
+    }
+    if n.op == Op.Len {
+        read(mut c, n.a)
+        return
+    }
+    if n.op == Op.Var {
+        let r = var_bounds(c, n.a)
+        if r.lo == r.hi { c.i32(r.lo) } else {
+            read(mut c, n.a)
+            c.b(0xAA)
+        }
+        return
+    }
+    integer(mut c, n.a)
+    integer(mut c, n.b)
+    match n.op {
+        .Add => c.b(0x6A),
+        .Sub => c.b(0x6B),
+        .Mul => c.b(0x6C),
+        _ => c.b(0x70)
+    }
+}
+
+pub fn fits(c: C, i: u64) -> bool {
+    let r = int_bounds(c, i)
+    r.lo <= r.hi
+}
+
 /// 添字式を0始まりのi32にして積む。範囲外・数値でないものは必ず長さ以上になる
 pub fn index(mut c: C, i: u64) {
     let n = c.ns[i]
@@ -221,9 +255,11 @@ pub fn index(mut c: C, i: u64) {
         c.i32(n.f.to_i64() - 1)
         return
     }
-    nf(mut c, i)
-    c.b(0xFC)
-    c.b(2)
+    if fits(c, i) { integer(mut c, i) } else {
+        nf(mut c, i)
+        c.b(0xFC)
+        c.b(2)
+    }
     c.i32(1)
     c.b(0x6B)
 }
@@ -427,6 +463,11 @@ pub fn nf(mut c: C, i: u64) {
         return
     }
     if is_arith(n.op) {
+        if n.op == Op.Mod && fits(c, i) {
+            integer(mut c, i)
+            c.b(0xB7)
+            return
+        }
         nx(mut c, n.a)
         let k = small_modulus(c, n)
         if k > 0.0 {
@@ -1169,6 +1210,12 @@ fn leaf_or_item(mut c: C, i: u64) {
 }
 
 fn compare(mut c: C, n: N) {
+    if fits(c, n.a) && fits(c, n.b) {
+        integer(mut c, n.a)
+        integer(mut c, n.b)
+        c.b(if n.op == Op.Eq { 0x46 } else { if n.op == Op.Lt { 0x48 } else { 0x4A } })
+        return
+    }
     let a = c.ns[n.a]
     let b = c.ns[n.b]
     if n.op == Op.Eq {

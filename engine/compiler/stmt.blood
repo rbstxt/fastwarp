@@ -458,6 +458,7 @@ fn one_stmt(mut c: C, i: u64) {
     if !waits(s.op) { noise(mut c) }
     match s.op {
         .Set => {
+            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
             let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
             if plain_number(c, s.b) {
                 numn(mut c, s.b)
@@ -483,6 +484,7 @@ fn one_stmt(mut c: C, i: u64) {
                 c.mem(F64ST, off)
             } else {
                 keep_var(mut c, s.a)
+                remember_bounds(mut c, s.a, r)
             }
         }
         .Push => push(mut c, s.a, s.b),

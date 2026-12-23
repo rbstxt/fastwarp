@@ -91,6 +91,8 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
     let old = c.loc.clone()
     for i in 0..c.vs.len() {
         if (m[i] & 2) == 0 { continue }
+        // 試し計算では各代入の範囲を追わない。
+        c.have[i] &= 255
         c.lt.push(TD)
         let t = c.np + c.lt.len() - 1
         c.get_(old[i])
@@ -374,7 +376,7 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
     for i in 0..c.vs.len() {
-        if c.vs[i].list && (m[i] & 2) != 0 { set_length(mut c, i, NONE) }
+        if (m[i] & 2) != 0 { c.have[i] &= 255 }
         if (m[i] & 4) != 0 {
             c.have[i] = 0
             continue
@@ -394,4 +396,19 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
         }
     }
     c.have.clone()
+}
+
+/// 変数のhave上位は範囲表の番号+1。リストの長さと同じく、合流と呼び出しで
+/// 保証が失われれば自動的に消える。変数とリストで領域を共有しない。
+pub fn var_bounds(c: C, v: u64) -> Bounds {
+    let k = c.have[v] >> 8
+    if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
+}
+
+pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
+    c.have[v] &= 255
+    if r.lo <= r.hi {
+        c.bounds.push(r)
+        c.have[v] |= c.bounds.len() << 8
+    }
 }
