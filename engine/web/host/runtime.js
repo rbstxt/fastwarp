@@ -51,6 +51,7 @@ export class HostRuntime {
         this.executableTargets = [];
         this.targetByPtr = new Map();
         this.threads = [];
+        // target -> Map(script.index -> live thread), kept in step order only for lookup.
         this.threadMap = new Map();
         this.handles = new Map();
         this.nextHandle = 1;
@@ -70,16 +71,21 @@ export class HostRuntime {
             index,
             id: script.id ?? index
         }));
-        // For each hat, and each hat with its argument: the scripts of every sprite that has some.
+        // For each hat, and each hat with its argument: the scripts of each sprite,
+        // indexed by the sprite's info target index so a clone shares its original's list.
         this.scriptsByHat = new Map();
         for (const script of this.scripts) {
             for (const key of [script.hat, this.hatKey(script.hat, script.arg)]) {
-                if (!this.scriptsByHat.has(key)) this.scriptsByHat.set(key, new Map());
-                const sprites = this.scriptsByHat.get(key);
-                if (!sprites.has(script.target)) sprites.set(script.target, []);
-                sprites.get(script.target).push(script);
+                let plan = this.scriptsByHat.get(key);
+                if (!plan) this.scriptsByHat.set(key, plan = []);
+                let list = plan[script.target];
+                if (!list) plan[script.target] = list = [];
+                list.push(script);
             }
         }
+        // Raw broadcast arguments repeat every time a loop sends one; avoid uppercasing and
+        // building the hat key on every send. The normalized spelling still decides the plan.
+        this.planCache = new Map();
 
         this.installTargets();
         this.scheduler = new Scheduler(this);
@@ -88,6 +94,18 @@ export class HostRuntime {
 
     // Names of messages, keys and backdrops match whatever their case.
     hatKey (hat, argument) { return `${hat}:${String(argument ?? '').toUpperCase()}`; }
+
+    planFor (hat, argument) {
+        if (argument === null) return this.scriptsByHat.get(hat);
+        let cache = this.planCache.get(hat);
+        if (!cache) this.planCache.set(hat, cache = new Map());
+        let plan = cache.get(argument);
+        if (plan !== undefined) return plan;
+        plan = this.scriptsByHat.get(`${hat}:${String(argument ?? '').toUpperCase()}`) || null;
+        if (cache.size >= 512) cache.clear();
+        cache.set(argument, plan);
+        return plan;
+    }
 
     initializeIO () {
         const io = this.ioPtr;
@@ -361,8 +379,10 @@ export class HostRuntime {
         if (active) this.scheduler._stopThread(active);
         else for (const thread of this.threads) this.scheduler._stopThread(thread);
         this.scheduler.abandon(this.threads);
+        for (const thread of this.threads) thread.inThreads = false;
         this.threads = [];
         this.threadMap.clear();
+        this.scheduler.clearThreads();
     }
 
     touchingObject (target, object) {
@@ -491,12 +511,15 @@ export class HostRuntime {
         if (killed) {
             const kept = [];
             for (const thread of this.threads) {
-                if (thread.isKilled) this.scheduler.cleanupThread(thread);
-                else kept.push(thread);
+                if (thread.isKilled) {
+                    thread.inThreads = false;
+                    this.scheduler.cleanupThread(thread);
+                } else kept.push(thread);
             }
             this.threads = kept;
             this.threadMap.clear();
-            for (const thread of this.threads) if (!thread.stackClick && !thread.updateMonitor) this.threadMap.set(thread.id, thread);
+            for (const thread of this.threads) this.scheduler._mapAdd(thread);
+            this.scheduler.syncThreads();
         }
 
         this.updateFrameIO();

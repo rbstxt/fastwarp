@@ -235,6 +235,64 @@ compareScenario('a redraw asked for by compiled code stops it too', {
     ]
 }, [{}, {}]);
 
+compareScenario('broadcast matches names regardless of case', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'send', actions: [{op: 'step'}, {op: 'broadcast', message: 'MiXeD'}, {op: 'log', text: 'sent'}]},
+        {target: 'B', hat: 'broadcast', arg: 'mixed', id: 'recv', actions: [{op: 'step'}, {op: 'log', text: 'received'}]}
+    ]
+}, [{}, {broadcast: 'MIXED'}, {}]);
+
+compareScenario('restart keeps every receiver in its place', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'r1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r1-end'}]},
+        {target: 'A', hat: 'broadcast', arg: 'go', id: 'r2', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r2-end'}]}
+    ]
+}, [{broadcast: 'go'}, {broadcast: 'go'}, {}, {}]);
+
+compareScenario('stop others leaves other sprites running', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'killer', actions: [{op: 'step'}, {op: 'yield'}, {op: 'stopOthers'}, {op: 'log', text: 'killer-end'}]},
+        {target: 'A', hat: 'flag', id: 'victim', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'victim-end'}]},
+        {target: 'B', hat: 'flag', id: 'other', actions: [{op: 'step'}, {op: 'yield'}, {op: 'yield'}, {op: 'log', text: 'other-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('a broadcast receiver that stops all ends the pass', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'sender', actions: [{op: 'step'}, {op: 'broadcast', message: 'stop'}, {op: 'log', text: 'sender-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'stop', id: 'stopper', actions: [{op: 'step'}, {op: 'stopAll'}]}
+    ]
+}, [{}, {}]);
+
+compareScenario('clone hats of one sprite start in script order', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'maker', actions: [{op: 'step'}, {op: 'clone'}, {op: 'clone'}, {op: 'yield'}, {op: 'log', text: 'maker-end'}]},
+        {target: 'A', hat: 'clone', id: 'c1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'c1-end'}]},
+        {target: 'A', hat: 'clone', id: 'c2', actions: [{op: 'step'}, {op: 'log', text: 'c2-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('broadcast and wait resumes after a receiver that ends at once', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'waiter', actions: [{op: 'step'}, {op: 'broadcastWait', message: 'go'}, {op: 'log', text: 'waiter-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'quick', actions: [{op: 'step'}, {op: 'log', text: 'quick-end'}]}
+    ]
+}, [{}]);
+
+compareScenario('repeated broadcasts reuse thread slots in step order', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'tick', id: 'tick', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'tick-end'}]},
+        {target: 'A', hat: 'flag', id: 'driver', actions: [{op: 'log', text: 'driver-start'}]}
+    ]
+}, Array.from({length: 12}, (_, i) => (i % 2 ? {broadcast: 'tick'} : {})));
+
 // Cells near a see-through pixel hide nothing, also where a cell is smaller than a pixel's surroundings.
 for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
     for (const [x, y] of [[w >> 1, h >> 1], [0, 0], [w - 1, h - 1], [w >> 2, h >> 1]]) {

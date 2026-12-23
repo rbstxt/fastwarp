@@ -64,15 +64,7 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
-        days: () => {
-            const msPerDay = 24 * 60 * 60 * 1000;
-            const start = new Date(2000, 0, 1);
-            const today = new Date(runtime.dateNow());
-            const dstAdjust = today.getTimezoneOffset() - start.getTimezoneOffset();
-            let ms = today.valueOf() - start.valueOf();
-            ms += (today.getTimezoneOffset() - dstAdjust) * 60 * 1000;
-            return ms / msPerDay;
-        },
+        days: () => (runtime.dateNow() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
