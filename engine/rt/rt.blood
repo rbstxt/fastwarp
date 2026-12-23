@@ -2591,7 +2591,7 @@ pub fn rt_list_string(l: u32) -> u64 {
                     }
                     if is_bool(v) {
                         let word: str = if istrue { "true" } else { "false" }
-                        for c in 0..word.len() { wr16(at + c.to_u64() * 2u64, word.byte(c).to_u16()) }
+                        for c in 0..word.len() { wr16(at + c * 2u64, word.byte(c).to_u16()) }
                     } else if n != 0u32 {
                         list_copy_units(at, src, n.to_u64())
                     }
