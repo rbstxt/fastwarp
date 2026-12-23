@@ -122,7 +122,7 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
         clearTimeout(stuck);
       } else if (parts[0] === 'checkpoint') {
         const [frame, , scriptMs, , , hash] = parts.slice(1);
-        marks.push(`${frame}:${scriptMs}:${hash}`);
+        marks.push(`${frame}:${ms(+scriptMs)}:${hash}`);
         checkpoints[+frame] = +scriptMs;
         states[+frame] = hash;
       } else if (parts[0] === 'statetext') {
