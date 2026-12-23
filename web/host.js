@@ -11,12 +11,12 @@ import {editorActions} from './editor-actions.js';
 import {createStageRecorder} from './stage-recording.js';
 import {download} from './download.js';
 import {blockEventInvalidationScope, connectEvents} from './events.js';
-import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
+import {inspectProjectInput, tryFastLoadProject} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
+import {perfMark, perfSpan} from './perf-marks.js';
 import {localizeDefaultProject} from './default-project/names.js';
 import {
-    guardProjectInput,
     guardProjectJson,
     ProjectRejected,
     yieldToBrowser,
@@ -457,7 +457,10 @@ export function createHost(editorCanvas) {
 
     const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
     const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
-    const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {inEditor: () => inEditor});
+    const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {
+        inEditor: () => inEditor,
+        onCompileSettled: () => afterBloodCompile(),
+    });
     // Set while a BlockEvent is being applied to the VM. Its synchronous PROJECT_CHANGED must
     // not discard cached workspace frames of unrelated sprites; dispatchBlock already dropped
     // exactly the caches the event can change.
@@ -669,6 +672,9 @@ export function createHost(editorCanvas) {
 
     let precompileTimer = null;
     let startingGreenFlag = false;
+    // Set when the freshly installed project waits for its BloodWarp compile before background
+    // SVG hydration may start (see afterBloodCompile).
+    let afterCompilePrehydrate = null;
     let audio = null;
     let projectLoading = false;
     let pendingLoadEndConfirm = false;
@@ -758,9 +764,11 @@ export function createHost(editorCanvas) {
         return enqueue(async () => {
             if (!loads.isCurrent(load)) return;
             loads.activate(load);
+            perfMark('request-start');
             try {
                 const {data, title: nextTitle = 'Project'} = await waitForDownload(load, () => read(load));
                 if (!loads.isCurrent(load)) return;
+                perfMark('request-read-end');
                 await installProject(load, data, nextTitle, opts);
             } catch (error) {
                 if (!loads.isCurrent(load)) return;
@@ -807,11 +815,25 @@ export function createHost(editorCanvas) {
 
     // Only the latest request may resume the frame loop. If it failed after a
     // deserializer changed the VM, clear those targets before resuming.
+    // Background SVG hydration parses hidden costumes on the main thread. While the BloodWarp
+    // compile of a freshly installed project is still running, that work would delay the compile
+    // and the green flag; start it once the compile has settled instead.
+    function afterBloodCompile() {
+        const pending = afterCompilePrehydrate;
+        if (!pending) return;
+        afterCompilePrehydrate = null;
+        if (loads.isCurrent(pending) && loads.canUseVm()) {
+            renderer._rwStartBackgroundPrehydrate?.(vm);
+        }
+    }
+
     function recoverVm(load) {
         // The recovered VM's assets are the ones that were just failing; a later retry must not be
         // skipped because the previous attempt's negative cache said they were broken.
         resetThumbnailFailures();
+        afterCompilePrehydrate = null;
         if (load.previousStage && vm.runtime.getTargetForStage() === load.previousStage) {
+            renderer._rwStartBackgroundPrehydrate?.(vm);
             loads.restore(load.previousVmOwner);
             vm.start();
             return;
@@ -828,6 +850,7 @@ export function createHost(editorCanvas) {
         emit('hasCloudVariablesChanged', {has_cloud_variables: false});
         emitProjectMetadata(true);
         renderer.draw();
+        renderer._rwStartBackgroundPrehydrate?.(vm);
         vm.start();
     }
 
@@ -841,20 +864,43 @@ export function createHost(editorCanvas) {
     }
 
     async function installProject(load, data, nextTitle, opts) {
+        perfMark('install-start');
         const creating = data === defaultProject;
         if (creating) {
             data = structuredClone(localizedDefaultProject ??= localizeDefaultProject(defaultProject));
         }
-        // Reject duplicated archive entries before any inflater sees the bytes.
-        if (!creating) guardProjectInput(data);
-        const preJson = creating ? null : await extractProjectJson(data);
+        // Read the project once: the archive scan (which rejects duplicated entries before any
+        // inflater sees the bytes) and the single inflation/parse of project.json are shared by
+        // the checks below and by the VM deserializer. A project page's bytes carry the JSON the
+        // preloader already parsed from them, so that parse is not repeated either.
+        let inspected = null;
+        if (!creating) {
+            const preloadedJson = globalThis.__rustwarpPreload?.takeProjectJson?.(data) ?? null;
+            inspected = await inspectProjectInput(data, preloadedJson);
+        }
+        perfMark('install-input-guard-end');
+        perfMark('install-extract-json-end');
+        const preJson = inspected?.json ?? null;
+        // Archives and explicit JSON documents are walked before the VM is cleared. A project
+        // page's bare project.json keeps scratch-vm's own load path: a real project such as
+        // #60917032 has sprites whose serialized blocks share records, which the workspace guard
+        // rejects when that sprite is opened, and project pages have never walked those graphs
+        // up front.
+        const standaloneJson = preJson !== null && inspected.kind !== 'bare';
         if (!loads.isCurrent(load)) return;
-        if (preJson) {
+        if (standaloneJson) {
             // Player mode skips workspace materialization and its block-graph walk.
             guardProjectJson(preJson, {validateBlocks: inEditor});
+            perfMark('install-block-guard-end');
             await yieldToBrowser();
+            perfMark('install-yield-end');
             if (!loads.isCurrent(load)) return;
+            const precheckStart = perfMark('install-precheck-start');
             if (!await security.precheckProjectJson(preJson) || !loads.isCurrent(load)) return;
+            perfSpan('install-precheck', precheckStart);
+            perfMark('install-precheck-end');
+            // The fast loader skips its own pre-check when it validates this same object.
+            inspected.prechecked = true;
         }
 
         const previousStage = vm.runtime.getTargetForStage();
@@ -876,6 +922,7 @@ export function createHost(editorCanvas) {
         resetThumbnailFailures();
         binaryEvents.length = 0;
         renderer._rwResetPrehydrate?.();
+        afterCompilePrehydrate = null;
         stage.finishPress();
         audio?.stopSoundPreview();
         audio?.['soundRecorder.cancel']?.();
@@ -887,17 +934,25 @@ export function createHost(editorCanvas) {
         // stage (`installTargets` repoints cloud while `canUseVm()` is still false).
         editor.beginProjectLoad();
         vm.quit();
+        perfMark('install-deserialize-start');
 
-        const fastStatus = await tryFastLoadSb3(vm, data, json =>
-            loads.isCurrent(load) && security.precheckProjectJson(json));
+        const fastStatus = inspected
+            ? await tryFastLoadProject(vm, inspected, json =>
+                loads.isCurrent(load) && security.precheckProjectJson(json))
+            : 'fallback';
         if (!loads.isCurrent(load) || fastStatus === 'aborted') return;
         if (fastStatus !== 'loaded') {
+            perfMark('install-fallback-start');
             await vm.loadProject(data);
+            perfMark('install-fallback-end');
             if (!loads.isCurrent(load)) return;
         }
+        perfMark('install-deserialize-end');
         const wasEditor = inEditor;
         renderer.draw();
+        perfMark('install-draw-end');
         await renderer._rwWaitHydratingSkins?.();
+        perfMark('install-skins-end');
         if (!loads.isCurrent(load)) return;
         if (inEditor && !wasEditor) vm.emitWorkspaceUpdate();
 
@@ -918,11 +973,21 @@ export function createHost(editorCanvas) {
         emitProjectMetadata(!opts.explicitTitle && resolvedTitle === 'Project' && !normalizedMeta?.title);
         for (const [type, payload] of load.events) emit(type, payload);
         renderer.draw();
-        renderer._rwStartBackgroundPrehydrate?.(vm);
-        if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
+        const willPrecompile = Boolean(vm.runtime.compilerOptions?.enabled) &&
+            typeof vm.runtime.precompile === 'function';
+        if (willPrecompile && blood.willRun) {
+            // Wait for the engine compile to settle before hydrating hidden costumes in the
+            // background; the compile runs right after this load and must not share the main
+            // thread with SVG parsing.
+            afterCompilePrehydrate = load;
+        } else {
+            renderer._rwStartBackgroundPrehydrate?.(vm);
+        }
+        if (willPrecompile) {
             precompileTimer = setTimeout(() => {
                 precompileTimer = null;
                 if (loads.isCurrent(load) && !startingGreenFlag && vm.runtime.threads.length === 0) {
+                    if (!blood.willRun && afterCompilePrehydrate === load) afterBloodCompile();
                     try {
                         vm.runtime.precompile();
                     } catch {
@@ -932,6 +997,7 @@ export function createHost(editorCanvas) {
             }, 50);
         }
         emit('projectLoaded');
+        perfMark('install-project-loaded');
         // Re-send definitions after the Rust project reset, and send the workspace last.
         invalidateBlocksJson();
         updateToolbox();
@@ -939,11 +1005,14 @@ export function createHost(editorCanvas) {
             for (const frame of load.binary) emitBinary(frame);
             if (load.binary.length > 0) onEvents?.();
         }
+        perfMark('install-workspace-end');
         stage.warmup(
             Number(vm.runtime.stageWidth) || 480,
             Number(vm.runtime.stageHeight) || 360,
         );
+        perfMark('install-warmup-end');
         vm.start();
+        perfMark('install-end');
         if (opts.autoplay) vm.greenFlag();
     }
 
@@ -1472,7 +1541,10 @@ export function createHost(editorCanvas) {
             }
             startingGreenFlag = true;
             try {
-                if (!blood.willRun) await renderer._rwPrioritizeRunSkins?.(vm, 400);
+                if (!blood.willRun) {
+                    if (afterCompilePrehydrate) afterBloodCompile();
+                    await renderer._rwPrioritizeRunSkins?.(vm, 400);
+                }
                 if (generation === loads.generation() && loads.canUseVm()) vm.greenFlag();
             } finally {
                 startingGreenFlag = false;
