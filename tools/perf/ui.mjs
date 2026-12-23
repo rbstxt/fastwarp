@@ -1433,12 +1433,12 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 2);
         const runningBefore = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
         await beginScene(page, 'runningScroll');
-        await wheelBurst(page, {x: 500, y: 400, count: 12, deltaY: 20});
+        await wheelBurst(page, {x: 500, y: 400, count: 12, deltaY: -20});
         await waitFrames(page, 2);
         const runningAfterScroll = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
-        await wheelBurst(page, {x: 500, y: 400, count: 8, deltaY: -40, ctrlKey: true});
-        await delay(200);
-        await waitFrames(page, 2);
+        await wheelBurst(page, {x: 500, y: 400, count: 8, deltaY: 25, ctrlKey: true});
+        await delay(250);
+        await waitFrames(page, 6);
         const runningScrollScene = await endScene(page, 'runningScroll');
         const runningAfterZoom = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
         const runningScrollDiff = pixelDiff(runningBefore, runningAfterScroll);
