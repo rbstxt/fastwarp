@@ -949,7 +949,8 @@ pub fn rt_eq_join(a: u64, b: u64, c: u64) -> u32 {
 @export("rt_letter_is")
 pub fn rt_letter_is(index: f64, v: u64, unit: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        let i: f64 = if index >= 0.0 && index < 2147483648.0 { index } else { js_int32_number(index).to_f64() }
+        if index != index { return 0u32 }
+        let i: f64 = index
         if is_str(v) {
             // The usual case needs no one-letter text at all.
             let p: u64 = str_ptr(v)
@@ -1362,6 +1363,7 @@ priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
     let sv: u64 = if is_str(v) { v } else { string_value_inner(v) }
     let p: u64 = str_ptr(sv)
     let len: f64 = rd32(p).to_f64()
+    if index != index { return empty_value() }
     let raw: f64 = index - 1.0
     if raw < 0.0 || raw >= len { return empty_value() }
     let i: f64 = std.f64.trunc(raw)
@@ -1380,11 +1382,11 @@ pub fn rt_letter(index: f64, v: u64) -> u64 {
     provide { std.Unsafe, Heap } { letter_inner(index, v) }
 }
 
-// TurboWarp's NUMBER_INDEX cast for expressions that are not statically integers: |0.
+// Scratch does not wrap a letter index to 32 bits; it is simply out of range.
 @overflow(wrap)
 @export("rt_letter_32")
 pub fn rt_letter_32(index: f64, v: u64) -> u64 {
-    provide { std.Unsafe, Heap } { letter_inner(if index >= 0.0 && index < 2147483648.0 { index } else { js_int32_number(index).to_f64() }, v) }
+    provide { std.Unsafe, Heap } { letter_inner(index, v) }
 }
 
 @overflow(wrap)

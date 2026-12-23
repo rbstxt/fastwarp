@@ -475,6 +475,7 @@ section('text operators', () => {
       return s.charAt(x);
     })();
     check(rt.readstr(rt.e.rt_letter(idx, ea)) === expect, 'letter', `${JSON.stringify(a)} idx ${idx} got ${rt.readstr(rt.e.rt_letter(idx, ea))} want ${expect}`);
+    check(rt.readstr(rt.e.rt_letter_32(idx, ea)) === expect, 'letter_32', `${JSON.stringify(a)} idx ${idx} got ${rt.readstr(rt.e.rt_letter_32(idx, ea))} want ${expect}`);
   }
 });
 
