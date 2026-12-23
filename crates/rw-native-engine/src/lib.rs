@@ -14,6 +14,7 @@ pub mod jsmath;
 pub mod project;
 pub mod render;
 pub mod sb3;
+pub mod render_cpu;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};

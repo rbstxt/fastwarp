@@ -20,6 +20,14 @@ rayon = "1"
 # For .sb3 files (MIT OR Zlib OR Apache-2.0).
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
+# Costume pictures for render_cpu: the versions that resvg brings along anyway.
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+png = "0.17"
+roxmltree = "0.20"
+svgtypes = "0.15"
+zune-jpeg = "0.4"
+gif = "0.13"
+
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 rustix = { version = "1", default-features = false, features = ["mm"] }
 
