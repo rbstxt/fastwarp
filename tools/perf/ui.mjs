@@ -1320,6 +1320,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await wheelBurst(page, {...ASSET_SCROLL_POINT, count: 12, deltaY: -240});
         await waitUntil(page, () => window.__uiSpeed.scrollOffsets.get('asset-list') === 0,
             null, {label: 'return to first costume'});
+        const wasmBeforeGrid = await page.evaluate(() => window.__uiSpeed.sampleMemory());
         await page.mouse.click(48, 236);
         await waitUntil(page, () => window.vm.editingTarget.currentCostume === 1,
             null, {label: 'select paint grid'});
@@ -1333,6 +1334,36 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 1);
         await page.mouse.move(VECTOR_LINE_TO.x, VECTOR_LINE_TO.y, {steps: 3});
         await waitFrames(page, 2);
+        // eframe 0.37 web/events.rs install_pointerup runs runner.logic()
+        // synchronously outside rAF. Measure both operations from browser input
+        // dispatch to the VM handoff (web/assets.js updateSvg), separately from
+        // the usual frame distribution. Undo includes waiting for its UI pass.
+        await page.evaluate(() => {
+            const probe = window.__uiSpeed;
+            const vm = window.vm;
+            const update = vm._updateSvg;
+            const start = event => {
+                if ((probe.scene === 'vectorEdit' && event.type === 'pointerup') ||
+                    (probe.scene === 'vectorUndo' && event.ctrlKey && event.code === 'KeyZ')) {
+                    probe.paintStart = performance.now();
+                }
+            };
+            window.addEventListener('pointerup', start, true);
+            window.addEventListener('keydown', start, true);
+            vm._updateSvg = function (...args) {
+                if (probe.paintStart != null) {
+                    probe.paintTimes[probe.scene] = performance.now() - probe.paintStart;
+                    probe.paintStart = null;
+                }
+                return update.apply(this, args);
+            };
+            probe.paintTimes = {};
+            probe.restorePaint = () => {
+                vm._updateSvg = update;
+                window.removeEventListener('pointerup', start, true);
+                window.removeEventListener('keydown', start, true);
+            };
+        });
         for (const scene of ['vectorEdit', 'vectorUndo']) {
             activeScene = scene;
             await beginScene(page, scene);
@@ -1347,10 +1378,16 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             if (!frames.length || saved.index !== grid.index || saved.rects !== PAINT_ITEMS || saved.paths !== expected) {
                 throw new Error(`${scene} expected ${expected} paths, got ${JSON.stringify(saved)} in ${frames.length} frames`);
             }
-            sample.scenes[scene] = {frames, maxWasm: result.maxWasm};
-            sample.checks[scene] = {rects: saved.rects, paths: saved.paths};
+            const wallMs = await page.evaluate(name => window.__uiSpeed.paintTimes[name], scene);
+            if (!Number.isFinite(wallMs)) throw new Error(`${scene} missed input or SVG handoff`);
+            const growthMiB = (result.maxWasm - wasmBeforeGrid) / (1024 * 1024);
+            console.log(`${side} ${scene} input to SVG ${wallMs.toFixed(2)} ms, wasm growth ${growthMiB.toFixed(2)} MiB`);
+            sample.scenes[scene] = {frames, maxWasm: result.maxWasm, wallMs};
+            sample.checks[scene] = {rects: saved.rects, paths: saved.paths, growthMiB};
             mark(scene);
         }
+
+        await page.evaluate(() => window.__uiSpeed.restorePaint());
 
         // 8. Sprite list: scroll it, verify pixels moved, and verify the first tile is another sprite.
         activeScene = 'spriteScroll';
@@ -1697,7 +1734,9 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         '| 指標 | base 中央値 [最小–最大] | head 中央値 [最小–最大] | 比 (base÷head) |',
         '| --- | ---: | ---: | ---: |',
     );
-    for (const [scene, label] of [['startup', '起動→操作可能 (ms)'], ['load', '大きな作品の読み込み (ms)'], ['selectHeavy', '重いスプライト選択→表示 (ms)']]) {
+    for (const [scene, label] of [['startup', '起動→操作可能 (ms)'], ['load', '大きな作品の読み込み (ms)'], ['selectHeavy', '重いスプライト選択→表示 (ms)'],
+        ['vectorEdit', '線の確定からVMへのSVG引き渡しまで (ms)'],
+        ['vectorUndo', '元に戻すキーの押下からVMへのSVG引き渡しまで (ms)']]) {
         const b = base[scene];
         const h = head[scene];
         lines.push(`| ${label} | ${fmt(b.wallMedian, 1)} [${formatRange(b.walls, 1)}] | ${fmt(h.wallMedian, 1)} [${formatRange(h.walls, 1)}] | ${formatRatio(b.wallMedian, h.wallMedian)} |`);
