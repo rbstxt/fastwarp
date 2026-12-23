@@ -734,9 +734,11 @@ mod tests {
         button_disabled(ctx, "off", "Off", rect, true);
         checkbox_disabled(ctx, "cb", "Option", rect, false, true);
         let frame = take_frame();
+        assert_eq!(frame.items.len(), 2);
         for item in &frame.items {
             assert!(item.disabled);
-            assert!(!item.tabbable);
+            assert!(item.checked.is_none());
+            assert!(item.pressed.is_none());
         }
     }
 }
