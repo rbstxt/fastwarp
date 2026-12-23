@@ -38,7 +38,7 @@ jobs:
         with: { node-version: 24 }
       - name: Take the newest wasm built on main
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$(gh run list -w engine.yml -b "$GITHUB_REF_NAME" -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
+        run: gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - run: node tools/corpus/fetch.mjs ${{ matrix.id }}
       - name: Compare with TurboWarp
@@ -57,7 +57,7 @@ jobs:
         shell: bash
       - name: Where the CPU time goes
         if: inputs.mode == 'profile'
-        run: node tools/conform/frames.mjs --frames 180 --skip 30 ${{ matrix.id }} | tee -a "$GITHUB_STEP_SUMMARY"
+        run: (node tools/conform/profile.mjs --top 6 ${{ matrix.id }}; node tools/conform/calls.mjs --top 16 ${{ matrix.id }}) | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: Measure against TurboWarp
         if: inputs.mode == 'bench'
