@@ -5036,10 +5036,21 @@ mod tests {
             });
             println!("paint {count} items, median us [SVG, XML, usvg, bounds, raster] {medians:?}");
 
-            let start = Instant::now();
+            // Measure repeated cold builds on this runner, without retaining
+            // the previous iteration's parts or charging their drop time.
+            let mut cold = Vec::new();
+            for _ in 0..5 {
+                let mut fresh = vector.clone();
+                let start = Instant::now();
+                let scene = fresh.render_scene(&fonts).unwrap();
+                let bounds = scene.bounds(count);
+                cold.push(start.elapsed().as_micros());
+                std::hint::black_box((&scene, &bounds));
+            }
+            cold.sort_unstable();
+            let cold = cold[2];
             let mut scene = vector.render_scene(&fonts).unwrap();
             let mut bounds = scene.bounds(count);
-            let cold = start.elapsed().as_micros();
             let mut edits = Vec::new();
             for _ in 0..5 {
                 vector.items[count / 2].transform *= Affine::translate((0.25, 0.0));

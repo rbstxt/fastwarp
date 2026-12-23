@@ -1989,6 +1989,44 @@ function summarizeIdle(samples, side) {
     };
 }
 
+function paintPhases(scene, marks) {
+    const first = (key, after = -Infinity) => marks.find(([name, at]) => name === key && at >= after)?.[1];
+    const opening = scene === 'vectorOpen';
+    const input = first(opening ? 'down' : 'input');
+    const begin = first(opening ? 'decode' : 'scene', input);
+    if (begin == null) return null;
+    const installed = first(opening ? 'decoded' : 'installed', begin);
+    const ui = marks.find(([name, start, end]) => name === 'app-ui' && start <= begin && end >= begin)?.[1];
+    const canvas = first('canvas', installed);
+    const painted = first('painted', canvas);
+    const raster = first('raster', canvas);
+    const texture = first('texture', raster);
+    const submit = first('submit', painted);
+    const common = {
+        wait: ui - input,
+        scene: installed - begin,
+        canvas: painted - canvas,
+        raster: texture - raster,
+        texture: painted - texture,
+        submit: submit - input,
+    };
+    if (opening) return common;
+    const saving = first('export', installed);
+    const saved = first('exported', saving);
+    const queued = first('queued', saved);
+    const vm = first('vm', saved);
+    return {
+        ...common,
+        otherUI: begin - ui + (saving - installed) - common.canvas,
+        export: saved - saving,
+        send: queued - saved,
+        queue: vm - queued,
+        vm: first('vmReturned', vm) - vm,
+        work: vm - ui,
+        wall: vm - input,
+    };
+}
+
 function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure, visual}) {
     const base = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'base', scene)]));
     const head = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head', scene)]));
@@ -2044,6 +2082,36 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
     lines.push(`| 待機時 GPU submit/秒 | ${fmt(baseIdle.gpuSubmitsPerSec)} | ${fmt(headIdle.gpuSubmitsPerSec)} | ${formatRatio(baseIdle.gpuSubmitsPerSec, headIdle.gpuSubmitsPerSec)} |`);
     lines.push(`| 待機時 GL draw/秒 | ${fmt(baseIdle.glDrawsPerSec)} | ${fmt(headIdle.glDrawsPerSec)} | ${formatRatio(baseIdle.glDrawsPerSec, headIdle.glDrawsPerSec)} |`);
     lines.push(`| 待機時 rAF/秒 | ${fmt(baseIdle.rafPerSec, 1)} | ${fmt(headIdle.rafPerSec, 1)} | ${formatRatio(baseIdle.rafPerSec, headIdle.rafPerSec)} |`);
+
+    const phases = samples.map(sample => ({
+        side: sample.side,
+        open: paintPhases('vectorOpen', sample.checks.paintMarks.vectorOpen),
+        undo: paintPhases('vectorUndo', sample.checks.paintMarks.vectorUndo),
+    }));
+    if (phases.some(p => p.open && p.undo)) {
+        lines.push('', '### ペイントの区間別中央値（ms）', '',
+            'GPU提出は描画コマンドを渡す時点。GPUの完了は含みません。各行を個別に集計しています。', '',
+            '| 区間 | base | head |', '| --- | ---: | ---: |');
+        for (const [scene, key, label] of [
+            ['open', 'submit', 'コスチュームの押下から読み込み後のGPU提出まで'],
+            ['open', 'scene', 'アセットのデコードとSVG読み込み、木の構築'],
+            ['undo', 'wait', '元に戻すキーから該当UIパスの開始まで'],
+            ['undo', 'scene', '描画木と境界の更新'],
+            ['undo', 'canvas', 'キャンバス画像の更新'],
+            ['undo', 'raster', '　うちラスタライズ'],
+            ['undo', 'texture', '　うちテクスチャ登録と画像配置'],
+            ['undo', 'otherUI', 'その他のUI処理と履歴操作'],
+            ['undo', 'export', 'SVG書き出し'],
+            ['undo', 'send', 'JSON変換とホストへの送信'],
+            ['undo', 'queue', '送信後の描画処理とVM呼び出し待ち'],
+            ['undo', 'vm', 'VM呼び出し後の同期処理'],
+            ['undo', 'submit', '元に戻すキーからGPU提出まで'],
+        ]) {
+            const values = ['base', 'head'].map(side =>
+                median(phases.filter(p => p.side === side).map(p => p[scene]?.[key])));
+            lines.push(`| ${label} | ${fmt(values[0])} | ${fmt(values[1])} |`);
+        }
+    }
 
     lines.push('', '### 計測が操作をしたことの確認', '');
     if (samples.length) {

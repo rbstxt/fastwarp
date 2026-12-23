@@ -28,11 +28,14 @@ pub(crate) fn paint_mark(name: &str) {
         mark('self.install_scene(scene);', 'installed');
         mark('let (svg, center) = vector.export(self.scene.as_deref());', 'export', true);
         mark('let (svg, center) = vector.export(self.scene.as_deref());', 'exported');
+        mark('                (center, false)', 'queued', true);
     } else {
         mark('image(editor, ui, &painter, mapping);', 'canvas', true);
         mark('image(editor, ui, &painter, mapping);', 'painted');
         mark('if let Some(pixmap) = render_vector_artwork(', 'raster', true);
         mark('let used_size = [w as usize, h as usize];', 'texture');
+        mark('let size = [x1 - x0, y1 - y0];', 'raster');
+        mark('let image = ColorImage::from_rgba_premultiplied(size, pixmap.data());', 'texture', true);
     }
     writeFileSync(path, source);
 }
