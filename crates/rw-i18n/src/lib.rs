@@ -355,7 +355,7 @@ pub const APP_NAME: &str = "FastWarp";
 /// FastWarp-only GUI messages that are not part of scratch-gui's upstream catalog.
 /// English is the call-site default; Japanese is provided here, and every other
 /// locale falls back to the English default.
-fn fastwarp_gui_message(id: &str, japanese: bool) -> Option<&'static str> {
+fn fastwarp_gui_message(id: &str, use_japanese: bool) -> Option<&'static str> {
     let (english, japanese) = match id {
         "paint.paintEditor.union" => ("Union", "合体"),
         "paint.paintEditor.subtract" => ("Subtract", "型抜き"),
@@ -371,7 +371,7 @@ fn fastwarp_gui_message(id: &str, japanese: bool) -> Option<&'static str> {
         ),
         _ => return None,
     };
-    Some(if japanese { japanese } else { english })
+    Some(if use_japanese { japanese } else { english })
 }
 
 /// The gui translation for the current locale. English uses the call-site
