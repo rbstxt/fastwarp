@@ -1,40 +1,109 @@
-# The speed table in FastWarp's README. Runs on Macs because GitHub's Linux machines have no GPU: there, drawing
-# in software dominates and flatters whichever engine draws less. Projects are other people's work and are never uploaded.
+# TEMPORARY measurement of main / before 9c86a1c5 / current renderers in one Mac job; revert before merge.
 name: Speed
 on:
   workflow_dispatch:
     inputs:
-      ids: { description: "Project IDs separated by spaces (empty: all in tools/corpus/projects.json)", default: "" }
-      reps: { description: "Repetitions of each project", default: "3" }
+      ids: { description: "Project IDs", default: "1444810493 1369125518" }
 permissions: { contents: read, actions: read }
 defaults: { run: { working-directory: engine } }
 
 jobs:
-  measure:
+  measure-three:
     runs-on: macos-15
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: { part: [1, 2, 3, 4, 5] }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - name: Take the newest wasm built on main
+      - name: Build the three renderer snapshots and take one wasm
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
-      - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
-      - name: Measure
-        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", PART: "${{ matrix.part }}/5" }
         run: |
+          set -e
+          git fetch -q origin main
+          echo "current head $(git rev-parse HEAD)"
+          echo "main code $(git rev-parse origin/main)"
+          mkdir -p /tmp/measure/main/engine /tmp/measure/before/engine /tmp/measure/current/engine
+          cp -R web /tmp/measure/current/engine/web
+          cp -R web /tmp/measure/before/engine/web
+          git -C .. archive origin/main engine/web | tar -x -C /tmp/measure/main
+          git -C .. diff 9c86a1c5^ 9c86a1c5 -- engine/web/render/costumes.js engine/web/render/index.js > /tmp/measure/revert.patch
+          (cd /tmp/measure/before && patch -p1 -R --no-backup-if-mismatch < /tmp/measure/revert.patch)
+          echo "before _visibleRegion:"
+          grep -A3 "_visibleRegion (costume" /tmp/measure/before/engine/web/render/costumes.js
+          echo "before noCover:"
+          grep -A3 "sourceSize" /tmp/measure/before/engine/web/render/index.js
+          echo "wasm from:"
+          gh run list -w engine.yml -b main -s success -L 1 --json databaseId,headSha
+          gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
+          ls -l dist
+      - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
+      - name: Measure main / before / current alternately
+        env: { IDS: "${{ inputs.ids }}" }
+        run: |
+          set -e
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
           ids=$(node -e '
             const ids = process.env.IDS.split(/\s+/).filter(Boolean);
             if (ids.some(id => !/^\d+$/.test(id))) throw new Error("bad id");
-            const all = ids.length ? ids : Object.values(JSON.parse(require("fs").readFileSync("tools/corpus/projects.json"))).flat();
-            const [part, of] = process.env.PART.split("/").map(Number);
-            console.log(all.filter((_, i) => i % of === part - 1).join(" "));')
-          [ -n "$ids" ] || exit 0
+            console.log(ids.join(" "));')
           node tools/corpus/fetch.mjs $ids
-          node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps "$REPS" $ids
+          run_pass() {
+            variant=$1; round=$2
+            rm -rf web
+            cp -R /tmp/measure/$variant/engine/web web
+            echo "===== round $round variant $variant ====="
+            node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps 1 $ids
+            echo "===== round $round done $variant ====="
+          }
+          run_pass main 1; run_pass before 1; run_pass current 1
+          run_pass before 2; run_pass current 2; run_pass main 2
+          run_pass current 3; run_pass main 3; run_pass before 3
+          run_pass current 4; run_pass before 4; run_pass main 4
+      - name: Profile 1444810493 frames for each renderer
+        run: |
+          set -e
+          cat > /tmp/measure/prof.mjs <<'EOF'
+import {pathToFileURL} from 'node:url';
+const base = pathToFileURL(process.cwd() + '/tools/conform/common.mjs').href;
+const {serve} = await import(pathToFileURL(process.cwd() + '/tools/ref/server.mjs').href);
+const {launch, openProject, median, quantile} = await import(base);
+const id = process.argv[2] || '1444810493';
+const server = await serve(), browser = await launch();
+const {page} = await openProject(browser, server, 'bw', id, {virtual: false, seed: 1});
+const out = await page.evaluate(async (maxFrames) => {
+  const renderer = ref.player.renderer, costumes = renderer.costumes;
+  const acc = {}, counts = {};
+  const wrap = (obj, name, key) => {
+    const orig = obj[name];
+    if (typeof orig !== 'function') return;
+    obj[name] = function (...args) { const t = performance.now(); try { return orig.apply(this, args); } finally { const d = performance.now() - t; acc[key] = (acc[key] || 0) + d; counts[key] = (counts[key] || 0) + 1; } };
+  };
+  for (const n of ['drawFrame', '_consumePen', '_uploadLines', '_drawStamps', '_addInstance', '_visibleParts', '_addPart', '_addBlocks', '_addSolid', '_solidParts', '_hides', '_flushInstances', '_drawSegment', '_programFor', '_selectProgram', '_stillReady', '_prepareCostumeState', '_updatePenSilhouette', '_penChanges', '_drawBubbles']) wrap(renderer, n, n);
+  for (const n of ['variantFor', '_rasterizeSvgMIP', '_visibleRegion', '_store', 'useNearest', 'silhouetteFor', '_evict', 'open']) wrap(costumes, n, 'costumes.' + n);
+  ref.flag();
+  const now = () => performance.now(), start = now(), frames = [];
+  while (frames.length < maxFrames && now() - start < 10000) {
+    for (const k of Object.keys(acc)) delete acc[k];
+    const t = now();
+    const r = await ref.step(1, {budget: 1e9});
+    const d = now() - t;
+    frames.push({cpu: r.cpu[0], wall: d, acc: {...acc}, counts: {...counts}, bytes: costumes.bytes, pages: costumes.atlas.pages.length, stamps: renderer.drawStats.stamps, lines: renderer.drawStats.lines, drawCalls: renderer.drawStats.drawCalls});
+    const rest = 1000 / 30 - (now() - t);
+    if (rest > 0) await new Promise(res => setTimeout(res, rest));
+  }
+  return {frames};
+}, 150);
+await browser.close(); server.close();
+const rows = out.frames.map((r, i) => ({frame: i + 1, ...r}));
+const cpu = rows.slice(30).map(r => r.cpu);
+const top = [...rows.slice(30)].sort((a, b) => b.cpu - a.cpu);
+const totals = {};
+for (const r of rows.slice(30)) for (const [k, v] of Object.entries(r.acc)) totals[k] = (totals[k] || 0) + v;
+console.log('PROFILE', id, 'median', median(cpu).toFixed(2), 'p95', quantile(cpu, 0.95).toFixed(2), 'max', Math.max(...cpu).toFixed(2), 'frames', rows.length);
+console.log('PROFILE totals', JSON.stringify(Object.fromEntries(Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(1)]))));
+for (const r of top.slice(0, 10)) {
+  const parts = Object.entries(r.acc).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(', ');
+  console.log(`F${r.frame} cpu=${r.cpu.toFixed(2)} bytes=${(r.bytes / 1048576).toFixed(1)}M pages=${r.pages} stamps=${r.stamps} lines=${r.lines} draws=${r.drawCalls} | ${parts}`);
+}
