@@ -949,7 +949,8 @@ async function measureIdle(page) {
     };
 }
 
-async function measureSample(browser, {side, pair, origin, fixture, outputDir, iteration}) {
+async function measureSample(browser, {side, pair, origin, fixture, outputDir, iteration, query = ''}) {
+    const editorUrl = `${origin}/editor.html?${query ? `${query}&` : ''}nosw=1`;
     const want = {
         targets: fixture.info.targets,
         heavyName: fixture.info.heavySprite,
@@ -994,7 +995,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
 
         // 1. Startup until the editor is usable (two consecutive frames past the ready predicate).
         activeScene = 'startup';
-        await page.goto(`${origin}/editor.html?nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await page.goto(editorUrl, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
         await waitUntil(
             page,
             () => Boolean(window.__uiSpeed && window.__uiSpeed.readyAt !== null),
@@ -1384,7 +1385,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         activePage = page;
         const diagnostics = attachDiagnostics(page);
         sample.errors.variable = diagnostics;
-        await page.goto(`${origin}/editor.html?nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await page.goto(editorUrl, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
         await waitUntil(
             page,
             () => Boolean(window.__uiSpeed && window.__uiSpeed.readyAt !== null),
@@ -1566,10 +1567,14 @@ function summarizeScene(samples, side, scene) {
     const walls = data.map(entry => entry.wallMs).filter(Number.isFinite);
     const maxWasm = Math.max(0, ...data.map(entry => entry.maxWasm || 0));
     const frames = data.reduce((sum, entry) => sum + (entry.frameCount || 0), 0);
+    const frameWorst = data.flatMap(entry => entry.frames || []).filter(Number.isFinite);
     return {
         samples: data.length,
         p50: median(p50s),
         p95: median(p95s),
+        worstP50: p50s.length ? Math.max(...p50s) : null,
+        worstP95: p95s.length ? Math.max(...p95s) : null,
+        worstFrame: frameWorst.length ? Math.max(...frameWorst) : null,
         frames,
         p50Range: range(p50s),
         p95Range: range(p95s),
@@ -1597,9 +1602,12 @@ function summarizeIdle(samples, side) {
     };
 }
 
-function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure}) {
+function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure, a11yOff = false}) {
     const base = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'base', scene)]));
     const head = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head', scene)]));
+    const off = a11yOff
+        ? Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head-off', scene)]))
+        : null;
     const baseIdle = summarizeIdle(samples, 'base');
     const headIdle = summarizeIdle(samples, 'head');
     const maxWasmFor = side => {
@@ -1615,7 +1623,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         '',
         `- base: \`${baseSha}\`, head: \`${headSha}\``,
         `- ${platform}, Chromium ${browserVersion}, 1280×720 DPR 1, en-US, light, addons off (variable-manager on only for its scene)`,
-        `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head samples), same runner, alternating order A B B A …; a fresh browser context per sample.`,
+        `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head${a11yOff ? ` + ${sampleCount('head-off')} head with ?a11y=0` : ''} samples), same runner, alternating order ${a11yOff ? 'A B C C B A …' : 'A B B A …'}; a fresh browser context per sample.`,
         '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は UI パス(egui の app-ui)または GPU 提出を行ったフレームの rAF / 初回 ResizeObserver コールバック内の JS + wasm 実行時間(フレームごとに合算)です。待機時の行だけ全 rAF ティックです。',
         '- 比 = base ÷ head(1 超で head が速い)。値は各サンプルのフレーム分布の p50 / p95 の中央値、ばらつきはサンプル間の最小–最大です。',
         `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
@@ -1631,6 +1639,22 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
             `${formatRange(b.p50Range ? [b.p50Range.min, b.p50Range.max] : [])} / ${formatRange(h.p50Range ? [h.p50Range.min, h.p50Range.max] : [])} | ` +
             `${formatRange(b.p95Range ? [b.p95Range.min, b.p95Range.max] : [])} / ${formatRange(h.p95Range ? [h.p95Range.min, h.p95Range.max] : [])} | ` +
             `${fmt(b.maxWasm / (1024 * 1024))} / ${fmt(h.maxWasm / (1024 * 1024))} |`);
+    }
+
+    if (off) {
+        lines.push(
+            '',
+            '### 3方式 (base=main, head=PR, head-off=PR + `?a11y=0`) — p50 / p95 / 最悪',
+            '',
+            '各行は各サンプルのフレーム分布の p50 / p95 の中央値、最悪はサンプル中の最大 p95、括弧内はサンプル中の最大フレーム時間 (ms) です。',
+            '',
+            '| 場面 | base p50 / p95 / 最悪 (最大フレーム) | head p50 / p95 / 最悪 (最大フレーム) | head-off p50 / p95 / 最悪 (最大フレーム) |',
+            '| --- | ---: | ---: | ---: |',
+        );
+        const worst = s => `${fmt(s.p50)} / ${fmt(s.p95)} / ${fmt(s.worstP95)} (${fmt(s.worstFrame)})`;
+        for (const scene of SCENE_ORDER) {
+            lines.push(`| ${SCENE_LABELS[scene]} | ${worst(base[scene])} | ${worst(head[scene])} | ${worst(off[scene])} |`);
+        }
     }
 
     lines.push(
@@ -1672,7 +1696,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         for (const side of ['base', 'head']) {
             if (first[side]) lines.push(`- ${side}: ${summarizeChecks(first[side])}`);
         }
-        if (!failure && samples.length === pairs * 2) {
+        if (!failure && samples.length === pairs * (a11yOff ? 3 : 2)) {
             lines.push(`- 全 ${samples.length} サンプルで同じ確認が通りました。`);
         }
     }
@@ -1700,6 +1724,7 @@ async function main() {
     if (!Number.isInteger(pairs) || pairs < 1 || pairs > 20) {
         throw new Error(`pairs must be an integer from 1 to 20, got ${pairs}`);
     }
+    const a11yOff = process.env.UI_SPEED_A11Y_OFF === '1';
     const baseDir = resolve(process.env.UI_SPEED_BASE ?? 'perf-dist/base');
     const headDir = resolve(process.env.UI_SPEED_HEAD ?? 'perf-dist/head');
     const outputDir = resolve(process.env.UI_SPEED_OUTPUT ?? 'perf-results/ui');
@@ -1714,6 +1739,8 @@ async function main() {
         base: await serveDist(baseDir),
         head: await serveDist(headDir),
     };
+    if (a11yOff) servers['head-off'] = await serveDist(headDir);
+    const sideQuery = {'head-off': 'a11y=0'};
     let browser = null;
     let browserVersion = 'unknown';
     let failure = null;
@@ -1722,8 +1749,10 @@ async function main() {
         browser = await chromium.launch({channel: 'chromium', headless: true, args: launchArgs});
         browserVersion = browser.version();
         for (let pair = 0; pair < pairs; pair++) {
-            // Pair 0: base, head; pair 1: head, base; ... -> A B B A A B B A.
-            const order = pair % 2 === 0 ? ['base', 'head'] : ['head', 'base'];
+            // Pair 0: base, head(, head-off); pair 1 reversed: A B C C B A.
+            const order = a11yOff
+                ? (pair % 2 === 0 ? ['base', 'head', 'head-off'] : ['head-off', 'head', 'base'])
+                : (pair % 2 === 0 ? ['base', 'head'] : ['head', 'base']);
             for (const side of order) {
                 const iteration = samples.filter(sample => sample.side === side).length + 1;
                 const started = Date.now();
@@ -1732,6 +1761,7 @@ async function main() {
                     side,
                     pair: pair + 1,
                     origin: servers[side].origin,
+                    query: sideQuery[side] || '',
                     fixture,
                     outputDir,
                     iteration,
@@ -1754,6 +1784,7 @@ async function main() {
         await browser?.close().catch(() => {});
         await servers.base.close().catch(() => {});
         await servers.head.close().catch(() => {});
+        await servers['head-off']?.close().catch(() => {});
     }
 
     const summary = buildSummary({
@@ -1765,6 +1796,7 @@ async function main() {
         samples,
         fixture,
         failure,
+        a11yOff,
     });
     const payload = {
         generatedAt: new Date().toISOString(),
@@ -1773,7 +1805,8 @@ async function main() {
         platform: `${process.platform} ${process.arch}`,
         browser: browserVersion,
         pairs,
-        order: 'A B B A ...',
+        order: a11yOff ? 'A B C C B A ...' : 'A B B A ...',
+        a11yOff,
         fixture: fixture.info,
         samples,
         failure: failure ? String(failure.stack || failure) : null,

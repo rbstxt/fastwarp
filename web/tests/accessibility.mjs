@@ -81,7 +81,7 @@ try {
         mutations: window.__rustwarpA11yDebug.mutations,
     }));
     const treeitems = () => page.evaluate(() => Array.from(
-        document.querySelectorAll('#rustwarp-a11y-mirror > [data-a11y-role="treeitem"]'),
+        document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]'),
         el => ({
             id: el.dataset.a11yId,
             name: (el.textContent || '').trim(),
@@ -162,7 +162,7 @@ try {
     await section('every interactive mirror node has an accessible name and a unique id', async () => {
         const result = await page.evaluate(() => {
             const root = document.getElementById('rustwarp-a11y-mirror');
-            const elements = Array.from(root.children);
+            const elements = Array.from(root.querySelectorAll('[data-a11y-id]'));
             const ids = elements.map(el => el.dataset.a11yId);
             const interactive = elements.filter(el => el.dataset.a11yRole !== 'heading');
             const empty = interactive.filter(el => !(el.getAttribute('aria-label') || el.textContent || '').trim().length)
@@ -252,6 +252,7 @@ try {
                 hasClose: Boolean(close && (close.textContent || '').trim().length > 0),
                 backgroundInert: Boolean(background?.inert),
                 backgroundHidden: background?.getAttribute('aria-hidden'),
+                treeInert: Boolean(root.querySelector('[role="tree"]')?.inert),
             };
         });
         assert.ok(modal.title && modal.title.length > 0);
@@ -259,12 +260,17 @@ try {
         assert.equal(modal.hasClose, true);
         assert.equal(modal.backgroundInert, true);
         assert.equal(modal.backgroundHidden, 'true');
+        assert.equal(modal.treeInert, true, 'the block tree container is inert under a modal');
 
         // Close it from the mirrored close button.
         await page.locator('#rustwarp-a11y-mirror > [data-a11y-id^="modal.close."]').first().focus();
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
         await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]')?.inert);
+        await page.waitForFunction(() => {
+            const tree = document.querySelector('#rustwarp-a11y-mirror [role="tree"]');
+            return !tree || !tree.inert;
+        });
     });
 
     await section('Tab leaves the canvas, with a visible focus ring', async () => {
@@ -313,6 +319,8 @@ try {
         }
         return false;
     };
+    const modKey = process.platform === 'darwin' ? 'Meta' : 'Control';
+    const chord = (key, shift = false) => page.keyboard.press(`${modKey}+${shift ? 'Shift+' : ''}${key}`);
 
     await section('workspace blocks are exposed as a script-then-block tree with reading text', async () => {
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
@@ -330,6 +338,25 @@ try {
         assert.equal(tree.filter(item => item.tabindex === 0).length, 1, 'one roving tab stop in the tree');
         assert.equal(tree[0].tabindex, 0);
         assert.ok(!tree.some(item => /^block\.\d+$/.test(item.id)), 'shadow number inputs are not separate tree items');
+        const structure = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const container = root.querySelector('[role="tree"]');
+            const all = Array.from(root.querySelectorAll('[data-a11y-role="treeitem"]'));
+            return {
+                hasTree: Boolean(container),
+                treeParentIsRoot: container?.parentElement === root,
+                treeLabel: container?.getAttribute('aria-label') || '',
+                allInTree: all.length > 0 && all.every(el => el.parentElement === container),
+                orderedChildren: Array.from(container?.children || [], el => el.dataset.a11yId),
+                orderedDocument: all.map(el => el.dataset.a11yId),
+            };
+        });
+        assert.equal(structure.hasTree, true, 'a role=tree container exists');
+        assert.equal(structure.treeParentIsRoot, true);
+        assert.ok(structure.treeLabel.length > 0, 'the tree has an accessible name');
+        assert.equal(structure.allInTree, true, 'every treeitem is a direct child of role=tree');
+        assert.deepEqual(structure.orderedChildren, ['script.flag', 'block.loop', 'block.up', 'block.move']);
+        assert.deepEqual(structure.orderedDocument, structure.orderedChildren);
     });
 
     await section('keyboard-only block navigation, input editing, delete, run and Tab out', async () => {
@@ -406,6 +433,72 @@ try {
         assert.equal(afterTab.inMirror, false);
     });
 
+    await section('clipboard and history shortcuts work from a focused block and return focus to the tree', async () => {
+        await open();
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
+        assert.ok(await enterTreeFromKeyboard(), 'Tab enters the block tree');
+        await page.keyboard.press('End');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        const treeCount = () => page.evaluate(() => document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length);
+        const waitCount = count => page.waitForFunction(n => document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === n, count);
+        const waitTreeFocus = () => page.waitForFunction(() => document.activeElement?.dataset?.a11yRole === 'treeitem');
+
+        // Copy then paste creates a new script from the block and focuses the new item.
+        await chord('c');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        await chord('v');
+        await waitCount(5);
+        await page.waitForFunction(() => {
+            const el = document.activeElement;
+            return el?.dataset?.a11yRole === 'treeitem' && el.textContent.trim() === 'move 10 steps' &&
+                el.dataset.a11yId?.startsWith('script.') && el.dataset.a11yId !== 'script.flag';
+        });
+        const pastedId = await page.evaluate(() => document.activeElement.dataset.a11yId);
+        assert.ok(pastedId.startsWith('script.'));
+
+        // Undo removes it and returns focus to the surviving neighbour.
+        await chord('z');
+        await waitCount(4);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);
+
+        // Redo (Shift+Z and Y) brings it back and keeps focus on the same surviving item.
+        await chord('z', true);
+        await waitCount(5);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        await chord('z');
+        await waitCount(4);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        await chord('y');
+        await waitCount(5);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        await chord('z');
+        await waitCount(4);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+
+        // Cut removes the focused block and focuses the neighbour that took its slot.
+        await chord('x');
+        await waitCount(3);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.up');
+        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up']);
+        await waitTreeFocus();
+
+        // Paste inserts the cut block again as a new script and focuses it.
+        await chord('v');
+        await waitCount(4);
+        await page.waitForFunction(() => {
+            const el = document.activeElement;
+            return el?.dataset?.a11yRole === 'treeitem' && el.textContent.trim() === 'move 10 steps' &&
+                el.dataset.a11yId?.startsWith('script.') && el.dataset.a11yId !== 'script.flag';
+        });
+
+        // Undo removes the pasted script and returns focus to the remaining tree.
+        await chord('z');
+        await waitCount(3);
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.up');
+        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up']);
+    });
+
     await section('a tall project mirrors only a window and End scrolls the last block into view', async () => {
         await open(tallProject(80));
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.hat"]'));
@@ -442,10 +535,11 @@ try {
         const empty = project();
         empty.targets[1].blocks = {};
         await open(empty);
-        await page.waitForFunction(() => document.querySelectorAll('#rustwarp-a11y-mirror > [data-a11y-role="treeitem"]').length === 0);
+        await page.waitForFunction(() => document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 0);
         await page.waitForTimeout(300);
         assert.equal((await treeitems()).length, 0);
-        assert.ok(await page.evaluate(() => document.querySelectorAll('#rustwarp-a11y-mirror > *').length > 8), 'other controls remain mirrored');
+        assert.equal(await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror [role="tree"]') === null), true, 'the empty tree container is removed');
+        assert.ok(await page.evaluate(() => document.querySelectorAll('#rustwarp-a11y-mirror > [data-a11y-id]').length > 8), 'other controls remain mirrored');
         await open();
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
         assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);

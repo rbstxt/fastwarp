@@ -15,7 +15,7 @@
 //! Block reading text is built from the layout's own painted labels and input values, so it
 //! always matches the current language, addon text settings and field contents.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use egui::{Pos2, Rect, Vec2, pos2};
 use rw_bridge::Runtime;
@@ -25,6 +25,7 @@ use serde_json::json;
 use crate::geometry::{FIELD_TEXT_FONT_SIZE, FIELD_TOP_PADDING, MOUTH_HEIGHT};
 use crate::layout::{FieldHit, Layout, Visual};
 use crate::model::{Block, Id, Workspace};
+use crate::render::View;
 use crate::{Editor, FieldEdit, send};
 
 /// Placed blocks mirrored on each side of the selected block so screen-reader reading can
@@ -53,6 +54,44 @@ struct ScriptOrdinals {
     ordinals: Vec<u32>,
 }
 
+/// The item a clipboard/history shortcut ran from, kept so focus can return to the same or a
+/// surviving/neighbouring item after the editor processes the shortcut from the canvas.
+struct ShortcutReturn {
+    item: String,
+    index: usize,
+}
+
+/// Everything the mirrored tree window depends on besides the layout generation.
+#[derive(Clone, PartialEq)]
+struct RequestKey {
+    generation: u64,
+    workspace: Rect,
+    origin: Pos2,
+    zoom: f32,
+    anchor: (usize, usize),
+}
+
+struct CachedItem {
+    id: String,
+    name: String,
+    rect: Rect,
+    level: u8,
+    posinset: u32,
+    setsize: u32,
+    expanded: Option<bool>,
+    selected: bool,
+    tabbable: bool,
+    order: u32,
+}
+
+/// The last built script/block window. Reused while the view, selection and layout generation
+/// are unchanged, and kept on screen during scroll / drag / zoom until the gesture stops.
+struct TreeCache {
+    key: RequestKey,
+    label: String,
+    items: Vec<CachedItem>,
+}
+
 /// Per-editor state for the block tree mirror. Reset on project load and target switches.
 #[derive(Default)]
 pub(crate) struct State {
@@ -63,9 +102,17 @@ pub(crate) struct State {
     pending_select: Option<usize>,
     /// Tree item that opened a field editor, so focus can return to it when editing ends.
     return_focus_item: Option<String>,
+    /// Focus return for a clipboard/history shortcut forwarded to the canvas.
+    shortcut_return: Option<ShortcutReturn>,
+    /// A keyboard/mirror event arrived this frame, so the tree must refresh even while scrolling.
+    keyboard_frame: bool,
     /// `Editor::search_generation` the ordinal cache was built for.
     ordinals_generation: Option<u64>,
     ordinals: Vec<ScriptOrdinals>,
+    /// `Editor::search_generation` the reading-text cache was built for.
+    texts_generation: Option<u64>,
+    texts: HashMap<Id, String>,
+    cache: Option<TreeCache>,
 }
 
 impl State {
@@ -74,8 +121,13 @@ impl State {
         self.pending_focus = None;
         self.pending_select = None;
         self.return_focus_item = None;
+        self.shortcut_return = None;
+        self.keyboard_frame = false;
         self.ordinals_generation = None;
         self.ordinals.clear();
+        self.texts_generation = None;
+        self.texts.clear();
+        self.cache = None;
     }
 }
 
@@ -171,6 +223,21 @@ impl Tree {
                 .and_then(|node| index.checked_sub(1).and_then(|i| node.blocks.get(i)))
                 .map(String::as_str),
         }
+    }
+
+    pub(crate) fn target_for_block(&self, block: &str) -> Option<Target> {
+        if let Some(script) = self.scripts.iter().position(|node| node.root == block) {
+            return Some(Target::Script(script));
+        }
+        self.scripts.iter().enumerate().find_map(|(script, node)| {
+            node.blocks
+                .iter()
+                .position(|id| id == block)
+                .map(|i| Target::Block {
+                    script,
+                    index: i + 1,
+                })
+        })
     }
 
     pub(crate) fn target_for_item(&self, item: &str) -> Option<Target> {
@@ -472,6 +539,7 @@ impl Editor {
         if events.is_empty() {
             return;
         }
+        self.a11y.keyboard_frame = true;
         let interactive = self.drag.is_none()
             && self.editing_comment.is_none()
             && !state.fullscreen
@@ -542,6 +610,18 @@ impl Editor {
         key: &str,
         rt: &mut dyn Runtime,
     ) {
+        if key == "shortcut" {
+            let tree = Tree::from_layout(&self.layout, &self.workspace);
+            let index = tree
+                .target_for_item(item)
+                .and_then(|target| tree.index_of(target))
+                .unwrap_or(0);
+            self.a11y.shortcut_return = Some(ShortcutReturn {
+                item: item.to_owned(),
+                index,
+            });
+            return;
+        }
         if key == "edit" {
             if let Some(block) = split_item(item).map(str::to_owned)
                 && self.a11y_valid_block(&block)
@@ -707,67 +787,53 @@ impl Editor {
         self.a11y.ordinals_generation = Some(self.search_generation);
     }
 
-    /// Register the current script/block window with the DOM mirror. Called once per frame while
-    /// the mirror is enabled, after the layout has been rebuilt.
-    pub(crate) fn register_workspace_a11y(&mut self, ui: &egui::Ui, workspace: Rect) {
-        // Editing a field that was opened from the tree: hand focus back to the block item once
-        // the field editor closes.
-        if self.field.is_none()
-            && let Some(item) = self.a11y.return_focus_item.take()
-        {
-            if self.a11y_valid_item(&item) {
-                self.a11y.pending_focus = Some(item);
-            }
-        }
-        // After deleting a block, select the item that moved into the deleted tree slot.
-        if let Some(index) = self.a11y.pending_select.take() {
-            let tree = Tree::from_layout(&self.layout, &self.workspace);
-            if let Some(target) = tree.target_clamped(index) {
-                self.selected_block = tree.block_id(target).map(str::to_owned);
-                self.a11y.pending_focus = tree.item_id(target);
-                if let Some(placed) = self
-                    .selected_block
-                    .as_deref()
-                    .and_then(|id| self.layout.block(id))
-                {
-                    let bounds = placed.bounds;
-                    if self.reveal_block_rect(workspace, bounds) {
-                        ui.ctx().request_repaint();
-                    }
-                }
-            } else {
-                self.selected_block = None;
-            }
-        }
-        // Drop stale references after project or sprite switches.
-        if self
-            .selected_block
-            .as_deref()
-            .is_some_and(|id| !self.a11y_valid_block(id))
-        {
-            self.selected_block = None;
-        }
-        if self.layout.scripts.is_empty() {
-            self.a11y.pending_focus = None;
+    /// Return focus after a clipboard/history shortcut forwarded from a tree item: prefer the
+    /// block the editor now has selected (paste selects the new block; copy keeps the selection),
+    /// then the same item (undo restored it), then the neighbour at the same slot (cut / redo
+    /// removed it).
+    fn resolve_shortcut_return(&mut self, ui: &egui::Ui, workspace: Rect) {
+        let Some(pending) = self.a11y.shortcut_return.take() else {
             return;
-        }
-        self.ensure_a11y_ordinals();
-
-        // Current position: the selected block, or the first script while nothing is selected.
-        let anchor = self
+        };
+        let tree = Tree::from_layout(&self.layout, &self.workspace);
+        let target = self
             .selected_block
             .as_deref()
-            .and_then(|id| self.layout.block_index.get(id).copied())
-            .filter(|&(script, block)| {
-                self.layout
-                    .scripts
-                    .get(script)
-                    .is_some_and(|node| block < node.blocks.len())
-            })
-            .unwrap_or((0, 0));
+            .and_then(|id| tree.target_for_block(id))
+            .or_else(|| tree.target_for_item(&pending.item))
+            .or_else(|| tree.target_clamped(pending.index));
+        let Some(target) = target else {
+            self.selected_block = None;
+            return;
+        };
+        self.selected_block = tree.block_id(target).map(str::to_owned);
+        self.a11y.pending_focus = tree.item_id(target);
+        if let Some(placed) = self
+            .selected_block
+            .as_deref()
+            .and_then(|id| self.layout.block(id))
+        {
+            let bounds = placed.bounds;
+            if self.reveal_block_rect(workspace, bounds) {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// Build the visible-plus-window script/block items for `key`. Reading texts come from the
+    /// per-generation cache so a layout or field change is the only thing that rebuilds them.
+    fn rebuild_workspace_a11y_cache(
+        &mut self,
+        key: RequestKey,
+        anchor: (usize, usize),
+        view: View,
+        viewport: Rect,
+    ) {
         let (anchor_script, anchor_block) = anchor;
-        let view = self.view(workspace);
-        let viewport = self.viewport(workspace, view);
+        if self.a11y.texts_generation != Some(self.search_generation) {
+            self.a11y.texts.clear();
+            self.a11y.texts_generation = Some(self.search_generation);
+        }
 
         // Visible blocks: the spatial index visits only the cells under the viewport instead of
         // every block in the workspace.
@@ -806,12 +872,10 @@ impl Editor {
         }
 
         let script_total = self.layout.scripts.len() as u32;
+        let mut items: Vec<CachedItem> = Vec::new();
         let mut order_seq: u32 = 0;
         let mut remaining = exposed.into_iter().peekable();
         while let Some((script_index, _)) = remaining.peek().copied() {
-            let Some(script) = self.layout.scripts.get(script_index) else {
-                break;
-            };
             let mut indices: Vec<usize> = Vec::new();
             while let Some(&(next_script, block_index)) = remaining.peek() {
                 if next_script != script_index {
@@ -820,72 +884,205 @@ impl Editor {
                 remaining.next();
                 indices.push(block_index);
             }
-            // Non-shadow ordinals in pre-order (the root is the script item itself).
-            let Some(cache) = self.a11y.ordinals.get(script_index) else {
-                continue;
-            };
-            let total_blocks = cache.total;
-            let ordinals: Vec<(usize, u32)> = indices
-                .iter()
-                .filter_map(|&block_index| {
-                    let ordinal = cache.ordinals.get(block_index).copied().unwrap_or(0);
-                    (block_index != 0 && ordinal > 0).then_some((block_index, ordinal))
+            let Some((total_blocks, ordinals)) =
+                self.a11y.ordinals.get(script_index).map(|cache| {
+                    let ordinals: Vec<(usize, u32)> = indices
+                        .iter()
+                        .filter_map(|&block_index| {
+                            let ordinal = cache.ordinals.get(block_index).copied().unwrap_or(0);
+                            (block_index != 0 && ordinal > 0).then_some((block_index, ordinal))
+                        })
+                        .collect();
+                    (cache.total, ordinals)
                 })
-                .collect();
-
-            let Some(root_placed) = script.blocks.first() else {
+            else {
                 continue;
             };
-            let root_id = script.root.clone();
-            let root_name = block_reading_text(&self.workspace, &self.layout, &root_id);
-            let root_rect = view.rect(root_placed.bounds);
+            let Some((root_id, root_bounds)) =
+                self.layout.scripts.get(script_index).and_then(|script| {
+                    script
+                        .blocks
+                        .first()
+                        .map(|placed| (script.root.clone(), placed.bounds))
+                })
+            else {
+                continue;
+            };
+            let block_entries: Vec<(usize, Id, Rect, u32)> = {
+                let Some(script) = self.layout.scripts.get(script_index) else {
+                    break;
+                };
+                ordinals
+                    .iter()
+                    .filter_map(|&(block_index, ordinal)| {
+                        script
+                            .blocks
+                            .get(block_index)
+                            .map(|placed| (block_index, placed.id.clone(), placed.bounds, ordinal))
+                    })
+                    .collect()
+            };
+
+            let root_name = if let Some(text) = self.a11y.texts.get(&root_id) {
+                text.clone()
+            } else {
+                let text = block_reading_text(&self.workspace, &self.layout, &root_id);
+                self.a11y.texts.insert(root_id.clone(), text.clone());
+                text
+            };
             let root_tabbable = anchor_script == script_index && anchor_block == 0;
             let root_selected =
                 root_tabbable || self.selected_block.as_deref() == Some(root_id.as_str());
-            rw_theme::a11y::treeitem(
-                ui.ctx(),
-                &format!("{SCRIPT_PREFIX}{root_id}"),
-                &root_name,
-                root_rect,
-                1,
-                (script_index + 1) as u32,
-                script_total,
-                Some(total_blocks > 0),
-                root_selected,
-                root_tabbable,
-                order_seq,
-            );
+            items.push(CachedItem {
+                id: format!("{SCRIPT_PREFIX}{root_id}"),
+                name: root_name,
+                rect: view.rect(root_bounds),
+                level: 1,
+                posinset: (script_index + 1) as u32,
+                setsize: script_total,
+                expanded: Some(total_blocks > 0),
+                selected: root_selected,
+                tabbable: root_tabbable,
+                order: order_seq,
+            });
             order_seq = order_seq.wrapping_add(1);
 
-            for (block_index, block_ordinal) in ordinals {
-                if block_index == 0 {
-                    continue;
-                }
-                let Some(placed) = script.blocks.get(block_index) else {
-                    continue;
+            for (block_index, block_id, bounds, block_ordinal) in block_entries {
+                let name = if let Some(text) = self.a11y.texts.get(&block_id) {
+                    text.clone()
+                } else {
+                    let text = block_reading_text(&self.workspace, &self.layout, &block_id);
+                    self.a11y.texts.insert(block_id.clone(), text.clone());
+                    text
                 };
-                let name = block_reading_text(&self.workspace, &self.layout, &placed.id);
-                let rect = view.rect(placed.bounds);
                 let tabbable = anchor_script == script_index && anchor_block == block_index;
                 let selected =
-                    tabbable || self.selected_block.as_deref() == Some(placed.id.as_str());
-                rw_theme::a11y::treeitem(
-                    ui.ctx(),
-                    &format!("{BLOCK_PREFIX}{}", placed.id),
-                    &name,
-                    rect,
-                    2,
-                    block_ordinal,
-                    total_blocks,
-                    None,
+                    tabbable || self.selected_block.as_deref() == Some(block_id.as_str());
+                items.push(CachedItem {
+                    id: format!("{BLOCK_PREFIX}{block_id}"),
+                    name,
+                    rect: view.rect(bounds),
+                    level: 2,
+                    posinset: block_ordinal,
+                    setsize: total_blocks,
+                    expanded: None,
                     selected,
                     tabbable,
-                    order_seq,
-                );
+                    order: order_seq,
+                });
                 order_seq = order_seq.wrapping_add(1);
             }
         }
+        self.a11y.cache = Some(TreeCache {
+            key,
+            label: rw_i18n::t("gui.gui.codeTab", "Code"),
+            items,
+        });
+    }
 
+    /// Register the current script/block window with the DOM mirror. Called once per frame while
+    /// the mirror is enabled, after the layout has been rebuilt.
+    pub(crate) fn register_workspace_a11y(&mut self, ui: &egui::Ui, workspace: Rect) {
+        // Editing a field that was opened from the tree: hand focus back to the block item once
+        // the field editor closes.
+        if self.field.is_none()
+            && let Some(item) = self.a11y.return_focus_item.take()
+        {
+            if self.a11y_valid_item(&item) {
+                self.a11y.pending_focus = Some(item);
+            }
+        }
+        // After deleting a block, select the item that moved into the deleted tree slot.
+        if let Some(index) = self.a11y.pending_select.take() {
+            let tree = Tree::from_layout(&self.layout, &self.workspace);
+            if let Some(target) = tree.target_clamped(index) {
+                self.selected_block = tree.block_id(target).map(str::to_owned);
+                self.a11y.pending_focus = tree.item_id(target);
+                if let Some(placed) = self
+                    .selected_block
+                    .as_deref()
+                    .and_then(|id| self.layout.block(id))
+                {
+                    let bounds = placed.bounds;
+                    if self.reveal_block_rect(workspace, bounds) {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else {
+                self.selected_block = None;
+            }
+        }
+        self.resolve_shortcut_return(ui, workspace);
+        // Drop stale references after project or sprite switches.
+        if self
+            .selected_block
+            .as_deref()
+            .is_some_and(|id| !self.a11y_valid_block(id))
+        {
+            self.selected_block = None;
+        }
+        if self.layout.scripts.is_empty() {
+            self.a11y.pending_focus = None;
+            self.a11y.keyboard_frame = false;
+            return;
+        }
+        self.ensure_a11y_ordinals();
+        let keyboard = std::mem::take(&mut self.a11y.keyboard_frame);
+
+        // Current position: the selected block, or the first script while nothing is selected.
+        let anchor = self
+            .selected_block
+            .as_deref()
+            .and_then(|id| self.layout.block_index.get(id).copied())
+            .filter(|&(script, block)| {
+                self.layout
+                    .scripts
+                    .get(script)
+                    .is_some_and(|node| block < node.blocks.len())
+            })
+            .unwrap_or((0, 0));
+        let view = self.view(workspace);
+        let viewport = self.viewport(workspace, view);
+        let key = RequestKey {
+            generation: self.search_generation,
+            workspace,
+            origin: view.origin,
+            zoom: view.zoom,
+            anchor,
+        };
+        // Hold the built window during scroll / drag / zoom; a keyboard event refreshes at once.
+        let motion = self.drag.is_some()
+            || ui.input(|input| {
+                input.is_scrolling()
+                    || input.pointer.any_down()
+                    || input.smooth_scroll_delta != Vec2::ZERO
+                    || input.zoom_delta() != 1.0
+            });
+        let rebuild = match &self.a11y.cache {
+            Some(cache) => cache.key != key && (!motion || keyboard),
+            None => true,
+        };
+        if rebuild {
+            self.rebuild_workspace_a11y_cache(key, anchor, view, viewport);
+        }
+        if let Some(cache) = &self.a11y.cache {
+            rw_theme::a11y::tree_label(&cache.label);
+            for item in &cache.items {
+                rw_theme::a11y::treeitem(
+                    ui.ctx(),
+                    &item.id,
+                    &item.name,
+                    item.rect,
+                    item.level,
+                    item.posinset,
+                    item.setsize,
+                    item.expanded,
+                    item.selected,
+                    item.tabbable,
+                    item.order,
+                );
+            }
+        }
         if let Some(focus) = self.a11y.pending_focus.take() {
             rw_theme::a11y::request_focus(&focus);
         }
@@ -897,7 +1094,7 @@ mod tests {
     use super::*;
     use crate::definitions::{Definitions, Palette};
     use crate::layout::Layout;
-    use egui::{Context, vec2};
+    use egui::{Context, Key, vec2};
     use rw_core::{AppState, Command, Event};
     use rw_theme::Theme;
     use serde_json::{Value, json};
@@ -956,16 +1153,18 @@ mod tests {
         out.expect("layout built")
     }
 
-    fn run_frame(
+    fn run_frame_events(
         ctx: &Context,
         theme: &Theme,
         editor: &mut Editor,
         state: &mut AppState,
         runtime: &mut RecordingRuntime,
+        events: Vec<egui::Event>,
     ) -> rw_theme::a11y::Frame {
         ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0))),
+                events,
                 ..Default::default()
             },
             |ui| {
@@ -975,6 +1174,26 @@ mod tests {
         )
         .drop_without_applying_deltas();
         rw_theme::a11y::take_frame()
+    }
+
+    fn run_frame(
+        ctx: &Context,
+        theme: &Theme,
+        editor: &mut Editor,
+        state: &mut AppState,
+        runtime: &mut RecordingRuntime,
+    ) -> rw_theme::a11y::Frame {
+        run_frame_events(ctx, theme, editor, state, runtime, Vec::new())
+    }
+
+    fn command_key(key: Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
 
     fn sprite_state() -> AppState {
@@ -1042,6 +1261,9 @@ mod tests {
         assert_eq!(tree.target_for_item("block.say"), Some(expected[5]));
         assert_eq!(tree.target_for_item("block.hat"), None);
         assert_eq!(tree.target_for_item("other"), None);
+        assert_eq!(tree.target_for_block("hat"), Some(expected[0]));
+        assert_eq!(tree.target_for_block("move"), Some(expected[2]));
+        assert_eq!(tree.target_for_block("missing"), None);
         assert_eq!(tree.index_of(expected[3]), Some(3));
         assert_eq!(tree.target_clamped(99), Some(expected[5]));
         assert_eq!(Tree::default().target_clamped(0), None);
@@ -1345,6 +1567,27 @@ mod tests {
             "only visible blocks are mirrored, got {}",
             tree.len()
         );
+        let cached_texts = editor.a11y.texts.len();
+        assert!(cached_texts > 0 && cached_texts < 60, "{cached_texts}");
+        assert_eq!(
+            editor.a11y.cache.as_ref().map(|cache| cache.items.len()),
+            Some(tree.len()),
+            "the mirrored window is cached"
+        );
+        let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
+        assert_eq!(
+            editor.a11y.texts.len(),
+            cached_texts,
+            "an unchanged frame reuses cached reading text"
+        );
+        assert_eq!(
+            frame
+                .items
+                .iter()
+                .filter(|item| item.role == rw_theme::a11y::Role::TreeItem)
+                .count(),
+            tree.len()
+        );
         assert!(tree.iter().all(|item| item.id != "block.b119"));
         assert!(
             tree.iter()
@@ -1385,6 +1628,103 @@ mod tests {
                 .iter()
                 .any(|item| item.id == "script.hat" && item.tabbable)
         );
+    }
+
+    #[test]
+    fn tree_shortcuts_copy_paste_and_undo_return_focus() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let _a11y = A11yEnabled::new();
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = sprite_state();
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="flag" type="event_whenflagclicked" x="10" y="10">
+                    <next>
+                        <block id="move" type="motion_movesteps">
+                            <value name="STEPS"><shadow id="ten" type="math_number"><field name="NUM">10</field></shadow></value>
+                        </block>
+                    </next>
+                </block>
+            </xml>"#
+                .into(),
+        });
+        let _ = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
+        // Focus the block item, as the DOM mirror does after Tab/arrow navigation.
+        editor.a11y_tree_focus("block.move");
+        let _ = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
+        assert_eq!(editor.selected_block.as_deref(), Some("move"));
+
+        // Cmd/Ctrl+C runs the canvas copy shortcut and returns focus to the same item.
+        editor.a11y_tree_key("block.move", "shortcut");
+        let frame = run_frame_events(
+            &ctx,
+            &theme,
+            &mut editor,
+            &mut state,
+            &mut runtime,
+            vec![command_key(Key::C, egui::Modifiers::COMMAND)],
+        );
+        assert!(editor.clipboard.is_some());
+        assert_eq!(editor.selected_block.as_deref(), Some("move"));
+        assert_eq!(frame.focus.as_deref(), Some("block.move"));
+
+        // Cmd/Ctrl+V pastes a new script; the new block is selected and focused.
+        editor.a11y_tree_key("block.move", "shortcut");
+        let frame = run_frame_events(
+            &ctx,
+            &theme,
+            &mut editor,
+            &mut state,
+            &mut runtime,
+            vec![command_key(Key::V, egui::Modifiers::COMMAND)],
+        );
+        let imported = editor
+            .selected_block
+            .clone()
+            .expect("pasted block selected");
+        assert_ne!(imported, "move");
+        let imported_item = format!("script.{imported}");
+        assert_eq!(frame.focus.as_deref(), Some(imported_item.as_str()));
+        let ids: Vec<&str> = frame
+            .items
+            .iter()
+            .filter(|item| item.role == rw_theme::a11y::Role::TreeItem)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, ["script.flag", "block.move", imported_item.as_str()]);
+
+        // Cmd/Ctrl+Z undoes the paste and returns focus to the surviving neighbour.
+        editor.a11y_tree_key(&imported_item, "shortcut");
+        let frame = run_frame_events(
+            &ctx,
+            &theme,
+            &mut editor,
+            &mut state,
+            &mut runtime,
+            vec![command_key(Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert!(!editor.workspace.blocks.contains_key(&imported));
+        assert_eq!(editor.selected_block.as_deref(), Some("move"));
+        assert_eq!(frame.focus.as_deref(), Some("block.move"));
+
+        // Cmd/Ctrl+X cuts the focused block and focuses the item that remains.
+        editor.a11y_tree_key("block.move", "shortcut");
+        let frame = run_frame_events(
+            &ctx,
+            &theme,
+            &mut editor,
+            &mut state,
+            &mut runtime,
+            vec![command_key(Key::X, egui::Modifiers::COMMAND)],
+        );
+        assert!(!editor.workspace.blocks.contains_key("move"));
+        assert_eq!(editor.selected_block.as_deref(), Some("flag"));
+        assert_eq!(frame.focus.as_deref(), Some("script.flag"));
     }
 
     #[test]

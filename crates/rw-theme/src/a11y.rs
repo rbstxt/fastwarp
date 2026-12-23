@@ -84,6 +84,8 @@ pub struct Frame {
     pub modal_title: Option<String>,
     /// Element that should receive DOM focus after this frame's patch, if any.
     pub focus: Option<String>,
+    /// Accessible name for the tree container that owns the `TreeItem`s, when one is registered.
+    pub tree_label: Option<String>,
 }
 
 struct State {
@@ -91,6 +93,7 @@ struct State {
     modal_start: Option<usize>,
     modal_title: Option<String>,
     focus: Option<String>,
+    tree_label: Option<String>,
 }
 
 impl State {
@@ -100,6 +103,7 @@ impl State {
             modal_start: None,
             modal_title: None,
             focus: None,
+            tree_label: None,
         }
     }
 }
@@ -131,6 +135,7 @@ pub fn begin_frame() {
         state.modal_start = None;
         state.modal_title = None;
         state.focus = None;
+        state.tree_label = None;
     });
 }
 
@@ -140,6 +145,15 @@ pub fn request_focus(id: &str) {
         return;
     }
     STATE.with(|state| state.borrow_mut().focus = Some(id.to_owned()));
+}
+
+/// Name the `role="tree"` container that owns this frame's `TreeItem`s. The mirror keeps that
+/// container only while at least one tree item is registered.
+pub fn tree_label(label: &str) {
+    if !enabled() {
+        return;
+    }
+    STATE.with(|state| state.borrow_mut().tree_label = Some(label.to_owned()));
 }
 
 /// Start a modal layer. Items registered before this point become inert; calling it again for
@@ -166,6 +180,7 @@ pub fn take_frame() -> Frame {
             items: Vec::new(),
             modal_title: None,
             focus: None,
+            tree_label: None,
         };
     }
     STATE.with(|state| {
@@ -173,12 +188,14 @@ pub fn take_frame() -> Frame {
         let modal_start = state.modal_start.take();
         let modal_title = state.modal_title.take();
         let requested_focus = state.focus.take();
+        let requested_tree_label = state.tree_label.take();
         let mut items = std::mem::take(&mut state.items);
         if items.is_empty() {
             return Frame {
                 items,
                 modal_title,
                 focus: None,
+                tree_label: None,
             };
         }
         for (index, item) in items.iter_mut().enumerate() {
@@ -210,10 +227,13 @@ pub fn take_frame() -> Frame {
                 .iter()
                 .any(|item| &item.id == id && !item.inert && !item.disabled)
         });
+        let tree_label = requested_tree_label
+            .filter(|_| items.iter().any(|item| item.role == Role::TreeItem));
         Frame {
             items,
             modal_title,
             focus,
+            tree_label,
         }
     })
 }
@@ -449,7 +469,9 @@ mod tests {
         treeitem(&ctx, "script.a", "A", small, 1, 1, 2, Some(true), false, true, 0);
         treeitem(&ctx, "block.b", "B", far, 2, 1, 1, None, true, false, 1);
         request_focus("block.b");
+        tree_label("Blocks");
         let frame = take_frame();
+        assert_eq!(frame.tree_label.as_deref(), Some("Blocks"));
         let ids: Vec<&str> = frame.items.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, ["late", "script.a", "block.b"]);
         assert_eq!(frame.focus.as_deref(), Some("block.b"));

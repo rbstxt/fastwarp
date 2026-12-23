@@ -22,7 +22,7 @@ struct HostState {
     sent: HashMap<String, Item>,
     order: Vec<String>,
     modal: Option<String>,
-    defer_since: Option<f64>,
+    tree_label: Option<String>,
 }
 
 impl HostState {
@@ -31,7 +31,7 @@ impl HostState {
             sent: HashMap::new(),
             order: Vec::new(),
             modal: None,
-            defer_since: None,
+            tree_label: None,
         }
     }
 }
@@ -176,22 +176,20 @@ pub fn sync_frame(ctx: &egui::Context) {
         return;
     }
     let frame = rw_theme::a11y::take_frame();
-    let now = ctx.input(|input| input.time);
     let motion = ctx.input(|input| {
         input.is_scrolling()
             || input.pointer.any_down()
             || input.smooth_scroll_delta != egui::Vec2::ZERO
+            || input.zoom_delta() != 1.0
     });
     HOST.with(|host| {
         let mut host = host.borrow_mut();
-        if motion && host.has_changes(&frame) {
-            let since = *host.defer_since.get_or_insert(now);
-            if now - since < 0.25 {
-                ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                return;
-            }
+        // Keep the DOM mirror still for the whole scroll / drag / zoom gesture and send one patch
+        // when it stops. Keyboard moves carry a focus request and must not wait.
+        if motion && frame.focus.is_none() && host.has_changes(&frame) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            return;
         }
-        host.defer_since = None;
         host.apply(frame);
     });
 }
@@ -273,6 +271,7 @@ fn js_sync(_json: &str) {}
 impl HostState {
     fn has_changes(&self, frame: &Frame) -> bool {
         if frame.focus.is_some()
+            || self.tree_label != frame.tree_label
             || self.modal != frame.modal_title
             || self.order.len() != frame.items.len()
             || self.sent.len() != frame.items.len()
@@ -296,6 +295,7 @@ impl HostState {
             items,
             modal_title,
             focus,
+            tree_label,
         } = frame;
         let mut upsert: Vec<Item> = Vec::new();
         let mut missing = false;
@@ -325,10 +325,12 @@ impl HostState {
                 .zip(items.iter())
                 .any(|(id, item)| id != &item.id);
         let modal_changed = self.modal != modal_title;
+        let tree_changed = self.tree_label != tree_label;
         if upsert.is_empty()
             && remove.is_empty()
             && !order_changed
             && !modal_changed
+            && !tree_changed
             && focus.is_none()
         {
             return;
@@ -361,6 +363,15 @@ impl HostState {
                 None => Value::Null,
             },
         );
+        if tree_changed {
+            patch.insert(
+                "tree".to_owned(),
+                match &tree_label {
+                    Some(label) => Value::String(label.clone()),
+                    None => Value::Null,
+                },
+            );
+        }
         if let Some(id) = &focus {
             patch.insert("focus".to_owned(), Value::String(id.clone()));
         }
@@ -377,6 +388,7 @@ impl HostState {
             self.order = items.iter().map(|item| item.id.clone()).collect();
         }
         self.modal = modal_title;
+        self.tree_label = tree_label;
     }
 }
 

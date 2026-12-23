@@ -27,17 +27,24 @@ function ensureStyle() {
     style.id = STYLE_ID;
     style.textContent = `
 #${ROOT_ID} { position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; }
-#${ROOT_ID} > * {
+#${ROOT_ID} > [role="tree"] {
+    position: fixed; left: 0; top: 0; width: 0; height: 0; margin: 0; padding: 0; border: 0;
+    overflow: visible; pointer-events: none; background: transparent;
+}
+#${ROOT_ID} > *,
+#${ROOT_ID} > [role="tree"] > * {
     position: fixed; pointer-events: none; box-sizing: border-box; margin: 0; padding: 0; border: 0;
     background: transparent; color: transparent; font: inherit; overflow: hidden; white-space: nowrap;
     text-decoration: none; text-shadow: none; box-shadow: none; appearance: none; -webkit-appearance: none;
     opacity: 1; -webkit-user-select: none; user-select: none; forced-color-adjust: none;
 }
-#${ROOT_ID} > :focus { outline: none; }
-#${ROOT_ID} > :focus-visible {
+#${ROOT_ID} > :focus,
+#${ROOT_ID} > [role="tree"] > :focus { outline: none; }
+#${ROOT_ID} > :focus-visible,
+#${ROOT_ID} > [role="tree"] > :focus-visible {
     outline: 2px solid var(--rustwarp-a11y-focus, #005fcc); outline-offset: 2px; border-radius: 2px;
 }
-#${ROOT_ID} > [data-a11y-role="treeitem"]:focus {
+#${ROOT_ID} > [role="tree"] > [data-a11y-role="treeitem"]:focus {
     outline: 2px solid var(--rustwarp-a11y-focus, #005fcc); outline-offset: 2px; border-radius: 4px;
 }
 #${ROOT_ID} > input:focus-visible,
@@ -45,8 +52,11 @@ function ensureStyle() {
     outline: auto; outline: auto 1px -webkit-focus-ring-color; outline-offset: 0; border-radius: 0;
 }
 @media (forced-colors: active) {
-    #${ROOT_ID} > :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
-    #${ROOT_ID} > [data-a11y-role="treeitem"]:focus { outline: 3px solid Highlight; outline-offset: 2px; }
+    #${ROOT_ID} > :focus-visible,
+    #${ROOT_ID} > [role="tree"] > :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+    #${ROOT_ID} > [role="tree"] > [data-a11y-role="treeitem"]:focus {
+        outline: 3px solid Highlight; outline-offset: 2px;
+    }
     #${ROOT_ID} > input:focus-visible,
     #${ROOT_ID} > input[data-a11y-focused="true"]:not([aria-hidden="true"]) {
         outline: 2px solid Highlight; outline-offset: 1px;
@@ -274,6 +284,21 @@ export function installA11yMirror(options = {}) {
     let activateFn = typeof options.activate === 'function' ? options.activate : null;
     let treeKeyFn = typeof options.treeKey === 'function' ? options.treeKey : null;
     let treeFocusFn = typeof options.treeFocus === 'function' ? options.treeFocus : null;
+    let tree = null;
+    let treeLabel = '';
+
+    function ensureTree(label) {
+        if (!tree) {
+            tree = document.createElement('div');
+            tree.id = 'rustwarp-a11y-tree';
+            tree.setAttribute('role', 'tree');
+            tree.style.pointerEvents = 'none';
+        }
+        const text = typeof label === 'string' && label ? label : 'Blocks';
+        if (tree.getAttribute('aria-label') !== text) tree.setAttribute('aria-label', text);
+        if (tree.parentElement !== root) root.append(tree);
+        return tree;
+    }
 
     const debug = {
         syncs: 0,
@@ -367,8 +392,47 @@ export function installA11yMirror(options = {}) {
         });
         el.addEventListener('keydown', event => {
             if (entry.item?.role === 'treeitem') {
-                // Leave modifier shortcuts and Tab to the browser/canvas.
-                if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+                // Leave modifier shortcuts to the canvas path; Tab stays with the browser.
+                if (event.ctrlKey || event.metaKey) {
+                    if (!event.altKey && !event.isComposing) {
+                        const key = (event.key || '').toLowerCase();
+                        let shortcut = null;
+                        if (key === 'z') shortcut = event.shiftKey ? 'redo' : 'undo';
+                        else if (key === 'y' && !event.shiftKey) shortcut = 'redo';
+                        else if (key === 'c' && !event.shiftKey) shortcut = 'copy';
+                        else if (key === 'x' && !event.shiftKey) shortcut = 'cut';
+                        else if (key === 'v' && !event.shiftKey) shortcut = 'paste';
+                        if (shortcut) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (!event.repeat) {
+                                // Tell the editor which item owns the shortcut so it can return
+                                // focus to the same, new, or surviving item afterwards, then run
+                                // the existing canvas shortcut path through eframe's canvas keydown.
+                                sendTreeKey(id, 'shortcut');
+                                canvas?.focus({preventScroll: true});
+                                if (canvas) {
+                                    canvas.dispatchEvent(new KeyboardEvent('keydown', {
+                                        key: event.key,
+                                        code: event.code,
+                                        keyCode: event.keyCode,
+                                        which: event.which,
+                                        ctrlKey: event.ctrlKey,
+                                        metaKey: event.metaKey,
+                                        shiftKey: event.shiftKey,
+                                        altKey: event.altKey,
+                                        repeat: event.repeat,
+                                        bubbles: false,
+                                        cancelable: true,
+                                    }));
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    return;
+                }
+                if (event.altKey || event.isComposing) return;
                 const key = event.key;
                 let action = null;
                 if (key === 'Enter') action = 'edit';
@@ -415,9 +479,9 @@ export function installA11yMirror(options = {}) {
     }
 
     function firstFocusable() {
-        for (const el of root.children) {
+        for (const el of root.querySelectorAll('[data-a11y-id]')) {
             const entry = nodes.get(el.dataset.a11yId);
-            if (!entry) continue;
+            if (!entry || !entry.item) continue;
             if (el.tabIndex >= 0 && !el.disabled && !el.inert && !entry.item.inert && !entry.item.disabled) {
                 return el;
             }
@@ -451,6 +515,9 @@ export function installA11yMirror(options = {}) {
         }
         if (Array.isArray(patch.upsert)) {
             for (const item of patch.upsert) {
+                const parent = item.role === 'treeitem'
+                    ? ensureTree(typeof patch.tree === 'string' && patch.tree ? patch.tree : treeLabel)
+                    : root;
                 let entry = nodes.get(item.id);
                 if (entry && entry.key !== tagKey(item)) {
                     const focused = document.activeElement === entry.el;
@@ -464,34 +531,54 @@ export function installA11yMirror(options = {}) {
                 } else if (!entry) {
                     entry = createNode(item);
                     nodes.set(item.id, entry);
-                    root.append(entry.el);
                     bindActivation(entry);
                     changed = true;
                 }
+                if (entry.el.parentElement !== parent) parent.append(entry.el);
                 entry.item = item;
                 applyItem(entry, item);
                 changed = true;
             }
         }
+        if (typeof patch.tree === 'string' && patch.tree && patch.tree !== treeLabel) {
+            treeLabel = patch.tree;
+            changed = true;
+        } else if (patch.tree === null) {
+            treeLabel = '';
+        }
+        if (tree && treeLabel) ensureTree(treeLabel);
         if (Array.isArray(patch.order)) {
             const keep = new Set(patch.order);
-            for (const child of Array.from(root.children)) {
-                if (!keep.has(child.dataset.a11yId)) {
-                    nodes.delete(child.dataset.a11yId);
-                    child.remove();
+            for (const [id, entry] of Array.from(nodes.entries())) {
+                if (!keep.has(id)) {
+                    entry.el.remove();
+                    nodes.delete(id);
+                    changed = true;
                 }
             }
+            if (tree && root.lastElementChild !== tree) root.append(tree);
             let cursor = root.firstElementChild;
+            const skipTree = () => {
+                if (cursor === tree) cursor = cursor.nextElementSibling;
+            };
+            skipTree();
+            let treeCursor = tree ? tree.firstElementChild : null;
             for (const id of patch.order) {
                 const entry = nodes.get(id);
                 if (!entry) continue;
                 const el = entry.el;
-                if (el === cursor) {
+                if (entry.item?.role === 'treeitem') {
+                    if (!tree) continue;
+                    if (el === treeCursor) treeCursor = treeCursor.nextElementSibling;
+                    else tree.insertBefore(el, treeCursor);
+                } else if (el === cursor) {
                     cursor = cursor.nextElementSibling;
+                    skipTree();
                 } else {
                     root.insertBefore(el, cursor);
                 }
             }
+            if (tree && root.lastElementChild !== tree) root.append(tree);
         }
         if (patch.modal !== undefined && patch.modal !== lastModal) {
             lastModal = patch.modal;
@@ -505,6 +592,25 @@ export function installA11yMirror(options = {}) {
                 root.removeAttribute('aria-label');
             }
             changed = true;
+        }
+        if (tree && tree.children.length === 0) {
+            tree.remove();
+            tree = null;
+            changed = true;
+        }
+        if (tree) {
+            // The tree container is inert while every tree item is inert (modal open).
+            const hasActive = Array.from(tree.children).some(child => !child.inert);
+            const inert = !hasActive;
+            if (tree.inert !== inert) {
+                tree.inert = inert;
+                changed = true;
+            }
+            if (inert) {
+                if (tree.getAttribute('aria-hidden') !== 'true') tree.setAttribute('aria-hidden', 'true');
+            } else if (tree.hasAttribute('aria-hidden')) {
+                tree.removeAttribute('aria-hidden');
+            }
         }
         const requestedFocus = typeof patch.focus === 'string' ? nodes.get(patch.focus)?.el : null;
         if (!changed && !requestedFocus) return;
@@ -557,6 +663,10 @@ export function installA11yMirror(options = {}) {
     const stop = () => {
         for (const entry of nodes.values()) entry.el.remove();
         nodes.clear();
+        if (tree) {
+            tree.remove();
+            tree = null;
+        }
         queue.length = 0;
         root.remove();
         window.removeEventListener('keydown', releaseTab, {capture: true});
