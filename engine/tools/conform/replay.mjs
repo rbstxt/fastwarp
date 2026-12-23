@@ -208,7 +208,7 @@ async function main() {
 
   const out = { options: { engines, reps, draw: !!opt.draw, lateMs: LATE_MS, recordedAt: new Date().toISOString() }, projects: {} };
   for (const entry of entries) {
-    const recPath = resolve(entry.recording ?? `${recordDir}/${entry.id}.json`);
+    const recPath = resolve(entry.recording ?? opt.recording ?? `${recordDir}/${entry.id}.json`);
     const recording = JSON.parse(readFileSync(recPath, 'utf8'));
     if (entry.frames) recording.frames = Math.min(recording.frames, entry.frames);
     const recordingMs = Math.round(recording.frames * 1000 / (recording.framerate || 30));
