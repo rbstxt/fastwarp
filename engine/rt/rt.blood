@@ -1302,10 +1302,23 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
         let buf: u64 = rd32(ap + 20u64).to_u64()
         let used: u64 = rd32(buf + 4u64).to_u64()
         let data: u64 = rd32(ap + 16u64).to_u64()
-        if data + alen.to_u64() * 2u64 == buf + 16u64 + used * 2u64 && used + blen.to_u64() <= rd32(buf).to_u64() {
-            copy_units(buf + 16u64 + used * 2u64, str_data(bp), blen.to_u64())
-            wr32(buf + 4u64, (used + blen.to_u64()).to_u32())
-            return box_str_ptr(alloc_view(total.to_u32(), data, buf))
+        if data + alen.to_u64() * 2u64 == buf + 16u64 + used * 2u64 {
+            if used + blen.to_u64() <= rd32(buf).to_u64() {
+                copy_units(buf + 16u64 + used * 2u64, str_data(bp), blen.to_u64())
+                wr32(buf + 4u64, (used + blen.to_u64()).to_u32())
+                return box_str_ptr(alloc_view(total.to_u32(), data, buf))
+            }
+            if blen < alen {
+                let cap: u64 = total * 2u64
+                let nb: u64 = moving_alloc(align16(16u64 + cap * 2u64))
+                if nb != 0u64 {
+                    wr32(nb, cap.to_u32())
+                    wr32(nb + 4u64, total.to_u32())
+                    copy_units(nb + 16u64, data, alen.to_u64())
+                    copy_units(nb + 16u64 + alen.to_u64() * 2u64, str_data(bp), blen.to_u64())
+                    return box_str_ptr(alloc_view(total.to_u32(), nb + 16u64, nb))
+                }
+            }
         }
     }
     if total <= 16u64 && !(blen == 1u64 && total >= 4u64) {
@@ -1326,8 +1339,8 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
         }
         return made
     }
-    if blen < alen && (total >= 16u64 || (blen == 1u64 && total >= 4u64)) {
-        let cap: u64 = if total >= 16u64 { total * 2u64 } else { 16u64 }
+    if (total >= 48u64 && blen < alen) || (total <= 16u64 && blen == 1u64 && total >= 4u64) {
+        let cap: u64 = if total >= 48u64 { total * 2u64 } else { 16u64 }
         let buf: u64 = moving_alloc(align16(16u64 + cap * 2u64))
         if buf != 0u64 {
             wr32(buf, cap.to_u32())
@@ -1366,8 +1379,10 @@ priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
     let p: u64 = str_ptr(sv)
     let len: f64 = rd32(p).to_f64()
     let raw: f64 = index - 1.0
-    if !(raw >= 0.0 && raw < len) { return empty_value() }
+    if raw < 0.0 || raw >= len { return empty_value() }
     let i: f64 = std.f64.trunc(raw)
+    if i != i { i = 0.0 }
+    if i >= len { return empty_value() }
     let unit: u16 = rd16(str_data(p) + i.to_u64() * 2u64)
     if unit < 256u16 { return box_str_ptr(rd32(ctrl(C_ONES)) + unit.to_u32() * 32u32) }
     let one: u32 = alloc_string(1u32)
