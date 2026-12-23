@@ -560,7 +560,7 @@ section('string compare, contains and letter edges', () => {
   check(rt.e.rt_contains(enc('İstanbul'), enc('i\u0307')) === 1, 'contains İstanbul / i+dot', '');
   check(rt.e.rt_contains(enc('İ'), enc('i')) === 1, 'contains İ / i', '');
   check(rt.e.rt_contains(enc('İ'), enc('İ')) === 1, 'contains İ / İ', '');
-  check(rt.e.rt_contains(enc('i'), enc('İ')) === 1, 'contains i / İ', '');
+  check(rt.e.rt_contains(enc('i'), enc('İ')) === 0, 'contains i / İ', '');
   check(rt.e.rt_contains(enc('i\u0307'), enc('İ')) === 1, 'contains i+dot / İ', '');
   check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('ς')) === 1, 'contains ΟΔΟΣ / ς', '');
   check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('σ')) === 0, 'contains ΟΔΟΣ / σ', '');
