@@ -405,6 +405,72 @@ function installProbe() {
                 return output;
             };
         }
+        if (typeof host.pollBinary === 'function') {
+            const originalPollBinary = host.pollBinary.bind(host);
+            host.pollBinary = () => {
+                const output = originalPollBinary();
+                if (output && output.byteLength) {
+                    try {
+                        const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+                        let pos = 0;
+                        const u32 = () => {
+                            const value = view.getUint32(pos, true);
+                            pos += 4;
+                            return value;
+                        };
+                        const skipBytes = () => {
+                            const length = u32();
+                            pos += length;
+                        };
+                        while (pos < output.byteLength) {
+                            const tag = output[pos++];
+                            if (tag === 1) {
+                                // TAG_WORKSPACE_BINARY: target string + binary payload bytes.
+                                S.pollCounts.workspaceUpdate += 1;
+                                skipBytes();
+                                skipBytes();
+                            } else if (tag === 2) {
+                                // thumbnail: target, index, assetId, width, height, rgba bytes
+                                skipBytes();
+                                u32();
+                                skipBytes();
+                                u32();
+                                u32();
+                                skipBytes();
+                            } else if (tag === 3) {
+                                // sound samples: target, index, assetId, rate, channels, f32 arrays
+                                skipBytes();
+                                u32();
+                                skipBytes();
+                                u32();
+                                const channels = u32();
+                                for (let i = 0; i < channels; i++) {
+                                    const samples = u32();
+                                    pos += samples * 4;
+                                }
+                            } else if (tag === 4) {
+                                // sound data: target, index, name, rate, channels, size, f32 array
+                                skipBytes();
+                                u32();
+                                skipBytes();
+                                u32();
+                                u32();
+                                u32();
+                                const samples = u32();
+                                pos += samples * 4;
+                            } else if (tag === 5) {
+                                skipBytes();
+                            } else {
+                                break;
+                            }
+                        }
+                    } catch {
+                        // Truncated or unknown frame: leave the counts as they are.
+                    }
+                }
+                return output;
+            };
+        }
     };
     try {
         let hostValue;
