@@ -3654,6 +3654,7 @@ impl Editor {
                         size,
                         color,
                         direction,
+                        ..
                     } => {
                         let world_pos = *at + placed.at.to_vec2();
                         if !text.is_empty() && trigger_world.expand(2.0).contains(world_pos) {
