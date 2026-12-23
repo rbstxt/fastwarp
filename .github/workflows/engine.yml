@@ -54,6 +54,9 @@ jobs:
         with: { name: wasm, path: engine/dist }
       - run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
         working-directory: engine/tools/ref
+      - run: node tools/conform/micro.mjs --engine tw --capture
+      - uses: actions/upload-artifact@v4
+        with: { name: expected-micro, path: engine/tests/projects/*/expected.json }
       - run: node tools/conform/micro.mjs --engine bw
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs
