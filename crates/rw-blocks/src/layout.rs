@@ -1103,13 +1103,17 @@ impl Layout {
                 })
             })
         };
+        let initial = self.window.get().is_none();
+        // The first cover of a large layout bakes its whole window in one go, like the old
+        // viewport bake, so selecting a large sprite does not leave a chain of margin frames.
+        let bake_world = if initial { target } else { world };
         let need_visible = {
             let solid_guard = self.solid.borrow();
             let solid = &**solid_guard;
             self.scripts.iter().enumerate().any(|(si, script)| {
-                script.bounds.expand(CULL_MARGIN).intersects(world)
+                script.bounds.expand(CULL_MARGIN).intersects(bake_world)
                     && script.chunks.iter().enumerate().any(|(ci, chunk)| {
-                        chunk.ink.intersects(world) && !solid.has_chunk(si, ci)
+                        chunk.ink.intersects(bake_world) && !solid.has_chunk(si, ci)
                     })
             })
         };
@@ -1141,11 +1145,11 @@ impl Layout {
             }
             if need_visible {
                 for (si, script) in self.scripts.iter().enumerate() {
-                    if !script.bounds.expand(CULL_MARGIN).intersects(world) {
+                    if !script.bounds.expand(CULL_MARGIN).intersects(bake_world) {
                         continue;
                     }
                     for (ci, chunk) in script.chunks.iter().enumerate() {
-                        if chunk.ink.intersects(world) && !solid.has_chunk(si, ci) {
+                        if chunk.ink.intersects(bake_world) && !solid.has_chunk(si, ci) {
                             self.bake_chunk(solid, si, ci, &mut scratch, true);
                         }
                     }
