@@ -95,6 +95,7 @@ jobs:
           web/tests/default-project-names.test.mjs
           web/tests/tw-config.test.mjs
           web/tests/startup-loading.test.mjs
+          web/tests/addons-prefetch.test.mjs
           web/tests/render-fonts.test.mjs
           web/tests/events-host-cache.test.mjs
           web/tests/monitors-visible-rows.test.mjs
@@ -128,6 +129,11 @@ jobs:
           SMOKE_LOG_CONSOLE: "1"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5173 editor.html /tmp/http.log web/tests/host-smoke.mjs
+      - name: Addons prefetch intent test
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5186 editor.html /tmp/http-addons-prefetch.log web/tests/addons-prefetch.mjs
       - name: Player page test
         env:
           PROJECT_PAGE_TIMEOUT_MS: "120000"

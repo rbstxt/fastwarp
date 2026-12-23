@@ -48,6 +48,10 @@ fn leaf_f(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
+        if c.inline_arg != NONE {
+            c.get_(c.inline_arg)
+            return
+        }
         let k = n.a - c.ps[c.p].a0
         if c.sm {
             c.get_(1)
@@ -68,6 +72,11 @@ fn leaf_v(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
+        if c.inline_arg != NONE {
+            c.get_(c.inline_arg)
+            c.b(0xBD)
+            return
+        }
         let k = n.a - c.ps[c.p].a0
         if c.sm {
             c.get_(1)
@@ -214,6 +223,40 @@ fn round(mut c: C) {
     free(mut c, TD, r)
 }
 
+/// int_boundsで全ての段の値がi32に収まると分かった式だけを積む。
+pub fn integer(mut c: C, i: u64) {
+    let n = c.ns[i]
+    if n.op == Op.Num {
+        c.i32(n.f.to_i64())
+        return
+    }
+    if n.op == Op.Len {
+        read(mut c, n.a)
+        return
+    }
+    if n.op == Op.Var {
+        let r = var_bounds(c, n.a)
+        if r.lo == r.hi { c.i32(r.lo) } else if c.locd[n.a] != NONE { c.get_(c.locd[n.a]) } else {
+            read(mut c, n.a)
+            c.b(0xAA)
+        }
+        return
+    }
+    integer(mut c, n.a)
+    integer(mut c, n.b)
+    match n.op {
+        .Add => c.b(0x6A),
+        .Sub => c.b(0x6B),
+        .Mul => c.b(0x6C),
+        _ => c.b(0x70)
+    }
+}
+
+pub fn fits(c: C, i: u64) -> bool {
+    let r = int_bounds(c, i)
+    r.lo <= r.hi
+}
+
 /// 添字式を0始まりのi32にして積む。範囲外・数値でないものは必ず長さ以上になる
 pub fn index(mut c: C, i: u64) {
     let n = c.ns[i]
@@ -221,9 +264,11 @@ pub fn index(mut c: C, i: u64) {
         c.i32(n.f.to_i64() - 1)
         return
     }
-    nf(mut c, i)
-    c.b(0xFC)
-    c.b(2)
+    if fits(c, i) { integer(mut c, i) } else {
+        nf(mut c, i)
+        c.b(0xFC)
+        c.b(2)
+    }
     c.i32(1)
     c.b(0x6B)
 }
@@ -235,6 +280,22 @@ fn elem(mut c: C, l: u64, t: u64) {
     c.i32(3)
     c.b(0x74)
     c.b(0x6A)
+}
+
+/// 固定長のリストで、どの周でも1始まりの添字が範囲内と分かる場合。
+pub fn in_bounds(c: C, l: u64, i: u64) -> bool {
+    if !c.vs[l].fixed { return false }
+    let r = int_bounds(c, i)
+    r.lo >= 1 && r.lo <= r.hi && r.hi <= c.vs[l].n.to_i64()
+}
+
+fn load_known(mut c: C, n: N, op: u8) {
+    read_data(mut c, n.a)
+    index(mut c, n.b)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.mem(op, 0)
 }
 
 /// 範囲内か: t <u len
@@ -323,10 +384,35 @@ fn settled(c: C, i: u64) -> bool { c.ns[i].op is .Get | .Arg }
 /// 演算の中の値としてNaNになりうるか
 pub fn shaky(c: C, i: u64) -> bool { !settled(c, i) && c.bail[i] }
 
+/// 範囲内の要素。ALLNUMをループの手前で確かめてあれば値の型を毎回調べずに済む。
+fn cast_item(mut c: C, v: u64) {
+    let m = c.vs[v].m
+    if c.allnum[v] == NONE {
+        cast(mut c, m)
+        return
+    }
+    let t = local(mut c, TD)
+    c.set_(t)
+    c.get_(c.allnum[v])
+    c.b(0x04)
+    c.b(TD)
+    c.get_(t)
+    c.b(0x05)
+    c.get_(t)
+    cast(mut c, m)
+    c.b(0x0B)
+    free(mut c, TD, t)
+}
+
 /// 演算の中の値
 fn nx(mut c: C, i: u64) {
     let n = c.ns[i]
     if n.op == Op.Arg {
+        if c.inline_arg != NONE {
+            c.get_(c.inline_arg)
+            cast(mut c, n.m)
+            return
+        }
         let k = n.a - c.ps[c.p].a0
         if k < c.argn.len() && c.argn[k] != NONE {
             c.get_(c.argn[k])
@@ -346,6 +432,11 @@ fn nx(mut c: C, i: u64) {
         cast(mut c, n.m)
         return
     }
+    if in_bounds(c, n.a, n.b) {
+        load_known(mut c, n, F64LD)
+        cast_item(mut c, n.a)
+        return
+    }
     if c.tight {
         get_slow(mut c, n)
         to_num(mut c)
@@ -358,9 +449,9 @@ fn nx(mut c: C, i: u64) {
     c.b(TD)
     elem(mut c, n.a, t)
     c.mem(F64LD, 0)
-    cast(mut c, c.vs[n.a].m)
+    cast_item(mut c, n.a)
     c.b(0x05)
-    if fixed_index(c, n.b) { c.f64(0.0) } else {
+    if fixed_index(c, n.b) || fits(c, n.b) { c.f64(0.0) } else {
         aside(mut c, n)
         to_num(mut c)
     }
@@ -447,6 +538,10 @@ fn get_value(mut c: C, n: N) {
         c.b(0xBD)
         return
     }
+    if in_bounds(c, n.a, n.b) {
+        load_known(mut c, n, I64LD)
+        return
+    }
     if c.tight {
         get_slow(mut c, n)
         return
@@ -459,7 +554,7 @@ fn get_value(mut c: C, n: N) {
     elem(mut c, n.a, t)
     c.mem(I64LD, 0)
     c.b(0x05)
-    if fixed_index(c, n.b) {
+    if fixed_index(c, n.b) || fits(c, n.b) {
         let s = str_value(mut c, 0)
         c.i64(s)
     } else {
@@ -477,6 +572,11 @@ pub fn nf(mut c: C, i: u64) {
         return
     }
     if is_arith(n.op) {
+        if n.op == Op.Mod && fits(c, i) {
+            integer(mut c, i)
+            c.b(0xB7)
+            return
+        }
         nx(mut c, n.a)
         let k = small_modulus(c, n)
         if k > 0.0 {
@@ -493,8 +593,13 @@ pub fn nf(mut c: C, i: u64) {
             item(mut c, n.a, k)
             return
         }
-        let got = index_local(mut c, n.a, n.b)
-        let t = got.0
+        if in_bounds(c, n.a, n.b) {
+            load_known(mut c, n, F64LD)
+            return
+        }
+        let t = local(mut c, TI)
+        index(mut c, n.b)
+        c.set_(t)
         inside(mut c, n.a, t)
         c.b(0x04)
         c.b(TD)
@@ -503,7 +608,7 @@ pub fn nf(mut c: C, i: u64) {
         c.b(0x05)
         c.f64(FNAN)
         c.b(0x0B)
-        if got.1 { free(mut c, TI, t) }
+        free(mut c, TI, t)
         return
     }
     exact(mut c, i)
@@ -837,7 +942,9 @@ fn redo(mut c: C, i: u64, strict: bool) {
 }
 
 /// 速い経路のNaNが、正しい答えのNaNとは限らない演算か
-fn rough(c: C, n: N) -> bool { shaky(c, n.a) || (is_binary(n.op) && shaky(c, n.b)) }
+fn rough(c: C, n: N) -> bool {
+    (shaky(c, n.a) && !fits(c, n.a)) || (is_binary(n.op) && shaky(c, n.b) && !fits(c, n.b))
+}
 
 /// 数値としての値。NaNは0(TurboWarpのCAST_NUMBER)
 pub fn numx(mut c: C, i: u64) {
@@ -1028,8 +1135,11 @@ fn name_at(mut c: C) {
 
 /// 中断しない手続きを呼ぶ
 pub fn call_plain(mut c: C, k: u64) {
-    let p = c.ps[c.args[k]]
-    c.get_(0)
+    let q = c.args[k]
+    let p = c.ps[q]
+    let extra = c.carried[q].len()
+    let tail = extra != 0 && q == c.p && c.again != NONE
+    if !tail { c.get_(0) }
     for i in 0..p.an {
         let a = c.args[k + 1 + i]
         if plain_number(c, a) { numn(mut c, a) } else {
@@ -1037,9 +1147,31 @@ pub fn call_plain(mut c: C, k: u64) {
             c.b(0xBF)
         }
     }
-    before_call(mut c, c.args[k])
+    if tail {
+        // 全引数を先に評価してから同時に入れ替える。変更した変数は既に引数ローカルにある。
+        for i in 0..p.an { c.set_(p.an - i) }
+        c.b(0x0C)
+        c.u(c.nest - 1)
+        return
+    }
+    for i in 0..extra { read(mut c, c.carried[q][i]) }
+    if extra == 0 || q != c.p { before_call(mut c, q) }
     c.call_(p.fidx)
-    after_call(mut c, c.args[k])
+    if extra == 0 || q != c.p { after_call(mut c, q) }
+    for i in 0..extra {
+        let v = c.carried[q][extra - 1 - i]
+        if c.sm {
+            let t = local(mut c, TD)
+            c.set_(t)
+            let off = vaddr(mut c, v)
+            c.get_(t)
+            c.mem(F64ST, off)
+            free(mut c, TD, t)
+        } else {
+            keep_var(mut c, v)
+            remember_bounds(mut c, v, unknown_bounds())
+        }
+    }
 }
 
 /// いつ評価しても害のない軽い数値計算・比較の手間。そうでなければ大きな値
@@ -1280,6 +1412,12 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
 }
 
 fn compare(mut c: C, n: N) {
+    if fits(c, n.a) && fits(c, n.b) {
+        integer(mut c, n.a)
+        integer(mut c, n.b)
+        c.b(if n.op == Op.Eq { 0x46 } else { if n.op == Op.Lt { 0x48 } else { 0x4A } })
+        return
+    }
     let a = c.ns[n.a]
     let b = c.ns[n.b]
     if letter_compare(mut c, n, if n.op == Op.Eq { 0u64 } else { if n.op == Op.Lt { 1u64 } else { 2u64 } }) { return }
@@ -1338,8 +1476,8 @@ fn compare(mut c: C, n: N) {
         return
     }
     let op: u8 = if n.op == Op.Eq { 0x61 } else { if n.op == Op.Lt { 0x63 } else { 0x64 } }
-    let ba = c.bail[n.a]
-    let bb = c.bail[n.b]
+    let ba = c.bail[n.a] && !fits(c, n.a)
+    let bb = c.bail[n.b] && !fits(c, n.b)
     // 等号で、片方が必ず数値、もう片方が変換の要らない葉なら、NaN(と空文字)は偽でよい
     let easy = n.op == Op.Eq && ((!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0))
     if easy || (!ba && !bb) {

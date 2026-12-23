@@ -130,6 +130,7 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
   if (!again) for (const k of Object.keys(p.targets.at(-1).blocks)) { const b = p.targets.at(-1).blocks[k]; for (const i of Object.keys(b.inputs)) if (typeof b.inputs[i][1] === 'string' && i !== 'custom_block' && !/SUBSTACK/.test(i)) { for (const lit of [[1, [10, '1']], [1, [10, '']], [1, [10, 'x']]]) { const q = structuredClone(p); q.targets.at(-1).blocks[k].inputs[i] = lit; if (await differ(q)) { p = q; again = true; break; } } if (again) break; } if (again) break; } }
   return p; }
 if (process.argv[1] === new URL(import.meta.url).pathname) {
+  if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
