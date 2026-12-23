@@ -1897,14 +1897,12 @@ priv fn list_release(l: u64) needs { std.Unsafe, Heap } {
 // Moves for list storage. Long moves use the bulk-memory instruction through the tiny C
 // helper; short moves stay inline.
 @overflow(wrap)
-priv fn list_memmove(dst: u64, src: u64, words: u64) {
-    provide { std.Unsafe, Heap, ListMem } {
-        if words != 0u64 { let _ = ListMem.copy(dst, src, words * 8u64) }
-    }
+priv fn list_memmove(dst: u64, src: u64, words: u64) needs { ListMem } {
+    if words != 0u64 { let _ = ListMem.copy(dst, src, words * 8u64) }
 }
 
 @overflow(wrap)
-priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
+priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap, ListMem } {
     if words >= 8u64 {
         list_memmove(dst, src, words)
         return
@@ -1917,7 +1915,7 @@ priv fn list_copy_fwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap }
 }
 
 @overflow(wrap)
-priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap } {
+priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap, ListMem } {
     if words >= 8u64 {
         list_memmove(dst, src, words)
         return
@@ -1930,7 +1928,7 @@ priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap }
 }
 
 @overflow(wrap)
-priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap } {
+priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap, ListMem } {
     let cap: u32 = list_cap(l)
     if cap >= mincap { return true }
     let len: u64 = list_len(l).to_u64()
@@ -1965,7 +1963,7 @@ priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap } 
 @overflow(wrap)
 @export("rt_list_grow")
 pub fn rt_list_grow(l: u32, mincap: u32) {
-    provide { std.Unsafe, Heap } {
+    provide { std.Unsafe, Heap, ListMem } {
         if l != 0u32 { let _ = list_grow_inner(l.to_u64(), mincap) }
     }
 }
@@ -2057,7 +2055,7 @@ pub fn rt_list_get(l: u32, idx: u64) -> u64 {
 @overflow(wrap)
 @export("rt_list_push")
 pub fn rt_list_push(l: u32, v: u64) {
-    provide { std.Unsafe, Heap } {
+    provide { std.Unsafe, Heap, ListMem } {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
@@ -2073,7 +2071,7 @@ pub fn rt_list_push(l: u32, v: u64) {
 
 // A new block with the new item already in its slot. Used when an insert cannot shift in place.
 @overflow(wrap)
-priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsafe, Heap } {
+priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsafe, Heap, ListMem } {
     let len: u32 = list_len(l)
     let cap: u32 = list_cap(l)
     let mincap: u64 = len.to_u64() + 1u64
@@ -2112,7 +2110,7 @@ priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsa
 @overflow(wrap)
 @export("rt_list_insert")
 pub fn rt_list_insert(l: u32, idx: u64, v: u64) {
-    provide { std.Unsafe, Heap } {
+    provide { std.Unsafe, Heap, ListMem } {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
@@ -2213,7 +2211,7 @@ pub fn rt_list_replace(l: u32, idx: u64, v: u64) {
 @overflow(wrap)
 @export("rt_list_delete")
 pub fn rt_list_delete(l: u32, idx: u64) {
-    provide { std.Unsafe, Heap } {
+    provide { std.Unsafe, Heap, ListMem } {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         if is_str(idx) && exact_ascii_word(str_ptr(idx), "all") {
@@ -2692,7 +2690,7 @@ pub fn rt_list_string(l: u32) -> u64 {
 @overflow(wrap)
 @export("rt_list_copy")
 pub fn rt_list_copy(dst: u32, src: u32) {
-    provide { std.Unsafe, Heap } {
+    provide { std.Unsafe, Heap, ListMem } {
         if dst == 0u32 || src == 0u32 { return }
         if dst == src { return }
         let d: u64 = dst.to_u64()
