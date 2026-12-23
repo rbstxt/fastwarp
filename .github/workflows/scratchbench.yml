@@ -15,11 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - uses: actions/cache/restore@v4
-        with:
-          path: engine/dist
-          key: engine-8b174a681f5eb36cd82b18dd4785d695f5f87a98e5d98b258c7650d6c055eaab
-          fail-on-cache-miss: true
+      - uses: ./.github/actions/engine-wasm
       - name: Build the suite
         run: |
           git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
@@ -30,9 +26,10 @@ jobs:
           dir="$GITHUB_WORKSPACE/engine/corpus/scratchbench"; mkdir -p "$dir/assets"
           unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
       - working-directory: engine
-        name: Inspect generated code
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - working-directory: engine
         run: |
-          node compiler/try.mjs scratchbench
-          npm exec --yes --package=wabt -- wasm2wat --enable-exceptions out/wasm/scratchbench.wasm > /tmp/project.wat
-          grep -m 3 -E '^  \(func' /tmp/project.wat
-          awk 'BEGIN {n=98} /^  \(func / {n++} n==131 || (n>=134 && n<=139) || (n>=161 && n<=166) || n==182 || n==183 {gsub(/^ +/,""); a[n]=a[n]" "$0} END {for(i=131;i<=183;i++) if(length(a[i])) print i,a[i]}' /tmp/project.wat | sed -E 's/local\.(get|set|tee) /\1/g;  s/\(;[^)]*;\)//g; s/0x[^ ]+ //g' | cut -c1-4200
+          set -o pipefail
+          lscpu | grep 'Model name'
+          node tools/conform/scratchbench.mjs --reps 3 | tee result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"
