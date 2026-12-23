@@ -7,6 +7,17 @@ const castNum = v => { if (typeof v === 'number') return Number.isNaN(v) ? 0 : v
 // Official Scratch uses parseFloat(x.toFixed(10)) for sin/cos/tan; TurboWarp here still rounds with Math.round.
 const officialTrig = vm => {
   const prim = vm.runtime._primitives, orig = prim.operator_mathop;
+  // The engine reports "is compiled?" as true (TurboWarp compatibility block); keep that
+  // when the interpreter is used as the oracle with the compiler disabled.
+  const origBool = prim.argument_reporter_boolean;
+  if (origBool) prim.argument_reporter_boolean = (args, util) => {
+    if (String(args.VALUE).toLowerCase() === 'is compiled?') {
+      const old = vm.runtime.compilerOptions.enabled;
+      vm.runtime.compilerOptions.enabled = true;
+      try { return origBool(args, util); } finally { vm.runtime.compilerOptions.enabled = old; }
+    }
+    return origBool(args, util);
+  };
   prim.operator_mathop = args => {
     const op = String(args.OPERATOR).toLowerCase();
     if (op !== 'sin' && op !== 'cos' && op !== 'tan') return orig(args);

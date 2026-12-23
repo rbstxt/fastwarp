@@ -17,7 +17,7 @@
       "vars": [
         [
           "out:is_compiled",
-          0
+          true
         ],
         [
           "out:is_turbowarp",
@@ -35,6 +35,6 @@
       "lists": []
     }
   ],
-  "capturedWith": "TurboWarp interpreter with official Scratch math",
+  "capturedWith": "TurboWarp pinned tools/ref",
   "seed": 1234567
 }

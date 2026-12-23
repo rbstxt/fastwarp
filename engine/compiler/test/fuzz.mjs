@@ -50,6 +50,17 @@ export function gen(n) {
 const castNum = v => { if (typeof v === 'number') return Number.isNaN(v) ? 0 : v; const n = Number(v); return Number.isNaN(n) ? 0 : n; };
 const officialTrig = vm => {
   const prim = vm.runtime._primitives, orig = prim.operator_mathop;
+  // The engine reports "is compiled?" as true (TurboWarp compatibility block); keep that
+  // when the interpreter is used as the oracle with the compiler disabled.
+  const origBool = prim.argument_reporter_boolean;
+  if (origBool) prim.argument_reporter_boolean = (args, util) => {
+    if (String(args.VALUE).toLowerCase() === 'is compiled?') {
+      const old = vm.runtime.compilerOptions.enabled;
+      vm.runtime.compilerOptions.enabled = true;
+      try { return origBool(args, util); } finally { vm.runtime.compilerOptions.enabled = old; }
+    }
+    return origBool(args, util);
+  };
   prim.operator_mathop = args => {
     const op = String(args.OPERATOR).toLowerCase();
     if (op !== 'sin' && op !== 'cos' && op !== 'tan') return orig(args);
