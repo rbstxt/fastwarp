@@ -68,6 +68,47 @@ env:
     --ignore-gpu-blocklist
 
 jobs:
+  # Cache the large shared downloads once: Playwright's Chromium (~170 MB) and Noto CJK
+  # (~61 MB; the Ubuntu runner only ships the emoji font). Every check job restores them.
+  deps:
+    name: Prepare Playwright and CJK fonts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/cache@v4
+        id: fonts
+        with:
+          path: ~/.local/share/fonts
+          key: noto-cjk-${{ runner.os }}-v1
+      - name: Install Noto CJK fonts once
+        if: steps.fonts.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -q -y -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install \
+            --no-install-recommends fonts-noto-cjk
+          mkdir -p "$HOME/.local/share/fonts"
+          find /usr/share/fonts -type f \( -name 'NotoSansCJK*' -o -name 'NotoSerifCJK*' \) \
+            -exec cp {} "$HOME/.local/share/fonts/" \;
+          fc-cache -f
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+      - name: Download Playwright Chromium for the cache
+        if: steps.playwright.outputs.cache-hit != 'true'
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install chromium
+
   build-web:
     name: Prepare web/dist
     runs-on: ubuntu-latest
@@ -205,7 +246,7 @@ jobs:
 
   verify-batches:
     name: Verify Batches (${{ matrix.suite }})
-    needs: [build-web]
+    needs: [deps, build-web]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'batches' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -232,18 +273,17 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
           restore-keys: |
             playwright-chromium-${{ runner.os }}-
+      - name: Restore Noto CJK fonts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/share/fonts
+          key: noto-cjk-${{ runner.os }}-v1
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
+          fc-cache -f
           npm ci
           npx playwright install --with-deps chromium
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
-      - name: Save Playwright browsers
-        if: steps.playwright.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: Run verify_batches (${{ matrix.suite }})
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
@@ -320,7 +360,7 @@ jobs:
 
   verify-extras:
     name: Verify Extras (${{ matrix.extra.id }})
-    needs: [extras-plan, build-web, build-reference]
+    needs: [deps, extras-plan, build-web, build-reference]
     if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'extras') && always() && needs.build-web.result == 'success' && needs.extras-plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -353,18 +393,17 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
           restore-keys: |
             playwright-chromium-${{ runner.os }}-
+      - name: Restore Noto CJK fonts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/share/fonts
+          key: noto-cjk-${{ runner.os }}-v1
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
+          fc-cache -f
           npm ci
           npx playwright install --with-deps chromium
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
-      - name: Save Playwright browsers
-        if: steps.playwright.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: Run ${{ matrix.extra.id }} extra verification
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
@@ -389,7 +428,7 @@ jobs:
 
   verify-crash:
     name: Verify Extras (crash)
-    needs: [build-web, build-reference]
+    needs: [deps, build-web, build-reference]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.only == 'crash' && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -417,12 +456,17 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
           restore-keys: |
             playwright-chromium-${{ runner.os }}-
+      - name: Restore Noto CJK fonts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/share/fonts
+          key: noto-cjk-${{ runner.os }}-v1
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
+          fc-cache -f
           npm ci
           npx playwright install --with-deps chromium
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
       - name: Run crash extra verification
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
@@ -443,7 +487,7 @@ jobs:
 
   verify-zoom-pixeldiff:
     name: Verify Multi-Zoom Pixeldiff (${{ matrix.group.id }})
-    needs: [build-web, build-reference]
+    needs: [deps, build-web, build-reference]
     if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'zoom-pixeldiff') && always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -479,18 +523,17 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
           restore-keys: |
             playwright-chromium-${{ runner.os }}-
+      - name: Restore Noto CJK fonts
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/share/fonts
+          key: noto-cjk-${{ runner.os }}-v1
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
+          fc-cache -f
           npm ci
           npx playwright install --with-deps chromium
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
-      - name: Save Playwright browsers
-        if: steps.playwright.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: Run Multi-Zoom Pixeldiff verification (${{ matrix.group.id }})
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
