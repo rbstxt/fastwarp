@@ -449,7 +449,7 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
 
 /// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
 /// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
-pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
+pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64, min_count: i64) -> Vec<u64> {
     let active: Vec<u64> = []
     if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
     let i = loop_stmt.b
@@ -459,6 +459,8 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
         if s.op != Sp.Set { continue }
         let v = s.a
         if (m[v] & 84) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        // A string-valued variable must keep its string when the loop body never runs.
+        if (c.vs[v].m & 48) != 0 && (loop_stmt.op != Sp.Repeat || min_count <= 0) { continue }
         let n = c.ns[s.b]
         if !(n.op is .Add | .Sub) || c.ns[n.a].op != Op.Var || c.ns[n.a].a != v { continue }
         let rhs = c.ns[n.b]

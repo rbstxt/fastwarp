@@ -869,7 +869,7 @@ fn repeat(mut c: C, s: S) {
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
-        let active = counters(mut c, s, m, outside, r.hi)
+        let active = counters(mut c, s, m, outside, r.hi, r.lo)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x03)
@@ -933,7 +933,7 @@ fn while_(mut c: C, s: S) {
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
-        let active = counters(mut c, s, m, outside, 0)
+        let active = counters(mut c, s, m, outside, 0, 0)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x02)
