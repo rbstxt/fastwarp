@@ -1,0 +1,15 @@
+//! FastWarp Native: runs the engine's own WebAssembly (`engine/dist/{rt,bwc}.wasm` and the module that
+//! `bwc.wasm` makes for a project) as machine code, without a browser or V8.
+//!
+//! The contracts are those of `engine/docs/architecture.md`: values are NaN-boxed `i64` words, `rt.wasm`
+//! owns the memory and the project module imports `rt.*` and `h.*`. This crate is the host side that
+//! `engine/web/host` is in the browser.
+
+pub mod compile;
+pub mod exnref;
+pub mod jsmath;
+pub mod project;
+pub mod values;
+
+pub use compile::{Compiled, Compiler};
+pub use project::{NativeProject, Options};
