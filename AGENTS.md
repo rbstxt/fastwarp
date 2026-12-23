@@ -1,19 +1,20 @@
 # FastWarp — agent guide
 
-FastWarp is RustWarp (the guide below) with BloodWarp running and drawing the project; see README.md.
+FastWarp is a Scratch editor in three parts. RustWarp and BloodWarp used to be repositories of their own; both are
+archived and everything happens here.
 
-- Keep changes to RustWarp's files small, so that merging from `rbstxt/rustwarp` stays easy. What is FastWarp's own is in
-  `web/blood`. After a merge run `tools/rebrand.sh`.
-- `web/blood/engine` is a copy. Change BloodWarp in its own repository, then run `tools/update-bloodwarp.sh`.
-- FastWarp's UI never rejects or truncates a project for size or count (list length, block count,
-  costume/sound/target count, ZIP/JSON size, SVG element count). Keep the correctness repairs
-  (cycles, shared parents, dangling references), duplicate ZIP entry checks, and TurboWarp's
-  security/confirmation flows. Do not add resource ceilings to the loaders.
-- The workflows here are `.github/workflows/build.yml` and `.github/workflows/rust.yml`; the other workflows the guide mentions are RustWarp's.
+- `crates/` — the user interface (was RustWarp): Rust, egui, one canvas. It only draws and edits. It never
+  rejects or cuts a project for its size or counts; it does repair broken block graphs (cycles, shared or missing blocks).
+- `engine/` — runs and draws the project (was BloodWarp): `compiler/` and `rt/` in Blood, `web/` in JavaScript. Its own
+  guide is `engine/docs/architecture.md`.
+- `web/` — the page that joins the two; `web/blood/` hands a project over to the engine and back.
 
-# RustWarp — agent guide
+Workflows: `build.yml` (the site), `rust.yml` (crates), `engine.yml` (engine), and by hand `projects.yml` and `speed.yml`
+(real projects against TurboWarp). `deploy/old-domains` redirects the two old addresses.
 
-RustWarp is a rewrite of the TurboWarp editor (scratch-gui fork) in Rust.
+# The user interface
+
+`crates/` is a rewrite of the TurboWarp editor (scratch-gui fork) in Rust.
 The goal is a fully working editor whose UI is **pixel-identical** to TurboWarp, including the bundled addons,
 the costume editor (scratch-paint) and the sound editor.
 
