@@ -5,12 +5,19 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
+      - name: Build the parity project
+        run: |
+          git clone -q --depth 1 https://git.rotur.dev/Mist/scratch-parity.git "$RUNNER_TEMP/bench"
+          mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/project"
+          dir="$GITHUB_WORKSPACE/engine/corpus/parity"; mkdir -p "$dir/assets"
+          unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
       - working-directory: engine
         run: sh tools/ref/setup.sh && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - working-directory: engine
