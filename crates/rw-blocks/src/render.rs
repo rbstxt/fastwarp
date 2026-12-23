@@ -183,8 +183,7 @@ pub(crate) fn stroke_params(stroke_wu: f32, px_per_wu: f32) -> (f32, f32, f32) {
     (world_half, world_aa, coverage)
 }
 
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-fn expand_pack_world(world: Rect) -> Rect {
+pub(crate) fn expand_pack_world(world: Rect) -> Rect {
     let mx = (world.width() * 0.5).max(256.0);
     let my = (world.height() * 0.5).max(256.0);
     Rect::from_min_max(
@@ -512,6 +511,7 @@ impl Visibility {
         // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
         // Also collect scripts inside the expanded `pack_world` margin for viewport-culled text
         // atlas packing, and detect overlapping visible scripts for exact back-to-front Z-order.
+        let solid = layout.solid();
         let pack_world = expand_pack_world(world);
         let mut visible_ranges: Vec<Range<u32>> = Vec::new();
         let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
@@ -530,12 +530,13 @@ impl Visibility {
             // scrolled away never draws its off-screen half. When every block is visible the chunk
             // ranges coalesce back into one per-script range, preserving the previous draw-call count.
             let mut any = false;
-            for chunk in &script.chunks {
-                if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
+            for (index, chunk) in script.chunks.iter().enumerate() {
+                let indices = solid.chunk_indices(idx, index);
+                if indices.is_empty() || !chunk.ink.intersects(world) {
                     continue;
                 }
                 any = true;
-                push_coalesced(&mut visible_ranges, chunk.indices.clone());
+                push_coalesced(&mut visible_ranges, indices);
             }
             if any {
                 visible_scripts.push((idx, script.bounds));
@@ -556,6 +557,7 @@ fn overlap_layers(
     world: Rect,
     visible_scripts: &[(usize, Rect)],
 ) -> Vec<DrawLayer> {
+    let solid = layout.solid();
     let mut overlap_layers: Vec<DrawLayer> = Vec::new();
     if visible_scripts.len() > 1 {
         let mut current_bounds: Vec<Rect> = Vec::new();
@@ -584,11 +586,10 @@ fn overlap_layers(
                     let Some(script) = layout.scripts.get(idx) else {
                         continue;
                     };
-                    for chunk in &script.chunks {
-                        if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
-                            continue;
+                    for (index, chunk) in script.chunks.iter().enumerate() {
+                        if chunk.ink.intersects(world) {
+                            push_coalesced(&mut solid_ranges, solid.chunk_indices(idx, index));
                         }
-                        push_coalesced(&mut solid_ranges, chunk.indices.clone());
                     }
                 }
                 overlap_layers.push(DrawLayer {
@@ -620,8 +621,9 @@ pub(crate) fn draw(
         return;
     }
     let painter = painter.with_clip_rect(clip);
-    let solid = &layout.solid;
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
+    layout.cover(world);
+    let solid = &layout.solid();
     let now = painter.ctx().input(|i| i.time);
 
     // Schedule a repaint after the 120 ms atlas debounce window whenever zoom changes on wasm32.
