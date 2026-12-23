@@ -42,7 +42,6 @@ import {
     wasmMode,
 } from './wasm-startup.js';
 import {perfMark} from './perf-marks.js';
-import {markFirstFrame, markUiWasmReady} from './startup-signals.js';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
 
 const overlapStartup = profileStartup && startupParams.has('overlap')
@@ -80,7 +79,6 @@ window.__rustwarpStartupMark = name => {
             if (performance.getEntriesByName('rustwarp:first-paint-prepared').length) {
                 measure('first-paint-present', 'first-paint-prepared', 'first-egui-frame');
             }
-            markFirstFrame();
             delete window.__rustwarpStartupMark;
         });
         // Diagnostic: a zero-delay task scheduled from the end of the pass. It runs
@@ -696,9 +694,6 @@ async function main() {
     ) ? loadInitialProject() : null;
     projectReady?.catch(() => {}); // Reported where it is awaited, after the UI has started.
     await wasmReady;
-    // The UI's WebAssembly is fully downloaded; optional work (the engine preload) may use the
-    // line and the main thread from here on without slowing down the UI's own startup.
-    markUiWasmReady();
     perfMark('main-wasm-ready');
     mark('locale-install-start');
     await externalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);

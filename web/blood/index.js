@@ -72,20 +72,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         throw error;
     }));
 
-    // Fetch the engine bundle and compile rt.wasm / bwc.wasm ahead of the first green flag.
-    // Failures are forgotten so the compile tries again when the flag is pressed.
-    let preloading = null;
-    function preload() {
-        if (!enabled || preloading || !api.willRun) return;
-        const start = perfMark('blood-preload-start');
-        preloading = load()
-            .then(modules => modules.engineModules())
-            .then(() => perfSpan('blood-preload', start))
-            .catch(() => {
-                preloading = null;
-            });
-    }
-
     // ---- Which engine runs it
 
     function whyNot() {
@@ -933,7 +919,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         pull,
         pushVariable: (target, id) => session && pushVariable(target, id),
         session: () => session,
-        preload,
     };
     if (!enabled) return api;
 

@@ -15,7 +15,6 @@ import {createPreloadHandoff} from '../preload-handoff.js';
 import {parseProjectJsonBytes, parseProjectJsonText, stripBackspaceControlChars} from '../sb3-json.js';
 import {ProjectRejected, scanZipEntries} from '../project-guard.js';
 import {connectEvents} from '../events.js';
-import {markFirstFrame, markUiWasmReady, whenFirstFrame, whenUiWasmReady} from '../startup-signals.js';
 import {inspectProjectInput, tryFastLoadProject} from '../fast-sb3.js';
 import {fastViewBox} from '../../engine/web/render/svg/fast-viewbox.js';
 
@@ -155,27 +154,6 @@ describe('fastViewBox (BloodWarp costume fast path)', () => {
         for (const text of cases) {
             assert.equal(fastViewBox(text), null, text.slice(0, 80));
         }
-    });
-});
-
-describe('startup signals', () => {
-    test('run each listener once, after its own signal or immediately when it already fired', () => {
-        const order = [];
-        whenUiWasmReady(() => order.push('wasm-1'));
-        whenFirstFrame(() => order.push('frame-1'));
-        assert.deepEqual(order, []);
-        markUiWasmReady();
-        assert.deepEqual(order, ['wasm-1']);
-        whenUiWasmReady(() => order.push('wasm-2'));
-        assert.deepEqual(order, ['wasm-1', 'wasm-2']);
-        markFirstFrame();
-        assert.deepEqual(order, ['wasm-1', 'wasm-2', 'frame-1']);
-        whenFirstFrame(() => order.push('frame-2'));
-        assert.deepEqual(order, ['wasm-1', 'wasm-2', 'frame-1', 'frame-2']);
-        // A second notification does not run anything again.
-        markUiWasmReady();
-        markFirstFrame();
-        assert.deepEqual(order, ['wasm-1', 'wasm-2', 'frame-1', 'frame-2']);
     });
 });
 
