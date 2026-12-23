@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copies Bloodwarp into web/blood/engine. usage: tools/update-bloodwarp.sh <built checkout of bloodwarp>
+# Copies BloodWarp into web/blood/engine. usage: tools/update-bloodwarp.sh <built checkout of bloodwarp>
 set -eu
 from=$(cd "$1" && pwd)
 to=$(cd "$(dirname "$0")/.." && pwd)/web/blood/engine

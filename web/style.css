@@ -28,7 +28,7 @@ html, body {
     height: 100%;
 }
 
-/* What Bloodwarp draws while the project runs, over scratch-render's canvas (web/blood). */
+/* What BloodWarp draws while the project runs, over scratch-render's canvas (web/blood). */
 #blood-canvas {
     position: absolute;
     inset: 0;

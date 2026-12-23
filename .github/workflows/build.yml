@@ -109,7 +109,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-      - name: Bloodwarp runs the project
+      - name: BloodWarp runs the project
         env:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}

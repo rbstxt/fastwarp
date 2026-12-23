@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// Runs and draws the project with Bloodwarp (./engine) while scratch-vm keeps the project being
+// Runs and draws the project with BloodWarp (./engine) while scratch-vm keeps the project being
 // edited. The green flag compiles the current project; from then on a second canvas above
 // scratch-render's shows it, and what the scripts did is written back into scratch-vm whenever the
 // editor needs it: ten times a second for the sprite pane, in full before saving or editing on.
 //
-// scratch-vm itself runs the project when Bloodwarp cannot: an unsupported block, custom fonts, the
+// scratch-vm itself runs the project when BloodWarp cannot: an unsupported block, custom fonts, the
 // compiler switched off in the settings, or `?engine=vm`.
 //
 // Everything hooks in from outside (methods of `vm.runtime` and `vm.renderer`), so that the rest of
@@ -38,7 +38,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
 
     let engine = null; // a promise of the modules in ./engine, once somebody needs them
     let tools = null; // the modules themselves
-    let renderer = null; // Bloodwarp's
+    let renderer = null; // BloodWarp's
     let session = null; // the project now running, or null while scratch-vm is in charge
     let prepared = null; // {state, promise} for the next green flag
     let queue = Promise.resolve();
@@ -197,7 +197,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (prepared?.state === wanted) return prepared.promise;
         forget();
         const promise = queue.then(() => (wanted === state() && !session ? compile(wanted) : null)).catch(error => {
-            console.warn('[FastWarp] Bloodwarp could not take this project', error);
+            console.warn('[FastWarp] BloodWarp could not take this project', error);
             return wanted === state() ? refuse(String(error?.message ?? error)) : null;
         });
         queue = promise;
@@ -251,7 +251,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         api.running = true;
     }
 
-    // scratch-vm takes over again, where Bloodwarp left off.
+    // scratch-vm takes over again, where BloodWarp left off.
     function detach() {
         const old = session;
         if (!old) return;
@@ -843,7 +843,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             if (session) return 'bloodwarp';
             return whyNot() ?? (refused.revision === revision ? refused.reason : 'idle');
         },
-        /** Whether the green flag will (try to) use Bloodwarp. */
+        /** Whether the green flag will (try to) use BloodWarp. */
         get willRun() { return !whyNot() && refused.revision !== revision; },
         /** Keeps the project on the canvas it is on, for recordings. */
         hold(value) { held = value; },

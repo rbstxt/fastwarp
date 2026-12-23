@@ -2,13 +2,13 @@
 
 # FastWarp
 
-[TurboWarp](https://turbowarp.org/) に見た目が似た Scratch エディターです。作品の実行と描画に [Bloodwarp](https://github.com/rbstxt/bloodwarp) を使っています。
+[TurboWarp](https://turbowarp.org/) に見た目が似た Scratch エディターです。作品の実行と描画に [BloodWarp](https://github.com/rbstxt/bloodwarp) を使っています。
 
 <https://fastwarp.1zworks.com/>
 
 - UI は [RustWarp](https://github.com/rbstxt/rustwarp) です。メニューバー、ブロックエディター、コスチューム・音エディター、スプライト一覧、ダイアログ、アドオンを Rust で描画しています。
-- 緑の旗を押すと、Bloodwarp が作品を WebAssembly にコンパイルし、ステージ上で実行・描画します。
-- 編集中の作品の保持と保存、および Bloodwarp で動かせない作品の実行は `scratch-vm` が担います。
+- 緑の旗を押すと、BloodWarp が作品を WebAssembly にコンパイルし、ステージ上で実行・描画します。
+- 編集中の作品の保持と保存、および BloodWarp で動かせない作品の実行は `scratch-vm` が担います。
 
 ## 使い方
 
@@ -21,31 +21,31 @@
 | `/<作品ID>` | 指定した Scratch 作品のプレイヤー |
 | `/<作品ID>/editor` | 指定した Scratch 作品をエディターで開く |
 
-URL に `?engine=vm` を付けると、Bloodwarp を使わずに `scratch-vm` で実行します。どちらのエンジンが動いているかと `scratch-vm` に切り替わった理由は、ブラウザの開発者コンソールで `vm.blood.status` を実行すると確認できます。Bloodwarp 実行中は `'bloodwarp'`、待機中は `'idle'`、切り替え時はその理由の文字列が返ります。
+URL に `?engine=vm` を付けると、BloodWarp を使わずに `scratch-vm` で実行します。どちらのエンジンが動いているかと `scratch-vm` に切り替わった理由は、ブラウザの開発者コンソールで `vm.blood.status` を実行すると確認できます。BloodWarp 実行中は `'bloodwarp'`、待機中は `'idle'`、切り替え時はその理由の文字列が返ります。
 
 ## 2 つのエンジンの連携
 
 ```
 ブラウザページ (web/)
 ├─ <canvas> scratch-render のステージ: 編集中
-├─ <canvas> Bloodwarp のステージ: 実行中 (web/blood)
+├─ <canvas> BloodWarp のステージ: 実行中 (web/blood)
 ├─ <canvas> egui アプリ: ステージ部分だけ透過
 └─ scratch-vm (JS)  <->  window.rustwarpHost  <->  rw-bridge (Rust)
 ```
 
 RustWarp 本体のコードの変更を小さく抑えるため、`web/blood/index.js` が `vm`、`vm.runtime`、`vm.renderer` に外側からフックして連携しています。
 
-1. 作品の読み込み直後に Bloodwarp が作品をコンパイルします。読み込み後に編集した場合は、次に緑の旗を押したときにコンパイルします。
-2. 実行中は、入力、実行設定、モニター、質問欄、クラウド変数、スプライト一覧の値を Bloodwarp 側とやり取りします。
+1. 作品の読み込み直後に BloodWarp が作品をコンパイルします。読み込み後に編集した場合は、次に緑の旗を押したときにコンパイルします。
+2. 実行中は、入力、実行設定、モニター、質問欄、クラウド変数、スプライト一覧の値を BloodWarp 側とやり取りします。
 3. 作品を編集したあと、動いているスクリプトがすべて止まると、座標、見た目、変数、リスト、ペンレイヤーを `scratch-vm` へ書き戻し、次の緑の旗まで `scratch-render` のステージを表示します。
 
 次のいずれかに当てはまる場合は、自動で `scratch-vm` が作品を実行します。
 
-- ビデオモーションセンサーやカスタム拡張など、Bloodwarp 未対応のブロックを使っている
+- ビデオモーションセンサーやカスタム拡張など、BloodWarp 未対応のブロックを使っている
 - カスタムフォント、またはデバッガーアドオンのブロックを使っている
 - 詳細設定の「コンパイラを無効にする」が有効になっている、または URL に `?nocompile` が付いている
 - URL に `?engine=vm` が付いている
-- ステージ録画の開始中に緑の旗を押した、アセットが欠けている、WebGL コンテキストが失われたなど、Bloodwarp 側で続行できない
+- ステージ録画の開始中に緑の旗を押した、アセットが欠けている、WebGL コンテキストが失われたなど、BloodWarp 側で続行できない
 
 既知の制限:
 
@@ -62,7 +62,7 @@ npm run build
 
 ビルドには Rust 1.100 の `wasm32-unknown-unknown` ターゲットと `wasm-bindgen` 0.2.130 が必要です。リリースビルドの最適化には `wasm-opt` を使います（Cloudflare Workers の静的アセット上限である 25 MiB 以内に収めるため、CI では Binaryen 133 を使用しています）。成果物は `web/dist` に出力されます。
 
-Bloodwarp 連携の動作確認テストを実行するには、あらかじめ `tools/pixeldiff` で Playwright と Chromium を入れておき、リポジトリルートから次を実行します。
+BloodWarp 連携の動作確認テストを実行するには、あらかじめ `tools/pixeldiff` で Playwright と Chromium を入れておき、リポジトリルートから次を実行します。
 
 ```sh
 bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/tests/blood.mjs
@@ -70,9 +70,9 @@ bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/t
 
 `web/dist` を別途配信している場合は、`web/` から `node tests/blood.mjs` で単体実行できます。接続先は環境変数 `RUSTWARP_URL` で変更でき、既定は `http://127.0.0.1:5174/` です。
 
-Bloodwarp の更新と RustWarp からのマージには `tools/` のスクリプトを使います。
+BloodWarp の更新と RustWarp からのマージには `tools/` のスクリプトを使います。
 
-- `tools/update-bloodwarp.sh <checkout>` は、`sh build.sh` でビルド済みの Bloodwarp チェックアウトから `web/blood/engine` へファイルを取り込み、元コミットを `web/blood/engine/SOURCE` に記録します。
+- `tools/update-bloodwarp.sh <checkout>` は、`sh build.sh` でビルド済みの BloodWarp チェックアウトから `web/blood/engine` へファイルを取り込み、元コミットを `web/blood/engine/SOURCE` に記録します。
 - `tools/rebrand.sh` は、RustWarp からのマージ後に表示名や URL などを FastWarp 用へ戻します。`window.rustwarpHost` などの内部識別子は残します。
 
 ## 公開
@@ -86,7 +86,7 @@ npx wrangler deploy
 
 ## ライセンス
 
-FastWarp のライセンスは GPL-3.0-only です（[LICENSE](LICENSE)）。`web/blood/engine` にある Bloodwarp は MPL-2.0 で、同梱フォントのライセンスと合わせて [web/blood/engine/LICENSES](web/blood/engine/LICENSES) に収録しています。
+FastWarp のライセンスは GPL-3.0-only です（[LICENSE](LICENSE)）。`web/blood/engine` にある BloodWarp は MPL-2.0 で、同梱フォントのライセンスと合わせて [web/blood/engine/LICENSES](web/blood/engine/LICENSES) に収録しています。
 
 FastWarp は TurboWarp、Scratch Foundation、Scratch Addons の GPL-3.0 コードおよびアセットを流用・移植しており、流用元の著作権表示を保持しています。
 

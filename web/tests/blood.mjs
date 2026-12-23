@@ -1,4 +1,4 @@
-// Bloodwarp running inside the editor: the flag, monitors, input, stopping, editing and handing back.
+// BloodWarp running inside the editor: the flag, monitors, input, stopping, editing and handing back.
 // usage: node web/tests/blood.mjs   (RUSTWARP_URL: where web/dist is served)
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -87,7 +87,7 @@ try {
     const until = (what, check) => page.waitForFunction(check).catch(async error => {
         throw new Error(`${what}: ${error.message}\n${JSON.stringify(await state())}\n${errors.join('\n')}`);
     });
-    // That long, and the steps that belong to it: Bloodwarp holds steps back while the GPU is behind.
+    // That long, and the steps that belong to it: BloodWarp holds steps back while the GPU is behind.
     const wait = ms => page.evaluate(time => new Promise(resolve => {
         const {vm} = window, end = performance.now() + time;
         const session = vm.blood.session(), last = session?.frame + Math.ceil(time / 50);
@@ -106,7 +106,7 @@ try {
     const section = async (name, run) => { await run(); console.log(`ok - ${name}`); };
 
     await open();
-    await section('the green flag starts Bloodwarp', async () => {
+    await section('the green flag starts BloodWarp', async () => {
         await vm(() => {
             window.seen = [];
             for (const name of ['PROJECT_START', 'PROJECT_RUN_START', 'PROJECT_RUN_STOP', 'PROJECT_STOP_ALL']) window.vm.runtime.on(name, () => window.seen.push(name));
@@ -251,7 +251,7 @@ try {
         assert.ok(await vm(() => Boolean(window.vm.blood.session().interpolator)));
         await vm(() => window.vm.setInterpolation(false));
     });
-    await section('scratch-vm runs what Bloodwarp cannot', async () => {
+    await section('scratch-vm runs what BloodWarp cannot', async () => {
         await open({unsupported: true});
         assert.equal((await state()).shown, false);
         await vm(() => window.vm.greenFlag());
@@ -264,13 +264,13 @@ try {
         await vm(() => window.vm.greenFlag());
         await until('runs again', () => window.vm.runtime._nonMonitorThreadCount > 0);
     });
-    await section('switching the compiler off switches Bloodwarp off', async () => {
+    await section('switching the compiler off switches BloodWarp off', async () => {
         await open();
         await vm(() => { window.vm.setCompilerOptions({enabled: false}); window.vm.greenFlag(); });
         await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 5);
         assert.equal((await state()).status, 'compiler disabled');
         await vm(() => { window.vm.setCompilerOptions({enabled: true}); window.vm.greenFlag(); });
-        await until('Bloodwarp again', () => window.vm.blood.running);
+        await until('BloodWarp again', () => window.vm.blood.running);
     });
     assert.deepEqual(errors, []);
 } finally {

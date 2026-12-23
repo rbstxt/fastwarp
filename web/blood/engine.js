@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The parts of Bloodwarp the editor uses. ./files.js has to come first: it says where its files are.
+// The parts of BloodWarp the editor uses. ./files.js has to come first: it says where its files are.
 import './files.js';
 
 export {createRenderer} from './engine/render/index.js';

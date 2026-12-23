@@ -134,7 +134,7 @@ module.exports = (_env, argv = {}) => ({
                 type: 'asset/resource',
                 generator: {filename: '[name].[contenthash][ext]'},
             },
-            // Bloodwarp's own files (web/blood).
+            // BloodWarp's own files (web/blood).
             {
                 test: /blood[\\/]engine[\\/].*\.(?:wasm|pack|woff2)$/,
                 type: 'asset/resource',
