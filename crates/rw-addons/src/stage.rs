@@ -831,9 +831,11 @@ impl Addons {
         let debugger_open = self.active.enabled("debugger")
             && self.desired.enabled("debugger")
             && self.stage.debugger;
-        if self.stage.debugger_visible != Some(debugger_open) {
-            self.stage.debugger_visible = Some(debugger_open);
-            self.invoke("setDebuggerVisible", &json!({ "visible": debugger_open }));
+        // The heatmap colours the workspace with the same timers after the window is closed.
+        let timers_shown = debugger_open || self.debugger_heatmap_enabled();
+        if self.stage.debugger_visible != Some(timers_shown) {
+            self.stage.debugger_visible = Some(timers_shown);
+            self.invoke("setDebuggerVisible", &json!({ "visible": timers_shown }));
         }
         if debugger_open {
             // Port of `addons/debugger/userscript.js:119-212` — the card window, its header

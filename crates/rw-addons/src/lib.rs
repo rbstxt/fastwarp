@@ -412,7 +412,7 @@ impl Addons {
         }
         // Only schedule periodic polling for live values the host does not notify on:
         // running clones and executing-block updates. The debugger view notifies from the host
-        // while its window is open, and gamepad/mouse-pos changes call `host.notify()`.
+        // while its window is open. The gamepad window shows buttons as they are pressed.
         let active_running_poll = self.running_poll_enabled(state);
         let mouse_pos_poll = self.active.enabled("mouse-pos")
             && state.stage_rect.is_some_and(|[x, y, w, h]| {
@@ -422,7 +422,8 @@ impl Addons {
                         && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))
                 })
             });
-        if active_running_poll || mouse_pos_poll {
+        let gamepad_poll = self.stage.gamepad && self.runtime.gamepad.connected;
+        if active_running_poll || gamepad_poll || mouse_pos_poll {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         // scratch-gui addons/block-count/_manifest_entry.js:3 (`editorOnly: true`)
@@ -452,7 +453,7 @@ impl Addons {
                 self.blocks = blocks::BlockAddons::default();
                 self.variables.reset_for_project();
             }
-            rw_core::Event::RunningChanged { running: true } => {
+            rw_core::Event::RunningChanged { .. } => {
                 self.variables.request_refresh();
             }
             _ => {}

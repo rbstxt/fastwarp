@@ -1164,7 +1164,7 @@ export function installEditorRuntime(vm, host) {
         const recSig = `${mediaRecorderState.recording}:${mediaRecorderState.stopping}`;
         const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${executingBlocksVersion}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${timerCount}|${perfFps.length}|${compilerEnabled}|${connected}|${cursor}|${stored}|${gpCount}|${recSig}`;
         const debuggerVisible = debuggerActive && debuggerWindowVisible;
-        if (sig === lastPollSig && !debuggerVisible) {
+        if (sig === lastPollSig && gpCount === 0 && !debuggerVisible) {
             return null;
         }
         lastPollSig = sig;
@@ -1192,7 +1192,7 @@ export function installEditorRuntime(vm, host) {
             storeGamepad = storeMappings;
         },
         setGamepadConnected(value) { connected = value; lastPollSig = null; host?.notify?.(); },
-        setCursor(value) { cursor = value; host?.notify?.(); },
+        setCursor(value) { cursor = value; lastPollSig = null; host?.notify?.(); },
         enableBlockCount(addon) {
             let updateTimer;
             const update = () => {

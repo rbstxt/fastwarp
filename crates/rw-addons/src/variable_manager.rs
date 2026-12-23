@@ -666,8 +666,9 @@ impl VariableManager {
                     theme,
                     rtl,
                 );
-                let visible_top = viewport.min.y;
-                let visible_bottom = viewport.max.y;
+                // `viewport` is relative to the content; the rows below are placed on screen.
+                let visible_top = origin.y + viewport.min.y;
+                let visible_bottom = origin.y + viewport.max.y;
                 for (is_local, heading_y, table_y, table_height) in sections {
                     let heading_rect = Rect::from_min_size(
                         pos2(origin.x, origin.y + heading_y),
@@ -848,10 +849,9 @@ impl Addons {
             self.variables.loaded = false;
         }
         // `fullReload()` / `quickReload()` return while `preventUpdate` is set
-        // (userscript.js:282-324), so polling stops while a cell has focus. While the project is
-        // stopped nothing polls in the background either (upstream only refreshes from
-        // `runtime._step`, project/target changes and local edits); a one-shot refresh sets the
-        // next deadline to infinity.
+        // (userscript.js:282-324), so polling stops while a cell has focus. Upstream refreshes from
+        // `runtime._step`, which also runs while the project is stopped: a slider monitor or the
+        // last step of a project can still change a value then.
         let frozen = self.variables.editing.is_some();
         let needs_poll = !frozen
             && (!self.variables.loaded
@@ -864,13 +864,9 @@ impl Addons {
                 self.variables.assign_rows(parsed);
             }
             self.variables.loaded = true;
-            self.variables.refresh_at = if state.running {
-                now + 0.2
-            } else {
-                f64::INFINITY
-            };
+            self.variables.refresh_at = now + if state.running { 0.2 } else { 1.0 };
         }
-        if state.running && !frozen && self.variables.refresh_at.is_finite() {
+        if !frozen {
             let wait = (self.variables.refresh_at - now).max(0.0);
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -1697,7 +1693,7 @@ mod tests {
     }
 
     #[test]
-    fn stopped_variable_manager_polls_once_then_goes_idle() {
+    fn stopped_variable_manager_keeps_a_slow_refresh() {
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1720,20 +1716,60 @@ mod tests {
             addons.show_variable_manager(ui, &state, &theme);
         })
         .drop_without_applying_deltas();
-        assert!(
-            addons.variables.refresh_at.is_infinite(),
-            "a stopped project must not keep polling variables on a timer"
+        let next = addons.variables.refresh_at;
+        assert!(next.is_finite() && next >= 0.9, "next refresh at {next}");
+    }
+
+    /// The rows on screen have to follow the scroll position, also when the panel does not start
+    /// at the top of the window.
+    #[test]
+    fn scrolled_list_renders_the_rows_in_view() {
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+        let mut manager = VariableManager::default();
+        manager.assign_rows(
+            (0..400)
+                .map(|i| variable(&format!("v{i}"), &format!("var {i}"), true, "", json!(i)))
+                .collect(),
         );
-        ctx.run_ui(
-            egui::RawInput {
+        let panel = Rect::from_min_size(pos2(0.0, 200.0), vec2(782.0, 400.0));
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(782.0, 628.0))),
+                events,
                 ..Default::default()
-            },
-            |ui| {
-                addons.show_variable_manager(ui, &state, &theme);
-            },
-        )
-        .drop_without_applying_deltas();
-        assert!(addons.variables.refresh_at.is_infinite());
+            };
+            let before = manager.counters.rows_rendered;
+            manager.name_layouts.clear();
+            ctx.run_ui(raw, |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+                let _ = manager.show_content(&mut child, &theme, false);
+            })
+            .drop_without_applying_deltas();
+            let mut shown: Vec<usize> = manager.name_layouts.keys().copied().collect();
+            shown.sort_unstable();
+            (manager.counters.rows_rendered - before, shown)
+        };
+        let (count, shown) = frame(Vec::new());
+        assert_eq!(shown.first(), Some(&0));
+        let at_least = (panel.height() / ROW_HEIGHT) as u64 - 4;
+        assert!(count >= at_least, "{count} rows at the top");
+        let mut last = (0, Vec::new());
+        for _ in 0..60 {
+            last = frame(vec![
+                egui::Event::PointerMoved(panel.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        let (count, shown) = last;
+        assert!(shown[0] > 20, "the list did not scroll: {shown:?}");
+        assert!(count >= at_least, "{count} rows after scrolling: {shown:?}");
+        assert!(count <= (panel.height() / ROW_HEIGHT) as u64 + 3, "{count} rows");
     }
 }
