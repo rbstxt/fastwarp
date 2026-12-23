@@ -206,6 +206,7 @@ test('content-hashed root media and worker bundles are cached as immutable', () 
     for (const pattern of [
         '/*.mp3', '/*.wav', '/*.gif', '/*.svg', '/*.png',
         '/iframe-extension-worker.*.js', '/js/extension-worker/*',
+        '/render-fonts.*.js', '/list-import.*.js',
     ]) {
         const headers = rules.get(pattern);
         assert.ok(headers, `web/_headers must have a rule for ${pattern}`);

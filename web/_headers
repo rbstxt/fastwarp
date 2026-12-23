@@ -48,6 +48,10 @@
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
+/list-import.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
 /iframe-extension-worker.*.js
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
