@@ -86,12 +86,21 @@ fn catalog(out: &mut impl Write) -> std::io::Result<()> {
 
 fn locales(out: &mut impl Write) -> std::io::Result<()> {
     let english: Messages = read_json(Path::new("assets/en.json"));
-    let labels: BTreeMap<String, Messages> = read_json(Path::new("assets/translations.json"));
     writeln!(
         out,
         "static ENGLISH: Labels = &{:?};",
         english.iter().collect::<Vec<_>>()
     )?;
+    // Web builds fetch only the active locale's addon labels and messages at runtime
+    // (`static/i18n/addons/<locale>.json`, see `web/external-assets.js`), so the
+    // Wasm modules embed English only instead of all seventeen translations. Native
+    // builds keep every locale embedded.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        writeln!(out, "static LABELS: &[(&str, Labels)] = &[];")?;
+        writeln!(out, "static ADDONS: &[(&str, AddonMessages)] = &[];")?;
+        return Ok(());
+    }
+    let labels: BTreeMap<String, Messages> = read_json(Path::new("assets/translations.json"));
     writeln!(out, "static LABELS: &[(&str, Labels)] = &[")?;
     for (locale, messages) in labels {
         writeln!(

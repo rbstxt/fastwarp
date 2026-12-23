@@ -300,6 +300,35 @@ fn bar_item_a11y(kind: BarKind) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// Tell the page that the user revealed intent to open Addon Settings (hovering/focusing the
+/// Addons button, or opening a menu that lists an add-on settings item) so it may prefetch
+/// `/addons` once. Signalled at most once per UI context.
+fn signal_addons_prefetch(ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast as _;
+        let flag = egui::Id::unique("rw_addons_prefetch_signaled");
+        if ctx.data(|data| data.get_temp::<bool>(flag).unwrap_or(false)) {
+            return;
+        }
+        ctx.data_mut(|data| data.insert_temp(flag, true));
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Ok(callback) = js_sys::Reflect::get(
+            &window,
+            &wasm_bindgen::JsValue::from_str("__rustwarpAddonsPrefetchIntent"),
+        )
+        .and_then(|value| value.dyn_into::<js_sys::Function>())
+        else {
+            return;
+        };
+        let _ = callback.call0(&window);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = ctx;
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -725,6 +754,9 @@ fn show_mode(
                 rw_theme::a11y::button(ui.ctx(), a11y_id, &a11y_name, *rect);
             }
         }
+        if *kind == BarKind::Addons && (response.hovered() || response.has_focus()) {
+            signal_addons_prefetch(ui.ctx());
+        }
         if response.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1103,6 +1135,12 @@ fn show_mode(
             bar_rect.bottom(),
         );
         let layout = dropdown::layout_aligned(&ctx, pos, &entries, style, max_height, rtl);
+        if entries
+            .iter()
+            .any(|entry| matches!(entry.action, Some(Action::OpenAddonSettings(_))))
+        {
+            signal_addons_prefetch(&ctx);
+        }
 
         // サブメニューはホバーでも開く（menu.css の :hover ルール）。
         if style == MenuStyle::Settings {
@@ -1154,6 +1192,12 @@ fn show_mode(
         let sub_index = submenu_index(&entries, ms.sub);
         if let Some(index) = sub_index {
             let sub_entries = entries[index].submenu.as_deref().unwrap_or(&[]);
+            if sub_entries
+                .iter()
+                .any(|entry| matches!(entry.action, Some(Action::OpenAddonSettings(_))))
+            {
+                signal_addons_prefetch(&ctx);
+            }
             let sub_style = match entries[index].sub_id {
                 Some(SubMenuId::Language) => MenuStyle::Language,
                 _ => MenuStyle::Themed,

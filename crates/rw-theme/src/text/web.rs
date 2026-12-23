@@ -749,6 +749,21 @@ pub(super) fn paint(
             if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
                 return true;
             }
+            // Where clip culling is enabled (the addon settings page), do not rasterize or
+            // upload a texture for text outside the clip rect; the run is rasterized the
+            // first time it becomes visible.
+            if super::cull_to_clip(ctx) {
+                let bounds = Rect::from_min_max(
+                    pos2(baseline.x, baseline.y - ink.metrics.ascent),
+                    pos2(
+                        baseline.x + ink.metrics.width,
+                        baseline.y + ink.metrics.descent,
+                    ),
+                );
+                if !painter.clip_rect().intersects(bounds.expand(4.0)) {
+                    return true;
+                }
+            }
             let max_side = ctx.input(|input| input.max_texture_side.min(8192));
             let Some((image, offset)) = rasterize(ink, &key, style, max_side) else {
                 return false;
@@ -766,6 +781,9 @@ pub(super) fn paint(
         pos2((x + left) as f32 / scale, (y + top) as f32 / scale),
         vec2(w as f32 / scale, h as f32 / scale),
     );
+    if super::cull_to_clip(ctx) && !painter.clip_rect().intersects(rect) {
+        return true;
+    }
     painter.image(
         texture.handle.id(),
         rect,
