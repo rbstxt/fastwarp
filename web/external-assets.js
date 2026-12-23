@@ -171,6 +171,7 @@
     const fontPromises = new Map();
     const installedFonts = new Set();
     let activeWasm = null;
+    let installedAddonLocale = null;
     let fontsPreloadStarted = false;
 
     function prefetchLocale(lang) {
@@ -249,8 +250,13 @@
         if (!wasmModule || !bundle || typeof wasmModule.install_addon_locale !== 'function') {
             return false;
         }
+        if (installedAddonLocale === bundle.lang) {
+            return true;
+        }
         try {
-            return Boolean(wasmModule.install_addon_locale(bundle.lang, bundle.json));
+            const installed = Boolean(wasmModule.install_addon_locale(bundle.lang, bundle.json));
+            if (installed) installedAddonLocale = bundle.lang;
+            return installed;
         } catch {
             return false;
         }
@@ -273,6 +279,12 @@
         const resolved = matchBrowserLocale(lang);
         if (!resolved || resolved.slug === 'en') return false;
         if (wasm && typeof wasm.has_locale_pack === 'function' && wasm.has_locale_pack(resolved.code)) {
+            // Switching back to an already loaded locale pack still needs its addon
+            // labels/messages installed if another locale replaced them since.
+            if (installedAddonLocale !== resolved.code) {
+                const addonBundle = await prefetchAddonLocale(resolved.code);
+                if (addonBundle) installAddonLocaleIntoWasm(wasm || activeWasm, addonBundle);
+            }
             return true;
         }
 
@@ -356,6 +368,7 @@
     function onLocaleRequested(lang) {
         if (!activeWasm) {
             prefetchLocale(lang);
+            prefetchAddonLocale(lang);
             return;
         }
         ensureLocaleLoaded(lang, activeWasm);
