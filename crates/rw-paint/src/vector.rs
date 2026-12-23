@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt::Write,
     sync::{Arc, OnceLock},
 };
@@ -22,6 +22,47 @@ use crate::{ARTBOARD, fonts, geometry, text_raster};
 /// `Element` and `usvg::Tree` also drop/traverse recursively, so this cap stays until those
 /// libraries are replaced or made iterative.
 pub(crate) const MAX_SVG_DEPTH: usize = 128;
+
+#[cfg(test)]
+pub(crate) mod counters {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static RESOURCE_SCANS: Cell<usize> = const { Cell::new(0) };
+        pub static BEZIER_CLONES: Cell<usize> = const { Cell::new(0) };
+        pub static ERASE_CHECKS: Cell<usize> = const { Cell::new(0) };
+        pub static FULL_BOUNDS: Cell<usize> = const { Cell::new(0) };
+        pub static VECTOR_CLONES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn reset() {
+        RESOURCE_SCANS.with(|c| c.set(0));
+        BEZIER_CLONES.with(|c| c.set(0));
+        ERASE_CHECKS.with(|c| c.set(0));
+        FULL_BOUNDS.with(|c| c.set(0));
+        VECTOR_CLONES.with(|c| c.set(0));
+    }
+
+    pub(crate) fn resource_scans() -> usize {
+        RESOURCE_SCANS.with(|c| c.get())
+    }
+
+    pub(crate) fn bezier_clones() -> usize {
+        BEZIER_CLONES.with(|c| c.get())
+    }
+
+    pub(crate) fn erase_checks() -> usize {
+        ERASE_CHECKS.with(|c| c.get())
+    }
+
+    pub(crate) fn full_bounds() -> usize {
+        FULL_BOUNDS.with(|c| c.get())
+    }
+
+    pub(crate) fn vector_clones() -> usize {
+        VECTOR_CLONES.with(|c| c.get())
+    }
+}
 
 const KAPPA: f64 = 0.5522847498307936;
 
@@ -75,31 +116,155 @@ impl Paint {
     }
 }
 
-/// Zero-recursion SVG nesting depth validator using an explicit heap stack.
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Skip one tag starting at the first byte after `<`. Returns the byte index after its `>` and
+/// whether the tag is self-closing. Quotes are honoured so `>` inside an attribute value does not
+/// end the tag. Malformed input returns `None` and is left for roxmltree to report.
+fn skip_start_tag(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    let mut quote = None;
+    let mut last = 0u8;
+    let mut i = start;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some((i + 1, last == b'/')),
+                _ => {}
+            }
+        }
+        if !byte.is_ascii_whitespace() {
+            last = byte;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Skip a `<!...>` declaration (such as DOCTYPE with an internal subset). Returns `None` when the
+/// declaration is unterminated.
+fn skip_declaration(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut quote = None;
+    let mut subset_depth = 0usize;
+    let mut i = start;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
+            }
+        } else if bytes[i..].starts_with(b"<!--") {
+            let end = find_bytes(&bytes[i + 4..], b"-->")?;
+            i += 4 + end + 3;
+            continue;
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'[' => subset_depth += 1,
+                b']' => subset_depth = subset_depth.saturating_sub(1),
+                b'>' if subset_depth == 0 => return Some(i + 1),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Count element nesting without recursion. roxmltree 0.20 parses nested elements recursively
+/// (`tokenizer.rs:519 parse_element` -> `:597 parse_content` -> `:618 parse_element`), so checking
+/// after parsing would already have overflowed the stack on deeply nested input. Comments, CDATA,
+/// processing instructions and declarations are skipped so tags inside them are not counted.
+fn check_svg_depth(svg: &str, max_depth: usize) -> Result<(), String> {
+    let bytes = svg.as_bytes();
+    let mut open = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let Some(&next) = bytes.get(i + 1) else {
+            break;
+        };
+        match next {
+            b'!' => {
+                if bytes[i..].starts_with(b"<!--") {
+                    let Some(end) = find_bytes(&bytes[i + 4..], b"-->") else {
+                        break;
+                    };
+                    i += 4 + end + 3;
+                } else if bytes[i..].starts_with(b"<![CDATA[") {
+                    let Some(end) = find_bytes(&bytes[i + 9..], b"]]>") else {
+                        break;
+                    };
+                    i += 9 + end + 3;
+                } else {
+                    let Some(after) = skip_declaration(bytes, i + 2) else {
+                        break;
+                    };
+                    i = after;
+                }
+            }
+            b'?' => {
+                let Some(end) = find_bytes(&bytes[i + 2..], b"?>") else {
+                    break;
+                };
+                i += 2 + end + 2;
+            }
+            b'/' => {
+                let Some(end) = bytes[i + 2..].iter().position(|&byte| byte == b'>') else {
+                    break;
+                };
+                i += 2 + end + 1;
+                open = open.saturating_sub(1);
+            }
+            _ => {
+                let Some((after, self_closing)) = skip_start_tag(bytes, i + 1) else {
+                    break;
+                };
+                if open > max_depth {
+                    return Err(format!("SVG nesting depth exceeds limit ({max_depth})"));
+                }
+                if !self_closing {
+                    open += 1;
+                }
+                i = after;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate SVG nesting depth before handing the document to roxmltree, whose parser recurses on
+/// nested elements. The scan itself uses an explicit counter, so overly deep input is rejected
+/// without touching the stack.
 fn parse_svg_with_depth_limit(
     svg: &str,
     max_depth: usize,
 ) -> Result<roxmltree::Document<'_>, String> {
-    let xml = roxmltree::Document::parse_with_options(
-        svg.trim_start_matches('\u{feff}'),
+    let svg = svg.trim_start_matches('\u{feff}');
+    check_svg_depth(svg, max_depth)?;
+    roxmltree::Document::parse_with_options(
+        svg,
         roxmltree::ParsingOptions {
             allow_dtd: true,
             ..Default::default()
         },
     )
-    .map_err(|error| error.to_string())?;
-    let mut stack = vec![(xml.root_element(), 0usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > max_depth {
-            return Err(format!("SVG nesting depth exceeds limit ({max_depth})"));
-        }
-        for child in node.children() {
-            if child.is_element() {
-                stack.push((child, depth + 1));
-            }
-        }
-    }
-    Ok(xml)
+    .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -728,6 +893,8 @@ impl Element {
     }
 
     pub(crate) fn bezier(&self) -> Option<BezPath> {
+        #[cfg(test)]
+        counters::BEZIER_CLONES.with(|c| c.set(c.get() + 1));
         self.bezier_cached().map(|(path, _)| path.clone())
     }
 
@@ -940,7 +1107,7 @@ impl Element {
             return FillOutcome::Miss;
         }
 
-        let Some((_, local_bbox)) = self.bezier_cached() else {
+        let Some((path, local_bbox)) = self.bezier_cached() else {
             return FillOutcome::Miss;
         };
         if !local_bbox
@@ -949,11 +1116,8 @@ impl Element {
         {
             return FillOutcome::Miss;
         }
-        let Some(path) = self.bezier() else {
-            return FillOutcome::Miss;
-        };
         let has_stroke = eff_stroke.as_deref().is_some_and(|v| v != "none") && eff_width > 0.0;
-        if has_stroke && geometry::stroke(&path, eff_width + 2.0 * local_tol).contains(local_pt) {
+        if has_stroke && geometry::stroke(path, eff_width + 2.0 * local_tol).contains(local_pt) {
             self.set_paint_attr("stroke", color, opacity);
             return FillOutcome::Hit;
         }
@@ -965,17 +1129,17 @@ impl Element {
         // scratch-paint helper/tools/fill-tool.js:51-53,84: an open path is still fillable when it has
         // more than two segments and its last point is within 8 project units of the first.
         let allow_fill = closed
-            || almost_closed(&path, self.affine().determinant().abs().sqrt().max(1e-6))
+            || almost_closed(path, self.affine().determinant().abs().sqrt().max(1e-6))
             || eff_fill.as_deref() != Some("none");
 
-        if allow_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
+        if allow_fill && geometry::contains_with_rule(path, local_pt, even_odd) {
             self.set_paint_attr("fill", color, opacity);
             return FillOutcome::Hit;
         }
 
         // Compound path hole fill (e.g. clicking the hollow interior of an evenodd donut)!
         if closed {
-            let subpaths = geometry::split_subpaths(&path);
+            let subpaths = geometry::split_subpaths(path);
             if subpaths.len() > 1 {
                 // Find smallest-area subpath containing `local_pt` (the interior hole).
                 let mut best_hole: Option<(usize, f64)> = None;
@@ -1083,6 +1247,8 @@ impl Element {
     }
 
     fn erase(&self, eraser: &BezPath, inherited: InheritedStyle<'_>) -> Option<(Vec<Self>, bool)> {
+        #[cfg(test)]
+        counters::ERASE_CHECKS.with(|c| c.set(c.get() + 1));
         let transform = self.affine();
         if transform.determinant().abs() < f64::EPSILON {
             return Some((vec![self.clone()], false));
@@ -1342,6 +1508,8 @@ impl Element {
     }
 
     fn collect_url_refs(&self, out: &mut HashSet<String>) {
+        #[cfg(test)]
+        counters::RESOURCE_SCANS.with(|c| c.set(c.get() + 1));
         for (_, value) in &self.attrs {
             extract_url_refs(value, out);
         }
@@ -1357,6 +1525,28 @@ enum FillOutcome {
     Miss,
     Hit,
     InsertHole(Element),
+}
+
+pub(crate) struct FillPreview {
+    item: usize,
+    original_item: Item,
+    original_resources_len: usize,
+    original_next_gradient: u64,
+    hole: Option<usize>,
+}
+
+impl FillPreview {
+    pub(crate) fn item(&self) -> usize {
+        self.item
+    }
+
+    pub(crate) fn original_item(&self) -> (usize, &Item) {
+        (self.item, &self.original_item)
+    }
+
+    pub(crate) fn hole(&self) -> Option<usize> {
+        self.hole
+    }
 }
 
 /// True when an open path still counts as fillable: more than two segments and endpoints within
@@ -1733,7 +1923,7 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Vector {
     pub items: Vec<Item>,
     pub board: Rect,
@@ -1742,10 +1932,309 @@ pub(crate) struct Vector {
     next_gradient: u64,
 }
 
+impl Clone for Vector {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        counters::VECTOR_CLONES.with(|c| c.set(c.get() + 1));
+        Self {
+            items: self.items.clone(),
+            board: self.board,
+            resources: self.resources.clone(),
+            root_attrs: self.root_attrs.clone(),
+            next_gradient: self.next_gradient,
+        }
+    }
+}
+
 impl Default for Vector {
     fn default() -> Self {
         Self::new(ARTBOARD)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BooleanBlocker {
+    NeedSelection,
+    NonPath,
+}
+
+#[derive(Clone, Debug)]
+struct BooleanStyleState {
+    fill: String,
+    fill_opacity: f64,
+    fill_rule: String,
+    stroke: String,
+    stroke_opacity: f64,
+    stroke_width: String,
+    stroke_linecap: String,
+    stroke_linejoin: String,
+    stroke_miterlimit: String,
+    stroke_dasharray: String,
+    stroke_dashoffset: String,
+    color: String,
+    opacity: f64,
+}
+
+impl Default for BooleanStyleState {
+    fn default() -> Self {
+        Self {
+            fill: "#000000".into(),
+            fill_opacity: 1.0,
+            fill_rule: "nonzero".into(),
+            stroke: "none".into(),
+            stroke_opacity: 1.0,
+            stroke_width: "1".into(),
+            stroke_linecap: "butt".into(),
+            stroke_linejoin: "miter".into(),
+            stroke_miterlimit: "4".into(),
+            stroke_dasharray: "none".into(),
+            stroke_dashoffset: "0".into(),
+            color: "#000000".into(),
+            opacity: 1.0,
+        }
+    }
+}
+
+fn parse_opacity_value(raw: &str) -> Option<f64> {
+    parse_css_length(raw.trim(), 1.0).map(|value| value.clamp(0.0, 1.0))
+}
+
+impl BooleanStyleState {
+    fn apply<'a>(&mut self, get: impl Fn(&str) -> Option<&'a str>) {
+        let read = |name: &str| {
+            get(name)
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("inherit"))
+        };
+        if let Some(value) = read("fill") {
+            self.fill = value.to_owned();
+        }
+        if let Some(value) = read("fill-opacity").and_then(parse_opacity_value) {
+            self.fill_opacity = value;
+        }
+        if let Some(value) = read("fill-rule") {
+            self.fill_rule = value.to_owned();
+        }
+        if let Some(value) = read("stroke") {
+            self.stroke = value.to_owned();
+        }
+        if let Some(value) = read("stroke-opacity").and_then(parse_opacity_value) {
+            self.stroke_opacity = value;
+        }
+        if let Some(value) = read("stroke-width") {
+            self.stroke_width = value.to_owned();
+        }
+        if let Some(value) = read("stroke-linecap") {
+            self.stroke_linecap = value.to_owned();
+        }
+        if let Some(value) = read("stroke-linejoin") {
+            self.stroke_linejoin = value.to_owned();
+        }
+        if let Some(value) = read("stroke-miterlimit") {
+            self.stroke_miterlimit = value.to_owned();
+        }
+        if let Some(value) = read("stroke-dasharray") {
+            self.stroke_dasharray = value.to_owned();
+        }
+        if let Some(value) = read("stroke-dashoffset") {
+            self.stroke_dashoffset = value.to_owned();
+        }
+        if let Some(value) = read("color") {
+            self.color = value.to_owned();
+        }
+        if let Some(value) = read("opacity").and_then(parse_opacity_value) {
+            self.opacity = (self.opacity * value).clamp(0.0, 1.0);
+        }
+    }
+
+    fn resolve_paint(&self, value: &str) -> String {
+        if value.eq_ignore_ascii_case("currentColor") {
+            self.color.clone()
+        } else {
+            value.to_owned()
+        }
+    }
+
+    fn resolved_fill(&self) -> String {
+        self.resolve_paint(&self.fill)
+    }
+
+    fn resolved_stroke(&self) -> String {
+        self.resolve_paint(&self.stroke)
+    }
+}
+
+fn root_attr_property<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let mut value = attrs
+        .iter()
+        .rev()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str());
+    if let Some((_, style)) = attrs.iter().rev().find(|(key, _)| key == "style") {
+        for declaration in style.split(';') {
+            if let Some((key, item)) = declaration.split_once(':')
+                && key.trim() == name
+            {
+                value = Some(item.trim());
+            }
+        }
+    }
+    value
+}
+
+fn is_boolean_container(tag: &str) -> bool {
+    matches!(tag, "g" | "a" | "svg" | "switch")
+}
+
+fn is_boolean_shape_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+    )
+}
+
+fn boolean_convertible(node: &Element) -> bool {
+    if is_boolean_container(&node.tag) {
+        let mut saw_element = false;
+        for child in &node.children {
+            if let Content::Element(child) = child
+                && !resource(&child.tag)
+            {
+                saw_element = true;
+                if !boolean_convertible(child) {
+                    return false;
+                }
+            }
+        }
+        saw_element
+    } else {
+        is_boolean_shape_tag(&node.tag) && node.bezier_cached().is_some()
+    }
+}
+
+fn parse_svg_affine(raw: &str) -> Affine {
+    raw.trim()
+        .parse::<svgtypes::Transform>()
+        .ok()
+        .map_or(Affine::IDENTITY, |m| {
+            Affine::new([m.a, m.b, m.c, m.d, m.e, m.f])
+        })
+}
+
+fn paint_url_id(value: &str) -> Option<&str> {
+    let start = value.find("url(")? + 4;
+    let rest = &value[start..];
+    let end = rest.find(')')?;
+    let inner = rest[..end].trim().trim_matches(|c| c == '"' || c == '\'');
+    inner.strip_prefix('#')
+}
+
+fn replace_paint_url(value: &str, old: &str, new: &str) -> String {
+    let old_ref = format!("#{old}");
+    let new_ref = format!("#{new}");
+    value.replacen(old_ref.as_str(), new_ref.as_str(), 1)
+}
+
+#[derive(Clone, Debug)]
+struct BooleanShape {
+    world_path: BezPath,
+    even_odd: bool,
+    style: BooleanStyleState,
+    world: Affine,
+    local_bbox: Rect,
+}
+
+fn collect_boolean_node(
+    node: &Element,
+    parent_world: Affine,
+    parent_style: &BooleanStyleState,
+    out: &mut Vec<BooleanShape>,
+) -> Result<(), BooleanBlocker> {
+    let world = parent_world * node.affine();
+    let mut style = parent_style.clone();
+    style.apply(|name| node.property(name));
+    if is_boolean_container(&node.tag) {
+        for child in &node.children {
+            if let Content::Element(child) = child
+                && !resource(&child.tag)
+            {
+                collect_boolean_node(child, world, &style, out)?;
+            }
+        }
+        return Ok(());
+    }
+    if is_boolean_shape_tag(&node.tag)
+        && let Some((path, local_bbox)) = node.bezier_cached()
+    {
+        let mut world_path = path.clone();
+        world_path.apply_affine(world);
+        let even_odd = style.fill_rule.eq_ignore_ascii_case("evenodd");
+        out.push(BooleanShape {
+            world_path,
+            even_odd,
+            style,
+            world,
+            local_bbox,
+        });
+        return Ok(());
+    }
+    Err(BooleanBlocker::NonPath)
+}
+
+fn element_by_id<'a>(node: &'a Element, id: &str) -> Option<&'a Element> {
+    if node.get("id") == Some(id) {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| match child {
+        Content::Element(child) => element_by_id(child, id),
+        Content::Text(_) => None,
+    })
+}
+
+fn resource_by_id<'a>(resources: &'a [Element], id: &str) -> Option<&'a Element> {
+    resources
+        .iter()
+        .find_map(|resource| element_by_id(resource, id))
+}
+
+fn gradient_attr_map(start: &Element, resources: &[Element]) -> HashMap<String, String> {
+    let mut chain: Vec<&Element> = Vec::new();
+    let mut current = Some(start);
+    while let Some(element) = current {
+        if chain.iter().any(|seen| std::ptr::eq(*seen, element)) {
+            break;
+        }
+        chain.push(element);
+        current = element
+            .get("href")
+            .or_else(|| element.get("xlink:href"))
+            .and_then(|value| value.trim().strip_prefix('#'))
+            .and_then(|id| resource_by_id(resources, id));
+    }
+    let mut attrs = HashMap::new();
+    for element in chain {
+        for name in [
+            "gradientUnits",
+            "gradientTransform",
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "cx",
+            "cy",
+            "r",
+            "fx",
+            "fy",
+            "spreadMethod",
+        ] {
+            if !attrs.contains_key(name)
+                && let Some(value) = element.property(name)
+            {
+                attrs.insert(name.to_owned(), value.to_owned());
+            }
+        }
+    }
+    attrs
 }
 
 impl Vector {
@@ -2121,7 +2610,9 @@ impl Vector {
     }
 
     pub fn export(&self, tree: Option<&usvg::Tree>) -> (String, Point) {
-        let used = self.used_resource_ids();
+        let used = self
+            .has_prunable_gradient()
+            .then(|| self.used_resource_ids());
         let visual = tree.map(|tree| collect_visual_bounds(tree, self.items.len()));
         let bounds = union_bounds(self.items.iter().enumerate().filter_map(|(index, item)| {
             let drawn = visual
@@ -2163,7 +2654,7 @@ impl Vector {
                 false,
                 None,
                 None,
-                Some(&used),
+                used.as_ref(),
             ),
             (svg_scale * self.board.center() - origin).to_point(),
         )
@@ -2199,8 +2690,20 @@ impl Vector {
         used
     }
 
+    fn has_prunable_gradient(&self) -> bool {
+        self.resources.iter().any(|res| {
+            matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
+                && res
+                    .get("id")
+                    .is_some_and(|id| id.starts_with("rw_Paint_Gradient_"))
+        })
+    }
+
     /// Prune any `<linearGradient>` / `<radialGradient>` in `self.resources` not referenced by any item.
     pub fn prune_unused_resources(&mut self) {
+        if !self.has_prunable_gradient() {
+            return;
+        }
         let used = self.used_resource_ids();
         self.resources.retain(|res| {
             if matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
@@ -2283,9 +2786,32 @@ impl Vector {
         tolerance: f64,
         item_visual_bounds: Option<&[Option<Rect>]>,
     ) -> Option<usize> {
-        for (index, item) in self.items.iter().enumerate().rev() {
+        self.fill_hit_at_pristine(point, tolerance, item_visual_bounds, None, None)
+    }
+
+    /// Hit-test the document as if a hover preview at `override_item` and an inserted hole at
+    /// `hole_pos` were not applied, without cloning the whole document. Logical indices match the
+    /// pristine document; `item_visual_bounds` is indexed by physical item index.
+    pub(crate) fn fill_hit_at_pristine(
+        &self,
+        point: Point,
+        tolerance: f64,
+        item_visual_bounds: Option<&[Option<Rect>]>,
+        override_item: Option<(usize, &Item)>,
+        hole_pos: Option<usize>,
+    ) -> Option<usize> {
+        let logical_len = self.items.len().saturating_sub(usize::from(hole_pos.is_some()));
+        for logical in (0..logical_len).rev() {
+            let physical = match hole_pos {
+                Some(hole) if logical >= hole => logical + 1,
+                _ => logical,
+            };
+            let item = match override_item {
+                Some((index, original)) if index == logical => original,
+                _ => &self.items[physical],
+            };
             if let Some(bounds) = item_visual_bounds
-                .and_then(|slice| slice.get(index).copied().flatten())
+                .and_then(|slice| slice.get(physical).copied().flatten())
                 && !bounds.inflate(tolerance, tolerance).contains(point)
             {
                 continue;
@@ -2301,10 +2827,91 @@ impl Vector {
                 .fill_hit_at(local_pt, local_tol, InheritedStyle::default())
                 || item.node.tag == "text"
             {
-                return Some(index);
+                return Some(logical);
             }
         }
         None
+    }
+
+    /// Preview a Fill-tool recolour of one item in place. The caller stores the returned snapshot
+    /// and restores it with [`Self::restore_fill_preview`], so hover previews only clone the single
+    /// hovered item instead of the whole document.
+    pub(crate) fn start_fill_preview(&self, item: usize) -> Option<FillPreview> {
+        Some(FillPreview {
+            item,
+            original_item: self.items.get(item)?.clone(),
+            original_resources_len: self.resources.len(),
+            original_next_gradient: self.next_gradient,
+            hole: None,
+        })
+    }
+
+    pub(crate) fn apply_fill_preview(
+        &mut self,
+        preview: &mut FillPreview,
+        point: Point,
+        paint: Paint,
+        tolerance: f64,
+    ) -> bool {
+        let (color, opacity) = self.paint_parts(paint);
+        let Some(item) = self.items.get_mut(preview.item) else {
+            self.resources.truncate(preview.original_resources_len);
+            self.next_gradient = preview.original_next_gradient;
+            return false;
+        };
+        let transform = item.transform;
+        let mut matched = false;
+        let mut hole_node = None;
+        if transform.determinant().abs() > 1e-9 {
+            match item.node.fill_at(
+                transform.inverse() * point,
+                tolerance / transform.determinant().abs().sqrt(),
+                &color,
+                opacity.as_deref(),
+                InheritedStyle::default(),
+            ) {
+                FillOutcome::Hit => matched = true,
+                FillOutcome::InsertHole(node) => {
+                    matched = true;
+                    hole_node = Some(node);
+                }
+                FillOutcome::Miss => {}
+            }
+        }
+        if !matched && item.node.tag == "text" {
+            item.node.set_paint_attr("fill", &color, opacity.as_deref());
+            matched = true;
+        }
+        if !matched {
+            self.resources.truncate(preview.original_resources_len);
+            self.next_gradient = preview.original_next_gradient;
+            return false;
+        }
+        if let Some(node) = hole_node {
+            let pos = preview.item + 1;
+            self.items.insert(
+                pos,
+                Item {
+                    node,
+                    transform,
+                },
+            );
+            preview.hole = Some(pos);
+        }
+        true
+    }
+
+    pub(crate) fn restore_fill_preview(&mut self, preview: FillPreview) {
+        if let Some(hole) = preview.hole
+            && hole < self.items.len()
+        {
+            self.items.remove(hole);
+        }
+        if let Some(slot) = self.items.get_mut(preview.item) {
+            *slot = preview.original_item;
+        }
+        self.resources.truncate(preview.original_resources_len);
+        self.next_gradient = preview.original_next_gradient;
     }
 
     /// Fill at `point` and return the index of the item whose pixels changed (the item containing
@@ -2505,6 +3112,271 @@ impl Vector {
         selected
     }
 
+    fn is_single_boolean_container(&self, index: usize) -> bool {
+        let Some(item) = self.items.get(index) else {
+            return false;
+        };
+        if item.node.tag == "g" {
+            return true;
+        }
+        let (node, _) = item.single_shape();
+        node.tag == "path"
+            && node
+                .bezier_cached()
+                .is_some_and(|(path, _)| geometry::split_subpaths(path).len() > 1)
+    }
+
+    pub(crate) fn boolean_blocker(&self, selection: &[usize]) -> Option<BooleanBlocker> {
+        let mut indices: Vec<usize> = selection
+            .iter()
+            .copied()
+            .filter(|&index| index < self.items.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        if indices.is_empty() {
+            return Some(BooleanBlocker::NeedSelection);
+        }
+        for &index in &indices {
+            if !boolean_convertible(&self.items[index].node) {
+                return Some(BooleanBlocker::NonPath);
+            }
+        }
+        if indices.len() == 1 && !self.is_single_boolean_container(indices[0]) {
+            return Some(BooleanBlocker::NeedSelection);
+        }
+        None
+    }
+
+    fn collect_boolean_shapes(
+        &self,
+        indices: &[usize],
+    ) -> Result<Vec<BooleanShape>, BooleanBlocker> {
+        let mut root_style = BooleanStyleState::default();
+        root_style.apply(|name| root_attr_property(&self.root_attrs, name));
+        let mut shapes = Vec::new();
+        for &index in indices {
+            let item = self.items.get(index).ok_or(BooleanBlocker::NeedSelection)?;
+            collect_boolean_node(&item.node, item.transform, &root_style, &mut shapes)?;
+        }
+        if shapes.is_empty() {
+            return Err(BooleanBlocker::NonPath);
+        }
+        Ok(shapes)
+    }
+
+    fn freeze_boolean_gradient(
+        &mut self,
+        paint: &str,
+        source_world: Affine,
+        source_bbox: Rect,
+        frozen: &mut HashMap<String, String>,
+    ) -> String {
+        let Some(old_id) = paint_url_id(paint).map(str::to_owned) else {
+            return paint.to_owned();
+        };
+        if let Some(new_id) = frozen.get(&old_id) {
+            return replace_paint_url(paint, &old_id, new_id);
+        }
+        let Some(original) = resource_by_id(&self.resources, &old_id).cloned() else {
+            return paint.to_owned();
+        };
+        let tag = original.tag.clone();
+        if !matches!(tag.as_str(), "linearGradient" | "radialGradient") {
+            return paint.to_owned();
+        }
+        let attrs = gradient_attr_map(&original, &self.resources);
+        let attr = |name: &str| attrs.get(name).map(String::as_str);
+        let units = attr("gradientUnits").unwrap_or("objectBoundingBox");
+        let original_transform = attr("gradientTransform").map_or(Affine::IDENTITY, parse_svg_affine);
+        let new_id = loop {
+            let candidate = format!("rw_Paint_Gradient_{}", self.next_gradient);
+            self.next_gradient += 1;
+            if !self.resources.iter().any(|resource| resource.has_id(&candidate)) {
+                break candidate;
+            }
+        };
+        let mut node = original;
+        node.set("id", &new_id);
+        node.set("gradientUnits", "userSpaceOnUse");
+        let world_transform = if units.eq_ignore_ascii_case("userSpaceOnUse") {
+            source_world * original_transform
+        } else {
+            let coord = |name: &str, default: f64| {
+                attr(name)
+                    .and_then(|raw| parse_css_length(raw, 1.0))
+                    .unwrap_or(default)
+            };
+            if tag == "linearGradient" {
+                node.set("x1", format_num(coord("x1", 0.0)));
+                node.set("y1", format_num(coord("y1", 0.0)));
+                node.set("x2", format_num(coord("x2", 1.0)));
+                node.set("y2", format_num(coord("y2", 0.0)));
+            } else {
+                let cx = coord("cx", 0.5);
+                let cy = coord("cy", 0.5);
+                let r = coord("r", 0.5);
+                let fx = attr("fx")
+                    .and_then(|raw| parse_css_length(raw, 1.0))
+                    .unwrap_or(cx);
+                let fy = attr("fy")
+                    .and_then(|raw| parse_css_length(raw, 1.0))
+                    .unwrap_or(cy);
+                node.set("cx", format_num(cx));
+                node.set("cy", format_num(cy));
+                node.set("r", format_num(r));
+                node.set("fx", format_num(fx));
+                node.set("fy", format_num(fy));
+            }
+            let bbox_transform = Affine::translate((source_bbox.x0, source_bbox.y0))
+                * Affine::scale_non_uniform(
+                    source_bbox.width().max(1e-9),
+                    source_bbox.height().max(1e-9),
+                );
+            source_world * bbox_transform * original_transform
+        };
+        node.set("gradientTransform", matrix(world_transform));
+        self.resources.push(node);
+        frozen.insert(old_id.clone(), new_id.clone());
+        replace_paint_url(paint, &old_id, &new_id)
+    }
+
+    fn boolean_result_node(
+        &mut self,
+        path: &BezPath,
+        source: &BooleanShape,
+        frozen: &mut HashMap<String, String>,
+    ) -> Element {
+        let style = source.style.clone();
+        let fill = style.resolved_fill();
+        let fill = self.freeze_boolean_gradient(
+            &fill,
+            source.world,
+            source.local_bbox,
+            frozen,
+        );
+        let stroke = style.resolved_stroke();
+        let stroke = self.freeze_boolean_gradient(
+            &stroke,
+            source.world,
+            source.local_bbox,
+            frozen,
+        );
+        let scale = source.world.determinant().abs().sqrt().max(1e-6);
+        let mut node = Element::new("path");
+        node.set("d", path.to_svg());
+        let fill_opacity = ((style.fill_opacity - 1.0).abs() > 1e-6)
+            .then(|| format_num(style.fill_opacity.clamp(0.0, 1.0)));
+        node.set_paint_attr("fill", &fill, fill_opacity.as_deref());
+        node.set("fill-rule", "nonzero");
+        let stroke_opacity = ((style.stroke_opacity - 1.0).abs() > 1e-6)
+            .then(|| format_num(style.stroke_opacity.clamp(0.0, 1.0)));
+        node.set_paint_attr("stroke", &stroke, stroke_opacity.as_deref());
+        let stroke_width = parse_css_length(&style.stroke_width, self.board.width())
+            .unwrap_or(1.0)
+            * scale;
+        node.set("stroke-width", format_num(stroke_width.max(0.0)));
+        if !style.stroke_linecap.eq_ignore_ascii_case("butt") {
+            node.set("stroke-linecap", &style.stroke_linecap);
+        }
+        if !style.stroke_linejoin.eq_ignore_ascii_case("miter") {
+            node.set("stroke-linejoin", &style.stroke_linejoin);
+        }
+        if let Some(limit) = style.stroke_miterlimit.trim().parse::<f64>().ok()
+            && (limit - 4.0).abs() > 1e-6
+        {
+            node.set("stroke-miterlimit", format_num(limit));
+        }
+        if !style.stroke_dasharray.eq_ignore_ascii_case("none") {
+            let scaled: Vec<String> = style
+                .stroke_dasharray
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .filter_map(|part| {
+                    parse_css_length(part, self.board.width())
+                        .map(|value| format_num(value * scale))
+                })
+                .collect();
+            if !scaled.is_empty() {
+                node.set("stroke-dasharray", scaled.join(" "));
+            } else {
+                node.set("stroke-dasharray", &style.stroke_dasharray);
+            }
+        }
+        if let Some(offset) =
+            parse_css_length(&style.stroke_dashoffset, self.board.width())
+            && offset.abs() * scale > 1e-9
+        {
+            node.set("stroke-dashoffset", format_num(offset * scale));
+        }
+        if (style.opacity - 1.0).abs() > 1e-6 {
+            node.set("opacity", format_num(style.opacity.clamp(0.0, 1.0)));
+        }
+        node
+    }
+
+    /// Apply a pathfinder boolean operation to the selected top-level shapes and return the
+    /// resulting selection. Nothing is mutated when the selection cannot be converted or the
+    /// geometry engine fails.
+    pub fn boolean(
+        &mut self,
+        selection: &[usize],
+        op: geometry::BooleanOp,
+    ) -> Result<Vec<usize>, BooleanBlocker> {
+        if let Some(blocker) = self.boolean_blocker(selection) {
+            return Err(blocker);
+        }
+        let mut indices: Vec<usize> = selection
+            .iter()
+            .copied()
+            .filter(|&index| index < self.items.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let shapes = self.collect_boolean_shapes(&indices)?;
+        let inputs: Vec<(BezPath, bool)> = shapes
+            .iter()
+            .map(|shape| (shape.world_path.clone(), shape.even_odd))
+            .collect();
+        let Some(mut result) = geometry::boolean_operation(&inputs, op) else {
+            return Err(BooleanBlocker::NonPath);
+        };
+        if result.area().abs() < 1e-8 {
+            result = BezPath::new();
+        }
+        let source_index = if op == geometry::BooleanOp::Subtract {
+            indices[0]
+        } else {
+            *indices.last().unwrap_or(&indices[0])
+        };
+        let insertion = (0..source_index)
+            .filter(|index| indices.binary_search(index).is_err())
+            .count();
+        let result_item = if result.elements().is_empty() {
+            None
+        } else {
+            let source = if op == geometry::BooleanOp::Subtract {
+                &shapes[0]
+            } else {
+                shapes.last().unwrap()
+            };
+            let mut frozen = HashMap::new();
+            let node = self.boolean_result_node(&result, source, &mut frozen);
+            Some(Item::new(node))
+        };
+        for &index in indices.iter().rev() {
+            self.items.remove(index);
+        }
+        let mut new_selection = Vec::new();
+        if let Some(item) = result_item {
+            let at = insertion.min(self.items.len());
+            self.items.insert(at, item);
+            new_selection.push(at);
+        }
+        self.prune_unused_resources();
+        Ok(new_selection)
+    }
+
     pub fn delete(&mut self, selection: &[usize]) {
         let mut indices: Vec<usize> = selection
             .iter()
@@ -2520,18 +3392,37 @@ impl Vector {
     }
 
     pub fn erase(&mut self, eraser: &BezPath, selection: &[usize]) -> Option<Vec<usize>> {
-        let run = |items: &[Item], only: Option<&[usize]>| -> (Vec<Item>, Vec<usize>, bool) {
+        self.erase_with_bounds(eraser, selection, None)
+    }
+
+    /// [`Self::erase`] with the cached world-space visual bounds used as a broadphase, so an
+    /// eraser stroke only checks items whose box can overlap it and leaves every other item
+    /// untouched (moved instead of deep-cloned).
+    pub(crate) fn erase_with_bounds(
+        &mut self,
+        eraser: &BezPath,
+        selection: &[usize],
+        item_visual_bounds: Option<&[Option<Rect>]>,
+    ) -> Option<Vec<usize>> {
+        let eraser_bounds = eraser.bounding_box();
+        let run = |items: Vec<Item>, only: Option<&[usize]>| -> (Vec<Item>, Vec<usize>, bool) {
             let mut next = Vec::with_capacity(items.len());
             let mut next_selection = Vec::new();
             let mut changed = false;
-            for (index, item) in items.iter().enumerate() {
+            for (index, item) in items.into_iter().enumerate() {
                 let targeted = only.is_none_or(|indices| indices.contains(&index));
                 let transform = item.transform;
-                if !targeted || transform.determinant().abs() < f64::EPSILON {
-                    if only.is_some_and(|indices| indices.contains(&index)) {
+                let outside = item_visual_bounds
+                    .and_then(|slice| slice.get(index).copied().flatten())
+                    .is_some_and(|bounds| {
+                        bounds.intersect(eraser_bounds).area() <= 0.0
+                    });
+                let selected = only.is_some_and(|indices| indices.contains(&index));
+                if !targeted || outside || transform.determinant().abs() < f64::EPSILON {
+                    if selected {
                         next_selection.push(next.len());
                     }
-                    next.push(item.clone());
+                    next.push(item);
                     continue;
                 }
                 if let Some((pieces, item_changed)) =
@@ -2552,18 +3443,17 @@ impl Vector {
             (next, next_selection, changed)
         };
         if !selection.is_empty() {
-            let (next, next_selection, changed) = run(&self.items, Some(selection));
+            let items = std::mem::take(&mut self.items);
+            let (next, next_selection, changed) = run(items, Some(selection));
+            self.items = next;
             if changed {
-                self.items = next;
                 return Some(next_selection);
             }
         }
-        let (next, _, changed) = run(&self.items, None);
-        if changed {
-            self.items = next;
-            return Some(Vec::new());
-        }
-        None
+        let items = std::mem::take(&mut self.items);
+        let (next, _, changed) = run(items, None);
+        self.items = next;
+        if changed { Some(Vec::new()) } else { None }
     }
 
     /// Merge a newly drawn brush stroke with overlapping same-color top-level brush paths
@@ -3115,11 +4005,16 @@ impl Vector {
     }
 
     pub fn copy(&self, selection: &[usize]) -> Self {
-        let mut copy = self.clone();
-        copy.items = selection
-            .iter()
-            .filter_map(|&index| self.items.get(index).cloned())
-            .collect();
+        let mut copy = Self {
+            items: selection
+                .iter()
+                .filter_map(|&index| self.items.get(index).cloned())
+                .collect(),
+            board: self.board,
+            resources: self.resources.clone(),
+            root_attrs: self.root_attrs.clone(),
+            next_gradient: self.next_gradient,
+        };
         copy.prune_unused_resources();
         copy
     }
@@ -3332,6 +4227,8 @@ fn collect_visual_bounds(tree: &usvg::Tree, item_count: usize) -> Vec<Option<Rec
 }
 
 pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> SceneBounds {
+    #[cfg(test)]
+    counters::FULL_BOUNDS.with(|c| c.set(c.get() + 1));
     let mut visual = vec![None; item_count];
     let mut geometry = vec![None; item_count];
     fn walk(
@@ -3361,6 +4258,34 @@ pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> Scen
         artwork,
         supports_partial,
     }
+}
+
+/// Bounds for just the annotated items in a subset tree (`tree_for_indices`), without allocating
+/// slot vectors proportional to the whole document on every drag update.
+pub(crate) fn compute_bounds_for_indices(
+    tree: &usvg::Tree,
+    indices: &[usize],
+) -> Vec<(Option<Rect>, Option<Rect>)> {
+    let mut result = vec![(None, None); indices.len()];
+    fn walk(
+        group: &usvg::Group,
+        indices: &[usize],
+        result: &mut [(Option<Rect>, Option<Rect>)],
+    ) {
+        for node in group.children() {
+            if let Some(index) = parse_paint_item_id(node.id()) {
+                if let Some(slot) = indices.iter().position(|&wanted| wanted == index) {
+                    result[slot] = (node_bounds(node, true), node_bounds(node, false));
+                }
+                continue;
+            }
+            if let usvg::Node::Group(child) = node {
+                walk(child, indices, result);
+            }
+        }
+    }
+    walk(tree.root(), indices, &mut result);
+    result
 }
 
 /// `x`/`y`/`width`/`height` mapped by `world`, tested like `_checkBoundsItem`: any corner inside
@@ -3912,6 +4837,45 @@ mod tests {
         assert!(Vector::import(&make(600), Point::ORIGIN, ARTBOARD).is_err());
         assert!(Vector::import(&make(2500), Point::ORIGIN, ARTBOARD).is_err());
         assert!(Vector::import(&make(120), Point::ORIGIN, ARTBOARD).is_ok());
+        // The pre-parse scan rejects excessive depth without recursing into roxmltree.
+        assert!(Vector::import(&make(50_000), Point::ORIGIN, ARTBOARD).is_err());
+        // Boundary: 128 ancestors are allowed, 129 are rejected by the scan.
+        let exact = |n: usize| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg'>{}<rect width='10' height='10'/>{}</svg>",
+                "<g>".repeat(n),
+                "</g>".repeat(n)
+            )
+        };
+        // `n` groups put the self-closing rect at depth `n + 1` (the svg root is depth 0).
+        assert!(check_svg_depth(&exact(127), MAX_SVG_DEPTH).is_ok());
+        assert!(check_svg_depth(&exact(128), MAX_SVG_DEPTH).is_err());
+    }
+
+    #[test]
+    fn svg_depth_scan_ignores_quotes_comments_cdata_and_declarations() {
+        let quoted = r##"<!DOCTYPE svg [<!ELEMENT svg ANY><!ENTITY note "a > b">]>
+        <svg xmlns='http://www.w3.org/2000/svg' data-note="a > b > c">
+            <!-- <g><g><g></g></g></g> -->
+            <?pi <g><g> ?>
+            <![CDATA[<g><g><g></g></g></g>]]>
+            <rect width='10' height='10'/>
+        </svg>"##;
+        assert!(check_svg_depth(quoted, 2).is_ok());
+        assert!(
+            roxmltree::Document::parse_with_options(
+                quoted,
+                roxmltree::ParsingOptions {
+                    allow_dtd: true,
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+        // Quotes and doctype subsets must not hide real nested elements.
+        let nested = r##"<!DOCTYPE svg [<!ELEMENT svg ANY>]><svg xmlns='http://www.w3.org/2000/svg' data-x=">"><g><g><rect/></g></g></svg>"##;
+        assert!(check_svg_depth(nested, 2).is_err());
+        assert!(check_svg_depth(nested, 3).is_ok());
     }
 
     #[test]
@@ -4412,5 +5376,378 @@ mod tests {
         assert!(!hits(Rect::new(10.0, 20.0, 20.0, 30.0)));
         assert!(!hits(Rect::new(-50.0, 28.0, -45.0, 32.0)));
         assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
+    }
+
+    fn grid_svg(count: usize) -> String {
+        let mut svg =
+            String::from("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360' viewBox='0 0 480 360'>");
+        for i in 0..count {
+            let x = (i % 20) * 23 + 2;
+            let y = (i / 20) * 23 + 2;
+            svg.push_str(&format!(
+                "<rect x='{x}' y='{y}' width='18' height='18' fill='#cc3333'/>"
+            ));
+        }
+        svg.push_str("</svg>");
+        svg
+    }
+
+    #[test]
+    fn prune_and_export_skip_item_scans_without_prunable_gradients() {
+        let mut vector = Vector::import(&grid_svg(40), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let tree = vector.tree().unwrap();
+        counters::reset();
+        vector.prune_unused_resources();
+        assert_eq!(
+            counters::resource_scans(),
+            0,
+            "no gradient can be pruned, so item attributes need no scan"
+        );
+        let (_svg, _center) = vector.export(Some(&tree));
+        assert_eq!(
+            counters::resource_scans(),
+            0,
+            "export needs no used-resource set when no gradient can be filtered"
+        );
+
+        let with_gradient = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+            <defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+            <rect x="10" y="10" width="20" height="20" fill="url(#g)"/>
+        </svg>"##;
+        let mut vector = Vector::import(with_gradient, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        vector.apply_paint(
+            &[0],
+            "fill",
+            Paint {
+                colors: [Some(Color32::RED), Some(Color32::BLUE)],
+                gradient: Gradient::Horizontal,
+            },
+        );
+        let tree = vector.tree().unwrap();
+        counters::reset();
+        vector.prune_unused_resources();
+        assert!(counters::resource_scans() > 0);
+        counters::reset();
+        let (svg, _) = vector.export(Some(&tree));
+        assert!(counters::resource_scans() > 0);
+        assert!(svg.contains("linearGradient"));
+    }
+
+    #[test]
+    fn copy_clones_only_the_selected_items() {
+        let vector = Vector::import(&grid_svg(40), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        counters::reset();
+        let copy = vector.copy(&[3]);
+        assert_eq!(copy.items.len(), 1);
+        assert_eq!(counters::vector_clones(), 0);
+        assert_eq!(counters::resource_scans(), 0);
+    }
+
+    #[test]
+    fn fill_uses_cached_geometry_without_cloning_the_path() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><rect x='10' y='10' width='60' height='60' fill='#ff0000'/></svg>";
+        let mut vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        counters::reset();
+        assert!(
+            vector
+                .fill_at(
+                    Point::new(40.0, 40.0),
+                    Paint::solid(Some(Color32::from_rgb(0, 0, 255))),
+                    2.0,
+                    Some(0),
+                )
+                .is_some()
+        );
+        assert_eq!(
+            counters::bezier_clones(),
+            0,
+            "fill_at should borrow the cached BezPath instead of cloning it"
+        );
+    }
+
+    #[test]
+    fn erase_broadphase_checks_only_overlapping_items_and_moves_the_rest() {
+        let mut vector = Vector::import(&grid_svg(200), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let tree = vector.tree().unwrap();
+        let bounds = compute_scene_bounds(&tree, vector.items.len()).visual;
+        let fill_ptr = vector.items[5].node.get_pub("fill").unwrap().as_ptr();
+        counters::reset();
+        let miss = geometry::brush(&[Point::new(-500.0, -500.0)], 4.0);
+        assert!(
+            vector
+                .erase_with_bounds(&miss, &[], Some(&bounds))
+                .is_none()
+        );
+        assert_eq!(counters::erase_checks(), 0);
+        assert_eq!(
+            vector.items[5].node.get_pub("fill").unwrap().as_ptr(),
+            fill_ptr,
+            "unaffected items must be moved, not deep-cloned"
+        );
+
+        counters::reset();
+        // The first grid rect is at (2, 2)..(20, 20) in SVG, doubled to (4, 4)..(40, 40) on the board.
+        let eraser = geometry::brush(&[Point::new(22.0, 22.0)], 4.0);
+        assert!(
+            vector
+                .erase_with_bounds(&eraser, &[], Some(&bounds))
+                .is_some()
+        );
+        assert_eq!(
+            counters::erase_checks(),
+            1,
+            "only the intersecting item should enter Element::erase"
+        );
+    }
+
+    #[test]
+    fn subset_scene_bounds_match_full_bounds() {
+        let vector = Vector::import(&grid_svg(30), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let full_tree = vector.tree().unwrap();
+        let full = compute_scene_bounds(&full_tree, vector.items.len());
+        let subset = vector
+            .tree_for_indices(&[3, 17], &fonts::ProjectFonts::default(), false)
+            .unwrap();
+        let partial = compute_bounds_for_indices(&subset, &[3, 17]);
+        assert_eq!(partial[0], (full.visual[3], full.geometry[3]));
+        assert_eq!(partial[1], (full.visual[17], full.geometry[17]));
+    }
+
+    fn boolean_result_path(vector: &Vector, index: usize) -> BezPath {
+        let item = &vector.items[index];
+        let mut path = item.node.bezier().expect("boolean result path");
+        path.apply_affine(item.transform * item.node.affine());
+        geometry::closed(&path)
+    }
+
+    fn boolean_filled(path: &BezPath, x: f64, y: f64) -> bool {
+        geometry::contains_with_rule(path, Point::new(x, y), false)
+    }
+
+    fn import_centered(svg: &str) -> Vector {
+        Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap()
+    }
+
+    #[test]
+    fn boolean_applies_nested_group_transforms_and_uses_front_or_back_style() {
+        // SVG coordinates are doubled by the 2x import onto the 960x720 artboard.
+        // Bottom: (40..80, 40..80) scaled 1.5 and translated +20 -> (80..140, 60..120).
+        // Top: (100..140, 60..100) rotated 90 degrees around (120,80) -> same square.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <g transform="translate(20 0)" opacity="0.8">
+                <g transform="scale(1.5)">
+                    <rect x="40" y="40" width="40" height="40" fill="#00aa00" stroke="#000000" stroke-width="2"/>
+                </g>
+            </g>
+            <g transform="rotate(90 120 80)">
+                <rect x="100" y="60" width="40" height="40" fill="#cc0000" opacity="0.5"/>
+            </g>
+        </svg>"##;
+        let mut union = import_centered(svg);
+        assert_eq!(union.boolean_blocker(&[0, 1]), None);
+        assert_eq!(union.boolean(&[0, 1], geometry::BooleanOp::Union), Ok(vec![0]));
+        assert_eq!(union.items.len(), 1);
+        let path = boolean_result_path(&union, 0);
+        assert!((path.area().abs() - 14400.0).abs() < 1.0, "area {}", path.area());
+        assert!(boolean_filled(&path, 180.0, 130.0));
+        assert!(boolean_filled(&path, 240.0, 160.0));
+        let node = &union.items[0].node;
+        assert_eq!(node.property("fill"), Some("#cc0000"), "union uses front style");
+        assert_eq!(node.property("opacity"), Some("0.5"));
+        assert_eq!(node.property("stroke"), Some("none"));
+        assert_eq!(node.property("fill-rule"), Some("nonzero"));
+
+        let mut subtract = import_centered(svg);
+        assert_eq!(
+            subtract.boolean(&[0, 1], geometry::BooleanOp::Subtract),
+            Ok(vec![0])
+        );
+        let path = boolean_result_path(&subtract, 0);
+        assert!((path.area().abs() - 8000.0).abs() < 1.0, "area {}", path.area());
+        assert!(boolean_filled(&path, 180.0, 130.0));
+        assert!(!boolean_filled(&path, 240.0, 160.0), "front shape cuts a hole");
+        let node = &subtract.items[0].node;
+        assert_eq!(node.property("fill"), Some("#00aa00"), "subtract uses back style");
+        assert_eq!(node.property("opacity"), Some("0.8"));
+        assert_eq!(node.property("stroke"), Some("#000000"));
+        let stroke_width: f64 = node.property("stroke-width").unwrap().parse().unwrap();
+        assert!((stroke_width - 6.0).abs() < 1e-4, "stroke width {stroke_width}");
+
+        for (op, expected_area, hole) in [
+            (geometry::BooleanOp::Intersect, 6400.0, false),
+            (geometry::BooleanOp::Exclude, 8000.0, true),
+        ] {
+            let mut vector = import_centered(svg);
+            assert_eq!(vector.boolean(&[0, 1], op), Ok(vec![0]));
+            let path = boolean_result_path(&vector, 0);
+            assert!((path.area().abs() - expected_area).abs() < 1.0, "area {}", path.area());
+            assert_eq!(boolean_filled(&path, 240.0, 160.0), !hole);
+            assert_eq!(vector.items[0].node.property("fill"), Some("#cc0000"));
+        }
+    }
+
+    #[test]
+    fn boolean_enables_single_compound_path_and_normalizes_evenodd() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <path fill="#ff0000" fill-rule="evenodd" d="M40 40 H140 V140 H40 Z M65 65 H115 V115 H65 Z"/>
+        </svg>"##;
+        let mut vector = import_centered(svg);
+        assert_eq!(vector.boolean_blocker(&[0]), None);
+        assert_eq!(
+            vector.boolean(&[0], geometry::BooleanOp::Union),
+            Ok(vec![0])
+        );
+        let path = boolean_result_path(&vector, 0);
+        // Donut: (100*100 - 50*50) SVG area, doubled in each axis.
+        assert!((path.area().abs() - 30000.0).abs() < 2.0, "area {}", path.area());
+        assert!(boolean_filled(&path, 100.0, 100.0));
+        assert!(!boolean_filled(&path, 180.0, 180.0), "evenodd hole survives");
+        assert_eq!(vector.items[0].node.property("fill-rule"), Some("nonzero"));
+        assert_eq!(vector.items[0].node.property("fill"), Some("#ff0000"));
+
+        let single_rect = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect x="40" y="40" width="60" height="60" fill="#00aa00"/></svg>"##;
+        let mut vector = import_centered(single_rect);
+        assert_eq!(vector.boolean_blocker(&[0]), Some(BooleanBlocker::NeedSelection));
+        assert!(vector.boolean(&[0], geometry::BooleanOp::Union).is_err());
+    }
+
+    #[test]
+    fn boolean_closes_open_stroked_paths() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <path d="M30 30 L130 30 L80 110" fill="none" stroke="#000000" stroke-width="4"/>
+            <rect x="150" y="30" width="40" height="40" fill="#0000ff"/>
+        </svg>"##;
+        let mut vector = import_centered(svg);
+        assert_eq!(vector.boolean_blocker(&[0, 1]), None);
+        assert_eq!(
+            vector.boolean(&[0, 1], geometry::BooleanOp::Union),
+            Ok(vec![0])
+        );
+        let path = boolean_result_path(&vector, 0);
+        assert!(path.elements().contains(&PathEl::ClosePath));
+        // Open triangle area 0.5*100*80 + rect 40*40, doubled in each axis.
+        assert!((path.area().abs() - 22400.0).abs() < 2.0, "area {}", path.area());
+        assert!(boolean_filled(&path, 160.0, 90.0));
+        assert!(boolean_filled(&path, 340.0, 100.0));
+    }
+
+    #[test]
+    fn boolean_rejects_text_and_raster_selections_without_mutating() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <rect x="40" y="40" width="60" height="60" fill="#00aa00"/>
+        </svg>"##;
+        let mut vector = import_centered(svg);
+        vector.items.push(Vector::raster_item(
+            PIXEL_PNG,
+            Rect::new(300.0, 100.0, 340.0, 140.0),
+        ));
+        let before = vector.clone();
+        assert_eq!(vector.boolean_blocker(&[0, 1]), Some(BooleanBlocker::NonPath));
+        assert_eq!(
+            vector.boolean(&[0, 1], geometry::BooleanOp::Union),
+            Err(BooleanBlocker::NonPath)
+        );
+        assert_eq!(vector, before);
+        assert_eq!(vector.boolean_blocker(&[]), Some(BooleanBlocker::NeedSelection));
+        assert_eq!(vector.boolean_blocker(&[99]), Some(BooleanBlocker::NeedSelection));
+    }
+
+    #[test]
+    fn boolean_places_result_at_style_source_z_order_and_handles_empty_results() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <rect x="10" y="10" width="20" height="20" fill="#111111"/>
+            <rect x="60" y="40" width="60" height="60" fill="#aa0000"/>
+            <rect x="200" y="10" width="20" height="20" fill="#222222"/>
+            <rect x="90" y="60" width="60" height="60" fill="#00aa00"/>
+            <rect x="120" y="80" width="60" height="60" fill="#0000aa"/>
+        </svg>"##;
+        let mut union = import_centered(svg);
+        assert_eq!(union.boolean(&[1, 3, 4], geometry::BooleanOp::Union), Ok(vec![2]));
+        assert_eq!(union.items.len(), 3);
+        assert_eq!(union.items[2].node.property("fill"), Some("#0000aa"));
+        assert_eq!(union.items[1].node.property("fill"), Some("#222222"));
+
+        let mut subtract = import_centered(svg);
+        assert_eq!(
+            subtract.boolean(&[1, 3, 4], geometry::BooleanOp::Subtract),
+            Ok(vec![1])
+        );
+        assert_eq!(subtract.items.len(), 3);
+        assert_eq!(subtract.items[1].node.property("fill"), Some("#aa0000"));
+        assert_eq!(subtract.items[0].node.property("fill"), Some("#111111"));
+        assert_eq!(subtract.items[2].node.property("fill"), Some("#222222"));
+
+        let disjoint = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <rect x="10" y="10" width="20" height="20" fill="#111111"/>
+            <rect x="60" y="40" width="60" height="60" fill="#aa0000"/>
+            <rect x="200" y="40" width="60" height="60" fill="#00aa00"/>
+        </svg>"##;
+        let mut empty = import_centered(disjoint);
+        assert_eq!(empty.boolean(&[1, 2], geometry::BooleanOp::Intersect), Ok(vec![]));
+        assert_eq!(empty.items.len(), 1);
+        assert_eq!(empty.items[0].node.property("fill"), Some("#111111"));
+    }
+
+    #[test]
+    fn boolean_freezes_object_bounding_box_gradient_to_original_visual_position() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <defs>
+                <linearGradient id="g">
+                    <stop offset="0" stop-color="#ff0000"/>
+                    <stop offset="1" stop-color="#0000ff"/>
+                </linearGradient>
+            </defs>
+            <rect x="40" y="60" width="100" height="80" fill="#00ff00"/>
+            <rect x="100" y="60" width="100" height="80" fill="url(#g)"/>
+        </svg>"##;
+        let mut vector = import_centered(svg);
+        assert_eq!(vector.boolean(&[0, 1], geometry::BooleanOp::Union), Ok(vec![0]));
+        let fill = vector.items[0].node.property("fill").unwrap().to_owned();
+        assert!(fill.starts_with("url(#rw_Paint_Gradient_"), "fill={fill}");
+        let new_id = fill.trim_start_matches("url(#").trim_end_matches(')');
+        let frozen = vector
+            .resources
+            .iter()
+            .find(|resource| resource.get("id") == Some(new_id))
+            .expect("frozen gradient resource");
+        assert_eq!(frozen.get("gradientUnits"), Some("userSpaceOnUse"));
+        assert!(frozen.get("gradientTransform").is_some());
+
+        let tree = vector.tree().unwrap();
+        let pixmap = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        // SVG x=60 is left of the original top rectangle (x=100), so the padded gradient is red.
+        let left = pixmap.pixel(60, 100).unwrap().demultiply();
+        assert!(left.red() > 250 && left.green() < 5 && left.blue() < 5, "{left:?}");
+        // SVG x=150 is the midpoint of the original top rectangle (x=100..200).
+        let middle = pixmap.pixel(150, 100).unwrap().demultiply();
+        assert!(
+            (i32::from(middle.red()) - 128).abs() < 8
+                && (i32::from(middle.blue()) - 128).abs() < 8,
+            "gradient must still be centred on the original shape: {middle:?}"
+        );
+    }
+
+    #[test]
+    fn boolean_export_round_trip_keeps_rendered_pixels() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <defs>
+                <linearGradient id="g">
+                    <stop offset="0" stop-color="#ffcc00"/>
+                    <stop offset="1" stop-color="#cc00ff"/>
+                </linearGradient>
+            </defs>
+            <rect x="60" y="60" width="100" height="80" fill="#22aa66" stroke="#000000" stroke-width="4"/>
+            <circle cx="170" cy="100" r="50" fill="url(#g)" opacity="0.75"/>
+        </svg>"##;
+        let mut vector = import_centered(svg);
+        assert_eq!(vector.boolean(&[0, 1], geometry::BooleanOp::Union), Ok(vec![0]));
+        let before_tree = vector.tree().unwrap();
+        let before = render(&before_tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        let (saved, center) = vector.export(Some(&before_tree));
+        let reopened = Vector::import(&saved, center, ARTBOARD).unwrap();
+        let after_tree = reopened.tree().unwrap();
+        let after = render(&after_tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        assert_eq!(before.data(), after.data(), "saved SVG changed the boolean result");
+        assert_eq!(reopened.items.len(), 1);
     }
 }

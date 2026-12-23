@@ -1892,9 +1892,11 @@ fn draw_author_info(
             ui.ctx()
                 .data_mut(|d| d.insert_temp(prev_key, url.to_owned()));
         }
-        egui::Image::new(url.to_owned())
-            .corner_radius(4.0)
-            .paint_at(ui, avatar_rect);
+        crate::remote_image::paint(
+            ui,
+            egui::Image::new(url.to_owned()).corner_radius(4.0),
+            avatar_rect,
+        );
     }
     ui.painter().rect_stroke(
         avatar_rect,
