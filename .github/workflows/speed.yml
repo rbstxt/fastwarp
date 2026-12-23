@@ -31,6 +31,7 @@ jobs:
           echo "run=$id" >> "$GITHUB_OUTPUT"
           gh run view "$id" --json headSha,displayTitle,createdAt -q '"wasm from \(.displayTitle) commit \(.headSha) at \(.createdAt)"'
       - run: gh run download "${{ steps.wasm.outputs.run }}" -n wasm -D dist
+        env: { GH_TOKEN: "${{ github.token }}" }
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
       - name: Measure
         env: { REPS: "${{ inputs.reps }}", PART: "${{ matrix.part }}/5" }
@@ -62,6 +63,7 @@ jobs:
           echo "run=$id" >> "$GITHUB_OUTPUT"
           gh run view "$id" --json headSha,displayTitle,createdAt -q '"wasm from \(.displayTitle) commit \(.headSha) at \(.createdAt)"'
       - run: gh run download "${{ steps.wasm.outputs.run }}" -n wasm -D dist
+        env: { GH_TOKEN: "${{ github.token }}" }
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
       - name: Measure
         env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}" }
