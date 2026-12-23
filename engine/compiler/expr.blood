@@ -48,6 +48,10 @@ fn leaf_f(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
+        if c.inline_arg != NONE {
+            c.get_(c.inline_arg)
+            return
+        }
         let k = n.a - c.ps[c.p].a0
         if c.sm {
             c.get_(1)
@@ -68,6 +72,11 @@ fn leaf_v(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
+        if c.inline_arg != NONE {
+            c.get_(c.inline_arg)
+            c.b(0xBD)
+            return
+        }
         let k = n.a - c.ps[c.p].a0
         if c.sm {
             c.get_(1)
@@ -327,6 +336,11 @@ pub fn shaky(c: C, i: u64) -> bool { !settled(c, i) && c.bail[i] }
 fn nx(mut c: C, i: u64) {
     let n = c.ns[i]
     if n.op == Op.Arg {
+        if c.inline_arg != NONE {
+            c.get_(c.inline_arg)
+            cast(mut c, n.m)
+            return
+        }
         let k = n.a - c.ps[c.p].a0
         if k < c.argn.len() && c.argn[k] != NONE {
             c.get_(c.argn[k])

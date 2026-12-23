@@ -1112,11 +1112,33 @@ fn glide(mut c: C, s: S) {
     c.call_(RT_GOTO)
 }
 
+/// 小さな代入だけの手続き。引数は本体が変数を書き換える前に一度だけ評価する。
+/// 純粋な式に限るので、別の呼び出しで使うIRをpreが書き換えることもない。
+fn inline_set(mut c: C, k: u64, p: P) -> bool {
+    if !p.warp || p.y || p.ret || c.sm || p.an > 1 { return false }
+    let s = c.ss[p.body]
+    if s.nx != 0 || s.op != Sp.Set || cost(c, s.b) > 2 || c.imp[s.b] { return false }
+    if p.an == 1 {
+        let a = c.args[k + 1]
+        if !plain_number(c, a) { return false }
+        let t = local(mut c, TD)
+        numn(mut c, a)
+        c.set_(t)
+        c.inline_arg = t
+    }
+    one_stmt(mut c, p.body)
+    if c.inline_arg != NONE {
+        free(mut c, TD, c.inline_arg)
+        c.inline_arg = NONE
+    }
+    true
+}
+
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
     let p = c.ps[q]
-    if p.body == 0 { return }
+    if p.body == 0 || inline_set(mut c, k, p) { return }
     if !c.warp && q == c.p {
         let l = label(mut c)
         pause(mut c, l)
