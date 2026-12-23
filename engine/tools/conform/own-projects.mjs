@@ -56,6 +56,7 @@ function dsl(P) {
 }
 
 const lcg = (rng) => (rng * 16807) % 2147483647;
+const smod = (a, b) => ((a % b) + b) % b;
 
 // ---- 1. CHIP-8 ---------------------------------------------------------------------------------
 function chip8() {
@@ -378,10 +379,10 @@ function nbody() {
     }
     let ans = 0;
     for (let i = 0; i < NB; i++) {
-      ans = (ans * 31 + Math.floor(x[i] * 1000 + 0.5)) % MODH;
-      ans = (ans * 31 + Math.floor(y[i] * 1000 + 0.5)) % MODH;
-      ans = (ans * 31 + Math.floor(vx[i] * 1000 + 0.5)) % MODH;
-      ans = (ans * 31 + Math.floor(vy[i] * 1000 + 0.5)) % MODH;
+      ans = smod(ans * 31 + Math.floor(x[i] * 1000 + 0.5), MODH);
+      ans = smod(ans * 31 + Math.floor(y[i] * 1000 + 0.5), MODH);
+      ans = smod(ans * 31 + Math.floor(vx[i] * 1000 + 0.5), MODH);
+      ans = smod(ans * 31 + Math.floor(vy[i] * 1000 + 0.5), MODH);
     }
     return [ans];
   }
@@ -688,7 +689,7 @@ function lexer() {
           ops.push(ch);
         } else if (ch === '(') ops.push(ch);
         else if (ch === ')') { while (ops.length && ops[ops.length - 1] !== '(') apply(); ops.pop(); }
-        else if (ch === ';') { while (ops.length) apply(); ans = (ans * 131 + Math.floor(vals[vals.length - 1] * 1000 + 0.5)) % MODH; vals.length = 0; count++; }
+        else if (ch === ';') { while (ops.length) apply(); ans = smod(ans * 131 + Math.floor(vals[vals.length - 1] * 1000 + 0.5), MODH); vals.length = 0; count++; }
       }
     }
     return [ans, count];
@@ -795,7 +796,7 @@ function textRun() {
     let out = '';
     for (let i = 0; i < runs.length; i++) for (let k = 0; k < runs[i]; k++) out += codes[i];
     let ans = 0;
-    for (const ch of out) ans = (ans * 131 + [...ALPHA].indexOf(ch) + 1) % MODH;
+    for (const ch of out) ans = (ans * 131 + ALPHA.indexOf(ch.toLowerCase()) + 1) % MODH;
     return [runs.length, out.length, ans, out === T ? 1 : 0];
   }
   return {
