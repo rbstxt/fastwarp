@@ -88,6 +88,9 @@ const VECTOR_LINE_TO = {x: 585, y: 434};
 // Heavy stack 0 is at project (40, 40); the workspace origin is (310, 92) at zoom 0.675.
 const BLOCK_DRAG_FROM = {x: 377, y: 134};
 const BLOCK_DRAG_TO = {x: 487, y: 224};
+// First scratch-blocks zoom control (zoom in), pinned to the workspace's bottom-right corner
+// (`core/zoom_controls.js` geometry in crates/rw-blocks/src/input.rs).
+const ZOOM_IN_BUTTON = {x: 741, y: 591};
 
 function buildFixture() {
     const files = new Map();
@@ -1434,14 +1437,16 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         const runningBefore = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
         await beginScene(page, 'runningScroll');
         await wheelBurst(page, {x: 500, y: 400, count: 12, deltaY: -20});
-        // Let egui's wheel smoothing apply the whole scroll before the zoom pivots around the
-        // pointer, so base and head end on the same deterministic view.
-        await delay(300);
-        await waitFrames(page, 6);
+        // Let egui's wheel smoothing apply the whole scroll before zooming, so base and head end
+        // on the same deterministic view.
+        await delay(400);
+        await waitFrames(page, 8);
         const runningAfterScroll = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
-        await wheelBurst(page, {x: 500, y: 400, count: 8, deltaY: 25, ctrlKey: true});
-        await delay(450);
-        await waitFrames(page, 10);
+        for (let i = 0; i < 4; i++) {
+            await page.mouse.click(ZOOM_IN_BUTTON.x, ZOOM_IN_BUTTON.y);
+            await waitFrames(page, 1);
+        }
+        await waitFrames(page, 2);
         const runningScrollScene = await endScene(page, 'runningScroll');
         const runningAfterZoom = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
         const runningScrollDiff = pixelDiff(runningBefore, runningAfterScroll);
@@ -1450,7 +1455,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             throw new Error(`scrolling with a running script did not move the workspace (${runningScrollDiff.changed} px)`);
         }
         if (runningZoomDiff.changed < 300) {
-            throw new Error(`ctrl+wheel with a running script did not zoom the workspace (${runningZoomDiff.changed} px)`);
+            throw new Error(`the zoom control with a running script did not zoom the workspace (${runningZoomDiff.changed} px)`);
         }
         const glowDuringRun = countGlowPixels(runningAfterZoom);
         if (!(glowDuringRun > glowBeforeRun + 200)) {
