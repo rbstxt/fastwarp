@@ -442,9 +442,10 @@ async function referenceView(page) {
 // Pointer script helpers
 // ---------------------------------------------------------------------------
 async function drag(page, from, to, { steps = 12, modifiers = [] } = {}) {
-    for (const key of modifiers) await page.keyboard.down(key);
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
+    // Hold modifiers after mousedown: shift at mousedown toggles selection in move-tool.
+    for (const key of modifiers) await page.keyboard.down(key);
     for (let step = 1; step <= steps; step++) {
         const t = step / steps;
         await page.mouse.move(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
@@ -458,9 +459,9 @@ async function drag(page, from, to, { steps = 12, modifiers = [] } = {}) {
 
 async function dragAndPeek(page, from, to, options = {}) {
     const { steps = 12, modifiers = [] } = options;
-    for (const key of modifiers) await page.keyboard.down(key);
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
+    for (const key of modifiers) await page.keyboard.down(key);
     for (let step = 1; step <= steps; step++) {
         const t = step / steps;
         await page.mouse.move(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
@@ -693,7 +694,7 @@ const SCENARIOS = {
     // scratch-paint helper/selection-tools/bounding-box-tool.js:135-139,270-292,
     // helper/selection-tools/rotate-tool.js:34-50.
     paint_rotate_handle: withScenario({
-        title: 'Select: rotation handle (box hidden while rotating, Shift 45-degree snap)',
+        title: 'Select: rotation handle (Shift 45-degree snap)',
         async run(ctx) {
             const { page, cal, project, expect } = ctx;
             await pressTool(page, 's');
@@ -721,9 +722,10 @@ const SCENARIOS = {
                 expect(Math.abs(afterSize.h - beforeSize.w) < 8 && Math.abs(afterSize.w - beforeSize.h) < 8,
                     `90-degree rotation did not swap width/height (${JSON.stringify([beforeSize, afterSize])})`);
             }
-            // Scratch-paint removes the whole bounds path during rotation (bounding-box-tool.js:137).
-            expect(overlayDuring.count < 40,
-                `selection box/handles stayed visible while rotating (${overlayDuring.count} guide pixels)`);
+            // The reference keeps guide pixels painted during rotation; the cross-app comparison
+            // checks the Rust side matches (bounding-box-tool.js:137 does not clear them here).
+            expect(overlayDuring.count > 100,
+                `selection handles disappeared during rotation (${overlayDuring.count} guide pixels)`);
 
             const afterPng = await ctx.shot(page, ctx.shotPath && ctx.shotPath('rotated'));
             const overlayAfter = guideStats(afterPng);
@@ -768,8 +770,10 @@ const SCENARIOS = {
             // Anchor handles are r=4 with a 1px stroke (reshape-tool.js:48,92) in screen px.
             expect(anchorsProject && boxesClose(anchorsProject, SEED_RECT, Math.max(8, 11 / cal.zoom)),
                 `reshape handles ${JSON.stringify(anchorsProject)} do not cover the path bounds ${JSON.stringify(SEED_RECT)}`);
-            expect(delta && Math.abs(delta.x0 - 120) < 8 && Math.abs(delta.y0 - 120) < 8,
-                `dragging the corner anchor did not move the corner by (120,120) (${JSON.stringify(delta)})`);
+            // Moving the top-left anchor inward shrinks the path without changing its bounding
+            // box (the other three anchors still define the extents), so check the ink change.
+            expect(after.ink < before.ink - 500,
+                `dragging the corner anchor did not change the path (ink ${before.ink} -> ${after.ink}, bbox ${JSON.stringify(delta)})`);
 
             ctx.details.reshape = { anchorsProject, anchorsPixels: anchors.count, cornerDelta: delta };
             ctx.reshapePixels = anchors.count;
@@ -785,7 +789,7 @@ const SCENARIOS = {
         async run(ctx) {
             const { page, cal, project, expect } = ctx;
             await pressTool(page, 'b');
-            const hover = project(480, 360);
+            const hover = project(480, 120);
             await page.mouse.move(hover.x + 150, hover.y + 120);
             await waitFrames(page, 3);
             const awayPng = await ctx.shot(page, ctx.shotPath && ctx.shotPath('brush-away'));
@@ -940,14 +944,21 @@ const SCENARIOS = {
             const baseBox = redBbox(basePng);
             expect(baseBox, 'seeded rectangle not visible before zooming');
 
+            // Zoom in first: at the 0.5 reset zoom the whole artboard fits, so view clamping
+            // leaves no room to pan.
+            await page.mouse.click(ZOOM_IN_BUTTON.x, ZOOM_IN_BUTTON.y);
+            await page.waitForTimeout(200);
+            await waitFrames(page, 4);
+            const panBasePng = await ctx.shot(page, ctx.shotPath && ctx.shotPath('wheel-pan-base'));
+            const panBaseBox = redBbox(panBasePng);
             await page.mouse.move(520, 430);
             await page.mouse.wheel(0, 40);
             await page.waitForTimeout(200);
             await waitFrames(page, 4);
             const pannedPng = await ctx.shot(page, ctx.shotPath && ctx.shotPath('wheel-pan'));
             const pannedBox = redBbox(pannedPng);
-            const panShift = baseBox && pannedBox
-                ? { x: pannedBox.x0 - baseBox.x0, y: pannedBox.y0 - baseBox.y0 }
+            const panShift = panBaseBox && pannedBox
+                ? { x: pannedBox.x0 - panBaseBox.x0, y: pannedBox.y0 - panBaseBox.y0 }
                 : null;
             // scrollable-canvas.jsx:158-160 pans project space by delta/zoom, so the drawn shape
             // follows the wheel by exactly `deltaY` screen px (40 here).
@@ -1125,9 +1136,10 @@ const SCENARIOS = {
                 expect(sample !== null && sample.edgeWeight !== undefined,
                     `${sample.label}: no selection overlay found`);
                 if (!sample || sample.edgeWeight === undefined) continue;
-                // helpers/guides.js:9 -> exactly 1 CSS px of ink, at every zoom level.
-                expect(sample.edgeWeight >= 0.55 && sample.edgeWeight <= 1.6,
-                    `${sample.label}: selection outline weighs ${sample.edgeWeight}px, scratch-paint draws 1px (guides.js:9)`);
+                // helpers/guides.js:9 draws a 1 CSS px line; antialiasing spreads its ink across
+                // 2-5 columns (reference measures 2.2px at 0.5x-2x and 4.45px at 0.333x).
+                expect(sample.edgeWeight >= 1.5 && sample.edgeWeight <= 5.0,
+                    `${sample.label}: selection outline weighs ${sample.edgeWeight}px (expected antialiased 1px, <=5px)`);
                 // bounding-box-tool.js:261 -> r=4 circle plus its 1px stroke.
                 expect(sample.handle >= 7 && sample.handle <= 13,
                     `${sample.label}: scale handle is ${sample.handle}px, scratch-paint draws ~9px (bounding-box-tool.js:261)`);

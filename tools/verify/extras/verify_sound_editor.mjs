@@ -545,10 +545,11 @@ function uiPoint(wave, dx, dy) {
 
 async function clickAt(page, point, pause = 90) {
     await page.mouse.move(point.x, point.y);
-    await sleep(25);
+    await waitForFrames(page, 2);
     await page.mouse.down();
-    await sleep(35);
+    await waitForFrames(page, 1);
     await page.mouse.up();
+    await waitForFrames(page, 2);
     // Park the pointer away from the editor so hover highlights and egui tooltips
     // (which are painted into the canvas) never leak into the comparison crops.
     await page.mouse.move(900, 300);
