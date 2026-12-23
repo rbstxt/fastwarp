@@ -148,6 +148,13 @@ fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
     sample(t, y1, y2)
 }
 
+/// Cached middle-click popup choices rebuilt only when the flyout/layout/locale changes.
+pub(crate) struct InsertChoicesCache {
+    key: (u64, u64, usize),
+    choices: Vec<BlockChoice>,
+    roots: BTreeMap<String, Id>,
+}
+
 impl Editor {
     pub(crate) fn refresh_addon_options(
         &mut self,
@@ -751,108 +758,153 @@ impl Editor {
         if !tools.needs_insert_choices(ctx) {
             return;
         }
-        let mut roots = BTreeMap::new();
-        let mut choices: Vec<_> = self
-            .flyout
-            .workspace
-            .roots
-            .iter()
-            .filter_map(|id| {
-                let block = self.flyout.workspace.blocks.get(id)?;
-                let placed = self.flyout.layout.block(id)?;
-                let key = flyout_key(block);
-                if roots.contains_key(&key) {
-                    return None;
-                }
-                roots.insert(key.clone(), id);
-                let definition = definitions::definition(&self.definitions, &block.opcode);
-                let (parts, label, aliases) =
-                    build_block_choice(&self.flyout.workspace, &self.flyout.layout, id, definition, &key);
-                // scratch-gui addons/middle-click-popup/BlockRenderer.js:136-145.
-                let preview_height: f32 = if placed.measure.outline.shape.reporter() {
-                    48.0
-                } else {
-                    62.0
-                };
-                Some(BlockChoice {
-                    label,
-                    opcode: key,
-                    category: definition
-                        .map(|def| def.category.clone())
-                        .unwrap_or_default(),
-                    parts,
-                    aliases,
-                    // The shared renderer also draws hat overhangs and statement mouths.
-                    preview_height: preview_height.max(placed.bounds.height()),
-                })
-            })
-            .collect();
-        // scratch-gui addons/middle-click-popup/userscript.js:117-120.
-        choices.sort_by_key(|choice| {
-            let category_priority = match choice.category.as_str() {
-                "data" => 1_i32,
-                "operators" => 0,
-                _ => -1,
-            };
-            std::cmp::Reverse(category_priority - i32::from(choice.opcode.starts_with("data_")))
-        });
-        let insert = tools.show_insert(
-            ctx,
-            settings,
-            self.workspace_rect,
-            &choices,
-            |painter, row, slot, choice, args, zoom| {
-                let Some(palette) = self.flyout.palette else {
-                    return;
-                };
-                let root = roots[&choice.opcode];
-                let mut preview = model::Workspace::default();
-                let mut ids = 0;
-                let Some(id) = preview.import(&self.flyout.workspace, root, Pos2::ZERO, false, || {
-                    ids += 1;
-                    ids.to_string()
-                }) else {
-                    return;
-                };
-                apply_insert_args(&mut preview, &id, args);
-                // The popup paints its previews at `zoom` (its own scale), not the workspace zoom,
-                // so bake the outlines for that on-screen size.
-                let layout = Layout::build_with_flatten(
-                    ctx,
-                    &preview,
-                    &self.definitions,
-                    palette,
-                    Some(rw_addons::theme::StackAppearance::Flyout),
-                    |_, arg| arg.choices(),
-                    None,
-                    crate::geometry::Flatten::new(zoom, painter.pixels_per_point()),
-                );
-                let Some(script) = layout.scripts.first() else {
-                    return;
-                };
-                // scratch-gui addons/middle-click-popup/userscript.js:307-313 starts each preview
-                // 5 CSS px from the left of the results list.
-                let anchor = pos2(row.left() + 5.0, row.center().y);
-                let origin = anchor - vec2(script.bounds.left(), script.bounds.center().y) * zoom;
-                render::draw(
-                    painter,
-                    &layout,
-                    row,
-                    View { origin, zoom },
-                    None,
-                    slot,
-                    None,
-                    &[],
-                    None,
-                    None,
-                    Vec::new(),
-                );
-            },
+        let cache_key = (
+            self.flyout_generation,
+            self.search_generation,
+            rw_i18n::revision(),
         );
+        if self
+            .insert_choices
+            .as_ref()
+            .is_none_or(|cache| cache.key != cache_key)
+        {
+            let mut roots = BTreeMap::new();
+            let mut choices: Vec<_> = self
+                .flyout
+                .workspace
+                .roots
+                .iter()
+                .filter_map(|id| {
+                    let block = self.flyout.workspace.blocks.get(id)?;
+                    let placed = self.flyout.layout.block(id)?;
+                    let key = flyout_key(block);
+                    if roots.contains_key(&key) {
+                        return None;
+                    }
+                    roots.insert(key.clone(), id.clone());
+                    let definition = definitions::definition(&self.definitions, &block.opcode);
+                    let (parts, label, aliases) = build_block_choice(
+                        &self.flyout.workspace,
+                        &self.flyout.layout,
+                        id,
+                        definition,
+                        &key,
+                    );
+                    // scratch-gui addons/middle-click-popup/BlockRenderer.js:136-145.
+                    let preview_height: f32 = if placed.measure.outline.shape.reporter() {
+                        48.0
+                    } else {
+                        62.0
+                    };
+                    Some(BlockChoice {
+                        label,
+                        opcode: key,
+                        category: definition
+                            .map(|def| def.category.clone())
+                            .unwrap_or_default(),
+                        parts,
+                        aliases,
+                        // The shared renderer also draws hat overhangs and statement mouths.
+                        preview_height: preview_height.max(placed.bounds.height()),
+                    })
+                })
+                .collect();
+            // scratch-gui addons/middle-click-popup/userscript.js:117-120.
+            choices.sort_by_key(|choice| {
+                let category_priority = match choice.category.as_str() {
+                    "data" => 1_i32,
+                    "operators" => 0,
+                    _ => -1,
+                };
+                std::cmp::Reverse(category_priority - i32::from(choice.opcode.starts_with("data_")))
+            });
+            self.insert_choices = Some(InsertChoicesCache {
+                key: cache_key,
+                choices,
+                roots,
+            });
+        }
+        let (insert, root) = {
+            let cache = self
+                .insert_choices
+                .as_ref()
+                .expect("insert choices cache was just built");
+            let insert = tools.show_insert(
+                ctx,
+                settings,
+                self.workspace_rect,
+                &cache.choices,
+                |painter, row, slot, choice, args, zoom| {
+                    let Some(palette) = self.flyout.palette else {
+                        return;
+                    };
+                    let Some(root) = cache
+                        .roots
+                        .get(&choice.opcode)
+                        .map(String::as_str)
+                    else {
+                        return;
+                    };
+                    let mut preview = model::Workspace::default();
+                    let mut ids = 0;
+                    let Some(id) = preview.import(
+                        &self.flyout.workspace,
+                        root,
+                        Pos2::ZERO,
+                        false,
+                        || {
+                            ids += 1;
+                            ids.to_string()
+                        },
+                    ) else {
+                        return;
+                    };
+                    apply_insert_args(&mut preview, &id, args);
+                    // The popup paints its previews at `zoom` (its own scale), not the workspace zoom,
+                    // so bake the outlines for that on-screen size.
+                    let layout = Layout::build_with_flatten(
+                        ctx,
+                        &preview,
+                        &self.definitions,
+                        palette,
+                        Some(rw_addons::theme::StackAppearance::Flyout),
+                        |_, arg| arg.choices(),
+                        None,
+                        crate::geometry::Flatten::new(zoom, painter.pixels_per_point()),
+                    );
+                    let Some(script) = layout.scripts.first() else {
+                        return;
+                    };
+                    // scratch-gui addons/middle-click-popup/userscript.js:307-313 starts each preview
+                    // 5 CSS px from the left of the results list.
+                    let anchor = pos2(row.left() + 5.0, row.center().y);
+                    let origin = anchor - vec2(script.bounds.left(), script.bounds.center().y) * zoom;
+                    render::draw(
+                        painter,
+                        &layout,
+                        row,
+                        View { origin, zoom },
+                        None,
+                        slot,
+                        None,
+                        &[],
+                        None,
+                        None,
+                        Vec::new(),
+                    );
+                },
+            );
+            let root = insert
+                .as_ref()
+                .and_then(|insert| cache.roots.get(&insert.opcode).cloned());
+            (insert, root)
+        };
         let Some(insert) = insert else {
             return;
         };
-        let root = roots[&insert.opcode].clone();
+        let Some(root) = root else {
+            return;
+        };
         let before = self.workspace.clone();
         let source = self.flyout.workspace.clone();
         let mut workspace = std::mem::take(&mut self.workspace);

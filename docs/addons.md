@@ -2,7 +2,7 @@
 
 This inventory follows `scratch-gui/src/addons/generated/addon-manifests.js`
 and its generated manifest entries for TurboWarp Addons revision `ab799f7`.
-The App/UI integrations refer to RustWarp’s crate ownership. Category A runs
+The App/UI integrations refer to FastWarp's editor crates listed in `docs/architecture.md`. Category A runs
 in the host with the original userscript. Disable Vibrations is in A because
 it wraps browser haptics and needs no editor APIs. B needs Rust editor integration.
 C has only userstyles, which map to layout, theme or painting changes.
@@ -52,7 +52,7 @@ Defaults (subject to browser support)
   `reloadRequired`. Upstream raises it for a disable when the manifest lacks
   `dynamicDisable` and for any setting without `dynamic`; the changed card is
   also tinted `$ui-tertiary` (`.addon-dirty`, `settings.css:203-212`).
-  RustWarp derives the same flag in `SettingsStore::set_enabled` /
+  FastWarp derives the same flag in `SettingsStore::set_enabled` /
   `set_setting`, so the set of changes that prompt is identical. The addons
   whose *disable* needs the reload are the 11 without `dynamicDisable`:
   `2d-color-picker`, `cat-blocks`, `custom-zoom`, `debugger`,
@@ -62,7 +62,7 @@ Defaults (subject to browser support)
   `initialise-sprite-position` / `load-extensions` (both `dynamicDisable`)
   only act from their wrapped VM entry points, matching upstream; every other
   `dynamicDisable` addon checks `self.disabled` / `enabled()` per call in
-  RustWarp, so it really does stop live.
+  FastWarp, so it really does stop live.
 - Conditions combine addon IDs with OR and setting keys with AND. Each setting
   can accept one or several values. Styles re-evaluate when settings change.
   Highest precedence among the explicit list is Hide Stage, then Customizable
@@ -249,7 +249,7 @@ Complete means the editor or host invokes the port and implements the
 addon’s primary behavior. It does not certify pixel parity. Partial means
 the addon has an active integration with gaps in behavior, layout, or a
 supported environment. Missing means enabling the addon in settings has
-no editor effect in this branch. The settings catalog supports all 81 entries.
+no editor effect. The settings catalog supports all 81 entries.
 
 The debugger has Logs, Threads, Performance and Timing tabs, and supports
 pause, single step, breakpoints and navigation to a recorded block. The insert
@@ -270,7 +270,7 @@ deletes items and renames scripts, costumes, and sounds. Drag scripts out to
 the workspace. Drop costumes and sounds onto an asset list, sprite, or the
 stage selector. Drop a sprite into the sprite pane.
 
-RustWarp uses the same origin-local IndexedDB database and record layout as
+FastWarp uses the same origin-local IndexedDB database and record layout as
 TurboWarp’s local Backpack. The database is `TW_Backpack` version 1. The
 `backpack` store uses an auto-incremented numeric `id` and holds `type`,
 `mime`, `name`, `bodyData`, `bodyMD5`, and `thumbnailData`. The body and thumbnail

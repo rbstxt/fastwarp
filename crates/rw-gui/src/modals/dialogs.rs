@@ -1413,7 +1413,7 @@ const ABOUT_VIEWPORT_CHROME_RESERVE: f32 = 150.0;
 
 const ABOUT_CREDITS: [&str; 5] = [
     "Editor UI from RustWarp (github.com/rbstxt/rustwarp)", // keep-name
-    "Project engine and stage from BloodWarp (github.com/rbstxt/bloodwarp)",
+    "Project engine and stage from BloodWarp (github.com/rbstxt/fastwarp)",
     // Upstream attribution (GPL-3.0). Names the authors and their site, not this
     // app; the paragraph above already says FastWarp is not affiliated with the
     // project it is built on.

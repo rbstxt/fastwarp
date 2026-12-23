@@ -1,10 +1,14 @@
 # Changelog
 
-All notable changes to RustWarp are documented here. The format follows
+All notable changes to FastWarp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+- RustWarp (the editor) and BloodWarp (the engine that compiles, runs and draws projects) are now one project,
+  FastWarp, at <https://fastwarp.1zworks.com/>. Releases up to 0.1.0 describe RustWarp before that; its Web
+  address, branch names and release workflow no longer apply. The old addresses redirect here.
 
 ## [0.1.0] - 2026-11-29
 

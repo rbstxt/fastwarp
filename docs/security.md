@@ -1,6 +1,6 @@
 # Security
 
-RustWarp loads Scratch projects from the public Scratch site, from URLs, and from the user's own
+FastWarp loads Scratch projects from the public Scratch site, from URLs, and from the user's own
 disk. A project file is untrusted input: it is JSON and a ZIP archive the author controls.
 
 FastWarp's UI does not reject or truncate a project because of its size or counts. List length,

@@ -1,8 +1,13 @@
-# RustWarp Unified Web + Native Architecture
+# FastWarp architecture
 
-RustWarp uses a **single shared Rust core** compiled for both `wasm32-unknown-unknown` (Web) and native desktop
-targets (macOS / Linux / Windows). The editor crates, the stage renderer (`crates/rw-stage-render`) and the native
-host core (`crates/rw-host-core`) are never forked into separate Web and native implementations.
+FastWarp has two halves that share one page. The editor (`crates/`, formerly RustWarp) is a **single shared Rust
+core** compiled for both `wasm32-unknown-unknown` (Web) and native desktop targets (macOS / Linux / Windows); the
+editor crates, the stage renderer (`crates/rw-stage-render`) and the native host core (`crates/rw-host-core`) are
+never forked into separate Web and native implementations. The engine (`engine/`, formerly BloodWarp) compiles a
+project to WebAssembly and runs and draws it in the browser. `web/blood/` hands the project between `scratch-vm`
+and the engine.
+
+The engine's internal contracts are in [`engine/docs/architecture.md`](../engine/docs/architecture.md).
 
 ## High-Level Topology
 
@@ -24,11 +29,58 @@ Web (`wasm32-unknown-unknown`)                     Native (macOS / Linux / Windo
 - Browser JS engine + scratch-vm                   - Embedded V8 (`rusty_v8`) + scratch-vm
 - Browser SVG / text / image / audio / storage      - rw-host-core, rw-native-audio,
 - `?renderer=rust`: wasm stage renderer               rw-native-extensions, resvg/tiny-skia
+- `web/blood`: BloodWarp execution and stage
 ```
 
-The Web host keeps TurboWarp's JavaScript pipeline: `web/host.js` owns the VM and assets, `web/stage.js` the stage
-canvas, and `web/*.js` the browser-side equivalents of the shared host logic. The native host uses the Rust crates
-above; its VM (`rw-native-runtime`) runs the same pinned `scratch-vm` bundle in V8 and implements `rw-bridge::Runtime`.
+The Web host keeps TurboWarp's JavaScript pipeline: `web/host.js` owns the VM and assets, `web/stage.js` the
+editing stage canvas, and `web/*.js` the browser-side equivalents of the shared host logic. The native host uses
+the Rust crates above; its VM (`rw-native-runtime`) runs the same pinned `scratch-vm` bundle in V8 and implements
+`rw-bridge::Runtime`.
+
+## BloodWarp and the Web page
+
+`web/blood/index.js` hooks `vm`, `vm.runtime` and `vm.renderer` from the outside. On a green flag it compiles the
+current project to WebAssembly, draws it on a second stage canvas and copies coordinates, looks, variables, lists
+and the pen layer back into `scratch-vm` when the editor needs them (ten times a second for the sprite pane, and
+in full before saving or editing). `scratch-vm` keeps the edited project and runs the project itself when BloodWarp
+cannot: an unsupported block or extension, custom fonts, the compiler switched off in settings or `?nocompile`,
+`?engine=vm`, stage recording, missing assets, or a lost graphics context. `web/blood/index.js` documents the
+handoff; the engine's compiler, runtime, host and renderer are under `engine/`.
+
+## Crate and directory map
+
+| Path | Role | Upstream reference |
+|---|---|---|
+| `crates/rw-core` | Shared state (`AppState`), `Command` (UI → runtime) and `Event` (runtime → UI). No UI dependencies. | scratch-gui reducers, `containers/gui.jsx` |
+| `crates/rw-bridge` | `Runtime` trait; `WebRuntime` talks to `window.rustwarpHost`; `NullRuntime` for tests. | scratch-gui `src/lib/vm-*`, `lib/project-saver-hoc.jsx` |
+| `crates/rw-host-core` | Native host orchestration: `.sb3` ZIP IO, security policy, monitor layout, restore points. | `lib/tw-restore-point-api.js`, `lib/security-manager.js`, `containers/monitor.jsx` |
+| `crates/rw-theme` | Colors, metrics, fonts, text helpers and the `gui_asset!` macro. | scratch-gui `src/css/`, `src/lib/themes/` |
+| `crates/rw-i18n` | Localized strings and block messages using scratch-gui's message ids. | scratch-gui `translations`, `@turbowarp/scratch-l10n` |
+| `crates/rw-gui` | Menu bar, stage header, target pane, asset list, modals and libraries. | scratch-gui `components/`, `containers/` |
+| `crates/rw-blocks` | Block workspace (scratch-blocks parity), toolbox and flyout. | scratch-blocks, scratch-gui `containers/blocks.jsx`, `lib/make-toolbox-xml.js` |
+| `crates/rw-paint` | Costume editor. | scratch-paint, scratch-gui `containers/costume-tab.jsx` |
+| `crates/rw-sound` | Sound editor. | scratch-gui `containers/sound-editor.jsx`, `components/sound-editor/` |
+| `crates/rw-addons` | Reimplementation of the addons bundled with TurboWarp. | scratch-gui `src/addons/` |
+| `crates/rw-stage-render` | Shared Rust/wgpu port of `scratch-render`: drawables, skins, effects, bounds, pen, touching. | scratch-render |
+| `crates/rw-native-runtime` | Embedded V8 + `scratch-vm` runtime implementing `rw-bridge::Runtime`. | scratch-vm (pinned bundle) |
+| `crates/rw-native-audio` | Native audio engine (CPAL) implementing `scratch-audio` semantics. | scratch-audio |
+| `crates/rw-native-extensions` | Native implementations of the six built-in software/hardware extensions. | scratch-vm extension sources |
+| `crates/rw-app` | App shell and layout; native binary `rustwarp` and wasm entry `start(canvas_id)`. | scratch-gui `containers/gui.jsx` |
+| `engine/` | BloodWarp: project compiler and runtime in Blood (`compiler/`, `rt/`), JavaScript host, WebGL2 renderer, conformance tests and speed tools (`web/`, `tests/`, `tools/`). | TurboWarp pinned by `engine/tools/ref/setup.sh` |
+| `web/` | JS host page, TurboWarp runtime wiring and the webpack build. | scratch-gui `src/` runtime code |
+| `web/blood/` | Project handoff between `scratch-vm` and the BloodWarp engine, including fallback rules. | — |
+| `web/addons/` | Addon settings catalog, manifests and upstream userscripts. | scratch-gui addon bundles |
+| `deploy/old-domains/` | Cloudflare Worker that redirects `rustwarp.1zworks.com` and `bloodwarp.1zworks.com` to `https://fastwarp.1zworks.com/` (tests in `test.mjs`). | — |
+| `assets/gui/` | Images mirrored from `reference/scratch-gui/src` at the same relative paths. | scratch-gui assets |
+| `tools/pixeldiff/` | Reference TurboWarp captures and pixel comparison. | running TurboWarp in a browser |
+| `tools/verify/` | Portable Playwright verification suites and the zoom pixel ratchet. | — |
+| `tools/native-parity/` | Native stage parity harness. | — |
+| `tools/e2e/` | Production browser flows. | — |
+| `tools/perf/` | Load, startup, addon-settings and scrolling benchmarks. | — |
+| `tools/paper-minecraft/` | Report checker for the Paper Minecraft play-through harness. | — |
+| `tools/disk-guard/` | Local disk cleanup guard run by launchd. | — |
+| `.github/workflows/` | `build.yml` (site), `rust.yml` (crates), `engine.yml` (engine), and manual `projects.yml` and `speed.yml`. | — |
+| `docs/` | Architecture, native, parity, performance, addons, bridge, release, security and verification notes. | — |
 
 ## Platform Trait Boundary (Web vs. Native)
 
@@ -97,14 +149,15 @@ All mutations that run inside the VM's `step()` loop cross the boundary once per
 pass directly into a target `&wgpu::TextureView`. That is how the desktop app composites the stage and UI in one
 wgpu pass.
 
-On the Web the default build still uses TurboWarp's `scratch-render` and its WebGL stage canvas. Passing
-`?renderer=rust` selects `WasmStageRenderer`, which renders to RGBA8 in wasm; `web/rust-stage-bridge.js` presents the
-result into the stage canvas. The two paths expose the same `RenderWebGL` interface to `scratch-vm`.
+For editing, the Web build keeps TurboWarp's `scratch-render` and its WebGL stage canvas. Passing `?renderer=rust`
+selects `WasmStageRenderer`, which renders to RGBA8 in wasm; `web/rust-stage-bridge.js` presents the result into
+the stage canvas. The two paths expose the same `RenderWebGL` interface to `scratch-vm`. While BloodWarp runs the
+project, `web/blood/` draws to its own WebGL2 canvas instead.
 
 ## Web renderer status
 
-1. `?renderer=rust` is available as an opt-in; `scratch-render` remains the default.
-2. Pixel parity and performance are measured with `tools/pixeldiff`, `tools/verify` and the CI verification
-   workflows against the pinned TurboWarp build.
+1. `?renderer=rust` is available as an opt-in; `scratch-render` remains the default for the editing stage.
+2. Pixel parity and the zoom ratchet are measured with `tools/pixeldiff`, `tools/verify` and `tools/native-parity`
+   against the pinned TurboWarp build.
 3. Flipping the Web default to `rw-stage-render` and removing the legacy canvas wiring are pending those parity and
    performance results.
