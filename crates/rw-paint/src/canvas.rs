@@ -1219,21 +1219,19 @@ mod tests {
 
         fn pixel_editor(svg: &str, mode: Mode) -> (Editor, PixelGrid) {
             let vector = vector::Vector::import(svg, Point::new(80.0, 60.0), BOARD).unwrap();
-            let mut editor = Editor {
-                document: Document::Vector(vector),
-                board: BOARD,
-                view: View {
-                    center: Point::new(160.0, 120.0),
-                    zoom: 1.0,
-                },
-                mode,
-                fill: Paint::solid(Some(Color32::from_rgb(0xcc, 0x33, 0x33))),
-                stroke: Paint::solid(Some(Color32::BLACK)),
-                stroke_width: 4.0,
-                vector_brush: 24.0,
-                vector_eraser: 16.0,
-                ..Default::default()
+            let mut editor = Editor::default();
+            editor.document = Document::Vector(vector);
+            editor.board = BOARD;
+            editor.view = View {
+                center: Point::new(160.0, 120.0),
+                zoom: 1.0,
             };
+            editor.mode = mode;
+            editor.fill = Paint::solid(Some(Color32::from_rgb(0xcc, 0x33, 0x33)));
+            editor.stroke = Paint::solid(Some(Color32::BLACK));
+            editor.stroke_width = 4.0;
+            editor.vector_brush = 24.0;
+            editor.vector_eraser = 16.0;
             editor.invalidate();
             (editor, PixelGrid::full())
         }
@@ -1288,21 +1286,20 @@ mod tests {
         }
 
         fn bitmap_pixel_editor(bitmap: Bitmap, mode: Mode) -> Editor {
-            Editor {
-                document: Document::Bitmap(bitmap),
-                board: BOARD,
-                view: View {
-                    center: Point::new(160.0, 120.0),
-                    zoom: 1.0,
-                },
-                mode,
-                fill: Paint::solid(Some(Color32::from_rgb(0xcc, 0x33, 0x33))),
-                stroke: Paint::solid(Some(Color32::BLACK)),
-                stroke_width: 4.0,
-                bitmap_brush: 12.0,
-                bitmap_eraser: 16.0,
-                ..Default::default()
-            }
+            let mut editor = Editor::default();
+            editor.document = Document::Bitmap(bitmap);
+            editor.board = BOARD;
+            editor.view = View {
+                center: Point::new(160.0, 120.0),
+                zoom: 1.0,
+            };
+            editor.mode = mode;
+            editor.fill = Paint::solid(Some(Color32::from_rgb(0xcc, 0x33, 0x33)));
+            editor.stroke = Paint::solid(Some(Color32::BLACK));
+            editor.stroke_width = 4.0;
+            editor.bitmap_brush = 12.0;
+            editor.bitmap_eraser = 16.0;
+            editor
         }
 
         fn assert_partial_bitmap(
