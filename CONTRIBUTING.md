@@ -36,13 +36,11 @@ FastWarp への Issue と Pull Request の決まりです。公開の場では�
 
 ### 互換性の問題
 
-作品の URL か、最小の作品を書いてください。手順、TurboWarp または Scratch での結果、FastWarp での結果、画面の画像、環境を書いてください。URL に `?engine=vm` を付けても起きるかを書いてください。エンジンの問題か UI の問題かの切り分けに使います。
+作品の URL か、最小の作品を書いてください。手順、TurboWarp または Scratch での結果、FastWarp での結果、見た目の違いなら画面の画像、環境を書いてください。URL に `?engine=vm` を付けても起きるかを書いてください。エンジンの問題か UI の問題かの切り分けに使います。
 
 ### 脆弱性
 
-脆弱性は公開の Issue に書かないでください。まず [docs/security.md](docs/security.md) を読んでください。報告は GitHub の非公開報告を使います。
-
-<https://github.com/rbstxt/fastwarp/security/advisories/new>
+脆弱性の内容は公開の Issue に書かないでください。「脆弱性を見つけたので、非公開の連絡先を知りたい」とだけ Issue に書いてください。折り返し連絡先を伝えます。作品ファイルをどう扱っているかは [docs/security.md](docs/security.md) にあります。
 
 ## Pull Request
 
@@ -90,4 +88,4 @@ bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/t
 
 `web/dist` を別途配信している場合は、`web/` から `node tests/blood.mjs` で単体実行できます。接続先の変え方は README.md の「ビルドと開発」にあります。
 
-Pull Request を出すと、GitHub Actions の Build が走ります。重い検査はそちらに任せてください。
+Pull Request を出すと、変えた場所に応じて GitHub Actions の検査（Build、Rust、Engine）が走ります。重い検査はそちらに任せてください。

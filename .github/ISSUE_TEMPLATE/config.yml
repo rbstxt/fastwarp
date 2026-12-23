@@ -1,5 +1,1 @@
-blank_issues_enabled: false
-contact_links:
-  - name: 脆弱性の報告
-    url: https://github.com/rbstxt/fastwarp/security/advisories/new
-    about: 脆弱性は公開の Issue に書かず、GitHub の非公開報告を使ってください。先に docs/security.md を読んでください。
+blank_issues_enabled: true

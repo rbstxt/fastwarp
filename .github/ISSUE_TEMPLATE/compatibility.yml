@@ -66,17 +66,9 @@ body:
     id: screenshots
     attributes:
       label: 画面の画像
-      description: 画像をこの欄に貼るか、下のアップロード欄に付けてください。
-    validations:
-      required: true
-  - type: upload
-    id: screenshot-files
-    attributes:
-      label: 画面の画像ファイル
-      description: 上の欄に貼れない場合は、ここに付けてください。
+      description: 見た目の違いなら、両方の画像をこの欄に貼ってください。
     validations:
       required: false
-      accept: ".png,.jpg,.jpeg,.gif,.webp"
   - type: textarea
     id: environment
     attributes:
