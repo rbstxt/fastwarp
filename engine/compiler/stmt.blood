@@ -143,6 +143,35 @@ fn watch_check(mut c: C, l: u64) {
     end(mut c)
 }
 
+fn plain_body(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        if c.ss[i].y { return false }
+        i = c.ss[i].nx
+    }
+    true
+}
+
+/// まとまった周回の終わり。時計を見て、超えていたらlから再開するため中断する
+fn watch_chunk(mut c: C, l: u64, counter: u64, op: u8, slot: u64) {
+    flush_kept(mut c)
+    if counter != NONE {
+        c.get_(1)
+        c.get_(counter)
+        c.mem(op, slot)
+    }
+    c.call_(FSTUCK)
+    if_(mut c)
+    pause(mut c, l)
+    end(mut c)
+}
+
+fn load_chunk(mut c: C, ch: u64) {
+    c.b(0x23)
+    c.b(G_NEXT)
+    c.set_(ch)
+}
+
 /// ループの終わりの中断(TurboWarpのyieldLoop)
 fn loop_end(mut c: C, l: u64, force: bool, still: bool) { if !c.warp { spin(mut c, l, still) } else { goto(mut c, l) } }
 
@@ -903,8 +932,89 @@ fn branch(mut c: C, s: S) {
     place(mut c, done)
 }
 
+fn fast_repeat(mut c: C, s: S, r: Bounds) {
+    let narrow = r.lo <= r.hi
+    let ty = if narrow { TI } else { TL }
+    let n = local(mut c, ty)
+    if narrow { integer(mut c, s.a) } else { times(mut c, s.a) }
+    c.set_(n)
+    let k = slot(mut c)
+    let store_op = if narrow { I32ST } else { I64ST }
+    let load_op = if narrow { I32LD } else { I64LD }
+    c.get_(1)
+    c.get_(n)
+    c.mem(store_op, k)
+    let top = label(mut c)
+    place(mut c, top)
+    c.get_(1)
+    c.mem(load_op, k)
+    c.set_(n)
+    let ch = local(mut c, TI)
+    c.call_(FSTUCK)
+    c.b(0x1A)
+    load_chunk(mut c, ch)
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    walk(c, s.b, mut m)
+    c.deferred = true
+    let outside = c.have.clone()
+    let _ = enter_loop(mut c, m)
+    let stop = local(mut c, ty)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    // if n <= 0 exit all
+    c.get_(n)
+    if narrow { c.i32(0); c.b(0x4C) } else { c.i64(0); c.b(0x57) }
+    c.b(0x0D)
+    c.b(1)
+    // stop = n - ch; if stop < 0 stop = 0
+    c.get_(n)
+    c.get_(ch)
+    if !narrow { c.b(0xAC) }
+    c.b(0x6B)
+    c.tee_(stop)
+    if narrow { c.i32(0); c.b(0x48) } else { c.i64(0); c.b(0x53) }
+    if_(mut c)
+    if narrow { c.i32(0); c.set_(stop) } else { c.i64(0); c.set_(stop) }
+    end(mut c)
+    // loop { n -=1; body; if n > stop continue }
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(n)
+    if narrow { c.i32(1); c.b(0x6B) } else { c.i64(1); c.b(0x7D) }
+    c.set_(n)
+    list_of(mut c, s.b)
+    c.get_(n)
+    c.get_(stop)
+    if narrow { c.b(0x4A) } else { c.b(0x55) }
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    watch_chunk(mut c, top, n, store_op, k)
+    load_chunk(mut c, ch)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    flush(mut c)
+    c.deferred = false
+    forget_all(mut c)
+    c.have = move outside
+    free(mut c, ty, stop)
+    free(mut c, TI, ch)
+    free(mut c, ty, n)
+}
+
 fn repeat(mut c: C, s: S) {
     let r = int_bounds(c, s.a)
+    if c.sm && c.warp && c.watch && plain_body(c, s.b) {
+        fast_repeat(mut c, s, r)
+        return
+    }
     let narrow = !s.y && r.lo <= r.hi
     let ty = if narrow { TI } else { TL }
     let n = local(mut c, ty)
@@ -987,7 +1097,71 @@ fn repeat(mut c: C, s: S) {
     place(mut c, done)
 }
 
+fn fast_while(mut c: C, s: S) {
+    let top = label(mut c)
+    place(mut c, top)
+    c.call_(FSTUCK)
+    c.b(0x1A)
+    let ch = local(mut c, TI)
+    load_chunk(mut c, ch)
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    if s.op != Sp.Forever { see(c, s.a, mut m) }
+    walk(c, s.b, mut m)
+    c.deferred = true
+    let outside = c.have.clone()
+    let _ = enter_loop(mut c, m)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    // if ch <= 0 -> chunk boundary
+    c.get_(ch)
+    c.i32(0)
+    c.b(0x4C)
+    c.b(0x0D)
+    c.b(1)
+    // ch -= 1
+    c.get_(ch)
+    c.i32(1)
+    c.b(0x6B)
+    c.set_(ch)
+    if s.op != Sp.Forever {
+        cond(mut c, s.a)
+        if s.op == Sp.While { c.b(0x45) }
+        c.b(0x0D)
+        c.b(3)
+    }
+    list_of(mut c, s.b)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    watch_chunk(mut c, top, NONE, 0, 0)
+    load_chunk(mut c, ch)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    flush(mut c)
+    c.deferred = false
+    forget_all(mut c)
+    c.have = move outside
+    free(mut c, TI, ch)
+}
+
 fn while_(mut c: C, s: S) {
+    if c.sm && c.warp && c.watch && plain_body(c, s.b) {
+        fast_while(mut c, s)
+        return
+    }
     if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
@@ -1042,7 +1216,134 @@ fn while_(mut c: C, s: S) {
     place(mut c, done)
 }
 
+fn fast_each(mut c: C, s: S) {
+    let r = int_bounds(c, s.b)
+    let narrow = c.ns[s.b].op == Op.Num && r.lo <= r.hi && r.hi > 0
+    let ty = if narrow { TI } else { TD }
+    let n = local(mut c, ty)
+    if narrow { c.i32(0) } else { c.f64(0.0) }
+    c.set_(n)
+    let k = slot(mut c)
+    let store_op = if narrow { I32ST } else { F64ST }
+    let load_op = if narrow { I32LD } else { F64LD }
+    c.get_(1)
+    c.get_(n)
+    c.mem(store_op, k)
+    let top = label(mut c)
+    place(mut c, top)
+    c.get_(1)
+    c.mem(load_op, k)
+    c.set_(n)
+    let ch = local(mut c, TI)
+    c.call_(FSTUCK)
+    c.b(0x1A)
+    load_chunk(mut c, ch)
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    see(c, s.b, mut m)
+    walk(c, s.c, mut m)
+    m[s.a] |= 2
+    c.deferred = true
+    let outside = c.have.clone()
+    let _ = enter_loop(mut c, m)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    let stop = local(mut c, TI)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    if narrow {
+        // if n >= r.hi exit all
+        c.get_(n)
+        c.i32(r.hi)
+        c.b(0x4E)
+        c.b(0x0D)
+        c.b(1)
+        // stop = min(n + ch, r.hi)
+        c.get_(n)
+        c.get_(ch)
+        c.b(0x6A)
+        c.tee_(stop)
+        c.i32(r.hi)
+        c.b(0x4A)
+        if_(mut c)
+        c.i32(r.hi)
+        c.set_(stop)
+        end(mut c)
+        // loop { n += 1; var = n; body; if n < stop continue }
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+        c.get_(n)
+        c.i32(1)
+        c.b(0x6A)
+        c.set_(n)
+        c.get_(n)
+        c.b(0xB7)
+        keep_var(mut c, s.a)
+        list_of(mut c, s.c)
+        c.get_(n)
+        c.get_(stop)
+        c.b(0x48)
+        c.b(0x0D)
+        c.b(0)
+        end(mut c)
+    } else {
+        c.b(0x02)
+        c.b(0x40)
+        c.nest += 1
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+        c.get_(ch)
+        c.i32(0)
+        c.b(0x4C)
+        c.b(0x0D)
+        c.b(1)
+        c.get_(ch)
+        c.i32(1)
+        c.b(0x6B)
+        c.set_(ch)
+        c.get_(n)
+        numx(mut c, s.b)
+        c.b(0x63)
+        c.b(0x45)
+        c.b(0x0D)
+        c.b(3)
+        c.get_(n)
+        keep_var(mut c, s.a)
+        list_of(mut c, s.c)
+        c.b(0x0C)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+    }
+    watch_chunk(mut c, top, n, store_op, k)
+    load_chunk(mut c, ch)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    flush(mut c)
+    c.deferred = false
+    forget_all(mut c)
+    c.have = move outside
+    free(mut c, TI, stop)
+    free(mut c, TI, ch)
+    free(mut c, ty, n)
+}
+
 fn each(mut c: C, s: S) {
+    if c.sm && c.warp && c.watch && plain_body(c, s.c) {
+        fast_each(mut c, s)
+        return
+    }
     // 上限は周ごとに評価するので、ここでは定数のときだけ狭める。
     let r = int_bounds(c, s.b)
     let narrow = !s.y && c.ns[s.b].op == Op.Num && r.lo <= r.hi && r.hi > 0
