@@ -250,6 +250,7 @@ class Renderer {
         this.batchFeatures = 0;
         this.splits = 0; // changes of program in this frame
         this.examined = 0; // costumes looked through in this frame
+        this.covered = false; // a frame has covered the stage enough for the depth pass to be worth it
         this._tint = [0, 0, 0];
         this._block = {u: 0, v: 0, uw: 0, vh: 0};
         this._blockPart = [0, 0, 1, 1];
@@ -605,6 +606,7 @@ class Renderer {
         this._queryStates.clear();
         this._candidates.length = this._scene.layers.length = 0;
         this._scene.target = 0;
+        this.covered = false;
         this._viewsBuffer = this._views = null;
         this.setStageSize(width, height);
         this._createPenLayer(Math.round(width * this.penQuality), Math.round(height * this.penQuality));
@@ -883,6 +885,9 @@ class Renderer {
     }
 
     _hides (costume) {
+        // Solid parts only save work in a frame that covers the stage several times over. Until one
+        // has, proving them would draw the costume again for a depth pass that never runs.
+        if (!this.covered) return false;
         const {cover} = costume;
         if (cover.unproven && ++cover.wanted > 8 && this.examined < 1) {
             this.examined++;
@@ -1041,7 +1046,7 @@ class Renderer {
         if (hiding) {
             gl.depthMask(true);
             gl.disable(gl.DEPTH_TEST);
-        }
+        } else if (this.batchArea > this.stageWidth * this.stageHeight * 3) this.covered = true;
         this.boundTextures[0] = this.boundSamplers[0] = null; // unit 0 is also used for uploads and the pen
         gl.bindSampler(0, null);
         this.batchCount = this.segmentStart = this.segments.length = this.solidCount = this.batchArea = 0;
