@@ -962,6 +962,7 @@ fn fast_repeat(mut c: C, s: S, r: Bounds) {
     walk(c, s.b, mut m)
     c.deferred = true
     let outside = c.have.clone()
+    for i in 0..c.have.len() { c.have[i] &= 0xFFFF_FFFF_FFFF_FF00 }
     let _ = enter_loop(mut c, m)
     let stop = local(mut c, ty)
     c.b(0x02)
@@ -999,6 +1000,11 @@ fn fast_repeat(mut c: C, s: S, r: Bounds) {
     c.b(0x0D)
     c.b(0)
     end(mut c)
+    // if n <= 0 exit all before watching the clock again
+    c.get_(n)
+    if narrow { c.i32(0); c.b(0x4C) } else { c.i64(0); c.b(0x57) }
+    c.b(0x0D)
+    c.b(1)
     watch_chunk(mut c, top, n, store_op, k)
     load_chunk(mut c, ch)
     c.b(0x0C)
@@ -1114,6 +1120,7 @@ fn fast_while(mut c: C, s: S) {
     walk(c, s.b, mut m)
     c.deferred = true
     let outside = c.have.clone()
+    for i in 0..c.have.len() { c.have[i] &= 0xFFFF_FFFF_FFFF_FF00 }
     let _ = enter_loop(mut c, m)
     c.b(0x02)
     c.b(0x40)
@@ -1249,6 +1256,7 @@ fn fast_each(mut c: C, s: S) {
     m[s.a] |= 2
     c.deferred = true
     let outside = c.have.clone()
+    for i in 0..c.have.len() { c.have[i] &= 0xFFFF_FFFF_FFFF_FF00 }
     let _ = enter_loop(mut c, m)
     c.b(0x02)
     c.b(0x40)
@@ -1914,14 +1922,14 @@ fn helpers(mut c: C) {
     if_(mut c)
     c.b(0x23)
     c.b(G_NEXT)
-    c.i32(1)
-    c.b(0x6A)
+    c.i32(16)
+    c.b(0x6C)
     c.set_(wn)
     c.get_(wn)
-    c.i32(4096)
+    c.i32(65536)
     c.b(0x4A)
     if_(mut c)
-    c.i32(4096)
+    c.i32(65536)
     c.set_(wn)
     end(mut c)
     c.get_(wn)
