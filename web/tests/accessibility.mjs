@@ -17,8 +17,7 @@ function project() {
     const blocks = {
         flag: block('event_whenflagclicked', {next: 'loop', topLevel: true, x: 0, y: 0}),
         loop: block('control_forever', {parent: 'flag', inputs: {SUBSTACK: [2, 'up']}}),
-        up: block('data_changevariableby', {parent: 'loop', next: 'move', inputs: {VALUE: number(1)}, fields: {VARIABLE: ['count', 'count']}}),
-        move: block('motion_movesteps', {parent: 'up', inputs: {STEPS: number(10)}}),
+        up: block('data_changevariableby', {parent: 'loop', inputs: {VALUE: number(1)}, fields: {VARIABLE: ['count', 'count']}}),
     };
     return {
         targets: [
@@ -42,6 +41,14 @@ function tallProject(count) {
     }
     const json = project();
     json.targets[1].blocks = blocks;
+    return json;
+}
+
+function projectWithMove() {
+    const json = project();
+    const blocks = json.targets[1].blocks;
+    blocks.up.next = 'move';
+    blocks.move = block('motion_movesteps', {parent: 'up', inputs: {STEPS: number(10)}});
     return json;
 }
 
@@ -323,7 +330,10 @@ try {
     const chord = (key, shift = false) => page.keyboard.press(`${modKey}+${shift ? 'Shift+' : ''}${key}`);
 
     await section('workspace blocks are exposed as a script-then-block tree with reading text', async () => {
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
+        await open(projectWithMove());
+        await page.waitForFunction(() =>
+            document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
         const tree = await treeitems();
         assert.deepEqual(tree.map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);
         assert.deepEqual(tree.map(item => item.name), ['when flag clicked', 'forever', 'change count by 1', 'move 10 steps']);
@@ -360,7 +370,12 @@ try {
     });
 
     await section('keyboard-only block navigation, input editing, delete, run and Tab out', async () => {
+        await open(projectWithMove());
+        await page.waitForFunction(() =>
+            document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
         assert.ok(await enterTreeFromKeyboard(), 'Tab enters the block tree');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
         let current = await activeBlock();
         assert.equal(current.id, 'script.flag');
         assert.equal(current.role, 'treeitem');
@@ -434,7 +449,7 @@ try {
     });
 
     await section('clipboard and history shortcuts work from a focused block and return focus to the tree', async () => {
-        await open();
+        await open(projectWithMove());
         await page.waitForFunction(() =>
             document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
             document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
@@ -544,8 +559,10 @@ try {
         assert.equal(await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror [role="tree"]') === null), true, 'the empty tree container is removed');
         assert.ok(await page.evaluate(() => document.querySelectorAll('#rustwarp-a11y-mirror > [data-a11y-id]').length > 8), 'other controls remain mirrored');
         await open();
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
-        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);
+        await page.waitForFunction(() =>
+            document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 3 &&
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.up"]'));
+        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up']);
     });
 
     assert.deepEqual(errors, []);
