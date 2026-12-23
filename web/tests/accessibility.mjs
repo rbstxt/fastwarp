@@ -379,39 +379,34 @@ try {
             return el ? {tag: el.tagName, id: el.id, cls: String(el.className).slice(0, 60)} : null;
         }, linkCenter);
         console.log('  .. element at link', JSON.stringify(topElement));
-        // Probe the link with real pointer clicks around its mirrored rect (the mirror element is
-        // pointer-events:none, so clicks go to the canvas below).
-        let probeOpened = false;
-        const tried = [];
-        for (const [dx, dy] of [[0, 0], [-140, 0], [100, 0], [0, -10], [0, 10], [0, -20], [0, 20]]) {
-            const x = linkCenter[0] + dx;
-            const y = linkCenter[1] + dy;
-            await page.mouse.click(x, y);
-            await page.waitForTimeout(250);
-            probeOpened = await page.evaluate(() => Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')));
-            tried.push([x, y, probeOpened]);
-            if (probeOpened) break;
-        }
-        console.log('  .. clicked fps link', JSON.stringify(tried));
-        if (!probeOpened) {
-            const toggleBefore = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked'));
-            await clickMirror('settings.toggle.0');
-            await page.waitForTimeout(400);
-            const toggleAfter = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked'));
-            console.log('  .. toggle click', toggleBefore, '->', toggleAfter);
-        }
-        await page.waitForTimeout(600);
-        const afterLink = await page.evaluate(() => {
+        // Diagnostics: mirror state, keyboard activation, and header click.
+        const diag = await page.evaluate(() => {
             const root = document.getElementById('rustwarp-a11y-mirror');
-            const ids = Array.from(root.children).map(el => el.dataset.a11yId).filter(id => /prompt|modal\.back|modal\.close|fpsLink/.test(id ?? ''));
+            const t = root.querySelector('[data-a11y-id="settings.toggle.0"]');
+            const l = root.querySelector('[data-a11y-id^="settings.fpsLink."]');
+            const c = root.querySelector('[data-a11y-id^="modal.close."]');
             return {
-                label: root.getAttribute('aria-label'),
-                depth: window.__rustwarpA11yDebug?.lastPatch?.modalDepth,
-                ids,
+                toggle: t ? {inert: t.inert, tab: t.tabIndex, disabled: t.disabled, box: t.getBoundingClientRect().toJSON()} : null,
+                link: l ? {inert: l.inert, tab: l.tabIndex, disabled: l.disabled} : null,
+                close: c ? {inert: c.inert, tab: c.tabIndex, box: c.getBoundingClientRect().toJSON()} : null,
                 active: document.activeElement?.tagName + '#' + (document.activeElement?.id ?? '') + '.' + (document.activeElement?.dataset?.a11yId ?? ''),
             };
         });
-        console.log('  .. after fps link', JSON.stringify(afterLink));
+        console.log('  .. diag', JSON.stringify(diag));
+        // 1) real mouse click on the toggle hit area.
+        await clickMirror('settings.toggle.0');
+        await page.waitForTimeout(400);
+        console.log('  .. toggle after mouse', await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked')));
+        // 2) keyboard activation of the toggle through the mirror.
+        await node('settings.toggle.0').focus();
+        await page.keyboard.press('Space');
+        await page.waitForTimeout(400);
+        console.log('  .. toggle after Space', await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked')), await page.evaluate(() => document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName));
+        // 3) keyboard activation of the link through the mirror.
+        await node(linkId).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(500);
+        console.log('  .. prompt after Enter', await page.evaluate(() => ({prompt: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')), depth: window.__rustwarpA11yDebug?.lastPatch?.modalDepth, active: document.activeElement?.tagName + '.' + (document.activeElement?.dataset?.a11yId ?? '')})));
         await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'), null, {timeout: 5000});
         console.log('  .. prompt open');
         // The mirror must not pull focus back to a button: egui's autofocused input receives keys.
