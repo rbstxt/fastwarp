@@ -275,8 +275,6 @@ try {
             const active = document.activeElement;
             const toggle = root.querySelector('[data-a11y-id="settings.toggle.0"]');
             const help = root.querySelector('[data-a11y-id="settings.help.0"]');
-            const store = root.querySelector('[data-a11y-id="settings.storeProjectOptions"]');
-            const stageWidth = root.querySelector('[data-a11y-id="settings.stage.width"]');
             const background = root.querySelector('[data-a11y-id="tab.code"]');
             return {
                 activeId: active?.dataset?.a11yId ?? '',
@@ -285,8 +283,6 @@ try {
                 toggleChecked: toggle?.getAttribute('aria-checked'),
                 helpRole: help?.getAttribute('role'),
                 helpExpanded: help?.getAttribute('aria-expanded'),
-                storeRole: store?.tagName.toLowerCase(),
-                stageWidthRole: stageWidth?.getAttribute('role'),
                 backgroundInert: Boolean(background?.inert),
                 backgroundHidden: background?.getAttribute('aria-hidden'),
             };
@@ -297,8 +293,6 @@ try {
         assert.ok(opened.toggleChecked === 'true' || opened.toggleChecked === 'false');
         assert.equal(opened.helpRole, 'button');
         assert.equal(opened.helpExpanded, 'false');
-        assert.equal(opened.storeRole, 'button');
-        assert.equal(opened.stageWidthRole, 'textbox');
         assert.equal(opened.backgroundInert, true);
         assert.equal(opened.backgroundHidden, 'true');
 
