@@ -630,6 +630,10 @@ async function keyboardUndo(page) {
 
 async function runSuite(page, wave, canonical, tag, shots) {
     const trace = { steps: {}, frames: {}, measurements: {} };
+    // Warm the cached CDP session and the first-capture path before any playback starts:
+    // the first Page.captureScreenshot after a fresh session can stall for seconds under
+    // SwiftShader, which is longer than the 1.4s playback window the playhead checks sample.
+    await capturePngFast(page, { x: canonical.x, y: canonical.y, width: 2, height: 2 });
     // TOOL x offsets come from the macOS reference capture, where the name input's
     // intrinsic width is 139px. Chromium on Linux resolves the same CSS font stack with
     // different average glyph widths, so every control after the name input shifts right.
