@@ -5153,14 +5153,16 @@ async function runBatch11({ baseUrl, editorUrl }, browser) {
                 });
             }
             await injectBlocksViaVm(page, stack);
-            // Also zoom out with Ctrl+Wheel on workspace to guarantee reaching min_zoom even if startZoom > 1%
-            await page.mouse.move(500, 300);
-            await page.keyboard.down('Control');
-            for (let i = 0; i < 20; i++) {
-                await page.mouse.wheel(0, 240);
+            // Ctrl+Wheel is intentionally browser page zoom (#17), so reach the workspace minimum
+            // through the product's zoom-out control (autohide is off here). At zoomSpeed=200
+            // each click divides the scale by 1 + 0.2*2 = 1.4; 16 clicks take 0.675 well past
+            // the custom-zoom minZoom=1% floor without relying on a programmatic hook.
+            const ZOOM_OUT_BUTTON = { x: 742, y: 602 };
+            for (let i = 0; i < 16; i++) {
+                await page.mouse.click(ZOOM_OUT_BUTTON.x, ZOOM_OUT_BUTTON.y);
+                await waitForFrames(page, 2);
             }
-            await page.keyboard.up('Control');
-            await waitForFrames(page, 10);
+            await waitForFrames(page, 6);
             await page.waitForTimeout(250);
             const zoomPng = await capturePng(page, shot('b11_custom_zoom_min'));
             // Measure height of the blue Motion stack in workspace (x=310..770, y=95..680)

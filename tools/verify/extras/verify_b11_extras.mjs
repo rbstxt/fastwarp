@@ -2043,12 +2043,12 @@ async function checkEditorDevtools({ editorUrl }, browser) {
 }
 
 // ============================================================================
-// CHECK 13: custom-zoom (startZoom initial application + autohide + wheel zoomSpeed scaling)
+// CHECK 13: custom-zoom (startZoom initial application + autohide + zoom-control zoomSpeed scaling)
 // ============================================================================
 
 async function checkCustomZoom({ editorUrl }, browser) {
-    // Helper: load with given zoomSpeed, startZoom=100, zoom out with 4 Ctrl+Wheel ticks, return block height
-    async function measureWheelZoomHeight(zoomSpeed) {
+    // Helper: load with given zoomSpeed, startZoom=150, click the zoom-out control twice, return block height
+    async function measureZoomHeight(zoomSpeed) {
         const ctx = await createCtx(browser, {
             localStorageInit: {
                 'tw:addons': {
@@ -2108,21 +2108,24 @@ async function checkCustomZoom({ editorUrl }, browser) {
                 zoomBtnsDiff = diffRegion(pngInit, pngHover, { x: 710, y: 520, w: 72, h: 170 }).changed;
             }
 
-            // Zoom out with 1 gentle Ctrl+Wheel tick (deltaY=40) so neither speed50 nor speed200 hits minZoom floor!
-            await page.mouse.move(480, 260);
-            await page.keyboard.down('Control');
-            await page.mouse.wheel(0, 40);
-            await waitForFrames(page, 4);
-            await page.keyboard.up('Control');
-            await waitForFrames(page, 8);
+            // Ctrl+Wheel is intentionally browser page zoom (#17). The zoom-out control uses
+            // the same `custom-zoom` scaleSpeed multiplier (`zoom_step = 1 + 0.2 * zoomSpeed/100`):
+            // two clicks from 0.675 land near 0.559 (speed=50) vs 0.344 (speed=200), far above the
+            // 10% minZoom floor for both.
+            const ZOOM_OUT_BUTTON = { x: 742, y: 602 };
+            for (let i = 0; i < 2; i++) {
+                await page.mouse.click(ZOOM_OUT_BUTTON.x, ZOOM_OUT_BUTTON.y);
+                await waitForFrames(page, 3);
+            }
+            await waitForFrames(page, 6);
             await page.waitForTimeout(180);
-            const pngAfterWheel = await capturePng(page, shot(`custom_zoom_wheel_${zoomSpeed}`));
-            const afterWheelHeight = scanRegion(pngAfterWheel, { x: 315, y: 95, w: 440, h: 360 }, isMotionBlue).bbox?.h ?? 0;
+            const pngAfterZoom = await capturePng(page, shot(`custom_zoom_controls_${zoomSpeed}`));
+            const afterZoomHeight = scanRegion(pngAfterZoom, { x: 315, y: 95, w: 440, h: 360 }, isMotionBlue).bbox?.h ?? 0;
 
             return {
                 zoomSpeed,
                 initHeight,
-                afterWheelHeight,
+                afterZoomHeight,
                 zoomBtnsDiff,
                 pageErrors: diag.pageErrors,
             };
@@ -2131,8 +2134,8 @@ async function checkCustomZoom({ editorUrl }, browser) {
         }
     }
 
-    const slow = await measureWheelZoomHeight(50);
-    const fast = await measureWheelZoomHeight(200);
+    const slow = await measureZoomHeight(50);
+    const fast = await measureZoomHeight(200);
 
     // scratch-blocks/core/inject.js:278 reads zoomOptions.startScale when the workspace is
     // injected, before the custom-zoom userscript runs; the addon only changes the reset button
@@ -2141,33 +2144,34 @@ async function checkCustomZoom({ editorUrl }, browser) {
     const startZoomIgnoredInitially = fast.initHeight >= 30 && fast.initHeight <= 48 &&
         slow.initHeight >= 30 && slow.initHeight <= 48;
     const autohideRevealed = (fast.zoomBtnsDiff ?? 0) >= 150;
-    // With zoomSpeed=200 vs zoomSpeed=50, 4 identical zoom-out wheel ticks MUST shrink block noticeably more at speed=200!
-    const wheelSpeedScaled =
-        slow.afterWheelHeight > 0 &&
-        fast.afterWheelHeight > 0 &&
-        slow.afterWheelHeight - fast.afterWheelHeight >= 6;
+    // With zoomSpeed=200 vs zoomSpeed=50, two identical zoom-out control clicks MUST shrink the
+    // block noticeably more at speed=200 (step 1.4 vs 1.1).
+    const zoomSpeedScaled =
+        slow.afterZoomHeight > 0 &&
+        fast.afterZoomHeight > 0 &&
+        slow.afterZoomHeight - fast.afterZoomHeight >= 6;
     const allErrors = [...slow.pageErrors, ...fast.pageErrors];
-    const pass = startZoomIgnoredInitially && autohideRevealed && wheelSpeedScaled && allErrors.length === 0;
+    const pass = startZoomIgnoredInitially && autohideRevealed && zoomSpeedScaled && allErrors.length === 0;
 
     const reasons = [];
     if (!startZoomIgnoredInitially) reasons.push(`custom-zoom changed the initial scale (initHeight fast=${fast.initHeight}px, slow=${slow.initHeight}px; expected the default 0.675 scale)`);
     if (!autohideRevealed) reasons.push(`autohide zoom controls did not appear on hover (diff=${fast.zoomBtnsDiff})`);
-    if (!wheelSpeedScaled) {
+    if (!zoomSpeedScaled) {
         reasons.push(
-            `Ctrl+Wheel zoom ignored zoomSpeed setting (height after 4 ticks: speed50=${slow.afterWheelHeight}px vs speed200=${fast.afterWheelHeight}px)`
+            `zoom control ignored zoomSpeed setting (height after 2 clicks: speed50=${slow.afterZoomHeight}px vs speed200=${fast.afterZoomHeight}px)`
         );
     }
 
     return checkResult(
         'b11x_custom_zoom',
-        'custom-zoom: initial scale stays at inject default, autohide hover controls, and Ctrl+Wheel zoomSpeed scaling',
+        'custom-zoom: initial scale stays at inject default, autohide hover controls, and zoom-control zoomSpeed scaling',
         pass,
         {
             slow,
             fast,
             startZoomIgnoredInitially,
             autohideRevealed,
-            wheelSpeedScaled,
+            zoomSpeedScaled,
         },
         reasons.join('; ') || null
     );
