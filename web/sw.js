@@ -17,7 +17,7 @@
 // the first cold visit never pays a second HTML fetch that would compete with
 // the Wasm download.
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const STATIC_CACHE = `rustwarp-static-${CACHE_VERSION}`;
 const SHELL_CACHE = `rustwarp-shell-${CACHE_VERSION}`;
 const MD5_ASSET_CACHE = 'rustwarp-md5-assets-v1';
@@ -56,13 +56,36 @@ self.addEventListener('activate', event => {
     );
 });
 
+function looksLikeHtml(bytes) {
+    if (!bytes || bytes.byteLength === 0) return false;
+    const prefix = new TextDecoder().decode(bytes.slice(0, 256)).trimStart().toLowerCase();
+    return prefix.startsWith('<!doctype html') || prefix.startsWith('<html');
+}
+
+async function cacheValidStaticResponse(cache, request, response) {
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (type.includes('text/html')) return;
+    const pathname = new URL(request.url).pathname;
+    if (/\.(?:js|css)$/i.test(pathname) &&
+        (type.includes('javascript') || type.includes('ecmascript') || type.includes('text/css'))) {
+        await cache.put(request, response.clone());
+        return;
+    }
+    const validation = response.clone();
+    const cacheCopy = response.clone();
+    const bytes = await validation.arrayBuffer();
+    if (!looksLikeHtml(bytes)) {
+        await cache.put(request, cacheCopy);
+    }
+}
+
 async function cacheFirst(request, cacheName) {
     const cache = await caches.open(cacheName);
     const cached = await cache.match(request);
     if (cached) return cached;
     const response = await fetch(request);
     if (response && response.ok && (response.type === 'basic' || response.type === 'cors')) {
-        cache.put(request, response.clone()).catch(() => {});
+        cacheValidStaticResponse(cache, request, response).catch(() => {});
     }
     return response;
 }
@@ -134,7 +157,8 @@ self.addEventListener('message', event => {
             try {
                 const response = await fetch(url.href);
                 if (response && response.ok && response.type === 'basic') {
-                    await cache.put(key, response);
+                    if (shell) await cache.put(key, response);
+                    else await cacheValidStaticResponse(cache, new Request(url.href), response);
                 }
             } catch {
                 // A failed warm request only means the next visit stays cold.

@@ -372,9 +372,9 @@ fn push(mut c: C, l: u64, x: u64) {
     read(mut c, l)
     c.b(0x1A)
     end(mut c)
+    // The fast path stores n+1 through note(); the slow path reloads the real length.
     if n == NONE { drop_items(mut c, l) } else {
-        set_length(mut c, l, n + 1)
-        if n < 1000000 { learn(mut c, l, n, h) }
+        if n < 200000 { learn(mut c, l, n, h) }
     }
     drop_held(mut c, h)
 }
@@ -1474,7 +1474,7 @@ fn glide(mut c: C, s: S) {
     numx(mut c, s.c)
     c.mem(F64ST, ey)
     c.get_(1)
-    now(mut c, 88)
+    c.call_(H_NOW)
     c.mem(F64ST, t0)
     c.get_(1)
     c.get_(0)
@@ -1495,7 +1495,7 @@ fn glide(mut c: C, s: S) {
     spin(mut c, l, false)
     place(mut c, l)
     let e = local(mut c, TD)
-    now(mut c, 88)
+    c.call_(H_NOW)
     load_slot(mut c, t0, F64LD)
     c.b(0xA1)
     c.tee_(e)

@@ -47,7 +47,7 @@ pub struct Param { name: R, m: u64, keep: bool }
 @derive(Copy)
 pub struct P { t: u64, def: u64, ids: u64, defs: u64, code: R, warp: bool, a0: u64, an: u64, body: u64, y: bool, ret: bool, fidx: u64, frame: u64, rec: bool }
 
-/// hat: 0 flag 1 key 2 broadcast 3 clone 4 click 5 backdrop 6 greater
+/// hat: 0 flag 1 key 2 broadcast 3 clone 4 click 5 backdrop 6 greater 7 touching
 @derive(Copy)
 pub struct Script { t: u64, hat: u64, arg: R, body: u64, y: bool, frame: u64 }
 

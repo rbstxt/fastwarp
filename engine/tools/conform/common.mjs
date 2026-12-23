@@ -35,13 +35,13 @@ export function pagePath(engine) {
   if (engine === 'bw') return 'web/index.html?headless';
   throw new Error(`unknown engine ${engine}`);
 }
-export async function openProject(browser, server, engine, id, { virtual = false, seed = 1 } = {}) {
+export async function openProject(browser, server, engine, id, { virtual = false, seed = 1, config = null } = {}) {
   const page = await browser.newPage({ viewport: { width: 480, height: 360 } });
   const errors = [];
   page.on('pageerror', e => errors.push(String(e).slice(0, 500)));
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/${pagePath(engine)}`);
-    const info = await page.evaluate(([id, virtual, seed]) => ref.load(id, { virtual, seed }), [id, virtual, seed]);
+    const info = await page.evaluate(([id, virtual, seed, config]) => ref.load(id, { virtual, seed, config }), [id, virtual, seed, config]);
     return { page, info, errors };
   } catch (e) {
     await page.close().catch(() => {});

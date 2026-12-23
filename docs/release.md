@@ -6,9 +6,13 @@
 workflow: deployment to Cloudflare Workers (`wrangler.jsonc`) is manual from the repository root.
 
 ```sh
-gh run download --name web-dist --dir web/dist
-npx wrangler deploy
+gh run download <the run being released> --name web-dist --dir /tmp/new
+gh run download <the run that is live> --name web-dist --dir /tmp/live
+deploy/release.sh /tmp/new /tmp/live
 ```
+
+The script publishes twice: first the new files next to the live page, then, once they have arrived, the new page.
+A single `wrangler deploy` serves the new page while some of its files are still missing for a few seconds.
 
 `wrangler.jsonc` publishes `web/dist` for `fastwarp.1zworks.com`. The two old host names redirect to it through
 the Worker in [`deploy/old-domains/`](../deploy/old-domains/_worker.js):

@@ -5,13 +5,14 @@
 // scratch-render's shows it, and what the scripts did is written back into scratch-vm whenever the
 // editor needs it: ten times a second for the sprite pane, in full before saving or editing on.
 //
-// scratch-vm itself runs the project when BloodWarp cannot: an unsupported block, custom fonts, the
-// compiler switched off in the settings, or `?engine=vm`.
+// scratch-vm itself runs the project when BloodWarp cannot: an unsupported block, the compiler
+// switched off in the settings, or `?engine=vm`.
 //
 // Everything hooks in from outside (methods of `vm.runtime` and `vm.renderer`), so that the rest of
 // the editor stays as it is in RustWarp.
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
+import {retryImport} from '../retry-import.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -67,7 +68,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const state = () => `${revision}/${drift}`;
 
-    const load = () => (engine ||= import(/* webpackChunkName: "blood" */ './engine.js').then(modules => (tools = modules)).catch(error => {
+    const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood" */ './engine.js')).then(modules => (tools = modules)).catch(error => {
         engine = null;
         throw error;
     }));
@@ -79,7 +80,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (broken) return 'graphics lost';
         if (held && !session) return 'being recorded';
         if (runtime.compilerOptions?.enabled === false) return 'compiler disabled';
-        if (runtime.fontManager?.fonts?.length) return 'custom fonts';
         return null;
     }
 
@@ -117,12 +117,16 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         fencing: runtime.runtimeOptions.fencing !== false,
         miscLimits: runtime.runtimeOptions.miscLimits !== false,
         warpTimer: runtime.compilerOptions?.warpTimer !== false,
+        listLimit: runtime.runtimeOptions.listLimit === true,
         width: runtime.stageWidth,
         height: runtime.stageHeight,
     });
 
     function assetsByName() {
         const assets = new Map();
+        for (const font of runtime.fontManager?.fonts || []) {
+            if (!font.system && font.asset?.data) assets.set(`${font.asset.assetId}.${font.asset.dataFormat}`, font.asset.data);
+        }
         for (const target of runtime.targets) {
             if (!target.isOriginal) continue;
             for (const item of [...target.sprite.costumes, ...target.sprite.sounds]) {
@@ -528,6 +532,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (twin.turboMode !== next.turbo) twin.setTurboMode(next.turbo);
         twin.fencing = next.fencing;
         twin.miscLimits = next.miscLimits;
+        twin.listLimit = next.listLimit;
         twin.config.maxClones = next.maxClones;
         twin.config.framerate = next.framerate;
         twin.currentStepTime = 1000 / (next.framerate || 60);
@@ -1036,6 +1041,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     wrapRenderer(vm.renderer);
     runtime.on('PROJECT_CHANGED', () => { if (!quiet) revision++; });
     runtime.on('PROJECT_LOADED', () => { revision++; });
+    runtime.fontManager?.on('change', () => { if (!quiet) revision++; });
     runtime.on('ANSWER', answer => {
         if (!session) return;
         session.question = null;

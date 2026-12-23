@@ -336,6 +336,14 @@ pub fn show(
                     Sense::hover()
                 },
             );
+            if rw_theme::a11y::enabled() {
+                rw_theme::a11y::button(
+                    ui.ctx(),
+                    &format!("action.more.{:x}.{i}", id.value()),
+                    &button.title,
+                    hit_rect,
+                );
+            }
             let is_hovered = response.hovered();
             let hover_t = ui.ctx().animate_bool_with_time_and_easing(
                 button_id.with("hover"),
@@ -360,6 +368,15 @@ pub fn show(
 
     // メインボタン
     let main_response = ui.interact(main_rect, id.with("main"), Sense::click());
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::disclosure(
+            ui.ctx(),
+            &format!("action.main.{:x}", id.value()),
+            &spec.title,
+            main_rect,
+            revealed > 0.0 && !state.force_hidden,
+        );
+    }
     let main_hovered = main_response.hovered() && !state.force_hidden;
     let hover_t = ui.ctx().animate_bool_with_time_and_easing(
         id.with("main-hover"),
