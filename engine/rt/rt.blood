@@ -2013,6 +2013,32 @@ priv fn contains_match(ad: u64, nd: u64, blen: u64, at: u64) -> bool needs { std
     true
 }
 
+// Full JS lowercase of both texts, then an exact substring search on the lowered forms.
+@overflow(wrap)
+priv fn contains_full(ad: u64, alen: u64, bd: u64, blen: u64) -> u32 needs { std.Unsafe, Heap } {
+    let oa: u32 = lower_copy_data(ad, alen)
+    let ob: u32 = lower_copy_data(bd, blen)
+    let pa: u64 = oa.to_u64()
+    let pb: u64 = ob.to_u64()
+    let la: u64 = rd32(pa).to_u64()
+    let lb: u64 = rd32(pb).to_u64()
+    if lb == 0u64 { return 1u32 }
+    if lb > la { return 0u32 }
+    let da: u64 = str_data(pa)
+    let db: u64 = str_data(pb)
+    let first0: u16 = rd16(db)
+    if lb == 1u64 { return if find_unit(da, 0u64, la, first0) < la { 1u32 } else { 0u32 } }
+    let total0: u64 = la - lb + 1u64
+    let pos0: u64 = 0u64
+    while pos0 < total0 {
+        let at0: u64 = find_unit(da, pos0, total0, first0)
+        if at0 >= total0 { return 0u32 }
+        if contains_match(da, db, lb, at0) { return 1u32 }
+        pos0 = at0 + 1u64
+    }
+    0u32
+}
+
 @overflow(wrap)
 @export("rt_contains")
 pub fn rt_contains(a: u64, b: u64) -> u32 {
@@ -2024,38 +2050,42 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
         let alen: u64 = rd32(ap).to_u64()
         let blen: u64 = rd32(bp).to_u64()
         if blen == 0u64 { return 1u32 }
-        if blen > alen { return 0u32 }
         let ad: u64 = str_data(ap)
         let bd: u64 = str_data(bp)
-        // JS lower-casing is context-sensitive and may expand (İ, final sigma, surrogate
-        // pairs). Pure ASCII and one-to-one non-ASCII text keep the fast path below.
-        if lower_kind(ap) == 2u32 || lower_kind(bp) == 2u32 {
-            let oa: u32 = lower_copy_data(ad, alen)
-            let ob: u32 = lower_copy_data(bd, blen)
-            let pa: u64 = oa.to_u64()
-            let pb: u64 = ob.to_u64()
-            let la: u64 = rd32(pa).to_u64()
-            let lb: u64 = rd32(pb).to_u64()
-            if lb > la { return 0u32 }
-            let da: u64 = str_data(pa)
-            let db: u64 = str_data(pb)
-            let first0: u16 = rd16(db)
-            if lb == 1u64 { return if find_unit(da, 0u64, la, first0) < la { 1u32 } else { 0u32 } }
-            let total0: u64 = la - lb + 1u64
-            let pos0: u64 = 0u64
-            while pos0 < total0 {
-                let at0: u64 = find_unit(da, pos0, total0, first0)
-                if at0 >= total0 { return 0u32 }
-                if contains_match(da, db, lb, at0) { return 1u32 }
-                pos0 = at0 + 1u64
+        // One-character needles are the hot case in parsers: a plain scalar scan with
+        // no header cache reads; a special unit anywhere switches to the full path.
+        if blen == 1u64 {
+            let bc: u16 = rd16(bd)
+            if bc >= 128u16 && lower_special(bc) { return contains_full(ad, alen, bd, 1u64) }
+            let one: u16 = lower_unit(bc)
+            if one < 128u16 {
+                let lower_one: u16 = if one >= 97u16 && one <= 122u16 { one - 32u16 } else { 0u16 }
+                let i: u64 = 0u64
+                while i < alen {
+                    let c: u16 = rd16(ad + i * 2u64)
+                    if c < 128u16 {
+                        if c == one || (lower_one != 0u16 && c == lower_one) { return 1u32 }
+                    } else {
+                        if lower_special(c) { return contains_full(ad, alen, bd, 1u64) }
+                        if lower_unit(c) == one { return 1u32 }
+                    }
+                    i += 1u64
+                }
+                return 0u32
+            }
+            let i: u64 = 0u64
+            while i < alen {
+                let c: u16 = rd16(ad + i * 2u64)
+                if c >= 128u16 && lower_special(c) { return contains_full(ad, alen, bd, 1u64) }
+                if lower_unit(c) == one { return 1u32 }
+                i += 1u64
             }
             return 0u32
         }
-        // A one-unit needle needs no scratch text (special units took the full path).
-        if blen == 1u64 {
-            let one: u16 = lower_unit(rd16(bd))
-            return if find_unit(ad, 0u64, alen, one) < alen { 1u32 } else { 0u32 }
-        }
+        // JS lower-casing is context-sensitive and may expand (İ, final sigma, surrogate
+        // pairs). Pure ASCII and one-to-one non-ASCII text keep the fast path below.
+        if lower_kind(ap) == 2u32 || lower_kind(bp) == 2u32 { return contains_full(ad, alen, bd, blen) }
+        if blen > alen { return 0u32 }
         // Lower the needle once. Up to 128 units fit in the scratch text.
         let nd: u64 = SCRATCH_TEXT
         if blen > 128u64 {
