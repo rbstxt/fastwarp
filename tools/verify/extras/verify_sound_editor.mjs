@@ -156,6 +156,26 @@ async function openRustWarp(browser, baseUrl) {
     await page.addInitScript(storage => {
         localStorage.setItem('tw:language', 'en');
         localStorage.setItem('tw:addons', JSON.stringify(storage));
+        window.__soundRawCalls = [];
+        let hostValue;
+        Object.defineProperty(window, 'rustwarpHost', {
+            configurable: true,
+            get: () => hostValue,
+            set(host) {
+                hostValue = host;
+                if (!host || typeof host.send !== 'function') return;
+                const original = host.send.bind(host);
+                host.send = payload => {
+                    try {
+                        const msg = JSON.parse(payload);
+                        if (msg?.type === 'raw') window.__soundRawCalls.push(msg.method);
+                    } catch {
+                        // ignore
+                    }
+                    return original(payload);
+                };
+            },
+        });
     }, DISABLED_ADDONS);
     // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
     // the RustWarp editor document is `editor.html`.
@@ -861,6 +881,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
         const state = await page.evaluate(() => ({
             editing: window.vm?.editingTarget?.getName?.() ?? null,
             sounds: (window.vm?.editingTarget?.sprite?.sounds ?? []).map(s => ({name: s.name, id: s.assetId, count: s.sampleCount})),
+            rawCalls: (window.__soundRawCalls ?? []).slice(-30),
         })).catch(() => null);
         throw new Error(`${error.message}; shift=${toolbarShift} inputWidth=${nameInputWidth} state=${JSON.stringify(state)} console=${JSON.stringify(copyToNewConsole)}`);
     } finally {

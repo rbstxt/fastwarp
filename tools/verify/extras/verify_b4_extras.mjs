@@ -1918,10 +1918,17 @@ async function runCheck5(browser, rwUrl, shot) {
             await captureCssPng(page, shot('c5_costume_run_menu'));
             hasMoveToTopMenu = runMenu.texts.some(t => moveTopRe.test(t));
 
+            let runMenuTexts = [];
+            let runMenuBbox = null;
+            let topClick = null;
             if (hasMoveToTopMenu && runMenu.bbox) {
-                // Menu items for last costume Run: [duplicate, export, move to top, delete, create folder, add to folder: Pack]
+                runMenuTexts = runMenu.texts;
+                runMenuBbox = runMenu.bbox;
+                // Menu items for Run: [duplicate, export, move to top, move to bottom, delete,
+                // create folder, add to folder: Pack] (move to top is row 2).
                 const topItem = menuItemCenter(runMenu.texts, moveTopRe, runMenu.bbox);
-                await page.mouse.click(runMenu.bbox.x + 65, topItem.y);
+                topClick = { x: runMenu.bbox.x + 65, y: runMenu.bbox.y + 5 + 2 * 32 + 16 };
+                await page.mouse.click(topClick.x, topClick.y);
                 await waitForFrames(page, 10);
                 await page.waitForTimeout(250);
                 costumesAfterTop = await costumeNames();
@@ -2009,6 +2016,9 @@ async function runCheck5(browser, rwUrl, shot) {
                     bottomOk: moveBottomOk,
                     afterTop: costumesAfterTop,
                     afterBottom: costumesAfterBottom,
+                    runMenuTexts,
+                    runMenuBbox,
+                    topClick,
                 },
                 pageErrors: diag.pageErrors,
             },

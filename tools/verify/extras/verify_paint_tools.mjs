@@ -143,9 +143,10 @@ function maskStats(png, rect, predicate) {
 }
 
 function redBbox(png, rect = PAINT_SCAN) {
-    // Tolerances absorb screenshot antialiasing / GPU AA on the rectangle edge.
+    // Match the seed color only: the selected tool/tab accent (#ff4c4c, g=76) is also in
+    // PAINT_SCAN and would otherwise widen the calibration box.
     return maskStats(png, rect, color =>
-        color[0] > 200 && color[1] < 90 && color[2] < 110 && color[3] > 200).bbox;
+        near(color, SEED_RED, 24) && color[3] > 200).bbox;
 }
 
 function guideStats(png) {

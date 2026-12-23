@@ -1696,27 +1696,17 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
             // Upstream ProjectInput (tw-project-input/project-input.jsx:57-60,93-106) only extracts
             // a Scratch project ID; submitting navigates via host `tw.openProjectRoute`. Count that
             // command without unloading the page so the input can be driven repeatedly.
-            await page.evaluate(() => {
-                window.__w4ProjectRoutes = [];
-                const original = window.rustwarpHost.send.bind(window.rustwarpHost);
-                window.rustwarpHost.send = payload => {
-                    try {
-                        const msg = JSON.parse(payload);
-                        if (msg.type === 'raw' && msg.method === 'tw.openProjectRoute') {
-                            window.__w4ProjectRoutes.push(JSON.parse(msg.args_json));
-                            return undefined;
-                        }
-                    } catch {
-                        // ignore malformed payloads
-                    }
-                    return original(payload);
-                };
+            let projectRouteNavigations = 0;
+            // Submitting navigates to /12345. Answering 204 cancels the document navigation so
+            // the player input stays in place for the clean-blur and select-all steps.
+            await page.route(/\/12345(?:\?|$)/, route => {
+                projectRouteNavigations++;
+                return route.fulfill({ status: 204, body: '' });
             });
 
             // Player tw-project-input is at (399, 470, w=486, h=34) -> center (642, 487)
             const INPUT_CENTER = { x: 642, y: 487 };
             const INPUT_CLIP = { x: 399, y: 470, width: 486, height: 34 };
-            const projectRoutes = () => page.evaluate(() => window.__w4ProjectRoutes.slice());
 
             // Type a Scratch project URL with ID 12345 and press Enter to submit it.
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
@@ -1725,15 +1715,14 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
             await page.keyboard.type('https://scratch.mit.edu/projects/12345');
             await page.keyboard.press('Enter');
             const submitDeadline = Date.now() + 5000;
-            while (Date.now() < submitDeadline && (await projectRoutes()).length < 1) {
+            while (Date.now() < submitDeadline && projectRouteNavigations < 1) {
                 await page.waitForTimeout(100);
             }
             await page.mouse.click(200, 300); // ensure blurred
             await waitForFrames(page, 8);
             await page.waitForTimeout(300);
 
-            const routesAfterSubmit = await projectRoutes();
-            const fetchesAfterSubmit = routesAfterSubmit.length;
+            const fetchesAfterSubmit = projectRouteNavigations;
 
             // Now focus tw-project-input and blur WITHOUT changing text -> must NOT submit again!
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
@@ -1742,8 +1731,7 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
             await waitForFrames(page, 8);
             await page.waitForTimeout(350);
 
-            const routesAfterCleanBlur = await projectRoutes();
-            const fetchesAfterCleanBlur = routesAfterCleanBlur.length;
+            const fetchesAfterCleanBlur = projectRouteNavigations;
             const reloadsOnCleanBlur = fetchesAfterCleanBlur - fetchesAfterSubmit;
             const cleanBlurNoReload = fetchesAfterSubmit >= 1 && reloadsOnCleanBlur === 0;
 
@@ -1764,8 +1752,6 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
                 fetchesAfterCleanBlur,
                 reloadsOnCleanBlur,
                 cleanBlurNoReload,
-                routesAfterSubmit,
-                routesAfterCleanBlur,
                 zDiffPixels: zDiff.changed,
                 selectAll,
             };
