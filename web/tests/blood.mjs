@@ -13,7 +13,7 @@ const FONT_ID = '35f896164d1f0840b8409d4d92501cda';
 const WHITE_ID = '11111111111111111111111111111111';
 const TEXT_ID = '22222222222222222222222222222222';
 const whiteSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="white"/></svg>';
-const fontSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="96"><text transform="translate(5,4)" font-size="24" fill="#000" font-family="&quot;FontTest Pixel&quot;, serif">HAMBURG 123</text><text transform="translate(5,48)" font-size="24" font-weight="bold" fill="#000" font-family="&quot;FontTest Pixel&quot;, serif">HAMBURG 123</text></svg>';
+const fontSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="96"><g font-family="&quot;FontTest Pixel&quot;, serif"><text transform="translate(5,4)" font-size="24" fill="#000" font-family="FontTest Pixel">HAMBURG 123</text><text transform="translate(5,48)" font-size="24" font-weight="bold" fill="#000" font-family="FontTest Pixel">HAMBURG 123</text></g></svg>';
 const fontBytes = readFileSync(new URL('../../engine/web/render/fonts/pixel.woff2', import.meta.url));
 const block = (opcode, more = {}) => ({opcode, next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false, ...more});
 const number = value => [1, [4, String(value)]];
