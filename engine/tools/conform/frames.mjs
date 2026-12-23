@@ -31,12 +31,14 @@ try {
                     };
                 };
                 for (const name of ['drawFrame', '_consumePen', '_uploadLines', '_drawStamps', '_addInstance', '_visibleParts',
-                    '_addPart', '_addBlocks', '_flushInstances', '_drawSegment', '_programFor', '_selectProgram',
-                    '_stillReady', '_prepareCostumeState', '_updatePenSilhouette', '_penChanges', '_drawBubbles', 'finish']) wrap(renderer, name, name);
+                    '_addPart', '_addBlocks', '_addSolid', '_solidParts', '_hides', '_flushInstances', '_drawSegment',
+                    '_programFor', '_selectProgram', '_stillReady', '_prepareCostumeState', '_updatePenSilhouette',
+                    '_penChanges', '_drawBubbles', 'finish']) wrap(renderer, name, name);
                 for (const name of ['variantFor', '_rasterizeSvgMIP', '_visibleRegion', '_store', 'useNearest',
                     'silhouetteFor', '_evict', 'open']) wrap(costumes, name, 'costumes.' + name);
                 wrap(costumes.atlas, 'insert', 'atlas.insert');
                 wrap(costumes.atlas, '_paddedSource', 'atlas._paddedSource');
+                globalThis.__coverStat = {calls: 0, prove: 0, paint: 0, read: 0, scan: 0, color: 0, holes: 0, moveBox: 0, boxPath: 0, gridCover: 0, gridSolid: 0, eachPiece: 0, clearHoles: 0};
                 ref.flag();
                 const out = [];
                 const now = () => performance.now();
@@ -44,9 +46,12 @@ try {
                 while (out.length < maxFrames && now() - start < 10000) {
                     for (const k of Object.keys(acc)) delete acc[k];
                     for (const k of Object.keys(counts)) delete counts[k];
+                    const c0 = {...(globalThis.__coverStat || {})};
                     const t = now();
                     const r = await ref.step(1, { budget: 1e9 });
                     const d = now() - t;
+                    const c1 = globalThis.__coverStat || {};
+                    for (const k of Object.keys(c1)) { const v = c1[k] - (c0[k] || 0); if (v) acc['cover.' + k] = v; }
                     out.push({cpu: r.cpu[0], wall: d, acc: {...acc}, counts: {...counts},
                         stamps: renderer.drawStats.stamps, lines: renderer.drawStats.lines, drawCalls: renderer.drawStats.drawCalls,
                         bytes: costumes.bytes, pages: costumes.atlas.pages.length, programs: renderer.instancePrograms.filter(Boolean).length});
