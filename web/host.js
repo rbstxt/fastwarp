@@ -11,13 +11,12 @@ import {editorActions} from './editor-actions.js';
 import {createStageRecorder} from './stage-recording.js';
 import {download} from './download.js';
 import {blockEventInvalidationScope, connectEvents} from './events.js';
-import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
+import {inspectProjectInput, tryFastLoadProject} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
 import {perfMark, perfSpan} from './perf-marks.js';
 import {localizeDefaultProject} from './default-project/names.js';
 import {
-    guardProjectInput,
     guardProjectJson,
     ProjectRejected,
     yieldToBrowser,
@@ -849,11 +848,18 @@ export function createHost(editorCanvas) {
         if (creating) {
             data = structuredClone(localizedDefaultProject ??= localizeDefaultProject(defaultProject));
         }
-        // Reject duplicated archive entries before any inflater sees the bytes.
-        if (!creating) guardProjectInput(data);
+        // Read the project once: the archive scan (which rejects duplicated entries before any
+        // inflater sees the bytes) and the single inflation/parse of project.json are shared by
+        // the checks below and by the VM deserializer. A project page's bytes carry the JSON the
+        // preloader already parsed from them, so that parse is not repeated either.
+        let inspected = null;
+        if (!creating) {
+            const preloadedJson = globalThis.__rustwarpPreload?.takeProjectJson?.(data) ?? null;
+            inspected = await inspectProjectInput(data, preloadedJson);
+        }
         perfMark('install-input-guard-end');
-        const preJson = creating ? null : await extractProjectJson(data);
         perfMark('install-extract-json-end');
+        const preJson = inspected?.json ?? null;
         if (!loads.isCurrent(load)) return;
         if (preJson) {
             // Player mode skips workspace materialization and its block-graph walk.
@@ -866,6 +872,8 @@ export function createHost(editorCanvas) {
             if (!await security.precheckProjectJson(preJson) || !loads.isCurrent(load)) return;
             perfSpan('install-precheck', precheckStart);
             perfMark('install-precheck-end');
+            // The fast loader skips its own pre-check when it validates this same object.
+            inspected.prechecked = true;
         }
 
         const previousStage = vm.runtime.getTargetForStage();
@@ -900,8 +908,10 @@ export function createHost(editorCanvas) {
         vm.quit();
         perfMark('install-deserialize-start');
 
-        const fastStatus = await tryFastLoadSb3(vm, data, json =>
-            loads.isCurrent(load) && security.precheckProjectJson(json));
+        const fastStatus = inspected
+            ? await tryFastLoadProject(vm, inspected, json =>
+                loads.isCurrent(load) && security.precheckProjectJson(json))
+            : 'fallback';
         if (!loads.isCurrent(load) || fastStatus === 'aborted') return;
         if (fastStatus !== 'loaded') {
             perfMark('install-fallback-start');

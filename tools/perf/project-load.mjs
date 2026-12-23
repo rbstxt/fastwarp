@@ -704,7 +704,7 @@ async function main() {
     const profileOnly = process.env.LOAD_SPEED_PROFILE_ONLY === '1';
 
     await mkdir(outputDir, {recursive: true});
-    const synthetic = buildSyntheticProject();
+    const synthetic = buildSyntheticProject(PNG);
     await writeFile(join(outputDir, 'fixture.json'), JSON.stringify(synthetic.info, null, 2) + '\n');
     await writeFile(join(outputDir, 'samples.jsonl'), '');
 

@@ -12,6 +12,8 @@
 
 import wasmUrl from './pkg/rw_app_bg.wasm';
 import {resolveRoute} from './routing.js';
+import {createPreloadHandoff} from './preload-handoff.js';
+import {parseProjectJsonBytes} from './sb3-json.js';
 
 (() => {
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
@@ -264,9 +266,8 @@ import {resolveRoute} from './routing.js';
     let metaPromise = null;
     let metaConsumed = false;
     let projectFetchPromise = null;
-    let projectConsumed = false;
-    let projectJsonValue = null;
-    let projectBufferValue = null;
+    // Hands the fetched bytes (and their parsed project.json) to the page's own loader.
+    const projectHandoff = createPreloadHandoff();
     let assetsReadyPromise = Promise.resolve();
 
     async function fetchMeta(id) {
@@ -324,6 +325,8 @@ import {resolveRoute} from './routing.js';
             return null;
         }
 
+        projectHandoff.begin(fetchUrl);
+        let handedOver = false;
         try {
             mark('preload-project-start');
             const response = await nativeFetch(fetchUrl);
@@ -333,30 +336,37 @@ import {resolveRoute} from './routing.js';
             mark('preload-project-fetch-end');
             const bytes = new Uint8Array(buffer);
             stats.projectBytes = bytes.byteLength;
-            projectBufferValue = buffer;
+            let parsedJson = null;
 
             if (looksLikeJson(bytes)) {
                 try {
-                    const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+                    // Same text preparation as scratch-parser (web/sb3-json.js), so the installer can
+                    // reuse this object and skip its own decode and JSON.parse.
+                    parsedJson = parseProjectJsonBytes(bytes);
                     mark('preload-project-parse-end');
-                    projectJsonValue = parsed;
-                    const md5s = collectPrioritizedMd5s(parsed);
+                    const md5s = collectPrioritizedMd5s(parsedJson);
                     assetsReadyPromise = preloadAssetsWithPool(md5s);
                 } catch {
                     // Invalid JSON or non-Scratch payload; let scratch-vm handle it.
+                    parsedJson = null;
                 }
             }
-            return {status: response.status, contentType, buffer};
+            projectHandoff.finish(fetchUrl, buffer, parsedJson);
+            handedOver = true;
+            return true;
         } catch {
             return null;
+        } finally {
+            if (!handedOver) projectHandoff.fail(fetchUrl);
         }
     }
 
     if (route.projectUrl || route.projectId) {
         projectFetchPromise = startInitialProjectPreload();
 
-        // Targeted one-shot fetch deduplication so web/projects.js consumes the exact
-        // already-in-flight trampoline metadata and project.json responses without re-fetching.
+        // One-shot metadata dedupe so web/projects.js consumes the already-in-flight trampoline
+        // metadata instead of requesting it again. The project bytes themselves are handed to
+        // web/projects.js by `takeProjectBuffer` (no Response round trip, so no extra copies).
         window.fetch = function rustwarpPreloadFetch(input, init) {
             try {
                 const method = (init?.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
@@ -376,22 +386,6 @@ import {resolveRoute} from './routing.js';
                                 return new Response(meta.text, {
                                     status: meta.status,
                                     headers: {'Content-Type': meta.contentType},
-                                });
-                            });
-                        }
-
-                        const matchesProjectId = route.projectId &&
-                            parsed.origin === PROJECT_HOST &&
-                            parsed.pathname === `/${route.projectId}`;
-                        const matchesProjectUrl = route.projectUrl && parsed.href === route.projectUrl;
-
-                        if (projectFetchPromise && !projectConsumed && (matchesProjectId || matchesProjectUrl)) {
-                            projectConsumed = true;
-                            return projectFetchPromise.then(result => {
-                                if (!result) return nativeFetch(input, init);
-                                return new Response(result.buffer.slice(0), {
-                                    status: result.status,
-                                    headers: {'Content-Type': result.contentType},
                                 });
                             });
                         }
@@ -421,13 +415,15 @@ import {resolveRoute} from './routing.js';
         promise: preloadedAssets,
         getAsset,
         putAsset,
+        takeProjectBuffer: url => projectHandoff.takeBuffer(url),
+        takeProjectJson: data => projectHandoff.takeJson(data),
         async getProjectJson() {
             if (projectFetchPromise) await projectFetchPromise;
-            return projectJsonValue;
+            return projectHandoff.peekJson();
         },
         async getProjectBuffer() {
             if (projectFetchPromise) await projectFetchPromise;
-            return projectBufferValue ? projectBufferValue.slice(0) : null;
+            return projectHandoff.peekBuffer();
         },
     };
 })();

@@ -4,12 +4,13 @@
 // validation, and true MD5 asset caching.
 // Falls back to vm.loadProject(data) for SB1/SB2/JSON/Zip64/non-standard inputs.
 
-import validate from 'scratch-parser/lib/validate';
+import validate from 'scratch-parser/lib/validate.js';
 import {
     guardProjectInput,
     guardSpriteJson,
     isSpriteJsonName,
 } from './project-guard.js';
+import {parseProjectJsonBytes, parseProjectJsonText} from './sb3-json.js';
 import {perfMark, perfSpan} from './perf-marks.js';
 
 const EOCD_SIG = 0x06054b50;
@@ -127,16 +128,6 @@ async function inflateRawNative(compressed, expectedSize) {
         offset += chunk.byteLength;
     }
     return out;
-}
-
-function stripBackspaceControlChars(input) {
-    // Matches scratch-parser/lib/parse.js:21-35.
-    return input.replace(/(\\+)(b|u0008)/g, (match, backslash, code) => {
-        if (backslash.length % 2 === 1) {
-            return match.replace(`\\${code}`, '');
-        }
-        return match;
-    });
 }
 
 function createFastZip(bytes, entries) {
@@ -276,7 +267,7 @@ export async function guardSpriteArchive(data, options = {}) {
 export async function extractProjectJson(data) {
     if (typeof data === 'string') {
         try {
-            return JSON.parse(stripBackspaceControlChars(data));
+            return parseProjectJsonText(data);
         } catch {
             return null;
         }
@@ -310,7 +301,7 @@ export async function extractProjectJson(data) {
     try {
         const fastZip = createFastZip(bytes, entries);
         const text = await fastZip.file(projectEntry.name).async('string');
-        const parsed = JSON.parse(stripBackspaceControlChars(text));
+        const parsed = parseProjectJsonText(text);
         perfSpan('extract-json', extractStart);
         return parsed;
     } catch {
@@ -318,61 +309,119 @@ export async function extractProjectJson(data) {
     }
 }
 
+function zipEntriesFromGuard(entries) {
+    if (!Array.isArray(entries)) return null;
+    const map = new Map();
+    for (const entry of entries) {
+        if (entry.method !== 0 && entry.method !== 8) return null;
+        if (typeof entry.localOffset !== 'number') return null;
+        map.set(entry.name, entry);
+    }
+    return map;
+}
+
+function findProjectEntry(entries) {
+    const root = entries.get('project.json');
+    if (root) return root;
+    for (const entry of entries.values()) {
+        if (/^([^/]*\/)?project\.json$/.test(entry.name)) return entry;
+    }
+    return null;
+}
+
 /**
- * Fast-path loader for binary .sb3 archives.
+ * Read a project's container once, before any block walk or VM work: check the archive entries
+ * and inflate and parse `project.json` at most once. The returned `fastZip` is the same archive
+ * wrapper `tryFastLoadProject` hands to `vm.deserializeProject`, so the central directory is not
+ * scanned and `project.json` is not inflated or parsed a second and third time.
+ *
+ * `preloadedJson` is the JSON `web/early-preload.js` already parsed from these exact bytes (the
+ * preloader only attaches it to the buffer it handed out), which removes the second JSON.parse of
+ * a project page.
+ *
+ * @param {ArrayBuffer|Uint8Array|string|object} data Raw project input.
+ * @param {object|null} [preloadedJson] JSON the preloader parsed from `data`.
+ * @returns {Promise<{kind: string, json: object|null, fastZip: object|null, prechecked: boolean}>}
+ * @throws {ProjectRejected} for duplicated archive entries (see project-guard.js).
+ */
+export async function inspectProjectInput(data, preloadedJson = null) {
+    const guard = guardProjectInput(data);
+    const prepared = {kind: guard.kind, json: null, fastZip: null, prechecked: false};
+    if (guard.kind === 'json') {
+        try {
+            prepared.json = parseProjectJsonText(data);
+        } catch {
+            // Invalid JSON is reported by vm.loadProject's own parser.
+        }
+    } else if (guard.kind === 'object') {
+        prepared.json = data;
+    } else if (guard.kind === 'zip') {
+        if (typeof DecompressionStream !== 'function') return prepared;
+        const entries = zipEntriesFromGuard(guard.entries);
+        if (!entries) return prepared;
+        const bytes = data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const projectEntry = findProjectEntry(entries);
+        if (!projectEntry) return prepared;
+        perfMark('sb3-scan-end');
+        const fastZip = createFastZip(bytes, entries);
+        const parseStart = perfMark('sb3-parse-start');
+        try {
+            const text = await fastZip.file(projectEntry.name).async('string');
+            prepared.json = parseProjectJsonText(text);
+            prepared.fastZip = fastZip;
+        } catch {
+            return prepared;
+        }
+        perfSpan('sb3-parse', parseStart);
+        perfMark('sb3-parse-end');
+    } else if (guard.kind === 'bare') {
+        // Serialized project.json bytes (project pages serve JSON directly). SB1/SB2 binaries
+        // start with their own signature and stay on vm.loadProject.
+        if (preloadedJson && typeof preloadedJson === 'object' && !Array.isArray(preloadedJson)) {
+            prepared.json = preloadedJson;
+            perfMark('sb3-parse-end');
+        } else {
+            const bytes = data instanceof ArrayBuffer
+                ? new Uint8Array(data)
+                : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            let i = 0;
+            while (i < bytes.byteLength && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0a ||
+                bytes[i] === 0x0d || bytes[i] === 0xef || bytes[i] === 0xbb || bytes[i] === 0xbf)) i++;
+            if (bytes[i] !== 0x7b) return prepared;
+            const parseStart = perfMark('sb3-parse-start');
+            try {
+                prepared.json = parseProjectJsonBytes(bytes);
+            } catch {
+                return prepared;
+            }
+            perfSpan('sb3-parse', parseStart);
+            perfMark('sb3-parse-end');
+        }
+    }
+    if (!prepared.json || typeof prepared.json !== 'object' || Array.isArray(prepared.json)) {
+        prepared.json = null;
+        prepared.fastZip = null;
+    }
+    return prepared;
+}
+
+/**
+ * Fast-path loader for a project `inspectProjectInput` already read.
  *
  * Returns `'loaded'` if loaded via the fast path, `'aborted'` if cancelled by `precheck`, and
  * `'fallback'` if the caller should fall back to `vm.loadProject(data)`.
  */
-export async function tryFastLoadSb3(vm, data, precheck = null) {
-    if (typeof DecompressionStream !== 'function') return 'fallback';
-    let bytes;
-    if (data instanceof ArrayBuffer) {
-        bytes = new Uint8Array(data);
-    } else if (ArrayBuffer.isView(data)) {
-        bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    } else {
-        return 'fallback';
-    }
-    // Check ZIP magic ("PK\x03\x04" or "PK\x05\x06").
-    if (bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return 'fallback';
-
-    const entries = parseZipEntries(bytes);
-    if (!entries) return 'fallback';
-    perfMark('sb3-scan-end');
-
-    let projectEntry = entries.get('project.json');
-    if (!projectEntry) {
-        for (const entry of entries.values()) {
-            if (/^([^/]*\/)?project\.json$/.test(entry.name)) {
-                projectEntry = entry;
-                break;
-            }
-        }
-    }
-    if (!projectEntry) return 'fallback';
-
-    const fastZip = createFastZip(bytes, entries);
-    const parseStart = perfMark('sb3-parse-start');
-    let projectJson;
-    try {
-        const text = await fastZip.file(projectEntry.name).async('string');
-        projectJson = JSON.parse(stripBackspaceControlChars(text));
-    } catch {
-        return 'fallback';
-    }
-    perfSpan('sb3-parse', parseStart);
-    perfMark('sb3-parse-end');
-
-    // Only handle Scratch 3 projects on the fast path; let scratch-vm handle SB1/SB2.
-    if (!projectJson || !Array.isArray(projectJson.targets)) return 'fallback';
+export async function tryFastLoadProject(vm, prepared, precheck = null) {
+    if (!prepared?.json || !Array.isArray(prepared.json.targets)) return 'fallback';
 
     // Validate (and automatically repair via @turbowarp/sb3fix when possible).
     let validated;
     const validateStart = perfMark('sb3-validate-start');
     try {
         validated = await new Promise((resolve, reject) => {
-            validate(false, projectJson, (err, res) => (err ? reject(err) : resolve(res)));
+            validate(false, prepared.json, (err, res) => (err ? reject(err) : resolve(res)));
         });
     } catch {
         return 'fallback';
@@ -381,15 +430,16 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
     perfMark('sb3-validate-end');
     if (!validated || validated.projectVersion !== 3) return 'fallback';
 
-    if (typeof precheck === 'function') {
+    // The installer's pre-check already ran on this exact object; a repaired copy needs it again.
+    if (typeof precheck === 'function' && !(prepared.prechecked && validated === prepared.json)) {
         const precheckStart = perfMark('sb3-precheck-start');
         const ok = await precheck(validated);
         perfSpan('sb3-precheck', precheckStart);
         if (!ok) return 'aborted';
     }
 
-    // During fast SB3 deserialization, reuse exact Asset instances for duplicate costumes by
-    // computing true content MD5 (memoized per Uint8Array) rather than trusting ZIP filenames.
+    // During fast deserialization, reuse exact Asset instances for duplicate costumes by computing
+    // true content MD5 (memoized per Uint8Array) rather than trusting ZIP filenames.
     const storage = vm.runtime.storage;
     const origCreateAsset = storage?.createAsset;
     const assetCache = new Map();
@@ -416,7 +466,7 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
 
     try {
         const deserializeStart = perfMark('sb3-deserialize-start');
-        await vm.deserializeProject(validated, fastZip);
+        await vm.deserializeProject(validated, prepared.fastZip);
         perfSpan('sb3-deserialize', deserializeStart);
         vm.runtime.handleProjectLoaded();
         perfMark('sb3-deserialize-end');
@@ -426,4 +476,21 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
             storage.createAsset = origCreateAsset;
         }
     }
+}
+
+/**
+ * Fast-path loader for binary .sb3 archives (kept for callers that have only the raw bytes).
+ *
+ * Returns `'loaded'` if loaded via the fast path, `'aborted'` if cancelled by `precheck`, and
+ * `'fallback'` if the caller should fall back to `vm.loadProject(data)`.
+ */
+export async function tryFastLoadSb3(vm, data, precheck = null) {
+    let prepared;
+    try {
+        prepared = await inspectProjectInput(data);
+    } catch {
+        return 'fallback';
+    }
+    if (prepared.kind !== 'zip' || !prepared.json) return 'fallback';
+    return tryFastLoadProject(vm, prepared, precheck);
 }
