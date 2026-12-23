@@ -49,7 +49,7 @@ Generated code reads and writes list data and variables directly.
 +168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
 +196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache etc.)
-+256 penSet u64: low 32 bits packed RGB set by "set pen color to", high 32 bits mark 0x50454e31 for the Scratch 2 shade blocks (rt clears/consumes via host)
++256 penSet u32: low 24 bits packed RGB set by "set pen color to", top byte mark 0xa1 for the Scratch 2 shade blocks (the host clears it when consumed)
 ```
 
 Costume metrics table (address `rt_metrics(count)`, written by the host once costumes are measured), 32 bytes per global costume id: `f64 width, height, centerX, centerY` in Scratch units (skin size and rotation centre).

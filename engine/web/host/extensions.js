@@ -141,10 +141,11 @@ export class Extensions {
     // leaves that colour and a mark on the target; take it before a Scratch 2 shade block uses it.
     consumeLegacyPen (target, state) {
         const values = this.runtime.values, {ptr} = target;
-        if (values.readU32(ptr + TargetOffset.penSetMark) !== LEGACY_PEN_MARK) return;
-        const rgb = values.readU32(ptr + TargetOffset.penSetRgb);
+        const word = values.readU32(ptr + TargetOffset.penSet);
+        if ((word >>> 24) !== LEGACY_PEN_MARK) return;
+        const rgb = word & 0xffffff;
         state.shade = Math.max((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255) / 255 * 100 / 2;
-        values.writeU32(ptr + TargetOffset.penSetMark, 0);
+        values.writeU32(ptr + TargetOffset.penSet, 0);
     }
 
     // Scratch 2's pen hue and shade, which set saturation and brightness as well.

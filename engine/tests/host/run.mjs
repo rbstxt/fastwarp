@@ -348,11 +348,10 @@ console.log('ok - holes in costumes');
         ['change', sprite.ptr, 0, 5]
     ]);
     // A pending "set pen color to" RGB is consumed as shade = max(r,g,b)/255*100/2.
-    runtime.values.writeU32(sprite.ptr + TargetOffset.penSetRgb, 0x800000);
-    runtime.values.writeU32(sprite.ptr + TargetOffset.penSetMark, LEGACY_PEN_MARK);
+    runtime.values.writeU32(sprite.ptr + TargetOffset.penSet, (LEGACY_PEN_MARK << 24) | 0x800000);
     ext.run(sprite.ptr, 7, 0n, runtime.values.jsToBits(0));
     assert.ok(Math.abs(ext.state(sprite).shade - (128 / 255 * 100 / 2)) < 1e-12);
-    assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSetMark), 0, 'consuming clears the mark');
+    assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSet), 0, 'consuming clears the mark');
 }
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
@@ -586,7 +585,7 @@ await (async () => {
         stepBuilt(runtime, 1);
         const target = builtTarget(runtime);
         assert.equal(runtime.values.readF64(target.ptr + 152), 100, 'change shade by 0 returns to the shade stored by set pen color');
-        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSetMark), 0, 'change shade consumes the colour mark');
+        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSet), 0, 'change shade consumes the colour mark');
     }
 
     // A clone copies the pending pen colour and consumes its own copy when changing shade.
@@ -606,8 +605,8 @@ await (async () => {
         assert.ok(clone, 'clone created');
         const brightness = runtime.values.readF64(clone.ptr + 152);
         assert.ok(brightness > 50 && brightness < 80, `clone uses copied shade mark: brightness ${brightness}`);
-        assert.equal(runtime.values.readU32(clone.ptr + TargetOffset.penSetMark), 0);
-        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSetMark), LEGACY_PEN_MARK, 'parent mark stays pending');
+        assert.equal(runtime.values.readU32(clone.ptr + TargetOffset.penSet), 0);
+        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSet) >>> 24, LEGACY_PEN_MARK, 'parent mark stays pending');
     }
 
     // Clones start at volume 100 even when the parent has another volume.

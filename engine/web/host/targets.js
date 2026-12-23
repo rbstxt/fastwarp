@@ -4,7 +4,7 @@ let nextCloneId = 1;
 let nextHostId = 1;
 
 export const TARGET_BYTES = 272;
-export const LEGACY_PEN_MARK = 0x50454e31;
+export const LEGACY_PEN_MARK = 0xa1;
 
 export const TargetOffset = {
     x: 0, y: 8, direction: 16, size: 24, volume: 32,
@@ -13,7 +13,7 @@ export const TargetOffset = {
     isStage: 124, penSize: 128, penColor: 136, penSaturation: 144,
     penBrightness: 152, penTransparency: 160, penRGBA: 168,
     vars: 184, costumeBase: 188, costumeCount: 192, dirty: 196,
-    penSetRgb: 256, penSetMark: 260
+    penSet: 256
 };
 
 export class HostTarget {

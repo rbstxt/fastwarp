@@ -2484,10 +2484,10 @@ priv fn channel(x: f64, a: f64) -> f64 { (x * 255.0).floor() / 255.0 * a }
 // T_PEN: 0 = both forms valid, packed+1 = HSV pending, PEN_STALE = drawing colour pending.
 pub const T_PEN: u64 = 240
 pub const PEN_STALE: u32 = 0xffff_ffff
-// The packed RGB of the last "set pen color to", with a mark in the high word, for the
+// The packed RGB of the last "set pen color to" with a mark in the top byte, for the
 // Scratch 2 shade blocks. Targets are 272 bytes so this lies after the colour fields.
 pub const T_PEN_SET: u64 = 256
-pub const PEN_SET_MARK: u64 = 0x5045_4e31_0000_0000u64
+pub const PEN_SET_MARK: u32 = 0xa100_0000u32
 @overflow(wrap)
 priv fn pen_rgb(t: u64, packed: u32) needs { std.Unsafe, Heap } {
     wr32(t + T_PEN, packed + 1u32)
@@ -2598,7 +2598,7 @@ pub fn rt_pen_color(t32: u32, color: u64) {
                 g = (packed >> 8u32) & 255u32
                 b = packed & 255u32
                 wrf64(t + 160u64, 0.0)
-                wr64(t + T_PEN_SET, PEN_SET_MARK | packed.to_u64())
+                wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
                 pen_rgb(t, packed)
                 return
             }
@@ -2612,7 +2612,7 @@ pub fn rt_pen_color(t32: u32, color: u64) {
         let aa: f64 = (if a > 0u32 { a } else { 255u32 }).to_f64()
         wrf64(t + 160u64, 100.0 * (1.0 - aa / 255.0))
         let packed: u32 = (r << 16u32) | (g << 8u32) | b
-        wr64(t + T_PEN_SET, PEN_SET_MARK | packed.to_u64())
+        wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
         pen_rgb(t, packed)
     }
 }
