@@ -15,6 +15,7 @@ import {inspectProjectInput, tryFastLoadProject} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
 import {perfMark, perfSpan} from './perf-marks.js';
+import {whenUiWasmReady} from './startup-signals.js';
 import {localizeDefaultProject} from './default-project/names.js';
 import {
     guardProjectJson,
@@ -458,6 +459,9 @@ export function createHost(editorCanvas) {
     const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
     const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
     const blood = vm.blood = connectBlood(vm, document.getElementById('blood-canvas'), {inEditor: () => inEditor});
+    // Fetch and compile the engine (its bundle, rt.wasm and bwc.wasm) once the UI's own wasm is
+    // here. Starting earlier splits a slow connection between the UI's wasm and the engine.
+    whenUiWasmReady(() => blood.preload?.());
     // Set while a BlockEvent is being applied to the VM. Its synchronous PROJECT_CHANGED must
     // not discard cached workspace frames of unrelated sprites; dispatchBlock already dropped
     // exactly the caches the event can change.
@@ -738,6 +742,30 @@ export function createHost(editorCanvas) {
         }
     }
 
+    // The engine precompile is optional work for the next green flag. On a slow line its module
+    // and wasm downloads must not compete with the UI's own wasm: start it once that wasm is
+    // ready (if the flag is pressed earlier, `blood.greenFlag` compiles on demand as before).
+    function schedulePrecompile(load) {
+        whenUiWasmReady(() => {
+            if (!loads.isCurrent(load) || !loads.canUseVm()) return;
+            if (precompileTimer !== null) {
+                clearTimeout(precompileTimer);
+                precompileTimer = null;
+            }
+            precompileTimer = setTimeout(() => {
+                precompileTimer = null;
+                if (loads.isCurrent(load) && !startingGreenFlag && !blood.running &&
+                    vm.runtime.threads.length === 0) {
+                    try {
+                        vm.runtime.precompile();
+                    } catch {
+                        // Ignore compiler errors on malformed projects; runtime will fall back.
+                    }
+                }
+            }, 50);
+        });
+    }
+
     function requestProject(read, opts, name) {
         const load = loads.begin(opts.key ?? 'default', opts.fromRoute ?? false);
         closePlatformPrompts();
@@ -955,16 +983,7 @@ export function createHost(editorCanvas) {
         renderer.draw();
         renderer._rwStartBackgroundPrehydrate?.(vm);
         if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
-            precompileTimer = setTimeout(() => {
-                precompileTimer = null;
-                if (loads.isCurrent(load) && !startingGreenFlag && vm.runtime.threads.length === 0) {
-                    try {
-                        vm.runtime.precompile();
-                    } catch {
-                        // Ignore compiler errors on malformed projects; runtime will fall back.
-                    }
-                }
-            }, 50);
+            schedulePrecompile(load);
         }
         emit('projectLoaded');
         perfMark('install-project-loaded');
