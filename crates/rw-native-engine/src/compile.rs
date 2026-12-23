@@ -8,7 +8,8 @@ use wasmtime::{Engine, Instance, Memory, Module, Store, TypedFunc};
 pub struct Compiled {
     pub wasm: Vec<u8>,
     pub image: Vec<u8>,
-    pub info: serde_json::Value,
+    /// The info JSON as text; `info.rs` reads it.
+    pub info: Vec<u8>,
 }
 
 pub struct Compiler {
@@ -57,7 +58,6 @@ impl Compiler {
         if !error.is_empty() {
             return Err(anyhow!(error));
         }
-        let info = serde_json::from_slice(&bytes(4)).context("compiler produced invalid info JSON")?;
-        Ok(Compiled { wasm: bytes(0), image: bytes(2), info })
+        Ok(Compiled { wasm: bytes(0), image: bytes(2), info: bytes(4) })
     }
 }

@@ -3,84 +3,52 @@
 
 use crate::compile::{Compiled, Compiler};
 use crate::engine::Modules;
+use crate::host::{self, Cx, Host, Settings, Wasm};
+use crate::info::Info;
 use crate::jsmath;
-use crate::values::{Mem, MemMut, Value};
+use crate::render::{CostumeSpec, NullRenderer, Renderer};
+use crate::values::Mem;
 use anyhow::{Context, Result};
 use std::time::Instant;
-use wasmtime::{Caller, Engine, Extern, Func, Instance, Linker, Memory, Module, Store, TypedFunc, Val, ValType};
-
-/// Exports of `rt.wasm` that the host calls itself.
-#[derive(Clone)]
-pub struct Rt {
-    pub alloc: TypedFunc<i32, i32>,
-    pub free: TypedFunc<i32, ()>,
-    pub str_: TypedFunc<i32, i64>,
-    pub string: TypedFunc<i64, i64>,
-    pub root_add: TypedFunc<(i32, i32), ()>,
-    pub root_remove: TypedFunc<i32, ()>,
-    pub list_root: TypedFunc<i32, ()>,
-    pub io: TypedFunc<(), i32>,
-    pub cmd: TypedFunc<(), i32>,
-    pub cmd_reset: TypedFunc<(), ()>,
-    pub gc_maybe: TypedFunc<(), ()>,
-    pub costume_names: TypedFunc<(i32, i32, i32), ()>,
-    pub metrics: TypedFunc<i32, i32>,
-}
-
-#[derive(Clone)]
-pub struct ProjectExports {
-    pub run: TypedFunc<(i32, i32, i32), i32>,
-    pub spin: Option<TypedFunc<(i32, i32, i32, i32, f64), i32>>,
-}
+use wasmtime::{AsContextMut, Engine, Extern, Func, Instance, Linker, Module, Store, Val, ValType};
 
 /// How the host's clock and random numbers behave.
-#[derive(Clone, Debug)]
+#[derive(Default)]
 pub struct Options {
     /// Fixed seed for `Math.random` (xorshift128+, as V8 uses). `None`: seeded from the system clock.
     pub seed: Option<u64>,
     /// Virtual clock: starts at this many ms and only moves when the host moves it.
     pub virtual_clock: Option<f64>,
+    pub settings: Settings,
 }
 
-impl Default for Options {
-    fn default() -> Self { Options { seed: None, virtual_clock: None } }
-}
-
-/// State the host imports see (`HostRuntime` in the browser).
-pub struct Host {
-    pub memory: Option<Memory>,
-    pub rt: Option<Rt>,
-    random: XorShift128Plus,
-    clock: Clock,
-    /// Imports this host does not implement yet, with how often they were called.
-    pub missing: std::collections::BTreeMap<String, u64>,
-}
-
-enum Clock {
+pub enum Clock {
     Real { origin_ms: f64, start: Instant },
+    /// Moves only when the host moves it.
     Virtual(f64),
 }
 
-impl Host {
+impl Clock {
+    /// `Date.now()`.
     pub fn now(&self) -> f64 {
-        match &self.clock {
+        match self {
             Clock::Real { origin_ms, start } => (origin_ms + start.elapsed().as_secs_f64() * 1000.0).floor(),
             Clock::Virtual(t) => *t,
         }
     }
-    pub fn random(&mut self) -> f64 { self.random.next_f64() }
+    pub fn is_real(&self) -> bool { matches!(self, Clock::Real { .. }) }
     pub fn advance(&mut self, ms: f64) {
-        if let Clock::Virtual(t) = &mut self.clock {
+        if let Clock::Virtual(t) = self {
             *t += ms;
         }
     }
 }
 
 /// V8's `Math.random`: xorshift128+ producing doubles in [0, 1) from the top 52 bits.
-struct XorShift128Plus(u64, u64);
+pub struct Random(u64, u64);
 
-impl XorShift128Plus {
-    fn new(seed: u64) -> Self {
+impl Random {
+    pub fn new(seed: u64) -> Self {
         // MurmurHash3's finalizer, as V8 seeds its two states.
         let mix = |mut h: u64| {
             h ^= h >> 33;
@@ -90,9 +58,9 @@ impl XorShift128Plus {
             h ^ (h >> 33)
         };
         let a = mix(seed);
-        XorShift128Plus(a, mix(!a).max(1))
+        Random(a, mix(!a).max(1))
     }
-    fn next_f64(&mut self) -> f64 {
+    pub fn next(&mut self) -> f64 {
         let (mut s1, s0) = (self.0, self.1);
         self.0 = s0;
         s1 ^= s1 << 23;
@@ -106,10 +74,10 @@ impl XorShift128Plus {
 
 pub struct NativeProject {
     pub store: Store<Host>,
-    pub memory: Memory,
-    pub rt: Rt,
-    pub exports: ProjectExports,
-    pub info: serde_json::Value,
+    /// The compiler's info JSON.
+    pub info: Vec<u8>,
+    /// Blocks that the engine does not know.
+    pub unsupported: Vec<String>,
     pub image: (u32, u32),
     pub timing: Timing,
 }
@@ -132,7 +100,7 @@ fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1000.0 }
 impl NativeProject {
     /// Loads project.json with an instantiated compiler and the runtime module.
     pub fn load(engine: &Engine, rt_module: &Module, compiler: &mut Compiler, project_json: &[u8], options: &Options) -> Result<NativeProject> {
-        Self::load_with(engine, rt_module, options, |place| {
+        Self::load_with(engine, rt_module, options, &NoAssets, Box::new(NullRenderer), |place| {
             let (ctx, size) = compiler.parse(project_json)?;
             compiler.emit(ctx, place(size)?)
         })
@@ -140,9 +108,9 @@ impl NativeProject {
 
     /// As `load`, for a process that runs one project: the compiler, its memory and the text of project.json
     /// are gone before Cranelift starts, so that they do not add to the peak.
-    pub fn load_once(engine: &Engine, modules: Modules, project_json: Vec<u8>, options: &Options) -> Result<NativeProject> {
+    pub fn load_once(engine: &Engine, modules: Modules, project_json: Vec<u8>, options: &Options, assets: &dyn Assets, renderer: Box<dyn Renderer>) -> Result<NativeProject> {
         let Modules { rt, bwc } = modules;
-        Self::load_with(engine, &rt, options, move |place| {
+        Self::load_with(engine, &rt, options, assets, renderer, move |place| {
             let mut compiler = Compiler::new(engine, &bwc)?;
             let (ctx, size) = compiler.parse(&project_json)?;
             drop(project_json);
@@ -156,7 +124,7 @@ impl NativeProject {
 
     /// `emit` is given a function that places the project's static image (of the size it passes) in the
     /// runtime's memory.
-    fn load_with(engine: &Engine, rt_module: &Module, options: &Options, emit: impl FnOnce(&mut dyn FnMut(u32) -> Result<u32>) -> Result<Compiled>) -> Result<NativeProject> {
+    fn load_with(engine: &Engine, rt_module: &Module, options: &Options, assets: &dyn Assets, renderer: Box<dyn Renderer>, emit: impl FnOnce(&mut dyn FnMut(u32) -> Result<u32>) -> Result<Compiled>) -> Result<NativeProject> {
         let t0 = Instant::now();
         let clock = match options.virtual_clock {
             Some(t) => Clock::Virtual(t),
@@ -166,48 +134,31 @@ impl NativeProject {
             },
         };
         let seed = options.seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
-        let host = Host { memory: None, rt: None, random: XorShift128Plus::new(seed), clock, missing: Default::default() };
+        let host = Host::new(Random::new(seed), clock, renderer);
         let mut store = Store::new(engine, host);
-        let rt_instance = Instance::new(&mut store, rt_module, &[])?;
-        let memory = rt_instance.get_memory(&mut store, "memory").context("rt.wasm exports no memory")?;
-        let f = |store: &mut Store<Host>, name: &str| rt_instance.get_func(&mut *store, name).with_context(|| format!("rt.wasm lacks {name}"));
-        let rt = Rt {
-            alloc: f(&mut store, "rt_alloc")?.typed(&store)?,
-            free: f(&mut store, "rt_free")?.typed(&store)?,
-            str_: f(&mut store, "rt_str")?.typed(&store)?,
-            string: f(&mut store, "rt_string")?.typed(&store)?,
-            root_add: f(&mut store, "rt_root_add")?.typed(&store)?,
-            root_remove: f(&mut store, "rt_root_remove")?.typed(&store)?,
-            list_root: f(&mut store, "rt_list_root")?.typed(&store)?,
-            io: f(&mut store, "rt_io")?.typed(&store)?,
-            cmd: f(&mut store, "rt_cmd")?.typed(&store)?,
-            cmd_reset: f(&mut store, "rt_cmd_reset")?.typed(&store)?,
-            gc_maybe: f(&mut store, "rt_gc_maybe")?.typed(&store)?,
-            costume_names: f(&mut store, "rt_costume_names")?.typed(&store)?,
-            metrics: f(&mut store, "rt_metrics")?.typed(&store)?,
-        };
-        if let Some(init) = rt_instance.get_func(&mut store, "rt_init") {
-            init.typed::<(), ()>(&store)?.call(&mut store, ())?;
+        let rt = Instance::new(&mut store, rt_module, &[])?;
+        let wasm = exports(&mut store, &rt)?;
+        let memory = wasm.memory;
+        let alloc = wasm.alloc.clone();
+        let address = |store: &mut Store<Host>, name: &str| -> Result<u32> { Ok(rt.get_typed_func::<(), i32>(&mut *store, name)?.call(&mut *store, ())? as u32) };
+        if let Ok(init) = rt.get_typed_func::<(), ()>(&mut store, "rt_init") {
+            init.call(&mut store, ())?;
         }
-        // The runtime's random state, as loader.js seeds it.
-        {
-            let a = (store.data_mut().random() * 4294967296.0) as u32 | 1;
-            let b = (store.data_mut().random() * 4294967296.0) as u32;
-            let mut m = MemMut(memory.data_mut(&mut store));
-            m.set_u32(1024 + 40, a);
-            m.set_u32(1024 + 44, b);
-        }
-        store.data_mut().memory = Some(memory);
-        store.data_mut().rt = Some(rt.clone());
+        let (io, cmd) = (address(&mut store, "rt_io")?, address(&mut store, "rt_cmd")?);
+        let look = address(&mut store, "rt_look")?;
+        store.data_mut().attach(wasm, io, cmd, look);
+        crate::imports::seed(&mut store.as_context_mut());
         let runtime_ms = ms(t0);
 
         let t1 = Instant::now();
         let mut base = 0;
-        let Compiled { wasm, image, info } = emit(&mut |size| {
-            base = rt.alloc.call(&mut store, size as i32)? as u32;
+        let Compiled { wasm, image, info: info_json } = emit(&mut |size| {
+            base = alloc.call(&mut store, size as i32)? as u32;
             Ok(base)
         })?;
-        MemMut(memory.data_mut(&mut store)).0[base as usize..base as usize + image.len()].copy_from_slice(&image);
+        memory.data_mut(&mut store)[base as usize..base as usize + image.len()].copy_from_slice(&image);
+        let image = (base, base + image.len() as u32);
+        store.data_mut().image = image;
         let compile_ms = ms(t1);
 
         let t2 = Instant::now();
@@ -220,14 +171,14 @@ impl NativeProject {
         let t3 = Instant::now();
         let mut linker: Linker<Host> = Linker::new(engine);
         linker.allow_shadowing(true);
-        linker.instance(&mut store, "rt", rt_instance)?;
-        define_host_imports(&mut linker)?;
+        linker.instance(&mut store, "rt", rt)?;
+        crate::imports::define(&mut linker)?;
         // Engines with rt_fix10 round sin, cos and tan in compiled code (exactly, as toFixed(10) does); older
         // ones leave the rounding of h.tan to the host.
-        if rt_instance.get_func(&mut store, "rt_fix10").is_some() {
+        if rt.get_func(&mut store, "rt_fix10").is_some() {
             linker.func_wrap("h", "tan", jsmath::scratch_tan_unrounded)?;
         }
-        // Anything not implemented yet records its calls and answers zero.
+        // Anything that this host does not know records its calls and answers zero.
         for import in module.imports() {
             if import.module() != "h" || linker.get(&mut store, "h", import.name()).is_ok() {
                 continue;
@@ -246,52 +197,110 @@ impl NativeProject {
             linker.define(&mut store, "h", &name, Extern::Func(func))?;
         }
         let instance = linker.instantiate(&mut store, &module)?;
-        let exports = ProjectExports {
-            run: instance.get_typed_func(&mut store, "run")?,
-            spin: instance.get_typed_func(&mut store, "spin").ok(),
+        let run = instance.get_typed_func(&mut store, "run")?;
+        let spin = instance.get_typed_func(&mut store, "spin").ok();
+        let wasm = store.data_mut().wasm.as_mut().unwrap();
+        (wasm.run, wasm.spin) = (Some(run), spin);
+        let mut info = Info::parse(&info_json)?;
+        let unsupported = std::mem::take(&mut info.unsupported);
+        load_costumes(&mut store, &rt, &info, assets)?;
+        host::install(&mut store.as_context_mut(), info, &options.settings, &|name| assets.has(name))?;
+        Ok(NativeProject { store, info: info_json, unsupported, image, timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })
+    }
+
+    pub fn cx(&mut self) -> Cx<'_> { self.store.as_context_mut() }
+    pub fn mem(&self) -> Mem<'_> { Mem(self.store.data().wasm().memory.data(&self.store)) }
+
+    pub fn green_flag(&mut self) -> Result<()> { Ok(host::green_flag(&mut self.cx())?) }
+    /// One frame.
+    pub fn step(&mut self) -> Result<()> { Ok(host::step(&mut self.cx())?) }
+    /// How many scripts run or wait.
+    pub fn threads(&self) -> usize { self.store.data().list.len() }
+
+    /// Text of any value, as `String(v)` in JavaScript.
+    pub fn text(&mut self, bits: u64) -> Result<String> { Ok(host::text(&mut self.cx(), bits as i64)?) }
+
+    /// The address of the first list with this name.
+    pub fn list_named(&self, name: &str) -> Option<u32> { self.store.data().list_named(name) }
+}
+
+/// Files of the project by name.
+pub trait Assets {
+    fn read(&self, name: &str) -> Option<Vec<u8>>;
+    fn has(&self, name: &str) -> bool;
+}
+
+/// For projects that are nothing but a project.json.
+pub struct NoAssets;
+
+impl Assets for NoAssets {
+    fn read(&self, _: &str) -> Option<Vec<u8>> { None }
+    // Sounds then last as long as the project says.
+    fn has(&self, _: &str) -> bool { true }
+}
+
+fn exports(store: &mut Store<Host>, rt: &Instance) -> Result<Wasm> {
+    macro_rules! f {
+        ($name:literal) => {
+            rt.get_typed_func(&mut *store, $name).map_err(|e| anyhow::anyhow!("rt.wasm lacks {}: {e}", $name))?
         };
-        Ok(NativeProject { store, memory, rt, exports, info, image: (base, base + image.len() as u32), timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })
     }
+    Ok(Wasm {
+        memory: rt.get_memory(&mut *store, "memory").context("rt.wasm exports no memory")?,
+        alloc: f!("rt_alloc"),
+        free: f!("rt_free"),
+        str_: f!("rt_str"),
+        string: f!("rt_string"),
+        num: f!("rt_num"),
+        root_add: f!("rt_root_add"),
+        root_remove: f!("rt_root_remove"),
+        list_root: f!("rt_list_root"),
+        list_copy: f!("rt_list_copy"),
+        list_drop: f!("rt_list_drop"),
+        cmd_reset: f!("rt_cmd_reset"),
+        gc_maybe: f!("rt_gc_maybe"),
+        goto: f!("rt_goto"),
+        dir: f!("rt_dir"),
+        costume: f!("rt_costume"),
+        costume_index: f!("rt_costume_index"),
+        effects_clear: f!("rt_effects_clear"),
+        pen_param: f!("rt_pen_param"),
+        pen_param_change: f!("rt_pen_param_change"),
+        undefined: rt.get_typed_func(&mut *store, "rt_undefined").ok(),
+        run: None,
+        spin: None,
+    })
+}
 
-    pub fn mem(&self) -> Mem<'_> { Mem(self.memory.data(&self.store)) }
-
-    /// Text of any value, through the runtime's own `rt_string` (JavaScript's `String(v)`).
-    pub fn text(&mut self, bits: u64) -> Result<String> {
-        let s = self.rt.string.call(&mut self.store, bits as i64)? as u64;
-        match Value::from_bits(s) {
-            Value::Str(p) => Ok(self.mem().string(p)),
-            _ => Ok(String::new()),
+/// Tells the runtime the names and sizes of all costumes.
+fn load_costumes(store: &mut Store<Host>, rt: &Instance, info: &Info, assets: &dyn Assets) -> Result<()> {
+    let count = info.targets.iter().map(|t| t.costumes.len()).sum::<usize>();
+    if count == 0 {
+        return Ok(());
+    }
+    let metrics = rt.get_typed_func::<i32, i32>(&mut *store, "rt_metrics")?.call(&mut *store, count as i32)? as u32;
+    let names = rt.get_typed_func::<(i32, i32, i32), ()>(&mut *store, "rt_costume_names")?;
+    let (alloc, root_add) = (store.data().wasm().alloc.clone(), store.data().wasm().root_add.clone());
+    let (width, height) = (if info.config.width > 0.0 { info.config.width } else { 480.0 }, if info.config.height > 0.0 { info.config.height } else { 360.0 });
+    store.data_mut().renderer.reset(width, height);
+    for target in info.targets.iter().filter(|t| !t.costumes.is_empty()) {
+        // The runtime keeps this array.
+        let list = alloc.call(&mut *store, target.costumes.len() as i32 * 8)? as u32;
+        root_add.call(&mut *store, (list as i32, target.costumes.len() as i32 * 8))?;
+        for (i, costume) in target.costumes.iter().enumerate() {
+            let mut cx = store.as_context_mut();
+            let name = host::new_string(&mut cx, &costume.name)?;
+            host::mem_mut(&mut cx).set_u64(list + i as u32 * 8, name as u64);
+            let id = target.costume_base + i as u32;
+            let bytes = assets.read(&costume.md5ext);
+            let spec = CostumeSpec { bytes: bytes.as_deref(), format: &costume.format, cx: costume.cx, cy: costume.cy, res: costume.res };
+            let size = cx.data_mut().renderer.add_costume(id, &spec);
+            let mut m = host::mem_mut(&mut cx);
+            for (n, value) in [size.width, size.height, size.center_x, size.center_y].into_iter().enumerate() {
+                m.set_f64(metrics + id * 32 + n as u32 * 8, value);
+            }
         }
+        names.call(&mut *store, (target.costume_base as i32, target.costumes.len() as i32, list as i32))?;
     }
-}
-
-fn str_of(caller: &mut Caller<'_, Host>, bits: i64) -> String {
-    let rt = caller.data().rt.clone().unwrap();
-    let memory = caller.data().memory.unwrap();
-    let bits = match Value::from_bits(bits as u64) {
-        Value::Str(_) => bits,
-        _ => rt.string.call(&mut *caller, bits).unwrap_or(0),
-    };
-    match Value::from_bits(bits as u64) {
-        Value::Str(p) => Mem(memory.data(&caller)).string(p),
-        _ => String::new(),
-    }
-}
-
-fn define_host_imports(linker: &mut Linker<Host>) -> Result<()> {
-    linker.func_wrap("h", "sin", jsmath::sin)?;
-    linker.func_wrap("h", "cos", jsmath::cos)?;
-    linker.func_wrap("h", "tan", jsmath::scratch_tan)?;
-    linker.func_wrap("h", "asin", jsmath::asin)?;
-    linker.func_wrap("h", "acos", jsmath::acos)?;
-    linker.func_wrap("h", "atan", jsmath::atan)?;
-    linker.func_wrap("h", "ln", jsmath::ln)?;
-    linker.func_wrap("h", "log10", jsmath::log10)?;
-    linker.func_wrap("h", "exp", jsmath::exp)?;
-    linker.func_wrap("h", "pow", jsmath::pow)?;
-    linker.func_wrap("h", "random", |mut c: Caller<'_, Host>| c.data_mut().random())?;
-    linker.func_wrap("h", "now", |c: Caller<'_, Host>| c.data().now())?;
-    // Kept for the debugging of hosts: the text of a value.
-    let _ = str_of;
     Ok(())
 }

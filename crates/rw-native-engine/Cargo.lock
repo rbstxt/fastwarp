@@ -956,6 +956,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gif",
+ "libc",
  "libm",
  "miniz_oxide 0.9.1",
  "png",
@@ -964,6 +965,7 @@ dependencies = [
  "resvg",
  "roxmltree",
  "rustix",
+ "serde",
  "serde_json",
  "svgtypes",
  "wasmparser 0.244.0",

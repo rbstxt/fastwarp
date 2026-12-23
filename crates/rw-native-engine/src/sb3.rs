@@ -89,6 +89,8 @@ impl ProjectFiles {
     pub fn project_json(&self) -> &[u8] { &self.json }
 
     /// Frees the text of project.json, which nothing needs once the project is compiled. Assets stay readable.
+    /// Hands the text over, so that it can be dropped as soon as it is compiled.
+    pub fn take_project_json(&mut self) -> Vec<u8> { std::mem::take(&mut self.json) }
     pub fn forget_project_json(&mut self) { self.json = Vec::new(); }
 
     /// The contents of an asset, by its `md5ext`; `None` when it is missing or cannot be unpacked, with which

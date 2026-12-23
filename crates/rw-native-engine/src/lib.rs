@@ -5,16 +5,24 @@
 //! owns the memory and the project module imports `rt.*` and `h.*`. This crate is the host side that
 //! `engine/web/host` is in the browser.
 
+pub mod audio;
 pub mod compile;
 pub mod engine;
 pub mod exnref;
+pub mod extensions;
+pub mod host;
 pub mod image_size;
+pub mod imports;
+pub mod info;
 pub mod input;
 pub mod jsmath;
+pub mod local_time;
 pub mod project;
 pub mod render;
-pub mod sb3;
 pub mod render_cpu;
+pub mod sb3;
+pub mod scheduler;
+pub mod slab;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};

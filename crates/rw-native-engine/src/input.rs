@@ -1,10 +1,14 @@
 //! Names of keys (the pure parts of `engine/web/host/input.js` and `keyArgToScratch` in `imports.js`, which
-//! follow scratch-vm's `src/io/keyboard.js`). Which keys are down is the host's to know.
+//! follow scratch-vm's `src/io/keyboard.js`), which of them are down, and the mouse.
 //!
 //! JavaScript works on UTF-16 units here: half of an emoji is a key name like any other, and the capital of
 //! "ß" is "SS".
 
+use crate::host::{self, Cx, Hat, TargetId};
+use crate::values::{Mem, MemMut};
+use crate::{jsmath, scheduler};
 use std::fmt;
+use wasmtime::{AsContextMut, Result};
 
 /// Key names longer than one unit, with the code their state has in the runtime's key bytes.
 const NAMED: [(&str, u8); 19] = [
@@ -312,4 +316,107 @@ mod tests {
             assert_eq!(number(value), key, "{value}");
         }
     }
+}
+
+/// Which keys are down and where the pointer is (`engine/web/host/input.js`).
+#[derive(Default)]
+pub struct Input {
+    keys: Vec<Key>,
+    /// As the "last key pressed" block gives it.
+    pub last: Option<Key>,
+    /// The stage pixel under the pointer, which may lie off the stage. scratch-vm leaves an unmoved pointer in
+    /// the top left corner here, though the mouse x and y blocks report 0.
+    pub pointer: (f64, f64),
+    down: bool,
+    drag: Option<TargetId>,
+    drag_moved: bool,
+}
+
+impl Input {
+    pub fn new(width: f64, height: f64) -> Input { Input { pointer: (-width / 2.0, height / 2.0), ..Input::default() } }
+    pub fn is_down(&self, key: Key) -> bool { if key == Key::ANY { !self.keys.is_empty() } else { self.keys.contains(&key) } }
+}
+
+/// A key as the browser names it went down or up.
+pub fn key(cx: &mut Cx, name: &str, down: bool) -> Result<()> {
+    let Some(cased) = dom_key_to_scratch(name) else { return Ok(()) };
+    let key = cased.upper();
+    let (m, h) = host::split(cx);
+    let keys = &mut h.input.keys;
+    keys.retain(|k| *k != key);
+    if down {
+        keys.push(key);
+    }
+    let table = h.io + host::io::KEYS;
+    let index = key_index(key) as u32;
+    if index != 0 {
+        m[(table + index) as usize] = down as u8;
+    }
+    m[table as usize] = !keys.is_empty() as u8;
+    if down {
+        h.input.last = Some(cased);
+        for name in [key, Key::ANY] {
+            if let Some(starts) = cx.data().hat_named(Hat::Key, &name.to_string()) {
+                scheduler::start(cx, starts, None, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The pointer moved, in Scratch coordinates; `down` where a button changed or may have.
+pub fn mouse(cx: &mut Cx, x: f64, y: f64, down: Option<bool>) -> Result<()> {
+    let (width, height) = (cx.data().width, cx.data().height);
+    // The canvas position that this is, and back, as the browser host has it.
+    let (cx_, cy) = ((x / width + 0.5) * width, (-y / height + 0.5) * height);
+    {
+        let (m, h) = host::split(cx);
+        h.input.pointer = ((width * ((cx_ / width) - 0.5)).floor(), (height * (0.5 - (cy / height))).ceil());
+        let clamp = |v: f64, half: f64| v.max(-half).min(half);
+        let raw = (clamp(width * ((cx_ / width) - 0.5), width / 2.0), clamp(-height * ((cy / height) - 0.5), height / 2.0));
+        let limits = Mem(m).i32(h.io + host::io::MISC_LIMITS) != 0;
+        let round = |v: f64| if limits { jsmath::js_round(v) } else { jsmath::js_round(v * 1000.0) / 1000.0 };
+        let mut m = MemMut(m);
+        m.set_f64(h.io + host::io::MOUSE_X, round(raw.0));
+        m.set_f64(h.io + host::io::MOUSE_Y, round(raw.1));
+    }
+    if let Some(down) = down {
+        let (m, h) = host::split(cx);
+        MemMut(m).set_i32(h.io + host::io::MOUSE_DOWN, down as i32);
+        let before = std::mem::replace(&mut h.input.down, down);
+        if before != down && cx_ > 0.0 && cx_ < width && cy > 0.0 && cy < height {
+            let picked = host::pick(cx);
+            let draggable = host::i32_of(cx, picked, host::at::DRAGGABLE) != 0;
+            let h = cx.data_mut();
+            let mut clicked = None;
+            if down {
+                match h.targets.get_mut(picked) {
+                    Some(target) if draggable && !target.is_stage => {
+                        target.dragging = true;
+                        h.input.drag = Some(picked);
+                        h.input.drag_moved = false;
+                    }
+                    _ => clicked = Some(picked),
+                }
+            } else if let Some(dragged) = h.input.drag.take() {
+                if let Some(target) = h.targets.get_mut(dragged) {
+                    target.dragging = false;
+                }
+                clicked = (!h.input.drag_moved && picked == dragged).then_some(dragged);
+            }
+            if let (Some(target), Some(starts)) = (clicked, cx.data().hat(Hat::Click)) {
+                scheduler::start(cx, starts, Some(target), None)?;
+            }
+        }
+    }
+    // Dragging moves the sprite whatever its scripts do.
+    let Some(id) = cx.data().input.drag else { return Ok(()) };
+    let Some(ptr) = cx.data().targets.get(id).map(|t| t.ptr) else { return Ok(()) };
+    let at = cx.data().io;
+    let mouse = (host::mem(cx).f64(at + host::io::MOUSE_X), host::mem(cx).f64(at + host::io::MOUSE_Y));
+    if (host::f64_of(cx, id, host::at::X), host::f64_of(cx, id, host::at::Y)) != mouse {
+        cx.data_mut().input.drag_moved = true;
+    }
+    let goto = cx.data().wasm().goto.clone();
+    goto.call(cx.as_context_mut(), (ptr as i32, mouse.0, mouse.1))
 }

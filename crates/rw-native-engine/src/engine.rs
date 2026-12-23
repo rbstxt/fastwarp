@@ -27,8 +27,13 @@ const ISA_FLAGS: &[&str] = &[
 const ISA_FLAGS: &[&str] = &[];
 
 /// Settings that decide whether machine code fits an engine: the same for precompiled modules and projects.
+/// How deep compiled code may go. Browsers stop at about one megabyte, official Scratch only when memory runs out.
+pub const WASM_STACK: usize = 64 << 20;
+
 fn config() -> Config {
     let mut config = Config::new();
+    config.async_stack_size(WASM_STACK + (1 << 20));
+    config.max_wasm_stack(WASM_STACK);
     config.cranelift_opt_level(OptLevel::Speed);
     // exnref.rs turns the project's `try` into these.
     config.wasm_exceptions(true);

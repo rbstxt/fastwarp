@@ -76,6 +76,8 @@ impl Mem<'_> {
 pub struct MemMut<'a>(pub &'a mut [u8]);
 
 impl MemMut<'_> {
+    pub fn u32(&self, ptr: u32) -> u32 { Mem(self.0).u32(ptr) }
+    pub fn i32(&self, ptr: u32) -> i32 { Mem(self.0).i32(ptr) }
     fn put<const N: usize>(&mut self, ptr: u32, bytes: [u8; N]) {
         let p = ptr as usize;
         if let Some(s) = self.0.get_mut(p..p + N) {
