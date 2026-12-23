@@ -588,9 +588,13 @@ function waitForLoadCondition(want) {
         ? vm.runtime.getTargetForStage()
         : targets.find(target => target.isStage);
     if (!stage) return false;
-    if (Object.keys(stage.variables || {}).length < want.variables) return false;
-    if (Object.keys(stage.lists || {}).length < want.lists) return false;
-    const listSizes = Object.values(stage.lists || {}).map(list => list.value.length);
+    // scratch-vm keeps lists and scalar variables together in target.variables (`type: 'list'`).
+    const stageVariables = Object.values(stage.variables || {});
+    if (stageVariables.length < want.variables) return false;
+    const listSizes = stageVariables
+        .filter(variable => variable.type === 'list')
+        .map(variable => variable.value.length);
+    if (listSizes.length !== want.lists) return false;
     if (!listSizes.every(size => size === want.listItems)) return false;
     return true;
 }
@@ -804,7 +808,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         heavyName: fixture.info.heavySprite,
         blocks: fixture.info.heavyVmBlocks,
         heavyCostumes: fixture.info.heavyCostumes,
-        variables: fixture.info.globalVariables + fixture.info.runCounterVariable,
+        variables: fixture.info.globalVariables + fixture.info.runCounterVariable + fixture.info.lists,
         lists: fixture.info.lists,
         listItems: fixture.info.listItems,
     };
@@ -885,8 +889,8 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
                     targets: targets.length,
                     heavyBlocks: heavy ? Object.keys(heavy.blocks?._blocks || {}).length : null,
                     heavyCostumes: heavy?.getCostumes?.().length ?? null,
-                    variables: Object.keys(stage?.variables || {}).length,
-                    lists: Object.values(stage?.lists || {}).map(list => list.value.length),
+                    variables: Object.values(stage?.variables || {}).length,
+                    lists: Object.values(stage?.variables || {}).filter(v => v.type === 'list').map(v => v.value.length),
                     editing: vm?.editingTarget?.sprite?.name,
                 };
             }).catch(evaluateError => ({evaluateError: evaluateError.message}));
@@ -902,6 +906,10 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             const heavy = byName('Heavy Sprite');
             const start = byName('Start Sprite');
             const stage = targets.find(target => target.isStage);
+            const stageVariables = Object.values(stage?.variables || {});
+            const listItems = stageVariables
+                .filter(variable => variable.type === 'list')
+                .map(variable => variable.value.length);
             return {
                 targetCount: targets.length,
                 heavyId: heavy?.id,
@@ -910,9 +918,9 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
                 editingId: vm.editingTarget?.id,
                 heavyBlocks: heavy ? Object.keys(heavy.blocks?._blocks || {}).length : 0,
                 heavyCostumes: heavy?.getCostumes?.().length ?? 0,
-                variables: Object.keys(stage?.variables || {}).length,
-                lists: Object.keys(stage?.lists || {}).length,
-                listItems: Object.values(stage?.lists || {}).map(list => list.value.length),
+                variables: stageVariables.length,
+                lists: listItems.length,
+                listItems,
             };
         });
         if (state.targetCount !== want.targets || state.heavyBlocks !== want.blocks ||
