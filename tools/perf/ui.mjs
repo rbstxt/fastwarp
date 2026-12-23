@@ -1373,50 +1373,44 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
 
         // 4b. Start the project: a short receiver script blinks (runs and finishes repeatedly) and
         // the large first stack runs forever under a false conditional, so its glow stays visible.
-        const runStart = await page.evaluate(() => {
-            const variables = window.vm.runtime.getTargetForStage()?.variables || {};
-            return {
-                run: Number(variables.runcounter?.value ?? NaN),
-                blink: Number(variables.blinkcount?.value ?? NaN),
-            };
-        });
         const glowBeforeRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
         await page.mouse.click(GREEN_FLAG.x, GREEN_FLAG.y);
-        const runStarted = await page.evaluate(async start => {
-            for (let i = 0; i < 240; i++) {
-                const variables = window.vm.runtime.getTargetForStage()?.variables || {};
-                const run = Number(variables.runcounter?.value ?? NaN);
-                const blink = Number(variables.blinkcount?.value ?? NaN);
-                if (Number.isFinite(run) && run > start.run &&
-                    Number.isFinite(blink) && blink > start.blink) return true;
+        const runStarted = await page.evaluate(async () => {
+            for (let i = 0; i < 600; i++) {
+                if (window.vm?.blood?.session() ||
+                    window.vm?.runtime?._nonMonitorThreadCount > 0 ||
+                    window.vm?.runtime?.threads?.length > 0) return true;
                 await window.__uiSpeed.waitFrames(1);
             }
             return false;
-        }, runStart);
+        });
         if (!runStarted) {
-            throw new Error(`green flag did not start the running/blinking fixture scripts (${JSON.stringify(runStart)})`);
+            throw new Error('green flag did not start the running/blinking fixture scripts');
         }
-        await waitFrames(page, 2);
+        await waitFrames(page, 8);
         const glowAfterRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
         if (!(glowAfterRun > glowBeforeRun + 300)) {
             throw new Error(`running script glow was not painted (${glowBeforeRun} -> ${glowAfterRun} yellow px in the stack clip)`);
         }
 
         // 4c. The short receiver script is started by a broadcast every few frames; count its runs
-        // while measuring a one-second window of normal running frames.
+        // while measuring a one-second window of normal running frames. The running engine keeps
+        // variables in its own memory, so `blood.pull(true)` copies them into the scratch-vm target first.
         activeScene = 'runningBlink';
         await page.mouse.move(620, 30);
         await waitFrames(page, 2);
-        const blinkBefore = await page.evaluate(
-            () => Number(window.vm.runtime.getTargetForStage()?.variables?.blinkcount?.value ?? NaN),
-        );
+        const blinkBefore = await page.evaluate(() => {
+            window.vm.blood?.pull?.(true);
+            return Number(window.vm.runtime.getTargetForStage()?.variables?.blinkcount?.value ?? NaN);
+        });
         await beginScene(page, 'runningBlink');
         await delay(1000);
         await waitFrames(page, 2);
         const blinkScene = await endScene(page, 'runningBlink');
-        const blinkAfter = await page.evaluate(
-            () => Number(window.vm.runtime.getTargetForStage()?.variables?.blinkcount?.value ?? NaN),
-        );
+        const blinkAfter = await page.evaluate(() => {
+            window.vm.blood?.pull?.(true);
+            return Number(window.vm.runtime.getTargetForStage()?.variables?.blinkcount?.value ?? NaN);
+        });
         if (!(Number.isFinite(blinkBefore) && blinkAfter - blinkBefore >= 3)) {
             throw new Error(`the short script did not blink repeatedly (${blinkBefore} -> ${blinkAfter})`);
         }
