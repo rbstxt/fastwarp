@@ -28,6 +28,10 @@ pub(crate) enum Visual {
         color: Color32,
         /// CSS `direction` this label shapes with.
         direction: TextDirection,
+        /// Whether the glyphs live inside a scratch-blocks `fieldGroup_` (editable field,
+        /// dropdown, variable pill) rather than a bare `FieldLabel`/block label. Only the former
+        /// take the zebra-striping CSS filter (`addons/zebra-striping/userscript.js:28-41`).
+        field_group: bool,
     },
     Image {
         source: String,
@@ -678,6 +682,12 @@ impl Layout {
                                 *fill = shade(*fill);
                                 *border = shade(*border);
                             }
+                            Visual::Text {
+                                color,
+                                field_group: true,
+                                ..
+                            } => *color = shade(*color),
+                            // Labels (`FieldLabel`) have no fieldGroup_ and keep their text colour.
                             Visual::Text { .. } => {}
                             // Multi-colour SVG field icons (green flag, rotate arrows) are left
                             // untinted; a single brightness/saturate on their fill would not match
@@ -731,6 +741,7 @@ impl Layout {
                             size,
                             color,
                             direction,
+                            field_group: _,
                         } => {
                             if !text.is_empty() {
                                 let string_id = if let Some(&sid) = string_ids.get(text.as_str()) {
@@ -1648,6 +1659,7 @@ impl Measure {
                     size: text_style.size,
                     color: text_color,
                     direction: label_direction,
+                    field_group: false,
                 });
                 x += cached_width(ctx, leading, text_style.direction(label_direction), width_cache)
                     + m.padding;
@@ -1676,6 +1688,7 @@ impl Measure {
                     size: text_style.size,
                     color: text_color,
                     direction: label_direction,
+                    field_group: false,
                 });
                 x += cached_width(ctx, trailing, text_style.direction(label_direction), width_cache)
                     + 0.5 * m.padding;
@@ -1839,6 +1852,7 @@ impl Measure {
                             size: text_style.size,
                             color: text_color,
                             direction: label_direction,
+                            field_group: false,
                         });
                         x += cached_width(
                             ctx,
@@ -2045,6 +2059,12 @@ impl Measure {
                             size: text_style.size,
                             color: text_color,
                             direction: field_direction,
+                            // `FieldLabel` / `FieldLabelSerializable` create no `fieldGroup_`;
+                            // editable fields, dropdowns and variable pills do.
+                            field_group: !matches!(
+                                arg.kind.as_str(),
+                                "field_label" | "field_label_serializable"
+                            ),
                         });
                         if menu {
                             // scratch-blocks/core/field_dropdown.js:125,129 (ARROW_SIZE=12, ARROW_Y=11)
@@ -2521,6 +2541,15 @@ mod tests {
 
     /// For callers that already hold a locale guard, whose lock is not reentrant.
     fn build_layout_in_current_locale(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
+        build_layout_with_settings(xml, mode, blocks, None)
+    }
+
+    fn build_layout_with_settings(
+        xml: &str,
+        mode: Mode,
+        blocks: BlockTheme,
+        settings: Option<&rw_addons::SettingsStore>,
+    ) -> Layout {
         let ws = Workspace::parse(xml).expect("valid test workspace XML");
         let theme = Theme::new(mode, Accent::Red, blocks);
         let ctx = Context::default();
@@ -2537,12 +2566,97 @@ mod tests {
                 &ws,
                 &Definitions::new(),
                 palette,
-                None,
+                settings,
                 |_, _| Vec::new(),
             ));
         })
         .drop_without_applying_deltas();
         out.expect("layout built")
+    }
+
+    fn zebra_settings() -> rw_addons::SettingsStore {
+        let mut settings = rw_addons::SettingsStore::default();
+        settings.set_enabled("zebra-striping", Some(true)).unwrap();
+        settings
+            .set_setting("zebra-striping", "shade", serde_json::json!("darker"))
+            .unwrap();
+        settings
+            .set_setting("zebra-striping", "intensity", serde_json::json!(60))
+            .unwrap();
+        settings
+    }
+
+    fn text_color(block: &PlacedBlock, text: &str) -> Option<Color32> {
+        block.measure.decorations.iter().find_map(|decoration| match decoration {
+            Visual::Text { text: label, color, .. } if label == text => Some(*color),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn zebra_striping_keeps_block_label_text_unshaded() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let settings = zebra_settings();
+        let xml = r#"<xml>
+            <block id="outer" type="control_forever" x="40" y="40">
+                <statement name="SUBSTACK">
+                    <block id="inner" type="control_forever">
+                        <statement name="SUBSTACK">
+                            <block id="deep" type="control_forever"/>
+                        </statement>
+                    </block>
+                </statement>
+            </block>
+        </xml>"#;
+        let layout = build_layout_with_settings(xml, Mode::Light, BlockTheme::Three, Some(&settings));
+        let outer = layout.block("outer").unwrap();
+        let inner = layout.block("inner").unwrap();
+        assert_ne!(
+            inner.measure.colors[0], outer.measure.colors[0],
+            "the nested control block must be striped"
+        );
+        let outer_label = text_color(outer, "forever").expect("outer label");
+        let inner_label = text_color(inner, "forever").expect("inner label");
+        assert_eq!(
+            inner_label, outer_label,
+            "block labels are FieldLabels without a fieldGroup_ and must not be shaded"
+        );
+    }
+
+    #[test]
+    fn zebra_striping_shades_field_group_text() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let settings = zebra_settings();
+        let xml = r#"<xml>
+            <block id="outer" type="control_repeat" x="40" y="40">
+                <value name="TIMES">
+                    <shadow id="outer_num" type="math_number"><field name="NUM">10</field></shadow>
+                </value>
+                <statement name="SUBSTACK">
+                    <block id="inner" type="control_repeat">
+                        <value name="TIMES">
+                            <shadow id="inner_num" type="math_number"><field name="NUM">20</field></shadow>
+                        </value>
+                    </block>
+                </statement>
+            </block>
+        </xml>"#;
+        let layout = build_layout_with_settings(xml, Mode::Light, BlockTheme::Three, Some(&settings));
+        let outer_num = layout.block("outer_num").unwrap();
+        let inner_num = layout.block("inner_num").unwrap();
+        let unshaded = text_color(outer_num, "10").expect("outer field text");
+        let shaded = text_color(inner_num, "20").expect("inner field text");
+        assert_eq!(shaded, settings.zebra_color(unshaded, 1));
+        assert_ne!(
+            shaded, unshaded,
+            "fieldGroup_ text inside a striped block must still take the zebra filter"
+        );
+        // The label of the striped block itself stays unshaded.
+        assert_eq!(
+            text_color(layout.block("inner").unwrap(), "repeat"),
+            text_color(layout.block("outer").unwrap(), "repeat"),
+            "the nested block label must stay unshaded"
+        );
     }
 
     /// Bug #6: `touching [mouse-pointer v]?`, `touching [colour v]?` and `[ ] > [ ]` are all

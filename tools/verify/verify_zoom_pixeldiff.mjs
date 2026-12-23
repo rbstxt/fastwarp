@@ -1838,10 +1838,8 @@ async function applyRustWarpButtonZoom(page, targetScale, { settleMs = RW_ATLAS_
 
 // Apply zoom to RustWarp using:
 //   1. `window.rustwarpPixelTest?.setZoom` or `window.rustwarpTest?.setZoom` if available
-//   2. Exact eframe ctrlKey WheelEvent pinch-zoom at RW_ZOOM_PIVOT_CSS (hits exact float zoom in 1 event!)
-//      Note: eframe's wheel listener queues Event::Zoom for the next rAF without running logic()
-//      synchronously, so we MUST waitForFrames BEFORE parking the cursor outside the workspace.
-//   3. Fallback zoom control buttons (`--zoom-method=buttons`, or auto-fallback if wheel shows no pixel delta)
+//   2. Exact eframe ctrlKey WheelEvent pinch-zoom at RW_ZOOM_PIVOT_CSS when no API hook exists.
+//   3. Explicit zoom control buttons (`--zoom-method=buttons`); `auto` never silently falls back.
 async function setRustWarpZoom(
     page,
     targetScale,
@@ -1857,8 +1855,8 @@ async function setRustWarpZoom(
                 (typeof window.rustwarpTest?.setZoom === 'function' && window.rustwarpTest.setZoom) ||
                 null;
             if (!fn) return false;
-            await fn(scale, 0, 0);
-            return true;
+            const ok = await fn(scale, 0, 0);
+            return ok !== false;
         }, targetScale);
 
         if (apiApplied) {
@@ -1877,12 +1875,13 @@ async function setRustWarpZoom(
         }
     }
 
-    // Strategy 2: Zoom button clicks fallback
+    // Strategy 2: Explicit zoom button clicks only. `auto` must not silently fall back to a
+    // different pivot/framing: Ctrl+wheel is intentionally browser page zoom since #17.
     if (zoomMethod === 'buttons') {
         return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
     }
 
-    // Strategy 3 (default in auto when no JS setZoom hook exists):
+    // Strategy 3 (auto/wheel when no JS setZoom hook exists):
     // Exact eframe ctrlKey WheelEvent pinch zoom at RW_ZOOM_PIVOT_CSS (335, 113).
     const ratio = targetScale / currentZoom;
     const shouldCheckDelta =
@@ -1930,11 +1929,11 @@ async function setRustWarpZoom(
             h: beforeSample.height,
         });
         if (delta.diffAbove16Pct < 0.05) {
-            console.warn(
-                `[warn] wheel zoom (${currentZoom.toFixed(3)} -> ${targetScale.toFixed(3)}) ` +
-                `did not change workspace pixels (diff>16=${delta.diffAbove16Pct}%); falling back to buttons`
+            throw new Error(
+                `wheel zoom (${currentZoom.toFixed(3)} -> ${targetScale.toFixed(3)}) did not change ` +
+                `workspace pixels (diff>16=${delta.diffAbove16Pct}%); refusing to fall back silently ` +
+                '(Ctrl+wheel is page zoom; use ?pixeltest=1 with window.rustwarpPixelTest.setZoom or --zoom-method=buttons)'
             );
-            return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
         }
     }
 
@@ -2748,6 +2747,8 @@ async function runSuite(cli) {
             // is the file the static server answers (Cloudflare Pages uses `/editor`).
             const rwUrl = new URL('editor.html', rwBaseUrl);
             rwUrl.searchParams.set('locale', locale.id);
+            // Exposes window.rustwarpPixelTest.setZoom(scale, panX, panY) on loopback.
+            rwUrl.searchParams.set('pixeltest', '1');
 
             const rwCtx = await createIsolatedContext(browser, {
                 locale: locale.id,
@@ -2795,9 +2796,6 @@ async function runSuite(cli) {
                         activeZoomMethod
                     );
                     currentRwZoom = appliedRw.scale;
-                    if (activeZoomMethod === 'auto' && appliedRw.method === 'buttons') {
-                        activeZoomMethod = 'buttons';
-                    }
 
                     const rwShotPath = cli.saveShots ? join(caseDir, 'rw.png') : null;
                     const rwPng = await captureDevicePng(rwPage, rwShotPath);

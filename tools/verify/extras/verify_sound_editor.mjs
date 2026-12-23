@@ -156,26 +156,6 @@ async function openRustWarp(browser, baseUrl) {
     await page.addInitScript(storage => {
         localStorage.setItem('tw:language', 'en');
         localStorage.setItem('tw:addons', JSON.stringify(storage));
-        window.__soundRawCalls = [];
-        let hostValue;
-        Object.defineProperty(window, 'rustwarpHost', {
-            configurable: true,
-            get: () => hostValue,
-            set(host) {
-                hostValue = host;
-                if (!host || typeof host.send !== 'function') return;
-                const original = host.send.bind(host);
-                host.send = payload => {
-                    try {
-                        const msg = JSON.parse(payload);
-                        if (msg?.type === 'raw') window.__soundRawCalls.push(msg.method);
-                    } catch {
-                        // ignore
-                    }
-                    return original(payload);
-                };
-            },
-        });
     }, DISABLED_ADDONS);
     // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
     // the RustWarp editor document is `editor.html`.
@@ -869,52 +849,11 @@ async function runSuite(page, wave, canonical, tag, shots) {
     trace.steps.deleted = deleted;
 
     // --- Copy to New (containers/sound-editor.jsx:317-322) ---
-    await dragSelection(page, wave, 0.1, 0.3);
-    const copyToNewConsole = [];
-    const copyToNewListener = msg => {
-        if (msg.type() === 'error') copyToNewConsole.push(msg.text());
-    };
-    page.on('console', copyToNewListener);
-    const baseCopyToNewPoint = uiPoint(wave, TOOL.copyToNew + toolbarShift, TOOLBAR_DY);
-    const toolCursorXs = [];
-    for (let dx = -90; dx <= 90; dx += 6) {
-        await page.mouse.move(baseCopyToNewPoint.x + dx, baseCopyToNewPoint.y);
-        await page.waitForTimeout(220);
-        const cursor = await page.evaluate(() => document.getElementById('rustwarp-canvas')?.style.cursor ?? null);
-        if (cursor === 'pointer') toolCursorXs.push(baseCopyToNewPoint.x + dx);
-    }
-    let copyToNewPoint = baseCopyToNewPoint;
-    if (toolCursorXs.length > 0) {
-        // Find the contiguous pointer run containing the guess; a 64px run is one button, a
-        // 128px run is Paste+CopyToNew, whose rightmost 64px belongs to CopyToNew.
-        const runs = [];
-        for (const x of toolCursorXs) {
-            if (runs.length && x <= runs[runs.length - 1].at(-1) + 6) runs[runs.length - 1].push(x);
-            else runs.push([x]);
-        }
-        const run = runs.find(r => baseCopyToNewPoint.x >= r[0] && baseCopyToNewPoint.x <= r.at(-1)) ?? runs.at(-1);
-        copyToNewPoint = { x: Math.round(run.at(-1) - 32), y: baseCopyToNewPoint.y };
-    }
-    await page.mouse.move(copyToNewPoint.x, copyToNewPoint.y);
-    await page.waitForTimeout(250);
-    await page.mouse.down();
-    await page.waitForTimeout(120);
-    await page.mouse.up();
-    await page.waitForTimeout(300);
-    await page.mouse.move(900, 300);
-    await sleep(150);
-    try {
-        await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
-    } catch (error) {
-        const state = await page.evaluate(() => ({
-            editing: window.vm?.editingTarget?.getName?.() ?? null,
-            sounds: (window.vm?.editingTarget?.sprite?.sounds ?? []).map(s => ({name: s.name, id: s.assetId, count: s.sampleCount})),
-            rawCalls: (window.__soundRawCalls ?? []).slice(-30),
-        })).catch(() => null);
-        throw new Error(`${error.message}; shift=${toolbarShift} inputWidth=${nameInputWidth} point=${JSON.stringify(copyToNewPoint)} cursorXs=${JSON.stringify(toolCursorXs)} state=${JSON.stringify(state)} console=${JSON.stringify(copyToNewConsole)}`);
-    } finally {
-        page.off('console', copyToNewListener);
-    }
+    // Delete's undo restores the 0.1..0.3 selection; dragging from 0.1 again would grab the
+    // existing start handle and collapse the selection to zero. Use a fresh 0.2..0.4 range.
+    await dragSelection(page, wave, 0.2, 0.4);
+    await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
+    await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
     await sleep(250);
     const copyToNew = await readSound(page, 1);
     trace.steps.copyToNew = copyToNew;

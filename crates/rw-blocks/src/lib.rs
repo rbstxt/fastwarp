@@ -1656,6 +1656,14 @@ impl Editor {
         }
     }
 
+    /// Test-only camera override: sets the exact workspace zoom and pan (`scrollX`/`scrollY`
+    /// equivalent), mirroring `setReferenceZoom` in `tools/verify/verify_zoom_pixeldiff.mjs`.
+    #[doc(hidden)]
+    pub fn set_view_zoom(&mut self, zoom: f32, pan: Vec2) {
+        self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
+        self.pan = pan;
+    }
+
     /// Unrounded workspace view (matches Blockly's floating-point `scrollX`/`scrollY` used
     /// during zoom pivot calculation so repeated zooms never accumulate rounding drift,
     /// `scratch-blocks/core/workspace_svg.js:1766-1774`).
