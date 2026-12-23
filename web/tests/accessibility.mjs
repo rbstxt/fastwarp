@@ -352,6 +352,11 @@ try {
             return root?.getAttribute('role') === 'dialog' && /advanced settings/i.test(root.getAttribute('aria-label') ?? '');
         });
         console.log('  .. settings open');
+        const mouseOpenedFocus = await page.evaluate(() => ({
+            mirror: Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')),
+            tag: document.activeElement?.tagName ?? '',
+        }));
+        assert.equal(mouseOpenedFocus.mirror, false, `mouse-opened settings does not steal focus into the mirror (${mouseOpenedFocus.tag})`);
         await clickMirror('settings.help.0');
         const helpState = await page.evaluate(() => {
             const help = document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]');
