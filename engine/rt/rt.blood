@@ -1238,6 +1238,7 @@ priv fn lower_copy_data(src: u64, len: u64) -> u32 needs { std.Unsafe, Heap } {
 // 0 = pure ASCII, 1 = non-ASCII with only one-to-one lower mappings, 2 = needs full JS
 // lowercase (İ, Σ or surrogates). Cached in the string header.
 @overflow(wrap)
+@inline(always)
 priv fn lower_kind(p: u64) -> u32 needs { std.Unsafe, Heap } {
     let flags: u32 = rd32(p + 4u64)
     if (flags & STR_LOWER) != 0u32 {
@@ -1245,6 +1246,11 @@ priv fn lower_kind(p: u64) -> u32 needs { std.Unsafe, Heap } {
         if (flags & STR_ASCII) != 0u32 { return 0u32 }
         return 1u32
     }
+    lower_kind_scan(p)
+}
+
+@overflow(wrap)
+priv fn lower_kind_scan(p: u64) -> u32 needs { std.Unsafe, Heap } {
     let len: u64 = rd32(p).to_u64()
     let data: u64 = str_data(p)
     let i: u64 = 0u64
@@ -1559,6 +1565,14 @@ priv fn eq_inner(a: u64, b: u64) -> u32 needs { std.Unsafe, Heap } {
         let qlen: u32 = rd32(q)
         // An empty text equals only another empty text; otherwise it compares as text.
         if len == 0u32 || qlen == 0u32 { return if len == qlen { 1u32 } else { 0u32 } }
+        let c: u16 = rd16(str_data(p))
+        let d: u16 = rd16(str_data(q))
+        // Single-character equality (lexers, interpreters) before any cache reads.
+        // Exclude tab, which is numeric zero in Scratch and takes the numeric path below.
+        if len == 1u32 && qlen == 1u32 {
+            if c == d { return 1u32 }
+            if c != 9u16 && d != 9u16 { return (if lower_unit(c) == lower_unit(d) { 1u32 } else { 0u32 }) }
+        }
         // Remembered numeric readings decide equal numeric texts (even with different
         // spellings); remembered non-numeric texts compare only by folded text.
         let kp: u32 = cached_cmp_kind(p)
@@ -1571,12 +1585,9 @@ priv fn eq_inner(a: u64, b: u64) -> u32 needs { std.Unsafe, Heap } {
             if len != qlen && lower_kind(p) != 2u32 && lower_kind(q) != 2u32 { return 0u32 }
             return (if lower_compare_units(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) == 0 { 1u32 } else { 0u32 })
         }
-        let c: u16 = rd16(str_data(p))
-        let d: u16 = rd16(str_data(q))
         if len == qlen {
             // Identical text is equal whichever way it is read.
             if c == d && utf16_equal_exact(str_data(p), len.to_u64(), str_data(q), qlen.to_u64()) { return 1u32 }
-            if len == 1u32 && c != 9u16 && d != 9u16 { return (if lower_unit(c) == lower_unit(d) { 1u32 } else { 0u32 }) }
         }
         // A text that cannot start a number compares only by its folded text.
         if non_numeric_start(c) || non_numeric_start(d) {
@@ -2040,6 +2051,11 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
             }
             return 0u32
         }
+        // A one-unit needle needs no scratch text (special units took the full path).
+        if blen == 1u64 {
+            let one: u16 = lower_unit(rd16(bd))
+            return if find_unit(ad, 0u64, alen, one) < alen { 1u32 } else { 0u32 }
+        }
         // Lower the needle once. Up to 128 units fit in the scratch text.
         let nd: u64 = SCRATCH_TEXT
         if blen > 128u64 {
@@ -2056,9 +2072,6 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
         }
         lower_needle_into(bd, blen, nd)
         let first: u16 = rd16(nd)
-        if blen == 1u64 {
-            return if find_unit(ad, 0u64, alen, first) < alen { 1u32 } else { 0u32 }
-        }
         let total: u64 = alen - blen + 1u64
         let pos: u64 = 0u64
         while pos < total {
