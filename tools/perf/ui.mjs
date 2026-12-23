@@ -480,7 +480,16 @@ function installProbe() {
     window.__rustwarpScrollOffset = (name, offset) => {
         S.scrollOffsets.set(name, offset);
     };
-    window.__rustwarpScrollPerf = name => {
+    S.paintMarks = {};
+    window.__paintMark = (name, start = performance.now(), end) => {
+        if (['vectorOpen', 'vectorEdit', 'vectorUndo'].includes(S.scene)) {
+            (S.paintMarks[S.scene] ??= []).push([name, start, end]);
+        }
+    };
+    window.addEventListener('pointerdown', () => window.__paintMark('down'), true);
+    window.addEventListener('pointerup', () => window.__paintMark('up'), true);
+    window.__rustwarpScrollPerf = (name, start, end) => {
+        if (name === 'app-ui') window.__paintMark(name, start, end);
         S.scrollSeen.add(name);
         S.spanCounts[name] = (S.spanCounts[name] || 0) + 1;
     };
@@ -567,6 +576,7 @@ function installProbe() {
             const originalSubmit = proto.submit;
             proto.submit = function (...args) {
                 S.gpuSubmits += 1;
+                window.__paintMark('submit');
                 return originalSubmit.apply(this, args);
             };
             S.gpuQueueHooked = true;
@@ -1594,10 +1604,12 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitUntil(page, () => window.__uiSpeed.scrollOffsets.get('asset-list') === 0,
             null, {label: 'return to first costume'});
         const wasmBeforeGrid = await page.evaluate(() => window.__uiSpeed.sampleMemory());
+        await beginScene(page, 'vectorOpen');
         await page.mouse.click(48, 236);
         await waitUntil(page, () => window.vm.editingTarget.currentCostume === 1,
             null, {label: 'select paint grid'});
         await waitFrames(page, 8);
+        await endScene(page, 'vectorOpen');
         const grid = await page.evaluate(readCostumeSvg);
         if (grid.index !== 1 || grid.rects !== PAINT_ITEMS) throw new Error('paint grid missing');
         await page.mouse.click(VECTOR_LINE_TOOL.x, VECTOR_LINE_TOOL.y);
@@ -1619,6 +1631,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
                 if ((probe.scene === 'vectorEdit' && event.type === 'pointerup') ||
                     (probe.scene === 'vectorUndo' && event.ctrlKey && event.code === 'KeyZ')) {
                     probe.paintStart = performance.now();
+                    window.__paintMark('input', probe.paintStart);
                 }
             };
             window.addEventListener('pointerup', start, true);
@@ -1627,6 +1640,12 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
                 if (probe.paintStart != null) {
                     probe.paintTimes[probe.scene] = performance.now() - probe.paintStart;
                     probe.paintStart = null;
+                    window.__paintMark('vm');
+                    try {
+                        return update.apply(this, args);
+                    } finally {
+                        window.__paintMark('vmReturned');
+                    }
                 }
                 return update.apply(this, args);
             };
@@ -1660,7 +1679,13 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             mark(scene);
         }
 
-        await page.evaluate(() => window.__uiSpeed.restorePaint());
+        sample.checks.paintMarks = await page.evaluate(() => {
+            window.__uiSpeed.restorePaint();
+            return window.__uiSpeed.paintMarks;
+        });
+        for (const [scene, marks] of Object.entries(sample.checks.paintMarks)) {
+            console.log('PAINT ' + JSON.stringify({side, pair, scene, marks}));
+        }
 
         // 8. Sprite list: scroll it, verify pixels moved, and verify the first tile is another sprite.
         activeScene = 'spriteScroll';

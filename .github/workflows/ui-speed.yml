@@ -18,6 +18,10 @@ on:
       head:
         description: "Head commit (empty: this workflow's commit)"
         default: ""
+      paint_profile:
+        description: "Instrument paint phases and measure retained native heap on both commits"
+        type: boolean
+        default: false
       paint_items:
         description: "Number of rectangles for vector edit and undo"
         default: "5000"
@@ -87,6 +91,9 @@ jobs:
         with:
           ref: ${{ matrix.ref }}
           fetch-depth: 0
+      - if: inputs.paint_profile
+        name: Instrument paint phases
+        run: git show "$GITHUB_SHA:tools/perf/paint-probe.mjs" | node --input-type=module
       # The editor's wasm changes far less often than web/, so it is kept by the hash of its
       # sources (same shape as build.yml, keyed per side so the two commits never share a build).
       - uses: actions/cache@v4
@@ -135,10 +142,42 @@ jobs:
           path: web/dist
           retention-days: 2
 
+  paint-memory:
+    if: inputs.paint_profile
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - side: base
+            ref: ${{ needs.resolve.outputs.base }}
+          - side: head
+            ref: ${{ needs.resolve.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-paint
+          cache-workspace-crates: false
+      - name: Count retained bytes for 5000 shapes and up to 50 undo snapshots
+        run: |
+          mkdir -p crates/rw-paint/src/editor
+          git show "$GITHUB_SHA:tools/perf/paint-memory.rs" > crates/rw-paint/src/editor/paint_memory.rs
+          echo '
+          #[cfg(test)]
+          mod paint_memory;' >> crates/rw-paint/src/editor.rs
+          cargo test --locked -p rw-paint --lib paint_history_memory -- --ignored --nocapture --test-threads 1
+
   measure:
     needs: [resolve, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
