@@ -388,9 +388,12 @@ priv fn copy_units(dst: u64, src: u64, units: u64) needs { std.Unsafe, Heap } {
         i += 1u64
     }
     let j: u64 = n * 4u64
-    while j < units {
+    if j + 2u64 <= units {
+        wr32(dst + j * 2u64, rd32(src + j * 2u64))
+        j += 2u64
+    }
+    if j < units {
         wr16(dst + j * 2u64, rd16(src + j * 2u64))
-        j += 1u64
     }
 }
 
@@ -1291,7 +1294,21 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
     let total: u64 = alen.to_u64() + blen.to_u64()
     if blen == 0u32 { return av }
     if alen == 0u32 { return bv }
-    if total <= 16u64 {
+    if total > 0x3fff_ffffu64 { return empty_value() }
+    // Building text one character or piece at a time: keep room behind it, and
+    // while it is still the last thing written in its buffer just add there.
+    // Older strings share the buffer and keep their own length.
+    if (rd32(ap + 4u64) & STR_EXT) != 0u32 {
+        let buf: u64 = rd32(ap + 20u64).to_u64()
+        let used: u64 = rd32(buf + 4u64).to_u64()
+        let data: u64 = rd32(ap + 16u64).to_u64()
+        if data + alen.to_u64() * 2u64 == buf + 16u64 + used * 2u64 && used + blen.to_u64() <= rd32(buf).to_u64() {
+            copy_units(buf + 16u64 + used * 2u64, str_data(bp), blen.to_u64())
+            wr32(buf + 4u64, (used + blen.to_u64()).to_u32())
+            return box_str_ptr(alloc_view(total.to_u32(), data, buf))
+        }
+    }
+    if total <= 16u64 && !(blen == 1u64 && total >= 4u64) {
         // Short texts are joined over and over (digits, padding, file-name like
         // keys). A string never moves or changes before the next collection, which
         // empties this table, so the two addresses stand for the two texts.
@@ -1309,22 +1326,8 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
         }
         return made
     }
-    if total > 0x3fff_ffffu64 { return empty_value() }
-    // Appending to a long string: keep room behind it, and when it is still the
-    // last thing written in its buffer just add the new text there. Older
-    // strings share the buffer and keep their own length.
-    if (rd32(ap + 4u64) & STR_EXT) != 0u32 {
-        let buf: u64 = rd32(ap + 20u64).to_u64()
-        let used: u64 = rd32(buf + 4u64).to_u64()
-        let data: u64 = rd32(ap + 16u64).to_u64()
-        if data + alen.to_u64() * 2u64 == buf + 16u64 + used * 2u64 && used + blen.to_u64() <= rd32(buf).to_u64() {
-            copy_units(buf + 16u64 + used * 2u64, str_data(bp), blen.to_u64())
-            wr32(buf + 4u64, (used + blen.to_u64()).to_u32())
-            return box_str_ptr(alloc_view(total.to_u32(), data, buf))
-        }
-    }
-    if total >= 48u64 && blen < alen {
-        let cap: u64 = total * 2u64
+    if blen < alen && (total >= 16u64 || (blen == 1u64 && total >= 4u64)) {
+        let cap: u64 = if total >= 16u64 { total * 2u64 } else { 16u64 }
         let buf: u64 = moving_alloc(align16(16u64 + cap * 2u64))
         if buf != 0u64 {
             wr32(buf, cap.to_u32())
@@ -1363,10 +1366,8 @@ priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
     let p: u64 = str_ptr(sv)
     let len: f64 = rd32(p).to_f64()
     let raw: f64 = index - 1.0
-    if raw < 0.0 || raw >= len { return empty_value() }
+    if !(raw >= 0.0 && raw < len) { return empty_value() }
     let i: f64 = std.f64.trunc(raw)
-    if i != i { i = 0.0 }
-    if i >= len { return empty_value() }
     let unit: u16 = rd16(str_data(p) + i.to_u64() * 2u64)
     if unit < 256u16 { return box_str_ptr(rd32(ctrl(C_ONES)) + unit.to_u32() * 32u32) }
     let one: u32 = alloc_string(1u32)

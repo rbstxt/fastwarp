@@ -245,6 +245,37 @@ fn inside(mut c: C, l: u64, t: u64) {
     c.b(0x49)
 }
 
+/// 2つの式が同じコードになるか(副作用のない式だけを比べる)
+fn same_expr(c: C, a: u64, b: u64) -> bool {
+    if a == b { return true }
+    let x = c.ns[a]
+    let y = c.ns[b]
+    if x.op != y.op { return false }
+    match x.op {
+        .Num => x.f.to_bits() == y.f.to_bits(),
+        .Str | .Var | .Arg => x.a == y.a,
+        .True => true,
+        .Get | .Has | .Find => x.a == y.a && same_expr(c, x.b, y.b),
+        .Len | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Loud | .Volume => same_expr(c, x.a, y.a),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .Random => same_expr(c, x.a, y.a) && same_expr(c, x.b, y.b),
+        _ => false
+    }
+}
+
+/// 置換の値の中で、置換の添字と同じ式のリスト読み出しなら、計算済みの添字を使う
+fn shared_index(c: C, l: u64, i: u64) -> bool {
+    c.idx_src != NONE && l == c.idx_list && same_expr(c, i, c.idx_src)
+}
+
+/// リストlの0始まりの添字をローカルに積む。再利用なら(ローカル, false)
+fn index_local(mut c: C, l: u64, i: u64) -> (u64, bool) {
+    if shared_index(c, l, i) { return (c.idx_loc, false) }
+    let t = local(mut c, TI)
+    index(mut c, i)
+    c.set_(t)
+    (t, true)
+}
+
 /// 積まれたf64を、値として読み直して数値にする(NaNは0)
 fn read_num(mut c: C) {
     let t = local(mut c, TD)
@@ -299,9 +330,8 @@ fn nx(mut c: C, i: u64) {
         to_num(mut c)
         return
     }
-    let t = local(mut c, TI)
-    index(mut c, n.b)
-    c.set_(t)
+    let got = index_local(mut c, n.a, n.b)
+    let t = got.0
     inside(mut c, n.a, t)
     c.b(0x04)
     c.b(TD)
@@ -314,7 +344,7 @@ fn nx(mut c: C, i: u64) {
         to_num(mut c)
     }
     c.b(0x0B)
-    free(mut c, TI, t)
+    if got.1 { free(mut c, TI, t) }
 }
 
 /// 定数の添字。範囲外なら必ず空文字
@@ -400,9 +430,8 @@ fn get_value(mut c: C, n: N) {
         get_slow(mut c, n)
         return
     }
-    let t = local(mut c, TI)
-    index(mut c, n.b)
-    c.set_(t)
+    let got = index_local(mut c, n.a, n.b)
+    let t = got.0
     inside(mut c, n.a, t)
     c.b(0x04)
     c.b(TL)
@@ -416,7 +445,7 @@ fn get_value(mut c: C, n: N) {
         aside(mut c, n)
     }
     c.b(0x0B)
-    free(mut c, TI, t)
+    if got.1 { free(mut c, TI, t) }
 }
 
 /// 速い経路。NaNは「厳密な経路でやり直す」の意味
@@ -443,9 +472,8 @@ pub fn nf(mut c: C, i: u64) {
             item(mut c, n.a, k)
             return
         }
-        let t = local(mut c, TI)
-        index(mut c, n.b)
-        c.set_(t)
+        let got = index_local(mut c, n.a, n.b)
+        let t = got.0
         inside(mut c, n.a, t)
         c.b(0x04)
         c.b(TD)
@@ -454,7 +482,7 @@ pub fn nf(mut c: C, i: u64) {
         c.b(0x05)
         c.f64(FNAN)
         c.b(0x0B)
-        free(mut c, TI, t)
+        if got.1 { free(mut c, TI, t) }
         return
     }
     exact(mut c, i)

@@ -336,7 +336,17 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     pre(mut c, i)
     index(mut c, i)
     c.set_(t)
+    // The value expression often reads the same element it replaces; while it is pure,
+    // it can reuse the index just computed into t.
+    let share = !c.imp[i] && !c.imp[x]
+    let was_src = c.idx_src
+    let was_loc = c.idx_loc
+    let was_list = c.idx_list
+    if share { c.idx_src = i; c.idx_loc = t; c.idx_list = l }
     let h = hold(mut c, x)
+    c.idx_src = was_src
+    c.idx_loc = was_loc
+    c.idx_list = was_list
     need_data(mut c, l)
     c.get_(t)
     read(mut c, l)
