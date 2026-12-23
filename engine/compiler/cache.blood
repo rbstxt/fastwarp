@@ -447,7 +447,7 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     unknown_bounds()
 }
 
-/// ループで書き換わる変数を含む式の範囲。selfだけは、これから成り立たせる範囲rで読む。
+/// ループで書き換わる変数を含む式の範囲。meだけは、これから成り立たせる範囲rで読む。
 /// ほかの書き換わる変数は、すでに整数ローカルへ直して範囲が分かっているものだけを使う。
 fn loop_expr_bounds(c: C, i: u64, me: u64, r: Bounds, m: Vec<u64>) -> Bounds {
     let n = c.ns[i]
@@ -582,8 +582,8 @@ fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut activ
     }
 }
 
-/// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
-/// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
+/// 本体直下の代入だけで進む整数の列を、i32のローカルで持つ。各周の先頭の範囲と
+/// 最終値を別々に検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
 pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
     let active: Vec<u64> = []
     if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
