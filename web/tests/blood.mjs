@@ -161,8 +161,10 @@ try {
         assert.equal(await page.locator('#question').isVisible(), true);
         await page.locator('#answer').fill('Bob');
         await page.locator('#answer').press('Enter');
-        await wait(200);
-        assert.equal((await state()).last, 'Bob');
+        await until('the answer arrives', () => {
+            window.vm.blood.pull(true);
+            return window.vm.runtime.targets[0].variables.last.value === 'Bob';
+        });
         assert.equal(await page.locator('#question').isVisible(), false);
         await vm(() => window.vm.postIOData('keyboard', {key: 'a', isDown: false}));
     });
