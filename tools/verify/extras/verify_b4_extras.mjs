@@ -1906,13 +1906,13 @@ async function runCheck5(browser, rwUrl, shot) {
             const moveBottomRe = /move to bottom|一番下に移動/i;
             const menuItemCenter = (texts, re, bbox, menuTopPad = 5) => {
                 const index = texts.findIndex(t => re.test(t));
-                if (index < 0 || !bbox || texts.length === 0) return null;
-                // Rows sit inside the menu's 5px top/bottom padding
-                // (scratch-gui components/context-menu/context-menu.css:5-14); derive the pitch
-                // from the measured menu height so a taller CJK line box does not break the aim.
-                const inner = Math.max(0, bbox.h - menuTopPad * 2 - 2);
-                const pitch = inner / texts.length;
-                return { index, y: bbox.y + menuTopPad + index * pitch + pitch / 2 };
+                if (index < 0 || !bbox) return null;
+                // Rows sit inside the menu's 5px top/bottom padding and are 32px apart
+                // (scratch-gui components/context-menu/context-menu.css:5-24: 8px row padding
+                // around a 16px line box). Telemetry can include unrelated strings, so do not
+                // divide the menu height by its length.
+                const pitch = 32;
+                return { index, y: bbox.y + menuTopPad + index * pitch + 16 };
             };
             const runMenu = await openContextMenuAt(75, 332, { x: 0, y: 200, w: 340, h: 360 });
             await captureCssPng(page, shot('c5_costume_run_menu'));

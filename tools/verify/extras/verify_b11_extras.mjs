@@ -700,6 +700,9 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             let importedSettingsApplied = false;
             let importError = null;
             try {
+                // egui hit-tests the hovered button; move there for a frame before the click.
+                await page.mouse.move(importBtn.cx, importBtn.cy);
+                await waitForFrames(page, 4);
                 const [chooser] = await Promise.all([
                     page.waitForEvent('filechooser', { timeout: 3500 }),
                     page.mouse.click(importBtn.cx, importBtn.cy),

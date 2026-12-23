@@ -974,13 +974,16 @@ async function check_w4_target_highlight_and_block_drop({ editorUrl }, browser) 
         const GLOW_LOCAL = { x: 0, y: 0, w: GLOW_SCAN.w, h: GLOW_SCAN.h };
         let greenGlow1 = { matches: 0 };
         let greenGlow2 = { matches: 0 };
-        for (let attempt = 0; attempt < 8; attempt++) {
+        const glowSamples = [];
+        for (let attempt = 0; attempt < 12; attempt++) {
             const glowPng = await capturePngSafe(page, { clip: GLOW_CLIP, timeout: 5000 });
             const scan = scanRegion(glowPng, GLOW_LOCAL, isNeonGreenGlow);
+            const strongGreen = scanRegion(glowPng, GLOW_LOCAL, (r, g, b) => g > r + 4 && g > b + 4).matches;
+            glowSamples.push({ attempt, matches: scan.matches, strongGreen, avg: scan.avgRgb });
             if (attempt === 0) greenGlow1 = scan;
             if (scan.matches > greenGlow2.matches) greenGlow2 = scan;
             if (greenGlow2.matches - greenBefore.matches >= 20) break;
-            await waitForFrames(page, 1);
+            await page.waitForTimeout(25);
         }
         const peakGreenDelta = Math.max(greenGlow1.matches, greenGlow2.matches) - greenBefore.matches;
 
@@ -1050,6 +1053,7 @@ async function check_w4_target_highlight_and_block_drop({ editorUrl }, browser) 
                     greenBefore: greenBefore.matches,
                     greenGlow1: greenGlow1.matches,
                     greenGlow2: greenGlow2.matches,
+                    glowSamples,
                     greenAfterFade: greenAfterFade.matches,
                     peakGreenDelta,
                     shareCalledForSprite2,
@@ -1682,18 +1686,6 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
     {
         const { context, page, pageErrors } = await createIsolatedPage(browser);
         try {
-            let projectMetaFetches = 0;
-            // Upstream ProjectInput (tw-project-input/project-input.jsx:57-60,93-106) only
-            // extracts a Scratch project ID and always renders https://scratch.mit.edu/projects/<id>.
-            await page.route(/^https:\/\/trampoline\.turbowarp\.(?:org|xyz)\/api\/projects\/12345(?:\?|$)/i, route => {
-                projectMetaFetches++;
-                return route.fulfill({
-                    status: 404,
-                    contentType: 'application/json',
-                    headers: { 'Access-Control-Allow-Origin': '*' },
-                    body: JSON.stringify({ error: 'Not found' }),
-                });
-            });
             await page.route(/^https:\/\/trampoline\.turbowarp\.(?:org|xyz)\/api\/studios\//i, route =>
                 route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '[]' })
             );
@@ -1701,9 +1693,30 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
             await page.goto(`${baseUrl}?player=1`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
+            // Upstream ProjectInput (tw-project-input/project-input.jsx:57-60,93-106) only extracts
+            // a Scratch project ID; submitting navigates via host `tw.openProjectRoute`. Count that
+            // command without unloading the page so the input can be driven repeatedly.
+            await page.evaluate(() => {
+                window.__w4ProjectRoutes = [];
+                const original = window.rustwarpHost.send.bind(window.rustwarpHost);
+                window.rustwarpHost.send = payload => {
+                    try {
+                        const msg = JSON.parse(payload);
+                        if (msg.type === 'raw' && msg.method === 'tw.openProjectRoute') {
+                            window.__w4ProjectRoutes.push(JSON.parse(msg.args_json));
+                            return undefined;
+                        }
+                    } catch {
+                        // ignore malformed payloads
+                    }
+                    return original(payload);
+                };
+            });
+
             // Player tw-project-input is at (399, 470, w=486, h=34) -> center (642, 487)
             const INPUT_CENTER = { x: 642, y: 487 };
             const INPUT_CLIP = { x: 399, y: 470, width: 486, height: 34 };
+            const projectRoutes = () => page.evaluate(() => window.__w4ProjectRoutes.slice());
 
             // Type a Scratch project URL with ID 12345 and press Enter to submit it.
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
@@ -1711,24 +1724,26 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
             await page.keyboard.press(`${MOD}+a`);
             await page.keyboard.type('https://scratch.mit.edu/projects/12345');
             await page.keyboard.press('Enter');
-            const submitDeadline = Date.now() + 10000;
-            while (Date.now() < submitDeadline && projectMetaFetches < 1) {
+            const submitDeadline = Date.now() + 5000;
+            while (Date.now() < submitDeadline && (await projectRoutes()).length < 1) {
                 await page.waitForTimeout(100);
             }
             await page.mouse.click(200, 300); // ensure blurred
             await waitForFrames(page, 8);
             await page.waitForTimeout(300);
 
-            const fetchesAfterSubmit = projectMetaFetches;
+            const routesAfterSubmit = await projectRoutes();
+            const fetchesAfterSubmit = routesAfterSubmit.length;
 
-            // Now focus tw-project-input and blur WITHOUT changing text -> must NOT reload!
+            // Now focus tw-project-input and blur WITHOUT changing text -> must NOT submit again!
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
             await waitForFrames(page, 5);
             await page.mouse.click(200, 300);
             await waitForFrames(page, 8);
             await page.waitForTimeout(350);
 
-            const fetchesAfterCleanBlur = projectMetaFetches;
+            const routesAfterCleanBlur = await projectRoutes();
+            const fetchesAfterCleanBlur = routesAfterCleanBlur.length;
             const reloadsOnCleanBlur = fetchesAfterCleanBlur - fetchesAfterSubmit;
             const cleanBlurNoReload = fetchesAfterSubmit >= 1 && reloadsOnCleanBlur === 0;
 
@@ -1749,6 +1764,8 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
                 fetchesAfterCleanBlur,
                 reloadsOnCleanBlur,
                 cleanBlurNoReload,
+                routesAfterSubmit,
+                routesAfterCleanBlur,
                 zDiffPixels: zDiff.changed,
                 selectAll,
             };

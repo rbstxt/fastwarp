@@ -849,8 +849,23 @@ async function runSuite(page, wave, canonical, tag, shots) {
 
     // --- Copy to New (containers/sound-editor.jsx:317-322) ---
     await dragSelection(page, wave, 0.1, 0.3);
+    const copyToNewConsole = [];
+    const copyToNewListener = msg => {
+        if (msg.type() === 'error') copyToNewConsole.push(msg.text());
+    };
+    page.on('console', copyToNewListener);
     await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
-    await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
+    try {
+        await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
+    } catch (error) {
+        const state = await page.evaluate(() => ({
+            editing: window.vm?.editingTarget?.getName?.() ?? null,
+            sounds: (window.vm?.editingTarget?.sprite?.sounds ?? []).map(s => ({name: s.name, id: s.assetId, count: s.sampleCount})),
+        })).catch(() => null);
+        throw new Error(`${error.message}; shift=${toolbarShift} inputWidth=${nameInputWidth} state=${JSON.stringify(state)} console=${JSON.stringify(copyToNewConsole)}`);
+    } finally {
+        page.off('console', copyToNewListener);
+    }
     await sleep(250);
     const copyToNew = await readSound(page, 1);
     trace.steps.copyToNew = copyToNew;

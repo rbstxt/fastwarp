@@ -505,6 +505,7 @@ async function runScenario(app, scenario, shotPath) {
         shotPath,
         project: (x, y) => projectToPage(cal, x, y),
         basePng,
+        details: {},
     };
 
     await scenario.run(context);
