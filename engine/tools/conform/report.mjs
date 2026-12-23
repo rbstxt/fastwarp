@@ -1,10 +1,10 @@
-// Turns the RESULT lines of real.mjs (the logs of a speed.yml run) into docs/speed: every result as JSON, the
+// Turns the RESULT lines of real.mjs (the logs of a speed.yml run or of colab.sh) into docs/speed: every result as JSON, the
 // tables in docs/speed/README.md, and the two charts README.md shows.
-//   node engine/tools/conform/report.mjs <log file> <run url> <commit> [titles.json: {id: title}]
+//   node engine/tools/conform/report.mjs <log file> <run url or how it was run> <commit> [titles.json: {id: title}]
 import fs from 'node:fs';
 
 const [log, run, commit, titleFile] = process.argv.slice(2);
-if (!commit) throw new Error('usage: report.mjs <log file> <run url> <commit> [titles.json]');
+if (!commit) throw new Error('usage: report.mjs <log file> <run url or how it was run> <commit> [titles.json]');
 const out = new URL('../../../docs/speed/', import.meta.url);
 const titles = titleFile ? JSON.parse(fs.readFileSync(titleFile)) : {};
 const HEAVY = 16.7;
@@ -27,6 +27,7 @@ const rows = results.map(r => {
 }).sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0));
 const group = name => rows.filter(row => row.group === name);
 const heavy = group('heavy'), light = group('light'), waits = group('waits'), none = group('none'), timed = [...heavy, ...light];
+const REPS = Math.max(...results.map(r => r.reps.length));
 const machine = [...new Set(results.map(r => `${r.cpu}, ${r.gpu}`))];
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(new URL('results.json', out), `${JSON.stringify({ run, commit, machine, results }, null, 1)}\n`);
@@ -60,12 +61,12 @@ function heavyChart(t) {
   heavy.forEach((r, i) => {
     const y = top + i * row;
     body.push(`<text x="${left - 12}" y="${y + 14}" text-anchor="end" fill="${t.ink}">${esc(name(r))}</text>`,
-      across(at(0), y + 1, at(r.ratio) - at(0), 16, t.bar, `${r.title || r.id}: ${r.ratio.toFixed(2)}倍（3回の範囲 ${r.low.toFixed(2)}～${r.high.toFixed(2)}）`),
+      across(at(0), y + 1, at(r.ratio) - at(0), 16, t.bar, `${r.title || r.id}: ${r.ratio.toFixed(2)}倍（${r.reps} 回の範囲 ${r.low.toFixed(2)}～${r.high.toFixed(2)}）`),
       `<text x="${at(r.ratio) + 7}" y="${y + 14}" fill="${t.ink}" font-weight="600" stroke="${t.bg}" stroke-width="4" paint-order="stroke">${x(r.ratio)}</text>`);
   });
   body.unshift(`<path d="M${at(1)} ${top - 6}V${bottom}" stroke="${t.soft}" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${at(1)}" y="${top - 13}" text-anchor="middle" fill="${t.soft}">TurboWarp = 1倍</text>`);
   const twice = heavy.filter(r => r.ratio >= 2).length;
-  return svg(t, bottom + 38, `重い作品 ${heavy.length} 本のうち ${twice} 本が 2 倍以上`, 'TurboWarp を 1 としたときの BloodWarp の速さ（3 回の中央値）。待ち時間だけの作品は除く', body);
+  return svg(t, bottom + 38, `重い作品 ${heavy.length} 本のうち ${twice} 本が 2 倍以上`, `TurboWarp を 1 としたときの BloodWarp の速さ（${REPS} 回の中央値）。待ち時間だけの作品は除く`, body);
 }
 const BINS = [[0, 1, '1倍未満'], [1, 1.5, '1～1.5倍'], [1.5, 2, '1.5～2倍'], [2, 3, '2～3倍'], [3, 5, '3～5倍'], [5, 10, '5～10倍'], [10, Infinity, '10倍以上']];
 const bin = ([from, to]) => timed.filter(r => r.ratio >= from && r.ratio < to).length;
@@ -84,13 +85,13 @@ for (const [mode, t] of Object.entries(THEMES)) {
 }
 
 const cell = s => s.replace(/\|/g, '\\|');
-const table = list => ['| 作品 | 倍率 | 3 回の範囲 | TurboWarp ms（中央値 / 95%） | BloodWarp ms（中央値 / 95%） | 比較したフレーム |', '| --- | ---: | ---: | ---: | ---: | ---: |',
+const table = list => ['| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | BloodWarp ms（中央値 / 95%） | 比較したフレーム |', '| --- | ---: | ---: | ---: | ---: | ---: |',
   ...list.map(r => `| [${cell(name(r, 60)).replace(/[[\]]/g, '\\$&')}](https://scratch.mit.edu/projects/${r.id}) | ${r.ratio.toFixed(2)}${r.byWork ? ' ※' : ''} | ${r.low.toFixed(2)}～${r.high.toFixed(2)} | ${ms(r.tw)} / ${ms(r.twP95)} | ${ms(r.bw)} / ${ms(r.bwP95)} | ${r.frames} |`)].join('\n');
 const count = (list, k) => list.filter(r => r.ratio >= k).length;
 const page = new URL('README.md', out), text = fs.existsSync(page) ? fs.readFileSync(page, 'utf8') : '<!-- results -->\n';
 fs.writeFileSync(page, `${text.split('<!-- results -->')[0]}<!-- results -->
 <!-- この下は engine/tools/conform/report.mjs が書きます -->
-- 計測: [GitHub Actions の実行記録](${run})、コミット ${commit}
+- 計測: ${/^https:/.test(run) ? `[GitHub Actions の実行記録](${run})` : run}、コミット ${commit}、${REPS} 回ずつ
 - 機械: ${machine.join(' / ')}
 - 生の結果: [results.json](results.json)
 

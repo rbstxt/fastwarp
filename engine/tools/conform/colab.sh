@@ -17,5 +17,5 @@ ids=$(node -e '
   const [part, of] = process.argv[1].split("/").map(Number), given = process.argv.slice(2);
   const all = given.length ? given : Object.values(JSON.parse(require("fs").readFileSync("tools/corpus/projects.json"))).flat();
   console.log(all.filter((_, i) => i % of === part - 1).join(" "));' "$part" "$@")
-node tools/corpus/fetch.mjs $ids > /dev/null
+node tools/corpus/fetch.mjs $ids
 node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps "${REPS:-3}" $ids
