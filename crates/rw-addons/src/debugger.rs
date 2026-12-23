@@ -307,6 +307,14 @@ pub struct TimingState {
     /// The `(min, max)` percentage scale published per frame for the workspace heatmap
     /// (`HeatmapManager.js:60-73`).
     pub heatmap_range: Option<(f64, f64)>,
+    /// Timers revision/key whose sorted row order is cached below.
+    rows_key: Option<u64>,
+    /// Indices into `timers` in display order.
+    rows_order: Vec<usize>,
+    rows_total: f64,
+    rows_min: f64,
+    #[allow(dead_code)]
+    rows_order_builds: u64,
 }
 
 impl Default for TimingState {
@@ -321,6 +329,11 @@ impl Default for TimingState {
             show_heatmap: false,
             heatmap_max: 1.0,
             heatmap_range: None,
+            rows_key: None,
+            rows_order: Vec::new(),
+            rows_total: 0.0,
+            rows_min: 0.1,
+            rows_order_builds: 0,
         }
     }
 }
@@ -1910,8 +1923,7 @@ struct TimingRow {
     block: String,
 }
 
-/// `TableRows.rows` order after `sortRows` (`TableRows.js:134-142`).
-fn timing_rows(timers: &[DebuggerTimer], timing: &TimingState, show_ratio: bool) -> Vec<TimingRow> {
+fn timing_totals(timers: &[DebuggerTimer]) -> (f64, f64) {
     let total_all: f64 = timers.iter().map(|timer| timer.total_time).sum();
     // `getMinTime` (`TableRows.js:203-208`): `0.1` when the minimum is 0 or infinite.
     let min_time = timers
@@ -1923,54 +1935,100 @@ fn timing_rows(timers: &[DebuggerTimer], timing: &TimingState, show_ratio: bool)
     } else {
         min_time
     };
-    let mut rows: Vec<TimingRow> = timers
-        .iter()
-        .map(|timer| {
-            let avg_time = if timer.call_count > 0 {
+    (total_all, min_time)
+}
+
+fn timing_row_for(
+    timer: &DebuggerTimer,
+    total_all: f64,
+    min_time: f64,
+    show_ratio: bool,
+) -> TimingRow {
+    let avg_time = if timer.call_count > 0 {
+        timer.total_time / f64::from(timer.call_count)
+    } else {
+        0.0
+    };
+    // `getRowNumbers` (`TableRows.js:39-52`): ratio divides by the smallest timer, the
+    // percentage divides by the table total (`getPercent`, `TableRows.js:114-116`).
+    let percent = if show_ratio {
+        timer.total_time / min_time
+    } else if total_all == 0.0 {
+        100.0
+    } else {
+        100.0 * timer.total_time / total_all
+    };
+    TimingRow {
+        label: timer.label.clone(),
+        total_time: timer.total_time,
+        avg_time,
+        percent,
+        call_count: timer.call_count,
+        target: timer.target.clone(),
+        block: timer.block.clone(),
+    }
+}
+
+fn timing_order(timers: &[DebuggerTimer], sort: TimingSort, descending: bool) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..timers.len()).collect();
+    if sort == TimingSort::Idx {
+        // `sortRows` (`TableRows.js:134-143`) multiplies the same comparator by the direction; the
+        // payload already arrives in `idx` order, so only ascending needs to reverse it.
+        if !descending {
+            order.reverse();
+        }
+        return order;
+    }
+    order.sort_by(|&a, &b| {
+        let left = &timers[a];
+        let right = &timers[b];
+        let avg = |timer: &DebuggerTimer| {
+            if timer.call_count > 0 {
                 timer.total_time / f64::from(timer.call_count)
             } else {
                 0.0
-            };
-            // `getRowNumbers` (`TableRows.js:39-52`): ratio divides by the smallest timer, the
-            // percentage divides by the table total (`getPercent`, `TableRows.js:114-116`).
-            let percent = if show_ratio {
-                timer.total_time / min_time
-            } else if total_all == 0.0 {
-                100.0
-            } else {
-                100.0 * timer.total_time / total_all
-            };
-            TimingRow {
-                label: timer.label.clone(),
-                total_time: timer.total_time,
-                avg_time,
-                percent,
-                call_count: timer.call_count,
-                target: timer.target.clone(),
-                block: timer.block.clone(),
             }
-        })
-        .collect();
-    let descending = timing.descending;
-    let key = timing.sort;
-    if key == TimingSort::Idx && !descending {
-        // `sortRows` (`TableRows.js:134-143`) multiplies the same comparator by the direction; the
-        // payload already arrives in `idx` order, so only ascending needs to reverse it.
-        rows.reverse();
-        return rows;
+        };
+        let ord = match sort {
+            TimingSort::Idx => std::cmp::Ordering::Equal,
+            TimingSort::TotalTime => left.total_time.total_cmp(&right.total_time),
+            TimingSort::AvgTime => avg(left).total_cmp(&avg(right)),
+            TimingSort::CallCount => left.call_count.cmp(&right.call_count),
+        };
+        if descending { ord.reverse() } else { ord }
+    });
+    order
+}
+
+/// `TableRows.rows` order after `sortRows` (`TableRows.js:134-142`).
+fn timing_rows(timers: &[DebuggerTimer], timing: &TimingState, show_ratio: bool) -> Vec<TimingRow> {
+    let (total_all, min_time) = timing_totals(timers);
+    timing_order(timers, timing.sort, timing.descending)
+        .into_iter()
+        .map(|index| timing_row_for(&timers[index], total_all, min_time, show_ratio))
+        .collect()
+}
+
+fn timing_rows_key(timers: &[DebuggerTimer], sort: TimingSort, descending: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    timers.len().hash(&mut hasher);
+    let sort_tag = match sort {
+        TimingSort::Idx => 0u8,
+        TimingSort::TotalTime => 1,
+        TimingSort::AvgTime => 2,
+        TimingSort::CallCount => 3,
+    };
+    sort_tag.hash(&mut hasher);
+    descending.hash(&mut hasher);
+    for timer in timers {
+        timer.label.hash(&mut hasher);
+        timer.target.hash(&mut hasher);
+        timer.block.hash(&mut hasher);
+        timer.call_count.hash(&mut hasher);
+        timer.total_time.to_bits().hash(&mut hasher);
     }
-    if key != TimingSort::Idx {
-        rows.sort_by(|a, b| {
-            let ord = match key {
-                TimingSort::Idx => std::cmp::Ordering::Equal,
-                TimingSort::TotalTime => a.total_time.total_cmp(&b.total_time),
-                TimingSort::AvgTime => a.avg_time.total_cmp(&b.avg_time),
-                TimingSort::CallCount => a.call_count.cmp(&b.call_count),
-            };
-            if descending { ord.reverse() } else { ord }
-        });
-    }
-    rows
+    hasher.finish()
 }
 
 fn timing_body(
@@ -2085,7 +2143,15 @@ fn timing_body(
         x += width;
     }
 
-    let rows = timing_rows(input.timers, timing, input.show_ratio);
+    let key = timing_rows_key(input.timers, timing.sort, timing.descending);
+    if timing.rows_key != Some(key) {
+        timing.rows_key = Some(key);
+        let (total_all, min_time) = timing_totals(input.timers);
+        timing.rows_total = total_all;
+        timing.rows_min = min_time;
+        timing.rows_order = timing_order(input.timers, timing.sort, timing.descending);
+        timing.rows_order_builds += 1;
+    }
     let list_rect = Rect::from_min_max(
         pos2(outer.left(), header_rect.bottom()),
         outer.max,
@@ -2101,16 +2167,25 @@ fn timing_body(
     list.set_clip_rect(list_rect.intersect(list.clip_rect()));
     list.spacing_mut().item_spacing = Vec2::ZERO;
     // `LogView` only materializes the visible rows plus a 5-row margin
-    // (`log-view.js:210-218`); `show_rows` gives the same bound.
+    // (`log-view.js:210-218`); `show_rows` gives the same bound. Only the visible rows are
+    // formatted; the sorted order above is reused while the timer payload is unchanged.
+    let rows_order = &timing.rows_order;
+    let rows_total = timing.rows_total;
+    let rows_min = timing.rows_min;
     egui::ScrollArea::vertical()
         .id_salt("debugger_timing_scroll")
         .auto_shrink([false, false])
-        .show_rows(&mut list, TIMING_ROW_HEIGHT, rows.len(), |ui, range| {
+        .show_rows(&mut list, TIMING_ROW_HEIGHT, rows_order.len(), |ui, range| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for index in range {
-                if let Some(row) = rows.get(index) {
-                    timing_row(ui, palette, index, row, input.show_ratio, action);
-                }
+                let Some(&timer_index) = rows_order.get(index) else {
+                    continue;
+                };
+                let Some(timer) = input.timers.get(timer_index) else {
+                    continue;
+                };
+                let row = timing_row_for(timer, rows_total, rows_min, input.show_ratio);
+                timing_row(ui, palette, index, &row, input.show_ratio, action);
             }
         });
 }
@@ -2709,5 +2784,85 @@ mod tests {
         }
         assert!((rect.width() - 540.0).abs() <= 1.0, "width {rect:?}");
         assert!((rect.height() - 400.0).abs() <= 1.0, "height {rect:?}");
+    }
+
+    /// The Timing table must not re-sort and re-format every timer on every frame; the sorted
+    /// order is cached until the timer payload or sort changes.
+    #[test]
+    fn timing_tab_reuses_sorted_order_on_unchanged_frames() {
+        use rw_theme::Theme;
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut geometry = Geometry::default();
+        let mut tab = DebuggerTab::Timing;
+        let mut timing = TimingState::default();
+        let mut timers: Vec<DebuggerTimer> = (0..200)
+            .map(|i| DebuggerTimer {
+                label: format!("timer {i}"),
+                total_time: (i % 17) as f64 + 1.0,
+                call_count: (i % 5 + 1) as u32,
+                ..DebuggerTimer::default()
+            })
+            .collect();
+        fn input(timers: &[DebuggerTimer]) -> DebuggerInput<'_> {
+            DebuggerInput {
+                paused: false,
+                compiler_enabled: false,
+                logs: &[],
+                threads: &[],
+                perf_fps: &[],
+                perf_clones: &[],
+                max_fps: 60.0,
+                max_clones: 300.0,
+                timers,
+                fancy_graphs: false,
+                show_ratio: false,
+                profiling_available: true,
+            }
+        }
+        for _ in 0..3 {
+            run_frame(
+                &ctx,
+                &theme,
+                &mut geometry,
+                &mut tab,
+                &mut timing,
+                &input(&timers),
+                Vec::new(),
+                None,
+            );
+        }
+        assert_eq!(
+            timing.rows_order_builds, 1,
+            "unchanged frames must reuse the sorted Timing order"
+        );
+        timers[0].total_time += 5.0;
+        run_frame(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut tab,
+            &mut timing,
+            &input(&timers),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            timing.rows_order_builds, 2,
+            "a changed timer value rebuilds the order once"
+        );
+        timing.sort = TimingSort::TotalTime;
+        run_frame(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut tab,
+            &mut timing,
+            &input(&timers),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(timing.rows_order_builds, 3);
     }
 }
