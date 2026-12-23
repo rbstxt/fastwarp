@@ -105,6 +105,13 @@ benchmark and a separate deployment workflow that are not part of `.github/workf
   editor receives both when it emits its workspace.
 - **Sounds are not copied at load.** The deferred sound player references the stored asset bytes
   until a sound is first played; `scratch-audio` copies the bytes again before decoding.
+- **The early engine precompile stays.** Delaying the engine precompile until the UI wasm was ready
+  was measured with `startup-speed.yml` on the player page (5 alternating pairs, 100 ms added
+  latency, 13.4 Mbps down, CPU 4×): first app frame and operable 5901.3 → 5798.8 ms (−1.7%), but
+  the project started 6007.5 → 6191.0 ms (+3.1%), the project was running 6011.4 → 6257.2 ms
+  (+4.1%) and green flag click → running 270.8 → 458.3 ms (+69%). The engine's 297 KiB do share
+  the line with the 5.75 MiB UI wasm, but the head start they gain is what lets an immediately
+  pressed flag start the project without waiting for the engine first.
 
 ## Measuring
 
