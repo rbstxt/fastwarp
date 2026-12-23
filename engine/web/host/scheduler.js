@@ -512,33 +512,38 @@ export class Scheduler {
     }
 
     _restartThread (thread) {
-        const replacement = this._newThread(thread.script, thread.target, {
-            stackClick: thread.stackClick,
-            updateMonitor: thread.updateMonitor
-        }, thread.recyclable);
+        const runtime = this.runtime;
+        const index = runtime.threads.indexOf(thread);
+        const script = thread.script;
+        const target = thread.target;
+        const serial = thread.serial;
+        const id = thread.id;
+        const recyclable = thread.recyclable;
+        const opts = {stackClick: thread.stackClick, updateMonitor: thread.updateMonitor};
+        this._stopThread(thread);
+        const replacement = this._newThread(script, target, opts, recyclable);
         this.initDesc(replacement);
         {
-            const values = this.runtime.values;
+            const values = runtime.values;
             if (values.memory.buffer !== values._buffer) values.refresh();
             this.slotThreads[values.i32[(replacement.descPtr >> 2) + 5] >>> 0] = replacement;
         }
-        replacement.serial = thread.serial;
-        replacement.id = thread.id;
+        replacement.serial = serial;
+        replacement.id = id;
         this._mapAdd(replacement);
-        const index = this.runtime.threads.indexOf(thread);
-        this._stopThread(thread);
         if (index !== -1) {
-            this.runtime.threads[index] = replacement;
+            runtime.threads[index] = replacement;
             replacement.inThreads = true;
             thread.inThreads = false;
             this._tableSet(index, replacement.descPtr);
+            if (recyclable && thread.cleanedUp && !thread.executing) this._poolThread(thread);
             return replacement;
         }
         // This odd fallback is deliberate runtime.js behaviour.
-        this.runtime.threads.push(thread);
+        runtime.threads.push(thread);
         thread.inThreads = true;
         this._tableAppend(thread.descPtr);
-        this.runtime.values.writeI32(this.runtime.cmdPtr + 48, 1);
+        runtime.values.writeI32(runtime.cmdPtr + 48, 1);
         return thread;
     }
 
