@@ -161,21 +161,15 @@ import {parseProjectJsonBytes} from './sb3-json.js';
         }
     }
 
-    function enqueueAsset(md5ext) {
-        const key = normalizeMd5ext(md5ext);
-        if (!key) return null;
-        if (assetPromises.has(key)) return assetPromises.get(key);
-        const promise = fetchOrReadCachedAsset(key, true);
-        assetPromises.set(key, promise);
-        return promise;
-    }
-
     function getAsset(md5ext) {
         const key = normalizeMd5ext(md5ext);
         if (!key) return Promise.resolve(null);
+        // An asset from the project's list: wait for the pool, which registered the promise for
+        // every listed asset up front. Answering "not here yet" with a cache-only miss made the
+        // storage helper fetch the asset a second time while the pool fetched it too.
         const existing = assetPromises.get(key);
         if (existing) return existing;
-        // Not preloaded from project.json: still check Cache Storage (warm cross-project hits).
+        // Not in the project's asset list: still check Cache Storage (warm cross-project hits).
         return fetchOrReadCachedAsset(key, false);
     }
 
@@ -245,23 +239,34 @@ import {parseProjectJsonBytes} from './sb3-json.js';
 
     async function preloadAssetsWithPool(md5List) {
         stats.discoveredAssets = md5List.length;
-        if (md5List.length === 0) {
-            mark('preload-assets-end');
-            return;
+        // Register every listed asset before the first fetch starts: `getAsset` (called by the VM
+        // while it deserializes) must wait for this pool's copy of the bytes instead of deciding
+        // the asset is absent and fetching it again.
+        const queue = [];
+        for (const md5ext of md5List) {
+            const key = normalizeMd5ext(md5ext);
+            if (!key || assetPromises.has(key)) continue;
+            let resolve;
+            const promise = new Promise(done => {
+                resolve = done;
+            });
+            assetPromises.set(key, promise);
+            queue.push({key, resolve});
         }
-
-        let cursor = 0;
-        const workerCount = Math.min(CONCURRENCY, md5List.length);
-        const workers = [];
-        for (let i = 0; i < workerCount; i++) {
-            workers.push((async () => {
-                while (cursor < md5List.length) {
-                    const md5ext = md5List[cursor++];
-                    await enqueueAsset(md5ext);
-                }
-            })());
+        if (queue.length > 0) {
+            let cursor = 0;
+            const workerCount = Math.min(CONCURRENCY, queue.length);
+            const workers = [];
+            for (let i = 0; i < workerCount; i++) {
+                workers.push((async () => {
+                    while (cursor < queue.length) {
+                        const {key, resolve} = queue[cursor++];
+                        resolve(await fetchOrReadCachedAsset(key, true));
+                    }
+                })());
+            }
+            await Promise.all(workers);
         }
-        await Promise.all(workers);
         mark('preload-assets-end');
     }
 
