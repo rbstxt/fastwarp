@@ -428,6 +428,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             }
             return {target, variables, look: LOOKS.map(key => target[key]), effects: {...target.effects}};
         });
+        // As at the top of scratch-vm's own step: its threads wait while a redraw is asked for.
+        runtime.redrawRequested = false;
         runtime.updateCurrentMSecs();
         const done = runtime.sequencer.stepThreads();
         for (const {target, variables, look, effects} of before) {

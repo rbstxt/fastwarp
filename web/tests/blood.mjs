@@ -146,7 +146,10 @@ try {
         assert.equal((await state()).last, 'space');
     });
     await section('a loose block clicked meanwhile works on the running project', async () => {
-        await vm(() => window.vm.runtime.toggleScript('loose', {stackClick: true}));
+        await vm(() => {
+            window.vm.runtime.requestRedraw();
+            window.vm.runtime.toggleScript('loose', {stackClick: true});
+        });
         await wait(200);
         const now = await state();
         assert.equal(now.last, 'loose');
