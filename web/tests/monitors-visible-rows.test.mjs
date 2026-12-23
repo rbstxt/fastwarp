@@ -366,6 +366,21 @@ describe('list monitor virtualization', () => {
         assert.equal(blobText(valueSpan), '13');
         assert.equal(runtime.labelCalls, 1);
     });
+
+    it('puts a dragged slider back when the project keeps its old value', () => {
+        const {container, monitors} = createHarness();
+        const monitor = {
+            id: 'var-monitor', targetId: null, spriteName: null, opcode: 'data_variable', value: 50,
+            params: {VARIABLE: 'score'}, mode: 'slider', sliderMin: 0, sliderMax: 100, isDiscrete: true,
+            x: 10, y: 40, width: 100, height: 24, visible: true,
+        };
+        monitors.update([monitor]);
+        const slider = container.children[0].children.find(child => child.type === 'range');
+        assert.equal(Number(slider.value), 50);
+        slider.value = slider.valueAsNumber = 70;
+        monitors.update([monitor]);
+        assert.equal(Number(slider.value), 50);
+    });
 });
 
 function blobText(element) {

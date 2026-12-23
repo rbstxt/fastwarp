@@ -933,6 +933,7 @@ export function createHost(editorCanvas) {
         }
         emit('projectLoaded');
         // Re-send definitions after the Rust project reset, and send the workspace last.
+        invalidateBlocksJson();
         updateToolbox();
         if (inEditor) {
             for (const frame of load.binary) emitBinary(frame);

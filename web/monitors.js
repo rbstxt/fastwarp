@@ -604,6 +604,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             drag.moved ||= event.clientX !== drag.clientX || event.clientY !== drag.clientY;
             if (!drag.moved) return;
             element.classList.add('dragging');
+            view.lastLeft = view.lastTop = null;
             element.style.left = `${Math.max(0, Math.min(x, nativeWidth - element.offsetWidth))}px`;
             element.style.top = `${Math.max(0, Math.min(y, nativeHeight - element.offsetHeight))}px`;
         });
@@ -901,10 +902,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                         view.lastSliderStep = step;
                         view.slider.step = step;
                     }
-                    if (view.lastSliderValue !== value) {
-                        view.lastSliderValue = value;
-                        view.slider.value = value;
-                    }
+                    // The user moves the thumb too, so compare with where it is, not with the last value set.
+                    if (view.slider.valueAsNumber !== value) view.slider.value = value;
                 }
 
                 let x = monitor.x;
