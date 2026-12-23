@@ -1,0 +1,19 @@
+# Temporary: run self-authored scheduler problems in TurboWarp and FastWarp.
+name: SchedOwn
+on:
+  pull_request: { paths: ["engine/tools/conform/sched-own.mjs", ".github/workflows/sched-own.yml"] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - working-directory: engine
+        run: node tools/conform/sched-own.mjs --reps 3 | tee result.md

@@ -31,6 +31,7 @@ const keyArgToScratch = value => {
 export function createHostImports (runtime) {
     const V = runtime.values;
     const rt = runtime.rt;
+    const env = runtime.env;
     const js = bits => V.bitsToJS(bits);
     // Texts written in the project stay where they are, unlike those made while it runs.
     const written = new Map();
@@ -64,7 +65,7 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
-        days: () => (runtime.dateNow() - 946684800000) / 86400000,
+        days: () => (env.now() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,

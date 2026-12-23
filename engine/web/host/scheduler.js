@@ -67,8 +67,8 @@ export class CompiledThread {
         const rt = scheduler.runtime.rt;
         this.descPtr = scheduler.acquireDesc();
         this.framePtr = scheduler.acquireFrame(this.frameSize);
-        scheduler.initDesc(this);
-        scheduler.byDesc.set(this.descPtr, this);
+        // Descriptor words and the thread table are written by the scheduler,
+        // batched in startHats and single in _restartThread.
     }
 
     _read (offset) {
@@ -156,6 +156,7 @@ export class Scheduler {
         this.deferredDescs = [];
         this.framePools = new Map();
         this.holdTable = false;
+        this.pendingCleanup = [];
         this._initThreadTable();
     }
 
@@ -346,11 +347,14 @@ export class Scheduler {
     }
 
     cleanupThread (thread) {
-        if (!thread || thread.cleanedUp || thread.executing) return;
-        thread.cleanedUp = true;
+        if (!thread || thread.cleanedUp) return;
         const rt = this.runtime.rt;
         const values = this.runtime.values;
-        values.refresh();
+        if (values.memory.buffer !== values._buffer) values.refresh();
+        if (thread.descPtr) {
+            if ((values.i32[(thread.descPtr >> 2) + (DESC_FLAGS >> 2)] & FLAG_EXECUTING) !== 0) return;
+        } else if ((thread._flags & FLAG_EXECUTING) !== 0) return;
+        thread.cleanedUp = true;
         if (thread.framePtr) {
             // Children are linked at +4. Generated code zeroes links it has already
             // released; external stops can still have a live chain. Every frame in
@@ -369,13 +373,17 @@ export class Scheduler {
         }
         const desc = thread.descPtr;
         if (desc) {
-            thread._detach();
-            this.byDesc.delete(desc);
+            const at = desc >> 2;
+            thread._status = values.i32[at + (DESC_STATUS >> 2)];
+            thread._flags = values.i32[at + (DESC_FLAGS >> 2)];
+            thread.detached = true;
             thread.descPtr = 0;
+            this.byDesc.delete(desc);
             // A pass running in generated code may still reach the old descriptor
             // through its thread table until the pass ends and JS compacts it.
             if (this.inThreads) this.deferredDescs.push(desc);
-            else this.releaseDesc(desc);
+            else if (this.descPool.length < 4096) this.descPool.push(desc);
+            else rt.rt_free(desc);
         }
     }
 
@@ -399,16 +407,62 @@ export class Scheduler {
         thread.isKilled = true;
         this.runtime.values.writeI32(this.runtime.cmdPtr + 48, 1);
         this.retireThread(thread);
+        // Stopping the executing thread or restarting it defers cleanup until
+        // its wasm call returns; keep it so the host can clean it afterwards.
+        if (!thread.cleanedUp && thread.executing) this.pendingCleanup.push(thread);
+    }
+
+    _flushPendingCleanup () {
+        if (!this.pendingCleanup.length) return;
+        for (const thread of this.pendingCleanup.splice(0)) {
+            if (!thread.cleanedUp && !thread.executing) this.cleanupThread(thread);
+        }
     }
 
     _pushThread (script, target, opts = {}) {
         const thread = new CompiledThread(this, script, target, opts);
-        this.runtime.threads.push(thread);
-        thread.inThreads = true;
-        this._tableAppend(thread.descPtr);
-        this.runtime.values.writeI32(this.runtime.cmdPtr + 48, 1);
-        this._mapAdd(thread);
+        this._pushThreads([thread]);
         return thread;
+    }
+
+    _pushThreads (created) {
+        if (!created.length) return;
+        const runtime = this.runtime;
+        const values = runtime.values;
+        const threads = runtime.threads;
+        const baseIndex = threads.length;
+        if (!this.holdTable) this._ensureTable(baseIndex + created.length);
+        values.refresh();
+        const i32 = values.i32;
+        const stateBase = this.statePtr >> 2;
+        const tableBase = this.tablePtr >> 2;
+        let count = values.u32[stateBase + (S_COUNT >> 2)] >>> 0;
+        for (let k = 0; k < created.length; k++) {
+            const thread = created[k];
+            const desc = thread.descPtr;
+            const at = desc >> 2;
+            i32[at + (DESC_FUNC >> 2)] = thread.func | 0;
+            i32[at + (DESC_TARGET >> 2)] = thread.target.ptr | 0;
+            i32[at + (DESC_FRAME >> 2)] = thread.framePtr | 0;
+            i32[at + (DESC_STATUS >> 2)] = STATUS_RUNNING;
+            i32[at + (DESC_FLAGS >> 2)] = 0;
+            this.byDesc.set(desc, thread);
+            threads.push(thread);
+            thread.inThreads = true;
+            if (!this.holdTable) values.u32[tableBase + count] = desc >>> 0;
+            count++;
+            if (!thread.stackClick && !thread.updateMonitor) {
+                const target = thread.target;
+                const script = thread.script;
+                if (target && script) {
+                    let slots = target._threadSlots;
+                    if (!slots) target._threadSlots = slots = [];
+                    slots[script.index] = thread;
+                }
+            }
+        }
+        if (!this.holdTable) values.u32[stateBase + (S_COUNT >> 2)] = count;
+        i32[(runtime.cmdPtr + 48) >> 2] = 1;
     }
 
     _restartThread (thread) {
@@ -416,6 +470,8 @@ export class Scheduler {
             stackClick: thread.stackClick,
             updateMonitor: thread.updateMonitor
         });
+        this.initDesc(replacement);
+        this.byDesc.set(replacement.descPtr, replacement);
         replacement.serial = thread.serial;
         replacement.id = thread.id;
         this._mapAdd(replacement);
@@ -453,6 +509,7 @@ export class Scheduler {
         const hatMeta = Scheduler.hatMeta(requestedHat);
         if (!hatMeta) return NO_THREADS;
         const newThreads = [];
+        const created = [];
         const startingThreadListLength = runtime.threads.length;
         const targets = optTarget ? [optTarget] : runtime.executableTargets;
 
@@ -467,6 +524,10 @@ export class Scheduler {
                 if (hatMeta.restartExistingThreads) {
                     const existing = this._mapGet(target, script.index);
                     if (existing) {
+                        if (created.length) {
+                            this._pushThreads(created);
+                            created.length = 0;
+                        }
                         newThreads.push(this._restartThread(existing));
                         continue;
                     }
@@ -481,9 +542,12 @@ export class Scheduler {
                     }
                     if (alreadyRunning) continue;
                 }
-                newThreads.push(this._pushThread(script, target));
+                const thread = new CompiledThread(this, script, target);
+                created.push(thread);
+                newThreads.push(thread);
             }
         }
+        if (created.length) this._pushThreads(created);
 
         // Scratch evaluates edge-triggered hat predicates immediately after the
         // hats have been collected, before the ordinary sequencer pass. In the
@@ -572,13 +636,14 @@ export class Scheduler {
                 // Walk the whole thread list in generated code. Threads added,
                 // restarted or stopped by host imports during the pass update the
                 // table in place, so the order matches the JavaScript loop below.
-                values.refresh();
+                if (values.memory.buffer !== values._buffer) values.refresh();
                 const si = this.statePtr >> 2;
-                values.i32[si + (S_FIRST >> 2)] = ranFirstTick ? 1 : 0;
-                values.i32[si + (S_ACTIVE >> 2)] = 0;
-                values.i32[si + (S_IDLE >> 2)] = 0;
-                values.i32[si + (S_STOPPED >> 2)] = 0;
-                values.i32[si + (S_CURRENT >> 2)] = 0;
+                const state = values.i32;
+                state[si + (S_FIRST >> 2)] = ranFirstTick ? 1 : 0;
+                state[si + (S_ACTIVE >> 2)] = 0;
+                state[si + (S_IDLE >> 2)] = 0;
+                state[si + (S_STOPPED >> 2)] = 0;
+                state[si + (S_CURRENT >> 2)] = 0;
                 this.inThreads = true;
                 try {
                     runner(this.statePtr | 0);
@@ -587,10 +652,9 @@ export class Scheduler {
                     stoppedThread = true;
                 } finally {
                     this.inThreads = false;
-                    values.refresh();
-                    values.i32[si + (S_CURRENT >> 2)] = 0;
                 }
-                values.refresh();
+                if (values.memory.buffer !== values._buffer) values.refresh();
+                values.i32[si + (S_CURRENT >> 2)] = 0;
                 numActiveThreads = values.i32[si + (S_ACTIVE >> 2)] | 0;
                 this.idle = values.i32[si + (S_IDLE >> 2)] | 0;
                 stoppedThread = stoppedThread || values.i32[si + (S_STOPPED >> 2)] !== 0;
@@ -619,17 +683,45 @@ export class Scheduler {
             if (stoppedThread) {
                 let nextActiveThread = 0;
                 const live = runtime.threads;
+                if (values.memory.buffer !== values._buffer) values.refresh();
+                const i32 = values.i32;
                 for (let i = 0; i < live.length; i++) {
                     const thread = live[i];
-                    if (!this.threadDone(thread)) {
-                        live[nextActiveThread] = thread;
-                        nextActiveThread++;
-                    } else {
-                        thread.inThreads = false;
-                        this._mapDelete(thread);
-                        this.cleanupThread(thread);
-                        (doneThreads || (doneThreads = [])).push(thread);
+                    const desc = thread.descPtr;
+                    let done;
+                    if (desc) {
+                        const at = desc >> 2;
+                        done = i32[at + (DESC_STATUS >> 2)] === STATUS_DONE ||
+                            (i32[at + (DESC_FLAGS >> 2)] & FLAG_KILLED) !== 0;
+                    } else done = this.threadDone(thread);
+                    if (!done) {
+                        live[nextActiveThread++] = thread;
+                        continue;
                     }
+                    thread.inThreads = false;
+                    const target = thread.target;
+                    const script = thread.script;
+                    if (target && script) {
+                        const slots = target._threadSlots;
+                        if (slots && slots[script.index] === thread) slots[script.index] = undefined;
+                    }
+                    if (!thread.cleanedUp) {
+                        if (!thread.framePtr && desc && (i32[(desc >> 2) + (DESC_FLAGS >> 2)] & FLAG_EXECUTING) === 0) {
+                            thread.cleanedUp = true;
+                            const at = desc >> 2;
+                            thread._status = i32[at + (DESC_STATUS >> 2)];
+                            thread._flags = i32[at + (DESC_FLAGS >> 2)];
+                            thread.detached = true;
+                            thread.descPtr = 0;
+                            this.byDesc.delete(desc);
+                            if (this.inThreads) this.deferredDescs.push(desc);
+                            else if (this.descPool.length < 4096) this.descPool.push(desc);
+                            else runtime.rt.rt_free(desc);
+                        } else {
+                            this.cleanupThread(thread);
+                        }
+                    }
+                    (doneThreads || (doneThreads = [])).push(thread);
                 }
                 live.length = nextActiveThread;
                 this.syncThreads();
@@ -642,6 +734,7 @@ export class Scheduler {
 
         this.activeThread = null;
         this.sweep();
+        this._flushPendingCleanup();
         return doneThreads || NO_THREADS;
     }
 }
