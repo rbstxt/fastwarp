@@ -10,7 +10,17 @@ use resvg::{tiny_skia, usvg};
 
 use crate::{ARTBOARD, fonts, geometry, text_raster};
 
-/// Hard cap on SVG element nesting depth to prevent stack overflow in `usvg` / `Element` recursion.
+/// Hard cap on SVG element nesting depth. Deeper SVGs cannot be parsed or drawn safely because
+/// the dependencies recurse on element depth:
+/// - roxmltree 0.20 (`src/tokenizer.rs:519` `parse_element` -> `:574` `parse_content` -> `:618`
+///   `parse_element`),
+/// - usvg 0.45.1 (`src/parser/converter.rs:503` `convert_children` -> `:509` `convert_element`
+///   -> `:580`/`:584` `convert_children`),
+/// - resvg 0.45.1 (`src/render.rs:10` `render_nodes` -> `:17` `render_node` -> `:29` `render_group`
+///   -> `:58` `render_nodes`).
+///
+/// `Element` and `usvg::Tree` also drop/traverse recursively, so this cap stays until those
+/// libraries are replaced or made iterative.
 pub(crate) const MAX_SVG_DEPTH: usize = 128;
 
 const KAPPA: f64 = 0.5522847498307936;
@@ -2403,7 +2413,8 @@ impl Vector {
         if indices.len() < 2 {
             return indices;
         }
-        // Depth guard: never allow grouping to exceed MAX_SVG_DEPTH.
+        // Depth guard: keep grouped output within `MAX_SVG_DEPTH`, which usvg/resvg require
+        // (see the cap's comment for the recursive dependency sites).
         let max_child_depth = indices
             .iter()
             .map(|&i| self.items[i].node.max_depth())
