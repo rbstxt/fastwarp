@@ -392,6 +392,7 @@ export class CostumeStore {
     // Draws the whole costume, or only the texels of `region`. The canvas is shared: use the picture
     // before the next call.
     _rasterizeSvgMIP (costume, mipScale, region = null) {
+        this._freshRaster = null;
         const canvas = this.canvas;
         canvas.width = region ? region[4] : costume.width * mipScale;
         canvas.height = region ? region[5] : costume.height * mipScale;
@@ -471,6 +472,7 @@ export class CostumeStore {
             costume.largestMIPScale = mipScale;
             this._outlineChanged();
         }
+        if (!region) this._freshRaster = {costume, scale: mipScale, canvas};
         return this._store(costume, level, canvas, canvas.width, canvas.height, region || undefined);
     }
 
@@ -481,7 +483,9 @@ export class CostumeStore {
         this.variantFor(costume, scaleX, scaleY);
         const scale = costume.largestMIPScale;
         if (scale && costume.silhouetteScale !== scale) {
-            const canvas = this._rasterizeSvgMIP(costume, scale);
+            const fresh = this._freshRaster;
+            const canvas = fresh && fresh.costume === costume && fresh.scale === scale ?
+                fresh.canvas : this._rasterizeSvgMIP(costume, scale);
             costume.silhouette = new Silhouette();
             costume.silhouette.update(canvas);
             costume.silhouette.unlazy();

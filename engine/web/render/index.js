@@ -817,7 +817,7 @@ class Renderer {
         return {rawEffects: new Float64Array(7), fx: new Float64Array(7), affine: new Affine(), bounds: new Bounds()};
     }
 
-    _prepareCostumeState (state, costume, fbScaleX = 1, fbScaleY = 1) {
+    _prepareCostumeState (state, costume, fbScaleX = 1, fbScaleY = 1, needVariant = true) {
         let direction = state.direction;
         let sx = state.size, sy = state.size;
         if (state.rotationStyle === 2) direction = 90;
@@ -840,7 +840,7 @@ class Renderer {
             costume.width, costume.height, costume.centerX, costume.centerY, this.hq
         );
         aabbFromAffine(state.affine, state.bounds);
-        state.variant = this.costumes.variantFor(costume, state.drawableScaleX, state.drawableScaleY);
+        state.variant = needVariant ? this.costumes.variantFor(costume, state.drawableScaleX, state.drawableScaleY) : null;
         state.nearest = this.costumes.useNearest(costume, state.drawableScaleX, state.drawableScaleY, direction, state.mask);
         return state;
     }
@@ -1284,7 +1284,7 @@ class Renderer {
             const state = this._prepareQueryTarget(v, ptr);
             if (!state.visible) continue;
             // A bubble sits beside the top 8 pixels of the sprite's outline.
-            if (state.costume) tightBounds(state, state.silhouette, bounds, 8);
+            if (state.costume) tightBounds(state, this._ensureQuerySilhouette(state), bounds, 8);
             else {
                 bounds.left = bounds.right = state.x;
                 bounds.bottom = bounds.top = state.y;
@@ -1351,8 +1351,10 @@ class Renderer {
     }
 
     _touchingCostume (state, x, y) {
+        const snapped = state.snapped;
+        if (snapped && (x < snapped.left || x > snapped.right || y < snapped.bottom || y > snapped.top)) return false;
         const local = this._localPosition(state, x, y);
-        const silhouette = state.silhouette;
+        const silhouette = this._ensureQuerySilhouette(state);
         if (!silhouette) return false;
         const vec = local;
         return state.nearestCPU ? silhouette.isTouchingNearest(vec) : silhouette.isTouchingLinear(vec);
@@ -1361,7 +1363,7 @@ class Renderer {
     _sampleCostume (state, x, y, dst, mask = state.mask) {
         const local = this._localPosition(state, x, y);
         if (local[0] < 0 || local[1] < 0 || local[0] > 1 || local[1] > 1) return dst.fill(0);
-        const silhouette = state.silhouette;
+        const silhouette = this._ensureQuerySilhouette(state);
         if (!silhouette) return dst.fill(0);
         silhouette.colorAtNearest(local, dst);
         if (!mask) return dst;
@@ -1392,25 +1394,38 @@ class Renderer {
                 aabbFromAffine(state.affine, state.bounds);
                 state.snapped.copy(state.bounds).snapToInt();
             }
-            // Once this scale has its own texture, only a larger one elsewhere can change the silhouette.
-            if (!state.settled || state.silhouetteScale !== costume.largestMIPScale) this._querySilhouette(state, costume);
+            // A larger texture elsewhere can change a silhouette that has already been read.
+            if (state.silhouetteTried && (!state.settled || state.silhouetteScale !== costume.largestMIPScale)) {
+                state.silhouetteTried = false;
+                state.silhouette = null;
+            }
             return state;
         }
         this._targetState(v, ptr, state);
         state.costume = costume;
         if (!costume) return state;
         state.stageHQ = this.hq;
-        this._prepareCostumeState(state, costume, 1, 1);
+        this._prepareCostumeState(state, costume, 1, 1, false);
         state.nearestCPU = this.costumes.useNearest(costume, state.size, state.size, state.renderDirection, state.mask);
         state.snapped.copy(state.bounds).snapToInt();
-        this._querySilhouette(state, costume);
+        state.silhouetteTried = false;
+        state.silhouette = null;
         return state;
+    }
+
+    // Silhouettes cost a full picture readback. Make one only when a pixel test reaches the costume;
+    // rectangles that do not meet are answered without it.
+    _ensureQuerySilhouette (state) {
+        if (!state.costume) return null;
+        if (!state.silhouetteTried) this._querySilhouette(state, state.costume);
+        return state.silhouette;
     }
 
     _querySilhouette (state, costume) {
         state.silhouette = this.costumes.silhouetteFor(costume, state.size, state.size);
         state.silhouetteScale = costume.largestMIPScale;
         state.settled = costume.imageLoaded;
+        state.silhouetteTried = true;
     }
 
     _queryBounds (state) {
@@ -1447,7 +1462,7 @@ class Renderer {
     // The box around the visible part of a sprite, or null without a costume.
     touchBounds (memory, targetPtr) {
         const target = this._prepareQueryTarget(this._memoryViews(memory), targetPtr);
-        return target.costume ? tightBounds(target, target.silhouette, new Bounds()) : null;
+        return target.costume ? tightBounds(target, this._ensureQuerySilhouette(target), new Bounds()) : null;
     }
 
     touchingEdge (memory, targetPtr) {

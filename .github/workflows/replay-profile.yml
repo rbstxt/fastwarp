@@ -88,6 +88,7 @@ jobs:
               if (p.error) { console.log(`error: ${p.error}`); continue; }
               console.log(`load: compile ${p.loadTiming.compileMs} ms, instantiate ${p.loadTiming.instantiateMs} ms, assets ${p.loadTiming.assetsMs} ms`);
               console.log(`run: ${p.run.frames}/${p.run.recorded} frames, script ${p.run.scriptMs} ms`);
+              if (p.pixelStats) console.log(`pixels: getImageData ${p.pixelStats.getImageDataCalls}x/${p.pixelStats.getImageDataPixels}px/${p.pixelStats.getImageDataCanvases} canvases, readPixels ${p.pixelStats.readPixelsCalls}x/${p.pixelStats.readPixelsPixels}px`);
               for (const [name, w] of Object.entries(p.windows)) {
                 if (!w) continue;
                 console.log(`\n${name}: sampled ${w.sampledMs} ms; categories ${JSON.stringify(w.categories)}`);

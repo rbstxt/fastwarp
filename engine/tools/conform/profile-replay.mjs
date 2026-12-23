@@ -269,6 +269,24 @@ async function profileOne(entry, recording, corpusId, opt) {
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/${pagePath('bw')}`);
     await page.addScriptTag({ url: `http://127.0.0.1:${server.address().port}/tools/conform/replay-page.js` });
+    await page.evaluate(() => {
+      const stats = window.__fwPixelStats = { getImageDataCalls: 0, getImageDataPixels: 0, getImageDataCanvases: 0, readPixelsCalls: 0, readPixelsPixels: 0 };
+      const canvases = new Set();
+      const getImageData = CanvasRenderingContext2D.prototype.getImageData;
+      CanvasRenderingContext2D.prototype.getImageData = function (x, y, w, h, ...rest) {
+        stats.getImageDataCalls++;
+        stats.getImageDataPixels += w * h;
+        canvases.add(this.canvas);
+        stats.getImageDataCanvases = canvases.size;
+        return getImageData.call(this, x, y, w, h, ...rest);
+      };
+      const readPixels = WebGL2RenderingContext.prototype.readPixels;
+      WebGL2RenderingContext.prototype.readPixels = function (x, y, w, h, ...rest) {
+        stats.readPixelsCalls++;
+        stats.readPixelsPixels += w * h;
+        return readPixels.call(this, x, y, w, h, ...rest);
+      };
+    });
 
     const cdp = await page.context().newCDPSession(page);
     const profileLoad = ['1', 'true', 'yes'].includes(String(opt['profile-load'] ?? '').toLowerCase());
@@ -304,6 +322,7 @@ async function profileOne(entry, recording, corpusId, opt) {
       }
     }
     const run = await done;
+    result.pixelStats = await page.evaluate(() => window.__fwPixelStats).catch(() => null);
 
     // Read project.json in the job only to turn wasm names into generic opcode histograms.
     // It is neither printed nor copied into the report.
