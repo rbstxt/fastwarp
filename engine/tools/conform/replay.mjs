@@ -89,7 +89,8 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
   let closeExplicitly = false;
   try {
     await page.goto(`http://127.0.0.1:${s.address().port}/${pagePath(engine)}`);
-    await page.addScriptTag({ path: here + 'replay-page.js' });
+    // A same-origin URL: FastWarp's page has a Content-Security-Policy that refuses inline scripts.
+    await page.addScriptTag({ url: `http://127.0.0.1:${s.address().port}/tools/conform/replay-page.js` });
     await page.evaluate(async id => {
       Replay.install();
       return ref.load(id, { virtual: false, seed: 1 });

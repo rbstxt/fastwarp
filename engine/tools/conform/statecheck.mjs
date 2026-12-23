@@ -76,6 +76,9 @@ const setupBody = [
 const setup = b.procedure('setup', [], setupBody, { warp: true, x: 40, y: 200 });
 b.flag([b.callProc(setup, [])], 40, 40);
 
+// Keep one thread alive for the whole recording, so every frame makes the recorded one pass.
+b.flag([b.stmt('control_forever', { SUBSTACK: b.chain([b.stmt('control_wait', { DURATION: PN(1) })]) })], 380, 40);
+
 const cloneHat = b.block('control_start_as_clone', { topLevel: true, x: 380, y: 200 });
 const cloneBody = b.chain([
   b.stmt('motion_setx', { X: N(50) }),
