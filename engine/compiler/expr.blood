@@ -1485,7 +1485,7 @@ fn compare(mut c: C, n: N) {
 
 /// 比較の片側。真偽値と分かっていて相手が数値なら、TurboWarpは真偽値を数値として比べる
 fn side(mut c: C, i: u64, other: u64) {
-    if is_bool(c.ns[i].op) && (other & 56) == 0 {
+    if is_bool(c.ns[i].op) && (other & 60) == 0 {
         nf(mut c, i)
         c.b(0xBD)
     } else {
