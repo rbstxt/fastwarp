@@ -62,13 +62,20 @@ export class CompiledThread {
         this._status = STATUS_RUNNING;
         this._flags = 0;
         this.serial = nextThreadSerial++;
-        this.id = `${target.id}&${this.topBlock}`;
+        this._id = undefined;
 
-        const rt = scheduler.runtime.rt;
         this.descPtr = scheduler.acquireDesc();
-        this.framePtr = scheduler.acquireFrame(this.frameSize);
-        // Descriptor words and the thread table are written by the scheduler,
-        // batched in startHats and single in _restartThread.
+        this.framePtr = this.frameSize ? scheduler.acquireFrame(this.frameSize) : 0;
+        // Descriptor words, slot registration and the thread table are written by
+        // the scheduler, batched in startHats and single in _restartThread.
+    }
+
+    get id () {
+        if (this._id === undefined) this._id = `${this.target.id}&${this.topBlock}`;
+        return this._id;
+    }
+    set id (value) {
+        this._id = value;
     }
 
     _read (offset) {
@@ -151,7 +158,8 @@ export class Scheduler {
         this.inThreads = false;
         this.idle = 0; // threads of this pass that are only waiting
         this.unclocked = 0; // passes after which spin did not look at the clock
-        this.byDesc = new Map();
+        this.slotThreads = [undefined];
+        this.nextSlot = 1;
         this.descPool = [];
         this.deferredDescs = [];
         this.framePools = new Map();
@@ -170,7 +178,9 @@ export class Scheduler {
         const values = this.runtime.values;
         if (values.memory.buffer !== values._buffer) values.refresh();
         const desc = values.i32[(this.statePtr >> 2) + (S_CURRENT >> 2)] >>> 0;
-        return desc ? this.byDesc.get(desc) || null : null;
+        if (!desc) return null;
+        const slot = values.i32[(desc >> 2) + 5] >>> 0;
+        return this.slotThreads[slot] || null;
     }
     set activeThread (thread) {
         this._activeThread = thread;
@@ -196,7 +206,13 @@ export class Scheduler {
 
     acquireDesc () {
         if (this.descPool.length) return this.descPool.pop();
-        return this.runtime.rt.rt_alloc(DESC_BYTES) >>> 0;
+        const ptr = this.runtime.rt.rt_alloc(DESC_BYTES) >>> 0;
+        const values = this.runtime.values;
+        if (values.memory.buffer !== values._buffer) values.refresh();
+        const slot = this.nextSlot++;
+        values.i32[(ptr >> 2) + 5] = slot;
+        this.slotThreads[slot] = undefined;
+        return ptr;
     }
 
     releaseDesc (ptr) {
@@ -378,7 +394,8 @@ export class Scheduler {
             thread._flags = values.i32[at + (DESC_FLAGS >> 2)];
             thread.detached = true;
             thread.descPtr = 0;
-            this.byDesc.delete(desc);
+            const slot = values.i32[at + 5] >>> 0;
+            if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
             // A pass running in generated code may still reach the old descriptor
             // through its thread table until the pass ends and JS compacts it.
             if (this.inThreads) this.deferredDescs.push(desc);
@@ -446,7 +463,8 @@ export class Scheduler {
             i32[at + (DESC_FRAME >> 2)] = thread.framePtr | 0;
             i32[at + (DESC_STATUS >> 2)] = STATUS_RUNNING;
             i32[at + (DESC_FLAGS >> 2)] = 0;
-            this.byDesc.set(desc, thread);
+            const slot = i32[at + 5] >>> 0;
+            this.slotThreads[slot] = thread;
             threads.push(thread);
             thread.inThreads = true;
             if (!this.holdTable) values.u32[tableBase + count] = desc >>> 0;
@@ -471,7 +489,11 @@ export class Scheduler {
             updateMonitor: thread.updateMonitor
         });
         this.initDesc(replacement);
-        this.byDesc.set(replacement.descPtr, replacement);
+        {
+            const values = this.runtime.values;
+            if (values.memory.buffer !== values._buffer) values.refresh();
+            this.slotThreads[values.i32[(replacement.descPtr >> 2) + 5] >>> 0] = replacement;
+        }
         replacement.serial = thread.serial;
         replacement.id = thread.id;
         this._mapAdd(replacement);
@@ -683,8 +705,14 @@ export class Scheduler {
             if (stoppedThread) {
                 let nextActiveThread = 0;
                 const live = runtime.threads;
+                // Threads started while the old table was held for a running pass
+                // need room before their entries are written here.
+                if (this.holdTable) this._ensureTable(live.length);
                 if (values.memory.buffer !== values._buffer) values.refresh();
                 const i32 = values.i32;
+                const stateBase = this.statePtr >> 2;
+                const tableBase = this.tablePtr >> 2;
+                let rewrite = this.holdTable;
                 for (let i = 0; i < live.length; i++) {
                     const thread = live[i];
                     const desc = thread.descPtr;
@@ -695,9 +723,12 @@ export class Scheduler {
                             (i32[at + (DESC_FLAGS >> 2)] & FLAG_KILLED) !== 0;
                     } else done = this.threadDone(thread);
                     if (!done) {
-                        live[nextActiveThread++] = thread;
+                        live[nextActiveThread] = thread;
+                        if (rewrite) values.u32[tableBase + nextActiveThread] = desc >>> 0;
+                        nextActiveThread++;
                         continue;
                     }
+                    rewrite = true;
                     thread.inThreads = false;
                     const target = thread.target;
                     const script = thread.script;
@@ -713,7 +744,8 @@ export class Scheduler {
                             thread._flags = i32[at + (DESC_FLAGS >> 2)];
                             thread.detached = true;
                             thread.descPtr = 0;
-                            this.byDesc.delete(desc);
+                            const slot = i32[at + 5] >>> 0;
+                            if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
                             if (this.inThreads) this.deferredDescs.push(desc);
                             else if (this.descPool.length < 4096) this.descPool.push(desc);
                             else runtime.rt.rt_free(desc);
@@ -724,7 +756,9 @@ export class Scheduler {
                     (doneThreads || (doneThreads = [])).push(thread);
                 }
                 live.length = nextActiveThread;
-                this.syncThreads();
+                values.u32[stateBase + (S_COUNT >> 2)] = nextActiveThread;
+                this.holdTable = false;
+                if (!this.inThreads) this._flushDeferred();
             } else if (numActiveThreads === this.idle) {
                 // Neither the time, the input nor any variable is different in the next pass, so it would
                 // go the same way. scratch-vm repeats it until the time for this frame has run out.

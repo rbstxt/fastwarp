@@ -1,6 +1,6 @@
 import Values from './values.js';
 import HostTarget, {TargetOffset} from './targets.js';
-import Scheduler from './scheduler.js';
+import Scheduler, {STATUS_PROMISE_WAIT, STATUS_YIELD_TICK, STATUS_DONE} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
 
@@ -23,6 +23,7 @@ export class HostRuntime {
             username: () => '',
             online: () => typeof navigator !== 'object' || navigator.onLine !== false
         }, env);
+        this.dateNow = this.env.now;
 
         this.config = Object.assign({
             framerate: 30, turbo: false, hq: false, interpolation: false,
@@ -175,7 +176,7 @@ export class HostRuntime {
     // Lives in memory only: compiled code sets it too (a wait asks for a redraw).
     get redrawRequested () {
         const values = this.values;
-        values.refresh();
+        if (values.memory.buffer !== values._buffer) values.refresh();
         return values.i32[(this.ioPtr + 20) >> 2] !== 0;
     }
     set redrawRequested (value) {
@@ -451,7 +452,7 @@ export class HostRuntime {
         // redrawRequested immediately; mirroring that here is what prevents a
         // non-warp loop from running more than one iteration in a frame.
         const values = this.values;
-        values.refresh();
+        if (values.memory.buffer !== values._buffer) values.refresh();
         const i32 = values.i32, cmd = this.cmdPtr >> 2;
         if (i32[cmd + 1] | i32[cmd + 4] | i32[cmd + 7] | i32[cmd + 9]) this._setRedraw(true, i32);
         // rt sets this word along with any target's. Only hidden targets being dirty stays so until
@@ -570,9 +571,10 @@ export class HostRuntime {
         const handle = this.handles.get(id | 0);
         if (!handle) return 0;
         if (handle.threads) {
+            const list = handle.threads;
             let anyRunning = false;
-            for (const thread of handle.threads) {
-                if (this.threads.indexOf(thread) !== -1) {
+            for (let i = 0; i < list.length; i++) {
+                if (list[i].inThreads) {
                     anyRunning = true;
                     break;
                 }
@@ -581,7 +583,29 @@ export class HostRuntime {
                 this.handles.delete(id | 0);
                 return 0;
             }
-            return handle.threads.every(thread => this.scheduler.isWaitingThread(thread)) ? 2 : 1;
+            const values = this.values;
+            if (values.memory.buffer !== values._buffer) values.refresh();
+            const i32 = values.i32;
+            let allWaiting = true;
+            for (let i = 0; i < list.length; i++) {
+                const thread = list[i];
+                const desc = thread.descPtr;
+                let status, flags;
+                if (desc) {
+                    const at = desc >> 2;
+                    status = i32[at + 3];
+                    flags = i32[at + 4];
+                } else {
+                    status = thread._status;
+                    flags = thread._flags;
+                }
+                const active = status !== STATUS_DONE && (flags & 1) === 0 && thread.inThreads;
+                if (status !== STATUS_PROMISE_WAIT && status !== STATUS_YIELD_TICK && active) {
+                    allWaiting = false;
+                    break;
+                }
+            }
+            return allWaiting ? 2 : 1;
         }
         if (handle.player) {
             if (handle.player.finished()) {
