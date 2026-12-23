@@ -214,6 +214,11 @@ function analyzeProfile(profile, maps, frames) {
   };
 }
 
+const withTimeout = (promise, ms, label) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+  promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+});
+
 async function startProfiler(cdp) {
   await cdp.send('Profiler.enable');
   await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
@@ -288,14 +293,31 @@ async function profileOne(entry, recording, corpusId, opt) {
       };
     });
 
+    // Read project.json in the job only to turn wasm names into generic opcode histograms.
+    // It is neither printed nor copied into the report.
+    const projectJson = JSON.parse(readFileSync(resolve('corpus', corpusId, 'project.json'), 'utf8'));
+    const maps = projectMaps(projectJson);
+
     const cdp = await page.context().newCDPSession(page);
     const profileLoad = ['1', 'true', 'yes'].includes(String(opt['profile-load'] ?? '').toLowerCase());
     if (profileLoad) await startProfiler(cdp);
-    const loadInfo = await page.evaluate(async id => {
-      Replay.install();
-      return ref.load(id, { virtual: false, seed: 1 });
-    }, corpusId);
-    const loadProfile = profileLoad ? await stopProfiler(cdp) : { nodes: [], samples: [], timeDeltas: [] };
+    console.error(`${entry.id}: loading`);
+    const loadTimeout = +(opt['load-timeout'] ?? 180_000);
+    let loadInfo, loadProfile = { nodes: [], samples: [], timeDeltas: [] };
+    try {
+      loadInfo = await withTimeout(page.evaluate(async id => {
+        Replay.install();
+        return ref.load(id, { virtual: false, seed: 1 });
+      }, corpusId), loadTimeout, 'project load');
+      if (profileLoad) loadProfile = await stopProfiler(cdp);
+    } catch (error) {
+      if (profileLoad) {
+        const partial = await withTimeout(stopProfiler(cdp), 10_000, 'load profiler stop').catch(() => null);
+        if (partial) result.windows = { load: analyzeProfile(partial, maps, 0), partialLoad: true };
+      }
+      throw error;
+    }
+    console.error(`${entry.id}: loaded compile ${Math.round(loadInfo.compile ?? 0)} ms, assets ${Math.round(loadInfo.assets ?? 0)} ms`);
 
     await page.evaluate(([rec]) => Replay.prepare('bw', rec, { withDrawing: false }), [recording]);
 
@@ -305,6 +327,7 @@ async function profileOne(entry, recording, corpusId, opt) {
     const steadyEnd = Math.min(+(opt['steady-end'] ?? 100), total);
     const budgetMs = +(opt.budget ?? Math.max(10_000, Math.round(total * 1000 / (recording.framerate || 30)) + 8_000));
     const tracker = frameTracker(page);
+    console.error(`${entry.id}: replaying`);
     await startProfiler(cdp);
     const done = page.evaluate(([rec, id, budget]) => Replay.run(rec, { id, budgetMs: budget, withDrawing: false }), [recording, entry.id, budgetMs])
       .catch(error => ({ error: String(error && error.message || error).slice(0, 800) }));
@@ -323,11 +346,8 @@ async function profileOne(entry, recording, corpusId, opt) {
     }
     const run = await done;
     result.pixelStats = await page.evaluate(() => window.__fwPixelStats).catch(() => null);
+    console.error(`${entry.id}: replay finished ${run.frames ?? 0}/${total} frames`);
 
-    // Read project.json in the job only to turn wasm names into generic opcode histograms.
-    // It is neither printed nor copied into the report.
-    const projectJson = JSON.parse(readFileSync(resolve('corpus', corpusId, 'project.json'), 'utf8'));
-    const maps = projectMaps(projectJson);
     const procedures = {};
     for (const proc of maps.procedures.values()) procedures[proc.label] = { target: proc.target, args: proc.args, ops: proc.ops };
     result.loadTiming = {
@@ -383,6 +403,9 @@ async function main() {
     out.projects[String(entry.id)] = await profileOne(entry, recording, corpusId, opt);
     const p = out.projects[String(entry.id)];
     console.error(`${entry.id}: run frames ${p.run?.frames}/${p.run?.recorded} script ${p.run?.scriptMs}ms; steady ${p.windows?.steady?.sampledMs ?? '-'}ms`);
+    const partial = opt.out ?? 'out/profile-replay.json';
+    mkdirSync(dirname(resolve(partial)), { recursive: true });
+    writeFileSync(resolve(partial), JSON.stringify(out, null, 1));
   }
   const outFile = opt.out ?? 'out/profile-replay.json';
   mkdirSync(dirname(resolve(outFile)), { recursive: true });
