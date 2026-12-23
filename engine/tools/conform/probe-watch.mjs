@@ -86,8 +86,8 @@ try {
                 group: out.some(v => String(v).includes('Control: Watchdog And Frame Clock')),
                 inter: out.some(v => String(v).includes('Control: Interleaving'))};
         });
-        if (info.inter || info.group) ring.push(`f${f} tick=${info.tick} x=${info.x} ms=${info.ms} order=${info.order}`);
-        if (ring.length > 80) ring.shift();
+        ring.push(`f${f} tick=${info.tick} x=${info.x} ms=${info.ms} order=${info.order}`);
+        if (ring.length > 100) ring.shift();
         if (info.group) {
             console.log('PARITY TRACE\n' + ring.join('\n'));
             console.log('OUT', JSON.stringify((await p2.evaluate(() => ref.list('output') ?? [])).filter(v => String(v).includes('Watchdog') || String(v).includes('watchdog') || String(v).includes('broadcast and wait inside'))));
