@@ -3,7 +3,7 @@ import {ProjectBuilder} from '../../tests/projects/builder.mjs';
 import {serve} from '../ref/server.mjs';
 import {launch, openProject} from './common.mjs';
 
-const root = new URL('../../corpus/probe/', import.meta.url).pathname;
+const root = new URL('../../corpus/probe/watch_probe/', import.meta.url).pathname;
 const num = v => [4, String(v)];
 const str = v => [10, String(v)];
 const days = b => b.expr('sensing_dayssince2000');
@@ -13,7 +13,7 @@ const elapsed = b => b.expr('operator_multiply', {
 });
 function build() {
     const b = new ProjectBuilder('watch_probe');
-    for (const v of ['tick', 'mark', 'done', 'spinwork']) b.variable(v, 0);
+    for (const v of ['tick', 'mark', 'done', 'spinwork', 'noop']) b.variable(v, 0);
     const spinWork = b.procedure('spin_work', [], [
         // heavy-ish body without any loop: read days repeatedly? use a bounded warp loop inside? Keep simple
         b.stmt('control_repeat', {
@@ -25,7 +25,7 @@ function build() {
         b.setVar('mark', days(b)),
         b.stmt('control_repeat_until', {
             CONDITION: b.expr('operator_gt', {OPERAND1: elapsed(b), OPERAND2: num(700)}),
-            SUBSTACK: b.chain([])
+            SUBSTACK: b.chain([b.changeVar('noop', num(1))])
         })
     ], {warp: true, x: 40, y: 350});
     b.flag([

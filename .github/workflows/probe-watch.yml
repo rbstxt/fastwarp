@@ -1,5 +1,6 @@
 name: ProbeWatch
 on:
+  workflow_dispatch:
   pull_request: { paths: ["engine/tools/conform/probe-watch.mjs", ".github/workflows/probe-watch.yml"] }
 jobs:
   probe:

@@ -146,8 +146,13 @@ fn watch_check(mut c: C, l: u64) {
 fn plain_body(c: C, head: u64) -> bool {
     let i = head
     while i != 0 {
-        if c.ss[i].y { return false }
-        i = c.ss[i].nx
+        let s = c.ss[i]
+        if s.y { return false }
+        match s.op {
+            .Call | .Ext | .StopAll | .StopThis | .Return | .Broadcast | .BroadcastWait | .Clone | .DeleteClone => return false,
+            _ => {}
+        }
+        i = s.nx
     }
     true
 }
