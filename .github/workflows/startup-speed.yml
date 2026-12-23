@@ -8,6 +8,13 @@ on:
   # Temporary branch trigger while the benchmark is being validated; remove before merge.
   push:
     branches: [perf/startup]
+    paths:
+      - 'web/**'
+      - 'engine/**'
+      - 'crates/**'
+      - 'assets/**'
+      - 'Cargo.*'
+      - '.cargo/**'
   workflow_dispatch:
     inputs:
       base:
