@@ -1255,9 +1255,13 @@ fn recursive_body(c: C, p: u64, head: u64) -> u64 {
 }
 
 /// 少数の変数だけを変更する自己再帰では、それらも引数と戻り値にする。
-pub fn recursive_vars(mut c: C) {
+pub fn procedure_shapes(mut c: C) {
     for i in 0..c.ps.len() {
         let p = c.ps[i]
+        // preが副作用のある部分を呼び先専用の一時変数に変える前に展開の可否を決める。
+        let s = c.ss[p.body]
+        let simple = p.warp && !p.y && !p.ret && p.an <= 1 && s.nx == 0 && s.op == Sp.Set && !c.imp[s.b] && cost(c, s.b) <= 2
+        c.inlineable.push(simple)
         let vars: Vec<u64> = []
         if p.warp && !p.y && !p.ret && p.an < 997 && recursive_body(c, i, p.body) == 1 {
             for v in 0..c.vs.len() {
