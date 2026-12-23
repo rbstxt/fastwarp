@@ -47,8 +47,12 @@ jobs:
           [ -n "$ids" ] || exit 0
           node tools/corpus/fetch.mjs $ids
           run_pass() {
-            label=$1; web=$2; tools=$3; dist=$4
-            echo "===== measuring $label ====="
+            label=$1; round=$2
+            case "$label" in
+              main) web=/tmp/measure/main/engine/web; tools=/tmp/measure/main/engine/tools; dist=/tmp/measure/main-dist;;
+              branch) web=/tmp/measure/branch/engine-web; tools=/tmp/measure/branch/engine-tools; dist=/tmp/measure/branch-dist;;
+            esac
+            echo "===== round $round measuring $label ====="
             rm -rf web1
             mv web web1
             cp -R "$web" web
@@ -58,8 +62,15 @@ jobs:
             cp "$tools/serve.mjs" tools/serve.mjs
             mkdir -p dist
             cp "$dist/rt.wasm" "$dist/bwc.wasm" dist/
-            node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps "$REPS" $ids
-            echo "===== done $label ====="
+            node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps 1 $ids
+            echo "===== round $round done $label ====="
           }
-          run_pass main /tmp/measure/main/engine/web /tmp/measure/main/engine/tools /tmp/measure/main-dist
-          run_pass branch /tmp/measure/branch/engine-web /tmp/measure/branch/engine-tools /tmp/measure/branch-dist
+          for round in 1 2 3; do
+            if [ "$round" = 2 ]; then
+              run_pass branch "$round"
+              run_pass main "$round"
+            else
+              run_pass main "$round"
+              run_pass branch "$round"
+            fi
+          done
