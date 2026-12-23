@@ -735,10 +735,12 @@ mod tests {
         checkbox_disabled(ctx, "cb", "Option", rect, false, true);
         let frame = take_frame();
         assert_eq!(frame.items.len(), 2);
-        for item in &frame.items {
-            assert!(item.disabled);
-            assert!(item.checked.is_none());
-            assert!(item.pressed.is_none());
-        }
+        let button = frame.items.iter().find(|item| item.id == "off").unwrap();
+        assert!(button.disabled);
+        assert!(button.checked.is_none());
+        assert!(button.pressed.is_none());
+        let checkbox = frame.items.iter().find(|item| item.id == "cb").unwrap();
+        assert!(checkbox.disabled);
+        assert_eq!(checkbox.checked, Some(false));
     }
 }
