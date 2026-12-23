@@ -5,6 +5,23 @@
 name: Addons Page Speed
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/addons-page-speed.yml'
+      - 'tools/perf/addons-page-speed.mjs'
+      - 'tools/perf/startup-server.mjs'
+      - 'web/addons-entry.js'
+      - 'web/addons-prefetch.js'
+      - 'web/build.sh'
+      - 'web/external-assets.js'
+      - 'web/index.html'
+      - 'web/main.js'
+      - 'web/webpack.config.cjs'
+      - 'crates/rw-addons/**'
+      - 'crates/rw-app/src/addons_page.rs'
+      - 'crates/rw-app/src/web_runner.rs'
+      - 'crates/rw-app/web/addons_page.rs'
+      - 'crates/rw-theme/**'
   workflow_dispatch:
     inputs:
       base:
@@ -51,9 +68,11 @@ jobs:
         env:
           BASE_REF: ${{ inputs.base }}
           HEAD_REF: ${{ inputs.head }}
+          DEFAULT_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          DEFAULT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          base=$(git rev-parse --verify "${BASE_REF:-origin/main}^{commit}")
-          head=$(git rev-parse --verify "${HEAD_REF:-$GITHUB_SHA}^{commit}")
+          base=$(git rev-parse --verify "${BASE_REF:-$DEFAULT_BASE}^{commit}")
+          head=$(git rev-parse --verify "${HEAD_REF:-$DEFAULT_HEAD}^{commit}")
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "base: $base"
@@ -80,7 +99,9 @@ jobs:
         id: pkg
         with:
           path: web/pkg
-          key: pkg-${{ matrix.side }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+          # Same key as build.yml's wasm job: the hash of the Wasm sources identifies the
+          # artifact, so base and head never share a build unless their sources are identical.
+          key: pkg-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
       - if: steps.pkg.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@master
         with:
