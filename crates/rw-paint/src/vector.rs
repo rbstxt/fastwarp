@@ -23,6 +23,47 @@ use crate::{ARTBOARD, fonts, geometry, text_raster};
 /// libraries are replaced or made iterative.
 pub(crate) const MAX_SVG_DEPTH: usize = 128;
 
+#[cfg(test)]
+pub(crate) mod counters {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static RESOURCE_SCANS: Cell<usize> = const { Cell::new(0) };
+        pub static BEZIER_CLONES: Cell<usize> = const { Cell::new(0) };
+        pub static ERASE_CHECKS: Cell<usize> = const { Cell::new(0) };
+        pub static FULL_BOUNDS: Cell<usize> = const { Cell::new(0) };
+        pub static VECTOR_CLONES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn reset() {
+        RESOURCE_SCANS.with(|c| c.set(0));
+        BEZIER_CLONES.with(|c| c.set(0));
+        ERASE_CHECKS.with(|c| c.set(0));
+        FULL_BOUNDS.with(|c| c.set(0));
+        VECTOR_CLONES.with(|c| c.set(0));
+    }
+
+    pub(crate) fn resource_scans() -> usize {
+        RESOURCE_SCANS.with(|c| c.get())
+    }
+
+    pub(crate) fn bezier_clones() -> usize {
+        BEZIER_CLONES.with(|c| c.get())
+    }
+
+    pub(crate) fn erase_checks() -> usize {
+        ERASE_CHECKS.with(|c| c.get())
+    }
+
+    pub(crate) fn full_bounds() -> usize {
+        FULL_BOUNDS.with(|c| c.get())
+    }
+
+    pub(crate) fn vector_clones() -> usize {
+        VECTOR_CLONES.with(|c| c.get())
+    }
+}
+
 const KAPPA: f64 = 0.5522847498307936;
 
 /// Path to a specific leaf `Element` inside `Vector::items` (`0` = top-level item index,
@@ -75,31 +116,155 @@ impl Paint {
     }
 }
 
-/// Zero-recursion SVG nesting depth validator using an explicit heap stack.
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Skip one tag starting at the first byte after `<`. Returns the byte index after its `>` and
+/// whether the tag is self-closing. Quotes are honoured so `>` inside an attribute value does not
+/// end the tag. Malformed input returns `None` and is left for roxmltree to report.
+fn skip_start_tag(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    let mut quote = None;
+    let mut last = 0u8;
+    let mut i = start;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some((i + 1, last == b'/')),
+                _ => {}
+            }
+        }
+        if !byte.is_ascii_whitespace() {
+            last = byte;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Skip a `<!...>` declaration (such as DOCTYPE with an internal subset). Returns `None` when the
+/// declaration is unterminated.
+fn skip_declaration(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut quote = None;
+    let mut subset_depth = 0usize;
+    let mut i = start;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
+            }
+        } else if bytes[i..].starts_with(b"<!--") {
+            let end = find_bytes(&bytes[i + 4..], b"-->")?;
+            i += 4 + end + 3;
+            continue;
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'[' => subset_depth += 1,
+                b']' => subset_depth = subset_depth.saturating_sub(1),
+                b'>' if subset_depth == 0 => return Some(i + 1),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Count element nesting without recursion. roxmltree 0.20 parses nested elements recursively
+/// (`tokenizer.rs:519 parse_element` -> `:597 parse_content` -> `:618 parse_element`), so checking
+/// after parsing would already have overflowed the stack on deeply nested input. Comments, CDATA,
+/// processing instructions and declarations are skipped so tags inside them are not counted.
+fn check_svg_depth(svg: &str, max_depth: usize) -> Result<(), String> {
+    let bytes = svg.as_bytes();
+    let mut open = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let Some(&next) = bytes.get(i + 1) else {
+            break;
+        };
+        match next {
+            b'!' => {
+                if bytes[i..].starts_with(b"<!--") {
+                    let Some(end) = find_bytes(&bytes[i + 4..], b"-->") else {
+                        break;
+                    };
+                    i += 4 + end + 3;
+                } else if bytes[i..].starts_with(b"<![CDATA[") {
+                    let Some(end) = find_bytes(&bytes[i + 9..], b"]]>") else {
+                        break;
+                    };
+                    i += 9 + end + 3;
+                } else {
+                    let Some(after) = skip_declaration(bytes, i + 2) else {
+                        break;
+                    };
+                    i = after;
+                }
+            }
+            b'?' => {
+                let Some(end) = find_bytes(&bytes[i + 2..], b"?>") else {
+                    break;
+                };
+                i += 2 + end + 2;
+            }
+            b'/' => {
+                let Some(end) = bytes[i + 2..].iter().position(|&byte| byte == b'>') else {
+                    break;
+                };
+                i += 2 + end + 1;
+                open = open.saturating_sub(1);
+            }
+            _ => {
+                let Some((after, self_closing)) = skip_start_tag(bytes, i + 1) else {
+                    break;
+                };
+                if open > max_depth {
+                    return Err(format!("SVG nesting depth exceeds limit ({max_depth})"));
+                }
+                if !self_closing {
+                    open += 1;
+                }
+                i = after;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate SVG nesting depth before handing the document to roxmltree, whose parser recurses on
+/// nested elements. The scan itself uses an explicit counter, so overly deep input is rejected
+/// without touching the stack.
 fn parse_svg_with_depth_limit(
     svg: &str,
     max_depth: usize,
 ) -> Result<roxmltree::Document<'_>, String> {
-    let xml = roxmltree::Document::parse_with_options(
-        svg.trim_start_matches('\u{feff}'),
+    let svg = svg.trim_start_matches('\u{feff}');
+    check_svg_depth(svg, max_depth)?;
+    roxmltree::Document::parse_with_options(
+        svg,
         roxmltree::ParsingOptions {
             allow_dtd: true,
             ..Default::default()
         },
     )
-    .map_err(|error| error.to_string())?;
-    let mut stack = vec![(xml.root_element(), 0usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > max_depth {
-            return Err(format!("SVG nesting depth exceeds limit ({max_depth})"));
-        }
-        for child in node.children() {
-            if child.is_element() {
-                stack.push((child, depth + 1));
-            }
-        }
-    }
-    Ok(xml)
+    .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -728,6 +893,8 @@ impl Element {
     }
 
     pub(crate) fn bezier(&self) -> Option<BezPath> {
+        #[cfg(test)]
+        counters::BEZIER_CLONES.with(|c| c.set(c.get() + 1));
         self.bezier_cached().map(|(path, _)| path.clone())
     }
 
@@ -940,7 +1107,7 @@ impl Element {
             return FillOutcome::Miss;
         }
 
-        let Some((_, local_bbox)) = self.bezier_cached() else {
+        let Some((path, local_bbox)) = self.bezier_cached() else {
             return FillOutcome::Miss;
         };
         if !local_bbox
@@ -949,11 +1116,8 @@ impl Element {
         {
             return FillOutcome::Miss;
         }
-        let Some(path) = self.bezier() else {
-            return FillOutcome::Miss;
-        };
         let has_stroke = eff_stroke.as_deref().is_some_and(|v| v != "none") && eff_width > 0.0;
-        if has_stroke && geometry::stroke(&path, eff_width + 2.0 * local_tol).contains(local_pt) {
+        if has_stroke && geometry::stroke(path, eff_width + 2.0 * local_tol).contains(local_pt) {
             self.set_paint_attr("stroke", color, opacity);
             return FillOutcome::Hit;
         }
@@ -965,17 +1129,17 @@ impl Element {
         // scratch-paint helper/tools/fill-tool.js:51-53,84: an open path is still fillable when it has
         // more than two segments and its last point is within 8 project units of the first.
         let allow_fill = closed
-            || almost_closed(&path, self.affine().determinant().abs().sqrt().max(1e-6))
+            || almost_closed(path, self.affine().determinant().abs().sqrt().max(1e-6))
             || eff_fill.as_deref() != Some("none");
 
-        if allow_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
+        if allow_fill && geometry::contains_with_rule(path, local_pt, even_odd) {
             self.set_paint_attr("fill", color, opacity);
             return FillOutcome::Hit;
         }
 
         // Compound path hole fill (e.g. clicking the hollow interior of an evenodd donut)!
         if closed {
-            let subpaths = geometry::split_subpaths(&path);
+            let subpaths = geometry::split_subpaths(path);
             if subpaths.len() > 1 {
                 // Find smallest-area subpath containing `local_pt` (the interior hole).
                 let mut best_hole: Option<(usize, f64)> = None;
@@ -1083,6 +1247,8 @@ impl Element {
     }
 
     fn erase(&self, eraser: &BezPath, inherited: InheritedStyle<'_>) -> Option<(Vec<Self>, bool)> {
+        #[cfg(test)]
+        counters::ERASE_CHECKS.with(|c| c.set(c.get() + 1));
         let transform = self.affine();
         if transform.determinant().abs() < f64::EPSILON {
             return Some((vec![self.clone()], false));
@@ -1342,6 +1508,8 @@ impl Element {
     }
 
     fn collect_url_refs(&self, out: &mut HashSet<String>) {
+        #[cfg(test)]
+        counters::RESOURCE_SCANS.with(|c| c.set(c.get() + 1));
         for (_, value) in &self.attrs {
             extract_url_refs(value, out);
         }
@@ -1357,6 +1525,28 @@ enum FillOutcome {
     Miss,
     Hit,
     InsertHole(Element),
+}
+
+pub(crate) struct FillPreview {
+    item: usize,
+    original_item: Item,
+    original_resources_len: usize,
+    original_next_gradient: u64,
+    hole: Option<usize>,
+}
+
+impl FillPreview {
+    pub(crate) fn item(&self) -> usize {
+        self.item
+    }
+
+    pub(crate) fn original_item(&self) -> (usize, &Item) {
+        (self.item, &self.original_item)
+    }
+
+    pub(crate) fn hole(&self) -> Option<usize> {
+        self.hole
+    }
 }
 
 /// True when an open path still counts as fillable: more than two segments and endpoints within
@@ -1733,13 +1923,27 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Vector {
     pub items: Vec<Item>,
     pub board: Rect,
     resources: Vec<Element>,
     root_attrs: Vec<(String, String)>,
     next_gradient: u64,
+}
+
+impl Clone for Vector {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        counters::VECTOR_CLONES.with(|c| c.set(c.get() + 1));
+        Self {
+            items: self.items.clone(),
+            board: self.board,
+            resources: self.resources.clone(),
+            root_attrs: self.root_attrs.clone(),
+            next_gradient: self.next_gradient,
+        }
+    }
 }
 
 impl Default for Vector {
@@ -2121,7 +2325,9 @@ impl Vector {
     }
 
     pub fn export(&self, tree: Option<&usvg::Tree>) -> (String, Point) {
-        let used = self.used_resource_ids();
+        let used = self
+            .has_prunable_gradient()
+            .then(|| self.used_resource_ids());
         let visual = tree.map(|tree| collect_visual_bounds(tree, self.items.len()));
         let bounds = union_bounds(self.items.iter().enumerate().filter_map(|(index, item)| {
             let drawn = visual
@@ -2162,8 +2368,7 @@ impl Vector {
                 false,
                 false,
                 None,
-                None,
-                Some(&used),
+                used.as_ref(),
             ),
             (svg_scale * self.board.center() - origin).to_point(),
         )
@@ -2199,8 +2404,20 @@ impl Vector {
         used
     }
 
+    fn has_prunable_gradient(&self) -> bool {
+        self.resources.iter().any(|res| {
+            matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
+                && res
+                    .get("id")
+                    .is_some_and(|id| id.starts_with("rw_Paint_Gradient_"))
+        })
+    }
+
     /// Prune any `<linearGradient>` / `<radialGradient>` in `self.resources` not referenced by any item.
     pub fn prune_unused_resources(&mut self) {
+        if !self.has_prunable_gradient() {
+            return;
+        }
         let used = self.used_resource_ids();
         self.resources.retain(|res| {
             if matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
@@ -2283,9 +2500,32 @@ impl Vector {
         tolerance: f64,
         item_visual_bounds: Option<&[Option<Rect>]>,
     ) -> Option<usize> {
-        for (index, item) in self.items.iter().enumerate().rev() {
+        self.fill_hit_at_pristine(point, tolerance, item_visual_bounds, None, None)
+    }
+
+    /// Hit-test the document as if a hover preview at `override_item` and an inserted hole at
+    /// `hole_pos` were not applied, without cloning the whole document. Logical indices match the
+    /// pristine document; `item_visual_bounds` is indexed by physical item index.
+    pub(crate) fn fill_hit_at_pristine(
+        &self,
+        point: Point,
+        tolerance: f64,
+        item_visual_bounds: Option<&[Option<Rect>]>,
+        override_item: Option<(usize, &Item)>,
+        hole_pos: Option<usize>,
+    ) -> Option<usize> {
+        let logical_len = self.items.len().saturating_sub(usize::from(hole_pos.is_some()));
+        for logical in (0..logical_len).rev() {
+            let physical = match hole_pos {
+                Some(hole) if logical >= hole => logical + 1,
+                _ => logical,
+            };
+            let item = match override_item {
+                Some((index, original)) if index == logical => original,
+                _ => &self.items[physical],
+            };
             if let Some(bounds) = item_visual_bounds
-                .and_then(|slice| slice.get(index).copied().flatten())
+                .and_then(|slice| slice.get(physical).copied().flatten())
                 && !bounds.inflate(tolerance, tolerance).contains(point)
             {
                 continue;
@@ -2301,10 +2541,91 @@ impl Vector {
                 .fill_hit_at(local_pt, local_tol, InheritedStyle::default())
                 || item.node.tag == "text"
             {
-                return Some(index);
+                return Some(logical);
             }
         }
         None
+    }
+
+    /// Preview a Fill-tool recolour of one item in place. The caller stores the returned snapshot
+    /// and restores it with [`Self::restore_fill_preview`], so hover previews only clone the single
+    /// hovered item instead of the whole document.
+    pub(crate) fn start_fill_preview(&self, item: usize) -> Option<FillPreview> {
+        Some(FillPreview {
+            item,
+            original_item: self.items.get(item)?.clone(),
+            original_resources_len: self.resources.len(),
+            original_next_gradient: self.next_gradient,
+            hole: None,
+        })
+    }
+
+    pub(crate) fn apply_fill_preview(
+        &mut self,
+        preview: &mut FillPreview,
+        point: Point,
+        paint: Paint,
+        tolerance: f64,
+    ) -> bool {
+        let (color, opacity) = self.paint_parts(paint);
+        let Some(item) = self.items.get_mut(preview.item) else {
+            self.resources.truncate(preview.original_resources_len);
+            self.next_gradient = preview.original_next_gradient;
+            return false;
+        };
+        let transform = item.transform;
+        let mut matched = false;
+        let mut hole_node = None;
+        if transform.determinant().abs() > 1e-9 {
+            match item.node.fill_at(
+                transform.inverse() * point,
+                tolerance / transform.determinant().abs().sqrt(),
+                &color,
+                opacity.as_deref(),
+                InheritedStyle::default(),
+            ) {
+                FillOutcome::Hit => matched = true,
+                FillOutcome::InsertHole(node) => {
+                    matched = true;
+                    hole_node = Some(node);
+                }
+                FillOutcome::Miss => {}
+            }
+        }
+        if !matched && item.node.tag == "text" {
+            item.node.set_paint_attr("fill", &color, opacity.as_deref());
+            matched = true;
+        }
+        if !matched {
+            self.resources.truncate(preview.original_resources_len);
+            self.next_gradient = preview.original_next_gradient;
+            return false;
+        }
+        if let Some(node) = hole_node {
+            let pos = preview.item + 1;
+            self.items.insert(
+                pos,
+                Item {
+                    node,
+                    transform,
+                },
+            );
+            preview.hole = Some(pos);
+        }
+        true
+    }
+
+    pub(crate) fn restore_fill_preview(&mut self, preview: FillPreview) {
+        if let Some(hole) = preview.hole
+            && hole < self.items.len()
+        {
+            self.items.remove(hole);
+        }
+        if let Some(slot) = self.items.get_mut(preview.item) {
+            *slot = preview.original_item;
+        }
+        self.resources.truncate(preview.original_resources_len);
+        self.next_gradient = preview.original_next_gradient;
     }
 
     /// Fill at `point` and return the index of the item whose pixels changed (the item containing
@@ -2520,18 +2841,37 @@ impl Vector {
     }
 
     pub fn erase(&mut self, eraser: &BezPath, selection: &[usize]) -> Option<Vec<usize>> {
-        let run = |items: &[Item], only: Option<&[usize]>| -> (Vec<Item>, Vec<usize>, bool) {
+        self.erase_with_bounds(eraser, selection, None)
+    }
+
+    /// [`Self::erase`] with the cached world-space visual bounds used as a broadphase, so an
+    /// eraser stroke only checks items whose box can overlap it and leaves every other item
+    /// untouched (moved instead of deep-cloned).
+    pub(crate) fn erase_with_bounds(
+        &mut self,
+        eraser: &BezPath,
+        selection: &[usize],
+        item_visual_bounds: Option<&[Option<Rect>]>,
+    ) -> Option<Vec<usize>> {
+        let eraser_bounds = eraser.bounding_box();
+        let run = |items: Vec<Item>, only: Option<&[usize]>| -> (Vec<Item>, Vec<usize>, bool) {
             let mut next = Vec::with_capacity(items.len());
             let mut next_selection = Vec::new();
             let mut changed = false;
-            for (index, item) in items.iter().enumerate() {
+            for (index, item) in items.into_iter().enumerate() {
                 let targeted = only.is_none_or(|indices| indices.contains(&index));
                 let transform = item.transform;
-                if !targeted || transform.determinant().abs() < f64::EPSILON {
-                    if only.is_some_and(|indices| indices.contains(&index)) {
+                let outside = item_visual_bounds
+                    .and_then(|slice| slice.get(index).copied().flatten())
+                    .is_some_and(|bounds| {
+                        bounds.intersect(eraser_bounds).area() <= 0.0
+                    });
+                let selected = only.is_some_and(|indices| indices.contains(&index));
+                if !targeted || outside || transform.determinant().abs() < f64::EPSILON {
+                    if selected {
                         next_selection.push(next.len());
                     }
-                    next.push(item.clone());
+                    next.push(item);
                     continue;
                 }
                 if let Some((pieces, item_changed)) =
@@ -2552,18 +2892,17 @@ impl Vector {
             (next, next_selection, changed)
         };
         if !selection.is_empty() {
-            let (next, next_selection, changed) = run(&self.items, Some(selection));
+            let items = std::mem::take(&mut self.items);
+            let (next, next_selection, changed) = run(items, Some(selection));
+            self.items = next;
             if changed {
-                self.items = next;
                 return Some(next_selection);
             }
         }
-        let (next, _, changed) = run(&self.items, None);
-        if changed {
-            self.items = next;
-            return Some(Vec::new());
-        }
-        None
+        let items = std::mem::take(&mut self.items);
+        let (next, _, changed) = run(items, None);
+        self.items = next;
+        if changed { Some(Vec::new()) } else { None }
     }
 
     /// Merge a newly drawn brush stroke with overlapping same-color top-level brush paths
@@ -3115,11 +3454,16 @@ impl Vector {
     }
 
     pub fn copy(&self, selection: &[usize]) -> Self {
-        let mut copy = self.clone();
-        copy.items = selection
-            .iter()
-            .filter_map(|&index| self.items.get(index).cloned())
-            .collect();
+        let mut copy = Self {
+            items: selection
+                .iter()
+                .filter_map(|&index| self.items.get(index).cloned())
+                .collect(),
+            board: self.board,
+            resources: self.resources.clone(),
+            root_attrs: self.root_attrs.clone(),
+            next_gradient: self.next_gradient,
+        };
         copy.prune_unused_resources();
         copy
     }
@@ -3310,6 +3654,7 @@ pub(crate) struct SceneBounds {
     pub(crate) geometry: Vec<Option<Rect>>,
     pub(crate) artwork: Option<Rect>,
     pub(crate) supports_partial: bool,
+    pub(crate) has_text: bool,
 }
 
 fn collect_visual_bounds(tree: &usvg::Tree, item_count: usize) -> Vec<Option<Rect>> {
@@ -3332,14 +3677,28 @@ fn collect_visual_bounds(tree: &usvg::Tree, item_count: usize) -> Vec<Option<Rec
 }
 
 pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> SceneBounds {
+    #[cfg(test)]
+    counters::FULL_BOUNDS.with(|c| c.set(c.get() + 1));
     let mut visual = vec![None; item_count];
     let mut geometry = vec![None; item_count];
+    let mut has_text = false;
+    fn tree_has_text(node: &usvg::Node) -> bool {
+        match node {
+            usvg::Node::Text(_) => true,
+            usvg::Node::Group(group) => group.children().iter().any(tree_has_text),
+            _ => false,
+        }
+    }
     fn walk(
         group: &usvg::Group,
         visual: &mut [Option<Rect>],
         geometry: &mut [Option<Rect>],
+        has_text: &mut bool,
     ) {
         for node in group.children() {
+            if !*has_text && tree_has_text(node) {
+                *has_text = true;
+            }
             if let Some(index) = parse_paint_item_id(node.id())
                 && index < visual.len()
             {
@@ -3348,11 +3707,11 @@ pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> Scen
                 continue;
             }
             if let usvg::Node::Group(child) = node {
-                walk(child, visual, geometry);
+                walk(child, visual, geometry, has_text);
             }
         }
     }
-    walk(tree.root(), &mut visual, &mut geometry);
+    walk(tree.root(), &mut visual, &mut geometry, &mut has_text);
     let artwork = union_bounds(visual.iter().copied().flatten());
     let supports_partial = supports_partial_render(tree);
     SceneBounds {
@@ -3360,7 +3719,36 @@ pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> Scen
         geometry,
         artwork,
         supports_partial,
+        has_text,
     }
+}
+
+/// Bounds for just the annotated items in a subset tree (`tree_for_indices`), without allocating
+/// slot vectors proportional to the whole document on every drag update.
+pub(crate) fn compute_bounds_for_indices(
+    tree: &usvg::Tree,
+    indices: &[usize],
+) -> Vec<(Option<Rect>, Option<Rect>)> {
+    let mut result = vec![(None, None); indices.len()];
+    fn walk(
+        group: &usvg::Group,
+        indices: &[usize],
+        result: &mut [(Option<Rect>, Option<Rect>)],
+    ) {
+        for node in group.children() {
+            if let Some(index) = parse_paint_item_id(node.id()) {
+                if let Some(slot) = indices.iter().position(|&wanted| wanted == index) {
+                    result[slot] = (node_bounds(node, true), node_bounds(node, false));
+                }
+                continue;
+            }
+            if let usvg::Node::Group(child) = node {
+                walk(child, indices, result);
+            }
+        }
+    }
+    walk(tree.root(), indices, &mut result);
+    result
 }
 
 /// `x`/`y`/`width`/`height` mapped by `world`, tested like `_checkBoundsItem`: any corner inside
@@ -3912,6 +4300,45 @@ mod tests {
         assert!(Vector::import(&make(600), Point::ORIGIN, ARTBOARD).is_err());
         assert!(Vector::import(&make(2500), Point::ORIGIN, ARTBOARD).is_err());
         assert!(Vector::import(&make(120), Point::ORIGIN, ARTBOARD).is_ok());
+        // The pre-parse scan rejects excessive depth without recursing into roxmltree.
+        assert!(Vector::import(&make(50_000), Point::ORIGIN, ARTBOARD).is_err());
+        // Boundary: 128 ancestors are allowed, 129 are rejected by the scan.
+        let exact = |n: usize| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg'>{}<rect width='10' height='10'/>{}</svg>",
+                "<g>".repeat(n),
+                "</g>".repeat(n)
+            )
+        };
+        // `n` groups put the self-closing rect at depth `n + 1` (the svg root is depth 0).
+        assert!(check_svg_depth(&exact(127), MAX_SVG_DEPTH).is_ok());
+        assert!(check_svg_depth(&exact(128), MAX_SVG_DEPTH).is_err());
+    }
+
+    #[test]
+    fn svg_depth_scan_ignores_quotes_comments_cdata_and_declarations() {
+        let quoted = r##"<!DOCTYPE svg [<!ELEMENT svg ANY><!ENTITY note "a > b">]>
+        <svg xmlns='http://www.w3.org/2000/svg' data-note="a > b > c">
+            <!-- <g><g><g></g></g></g> -->
+            <?pi <g><g> ?>
+            <![CDATA[<g><g><g></g></g></g>]]>
+            <rect width='10' height='10'/>
+        </svg>"##;
+        assert!(check_svg_depth(quoted, 2).is_ok());
+        assert!(
+            roxmltree::Document::parse_with_options(
+                quoted,
+                roxmltree::ParsingOptions {
+                    allow_dtd: true,
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+        // Quotes and doctype subsets must not hide real nested elements.
+        let nested = r##"<!DOCTYPE svg [<!ELEMENT svg ANY>]><svg xmlns='http://www.w3.org/2000/svg' data-x=">"><g><g><rect/></g></g></svg>"##;
+        assert!(check_svg_depth(nested, 2).is_err());
+        assert!(check_svg_depth(nested, 3).is_ok());
     }
 
     #[test]
@@ -4412,5 +4839,150 @@ mod tests {
         assert!(!hits(Rect::new(10.0, 20.0, 20.0, 30.0)));
         assert!(!hits(Rect::new(-50.0, 28.0, -45.0, 32.0)));
         assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
+    }
+
+    fn grid_svg(count: usize) -> String {
+        let mut svg =
+            String::from("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360' viewBox='0 0 480 360'>");
+        for i in 0..count {
+            let x = (i % 20) * 23 + 2;
+            let y = (i / 20) * 23 + 2;
+            svg.push_str(&format!(
+                "<rect x='{x}' y='{y}' width='18' height='18' fill='#cc3333'/>"
+            ));
+        }
+        svg.push_str("</svg>");
+        svg
+    }
+
+    #[test]
+    fn prune_and_export_skip_item_scans_without_prunable_gradients() {
+        let mut vector = Vector::import(&grid_svg(40), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let tree = vector.tree().unwrap();
+        counters::reset();
+        vector.prune_unused_resources();
+        assert_eq!(
+            counters::resource_scans(),
+            0,
+            "no gradient can be pruned, so item attributes need no scan"
+        );
+        let (_svg, _center) = vector.export(Some(&tree));
+        assert_eq!(
+            counters::resource_scans(),
+            0,
+            "export needs no used-resource set when no gradient can be filtered"
+        );
+
+        let with_gradient = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+            <defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+            <rect x="10" y="10" width="20" height="20" fill="url(#g)"/>
+        </svg>"##;
+        let mut vector = Vector::import(with_gradient, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        vector.apply_paint(
+            &[0],
+            "fill",
+            Paint {
+                colors: [Some(Color32::RED), Some(Color32::BLUE)],
+                gradient: Gradient::Horizontal,
+            },
+        );
+        let tree = vector.tree().unwrap();
+        counters::reset();
+        vector.prune_unused_resources();
+        assert!(counters::resource_scans() > 0);
+        counters::reset();
+        let (svg, _) = vector.export(Some(&tree));
+        assert!(counters::resource_scans() > 0);
+        assert!(svg.contains("linearGradient"));
+    }
+
+    #[test]
+    fn copy_clones_only_the_selected_items() {
+        let vector = Vector::import(&grid_svg(40), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        counters::reset();
+        let copy = vector.copy(&[3]);
+        assert_eq!(copy.items.len(), 1);
+        assert_eq!(counters::vector_clones(), 0);
+        assert_eq!(counters::resource_scans(), 0);
+    }
+
+    #[test]
+    fn fill_uses_cached_geometry_without_cloning_the_path() {
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><rect x='10' y='10' width='60' height='60' fill='#ff0000'/></svg>";
+        let mut vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        counters::reset();
+        assert!(
+            vector
+                .fill_at(
+                    Point::new(40.0, 40.0),
+                    Paint::solid(Some(Color32::from_rgb(0, 0, 255))),
+                    2.0,
+                    Some(0),
+                )
+                .is_some()
+        );
+        assert_eq!(
+            counters::bezier_clones(),
+            0,
+            "fill_at should borrow the cached BezPath instead of cloning it"
+        );
+    }
+
+    #[test]
+    fn erase_broadphase_checks_only_overlapping_items_and_moves_the_rest() {
+        let mut vector = Vector::import(&grid_svg(200), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let tree = vector.tree().unwrap();
+        let bounds = compute_scene_bounds(&tree, vector.items.len()).visual;
+        let fill_ptr = vector.items[5].node.get_pub("fill").unwrap().as_ptr();
+        counters::reset();
+        let miss = geometry::brush(&[Point::new(-500.0, -500.0)], 4.0);
+        assert!(
+            vector
+                .erase_with_bounds(&miss, &[], Some(&bounds))
+                .is_none()
+        );
+        assert_eq!(counters::erase_checks(), 0);
+        assert_eq!(
+            vector.items[5].node.get_pub("fill").unwrap().as_ptr(),
+            fill_ptr,
+            "unaffected items must be moved, not deep-cloned"
+        );
+
+        counters::reset();
+        // The first grid rect is at (2, 2)..(20, 20) in SVG, doubled to (4, 4)..(40, 40) on the board.
+        let eraser = geometry::brush(&[Point::new(22.0, 22.0)], 4.0);
+        assert!(
+            vector
+                .erase_with_bounds(&eraser, &[], Some(&bounds))
+                .is_some()
+        );
+        assert_eq!(
+            counters::erase_checks(),
+            1,
+            "only the intersecting item should enter Element::erase"
+        );
+    }
+
+    #[test]
+    fn subset_scene_bounds_match_full_bounds_and_mark_text() {
+        let vector = Vector::import(&grid_svg(30), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let full_tree = vector.tree().unwrap();
+        let full = compute_scene_bounds(&full_tree, vector.items.len());
+        assert!(!full.has_text);
+        let subset = vector
+            .tree_for_indices(&[3, 17], &fonts::ProjectFonts::default(), false)
+            .unwrap();
+        let partial = compute_bounds_for_indices(&subset, &[3, 17]);
+        assert_eq!(partial[0], (full.visual[3], full.geometry[3]));
+        assert_eq!(partial[1], (full.visual[17], full.geometry[17]));
+
+        let text_svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><text x='20' y='40' font-size='20'>Hi</text></svg>";
+        let text_vector = Vector::import(text_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let text_tree = text_vector.tree().unwrap();
+        assert!(compute_scene_bounds(&text_tree, text_vector.items.len()).has_text);
+        let grouped_text = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><g><text x='20' y='40' font-size='20'>Hi</text></g></svg>";
+        let grouped = Vector::import(grouped_text, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let grouped_tree = grouped.tree().unwrap();
+        assert!(compute_scene_bounds(&grouped_tree, grouped.items.len()).has_text);
     }
 }
