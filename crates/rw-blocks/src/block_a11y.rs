@@ -1026,7 +1026,6 @@ impl Editor {
             self.a11y.keyboard_frame = false;
             return;
         }
-        self.ensure_a11y_ordinals();
         let keyboard = std::mem::take(&mut self.a11y.keyboard_frame);
 
         // Current position: the selected block, or the first script while nothing is selected.
@@ -1071,6 +1070,7 @@ impl Editor {
                 .request_repaint_after(std::time::Duration::from_millis(80));
         }
         if rebuild {
+            self.ensure_a11y_ordinals();
             self.rebuild_workspace_a11y_cache(key, anchor, view, viewport);
         }
         if let Some(cache) = &self.a11y.cache {
