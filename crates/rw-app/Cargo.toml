@@ -45,6 +45,7 @@ gif = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.17"
 roxmltree = "0.20"
+quick-xml = "0.41"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"] }
 rw-host-core = { path = "../rw-host-core" }
 rw-native-audio = { path = "../rw-native-audio" }

@@ -1478,16 +1478,21 @@ impl eframe::App for RustWarpApp {
                         // it only runs while the dropdown is open (`find-bar/userscript.js:80-115`)
                         // and is memoized in `rw-blocks`.
                         let find_items = if tools.find_is_open() {
-                            self.blocks.find_items(state)
+                            Some(self.blocks.find_items(state))
                         } else {
-                            std::rc::Rc::new(Vec::new())
+                            None
                         };
+                        let find_items_slice: &[rw_addons::blocks::FindItem] =
+                            match &find_items {
+                                Some(items) => items.as_slice(),
+                                None => &[],
+                            };
                         let choice = component_ui(ui, area, |ui| {
                             tools.show_find_themed(
                                 ui,
                                 settings,
                                 &theme,
-                                find_items.as_slice(),
+                                find_items_slice,
                                 allow_find,
                             )
                         });

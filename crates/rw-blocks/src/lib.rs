@@ -354,6 +354,9 @@ pub struct Editor {
     /// Bumped every time `layout` is rebuilt (so whenever the workspace or definitions change),
     /// letting `find_items` memoize its scan over every script and block.
     search_generation: u64,
+    /// Bumped every time `flyout` is rebuilt, letting the middle-click popup reuse its choices.
+    flyout_generation: u64,
+    insert_choices: Option<addon_hooks::InsertChoicesCache>,
     /// Memoized Find Bar items: `(key, items)`.
     find_cache: Option<(u64, std::rc::Rc<Vec<rw_addons::blocks::FindItem>>)>,
     extension_xml: String,
@@ -528,6 +531,8 @@ impl Editor {
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
             search_generation: 0,
+            flyout_generation: 0,
+            insert_choices: None,
             find_cache: None,
             extension_xml: String::new(),
             toolbox_target: None,
@@ -1158,6 +1163,7 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
+                self.flyout_generation = self.flyout_generation.wrapping_add(1);
                 self.category_row_heights =
                     toolbox::category_row_heights(ctx, &self.flyout.categories);
                 if !prev_categories.is_empty()
@@ -1190,6 +1196,7 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
+                self.flyout_generation = self.flyout_generation.wrapping_add(1);
                 self.category_row_heights =
                     toolbox::category_row_heights(ctx, &self.flyout.categories);
             }

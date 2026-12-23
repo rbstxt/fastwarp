@@ -76,6 +76,7 @@ export function installEditorRuntime(vm, host) {
     let pauseReady = false;
     let audioReady = false;
     let executingBlocks = [];
+    let executingBlocksVersion = 0;
     let ownedFullscreen = false;
     let fullscreenExit = 0;
     const logs = [];
@@ -89,6 +90,8 @@ export function installEditorRuntime(vm, host) {
     let breakpointCount = 0;
     // `threads.js:99-103`: the Threads list is only built while its tab is visible.
     let debuggerThreadsVisible = false;
+    // Set while the Rust Debugger window is open, so a closed Debugger costs no polling.
+    let debuggerWindowVisible = false;
     // Debugger Timing profilers (`addons/debugger/timing/InterpreterProfiler.js:1-137`,
     // `timing/SamplingProfiler.js:1-95`, `timing/createTimingTab.js:277-345`).
     const profiler = {
@@ -647,6 +650,7 @@ export function installEditorRuntime(vm, host) {
         clearTimers();
         resetPerf();
         executingBlocks = [];
+        executingBlocksVersion++;
         lastPollSig = null;
         host?.notify?.();
     });
@@ -879,6 +883,15 @@ export function installEditorRuntime(vm, host) {
             debuggerThreadsVisible = Boolean(args.visible);
             lastPollSig = null;
             return true;
+        case "setDebuggerVisible": {
+            const next = Boolean(args.visible);
+            if (debuggerWindowVisible !== next) {
+                debuggerWindowVisible = next;
+                lastPollSig = null;
+                host?.notify?.();
+            }
+            return true;
+        }
         case "switchCostume": {
             const target = vm.editingTarget;
             const costumes = target?.sprite?.costumes;
@@ -1145,14 +1158,13 @@ export function installEditorRuntime(vm, host) {
         const my = mouse.getScratchY() || 0;
         const stored = Boolean(gamepadComment?.());
         const gpCount = gamepad?.gamepads?.size || 0;
-        const execLen = executingBlocks.length;
-        const execSig = execLen > 0 ? executingBlocks.join(',') : '';
         const debuggerActive = Boolean(debuggerAddon && !debuggerAddon.self.disabled);
         const timerCount = Object.keys(timers).length;
         const compilerEnabled = Boolean(runtime.compilerOptions?.enabled);
         const recSig = `${mediaRecorderState.recording}:${mediaRecorderState.stopping}`;
-        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execSig}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${timerCount}|${perfFps.length}|${compilerEnabled}|${connected}|${cursor}|${stored}|${gpCount}|${recSig}`;
-        if (sig === lastPollSig && gpCount === 0 && logs.length === 0 && execLen === 0 && !debuggerActive) {
+        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${executingBlocksVersion}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${timerCount}|${perfFps.length}|${compilerEnabled}|${connected}|${cursor}|${stored}|${gpCount}|${recSig}`;
+        const debuggerVisible = debuggerActive && debuggerWindowVisible;
+        if (sig === lastPollSig && gpCount === 0 && !debuggerVisible) {
             return null;
         }
         lastPollSig = sig;
@@ -1180,7 +1192,7 @@ export function installEditorRuntime(vm, host) {
             storeGamepad = storeMappings;
         },
         setGamepadConnected(value) { connected = value; lastPollSig = null; host?.notify?.(); },
-        setCursor(value) { cursor = value; host?.notify?.(); },
+        setCursor(value) { cursor = value; lastPollSig = null; host?.notify?.(); },
         enableBlockCount(addon) {
             let updateTimer;
             const update = () => {
@@ -1252,9 +1264,13 @@ export function installEditorRuntime(vm, host) {
                         }
                     }
                     executingBlocks = [...active];
+                    executingBlocksVersion++;
                 }
             };
-            addon.self.addEventListener("disabled", () => { executingBlocks = []; });
+            addon.self.addEventListener("disabled", () => {
+                executingBlocks = [];
+                executingBlocksVersion++;
+            });
         },
         enableDebugger(addon) {
             debuggerAddon = addon;
@@ -1500,11 +1516,15 @@ export function installEditorRuntime(vm, host) {
                 }
                 // `createTimingTab.js:301-303`: after a VM step, refresh the table at most once
                 // every 100 ms so a running project never repaints faster than the addon does.
+                // Only wake the editor while the Debugger window is visible; opening it triggers
+                // `setDebuggerVisible`, which resets the poll signature and notifies the host.
                 const after = performance.now();
                 if (after - profiler.lastTableUpdate >= 100) {
                     profiler.lastTableUpdate = after;
-                    lastPollSig = null;
-                    host?.notify?.();
+                    if (!addon.self.disabled && debuggerWindowVisible) {
+                        lastPollSig = null;
+                        host?.notify?.();
+                    }
                 }
                 return result;
             };

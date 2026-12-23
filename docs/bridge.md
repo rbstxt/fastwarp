@@ -221,7 +221,7 @@ Each target contains `id`, `name`, `is_stage`, `x`, `y`, `size`, `direction`, `v
 
 ## Restore point storage
 
-RustWarp uses the TurboWarp `TW_RestorePoints` IndexedDB database, version 2. Numeric keys index metadata in `meta`, project JSON in `projects`, and stage PNG snapshots in `thumbnails`. The `assets` store deduplicates binary data by `md5ext`. IndexedDB is scoped to the current site origin. Export writes a standard SB3 archive.
+FastWarp uses the TurboWarp `TW_RestorePoints` IndexedDB database, version 2. Numeric keys index metadata in `meta`, project JSON in `projects`, and stage PNG snapshots in `thumbnails`. The `assets` store deduplicates binary data by `md5ext`. IndexedDB is scoped to the current site origin. Export writes a standard SB3 archive.
 
 ## Browser smoke test
 
