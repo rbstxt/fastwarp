@@ -433,6 +433,13 @@ fn nx(mut c: C, i: u64) {
         return
     }
     if n.op != Op.Get {
+        if is_leaf(n.op) && fits(c, i) && (n.m & 48) != 0 {
+            // Bounded variables may still hold a numeric string. The redo check is
+            // skipped for an operand whose bounds are known, so convert it here.
+            vs(mut c, i)
+            to_num(mut c)
+            return
+        }
         nf(mut c, i)
         return
     }
