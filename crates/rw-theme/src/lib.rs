@@ -20,6 +20,7 @@
 //! plus the upstream WOFF2 data and the decoded font tables.
 //! [`blocks::BlockTheme`] supplies the block palettes and high-contrast SVG overrides.
 
+pub mod a11y;
 pub mod blocks;
 mod css;
 pub mod fonts;
@@ -33,6 +34,42 @@ pub use css::{REM, filters, metrics, shadows, typography, z_index};
 pub use input::TextInput;
 pub use style::{css_ease, css_ease_out};
 pub use theme::{Accent, EditorDarkModeColors, LinearGradient, Mode, Theme};
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Whether the user asked the browser for reduced motion (`prefers-reduced-motion: reduce`).
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.load(Ordering::Relaxed)
+}
+
+/// Set the reduced-motion preference (called from the media-query listener, and by tests).
+pub fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.store(reduced, Ordering::Relaxed);
+}
+
+/// Duration for a UI animation: zero when the user prefers reduced motion.
+pub fn animation_seconds(seconds: f32) -> f32 {
+    if reduced_motion() {
+        0.0
+    } else {
+        seconds
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn reduced_motion_stops_ui_animations() {
+        set_reduced_motion(true);
+        assert_eq!(animation_seconds(0.25), 0.0);
+        set_reduced_motion(false);
+        assert_eq!(animation_seconds(0.25), 0.25);
+    }
+}
 
 /// Scale the player's rem-based CSS metrics from the browser's root font size.
 pub fn set_player_root_font_size(ctx: &egui::Context, size: f32) {

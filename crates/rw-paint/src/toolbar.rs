@@ -3669,7 +3669,7 @@ fn font_menu_row(
     let hover = ui.ctx().animate_bool_with_time_and_easing(
         response.id,
         hovered,
-        0.1,
+        rw_theme::animation_seconds(0.1),
         egui::emath::ease_in_ease_out,
     );
     if hover > 0.0 {

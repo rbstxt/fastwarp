@@ -22,7 +22,7 @@ pub struct RuntimeState {
     pub media_recorder: MediaRecorderState,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MediaRecorderState {
     pub recording: bool,

@@ -24,11 +24,12 @@ export function parseArgs(argv = process.argv.slice(2)) {
 }
 // CHROME, else on a Mac the newest headless shell Playwright has downloaded, else Playwright's own choice.
 const mac = process.platform === 'darwin';
-// SOFT=1 draws without the GPU, as CI does.
-export const software = !mac || !!process.env.SOFT;
-export const chromeExe = () => process.env.CHROME ?? (!software ? execSync('ls -d ~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-mac*/headless_shell | tail -1', { shell: '/bin/sh' }).toString().trim() : undefined);
+// SOFT=1 draws without the GPU, as CI does. Elsewhere than on a Mac, ANGLE=gl-egl (or vulkan) draws with the GPU.
+const angle = process.env.SOFT ? '' : process.env.ANGLE ?? (mac ? 'metal' : '');
+export const software = !angle;
+export const chromeExe = () => process.env.CHROME ?? (mac && !software ? execSync('ls -d ~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-mac*/headless_shell | tail -1', { shell: '/bin/sh' }).toString().trim() : undefined);
 export const launch = () => chromium.launch({ executablePath: chromeExe(), args: ['--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist',
-  ...(!software ? ['--use-angle=metal', '--enable-gpu'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])] });
+  ...(!software ? [`--use-angle=${angle}`, '--enable-gpu', ...(angle === 'vulkan' ? ['--enable-features=Vulkan', '--disable-vulkan-surface'] : [])] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])] });
 export function pagePath(engine) {
   if (engine === 'tw') return 'tools/ref/index.html';
   if (engine === 'bw') return 'web/index.html?headless';

@@ -207,6 +207,8 @@ struct FindCacheKey {
 #[derive(Default)]
 struct FindCache {
     key: Option<FindCacheKey>,
+    /// Raw query text matching `key.query`; compared without allocating to skip unchanged frames.
+    raw_query: String,
     /// Every row in `BlockItem` order, with its formatted label.
     rows: Vec<FindRow>,
     /// Indices into `rows` that pass the current query/focus filter, in display order.
@@ -286,6 +288,85 @@ struct InsertPopup {
     query: String,
     selected: usize,
     autofocus: bool,
+    /// `(query, choices fingerprint, choices len)` the cached ranking was built for.
+    ranked_key: Option<(String, u64, usize)>,
+    ranked: Vec<CachedChoice>,
+    #[cfg(test)]
+    rank_builds: u64,
+}
+
+struct CachedChoice {
+    index: usize,
+    score: usize,
+    args: Vec<(String, String)>,
+    preview: String,
+}
+
+/// A cheap fingerprint of the flyout choices, so an open popup reuses its ranked results while
+/// the query and choices are unchanged instead of re-matching every block each frame.
+fn choices_fingerprint(choices: &[BlockChoice]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    choices.len().hash(&mut hasher);
+    for choice in choices {
+        choice.preview_height.to_bits().hash(&mut hasher);
+        choice.label.hash(&mut hasher);
+        choice.opcode.hash(&mut hasher);
+        choice.category.hash(&mut hasher);
+        choice.aliases.hash(&mut hasher);
+        for part in &choice.parts {
+            match part {
+                ChoicePart::Literal(text) => {
+                    0u8.hash(&mut hasher);
+                    text.hash(&mut hasher);
+                }
+                ChoicePart::Input {
+                    name,
+                    default,
+                    options,
+                } => {
+                    1u8.hash(&mut hasher);
+                    name.hash(&mut hasher);
+                    default.hash(&mut hasher);
+                    options.hash(&mut hasher);
+                }
+            }
+        }
+    }
+    hasher.finish()
+}
+
+impl InsertPopup {
+    fn ensure_ranked(&mut self, choices: &[BlockChoice], preview_limit: usize) {
+        let fingerprint = choices_fingerprint(choices);
+        if self.ranked_key.as_ref().is_some_and(|(query, cached, len)| {
+            *query == self.query && *cached == fingerprint && *len == choices.len()
+        }) {
+            return;
+        }
+        let mut ranked: Vec<CachedChoice> = choices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, choice)| {
+                match_block_choice(&self.query, choice).map(|matched| CachedChoice {
+                    index,
+                    score: matched.score,
+                    args: matched.args,
+                    preview: matched.preview,
+                })
+            })
+            .collect();
+        ranked.sort_by_key(|item| item.score);
+        if !self.query.trim().is_empty() {
+            ranked.truncate(preview_limit);
+        }
+        self.ranked = ranked;
+        self.ranked_key = Some((self.query.clone(), fingerprint, choices.len()));
+        #[cfg(test)]
+        {
+            self.rank_builds += 1;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1205,7 +1286,10 @@ impl BlockAddons {
         // (`userscript.js:80-84,87-115`). Dropdown open/idle frames therefore hit [`FindCache`].
         // A reveal request (`userscript.js:174-206`) narrows the list the same way, so the focus id
         // is part of the cache key and the "select the first match" side effect runs only once.
-        if self.ensure_find_cache(items) && self.focus_request.is_some() {
+        if self.show_find_results
+            && self.ensure_find_cache(items)
+            && self.focus_request.is_some()
+        {
             // `find-bar/userscript.js:174-206` selects the first row the request matches.
             self.selected_find = Some(0);
             if let Some(&first) = self.find_cache.visible.first() {
@@ -1287,9 +1371,6 @@ impl BlockAddons {
         let placeholder_color = find_placeholder_color(ui.ctx(), theme);
         let row_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:76,96
         let carousel_style = TextStyle::gui(INPUT_FONT_SIZE).weight(Weight::Regular); // scratch-gui addons/find-bar/userstyle.css:136
-        // scratch-gui addons/find-bar/userstyle.css:113-115
-        let bullet = text::layout(ui.ctx(), "● ", row_style, Overflow::Visible);
-        let bullet_advance = bullet.size.x;
 
         let paint_find_input = |ui: &mut Ui,
                                 input_rect: Rect,
@@ -1483,6 +1564,10 @@ impl BlockAddons {
                     );
                     list_ui.set_clip_rect(list_rect.intersect(list_ui.clip_rect()));
                     list_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    // scratch-gui addons/find-bar/userstyle.css:113-115 (only needed while the
+                    // dropdown rows are on screen).
+                    let bullet = text::layout(ui.ctx(), "● ", row_style, Overflow::Visible);
+                    let bullet_advance = bullet.size.x;
 
                     egui::ScrollArea::vertical()
                         .id_salt((id, "scroll", choices_len))
@@ -1878,16 +1963,24 @@ impl BlockAddons {
             self.find_cache.source_ptr = pointer;
             find_source_key(items)
         };
-        let key = FindCacheKey {
-            source,
-            query: self.find_query.to_lowercase(),
-            translations: rw_i18n::revision(),
-            focus: self.focus_request.clone(),
-        };
-        if self.find_cache.key.as_ref() == Some(&key) {
+        let translations = rw_i18n::revision();
+        if self.find_cache.key.as_ref().is_some_and(|key| {
+            key.source == source
+                && key.translations == translations
+                && self.find_cache.raw_query == self.find_query
+                && key.focus == self.focus_request
+        }) {
             return false;
         }
+        let query = self.find_query.to_lowercase();
+        let key = FindCacheKey {
+            source,
+            query,
+            translations,
+            focus: self.focus_request.clone(),
+        };
         let previous = self.find_cache.key.replace(key.clone());
+        self.find_cache.raw_query = self.find_query.clone();
         let changed_rows = previous
             .as_ref()
             .is_none_or(|prev| prev.source != key.source || prev.translations != key.translations);
@@ -2019,6 +2112,10 @@ impl BlockAddons {
                 query: String::new(),
                 selected: 0,
                 autofocus: true,
+                ranked_key: None,
+                ranked: Vec::new(),
+                #[cfg(test)]
+                rank_builds: 0,
             });
         }
     }
@@ -2124,56 +2221,56 @@ impl BlockAddons {
                             popup.selected = 0;
                         }
                     }
-                    let mut ranked: Vec<RankedChoice<'_>> = choices
-                        .iter()
-                        .filter_map(|choice| {
-                            match_block_choice(&popup.query, choice).map(|m| RankedChoice {
-                                choice,
-                                score: m.score,
-                                args: m.args,
-                                preview: m.preview,
-                            })
-                        })
-                        .collect();
-                    ranked.sort_by_key(|r| r.score);
-                    // userscript.js:156-174 lists every block for an empty query.
-                    if !popup.query.trim().is_empty() {
-                        ranked.truncate(PREVIEW_LIMIT);
-                    }
-                    if !ranked.is_empty() {
-                        popup.selected = popup.selected.min(ranked.len() - 1);
+                    popup.ensure_ranked(choices, PREVIEW_LIMIT);
+                    let ranked_len = popup.ranked.len();
+                    if ranked_len > 0 {
+                        popup.selected = popup.selected.min(ranked_len - 1);
                     } else {
                         popup.selected = 0;
                     }
-                    if search.has_focus() && !ranked.is_empty() {
+                    if search.has_focus() && ranked_len > 0 {
+                        let mut up = false;
+                        let mut down = false;
+                        let mut enter = false;
+                        let mut tab = false;
                         ctx.input_mut(|input| {
-                            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                                popup.selected = (popup.selected + 1) % ranked.len();
-                            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                                popup.selected = (popup.selected + ranked.len() - 1) % ranked.len();
-                            }
-                            if input.consume_key(Modifiers::NONE, Key::Enter) {
-                                let item = &ranked[popup.selected];
-                                chosen = Some((item.choice, item.args.clone()));
-                                entered_now = true;
-                            } else if input.consume_key(Modifiers::NONE, Key::Tab) {
-                                popup.query.clone_from(&ranked[popup.selected].preview);
-                            }
+                            down = input.consume_key(Modifiers::NONE, Key::ArrowDown);
+                            up = !down && input.consume_key(Modifiers::NONE, Key::ArrowUp);
+                            enter = input.consume_key(Modifiers::NONE, Key::Enter);
+                            tab = !enter && input.consume_key(Modifiers::NONE, Key::Tab);
                         });
+                        if down {
+                            popup.selected = (popup.selected + 1) % ranked_len;
+                        } else if up {
+                            popup.selected = (popup.selected + ranked_len - 1) % ranked_len;
+                        }
+                        if enter {
+                            let item = &popup.ranked[popup.selected];
+                            chosen = Some((&choices[item.index], item.args.clone()));
+                            entered_now = true;
+                        } else if tab {
+                            let preview = popup.ranked[popup.selected].preview.clone();
+                            popup.query.clone_from(&preview);
+                        }
                     }
-                    let preview_height: f32 = ranked.iter().map(|item| item.choice.preview_height).sum();
+                    let preview_height: f32 = popup
+                        .ranked
+                        .iter()
+                        .map(|item| choices[item.index].preview_height)
+                        .sum();
                     let target_h = (preview_height * preview_scale).min(max_height);
                     egui::ScrollArea::vertical()
-                        .id_salt((id, self.insert_gen, ranked.len()))
+                        .id_salt((id, self.insert_gen, ranked_len))
                         .min_scrolled_height(target_h)
                         .max_height(max_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_min_width(width);
                             ui.spacing_mut().item_spacing.y = 0.0; // userscript.js:315 advances by getBlockHeight.
-                            for (i, item) in ranked.iter().enumerate() {
+                            for (i, item) in popup.ranked.iter().enumerate() {
+                                let choice = &choices[item.index];
                                 let (row, response) = ui.allocate_exact_size(
-                                    vec2(width, item.choice.preview_height * preview_scale),
+                                    vec2(width, choice.preview_height * preview_scale),
                                     egui::Sense::click(),
                                 );
                                 if i == popup.selected {
@@ -2184,13 +2281,13 @@ impl BlockAddons {
                                         ui.painter(),
                                         row,
                                         response.id,
-                                        item.choice,
+                                        choice,
                                         &item.args,
                                         preview_scale,
                                     );
                                 }
                                 if response.clicked() {
-                                    chosen = Some((item.choice, item.args.clone()));
+                                    chosen = Some((choice, item.args.clone()));
                                 }
                             }
                         });
@@ -2664,13 +2761,6 @@ fn tokenize_query(query: &str) -> Vec<String> {
 }
 
 struct ChoiceMatch {
-    score: usize,
-    args: Vec<(String, String)>,
-    preview: String,
-}
-
-struct RankedChoice<'a> {
-    choice: &'a BlockChoice,
     score: usize,
     args: Vec<(String, String)>,
     preview: String,
@@ -4001,6 +4091,111 @@ mod tests {
             reopened_rect.height(),
             initial_rect.height()
         );
+    }
+
+    /// The middle-click popup must not re-match and re-sort every block on every open frame.
+    #[test]
+    fn middle_click_popup_reuses_ranked_results_until_query_changes() {
+        let ctx = egui::Context::default();
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("middle-click-popup", Some(true)).unwrap();
+        let mut addons = BlockAddons::default();
+        let mut choices: Vec<BlockChoice> = (0..30)
+            .map(|i| BlockChoice {
+                preview_height: 62.0,
+                opcode: format!("motion_step_{i}"),
+                label: format!("move {i} steps"),
+                category: "motion".into(),
+                parts: Vec::new(),
+                aliases: Vec::new(),
+            })
+            .collect();
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let run = |addons: &mut BlockAddons, choices: &[BlockChoice]| {
+            rw_theme::begin_frame_popups(&ctx, false);
+            let raw = egui::RawInput {
+                screen_rect: Some(canvas),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |_ui| {
+                let _ = addons.show_insert(&ctx, &settings, canvas, choices, |_, _, _, _, _, _| {});
+            })
+            .drop_without_applying_deltas();
+        };
+        addons.open_insert(&settings, pos2(200.0, 200.0));
+        run(&mut addons, &choices);
+        assert_eq!(addons.insert.as_ref().unwrap().rank_builds, 1);
+        for _ in 0..4 {
+            run(&mut addons, &choices);
+        }
+        assert_eq!(
+            addons.insert.as_ref().unwrap().rank_builds,
+            1,
+            "an open, untouched popup must reuse its ranked results"
+        );
+        addons.insert.as_mut().unwrap().query = "move 11".into();
+        run(&mut addons, &choices);
+        assert_eq!(addons.insert.as_ref().unwrap().rank_builds, 2);
+        run(&mut addons, &choices);
+        assert_eq!(addons.insert.as_ref().unwrap().rank_builds, 2);
+        choices[0].label.push_str("!");
+        run(&mut addons, &choices);
+        assert_eq!(
+            addons.insert.as_ref().unwrap().rank_builds,
+            3,
+            "a changed block choice must invalidate the ranking"
+        );
+    }
+
+    /// A closed Find Bar paints only its input; it must not build or filter the item index.
+    #[test]
+    fn closed_find_bar_does_not_build_the_index() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("find-bar", Some(true)).unwrap();
+        let mut addons = BlockAddons::default();
+        let items = vec![
+            FindItem {
+                label: "move 10 steps".into(),
+                detail: String::new(),
+                kind: FindKind::Block,
+                location: Location::Block {
+                    target: "sprite".into(),
+                    block: "b1".into(),
+                },
+                instances: vec![Location::Block {
+                    target: "sprite".into(),
+                    block: "b1".into(),
+                }],
+            },
+            FindItem {
+                label: "say hello".into(),
+                detail: String::new(),
+                kind: FindKind::Block,
+                location: Location::Block {
+                    target: "sprite".into(),
+                    block: "b2".into(),
+                },
+                instances: vec![Location::Block {
+                    target: "sprite".into(),
+                    block: "b2".into(),
+                }],
+            },
+        ];
+        rw_theme::begin_frame_popups(&ctx, false);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            let _ = addons.show_find_themed(ui, &settings, &theme, &items, true);
+        })
+        .drop_without_applying_deltas();
+        assert!(addons.find_cache.key.is_none());
+        assert!(addons.find_cache.rows.is_empty());
+        assert!(addons.find_cache.visible.is_empty());
     }
 
     #[test]

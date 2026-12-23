@@ -28,6 +28,18 @@
     <!-- scratch-gui src/playground/index.ejs:8; turbowarp.org serves
          "TurboWarp - Run Scratch projects faster" here (webpack.config.cjs PAGE_TITLES). -->
     <title><%= title %></title>
+    <!-- What a shared link shows. Crawlers need absolute URLs. There is no og:url: every project
+         page is this same document. The picture is assets/card.svg at 2400x1260. -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="FastWarp">
+    <meta property="og:title" content="<%= title %>">
+    <meta property="og:description" content="FastWarp is a Scratch mod with a compiler to run projects faster, dark mode for your eyes, a bunch of addons to improve the editor, and more.">
+    <meta property="og:image" content="https://fastwarp.1zworks.com/images/card.png">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="2400">
+    <meta property="og:image:height" content="1260">
+    <meta property="og:image:alt" content="FastWarp">
+    <meta name="twitter:card" content="summary_large_image">
     <!-- scratch-gui src/playground/index.ejs:9-12, origin-rooted because scratch-gui copies
          `static/` verbatim into the site root. A relative href would resolve against the
          document directory and 404 on `/10128407/editor`. -->
@@ -140,6 +152,9 @@
         @keyframes splash-spinner {
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .splash-spinner::after { animation: none; }
         }
         <% } %>
     </style>

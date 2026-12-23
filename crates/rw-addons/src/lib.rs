@@ -55,6 +55,11 @@ pub struct Addons {
     last_editor_tab: Option<usize>,
     /// Last value of `tw-disable-cloud-variables` seen by `take_cloud_off_pending`.
     cloud_off_applied: bool,
+    /// Values last published into egui temp data, so unchanged frames skip the writes/clones.
+    published_active_ptr: usize,
+    published_stage_hidden: Option<bool>,
+    published_block_count: Option<Option<u32>>,
+    published_media_recorder: Option<runtime::MediaRecorderState>,
 }
 
 impl Default for Addons {
@@ -70,6 +75,10 @@ impl Default for Addons {
             page: settings_ui::SettingsPage::default(),
             last_editor_tab: None,
             cloud_off_applied: false,
+            published_active_ptr: 0,
+            published_stage_hidden: None,
+            published_block_count: None,
+            published_media_recorder: None,
             dirty: BTreeSet::new(),
             blocks: blocks::BlockAddons::default(),
             paint: paint::PaintAddons::default(),
@@ -361,41 +370,50 @@ impl Addons {
         }) {
             self.invoke("stopMediaRecorder", &serde_json::json!({}));
         }
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::unique("rw-active-addons"),
-                Arc::clone(&self.active),
-            )
-        });
+        let active_ptr = Arc::as_ptr(&self.active) as usize;
+        if self.published_active_ptr != active_ptr {
+            self.published_active_ptr = active_ptr;
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("rw-active-addons"),
+                    Arc::clone(&self.active),
+                )
+            });
+        }
         // Published before the editor chrome is laid out in the same frame, so painters that only
         // get a `Context` can apply `hide-stage/style.css:6-10`.
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::unique("rw-addons-stage-hidden"),
-                self.stage_hidden(),
-            )
-        });
+        let stage_hidden = self.stage_hidden();
+        if self.published_stage_hidden != Some(stage_hidden) {
+            self.published_stage_hidden = Some(stage_hidden);
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("rw-addons-stage-hidden"),
+                    stage_hidden,
+                )
+            });
+        }
         if self.is_settings_page() {
             return;
         }
+        self.variables
+            .set_visible(state.tab == rw_core::EditorTab::Variables);
         if let Some(runtime) = self.platform.runtime_state() {
             self.blocks.reset_for_project(runtime.generation);
             self.runtime = runtime;
         }
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::unique("rw-addon-media-recorder"),
-                self.runtime.media_recorder.clone(),
-            )
-        });
-        // Only schedule periodic polling when live runtime metrics actually change:
-        // running VM (clones/debugger/stepping/mouse-pos), connected gamepad, or active stage mouse movement.
-        // Event-driven controls (`pause`, `mute-project`, `vol-slider`, `fullscreen`) wake via host.notify().
-        let active_running_poll = state.running
-            && ["clones", "debugger", "editor-stepping", "gamepad"]
-                .iter()
-                .any(|id| self.active.enabled(id));
-        let gamepad_poll = self.active.enabled("gamepad") && self.runtime.gamepad.connected;
+        if self.published_media_recorder.as_ref() != Some(&self.runtime.media_recorder) {
+            self.published_media_recorder = Some(self.runtime.media_recorder.clone());
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("rw-addon-media-recorder"),
+                    self.runtime.media_recorder.clone(),
+                )
+            });
+        }
+        // Only schedule periodic polling for live values the host does not notify on:
+        // running clones and executing-block updates. The debugger view notifies from the host
+        // while its window is open. The gamepad window shows buttons as they are pressed.
+        let active_running_poll = self.running_poll_enabled(state);
         let mouse_pos_poll = self.active.enabled("mouse-pos")
             && state.stage_rect.is_some_and(|[x, y, w, h]| {
                 let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
@@ -404,6 +422,7 @@ impl Addons {
                         && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))
                 })
             });
+        let gamepad_poll = self.stage.gamepad && self.runtime.gamepad.connected;
         if active_running_poll || gamepad_poll || mouse_pos_poll {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -411,9 +430,12 @@ impl Addons {
         // scratch-gui addons/block-count/blockcount.js:20-22,30 (needs `vm.editingTarget` and
         // `reduxCondition: !isPlayerOnly`).
         let block_count = self.block_count_for_editor(state, state.player_only, state.embedded);
-        ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::unique("rw-addon-block-count"), block_count)
-        });
+        if self.published_block_count != Some(block_count) {
+            self.published_block_count = Some(block_count);
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique("rw-addon-block-count"), block_count)
+            });
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let wants_input = ctx.text_edit_focused();
         #[cfg(not(target_arch = "wasm32"))]
@@ -426,13 +448,26 @@ impl Addons {
     }
 
     pub fn on_event(&mut self, event: &rw_core::Event) {
-        if matches!(event, rw_core::Event::ProjectLoaded) {
-            self.blocks = blocks::BlockAddons::default();
+        match event {
+            rw_core::Event::ProjectLoaded => {
+                self.blocks = blocks::BlockAddons::default();
+                self.variables.reset_for_project();
+            }
+            rw_core::Event::RunningChanged { .. } => {
+                self.variables.request_refresh();
+            }
+            _ => {}
         }
     }
 
     pub(crate) fn invoke(&self, method: &str, args: &Value) -> Option<Value> {
         self.platform.invoke(method, args)
+    }
+
+    /// Whether a running project needs the host polled on a timer for a live addon display.
+    fn running_poll_enabled(&self, state: &AppState) -> bool {
+        state.running
+            && (self.active.enabled("clones") || self.active.enabled("editor-stepping"))
     }
 
     pub fn move_sprite_to_front(ctx: &egui::Context, target: &str) {
@@ -577,6 +612,42 @@ mod tests {
         Arc::make_mut(&mut addons.active).force_enabled("tw-disable-cloud-variables");
         addons.before_frame(&ctx, &mut state, &mut rt);
         assert!(!state.cloud_variables_enabled);
+    }
+
+    #[test]
+    fn periodic_running_poll_only_covers_clones_and_stepping() {
+        let mut addons = Addons::default();
+        for id in ["clones", "editor-stepping", "debugger", "gamepad"] {
+            addons
+                .settings_mut()
+                .set_enabled(id, Some(false))
+                .unwrap();
+        }
+        addons.active = Arc::new(addons.desired.active_copy());
+        let running = AppState {
+            running: true,
+            ..AppState::default()
+        };
+        assert!(!addons.running_poll_enabled(&running));
+        for id in ["debugger", "gamepad"] {
+            addons.settings_mut().set_enabled(id, Some(true)).unwrap();
+        }
+        addons.active = Arc::new(addons.desired.active_copy());
+        assert!(
+            !addons.running_poll_enabled(&running),
+            "debugger and gamepad updates notify the host; they need no timer repaint"
+        );
+        addons.settings_mut().set_enabled("clones", Some(true)).unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
+        assert!(addons.running_poll_enabled(&running));
+        addons.settings_mut().set_enabled("clones", Some(false)).unwrap();
+        addons
+            .settings_mut()
+            .set_enabled("editor-stepping", Some(true))
+            .unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
+        assert!(addons.running_poll_enabled(&running));
+        assert!(!addons.running_poll_enabled(&AppState::default()));
     }
 
     #[test]

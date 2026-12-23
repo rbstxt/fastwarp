@@ -354,6 +354,9 @@ pub struct Editor {
     /// Bumped every time `layout` is rebuilt (so whenever the workspace or definitions change),
     /// letting `find_items` memoize its scan over every script and block.
     search_generation: u64,
+    /// Bumped every time `flyout` is rebuilt, letting the middle-click popup reuse its choices.
+    flyout_generation: u64,
+    insert_choices: Option<addon_hooks::InsertChoicesCache>,
     /// Memoized Find Bar items: `(key, items)`.
     find_cache: Option<(u64, std::rc::Rc<Vec<rw_addons::blocks::FindItem>>)>,
     extension_xml: String,
@@ -528,6 +531,8 @@ impl Editor {
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
             search_generation: 0,
+            flyout_generation: 0,
+            insert_choices: None,
             find_cache: None,
             extension_xml: String::new(),
             toolbox_target: None,
@@ -1158,6 +1163,7 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
+                self.flyout_generation = self.flyout_generation.wrapping_add(1);
                 self.category_row_heights =
                     toolbox::category_row_heights(ctx, &self.flyout.categories);
                 if !prev_categories.is_empty()
@@ -1190,6 +1196,7 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
+                self.flyout_generation = self.flyout_generation.wrapping_add(1);
                 self.category_row_heights =
                     toolbox::category_row_heights(ctx, &self.flyout.categories);
             }
@@ -1596,6 +1603,50 @@ impl Editor {
         #[cfg(target_arch = "wasm32")]
         let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
+        if rw_theme::a11y::enabled() {
+            let (rows, extension) = self.category_rects(categories);
+            let rail = Rect::from_min_max(categories.min, pos2(categories.max.x, extension.top()));
+            let effective_scroll = self.flyout_scroll_target.unwrap_or(self.flyout_scroll);
+            let workspace_y = js_round(effective_scroll / START_SCALE);
+            let selected = self
+                .flyout
+                .categories
+                .iter()
+                .rposition(|category| category.y <= workspace_y)
+                .unwrap_or(0);
+            let show_selected = !self.hide_flyout_active || self.flyout_category_selected;
+            for (index, (category, row)) in self
+                .flyout
+                .categories
+                .iter()
+                .zip(rows.iter())
+                .enumerate()
+            {
+                let visible = row.intersect(rail).intersect(ui.clip_rect());
+                if !visible.is_positive() {
+                    continue;
+                }
+                rw_theme::a11y::selectable(
+                    ui.ctx(),
+                    &format!("toolbox.category.{}", category.id),
+                    &category.name,
+                    visible,
+                    show_selected && index == selected,
+                );
+            }
+            if self.options.show_zoom_controls {
+                let names = ["Zoom in", "Zoom out", "Reset zoom"];
+                let ids = ["toolbox.zoomIn", "toolbox.zoomOut", "toolbox.zoomReset"];
+                for ((rect, name), id) in self
+                    .zoom_button_rects()
+                    .into_iter()
+                    .zip(names)
+                    .zip(ids)
+                {
+                    rw_theme::a11y::button(ui.ctx(), id, name, rect);
+                }
+            }
+        }
         self.draw_dispose_effects(ui, outer, workspace, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, outer, workspace, flyout, state, rt, theme, palette);
@@ -1649,6 +1700,10 @@ impl Editor {
     /// the fixed original size rather than from the live zoom.
     fn draw_dispose_effects(&mut self, ui: &egui::Ui, outer: Rect, workspace: Rect, palette: Palette) {
         if self.disposing.is_empty() {
+            return;
+        }
+        if rw_theme::reduced_motion() {
+            self.disposing.clear();
             return;
         }
         let now = ui.input(|input| input.time);

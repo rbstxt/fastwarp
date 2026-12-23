@@ -121,6 +121,8 @@ pub(crate) struct StageAddons {
     debugger_geometry: crate::debugger::Geometry,
     /// Last Threads-tab visibility sent to the runtime.
     debugger_threads_visible: Option<bool>,
+    /// Last debugger-window visibility sent to the runtime.
+    debugger_visible: Option<bool>,
     pub(crate) gamepad: bool,
     pub(crate) hide: bool,
     breakpoint_count: usize,
@@ -395,7 +397,9 @@ impl Addons {
             icon!("pause")
         };
         // scratch-gui addons/pause/style.css:2-5 (width/height: 2rem = 32px, padding: 0.375rem = 6px => 20px icon)
-        if stage_icon(ui, theme, 32.0, 20.0, image, label).clicked() {
+        let response = stage_icon(ui, theme, 32.0, 20.0, image, label);
+        rw_theme::a11y::toggle(ui.ctx(), "stage.pause", label, response.rect, self.runtime.paused);
+        if response.clicked() {
             self.invoke("togglePause", &json!({}));
         }
     }
@@ -637,7 +641,7 @@ impl Addons {
         let progress = rw_theme::css_ease(ui.ctx().animate_value_with_time(
             id.with("expand"),
             if open { 1.0 } else { 0.0 },
-            0.25,
+            rw_theme::animation_seconds(0.25),
         ));
         let animated_track = if rtl {
             Rect::from_min_size(
@@ -797,20 +801,25 @@ impl Addons {
     ) -> Option<Location> {
         let mut location = None;
         // Publish the heatmap percentage scale for the workspace before the table renders
-        // (`HeatmapManager.js:60-73`); an empty table clears it.
-        let block_times: Vec<f64> = self
-            .runtime
-            .debugger_state
-            .timers
-            .iter()
-            .map(|timer| timer.total_time)
-            .collect();
-        let total: f64 = block_times.iter().sum();
-        self.stage.timing.heatmap_range = Some(self.heatmap_scale(
-            &block_times,
-            total,
-            self.stage.timing.is_profiling,
-        ));
+        // (`HeatmapManager.js:60-73`); an empty table or a disabled/closed heatmap skips the
+        // timers entirely so a closed Debugger costs nothing per frame.
+        if self.debugger_heatmap_enabled() {
+            let block_times: Vec<f64> = self
+                .runtime
+                .debugger_state
+                .timers
+                .iter()
+                .map(|timer| timer.total_time)
+                .collect();
+            let total: f64 = block_times.iter().sum();
+            self.stage.timing.heatmap_range = Some(self.heatmap_scale(
+                &block_times,
+                total,
+                self.stage.timing.is_profiling,
+            ));
+        } else {
+            self.stage.timing.heatmap_range = None;
+        }
         if state.fullscreen || state.player_only {
             self.stage.debugger = false;
         }
@@ -821,10 +830,16 @@ impl Addons {
             self.stage.debugger = true;
         }
         self.stage.breakpoint_count = breakpoints;
-        if self.active.enabled("debugger")
+        let debugger_open = self.active.enabled("debugger")
             && self.desired.enabled("debugger")
-            && self.stage.debugger
-        {
+            && self.stage.debugger;
+        // The heatmap colours the workspace with the same timers after the window is closed.
+        let timers_shown = debugger_open || self.debugger_heatmap_enabled();
+        if self.stage.debugger_visible != Some(timers_shown) {
+            self.stage.debugger_visible = Some(timers_shown);
+            self.invoke("setDebuggerVisible", &json!({ "visible": timers_shown }));
+        }
+        if debugger_open {
             // Port of `addons/debugger/userscript.js:119-212` — the card window, its header
             // (tab pills + close button), compiler warning, tab body and footer.
             let show_ratio = self.active.bool_setting("debugger", "show_ratio_time");
@@ -1277,14 +1292,19 @@ impl Addons {
         if total <= 0.0 || block_times.is_empty() {
             return (0.0, 1.0);
         }
-        let percents: Vec<f64> = block_times.iter().map(|t| t / total).collect();
-        let min = if profile {
-            0.0
-        } else {
-            percents.iter().copied().fold(f64::INFINITY, f64::min)
-        };
-        let max = percents.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-            * f64::from(self.stage.timing.heatmap_max);
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for &time in block_times {
+            let percent = time / total;
+            if !profile && percent < min {
+                min = percent;
+            }
+            if percent > max {
+                max = percent;
+            }
+        }
+        let min = if profile { 0.0 } else { min };
+        let max = max * f64::from(self.stage.timing.heatmap_max);
         (min, max)
     }
 
@@ -1835,6 +1855,44 @@ mod tests {
         assert!((max - 0.3).abs() < 1e-9);
         let (min, _) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, true);
         assert_eq!(min, 0.0);
+    }
+
+    /// A closed/disabled Debugger must not walk the timer payload to publish a heatmap scale.
+    #[test]
+    fn closed_debugger_skips_heatmap_scale_work() {
+        let ctx = egui::Context::default();
+        let theme = rw_theme::Theme::default();
+        theme.install(&ctx);
+        let mut addons = Addons::default();
+        addons.runtime.debugger_state.timers = vec![
+            crate::runtime::DebuggerTimer {
+                label: "a".into(),
+                total_time: 10.0,
+                ..Default::default()
+            },
+            crate::runtime::DebuggerTimer {
+                label: "b".into(),
+                total_time: 30.0,
+                ..Default::default()
+            },
+        ];
+        addons.stage.timing.heatmap_range = Some((0.0, 1.0));
+        let mut state = AppState::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            let _ = addons.show_stage_dialogs(ui.ctx(), &mut state, &theme);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            addons.stage.timing.heatmap_range, None,
+            "a disabled debugger must not compute the heatmap scale"
+        );
     }
 
     /// `addons/better-img-uploads/_manifest_entry.js` `fitting`: only `full`/`fill`/`fit` are

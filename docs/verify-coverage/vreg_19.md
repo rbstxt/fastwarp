@@ -1,7 +1,7 @@
 # `vreg_19_sprite_info_fields`
 
 `tools/verify/extras/vreg/19_sprite_info_fields.mjs` — the sprite info pane driven through every one
-of its controls, in RustWarp and in Reference TurboWarp, in one run.
+of its controls, in FastWarp and in Reference TurboWarp, in one run.
 
 Coverage gap (m): the pane's number fields had no end-to-end check. `b10_buffered_input_and_small_stage_info`
 committed two values once and `b12_extra_4` only tested cursor/IME semantics in the sprite *name*;
@@ -26,13 +26,13 @@ buttons with the reference.
 * Reference TurboWarp is DOM: the panel, the four `input[type=number]`s and the two `<button>`s are
   read with `getBoundingClientRect()`; the fields are classified into x/y (top row) and
   size/direction (bottom row) by row then x, never by index.
-* RustWarp is an egui canvas: the reference's panel rect is the search window and the four pills are
+* FastWarp is an egui canvas: the reference's panel rect is the search window and the four pills are
   recovered from their two border columns (width 48±3 for x/y, 64±3 for size/direction, ≥3-row
   vertical runs). Each pill side is anti-aliased across ~3 columns that each cover a different arc
   segment of the rounded end, and the y and direction fields share columns at different rows, so
   *every* run is kept and paired by vertical centre; the closest box wins. 34/68-wide eye-button
   borders and the 128-wide name field cannot match.
-* Each detected RustWarp rect must land within 3px of the reference's *before* a click is sent, and
+* Each detected FastWarp rect must land within 3px of the reference's *before* a click is sent, and
   the stage canvas rects must agree within 2px; the eye buttons and the dial are clicked at the
   reference's rects. No screen coordinate is hard-coded.
 
@@ -41,7 +41,7 @@ buttons with the reference.
 1. **Fields commit to the VM** — `x` = `100` and `y` = `-50` typed + Enter, `size` = `150` typed +
    Tab, `direction` = `45` typed + Enter. After every step both builds' editing target must equal the
    whole cumulative state `(x, y, size, direction, visible)` and the reference's `<input>` must read
-   the committed value; RustWarp's committed text is compared through the field's ink box (glyph
+   the committed value; FastWarp's committed text is compared through the field's ink box (glyph
    width within 3px and centre within 3px of the reference's, i.e. the same string).
 2. **The stage repaints at the new position/size** — every step changes ≥300 stage pixels, the sprite
    ink box moves one stage unit per VM unit (`x` +100px, `y` +50px down, ±2px), `size 150` scales the
@@ -58,7 +58,7 @@ buttons with the reference.
    and repaints ≥300px; the first button shows it again at the same ink box (±2px).
 5. **Non-numeric `x`** — select-all is *not* used: Chrome clears the selection on the first rejected
    key and the reference then commits `Number('') === 0` (`buffered-input-hoc.jsx:34-38`), an upstream
-   quirk that RustWarp's numeric parse deliberately does not copy. Instead the caret is put at the end
+   quirk that FastWarp's numeric parse deliberately does not copy. Instead the caret is put at the end
    (`End`) and `abc` is typed: a `type=number` input drops the letters, so both builds must keep the
    committed `100` in the VM and show it again in the field.
 6. **Stage drag** — the sprite is grabbed at an opaque pixel near its ink centre and dragged
@@ -66,7 +66,7 @@ buttons with the reference.
    both builds must end at the same `(x, y)` (±2), the stage must repaint, and the x/y fields must
    show the new VM values (same ink as the reference's rounded fields).
 
-## Measured result — **red: two real RustWarp bugs**
+## Measured result — **red: two real FastWarp bugs**
 
 Dispatch [46544613708](https://github.com/rbstxt/rustwarp/actions/runs/46544613708) on head `4801894`
 (`only=extras -f extras=vreg`): **17/18 pass** (`vreg_18` merged into integration in the meantime),
@@ -80,7 +80,7 @@ rustwarp: dragging the dial (1187,344) -> (1187,424) also moved the sprite (y -5
           the dial popover does not block stage pointer input
 the dial drag ended at different directions: rustwarp 128.65981110552212 vs reference 135
 drag y / shown again / after drag: the sprite ink box (and the x/y fields) differ afterwards,
-          because the sprite was dragged one step earlier in RustWarp
+          because the sprite was dragged one step earlier in FastWarp
 ```
 
 (The first dispatch, [46536397492](https://github.com/rbstxt/rustwarp/actions/runs/46536397492), was
@@ -92,7 +92,7 @@ a one-off landing of the drag; they are not fixed here.)
 
 Everything before the dial drag matches the reference exactly:
 
-| Measurement | RustWarp | Reference |
+| Measurement | FastWarp | Reference |
 | --- | --- | --- |
 | field rects (panel 400×101 at 791,463) | x 1025,476 · y 1131,476 · size 968,518 · direction 1115,518 | x 1025.17,476 · y 1131,476 · size 967.5,518 · direction 1115,518 |
 | `x`=100, `y`=-50, `size`=150, `direction`=45 → VM | identical after every step | identical |
@@ -105,7 +105,7 @@ Everything before the dial drag matches the reference exactly:
 ### Bug 1 — the direction dial drags the sprite underneath it
 
 The run's pointer path was `(1187,344) → (1187,424)` (an 80px drag on the dial handle at 45°). The
-reference ends with `direction=135` and **`x`/`y` untouched**; RustWarp ends with `y` −50 → −130
+reference ends with `direction=135` and **`x`/`y` untouched**; FastWarp ends with `y` −50 → −130
 (−80 units, exactly the pointer delta), so the sprite was dragged on the stage *through* the open
 popover.
 
@@ -121,7 +121,7 @@ picking and dragging the sprite at the same coordinates.
 
 `dial.jsx:69-85` records the offset between the sprite direction and the pointer angle at
 **mousedown**; the handle sits at the current direction, so pressing it gives offset 0 and the handle
-then follows the pointer angle exactly. RustWarp records it in `drag_started`
+then follows the pointer angle exactly. FastWarp records it in `drag_started`
 (`sprite_info.rs:1207-1213`), which egui only raises after `InputOptions::max_click_dist` (6px,
 `egui-0.37 src/input_state/mod.rs:114`) of movement. Playwright's first move step is 8px of the 80px
 path, i.e. `(1187,352)`, whose pointer angle is 51.34°, so the recorded offset is

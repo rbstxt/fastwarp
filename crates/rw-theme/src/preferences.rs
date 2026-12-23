@@ -213,9 +213,18 @@ mod web {
 
     const DARK_QUERY: &str = "(prefers-color-scheme: dark)";
     const HIGH_CONTRAST_QUERY: &str = "(prefers-contrast: more)";
+    const REDUCED_MOTION_QUERY: &str = "(prefers-reduced-motion: reduce)";
 
     fn media(query: &str) -> Option<MediaQueryList> {
         web_sys::window()?.match_media(query).ok().flatten()
+    }
+
+    /// Read `prefers-reduced-motion` now (also used by embedded pages that do not watch theme
+    /// preference changes).
+    pub fn refresh_reduced_motion() {
+        crate::set_reduced_motion(
+            media(REDUCED_MOTION_QUERY).is_some_and(|query| query.matches()),
+        );
     }
 
     fn storage() -> Option<Storage> {
@@ -247,16 +256,24 @@ mod web {
 
     /// Keeps the browser's preference-change listeners alive until dropped.
     pub struct SystemPreferenceListener {
-        queries: [MediaQueryList; 2],
+        queries: [MediaQueryList; 3],
         handler: Closure<dyn FnMut(Event)>,
     }
 
     impl SystemPreferenceListener {
         pub fn new(on_change: impl Fn(Preferences) + 'static) -> Option<Self> {
-            let queries = [media(DARK_QUERY)?, media(HIGH_CONTRAST_QUERY)?];
-            let handler =
-                Closure::wrap(Box::new(move |_: Event| on_change(Preferences::detect()))
-                    as Box<dyn FnMut(Event)>);
+            let queries = [
+                media(DARK_QUERY)?,
+                media(HIGH_CONTRAST_QUERY)?,
+                media(REDUCED_MOTION_QUERY)?,
+            ];
+            crate::set_reduced_motion(queries[2].matches());
+            let handler = Closure::wrap(Box::new(move |_: Event| {
+                if let Some(reduced) = media(REDUCED_MOTION_QUERY) {
+                    crate::set_reduced_motion(reduced.matches());
+                }
+                on_change(Preferences::detect())
+            }) as Box<dyn FnMut(Event)>);
             let listener = Self { queries, handler };
             for query in &listener.queries {
                 query
@@ -321,7 +338,7 @@ mod web {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::SystemPreferenceListener;
+pub use web::{SystemPreferenceListener, refresh_reduced_motion};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::apply_document;
 

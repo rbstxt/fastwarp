@@ -74,6 +74,8 @@ export class Extensions {
         case 35: return V.jsToBits(this.glideTo ? this.glideTo[0] : target.x);
         case 37: return a;
         case 36: return V.jsToBits(this.glideTo ? this.glideTo[1] : target.y);
+        case 38: return V.jsToBits(runtime.videoSensing ? runtime.videoSensing.videoOn(ptr, a, b) : -1);
+        case 39: return V.jsToBits(runtime.videoSensing ? runtime.videoSensing.whenMotionGreaterThan(ptr, a) : false);
         }
         return V.jsToBits(0);
     }
@@ -85,6 +87,8 @@ export class Extensions {
         const number = num(a);
         const state = this.state(target);
         switch (kind) {
+        case 10: if (runtime.videoSensing) runtime.videoSensing.videoToggle(a); return 0;
+        case 11: if (runtime.videoSensing) runtime.videoSensing.setVideoTransparency(a); return 0;
         case 0: this.setTempo(number); return 0;
         case 1: this.setTempo(this.tempo + number); return 0;
         case 2: this.setInstrument(state, Math.round(number) - 1); return 0;

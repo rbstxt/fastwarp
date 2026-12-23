@@ -1,6 +1,6 @@
 # Security
 
-RustWarp loads Scratch projects from the public Scratch site, from URLs, and from the user's own
+FastWarp loads Scratch projects from the public Scratch site, from URLs, and from the user's own
 disk. A project file is untrusted input: it is JSON and a ZIP archive the author controls.
 
 FastWarp's UI does not reject or truncate a project because of its size or counts. List length,
@@ -27,11 +27,12 @@ The checks that remain are for correctness and user safety, not resource ceiling
   `Workspace::finish_ingest`) repairs broken graphs it receives — cuts loops and dangling edges,
   unlinks shared children, and drops missing roots — so every later layout/edit walk is linear.
 - **Workspace ingestion** (`crates/rw-blocks/src/model.rs`) has no block, XML-node, binary-byte or
-  input-depth ceiling. Block graph walks, mutation parsing, serialization and mutation encoding in
-  `web/workspace-binary.js` are iterative. Mutation nesting keeps a depth bound because the nested
-  `Xml` tree's derived `Clone`/`PartialEq`/`Debug` and drop still recurse. The native host
-  (`crates/rw-native-runtime/js/host.js`) keeps the 500-level depth bound only around
-  `scratch-vm`'s recursive `blocks.toXML` serializer; block count is not capped.
+  input-depth ceiling. The workspace XML reader is a streaming pull parser with an explicit element
+  stack, and block graph walks, mutation parsing, cloning, comparison, debugging, serialization,
+  encoding (`web/workspace-binary.js`) and dropping are all iterative, so `<mutation>` nesting and
+  script nesting are unbounded. The native host (`crates/rw-native-runtime/js/host.js`) swaps
+  `scratch-vm`'s recursive `blocks.toXML` for an iterative serializer while it emits the workspace;
+  block count and input depth are not capped.
 
 ## SVG uploads and costumes
 
@@ -39,9 +40,12 @@ The checks that remain are for correctness and user safety, not resource ceiling
   on the web (`web/asset-actions.js`) and the native port `sanitize_svg` / `write_passive_svg` in
   `crates/rw-app/src/native_assets.rs`. Scripts, `on*` handlers, `javascript:` URLs and foreign
   namespaces/markup are stripped; only passive vector content remains.
-- The costume editor (`crates/rw-paint/src/vector.rs`) and the native passive rebuild keep a depth
-  guard (`MAX_SVG_DEPTH = 128`) because `usvg`, the paint `Element` tree and the recursive XML
-  writer cannot safely consume unbounded nesting. SVG byte size and element count are not capped.
+- The costume editor (`crates/rw-paint/src/vector.rs`) and the native passive rebuild keep a
+  depth guard (`MAX_SVG_DEPTH = 128`) because the SVG stack itself recurses on element depth:
+  roxmltree 0.20 (`src/tokenizer.rs:519-618`), usvg 0.45.1 (`src/parser/converter.rs:503-584`)
+  and resvg 0.45.1 (`src/render.rs:10-58`). The paint `Element` tree also walks recursively, so
+  deeper SVGs cannot be consumed safely without replacing those libraries. SVG byte size and
+  element count are not capped.
 - Native bitmap uploads keep the `8192`-pixel maximum edge (`MAX_BITMAP_DIM`) shared with the VM
   and GPU texture paths. GIF frame count is not truncated.
 

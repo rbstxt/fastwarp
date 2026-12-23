@@ -1072,7 +1072,11 @@ impl Editor {
                         now
                     }
                 };
-                let elapsed = (now - started).max(0.0);
+                let elapsed = if rw_theme::reduced_motion() {
+                    VALUE_REPORT_ANIMATION
+                } else {
+                    (now - started).max(0.0)
+                };
                 if elapsed < VALUE_REPORT_ANIMATION {
                     ui.ctx().request_repaint();
                 }
@@ -3433,7 +3437,11 @@ impl Editor {
         // `transition: transform 0.25s, opacity 0.25s` with the CSS default `ease` timing function
         // (scratch-blocks core/dropdowndiv.js:126-129,247-256). Only the Y translation animates:
         // `initialX = renderX` (`:329`) and the initial Y is the un-padded origin (`:331-338`).
-        let animation = ((now - opened_at) / dropdown_ui::ANIMATION_TIME).clamp(0.0, 1.0) as f32;
+        let animation = if rw_theme::reduced_motion() {
+            1.0
+        } else {
+            ((now - opened_at) / dropdown_ui::ANIMATION_TIME).clamp(0.0, 1.0) as f32
+        };
         let progress = css_ease(animation);
         if dropdown && animation < 1.0 {
             ui.ctx().request_repaint();

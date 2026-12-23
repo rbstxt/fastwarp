@@ -106,7 +106,7 @@ impl DropZones {
         let linear = ctx.animate_value_with_time(
             Id::unique(("rw_drop_anim", key)),
             if hovered { 1.0 } else { 0.0 },
-            DROP_HIGHLIGHT_ANIM_SECS,
+            rw_theme::animation_seconds(DROP_HIGHLIGHT_ANIM_SECS),
         );
         rw_theme::css_ease(linear)
     }

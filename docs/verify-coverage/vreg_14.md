@@ -1,7 +1,7 @@
 # `vreg_14_sb3_save_load_roundtrip`
 
 Saving a project and loading it back: the File menu down to an `.sb3` download, and those exact
-bytes back into the editor — in RustWarp and in Reference TurboWarp.
+bytes back into the editor — in FastWarp and in Reference TurboWarp.
 
 ## What it does
 
@@ -25,7 +25,7 @@ Then, in each build:
 
 1. **Menu located from rendered text/rects, never a fixed coordinate.**
    - Reference: the `File` `.menu-bar-item` box and the drop-down `<li>` rects come from the DOM.
-   - RustWarp: a sweep of the bar reads egui's PointingHand canvas cursor (every `.menu-bar-item`
+   - FastWarp: a sweep of the bar reads egui's PointingHand canvas cursor (every `.menu-bar-item`
      sets it while hovered, `components/menu-bar/menu-bar.css:64-67`, `rw-gui/src/menu_bar.rs`),
      the File item is the one whose drop-down paints `Save to your computer` in the text
      telemetry, and the rows are the white ink bands measured inside the painted accent drop-down
@@ -57,47 +57,22 @@ The File menu row is always located and clicked first, in both builds, and the c
 row exists and sits at the reference's offset. The bytes then go in through the chooser Playwright
 catches for that click; when the programmatic click of the menu's own hidden `<input type=file>`
 does not surface a chooser in time, they go in through that same element — the reference's
-`sb-file-uploader-hoc.jsx:112-131` input appended to `<body>`, or RustWarp's host `#project-file`
+`sb-file-uploader-hoc.jsx:112-131` input appended to `<body>`, or FastWarp's host `#project-file`
 that the menu row clicks in `web/host.js` (`loadProjectFile: () => file.click()`). Up to three
 attempts re-open the menu, so a missed click cannot leave it closed, and the report records
 `menuFileChooser`, `usedLoadHook` and the per-attempt `loadAttempts` path in the artifact. The
-menu → chooser wiring by itself is covered by `b9/g2_file_load_sb2_no_mouse_move_and_title`, which
-is green on integration.
+menu → chooser wiring is also covered by `b9/g2_file_load_sb2_no_mouse_move_and_title`.
 
-## Measured result
+## Notes from the first runs
 
-Dispatch on `test/verify-sb3-roundtrip` (`gh workflow run verify.yml --ref
-test/verify-sb3-roundtrip -f only=extras -f extras=vreg`, run
-[46543085960](https://github.com/rbstxt/rustwarp/actions/runs/46543085960)): **17/17 passed**,
-`vreg_14_sb3_save_load_roundtrip` in 157 s. The first green run was
-[46536180928](https://github.com/rbstxt/rustwarp/actions/runs/46536180928) (16/16, 184 s); in that
-one both builds' menus surfaced a Playwright `filechooser`, in the final one neither did and both
-loaded through the input element the menu row clicks (`loadAttempts` in the report), which is why
-the load path retries through that element.
-
-| | RustWarp | Reference TurboWarp |
-| --- | --- | --- |
-| download | `Project.sb3`, 2538 bytes, `PK` | `Project.sb3`, 2538 bytes, `PK` |
-| File menu rows | `New`, `Load from your computer`, `Save to your computer`, `Package project`, `Restore points` | same five |
-| save row centre offset | 87px | 87px |
-| load row centre offset | 53px | 52.5px |
-| menu row clicked, then loaded via | menu file chooser (first green run) / host `#project-file` | menu file chooser (first green run) / body-level `<input type=file>` |
-| motion block ink before/after | `(339,121)` 99×36, 2294px / identical | `(339,121)` 99×36, 2275px / identical |
-| tile label ink before/after | `(812,620)` 45×10 / identical | `(812,620)` 45×10 / identical |
-| saved-vs-reloaded frame | workspace 0px, sprite pane 0px | workspace 527px, sprite pane 0px |
-
-Earlier dispatches on this branch found two real invariants and two harness bugs:
-
-- **Block ids do not survive a save/load.** TurboWarp's `serialization/tw-compress-sb3.js`
-  rewrites block and comment ids on save ("We only compress block and comment IDs"), and
-  `sb3.js::deserializeInputDesc` re-creates compressed input primitives with fresh `uid()`s, so
-  `vreg14_move` comes back as `a`. The check compares opcode, top-level flag, `x`/`y`, input wiring
-  (by the child's opcode) and field values instead of ids.
+- **Block and comment ids do not survive a save/load.** TurboWarp's `serialization/tw-compress-sb3.js` rewrites
+  block and comment ids on save and `sb3.js::deserializeInputDesc` re-creates compressed input primitives with
+  fresh `uid()`s, so `vreg14_move` comes back under another id. The check compares opcode, top-level flag, `x`/`y`,
+  input wiring (by the child's opcode) and field values instead of ids.
 - **The reference prefers `showOpenFilePicker`** over its own `<input type=file>`
-  (`sb-file-uploader-hoc.jsx:92-131`), so hiding only `showSaveFilePicker` left no file chooser to
-  catch; both pickers are hidden now.
-- A `download` promise armed before the RustWarp hover sweep had already expired when the row was
-  clicked (the sweep takes seconds); the event is armed immediately before the click.
-- Sampling the bar with 2×2 clip screenshots tripped the SwiftShader capture stall and the CDP
-  retry path (which reads `clip.w/h`) failed with `Invalid parameters`; the sweep now reads
-  egui's canvas cursor instead of pixels.
+  (`sb-file-uploader-hoc.jsx:92-131`), so both pickers are hidden (`hideFilePickers`); the load then uses the
+  chooser the menu row opens, or the input that row clicks when Playwright does not surface a chooser.
+- **The download promise is armed immediately before the click**, because the FastWarp hover sweep to find the
+  File row takes seconds and an earlier promise has expired by then.
+- **The menu bar is sampled from egui's canvas cursor and the text telemetry**, not from small clip screenshots,
+  which tripped the SwiftShader capture stall and its CDP retry.

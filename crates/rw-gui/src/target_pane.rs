@@ -220,7 +220,7 @@ pub fn show(
     let linear = ui.ctx().animate_value_with_time(
         egui::Id::unique("rw_sprite_props_anim"),
         if props_open { 1.0 } else { 0.0 },
-        sp.transition_secs,
+        rw_theme::animation_seconds(sp.transition_secs),
     );
     let open_t = if sp.enabled {
         rw_theme::css_ease(linear)

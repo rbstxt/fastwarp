@@ -289,6 +289,17 @@ fn paint_run(
     text::paint_aligned(painter, anchor, align, value, style, foreground);
 }
 
+fn bar_item_a11y(kind: BarKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        BarKind::Compiler => ("menubar.compiler", "tw.menuBar.compiler", "Compiler"),
+        BarKind::Settings => ("menubar.settings", "gui.menuBar.settings", "Settings"),
+        BarKind::File => ("menubar.file", "gui.menuBar.file", "File"),
+        BarKind::Edit => ("menubar.edit", "gui.menuBar.edit", "Edit"),
+        BarKind::Addons => ("menubar.addons", "tw.menuBar.addons", "Addons"),
+        BarKind::Advanced => ("menubar.advanced", "tw.menuBar.advanced", "Advanced"),
+    }
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -705,6 +716,15 @@ fn show_mode(
             Sense::click(),
         );
         let open = kind.menu().is_some_and(|menu| ms.open == Some(menu));
+        if rw_theme::a11y::enabled() {
+            let (a11y_id, message, fallback) = bar_item_a11y(*kind);
+            let a11y_name = rw_i18n::t(message, fallback);
+            if kind.menu().is_some() {
+                rw_theme::a11y::disclosure(ui.ctx(), a11y_id, &a11y_name, *rect, open);
+            } else {
+                rw_theme::a11y::button(ui.ctx(), a11y_id, &a11y_name, *rect);
+            }
+        }
         if response.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -784,6 +804,7 @@ fn show_mode(
         let button = ui
             .interact(rect, ui.scope_id().with("stage-recording"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        rw_theme::a11y::button(ui.ctx(), "menubar.recorder", &label, rect);
         let surface = if button.hovered() {
             ui.painter()
                 .rect_filled(rect, 0.0, theme.ui_black_transparent);
@@ -1034,6 +1055,7 @@ fn show_mode(
             ui.scope_id().with("rw_menu_bar_save_status"),
             Sense::click(),
         );
+        rw_theme::a11y::button(ui.ctx(), "menubar.saveStatus", &save_label, save_rect);
         if save_resp.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
             ui.painter()
@@ -2068,6 +2090,7 @@ fn draw_community(
         ui.scope_id().with("rw_menu_bar_community"),
         Sense::click(),
     );
+    rw_theme::a11y::button(ui.ctx(), "menubar.community", label, rect);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -2110,6 +2133,7 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
         ui.scope_id().with("rw_menu_bar_feedback"),
         Sense::click(),
     );
+    rw_theme::a11y::button(ui.ctx(), "menubar.feedback", label, rect);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }

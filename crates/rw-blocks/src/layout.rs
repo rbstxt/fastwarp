@@ -3137,9 +3137,9 @@ mod tests {
     }
 
     /// A linear `next` chain is the shape of the `#700594743` payload: many statements stacked in
-    /// one script. The length is bounded here by the XML reader (see the note below), which is what
-    /// a page load would hit too; the point of the case is that layout, chunking and culling stay
-    /// linear in the chain length rather than collapsing to the whole stack.
+    /// one script. The length stays modest so these layout/culling assertions remain fast; the
+    /// point of the case is that layout, chunking and culling stay linear in the chain length
+    /// rather than collapsing to the whole stack.
     fn linear_chain_xml(blocks: usize) -> String {
         let mut xml =
             String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\" x=\"0\" y=\"0\">");
@@ -3157,11 +3157,6 @@ mod tests {
     }
 
     /// Longest chain these tests build.
-    ///
-    /// `Workspace::parse` still goes through `roxmltree`, whose parser recurses on element depth and
-    /// overflows a 2 MiB test-thread stack somewhere between 160 and 190 chained blocks. That reader
-    /// limit is a separate, tracked problem; bounding the fixture here keeps the assertions about
-    /// *layout* (chunk count, per-block ink, culling) meaningful without re-testing the reader.
     const CHAIN: usize = 120;
 
     #[test]

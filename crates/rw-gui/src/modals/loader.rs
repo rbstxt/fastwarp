@@ -67,8 +67,11 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
         pos2(container.center().x - ANIMATION_WIDTH * 0.5, container.top()),
         vec2(ANIMATION_WIDTH, ANIMATION_HEIGHT),
     );
+    let reduced = rw_theme::reduced_motion();
     let phase = if capture {
         1499.0 / 1500.0
+    } else if reduced {
+        1.0
     } else {
         (time / ANIMATION_PERIOD_SECS) % 1.0
     };
@@ -186,7 +189,7 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
             Color32::WHITE,
         );
     }
-    if !capture {
+    if !capture && !reduced {
         ui.request_repaint();
     }
 }

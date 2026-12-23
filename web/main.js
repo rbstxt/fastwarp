@@ -1,4 +1,5 @@
 import init, {
+    a11y_activate,
     addon_message,
     gui_message,
     gui_message_args,
@@ -28,7 +29,7 @@ import * as addons from 'rustwarp-addons';
 import css from './style.css?raw';
 import {registerServiceWorker, scheduleServiceWorkerWarm} from './service-worker.js';
 import {installDragReleaseGuards, installKeyboardGuards} from './ui-input-guards.js';
-import {installProjectPageFocus} from './project-page-focus.js';
+import {installA11yMirror} from './a11y-mirror.js';
 import './player-chrome.js';
 import {
     canLoadProjectEarly,
@@ -590,7 +591,7 @@ async function main() {
     const canvas = document.getElementById('rustwarp-canvas');
     installKeyboardGuards(canvas, isAddonsPage);
     installDragReleaseGuards(canvas);
-    if (!isAddonsPage) installProjectPageFocus();
+    if (!isAddonsPage) installA11yMirror({activate: a11y_activate});
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         console.warn('[FastWarp] UI WebGL context lost');

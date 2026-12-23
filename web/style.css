@@ -20,7 +20,7 @@ html, body {
 
 #stage-canvas, #rustwarp-canvas {
     display: block;
-    touch-action: none;
+    touch-action: pinch-zoom;
 }
 
 #stage-canvas {
@@ -96,7 +96,7 @@ html, body {
     font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
     pointer-events: auto;
     overflow: hidden;
-    touch-action: none;
+    touch-action: pinch-zoom;
     user-select: none;
     transition: box-shadow 0.2s;
 }
@@ -182,7 +182,7 @@ html, body {
     overflow-y: auto;
     overflow-x: hidden;
     position: relative;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
     cursor: default;
 }
 
@@ -565,4 +565,14 @@ html, body {
     position: fixed;
     visibility: hidden;
     width: 1rem;
+}
+
+/* Stop CSS motion when the user asks for reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }
