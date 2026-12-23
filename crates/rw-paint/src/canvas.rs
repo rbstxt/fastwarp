@@ -1103,6 +1103,514 @@ mod tests {
         let visible = Rect::new(-12.0, 100.0, 288.0, 380.0);
         assert_eq!(view_overflow(visible, bounds), Vec2::new(12.0, -20.0));
     }
+
+    mod partial_updates {
+        use super::*;
+        use crate::bitmap::Bitmap;
+        use crate::editor::ColorField;
+        use crate::vector::{Gradient, Paint};
+
+        const BOARD: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
+
+        #[derive(Clone, Copy)]
+        struct PixelGrid {
+            origin: Point,
+            scale: f64,
+            size: [u32; 2],
+        }
+
+        impl PixelGrid {
+            fn full() -> Self {
+                Self {
+                    origin: Point::ORIGIN,
+                    scale: 1.0,
+                    size: [320, 240],
+                }
+            }
+
+            fn render(&self, editor: &Editor) -> Vec<u8> {
+                let tree = editor.scene.as_deref().expect("vector scene");
+                render_vector_artwork(tree, None, None, self.size, self.scale, self.origin, [0, 0])
+                    .expect("full render")
+                    .data()
+                    .to_vec()
+            }
+
+            fn patch(&self, before: &[u8], editor: &Editor, bounds: Rect) -> Vec<u8> {
+                let scale = self.scale;
+                let origin = self.origin;
+                let [w, h] = self.size;
+                let crop = Rect::new(
+                    (bounds.x0 - origin.x) * scale,
+                    (bounds.y0 - origin.y) * scale,
+                    (bounds.x1 - origin.x) * scale,
+                    (bounds.y1 - origin.y) * scale,
+                )
+                .inflate(2.0, 2.0);
+                let x0 = crop.x0.floor().clamp(0.0, f64::from(w)) as usize;
+                let y0 = crop.y0.floor().clamp(0.0, f64::from(h)) as usize;
+                let x1 = crop.x1.ceil().clamp(0.0, f64::from(w)) as usize;
+                let y1 = crop.y1.ceil().clamp(0.0, f64::from(h)) as usize;
+                let mut patched = before.to_vec();
+                if x0 < x1 && y0 < y1 {
+                    let size = [(x1 - x0) as u32, (y1 - y0) as u32];
+                    let pixmap = render_vector_artwork(
+                        editor.scene.as_deref().expect("vector scene"),
+                        None,
+                        None,
+                        size,
+                        scale,
+                        origin,
+                        [x0, y0],
+                    )
+                    .expect("patch render");
+                    let data = pixmap.data();
+                    let row_bytes = size[0] as usize * 4;
+                    for row in 0..(y1 - y0) {
+                        let src = row * row_bytes;
+                        let dst = ((y0 + row) * w as usize + x0) * 4;
+                        patched[dst..dst + row_bytes]
+                            .copy_from_slice(&data[src..src + row_bytes]);
+                    }
+                }
+                patched
+            }
+        }
+
+        fn assert_bytes_equal(actual: &[u8], expected: &[u8], size: [u32; 2], label: &str) {
+            assert_eq!(actual.len(), expected.len(), "{label}: byte length");
+            if actual == expected {
+                return;
+            }
+            let stride = size[0] as usize * 4;
+            let mut count = 0usize;
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+            for y in 0..size[1] as usize {
+                for x in 0..size[0] as usize {
+                    let at = y * stride + x * 4;
+                    if actual[at..at + 4] != expected[at..at + 4] {
+                        count += 1;
+                        min_x = min_x.min(x as u32);
+                        min_y = min_y.min(y as u32);
+                        max_x = max_x.max(x as u32);
+                        max_y = max_y.max(y as u32);
+                    }
+                }
+            }
+            panic!(
+                "{label}: {count} pixels differ inside ({min_x},{min_y})..=({max_x},{max_y})"
+            );
+        }
+
+        fn assert_rgba_equal(actual: &image::RgbaImage, expected: &image::RgbaImage, label: &str) {
+            assert_bytes_equal(
+                actual.as_raw(),
+                expected.as_raw(),
+                [actual.width(), actual.height()],
+                label,
+            );
+        }
+
+        fn vector_svg(body: &str) -> String {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120">{body}</svg>"##
+            )
+        }
+
+        fn pixel_editor(svg: &str, mode: Mode) -> (Editor, PixelGrid) {
+            let vector = vector::Vector::import(svg, Point::new(80.0, 60.0), BOARD).unwrap();
+            let mut editor = Editor {
+                document: Document::Vector(vector),
+                board: BOARD,
+                view: View {
+                    center: Point::new(160.0, 120.0),
+                    zoom: 1.0,
+                },
+                mode,
+                fill: Paint::solid(Some(Color32::from_rgb(0xcc, 0x33, 0x33))),
+                stroke: Paint::solid(Some(Color32::BLACK)),
+                stroke_width: 4.0,
+                vector_brush: 24.0,
+                vector_eraser: 16.0,
+                ..Default::default()
+            };
+            editor.invalidate();
+            (editor, PixelGrid::full())
+        }
+
+        fn drag_stroke(editor: &mut Editor, mode: Mode, points: &[Point]) {
+            editor.mode = mode;
+            editor.begin(
+                points[0],
+                GestureKind::Paint {
+                    points: vec![points[0]],
+                    current: points[0],
+                    constrain: false,
+                    centered: false,
+                    line_start_hit: None,
+                    last_bitmap_point: points[0],
+                    stroke_mask: Vec::new(),
+                },
+            );
+            for &point in &points[1..] {
+                editor.update_gesture(point, egui::pos2(0.0, 0.0), egui::Modifiers::NONE);
+            }
+            editor.end_gesture();
+        }
+
+        fn assert_partial_vector(
+            editor: &mut Editor,
+            grid: PixelGrid,
+            before: &[u8],
+            label: &str,
+        ) -> Vec<u8> {
+            let damage = editor
+                .vector_damage
+                .take()
+                .unwrap_or_else(|| panic!("{label}: expected partial vector damage"));
+            let after = grid.render(editor);
+            let patched = grid.patch(before, editor, damage.bounds);
+            assert_bytes_equal(&patched, &after, grid.size, label);
+            after
+        }
+
+        fn assert_vector_undo_redo(
+            editor: &mut Editor,
+            grid: PixelGrid,
+            before: &[u8],
+            after: &[u8],
+            label: &str,
+        ) {
+            editor.action(Action::Undo);
+            assert_bytes_equal(&grid.render(editor), before, grid.size, &format!("{label}: undo"));
+            editor.action(Action::Redo);
+            assert_bytes_equal(&grid.render(editor), after, grid.size, &format!("{label}: redo"));
+        }
+
+        fn bitmap_pixel_editor(bitmap: Bitmap, mode: Mode) -> Editor {
+            Editor {
+                document: Document::Bitmap(bitmap),
+                board: BOARD,
+                view: View {
+                    center: Point::new(160.0, 120.0),
+                    zoom: 1.0,
+                },
+                mode,
+                fill: Paint::solid(Some(Color32::from_rgb(0xcc, 0x33, 0x33))),
+                stroke: Paint::solid(Some(Color32::BLACK)),
+                stroke_width: 4.0,
+                bitmap_brush: 12.0,
+                bitmap_eraser: 16.0,
+                ..Default::default()
+            }
+        }
+
+        fn assert_partial_bitmap(
+            editor: &mut Editor,
+            before: &image::RgbaImage,
+            label: &str,
+        ) -> image::RgbaImage {
+            let damage = editor
+                .bitmap_dirty
+                .take()
+                .unwrap_or_else(|| panic!("{label}: expected partial bitmap dirty rect"));
+            let Document::Bitmap(bitmap) = &editor.document else {
+                panic!("{label}: bitmap costume expected");
+            };
+            let after = bitmap.pixels().clone();
+            let mut patched = before.clone();
+            let rect = damage.bounds;
+            let w = after.width() as f64;
+            let h = after.height() as f64;
+            let x0 = rect.x0.floor().clamp(0.0, w) as u32;
+            let y0 = rect.y0.floor().clamp(0.0, h) as u32;
+            let x1 = rect.x1.ceil().clamp(f64::from(x0), w) as u32;
+            let y1 = rect.y1.ceil().clamp(f64::from(y0), h) as u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    patched.put_pixel(x, y, *after.get_pixel(x, y));
+                }
+            }
+            assert_rgba_equal(&patched, &after, label);
+            after
+        }
+
+        fn bitmap_pixels(editor: &Editor) -> image::RgbaImage {
+            let Document::Bitmap(bitmap) = &editor.document else {
+                panic!("bitmap costume expected");
+            };
+            bitmap.pixels().clone()
+        }
+
+        #[test]
+        fn eraser_cut_through_thick_stroked_shape_matches_full_render() {
+            let svg = vector_svg(
+                r##"<rect x="40" y="30" width="80" height="60" fill="#cc3333" stroke="#111111" stroke-width="10"/>"##,
+            );
+            let (mut editor, grid) = pixel_editor(&svg, Mode::Eraser);
+            assert!(editor.can_patch_vector);
+            let before = grid.render(&editor);
+            drag_stroke(
+                &mut editor,
+                Mode::Eraser,
+                &[Point::new(160.0, 40.0), Point::new(160.0, 200.0)],
+            );
+            let after = assert_partial_vector(&mut editor, grid, &before, "thick stroke eraser");
+            assert_ne!(before, after);
+            assert_vector_undo_redo(&mut editor, grid, &before, &after, "thick stroke eraser");
+        }
+
+        #[test]
+        fn eraser_cut_through_gradient_shape_matches_full_render() {
+            let svg = vector_svg(
+                r##"<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><rect x="40" y="30" width="80" height="60" fill="url(#g)"/>"##,
+            );
+            let (mut editor, grid) = pixel_editor(&svg, Mode::Eraser);
+            assert!(editor.can_patch_vector);
+            let before = grid.render(&editor);
+            drag_stroke(
+                &mut editor,
+                Mode::Eraser,
+                &[Point::new(160.0, 40.0), Point::new(160.0, 200.0)],
+            );
+            let after = assert_partial_vector(&mut editor, grid, &before, "gradient eraser");
+            assert_ne!(before, after);
+            assert_vector_undo_redo(&mut editor, grid, &before, &after, "gradient eraser");
+        }
+
+        #[test]
+        fn gradient_repaint_matches_full_render() {
+            let svg = vector_svg(
+                r##"<rect x="40" y="30" width="80" height="60" fill="#22aa44"/>"##,
+            );
+            let (mut editor, grid) = pixel_editor(&svg, Mode::Fill);
+            let before = grid.render(&editor);
+            editor.fill = Paint {
+                colors: [
+                    Some(Color32::from_rgb(0xff, 0x00, 0x00)),
+                    Some(Color32::from_rgb(0x00, 0x00, 0xff)),
+                ],
+                gradient: Gradient::Horizontal,
+            };
+            editor.fill_at(Point::new(160.0, 120.0), false);
+            let after = assert_partial_vector(&mut editor, grid, &before, "gradient repaint");
+            assert_ne!(before, after);
+            assert_vector_undo_redo(&mut editor, grid, &before, &after, "gradient repaint");
+        }
+
+        #[test]
+        fn brush_merge_across_intervening_shape_matches_full_render() {
+            let svg = vector_svg(
+                r##"<rect x="20" y="40" width="30" height="40" fill="#cc3333"/><rect x="57" y="50" width="18" height="20" fill="#2244cc"/><rect x="70" y="40" width="30" height="40" fill="#cc3333"/>"##,
+            );
+            let (mut editor, grid) = pixel_editor(&svg, Mode::Brush);
+            let before = grid.render(&editor);
+            drag_stroke(
+                &mut editor,
+                Mode::Brush,
+                &[Point::new(70.0, 120.0), Point::new(170.0, 120.0)],
+            );
+            let Document::Vector(vector) = &editor.document else {
+                panic!("vector expected");
+            };
+            assert_eq!(vector.items.len(), 2, "merge_brush should absorb both red rects");
+            let after = assert_partial_vector(&mut editor, grid, &before, "brush merge");
+            assert_ne!(before, after);
+            assert_vector_undo_redo(&mut editor, grid, &before, &after, "brush merge");
+
+            // When the intervening shape overlaps the older item, that item must stay separate.
+            let blocked = vector_svg(
+                r##"<rect x="20" y="40" width="30" height="40" fill="#cc3333"/><rect x="38" y="50" width="18" height="20" fill="#2244cc"/><rect x="70" y="40" width="30" height="40" fill="#cc3333"/>"##,
+            );
+            let (mut editor, grid) = pixel_editor(&blocked, Mode::Brush);
+            let before = grid.render(&editor);
+            drag_stroke(
+                &mut editor,
+                Mode::Brush,
+                &[Point::new(70.0, 120.0), Point::new(170.0, 120.0)],
+            );
+            let Document::Vector(vector) = &editor.document else {
+                panic!("vector expected");
+            };
+            assert_eq!(vector.items.len(), 3, "only the unoccluded rect should merge");
+            let after = assert_partial_vector(&mut editor, grid, &before, "blocked brush merge");
+            assert_vector_undo_redo(&mut editor, grid, &before, &after, "blocked brush merge");
+        }
+
+        #[test]
+        fn line_join_with_shifting_item_indices_matches_full_render() {
+            let svg = vector_svg(
+                r##"<path d="M20 20 L60 20" fill="none" stroke="#cc3333" stroke-width="4"/><path d="M20 80 L60 80" fill="none" stroke="#2244cc" stroke-width="4"/><path d="M40 100 L60 100" fill="none" stroke="#22aa44" stroke-width="4"/>"##,
+            );
+            for (start, end, expected_start) in [
+                (Point::new(120.0, 200.0), Point::new(120.0, 40.0), 2usize),
+                (Point::new(120.0, 40.0), Point::new(120.0, 200.0), 0usize),
+            ] {
+                let (mut editor, grid) = pixel_editor(&svg, Mode::Line);
+                let before = grid.render(&editor);
+                let hit = {
+                    let Document::Vector(vector) = &editor.document else {
+                        panic!("vector expected");
+                    };
+                    vector
+                        .snap_endpoint(start, 6.0 / editor.view.zoom, None)
+                        .expect("start endpoint")
+                };
+                assert_eq!(hit.item, expected_start);
+                editor.begin(
+                    hit.point,
+                    GestureKind::Paint {
+                        points: vec![hit.point],
+                        current: hit.point,
+                        constrain: false,
+                        centered: false,
+                        line_start_hit: Some(hit),
+                        last_bitmap_point: hit.point,
+                        stroke_mask: Vec::new(),
+                    },
+                );
+                editor.update_gesture(end, egui::pos2(0.0, 0.0), egui::Modifiers::NONE);
+                editor.end_gesture();
+                let Document::Vector(vector) = &editor.document else {
+                    panic!("vector expected");
+                };
+                assert_eq!(vector.items.len(), 2, "two paths should join into one");
+                let label = format!("line join {expected_start}");
+                let after = assert_partial_vector(&mut editor, grid, &before, &label);
+                assert_ne!(before, after);
+                assert_vector_undo_redo(&mut editor, grid, &before, &after, &label);
+            }
+        }
+
+        #[test]
+        fn selected_only_eraser_matches_full_render() {
+            let svg = vector_svg(
+                r##"<rect x="20" y="30" width="40" height="60" fill="#cc3333"/><rect x="100" y="30" width="40" height="60" fill="#2244cc"/>"##,
+            );
+            let (mut editor, grid) = pixel_editor(&svg, Mode::Eraser);
+            editor.selection = Selection::Vector(vec![0]);
+            let before = grid.render(&editor);
+            drag_stroke(
+                &mut editor,
+                Mode::Eraser,
+                &[Point::new(20.0, 120.0), Point::new(300.0, 120.0)],
+            );
+            let Document::Vector(vector) = &editor.document else {
+                panic!("vector expected");
+            };
+            assert_eq!(vector.items.len(), 3, "only the selected rect should split");
+            assert_eq!(editor.selection.items().len(), 2);
+            let after = assert_partial_vector(&mut editor, grid, &before, "selected eraser");
+            assert_ne!(before, after);
+            // The unselected blue rect stays blue at its center.
+            let pixel = &after[(120 * grid.size[0] as usize + 240) * 4..][..4];
+            assert_eq!(pixel, &[0x22, 0x44, 0xcc, 0xff]);
+            assert_vector_undo_redo(&mut editor, grid, &before, &after, "selected eraser");
+        }
+
+        #[test]
+        fn bitmap_fill_partial_upload_and_history_match_full_pixels() {
+            let mut bitmap = Bitmap::new(BOARD);
+            bitmap.brush(
+                &[Point::new(160.0, -20.0), Point::new(160.0, 260.0)],
+                16.0,
+                Some(Color32::BLACK),
+                false,
+            );
+            let before = bitmap.pixels().clone();
+            let mut editor = bitmap_pixel_editor(bitmap, Mode::Fill);
+            editor.fill_at(Point::new(60.0, 60.0), false);
+            let after = assert_partial_bitmap(&mut editor, &before, "bitmap fill");
+            assert_ne!(before, after);
+            editor.action(Action::Undo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &before, "bitmap fill undo");
+            editor.action(Action::Redo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &after, "bitmap fill redo");
+        }
+
+        #[test]
+        fn bitmap_text_grow_shrink_and_delete_match_full_pixels() {
+            let mut editor = bitmap_pixel_editor(Bitmap::new(BOARD), Mode::Text);
+            let blank = bitmap_pixels(&editor);
+            editor.begin_text(Point::new(100.0, 80.0));
+            editor.text.as_mut().unwrap().text = "A".into();
+            editor.update_text(0.0);
+            let a = assert_partial_bitmap(&mut editor, &blank, "text A");
+            assert_ne!(blank, a);
+
+            editor.text.as_mut().unwrap().text = "AB".into();
+            editor.update_text(0.5);
+            let ab = assert_partial_bitmap(&mut editor, &a, "text AB");
+            assert_ne!(a, ab);
+
+            editor.text.as_mut().unwrap().text = "A".into();
+            editor.update_text(0.6);
+            let a_again = assert_partial_bitmap(&mut editor, &ab, "text A again");
+            assert_ne!(ab, a_again);
+
+            editor.action(Action::Undo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &blank, "text undo");
+            editor.action(Action::Redo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &a_again, "text redo");
+
+            // Deleting all text restores the base pixels through the previous text rect only.
+            let mut editor = bitmap_pixel_editor(Bitmap::new(BOARD), Mode::Text);
+            let blank = bitmap_pixels(&editor);
+            editor.begin_text(Point::new(100.0, 80.0));
+            editor.text.as_mut().unwrap().text = "ABC".into();
+            editor.update_text(0.0);
+            let typed = assert_partial_bitmap(&mut editor, &blank, "text ABC");
+            editor.text.as_mut().unwrap().text = String::new();
+            editor.update_text(0.5);
+            let cleared = assert_partial_bitmap(&mut editor, &typed, "text cleared");
+            assert_rgba_equal(&cleared, &blank, "cleared text should equal the blank bitmap");
+        }
+
+        #[test]
+        fn bitmap_shape_style_preview_and_undo_match_full_pixels() {
+            let mut editor = bitmap_pixel_editor(Bitmap::new(BOARD), Mode::Rectangle);
+            editor.filled = true;
+            editor.stroke_width = 0.0;
+            let blank = bitmap_pixels(&editor);
+            let start = Point::new(80.0, 60.0);
+            let end = Point::new(200.0, 140.0);
+            editor.begin(
+                start,
+                GestureKind::Paint {
+                    points: vec![start],
+                    current: start,
+                    constrain: false,
+                    centered: false,
+                    line_start_hit: None,
+                    last_bitmap_point: start,
+                    stroke_mask: Vec::new(),
+                },
+            );
+            editor.update_gesture(end, egui::pos2(0.0, 0.0), egui::Modifiers::NONE);
+            editor.end_gesture();
+            assert!(editor.floating.is_some());
+            let red = bitmap_pixels(&editor);
+            assert_ne!(blank, red);
+
+            editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::BLUE)));
+            let blue = assert_partial_bitmap(&mut editor, &red, "shape style blue");
+            assert_ne!(red, blue);
+            editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::GREEN)));
+            let green = assert_partial_bitmap(&mut editor, &blue, "shape style green");
+            assert_ne!(blue, green);
+
+            editor.action(Action::Undo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &red, "style undo");
+            editor.action(Action::Redo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &green, "style redo");
+            editor.action(Action::Undo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &red, "style second undo");
+            editor.action(Action::Undo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &blank, "shape creation undo");
+            editor.action(Action::Redo);
+            assert_rgba_equal(&bitmap_pixels(&editor), &red, "shape creation redo");
+        }
+    }
 }
 
 fn scrollbars(

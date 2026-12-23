@@ -1374,6 +1374,53 @@ impl Editor {
         }
     }
 
+    /// Union of the visual bounds of every item whose box overlaps `region`.
+    fn vector_bounds_intersecting(&self, region: Rect) -> Option<Rect> {
+        vector::union_bounds(
+            self.scene_bounds
+                .visual
+                .iter()
+                .copied()
+                .flatten()
+                .filter(|bounds| {
+                    bounds.x0 < region.x1
+                        && bounds.x1 > region.x0
+                        && bounds.y0 < region.y1
+                        && bounds.y1 > region.y0
+                }),
+        )
+    }
+
+    /// Erase the vector document along `points`, returning whether anything changed.
+    ///
+    /// The damaged region covers every intersecting item before the edit because erasing can
+    /// re-fit object-bounding-box gradients and add stroke along the cut outside the eraser.
+    fn erase_vector_at(&mut self, points: &[Point]) -> bool {
+        let outline = geometry::brush(points, self.vector_eraser);
+        let eraser_bounds = outline.bounding_box();
+        let affected = self.vector_bounds_intersecting(eraser_bounds);
+        let erased = match &mut self.document {
+            Document::Vector(vector) => vector.erase(&outline, self.selection.items()),
+            _ => None,
+        };
+        let Some(next_sel) = erased else {
+            return false;
+        };
+        self.selection = if next_sel.is_empty() {
+            Selection::None
+        } else {
+            Selection::Vector(next_sel)
+        };
+        let bounds = vector::union_bounds(
+            affected
+                .into_iter()
+                .chain(std::iter::once(eraser_bounds)),
+        )
+        .unwrap_or(eraser_bounds);
+        self.invalidate_vector_region(bounds);
+        true
+    }
+
     fn init_drag_scene(&mut self, original: &Vector, active_indices: &[usize]) -> bool {
         if !self.can_patch_vector || active_indices.is_empty() || original.items.is_empty() {
             return false;
@@ -3358,21 +3405,7 @@ impl Editor {
                     && matches!(self.mode, Mode::Brush | Mode::Eraser)
                 {
                     if self.mode == Mode::Eraser {
-                        let outline = geometry::brush(&points, self.vector_eraser);
-                        let erased = match &mut self.document {
-                            Document::Vector(vector) => {
-                                vector.erase(&outline, self.selection.items())
-                            }
-                            _ => None,
-                        };
-                        if let Some(next_sel) = erased {
-                            self.selection = if next_sel.is_empty() {
-                                Selection::None
-                            } else {
-                                Selection::Vector(next_sel)
-                            };
-                            let bounds = outline.bounding_box();
-                            self.invalidate_vector_region(bounds);
+                        if self.erase_vector_at(&points) {
                             known_changed = true;
                         } else {
                             skip_record = true;
@@ -3584,6 +3617,10 @@ impl Editor {
             current
         };
         let threshold = 6.0 / self.view.zoom;
+        if finished && self.mode == Mode::Eraser && !self.document.is_bitmap() {
+            self.erase_vector_at(points);
+            return;
+        }
 
         // Vector Line tool: polyline continuation, self-closing polygons, and joining two open paths!
         if self.mode == Mode::Line
@@ -3750,22 +3787,6 @@ impl Editor {
             Document::Vector(vector) => {
                 let path = match self.mode {
                     Mode::Brush => geometry::brush(points, self.vector_brush),
-                    Mode::Eraser => {
-                        if finished {
-                            let outline = geometry::brush(points, self.vector_eraser);
-                            let erased = vector.erase(&outline, self.selection.items());
-                            if let Some(next_sel) = erased {
-                                self.selection = if next_sel.is_empty() {
-                                    Selection::None
-                                } else {
-                                    Selection::Vector(next_sel)
-                                };
-                                let bounds = outline.bounding_box();
-                                self.invalidate_vector_region(bounds);
-                            }
-                        }
-                        return;
-                    }
                     Mode::Oval | Mode::Rectangle => {
                         shape_path(self.mode, start, current, constrain, centered)
                     }

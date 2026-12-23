@@ -3990,6 +3990,34 @@ mod tests {
     }
 
     #[test]
+    fn fill_hit_broadphase_matches_unbounded_at_small_zoom() {
+        let board = Rect::new(0.0, 0.0, 320.0, 240.0);
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><path d="M20 20 L70 20" fill="none" stroke="#000000" stroke-width="10" stroke-linecap="round"/><rect x="50" y="45" width="60" height="45" fill="#cc3333" stroke="#000000" stroke-width="8"/><circle cx="110" cy="90" r="18" fill="#2244cc"/></svg>"##;
+        let vector = Vector::import(svg, (80.0, 60.0).into(), board).unwrap();
+        let tree = vector.tree().unwrap();
+        let bounds = compute_scene_bounds(&tree, vector.items.len()).visual;
+        for zoom in [1.0, 0.5, 0.333] {
+            let tolerance = 2.0 / zoom;
+            let mut y = 0.5;
+            while y < 240.0 {
+                let mut x = 0.5;
+                while x < 320.0 {
+                    let point = Point::new(x, y);
+                    let unbounded = vector.fill_hit_at(point, tolerance);
+                    let bounded =
+                        vector.fill_hit_at_with_bounds(point, tolerance, Some(&bounds));
+                    assert_eq!(
+                        bounded, unbounded,
+                        "zoom {zoom} at ({x}, {y}) tolerance {tolerance}"
+                    );
+                    x += 3.0;
+                }
+                y += 3.0;
+            }
+        }
+    }
+
+    #[test]
     fn evenodd_donut_hole_fill_inserts_hole_path_and_same_color_merges() {
         let svg = r##"<svg width="480" height="360" viewBox="0 0 480 360"><path fill="#ff0000" fill-rule="evenodd" d="M140,80 L300,80 L300,240 L140,240 Z M210,150 L270,150 L270,210 L210,210 Z"/></svg>"##;
         let mut v = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
