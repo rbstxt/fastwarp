@@ -23,7 +23,10 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const table = { LIST: ['samples', 'samples'] };
   const item = index => [3, block('data_itemoflist', { INDEX: index }, table), [10, '']];
   const residue = expr('mod', variable('phase'), value(divisor));
-  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'table'
+  const even = block('operator_equals', { OPERAND1: expr('mod', variable('phase'), value(2)), OPERAND2: value(0) });
+  const evenadd = block('control_if', { CONDITION: [2, even], SUBSTACK: [2, add('total', value(1))] });
+  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'evenmod'
+    ? chain(evenadd, add('phase', value(stride))) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : kind === 'modrec'
       ? chain(add('phase', value(1)), set('total', expr('mod',
@@ -37,10 +40,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
           ? (() => {
             const inf = () => expr('multiply', value(1e308), value(10));
             const initial = kind === 'infmod' ? inf() : expr('subtract', inf(), inf());
-            const even = block('operator_equals', {
-              OPERAND1: expr('mod', variable('phase'), value(2)), OPERAND2: value(0) });
-            const branch = block('control_if', { CONDITION: [2, even], SUBSTACK: [2, add('total', value(1))] });
-            return chain(set('phase', initial), branch);
+            return chain(set('phase', initial), evenadd);
           })()
         : chain(add('total', residue), add('phase', value(stride)));
   const repeat = (times, substack) => block('control_repeat', { TIMES: value(times), SUBSTACK: [2, substack] });
@@ -101,7 +101,7 @@ export async function checkRanges(bw, tw) {
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['modrec', 500], ['modrec', 500, 0, 3, 1000003], ['modrec', 0], ['modrec', 20, 0, 3, 1],
     ['ringmod', 500], ['ringmod', 500, 0, 3, 1000003], ['ringmod', 0], ['ringmod', 20, 0, 3, 1],
-    ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2],
+    ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2], ['evenmod', 20, 0, 0.5],
     ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
@@ -121,8 +121,8 @@ export async function checkRanges(bw, tw) {
 
 if (process.argv.includes('--time')) {
   const { bw } = await import('./fuzz.mjs');
-  for (const [kind, count] of [['phase', 5000000], ['modrec', 5000000], ['ringmod', 2000000], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
-    const p = project(kind, count);
+  for (const args of [['phase', 5000000], ['modrec', 5000000], ['ringmod', 2000000], ['evenmod', 2000000, 0, 0.5], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
+    const p = project(...args);
     const expected = bw(p).total;
     const times = [];
     for (let i = 0; i < 11; i++) {
@@ -130,6 +130,6 @@ if (process.argv.includes('--time')) {
       assert.equal(bw(p).total, expected);
       times.push(performance.now() - t);
     }
-    console.log(kind, expected, 'median ms', times.sort((a, b) => a - b)[5]);
+    console.log(args.join(' '), expected, 'median ms', times.sort((a, b) => a - b)[5]);
   }
 }
