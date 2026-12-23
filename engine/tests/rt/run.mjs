@@ -458,6 +458,11 @@ section('casts and comparisons', () => {
 
 section('text operators', () => {
   const rt = sharedRT;
+  for (let i = 0; i < 2000; i++) {
+    const v = [randValue(), randValue(), randValue(), randValue(), randValue()];
+    const got = rt.readstr(rt.e.rt_join5(...v.map(x => rt.enc(x))));
+    check(got === v.map(String).join(''), 'join5', JSON.stringify(v));
+  }
   for (let i = 0; i < 8000; i++) {
     const a = randValue(), b = randValue();
     const ea = rt.enc(a), eb = rt.enc(b);
@@ -790,6 +795,7 @@ section('allocator and GC', () => {
   const fork1 = rt.e.rt_join(mid, rt.enc('one')), fork2 = rt.e.rt_join(mid, rt.enc('two')), twice = rt.e.rt_join(grown, grown);
   check(rt.readstr(fork1) === midText + 'one' && rt.readstr(fork2) === midText + 'two', 'append forks', '');
   check(rt.readstr(twice) === want + want && rt.readstr(grown) === want, 'append to itself', '');
+  check(rt.readstr(rt.e.rt_join5(grown, rt.enc(''), mid, rt.enc('!'), rt.enc('Ā'))) === want + midText + '!Ā', 'join5 of grown texts', '');
   check(rt.readstr(rt.e.rt_letter(207, grown)) === want[206] && rt.e.rt_length(grown) === want.length, 'letter/length of grown text', '');
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');

@@ -66,13 +66,14 @@ function targeted() {
   const B = (o, inputs = {}, fields = {}, x = {}) => { const k = 't' + id++; blocks[k] = { opcode: o, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...x }; return k; };
   const num = x => [1, [4, String(x)]], str = x => [1, [10, String(x)]];
   const v = n => [3, B('data_variable', {}, { VARIABLE: [n, 'id_' + n] }), [10, '']];
+  const X = (o, inputs, fields = {}) => [3, B(o, inputs, fields), [10, '']];
   const l = n => ({ LIST: [n, 'id_' + n] });
   const seq = a => { const f = a.filter(Boolean); for (let i = 0; i < f.length - 1; i++) { let k = f[i]; while (blocks[k].next) k = blocks[k].next; blocks[k].next = f[i + 1]; blocks[f[i + 1]].parent = k; } return f[0]; };
-  const op = (o, a, b) => B(o, o === 'operator_letter_of' ? { LETTER: a, STRING: b } : { NUM1: a, NUM2: b });
+  const op = (o, a, b) => X(o, o === 'operator_letter_of' ? { LETTER: a, STRING: b } : { NUM1: a, NUM2: b });
   const add = (a, b) => op('operator_add', a, b), sub = (a, b) => op('operator_subtract', a, b), mul = (a, b) => op('operator_multiply', a, b), div = (a, b) => op('operator_divide', a, b);
-  const item = (n, i) => B('data_itemoflist', { INDEX: i }, l(n));
-  const letter = (i, s) => B('operator_letter_of', { LETTER: i, STRING: s });
-  const join = (a, b) => B('operator_join', { STRING1: a, STRING2: b });
+  const item = (n, i) => X('data_itemoflist', { INDEX: i }, l(n));
+  const letter = (i, s) => X('operator_letter_of', { LETTER: i, STRING: s });
+  const join = (a, b) => X('operator_join', { STRING1: a, STRING2: b });
   const set = (n, x) => B('data_setvariableto', { VALUE: x }, { VARIABLE: [n, 'id_' + n] });
   const change = (n, x) => B('data_changevariableby', { VALUE: x }, { VARIABLE: [n, 'id_' + n] });
   const replace = (n, i, x) => B('data_replaceitemoflist', { INDEX: i, ITEM: x }, l(n));
@@ -97,12 +98,14 @@ function targeted() {
     replace('L', str('last'), add(item('L', str('last')), num(5))),
     replace('L', str('last'), item('L', str('last'))),
     replace('L', num(99), add(item('L', num(99)), num(1))),
-    set('len', B('operator_length', { STRING: v('s') })),
+    set('len', X('operator_length', { STRING: v('s') })),
     set('lastletter', letter(num(17), v('s'))),
-    set('has', B('operator_contains', { STRING1: v('s'), STRING2: str('m') })),
-    set('joined', join(v('t'), str('!')))
+    set('has', X('operator_contains', { STRING1: v('s'), STRING2: str('m') })),
+    set('joined', join(v('t'), str('!'))),
+    set('chain', join(str('a'), join(v('s'), join(num(12), join(letter(num(1), v('s')), str('!')))))),
+    set('chain3', join(str('x'), join(v('t'), num(7))))
   ]);
-  const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '' };
+  const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '' };
   const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
   return project;
 }

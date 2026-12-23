@@ -1362,6 +1362,59 @@ pub fn rt_join(a: u64, b: u64) -> u64 {
     provide { std.Unsafe, Heap } { join_inner(a, b) }
 }
 
+/// join(a, join(b, join(c, join(d, e)))) in one allocation and copy.
+@overflow(wrap)
+@export("rt_join5")
+pub fn rt_join5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    provide { std.Unsafe, Heap } {
+        let av: u64 = if is_str(a) { a } else { string_value_inner(a) }
+        let bv: u64 = if is_str(b) { b } else { string_value_inner(b) }
+        let cv: u64 = if is_str(c) { c } else { string_value_inner(c) }
+        let dv: u64 = if is_str(d) { d } else { string_value_inner(d) }
+        let ev: u64 = if is_str(e) { e } else { string_value_inner(e) }
+        let ap: u64 = str_ptr(av)
+        let bp: u64 = str_ptr(bv)
+        let cp: u64 = str_ptr(cv)
+        let dp: u64 = str_ptr(dv)
+        let ep: u64 = str_ptr(ev)
+        let alen: u64 = rd32(ap).to_u64()
+        let blen: u64 = rd32(bp).to_u64()
+        let clen: u64 = rd32(cp).to_u64()
+        let dlen: u64 = rd32(dp).to_u64()
+        let elen: u64 = rd32(ep).to_u64()
+        let total: u64 = alen + blen + clen + dlen + elen
+        if total > 0x3fff_ffffu64 {
+            let r: u64 = join_inner(d, e)
+            r = join_inner(c, r)
+            r = join_inner(b, r)
+            return join_inner(a, r)
+        }
+        if total == 0u64 { return empty_value() }
+        let out: u32 = alloc_string(total.to_u32())
+        if out == rd32(ctrl(C_EMPTY)) { return empty_value() }
+        let dst: u64 = str_data(out.to_u64())
+        let pos: u64 = 0u64
+        if alen != 0u64 { copy_units(dst, str_data(ap), alen); pos += alen }
+        if blen != 0u64 { copy_units(dst + pos * 2u64, str_data(bp), blen); pos += blen }
+        if clen != 0u64 { copy_units(dst + pos * 2u64, str_data(cp), clen); pos += clen }
+        if dlen != 0u64 { copy_units(dst + pos * 2u64, str_data(dp), dlen); pos += dlen }
+        if elen != 0u64 { copy_units(dst + pos * 2u64, str_data(ep), elen) }
+        box_str_ptr(out)
+    }
+}
+
+// Recently formed one-character letters, emptied by every collection. A condition and
+// the statement next to it often ask for the same letter of the same string.
+@overflow(wrap)
+@inline(always)
+priv fn remember_letter(index: f64, v: u64, r: u64) -> u64 needs { std.Unsafe, Heap } {
+    wr64(ctrl(144), index.to_bits())
+    wr64(ctrl(152), v)
+    wr64(ctrl(160), r)
+    wr32(ctrl(168), 1u32)
+    r
+}
+
 @overflow(wrap)
 priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
     // First character of a number (the common "is it a colour or a costume" test).
@@ -1375,6 +1428,9 @@ priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
             return box_str_ptr(ones + (48u32 + u.to_u32()) * 32u32)
         }
     }
+    if rd32(ctrl(168)) != 0u32 && rd64(ctrl(144)) == index.to_bits() && rd64(ctrl(152)) == v {
+        return rd64(ctrl(160))
+    }
     let sv: u64 = if is_str(v) { v } else { string_value_inner(v) }
     let p: u64 = str_ptr(sv)
     let len: f64 = rd32(p).to_f64()
@@ -1384,10 +1440,10 @@ priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
     if i != i { i = 0.0 }
     if i >= len { return empty_value() }
     let unit: u16 = rd16(str_data(p) + i.to_u64() * 2u64)
-    if unit < 256u16 { return box_str_ptr(rd32(ctrl(C_ONES)) + unit.to_u32() * 32u32) }
+    if unit < 256u16 { return remember_letter(index, v, box_str_ptr(rd32(ctrl(C_ONES)) + unit.to_u32() * 32u32)) }
     let one: u32 = alloc_string(1u32)
     wr16(str_data(one.to_u64()), unit)
-    box_str_ptr(one)
+    remember_letter(index, v, box_str_ptr(one))
 }
 
 @overflow(wrap)
@@ -3171,6 +3227,7 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     zero_bytes(rd32(ctrl(C_SPELLED)).to_u64(), 32768u64)
     zero_bytes(rd32(ctrl(C_JOINS)).to_u64(), 65536u64)
     zero_bytes(rd32(ctrl(C_NAMED)).to_u64(), 16384u64)
+    wr32(ctrl(168), 0u32)
     let old: u32 = rd32(ctrl(C_CHUNKS))
     wr32(ctrl(C_STR_SPACE), 1u32 - space)
     wr32(ctrl(C_CHUNKS), 0u32)
@@ -3518,6 +3575,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_lt(sv, sv)
         let _ = rt_gt(sv, sv)
         let _ = rt_join(sv, sv)
+        let _ = rt_join5(sv, sv, sv, sv, sv)
         let _ = rt_letter(1.0, sv)
         let _ = rt_eq_join(sv, sv, sv)
         let _ = rt_canon(sv)
