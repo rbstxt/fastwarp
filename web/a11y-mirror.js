@@ -559,7 +559,7 @@ export function installA11yMirror(options = {}) {
             if (tree && root.lastElementChild !== tree) root.append(tree);
             let cursor = root.firstElementChild;
             const skipTree = () => {
-                if (cursor === tree) cursor = cursor.nextElementSibling;
+                if (tree && cursor === tree) cursor = cursor.nextElementSibling;
             };
             skipTree();
             let treeCursor = tree ? tree.firstElementChild : null;
