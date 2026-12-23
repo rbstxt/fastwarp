@@ -1137,10 +1137,10 @@ mod tests {
             let y = ((local.y - filter_rect.min.y) * ppu).floor() as usize;
             image.pixels[y.clamp(0, h - 1) * w + x.clamp(0, w - 1)].a()
         };
-        // Just left of the occluder the halo is still bright; one texel (0.25 wu) inside the
-        // occluder the cutout is already fully transparent, matching the sharp SVG clip.
-        assert!(sample(pos2(59.5, -5.0)) > 200);
-        assert_eq!(sample(pos2(60.5, -5.0)), 0, "the later block cuts the halo out");
+        // Just outside the occluder's 1wu stroke (which starts at x = 59.5) the halo is still
+        // bright; one texel inside the stroke the cutout is already fully transparent.
+        assert!(sample(pos2(59.0, -5.0)) > 200);
+        assert_eq!(sample(pos2(60.0, -5.0)), 0, "the later block cuts the halo out");
         // Inside the active block itself the halo is cut out as well (SourceGraphic over glow).
         assert_eq!(sample(pos2(40.0, 20.0)), 0);
 

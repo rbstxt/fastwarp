@@ -423,6 +423,11 @@ impl Editor {
         };
         let view = self.view(workspace);
         let wp = painter.with_clip_rect(painter.clip_rect().intersect(workspace));
+        // The tint and glow caches name the solid batch's vertices, so the batch for this view has
+        // to exist before either reads it.
+        self.layout.cover(
+            Rect::from_min_max(view.world(workspace.min), view.world(workspace.max)).expand(2.0),
+        );
         let grid_size = self
             .addon_settings
             .as_deref()
@@ -561,9 +566,6 @@ impl Editor {
             None
         };
         // The tint names vertices, so the batch it is for has to exist first.
-        self.layout.cover(
-            Rect::from_min_max(view.world(workspace.min), view.world(workspace.max)).expand(2.0),
-        );
         let tinted_solid = layout::TintedSolid::resolve(
             &mut self.tinted_solid,
             &self.layout,
