@@ -1280,8 +1280,10 @@ mod tests {
             label: &str,
         ) {
             editor.action(Action::Undo);
+            assert_partial_vector(editor, grid, after, &format!("{label}: undo patch"));
             assert_bytes_equal(&grid.render(editor), before, grid.size, &format!("{label}: undo"));
             editor.action(Action::Redo);
+            assert_partial_vector(editor, grid, before, &format!("{label}: redo patch"));
             assert_bytes_equal(&grid.render(editor), after, grid.size, &format!("{label}: redo"));
         }
 

@@ -31,8 +31,6 @@ impl SceneSource for usvg::Tree {
 #[derive(Debug)]
 pub(crate) struct Part {
     tree: usvg::Tree,
-    // The annotation in this private tree stays put when z-order changes.
-    annotation: usize,
     board: Rect,
     resources: Arc<[Element]>,
     visual: Option<Rect>,
@@ -77,7 +75,7 @@ impl SceneSource for RenderScene {
             Self::Whole(tree) => tree.item_tree(index),
             Self::Items(parts) => {
                 let part = parts.get(index)?;
-                Some((&part.tree, part.annotation))
+                Some((&part.tree, 0))
             }
         }
     }
@@ -93,7 +91,25 @@ impl SceneSource for RenderScene {
         match self {
             Self::Whole(tree) => tree.draw(transform, target),
             Self::Items(parts) => {
+                // Most paths do not touch a small texture patch. The bounds
+                // already include strokes. Leave extra room for antialiasing
+                // and keep isolated layers on the unculled rendering path.
+                let clip = (transform.kx == 0.0 && transform.ky == 0.0
+                    && transform.sx > 0.0 && transform.sy > 0.0).then(|| {
+                    let [sx, sy, x, y] = [transform.sx, transform.sy, transform.tx, transform.ty]
+                        .map(f64::from);
+                    Rect::new(
+                        (-2.0 - x) / sx, (-2.0 - y) / sy,
+                        (f64::from(target.width()) + 2.0 - x) / sx,
+                        (f64::from(target.height()) + 2.0 - y) / sy,
+                    )
+                });
                 for part in parts {
+                    if part.partial && let (Some(clip), Some(bounds)) = (clip, part.visual)
+                        && clip.intersect(bounds).is_zero_area()
+                    {
+                        continue;
+                    }
                     part.tree.draw(transform, target);
                 }
             }
@@ -112,6 +128,18 @@ impl RenderScene {
                 supports_partial: parts.iter().all(|p| p.partial),
             },
         }
+    }
+
+    /// Adding/removing a layer shifts indices but does not damage the
+    /// unchanged layers above or below it. Include both extents on a move.
+    pub(crate) fn changed_bounds(&self, previous: &Self) -> Option<Rect> {
+        let (Self::Items(old), Self::Items(new)) = (previous, self) else { return None };
+        let prefix = old.iter().zip(new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        let (old, new) = (&old[prefix..], &new[prefix..]);
+        let suffix = old.iter().rev().zip(new.iter().rev())
+            .take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        union_bounds(old[..old.len() - suffix].iter()
+            .chain(&new[..new.len() - suffix]).filter_map(|p| p.visual))
     }
 
     pub(crate) fn subset(&self, indices: &[usize]) -> Option<Self> {
@@ -144,45 +172,90 @@ fn local(node: &Element, in_defs: bool) -> bool {
         })
 }
 
-impl Vector {
-    fn part_tree(
-        &self,
-        index: usize,
+/// Reuse the SVG envelope and allocation across the whole batch. Adjacent
+/// imported shapes usually have the same placement. Each private tree has
+/// exactly one annotated item, so its id never depends on z-order.
+struct PartBuilder<'a> {
+    project: &'a fonts::ProjectFonts,
+    options: usvg::Options<'static>,
+    svg: String,
+    header: usize,
+    placement: Option<(Affine, usize)>,
+}
+
+impl<'a> PartBuilder<'a> {
+    fn new(board: Rect, project: &'a fonts::ProjectFonts) -> Self {
+        let mut svg = String::with_capacity(384);
+        // usvg resolves the default 100% width and height from the viewBox.
+        let _ = write!(svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 {} {}">"#,
+            format_num(board.width()), format_num(board.height()),
+        );
+        Self {
+            project,
+            options: fonts::svg_options_with_crisp(project, false),
+            header: svg.len(),
+            svg,
+            placement: None,
+        }
+    }
+
+    fn tree(
+        &mut self,
+        item: &Item,
         resources: &[Element],
-        project: &fonts::ProjectFonts,
-        options: &usvg::Options<'_>,
         viewport: Option<(Affine, Rect)>,
     ) -> Result<usvg::Tree, String> {
         #[cfg(test)]
         counters::ITEM_TREES.with(|c| c.set(c.get() + 1));
-        let svg = self.svg_subset(
-            Point::ORIGIN, [self.board.width(), self.board.height()], Affine::IDENTITY,
-            true, false, Some((project, viewport)), resources, Some(&[index]), None,
+        let svg = &mut self.svg;
+        if let Some((transform, len)) = self.placement
+            && transform == item.transform && resources.is_empty()
+        {
+            svg.truncate(len);
+        } else {
+            svg.truncate(self.header);
+            for resource in resources {
+                resource.write(svg);
+            }
+            let _ = write!(svg, r#"<g id="rw_Paint_Item_0" transform="{}">"#, matrix(item.transform));
+            self.placement = resources.is_empty().then_some((item.transform, svg.len()));
+        }
+        #[cfg(target_arch = "wasm32")]
+        item.node.write_for_render(
+            svg, resources, self.project,
+            viewport.map(|(world, clip)| (world * item.transform, clip)),
         );
-        let xml = parse_svg_with_depth_limit(&svg, MAX_SVG_DEPTH + 4)?;
-        usvg::Tree::from_xmltree(&xml, options).map_err(|e| e.to_string())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = viewport;
+            item.node.write(svg);
+        }
+        svg.push_str("</g></svg>");
+        let xml = parse_svg_with_depth_limit(svg, MAX_SVG_DEPTH + 4)?;
+        usvg::Tree::from_xmltree(&xml, &self.options).map_err(|e| e.to_string())
     }
 
-    fn build_part(
-        &self,
-        index: usize,
+    fn build(
+        &mut self,
+        item: &Item,
+        board: Rect,
         resources: Arc<[Element]>,
-        project: &fonts::ProjectFonts,
-        options: &usvg::Options<'_>,
     ) -> Result<Arc<Part>, String> {
-        let tree = self.part_tree(index, &resources, project, options, None)?;
+        let tree = self.tree(item, &resources, None)?;
         Ok(Arc::new(Part {
-            annotation: index,
-            board: self.board,
+            board,
             resources,
-            visual: visual_bounds(&tree, index),
-            geometry: geometry_bounds(&tree, index),
+            visual: visual_bounds(&tree, 0),
+            geometry: geometry_bounds(&tree, 0),
             partial: supports_partial_render(&tree),
-            text: Self::has_text(&self.items[index].node).then(|| TextState::new(project)),
+            text: Vector::has_text(&item.node).then(|| TextState::new(self.project)),
             tree,
         }))
     }
+}
 
+impl Vector {
     /// Style and text edits preserve item positions. Update the installed slots
     /// directly. Structural edits and resource changes use render_scene instead.
     pub(crate) fn update_properties(
@@ -196,14 +269,14 @@ impl Vector {
         if !self.resources.is_empty() || parts.len() != self.items.len() {
             return false;
         }
-        let options = fonts::svg_options_with_crisp(project, false);
+        let mut builder = PartBuilder::new(self.board, project);
         let mut shrink = false;
         for &i in indices {
             let Some(old) = parts.get(i) else { return false };
             if !old.resources.is_empty() || !local(&self.items[i].node, false) {
                 return false;
             }
-            let Ok(part) = self.build_part(i, old.resources.clone(), project, &options) else {
+            let Ok(part) = builder.build(&self.items[i], self.board, old.resources.clone()) else {
                 return false;
             };
             self.items[i].rendered = Some(part.clone());
@@ -236,7 +309,7 @@ impl Vector {
             return self.tree_with_fonts(project).map(RenderScene::Whole);
         }
 
-        let options = fonts::svg_options_with_crisp(project, false);
+        let mut builder = PartBuilder::new(self.board, project);
         let text = TextState::new(project);
         let mut parts = Vec::with_capacity(self.items.len());
         let mut definitions = Definitions::new(&self.resources, &self.items);
@@ -247,13 +320,13 @@ impl Vector {
                 && p.board == self.board
                 && Arc::ptr_eq(&p.resources, &resources)
                 && p.text.as_ref().is_none_or(|old| {
-                    old.matches(&text) && Arc::ptr_eq(p.tree.fontdb(), &options.fontdb)
+                    old.matches(&text) && Arc::ptr_eq(p.tree.fontdb(), &builder.options.fontdb)
                 })
             {
                 parts.push(p.clone());
                 continue;
             }
-            let part = self.build_part(index, resources, project, &options)?;
+            let part = builder.build(item, self.board, resources)?;
             self.items[index].rendered = Some(part.clone());
             parts.push(part);
         }
@@ -275,11 +348,11 @@ impl Vector {
             return self.viewport_tree(project, world_to_pixel, width, height).map(RenderScene::Whole);
         };
         let clip = Rect::new(0.0, 0.0, width.into(), height.into());
-        let options = fonts::svg_options_with_crisp(project, false);
+        let mut builder = PartBuilder::new(self.board, project);
         let fonts = TextState::new(project);
         let previous = cache.take().filter(|old| {
             old.transform == world_to_pixel && old.clip == clip && old.fonts.matches(&fonts)
-                && Arc::ptr_eq(&old.database, &options.fontdb)
+                && Arc::ptr_eq(&old.database, &builder.options.fontdb)
         });
         let mut projected = std::collections::HashMap::new();
         let mut viewport = parts.clone();
@@ -294,11 +367,11 @@ impl Vector {
             {
                 cached.clone()
             } else {
-                let tree = self.part_tree(
-                    index, &p.resources, project, &options, Some((world_to_pixel, clip)),
+                let tree = builder.tree(
+                    &self.items[index], &p.resources, Some((world_to_pixel, clip)),
                 ).ok()?;
                 Arc::new(Part {
-                    tree, annotation: index, resources: p.resources.clone(), board: p.board,
+                    tree, resources: p.resources.clone(), board: p.board,
                     visual: p.visual, geometry: p.geometry, partial: p.partial, text: None,
                 })
             };
@@ -306,7 +379,7 @@ impl Vector {
             viewport[index] = part;
         }
         *cache = Some(ViewportCache {
-            transform: world_to_pixel, clip, fonts, database: options.fontdb, projected,
+            transform: world_to_pixel, clip, fonts, database: builder.options.fontdb, projected,
         });
         Some(RenderScene::Items(viewport))
     }

@@ -184,3 +184,31 @@ fn drag_and_fill_skip_unmodified_layers() {
     assert_eq!(vector::counters::ITEM_TREES.with(|c| c.get()), 1);
     check_against_full(&editor);
 }
+
+#[test]
+fn history_patches_only_the_removed_layer_and_handles_unpainted_changes() {
+    let mut editor = editor_for("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>
+        <rect width='100%' height='100%' fill='silver'/>
+        <rect x='24' y='20' width='5%' height='20' fill='blue'/>
+        <path d='M0 0L180 90' stroke-width='6' stroke='green'/>
+    </svg>");
+    check_against_full(&editor);
+    let before = editor.document.clone();
+    let removed = editor.scene_bounds.visual[1].unwrap();
+    let Document::Vector(v) = &mut editor.document else { unreachable!() };
+    v.delete(&[1]);
+    editor.invalidate();
+    editor.record_changed(before);
+    let generation = editor.generation;
+    editor.action(Action::Undo);
+    let damage = editor.vector_damage.as_ref().unwrap();
+    assert_eq!(damage.from_generation, generation);
+    assert_eq!(damage.bounds, removed);
+    check_against_full(&editor);
+
+    // If no frame consumed that damage, the next command must not assume
+    // the texture already shows the newly restored document.
+    editor.action(Action::Redo);
+    assert!(editor.vector_damage.is_none());
+    check_against_full(&editor);
+}

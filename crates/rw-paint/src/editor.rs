@@ -1313,6 +1313,26 @@ impl Editor {
         self.rebuild_scene();
     }
 
+    fn restore_history_scene(&mut self) {
+        let from_generation = self.generation;
+        // A preview texture may also contain uncommitted pixels, which a
+        // comparison between the two committed scenes cannot account for.
+        let previous = if self.can_patch_vector && self.drag_scene.is_none()
+            && self.shape_preview.is_none() && self.vector_damage.is_none()
+        {
+            self.scene.take()
+        } else {
+            None
+        };
+        self.invalidate();
+        if self.can_patch_vector
+            && let (Some(old), Some(new)) = (previous, &self.scene)
+            && let Some(bounds) = new.changed_bounds(&old)
+        {
+            self.vector_damage = Some(ArtworkDamage { from_generation, bounds });
+        }
+    }
+
     fn install_scene(&mut self, scene: Option<Scene>) {
         self.scene = scene;
         self.scene_has_text =
@@ -2402,7 +2422,7 @@ impl Editor {
                     if self.document.is_bitmap() && self.mode == Mode::Reshape {
                         self.mode = Mode::Select;
                     }
-                    self.invalidate();
+                    self.restore_history_scene();
                 }
                 return;
             }
