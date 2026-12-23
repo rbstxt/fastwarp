@@ -220,12 +220,40 @@ pub fn take_frame() -> Frame {
                 .partial_cmp(&order_key(b))
                 .unwrap_or(Ordering::Equal)
         });
+        fix_radio_tab_stops(&mut items);
         Frame {
             items,
             modal_title,
             modal_depth,
         }
     })
+}
+
+/// Radio groups form one Tab stop: the checked radio when there is one, otherwise the first
+/// enabled radio of the group (so a group whose selection is temporarily empty stays reachable).
+fn fix_radio_tab_stops(items: &mut [Item]) {
+    let mut groups_with_checked = std::collections::HashSet::new();
+    for item in items.iter() {
+        if item.role == Role::Radio && !item.disabled && item.checked == Some(true) {
+            groups_with_checked.insert(item.group.as_deref().unwrap_or(""));
+        }
+    }
+    let mut seen_groups = std::collections::HashSet::new();
+    for item in items.iter_mut() {
+        if item.role != Role::Radio {
+            continue;
+        }
+        if item.disabled {
+            item.tabbable = false;
+            continue;
+        }
+        let group = item.group.as_deref().unwrap_or("");
+        if groups_with_checked.contains(group) {
+            item.tabbable = item.checked == Some(true);
+        } else {
+            item.tabbable = seen_groups.insert(group.to_owned());
+        }
+    }
 }
 
 fn round2(value: f32) -> f32 {
@@ -544,15 +572,24 @@ pub fn push_slider_value(id: &str, value: f64) {
     SLIDER_INPUTS.with(|inputs| inputs.borrow_mut().push((id.to_owned(), value)));
 }
 
-/// Take a keyboard-chosen value for `id`, if any arrived since the last frame.
+/// Take the last keyboard-chosen value for `id` since the last frame, dropping every queued
+/// value for that id (holding an arrow key queues several steps per frame; the newest wins).
 pub fn take_slider_value(id: &str) -> Option<f64> {
     if !enabled() {
         return None;
     }
     SLIDER_INPUTS.with(|inputs| {
         let mut inputs = inputs.borrow_mut();
-        let index = inputs.iter().position(|(item, _)| item == id)?;
-        Some(inputs.remove(index).1)
+        let mut value = None;
+        inputs.retain(|(item, queued)| {
+            if item == id {
+                value = Some(*queued);
+                false
+            } else {
+                true
+            }
+        });
+        value
     })
 }
 
@@ -714,7 +751,12 @@ mod tests {
         assert_eq!(take_focus_request(), None);
         push_slider_value("hue", 120.0);
         push_slider_value("hue", 130.0);
-        assert_eq!(take_slider_value("hue"), Some(120.0));
+        push_slider_value("other", 7.0);
+        assert_eq!(take_slider_value("hue"), Some(130.0), "the newest value wins");
+        assert_eq!(take_slider_value("hue"), None, "older queued values are dropped");
+        assert_eq!(take_slider_value("other"), Some(7.0), "other sliders are untouched");
+        push_slider_value("hue", 1.0);
+        push_slider_value("hue", 2.0);
         clear_slider_values();
         assert_eq!(take_slider_value("hue"), None);
         push_key("library.cell.0", "ArrowDown", true, false);
@@ -742,5 +784,35 @@ mod tests {
         let checkbox = frame.items.iter().find(|item| item.id == "cb").unwrap();
         assert!(checkbox.disabled);
         assert_eq!(checkbox.checked, Some(false));
+    }
+
+    #[test]
+    fn radio_group_without_a_checked_option_uses_the_first_enabled_radio_as_its_tab_stop() {
+        let ctx = ctx();
+        set_enabled(true);
+        begin_frame();
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 24.0));
+        radio(&ctx, "a", "A", "empty", rect, false, true);
+        radio(&ctx, "b", "B", "empty", rect, false, false);
+        radio(&ctx, "c", "C", "empty", rect, false, false);
+        radio(&ctx, "x", "X", "chosen", rect, false, false);
+        radio(&ctx, "y", "Y", "chosen", rect, true, false);
+        let frame = take_frame();
+        let find = |id: &str| frame.items.iter().find(|item| item.id == id).unwrap();
+        assert!(!find("a").tabbable, "disabled radios are never Tab stops");
+        assert!(find("b").tabbable, "first enabled radio is the fallback Tab stop");
+        assert!(!find("c").tabbable);
+        assert!(!find("x").tabbable);
+        assert!(find("y").tabbable, "a checked radio keeps the group's Tab stop");
+
+        // Only a disabled radio checked: the group still falls back to its first enabled radio.
+        begin_frame();
+        radio(&ctx, "p", "P", "mostly-off", rect, true, true);
+        radio(&ctx, "q", "Q", "mostly-off", rect, false, false);
+        radio(&ctx, "r", "R", "mostly-off", rect, false, false);
+        let frame = take_frame();
+        assert!(frame.items.iter().find(|item| item.id == "q").unwrap().tabbable);
+        assert!(!frame.items.iter().find(|item| item.id == "r").unwrap().tabbable);
+        set_enabled(false);
     }
 }

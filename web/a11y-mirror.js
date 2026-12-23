@@ -283,6 +283,24 @@ export function installA11yMirror(options = {}) {
         }
     }
 
+    let lastActivated = null;
+
+    // egui swallows Tab while the canvas itself has focus (after any click on it), which would trap
+    // keyboard users there. Let the browser move focus instead. Text fields focus eframe's text
+    // agent, not the canvas, so Tab between block inputs still reaches egui.
+    const releaseTab = event => {
+        if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (canvas && document.activeElement === canvas) event.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', releaseTab, {capture: true});
+
+    // A real pointer press means the dialog was opened by mouse, not by a mirror control: forget
+    // the last mirror activation so focus is not given back to a stale control later.
+    const clearActivationOnPointer = () => {
+        lastActivated = null;
+    };
+    canvas?.addEventListener('pointerdown', clearActivationOnPointer, {capture: true});
+
     const nodes = new Map();
     const queue = [];
     let scheduled = false;
@@ -358,7 +376,13 @@ export function installA11yMirror(options = {}) {
         return entry && entry.el === el ? entry : null;
     }
 
+    /** eframe's hidden IME input: focused while an egui text field is being edited. */
+    function isEframeTextAgent(el) {
+        return Boolean(canvas && el && el.tagName === 'INPUT' && el.previousElementSibling === canvas);
+    }
+
     function activate(id) {
+        lastActivated = {id, at: performance.now()};
         const entry = nodes.get(id);
         if (!entry || !entry.item || !entry.el) return;
         if (entry.item.disabled || entry.item.inert || entry.el.inert || entry.el.disabled) return;
@@ -416,7 +440,7 @@ export function installA11yMirror(options = {}) {
         for (const el of root.children) {
             const other = entryFor(el);
             if (!other || !other.item) continue;
-            if (other.item.inert || other.el.inert || other.item.disabled || other.item.disabled) continue;
+            if (other.item.inert || other.el.inert || other.item.disabled) continue;
             if (other.item.role !== role) continue;
             if (role === 'radio' && (other.item.group ?? null) !== (item.group ?? null)) continue;
             ids.push(other.item.id);
@@ -569,14 +593,12 @@ export function installA11yMirror(options = {}) {
             if (entry && entry.item) activeId = entry.item.id;
         }
 
-        let changed = false;
         if (Array.isArray(patch.remove)) {
             for (const id of patch.remove) {
                 const entry = nodes.get(id);
                 if (!entry || !entry.el) continue;
                 entry.el.remove();
                 nodes.delete(id);
-                changed = true;
             }
         }
         if (Array.isArray(patch.upsert)) {
@@ -592,17 +614,14 @@ export function installA11yMirror(options = {}) {
                     nodes.set(item.id, entry);
                     bindActivation(entry);
                     if (focused) focusEl(replacement.el);
-                    changed = true;
                 } else if (!entry) {
                     entry = createNode(item);
                     nodes.set(item.id, entry);
                     root.append(entry.el);
                     bindActivation(entry);
-                    changed = true;
                 }
                 entry.item = item;
                 applyItem(entry, item);
-                changed = true;
             }
         }
         if (Array.isArray(patch.order)) {
@@ -636,7 +655,6 @@ export function installA11yMirror(options = {}) {
                 root.removeAttribute('aria-modal');
                 root.removeAttribute('aria-label');
             }
-            changed = true;
         }
 
         const depth = Number.isInteger(patch.modalDepth) ? Math.max(0, patch.modalDepth) : lastModalDepth;
@@ -647,15 +665,32 @@ export function installA11yMirror(options = {}) {
             // A modal (or a stacked modal) opened. Remember where focus was so it can be restored.
             // Both the element and its id are kept: a fullscreen modal skips drawing the covered
             // editor, so the opener's DOM node is removed and recreated with the same id on close.
+            const textEditing = isEframeTextAgent(activeBefore);
             let opener = activeInRoot && activeBefore && activeBefore !== root ? activeBefore : null;
             let openerId = opener ? activeId : null;
+            if (!opener && textEditing && lastActivated && performance.now() - lastActivated.at < 1000) {
+                // The dialog autofocused an egui text field before this patch ran, moving DOM focus
+                // to eframe's text agent. Remember the mirror control that opened it.
+                const previous = nodes.get(lastActivated.id);
+                if (previous && previous.el && document.contains(previous.el)) {
+                    opener = previous.el;
+                    openerId = lastActivated.id;
+                }
+            }
+            const openedFromMirror = openerId !== null;
             for (let level = lastModalDepth; level < depth; level++) {
                 modalStack.push({el: opener, id: openerId});
                 opener = null;
                 openerId = null;
             }
             lastModalDepth = depth;
-            focusInitial(hint);
+            // Focus starts inside the dialog only when a keyboard user opened it from a mirror
+            // control and egui is not editing a text field. Mouse-opened dialogs and dialogs with
+            // an autofocused egui input (prompt, variable, username, library search) keep the
+            // canvas/text-agent focus so typing works immediately.
+            if (openedFromMirror && !textEditing) {
+                focusInitial(hint);
+            }
             return;
         }
         if (depth < lastModalDepth) {
@@ -713,7 +748,6 @@ export function installA11yMirror(options = {}) {
                 }
             }
         }
-        void changed;
     }
 
     function flushQueue() {
@@ -756,6 +790,7 @@ export function installA11yMirror(options = {}) {
         document.removeEventListener('keydown', onDocumentKeyDown, true);
         root.remove();
         window.removeEventListener('keydown', releaseTab, {capture: true});
+        canvas?.removeEventListener('pointerdown', clearActivationOnPointer, {capture: true});
         canvasObserver?.disconnect();
         bodyObserver?.disconnect();
         document.getElementById(LIVE_ID)?.remove();
@@ -772,15 +807,6 @@ export function installA11yMirror(options = {}) {
         delete window.__rustwarpA11yDebug;
         installed = null;
     };
-
-    // egui swallows Tab while the canvas itself has focus (after any click on it), which would trap
-    // keyboard users there. Let the browser move focus instead. Text fields focus eframe's text
-    // agent, not the canvas, so Tab between block inputs still reaches egui.
-    const releaseTab = event => {
-        if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return;
-        if (canvas && document.activeElement === canvas) event.stopImmediatePropagation();
-    };
-    window.addEventListener('keydown', releaseTab, {capture: true});
 
     const api = {
         sync,
