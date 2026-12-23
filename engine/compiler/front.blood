@@ -257,6 +257,10 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "data_itemnumoflist") { return node(mut c, .Find, 1, l, i) }
         if eqs(c, o, "data_listcontainsitem") { return node(mut c, .Has, 32, l, i) }
     }
+    if q == 'c' && eqs(c, o, "control_get_counter") {
+        let z = num(mut c, 0.0)
+        return ext(mut c, 40, z, z)
+    }
     if q == 'l' {
         if eqs(c, o, "looks_size") { return node(mut c, .Size, 1, 0, 0) }
         let num_ = eqs(c, c.r(field(mut c, b, "NUMBER_NAME")), "number")
@@ -264,6 +268,10 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "looks_backdropnumbername") { return node(mut c, if num_ { Op.BackNum } else { Op.BackName }, if num_ { 1 } else { 24 }, 0, 0) }
     }
     if q == 'm' {
+        if eqs(c, o, "motion_xscroll") || eqs(c, o, "motion_yscroll") {
+            let z = num(mut c, 0.0)
+            return ext(mut c, 41, z, z)
+        }
         if eqs(c, o, "motion_xposition") { return node(mut c, .X, 7, 0, 0) }
         if eqs(c, o, "motion_yposition") { return node(mut c, .Y, 7, 0, 0) }
         if eqs(c, o, "motion_direction") { return node(mut c, .Dir, 1, 0, 0) }
@@ -289,7 +297,12 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "sensing_answer") { return node(mut c, .Answer, 24, 0, 0) }
         if eqs(c, o, "sensing_username") { return node(mut c, .User, 24, 0, 0) }
         if eqs(c, o, "sensing_dayssince2000") { return node(mut c, .Days, 1, 0, 0) }
-        if eqs(c, o, "sensing_loudness") || eqs(c, o, "sensing_loud") { return node(mut c, .Loud, 1, 0, 0) }
+        if eqs(c, o, "sensing_loudness") { return node(mut c, .Loud, 1, 0, 0) }
+        if eqs(c, o, "sensing_loud") {
+            let l = node(mut c, .Loud, 1, 0, 0)
+            let ten = num(mut c, 10.0)
+            return node(mut c, .Gt, 32, l, ten)
+        }
         if eqs(c, o, "sensing_online") { return node(mut c, .Online, 32, 0, 0) }
         if eqs(c, o, "sensing_userid") { return node(mut c, .UserId, 24, 0, 0) }
         if eqs(c, o, "sound_volume") { return node(mut c, .Volume, 1, 0, 0) }
@@ -549,6 +562,14 @@ fn statement(mut c: C, b: u64) -> u64 {
         }
         if eqs(c, o, "control_create_clone_of") { return s1(mut c, .Clone, b, "CLONE_OPTION") }
         if eqs(c, o, "control_delete_this_clone") { return s0(mut c, .DeleteClone) }
+        if eqs(c, o, "control_incr_counter") {
+            let z = num(mut c, 0.0)
+            return stmt(mut c, .Ext, 12, z, z)
+        }
+        if eqs(c, o, "control_clear_counter") {
+            let z = num(mut c, 0.0)
+            return stmt(mut c, .Ext, 13, z, z)
+        }
     }
     if q == 'e' {
         if eqs(c, o, "event_broadcast") { return s1(mut c, .Broadcast, b, "BROADCAST_INPUT") }
@@ -588,7 +609,10 @@ fn statement(mut c: C, b: u64) -> u64 {
         if eqs(c, o, "motion_ifonedgebounce") { return s0(mut c, .Bounce) }
         if eqs(c, o, "motion_setrotationstyle") {
             let f = c.r(field(mut c, b, "STYLE"))
-            return stmt(mut c, .RotStyle, if eqs(c, f, "left-right") { 1 } else { if eqs(c, f, "don't rotate") { 2 } else { 0 } }, 0, 0)
+            if eqs(c, f, "left-right") { return stmt(mut c, .RotStyle, 1, 0, 0) }
+            if eqs(c, f, "don't rotate") { return stmt(mut c, .RotStyle, 2, 0, 0) }
+            if eqs(c, f, "all around") { return stmt(mut c, .RotStyle, 0, 0, 0) }
+            return 0
         }
         if eqs(c, o, "motion_goto") { return s1(mut c, .GotoMenu, b, "TO") }
         if eqs(c, o, "motion_pointtowards") { return s1(mut c, .Towards, b, "TOWARDS") }
@@ -675,7 +699,11 @@ fn statement(mut c: C, b: u64) -> u64 {
         if eqs(c, o, "sound_seteffectto") || eqs(c, o, "sound_changeeffectby") {
             let f = lower(mut c, c.r(field(mut c, b, "EFFECT")))
             let x = ex(mut c, b, "VALUE")
-            return stmt(mut c, .SoundEffect, if eqs(c, f, "pitch") { 0 } else { 1 }, x, if eqs(c, o, "sound_seteffectto") { 0 } else { 1 })
+            let which: u64 = NONE
+            if eqs(c, f, "pitch") { which = 0 }
+            if eqs(c, f, "pan") { which = 1 }
+            if which == NONE { return 0 }
+            return stmt(mut c, .SoundEffect, which, x, if eqs(c, o, "sound_seteffectto") { 0 } else { 1 })
         }
         if eqs(c, o, "sound_cleareffects") { return s0(mut c, .SoundEffectsClear) }
         if eqs(c, o, "sound_setvolumeto") || eqs(c, o, "sound_changevolumeby") {
@@ -707,16 +735,16 @@ fn statement(mut c: C, b: u64) -> u64 {
         if eqs(c, o, "pen_setPenColorParamTo") || eqs(c, o, "pen_changePenColorParamBy") {
             let k = ex(mut c, b, "COLOR_PARAM")
             let x = ex(mut c, b, "VALUE")
-            let names: Vec<str> = ["color", "saturation", "brightness", "transparency"]
-            let which: u64 = NONE
+            let set = eqs(c, o, "pen_setPenColorParamTo")
             if c.ns[k].op == Op.Str {
                 let r = c.strs[c.ns[k].a].r
+                let names: Vec<str> = ["color", "saturation", "brightness", "transparency"]
+                let which: u64 = NONE
                 for i in 0..names.len() { if eqs(c, r, names[i]) { which = i } }
-            } else {
-                unsupported(mut c, b)
+                if which != NONE { return stmt(mut c, if set { Sp.PenParam } else { Sp.PenParamAdd }, which, x, 0) }
+                return 0
             }
-            if which == NONE { return 0 }
-            return stmt(mut c, if eqs(c, o, "pen_setPenColorParamTo") { Sp.PenParam } else { Sp.PenParamAdd }, which, x, 0)
+            return stmt(mut c, .Ext, if set { 14 } else { 15 }, k, x)
         }
     }
     if q == 'v' {
@@ -886,25 +914,34 @@ fn hats(mut c: C, t: u64, o: u64) {
             arg = c.r(field(mut c, b, "BACKDROP"))
         }
         if eqs(c, q, "event_whengreaterthan") || eqs(c, q, "videoSensing_whenMotionGreaterThan") { hat = 6 }
+        if eqs(c, q, "event_whentouchingobject") { hat = 7 }
         if hat == NONE { continue }
         c.p = NONE
         c.warp = false
         let first: u64 = 0
-        if hat == 6 {
+        if hat == 6 || hat == 7 {
             let x: u64 = 0
-            if eqs(c, q, "videoSensing_whenMotionGreaterThan") {
+            if hat == 7 {
+                x = one(mut c, .Touching, 32, b, "TOUCHINGOBJECTMENU")
+            } else if eqs(c, q, "videoSensing_whenMotionGreaterThan") {
                 c.video = true
                 let reference = ex(mut c, b, "REFERENCE")
                 let z = num(mut c, 0.0)
                 x = ext(mut c, 39, reference, z)
             } else {
                 let menu = lower(mut c, c.r(field(mut c, b, "WHENGREATERTHANMENU")))
-                let l = node(mut c, if eqs(c, menu, "timer") { Op.Timer } else { Op.Loud }, 1, 0, 0)
-                let r = ex(mut c, b, "VALUE")
-                // 数値への変換を強制する
-                let z = num(mut c, 0.0)
-                let rn = node(mut c, .Add, 0, r, z)
-                x = node(mut c, .Gt, 32, l, rn)
+                if eqs(c, menu, "timer") || eqs(c, menu, "loudness") {
+                    let l = node(mut c, if eqs(c, menu, "timer") { Op.Timer } else { Op.Loud }, 1, 0, 0)
+                    let r = ex(mut c, b, "VALUE")
+                    // 数値への変換を強制する
+                    let z = num(mut c, 0.0)
+                    let rn = node(mut c, .Add, 0, r, z)
+                    x = node(mut c, .Gt, 32, l, rn)
+                } else {
+                    // An unknown menu option makes the predicate false, whatever the value.
+                    let z = num(mut c, 0.0)
+                    x = node(mut c, .Gt, 32, z, z)
+                }
             }
             let id = lit(mut c, "edge")
             let v = add_var(mut c, t, R { s: id.s, e: id.e }, id, false, 0)

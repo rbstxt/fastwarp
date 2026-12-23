@@ -38,7 +38,7 @@ List header (16 bytes, 8-aligned): `+0 u32 data`, `+4 u32 len`, `+8 u32 cap`, `+
 
 Generated code reads and writes list data and variables directly.
 
-## Target struct (256 bytes, 8-aligned)
+## Target struct (272 bytes, 8-aligned)
 
 ```
 +0 x f64   +8 y f64   +16 direction f64   +24 size f64   +32 volume f64
@@ -48,7 +48,8 @@ Generated code reads and writes list data and variables directly.
 +128 penSize f64 (default 1)  +136 penColor f64 (66.66)  +144 penSaturation f64 (100)  +152 penBrightness f64 (100)  +160 penTransparency f64 (0)
 +168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
-+196 dirty i32 (set to 1 whenever anything visible changes)  +200.. private to rt (fence cache etc.)
++196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache etc.)
++256 penSet u32: low 24 bits packed RGB set by "set pen color to", top byte mark 0xa1 for the Scratch 2 shade blocks (the host clears it when consumed)
 ```
 
 Costume metrics table (address `rt_metrics(count)`, written by the host once costumes are measured), 32 bytes per global costume id: `f64 width, height, centerX, centerY` in Scratch units (skin size and rotation centre).

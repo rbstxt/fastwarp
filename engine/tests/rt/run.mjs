@@ -86,7 +86,7 @@ class RT {
   }
   ptr(v) { return Number(BigInt.asUintN(64, v) & LOW32); }
   target() {
-    const t = this.e.rt_alloc(256);
+    const t = this.e.rt_alloc(272);
     this.f64v[(t + 24) / 8] = 100;
     this.u32[(t + 100) / 4] = 1;
     this.f64v[(t + 128) / 8] = 1;
@@ -703,6 +703,53 @@ section('targets motion costumes', () => {
     else want = 0;
     check(got === want, 'costume', `${JSON.stringify(input)} got ${got} want ${want}`);
   }
+  // A numeric NaN/Infinity is still an index: setCostume turns !index into 0 (costume #1).
+  for (const input of [NaN, Infinity, -Infinity]) {
+    rt.u32[(T + 96) / 4] = 1;
+    rt.e.rt_costume(T, rt.enc(input));
+    check(rt.u32[(T + 96) / 4] === 0, 'costume non-finite number index', `${input} got ${rt.u32[(T + 96) / 4]} want 0`);
+  }
+});
+
+section('undefined', () => {
+  const rt = sharedRT;
+  const STR_UNDEF = 0x4000;
+  const u = rt.e.rt_undefined();
+  check(rt.dec(u) === 'undefined', 'undefined text', rt.dec(u));
+  check(rt.e.rt_bool(u) === 0, 'undefined is false in a boolean slot', String(rt.e.rt_bool(u)));
+  check(rt.e.rt_bool(rt.enc('undefined')) === 1, 'string "undefined" is true in a boolean slot', '');
+  check(rt.e.rt_num(u) === 0, 'undefined casts to 0 in numbers', String(rt.e.rt_num(u)));
+  check(rt.e.rt_eq(u, rt.enc('UNDEFINED')) === 1, 'undefined compares as its text', '');
+  check(rt.readstr(rt.e.rt_join(rt.enc('a'), u)) === 'aundefined', 'undefined joins as its text', '');
+  // A marked string keeps its marker when the number cache or canonicalisation rewrites flags.
+  const numMarked = rt.enc('undefined');
+  const numMarkedPtr = rt.ptr(numMarked);
+  rt.u32[(numMarkedPtr + 4) / 4] |= STR_UNDEF;
+  check(rt.e.rt_num(numMarked) === 0, 'marked string numeric read', '');
+  check((rt.u32[(numMarkedPtr + 4) / 4] & STR_UNDEF) !== 0 && rt.e.rt_bool(numMarked) === 0, 'string_num keeps the undefined mark', '');
+  const canonMarked = rt.enc(' 5');
+  const canonMarkedPtr = rt.ptr(canonMarked);
+  rt.u32[(canonMarkedPtr + 4) / 4] |= STR_UNDEF;
+  rt.e.rt_canon(canonMarked);
+  check((rt.u32[(canonMarkedPtr + 4) / 4] & STR_UNDEF) !== 0 && rt.e.rt_bool(canonMarked) === 0 && rt.readstr(canonMarked) === ' 5', 'rt_canon keeps the undefined mark', '');
+  // GC moves a marked string, so the copy in the new space must keep the marker too.
+  const gcMarked = rt.enc('undefined-gc');
+  const gcMarkedPtr = rt.ptr(gcMarked);
+  rt.u32[(gcMarkedPtr + 4) / 4] |= STR_UNDEF;
+  const root = rt.e.rt_alloc(8);
+  rt.u64[root / 8] = BigInt.asUintN(64, gcMarked);
+  rt.e.rt_root_add(root, 8);
+  rt.enc('pressure');
+  rt.u64[(CTRL + 104) / 8] = 0n;
+  rt.e.rt_gc_maybe();
+  const moved = rt.u64[root / 8];
+  const movedPtr = rt.ptr(moved);
+  check(movedPtr !== gcMarkedPtr, 'marked string moved by collection', `${gcMarkedPtr} -> ${movedPtr}`);
+  check((rt.u32[(movedPtr + 4) / 4] & STR_UNDEF) !== 0 && rt.e.rt_bool(moved) === 0 && rt.readstr(moved) === 'undefined-gc', 'GC copy keeps the undefined mark', '');
+  rt.e.rt_root_remove(root);
+  rt.e.rt_gc_maybe();
+  const again = rt.e.rt_undefined();
+  check(rt.dec(again) === 'undefined' && rt.e.rt_bool(again) === 0, 'undefined survives collection', '');
 });
 
 section('pen', () => {

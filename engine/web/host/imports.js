@@ -55,7 +55,6 @@ export function createHostImports (runtime) {
     const findSoundIndex = (targetObject, name) => {
         const sounds = targetObject.getSounds();
         if (!sounds.length) return -1;
-        name = String(name);
         for (let i = 0; i < sounds.length; i++) if (sounds[i].name === name) return i;
         const oneIndexed = parseInt(name, 10);
         if (!Number.isNaN(oneIndexed)) return wrapClamp(oneIndexed - 1, 0, sounds.length - 1);
@@ -208,7 +207,7 @@ export function createHostImports (runtime) {
         sound: (ptr, value, wait) => {
             const t = target(ptr);
             if (!t || !runtime.audio) return 0;
-            const index = findSoundIndex(t, str(value));
+            const index = findSoundIndex(t, js(value));
             if (index < 0) return 0;
             const player = runtime.audio.play(t, t.infoIndex, index);
             if (!player) return 0;
@@ -330,7 +329,7 @@ export function createHostImports (runtime) {
         last_key: () => V.allocateString(runtime.input.lastKeyPressed || ''),
         loudness: () => runtime.audio ? runtime.audio.getLoudness() : -1,
         online: () => runtime.env.online() ? 1 : 0,
-        user_id: () => V.allocateString(runtime.env.userId ? runtime.env.userId() : ''),
+        user_id: () => runtime.rt.rt_undefined ? runtime.rt.rt_undefined() : V.allocateString('undefined'),
         ext: (ptr, kind, a, b) => runtime.extensions.value(ptr, kind, a, b),
         ext_do: (ptr, kind, a, b) => runtime.extensions.run(ptr, kind, a, b)
     };

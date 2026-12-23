@@ -708,9 +708,20 @@ fn filter_bar(
         // keeps its grayscale run because `opacity: .5` composites it on a translucent layer.
         .background(pal.ui_white),
     );
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::searchbox(
+            ui.ctx(),
+            "library.search",
+            &rw_i18n::t("gui.library.filterPlaceholder", "Search"),
+            &lib.filter_query,
+            input_rect,
+            response.has_focus(),
+        );
+    }
     if response.changed() {
         filter_changed = true;
         lib.scroll_to_top = true;
+        lib.a11y_target = None;
         lib.selected_tag = "all".to_string();
         // scratch-gui components/library/library.jsx:156-169 stops the preview
         // before replacing the results. Cancel any pending hover load as well.
@@ -740,6 +751,14 @@ fn filter_bar(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        if rw_theme::a11y::enabled() {
+            rw_theme::a11y::button(
+                ui.ctx(),
+                "library.clearSearch",
+                &rw_i18n::t("gui.library.clearSearch", "Clear search"),
+                x_rect,
+            );
+        }
         // `.x-icon` is the 9x8 `icon--x.svg` with `margin: 0.25rem` = 4px inside the wrapper
         // (`filter.css:89-95`, `components/filter/icon--x.svg:1`), recolored like the filter icon.
         let icon_rect = x_rect.shrink(4.0);
@@ -754,6 +773,7 @@ fn filter_bar(
             filter_changed = true;
             lib.filter_query.clear();
             lib.scroll_to_top = true;
+            lib.a11y_target = None;
             if lib.playing.is_some() {
                 lib.playing = None;
                 *action = Some(Action::Stop);
@@ -802,6 +822,20 @@ fn filter_bar(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        if rw_theme::a11y::enabled() {
+            let name = if tag.tag == "tw" {
+                rw_i18n::t(tag.id, "FastWarp")
+            } else {
+                rw_i18n::t(tag.id, tag.default)
+            };
+            rw_theme::a11y::tab(
+                ui.ctx(),
+                &format!("library.tag.{}", tag.tag),
+                &name,
+                button,
+                active,
+            );
+        }
         let fill = if active {
             pal.data_primary
         } else {
@@ -836,6 +870,7 @@ fn filter_bar(
             lib.selected_tag = tag.tag.to_string();
             lib.filter_query.clear();
             lib.scroll_to_top = true;
+            lib.a11y_target = None;
             lib.hovered = None;
             lib.last_sprite_tex_url = None;
             if lib.playing.is_some() {
@@ -871,6 +906,51 @@ fn grid(
     let layout_perf = crate::scroll_span("library-grid-layout");
     let placed = cached_grid(ui, items, items_version, kind, lib, width);
     drop(layout_perf);
+
+    // Arrow keys on a mirrored card (or its favourite / play button) move the target cell. The
+    // grid is virtualised, so the target is revealed by scrolling and focused once it is drawn.
+    if rw_theme::a11y::enabled() {
+        for action in rw_theme::a11y::drain_keys() {
+            let Some(rest) = action.id.strip_prefix("library.cell.") else {
+                continue;
+            };
+            let Some(current) = rest
+                .split('.')
+                .next()
+                .and_then(|value| value.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            if current >= placed.cells.len() {
+                continue;
+            }
+            if let Some(target) = grid_nav_target(&placed.cells, current, action.key)
+                && target != current
+                && let CellKind::Item {
+                    data_index,
+                    favorite_copy,
+                } = &placed.cells[target].kind
+            {
+                lib.a11y_target = Some((target, *data_index, *favorite_copy));
+            }
+        }
+    }
+    if let Some((cell_index, data_index, favorite_copy)) = lib.a11y_target {
+        let valid = placed.cells.get(cell_index).is_some_and(|cell| {
+            matches!(
+                &cell.kind,
+                CellKind::Item {
+                    data_index: d,
+                    favorite_copy: f,
+                } if *d == data_index && *f == favorite_copy
+            )
+        });
+        if !valid {
+            lib.a11y_target = None;
+        }
+    }
+    let target_cell = lib.a11y_target.map(|(cell_index, _, _)| cell_index);
+    let mut target_focused = false;
 
     // `.library-scroll-grid { overflow-y: auto }` (scratch-gui components/library/library.css:13)
     // is a plain CSS scroller: a cut-off row stops at the padding edge with full opacity.
@@ -938,7 +1018,8 @@ fn grid(
                 previous_viewport.is_some_and(|previous| previous != viewport.min)
             };
 
-            for cell in placed.visible_cells(clip.translate(-origin.to_vec2())) {
+            for cell_index in placed.visible_range(clip.translate(-origin.to_vec2())) {
+                let cell = &placed.cells[cell_index];
                 let rect = cell.outer.translate(origin.to_vec2());
                 if !clip.intersects(rect) {
                     continue;
@@ -969,6 +1050,7 @@ fn grid(
                                 item,
                                 *data_index,
                                 *favorite_copy,
+                                cell_index,
                                 lib,
                                 pal,
                                 scrolling,
@@ -983,6 +1065,7 @@ fn grid(
                             item,
                             *data_index,
                             *favorite_copy,
+                            cell_index,
                             kind,
                             lib,
                             pal,
@@ -996,6 +1079,19 @@ fn grid(
                         }
                     }
                 }
+                if Some(cell_index) == target_cell {
+                    rw_theme::a11y::request_focus(&format!("library.cell.{cell_index}"));
+                    target_focused = true;
+                }
+            }
+            if let Some(target) = target_cell
+                && !target_focused
+            {
+                // `scroll_to_rect` expects the same coordinates as the items drawn this pass:
+                // the content origin `origin` already includes the current scroll offset.
+                let rect = placed.cells[target].outer.translate(origin.to_vec2());
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                ui.ctx().request_repaint();
             }
 
             // Prefetch the rows just past the viewport edge. A CSS `<img>` that enters the
@@ -1092,6 +1188,83 @@ fn grid(
         });
         crate::perf::scroll_offset("library", output.state.clamped_offset().y);
     });
+    if target_focused {
+        lib.a11y_target = None;
+    }
+}
+
+/// Cell index an arrow key should move to from `current` among the grid's item cells.
+/// Geometry-based so featured cards of different sizes and RTL both work.
+fn grid_nav_target(cells: &[Cell], current: usize, key: &str) -> Option<usize> {
+    let item_cells: Vec<usize> = cells
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cell)| matches!(cell.kind, CellKind::Item { .. }).then_some(index))
+        .collect();
+    if !item_cells.contains(&current) {
+        return None;
+    }
+    let step = |from: usize, key: &'static str| -> Option<usize> {
+        let cur = &cells[from].outer;
+        let cc = cur.center();
+        let mut best: Option<(f32, usize)> = None;
+        for &candidate in &item_cells {
+            if candidate == from {
+                continue;
+            }
+            let rect = &cells[candidate].outer;
+            let c = rect.center();
+            let score = match key {
+                "ArrowLeft" | "ArrowRight" => {
+                    let dx = c.x - cc.x;
+                    if (key == "ArrowRight" && dx <= 2.0) || (key == "ArrowLeft" && dx >= -2.0) {
+                        continue;
+                    }
+                    // Stay within the same visual row (vertical overlap, like a CSS grid).
+                    if rect.bottom() <= cur.top() + 2.0 || rect.top() >= cur.bottom() - 2.0 {
+                        continue;
+                    }
+                    dx.abs() + (c.y - cc.y).abs() * 3.0
+                }
+                "ArrowUp" | "ArrowDown" => {
+                    let dy = c.y - cc.y;
+                    if (key == "ArrowDown" && dy <= 2.0) || (key == "ArrowUp" && dy >= -2.0) {
+                        continue;
+                    }
+                    // Prefer a card in the same column; otherwise the nearest card in the next row.
+                    let x_gap = (rect.left() - cur.right()).max(cur.left() - rect.right()).max(0.0);
+                    dy.abs() + x_gap * 3.0 + (c.x - cc.x).abs() * 0.05
+                }
+                _ => continue,
+            };
+            if best.is_none_or(|(best_score, _)| score < best_score) {
+                best = Some((score, candidate));
+            }
+        }
+        best.map(|(_, candidate)| candidate)
+    };
+    match key {
+        "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => step(current, match key {
+            "ArrowLeft" => "ArrowLeft",
+            "ArrowRight" => "ArrowRight",
+            "ArrowUp" => "ArrowUp",
+            _ => "ArrowDown",
+        }),
+        "Home" => item_cells.first().copied(),
+        "End" => item_cells.last().copied(),
+        "PageUp" | "PageDown" => {
+            let key = if key == "PageUp" { "ArrowUp" } else { "ArrowDown" };
+            let mut target = current;
+            for _ in 0..4 {
+                match step(target, key) {
+                    Some(next) => target = next,
+                    None => break,
+                }
+            }
+            (target != current).then_some(target)
+        }
+        _ => None,
+    }
 }
 
 fn paint_layout_aligned(
@@ -1199,9 +1372,9 @@ fn library_scroll_translation(offset: egui::Pos2, pixels_per_point: f32) -> egui
 impl Placed {
     // Library rows use flex-wrap (scratch-gui components/library/library.css:4-12).
     // A short card can share a row with a featured card, so use the shared row bottom.
-    fn visible_cells(&self, viewport: Rect) -> &[Cell] {
+    fn visible_range(&self, viewport: Rect) -> std::ops::Range<usize> {
         if !viewport.is_positive() {
-            return &[];
+            return 0..0;
         }
         let start = self
             .cells
@@ -1209,7 +1382,11 @@ impl Placed {
         let end = self
             .cells
             .partition_point(|cell| cell.outer.top() <= viewport.bottom());
-        &self.cells[start..end]
+        start..end.max(start)
+    }
+
+    fn visible_cells(&self, viewport: Rect) -> &[Cell] {
+        &self.cells[self.visible_range(viewport)]
     }
 
     /// Cells inside `margin` but not inside `viewport`, i.e. the rows immediately above and below
@@ -1324,6 +1501,7 @@ fn ordinary_item(
     item: &Item,
     data_index: usize,
     favorite_copy: bool,
+    cell_index: usize,
     kind: LibraryKind,
     lib: &mut LibraryUiState,
     pal: &Palette,
@@ -1341,6 +1519,10 @@ fn ordinary_item(
     let resp = ui
         .interact(inner, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let card_a11y_id = rw_theme::a11y::enabled().then(|| format!("library.cell.{cell_index}"));
+    if let Some(id) = &card_a11y_id {
+        rw_theme::a11y::button(ui.ctx(), id, &item.name, inner);
+    }
     // `.library-item:hover` (library-item.css:24-27) lights the border for the whole card,
     // including the absolutely positioned `PlayButton` child (`play-button.css:22-27`), so the
     // pointer test must not depend on which widget won egui's hit test.
@@ -1496,6 +1678,18 @@ fn ordinary_item(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        if let Some(base) = &card_a11y_id {
+            rw_theme::a11y::button(
+                ui.ctx(),
+                &format!("{base}.play"),
+                &if playing {
+                    rw_i18n::t("gui.soundLibrary.stopPreview", "Stop sound preview")
+                } else {
+                    rw_i18n::t("gui.soundLibrary.playPreview", "Play sound preview")
+                },
+                button,
+            );
+        }
         ui.painter()
             .circle_filled(button.center(), PLAY_BUTTON_SIZE / 2.0, SOUND_PRIMARY);
         // `components/play-button/play-button.jsx:53-57` swaps only the `<img src>`; nothing is
@@ -1540,38 +1734,48 @@ fn ordinary_item(
     }
 
     let favorite = is_favorite(lib, item);
+    // `components/library-item/library-item.css:225-238`: `.favorite-container` is
+    // `position: absolute; top: 0.5rem; left: 0.5rem` with no `[dir="rtl"]` override, and
+    // `.favorite-icon { width: 32px; height: 32px }`. Absolute offsets are measured from the
+    // padding box of the containing block, so the 2px `.library-item` border
+    // (`library-item.css:18-20`) sits outside the 8px inset.
+    let star = favorite_star_rect(inner);
+    let star_tooltip = if favorite {
+        rw_i18n::t("tw.unfavorite", "Unfavorite")
+    } else {
+        rw_i18n::t("tw.favorite", "Favorite")
+    };
+    // Interactive even while the star is hidden: that is the state the pointer sees when it
+    // hovers the star's corner, and keyboard users can toggle favourites without hovering.
+    let star_resp = ui
+        .interact(
+            star,
+            ui.scope_id().with(("favorite", favorite_copy, data_index)),
+            Sense::click(),
+        )
+        // `.library-item { cursor: pointer }` (library-item.css:22) is inherited by the
+        // `<button>` (the UA sheet does not change the cursor for buttons).
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(&star_tooltip);
+    if let Some(base) = &card_a11y_id {
+        rw_theme::a11y::button(
+            ui.ctx(),
+            &format!("{base}.favorite"),
+            &star_tooltip,
+            star,
+        );
+    }
     if favorite || hovered {
-        // `components/library-item/library-item.css:225-238`: `.favorite-container` is
-        // `position: absolute; top: 0.5rem; left: 0.5rem` with no `[dir="rtl"]` override, and
-        // `.favorite-icon { width: 32px; height: 32px }`. Absolute offsets are measured from the
-        // padding box of the containing block, so the 2px `.library-item` border
-        // (`library-item.css:18-20`) sits outside the 8px inset.
-        let star = favorite_star_rect(inner);
-        let star_tooltip = if favorite {
-            rw_i18n::t("tw.unfavorite", "Unfavorite")
-        } else {
-            rw_i18n::t("tw.favorite", "Favorite")
-        };
-        let star_resp = ui
-            .interact(
-                star,
-                ui.scope_id().with(("favorite", favorite_copy, data_index)),
-                Sense::click(),
-            )
-            // `.library-item { cursor: pointer }` (library-item.css:22) is inherited by the
-            // `<button>` (the UA sheet does not change the cursor for buttons).
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(star_tooltip);
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {
             rw_theme::gui_asset!("components/library-item/favorite-inactive.svg")
         };
         frame::image_fit(ui, star, icon);
-        if star_resp.clicked() {
-            *action = Some(Action::Favorite(data_index));
-            return hovered;
-        }
+    }
+    if star_resp.clicked() {
+        *action = Some(Action::Favorite(data_index));
+        return hovered;
     }
 
     if resp.clicked() {
@@ -2157,6 +2361,7 @@ fn featured_item(
     item: &Item,
     data_index: usize,
     favorite_copy: bool,
+    cell_index: usize,
     lib: &mut LibraryUiState,
     pal: &Palette,
     scrolling: bool,
@@ -2172,6 +2377,10 @@ fn featured_item(
     let mut resp = ui.interact(inner, id, Sense::click());
     if !item.disabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let card_a11y_id = rw_theme::a11y::enabled().then(|| format!("library.cell.{cell_index}"));
+    if let Some(id) = &card_a11y_id {
+        rw_theme::a11y::button_with_disabled(ui.ctx(), id, &item.name, inner, item.disabled);
     }
     let hovered = resp.hovered() || ui.rect_contains_pointer(inner);
     let border = if hovered && !item.disabled {
@@ -2345,6 +2554,9 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            if let Some(base) = &card_a11y_id {
+                rw_theme::a11y::link(ui.ctx(), &format!("{base}.docs"), label, url, rect);
+            }
             paint_featured_link(ui, rect, inline.baseline, label, muted, true);
             if resp.clicked() {
                 link_clicked = true;
@@ -2373,6 +2585,9 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            if let Some(base) = &card_a11y_id {
+                rw_theme::a11y::link(ui.ctx(), &format!("{base}.sample"), label, href, rect);
+            }
             paint_featured_link(ui, rect, inline.baseline, label, muted, true);
             if resp.clicked() {
                 link_clicked = true;
@@ -2410,6 +2625,15 @@ fn featured_item(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
+                if let Some(base) = &card_a11y_id {
+                    rw_theme::a11y::link(
+                        ui.ctx(),
+                        &format!("{base}.credit.{idx}"),
+                        &token.text,
+                        link,
+                        rect,
+                    );
+                }
                 if resp.clicked() {
                     link_clicked = true;
                     *action = Some(Action::OpenUrl(link.to_string()));
@@ -2482,42 +2706,50 @@ fn featured_item(
     }
 
     let favorite = is_favorite(lib, item);
+    let star = if rtl {
+        Rect::from_min_size(
+            pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
+            vec2(32.0, 32.0),
+        )
+    } else {
+        Rect::from_min_size(
+            pos2(inner.left() + 8.0, inner.top() + 8.0),
+            vec2(32.0, 32.0),
+        )
+    };
+    let star_tooltip = if favorite {
+        rw_i18n::t("tw.unfavorite", "Unfavorite")
+    } else {
+        rw_i18n::t("tw.favorite", "Favorite")
+    };
+    let star_resp = ui
+        .interact(
+            star,
+            ui.scope_id()
+                .with(("featured-favorite", favorite_copy, data_index)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(&star_tooltip);
+    if let Some(base) = &card_a11y_id {
+        rw_theme::a11y::button(
+            ui.ctx(),
+            &format!("{base}.favorite"),
+            &star_tooltip,
+            star,
+        );
+    }
     if favorite || hovered {
-        let star = if rtl {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        } else {
-            Rect::from_min_size(
-                pos2(inner.left() + 8.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        };
-        let star_tooltip = if favorite {
-            rw_i18n::t("tw.unfavorite", "Unfavorite")
-        } else {
-            rw_i18n::t("tw.favorite", "Favorite")
-        };
-        let star_resp = ui
-            .interact(
-                star,
-                ui.scope_id()
-                    .with(("featured-favorite", favorite_copy, data_index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(star_tooltip);
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {
             rw_theme::gui_asset!("components/library-item/favorite-inactive.svg")
         };
         frame::image_fit(ui, star, icon);
-        if star_resp.clicked() {
-            *action = Some(Action::Favorite(data_index));
-            return hovered;
-        }
+    }
+    if star_resp.clicked() {
+        *action = Some(Action::Favorite(data_index));
+        return hovered;
     }
 
     if !link_clicked && !item.disabled && resp.clicked() {
@@ -3258,5 +3490,63 @@ mod tests {
             assert!((CARD_NAME_WIDTH - 99.2).abs() < 0.001);
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn grid_navigation_uses_geometry_for_arrows_home_end_and_page_keys() {
+        let ui = egui::Ui::new(
+            egui::Context::default(),
+            egui::Id::new("nav"),
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let items: Vec<Item> = (0..9)
+            .map(|index| Item {
+                name: format!("Item {index}"),
+                ..Default::default()
+            })
+            .collect();
+        // Three cards per row (176px cells in 600px), a separator, then three more rows.
+        let mut cells: Vec<Option<(usize, bool)>> = (0..6).map(|i| Some((i, false))).collect();
+        cells.push(None);
+        cells.extend((6..9).map(|i| Some((i, false))));
+        let placed = place_cells(&ui, &cells, &items, 600.0);
+        let item_cells: Vec<usize> = placed
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cell)| matches!(cell.kind, CellKind::Item { .. }).then_some(index))
+            .collect();
+        assert_eq!(item_cells.len(), 9);
+        let (a, b, c) = (item_cells[0], item_cells[1], item_cells[2]);
+        let (d, e, f) = (item_cells[3], item_cells[4], item_cells[5]);
+        let (g, h, i) = (item_cells[6], item_cells[7], item_cells[8]);
+
+        // Same row moves left/right and stops at the row edges.
+        assert_eq!(grid_nav_target(&placed.cells, a, "ArrowRight"), Some(b));
+        assert_eq!(grid_nav_target(&placed.cells, b, "ArrowLeft"), Some(a));
+        assert_eq!(grid_nav_target(&placed.cells, c, "ArrowRight"), None);
+        // Down/up keep the column across rows (including across the separator row).
+        assert_eq!(grid_nav_target(&placed.cells, a, "ArrowDown"), Some(d));
+        assert_eq!(grid_nav_target(&placed.cells, b, "ArrowUp"), None);
+        assert_eq!(grid_nav_target(&placed.cells, d, "ArrowUp"), Some(a));
+        assert_eq!(grid_nav_target(&placed.cells, e, "ArrowDown"), Some(h));
+        assert_eq!(grid_nav_target(&placed.cells, g, "ArrowRight"), Some(h));
+        assert_eq!(grid_nav_target(&placed.cells, i, "ArrowLeft"), Some(h));
+        assert_eq!(grid_nav_target(&placed.cells, f, "ArrowDown"), Some(i));
+        // Home/End jump to the first/last card and Page keys move several rows.
+        assert_eq!(grid_nav_target(&placed.cells, h, "Home"), Some(a));
+        assert_eq!(grid_nav_target(&placed.cells, b, "End"), Some(i));
+        assert_eq!(grid_nav_target(&placed.cells, a, "PageDown"), Some(g));
+        assert_eq!(grid_nav_target(&placed.cells, i, "PageUp"), Some(c));
+        // Separators and unknown keys do nothing.
+        let separator = placed
+            .cells
+            .iter()
+            .position(|cell| matches!(cell.kind, CellKind::Separator))
+            .unwrap();
+        assert_eq!(grid_nav_target(&placed.cells, separator, "ArrowDown"), None);
+        assert_eq!(grid_nav_target(&placed.cells, a, "Enter"), None);
     }
 }
