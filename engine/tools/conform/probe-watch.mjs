@@ -68,28 +68,37 @@ try {
         await new Promise(ok => setTimeout(ok, 20));
     }
     console.log('errors', errors);
-    // Parity trace: log thread order and ctrl_tick near the watchdog checks.
+    // Parity trace: log slow scheduler passes (watchdog yields) with ctrl_tick before/after.
     const p2 = await browser.newPage({viewport: {width: 480, height: 360}});
     await p2.goto(`http://127.0.0.1:${server.address().port}/web/index.html?headless`);
     await p2.evaluate(() => ref.load('parity', {virtual: false}));
+    await p2.evaluate(() => {
+        const rt = ref.player.runtime;
+        window.traceLog = [];
+        const stage = () => rt.targets.find(t => t.isStage);
+        const tickVar = () => stage().info.variables.find(v => v.name === 'ctrl_tick');
+        const readTick = () => { try { return stage().readVariable(tickVar()); } catch { return '?'; } };
+        const orig = rt.projectExports.threads;
+        let frame = 0;
+        window.traceFrame = () => ++frame;
+        rt.projectExports.threads = function (st) {
+            const t0 = performance.now(), before = readTick();
+            const r = orig(st);
+            const dt = performance.now() - t0;
+            if (dt > 20) window.traceLog.push(`f${frame} dt=${dt.toFixed(1)} tick ${before}->${readTick()} order=${rt.threads.map(t => (t.target?.name || '?') + ':' + (t.script?.index ?? '?')).join(',')} log=${(ref.list('output') ?? []).length}`);
+            return r;
+        };
+    });
     await p2.evaluate(() => ref.flag());
-    const ring = [];
-    for (let f = 0; f < 900; f++) {
+    for (let f = 0; f < 60; f++) {
         const info = await p2.evaluate(() => {
+            window.traceFrame();
             ref.step(1, {gpu: false});
-            const rt = ref.player.runtime;
-            const order = rt.threads.map(t => (t.target?.name || '?') + ':' + (t.script?.index ?? '?')).join(',');
-            const stage = ref.state(false).find(t => t.name === 'Stage');
-            const vars = Object.fromEntries(stage.vars);
             const out = ref.list('output') ?? [];
-            return {order, tick: vars.ctrl_tick, x: vars.ctrl_x, ms: vars.ctrl_ms, n: out.length,
-                group: out.some(v => String(v).includes('Control: Watchdog And Frame Clock')),
-                inter: out.some(v => String(v).includes('Control: Interleaving'))};
+            return {n: out.length, group: out.some(v => String(v).includes('Control: Watchdog And Frame Clock'))};
         });
-        ring.push(`f${f} tick=${info.tick} x=${info.x} ms=${info.ms} order=${info.order}`);
-        if (ring.length > 100) ring.shift();
         if (info.group) {
-            console.log('PARITY TRACE\n' + ring.join('\n'));
+            console.log('PARITY TRACE\n' + (await p2.evaluate(() => window.traceLog)).join('\n'));
             console.log('OUT', JSON.stringify((await p2.evaluate(() => ref.list('output') ?? [])).filter(v => String(v).includes('Watchdog') || String(v).includes('watchdog') || String(v).includes('broadcast and wait inside'))));
             break;
         }
