@@ -379,12 +379,27 @@ try {
             return el ? {tag: el.tagName, id: el.id, cls: String(el.className).slice(0, 60)} : null;
         }, linkCenter);
         console.log('  .. element at link', JSON.stringify(topElement));
-        // The mirror element is pointer-events:none, so its click handler forwards a pointer click
-        // to the drawn link while DOM focus stays on the canvas (the pointer-opened state).
-        await page.evaluate(id => {
-            document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`).click();
-        }, linkId);
-        console.log('  .. clicked fps link');
+        // Probe the link with real pointer clicks around its mirrored rect (the mirror element is
+        // pointer-events:none, so clicks go to the canvas below).
+        let probeOpened = false;
+        const tried = [];
+        for (const [dx, dy] of [[0, 0], [-140, 0], [100, 0], [0, -10], [0, 10], [0, -20], [0, 20]]) {
+            const x = linkCenter[0] + dx;
+            const y = linkCenter[1] + dy;
+            await page.mouse.click(x, y);
+            await page.waitForTimeout(250);
+            probeOpened = await page.evaluate(() => Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')));
+            tried.push([x, y, probeOpened]);
+            if (probeOpened) break;
+        }
+        console.log('  .. clicked fps link', JSON.stringify(tried));
+        if (!probeOpened) {
+            const toggleBefore = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked'));
+            await clickMirror('settings.toggle.0');
+            await page.waitForTimeout(400);
+            const toggleAfter = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked'));
+            console.log('  .. toggle click', toggleBefore, '->', toggleAfter);
+        }
         await page.waitForTimeout(600);
         const afterLink = await page.evaluate(() => {
             const root = document.getElementById('rustwarp-a11y-mirror');
@@ -397,7 +412,7 @@ try {
             };
         });
         console.log('  .. after fps link', JSON.stringify(afterLink));
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'), null, {timeout: 15000});
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'), null, {timeout: 5000});
         console.log('  .. prompt open');
         // The mirror must not pull focus back to a button: egui's autofocused input receives keys.
         const promptFocus = await page.evaluate(() => ({
