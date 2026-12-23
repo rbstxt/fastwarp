@@ -1113,6 +1113,10 @@ mod tests {
         rw_theme::a11y::push_key(id, key, false, false);
     }
 
+    fn focus_request() -> Option<String> {
+        rw_theme::a11y::take_focus_request()
+    }
+
     fn layout_for(workspace: &Workspace) -> Layout {
         let theme = Theme::default();
         let ctx = Context::default();
@@ -1429,13 +1433,13 @@ mod tests {
         push_test_key("script.hat", "focus");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(editor.selected_block.as_deref(), Some("hat"));
-        assert_eq!(frame.focus, None);
+        assert_eq!(focus_request(), None);
 
         // Down moves to the next item, updates the tab stop and requests DOM focus.
         push_test_key("script.hat", "next");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert_eq!(editor.selected_block.as_deref(), Some("change"));
-        assert_eq!(frame.focus.as_deref(), Some("block.change"));
+        assert_eq!(focus_request().as_deref(), Some("block.change"));
         let tabbable: Vec<&str> = frame
             .items
             .iter()
@@ -1447,14 +1451,14 @@ mod tests {
         // Enter opens the block's first input field in screen order.
         push_test_key("block.change", "edit");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
-        assert_eq!(frame.focus, None);
+        assert_eq!(focus_request(), None);
         let field = editor.field.as_ref().expect("field editor opened by Enter");
         assert_eq!(field.block, "change");
         assert_eq!(field.field.arg.name, "VARIABLE");
         // Closing the field returns the focus request to the block item.
         editor.field = None;
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
-        assert_eq!(frame.focus.as_deref(), Some("block.change"));
+        assert_eq!(focus_request().as_deref(), Some("block.change"));
 
         // Enter on a block with only an inline shadow number edits that number.
         push_test_key("block.move", "edit");
@@ -1465,14 +1469,14 @@ mod tests {
         assert_eq!(field.value, "10");
         editor.field = None;
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
-        assert_eq!(frame.focus.as_deref(), Some("block.move"));
+        assert_eq!(focus_request().as_deref(), Some("block.move"));
 
         // Delete removes the block and moves selection and focus to the healed neighbour.
         push_test_key("block.move", "delete");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
         assert!(!editor.workspace.blocks.contains_key("move"));
         assert_eq!(editor.selected_block.as_deref(), Some("change"));
-        assert_eq!(frame.focus.as_deref(), Some("block.change"));
+        assert_eq!(focus_request().as_deref(), Some("block.change"));
         let ids: Vec<&str> = frame
             .items
             .iter()
@@ -1485,7 +1489,7 @@ mod tests {
         runtime.0.clear();
         push_test_key("script.hat", "edit");
         let frame = run_frame(&ctx, &theme, &mut editor, &mut state, &mut runtime);
-        assert_eq!(frame.focus.as_deref(), Some("script.hat"));
+        assert_eq!(focus_request().as_deref(), Some("script.hat"));
         assert_eq!(
             runtime.0,
             vec![json!({"type":"ui","element":"stackclick","blockId":"hat"})]
@@ -1650,7 +1654,7 @@ mod tests {
         );
         assert!(editor.clipboard.is_some());
         assert_eq!(editor.selected_block.as_deref(), Some("move"));
-        assert_eq!(frame.focus.as_deref(), Some("block.move"));
+        assert_eq!(focus_request().as_deref(), Some("block.move"));
 
         // Cmd/Ctrl+V pastes a new script; the new block is selected and focused.
         push_test_key("block.move", "shortcut");
@@ -1668,7 +1672,7 @@ mod tests {
             .expect("pasted block selected");
         assert_ne!(imported, "move");
         let imported_item = format!("script.{imported}");
-        assert_eq!(frame.focus.as_deref(), Some(imported_item.as_str()));
+        assert_eq!(focus_request().as_deref(), Some(imported_item.as_str()));
         let ids: Vec<&str> = frame
             .items
             .iter()
@@ -1689,7 +1693,7 @@ mod tests {
         );
         assert!(!editor.workspace.blocks.contains_key(&imported));
         assert_eq!(editor.selected_block.as_deref(), Some("move"));
-        assert_eq!(frame.focus.as_deref(), Some("block.move"));
+        assert_eq!(focus_request().as_deref(), Some("block.move"));
 
         // Cmd/Ctrl+X cuts the focused block and focuses the item that remains.
         push_test_key("block.move", "shortcut");
@@ -1703,7 +1707,7 @@ mod tests {
         );
         assert!(!editor.workspace.blocks.contains_key("move"));
         assert_eq!(editor.selected_block.as_deref(), Some("flag"));
-        assert_eq!(frame.focus.as_deref(), Some("script.flag"));
+        assert_eq!(focus_request().as_deref(), Some("script.flag"));
     }
 
     #[test]
@@ -1729,7 +1733,7 @@ mod tests {
                 .iter()
                 .all(|item| item.role != rw_theme::a11y::Role::TreeItem)
         );
-        assert_eq!(frame.focus, None);
+        assert_eq!(focus_request(), None);
         assert!(
             frame
                 .items

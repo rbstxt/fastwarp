@@ -42,11 +42,11 @@ thread_local! {
 /// the UI from JavaScript. Called by both the editor app and the add-on settings page. Shares
 /// `web_assets`' single repaint context.
 pub fn set_repaint_ctx(ctx: egui::Context) {
-    crate::web_assets::set_repaint_ctx(ctx);
+    crate::repaint::set_repaint_ctx(ctx);
 }
 
 fn request_repaint() {
-    crate::web_assets::request_repaint();
+    crate::repaint::request_repaint();
 }
 
 /// Drop all diff state (a fresh `RustWarpApp` after a UI restart resends everything).

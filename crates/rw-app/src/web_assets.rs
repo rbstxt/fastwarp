@@ -1,6 +1,6 @@
 //! wasm-bindgen exports that share assets between the editor and its web host.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -8,7 +8,6 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::JsCast as _;
 
 thread_local! {
-    static REPAINT_CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
     static LOCALE_INSTALLED: Cell<bool> = const { Cell::new(false) };
     static PAINT_VISIBLE: Cell<bool> = const { Cell::new(false) };
     static STARTUP_PERF: Cell<Option<bool>> = const { Cell::new(None) };
@@ -17,14 +16,7 @@ thread_local! {
 
 pub(crate) fn register_repaint_ctx(ctx: egui::Context) {
     set_paint_visible(false);
-    set_repaint_ctx(ctx);
-}
-
-/// Remember the egui context so mirror callbacks and asset updates can wake the UI.
-pub(crate) fn set_repaint_ctx(ctx: egui::Context) {
-    REPAINT_CTX.with(|slot| {
-        *slot.borrow_mut() = Some(ctx);
-    });
+    crate::repaint::set_repaint_ctx(ctx);
 }
 
 pub(crate) fn set_paint_visible(visible: bool) {
@@ -115,11 +107,7 @@ pub(crate) fn perf_measure(name: &str, start: f64, end: f64) {
 }
 
 pub(crate) fn request_repaint() {
-    REPAINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow().as_ref() {
-            ctx.request_repaint();
-        }
-    });
+    crate::repaint::request_repaint();
 }
 
 /// Installs externally fetched `gui`, `blocks`, and `addons` binary tables for `lang`
