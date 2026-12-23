@@ -1067,6 +1067,38 @@ async function wheelBurst(page, {x, y, count, deltaY, deltaX = 0, ctrlKey = fals
     }, {x, y, count, deltaY, deltaX, ctrlKey, intervalMs});
 }
 
+// Keeps dispatching wheel events until the scene has painted at least `targetFrames` frames,
+// so the scroll distribution is meaningful (the short burst painted only 5–7 heavy frames).
+async function scrollLong(page, {x, y, deltaY, targetFrames, maxMs, intervalMs = 24}) {
+    return page.evaluate(async ({x, y, deltaY, targetFrames, maxMs, intervalMs}) => {
+        const S = window.__uiSpeed;
+        const scene = S.scene;
+        const painted = () => S.frames.filter(frame => frame.scene === scene && frame.painted === true).length;
+        const canvas = document.getElementById('rustwarp-canvas');
+        const start = performance.now();
+        let sent = 0;
+        while (performance.now() - start < maxMs) {
+            // Swinging back up 20 of every 50 events keeps the view inside the ~5000 px tall
+            // heavy-script workspace while net movement stays clearly visible.
+            const step = sent % 50 < 30 ? deltaY : -deltaY;
+            canvas.dispatchEvent(new WheelEvent('wheel', {
+                clientX: x,
+                clientY: y,
+                deltaX: 0,
+                deltaY: step,
+                ctrlKey: false,
+                deltaMode: 0,
+                bubbles: true,
+                cancelable: true,
+            }));
+            sent += 1;
+            await new Promise(resolve => setTimeout(resolve, intervalMs));
+            if (painted() >= targetFrames) break;
+        }
+        return {sent, painted: painted(), elapsedMs: performance.now() - start};
+    }, {x, y, deltaY, targetFrames, maxMs, intervalMs});
+}
+
 async function measureIdle(page) {
     await page.evaluate(installIdleDrawHooks);
     // Let thumbnails and in-flight animations settle; the window is only idle if no draw happens
@@ -1481,20 +1513,42 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 2);
         const workspaceScrollBefore = await page.screenshot({clip: WORKSPACE_CLIP, timeout: TIMEOUT});
         await beginScene(page, 'workspaceScroll');
-        await wheelBurst(page, {x: 620, y: 400, count: 12, deltaY: 140});
-        await delay(300);
-        await waitFrames(page, 2);
+        const workspaceScrollInfo = await scrollLong(page, {
+            x: 620, y: 400, deltaY: 30, targetFrames: 110, maxMs: 45000, intervalMs: 20,
+        });
         const workspaceScrollScene = await endScene(page, 'workspaceScroll');
+        const workspaceScrollFrames = groupFrames(workspaceScrollScene.frames);
+        if (workspaceScrollFrames.length < 100) {
+            throw new Error(`long workspace scroll painted too few frames (${workspaceScrollFrames.length})`);
+        }
+        // The frame right after the scroll stops is a separate single-frame sample so its DOM
+        // update never hides inside (or inflates) the scroll distribution.
+        await beginScene(page, 'workspaceStop');
+        await delay(800);
+        const workspaceStopScene = await endScene(page, 'workspaceStop');
+        const workspaceStopFrames = groupFrames(workspaceStopScene.frames);
+        if (!workspaceStopFrames.length) {
+            throw new Error('no painted frame was captured right after the workspace scroll stopped');
+        }
+        const stopFrame = Math.max(...workspaceStopFrames);
         const workspaceScrollAfter = await page.screenshot({clip: WORKSPACE_CLIP, timeout: TIMEOUT});
         const workspaceScrollDiff = pixelDiff(workspaceScrollBefore, workspaceScrollAfter);
         if (workspaceScrollDiff.changed < 1000) {
             throw new Error(`workspace wheel did not pan the workspace (changed ${workspaceScrollDiff.changed} px)`);
         }
         sample.scenes.workspaceScroll = {
-            frames: groupFrames(workspaceScrollScene.frames),
+            frames: workspaceScrollFrames,
             maxWasm: workspaceScrollScene.maxWasm,
         };
-        sample.checks.workspaceScroll = {changedPixels: workspaceScrollDiff.changed};
+        sample.stop = {scene: 'workspaceScroll', frame: stopFrame, frames: workspaceStopFrames};
+        sample.checks.workspaceScroll = {
+            changedPixels: workspaceScrollDiff.changed,
+            paintedFrames: workspaceScrollFrames.length,
+            wheelEvents: workspaceScrollInfo.sent,
+            scrollMs: +workspaceScrollInfo.elapsedMs.toFixed(0),
+            stopFrames: workspaceStopFrames.length,
+            stopFrame: +stopFrame.toFixed(2),
+        };
         mark('workspaceScroll');
 
         // 6. Open the Costumes tab and scroll the costume list; verify the real scroll offset moved.
@@ -1858,6 +1912,20 @@ function summarizeScene(samples, side, scene) {
     };
 }
 
+function summarizeStop(samples, side) {
+    const frames = samples
+        .filter(sample => sample.side === side)
+        .map(sample => sample.stop?.frame)
+        .filter(Number.isFinite);
+    return {
+        samples: frames.length,
+        median: median(frames),
+        worst: frames.length ? Math.max(...frames) : null,
+        best: frames.length ? Math.min(...frames) : null,
+        range: range(frames),
+    };
+}
+
 function summarizeIdle(samples, side) {
     const entries = samples
         .filter(sample => sample.side === side)
@@ -1881,6 +1949,9 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
     const off = a11yOff
         ? Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head-off', scene)]))
         : null;
+    const baseStop = summarizeStop(samples, 'base');
+    const headStop = summarizeStop(samples, 'head');
+    const offStop = a11yOff ? summarizeStop(samples, 'head-off') : null;
     const baseIdle = summarizeIdle(samples, 'base');
     const headIdle = summarizeIdle(samples, 'head');
     const maxWasmFor = side => {
@@ -1928,6 +1999,15 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         for (const scene of SCENE_ORDER) {
             lines.push(`| ${SCENE_LABELS[scene]} | ${worst(base[scene])} | ${worst(head[scene])} | ${worst(off[scene])} |`);
         }
+        const stopCell = s => `${fmt(s.median)} (${fmt(s.worst)})`;
+        lines.push(
+            '',
+            'スクロール停止直後の1枚 (停止後ウィンドウ内の最大フレーム、中央値 (最悪)、ms):',
+            '',
+            '| 指標 | base | head | head-off |',
+            '| --- | ---: | ---: | ---: |',
+            `| 停止直後の1枚 | ${stopCell(baseStop)} | ${stopCell(headStop)} | ${stopCell(offStop)} |`,
+        );
     }
 
     lines.push(
@@ -1947,6 +2027,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
     lines.push(`| 待機時 GPU submit/秒 | ${fmt(baseIdle.gpuSubmitsPerSec)} | ${fmt(headIdle.gpuSubmitsPerSec)} | ${formatRatio(baseIdle.gpuSubmitsPerSec, headIdle.gpuSubmitsPerSec)} |`);
     lines.push(`| 待機時 GL draw/秒 | ${fmt(baseIdle.glDrawsPerSec)} | ${fmt(headIdle.glDrawsPerSec)} | ${formatRatio(baseIdle.glDrawsPerSec, headIdle.glDrawsPerSec)} |`);
     lines.push(`| 待機時 rAF/秒 | ${fmt(baseIdle.rafPerSec, 1)} | ${fmt(headIdle.rafPerSec, 1)} | ${formatRatio(baseIdle.rafPerSec, headIdle.rafPerSec)} |`);
+    lines.push(`| スクロール停止直後の1枚 中央値 / 最悪 (ms) | ${fmt(baseStop.median)} / ${fmt(baseStop.worst)} | ${fmt(headStop.median)} / ${fmt(headStop.worst)} | ${formatRatio(baseStop.median, headStop.median)} |`);
 
     lines.push('', '### 計測が操作をしたことの確認', '');
     if (samples.length) {
@@ -1959,7 +2040,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `ブロックドラッグ: ${c.blockDrag?.blockId} ${JSON.stringify(c.blockDrag?.from)}→${JSON.stringify(c.blockDrag?.to)}`,
                 `点滅スクリプト: ${c.runningBlink?.runs} 回実行 (${c.runningBlink?.blinkBefore}→${c.runningBlink?.blinkAfter})`,
                 `実行中スクロール/拡大: スクロール変化 ${c.runningScroll?.scrollChangedPixels} px / 拡大変化 ${c.runningScroll?.zoomChangedPixels} px / 枠線 ${c.runningScroll?.glowPixels} px`,
-                `ワークスペーススクロール: 変化 ${c.workspaceScroll?.changedPixels} px`,
+                `ワークスペーススクロール: 変化 ${c.workspaceScroll?.changedPixels} px, 描画 ${c.workspaceScroll?.paintedFrames} 枚, 停止後 ${c.workspaceScroll?.stopFrames} 枚 (最大 ${c.workspaceScroll?.stopFrame} ms)`,
                 `コスチューム一覧: offset ${c.costumeScroll?.offsetBefore}→${c.costumeScroll?.offsetAfter}`,
                 `スプライト一覧: 変化 ${c.spriteScroll?.changedPixels} px, タイル再クリックで ${c.spriteScroll?.before}→${c.spriteScroll?.after}`,
                 `ベクター線: paths ${c.vectorLine?.pathsBefore}→${c.vectorLine?.pathsAfter}, len ${c.vectorLine?.lenBefore}→${c.vectorLine?.lenAfter}`,
