@@ -411,15 +411,18 @@ try {
             const id = document.activeElement?.dataset?.a11yId ?? '';
             return /^library\.cell\.\d+$/.test(id) && Number(id.split('.')[2]) > start;
         }, startIndex);
+        const secondCell = await page.evaluate(() => document.activeElement?.dataset?.a11yId ?? '');
+        assert.notEqual(secondCell, firstCell);
 
         // End jumps to the last card; the virtualised grid scrolls it into view and focuses it.
         await page.keyboard.press('End');
-        await page.waitForFunction(() => {
+        await page.waitForFunction(previous => {
             const active = document.activeElement;
-            if (!/^library\.cell\.\d+$/.test(active?.dataset?.a11yId ?? '')) return false;
+            const id = active?.dataset?.a11yId ?? '';
+            if (id === previous || !/^library\.cell\.\d+$/.test(id)) return false;
             const rect = active.getBoundingClientRect();
             return rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight;
-        }, null, {timeout: 15000});
+        }, secondCell, {timeout: 15000});
         const afterEnd = await page.evaluate(() => {
             const root = document.getElementById('rustwarp-a11y-mirror');
             const active = document.activeElement;
