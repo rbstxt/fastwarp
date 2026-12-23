@@ -645,10 +645,14 @@ export function installA11yMirror(options = {}) {
 
         if (depth > lastModalDepth) {
             // A modal (or a stacked modal) opened. Remember where focus was so it can be restored.
+            // Both the element and its id are kept: a fullscreen modal skips drawing the covered
+            // editor, so the opener's DOM node is removed and recreated with the same id on close.
             let opener = activeInRoot && activeBefore && activeBefore !== root ? activeBefore : null;
+            let openerId = opener ? activeId : null;
             for (let level = lastModalDepth; level < depth; level++) {
-                modalStack.push({el: opener});
+                modalStack.push({el: opener, id: openerId});
                 opener = null;
+                openerId = null;
             }
             lastModalDepth = depth;
             focusInitial(hint);
@@ -656,20 +660,27 @@ export function installA11yMirror(options = {}) {
         }
         if (depth < lastModalDepth) {
             let opener = null;
+            let openerId = null;
             while (modalStack.length > depth) {
                 const saved = modalStack.pop();
-                if (saved && saved.el) opener = saved.el;
+                if (saved) {
+                    if (saved.el) opener = saved.el;
+                    if (saved.id) openerId = saved.id;
+                }
             }
             lastModalDepth = depth;
+            const savedNode = opener && document.contains(opener) && canFocus(opener)
+                ? opener
+                : (openerId && nodes.has(openerId) ? nodes.get(openerId).el : null);
             if (hint && canFocus(hint)) {
                 focusEl(hint);
-            } else if (opener && canFocus(opener)) {
-                focusEl(opener);
+            } else if (savedNode && canFocus(savedNode)) {
+                focusEl(savedNode);
             } else if (depth > 0) {
                 focusInitial(null);
-            } else if (opener) {
-                // The opener itself was removed while the dialog was open (for example a
-                // dropdown entry that closed with its menu). Land on the first live control.
+            } else if (opener || openerId) {
+                // The opener itself is gone (for example a dropdown entry that closed with its
+                // menu). Land on the first live control.
                 const fallback = firstFocusable();
                 if (fallback) focusEl(fallback);
                 else if (canvas) focusEl(canvas);
