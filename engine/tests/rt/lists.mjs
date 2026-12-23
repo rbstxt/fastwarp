@@ -106,7 +106,7 @@ function listContains(list, item) {
 }
 function listContents(list) {
   for (let i = 0; i < list.length; i++) {
-    if ((list[i] + '').length !== 1) return list.join(' ');
+    if (!(typeof list[i] === 'string' && list[i].length === 1)) return list.join(' ');
   }
   return list.join('');
 }
