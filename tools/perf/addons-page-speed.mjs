@@ -204,7 +204,7 @@ const delta = (before, after, unit = 'ms') => {
     return `${unit === 'bytes' ? `${sign}${change} bytes` : `${sign}${change.toFixed(1)} ms`} (${sign}${percent.toFixed(0)}%)`;
 };
 
-function summarize(results, browserVersion, shas) {
+function summarize(results, browserVersion, shas, pkgShas) {
     const metrics = [
         ['First visible content (skeleton paint; base: first settings frame)', sample => sample.firstVisible, format, 'ms'],
         ['First settings frame (egui page rasterized)', sample => sample.settingsPaint, format, 'ms'],
@@ -218,7 +218,7 @@ function summarize(results, browserVersion, shas) {
         `Throttling for every sample: ${THROTTLE_LABEL}.`,
         '`cold` = fresh browser context with CDP cache disabled; `warm` = fresh context that loads the page once with the cache enabled, then reopens it (measured) with the cache enabled.',
         'First visible content is the first animation frame showing the HTML skeleton; a build without the skeleton renders a blank page until its first settings frame, which is used as its fallback.',
-        `base: \`${shas.base}\` — head: \`${shas.head}\``,
+        `base: \`${shas.base}\` (Wasm pkg \`${pkgShas.base}\`) — head: \`${shas.head}\` (Wasm pkg \`${pkgShas.head}\`)`,
         '',
         '| Metric (ms unless noted) | base cold | head cold | Δ cold | base warm | head warm | Δ warm |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
@@ -244,11 +244,14 @@ function summarize(results, browserVersion, shas) {
     return lines.join('\n') + '\n';
 }
 
-async function checkBuildSha(directory, expected) {
-    if (!expected) return;
-    const actual = (await readFile(join(directory, 'build-sha.txt'), 'utf8')).trim();
-    if (actual !== expected) {
-        throw new Error(`${directory} was built from ${actual}, expected ${expected}`);
+// The Wasm package is cached by the hash of the Rust sources (workflow cache key), not by
+// the commit: a commit that only changes JS/HTML reuses a Wasm built at an earlier commit.
+// Record the pkg's own build-sha so the summary shows which Wasm commit was measured.
+async function readPkgBuildSha(directory) {
+    try {
+        return (await readFile(join(directory, 'build-sha.txt'), 'utf8')).trim();
+    } catch {
+        return 'unknown';
     }
 }
 
@@ -258,8 +261,15 @@ async function main() {
         base: process.env.ADDONS_SPEED_BASE_SHA || 'unknown',
         head: process.env.ADDONS_SPEED_HEAD_SHA || 'unknown',
     };
-    await checkBuildSha(baseDir, process.env.ADDONS_SPEED_BASE_SHA);
-    await checkBuildSha(headDir, process.env.ADDONS_SPEED_HEAD_SHA);
+    const pkgShas = {
+        base: await readPkgBuildSha(baseDir),
+        head: await readPkgBuildSha(headDir),
+    };
+    for (const side of ['base', 'head']) {
+        if (pkgShas[side] !== shas[side]) {
+            console.warn(`${side}: Wasm package was built at ${pkgShas[side]} (same Rust sources as ${shas[side]})`);
+        }
+    }
     await mkdir(output, {recursive: true});
     const servers = {base: await serveDist(baseDir), head: await serveDist(headDir)};
     const results = {base: {cold: [], warm: []}, head: {cold: [], warm: []}};
@@ -284,9 +294,9 @@ async function main() {
                 await appendFile(join(output, 'samples.jsonl'), JSON.stringify({side, pair: pair + 1, ...sample}) + '\n');
             }
         }
-        const summary = summarize(results, browser.version(), shas);
+        const summary = summarize(results, browser.version(), shas, pkgShas);
         await writeFile(join(output, 'summary.md'), summary);
-        await writeFile(join(output, 'samples.json'), JSON.stringify({throttle: THROTTLE, shas, results}, null, 2));
+        await writeFile(join(output, 'samples.json'), JSON.stringify({throttle: THROTTLE, shas, pkgShas, results}, null, 2));
         if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
         console.log(summary);
     } finally {
