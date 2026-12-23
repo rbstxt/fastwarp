@@ -14,6 +14,9 @@ on:
       head:
         description: "Head commit (empty: this workflow's commit)"
         default: ""
+      paint_items:
+        description: "Number of rectangles for vector edit and undo"
+        default: "5000"
       pairs:
         description: "Pairs of runs (A B B A ...); each pair measures base and head once"
         default: "4"
@@ -128,7 +131,7 @@ jobs:
   measure:
     needs: [resolve, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -156,6 +159,7 @@ jobs:
           UI_SPEED_BASE_SHA: ${{ needs.resolve.outputs.base }}
           UI_SPEED_HEAD_SHA: ${{ needs.resolve.outputs.head }}
           UI_SPEED_PAIRS: ${{ inputs.pairs || '4' }}
+          UI_SPEED_PAINT_ITEMS: ${{ inputs.paint_items || '5000' }}
           UI_SPEED_OUTPUT: perf-results/ui
           GPU_ARGS: ${{ env.GPU_ARGS }}
         run: node tools/perf/ui.mjs

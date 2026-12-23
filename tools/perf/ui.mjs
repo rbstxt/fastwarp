@@ -40,11 +40,12 @@ const TOTAL_BLOCKS = HEAVY_STACKS * HEAVY_STACK_LENGTH + FOREVER_BLOCKS;
 const GLOBAL_VARIABLES = 1000;
 const LONG_LISTS = 2;
 const LIST_ITEMS = 500;
+const PAINT_ITEMS = Number(process.env.UI_SPEED_PAINT_ITEMS || 5000);
 const IDLE_MS = 1000;
 
 const SCENE_ORDER = [
     'startup', 'load', 'selectHeavy', 'workspaceScroll', 'blockDrag',
-    'costumeScroll', 'spriteScroll', 'vectorLine', 'variableRun', 'idle',
+    'costumeScroll', 'spriteScroll', 'vectorLine', 'vectorEdit', 'vectorUndo', 'variableRun', 'idle',
 ];
 const SCENE_LABELS = {
     startup: '起動して操作可能になるまで',
@@ -55,6 +56,8 @@ const SCENE_LABELS = {
     costumeScroll: 'コスチューム一覧のスクロール',
     spriteScroll: 'スプライト一覧のスクロール',
     vectorLine: 'ベクター編集で線を引いて確定',
+    vectorEdit: `${PAINT_ITEMS} 図形に線を追加（マウスを離して確定）`,
+    vectorUndo: `${PAINT_ITEMS} 図形で元に戻す`,
     variableRun: '変数管理タブを開いた状態で作品を実行',
     idle: '何もしていないとき',
 };
@@ -98,6 +101,18 @@ function buildFixture() {
 
     const heavyCostumes = [];
     for (let i = 0; i < HEAVY_COSTUMES; i++) {
+        if (i === 1) {
+            const shapes = Array.from({length: PAINT_ITEMS}, (_, j) =>
+                `<rect x="${j % 100 * 4}" y="${Math.floor(j / 100) * 6}" width="3" height="5" fill="#cc3333"/>`
+            );
+            const height = Math.ceil(PAINT_ITEMS / 100) * 6;
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="${height}">${shapes.join('')}</svg>`;
+            heavyCostumes.push({
+                ...addAsset(svg, 'svg'), name: 'Paint grid', bitmapResolution: 1,
+                rotationCenterX: 200, rotationCenterY: height / 2,
+            });
+            continue;
+        }
         const width = 48 + (i % 5) * 8;
         const height = 48 + (i % 3) * 8;
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
@@ -694,6 +709,7 @@ function readCostumeSvg() {
         name: costume?.name,
         format: costume?.dataFormat,
         len: svg.length,
+        rects: (svg.match(/<rect\b/g) || []).length,
         paths: (svg.match(/<path\b/g) || []).length,
         svg: svg.slice(0, 400),
     };
@@ -1295,6 +1311,41 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('vectorLine');
 
+        // Separate mouse-up and undo from the tool selection, preview and costume load.
+        activeScene = 'vectorEdit';
+        await page.evaluate(() => {
+            window.vm.editingTarget.setCostume(1);
+            window.vm.emitTargetsUpdate();
+        });
+        await waitFrames(page, 8);
+        const grid = await page.evaluate(readCostumeSvg);
+        if (grid.index !== 1 || grid.rects !== PAINT_ITEMS) throw new Error('paint grid missing');
+        await page.mouse.click(VECTOR_LINE_TOOL.x, VECTOR_LINE_TOOL.y);
+        await waitFrames(page, 2);
+        await page.mouse.move(VECTOR_LINE_FROM.x, VECTOR_LINE_FROM.y);
+        await page.mouse.down();
+        await waitFrames(page, 1);
+        await page.mouse.move(VECTOR_LINE_TO.x, VECTOR_LINE_TO.y, {steps: 3});
+        await waitFrames(page, 2);
+        for (const scene of ['vectorEdit', 'vectorUndo']) {
+            activeScene = scene;
+            await beginScene(page, scene);
+            if (scene === 'vectorEdit') await page.mouse.up();
+            else await page.keyboard.press('Control+z');
+            await waitFrames(page, 2);
+            const result = await endScene(page, scene);
+            const frames = groupFrames(result.frames);
+            await delay(250);
+            const saved = await page.evaluate(readCostumeSvg);
+            const expected = grid.paths + Number(scene === 'vectorEdit');
+            if (!frames.length || saved.index !== grid.index || saved.rects !== PAINT_ITEMS || saved.paths !== expected) {
+                throw new Error(`${scene} expected ${expected} paths, got ${JSON.stringify(saved)} in ${frames.length} frames`);
+            }
+            sample.scenes[scene] = {frames, maxWasm: result.maxWasm};
+            sample.checks[scene] = {rects: saved.rects, paths: saved.paths};
+            mark(scene);
+        }
+
         // 8. Sprite list: scroll it, verify pixels moved, and verify the first tile is another sprite.
         activeScene = 'spriteScroll';
         await page.mouse.click(CODE_TAB.x, CODE_TAB.y);
@@ -1664,6 +1715,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `コスチューム一覧: offset ${c.costumeScroll?.offsetBefore}→${c.costumeScroll?.offsetAfter}`,
                 `スプライト一覧: 変化 ${c.spriteScroll?.changedPixels} px, タイル再クリックで ${c.spriteScroll?.before}→${c.spriteScroll?.after}`,
                 `ベクター線: paths ${c.vectorLine?.pathsBefore}→${c.vectorLine?.pathsAfter}, len ${c.vectorLine?.lenBefore}→${c.vectorLine?.lenAfter}`,
+                `多数図形: ${c.vectorEdit?.rects} rects, paths ${c.vectorEdit?.paths}→${c.vectorUndo?.paths}`,
                 `変数管理タブ: click ${JSON.stringify(c.variableManagerTab?.click)}, 変化 ${c.variableManagerTab?.changedPixels} px`,
                 `実行: Run Counter ${c.variableRun?.counterBefore}→${c.variableRun?.counterAfter}, BloodWarp 実行 ${c.variableRun?.bloodRunning}, getVariables ${c.variableRun?.getVariablesCalls} 回`,
                 `待機: 描画 ${c.idle?.drawsPerSec}/s, rAF ${c.idle?.rafPerSec}/s`,
