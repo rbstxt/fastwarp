@@ -86,10 +86,11 @@ const EFFECTS = {
 };
 const EFFECT_ROW_DY = [49, 91];
 
-// scratch-gui components/audio-trimmer/audio-trimmer.css + lib/themes/gui/light.js:28:
-// $looks-secondary = hsla(260, 60%, 60%, 1) = #855CD6 (133, 92, 214).
-// The 50%-alpha selection background over the waveform is ~ (177,118,218); the
-// detection below uses the purple bias `b - r` so antialiased 1px lines still show.
+// scratch-gui lib/themes/gui/light.js default accent is red: `lib/themes/accent/red.js:6`
+// sets $looks-secondary = #FF4C4C (255, 76, 76), used by the waveform trim lines and
+// playhead. The 50%-alpha selection background over the waveform is a pink tint
+// (~238, 110, 149), so the red bias `r - b` is ~90 inside the selection and ~179 on a
+// trim/playhead line; the detector below finds the local red-bias peaks.
 
 const DEFAULT_ENABLED_ADDONS = [
     'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
@@ -375,12 +376,11 @@ async function waitForWaveform(page) {
     return { png: null, wave: null };
 }
 
-// Finds the 1px opaque #855CD6 trim lines / playhead. They can be antialiased across
-// two device pixels when the fractional position does not land on the pixel grid
-// (both CSS `border-left` and our `rect_filled` do this), so instead of a strict colour
-// match we look for a local peak in the purple bias `b - r`. The 50%-alpha selection
-// background has a constant bias (~36-40); a line is ~81 and stands out from its
-// neighbours by >= 8.
+// Finds the 1-2px #FF4C4C trim lines / playhead. They can be antialiased across two
+// device pixels when the fractional position does not land on the pixel grid, so instead
+// of a strict colour match we look for a local peak in the red bias `r - b`: the plain
+// waveform and surrounding panel are ~0, the 50%-alpha selection is ~90, and a fully
+// opaque red line is ~179 (a playhead blended over the selection still >120).
 function accentColumns(png, wave) {
     const top = 6;
     const bottom = wave.h - 6;
@@ -390,7 +390,7 @@ function accentColumns(png, wave) {
         let sum = 0;
         for (let y = top; y < bottom; y++) {
             const [r, , b] = getPixel(png, x, y);
-            const bias = b - r;
+            const bias = r - b;
             if (bias > 0) sum += bias;
         }
         strengths[x] = sum / rows;
@@ -403,7 +403,7 @@ function accentColumns(png, wave) {
         }
         window.sort((a, b) => a - b);
         const baseline = window[Math.floor(window.length / 2)];
-        if (strengths[x] > 18 && strengths[x] - baseline > 8) candidates.push(x);
+        if (strengths[x] > 100 && strengths[x] - baseline > 25) candidates.push(x);
     }
     return candidates;
 }
@@ -541,6 +541,12 @@ async function dragSelection(page, wave, fromFrac, toFrac) {
     const y = Math.round(wave.y + wave.h / 2);
     const x0 = Math.round(wave.x + wave.w * fromFrac);
     const x1 = Math.round(wave.x + wave.w * toFrac);
+    // Start every drag with no selection so a drag whose start equals the previous trim
+    // boundary creates a fresh range in both builds (Reference's trim overlays otherwise
+    // grab the boundary, while RustWarp's 2px handle hitbox can collapse the range).
+    await page.keyboard.press('Escape');
+    await sleep(40);
+    await waitForFrames(page, 2);
     await page.mouse.move(x0, y);
     await sleep(60);
     await page.mouse.down();
@@ -566,7 +572,19 @@ async function clickEffect(page, wave, name, pause = 120) {
 }
 
 async function clickPlay(page, wave, pause = 60) {
-    await clickAt(page, uiPoint(wave, 22, wave.h + 77), pause);
+    // Don't wait multiple rendered frames here: the 2s fixture plays from 0.2..0.9 (1.4s),
+    // and on SwiftShader a clickAt-style 7-frame settle exceeds the whole playback before
+    // the first capture. Send the press/release and park the pointer so the next frame
+    // paints the playing state, then let the caller's 180ms sleep capture it mid-play.
+    const point = uiPoint(wave, 22, wave.h + 77);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    // One frame lets egui turn the press/release into a click before the pointer parks;
+    // the caller's 180ms sleep then captures the playhead mid-playback.
+    await waitForFrames(page, 1);
+    await page.mouse.move(900, 300);
+    await sleep(pause);
 }
 
 async function selectAll(page) {
