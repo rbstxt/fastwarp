@@ -551,6 +551,10 @@ impl Editor {
             wp.extend(stack_glows);
             None
         };
+        // The tint names vertices, so the batch it is for has to exist first.
+        self.layout.cover(
+            Rect::from_min_max(view.world(workspace.min), view.world(workspace.max)).expand(2.0),
+        );
         let tinted_solid = layout::TintedSolid::resolve(
             &mut self.tinted_solid,
             &self.layout,
@@ -3440,7 +3444,6 @@ impl Editor {
         } else if color {
             size.x = COLOUR_PICKER_WIDTH + dropdown_ui::FRAME_INSETS;
         }
-        let padding_y = dropdown_ui::PADDING_Y;
         let sound_content_width = edit
             .cached_options
             .as_deref()
@@ -3482,16 +3485,8 @@ impl Editor {
             let (anchor, above) = dropdown_ui::position(field, size, editor, progress);
             (anchor, above, field.center().x)
         } else if dropdown {
-            let above = edit.anchor.bottom() + padding_y + size.y > bounds.bottom()
-                && edit.anchor.top() - padding_y - size.y >= bounds.top();
-            let x = (edit.anchor.center().x - size.x / 2.0)
-                .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
-            let y = if above {
-                edit.anchor.top() - size.y - padding_y * progress
-            } else {
-                edit.anchor.bottom() + padding_y * progress
-            };
-            (pos2(x, y), above, edit.anchor.center().x)
+            let (anchor, above) = dropdown_ui::menu_position(edit.anchor, size, bounds, progress);
+            (anchor, above, edit.anchor.center().x)
         } else {
             (edit.anchor.left_top(), false, edit.anchor.center().x)
         };
@@ -6395,9 +6390,11 @@ mod dropdown_ui {
     pub(super) const ITEM_PAD_LEFT: f32 = 28.0;
     /// `.blocklyDropDownDiv .goog-menu-noaccel .goog-menuitem` minimum right padding (`20px`).
     pub(super) const ITEM_PAD_RIGHT: f32 = 20.0;
-    /// Extra right padding for dropdown auto-sizing matching `.goog-menuitem` (`padding-right: 7em`)
-    /// so localized rows like `リスト「! List」を削除する` fit comfortably without truncation.
-    pub(super) const MENU_RIGHT_PAD: f32 = 56.0;
+    /// `.blocklyDropDownDiv .goog-menuitem` right padding: `padding: 4px 7em 4px 28px` at the
+    /// `font: normal 13px` item font (`scratch-blocks/core/css.js:1106-1115`) — 7em = 91px, which is
+    /// the widest part of a row, so the `.goog-menu` is `label + 28 + 91` wide and the div grows by
+    /// the frame insets. Rows use the same formula for every menu (see `sound_content_width`).
+    pub(super) const MENU_RIGHT_PAD: f32 = ITEM_RIGHT_EM * ITEM_FONT_SIZE;
     /// `.blocklyDropDownDiv .goog-menuitem` top padding (`4px`).
     const ITEM_PAD_TOP: f32 = 4.0;
     /// `Blockly.DropDownDiv.ARROW_SIZE = 16`.
@@ -6439,9 +6436,37 @@ mod dropdown_ui {
     }
 
     pub(super) fn sound_content_width(widest_label: f32) -> f32 {
-        // Checkable entries retain both CSS paddings (scratch-blocks core/field_dropdown.js:200–204,
-        // core/css.js:1112–1142).
-        (widest_label + ITEM_PAD_LEFT + ITEM_RIGHT_EM * ITEM_FONT_SIZE).round()
+        // Checkable entries retain both CSS paddings (`padding: 4px 7em 4px 28px`,
+        // scratch-blocks core/field_dropdown.js:191-208, core/css.js:1106-1115).
+        (widest_label + ITEM_PAD_LEFT + MENU_RIGHT_PAD).round()
+    }
+
+    /// Position a block drop-down opened from the field pill whose painted rect is `anchor`.
+    ///
+    /// scratch-blocks positions the menu from the *field row*, not from the painted pill:
+    /// `primaryY = position.top + bBox.height` with `bBox.height = size_.height * scale`
+    /// and `size_.height = Blockly.BlockSvg.FIELD_HEIGHT` (core/field_dropdown.js:232-241,
+    /// core/field.js:53, core/block_render_svg_vertical.js:330). The row is centred on the
+    /// field text, so a 22px shadow pill sitting in the 32px row opens its menu 5px lower
+    /// than its own bottom edge (`PADDING_Y` 20 on top of that, core/dropdowndiv.js:89).
+    pub(super) fn menu_position(
+        anchor: Rect,
+        size: Vec2,
+        bounds: Rect,
+        progress: f32,
+    ) -> (Pos2, bool) {
+        let row_top = anchor.center().y - geometry::FIELD_HEIGHT * 0.5;
+        let row_bottom = anchor.center().y + geometry::FIELD_HEIGHT * 0.5;
+        let above = row_bottom + PADDING_Y + size.y > bounds.bottom()
+            && row_top - PADDING_Y - size.y >= bounds.top();
+        let x = (anchor.center().x - size.x / 2.0)
+            .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+        let y = if above {
+            row_top - size.y - PADDING_Y * progress
+        } else {
+            row_bottom + PADDING_Y * progress
+        };
+        (pos2(x, y), above)
     }
 
     pub(super) fn sound_field_anchor(
@@ -6735,6 +6760,30 @@ mod dropdown_ui {
             assert_eq!(position(field, size, bounds, 1.0), (pos2(600.0, 597.0), false));
             let field = field.translate(vec2(0.0, 8.0));
             assert_eq!(position(field, size, bounds, 1.0), (pos2(600.0, 435.0), true));
+        }
+
+        #[test]
+        fn dropdown_menu_uses_the_32px_field_row_not_the_painted_pill() {
+            let bounds = Rect::from_min_max(pos2(0.0, 92.0), pos2(781.0, 685.0));
+            // A 22px shadow pill: scratch-blocks anchors the menu to the 32px field row centred
+            // on it, not to the painted pill.
+            let pill = Rect::from_min_max(pos2(466.5, 178.0), pos2(498.5, 200.0));
+            let size = vec2(209.0, 42.0);
+            // Below: row bottom is 205, so y = 205 + PADDING_Y (20) = 225.
+            assert_eq!(
+                menu_position(pill, size, bounds, 1.0),
+                (pos2(378.0, 225.0), false)
+            );
+            assert_eq!(
+                menu_position(pill, size, bounds, 0.0),
+                (pos2(378.0, 205.0), false)
+            );
+            // Above near the bottom: row top is 634, so y = 634 - 42 - 20 = 572.
+            let pill = pill.translate(vec2(0.0, 461.0));
+            assert_eq!(
+                menu_position(pill, size, bounds, 1.0),
+                (pos2(378.0, 572.0), true)
+            );
         }
 
         #[test]
