@@ -267,6 +267,24 @@
       }
       return startHats.apply(this, arguments);
     };
+    // Pass-level execution order over the first frames, where a divergence is born.
+    // Entries are frame.pass.target; the pass numbers are approximate but consistently so,
+    // and what matters is which targets run in which order inside each frame.
+    ctx.steps = [];
+    const sequencer = runtime.sequencer || runtime.scheduler;
+    if (sequencer && ctx.kind === 'tw') {
+      const stepThread = sequencer.stepThread;
+      sequencer.stepThread = function (thread) {
+        if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.getName()}`);
+        return stepThread.apply(this, arguments);
+      };
+    } else if (sequencer) {
+      const stepThread = sequencer.stepThread;
+      sequencer.stepThread = function (thread, until) {
+        if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name}`);
+        return stepThread.apply(this, arguments);
+      };
+    }
   };
 
   const setupTWInput = (ctx, recording) => {
@@ -673,7 +691,7 @@
       }
       return {
         id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
-        checkpoints, states, stateTexts, trace: ctx.trace,
+        checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };
     },

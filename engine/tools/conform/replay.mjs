@@ -238,6 +238,20 @@ function comparePair(tw, bw) {
       }
     }
   }
+  // Execution-order traces over the first frames: the step where they part ways names the
+  // target whose thread one engine ran and the other did not (yet).
+  let stepsDiff = null;
+  const ts = tw.steps ?? [], bs = bw.steps ?? [];
+  if (ts.length || bs.length) {
+    // The pass counters of the two harnesses do not line up exactly; compare frame and target.
+    const norm = s => s.replace(/^(\d+)\.\d+\./, '$1.');
+    for (let i = 0; i < Math.max(ts.length, bs.length); i++) {
+      if (norm(ts[i] ?? '') !== norm(bs[i] ?? '')) {
+        stepsDiff = { index: i, tw: ts.slice(Math.max(0, i - 4), i + 5), bw: bs.slice(Math.max(0, i - 4), i + 5) };
+        break;
+      }
+    }
+  }
   const agreedThrough = firstDiff === null ? furthest : (common.filter(f => f < firstDiff).at(-1) ?? 0);
   // protocol: compare script time at the furthest checkpoint reached, only through the frames
   // whose states agreed (agreedThrough is the furthest when the whole state agreed).
@@ -255,6 +269,7 @@ function comparePair(tw, bw) {
     detail,
     diffs,
     traceDiff,
+    stepsDiff,
   };
 }
 
