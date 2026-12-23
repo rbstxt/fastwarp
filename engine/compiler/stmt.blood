@@ -1252,12 +1252,6 @@ fn fast_each(mut c: C, s: S) {
     c.b(0x40)
     c.nest += 1
     let stop = local(mut c, TI)
-    c.b(0x02)
-    c.b(0x40)
-    c.nest += 1
-    c.b(0x03)
-    c.b(0x40)
-    c.nest += 1
     if narrow {
         // if n >= r.hi exit all
         c.get_(n)
