@@ -1,0 +1,21 @@
+# FastWarp Native: the engine's own WebAssembly, run as machine code without a browser.
+name: Native
+on:
+  push: { branches: ["native/**"], paths: ["crates/rw-native-engine/**", "tools/native-bench/**", .github/workflows/native.yml] }
+  pull_request: { paths: ["crates/rw-native-engine/**", "tools/native-bench/**", .github/workflows/native.yml] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "native-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+      # The log is the only copy some development machines can read, so it carries the files themselves.
+      - name: Print the engine's wasm
+        run: |
+          cd engine/dist && sha256sum *.wasm && ls -l *.wasm
+          for f in *.wasm; do echo "BEGIN $f"; gzip -9c "$f" | base64 -w 76; echo "END $f"; done
