@@ -37,7 +37,7 @@ the workflow run.
 
 # Production E2E
 
-Real-browser checks against the deployed site (`https://rustwarp.1zworks.com/` by default),
+Real-browser checks against the deployed site (`https://fastwarp.1zworks.com/` by default),
 run by [`.github/workflows/e2e-prod.yml`](../../.github/workflows/e2e-prod.yml) on GitHub
 Actions runners.
 
@@ -74,7 +74,7 @@ Environment variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `E2E_BASE_URL` | `https://rustwarp.1zworks.com/` | Site under test |
+| `E2E_BASE_URL` | `https://fastwarp.1zworks.com/` | Site under test |
 | `E2E_TIMEOUT_MS` | `120000` | Per-navigation / wait timeout |
 | `E2E_GPU_ARGS` | SwiftShader flags from the workflow | Chromium GPU flags |
 | `E2E_HEADED` | unset (headless) | Set to `1` for a headed run |
