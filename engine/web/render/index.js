@@ -1507,8 +1507,8 @@ class Renderer {
             if (!tb.intersects(bounds)) return;
             const c = candidates[count] ||= {state: null, bounds: new Bounds()};
             c.bounds.copy(tb).intersection(bounds);
-            // What only touches the edge does not count, so then colors depend on who asks.
-            if (!c.bounds.width || !c.bounds.height) { shared = false; return; }
+            // Scratch's candidate bounds intersect inclusively, so squares that only meet at an
+            // edge still contribute the shared pixel row/column (intersection width or height 0).
             c.state = state;
             if (count++) union.union(c.bounds);
             else union.copy(c.bounds);
