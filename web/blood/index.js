@@ -295,14 +295,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, before);
             if (!pixels.some(value => value)) return null;
             const image = new ImageData(width, height);
-            for (let y = 0; y < height; y++) {
-                for (let from = (height - 1 - y) * width * 4, to = y * width * 4, end = to + (width * 4); to < end; from += 4, to += 4) {
-                    const alpha = pixels[from + 3];
-                    if (!alpha) continue;
-                    // Colours are multiplied by their alpha on the GPU and are not in ImageData.
-                    for (let i = 0; i < 3; i++) image.data[to + i] = Math.min(255, Math.round(pixels[from + i] * 255 / alpha));
-                    image.data[to + 3] = alpha;
-                }
+            // The first row is the top one, as in ImageData, but colours are multiplied by their alpha.
+            for (let at = 0; at < pixels.length; at += 4) {
+                const alpha = pixels[at + 3];
+                if (!alpha) continue;
+                for (let i = 0; i < 3; i++) image.data[at + i] = Math.min(255, Math.round(pixels[at + i] * 255 / alpha));
+                image.data[at + 3] = alpha;
             }
             const picture = document.createElement('canvas');
             picture.width = width;
@@ -813,6 +811,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             picture.width = picture.height = side;
             const context = picture.getContext('2d');
             const [scaleX, scaleY] = [canvas.width / twin.stageWidth, canvas.height / twin.stageHeight];
+            context.fillStyle = 'white';
+            context.fillRect(0, 0, side, side);
             paint();
             context.drawImage(canvas,
                 (Math.round(twin.stageWidth * x / size[0]) - radius) * scaleX,

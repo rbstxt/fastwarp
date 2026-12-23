@@ -1,3 +1,12 @@
+# FastWarp — agent guide
+
+FastWarp is RustWarp (the guide below) with Bloodwarp running and drawing the project; see README.md.
+
+- Keep changes to RustWarp's files small, so that merging from `rbstxt/rustwarp` stays easy. What is FastWarp's own is in
+  `web/blood`. After a merge run `tools/rebrand.sh`.
+- `web/blood/engine` is a copy. Change Bloodwarp in its own repository, then run `tools/update-bloodwarp.sh`.
+- The only workflow is `.github/workflows/build.yml`; the other workflows the guide mentions are RustWarp's.
+
 # RustWarp — agent guide
 
 RustWarp is a rewrite of the TurboWarp editor (scratch-gui fork) in Rust.

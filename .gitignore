@@ -5,3 +5,4 @@
 /web/pkg
 /tools/pixeldiff/out
 .DS_Store
+/.wrangler

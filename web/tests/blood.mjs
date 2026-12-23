@@ -25,7 +25,12 @@ function project({unsupported = false} = {}) {
         add: block('data_addtolist', {parent: 'up', next: 'move', inputs: {ITEM: text('x')}, fields: {LIST: ['items', 'items']}}),
         move: block('motion_changexby', {parent: 'add', inputs: {DX: number(1)}}),
         space: block('event_whenkeypressed', {next: 'pressed', topLevel: true, x: 0, y: 400, ...key('space')}),
-        pressed: block('data_setvariableto', {parent: 'space', inputs: {VALUE: text('space')}, fields: {VARIABLE: ['last', 'last']}}),
+        pressed: block('data_setvariableto', {parent: 'space', next: 'stamp', inputs: {VALUE: text('space')}, fields: {VARIABLE: ['last', 'last']}}),
+        stamp: block('pen_stamp', {parent: 'pressed'}),
+        a: block('event_whenkeypressed', {next: 'ask', topLevel: true, x: 300, y: 400, ...key('a')}),
+        ask: block('sensing_askandwait', {parent: 'a', next: 'answered', inputs: {QUESTION: text('Name?')}}),
+        answered: block('data_setvariableto', {parent: 'ask', inputs: {VALUE: [3, 'answer', [10, '']]}, fields: {VARIABLE: ['last', 'last']}}),
+        answer: block('sensing_answer', {parent: 'answered'}),
         click: block('event_whenthisspriteclicked', {next: 'clicked', topLevel: true, x: 0, y: 600}),
         clicked: block('data_setvariableto', {parent: 'click', inputs: {VALUE: text('click')}, fields: {VARIABLE: ['last', 'last']}}),
         loose: block('data_setvariableto', {topLevel: true, x: 300, y: 0, inputs: {VALUE: text('loose')}, fields: {VARIABLE: ['last', 'last']}}),
@@ -40,13 +45,13 @@ function project({unsupported = false} = {}) {
             {isStage: false, name: 'Red', variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
         ],
         monitors: [{id: 'count', mode: 'default', opcode: 'data_variable', params: {VARIABLE: 'count'}, spriteName: null, value: 0, width: 0, height: 0, x: 5, y: 5, visible: true, sliderMin: 0, sliderMax: 100, isDiscrete: true}],
-        extensions: unsupported ? ['videoSensing'] : [],
+        extensions: unsupported ? ['pen', 'videoSensing'] : ['pen'],
         meta: {semver: '3.0.0', vm: '0.2.0', agent: ''},
     };
 }
 
 const browser = await chromium.launch({
-    channel: process.env.CHROMIUM_CHANNEL ?? 'chromium',
+    ...(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {channel: 'chromium'}),
     headless: true,
     args: process.env.SMOKE_GPU_ARGS?.split(/\s+/).filter(Boolean) ?? [],
 });
@@ -56,17 +61,19 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.stack ?? error.message));
     page.on('console', message => { if (/FastWarp/.test(message.text())) console.log(`[page] ${message.text()}`); });
+    await page.route('https://assets.scratch.mit.edu/**', route => route.fulfill({
+        contentType: 'image/svg+xml', body: svg, headers: {'access-control-allow-origin': '*'},
+    }));
     await page.goto(new URL('editor.html', site).href);
     await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 1 && window.rustwarpHost && !document.getElementById('stage').hidden);
 
-    const open = options => page.evaluate(async ([json, picture]) => {
+    const open = options => page.evaluate(async json => {
         const {vm} = window;
-        const asset = vm.runtime.storage.createAsset(vm.runtime.storage.AssetType.ImageVector, 'svg', new TextEncoder().encode(picture), null, true);
         vm.quit();
-        await vm.loadProject(JSON.stringify(json).replaceAll('ID', asset.assetId));
+        await vm.loadProject(JSON.stringify(json).replaceAll('ID', '0123456789abcdef0123456789abcdef'));
         vm.setEditingTarget(vm.runtime.targets[1].id);
         vm.start();
-    }, [project(options), svg]);
+    }, project(options));
     const state = () => page.evaluate(() => {
         const {vm} = window, [stage, sprite] = vm.runtime.targets;
         vm.blood.pull(true);
@@ -148,6 +155,27 @@ try {
         assert.ok(now.x > -101 && now.x < 0 && now.y === 50, JSON.stringify(now));
         assert.ok(now.count >= 5000);
     });
+    await section('the question box', async () => {
+        await vm(() => window.vm.postIOData('keyboard', {key: 'a', isDown: true}));
+        await page.locator('#answer').waitFor();
+        assert.equal(await page.locator('#question').isVisible(), true);
+        await page.locator('#answer').fill('Bob');
+        await page.locator('#answer').press('Enter');
+        await wait(200);
+        assert.equal((await state()).last, 'Bob');
+        assert.equal(await page.locator('#question').isVisible(), false);
+        await vm(() => window.vm.postIOData('keyboard', {key: 'a', isDown: false}));
+    });
+    await section('pausing', async () => {
+        await vm(() => window.vm.runtime.ioDevices.clock.pause());
+        await wait(100);
+        const paused = await state();
+        await wait(200);
+        assert.equal((await state()).count, paused.count);
+        await vm(() => window.vm.runtime.ioDevices.clock.resume());
+        await wait(200);
+        assert.ok((await state()).count > paused.count);
+    });
     await section('turbo and stop', async () => {
         await vm(() => window.vm.setTurboMode(true));
         const before = await state();
@@ -171,8 +199,20 @@ try {
         assert.equal(saved.targets[1].x, now.x);
     });
     await section('an edit hands the stage back, and the next flag runs the edit', async () => {
+        await vm(() => window.vm.postSpriteInfo({x: -60, y: 40}));
+        await wait(150);
+        assert.equal((await state()).status, 'bloodwarp');
+        await vm(() => {
+            window.vm.postIOData('keyboard', {key: ' ', isDown: true});
+            window.vm.postIOData('keyboard', {key: ' ', isDown: false});
+        });
+        await wait(150);
+        await vm(() => window.vm.postSpriteInfo({x: 100, y: -40}));
+        await wait(100);
         const before = await state();
         const old = await colour(before.x, before.y);
+        assert.deepEqual(old, [255, 0, 0]);
+        assert.deepEqual(await colour(-60, 40), [255, 0, 0], 'the stamp');
         await vm(() => {
             const {blocks} = window.vm.runtime.targets[1];
             const input = blocks.getBlock('up').inputs.VALUE.block;
@@ -184,6 +224,8 @@ try {
         assert.equal(now.count, before.count);
         assert.equal(now.x, before.x);
         assert.deepEqual(await colour(before.x, before.y), old);
+        assert.deepEqual(await colour(-60, 40), [255, 0, 0], 'the stamp, handed back');
+        assert.deepEqual(await colour(-60, -40), [255, 255, 255], 'nothing where it was not stamped');
         await vm(() => window.vm.greenFlag());
         await until('counts in thousands', () => Number(window.vm.runtime._monitorState.get('count').value) >= 3000 &&
             Number(window.vm.runtime._monitorState.get('count').value) % 1000 === 0);
@@ -218,7 +260,7 @@ try {
         await until('Bloodwarp again', () => window.vm.blood.running);
     });
     assert.deepEqual(errors, []);
-    if (process.env.SHOT) await page.screenshot({path: process.env.SHOT});
 } finally {
+    if (process.env.SHOT) await browser.contexts()[0]?.pages()[0]?.screenshot({path: process.env.SHOT}).catch(() => {});
     await browser.close();
 }
