@@ -240,6 +240,22 @@ pub fn button(ctx: &egui::Context, id: &str, name: &str, rect: Rect) {
     push(base(Role::Button, id, name, rect));
 }
 
+/// Register a push button that may currently be disabled (`aria-disabled`).
+pub fn button_with_disabled(
+    ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    rect: Rect,
+    disabled: bool,
+) {
+    if !active(ctx, rect) {
+        return;
+    }
+    let mut item = base(Role::Button, id, name, rect);
+    item.disabled = disabled;
+    push(item);
+}
+
 /// Register a toggle button (`aria-pressed`).
 pub fn toggle(ctx: &egui::Context, id: &str, name: &str, rect: Rect, pressed: bool) {
     if !active(ctx, rect) {

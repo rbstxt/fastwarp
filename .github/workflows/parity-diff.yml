@@ -1,0 +1,76 @@
+# Runs the scratch-parity test project (https://git.rotur.dev/Mist/scratch-parity, 2740 tests in 215
+# groups) in TurboWarp and in FastWarp's engine, and lists the tests that fail only in FastWarp.
+# No license file was found beside the parity project's sources at the pinned commit, so it is
+# fetched and built in the job and never committed, cached or uploaded; only output logs/results are.
+name: Parity diff
+on:
+  workflow_dispatch:
+    inputs:
+      seconds: { description: "Time limit for the parity project per engine", default: "300" }
+  push:
+    branches: [ci/replay, main]
+    paths:
+      - .github/workflows/parity-diff.yml
+      - engine/tools/conform/parity-diff.mjs
+      - engine/tools/conform/parity-diff-summary.mjs
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/upload-artifact@v4
+        with: { name: wasm, path: engine/dist, if-no-files-found: error }
+
+  parity:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: { engine: [tw, bw] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: wasm, path: engine/dist }
+      - name: Build TurboWarp reference and install Chromium
+        working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch, build and unpack the pinned parity project into corpus/ (not kept)
+        run: |
+          git init -q "$RUNNER_TEMP/parity"
+          git -C "$RUNNER_TEMP/parity" fetch -q --depth 1 https://git.rotur.dev/Mist/scratch-parity.git 10f1487f90545779eb29e1c4944459a62263cfdf
+          git -C "$RUNNER_TEMP/parity" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/parity" log -1 --oneline
+          mkdir -p "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch"
+          npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/parity.sb3" from "$RUNNER_TEMP/parity/project"
+          rm -rf "$RUNNER_TEMP/unpacked" && mkdir -p "$RUNNER_TEMP/unpacked"
+          unzip -q "$RUNNER_TEMP/parity.sb3" -d "$RUNNER_TEMP/unpacked"
+          dir="$GITHUB_WORKSPACE/engine/corpus/parity"; rm -rf "$dir"; mkdir -p "$dir/assets"
+          mv "$RUNNER_TEMP/unpacked/project.json" "$dir/project.json"
+          find "$RUNNER_TEMP/unpacked" -maxdepth 1 -type f -exec mv {} "$dir/assets/" \;
+          ls "$dir/assets" | wc -l
+      - name: Run the parity suite
+        working-directory: engine
+        env: { ENGINE: "${{ matrix.engine }}", SECONDS: "${{ inputs.seconds || 300 }}" }
+        run: node tools/conform/parity.mjs --engine "$ENGINE" --seconds "$SECONDS" --out "out/parity-$ENGINE.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "parity-${{ matrix.engine }}", path: "engine/out/parity-${{ matrix.engine }}.json", if-no-files-found: error }
+
+  summary:
+    needs: parity
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "parity-*", path: engine/out, merge-multiple: true }
+      - working-directory: engine
+        run: node tools/conform/parity-summary.mjs out/parity-tw.json out/parity-bw.json --out out/parity-summary.json --md out/parity-summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: parity-summary, path: "engine/out/parity-summary.*" }
