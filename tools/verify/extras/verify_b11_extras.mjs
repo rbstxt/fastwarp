@@ -2108,8 +2108,9 @@ async function checkCustomZoom({ editorUrl }, browser) {
                 zoomBtnsDiff = diffRegion(pngInit, pngHover, { x: 710, y: 520, w: 72, h: 170 }).changed;
             }
 
-            // Ctrl+Wheel is intentionally browser page zoom (#17). The zoom-out control uses
-            // the same `custom-zoom` scaleSpeed multiplier (`zoom_step = 1 + 0.2 * zoomSpeed/100`):
+            // The product routes pinch/Ctrl+Wheel through its page/content input guards (#17/#47).
+            // The zoom-out control uses the same `custom-zoom` scaleSpeed multiplier
+            // (`zoom_step = 1 + 0.2 * zoomSpeed/100`):
             // two clicks from 0.675 land near 0.559 (speed=50) vs 0.344 (speed=200), far above the
             // 10% minZoom floor for both.
             const ZOOM_OUT_BUTTON = { x: 742, y: 602 };

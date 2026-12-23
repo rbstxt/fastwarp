@@ -1876,7 +1876,8 @@ async function setRustWarpZoom(
     }
 
     // Strategy 2: Explicit zoom button clicks only. `auto` must not silently fall back to a
-    // different pivot/framing: Ctrl+wheel is intentionally browser page zoom since #17.
+    // different pivot/framing: the product routes Ctrl+wheel through its page/content guards
+    // (#17/#47), so a synthetic wheel event is not a substitute for the zoom API.
     if (zoomMethod === 'buttons') {
         return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
     }
@@ -1932,7 +1933,7 @@ async function setRustWarpZoom(
             throw new Error(
                 `wheel zoom (${currentZoom.toFixed(3)} -> ${targetScale.toFixed(3)}) did not change ` +
                 `workspace pixels (diff>16=${delta.diffAbove16Pct}%); refusing to fall back silently ` +
-                '(Ctrl+wheel is page zoom; use ?pixeltest=1 with window.rustwarpPixelTest.setZoom or --zoom-method=buttons)'
+                '(use ?pixeltest=1 with window.rustwarpPixelTest.setZoom or --zoom-method=buttons)'
             );
         }
     }

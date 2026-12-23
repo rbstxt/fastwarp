@@ -5153,8 +5153,9 @@ async function runBatch11({ baseUrl, editorUrl }, browser) {
                 });
             }
             await injectBlocksViaVm(page, stack);
-            // Ctrl+Wheel is intentionally browser page zoom (#17), so reach the workspace minimum
-            // through the product's zoom-out control (autohide is off here). At zoomSpeed=200
+            // The product routes Ctrl+Wheel through its page/content input guards (#17/#47), so
+            // reach the workspace minimum through the product's zoom-out control (autohide is
+            // off here) instead of depending on that routing. At zoomSpeed=200
             // each click divides the scale by 1 + 0.2*2 = 1.4; 16 clicks take 0.675 well past
             // the custom-zoom minZoom=1% floor without relying on a programmatic hook.
             const ZOOM_OUT_BUTTON = { x: 742, y: 602 };
