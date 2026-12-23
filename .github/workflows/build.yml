@@ -93,6 +93,7 @@ jobs:
           web/tests/workspace-rejection-latch.test.mjs
           web/tests/default-project-names.test.mjs
           web/tests/tw-config.test.mjs
+          web/tests/startup-loading.test.mjs
       - name: Check wasm size
         run: |
           for f in web/dist/*.wasm; do
