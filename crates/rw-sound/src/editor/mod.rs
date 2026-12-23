@@ -3099,6 +3099,45 @@ mod tests {
     }
 
     #[test]
+    fn repeated_frames_reuse_the_cached_waveform_until_the_buffer_changes() {
+        let (mut editor, state, mut rt) = setup();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+        let mut frame = |editor: &mut Editor, rt: &mut Recorder| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    editor.show(ui, &state, rt, &theme);
+                });
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut editor, &mut rt);
+        let first = editor
+            .last_waveform_uri
+            .clone()
+            .expect("waveform should be painted");
+        for _ in 0..8 {
+            frame(&mut editor, &mut rt);
+            let current = editor.last_waveform_uri.clone().unwrap();
+            assert!(
+                std::sync::Arc::ptr_eq(&first, &current),
+                "warm frames must reuse the cached waveform image"
+            );
+        }
+        let before = editor.loaded.as_ref().unwrap().waveform.points.clone();
+        editor.apply_effect(Effect::Mute, &mut rt);
+        frame(&mut editor, &mut rt);
+        let after = editor.loaded.as_ref().unwrap().waveform.points.clone();
+        assert_ne!(before, after, "an edit must rebuild the waveform once");
+        let muted = editor.last_waveform_uri.clone().unwrap();
+        assert!(
+            !std::sync::Arc::ptr_eq(&first, &muted),
+            "a rebuilt waveform must upload a new image"
+        );
+    }
+
+    #[test]
     fn format_time_matches_javascript() {
         assert_eq!(format_time(0.0), "00:00.00");
         assert_eq!(format_time(1.0), "00:01.00");
