@@ -39,7 +39,7 @@ const MAX_PIXELS_PER_GLOW: usize = 1_500_000;
 const RECYCLED_TEXTURES: usize = 4;
 /// Bound the whole script-glow / stepping map owned by the editor.
 pub(crate) const CACHE_MAX_ENTRIES: usize = 48;
-pub(crate) const CACHE_MAX_PIXELS: usize = 4_000_000;
+pub(crate) const CACHE_MAX_PIXELS: usize = 2_000_000;
 /// How far beyond the visible local rectangle tiles are prefetched, as a fraction of the
 /// visible rectangle size on each axis.
 const PREFETCH_MARGIN: f32 = 0.5;
