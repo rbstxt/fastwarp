@@ -94,17 +94,17 @@ const defaultBinary = () => process.env.FASTWARP_RUN || ['release', 'fast'].map(
  */
 export function parseRunners (spec, nativeArgs = []) {
     const nice = {tw: 'TurboWarp (Node)', v8: 'engine in V8 (Node)', native: 'FastWarp Native'};
-    const names = new Set();
+    const names = new Set(), fail = message => { console.error(message); process.exit(2); };
     return spec.split(',').map(x => x.trim()).filter(Boolean).map(item => {
         const at = item.indexOf('='), name = at < 0 ? item : item.slice(0, at);
-        if (names.has(name)) throw new Error(`runner ${name} is there twice; name the second binary: ${name}2=PATH`);
+        if (names.has(name)) fail(`runner ${name} is there twice; name the second binary: ${name}2=PATH`);
         names.add(name);
         if (at < 0 && (name === 'tw' || name === 'v8')) {
             return {name, label: nice[name], native: false, command: (project, extra = []) => ({cmd: ['node', path.join(here, `${name}-host.mjs`), project.dir, '--stream', ...extra]})};
         }
-        if (at < 0 && name !== 'native') throw new Error(`unknown runner ${name}; use tw, v8, native or NAME=/path/to/fastwarp-run`);
+        if (at < 0 && name !== 'native') fail(`unknown runner ${name}; use tw, v8, native or NAME=/path/to/fastwarp-run`);
         const binary = at < 0 ? defaultBinary() : path.resolve(item.slice(at + 1));
-        if (!binary || !fs.existsSync(binary)) throw new Error(`${name}: no binary${binary ? ` at ${binary}` : '; build crates/rw-native-engine, or set FASTWARP_RUN'}`);
+        if (!binary || !fs.existsSync(binary)) fail(`${name}: no binary${binary ? ` at ${binary}` : '; build crates/rw-native-engine, or set FASTWARP_RUN'}`);
         return {name, label: at < 0 ? nice.native : name, native: true, binary, command: (project, extra = []) => ({cmd: [binary, 'run', project.sb3 ?? project.dir, ...nativeArgs, ...extra]})};
     });
 }

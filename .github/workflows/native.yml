@@ -1,14 +1,123 @@
 # FastWarp Native: the engine's own WebAssembly, run as machine code without a browser.
+# check: builds the runner, tests it and compares random projects with TurboWarp. measure: ScratchBench's performance
+# suite (native, the same wasm in V8, TurboWarp), startup, memory and the parity test. The engine must never recognize a test.
+# By hand, or with a word in the last commit's message: [wasm] prints the engine's wasm, [projects] plays
+# ScratchBench's recorded projects (by hand: tick the box).
 name: Native
 on:
-  push: { branches: ["native/**"], paths: ["crates/rw-native-engine/**", "tools/native-bench/**", .github/workflows/native.yml] }
-  pull_request: { paths: ["crates/rw-native-engine/**", "tools/native-bench/**", .github/workflows/native.yml] }
+  push:
+    branches: ["native/**"]
+    paths: ["crates/rw-native-engine/**", "tools/native-bench/**", "engine/compiler/**", "engine/rt/**", .github/workflows/native.yml]
+  pull_request: { paths: ["crates/rw-native-engine/**", "tools/native-bench/**", "engine/compiler/**", "engine/rt/**", .github/workflows/native.yml] }
   workflow_dispatch:
+    inputs:
+      reps: { description: "Runs of ScratchBench's suite per runner", default: "3" }
+      baseline: { description: "ID of an earlier run of this workflow to compare with (empty: none)", default: "" }
+      projects: { description: "Play ScratchBench's recorded projects", type: boolean, default: false }
 permissions: { contents: read }
 concurrency: { group: "native-${{ github.ref }}", cancel-in-progress: true }
 
 jobs:
+  check:
+    # A pull request from a native/ branch of this repository has been checked by its push already.
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs: { built: "${{ steps.upload.outcome == 'success' }}" }
+    env: { CARGO_TERM_COLOR: always, CARGO_INCREMENTAL: "0", CARGO_PROFILE_DEV_DEBUG: "0" }
+    defaults: { run: { shell: bash } } # with pipefail
+    steps:
+      - uses: actions/checkout@v4
+      # Node 22's V8 (12.4) computes Math the way jsmath.rs's profile "legacy" does; current Chrome and the default profile differ.
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: ./.github/actions/engine-wasm
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100.0" }
+      # The crate has a Cargo.lock of its own, and rust-cache makes the key from it.
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: native, cache-workspace-crates: false, cache-on-failure: true }
+      - run: cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml
+      - id: upload
+        uses: actions/upload-artifact@v4
+        with: { name: fastwarp-run, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 7 }
+      - run: cargo test --locked --manifest-path crates/rw-native-engine/Cargo.toml
+      - name: Math against V8, to the last bit
+        run: |
+          node tools/native-bench/jsmath-check.mjs "$RUNNER_TEMP/cases.bin" 300000
+          crates/rw-native-engine/target/release/jsmath-check "$RUNNER_TEMP/cases.bin" legacy
+      - name: Random projects against TurboWarp
+        env: { FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
+        run: |
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs)
+          for args in "2024 300 30" "5 300 40 num"; do node tools/native-bench/fuzz.mjs $args; done
+
+  measure:
+    needs: check
+    # Numbers are wanted even when a test has failed, as long as there is a binary.
+    if: ${{ !cancelled() && needs.check.outputs.built == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: { contents: read, actions: read }
+    defaults: { run: { shell: bash } }
+    env: { FASTWARP_RUN: "${{ github.workspace }}/bin/fastwarp-run" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 } # what ScratchBench runs TurboWarp with (its Dockerfile)
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/download-artifact@v4
+        with: { name: fastwarp-run, path: bin }
+      - name: Prepare TurboWarp and the suite
+        run: |
+          chmod +x bin/fastwarp-run && ls -l bin
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs)
+          sh tools/native-bench/suite.sh "$RUNNER_TEMP/suite"
+      - if: inputs.baseline != ''
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ inputs.baseline }}" }
+        run: gh run download "$RUN" -n native-results -D "$RUNNER_TEMP/baseline"
+      - name: ScratchBench, startup and memory
+        env: { REPS: "${{ inputs.reps || 3 }}" }
+        run: |
+          mkdir -p out; base="$RUNNER_TEMP/baseline/scratchbench.json"
+          node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners tw,v8,native --reps "$REPS" --json out/scratchbench.json \
+            $([ ! -f "$base" ] || echo "--baseline $base --max-regress 1.10") | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Parity
+        if: ${{ !cancelled() }}
+        env: { MIN: "0" } # raise it when more pass
+        run: |
+          mkdir -p out; sh tools/native-bench/suite.sh "$RUNNER_TEMP/parity" parity
+          node tools/native-bench/parity.mjs "$RUNNER_TEMP/parity" --min "$MIN" --limit 180 --json out/parity.json | tee -a "$GITHUB_STEP_SUMMARY"
+      # Numbers and names of checks only, for `scratchbench.mjs --baseline`.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: { name: native-results, path: out/*.json, if-no-files-found: ignore, retention-days: 30 }
+
+  # Other people's work: downloaded into a temporary directory that projects.mjs deletes, never cached or uploaded.
+  projects:
+    needs: check
+    if: ${{ !cancelled() && needs.check.outputs.built == 'true' && (inputs.projects || contains(github.event.head_commit.message, '[projects]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults: { run: { shell: bash } }
+    env: { FASTWARP_RUN: "${{ github.workspace }}/bin/fastwarp-run" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/download-artifact@v4
+        with: { name: fastwarp-run, path: bin }
+      - run: |
+          chmod +x bin/fastwarp-run
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs)
+          mkdir "$RUNNER_TEMP/bun" && cd "$RUNNER_TEMP/bun" # scratch-bench's own code is written for Bun
+          npm install --ignore-scripts --no-audit --no-fund @oven/bun-linux-x64@1.4.5
+          echo "$PWD/node_modules/@oven/bun-linux-x64/bin" >> "$GITHUB_PATH"
+      - run: node tools/native-bench/projects.mjs --runners tw,native | tee -a "$GITHUB_STEP_SUMMARY"
+
   wasm:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[wasm]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
