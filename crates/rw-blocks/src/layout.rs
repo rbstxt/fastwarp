@@ -2554,6 +2554,12 @@ mod tests {
         let theme = Theme::new(mode, Accent::Red, blocks);
         let ctx = Context::default();
         theme.install(&ctx);
+        // `Layout::build` reads the active addon settings from the context, like `Editor::show`.
+        if let Some(settings) = settings {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::unique("rw-active-addons"), Arc::new(settings.clone()))
+            });
+        }
         let mut out = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let palette = Palette::new(
@@ -2566,7 +2572,7 @@ mod tests {
                 &ws,
                 &Definitions::new(),
                 palette,
-                settings,
+                Some(StackAppearance::Script),
                 |_, _| Vec::new(),
             ));
         })
