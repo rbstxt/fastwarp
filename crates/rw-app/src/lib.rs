@@ -31,6 +31,7 @@ use rw_theme::{
 
 #[cfg(target_arch = "wasm32")]
 mod addons_page;
+mod a11y_host;
 mod homepage;
 #[cfg(target_arch = "wasm32")]
 mod web_runner;
@@ -210,6 +211,14 @@ impl RustWarpApp {
         let locale = rw_i18n::detect_locale();
         rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
+        a11y_host::reset();
+        #[cfg(target_arch = "wasm32")]
+        {
+            rw_theme::preferences::refresh_reduced_motion();
+            rw_theme::a11y::set_enabled(a11y_host::available());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        rw_theme::a11y::set_enabled(false);
         #[cfg(target_arch = "wasm32")]
         let url_config = url_params::UrlConfig::from_browser();
         #[cfg(not(target_arch = "wasm32"))]
@@ -442,6 +451,33 @@ impl RustWarpApp {
                 self.last_route_state = Some((player_only, fullscreen));
             }
             self.state.apply(&ev);
+            match &ev {
+                rw_core::Event::ProjectLoaded => {
+                    a11y_host::announce(
+                        &rw_i18n::t("tw.a11y.projectLoaded", "Project loaded"),
+                        false,
+                    );
+                }
+                rw_core::Event::ProjectLoadError { message, .. } => {
+                    let text = if message.trim().is_empty() {
+                        rw_i18n::t("tw.a11y.projectLoadFailed", "Could not load project")
+                    } else {
+                        rw_i18n::t_args(
+                            "tw.a11y.projectLoadFailedDetail",
+                            "Could not load project: {message}",
+                            &[("message", message.trim())],
+                        )
+                    };
+                    a11y_host::announce(&text, true);
+                }
+                rw_core::Event::ProjectSaved { .. } => {
+                    a11y_host::announce(
+                        &rw_i18n::t("tw.a11y.projectSaved", "Project saved"),
+                        false,
+                    );
+                }
+                _ => {}
+            }
             match &ev {
                 rw_core::Event::RouteChanged { project_id, .. }
                 | rw_core::Event::ProjectMetadata { project_id, .. } => {
@@ -975,6 +1011,7 @@ impl eframe::App for RustWarpApp {
                 self.player_wheel_delta = take_player_point_wheel(&mut input.events) / ctx.zoom_factor();
             }
         }
+        a11y_host::inject_pending(input);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = ctx;
         split_wheel_events(&mut input.events);
@@ -995,6 +1032,7 @@ impl eframe::App for RustWarpApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _scroll_perf = rw_gui::scroll_span("app-ui");
         let ctx = ui.ctx().clone();
+        rw_theme::a11y::begin_frame();
         #[cfg(target_arch = "wasm32")]
         let perf_start = web_assets::take_startup_first_pass().then(perf_now);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1733,6 +1771,7 @@ impl eframe::App for RustWarpApp {
             self.browser_fullscreen = browser_fullscreen;
             self.addons.set_browser_fullscreen(browser_fullscreen);
         }
+        a11y_host::sync_frame(&ctx);
         if let Some(preferences) = changed_theme {
             #[cfg(target_arch = "wasm32")]
             if capture.is_none() {
@@ -2442,7 +2481,7 @@ fn show_fullscreen(
     let reveal_linear = ui.ctx().animate_value_with_time(
         egui::Id::unique("rw_fullscreen_header_reveal"),
         if phantom_hover { 1.0 } else { 0.0 },
-        PHANTOM_TRANSITION_SECS,
+        rw_theme::animation_seconds(PHANTOM_TRANSITION_SECS),
     );
     if reveal_linear > 0.0 && reveal_linear < 1.0 {
         ui.ctx().request_repaint();
@@ -3439,16 +3478,6 @@ fn install_project_page_probe() {
         read.as_ref(),
     );
     read.forget();
-    // The focus proxy (`web/project-page-focus.js`) asks for the current focusable page
-    // elements each animation frame while the player document is showing.
-    let focus: Closure<dyn Fn() -> JsValue> =
-        Closure::new(|| JsValue::from_str(&project_page::page_focus_items_json()));
-    let _ = js_sys::Reflect::set(
-        window.as_ref(),
-        &JsValue::from_str("__rustwarpProjectFocusItems"),
-        focus.as_ref(),
-    );
-    focus.forget();
 }
 
 /// Expose `window.rustwarpCaptureCrash(message, strings)` for the JS host.

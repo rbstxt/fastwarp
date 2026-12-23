@@ -124,16 +124,137 @@
     // #700594743 in ~2 seconds while an editor that eagerly serializes it hangs: 1,413 block
     // records whose `next` pointers share a tail expand to ~1M copies under a recursive walk.
     //
-    // `scratch-vm`'s `emitWorkspaceUpdate` is the recursive encoder (`blocks.toXML`), and it
-    // returns early only when nothing listens to `workspaceUpdate`. So the listener is attached
-    // lazily, when the UI actually enters the editor, and `emitWorkspaceUpdate` is wrapped to
-    // validate the graph first. `rw_core::Event::WorkspaceUpdate` is never emitted in player mode.
-    // `scratch-vm`'s `blocks.toXML` recurses once per nested input, so the native host keeps a
-    // depth guard around the recursive encoder it still calls. Block count is not capped.
-    const WORKSPACE_MAX_DEPTH = 500;
+    // `scratch-vm`'s `emitWorkspaceUpdate` normally encodes blocks with the recursive
+    // `blocks.toXML`, so the native host swaps in the iterative encoder below while it runs.
+    // Both the graph walk and block/mutation serialization use explicit stacks; no input depth
+    // or block count is capped. `rw_core::Event::WorkspaceUpdate` is never emitted in player mode.
     const BLOCK_SHARED_MESSAGE = 'A block belongs to more than one script.';
     const BLOCK_CYCLE_MESSAGE = 'Project contains a loop in its scripts.';
-    const BLOCK_DEPTH_MESSAGE = 'Project exceeds the maximum script nesting limit.';
+
+    function xmlEscape(value) {
+        if (typeof value !== 'string') {
+            if (Array.isArray(value)) {
+                value = String(value);
+            } else {
+                return value;
+            }
+        }
+        return value.replace(/[<>&'"]/g, character => {
+            switch (character) {
+                case '<': return '&lt;';
+                case '>': return '&gt;';
+                case '&': return '&amp;';
+                case '\'': return '&apos;';
+                default: return '&quot;';
+            }
+        });
+    }
+
+    function mutationToXmlIterative(root) {
+        const out = [];
+        const stack = [{node: root}];
+        while (stack.length > 0) {
+            const item = stack.pop();
+            if (item.text !== undefined) {
+                out.push(item.text);
+                continue;
+            }
+            const mutation = item.node;
+            let open = `<${mutation.tagName}`;
+            for (const prop in mutation) {
+                if (!Object.prototype.hasOwnProperty.call(mutation, prop)) continue;
+                if (prop === 'children' || prop === 'tagName') continue;
+                let value = mutation[prop];
+                if (prop === 'blockInfo') {
+                    value = xmlEscape(JSON.stringify(value));
+                } else if (typeof value === 'string') {
+                    value = xmlEscape(value);
+                }
+                open += ` ${prop}="${value}"`;
+            }
+            open += '>';
+            out.push(open);
+            stack.push({text: `</${mutation.tagName}>`});
+            const children = Array.isArray(mutation.children) ? mutation.children : [];
+            for (let i = children.length - 1; i >= 0; i--) {
+                stack.push({node: children[i]});
+            }
+        }
+        return out.join('');
+    }
+
+    /** Iterative port of scratch-vm's `Blocks#toXML` / `blockToXML`. */
+    function blocksToXmlIterative(blocks, comments) {
+        const blocksMap = blocks._blocks;
+        const serializeBlock = rootId => {
+            const out = [];
+            const stack = [{block: rootId}];
+            while (stack.length > 0) {
+                const item = stack.pop();
+                if (item.text !== undefined) {
+                    out.push(item.text);
+                    continue;
+                }
+                if (item.input) {
+                    const input = item.input;
+                    out.push(`<value name="${xmlEscape(input.name ?? item.name)}">`);
+                    stack.push({text: '</value>'});
+                    if (input.shadow && input.shadow !== input.block) {
+                        stack.push({block: input.shadow});
+                    }
+                    if (input.block) stack.push({block: input.block});
+                    continue;
+                }
+                const id = item.block;
+                const block = blocksMap[id];
+                if (!block) continue;
+                const tagName = block.shadow ? 'shadow' : 'block';
+                const position = block.topLevel ? ` x="${block.x}" y="${block.y}"` : '';
+                out.push(`<${tagName} id="${xmlEscape(block.id ?? id)}" type="${xmlEscape(block.opcode)}"${position}>`);
+                const commentId = block.comment;
+                if (commentId && comments && Object.prototype.hasOwnProperty.call(comments, commentId)) {
+                    out.push(comments[commentId].toXML());
+                }
+                if (block.mutation) out.push(mutationToXmlIterative(block.mutation));
+                stack.push({text: `</${tagName}>`});
+                if (block.next) {
+                    stack.push({text: '</next>'});
+                    stack.push({block: block.next});
+                    stack.push({text: '<next>'});
+                }
+                if (block.fields) {
+                    let fields = '';
+                    for (const fieldName in block.fields) {
+                        if (!Object.prototype.hasOwnProperty.call(block.fields, fieldName)) continue;
+                        const field = block.fields[fieldName];
+                        if (!field) continue;
+                        fields += `<field name="${xmlEscape(field.name)}"`;
+                        if (field.id) fields += ` id="${xmlEscape(field.id)}"`;
+                        if (typeof field.variableType === 'string') {
+                            fields += ` variabletype="${xmlEscape(field.variableType)}"`;
+                        }
+                        let value = field.value;
+                        if (typeof value === 'string') value = xmlEscape(value);
+                        fields += `>${value}</field>`;
+                    }
+                    if (fields) stack.push({text: fields});
+                }
+                if (block.inputs) {
+                    const inputs = [];
+                    for (const inputName in block.inputs) {
+                        if (!Object.prototype.hasOwnProperty.call(block.inputs, inputName)) continue;
+                        const input = block.inputs[inputName];
+                        if (!input || (!input.block && !input.shadow)) continue;
+                        inputs.push({input, name: inputName});
+                    }
+                    for (let i = inputs.length - 1; i >= 0; i--) stack.push(inputs[i]);
+                }
+            }
+            return out.join('');
+        };
+        const scripts = Array.isArray(blocks._scripts) ? blocks._scripts : [];
+        return scripts.map(script => serializeBlock(script)).join();
+    }
 
     let inEditorMode = false;
     let workspaceRejected = false;
@@ -180,7 +301,7 @@
         const onChain = new Set();
         const stack = [];
         for (let i = roots.length - 1; i >= 0; i--) {
-            stack.push({id: roots[i], depth: 0, exit: false});
+            stack.push({id: roots[i], exit: false});
         }
         while (stack.length > 0) {
             const frame = stack.pop();
@@ -195,20 +316,15 @@
                 throw new Error(onChain.has(id) ? BLOCK_CYCLE_MESSAGE : BLOCK_SHARED_MESSAGE);
             }
             owned.add(id);
-            if (frame.depth > WORKSPACE_MAX_DEPTH) {
-                throw new Error(
-                    `${BLOCK_DEPTH_MESSAGE.replace(/\.$/, '')} (${WORKSPACE_MAX_DEPTH}).`);
-            }
             onChain.add(id);
-            stack.push({id, depth: frame.depth, exit: true});
+            stack.push({id, exit: true});
             const block = blocksMap[id];
             const children = [];
             for (const ref of inputRefs(block)) {
-                children.push({id: ref, depth: frame.depth + 1, exit: false});
+                children.push({id: ref, exit: false});
             }
             if (typeof block.next === 'string') {
-                // `next` keeps the same depth: a 1,411-block linear chain is fine.
-                children.push({id: block.next, depth: frame.depth, exit: false});
+                children.push({id: block.next, exit: false});
             }
             for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
         }
@@ -249,7 +365,16 @@
             emit('projectLoadError', {kind: 'invalid', message: String(error?.message ?? error)});
             return;
         }
-        origEmitWorkspaceUpdate();
+        const blocks = target.blocks;
+        const originalToXml = blocks.toXML;
+        blocks.toXML = function iterativeWorkspaceToXml(comments) {
+            return blocksToXmlIterative(this, comments);
+        };
+        try {
+            origEmitWorkspaceUpdate();
+        } finally {
+            blocks.toXML = originalToXml;
+        }
     };
 
     /** Attach the workspace listener on first entry into the editor, then refresh once. */

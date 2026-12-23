@@ -1603,6 +1603,50 @@ impl Editor {
         #[cfg(target_arch = "wasm32")]
         let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
+        if rw_theme::a11y::enabled() {
+            let (rows, extension) = self.category_rects(categories);
+            let rail = Rect::from_min_max(categories.min, pos2(categories.max.x, extension.top()));
+            let effective_scroll = self.flyout_scroll_target.unwrap_or(self.flyout_scroll);
+            let workspace_y = js_round(effective_scroll / START_SCALE);
+            let selected = self
+                .flyout
+                .categories
+                .iter()
+                .rposition(|category| category.y <= workspace_y)
+                .unwrap_or(0);
+            let show_selected = !self.hide_flyout_active || self.flyout_category_selected;
+            for (index, (category, row)) in self
+                .flyout
+                .categories
+                .iter()
+                .zip(rows.iter())
+                .enumerate()
+            {
+                let visible = row.intersect(rail).intersect(ui.clip_rect());
+                if !visible.is_positive() {
+                    continue;
+                }
+                rw_theme::a11y::selectable(
+                    ui.ctx(),
+                    &format!("toolbox.category.{}", category.id),
+                    &category.name,
+                    visible,
+                    show_selected && index == selected,
+                );
+            }
+            if self.options.show_zoom_controls {
+                let names = ["Zoom in", "Zoom out", "Reset zoom"];
+                let ids = ["toolbox.zoomIn", "toolbox.zoomOut", "toolbox.zoomReset"];
+                for ((rect, name), id) in self
+                    .zoom_button_rects()
+                    .into_iter()
+                    .zip(names)
+                    .zip(ids)
+                {
+                    rw_theme::a11y::button(ui.ctx(), id, name, rect);
+                }
+            }
+        }
         self.draw_dispose_effects(ui, outer, workspace, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, outer, workspace, flyout, state, rt, theme, palette);
@@ -1656,6 +1700,10 @@ impl Editor {
     /// the fixed original size rather than from the live zoom.
     fn draw_dispose_effects(&mut self, ui: &egui::Ui, outer: Rect, workspace: Rect, palette: Palette) {
         if self.disposing.is_empty() {
+            return;
+        }
+        if rw_theme::reduced_motion() {
+            self.disposing.clear();
             return;
         }
         let now = ui.input(|input| input.time);

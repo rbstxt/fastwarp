@@ -1,0 +1,168 @@
+# Measures the editor UI on two commits. Both builds are made in parallel, then one runner serves
+# them on loopback and measures base and head in alternating order (A B B A ...), so a slow or
+# fast runner cannot favour one side. The runner has no GPU: GPU time and frame rate are not
+# performance claims here; each scene reports the JS + wasm time spent inside animation-frame
+# callbacks, the maximum wasm memory and the idle draw count.
+name: UI Speed
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit (default: 8f6977ee, before PR #1 merged)"
+        default: "8f6977ee3ebedbf629e9fe7301ecd36710e29a5a"
+      head:
+        description: "Head commit (empty: this workflow's commit)"
+        default: ""
+      pairs:
+        description: "Pairs of runs (A B B A ...); each pair measures base and head once"
+        default: "4"
+
+concurrency:
+  group: ui-speed-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.sha.outputs.base }}
+      head: ${{ steps.sha.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: sha
+        name: Resolve commits
+        env:
+          BASE_REF: ${{ inputs.base }}
+          HEAD_REF: ${{ inputs.head }}
+        run: |
+          base=$(git rev-parse --verify "${BASE_REF:-8f6977ee3ebedbf629e9fe7301ecd36710e29a5a}^{commit}")
+          head=$(git rev-parse --verify "${HEAD_REF:-$GITHUB_SHA}^{commit}")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "base: $base"
+          echo "head: $head"
+
+  build:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: base
+            ref: ${{ needs.resolve.outputs.base }}
+          - side: head
+            ref: ${{ needs.resolve.outputs.head }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      # The editor's wasm changes far less often than web/, so it is kept by the hash of its
+      # sources (same shape as build.yml, keyed per side so the two commits never share a build).
+      - uses: actions/cache@v4
+        id: pkg
+        with:
+          path: web/pkg
+          key: pkg-${{ matrix.side }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          cache-workspace-crates: false
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        name: Build editor wasm
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
+          sh web/build.sh --release
+      # Commits after PR #4 keep the engine in engine/; older commits shipped its prebuilt wasm
+      # under web/blood/engine and have no engine/build.sh.
+      - name: Build engine wasm
+        if: hashFiles('engine/build.sh') != ''
+        uses: ./.github/actions/engine-wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npx webpack --mode production
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-${{ matrix.side }}
+          path: web/dist
+          retention-days: 2
+
+  measure:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-base
+          path: perf-dist/base
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-head
+          path: perf-dist/head
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Install Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Measure UI
+        env:
+          UI_SPEED_BASE: perf-dist/base
+          UI_SPEED_HEAD: perf-dist/head
+          UI_SPEED_BASE_SHA: ${{ needs.resolve.outputs.base }}
+          UI_SPEED_HEAD_SHA: ${{ needs.resolve.outputs.head }}
+          UI_SPEED_PAIRS: ${{ inputs.pairs || '4' }}
+          UI_SPEED_OUTPUT: perf-results/ui
+          GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: node tools/perf/ui.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-speed-results
+          path: perf-results/ui
+          retention-days: 14
+          if-no-files-found: ignore

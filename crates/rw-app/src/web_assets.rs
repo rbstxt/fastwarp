@@ -109,7 +109,7 @@ pub(crate) fn perf_measure(name: &str, start: f64, end: f64) {
     }
 }
 
-fn request_repaint() {
+pub(crate) fn request_repaint() {
     REPAINT_CTX.with(|slot| {
         if let Some(ctx) = slot.borrow().as_ref() {
             ctx.request_repaint();

@@ -25,6 +25,15 @@ pub fn show(
 ) {
     let id = ui.make_persistent_id("stage_selector");
     let response = ui.interact(rect, id, Sense::click());
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::selectable_id(
+            ui.ctx(),
+            id.value(),
+            &rw_i18n::t("gui.stageSelector.stage", "Stage"),
+            rect,
+            selected,
+        );
+    }
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

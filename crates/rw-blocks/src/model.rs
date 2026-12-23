@@ -2,17 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 use egui::{Pos2, Vec2, pos2};
-use roxmltree::{Document, Node, NodeId};
+use roxmltree::{Node, NodeId};
 use serde_json::{Value, json};
 
 use crate::definitions::{Definitions, Shape, definition};
 
 pub type Id = String;
-
-/// `<mutation>` subtrees are stored as nested [`Xml`]. Parsing and serialization are iterative,
-/// but deriving `Clone`/`PartialEq`/`Debug` and dropping the tree still recurse, so mutation
-/// nesting keeps this depth bound. XML workspaces keep the bound for parsed mutations too.
-pub(crate) const MAX_MUTATION_DEPTH: usize = 32;
 
 /// What an ingestion pass had to repair, so the UI can tell the user once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -133,7 +128,7 @@ impl Block {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Default)]
 pub struct Xml {
     pub tag: String,
     pub attrs: BTreeMap<String, String>,
@@ -141,11 +136,147 @@ pub struct Xml {
     pub text: String,
 }
 
+impl Clone for Xml {
+    fn clone(&self) -> Self {
+        let shallow = |node: &Xml, capacity: usize| Xml {
+            tag: node.tag.clone(),
+            attrs: node.attrs.clone(),
+            children: Vec::with_capacity(capacity),
+            text: node.text.clone(),
+        };
+        if self.children.is_empty() {
+            return shallow(self, 0);
+        }
+        // Iterative pre-order copy: a mutation tree may be arbitrarily deep.
+        let mut arena = Vec::new();
+        let mut parents = Vec::new();
+        let mut stack = vec![(self, usize::MAX)];
+        while let Some((source, parent)) = stack.pop() {
+            let index = arena.len();
+            arena.push(shallow(source, source.children.len()));
+            parents.push(parent);
+            for child in source.children.iter().rev() {
+                stack.push((child, index));
+            }
+        }
+        for index in (1..arena.len()).rev() {
+            arena[index].children.reverse();
+            let node = std::mem::take(&mut arena[index]);
+            arena[parents[index]].children.push(node);
+        }
+        arena[0].children.reverse();
+        std::mem::take(&mut arena[0])
+    }
+}
+
+impl PartialEq for Xml {
+    fn eq(&self, other: &Self) -> bool {
+        let same_node = |a: &Xml, b: &Xml| {
+            a.tag == b.tag
+                && a.text == b.text
+                && a.attrs == b.attrs
+                && a.children.len() == b.children.len()
+        };
+        if !same_node(self, other) {
+            return false;
+        }
+        if self.children.is_empty() {
+            return true;
+        }
+        // A fixed inline stack keeps ordinary shallow mutations allocation-free; deeper trees
+        // spill to the heap instead of recursing on the wasm stack.
+        let mut inline: [Option<(&Xml, &Xml)>; 32] = [None; 32];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<(&Xml, &Xml)> = Vec::new();
+        for (a, b) in self.children.iter().zip(other.children.iter()).rev() {
+            if inline_len < inline.len() {
+                inline[inline_len] = Some((a, b));
+                inline_len += 1;
+            } else {
+                overflow.push((a, b));
+            }
+        }
+        loop {
+            let (a, b) = if let Some(pair) = overflow.pop() {
+                pair
+            } else if inline_len > 0 {
+                inline_len -= 1;
+                inline[inline_len]
+                    .take()
+                    .expect("inline comparison stack")
+            } else {
+                break;
+            };
+            if !same_node(a, b) {
+                return false;
+            }
+            for (ac, bc) in a.children.iter().zip(b.children.iter()).rev() {
+                if inline_len < inline.len() {
+                    inline[inline_len] = Some((ac, bc));
+                    inline_len += 1;
+                } else {
+                    overflow.push((ac, bc));
+                }
+            }
+        }
+        true
+    }
+}
+
+impl std::fmt::Debug for Xml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        enum Task<'a> {
+            Node(&'a Xml),
+            After(&'a str),
+            Comma,
+        }
+        let mut stack = vec![Task::Node(self)];
+        while let Some(task) = stack.pop() {
+            match task {
+                Task::Node(node) => {
+                    write!(
+                        f,
+                        "Xml {{ tag: {:?}, attrs: {:?}, children: [",
+                        node.tag, node.attrs
+                    )?;
+                    stack.push(Task::After(&node.text));
+                    for (index, child) in node.children.iter().enumerate().rev() {
+                        stack.push(Task::Node(child));
+                        if index > 0 {
+                            stack.push(Task::Comma);
+                        }
+                    }
+                }
+                Task::After(text) => write!(f, "], text: {:?} }}", text)?,
+                Task::Comma => f.write_str(", ")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Xml {
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        // Reuse the child list as the work stack and empty each node before it drops.
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut child) = stack.pop() {
+            if !child.children.is_empty() {
+                stack.append(&mut child.children);
+            }
+        }
+    }
+}
+
 impl Xml {
     pub fn new(tag: &str) -> Self {
         Self {
             tag: tag.to_owned(),
-            ..Self::default()
+            attrs: BTreeMap::new(),
+            children: Vec::new(),
+            text: String::new(),
         }
     }
 
@@ -159,25 +290,13 @@ impl Xml {
             .unwrap_or_default()
     }
 
-    /// Parse a `<mutation>` subtree without recursion. The DOM is already built, so this walks
-    /// `descendants()` once and links each element to its parent through the DOM's own parent
-    /// pointers, which keeps hostile nesting from overflowing the wasm stack.
-    ///
-    /// Subtrees deeper than [`MAX_MUTATION_DEPTH`] are skipped: derived `Clone`/`PartialEq`/`Debug`
-    /// and drop of the nested [`Xml`] still recurse.
-    fn parse(node: Node<'_, '_>) -> Self {
+    /// Parse a `<mutation>` subtree from a roxmltree node (the toolbox flyout path, whose XML is
+    /// already built by `toolbox.rs`). The workspace loader uses the streaming parser instead.
+    fn parse_roxmltree(node: Node<'_, '_>) -> Self {
         let mut nodes: Vec<Self> = Vec::new();
         let mut index_of: HashMap<NodeId, usize> = HashMap::new();
         let mut children_of: Vec<Vec<usize>> = Vec::new();
-        let mut depth_of: HashMap<NodeId, usize> = HashMap::new();
         for element in node.descendants().filter(Node::is_element) {
-            let depth = element
-                .parent()
-                .and_then(|parent| depth_of.get(&parent.id()).copied())
-                .map_or(0, |depth| depth + 1);
-            if depth > MAX_MUTATION_DEPTH {
-                continue;
-            }
             let index = nodes.len();
             nodes.push(Self {
                 tag: element.tag_name().name().to_owned(),
@@ -190,19 +309,15 @@ impl Xml {
                 children: Vec::new(),
             });
             children_of.push(Vec::new());
-            // `index_of` only holds kept elements, so a skipped ancestor detaches its subtree.
             if let Some(parent) = element
                 .parent()
                 .and_then(|parent| index_of.get(&parent.id()).copied())
             {
                 children_of[parent].push(index);
             }
-            depth_of.insert(element.id(), depth);
             index_of.insert(element.id(), index);
         }
         let mut arena: Vec<Option<Self>> = nodes.into_iter().map(Some).collect();
-        // Children always have a larger index than their parent, so a reverse sweep finalizes
-        // every subtree before it is attached (no recursion, no repeated moves).
         for index in (0..arena.len()).rev() {
             let children: Vec<Self> = children_of[index]
                 .iter()
@@ -320,51 +435,543 @@ fn parse_comment(node: Node<'_, '_>, block: Option<Id>) -> Comment {
     }
 }
 
+mod workspace_xml {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use egui::pos2;
+    use quick_xml::XmlVersion;
+    use quick_xml::events::{BytesRef, BytesStart, Event};
+    use quick_xml::reader::Reader;
+
+    use super::{
+        Block, Comment, Field, Id, IngestReport, Input, Variable, Workspace, Xml,
+    };
+
+    struct BlockFrame {
+        id: Id,
+        opcode: String,
+        x: f32,
+        y: f32,
+        shadow: bool,
+        fields: BTreeMap<String, Field>,
+        inputs: BTreeMap<String, Input>,
+        next: Option<Id>,
+        mutation: Option<Xml>,
+        attrs: BTreeMap<String, String>,
+    }
+
+    enum Frame {
+        Root,
+        Variables,
+        Variable {
+            id: Option<Id>,
+            kind: String,
+            local: bool,
+            cloud: bool,
+            text: String,
+        },
+        Comment {
+            id: Option<Id>,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            minimized: bool,
+            text: String,
+        },
+        Block(BlockFrame),
+        Value {
+            name: Option<String>,
+            statement: bool,
+            active: Option<Id>,
+            shadow: Option<Id>,
+        },
+        Next {
+            child: Option<Id>,
+        },
+        Field {
+            name: Option<String>,
+            id: Option<Id>,
+            variable_type: Option<String>,
+            text: String,
+        },
+        Xml(Xml),
+        Ignored,
+    }
+
+    fn number(value: &str, fallback: f32) -> f32 {
+        value
+            .parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .unwrap_or(fallback)
+    }
+
+    fn for_each_attr(
+        start: &BytesStart<'_>,
+        mut visit: impl FnMut(&str, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for attr in start.attributes() {
+            let attr = attr.map_err(|error| error.to_string())?;
+            let local = attr.key.local_name();
+            let key = std::str::from_utf8(local.as_ref())
+                .map_err(|error| error.to_string())?;
+            let value = attr
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|error| error.to_string())?;
+            visit(key, value.as_ref())?;
+        }
+        Ok(())
+    }
+
+    struct Parser {
+        workspace: Workspace,
+        stack: Vec<Frame>,
+        root_seen: BTreeSet<Id>,
+        root_index: usize,
+    }
+
+    /// Parse a workspace with a streaming pull reader and an explicit frame stack. Neither the
+    /// document nor `<mutation>` subtrees recurse, so nesting depth is not limited.
+    pub fn parse(input: &str) -> Result<(Workspace, IngestReport), String> {
+        let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+        let mut reader = Reader::from_str(input);
+        let mut parser = Parser {
+            workspace: Workspace::default(),
+            stack: vec![Frame::Root],
+            root_seen: BTreeSet::new(),
+            root_index: 0,
+        };
+        let mut root = false;
+        loop {
+            let event = reader.read_event().map_err(|error| error.to_string())?;
+            root |= matches!(event, Event::Start(_) | Event::Empty(_));
+            match event {
+                Event::Start(start) => parser.start(&start)?,
+                Event::Empty(start) => {
+                    parser.start(&start)?;
+                    parser.end()?;
+                }
+                Event::End(_) => parser.end()?,
+                Event::Text(text) => {
+                    let decoded = text
+                        .xml10_content()
+                        .map_err(|error| error.to_string())?;
+                    parser.text(&decoded);
+                }
+                Event::CData(data) => {
+                    let decoded = data
+                        .xml10_content()
+                        .map_err(|error| error.to_string())?;
+                    parser.text(&decoded);
+                }
+                Event::GeneralRef(reference) => parser.reference(&reference)?,
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        if parser.stack.len() != 1 {
+            return Err("unclosed XML element".into());
+        }
+        // Without this an empty payload would replace the scripts on screen with nothing.
+        if !root {
+            return Err("no root element".into());
+        }
+        let mut report = IngestReport::default();
+        parser.workspace.finish_ingest(&mut report);
+        Ok((parser.workspace, report))
+    }
+
+    impl Parser {
+        fn text(&mut self, value: &str) {
+            match self.stack.last_mut() {
+                Some(Frame::Xml(node)) => node.text.push_str(value),
+                Some(Frame::Variable { text, .. })
+                | Some(Frame::Comment { text, .. })
+                | Some(Frame::Field { text, .. }) => text.push_str(value),
+                _ => {}
+            }
+        }
+
+        fn push_char(&mut self, ch: char) {
+            match self.stack.last_mut() {
+                Some(Frame::Xml(node)) => node.text.push(ch),
+                Some(Frame::Variable { text, .. })
+                | Some(Frame::Comment { text, .. })
+                | Some(Frame::Field { text, .. }) => text.push(ch),
+                _ => {}
+            }
+        }
+
+        fn reference(&mut self, reference: &BytesRef<'_>) -> Result<(), String> {
+            if let Some(ch) = reference
+                .resolve_char_ref()
+                .map_err(|error| error.to_string())?
+            {
+                self.push_char(ch);
+                return Ok(());
+            }
+            let name = reference.decode().map_err(|error| error.to_string())?;
+            let resolved = match name.as_ref() {
+                "amp" => "&",
+                "lt" => "<",
+                "gt" => ">",
+                "quot" => "\"",
+                "apos" => "'",
+                other => return Err(format!("unknown XML entity: &{other};")),
+            };
+            self.text(resolved);
+            Ok(())
+        }
+
+        fn start(&mut self, start: &BytesStart<'_>) -> Result<(), String> {
+            let local = start.local_name();
+            let tag = std::str::from_utf8(local.as_ref()).map_err(|error| error.to_string())?;
+            if matches!(self.stack.last(), Some(Frame::Xml(_))) {
+                let mut attrs = BTreeMap::new();
+                for_each_attr(start, |key, value| {
+                    attrs.insert(key.to_owned(), value.to_owned());
+                    Ok(())
+                })?;
+                let mut node = Xml::new(tag);
+                node.attrs = attrs;
+                self.stack.push(Frame::Xml(node));
+                return Ok(());
+            }
+            if matches!(self.stack.last(), Some(Frame::Ignored)) {
+                self.stack.push(Frame::Ignored);
+                return Ok(());
+            }
+            match tag {
+                "xml" => self.stack.push(Frame::Root),
+                "variables" if matches!(self.stack.last(), Some(Frame::Root)) => {
+                    self.stack.push(Frame::Variables);
+                }
+                "variable" if matches!(self.stack.last(), Some(Frame::Variables)) => {
+                    let mut id = None;
+                    let mut kind = String::new();
+                    let mut local = false;
+                    let mut cloud = false;
+                    for_each_attr(start, |key, value| {
+                        match key {
+                            "id" => id = Some(value.to_owned()),
+                            "type" => kind = value.to_owned(),
+                            "islocal" => local = value == "true",
+                            "iscloud" => cloud = value == "true",
+                            _ => {}
+                        }
+                        Ok(())
+                    })?;
+                    self.stack.push(Frame::Variable {
+                        id,
+                        kind,
+                        local,
+                        cloud,
+                        text: String::new(),
+                    });
+                }
+                "comment"
+                    if matches!(
+                        self.stack.last(),
+                        Some(Frame::Root | Frame::Block(_))
+                    ) =>
+                {
+                    let mut id = None;
+                    let mut x = 0.0;
+                    let mut y = 0.0;
+                    let mut w = 160.0;
+                    let mut h = 80.0;
+                    let mut minimized = false;
+                    for_each_attr(start, |key, value| {
+                        match key {
+                            "id" => id = Some(value.to_owned()),
+                            "x" => x = number(value, 0.0),
+                            "y" => y = number(value, 0.0),
+                            "w" => w = number(value, 160.0),
+                            "h" => h = number(value, 80.0),
+                            "minimized" => minimized = value == "true",
+                            _ => {}
+                        }
+                        Ok(())
+                    })?;
+                    self.stack.push(Frame::Comment {
+                        id,
+                        x,
+                        y,
+                        w,
+                        h,
+                        minimized,
+                        text: String::new(),
+                    });
+                }
+                "block" | "shadow"
+                    if matches!(
+                        self.stack.last(),
+                        Some(
+                            Frame::Root
+                                | Frame::Value { .. }
+                                | Frame::Next { .. }
+                                | Frame::Block(_)
+                        )
+                    ) =>
+                {
+                    let top_level = matches!(self.stack.last(), Some(Frame::Root));
+                    if top_level {
+                        self.root_seen.clear();
+                        self.root_index = 0;
+                    }
+                    let index = self.root_index;
+                    self.root_index += 1;
+                    let mut id = None;
+                    let mut opcode = String::new();
+                    let mut x = 0.0;
+                    let mut y = 0.0;
+                    let mut attrs = BTreeMap::new();
+                    for_each_attr(start, |key, value| {
+                        match key {
+                            "id" => id = Some(value.to_owned()),
+                            "type" => opcode = value.to_owned(),
+                            "x" => x = number(value, 0.0),
+                            "y" => y = number(value, 0.0),
+                            _ => {
+                                attrs.insert(key.to_owned(), value.to_owned());
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    let mut id = id
+                        .unwrap_or_else(|| format!("@{}-{index}", self.workspace.roots.len()));
+                    while self.workspace.blocks.contains_key(&id)
+                        || !self.root_seen.insert(id.clone())
+                    {
+                        id.push('@');
+                    }
+                    self.stack.push(Frame::Block(BlockFrame {
+                        id,
+                        opcode,
+                        x,
+                        y,
+                        shadow: tag == "shadow",
+                        fields: BTreeMap::new(),
+                        inputs: BTreeMap::new(),
+                        next: None,
+                        mutation: None,
+                        attrs,
+                    }));
+                }
+                "value" | "statement"
+                    if matches!(self.stack.last(), Some(Frame::Block(_))) =>
+                {
+                    let mut name = None;
+                    for_each_attr(start, |key, value| {
+                        if key == "name" {
+                            name = Some(value.to_owned());
+                        }
+                        Ok(())
+                    })?;
+                    self.stack.push(Frame::Value {
+                        name,
+                        statement: tag == "statement",
+                        active: None,
+                        shadow: None,
+                    });
+                }
+                "next" if matches!(self.stack.last(), Some(Frame::Block(_))) => {
+                    self.stack.push(Frame::Next { child: None });
+                }
+                "field" if matches!(self.stack.last(), Some(Frame::Block(_))) => {
+                    let mut name = None;
+                    let mut id = None;
+                    let mut variable_type = None;
+                    for_each_attr(start, |key, value| {
+                        match key {
+                            "name" => name = Some(value.to_owned()),
+                            "id" => id = Some(value.to_owned()),
+                            "variabletype" => variable_type = Some(value.to_owned()),
+                            _ => {}
+                        }
+                        Ok(())
+                    })?;
+                    self.stack.push(Frame::Field {
+                        name,
+                        id,
+                        variable_type,
+                        text: String::new(),
+                    });
+                }
+                "mutation" if matches!(self.stack.last(), Some(Frame::Block(_))) => {
+                    let mut attrs = BTreeMap::new();
+                    for_each_attr(start, |key, value| {
+                        attrs.insert(key.to_owned(), value.to_owned());
+                        Ok(())
+                    })?;
+                    let mut node = Xml::new(tag);
+                    node.attrs = attrs;
+                    self.stack.push(Frame::Xml(node));
+                }
+                _ => self.stack.push(Frame::Ignored),
+            }
+            Ok(())
+        }
+
+        fn end(&mut self) -> Result<(), String> {
+            let Some(frame) = self.stack.pop() else {
+                return Err("unexpected closing element".into());
+            };
+            match frame {
+                Frame::Root | Frame::Variables | Frame::Ignored => {}
+                Frame::Variable {
+                    id,
+                    kind,
+                    local,
+                    cloud,
+                    text,
+                } => {
+                    if let Some(id) = id {
+                        self.workspace.variables.insert(
+                            id,
+                            Variable {
+                                name: text,
+                                kind,
+                                local,
+                                cloud,
+                            },
+                        );
+                    }
+                }
+                Frame::Comment {
+                    id,
+                    x,
+                    y,
+                    w,
+                    h,
+                    minimized,
+                    text,
+                } => {
+                    let block = match self.stack.last() {
+                        Some(Frame::Block(block)) => Some(block.id.clone()),
+                        _ => None,
+                    };
+                    let id = id.unwrap_or_else(|| match &block {
+                        Some(block_id) => format!("comment-{block_id}"),
+                        None => format!("comment-{}", self.workspace.comments.len()),
+                    });
+                    let comment = Comment {
+                        block,
+                        text,
+                        at: pos2(x, y),
+                        size: egui::vec2(w, h),
+                        minimized,
+                    };
+                    self.workspace.comments.insert(id, comment);
+                }
+                Frame::Field {
+                    name,
+                    id,
+                    variable_type,
+                    text,
+                } => {
+                    if let (Some(name), Some(Frame::Block(block))) =
+                        (name, self.stack.last_mut())
+                    {
+                        block.fields.insert(
+                            name,
+                            Field {
+                                text,
+                                id,
+                                variable_type,
+                            },
+                        );
+                    }
+                }
+                Frame::Value {
+                    name,
+                    statement,
+                    active,
+                    shadow,
+                } => {
+                    if let (Some(name), Some(Frame::Block(block))) =
+                        (name, self.stack.last_mut())
+                    {
+                        block.inputs.insert(
+                            name,
+                            Input {
+                                statement,
+                                active,
+                                shadow,
+                            },
+                        );
+                    }
+                }
+                Frame::Next { child } => {
+                    if let Some(Frame::Block(block)) = self.stack.last_mut() {
+                        block.next = child;
+                    }
+                }
+                Frame::Xml(node) => match self.stack.last_mut() {
+                    Some(Frame::Xml(parent)) => parent.children.push(node),
+                    Some(Frame::Block(block)) => block.mutation = Some(node),
+                    _ => {}
+                },
+                Frame::Block(frame) => {
+                    let id = frame.id.clone();
+                    let shadow = frame.shadow;
+                    self.workspace.blocks.insert(
+                        id.clone(),
+                        Block {
+                            opcode: frame.opcode,
+                            at: pos2(frame.x, frame.y),
+                            shadow,
+                            fields: frame.fields,
+                            inputs: frame.inputs,
+                            next: frame.next,
+                            mutation: frame.mutation,
+                            attrs: frame.attrs,
+                        },
+                    );
+                    match self.stack.last_mut() {
+                        Some(Frame::Root) => self.workspace.roots.push(id),
+                        Some(Frame::Value {
+                            active,
+                            shadow: shadow_slot,
+                            ..
+                        }) => {
+                            if shadow {
+                                if shadow_slot.is_none() {
+                                    *shadow_slot = Some(id);
+                                }
+                            } else if active.is_none() {
+                                *active = Some(id);
+                            }
+                        }
+                        Some(Frame::Next { child }) => {
+                            if child.is_none() {
+                                *child = Some(id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 impl Workspace {
     /// Parse an untrusted Scratch workspace XML payload.
     ///
     /// The resulting graph is validated once for cycles, shared children, dangling edges and
-    /// missing roots. Every walk here is iterative, so the 1,411-block chain in `#700594743`
-    /// decodes in linear time without any recursion on the wasm stack.
-    pub fn parse(xml: &str) -> Result<Self, roxmltree::Error> {
+    /// missing roots. Both the XML reader and every graph walk are iterative, so the 1,411-block
+    /// chain in `#700594743` and arbitrarily deep inputs decode in linear time without using the
+    /// wasm stack for nesting.
+    pub fn parse(xml: &str) -> Result<Self, String> {
         Self::parse_reported(xml).map(|(workspace, _)| workspace)
     }
 
     /// [`Workspace::parse`] plus the [`IngestReport`] describing anything that had to be repaired.
-    pub fn parse_reported(xml: &str) -> Result<(Self, IngestReport), roxmltree::Error> {
-        let document = Document::parse(xml)?;
-        let mut workspace = Self::default();
-        let mut report = IngestReport::default();
-        for node in document.root_element().children().filter(Node::is_element) {
-            match node.tag_name().name() {
-                "block" | "shadow" => workspace.add_root(node),
-                "variables" => {
-                    for var in node.children().filter(|n| n.has_tag_name("variable")) {
-                        if let Some(id) = var.attribute("id") {
-                            workspace.variables.insert(
-                                id.to_owned(),
-                                Variable {
-                                    name: var.text().unwrap_or_default().to_owned(),
-                                    kind: var.attribute("type").unwrap_or_default().to_owned(),
-                                    local: var.attribute("islocal") == Some("true"),
-                                    cloud: var.attribute("iscloud") == Some("true"),
-                                },
-                            );
-                        }
-                    }
-                }
-                "comment" => {
-                    let id = node
-                        .attribute("id")
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("comment-{}", workspace.comments.len()));
-                    workspace.comments.insert(id, parse_comment(node, None));
-                }
-                _ => {}
-            }
-        }
-        workspace.finish_ingest(&mut report);
-        Ok((workspace, report))
+    pub fn parse_reported(xml: &str) -> Result<(Self, IngestReport), String> {
+        workspace_xml::parse(xml)
     }
 
     /// Enforce the invariants the rest of the editor relies on and record what had to change.
@@ -781,16 +1388,13 @@ impl Workspace {
 
         /// Read one pre-order serialized `<mutation>` subtree without recursion.
         ///
-        /// The encoder writes each node as `tag, attrs, text, child_count, children…`. Nesting is
-        /// bounded by [`MAX_MUTATION_DEPTH`] because derived `Clone`/`PartialEq`/`Debug` and drop
-        /// of the nested tree still recurse.
+        /// The encoder writes each node as `tag, attrs, text, child_count, children…`. Depth is
+        /// unbounded: the explicit stack handles arbitrarily nested trees and the resulting
+        /// [`Xml`] clones, compares and drops iteratively.
         fn read_xml(r: &mut Reader<'_>, strings: &[String]) -> Option<Xml> {
             // `(node, children still to read)`
             let mut stack: Vec<(Xml, u16)> = Vec::new();
             loop {
-                if stack.len() > MAX_MUTATION_DEPTH {
-                    return None;
-                }
                 let tag = strings.get(r.u32()? as usize)?.clone();
                 let attr_count = r.u16()? as usize;
                 let mut attrs = BTreeMap::new();
@@ -1017,7 +1621,7 @@ impl Workspace {
                             );
                         }
                     }
-                    "mutation" => block.mutation = Some(Xml::parse(c)),
+                    "mutation" => block.mutation = Some(Xml::parse_roxmltree(c)),
                     "value" | "statement" => {
                         if let Some(name) = c.attribute("name") {
                             let child = |tag| {
@@ -1725,9 +2329,8 @@ mod tests {
 
     /// A linear `next` chain, where every `<block>` owns its own `<next>` element.
     ///
-    /// The length is kept well inside what `roxmltree` can parse on a 2 MiB test-thread stack
-    /// (it recurses on element depth); the graph-repair behaviour under test does not depend on
-    /// the chain being thousands long.
+    /// The length stays modest so these behavioural tests remain quick; the graph-repair
+    /// behaviour under test does not depend on the chain being thousands long.
     fn chain(blocks: usize) -> String {
         let mut xml =
             String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
@@ -1739,6 +2342,14 @@ mod tests {
         }
         xml.push_str("</xml>");
         xml
+    }
+
+    #[test]
+    fn payloads_without_a_whole_document_are_errors() {
+        for xml in ["", "  ", "<!-- -->", "<xml>", "<xml><block></xml>"] {
+            assert!(Workspace::parse(xml).is_err(), "{xml:?}");
+        }
+        assert!(Workspace::parse("<xml/>").unwrap().blocks.is_empty());
     }
 
     #[test]
@@ -1945,30 +2556,209 @@ mod tests {
         assert_eq!(report.notice(), None);
     }
 
-    #[test]
-    fn mutation_subtrees_are_depth_limited() {
-        // Build a deeper-than-allowed mutation tree directly; `to_xml` is what must stay bounded.
-        let mut nested = Xml::new("a");
-        for _ in 0..(3 * MAX_MUTATION_DEPTH) {
-            let mut parent = Xml::new("a");
-            parent.children.push(nested);
-            nested = parent;
-        }
-        let mut block = Block {
-            opcode: "procedures_call".into(),
-            ..Block::default()
-        };
-        block.mutation = Some(nested);
-        let mut workspace = Workspace::default();
-        workspace.roots.push("m".into());
-        workspace.blocks.insert("m".into(), block);
+    /// The mutation depth cap and the native workspace depth cap that this parser replaces.
+    /// A regression input must be ten times deeper than each old limit.
+    const OLD_MUTATION_DEPTH: usize = 32;
+    const OLD_WORKSPACE_DEPTH: usize = 500;
+    /// wasm-ld's default stack for `wasm32-unknown-unknown` is 1 MiB; `web/build.sh` does not
+    /// override it, so the regression threads run with the same budget.
+    const SMALL_STACK: usize = 1024 * 1024;
 
-        // Ingestion does not rewrite mutation trees, so the guarantee under test is that parsing
-        // and re-serializing one never recurses: `Xml::parse` and `Xml::write` both iterate.
-        let mutation = workspace.blocks["m"].mutation.as_ref().expect("mutation kept");
-        let xml = mutation.to_xml();
-        assert!(xml.starts_with("<a>"));
-        assert!(xml.ends_with("</a>"));
+    fn on_small_stack(run: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .name("small-stack".into())
+            .stack_size(SMALL_STACK)
+            .spawn(run)
+            .expect("spawn small-stack thread")
+            .join()
+            .expect("small-stack test panicked");
+    }
+
+    fn mutation_depth_and_count(root: &Xml) -> (usize, usize) {
+        let mut max_depth = 0usize;
+        let mut count = 0usize;
+        let mut stack = vec![(root, 0usize)];
+        while let Some((node, depth)) = stack.pop() {
+            max_depth = max_depth.max(depth);
+            count += 1;
+            for child in &node.children {
+                stack.push((child, depth + 1));
+            }
+        }
+        (max_depth, count)
+    }
+
+    fn deep_mutation_xml(depth: usize) -> String {
+        let mut xml = String::from(
+            "<xml><block id=\"m\" type=\"procedures_call\"><mutation proccode=\"p\">",
+        );
+        for level in 0..depth {
+            xml.push_str(&format!("<a level=\"{level}\">"));
+        }
+        xml.push_str("leaf");
+        for _ in 0..depth {
+            xml.push_str("</a>");
+        }
+        xml.push_str("</mutation></block></xml>");
+        xml
+    }
+
+    fn workspace_binary_with_mutation_depth(depth: usize) -> Vec<u8> {
+        let mut strings: Vec<String> = Vec::new();
+        let mut intern = |value: &str| -> u32 {
+            if let Some(index) = strings.iter().position(|s| s == value) {
+                return index as u32;
+            }
+            strings.push(value.to_owned());
+            (strings.len() - 1) as u32
+        };
+        let block = intern("m");
+        let opcode = intern("procedures_call");
+        let mutation = intern("mutation");
+        let tag = intern("a");
+        let empty = intern("");
+        let mut body = Vec::new();
+        let mut u32le = |body: &mut Vec<u8>, value: u32| {
+            body.extend_from_slice(&value.to_le_bytes());
+        };
+        u32le(&mut body, 0); // variables
+        u32le(&mut body, 0); // comments
+        u32le(&mut body, 1); // roots
+        u32le(&mut body, block);
+        u32le(&mut body, 1); // blocks
+        u32le(&mut body, block);
+        u32le(&mut body, opcode);
+        body.extend_from_slice(&0f32.to_le_bytes());
+        body.extend_from_slice(&0f32.to_le_bytes());
+        body.push(0b100); // has mutation, no next, not shadow
+        body.extend_from_slice(&0u16.to_le_bytes()); // fields
+        body.extend_from_slice(&0u16.to_le_bytes()); // inputs
+        // Pre-order mutation tree: root has one child, each `<a>` has one child except the leaf.
+        u32le(&mut body, mutation);
+        body.extend_from_slice(&0u16.to_le_bytes()); // attrs
+        u32le(&mut body, empty); // text
+        body.extend_from_slice(&1u16.to_le_bytes()); // children
+        for level in 0..depth {
+            u32le(&mut body, tag);
+            body.extend_from_slice(&0u16.to_le_bytes()); // attrs
+            u32le(&mut body, empty); // text
+            let children: u16 = if level + 1 < depth { 1 } else { 0 };
+            body.extend_from_slice(&children.to_le_bytes());
+        }
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0x5257_4231u32.to_le_bytes());
+        payload.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        for string in &strings {
+            payload.extend_from_slice(&(string.len() as u32).to_le_bytes());
+            payload.extend_from_slice(string.as_bytes());
+        }
+        payload.extend_from_slice(&body);
+        payload
+    }
+
+    fn deep_workspace_xml(depth: usize) -> String {
+        let mut xml = String::with_capacity(depth * 96 + 128);
+        xml.push_str("<xml>");
+        for level in 0..=depth {
+            xml.push_str(&format!(
+                "<block id=\"n{level}\" type=\"control_forever\">"
+            ));
+            if level == depth {
+                xml.push_str("<field name=\"LEAF\">value</field>");
+            } else {
+                xml.push_str("<statement name=\"SUBSTACK\">");
+            }
+        }
+        xml.push_str("</block>");
+        for _ in 0..depth {
+            xml.push_str("</statement></block>");
+        }
+        xml.push_str("</xml>");
+        xml
+    }
+
+    #[test]
+    fn deep_mutation_trees_round_trip_on_a_small_stack() {
+        let depth = OLD_MUTATION_DEPTH * 10;
+        let xml = deep_mutation_xml(depth);
+        let binary = workspace_binary_with_mutation_depth(depth);
+        on_small_stack(move || {
+            let mut workspace = Workspace::parse(&xml).expect("deep mutation XML parses");
+            let mutation = workspace.blocks["m"].mutation.as_ref().expect("mutation kept");
+            assert_eq!(mutation_depth_and_count(mutation), (depth, depth + 1));
+            assert_eq!(mutation.attr("proccode"), Some("p"));
+
+            let original = workspace.clone();
+            assert_eq!(original, workspace, "cloned deep mutation must compare equal");
+            workspace
+                .blocks
+                .get_mut("m")
+                .unwrap()
+                .mutation
+                .as_mut()
+                .unwrap()
+                .attrs
+                .insert("edited".into(), "1".into());
+            let (saved, _) = workspace.block_xml("m", |_| true);
+            let reparsed =
+                Workspace::parse(&format!("<xml>{saved}</xml>")).expect("saved mutation reparses");
+            assert_eq!(reparsed.blocks, workspace.blocks);
+            assert_ne!(reparsed.blocks, original.blocks);
+            let cloned = workspace.blocks["m"].mutation.as_ref().unwrap().clone();
+            assert_eq!(cloned.to_xml(), workspace.blocks["m"].mutation.as_ref().unwrap().to_xml());
+
+            let (mut from_binary, _) =
+                Workspace::from_binary_reported(&binary).expect("deep binary mutation decodes");
+            assert_eq!(
+                mutation_depth_and_count(from_binary.blocks["m"].mutation.as_ref().unwrap()),
+                (depth, depth + 1)
+            );
+            from_binary
+                .blocks
+                .get_mut("m")
+                .unwrap()
+                .mutation
+                .as_mut()
+                .unwrap()
+                .attrs
+                .insert("edited".into(), "1".into());
+            let (binary_saved, _) = from_binary.block_xml("m", |_| true);
+            let binary_reparsed = Workspace::parse(&format!("<xml>{binary_saved}</xml>"))
+                .expect("binary-saved mutation reparses");
+            assert_eq!(binary_reparsed.blocks, from_binary.blocks);
+
+            // Drop the deep trees explicitly while still on the small stack.
+            drop(workspace);
+            drop(reparsed);
+            drop(from_binary);
+            drop(binary_reparsed);
+            drop(original);
+            drop(cloned);
+        });
+    }
+
+    #[test]
+    fn deep_workspace_xml_round_trips_on_a_small_stack() {
+        let depth = OLD_WORKSPACE_DEPTH * 10;
+        let xml = deep_workspace_xml(depth);
+        on_small_stack(move || {
+            let mut workspace = Workspace::parse(&xml).expect("deep workspace XML parses");
+            assert_eq!(workspace.blocks.len(), depth + 1);
+            assert_eq!(workspace.roots, vec!["n0".to_owned()]);
+            let leaf = format!("n{depth}");
+            let leaf_id = leaf.as_str();
+            assert_eq!(workspace.blocks[leaf_id].fields["LEAF"].text, "value");
+            workspace.blocks.get_mut(leaf_id).unwrap().fields.get_mut("LEAF").unwrap().text =
+                "edited".into();
+            let (saved, ids) = workspace.block_xml("n0", |_| true);
+            assert_eq!(ids.len(), depth + 1);
+            let reparsed =
+                Workspace::parse(&format!("<xml>{saved}</xml>")).expect("saved workspace reparses");
+            assert_eq!(reparsed.roots, workspace.roots);
+            assert_eq!(reparsed.blocks, workspace.blocks);
+            drop(workspace);
+            drop(reparsed);
+        });
     }
 
     #[test]

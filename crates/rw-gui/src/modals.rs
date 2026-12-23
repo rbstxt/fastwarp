@@ -226,9 +226,11 @@ pub(crate) fn paint_spinner(
         track_radius,
         egui::Stroke::new(ring_width, track),
     );
+    let reduced = rw_theme::reduced_motion();
     let time = painter.ctx().input(|i| i.time);
+    let rotation = if reduced { 0.0 } else { spinner_rotation(time) };
     let start = -3.0 * std::f32::consts::FRAC_PI_4
-        + spinner_rotation(time) * std::f32::consts::TAU;
+        + rotation * std::f32::consts::TAU;
     let arc: Vec<_> = (0..=16)
         .map(|step| {
             let angle = start + std::f32::consts::FRAC_PI_2 * (step as f32 / 16.0);
@@ -239,7 +241,9 @@ pub(crate) fn paint_spinner(
         arc,
         egui::Stroke::new(ring_width, highlight),
     ));
-    painter.ctx().request_repaint();
+    if !reduced {
+        painter.ctx().request_repaint();
+    }
 }
 
 fn spinner_rotation(time: f64) -> f32 {

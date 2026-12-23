@@ -469,6 +469,10 @@ fn write_passive_svg(
     {
         return Ok(());
     }
+    // Keep the cap: roxmltree parses nested elements recursively (`roxmltree` 0.20
+    // `src/tokenizer.rs:519-618`) and the uploaded costume is later converted/rendered by usvg,
+    // which recurses over groups (`usvg` 0.45.1 `src/parser/converter.rs:503-584`; `resvg` 0.45.1
+    // `src/render.rs:10-58`). This walk stays recursive too, but bounded to 128 levels.
     if depth >= 128 {
         return Err("SVG nesting exceeds the costume editor limit".into());
     }
@@ -535,8 +539,35 @@ fn write_passive_svg(
     Ok(())
 }
 
+/// Validate element nesting before handing the SVG to recursive `roxmltree`/`usvg` code.
+/// Returns `false` on malformed XML so `roxmltree` reports the real syntax error.
+fn svg_nesting_exceeds(input: &str, max_depth: usize) -> bool {
+    use quick_xml::events::Event;
+    use quick_xml::reader::Reader;
+
+    let mut reader = Reader::from_str(input);
+    let mut open = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(_)) => {
+                if open >= max_depth {
+                    return true;
+                }
+                open += 1;
+            }
+            Ok(Event::Empty(_)) if open >= max_depth => return true,
+            Ok(Event::End(_)) => open = open.saturating_sub(1),
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
+}
+
 pub fn sanitize_svg(input: &str) -> Result<String, String> {
     let repaired = fixup_svg_string(input);
+    if svg_nesting_exceeds(&repaired, 128) {
+        return Err("SVG nesting exceeds the costume editor limit".into());
+    }
     // DTDs are disabled. A malformed upload fails before entering the VM or asset store.
     let document = roxmltree::Document::parse(&repaired)
         .map_err(|error| format!("Invalid SVG: {error}"))?;

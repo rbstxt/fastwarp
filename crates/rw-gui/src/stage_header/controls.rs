@@ -128,6 +128,14 @@ pub(super) fn show_with_addons(
                     .interact(rect, ui.scope_id().with("green_flag"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(rw_i18n::t("gui.controls.go", "Go"));
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::button(
+                        ui.ctx(),
+                        "stage.greenFlag",
+                        &rw_i18n::t("gui.controls.go", "Go"),
+                        rect,
+                    );
+                }
                 if state.running {
                     // scratch-gui components/green-flag/green-flag.css:17-19 (.is-active)
                     ui.painter().rect_filled(
@@ -187,6 +195,14 @@ pub(super) fn show_with_addons(
                     .interact(rect, ui.scope_id().with("stop_all"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(rw_i18n::t("gui.controls.stop", "Stop"));
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::button(
+                        ui.ctx(),
+                        "stage.stopAll",
+                        &rw_i18n::t("gui.controls.stop", "Stop"),
+                        rect,
+                    );
+                }
                 if response.hovered() {
                     // scratch-gui components/stop-all/stop-all.css:12-18 (:hover + opacity: 0.5 when inactive)
                     let hover_bg = if state.running {
