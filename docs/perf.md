@@ -47,6 +47,27 @@ benchmark and a separate deployment workflow that are not part of `.github/workf
   is visible.
 - **External locale packs.** On `wasm32`, only the English tables are embedded; each non-English locale loads as
   one `static/i18n/<slug>.rwi18n` pack (`web/external-assets.js`), so an English session downloads no locale pack.
+- **Built-in SVGSkin fonts load on demand.** `scratch-render-fonts` embedded the seven built-in SVG text fonts as
+  556 KB of base64 woff2 inside `main.js` (`main` compressed 1125.7 → 715.5 KiB, cold transfer 7184.3 → 6774.3 KiB
+  with Brotli-3 loopback headers). `web/render-fonts.js` replaces the package through a webpack alias and keeps the
+  fonts in a lazy `render-fonts.<hash>.js` chunk (cached immutable); `web/fast-svg-skin.js` waits for that chunk only
+  when it serializes an SVG that has a `font-family` attribute. Player routes also skip the 2.5 s idle costume TTF
+  prefetch in `web/main.js`, because only the editor can open the Costumes tab. In the Startup Speed run
+  [51425822765](https://github.com/rbstxt/fastwarp/actions/runs/51425822765) (base `dbca073c` → head `fe3a3839`,
+  100 ms added latency, 13.4 Mbps down, CPU 4×, 5 alternating fresh-context pairs), median homepage operable
+  6037.9 → 5918.2 ms (-2.0%) and player operable 6204.3 → 5842.5 ms (-5.8%); player project running after the
+  green flag 6390.3 → 6117.4 ms (-4.3%).
+- **Editor Wasm release settings.** `web/build.sh` keeps Cargo `opt-level=s` with fat LTO, one codegen unit and
+  `wasm-opt -O3` (SIMD, bulk memory, non-trapping float-to-int, sign extension), then gzip -9 for the legacy
+  `.wasm.gz`. Checked alternatives on the same sources: `wasm-opt -O3 --gufa-optimizing` changed brotli-5 size by
+  +0.02% and took 50 s longer; `panic=abort` was already the wasm32 default (+0.0%); Cargo `opt-level=3` grew the
+  binary from 15.05 MB to 18.11 MB raw (+10.9% brotli-5), which slows the download on the startup path, so the size
+  conscious settings stay.
+- **Wasm still dominates the page.** In the same run the 15.0 MB `rw_app_bg.wasm` is about 5.75 MB on the wire with
+  Brotli quality 3 and 85% of the cold transfer; the early BloodWarp precompile (`blood` chunk, `rt.wasm`,
+  `bwc.wasm`, about 297 KiB) starts fetching about 50 ms after the early project install, while the Wasm is still
+  downloading. Deferring that precompile until after the first operable frame belongs to project loading, not the
+  page shell.
 - **Addon Settings has its own entry point.** `/addons` ships only the JavaScript and WebAssembly it needs, reads
   manifest details on demand and lays out only visible cards. In the CI benchmark
   [46205530318](https://github.com/rbstxt/rustwarp/actions/runs/46205530318) (base `3d23446` vs PR head `516e47a`,
@@ -61,6 +82,11 @@ benchmark and a separate deployment workflow that are not part of `.github/workf
 
 - `?perf=1` enables the startup marks and `console.table` summary in `web/main.js`; `?perf=1&split=1` compiles
   and instantiates separately.
+- `.github/workflows/startup-speed.yml` builds base and head and runs `tools/perf/startup-ab.mjs`: it serves both
+  `web/dist` trees with production headers and Brotli, applies CDP network (latency, throughput) and CPU throttling,
+  opens base and head alternately (A B B A …) in fresh browser contexts, and reports medians for first paint, first
+  app frame, operable, BloodWarp session attach and the player project's first moved frame, plus the cold request
+  waterfall.
 - `web/tests/startup-perf.mjs <web-dist> [scenario ...]` serves a built `web/dist` on loopback with production
   headers and compression and compares it with live TurboWarp. Run it against the `web-dist` artifact of a
   `build.yml` run.

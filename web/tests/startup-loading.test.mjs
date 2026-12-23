@@ -114,6 +114,21 @@ function preconnectHosts(url) {
     return links.map(link => link.href);
 }
 
+test('player documents skip the idle costume font preload', () => {
+    // Only the editor can open the Costumes tab; player routes must not fetch the
+    // costume TTFs 2.5 s after startup (same condition as the route parser).
+    const main = read('main.js');
+    assert.match(main, /const playerRoute = parseRouteFromLocation\(\);/);
+    assert.match(main, /if \(!eagerPaintFonts && !playerRoute\.playerOnly\) schedulePaintFonts\(\);/);
+    const routeFor = (pathname, search = '') => resolveRoute({pathname, search, hash: '', protocol: 'https:'});
+    assert.equal(routeFor('/').playerOnly, true);
+    assert.equal(routeFor('/60917032').playerOnly, true);
+    assert.equal(routeFor('/embed').playerOnly, true);
+    assert.equal(routeFor('/fullscreen').playerOnly, true);
+    assert.equal(routeFor('/editor').playerOnly, false);
+    assert.equal(routeFor('/60917032/editor').playerOnly, false);
+});
+
 test('preconnect only targets hosts the route fetches', () => {
     const projects = 'https://projects.scratch.mit.edu';
     const assets = 'https://assets.scratch.mit.edu';
