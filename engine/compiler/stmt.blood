@@ -459,6 +459,16 @@ fn one_stmt(mut c: C, i: u64) {
     match s.op {
         .Set => {
             let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
+            if c.locd[s.a] != NONE {
+                if r.lo <= r.hi { integer(mut c, s.b) } else {
+                    numn(mut c, s.b)
+                    c.b(0xAA)
+                }
+                c.set_(c.locd[s.a])
+                c.have[s.a] |= 5
+                remember_bounds(mut c, s.a, r)
+                return
+            }
             let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
             if plain_number(c, s.b) {
                 numn(mut c, s.b)
@@ -819,8 +829,11 @@ fn branch(mut c: C, s: S) {
 }
 
 fn repeat(mut c: C, s: S) {
-    let n = local(mut c, TL)
-    times(mut c, s.a)
+    let r = int_bounds(c, s.a)
+    let narrow = !s.y && r.lo <= r.hi
+    let ty = if narrow { TI } else { TL }
+    let n = local(mut c, ty)
+    if narrow { integer(mut c, s.a) } else { times(mut c, s.a) }
     c.set_(n)
     if !s.y {
         // 手前の式で使った一時変数はもう要らない
@@ -829,30 +842,46 @@ fn repeat(mut c: C, s: S) {
         walk(c, s.b, mut m)
         split(mut c, m)
         c.get_(n)
-        c.i64(0)
-        c.b(0x55)
+        if narrow {
+            c.i32(0)
+            c.b(0x4A)
+        } else {
+            c.i64(0)
+            c.b(0x55)
+        }
         if_(mut c)
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let active = counters(mut c, s.b, m, outside, r.hi)
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x03)
         c.b(0x40)
         c.nest += 1
         list_of(mut c, s.b)
         settle(mut c, top, m)
         c.get_(n)
-        c.i64(1)
-        c.b(0x7D)
-        c.tee_(n)
-        c.i64(0)
-        c.b(0x55)
+        if narrow {
+            c.i32(1)
+            c.b(0x6B)
+            c.tee_(n)
+        } else {
+            c.i64(1)
+            c.b(0x7D)
+            c.tee_(n)
+            c.i64(0)
+            c.b(0x55)
+        }
         c.b(0x0D)
         c.b(0)
         end(mut c)
+        c.solo = solo
+        end_counters(mut c, active)
         c.have = move top
         settle(mut c, outside, m)
         end(mut c)
         meet(mut c, outside)
-        free(mut c, TL, n)
+        free(mut c, ty, n)
         return
     }
     let k = slot(mut c)

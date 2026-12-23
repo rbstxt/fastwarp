@@ -36,7 +36,7 @@ pub fn read(mut c: C, v: u64) {
         return
     }
     if (c.have[v] & 1) != 0 {
-        c.get_(c.loc[v])
+        cached(mut c, v)
         return
     }
     let off = vaddr(mut c, v)
@@ -111,9 +111,17 @@ pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
     was
 }
 
+/// リスト以外のlocdはループ中だけ有効なi32のカウンター。
+fn cached(mut c: C, v: u64) {
+    if !c.vs[v].list && c.locd[v] != NONE {
+        c.get_(c.locd[v])
+        c.b(0xB7)
+    } else { c.get_(c.loc[v]) }
+}
+
 fn write_back(mut c: C, v: u64) {
     let off = vaddr(mut c, v)
-    c.get_(c.loc[v])
+    cached(mut c, v)
     c.mem(F64ST, off)
 }
 
@@ -267,7 +275,7 @@ pub fn quiet(o: Sp) -> bool {
     o is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
 }
 
-/// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える
+/// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える 64: 代入が複数ある
 pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     let i = head
     while i != 0 {
@@ -275,6 +283,7 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
         if !quiet(s.op) { m[c.vs.len()] |= 1 }
         match s.op {
             .Set => {
+                if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
                 m[s.a] |= 2
                 see(c, s.b, mut m)
             }
@@ -308,6 +317,7 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
             }
             .Forever => walk(c, s.b, mut m),
             .For => {
+                if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
                 m[s.a] |= 2
                 see(c, s.b, mut m)
                 walk(c, s.c, mut m)
@@ -410,5 +420,47 @@ pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
     if r.lo <= r.hi {
         c.bounds.push(r)
         c.have[v] |= c.bounds.len() << 8
+    }
+}
+
+/// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
+/// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
+pub fn counters(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
+    let active: Vec<u64> = []
+    if count <= 0 || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
+    let i = body
+    while i != 0 {
+        let s = c.ss[i]
+        i = s.nx
+        if s.op != Sp.Set { continue }
+        let v = s.a
+        if (m[v] & 84) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        let n = c.ns[s.b]
+        if !(n.op is .Add | .Sub) || c.ns[n.a].op != Op.Var || c.ns[n.a].a != v || c.ns[n.b].op != Op.Num { continue }
+        let step = int_bounds(c, n.b)
+        if step.lo > step.hi { continue }
+        let d = if n.op == Op.Add { step.lo } else { -step.lo }
+        let start = c.bounds[(before[v] >> 8) - 1]
+        let end = count * d
+        if start.lo + end < -2147483648 || start.hi + end > 2147483647 { continue }
+        let last = end - d
+        let r = Bounds { lo: start.lo + (if d < 0 { last } else { 0 }), hi: start.hi + (if d > 0 { last } else { 0 }) }
+        remember_bounds(mut c, v, r)
+        let l = local(mut c, TI)
+        c.get_(c.loc[v])
+        c.b(0xAA)
+        c.set_(l)
+        c.locd[v] = l
+        active.push(v)
+    }
+    active
+}
+
+pub fn end_counters(mut c: C, active: Vec<u64>) {
+    for v in active {
+        cached(mut c, v)
+        c.set_(c.loc[v])
+        free(mut c, TI, c.locd[v])
+        c.locd[v] = NONE
     }
 }

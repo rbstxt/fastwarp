@@ -227,7 +227,7 @@ pub fn integer(mut c: C, i: u64) {
     }
     if n.op == Op.Var {
         let r = var_bounds(c, n.a)
-        if r.lo == r.hi { c.i32(r.lo) } else {
+        if r.lo == r.hi { c.i32(r.lo) } else if c.locd[n.a] != NONE { c.get_(c.locd[n.a]) } else {
             read(mut c, n.a)
             c.b(0xAA)
         }
