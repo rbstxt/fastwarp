@@ -463,8 +463,8 @@ fn one_stmt(mut c: C, i: u64) {
     if !quiet(s.op) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
-    let region = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
-    if region { c.deferred = true }
+    let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
             let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
@@ -797,7 +797,7 @@ fn one_stmt(mut c: C, i: u64) {
             place(mut c, l)
         }
     }
-    if region {
+    if defer_stores {
         flush(mut c)
         c.deferred = false
     }
