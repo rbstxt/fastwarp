@@ -3037,15 +3037,15 @@ mod tests {
                 .collect();
             assert_eq!(fills.len(), ids.len());
             for ((range, color), id) in fills.iter().zip(ids) {
-                let (si, bi) = layout.block_index[*id];
+                let (si, bi) = layout.block_index[id];
                 assert!(
                     slice_matches(&solid.vertices[range.clone()], &resolved_path(&fresh, si, bi)),
                     "outline fill of {id} differs from a fresh bake"
                 );
-                let expected = if Some(*id) == flash.as_deref() {
+                let expected = if Some(id) == flash.as_deref() {
                     Color32::from_rgb(0xff, 0xff, 0x80)
                 } else {
-                    layout.block(*id).unwrap().measure.colors[1]
+                    layout.block(id).unwrap().measure.colors[1]
                 };
                 assert_eq!(*color, expected);
             }
