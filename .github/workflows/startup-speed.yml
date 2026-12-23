@@ -5,6 +5,9 @@
 name: Startup Speed
 
 on:
+  # Temporary branch trigger while the benchmark is being validated; remove before merge.
+  push:
+    branches: [perf/startup]
   workflow_dispatch:
     inputs:
       base:
