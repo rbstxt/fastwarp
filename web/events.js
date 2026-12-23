@@ -202,6 +202,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     };
     const updateToolbox = (target = vm.editingTarget) => {
         if (!canEmit()) return;
+        // The player / fullscreen / embed documents never show a block workspace, so they never
+        // need the toolbox XML or the block definitions (a large JSON table the Rust side would
+        // otherwise parse and keep). Entering the editor emits the workspace and toolbox again.
+        if (!inEditorMode()) return;
         // A load calls emitWorkspaceUpdate() during deserialization and then updateToolbox()
         // again after PROJECT_LOADED; only the post-load call is needed by the editor.
         if (typeof mode?.isLoading === 'function' && mode.isLoading()) return;

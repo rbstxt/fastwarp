@@ -142,10 +142,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         const assetsStart = perfMark('blood-assets-map-start');
         const assets = assetsByName();
         perfSpan('blood-assets-map', assetsStart);
+        // Scripts that read pictures need every costume open before the start, so their drawings
+        // are parsed while they are added (openAll still opens the images right after the compile).
+        const needsPictures = looksAtPictures(projectBytes);
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
         }
+        renderer.eagerSvg = needsPictures;
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
@@ -184,7 +188,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false,
         };
-        next.ready = openCostumes(next, looksAtPictures(projectBytes));
+        next.ready = openCostumes(next, needsPictures);
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
         return next;

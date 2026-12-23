@@ -862,8 +862,14 @@ export function createHost(editorCanvas) {
         perfMark('install-input-guard-end');
         perfMark('install-extract-json-end');
         const preJson = inspected?.json ?? null;
+        // Archives and explicit JSON documents are walked before the VM is cleared. A project
+        // page's bare project.json keeps scratch-vm's own load path: a real project such as
+        // #60917032 has sprites whose serialized blocks share records, which the workspace guard
+        // rejects when that sprite is opened, and project pages have never walked those graphs
+        // up front.
+        const standaloneJson = preJson !== null && inspected.kind !== 'bare';
         if (!loads.isCurrent(load)) return;
-        if (preJson) {
+        if (standaloneJson) {
             // Player mode skips workspace materialization and its block-graph walk.
             guardProjectJson(preJson, {validateBlocks: inEditor});
             perfMark('install-block-guard-end');

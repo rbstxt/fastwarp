@@ -181,6 +181,9 @@ export class CostumeStore {
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
         this.lazy = false;
+        // When the project reads pictures, every costume is opened before its start; parsing the
+        // drawings while they are added overlaps that work with the rest of the compile.
+        this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
         // Counts the changes to what a costume's outline is read from.
@@ -327,7 +330,7 @@ export class CostumeStore {
         // size, offset and centre. Those are parsed, normalized, serialized and encoded when the
         // costume is first opened (drawn, or opened by the idle loader) instead of for every
         // costume of the project during the compile.
-        const fast = fastViewBox(text);
+        const fast = this.eagerSvg ? null : fastViewBox(text);
         if (fast) return this._svgCostume(text, cx, cy, fast, true);
         const svgTag = loadSvgString(text, false);
         const plain = serializeSvgToString(svgTag);

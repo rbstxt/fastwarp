@@ -240,8 +240,11 @@ function installDeferredAudioDecode(vm) {
             this.startingUntil = 0;
             this._sound = sound;
             this._cacheKey = sound.assetId ? `${sound.assetId}:${sound.data.byteLength}` : null;
+            // scratch-audio's decoder copies the bytes before decoding (AudioEngine._decodeSound),
+            // and the asset bytes are never detached, so reference them instead of duplicating
+            // every sound of the project while it loads.
             this._rawData = sound.data instanceof Uint8Array
-                ? sound.data.slice()
+                ? sound.data
                 : new Uint8Array(sound.data);
             this._real = null;
             this._decodePromise = null;

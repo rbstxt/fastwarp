@@ -14,6 +14,7 @@ import {makeDeflatedZip} from '../../tools/perf/project-load-fixture.mjs';
 import {createPreloadHandoff} from '../preload-handoff.js';
 import {parseProjectJsonBytes, parseProjectJsonText, stripBackspaceControlChars} from '../sb3-json.js';
 import {ProjectRejected, scanZipEntries} from '../project-guard.js';
+import {connectEvents} from '../events.js';
 import {inspectProjectInput, tryFastLoadProject} from '../fast-sb3.js';
 import {fastViewBox} from '../../engine/web/render/svg/fast-viewbox.js';
 
@@ -153,6 +154,65 @@ describe('fastViewBox (BloodWarp costume fast path)', () => {
         for (const text of cases) {
             assert.equal(fastViewBox(text), null, text.slice(0, 80));
         }
+    });
+});
+
+describe('toolbox updates follow the editor mode', () => {
+    const makeHost = inEditor => {
+        const events = [];
+        const calls = {blocksJson: 0, blocksXml: 0};
+        const editingTarget = {id: 'sprite-1', isStage: false};
+        const runtime = {
+            on() {}, off() {}, emit() {}, targets: [],
+            getTargetForStage: () => null,
+            getBlocksXML: () => {
+                calls.blocksXml++;
+                return [{xml: '<xml/>'}];
+            },
+            getBlocksJSON: () => {
+                calls.blocksJson++;
+                return [{type: 'event_whenflagclicked'}];
+            },
+            _blockInfo: [],
+        };
+        const vm = {
+            on() {}, off() {},
+            emitWorkspaceUpdate() {},
+            emitTargetsUpdate() {},
+            runtime,
+            renderer: {on() {}, off() {}},
+            editingTarget,
+        };
+        const stage = {updateMonitors() {}, resizeMonitors() {}};
+        const api = connectEvents(vm, stage, (type, data) => events.push({type, data}), () => {}, () => {}, {
+            inEditor: () => inEditor.value,
+            canEmit: () => true,
+            canPrompt: () => true,
+            isLoading: () => false,
+            vmGeneration: () => 1,
+            vmLoad: () => null,
+        });
+        return {api, vm, events, calls, inEditor};
+    };
+
+    test('player mode never builds or sends the toolbox or block definitions', () => {
+        const inEditor = {value: false};
+        const {api, vm, events, calls} = makeHost(inEditor);
+        api.updateToolbox(vm.editingTarget);
+        vm.emitWorkspaceUpdate();
+        assert.deepEqual(events, []);
+        assert.equal(calls.blocksJson, 0);
+        assert.equal(calls.blocksXml, 0);
+
+        // Entering the editor sends them, once.
+        inEditor.value = true;
+        api.updateToolbox(vm.editingTarget);
+        assert.equal(events.length, 1);
+        assert.equal(events[0].type, 'toolboxUpdate');
+        assert.equal(events[0].data.blocks_json, '[{"type":"event_whenflagclicked"}]');
+        assert.equal(events[0].data.xml, '<xml/>');
+        assert.equal(calls.blocksJson, 1);
+        assert.equal(calls.blocksXml, 1);
     });
 });
 

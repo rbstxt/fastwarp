@@ -164,11 +164,38 @@ function installProbe() {
         // fall back to polling window.vm
     }
 
+    // Watch the host's event queue for a reported load failure (for example a rejected project)
+    // so a failed load is reported at once instead of waiting for the load timeout.
+    LB.loadError = null;
+    let hostObject = null;
+    try {
+        Object.defineProperty(window, 'rustwarpHost', {
+            configurable: true,
+            get: () => hostObject,
+            set(value) {
+                hostObject = value;
+                if (!value || typeof value.poll !== 'function' || value.__loadBenchPoll) return;
+                const originalPoll = value.poll.bind(value);
+                Object.defineProperty(value, '__loadBenchPoll', {value: true});
+                value.poll = () => {
+                    const output = originalPoll();
+                    if (typeof output === 'string' && output.length > 2 &&
+                        /"(?:type)":"(?:projectLoadError|error)"/.test(output)) {
+                        LB.loadError = output.slice(0, 600);
+                    }
+                    return output;
+                };
+            },
+        });
+    } catch {
+        // The host object is still readable from window directly.
+    }
     LB.waitUntil = (fn, timeoutMs = 120000, interval = 5) => new Promise((resolveFn, rejectFn) => {
         const startedAt = performance.now();
         const tick = () => {
             let ok = false;
             try {
+                if (LB.loadError) throw new Error(`project load reported an error: ${LB.loadError}`);
                 ok = Boolean(fn());
             } catch (error) {
                 rejectFn(error);
@@ -202,6 +229,7 @@ function installProbe() {
         LB.ticksAt = null;
         LB.engine = null;
         LB.ticks = null;
+        LB.loadError = null;
     };
     LB.markProjectPainted = async expectedCount => {
         await LB.waitUntil(() => LB.projectLoadedCount >= expectedCount);
@@ -507,21 +535,40 @@ async function profileSample(browser, {origin, scenarioName, scenario, synthetic
         await delay(600);
         const {profile} = await cdp.send('Profiler.stop');
         const byNode = new Map();
-        for (const node of profile.nodes) byNode.set(node.id, node.callFrame);
+        const byId = new Map();
+        const parentOf = new Map();
+        for (const node of profile.nodes) {
+            byNode.set(node.id, node.callFrame);
+            byId.set(node.id, node);
+            for (const child of node.children || []) parentOf.set(child, node.id);
+        }
         const selfTime = new Map();
         let total = 0;
         for (let i = 0; i < profile.samples.length; i++) {
             const delta = profile.timeDeltas[i] || 0;
-            const frame = byNode.get(profile.samples[i]);
+            const nodeId = profile.samples[i];
+            const frame = byNode.get(nodeId);
             if (!frame) continue;
             total += delta;
-            const key = `${frame.functionName || '(anonymous)'}\u0000${frame.url || ''}\u0000${frame.lineNumber}\u0000${frame.columnNumber}`;
-            selfTime.set(key, (selfTime.get(key) || 0) + delta);
+            const key = `${nodeId}`;
+            const entry = selfTime.get(key) || {us: 0, frame, nodeId};
+            entry.us += delta;
+            selfTime.set(key, entry);
         }
-        const ranked = [...selfTime.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30);
+        const callersOf = nodeId => {
+            const names = [];
+            let at = parentOf.get(nodeId);
+            while (at !== undefined && names.length < 4) {
+                const frame = byNode.get(at);
+                if (frame && frame.functionName) names.push(frame.functionName);
+                at = parentOf.get(at);
+            }
+            return names.join(' ← ');
+        };
+        const ranked = [...selfTime.values()].sort((a, b) => b.us - a.us).slice(0, 28);
         const top = [];
-        for (const [key, us] of ranked) {
-            const [functionName, url, lineNumber, columnNumber] = key.split('\u0000');
+        for (const {us, frame, nodeId} of ranked) {
+            const {functionName, url, lineNumber, columnNumber} = frame;
             const file = url.startsWith('http') ? url.replace(/^https?:\/\/[^/]+\//, '').split(/[?#]/)[0].slice(0, 70) : (url || '(native)');
             let where = file;
             let snippet = '';
@@ -536,6 +583,7 @@ async function profileSample(browser, {origin, scenarioName, scenario, synthetic
                 name: functionName || '(anonymous)',
                 where,
                 snippet,
+                callers: callersOf(nodeId),
                 ms: +(us / 1000).toFixed(1),
                 percent: +(100 * us / (total || 1)).toFixed(1),
             });
@@ -705,6 +753,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
             lines.push('```');
             for (const row of profile.top.slice(0, 26)) {
                 lines.push(`${String(row.ms).padStart(7)} ms ${String(row.percent).padStart(4)}%  ${row.name}  @ ${row.where}`);
+                if (row.callers) lines.push(`                       called by: ${row.callers.slice(0, 140)}`);
                 if (row.snippet) lines.push(`                       ${row.snippet.slice(0, 180)}`);
             }
             lines.push('```');
