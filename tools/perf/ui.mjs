@@ -1313,10 +1313,16 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
 
         // Separate mouse-up and undo from the tool selection, preview and costume load.
         activeScene = 'vectorEdit';
-        await page.evaluate(() => {
-            window.vm.editingTarget.setCostume(1);
-            window.vm.emitTargetsUpdate();
-        });
+        // rw-app remembers its own asset selection. Select the second tile via
+        // the UI (asset_list.rs, 80 px height and 8 px margins on each side).
+        await page.mouse.move(ASSET_SCROLL_POINT.x, ASSET_SCROLL_POINT.y);
+        await waitFrames(page, 1);
+        await wheelBurst(page, {...ASSET_SCROLL_POINT, count: 12, deltaY: -240});
+        await waitUntil(page, () => window.__uiSpeed.scrollOffsets.get('asset-list') === 0,
+            null, {label: 'return to first costume'});
+        await page.mouse.click(48, 236);
+        await waitUntil(page, () => window.vm.editingTarget.currentCostume === 1,
+            null, {label: 'select paint grid'});
         await waitFrames(page, 8);
         const grid = await page.evaluate(readCostumeSvg);
         if (grid.index !== 1 || grid.rects !== PAINT_ITEMS) throw new Error('paint grid missing');
