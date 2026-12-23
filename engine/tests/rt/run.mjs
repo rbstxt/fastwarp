@@ -188,9 +188,11 @@ function oracleListContents(list) {
   return list.join('');
 }
 function oracleListIndex(index, length) {
-  if (index === 'last') return length - 1;
-  index = (+index || 0) | 0;
-  return index < 1 || index > length ? -1 : index - 1;
+  if (index === 'last') return length > 0 ? length - 1 : -1;
+  let n = +index;
+  if (n !== n) n = 0; // Scratch Cast.toNumber treats NaN as 0
+  n = Math.floor(n);
+  return n < 1 || n > length ? -1 : n - 1;
 }
 function oracleMod(n, modulus) {
   let result = n % modulus;
@@ -558,7 +560,7 @@ section('lists', () => {
       }
     } else if (op === 4) {
       const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
-      const ii = typeof idx === 'number' && idx >= 1 ? model[(idx | 0) - 1] : (oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)]);
+      const ii = oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)];
       const want = ii === undefined ? '' : ii;
       check(Object.is(got, want) || got === want, 'list get', `${step} idx ${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
     } else if (op === 5) {
@@ -639,6 +641,76 @@ section('list comparison details', () => {
     check(got === want, 'list contents cases', `len ${list.length} got ${got.slice(0, 40)} want ${want.slice(0, 40)}`);
     rt.e.rt_list_drop(q);
   }
+});
+
+section('list limits and wide indexes', () => {
+  const rt = sharedRT;
+  const IO_LIST_LIMIT = (IO + 104) >> 2;
+  const setLimit = n => { rt.u32[IO_LIST_LIMIT] = n; };
+  const values = l => listValues(rt, l);
+
+  // Scratch cast.toListIndex: Math.floor(Number(index)), never wrapped to 32 bits.
+  for (const limitWord of [0xffffffff]) {
+    setLimit(limitWord);
+    const l = newList(rt);
+    for (const v of ['a', 'b', 'c']) rt.e.rt_list_push(l, rt.enc(v));
+    const gets = [[0.9, ''], [1, 'a'], [1.9, 'a'], [3.9, 'c'], [4, ''], [4294967297, ''], [4294967298, ''], [-1, ''], [NaN, ''], [Infinity, ''], [' 2 ', 'b'], ['1.9', 'a'], ['last', 'c'], ['all', '']];
+    for (const [idx, want] of gets) {
+      const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
+      check(got === want, 'list wide get', `${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+    }
+    for (const idx of [4294967297, 4294967298, -1, 0, 4, 'zz']) {
+      rt.e.rt_list_replace(l, rt.enc(idx), rt.enc('z'));
+      rt.e.rt_list_insert(l, rt.enc(idx), rt.enc('z'));
+      rt.e.rt_list_delete(l, rt.enc(idx));
+    }
+    check(JSON.stringify(values(l)) === JSON.stringify(['a', 'b', 'c']), 'list wide writes ignore invalid indexes', JSON.stringify(values(l)));
+    rt.e.rt_list_insert(l, rt.enc(4), rt.enc('d'));
+    check(JSON.stringify(values(l)) === JSON.stringify(['a', 'b', 'c', 'd']), 'insert at length + 1 appends', JSON.stringify(values(l)));
+    rt.e.rt_list_drop(l);
+  }
+
+  // The 200000-item limit matches scratch-vm addToList / insertAtList.
+  setLimit(200000);
+  const q = newList(rt);
+  const a = rt.enc('a');
+  for (let i = 0; i < 200000; i++) rt.e.rt_list_push(q, a);
+  check(rt.u32[(q + 4) / 4] === 200000, 'list limit fills to 200000', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_push(q, rt.enc('z'));
+  check(rt.u32[(q + 4) / 4] === 200000, 'add to a full list does nothing (length)', String(rt.u32[(q + 4) / 4]));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'a', 'add to a full list does nothing (last)', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  check(rt.e.rt_list_has(q, rt.enc('z')) === 0, 'add to a full list does nothing (has z)', '');
+  rt.e.rt_list_insert(q, rt.enc(1), rt.enc('b'));
+  check(rt.u32[(q + 4) / 4] === 200000, 'insert at 1 into a full list keeps length', String(rt.u32[(q + 4) / 4]));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(1))) === 'b', 'insert at 1 into a full list puts b first', rt.dec(rt.e.rt_list_get(q, rt.enc(1))));
+  rt.e.rt_list_insert(q, rt.enc('last'), rt.enc('z'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'a', 'insert at last (200001) into a full list does nothing', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  rt.e.rt_list_insert(q, rt.enc(200000), rt.enc('c'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'c', 'insert at 200000 into a full list replaces the last item', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  check(rt.u32[(q + 4) / 4] === 200000, 'insert at 200000 into a full list keeps length', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_replace(q, rt.enc(200000), rt.enc('y'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'y' && rt.e.rt_list_find(q, rt.enc('y')) === 200000, 'replace and find still work on a full list', '');
+  rt.e.rt_list_delete(q, rt.enc(1));
+  check(rt.u32[(q + 4) / 4] === 199999, 'delete frees a slot below the limit', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_push(q, rt.enc('z'));
+  check(rt.u32[(q + 4) / 4] === 200000 && rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'z', 'add works again after deleting one item', '');
+
+  // miscLimits: false removes the limit live and keeps the current contents.
+  setLimit(0xffffffff);
+  rt.e.rt_list_push(q, rt.enc('w'));
+  check(rt.u32[(q + 4) / 4] === 200001, 'removing the list limit lets add grow past 200000', String(rt.u32[(q + 4) / 4]));
+  setLimit(200000);
+  rt.e.rt_list_push(q, rt.enc('v'));
+  check(rt.u32[(q + 4) / 4] === 200001, 'an over-full loaded list is not truncated and add stops', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_insert(q, rt.enc(200001), rt.enc('n'));
+  check(rt.u32[(q + 4) / 4] === 200001 && rt.dec(rt.e.rt_list_get(q, rt.enc(200001))) === 'w', 'insert above the limit index does nothing even on an over-full list', rt.dec(rt.e.rt_list_get(q, rt.enc(200001))));
+  rt.e.rt_list_insert(q, rt.enc(200000), rt.enc('n'));
+  check(rt.u32[(q + 4) / 4] === 200001 && rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'n' && rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'z', 'insert at 200000 on an over-full list inserts and drops the old last item', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  rt.e.rt_list_clear(q);
+  rt.e.rt_list_push(q, rt.enc('ok'));
+  check(JSON.stringify(values(q)) === JSON.stringify(['ok']), 'clear then add works under the limit', JSON.stringify(values(q)));
+  rt.e.rt_list_drop(q);
+  setLimit(0xffffffff);
 });
 
 section('targets motion costumes', () => {

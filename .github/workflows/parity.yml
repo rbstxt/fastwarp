@@ -3,6 +3,11 @@
 name: Parity
 on:
   workflow_dispatch:
+    inputs:
+      list_limit:
+        description: "Enforce Scratch's 200000-item list limit"
+        type: boolean
+        default: false
   pull_request: { paths: ["engine/compiler/*.blood", "engine/rt/**", "engine/web/**", "engine/tools/conform/parity.mjs", .github/workflows/parity.yml] }
 permissions: { contents: read }
 concurrency: { group: "parity-${{ github.ref }}", cancel-in-progress: true }
@@ -28,5 +33,6 @@ jobs:
         run: |
           set -o pipefail
           lscpu | grep 'Model name'
-          node tools/conform/parity.mjs --min 2655 | tee result.md
+          if [ "${{ inputs.list_limit == true }}" = "true" ]; then export PARITY_LIST_LIMIT="--list-limit"; fi
+          node tools/conform/parity.mjs --min 2655 $PARITY_LIST_LIMIT | tee result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"

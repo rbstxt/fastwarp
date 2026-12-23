@@ -2001,15 +2001,10 @@ priv fn rng_next() -> f64 needs { std.Unsafe, Heap } {
     (z >> 11u64).to_f64() / 9007199254740992.0
 }
 
-// TurboWarp compiled-list index semantics: exact string commands, then Number,
-// truthiness fallback to zero, and finally signed 32-bit truncation.
+// Scratch cast.toListIndex semantics: exact string commands, then Number (NaN is 0)
+// and Math.floor, with no 32-bit wrap. Larger than the list is simply out of range.
 @overflow(wrap)
 priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
-    if is_num(idx) {
-        let ii: i64 = js_int32_number(std.f64.from_bits(idx))
-        if ii < 1 || ii > length.to_i64() { return -1 }
-        return ii - 1
-    }
     if is_str(idx) {
         let p: u64 = str_ptr(idx)
         if exact_ascii_word(p, "last") {
@@ -2019,13 +2014,17 @@ priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
             if length == 0u32 { return -1 }
             return std.f64.trunc(rng_next() * length.to_f64()).to_i64()
         }
-        let ii: i64 = js_int32_number(string_num(p))
-        if ii < 1 || ii > length.to_i64() { return -1 }
-        return ii - 1
     }
-    let ii: i64 = (idx & 1u64).to_i64()
-    if ii < 1 || ii > length.to_i64() { -1 } else { ii - 1 }
+    let n: f64 = value_num(idx).floor()
+    if n < 1.0 || n > length.to_f64() { return -1 }
+    (n - 1.0).to_i64()
 }
+
+// The effective list length limit: 200000 when scratch-vm's list limit applies, or
+// 0xffffffff when the runtime option removes it.
+@overflow(wrap)
+@inline(always)
+priv fn list_limit() -> u32 needs { std.Unsafe, Heap } { rd32(IO + 104u64) }
 
 @overflow(wrap)
 priv fn list_get_inner(l: u64, idx: u64) -> u64 needs { std.Unsafe, Heap } {
@@ -2041,15 +2040,14 @@ pub fn rt_list_get(l: u32, idx: u64) -> u64 {
     provide { std.Unsafe, Heap } {
         if l == 0u32 { return empty_value() }
         let a: u64 = l.to_u64()
-        // Numeric fast path from jsexecute.js: positive numbers index directly
-        // after int32 truncation; undefined past the end is the empty string.
+        // Numeric fast path: Math.floor, then one comparison against the length.
+        // Anything else (NaN, below 1, or past the end) is the empty string.
         if is_num(idx) {
-            let x: f64 = std.f64.from_bits(idx)
-            if x >= 1.0 {
-                let ii: i64 = js_int32_number(x) - 1
-                if ii >= 0 && ii < list_len(a).to_i64() { return rd64(list_data(a) + ii.to_u64() * 8u64) }
-                return empty_value()
+            let fl: f64 = std.f64.from_bits(idx).floor()
+            if fl >= 1.0 && fl <= list_len(a).to_f64() {
+                return rd64(list_data(a) + (fl - 1.0).to_u64() * 8u64)
             }
+            return empty_value()
         }
         list_get_inner(a, idx)
     }
@@ -2062,7 +2060,7 @@ pub fn rt_list_push(l: u32, v: u64) {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
-        if len == 0xffff_ffffu32 { return }
+        if len >= list_limit() { return }
         if list_cap(a) < len + 1u32 {
             if !list_grow_inner(a, len + 1u32) { return }
         }
@@ -2117,9 +2115,20 @@ pub fn rt_list_insert(l: u32, idx: u64, v: u64) {
         if len == 0xffff_ffffu32 { return }
         let index: i64 = list_index(idx, len + 1u32)
         if index < 0 { return }
+        let limit: u32 = list_limit()
+        if index.to_u64() >= limit.to_u64() { return }
         let iu: u64 = index.to_u64()
         let len64: u64 = len.to_u64()
         let data: u64 = list_data(a)
+        // scratch-vm inserts first and then pops the last item when the list is at
+        // its limit, so an over-full list keeps its length and loses the old last item.
+        if len >= limit {
+            let cnt: u64 = len64 - iu - 1u64
+            if cnt != 0u64 { list_copy_bwd(data + (iu + 1u64) * 8u64, data + iu * 8u64, cnt) }
+            wr64(data + iu * 8u64, v)
+            list_note_value(a, v)
+            return
+        }
         if iu * 2u64 < len64 {
             let gap: u32 = list_gap(a)
             if gap != 0u32 {
@@ -2182,19 +2191,14 @@ pub fn rt_list_replace(l: u32, idx: u64, v: u64) {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
-        let index: i64 = -1
         if is_num(idx) {
-            let x: f64 = std.f64.from_bits(idx)
-            if x >= 1.0 {
-                let ii: i64 = js_int32_number(x) - 1
-                if ii < 0 || ii >= len.to_i64() { return }
-                index = ii
-            } else {
-                index = list_index(idx, len)
-            }
-        } else {
-            index = list_index(idx, len)
+            let fl: f64 = std.f64.from_bits(idx).floor()
+            if fl < 1.0 || fl > len.to_f64() { return }
+            wr64(list_data(a) + (fl - 1.0).to_u64() * 8u64, v)
+            list_note_value(a, v)
+            return
         }
+        let index: i64 = list_index(idx, len)
         if index < 0 { return }
         wr64(list_data(a) + index.to_u64() * 8u64, v)
         list_note_value(a, v)
@@ -3949,6 +3953,7 @@ pub fn rt_init() {
         wrf64(IO + 40u64, 360.0)
         wr32(IO + 48u64, 1u32)
         wr32(IO + 52u64, 1u32)
+        wr32(IO + 104u64, 0xffff_ffffu32)
 
         zero_bytes(CMD, 100u64)
         wr32(CMD + 40u64, 0xffff_ffffu32)

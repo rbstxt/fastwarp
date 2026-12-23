@@ -291,4 +291,25 @@ console.log('ok - holes in costumes');
     console.log('ok - interpolation');
 }
 
+// The list limit option reaches the engine and follows live option changes.
+{
+    const {runtime} = makeRuntime({scriptSpecs: [], behaviors: {}});
+    const word = () => new Uint32Array(runtime.memory.buffer)[(runtime.ioPtr + 104) >> 2];
+    assert.equal(runtime.listLimit, false, 'web engine starts without the list limit');
+    assert.equal(word(), 0xffffffff, 'no limit by default');
+    runtime.listLimit = true;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'enabling the list limit reaches the engine');
+    runtime.miscLimits = false;
+    runtime.updateFrameIO();
+    assert.equal(word(), 0xffffffff, 'miscLimits false removes the list limit');
+    runtime.miscLimits = true;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'turning the other limits back on restores it');
+    runtime.listLimit = false;
+    runtime.updateFrameIO();
+    assert.equal(word(), 0xffffffff, 'turning the list limit off removes it live');
+    console.log('ok - list limit option');
+}
+
 console.log('scheduler comparison tests passed');

@@ -33,6 +33,12 @@ fn io(mut c: C) {
     c.b(0)
 }
 
+/// 積まれたアドレスを IO の i32 欄として読む (miscLimits など、コンパイル後の設定)
+pub fn io_i32(mut c: C, off: u64) {
+    io(mut c)
+    c.mem(I32LD, off)
+}
+
 fn small(m: u64) -> bool { (m & 60) == 0 }
 pub fn is_leaf(o: Op) -> bool { o is .Var | .Arg | .Tmp }
 fn is_arith(o: Op) -> bool { o is .Add | .Sub | .Mul | .Div | .Mod | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 }

@@ -27,7 +27,7 @@ export class HostRuntime {
         this.config = Object.assign({
             framerate: 30, turbo: false, hq: false, interpolation: false,
             maxClones: 300, fencing: true, miscLimits: true,
-            width: 480, height: 360
+            listLimit: false, width: 480, height: 360
         }, info.config || {});
         if (this.config.framerate > 250) this.config.framerate = 250;
         if (this.config.framerate < 0) this.config.framerate = 1;
@@ -37,6 +37,7 @@ export class HostRuntime {
         this.turboMode = !!this.config.turbo;
         this.fencing = this.config.fencing !== false;
         this.miscLimits = this.config.miscLimits !== false;
+        this.listLimit = this.config.listLimit === true;
         this.errors = [];
         this.pictureChanged = true;
 
@@ -44,6 +45,7 @@ export class HostRuntime {
         this.cmdPtr = rt.rt_cmd() >>> 0;
         this._ioFencing = this.fencing ? 1 : 0;
         this._ioMiscLimits = this.miscLimits ? 1 : 0;
+        this._ioListLimit = 0;
         this._ioTurbo = this.turboMode ? 1 : 0;
         this.initializeIO();
 
@@ -97,6 +99,8 @@ export class HostRuntime {
         this.values.writeF64(io + 40, this.stageHeight);
         this.values.writeI32(io + 48, this.fencing ? 1 : 0);
         this.values.writeI32(io + 52, this.miscLimits ? 1 : 0);
+        this._ioListLimit = this.miscLimits && this.listLimit ? 200000 : 0xffffffff;
+        this.values.writeI32(io + 104, this._ioListLimit);
         this.values.writeI32(io + 56, this.config.hq ? 1 : 0);
         this.values.writeI32(io + 60, this.turboMode ? 1 : 0);
         this.values.writeValueBits(io + 64, this.values.allocateString(this.env.username() || ''));
@@ -173,15 +177,18 @@ export class HostRuntime {
 
     updateFrameIO () {
         const fencing = this.fencing ? 1 : 0, miscLimits = this.miscLimits ? 1 : 0, turbo = this.turboMode ? 1 : 0;
-        if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo) return;
+        const listLimit = this.miscLimits && this.listLimit ? 200000 : 0xffffffff;
+        if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && listLimit === this._ioListLimit) return;
         this._ioFencing = fencing;
         this._ioMiscLimits = miscLimits;
         this._ioTurbo = turbo;
+        this._ioListLimit = listLimit;
         this.values.refresh();
         const i32 = this.values.i32, io = this.ioPtr >> 2;
         i32[io + 12] = fencing;
         i32[io + 13] = miscLimits;
         i32[io + 15] = turbo;
+        i32[io + 26] = listLimit;
     }
 
     resetProjectTimer () {

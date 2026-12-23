@@ -4,10 +4,11 @@
 import { serve } from '../ref/server.mjs';
 import { launch, openProject, parseArgs } from './common.mjs';
 const { opt, pos } = parseArgs(), LIMIT_MS = +(opt.limit ?? 300) * 1000;
+const config = opt['list-limit'] ? {listLimit: true} : null;
 async function run(engine) {
   const s = await serve(), br = await launch();
   try {
-    const { page, errors } = await openProject(br, s, engine, 'parity');
+    const { page, errors } = await openProject(br, s, engine, 'parity', {config});
     const out = await page.evaluate(async limit => {
       const done = () => (ref.list('output') ?? []).some(x => /^\[(PASSED|FAILED)\] .*Tests? Were|All Tests/.test(String(x)));
       ref.flag();
