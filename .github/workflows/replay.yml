@@ -1,0 +1,100 @@
+# Replays scratch-bench recordings in TurboWarp and FastWarp's engine (projects/REPLAY.md): virtual
+# clock, seeded random numbers, recorded passes and inputs per frame, checkpoint state hashes, and
+# script time kept apart from draw time. The projects and recordings are fetched in the job at
+# pinned versions and never committed, cached or uploaded; only the result JSON is uploaded.
+name: Replay
+on:
+  workflow_dispatch:
+    inputs:
+      ids: { description: "Scratch project IDs to replay (empty: all 12)", default: "" }
+      reps: { description: "Replays of each project per engine", default: "3" }
+permissions: { contents: read, actions: read }
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { ids: "${{ steps.ids.outputs.ids }}" }
+    steps:
+      - id: ids
+        env: { IDS: "${{ inputs.ids }}" }
+        run: |
+          node -e '
+            const all = ["1274137785","650322979","531881458","475073453","1059423894","1143869507","621621130","1137819146","425324462","1146991627","318213127","324569477"];
+            const ids = process.env.IDS.split(/[\s,]+/).filter(Boolean);
+            if (ids.some(id => !/^\d+$/.test(id))) throw new Error("bad project id");
+            console.log("ids=" + JSON.stringify(ids.length ? ids : all));' >> "$GITHUB_OUTPUT"
+
+  replay:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: { id: "${{ fromJSON(needs.plan.outputs.ids) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - name: Build TurboWarp reference and install Chromium
+        working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the pinned scratch-bench recordings
+        run: |
+          git init -q "$RUNNER_TEMP/bench"
+          git -C "$RUNNER_TEMP/bench" fetch -q --depth 1 https://github.com/Mistium/scratch-bench 2e07c81779cbc4d4af0880df99f39cae0358e2cb
+          git -C "$RUNNER_TEMP/bench" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/bench" log -1 --oneline
+          ls "$RUNNER_TEMP/bench/projects/recordings" | wc -l
+      - name: Fetch this project at its pinned SHA-256 into corpus/ (not kept)
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus corpus --root replay --ids "$ID"
+      - name: Replay in both engines, alternating
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps }}" }
+        run: node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --reps "$REPS" --engine both --corpus-root replay --out "out/replay-$ID.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "replay-${{ matrix.id }}", path: "engine/out/replay-${{ matrix.id }}.json", if-no-files-found: error }
+
+  # scratch-bench's pinned branch has only projects/state-check/recording.json, not the project it
+  # describes; the stand-in generated here covers the same edge cases. See tools/conform/statecheck.mjs.
+  statecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - name: State hash unit check against the pinned snapshot
+        working-directory: engine
+        run: node tests/host/replay-state.mjs
+      - name: Generate the state-check stand-in
+        working-directory: engine
+        run: node tools/conform/statecheck.mjs --dir corpus/replay/state-check
+      - name: Replay the state-check stand-in in both engines
+        working-directory: engine
+        run: node tools/conform/replay.mjs --id state-check --recording corpus/replay/state-check/recording.json --reps 1 --engine both --corpus-root replay --out out/replay-statecheck.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: replay-statecheck, path: engine/out/replay-statecheck.json, if-no-files-found: error }
+
+  summary:
+    needs: [replay, statecheck]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "replay-*", path: engine/out, merge-multiple: true }
+      - working-directory: engine
+        run: |
+          files=$(ls out/replay-*.json 2>/dev/null | grep -v 'replay-summary' || true)
+          [ -n "$files" ] || { echo "no replay results"; exit 1; }
+          node tools/conform/replay-summary.mjs $files --out out/replay-summary.json --md out/replay-summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: replay-summary, path: "engine/out/replay-summary.*" }
