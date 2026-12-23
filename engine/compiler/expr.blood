@@ -1029,8 +1029,11 @@ fn name_at(mut c: C) {
 
 /// 中断しない手続きを呼ぶ
 pub fn call_plain(mut c: C, k: u64) {
-    let p = c.ps[c.args[k]]
-    c.get_(0)
+    let q = c.args[k]
+    let p = c.ps[q]
+    let extra = c.carried[q].len()
+    let tail = extra != 0 && q == c.p && c.again != NONE
+    if !tail { c.get_(0) }
     for i in 0..p.an {
         let a = c.args[k + 1 + i]
         if plain_number(c, a) { numn(mut c, a) } else {
@@ -1038,9 +1041,31 @@ pub fn call_plain(mut c: C, k: u64) {
             c.b(0xBF)
         }
     }
-    before_call(mut c, c.args[k])
+    if tail {
+        // 全引数を先に評価してから同時に入れ替える。変更した変数は既に引数ローカルにある。
+        for i in 0..p.an { c.set_(p.an - i) }
+        c.b(0x0C)
+        c.u(c.nest - 1)
+        return
+    }
+    for i in 0..extra { read(mut c, c.carried[q][i]) }
+    if extra == 0 || q != c.p { before_call(mut c, q) }
     c.call_(p.fidx)
-    after_call(mut c, c.args[k])
+    if extra == 0 || q != c.p { after_call(mut c, q) }
+    for i in 0..extra {
+        let v = c.carried[q][extra - 1 - i]
+        if c.sm {
+            let t = local(mut c, TD)
+            c.set_(t)
+            let off = vaddr(mut c, v)
+            c.get_(t)
+            c.mem(F64ST, off)
+            free(mut c, TD, t)
+        } else {
+            keep_var(mut c, v)
+            remember_bounds(mut c, v, unknown_bounds())
+        }
+    }
 }
 
 /// いつ評価しても害のない軽い数値計算・比較の手間。そうでなければ大きな値

@@ -353,7 +353,10 @@ fn see_call(c: C, k: u64, mut m: Vec<u64>) {
     for i in 0..c.ps[p].an { see(c, c.args[k + 1 + i], mut m) }
     let n = c.vs.len() + 1
     for i in 0..n {
-        if c.mods[p * n + i] { m[i] |= 4 }
+        if c.mods[p * n + i] {
+            // 自己再帰の戻り値はローカルを直接更新する。
+            if p == c.p && p < c.carried.len() && c.carried[p].len() != 0 { m[i] |= 2 } else { m[i] |= 4 }
+        }
         if c.pokes[p * n + i] { m[i] |= 32 }
         if c.acc[p * n + i] { m[i] |= 16 }
     }

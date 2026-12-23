@@ -1,6 +1,5 @@
-// Independent warp workloads. Run with --time for a local comparison of two compiler builds.
+// Independent warp workloads. Run with --time for a comparison of two compiler builds.
 import assert from 'node:assert/strict';
-
 
 function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) {
   const blocks = {};
@@ -24,7 +23,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const table = { LIST: ['samples', 'samples'] };
   const item = index => [3, block('data_itemoflist', { INDEX: index }, table), [10, '']];
   const residue = expr('mod', variable('phase'), value(divisor));
-  const body = kind === 'table'
+  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : chain(add('total', residue), add('phase', value(stride)));
   const repeat = (times, substack) => block('control_repeat', { TIMES: value(times), SUBSTACK: [2, substack] });
@@ -40,7 +39,29 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
     mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
   const definition = block('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true });
   blocks[proto].parent = definition;
-  chain(definition, set('phase', value(start)), set('total', value(0)), loop);
+  let work = loop;
+  if (kind === 'tree' || kind === 'helper') {
+    const m = { ...mutation, proccode: 'take %s', argumentids: '["x"]' };
+    const head = block('procedures_prototype', {}, {}, { shadow: true,
+      mutation: { ...m, argumentnames: '["x"]', argumentdefaults: '[""]' } });
+    const def = block('procedures_definition', { custom_block: [1, head] }, {}, { topLevel: true });
+    blocks[head].parent = def;
+    const arg = () => [3, block('argument_reporter_string_number', {}, { VALUE: ['x', null] }), [10, '']];
+    const call = x => block('procedures_call', { x }, {}, { mutation: m });
+    if (kind === 'tree') {
+      const down = () => call(expr('subtract', arg(), value(1)));
+      chain(def, add('phase', value(1)), block('control_if_else', {
+        CONDITION: [2, block('operator_gt', { OPERAND1: arg(), OPERAND2: value(0) })],
+        SUBSTACK: [2, chain(down(), add('total', arg()), down())],
+        SUBSTACK2: [2, add('total', value(2))],
+      }));
+      work = call(value(count));
+    } else {
+      chain(def, add('total', arg()));
+      work = repeat(count, chain(add('phase', value(1)), call(variable('phase'))));
+    }
+  }
+  chain(definition, set('phase', value(start)), set('total', value(0)), work);
   chain(block('event_whenflagclicked', {}, {}, { topLevel: true }), block('procedures_call', {}, {}, { mutation }));
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
   const samples = Array.from({ length: 41 }, (_, i) => (i * i - 11) / 8);
@@ -53,6 +74,7 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
 
 export async function checkRanges(bw, tw) {
   for (const args of [
+    ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
     ['square', 103], ['square', 0, 7], ['square', 416, 2, 2], ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
     ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
@@ -66,7 +88,7 @@ export async function checkRanges(bw, tw) {
 
 if (process.argv.includes('--time')) {
   const { bw } = await import('./fuzz.mjs');
-  for (const [kind, count] of [['phase', 5000000], ['table', 120000]]) {
+  for (const [kind, count] of [['phase', 5000000], ['table', 120000], ['tree', 20], ['helper', 2000000]]) {
     const p = project(kind, count);
     const expected = bw(p).total;
     const times = [];
