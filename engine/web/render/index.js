@@ -1492,7 +1492,6 @@ class Renderer {
     // Asks for the color in the rt_look block; rt_saw answers when nothing has changed since.
     touchingColor (memory, cmdPtr, targetPtr, targetPtrs) {
         if (cmdPtr) this._consumePen(this._memoryViews(memory), cmdPtr);
-        this._updatePenSilhouette();
         const scene = this._sceneFor(targetPtr, targetPtrs), v = this._memoryViews(memory), {u32} = v, look = this._look.at >> 2;
         const wanted = u32[look + 7], maskKey = u32[look + 8];
         const rgb = unpackColor(wanted), maskRgb = maskKey === 0xffffffff ? null : unpackColor(maskKey);
@@ -1518,7 +1517,7 @@ class Renderer {
         const {layers} = scene;
         if (!layers.length) {
             for (let i = targetPtrs.length - 1; i >= 0; i--) {
-                if (i === 0) layers.push(null);
+                if (i === 0 && !this.penEmpty) layers.push(null);
                 const ptr = targetPtrs[i];
                 if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
                 const s = this._prepareQueryTarget(v, ptr);
@@ -1635,6 +1634,7 @@ class Renderer {
     }
 
     _penScratchColor (x, y, dst) {
+        this._updatePenSilhouette();
         // Pen skin occupies the full stage. Its texture coordinate orientation follows the same
         // drawable transform as every other skin; high-quality pen only increases texel density.
         const lx = x / (this.stageWidth / 2);
