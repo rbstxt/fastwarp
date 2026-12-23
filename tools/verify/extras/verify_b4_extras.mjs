@@ -1875,6 +1875,9 @@ async function runCheck5(browser, rwUrl, shot) {
         let hasMoveToTopMenu = false;
         let costumesAfterTop = [];
         let costumesAfterBottom = [];
+        let runMenuTexts = [];
+        let runMenuBbox = null;
+        let topClick = null;
         {
             // Select Solo (which has costumes: [Pack//Walk, Pack//Jump, Idle, Run], current=2 Idle so Pack is collapsed)
             await page.evaluate(() => {
@@ -1918,9 +1921,6 @@ async function runCheck5(browser, rwUrl, shot) {
             await captureCssPng(page, shot('c5_costume_run_menu'));
             hasMoveToTopMenu = runMenu.texts.some(t => moveTopRe.test(t));
 
-            let runMenuTexts = [];
-            let runMenuBbox = null;
-            let topClick = null;
             if (hasMoveToTopMenu && runMenu.bbox) {
                 runMenuTexts = runMenu.texts;
                 runMenuBbox = runMenu.bbox;

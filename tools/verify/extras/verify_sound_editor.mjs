@@ -875,7 +875,23 @@ async function runSuite(page, wave, canonical, tag, shots) {
         if (msg.type() === 'error') copyToNewConsole.push(msg.text());
     };
     page.on('console', copyToNewListener);
-    await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
+    let copyToNewPoint = uiPoint(wave, TOOL.copyToNew + toolbarShift, TOOLBAR_DY);
+    const toolCursorXs = [];
+    for (let dx = -40; dx <= 40; dx += 2) {
+        await page.mouse.move(copyToNewPoint.x + dx, copyToNewPoint.y);
+        await waitForFrames(page, 2);
+        const cursor = await page.evaluate(() => document.getElementById('rustwarp-canvas')?.style.cursor ?? null);
+        if (cursor === 'pointer') toolCursorXs.push(copyToNewPoint.x + dx);
+    }
+    if (toolCursorXs.length > 0) {
+        copyToNewPoint = {
+            x: Math.round((toolCursorXs[0] + toolCursorXs[toolCursorXs.length - 1]) / 2),
+            y: copyToNewPoint.y,
+        };
+        await clickAt(page, copyToNewPoint, 400);
+    } else {
+        await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
+    }
     try {
         await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
     } catch (error) {
@@ -884,7 +900,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
             sounds: (window.vm?.editingTarget?.sprite?.sounds ?? []).map(s => ({name: s.name, id: s.assetId, count: s.sampleCount})),
             rawCalls: (window.__soundRawCalls ?? []).slice(-30),
         })).catch(() => null);
-        throw new Error(`${error.message}; shift=${toolbarShift} inputWidth=${nameInputWidth} state=${JSON.stringify(state)} console=${JSON.stringify(copyToNewConsole)}`);
+        throw new Error(`${error.message}; shift=${toolbarShift} inputWidth=${nameInputWidth} point=${JSON.stringify(copyToNewPoint)} cursorXs=${JSON.stringify(toolCursorXs)} state=${JSON.stringify(state)} console=${JSON.stringify(copyToNewConsole)}`);
     } finally {
         page.off('console', copyToNewListener);
     }

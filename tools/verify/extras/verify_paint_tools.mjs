@@ -861,8 +861,12 @@ const SCENARIOS = {
             // width == height == max(|dx|, |dy|) = 160.
             const squareBox = squared.bbox;
             const squareSize = boxSize(squareBox);
-            expect(squareSize && Math.abs(squareSize.w - squareSize.h) <= 3,
-                `Shift-drag did not produce a square (${JSON.stringify(squareSize)})`);
+            // squareBox is the union with the seed rectangle; the dragged shape spans from the
+            // drag origin (700,520) to the box's far corner, which must be equal in x and y.
+            const draggedW = squareBox ? squareBox.x1 - 700 : null;
+            const draggedH = squareBox ? squareBox.y1 - 520 : null;
+            expect(draggedW !== null && Math.abs(draggedW - draggedH) <= 4,
+                `Shift-drag did not produce a square (drag ${draggedW}x${draggedH}, union ${JSON.stringify(squareSize)})`);
             expect(squareBox && Math.abs(squareBox.x1 - 860) <= 10 && Math.abs(squareBox.y1 - 680) <= 10,
                 `Shift-drag square is misplaced (${JSON.stringify(squareBox)})`);
 

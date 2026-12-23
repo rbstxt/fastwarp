@@ -2170,7 +2170,11 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
             // Wait for each card to become interactive and for the new field to appear and
             // receive focus before typing. The header can paint a frame ahead of card hit testing.
             const addInput = async (cardX, label) => {
-                const before = readPreview(await capturePng(page)).bbox;
+                let before = null;
+                for (let attempt = 0; attempt < 10 && !before; attempt++) {
+                    before = readPreview(await capturePng(page)).bbox;
+                    if (!before) await page.waitForTimeout(200);
+                }
                 if (!before) throw new Error(`Make a Block preview missing before adding ${label}`);
                 await page.mouse.move(cardX, 390);
                 await page.waitForFunction(() =>
