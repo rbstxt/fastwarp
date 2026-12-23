@@ -17,7 +17,8 @@ function project() {
     const blocks = {
         flag: block('event_whenflagclicked', {next: 'loop', topLevel: true, x: 0, y: 0}),
         loop: block('control_forever', {parent: 'flag', inputs: {SUBSTACK: [2, 'up']}}),
-        up: block('data_changevariableby', {parent: 'loop', inputs: {VALUE: number(1)}, fields: {VARIABLE: ['count', 'count']}}),
+        up: block('data_changevariableby', {parent: 'loop', next: 'move', inputs: {VALUE: number(1)}, fields: {VARIABLE: ['count', 'count']}}),
+        move: block('motion_movesteps', {parent: 'up', inputs: {STEPS: number(10)}}),
     };
     return {
         targets: [
@@ -28,6 +29,20 @@ function project() {
         extensions: [],
         meta: {semver: '3.0.0', vm: '0.2.0', agent: ''},
     };
+}
+
+function tallProject(count) {
+    const blocks = {hat: block('event_whenflagclicked', {next: 's0', topLevel: true, x: 10, y: 10})};
+    for (let i = 0; i < count; i++) {
+        blocks[`s${i}`] = block('motion_movesteps', {
+            parent: i === 0 ? 'hat' : `s${i - 1}`,
+            next: i + 1 < count ? `s${i + 1}` : null,
+            inputs: {STEPS: number(i + 1)},
+        });
+    }
+    const json = project();
+    json.targets[1].blocks = blocks;
+    return json;
 }
 
 const browser = await chromium.launch({
@@ -48,13 +63,13 @@ try {
     await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 1 && window.rustwarpHost && !document.getElementById('stage').hidden);
     await page.waitForFunction(() => window.__rustwarpA11yDebug && document.querySelectorAll('#rustwarp-a11y-mirror > *').length > 8);
 
-    const open = () => page.evaluate(async json => {
+    const open = (json = project()) => page.evaluate(async json => {
         const {vm} = window;
         vm.quit();
         await vm.loadProject(JSON.stringify(json).replaceAll('ID', '0123456789abcdef0123456789abcdef'));
         vm.setEditingTarget(vm.runtime.targets[1].id);
         vm.start();
-    }, project());
+    }, json);
     const state = () => page.evaluate(() => {
         window.vm.blood.pull(true);
         return {count: Number(window.vm.runtime.targets[0].variables.count.value), running: window.vm.runtime._nonMonitorThreadCount};
@@ -65,6 +80,19 @@ try {
         applies: window.__rustwarpA11yDebug.applies,
         mutations: window.__rustwarpA11yDebug.mutations,
     }));
+    const treeitems = () => page.evaluate(() => Array.from(
+        document.querySelectorAll('#rustwarp-a11y-mirror > [data-a11y-role="treeitem"]'),
+        el => ({
+            id: el.dataset.a11yId,
+            name: (el.textContent || '').trim(),
+            level: el.getAttribute('aria-level'),
+            posinset: el.getAttribute('aria-posinset'),
+            setsize: el.getAttribute('aria-setsize'),
+            expanded: el.getAttribute('aria-expanded'),
+            selected: el.getAttribute('aria-selected'),
+            tabindex: el.tabIndex,
+        }),
+    ));
     const clickMirror = async id => {
         const box = await node(id).boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0, `mirror rect for ${id}`);
@@ -260,6 +288,167 @@ try {
         assert.notEqual(outline.style, 'none');
         assert.notEqual(outline.width, '0px');
         assert.equal(outline.tabIndex, 0);
+    });
+
+    const activeBlock = () => page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = getComputedStyle(el);
+        const box = el.getBoundingClientRect();
+        return {
+            id: el.dataset.a11yId || null,
+            role: el.dataset.a11yRole || null,
+            name: (el.textContent || '').trim(),
+            outlineStyle: style.outlineStyle,
+            outlineWidth: style.outlineWidth,
+            tabindex: el.tabIndex,
+            rect: {left: box.left, top: box.top, right: box.right, bottom: box.bottom},
+        };
+    });
+    const enterTreeFromKeyboard = async () => {
+        await node('toolbox.zoomReset').focus();
+        for (let i = 0; i < 8; i++) {
+            await page.keyboard.press('Tab');
+            if (await page.evaluate(() => document.activeElement?.dataset?.a11yRole === 'treeitem')) return true;
+        }
+        return false;
+    };
+
+    await section('workspace blocks are exposed as a script-then-block tree with reading text', async () => {
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
+        const tree = await treeitems();
+        assert.deepEqual(tree.map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);
+        assert.deepEqual(tree.map(item => item.name), ['when flag clicked', 'forever', 'change count by 1', 'move 10 steps']);
+        assert.deepEqual(tree.map(item => item.level), ['1', '2', '2', '2']);
+        assert.equal(tree[0].expanded, 'true');
+        assert.equal(tree[0].posinset, '1');
+        assert.equal(tree[0].setsize, '1');
+        assert.equal(tree[1].posinset, '1');
+        assert.equal(tree[1].setsize, '3');
+        assert.equal(tree[3].posinset, '3');
+        assert.equal(tree[3].setsize, '3');
+        assert.equal(tree.filter(item => item.tabindex === 0).length, 1, 'one roving tab stop in the tree');
+        assert.equal(tree[0].tabindex, 0);
+        assert.ok(!tree.some(item => /^block\.\d+$/.test(item.id)), 'shadow number inputs are not separate tree items');
+    });
+
+    await section('keyboard-only block navigation, input editing, delete, run and Tab out', async () => {
+        assert.ok(await enterTreeFromKeyboard(), 'Tab enters the block tree');
+        let current = await activeBlock();
+        assert.equal(current.id, 'script.flag');
+        assert.equal(current.role, 'treeitem');
+        assert.equal(current.name, 'when flag clicked');
+        assert.equal(current.tabindex, 0);
+        assert.notEqual(current.outlineStyle, 'none', 'focused block tree item shows a visible frame');
+        assert.notEqual(current.outlineWidth, '0px');
+
+        await page.keyboard.press('ArrowDown');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.loop');
+        const loop = await activeBlock();
+        assert.equal(loop.name, 'forever');
+        assert.notEqual(loop.outlineStyle, 'none');
+        assert.ok(loop.rect.top > current.rect.top, 'the visible frame follows the selected block');
+        assert.equal(await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.loop"]').getAttribute('aria-selected')), 'true');
+
+        await page.keyboard.press('ArrowDown');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.up');
+        assert.equal((await activeBlock()).name, 'change count by 1');
+        await page.keyboard.press('ArrowDown');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        assert.equal((await activeBlock()).name, 'move 10 steps');
+
+        // Left goes to the script item, Right enters its first block, End/Home jump to the ends.
+        await page.keyboard.press('ArrowLeft');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.loop');
+        await page.keyboard.press('End');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        await page.keyboard.press('Home');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
+
+        // Enter edits the first input field in screen order: the number pill of `move (10) steps`.
+        await page.keyboard.press('End');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.activeElement?.tagName === 'INPUT' && !document.activeElement.closest('#rustwarp-a11y-mirror'));
+        await page.keyboard.type('42');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]')?.textContent.trim() === 'move 42 steps');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
+        assert.notEqual((await activeBlock()).outlineStyle, 'none');
+
+        // Delete removes the focused block and moves focus to the healed neighbour.
+        await page.keyboard.press('Delete');
+        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.up');
+        assert.equal((await activeBlock()).name, 'change count by 1');
+        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up']);
+
+        // Space runs the script like clicking it.
+        await page.keyboard.press('Home');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
+        await resetCount();
+        await page.keyboard.press('Space');
+        await page.waitForFunction(() => {
+            window.vm.blood.pull(true);
+            return Number(window.vm.runtime.targets[0].variables.count.value) > 0;
+        });
+        await page.evaluate(() => window.vm.stopAll());
+
+        // Tab leaves the tree instead of trapping focus in the canvas.
+        await page.keyboard.press('Tab');
+        const afterTab = await page.evaluate(() => ({
+            role: document.activeElement?.dataset?.a11yRole ?? null,
+            inMirror: Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')),
+        }));
+        assert.notEqual(afterTab.role, 'treeitem');
+        assert.equal(afterTab.inMirror, false);
+    });
+
+    await section('a tall project mirrors only a window and End scrolls the last block into view', async () => {
+        await open(tallProject(80));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.hat"]'));
+        const initial = await treeitems();
+        assert.ok(initial.length > 0 && initial.length < 60, `windowed mirror has ${initial.length} tree items`);
+        assert.ok(!initial.some(item => item.name === 'move 80 steps'), 'far blocks are not mirrored before scrolling');
+        assert.equal(initial.filter(item => item.tabindex === 0).length, 1);
+        assert.ok(await enterTreeFromKeyboard(), 'Tab enters the tall tree');
+        assert.equal((await activeBlock()).id, 'script.hat');
+
+        await page.keyboard.press('End');
+        await page.waitForFunction(() => {
+            const el = document.activeElement;
+            return el?.dataset?.a11yRole === 'treeitem' &&
+                el.getAttribute('aria-posinset') === '80' &&
+                el.getAttribute('aria-setsize') === '80';
+        });
+        const last = await activeBlock();
+        assert.equal(last.name, 'move 80 steps');
+        assert.ok(last.rect.top >= 0 && last.rect.bottom <= 720 && last.rect.left >= 0 && last.rect.right <= 1280,
+            `revealed block is on screen: ${JSON.stringify(last.rect)}`);
+        const afterScroll = await treeitems();
+        assert.ok(afterScroll.length > 0 && afterScroll.length < 70, `scrolled mirror has ${afterScroll.length} tree items`);
+        assert.ok(afterScroll.some(item => item.name === 'move 80 steps'));
+
+        await page.keyboard.press('Home');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.hat');
+        const first = await activeBlock();
+        assert.ok(first.rect.top >= 0 && first.rect.left >= 0 && first.rect.top < 720 && first.rect.left < 1280,
+            `Home brought the first script back: ${JSON.stringify(first.rect)}`);
+    });
+
+    await section('a project without blocks removes the tree without errors', async () => {
+        const empty = project();
+        empty.targets[1].blocks = {};
+        await open(empty);
+        await page.waitForFunction(() => document.querySelectorAll('#rustwarp-a11y-mirror > [data-a11y-role="treeitem"]').length === 0);
+        await page.waitForTimeout(300);
+        assert.equal((await treeitems()).length, 0);
+        assert.ok(await page.evaluate(() => document.querySelectorAll('#rustwarp-a11y-mirror > *').length > 8), 'other controls remain mirrored');
+        await open();
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
+        assert.deepEqual((await treeitems()).map(item => item.id), ['script.flag', 'block.loop', 'block.up', 'block.move']);
     });
 
     assert.deepEqual(errors, []);

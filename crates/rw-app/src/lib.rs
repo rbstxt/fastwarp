@@ -1298,8 +1298,22 @@ impl eframe::App for RustWarpApp {
                         self.addons.show_backpack(),
                     );
                     let tab_panel = tab_panel_above_backpack(layout.tab_panel, strip);
+                    let tree_events = a11y_host::take_tree_events();
                     component_ui(ui, tab_panel, |ui| match state.tab {
                         EditorTab::Code => {
+                            for event in tree_events {
+                                match event {
+                                    a11y_host::TreeEvent::Key { id, key } => {
+                                        self.blocks.a11y_tree_key(&id, &key)
+                                    }
+                                    a11y_host::TreeEvent::Focus(id) => {
+                                        self.blocks.a11y_tree_focus(&id)
+                                    }
+                                    a11y_host::TreeEvent::Activate(id) => {
+                                        self.blocks.a11y_tree_activate(&id)
+                                    }
+                                }
+                            }
                             let blocks_start = perf_start.map(|_| perf_now());
                             self.blocks
                                 .set_script_drop_zone(self.backpack.script_drop_zone(&ctx));

@@ -7,8 +7,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use rw_theme::a11y::{Frame, Item};
+use rw_theme::a11y::{Frame, Item, Role};
 use serde_json::{Value, json};
+
+/// Keyboard / focus messages sent by the block tree items in the DOM mirror.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeEvent {
+    Key { id: String, key: String },
+    Focus(String),
+    Activate(String),
+}
 
 struct HostState {
     sent: HashMap<String, Item>,
@@ -31,12 +39,29 @@ impl HostState {
 thread_local! {
     static HOST: RefCell<HostState> = RefCell::new(HostState::new());
     static PENDING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static TREE_PENDING: RefCell<Vec<TreeEvent>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Drop all diff state (a fresh `RustWarpApp` after a UI restart resends everything).
 pub fn reset() {
     HOST.with(|host| *host.borrow_mut() = HostState::new());
     PENDING.with(|pending| pending.borrow_mut().clear());
+    TREE_PENDING.with(|pending| pending.borrow_mut().clear());
+}
+
+fn queue_tree_event(event: TreeEvent) {
+    if !rw_theme::a11y::enabled() {
+        return;
+    }
+    TREE_PENDING.with(|pending| pending.borrow_mut().push(event));
+}
+
+/// Take the block tree events queued since the last frame, in arrival order.
+pub fn take_tree_events() -> Vec<TreeEvent> {
+    if !rw_theme::a11y::enabled() {
+        return Vec::new();
+    }
+    TREE_PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()))
 }
 
 /// Whether the page installed the DOM mirror.
@@ -80,16 +105,22 @@ pub fn inject_pending(input: &mut egui::RawInput) {
         return;
     }
     for id in ids {
-        let rect = HOST.with(|host| {
+        let found = HOST.with(|host| {
             host.borrow()
                 .sent
                 .get(&id)
                 .filter(|item| !item.disabled && !item.inert && item.role.is_interactive())
-                .map(|item| item.rect)
+                .map(|item| (item.rect, item.role))
         });
-        let Some(rect) = rect else {
+        let Some((rect, role)) = found else {
             continue;
         };
+        if role == Role::TreeItem {
+            // Blocks activate through the editor's own click handler, not by clicking the middle
+            // of the block (which may be an input field).
+            queue_tree_event(TreeEvent::Activate(id));
+            continue;
+        }
         let pos = rect.center();
         if !pos.x.is_finite() || !pos.y.is_finite() {
             continue;
@@ -206,6 +237,12 @@ fn wire_item(item: &Item) -> Value {
     if let Some(level) = item.level {
         map.insert("level".to_owned(), Value::from(level));
     }
+    if let Some(posinset) = item.posinset {
+        map.insert("posinset".to_owned(), Value::from(posinset));
+    }
+    if let Some(setsize) = item.setsize {
+        map.insert("setsize".to_owned(), Value::from(setsize));
+    }
     if item.focused {
         map.insert("focused".to_owned(), Value::Bool(true));
     }
@@ -235,7 +272,8 @@ fn js_sync(_json: &str) {}
 
 impl HostState {
     fn has_changes(&self, frame: &Frame) -> bool {
-        if self.modal != frame.modal_title
+        if frame.focus.is_some()
+            || self.modal != frame.modal_title
             || self.order.len() != frame.items.len()
             || self.sent.len() != frame.items.len()
         {
@@ -254,7 +292,11 @@ impl HostState {
     }
 
     fn apply(&mut self, frame: Frame) {
-        let items = frame.items;
+        let Frame {
+            items,
+            modal_title,
+            focus,
+        } = frame;
         let mut upsert: Vec<Item> = Vec::new();
         let mut missing = false;
         for item in &items {
@@ -282,8 +324,13 @@ impl HostState {
                 .iter()
                 .zip(items.iter())
                 .any(|(id, item)| id != &item.id);
-        let modal_changed = self.modal != frame.modal_title;
-        if upsert.is_empty() && remove.is_empty() && !order_changed && !modal_changed {
+        let modal_changed = self.modal != modal_title;
+        if upsert.is_empty()
+            && remove.is_empty()
+            && !order_changed
+            && !modal_changed
+            && focus.is_none()
+        {
             return;
         }
 
@@ -309,11 +356,14 @@ impl HostState {
         }
         patch.insert(
             "modal".to_owned(),
-            match &frame.modal_title {
+            match &modal_title {
                 Some(title) => Value::String(title.clone()),
                 None => Value::Null,
             },
         );
+        if let Some(id) = &focus {
+            patch.insert("focus".to_owned(), Value::String(id.clone()));
+        }
         let json = Value::Object(patch).to_string();
         js_sync(&json);
 
@@ -326,7 +376,7 @@ impl HostState {
         if order_changed {
             self.order = items.iter().map(|item| item.id.clone()).collect();
         }
-        self.modal = frame.modal_title;
+        self.modal = modal_title;
     }
 }
 
@@ -335,5 +385,21 @@ impl HostState {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn a11y_activate(id: String) {
     queue_activation(id);
+    crate::web_assets::request_repaint();
+}
+
+/// Navigation, edit, and delete keys pressed on a block tree item.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_tree_key(id: String, key: String) {
+    queue_tree_event(TreeEvent::Key { id, key });
+    crate::web_assets::request_repaint();
+}
+
+/// The DOM mirror moved keyboard focus onto a block tree item.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_tree_focus(id: String) {
+    queue_tree_event(TreeEvent::Focus(id));
     crate::web_assets::request_repaint();
 }

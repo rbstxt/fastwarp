@@ -1436,6 +1436,46 @@ impl Editor {
         });
     }
 
+    /// Pan just enough to bring `bounds` (world units) inside the visible workspace, keeping the
+    /// Find Bar reveal's 32 CSS px margin (`find-bar/blockly/Utils.js:19-20,95-109`) from the
+    /// edges. Returns whether the pan changed.
+    pub(crate) fn reveal_block_rect(&mut self, workspace: Rect, bounds: Rect) -> bool {
+        let view = self.view(workspace);
+        let screen = view.rect(bounds);
+        let area = if self.scroll_view_rect.is_positive() {
+            self.scroll_view_rect
+        } else {
+            workspace
+        };
+        let margin = vec2(
+            32.0_f32.min(area.width() * 0.25),
+            32.0_f32.min(area.height() * 0.25),
+        );
+        let safe = Rect::from_min_max(area.min + margin, area.max - margin);
+        if !safe.is_positive() {
+            return false;
+        }
+        let mut delta = Vec2::ZERO;
+        if screen.left() < safe.left() {
+            delta.x = safe.left() - screen.left();
+        } else if screen.right() > safe.right() {
+            delta.x = safe.right() - screen.right();
+        }
+        if screen.top() < safe.top() {
+            delta.y = safe.top() - screen.top();
+        } else if screen.bottom() > safe.bottom() {
+            delta.y = safe.bottom() - screen.bottom();
+        }
+        if delta == Vec2::ZERO {
+            return false;
+        }
+        let before = self.pan;
+        self.pan += delta;
+        let (min, max) = self.pan_limits(workspace);
+        self.pan = self.pan.clamp(min, max);
+        self.pan != before
+    }
+
     pub(super) fn flyout_limit(&self, rect: Rect) -> f32 {
         if !rect.is_positive() {
             return 0.0;

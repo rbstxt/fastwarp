@@ -37,12 +37,16 @@ function ensureStyle() {
 #${ROOT_ID} > :focus-visible {
     outline: 2px solid var(--rustwarp-a11y-focus, #005fcc); outline-offset: 2px; border-radius: 2px;
 }
+#${ROOT_ID} > [data-a11y-role="treeitem"]:focus {
+    outline: 2px solid var(--rustwarp-a11y-focus, #005fcc); outline-offset: 2px; border-radius: 4px;
+}
 #${ROOT_ID} > input:focus-visible,
 #${ROOT_ID} > input[data-a11y-focused="true"]:not([aria-hidden="true"]) {
     outline: auto; outline: auto 1px -webkit-focus-ring-color; outline-offset: 0; border-radius: 0;
 }
 @media (forced-colors: active) {
     #${ROOT_ID} > :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+    #${ROOT_ID} > [data-a11y-role="treeitem"]:focus { outline: 3px solid Highlight; outline-offset: 2px; }
     #${ROOT_ID} > input:focus-visible,
     #${ROOT_ID} > input[data-a11y-focused="true"]:not([aria-hidden="true"]) {
         outline: 2px solid Highlight; outline-offset: 1px;
@@ -88,6 +92,7 @@ function tagKey(item) {
     if (role === 'heading') return `heading${Math.min(6, Math.max(1, item.level || 2))}`;
     if (role === 'link') return 'link';
     if (role === 'textbox') return 'textbox';
+    if (role === 'treeitem') return 'treeitem';
     return 'button';
 }
 
@@ -106,6 +111,8 @@ function createNode(item) {
         el.addEventListener('beforeinput', event => event.preventDefault());
     } else if (key.startsWith('heading')) {
         el = document.createElement(`h${key.slice('heading'.length)}`);
+    } else if (key === 'treeitem') {
+        el = document.createElement('div');
     } else {
         el = document.createElement('button');
         el.type = 'button';
@@ -176,11 +183,19 @@ function applyItem(entry, item) {
     setBoolAttr(el, 'aria-checked', item.checked);
     setBoolAttr(el, 'aria-pressed', item.pressed);
     setBoolAttr(el, 'aria-expanded', item.expanded);
-    if (role === 'heading') {
+    if (role === 'heading' || role === 'treeitem') {
         const level = String(Math.min(6, Math.max(1, item.level || 2)));
         if (el.getAttribute('aria-level') !== level) el.setAttribute('aria-level', level);
     } else if (el.hasAttribute('aria-level')) {
         el.removeAttribute('aria-level');
+    }
+    for (const [attr, value] of [['aria-posinset', item.posinset], ['aria-setsize', item.setsize]]) {
+        if (value === undefined || value === null) {
+            if (el.hasAttribute(attr)) el.removeAttribute(attr);
+        } else {
+            const text = String(value);
+            if (el.getAttribute(attr) !== text) el.setAttribute(attr, text);
+        }
     }
 
     const focused = Boolean(item.focused);
@@ -199,6 +214,8 @@ function applyItem(entry, item) {
 export function installA11yMirror(options = {}) {
     if (installed) {
         if (typeof options.activate === 'function') installed.activate = options.activate;
+        if (typeof options.treeKey === 'function') installed.treeKey = options.treeKey;
+        if (typeof options.treeFocus === 'function') installed.treeFocus = options.treeFocus;
         return installed.api;
     }
     const params = new URLSearchParams(location.search);
@@ -255,6 +272,8 @@ export function installA11yMirror(options = {}) {
     let scheduled = false;
     let lastModal = null;
     let activateFn = typeof options.activate === 'function' ? options.activate : null;
+    let treeKeyFn = typeof options.treeKey === 'function' ? options.treeKey : null;
+    let treeFocusFn = typeof options.treeFocus === 'function' ? options.treeFocus : null;
 
     const debug = {
         syncs: 0,
@@ -318,6 +337,26 @@ export function installA11yMirror(options = {}) {
         }
     }
 
+    function sendTreeKey(id, key) {
+        const fn = typeof treeKeyFn === 'function' ? treeKeyFn : installed?.treeKey;
+        if (typeof fn !== 'function') return;
+        try {
+            fn(id, key);
+        } catch (error) {
+            console.error('[FastWarp] accessibility tree key failed', error);
+        }
+    }
+
+    function sendTreeFocus(id) {
+        const fn = typeof treeFocusFn === 'function' ? treeFocusFn : installed?.treeFocus;
+        if (typeof fn !== 'function') return;
+        try {
+            fn(id);
+        } catch (error) {
+            console.error('[FastWarp] accessibility tree focus failed', error);
+        }
+    }
+
     function bindActivation(entry) {
         const el = entry.el;
         const id = entry.item.id;
@@ -327,6 +366,33 @@ export function installA11yMirror(options = {}) {
             activate(id);
         });
         el.addEventListener('keydown', event => {
+            if (entry.item?.role === 'treeitem') {
+                // Leave modifier shortcuts and Tab to the browser/canvas.
+                if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+                const key = event.key;
+                let action = null;
+                if (key === 'Enter') action = 'edit';
+                else if (key === 'ArrowDown') action = 'next';
+                else if (key === 'ArrowUp') action = 'prev';
+                else if (key === 'ArrowRight') action = 'child';
+                else if (key === 'ArrowLeft') action = 'parent';
+                else if (key === 'Home') action = 'first';
+                else if (key === 'End') action = 'last';
+                else if (key === 'Delete' || key === 'Backspace') action = 'delete';
+                if (action) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const repeatable = action !== 'edit' && action !== 'delete';
+                    if (!event.repeat || repeatable) sendTreeKey(id, action);
+                    return;
+                }
+                if (key === ' ' || key === 'Spacebar') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (!event.repeat) activate(id);
+                }
+                return;
+            }
             if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
             if (entry.item.role === 'textbox' && event.key !== 'Enter') return;
             event.preventDefault();
@@ -337,6 +403,9 @@ export function installA11yMirror(options = {}) {
             if (event.key === ' ' || event.key === 'Spacebar' || event.key === 'Enter') {
                 event.preventDefault();
             }
+        });
+        el.addEventListener('focus', () => {
+            if (entry.item?.role === 'treeitem') sendTreeFocus(id);
         });
     }
 
@@ -432,7 +501,12 @@ export function installA11yMirror(options = {}) {
             }
             changed = true;
         }
-        if (!changed) return;
+        const requestedFocus = typeof patch.focus === 'string' ? nodes.get(patch.focus)?.el : null;
+        if (!changed && !requestedFocus) return;
+        if (requestedFocus && !requestedFocus.inert && requestedFocus.tabIndex >= 0) {
+            if (document.activeElement !== requestedFocus) requestedFocus.focus({preventScroll: true});
+            return;
+        }
         if (activeInRoot) {
             const replacement = activeId ? nodes.get(activeId)?.el : null;
             if (replacement && !replacement.inert && replacement.tabIndex >= 0) {
@@ -510,6 +584,8 @@ export function installA11yMirror(options = {}) {
     installed = {
         api,
         activate: activateFn,
+        treeKey: treeKeyFn,
+        treeFocus: treeFocusFn,
         debug,
     };
     return api;

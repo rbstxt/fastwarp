@@ -25,6 +25,7 @@ pub enum Role {
     Heading,
     Menuitem,
     MenuitemCheckbox,
+    TreeItem,
 }
 
 impl Role {
@@ -38,6 +39,7 @@ impl Role {
             Self::Heading => "heading",
             Self::Menuitem => "menuitem",
             Self::MenuitemCheckbox => "menuitemcheckbox",
+            Self::TreeItem => "treeitem",
         }
     }
 
@@ -61,6 +63,13 @@ pub struct Item {
     pub expanded: Option<bool>,
     pub disabled: bool,
     pub level: Option<u8>,
+    /// `aria-posinset` for tree items.
+    pub posinset: Option<u32>,
+    /// `aria-setsize` for tree items.
+    pub setsize: Option<u32>,
+    /// Explicit DOM order inside the tree that follows the canvas controls; items without one
+    /// keep the visual reading order.
+    pub order: Option<u32>,
     pub tabbable: bool,
     /// True when the canvas widget itself currently has keyboard focus (text fields draw their
     /// native focus ring from the DOM mirror).
@@ -73,12 +82,15 @@ pub struct Item {
 pub struct Frame {
     pub items: Vec<Item>,
     pub modal_title: Option<String>,
+    /// Element that should receive DOM focus after this frame's patch, if any.
+    pub focus: Option<String>,
 }
 
 struct State {
     items: Vec<Item>,
     modal_start: Option<usize>,
     modal_title: Option<String>,
+    focus: Option<String>,
 }
 
 impl State {
@@ -87,6 +99,7 @@ impl State {
             items: Vec::new(),
             modal_start: None,
             modal_title: None,
+            focus: None,
         }
     }
 }
@@ -117,7 +130,16 @@ pub fn begin_frame() {
         state.items.clear();
         state.modal_start = None;
         state.modal_title = None;
+        state.focus = None;
     });
+}
+
+/// Ask the mirror to move DOM focus to `id` after this frame, if that item is present and active.
+pub fn request_focus(id: &str) {
+    if !enabled() {
+        return;
+    }
+    STATE.with(|state| state.borrow_mut().focus = Some(id.to_owned()));
 }
 
 /// Start a modal layer. Items registered before this point become inert; calling it again for
@@ -143,17 +165,20 @@ pub fn take_frame() -> Frame {
         return Frame {
             items: Vec::new(),
             modal_title: None,
+            focus: None,
         };
     }
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         let modal_start = state.modal_start.take();
         let modal_title = state.modal_title.take();
+        let requested_focus = state.focus.take();
         let mut items = std::mem::take(&mut state.items);
         if items.is_empty() {
             return Frame {
                 items,
                 modal_title,
+                focus: None,
             };
         }
         for (index, item) in items.iter_mut().enumerate() {
@@ -180,9 +205,15 @@ pub fn take_frame() -> Frame {
                 .partial_cmp(&order_key(b))
                 .unwrap_or(Ordering::Equal)
         });
+        let focus = requested_focus.filter(|id| {
+            items
+                .iter()
+                .any(|item| &item.id == id && !item.inert && !item.disabled)
+        });
         Frame {
             items,
             modal_title,
+            focus,
         }
     })
 }
@@ -192,10 +223,14 @@ fn round2(value: f32) -> f32 {
 }
 
 /// Group items into horizontal bands (so tabs and the stage header share a row) and order
-/// left-to-right inside each band, top-to-bottom across bands.
-fn order_key(item: &Item) -> (i32, f32, f32) {
+/// left-to-right inside each band, top-to-bottom across bands. Items registered with an explicit
+/// `order` (the block tree) form one sequence after those controls.
+fn order_key(item: &Item) -> (u8, u32, i32, f32, f32) {
+    if let Some(order) = item.order {
+        return (1, order, 0, 0.0, 0.0);
+    }
     let band = (item.rect.top() / 32.0).floor() as i32;
-    (band, item.rect.left(), item.rect.top())
+    (0, 0, band, item.rect.left(), item.rect.top())
 }
 
 fn active(ctx: &egui::Context, rect: Rect) -> bool {
@@ -219,6 +254,9 @@ fn base(role: Role, id: &str, name: &str, rect: Rect) -> Item {
         expanded: None,
         disabled: false,
         level: None,
+        posinset: None,
+        setsize: None,
+        order: None,
         tabbable: role.is_interactive(),
         focused: false,
         inert: false,
@@ -356,12 +394,101 @@ pub fn heading(ctx: &egui::Context, id: &str, name: &str, level: u8, rect: Rect)
     push(item);
 }
 
+/// Register a tree item. Unlike the controls above it is kept even when its rect is off-screen:
+/// the block workspace mirrors only the visible blocks plus a window around the current one, and a
+/// block in that window may sit just outside the viewport. `order` fixes its DOM position so the
+/// tree keeps its script → block order regardless of where the blocks sit on screen.
+#[allow(clippy::too_many_arguments)]
+pub fn treeitem(
+    _ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    rect: Rect,
+    level: u8,
+    posinset: u32,
+    setsize: u32,
+    expanded: Option<bool>,
+    selected: bool,
+    tabbable: bool,
+    order: u32,
+) {
+    if !enabled()
+        || !rect.is_finite()
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+    {
+        return;
+    }
+    let mut item = base(Role::TreeItem, id, name, rect);
+    item.level = Some(level.clamp(1, 6));
+    item.posinset = Some(posinset.max(1));
+    item.setsize = Some(setsize.max(1));
+    item.expanded = expanded;
+    item.selected = Some(selected);
+    item.tabbable = tabbable;
+    item.order = Some(order);
+    push(item);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ctx() -> egui::Context {
         egui::Context::default()
+    }
+
+    #[test]
+    fn tree_items_follow_explicit_order_and_focus_requests() {
+        let ctx = ctx();
+        let small = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
+        let far = Rect::from_min_size(egui::pos2(900.0, 900.0), egui::vec2(40.0, 30.0));
+        set_enabled(true);
+        begin_frame();
+        button(&ctx, "late", "Late", small);
+        treeitem(&ctx, "script.a", "A", small, 1, 1, 2, Some(true), false, true, 0);
+        treeitem(&ctx, "block.b", "B", far, 2, 1, 1, None, true, false, 1);
+        request_focus("block.b");
+        let frame = take_frame();
+        let ids: Vec<&str> = frame.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["late", "script.a", "block.b"]);
+        assert_eq!(frame.focus.as_deref(), Some("block.b"));
+        let script = &frame.items[1];
+        assert_eq!(script.role, Role::TreeItem);
+        assert_eq!(script.level, Some(1));
+        assert_eq!(script.posinset, Some(1));
+        assert_eq!(script.setsize, Some(2));
+        assert_eq!(script.expanded, Some(true));
+        assert!(script.tabbable);
+        let block = &frame.items[2];
+        assert_eq!(block.role, Role::TreeItem);
+        assert_eq!(block.level, Some(2));
+        assert_eq!(block.expanded, None);
+        assert_eq!(block.selected, Some(true));
+        assert!(!block.tabbable);
+        assert_eq!(block.rect.min, egui::pos2(900.0, 900.0));
+
+        begin_frame();
+        request_focus("missing");
+        let frame = take_frame();
+        assert!(frame.items.is_empty());
+        assert_eq!(frame.focus, None);
+        set_enabled(false);
+    }
+
+    #[test]
+    fn focus_on_an_inert_tree_item_is_dropped() {
+        let ctx = ctx();
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
+        set_enabled(true);
+        begin_frame();
+        treeitem(&ctx, "script.a", "A", rect, 1, 1, 1, Some(false), false, true, 0);
+        begin_modal("Dialog");
+        request_focus("script.a");
+        let frame = take_frame();
+        assert_eq!(frame.modal_title.as_deref(), Some("Dialog"));
+        assert_eq!(frame.focus, None);
+        set_enabled(false);
     }
 
     #[test]
