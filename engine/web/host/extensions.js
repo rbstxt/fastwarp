@@ -6,6 +6,8 @@
 // numbers are given out in engine/compiler/front.blood.
 /* global BW_MUSIC */
 
+import {TargetOffset, LEGACY_PEN_MARK} from './targets.js';
+
 const PACK = typeof BW_MUSIC === 'string' ? BW_MUSIC : '/web/host/music.pack';
 const MOST_SOUNDS = 30;
 const SPEECH = 'https://synthesis-service.scratch.mit.edu/synth';
@@ -96,10 +98,10 @@ export class Extensions {
         case 1: this.setTempo(this.tempo + number); return 0;
         case 2: this.setInstrument(state, Math.round(number) - 1); return 0;
         case 3: this.music().then(info => this.setInstrument(state, (info.midiInstruments[Math.round(number) - 1] || 0) - 1), () => {}); return 0;
-        case 4: this.legacyPen(target, state, number / 2, false); return 0;
-        case 5: this.legacyPen(target, state, number / 2, true); return 0;
-        case 6: state.shade = wrap(number % 200, 200); this.legacyPen(target, state, 0, true); return 0;
-        case 7: state.shade = wrap((state.shade + number) % 200, 200); this.legacyPen(target, state, 0, true); return 0;
+        case 4: this.consumeLegacyPen(target, state); this.legacyPen(target, state, number / 2, false); return 0;
+        case 5: this.consumeLegacyPen(target, state); this.legacyPen(target, state, number / 2, true); return 0;
+        case 6: this.consumeLegacyPen(target, state); state.shade = wrap(number % 200, 200); this.legacyPen(target, state, 0, true); return 0;
+        case 7: this.consumeLegacyPen(target, state); state.shade = wrap((state.shade + number) % 200, 200); this.legacyPen(target, state, 0, true); return 0;
         case 8: this.setVoice(state, V.bitsToJS(a)); return 0;
         case 9: this.setLanguage(String(V.bitsToJS(a)).toLowerCase()); return 0;
         case 16: case 17: {
@@ -135,13 +137,14 @@ export class Extensions {
         return 0;
     }
 
-    // Mirrors scratch-vm's pen _setPenColorToColor, which stores legacy _shade = brightness / 2.
-    setPenColor (target, color) {
-        const {rt, values} = this.runtime;
-        rt.rt_pen_color(target.ptr, color);
-        // Bring the lazily converted HSV parameters up to date, then remember the legacy shade.
-        rt.rt_pen_param_change(target.ptr, 0, 0);
-        this.state(target).shade = values.readF64(target.ptr + 152) / 2;
+    // Scratch-vm stores legacy _shade = brightness / 2 when "set pen color to" runs. rt_pen_color
+    // leaves that colour and a mark on the target; take it before a Scratch 2 shade block uses it.
+    consumeLegacyPen (target, state) {
+        const values = this.runtime.values, {ptr} = target;
+        if (values.readU32(ptr + TargetOffset.penSetMark) !== LEGACY_PEN_MARK) return;
+        const rgb = values.readU32(ptr + TargetOffset.penSetRgb);
+        state.shade = Math.max((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255) / 255 * 100 / 2;
+        values.writeU32(ptr + TargetOffset.penSetMark, 0);
     }
 
     // Scratch 2's pen hue and shade, which set saturation and brightness as well.

@@ -725,7 +725,7 @@ fn one_stmt(mut c: C, i: u64) {
         .PenStamp => self_only(mut c, RT_PEN_STAMP),
         .PenSize => nums(mut c, RT_PEN_SIZE, s.a),
         .PenSizeAdd => nums(mut c, RT_PEN_SIZE_CHANGE, s.a),
-        .PenColor => valued(mut c, H_PEN_COLOR_SET, s.a),
+        .PenColor => valued(mut c, RT_PEN_COLOR, s.a),
         .PenParam | .PenParamAdd => {
             c.get_(0)
             c.i32(s.a.to_i64())

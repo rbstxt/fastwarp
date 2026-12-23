@@ -86,7 +86,7 @@ class RT {
   }
   ptr(v) { return Number(BigInt.asUintN(64, v) & LOW32); }
   target() {
-    const t = this.e.rt_alloc(256);
+    const t = this.e.rt_alloc(272);
     this.f64v[(t + 24) / 8] = 100;
     this.u32[(t + 100) / 4] = 1;
     this.f64v[(t + 128) / 8] = 1;

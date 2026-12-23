@@ -328,10 +328,6 @@ export function createHostImports (runtime) {
         loudness: () => runtime.audio ? runtime.audio.getLoudness() : -1,
         online: () => runtime.env.online() ? 1 : 0,
         user_id: () => runtime.rt.rt_undefined ? runtime.rt.rt_undefined() : V.allocateString('undefined'),
-        pen_color_set: (ptr, value) => {
-            const t = target(ptr);
-            if (t) runtime.extensions.setPenColor(t, value);
-        },
         ext: (ptr, kind, a, b) => runtime.extensions.value(ptr, kind, a, b),
         ext_do: (ptr, kind, a, b) => runtime.extensions.run(ptr, kind, a, b)
     };

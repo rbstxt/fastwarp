@@ -7,6 +7,7 @@ import {createOracle} from './oracle.js';
 import createHostImports from '../../web/host/imports.js';
 import createFallbackRenderer from '../../web/host/fallback-renderer.js';
 import {compileProject} from '../../web/host/loader.js';
+import {TargetOffset, LEGACY_PEN_MARK} from '../../web/host/targets.js';
 import {ProjectBuilder, S} from '../projects/builder.mjs';
 
 function* hostProgram (thread, runtime, script, log) {
@@ -339,7 +340,6 @@ console.log('ok - holes in costumes');
     const paramCalls = [];
     runtime.rt.rt_pen_param = (...args) => paramCalls.push(['set', ...args]);
     runtime.rt.rt_pen_param_change = (...args) => paramCalls.push(['change', ...args]);
-    runtime.rt.rt_pen_color = (...args) => paramCalls.push(['color', ...args]);
     ext.run(sprite.ptr, 14, runtime.values.allocateString('brightness'), runtime.values.jsToBits(40));
     ext.run(sprite.ptr, 15, runtime.values.allocateString('COLOR'), runtime.values.jsToBits(5));
     ext.run(sprite.ptr, 15, runtime.values.allocateString('color'), runtime.values.jsToBits(5));
@@ -347,11 +347,12 @@ console.log('ok - holes in costumes');
         ['set', sprite.ptr, 2, 40],
         ['change', sprite.ptr, 0, 5]
     ]);
-    paramCalls.length = 0;
-    runtime.values.writeF64(sprite.ptr + 152, 80);
-    ext.setPenColor(sprite, runtime.values.jsToBits(0xff0000));
-    assert.equal(ext.state(sprite).shade, 40, 'set pen color stores brightness / 2 as the legacy shade');
-    assert.deepEqual(paramCalls.map(call => call[0]), ['color', 'change']);
+    // A pending "set pen color to" RGB is consumed as shade = max(r,g,b)/255*100/2.
+    runtime.values.writeU32(sprite.ptr + TargetOffset.penSetRgb, 0x800000);
+    runtime.values.writeU32(sprite.ptr + TargetOffset.penSetMark, LEGACY_PEN_MARK);
+    ext.run(sprite.ptr, 7, 0n, runtime.values.jsToBits(0));
+    assert.ok(Math.abs(ext.state(sprite).shade - (128 / 255 * 100 / 2)) < 1e-12);
+    assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSetMark), 0, 'consuming clears the mark');
 }
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
@@ -421,7 +422,9 @@ await (async () => {
             b.setVar('out:join_user', b.expr('operator_join', {STRING1: b.expr('sensing_userid'), STRING2: S('')})),
             b.setVar('out:user_add', b.expr('operator_add', {NUM1: b.expr('sensing_userid'), NUM2: 1})),
             b.setVar('out:xscroll_eq', b.expr('operator_equals', {OPERAND1: b.expr('motion_xscroll'), OPERAND2: S('UNDEFINED')})),
-            b.setVar('out:not_user', b.expr('operator_not', {OPERAND: b.expr('sensing_userid')}))
+            b.setVar('out:not_user', b.expr('operator_not', {OPERAND: b.expr('sensing_userid')})),
+            b.setVar('out:not_literal', b.expr('operator_not', {OPERAND: S('undefined')})),
+            b.setVar('out:literal_join', b.expr('operator_join', {STRING1: S('undefined'), STRING2: S('')}))
         ]);
         const runtime = await compileBuilt(b);
         runtime.greenFlag();
@@ -432,6 +435,8 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'out:user_add'), 1);
         assert.equal(readBuiltVar(runtime, 'out:xscroll_eq'), true);
         assert.equal(readBuiltVar(runtime, 'out:not_user'), true);
+        assert.equal(readBuiltVar(runtime, 'out:not_literal'), false, 'project text "undefined" is truthy');
+        assert.equal(readBuiltVar(runtime, 'out:literal_join'), 'undefined');
     }
 
     // Counter blocks share one global value.
@@ -566,15 +571,49 @@ await (async () => {
         assert.equal(runtime.values.readF64(target.ptr + 144), 100);
     }
 
-    // Legacy pen shade after a colour change, and clone volume.
+    // Legacy pen shade after setting a colour and changing brightness.
     {
-        const b = new ProjectBuilder('pen_shade_clone');
+        const b = new ProjectBuilder('pen_shade_brightness');
         b.flag([
             b.stmt('pen_setPenShadeToNumber', {SHADE: 70}),
             b.stmt('pen_changePenShadeBy', {SHADE: 100}),
             b.stmt('pen_setPenColorToColor', {COLOR: S('#ff0000')}),
             b.stmt('pen_setPenColorParamTo', {COLOR_PARAM: S('brightness'), VALUE: 40}),
-            b.stmt('pen_changePenShadeBy', {SHADE: 0}),
+            b.stmt('pen_changePenShadeBy', {SHADE: 0})
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        const target = builtTarget(runtime);
+        assert.equal(runtime.values.readF64(target.ptr + 152), 100, 'change shade by 0 returns to the shade stored by set pen color');
+        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSetMark), 0, 'change shade consumes the colour mark');
+    }
+
+    // A clone copies the pending pen colour and consumes its own copy when changing shade.
+    {
+        const b = new ProjectBuilder('pen_shade_clone');
+        b.flag([
+            b.stmt('pen_setPenColorToColor', {COLOR: S('#800000')}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        const cloneHat = topHat(b, 'control_start_as_clone', {});
+        attachBody(b, cloneHat, [b.stmt('pen_changePenShadeBy', {SHADE: 0})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const target = builtTarget(runtime);
+        const clone = runtime.targets.find(t => !t.isOriginal && !t.isStage);
+        assert.ok(clone, 'clone created');
+        const brightness = runtime.values.readF64(clone.ptr + 152);
+        assert.ok(brightness > 50 && brightness < 80, `clone uses copied shade mark: brightness ${brightness}`);
+        assert.equal(runtime.values.readU32(clone.ptr + TargetOffset.penSetMark), 0);
+        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSetMark), LEGACY_PEN_MARK, 'parent mark stays pending');
+    }
+
+    // Clones start at volume 100 even when the parent has another volume.
+    {
+        const b = new ProjectBuilder('clone_volume');
+        b.flag([
             b.stmt('sound_setvolumeto', {VOLUME: 37}),
             b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
         ]);
@@ -583,7 +622,6 @@ await (async () => {
         // Setting the volume waits one frame before the clone is made.
         stepBuilt(runtime, 2);
         const target = builtTarget(runtime);
-        assert.equal(runtime.values.readF64(target.ptr + 152), 100, 'change shade by 0 returns to the shade stored by set pen color');
         assert.equal(target.volume, 37);
         const clone = runtime.targets.find(t => !t.isOriginal && !t.isStage);
         assert.ok(clone, 'clone created');
