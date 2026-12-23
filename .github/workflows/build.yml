@@ -131,6 +131,11 @@ jobs:
           SMOKE_SPA_FALLBACK: "1"
           PROJECT_PAGE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5183 60917032 /tmp/http-project-page.log web/tests/project-page.mjs
+      - name: Accessibility mirror test
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5184 editor.html /tmp/http-a11y.log web/tests/accessibility.mjs
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
