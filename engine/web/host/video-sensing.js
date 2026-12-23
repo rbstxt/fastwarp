@@ -32,6 +32,14 @@ export class VideoSensing {
         const renderer = runtime.renderer;
         this.layer = renderer && renderer.gl && renderer._spriteProgram ? new VideoLayer(renderer) : null;
         this.layer?.setTransparency(this.transparency);
+        // A camera of somebody else's (the editor's) is left alone until this project runs: it was
+        // only compiled so far, and may never be started.
+        this.started = false;
+        if (!this.shared) this._start();
+    }
+
+    _start () {
+        this.started = true;
         this._toggle(this.videoState);
     }
 
@@ -166,6 +174,7 @@ export class VideoSensing {
     // The motion detection loop (_loop) and the preview loop (io/video.js) in one call per frame.
     step () {
         if (this.disposed) return;
+        if (!this.started) this._start();
         const now = this.runtime.dateNow();
         if (this.lastUpdate === null) this.lastUpdate = now;
         if (now - this.lastUpdate > INTERVAL) {
@@ -204,7 +213,9 @@ export class VideoSensing {
             state.motionAmount = 0;
             state.motionDirection = 0;
         }
-        if (this.videoState === 'off') {
+        if (!this.started) {
+            this._start();
+        } else if (this.videoState === 'off') {
             if (this.enabled) this._disable();
         } else if (!this.enabled) {
             this.mirror = this.videoState === 'on';
@@ -212,9 +223,10 @@ export class VideoSensing {
         }
     }
 
-    // Stop everything: pressing stop, closing the player or loading another project.
+    // Stop everything: pressing stop, closing the player or loading another project. A shared
+    // camera goes on, as in TurboWarp, and its owner turns it off.
     stop () {
-        if (this.disposed) return;
+        if (this.disposed || this.shared) return;
         this._disable();
     }
 
@@ -223,10 +235,12 @@ export class VideoSensing {
         this.disposed = true;
         this.enabled = false;
         this.lastPreview = null;
-        try {
-            this.provider.disableVideo();
-        } catch (_) {
-            // Nothing left to stop.
+        if (!this.shared) {
+            try {
+                this.provider.disableVideo();
+            } catch (_) {
+                // Nothing left to stop.
+            }
         }
         if (this.layer) {
             this.layer.dispose();

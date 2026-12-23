@@ -167,10 +167,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         const reason = info.unsupported?.length ? `unsupported blocks: ${info.unsupported.join(', ')}` :
             result.missing.length ? 'missing assets' : null;
         if (reason) {
-            if (twin.videoSensing) {
-                twin.videoSensing.dispose();
-                runtime.ext_videoSensing?.updateVideoDisplay?.();
-            }
+            twin.dispose?.();
             audio.dispose();
             return from === revision ? refuse(reason) : null;
         }
@@ -390,12 +387,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (video) {
             const stage = runtime.getTargetForStage();
             if (stage) {
-                if (stage.videoState !== video.videoState) {
+                if (stage.videoState !== video.videoState || stage.videoTransparency !== video.transparency) {
                     stage.videoState = video.videoState;
-                    moved = true;
-                }
-                if (stage.videoTransparency !== video.transparency) {
                     stage.videoTransparency = video.transparency;
+                    // scratch-vm's own preview has to look the same once it is in charge again.
+                    runtime.ext_videoSensing?.updateVideoDisplay();
                     moved = true;
                 }
             }
@@ -883,12 +879,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     };
     if (!enabled) return api;
 
-    // scratch-vm keeps the videoSensing extension loaded across projects; only let its video
-    // device request the camera while the loaded project actually contains videoSensing blocks.
+    // scratch-vm keeps the videoSensing extension once a project has used it, and turns the camera
+    // on for every project loaded afterwards. Projects without its blocks must not ask for it.
+    // This listener runs before the extension's own, which is added when the extension loads.
     const videoDevice = runtime.ioDevices.video;
-    if (videoDevice && typeof videoDevice.enableVideo === 'function') {
-        const enableVideo = videoDevice.enableVideo.bind(videoDevice);
-        videoDevice.enableVideo = () => (usesVideoSensing() ? enableVideo() : null);
+    let cameraAllowed = true;
+    if (videoDevice) {
+        const enableVideo = videoDevice.enableVideo;
+        videoDevice.enableVideo = function () { return cameraAllowed ? enableVideo.call(this) : null; };
+        runtime.on('PROJECT_LOADED', () => {
+            cameraAllowed = usesVideoSensing();
+            if (!cameraAllowed) videoDevice.disableVideo();
+            queueMicrotask(() => { cameraAllowed = true; });
+        });
     }
 
     runtime._step = function () {
@@ -969,10 +972,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     };
     wrapRenderer(vm.renderer);
     runtime.on('PROJECT_CHANGED', () => { if (!quiet) revision++; });
-    runtime.on('PROJECT_LOADED', () => {
-        revision++;
-        if (runtime.ext_videoSensing && !usesVideoSensing()) runtime.ioDevices.video?.disableVideo();
-    });
+    runtime.on('PROJECT_LOADED', () => { revision++; });
     runtime.on('ANSWER', answer => {
         if (!session) return;
         session.question = null;

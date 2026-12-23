@@ -67,7 +67,14 @@ const runtime = {
     targetFromPtr: ptr => (ptr >>> 0) === target.ptr ? target : null
 };
 const bits = value => values.jsToBits(value);
-const sensing = runtime.videoSensing = new VideoSensing(runtime);
+// The player's own camera, which it turns on and off itself; the editor's is tested at the end.
+const owning = runtime => {
+    const sensing = new VideoSensing(runtime);
+    sensing.shared = false;
+    sensing._start();
+    return sensing;
+};
+const sensing = runtime.videoSensing = owning(runtime);
 const extensions = new Extensions(runtime);
 const onStage = () => values.bitsToJS(extensions.value(target.ptr, 38, bits('motion'), bits('Stage')));
 const onSprite = () => values.bitsToJS(extensions.value(target.ptr, 38, bits('motion'), bits('this sprite')));
@@ -190,7 +197,7 @@ assert.equal(provider.enables, enables);
         env: {videoProvider: offProvider},
         currentStepTime: 1000 / 30, dateNow: () => now, targetFromPtr: () => null
     };
-    const off = new VideoSensing(offRuntime);
+    const off = owning(offRuntime);
     assert.equal(offProvider.enables, 0, 'off at load requests no camera');
     assert.equal(off.videoState, 'off');
     off.videoToggle(bits('on'));
@@ -219,6 +226,35 @@ assert.equal(provider.enables, enables);
     assert.equal(silent.setVideoTransparency(bits('bad')), undefined);
     assert.equal(silent.transparency, 0);
     silent.dispose();
+}
+
+// The editor's camera belongs to scratch-vm: compiling, stopping and closing leave it alone.
+{
+    const calls = [];
+    const shared = {
+        enableVideo () { calls.push('on'); return Promise.resolve(); },
+        disableVideo () { calls.push('off'); },
+        getFrame () { return null; }
+    };
+    const make = () => new VideoSensing({
+        values, rt, memory: rt.memory, renderer: null,
+        info: {targets: [{isStage: true, videoState: 'on', videoTransparency: 50}]},
+        env: {videoProvider: shared},
+        currentStepTime: 1000 / 30, dateNow: () => now, targetFromPtr: () => null
+    });
+    const first = make();
+    assert.deepEqual(calls, [], 'a project that was only compiled');
+    first.reset();
+    first.step();
+    assert.deepEqual(calls, ['on'], 'the green flag');
+    const second = make();
+    first.stop();
+    first.dispose();
+    assert.deepEqual(calls, ['on'], 'the picture stays after a stop');
+    second.step();
+    assert.deepEqual(calls, ['on', 'on'], 'started without the flag');
+    second.videoToggle(bits('off'));
+    assert.deepEqual(calls, ['on', 'on', 'off'], 'the block turns it off');
 }
 
 console.log('ok - video sensing host behaviour');
