@@ -12,6 +12,8 @@ name: Verify
 # `web/dist` is taken from the newest successful Build run of the same commit when one
 # exists; otherwise it is built here the same way Build builds it.
 on:
+  push:
+    branches: [ci/verify] # TEMPORARY: development only, remove before finishing
   workflow_dispatch:
     inputs:
       only:
