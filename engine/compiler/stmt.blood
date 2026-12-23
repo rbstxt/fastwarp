@@ -476,7 +476,10 @@ fn one_stmt(mut c: C, i: u64) {
                 return
             }
             let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
-            if plain_number(c, s.b) {
+            if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
+                integer(mut c, s.b)
+                c.b(0xB7)
+            } else if plain_number(c, s.b) {
                 numn(mut c, s.b)
             } else {
                 stored(mut c, s.b)

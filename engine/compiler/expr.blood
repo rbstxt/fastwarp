@@ -892,7 +892,9 @@ fn redo(mut c: C, i: u64, strict: bool) {
 }
 
 /// 速い経路のNaNが、正しい答えのNaNとは限らない演算か
-fn rough(c: C, n: N) -> bool { shaky(c, n.a) || (is_binary(n.op) && shaky(c, n.b)) }
+fn rough(c: C, n: N) -> bool {
+    (shaky(c, n.a) && !fits(c, n.a)) || (is_binary(n.op) && shaky(c, n.b) && !fits(c, n.b))
+}
 
 /// 数値としての値。NaNは0(TurboWarpのCAST_NUMBER)
 pub fn numx(mut c: C, i: u64) {
@@ -1371,8 +1373,8 @@ fn compare(mut c: C, n: N) {
         return
     }
     let op: u8 = if n.op == Op.Eq { 0x61 } else { if n.op == Op.Lt { 0x63 } else { 0x64 } }
-    let ba = c.bail[n.a]
-    let bb = c.bail[n.b]
+    let ba = c.bail[n.a] && !fits(c, n.a)
+    let bb = c.bail[n.b] && !fits(c, n.b)
     // 等号で、片方が必ず数値、もう片方が変換の要らない葉なら、NaN(と空文字)は偽でよい
     let easy = n.op == Op.Eq && ((!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0))
     if easy || (!ba && !bb) {
