@@ -263,6 +263,12 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "motion_yposition") { return node(mut c, .Y, 7, 0, 0) }
         if eqs(c, o, "motion_direction") { return node(mut c, .Dir, 1, 0, 0) }
     }
+    if q == 'v' && eqs(c, o, "videoSensing_videoOn") {
+        c.video = true
+        let a = ex(mut c, b, "ATTRIBUTE")
+        let s = ex(mut c, b, "SUBJECT")
+        return ext(mut c, 38, a, s)
+    }
     if q == 's' {
         if eqs(c, o, "sensing_timer") {
             c.timer = true
@@ -708,6 +714,18 @@ fn statement(mut c: C, b: u64) -> u64 {
             return stmt(mut c, if eqs(c, o, "pen_setPenColorParamTo") { Sp.PenParam } else { Sp.PenParamAdd }, which, x, 0)
         }
     }
+    if q == 'v' {
+        if eqs(c, o, "videoSensing_videoToggle") {
+            c.video = true
+            let x = exk(mut c, b, "VIDEO_STATE")
+            return stmt(mut c, .Ext, 10, x, 0)
+        }
+        if eqs(c, o, "videoSensing_setVideoTransparency") {
+            c.video = true
+            let x = ex(mut c, b, "TRANSPARENCY")
+            return stmt(mut c, .Ext, 11, x, 0)
+        }
+    }
     let e = ext_stmt(mut c, b, o)
     if e != NONE { return e }
     unsupported(mut c, b)
@@ -840,7 +858,7 @@ fn hats(mut c: C, t: u64, o: u64) {
         i = c.js[b].nx
         if c.js[b].k != 6 { continue }
         let q = c.r(c.get(b, "opcode"))
-        if q.e < q.s + 11 || (c.src[q.s] != 'e' && c.src[q.s] != 'c') { continue }
+        if q.e < q.s + 11 || (c.src[q.s] != 'e' && c.src[q.s] != 'c' && c.src[q.s] != 'v') { continue }
         if !eqs(c, c.r(c.get(b, "topLevel")), "true") { continue }
         let none = R { s: 0, e: 0 }
         let hat: u64 = NONE
@@ -862,19 +880,27 @@ fn hats(mut c: C, t: u64, o: u64) {
             hat = 5
             arg = c.r(field(mut c, b, "BACKDROP"))
         }
-        if eqs(c, q, "event_whengreaterthan") { hat = 6 }
+        if eqs(c, q, "event_whengreaterthan") || eqs(c, q, "videoSensing_whenMotionGreaterThan") { hat = 6 }
         if hat == NONE { continue }
         c.p = NONE
         c.warp = false
         let first: u64 = 0
         if hat == 6 {
-            let menu = lower(mut c, c.r(field(mut c, b, "WHENGREATERTHANMENU")))
-            let l = node(mut c, if eqs(c, menu, "timer") { Op.Timer } else { Op.Loud }, 1, 0, 0)
-            let r = ex(mut c, b, "VALUE")
-            // 数値への変換を強制する
-            let z = num(mut c, 0.0)
-            let rn = node(mut c, .Add, 0, r, z)
-            let x = node(mut c, .Gt, 32, l, rn)
+            let x: u64 = 0
+            if eqs(c, q, "videoSensing_whenMotionGreaterThan") {
+                c.video = true
+                let reference = ex(mut c, b, "REFERENCE")
+                let z = num(mut c, 0.0)
+                x = ext(mut c, 39, reference, z)
+            } else {
+                let menu = lower(mut c, c.r(field(mut c, b, "WHENGREATERTHANMENU")))
+                let l = node(mut c, if eqs(c, menu, "timer") { Op.Timer } else { Op.Loud }, 1, 0, 0)
+                let r = ex(mut c, b, "VALUE")
+                // 数値への変換を強制する
+                let z = num(mut c, 0.0)
+                let rn = node(mut c, .Add, 0, r, z)
+                x = node(mut c, .Gt, 32, l, rn)
+            }
             let id = lit(mut c, "edge")
             let v = add_var(mut c, t, R { s: id.s, e: id.e }, id, false, 0)
             c.vs[v].nogen = true

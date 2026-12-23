@@ -2339,7 +2339,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             }
             let visible = map.visible();
             #[cfg(target_arch = "wasm32")]
-            let has_text = vector.contains_text();
+            let has_text = editor.scene_has_text;
             #[cfg(target_arch = "wasm32")]
             let font_state = if has_text {
                 crate::text_raster::font_state_for_canvas(ui.ctx())
