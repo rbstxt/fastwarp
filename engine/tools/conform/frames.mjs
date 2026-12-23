@@ -54,7 +54,7 @@ try {
                     for (const k of Object.keys(c1)) { const v = c1[k] - (c0[k] || 0); if (v) acc['cover.' + k] = v; }
                     out.push({cpu: r.cpu[0], wall: d, acc: {...acc}, counts: {...counts},
                         stamps: renderer.drawStats.stamps, lines: renderer.drawStats.lines, drawCalls: renderer.drawStats.drawCalls,
-                        bytes: costumes.bytes, pages: costumes.atlas.pages.length, programs: renderer.instancePrograms.filter(Boolean).length});
+                        bytes: costumes.bytes, pages: costumes.atlas.pages.length, programs: renderer.instancePrograms.filter(Boolean).length, covered: renderer.covered});
                     const rest = 1000 / 30 - (now() - t);
                     if (rest > 0) await new Promise(resolve => setTimeout(resolve, rest));
                 }
@@ -72,7 +72,7 @@ try {
             for (const r of sorted.slice(0, 8)) {
                 const parts = Object.entries(r.acc).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1])
                     .map(([k, v]) => `${k} ${v.toFixed(2)}${r.counts[k] ? 'x' + r.counts[k] : ''}`).join(', ');
-                console.log(` f${r.frame} cpu ${r.cpu.toFixed(2)} stamps ${r.stamps} lines ${r.lines} draws ${r.drawCalls} pages ${r.pages} bytes ${(r.bytes / 1048576).toFixed(1)}M prog ${r.programs} | ${parts}`);
+                console.log(` f${r.frame} cpu ${r.cpu.toFixed(2)} stamps ${r.stamps} lines ${r.lines} draws ${r.drawCalls} pages ${r.pages} bytes ${(r.bytes / 1048576).toFixed(1)}M prog ${r.programs} covered ${r.covered} | ${parts}`);
             }
             if (opt.all) for (const r of rows) console.log(`  f${r.frame} cpu ${r.cpu.toFixed(2)}`);
         } finally {
