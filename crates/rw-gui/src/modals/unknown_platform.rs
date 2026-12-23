@@ -111,7 +111,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let resp = ui
                 .interact(btn_rect, ui.scope_id().with("unknown-platform-continue"), sense)
                 .on_hover_cursor(if can_close { CursorIcon::PointingHand } else { CursorIcon::Default });
-            rw_theme::a11y::button_disabled(
+            rw_theme::a11y::button_with_disabled(
                 ui.ctx(),
                 "unknownPlatform.continue",
                 &label,

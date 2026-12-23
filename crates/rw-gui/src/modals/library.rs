@@ -2380,7 +2380,7 @@ fn featured_item(
     }
     let card_a11y_id = rw_theme::a11y::enabled().then(|| format!("library.cell.{cell_index}"));
     if let Some(id) = &card_a11y_id {
-        rw_theme::a11y::button_disabled(ui.ctx(), id, &item.name, inner, item.disabled);
+        rw_theme::a11y::button_with_disabled(ui.ctx(), id, &item.name, inner, item.disabled);
     }
     let hovered = resp.hovered() || ui.rect_contains_pointer(inner);
     let border = if hovered && !item.disabled {

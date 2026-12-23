@@ -378,7 +378,7 @@ fn show_system(
     } else {
         add_resp
     };
-    rw_theme::a11y::button_disabled(
+    rw_theme::a11y::button_with_disabled(
         ui.ctx(),
         "fonts.add",
         &t("tw.fonts.add", "Add"),

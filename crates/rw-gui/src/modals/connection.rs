@@ -1262,7 +1262,7 @@ fn paint_action_button(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    rw_theme::a11y::button_disabled(ui.ctx(), a11y_id, a11y_name, rect, !enabled);
+    rw_theme::a11y::button_with_disabled(ui.ctx(), a11y_id, a11y_name, rect, !enabled);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(radius), fill);
     text::paint_aligned(

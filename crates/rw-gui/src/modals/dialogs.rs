@@ -772,7 +772,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     &pal,
                                 );
 
-                                rw_theme::a11y::button_disabled(
+                                rw_theme::a11y::button_with_disabled(
                                     ui.ctx(),
                                     &format!("restore.export.{}", point.id),
                                     &rw_i18n::t_args(
@@ -783,7 +783,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     export_rect,
                                     is_exporting,
                                 );
-                                rw_theme::a11y::button_disabled(
+                                rw_theme::a11y::button_with_disabled(
                                     ui.ctx(),
                                     &format!("restore.delete.{}", point.id),
                                     &rw_i18n::t_args(
@@ -1841,7 +1841,7 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
 
                 rw_theme::a11y::button(ui.ctx(), "modal.username.reset", &reset_label, reset_rect);
                 rw_theme::a11y::button(ui.ctx(), "modal.username.cancel", &cancel_label, cancel_rect);
-                rw_theme::a11y::button_disabled(ui.ctx(), "modal.username.ok", &ok_label, ok_rect, !valid);
+                rw_theme::a11y::button_with_disabled(ui.ctx(), "modal.username.ok", &ok_label, ok_rect, !valid);
                 if reset_resp.clicked() {
                     reset = true;
                 } else if cancel_resp.clicked() {

@@ -315,8 +315,8 @@ pub fn button(ctx: &egui::Context, id: &str, name: &str, rect: Rect) {
     push(base(Role::Button, id, name, rect));
 }
 
-/// Register a button that may be disabled (`aria-disabled` + removed from the Tab order).
-pub fn button_disabled(
+/// Register a push button that may currently be disabled (`aria-disabled`).
+pub fn button_with_disabled(
     ctx: &egui::Context,
     id: &str,
     name: &str,
@@ -773,7 +773,7 @@ mod tests {
     fn btn_disabled_role_check(ctx: &egui::Context) {
         begin_frame();
         let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
-        button_disabled(ctx, "off", "Off", rect, true);
+        button_with_disabled(ctx, "off", "Off", rect, true);
         checkbox_disabled(ctx, "cb", "Option", rect, false, true);
         let frame = take_frame();
         assert_eq!(frame.items.len(), 2);

@@ -363,7 +363,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let deny_resp = ui
                     .interact(deny_rect, ui.scope_id().with("sm-deny"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
-                rw_theme::a11y::button_disabled(
+                rw_theme::a11y::button_with_disabled(
                     ui.ctx(),
                     "security.deny",
                     &deny_label,
@@ -389,7 +389,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let allow_resp = ui
                     .interact(allow_rect, ui.scope_id().with("sm-allow"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
-                rw_theme::a11y::button_disabled(
+                rw_theme::a11y::button_with_disabled(
                     ui.ctx(),
                     "security.allow",
                     &allow_label,

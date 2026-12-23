@@ -695,7 +695,7 @@ fn paint_record_main_button(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    rw_theme::a11y::button_disabled(ui.ctx(), "recorder.record", &label, hit_rect, !enabled);
+    rw_theme::a11y::button_with_disabled(ui.ctx(), "recorder.record", &label, hit_rect, !enabled);
 
     let circle_center = pos2(row.center().x, row.top() + 8.0 + MAIN_BTN_SIZE / 2.0);
     let opacity = if enabled { 1.0 } else { 0.25 };
@@ -935,7 +935,7 @@ fn paint_playback_footer(
     if can_save {
         save_resp = save_resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    rw_theme::a11y::button_disabled(ui.ctx(), "recorder.save", &save_label, save_rect, !can_save);
+    rw_theme::a11y::button_with_disabled(ui.ctx(), "recorder.save", &save_label, save_rect, !can_save);
     let save_alpha = if can_save { 1.0 } else { 0.5 };
     painter.rect_filled(
         save_rect,

@@ -403,7 +403,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if valid {
                     resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
-                rw_theme::a11y::button_disabled(
+                rw_theme::a11y::button_with_disabled(
                     ui.ctx(),
                     "ext.load",
                     &load_label,
