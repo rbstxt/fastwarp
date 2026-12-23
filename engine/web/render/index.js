@@ -847,7 +847,8 @@ class Renderer {
         const large = bounds.width * bounds.height > 4000;
         let parts = WHOLE, mask = state.mask;
         if (large || (mask & COLOR_EFFECTS) !== 0) {
-            // Examining a costume costs about as much as drawing it a few times.
+            // Examining a costume costs about as much as drawing it a few times. One at a time:
+            // two in one frame would make that frame take two drawings' worth of time over.
             if (costume.cover) {
                 if (large && (mask & SCATTERING_EFFECTS) === 0) parts = this._visibleParts(state, costume);
                 const {color} = costume.cover;
@@ -855,7 +856,7 @@ class Renderer {
                     tintColor(color, state.fx, mask, this._tint);
                     mask = (mask & ~COLOR_EFFECTS) | TINT;
                 }
-            } else if ((costume.uses = (costume.uses || 0) + 1) > 6 && this.examined < 2) {
+            } else if ((costume.uses = (costume.uses || 0) + 1) > 6 && this.examined < 1) {
                 this.examined++;
                 costume.cover = findCover(costume);
             }
@@ -883,7 +884,7 @@ class Renderer {
 
     _hides (costume) {
         const {cover} = costume;
-        if (cover.unproven && ++cover.wanted > 8 && this.examined < 2) {
+        if (cover.unproven && ++cover.wanted > 8 && this.examined < 1) {
             this.examined++;
             proveSolid(costume);
         }

@@ -37,15 +37,31 @@ const mergeCells = (marked, n, frame, limits) => {
     return {rects, area};
 };
 
+const cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
+const rangeMask = (lo, hi) => ((1 << (hi - lo + 1)) - 1) << lo;
+
+// Cells that hold anything, or that are touched by the margin around anything. One bit per cell and
+// one mask per row: the old loop wrote every cell around every pixel, which took most of the time
+// spent examining a costume.
 export const clearHoles = (opaque, data, w, h) => {
-    const edge = MARGIN + 1, cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
+    const edge = MARGIN + 1;
+    const columnMasks = new Uint16Array(w);
+    for (let x = 0; x < w; x++) columnMasks[x] = rangeMask(cell(x - edge, w), cell(x + 1 + edge, w));
+    const rows = new Uint16Array(CELLS);
     for (let y = 0; y < h; y++) {
-        const y0 = cell(y - edge, h) * CELLS, y1 = cell(y + 1 + edge, h) * CELLS;
+        const y0 = cell(y - edge, h), y1 = cell(y + 1 + edge, h), row = y * w;
+        let mask = 0;
         for (let x = 0; x < w; x++) {
-            if (data[(y * w) + x] >>> 24 === 255) continue;
-            const x0 = cell(x - edge, w), x1 = cell(x + 1 + edge, w);
-            // Usually one or two cells each way; more in a long, thin picture.
-            for (let row = y0; row <= y1; row += CELLS) for (let c = x0; c <= x1; c++) opaque[row + c] = 0;
+            if ((data[row + x] >>> 24) !== 255) mask |= columnMasks[x];
+        }
+        if (mask) for (let r = y0; r <= y1; r++) rows[r] |= mask;
+    }
+    for (let r = 0; r < CELLS; r++) {
+        const mask = rows[r];
+        if (!mask) continue;
+        const keep = (~mask) & 0xffff;
+        for (let c = 0, at = r * CELLS; c < CELLS; c++, at++) {
+            if (opaque[at]) opaque[at] = (keep >> c) & 1;
         }
     }
 };
@@ -57,13 +73,62 @@ const onlyColor = (data, strongest) => {
     for (let i = 0; i < data.length; i++) {
         const pixel = data[i];
         if (pixel === strongest || pixel >>> 24 === 0) continue;
-        const off = Math.max(Math.abs((pixel & 255) - r), Math.abs(((pixel >>> 8) & 255) - g), Math.abs(((pixel >>> 16) & 255) - b));
-        if (off * (pixel >>> 24) > 510) return null; // two levels once drawn
+        let dr = (pixel & 255) - r; if (dr < 0) dr = -dr;
+        let dg = ((pixel >>> 8) & 255) - g; if (dg < 0) dg = -dg;
+        let db = ((pixel >>> 16) & 255) - b; if (db < 0) db = -db;
+        if (dg > dr) dr = dg;
+        if (db > dr) dr = db;
+        if (dr * (pixel >>> 24) > 510) return null; // two levels once drawn
     }
     return [r / 255, g / 255, b / 255];
 };
 
 const solidRects = opaque => (opaque.includes(1) ? mergeCells(opaque.slice(), CELLS, [0, 0, 1, 1], INNER).rects : NOTHING);
+
+/**
+ * What `findCover` learns from the pixels of a picture of w by h: the box around the visible pixels,
+ * the color when there is only one, the filled cells and the cells that hide everything below them.
+ */
+export const coverPixels = (data, w, h) => {
+    const filled = new Uint8Array(CELLS * CELLS);
+    const opaque = new Uint8Array(CELLS * CELLS);
+    const filledRows = new Uint16Array(CELLS);
+    let left = w, right = -1, top = h, bottom = -1, strongest = 0, strongestAlpha = 0;
+    const columnMasks = new Uint16Array(w);
+    for (let x = 0; x < w; x++) columnMasks[x] = rangeMask(cell(x - MARGIN, w), cell(x + 1 + MARGIN, w));
+    // Per row, the mask of cells containing or next to an opaque pixel, then spread to the row's
+    // margin above and below. One OR per pixel replaces writing every surrounding cell.
+    for (let y = 0; y < h; y++) {
+        const row = y * w, y0 = cell(y - MARGIN, h), y1 = cell(y + 1 + MARGIN, h);
+        let mask = 0, rowLeft = w, rowRight = -1;
+        for (let x = 0; x < w; x++) {
+            const pixel = data[row + x], alpha = pixel >>> 24;
+            if (alpha === 0) continue;
+            if (alpha > strongestAlpha) { strongestAlpha = alpha; strongest = pixel; }
+            if (x < rowLeft) rowLeft = x;
+            if (x > rowRight) rowRight = x;
+            mask |= columnMasks[x];
+        }
+        if (rowRight < 0) continue;
+        if (rowLeft < left) left = rowLeft;
+        if (rowRight > right) right = rowRight;
+        if (y < top) top = y;
+        bottom = y;
+        for (let r = y0; r <= y1; r++) filledRows[r] |= mask;
+    }
+    for (let r = 0; r < CELLS; r++) {
+        const mask = filledRows[r];
+        if (!mask) continue;
+        for (let c = 0, at = r * CELLS; c < CELLS; c++, at++) if ((mask >> c) & 1) filled[at] = 1;
+    }
+    const color = onlyColor(data, strongest);
+    // Cells that hide everything below them, smoothing at the edges included.
+    if (strongestAlpha === 255 && w >= CELLS && h >= CELLS) {
+        opaque.fill(1);
+        clearHoles(opaque, data, w, h);
+    }
+    return {left, right, top, bottom, filled, color, opaque};
+};
 
 /** Rectangles as [left, top, right, bottom] flattened, in 0 to 1 of the costume's texture. */
 export const findCover = costume => {
@@ -80,39 +145,7 @@ export const findCover = costume => {
     context.drawImage(source, 0, 0);
     const data = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
 
-    const filled = new Uint8Array(CELLS * CELLS);
-    let left = w, right = -1, top = h, bottom = -1, strongest = 0;
-    const cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
-    const cellLeft = new Uint8Array(w), cellRight = new Uint8Array(w);
-    for (let x = 0; x < w; x++) {
-        cellLeft[x] = cell(x - MARGIN, w);
-        cellRight[x] = cell(x + 1 + MARGIN, w);
-    }
-    for (let y = 0; y < h; y++) {
-        const y0 = cell(y - MARGIN, h) * CELLS, y1 = cell(y + 1 + MARGIN, h) * CELLS, row = y * w;
-        let some = false;
-        for (let x = 0; x < w; x++) {
-            const pixel = data[row + x];
-            if (pixel >>> 24 === 0) continue;
-            if (pixel >>> 24 > strongest >>> 24) strongest = pixel;
-            if (x < left) left = x;
-            if (x > right) right = x;
-            some = true;
-            // Usually one or two cells; a dot of a tiny picture spans many.
-            for (let row = y0; row <= y1; row += CELLS) for (let c = cellLeft[x]; c <= cellRight[x]; c++) filled[row + c] = 1;
-        }
-        if (some) {
-            if (y < top) top = y;
-            bottom = y;
-        }
-    }
-    const color = onlyColor(data, strongest);
-    // Cells that hide everything below them, smoothing at the edges included.
-    const opaque = new Uint8Array(CELLS * CELLS);
-    if (strongest >>> 24 === 255 && w >= CELLS && h >= CELLS) {
-        opaque.fill(1);
-        clearHoles(opaque, data, w, h);
-    }
+    const {left, right, top, bottom, filled, color, opaque} = coverPixels(data, w, h);
     if (right < 0) return {box: [], cells: [], filled, color: null, opaque: null, solid: NOTHING};
     const kept = filled.slice();
     const box = [
@@ -161,13 +194,13 @@ export const moveBox = (box, fisheye, whirled) => {
         let x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
         let y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
         x = (x * 2) - 1; y = (y * 2) - 1; // from the middle, edges at 1
-        const length = Math.hypot(x, y);
+        const length = Math.sqrt(x * x + y * y);
         if (fisheye !== 1 && length > 0 && length < 1) {
             const k = Math.pow(length, (1 / fisheye) - 1);
             x *= k; y *= k;
         }
-        far = Math.max(far, Math.hypot(x, y));
-        if (i) gap = Math.max(gap, Math.hypot(x - lastX, y - lastY));
+        far = Math.max(far, Math.sqrt(x * x + y * y));
+        if (i) gap = Math.max(gap, Math.sqrt((x - lastX) * (x - lastX) + (y - lastY) * (y - lastY)));
         lastX = x; lastY = y;
         x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
     }
@@ -197,10 +230,10 @@ const eachPiece = (box, n, fisheye, see) => {
                     const side = Math.min(3, k >> 2), t = (k / 4) - side;
                     const x = ((side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left) * 2) - 1;
                     const y = ((side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t)) * 2) - 1;
-                    const length = Math.hypot(x, y);
+                    const length = Math.sqrt(x * x + y * y);
                     const scale = length > 0 && length < 1 ? Math.pow(length, fisheye - 1) : 1;
                     const ax = ((x * scale) + 1) / 2, ay = ((y * scale) + 1) / 2;
-                    if (k) gap = Math.max(gap, Math.hypot(ax - lastX, ay - lastY));
+                    if (k) gap = Math.max(gap, Math.sqrt((ax - lastX) * (ax - lastX) + (ay - lastY) * (ay - lastY)));
                     lastX = ax; lastY = ay;
                     x0 = Math.min(x0, ax); x1 = Math.max(x1, ax); y0 = Math.min(y0, ay); y1 = Math.max(y1, ay);
                 }

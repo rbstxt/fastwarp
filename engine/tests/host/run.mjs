@@ -1,5 +1,5 @@
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles} from '../../web/render/cover.js';
+import {clearHoles, coverPixels} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {makeRuntime} from './fakes.js';
 import {createOracle} from './oracle.js';
@@ -249,6 +249,86 @@ for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
     }
 }
 console.log('ok - holes in costumes');
+
+// The cell masks of cover.js must find exactly what the per-pixel loops did.
+{
+    const CELLS = 16, MARGIN = 2;
+    const cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
+    const referenceClear = (opaque, data, w, h) => {
+        const edge = MARGIN + 1;
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - edge, h) * CELLS, y1 = cell(y + 1 + edge, h) * CELLS;
+            for (let x = 0; x < w; x++) {
+                if (data[(y * w) + x] >>> 24 === 255) continue;
+                const x0 = cell(x - edge, w), x1 = cell(x + 1 + edge, w);
+                for (let row = y0; row <= y1; row += CELLS) for (let c = x0; c <= x1; c++) opaque[row + c] = 0;
+            }
+        }
+    };
+    const referencePixels = (data, w, h) => {
+        const filled = new Uint8Array(CELLS * CELLS);
+        let left = w, right = -1, top = h, bottom = -1, strongest = 0;
+        const cellLeft = new Uint8Array(w), cellRight = new Uint8Array(w);
+        for (let x = 0; x < w; x++) { cellLeft[x] = cell(x - MARGIN, w); cellRight[x] = cell(x + 1 + MARGIN, w); }
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - MARGIN, h) * CELLS, y1 = cell(y + 1 + MARGIN, h) * CELLS, row = y * w;
+            let some = false;
+            for (let x = 0; x < w; x++) {
+                const pixel = data[row + x];
+                if (pixel >>> 24 === 0) continue;
+                if (pixel >>> 24 > strongest >>> 24) strongest = pixel;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                some = true;
+                for (let r = y0; r <= y1; r += CELLS) for (let c = cellLeft[x]; c <= cellRight[x]; c++) filled[r + c] = 1;
+            }
+            if (some) { if (y < top) top = y; bottom = y; }
+        }
+        const opaque = new Uint8Array(CELLS * CELLS);
+        if (strongest >>> 24 === 255 && w >= CELLS && h >= CELLS) { opaque.fill(1); referenceClear(opaque, data, w, h); }
+        let color = null;
+        if (strongest >>> 24 >= 200) {
+            const r = strongest & 255, g = (strongest >>> 8) & 255, b = (strongest >>> 16) & 255;
+            color = [r / 255, g / 255, b / 255];
+            for (let i = 0; i < data.length; i++) {
+                const pixel = data[i];
+                if (pixel === strongest || pixel >>> 24 === 0) continue;
+                const off = Math.max(Math.abs((pixel & 255) - r), Math.abs(((pixel >>> 8) & 255) - g), Math.abs(((pixel >>> 16) & 255) - b));
+                if (off * (pixel >>> 24) > 510) { color = null; break; }
+            }
+        }
+        return {left, right, top, bottom, filled, color, opaque};
+    };
+    let seed = 0x12345678;
+    const random = () => (seed = ((seed * 1664525) + 1013904223) >>> 0) / 0x100000000;
+    for (const [w, h] of [[1, 1], [3, 7], [16, 16], [19, 31], [64, 48], [256, 19], [19, 256], [96, 64]]) {
+        for (let mode = 0; mode < 4; mode++) {
+            const data = new Uint32Array(w * h);
+            const base = 0x7f336699;
+            for (let i = 0; i < data.length; i++) {
+                const r = random();
+                if (mode === 0) data[i] = r < 0.7 ? 0 : (r < 0.85 ? base : 0xff120000 | ((i & 255) << 16));
+                else if (mode === 1) data[i] = r < 0.3 ? 0 : base;
+                else if (mode === 2) data[i] = r < 0.05 ? 0 : 0xff000000 | (i * 2654435761 >>> 8 & 0xffffff);
+                else data[i] = (r * 0x100000000) >>> 0;
+                if (mode === 0 && r < 0.4) data[i] = 0xffffffff;
+            }
+            const got = coverPixels(data, w, h), want = referencePixels(data, w, h);
+            assert.equal(got.left, want.left, `left ${w}x${h} mode ${mode}`);
+            assert.equal(got.right, want.right, `right ${w}x${h} mode ${mode}`);
+            assert.equal(got.top, want.top, `top ${w}x${h} mode ${mode}`);
+            assert.equal(got.bottom, want.bottom, `bottom ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.filled, want.filled, `filled ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.color, want.color, `color ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.opaque, want.opaque, `opaque ${w}x${h} mode ${mode}`);
+            const a = new Uint8Array(CELLS * CELLS).fill(1), b = new Uint8Array(CELLS * CELLS).fill(1);
+            referenceClear(a, data, w, h);
+            clearHoles(b, data, w, h);
+            assert.deepEqual(b, a, `clearHoles ${w}x${h} mode ${mode}`);
+        }
+    }
+    console.log('ok - cover cell masks');
+}
 
 // Interpolation: pictures on the way, nothing left behind in the project's numbers, no work at rest.
 {

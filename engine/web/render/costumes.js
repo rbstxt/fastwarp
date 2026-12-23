@@ -86,13 +86,24 @@ class TextureAtlas {
         this.gl = gl;
         this.pageSize = pageSize;
         this.pages = [];
-        this.padCanvas = document.createElement('canvas');
+        // Padding canvases of the sizes recently uploaded keep their backing store; resizing a
+        // shared canvas for every costume made each upload allocate one again.
+        this.padCanvases = new Map();
     }
     _paddedSource (source, w, h) {
-        const cw = w + PAD * 2, ch = h + PAD * 2;
-        const canvas = this.padCanvas;
-        canvas.width = cw;
-        canvas.height = ch;
+        const cw = w + PAD * 2, ch = h + PAD * 2, key = cw * 65536 + ch;
+        let canvas = this.padCanvases.get(key);
+        if (canvas) {
+            this.padCanvases.delete(key);
+        } else {
+            if (this.padCanvases.size >= 8) {
+                this.padCanvases.delete(this.padCanvases.keys().next().value);
+            }
+            canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+        }
+        this.padCanvases.set(key, canvas);
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, cw, ch);
         ctx.drawImage(source, PAD, PAD, w, h);
@@ -377,6 +388,9 @@ export class CostumeStore {
     _visibleRegion (costume, mipScale) {
         const width = Math.floor(costume.width * mipScale), height = Math.floor(costume.height * mipScale);
         if (width * height < 200000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
+        // A whole costume of at most a megapixel makes a small enough texture as it is; finding the
+        // part that shows would draw the drawing a second time just to measure it.
+        if (costume.width <= 1024 && costume.height <= 1024 && costume.width * costume.height <= 1048576) return null;
         const {box} = costume.cover ||= findCover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
@@ -472,6 +486,7 @@ export class CostumeStore {
         for (const holder of this.holders) this.gl.deleteTexture(holder.texture);
         this.holders.clear();
         this.atlas.pages.length = 0;
+        this.atlas.padCanvases.clear();
         this.bytes = 0;
         this.costumes = [];
         this.closed.clear();
