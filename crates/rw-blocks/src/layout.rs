@@ -2289,6 +2289,142 @@ mod tests {
 
     use super::*;
 
+    struct Counting;
+    static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+            use std::sync::atomic::Ordering::Relaxed;
+            let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
+            PEAK.fetch_max(now, Relaxed);
+            unsafe { std::alloc::System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+            LIVE.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
+            unsafe { std::alloc::System.dealloc(p, l) }
+        }
+    }
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// Scripts shaped like a large 3D engine's: long chains whose inputs nest several reporters deep.
+    fn large_workspace_xml(scripts: usize, chain: usize) -> String {
+        fn number(id: &mut usize) -> String {
+            *id += 1;
+            format!(
+                r#"<shadow type="math_number" id="n{id}"><field name="NUM">12.5</field></shadow>"#
+            )
+        }
+        fn sum(id: &mut usize, depth: usize) -> String {
+            if depth == 0 {
+                return number(id);
+            }
+            *id += 1;
+            let own = *id;
+            let (a, b) = (sum(id, depth - 1), number(id));
+            format!(
+                r#"<block type="operator_add" id="o{own}"><value name="NUM1">{a}</value><value name="NUM2">{b}</value></block>"#
+            )
+        }
+        let mut id = 0;
+        let mut out = String::from("<xml>");
+        for script in 0..scripts {
+            for link in 0..chain {
+                id += 1;
+                let at = if link == 0 {
+                    format!(r#" x="{}" y="0""#, script * 900)
+                } else {
+                    String::new()
+                };
+                let input = sum(&mut id, 6);
+                out += &format!(
+                    r#"<block type="motion_movesteps" id="m{id}"{at}><value name="STEPS">{input}</value>"#
+                );
+                if link + 1 < chain {
+                    out += "<next>";
+                }
+            }
+            out += "</block>";
+            out += &"</next></block>".repeat(chain - 1);
+        }
+        out + "</xml>"
+    }
+
+    #[test]
+    fn a_large_workspace_stays_small_in_memory() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let mark = |what: &str| {
+            let live = LIVE.load(Relaxed);
+            eprintln!(
+                "{what}: live {:.1} MB, peak {:.1} MB",
+                live as f64 / 1e6,
+                PEAK.swap(live, Relaxed) as f64 / 1e6
+            );
+            live
+        };
+        let ctx = Context::default();
+        let theme = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        theme.install(&ctx);
+        let xml = large_workspace_xml(50, 20);
+        mark("start");
+        let ws = Workspace::parse(&xml).expect("valid workspace");
+        mark("parsed");
+        let mut out = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            mark("fonts");
+            let started = std::time::Instant::now();
+            out = Some(Layout::build(
+                ui.ctx(),
+                &ws,
+                &Definitions::new(),
+                Palette::new(&theme, false, false),
+                None,
+                |_, _| Vec::new(),
+            ));
+            eprintln!("built in {:?}", started.elapsed());
+            mark("laid out");
+        })
+        .drop_without_applying_deltas();
+        let layout = out.expect("layout built");
+        eprintln!(
+            "blocks {} verts {} (cap {}) indices {} (cap {}) runs {} grid cells {} entries {}",
+            layout.block_index.len(),
+            layout.solid.vertices.len(),
+            layout.solid.vertices.capacity(),
+            layout.solid.indices.len(),
+            layout.solid.indices.capacity(),
+            layout.text.runs.len(),
+            layout.spatial.cells.len(),
+            layout.spatial.cells.values().map(Vec::len).sum::<usize>(),
+        );
+        eprintln!(
+            "sizes: Measure {} PlacedBlock {} Arg {} Port {} FieldHit {} Outline {}",
+            size_of::<Measure>(),
+            size_of::<PlacedBlock>(),
+            size_of::<Arg>(),
+            size_of::<Port>(),
+            size_of::<FieldHit>(),
+            size_of::<Outline>()
+        );
+        let mut by = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+        for block in layout.scripts.iter().flat_map(|script| &script.blocks) {
+            let entry = by.entry(ws.blocks[&block.id].opcode.as_str()).or_default();
+            entry.0 += 1;
+            entry.1 += block.path_vertices.len();
+        }
+        eprintln!("path vertices by opcode: {by:?}");
+        let before = LIVE.load(Relaxed);
+        let blocks = layout.block_index.len();
+        drop(layout);
+        let held = before - LIVE.load(Relaxed);
+        eprintln!(
+            "layout holds {:.1} MB, {} bytes a block",
+            held as f64 / 1e6,
+            held / blocks
+        );
+    }
+
     fn build_layout(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
         let _locale = rw_i18n::test_util::locale_guard("en");
         build_layout_in_current_locale(xml, mode, blocks)
