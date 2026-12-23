@@ -82,7 +82,8 @@ export function createHostImports (runtime) {
 
         broadcast: (ptr, value, wait) => {
             const name = str(value);
-            const started = runtime.startHats('broadcast', name);
+            // Without a wait nothing keeps the started threads after this call.
+            const started = runtime.startHats('broadcast', name, null, !wait);
             return wait ? threadHandle(started) : 0;
         },
         busy: handle => runtime.handleBusy(handle | 0),
@@ -190,7 +191,7 @@ export function createHostImports (runtime) {
                 rt.rt_costume(stage.ptr, value);
             }
             const costume = stage.currentCostume || {};
-            const started = runtime.startHats('backdrop', costume.name || '');
+            const started = runtime.startHats('backdrop', costume.name || '', null, !wait);
             runtime.requestRedraw();
             return wait ? threadHandle(started) : 0;
         },

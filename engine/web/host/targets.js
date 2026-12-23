@@ -178,7 +178,7 @@ export class HostTarget {
         this.original.clones.push(clone);
         runtime.addTarget(clone);
         runtime.placeBehindOther(clone, this);
-        runtime.startHats('clone', null, clone);
+        runtime.startHats('clone', null, clone, true);
         return clone;
     }
 

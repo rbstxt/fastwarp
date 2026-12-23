@@ -54,7 +54,8 @@ export class HostRuntime {
         this.threads = [];
         // target -> Map(script.index -> live thread), kept in step order only for lookup.
         this.threadMap = new Map();
-        this.handles = new Map();
+        this.handles = [];
+        this.freeHandles = [];
         this.nextHandle = 1;
         this.cloneCounter = 0;
         this.pendingMemoryFrees = [];
@@ -294,8 +295,8 @@ export class HostRuntime {
         this.pictureChanged = true;
     }
 
-    startHats (hat, argument = null, target = null) {
-        return this.scheduler ? this.scheduler.startHats(hat, argument, target) : [];
+    startHats (hat, argument = null, target = null, recyclable = false) {
+        return this.scheduler ? this.scheduler.startHats(hat, argument, target, recyclable) : [];
     }
 
     stopForTarget (target, exception = null) {
@@ -560,15 +561,22 @@ export class HostRuntime {
     }
 
     allocateHandle (data) {
-        const id = this.nextHandle++;
-        this.handles.set(id, data);
+        const id = this.freeHandles.length ? this.freeHandles.pop() : this.nextHandle++;
+        this.handles[id] = data;
         return id;
+    }
+
+    _releaseHandle (id) {
+        if (this.handles[id] !== undefined) {
+            this.handles[id] = undefined;
+            this.freeHandles.push(id);
+        }
     }
 
     handleBusy (id) {
         // Generated wait_handle returns this value directly as the wasm thread status:
         // 0 finished, 1 runnable work remains, 2 a tick/promise-style wait.
-        const handle = this.handles.get(id | 0);
+        const handle = this.handles[id | 0];
         if (!handle) return 0;
         if (handle.threads) {
             const list = handle.threads;
@@ -580,7 +588,7 @@ export class HostRuntime {
                 }
             }
             if (!anyRunning) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
                 return 0;
             }
             const values = this.values;
@@ -609,7 +617,7 @@ export class HostRuntime {
         }
         if (handle.player) {
             if (handle.player.finished()) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
                 return 0;
             }
             if (handle.first) handle.first = false;
@@ -617,7 +625,7 @@ export class HostRuntime {
         }
         if (handle.ask) {
             if (handle.ask.done) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
                 return 0;
             }
             return 2;
@@ -629,7 +637,7 @@ export class HostRuntime {
             if (first && handle.rest) return 1;
             if (first || this.dateNow() < handle.sleepUntil) return 2;
             handle.endedAt = this.currentMSecs;
-            this.handles.delete(id | 0);
+            this._releaseHandle(id | 0);
             return 0;
         }
         return 0;
