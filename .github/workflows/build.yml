@@ -134,6 +134,11 @@ jobs:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5186 editor.html /tmp/http-addons-prefetch.log web/tests/addons-prefetch.mjs
+      - name: Pinch zoom test
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5187 editor.html /tmp/http-pinch-zoom.log web/tests/pinch-zoom.mjs
       - name: Player page test
         env:
           PROJECT_PAGE_TIMEOUT_MS: "120000"

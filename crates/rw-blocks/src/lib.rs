@@ -1562,6 +1562,7 @@ impl Editor {
             )
         };
         self.workspace_rect = workspace;
+        rw_theme::pinch::zooms_content(workspace);
         // scratch-blocks core/workspace_svg.js:2102–2147 excludes the toolbox rail
         // from the scroll viewport. The flyout overlays that viewport.
         self.scroll_view_rect = if columns_enabled {
