@@ -10,6 +10,28 @@
 - 緑の旗を押すと、BloodWarp が作品を WebAssembly にコンパイルし、ステージ上で実行・描画します。
 - 編集中の作品の保持と保存、および BloodWarp で動かせない作品の実行は `scratch-vm` が担います。
 
+## 速さ
+
+TurboWarp を 1 としたときの、BloodWarp の速さです。TurboWarp で 1 フレームに 16.7 ミリ秒を超えてかかった重い作品 15 本のうち、9 本が 2 倍以上でした（中央値 2.3 倍）。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/speed/heavy-dark.svg">
+  <img src="docs/speed/heavy-light.svg" alt="重い作品 15 本の倍率。15 本のうち 9 本が 2 倍以上、最高は 3.9 倍、最低は 0.84 倍" width="860">
+</picture>
+
+軽い作品 93 本も含めた 108 本の分布です。TurboWarp より遅い作品も 10 本あります。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/speed/all-dark.svg">
+  <img src="docs/speed/all-light.svg" alt="速さの倍率ごとの作品数" width="860">
+</picture>
+
+- **10 倍以上は待ち時間だけの作品です。** 118 本のうち 9 本は 72～492 倍と出ましたが、TurboWarp が音や時刻を待つ間も回し続ける空のループを、BloodWarp が途中でやめるためです。CPU の使用は減りますが、作品の進みは速くならないので、図には入れていません。残る 1 本は測れませんでした。
+- **測り方**: GPU で描画する同じ Mac の同じブラウザーで、2 つのエンジンを 1 つずつ、順番を入れ替えながら 3 回動かし、両方が到達したフレームだけを比べました。測ったのは 1 フレームの処理に JavaScript と WebAssembly が使った時間で、GPU が描き終わるまでの時間と読み込み時間は含みません。
+- **限界**: 作品は重いものや有名なものを選んだので、Scratch 全体の平均ではありません。操作なしで最初の最大 10 秒だけを測っています。
+
+負けた作品を含む全作品の結果、相手のバージョン、再現の手順は[速さの計測](docs/speed/README.md)にあります。
+
 ## 使い方
 
 ブラウザで開くとそのまま使えます。URL の構成は TurboWarp に合わせてあります。

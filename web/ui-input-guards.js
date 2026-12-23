@@ -1,4 +1,22 @@
+// Keep native page zoom out of eframe and the project VM. Never cancel
+// the browser default. Safari uses GestureEvent, Chromium uses Ctrl+wheel.
+export function installPageZoomGuards(target) {
+    const capture = {capture: true, passive: true};
+    const passThrough = event => event.stopPropagation();
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+        target.addEventListener(type, passThrough, capture);
+    }
+    target.addEventListener('wheel', event => {
+        if (event.ctrlKey || event.metaKey) passThrough(event);
+    }, capture);
+    target.addEventListener('keydown', event => {
+        if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
+        if (['+', '=', '-', '0'].includes(event.key)) passThrough(event);
+    }, capture);
+}
+
 export function installKeyboardGuards(canvas, isAddonsPage) {
+    installPageZoomGuards(window);
     let findBarEnabled = true;
     const syncFindBarFromStorage = () => {
         if (isAddonsPage) {
@@ -246,6 +264,23 @@ export function installDragReleaseGuards(canvas) {
         lastX = e.clientX;
         lastY = e.clientY;
     }, true);
+    // Release the original drag once, then leave the whole pinch (including
+    // the last finger lifting) to the browser. Allow release's synthetic end.
+    let pinching = false;
+    const handlePinch = event => {
+        if (synthesizing) return;
+        if (!pinching && event.touches.length >= 2 && (activeTouch || event.target === canvas)) {
+            pinching = true;
+            if (activeTouch) release(true);
+        }
+        if (pinching) {
+            event.stopImmediatePropagation();
+            if (!event.touches.length) pinching = false;
+        }
+    };
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+        window.addEventListener(type, handlePinch, {capture: true, passive: true});
+    }
     canvas.addEventListener('touchstart', e => {
         if (synthesizing) return;
         activeTouch = true;
