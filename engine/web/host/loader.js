@@ -211,8 +211,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
 }
 
 // Blocks that look at the pictures themselves, which must then all be ready before the start.
-const LOOKS = /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce)"/;
-export const looksAtPictures = bytes => bytes.length > 0x4000000 || LOOKS.test(new TextDecoder('latin1').decode(bytes));
+export {looksAtPictures} from './looks-at-pictures.js';
 
 // Reading the whole project just to check it takes as long as compiling it, so look closely only at
 // what does not compile or does not look right.

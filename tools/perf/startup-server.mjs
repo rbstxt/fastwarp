@@ -69,12 +69,16 @@ async function loadFiles(directory, rules, files = new Map(), prefix = '/') {
     return files;
 }
 
-export async function serveDist(directory) {
+export async function serveDist(directory, {spaFallback = false} = {}) {
     const rules = parseHeaders(await readFile(join(directory, '_headers'), 'utf8'));
     const files = await loadFiles(directory, rules);
     const server = createServer((request, response) => {
         const {pathname} = new URL(request.url, 'http://localhost');
-        const file = files.get(pathname === '/' ? '/index.html' : pathname) || files.get(pathname + '.html');
+        // With `spaFallback`, extensionless paths without a document of their own (`/<id>`,
+        // `/<id>/editor`, ...) get the root shell, like Cloudflare Pages serves the SPA shell.
+        const page = !/\.[^/]*$/.test(pathname);
+        const file = files.get(pathname === '/' ? '/index.html' : pathname) || files.get(pathname + '.html') ||
+            (spaFallback && page ? files.get('/index.html') : null);
         if (!file) {
             response.writeHead(404).end();
             return;

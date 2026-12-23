@@ -15,6 +15,7 @@ import {createPreloadHandoff} from '../preload-handoff.js';
 import {parseProjectJsonBytes, parseProjectJsonText, stripBackspaceControlChars} from '../sb3-json.js';
 import {ProjectRejected, scanZipEntries} from '../project-guard.js';
 import {inspectProjectInput, tryFastLoadProject} from '../fast-sb3.js';
+import {looksAtPictures} from '../../engine/web/host/looks-at-pictures.js';
 
 const project = {
     targets: [{
@@ -118,6 +119,53 @@ describe('project.json text preparation', () => {
 
     test('parses project.json bytes as UTF-8', () => {
         assert.deepEqual(parseProjectJsonBytes(new TextEncoder().encode('{"name":"作品"}')), {name: '作品'});
+    });
+});
+
+describe('looksAtPictures', () => {
+    const reference = bytes => /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce)"/.test(new TextDecoder('latin1').decode(bytes));
+    const encode = text => new TextEncoder().encode(text);
+
+    test('matches the decoded-string scan for quoted opcodes only', () => {
+        const cases = [
+            '{"blocks":{"a":{"opcode":"sensing_touchingobject"}}}',
+            '{"opcode":"sensing_touchingcolor"}',
+            '{"opcode":"sensing_coloristouchingcolor"}',
+            '{"opcode":"motion_ifonedgebounce"}',
+            '{"opcode":"xsensing_touchingobject"}',
+            '{"text":"sensing_touchingobjectx"}',
+            '{"note":"a string mentioning motion_ifonedgebounce is still quoted"}',
+            'sensing_touchingobject',
+            '{"opcode":"looks_say"}',
+            '',
+        ];
+        for (const text of cases) {
+            const bytes = encode(text);
+            assert.equal(looksAtPictures(bytes), reference(bytes), text);
+        }
+    });
+
+    test('agrees with the reference on random byte strings', () => {
+        const pieces = ['"', 'sensing_touchingobject', 'sensing_touchingcolor', 'sensing_coloristouchingcolor',
+            'motion_ifonedgebounce', 'ensing_touchingobject', 'x', '{', '}', ':', 's', 'm'];
+        let seed = 123456789;
+        const next = () => {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            return seed;
+        };
+        for (let round = 0; round < 500; round++) {
+            let text = '';
+            const parts = next() % 6;
+            for (let i = 0; i < parts; i++) text += pieces[next() % pieces.length];
+            const bytes = new TextEncoder().encode(text);
+            assert.equal(looksAtPictures(bytes), reference(bytes), text);
+        }
+    });
+
+    test('treats very large projects as picture-aware without scanning', () => {
+        const length = 0x4000001;
+        const bytes = {length, indexOf() { throw new Error('must not scan'); }};
+        assert.equal(looksAtPictures(bytes), true);
     });
 });
 
