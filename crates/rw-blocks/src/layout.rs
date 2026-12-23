@@ -589,11 +589,6 @@ pub(crate) struct Layout {
     cover_pending: std::cell::Cell<bool>,
     /// Set when blocks moved and the covered chunk set must be checked again.
     cover_dirty: std::cell::Cell<bool>,
-    /// Viewport of the last `cover` call, so a second call in the same frame does not prefetch twice.
-    cover_world: std::cell::Cell<Option<Rect>>,
-    /// egui time until which the recent wheel gesture keeps driving one frame per tick so large
-    /// workspaces advance the viewport in small steps and prefetch stays ahead of it.
-    scroll_active_until: std::cell::Cell<f64>,
     flatten: Flatten,
     /// Drag insertion marker: this block paints as one flat fill.
     marker: Option<(Id, Color32)>,
@@ -763,8 +758,6 @@ impl Layout {
             window: Default::default(),
             cover_pending: Default::default(),
             cover_dirty: Default::default(),
-            cover_world: Default::default(),
-            scroll_active_until: Default::default(),
             flatten,
             marker: marker.map(|(id, _)| (id.to_owned(), palette.insertion_marker())),
             text: Arc::new(TextScene::default()),
@@ -1075,14 +1068,6 @@ impl Layout {
 
     pub(crate) fn is_large(&self) -> bool {
         self.block_index.len() > WHOLE_GEOMETRY_BLOCKS
-    }
-
-    pub(crate) fn note_scroll_activity(&self, now: f64) {
-        self.scroll_active_until.set(now + 0.12);
-    }
-
-    pub(crate) fn scroll_active(&self, now: f64) -> bool {
-        now < self.scroll_active_until.get()
     }
 
     /// Make sure [`Layout::solid`] holds everything that shows in `world`.

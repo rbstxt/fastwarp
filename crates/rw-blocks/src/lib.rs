@@ -374,6 +374,9 @@ pub struct Editor {
     monitor_specs: BTreeMap<Id, Id>,
     monitors: BTreeSet<Id>,
     pan: Vec2,
+    /// Remaining workspace pan from wheel input on a large workspace, applied in bounded steps
+    /// over consecutive frames so geometry/text prefetch can stay ahead of the viewport.
+    pending_workspace_pan: Vec2,
     zoom: f32,
     /// `zoom × pixels_per_point` the cached `layout` and `flyout.layout` were baked at
     /// (`geometry::Flatten`). Curves are re-triangulated only when this leaves its bucket, so
@@ -548,6 +551,7 @@ impl Editor {
             monitor_specs: BTreeMap::new(),
             monitors: BTreeSet::new(),
             pan: Vec2::ZERO,
+            pending_workspace_pan: Vec2::ZERO,
             zoom: START_SCALE,
             flatten: geometry::Flatten::CANONICAL,
             flyout_flatten: geometry::Flatten::CANONICAL,

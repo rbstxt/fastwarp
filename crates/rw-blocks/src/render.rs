@@ -629,25 +629,12 @@ pub(crate) fn draw(
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
     layout.cover(world);
     layout.prefetch(world, crate::layout::COVER_PREFETCH_BLOCKS);
-    let now = painter.ctx().input(|i| i.time);
-    let wheel_active = layout.is_large()
-        && painter.ctx().input(|input| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::MouseWheel { .. } | egui::Event::Zoom(_)
-                )
-            })
-        });
-    if wheel_active {
-        layout.note_scroll_activity(now);
-    }
-    if layout.cover_pending() || (layout.is_large() && layout.scroll_active(now)) {
-        // Keep painting the wheel gesture one event at a time and the margin ahead of the
-        // viewport until it is filled; once both are done nothing more is scheduled.
+    if layout.cover_pending() {
+        // Keep painting the margin ahead of the viewport until it is filled, then stop.
         painter.ctx().request_repaint();
     }
     let solid = &layout.solid();
+    let now = painter.ctx().input(|i| i.time);
 
     // Schedule a repaint after the 120 ms atlas debounce window whenever zoom changes on wasm32.
     // Re-arm remaining delay on intermediate frames (e.g. pointer moves) so the settled crisp
@@ -1902,7 +1889,6 @@ impl CallbackTrait for PaintWorkspace {
                 batch.chunked
                     && batch.zoom_state.atlas_generation == atlas.shelf.generation
                     && batch.uploaded_revision == self.text.revision
-                    && (batch.zoom_state.built_scale - effective_scale).abs() < 0.01
                     && batch.raster_origin_x == raster_origin_x
             });
             if can_extend {
