@@ -2403,6 +2403,7 @@ thread_local! {
     static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static OUTLINE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GLOW_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GLOW_RASTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static VISIBILITY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -2575,6 +2576,140 @@ mod tests {
         let (layouts, _, visibility, _) = take_counts();
         assert_eq!(layouts, 0, "a zoom inside the bucket reuses the layout");
         assert!(visibility > 0, "zooming invalidates culling");
+    }
+
+    #[test]
+    fn glow_cache_reuses_textures_across_scroll_zoom_blink_and_rebuild() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(Some(wgpu::TextureFormat::Rgba8Unorm));
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        fn nested(i: usize, n: usize) -> String {
+            if i == n {
+                String::new()
+            } else if i + 1 == n {
+                format!("<block id=\"b{i}\" type=\"motion_movesteps\"/>")
+            } else {
+                format!(
+                    "<block id=\"b{i}\" type=\"motion_movesteps\"><next>{}</next></block>",
+                    nested(i + 1, n)
+                )
+            }
+        }
+        let xml = format!(
+            "<xml><block id=\"hat\" type=\"event_whenflagclicked\" x=\"20\" y=\"50\"><next>{}</next></block></xml>",
+            nested(0, 60)
+        );
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml,
+        });
+        let mut frame = |editor: &mut Editor, events: &[Event]| {
+            for event in events {
+                state.apply(event);
+                editor.on_event(event);
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0))),
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, &mut runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        let take = || {
+            (
+                LAYOUT_BUILDS.replace(0),
+                GLOW_WALKS.replace(0),
+                GLOW_RASTERS.replace(0),
+            )
+        };
+        frame(&mut editor, &[]);
+        let _ = take();
+
+        frame(
+            &mut editor,
+            &[Event::ScriptGlow {
+                id: "hat".into(),
+                active: true,
+            }],
+        );
+        let (_, walks, rasters) = take();
+        assert_eq!(walks, 1, "first glow walks the script once");
+        assert!(rasters > 0, "first glow rasterizes its local tiles");
+        assert!(!editor.stack_glow_textures.is_empty());
+
+        // Duplicate glow notifications and ordinary panning within the prefetched tiles reuse
+        // the cached textures without walking or rasterizing.
+        frame(
+            &mut editor,
+            &[Event::ScriptGlow {
+                id: "hat".into(),
+                active: true,
+            }],
+        );
+        let (_, walks, rasters) = take();
+        assert_eq!((walks, rasters), (0, 0));
+        for _ in 0..6 {
+            editor.pan.x += 18.0;
+            editor.pan.y += 14.0;
+            frame(&mut editor, &[]);
+            let (_, walks, rasters) = take();
+            assert_eq!((walks, rasters), (0, 0), "scrolling must not rebuild the glow");
+        }
+
+        // Zooming rebuilds the layout when it crosses a flatten bucket, but the local texture
+        // does not carry zoom or DPR: it is reused and drawn scaled.
+        editor.zoom = 0.85;
+        frame(&mut editor, &[]);
+        let (_, _walks, rasters) = take();
+        assert_eq!(rasters, 0, "zooming in reuses the cached glow");
+        editor.zoom = 0.675;
+        frame(&mut editor, &[]);
+        let (_, _, rasters) = take();
+        assert_eq!(rasters, 0, "zooming back reuses the cached glow");
+
+        // A script that finishes and restarts (blink off/on) keeps its cached texture.
+        frame(
+            &mut editor,
+            &[Event::ScriptGlow {
+                id: "hat".into(),
+                active: false,
+            }],
+        );
+        let (_, walks, rasters) = take();
+        assert_eq!((walks, rasters), (0, 0));
+        frame(
+            &mut editor,
+            &[Event::ScriptGlow {
+                id: "hat".into(),
+                active: true,
+            }],
+        );
+        let (_, walks, rasters) = take();
+        assert_eq!((walks, rasters), (0, 0), "blink on reuses the cached texture");
+
+        // Rebuilding the same script's layout produces new Measure allocations; the shape hash
+        // ignores flattening details, so the cached tiles still match.
+        editor.layout_dirty = true;
+        frame(&mut editor, &[]);
+        let (layouts, walks, rasters) = take();
+        assert!(layouts > 0);
+        assert!(walks > 0, "a new layout re-identifies the script shape once");
+        assert_eq!(rasters, 0, "an unchanged script shape reuses its cached glow");
+
     }
 
     /// Loading a project must not reset the block palette's scroll position: upstream's

@@ -1,5 +1,6 @@
 import WavEncoder from 'wav-encoder';
 import {inlineSvgFonts} from '@turbowarp/scratch-svg-renderer';
+import getRenderFonts from './render-fonts.js';
 import {frameCostumeThumbnail, frameSoundData, frameSoundSamples} from './workspace-binary.js';
 
 // A timed-out VM encoder can still finish later. Keep its asset reference so
@@ -172,6 +173,7 @@ async function rasterizeCostume(costume, asset, fmt, requestedForRaster, customF
         try {
             const svgText = typeof asset.decodeText === 'function' ?
                 asset.decodeText() : new TextDecoder().decode(asset.data);
+            if (getRenderFonts.needsFonts(svgText)) await getRenderFonts.load();
             blobData = inlineSvgFonts(svgText, customFonts);
         } catch {
             // Fall back to raw SVG bytes if font inlining fails.

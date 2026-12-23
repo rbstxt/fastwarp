@@ -15,7 +15,7 @@
 // GPU submissions / WebGL draw calls over one second with no input.
 
 import {createHash} from 'node:crypto';
-import {appendFile, mkdir, writeFile} from 'node:fs/promises';
+import {appendFile, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
@@ -43,8 +43,8 @@ const LIST_ITEMS = 500;
 const IDLE_MS = 1000;
 
 const SCENE_ORDER = [
-    'startup', 'load', 'selectHeavy', 'workspaceScroll', 'blockDrag',
-    'costumeScroll', 'spriteScroll', 'vectorLine', 'variableRun', 'idle',
+    'startup', 'load', 'selectHeavy', 'blockDrag', 'runningBlink', 'runningScroll',
+    'workspaceScroll', 'costumeScroll', 'spriteScroll', 'vectorLine', 'variableRun', 'idle',
 ];
 const SCENE_LABELS = {
     startup: '起動して操作可能になるまで',
@@ -52,6 +52,8 @@ const SCENE_LABELS = {
     selectHeavy: '重いスプライトを選んで表示するまで',
     workspaceScroll: 'ワークスペースのスクロール',
     blockDrag: 'ブロックのドラッグ',
+    runningBlink: '実行中の短いスクリプトが毎フレーム点滅',
+    runningScroll: '大きなスクリプトが実行中のままスクロール・拡大縮小',
     costumeScroll: 'コスチューム一覧のスクロール',
     spriteScroll: 'スプライト一覧のスクロール',
     vectorLine: 'ベクター編集で線を引いて確定',
@@ -71,6 +73,7 @@ const DISABLED_ADDONS = Object.fromEntries([
 
 // Canonical 1280x720 positions (docs/pixel-parity.md, tools/verify/extras/verify_b7_extras.mjs).
 const WORKSPACE_CLIP = {x: 310, y: 92, width: 472, height: 628};
+const STACK_GLOW_CLIP = {x: 310, y: 92, width: 360, height: 628};
 const SPRITE_LIST_CLIP = {x: 791, y: 564, width: 400, height: 156};
 const COSTUME_TAB = {x: 148, y: 74};
 const CODE_TAB = {x: 48, y: 74};
@@ -85,6 +88,9 @@ const VECTOR_LINE_TO = {x: 585, y: 434};
 // Heavy stack 0 is at project (40, 40); the workspace origin is (310, 92) at zoom 0.675.
 const BLOCK_DRAG_FROM = {x: 377, y: 134};
 const BLOCK_DRAG_TO = {x: 487, y: 224};
+// First scratch-blocks zoom control (zoom in), pinned to the workspace's bottom-right corner
+// (`core/zoom_controls.js` geometry in crates/rw-blocks/src/input.rs).
+const ZOOM_IN_BUTTON = {x: 741, y: 591};
 
 function buildFixture() {
     const files = new Map();
@@ -141,6 +147,7 @@ function buildFixture() {
         variables[`gvar${i}`] = [`Global ${i}`, i];
     }
     variables.runcounter = ['Run Counter', 0];
+    variables.blinkcount = ['Blink Count', 0];
     const lists = {};
     for (let l = 0; l < LONG_LISTS; l++) {
         lists[`glist${l}`] = [
@@ -152,6 +159,73 @@ function buildFixture() {
     const blocks = {};
     for (let s = 0; s < HEAVY_STACKS; s++) {
         const hatId = `hv_hat_${s}`;
+        if (s === 0) {
+            // The first heavy stack stays running under the green flag while it glows: a false
+            // conditional keeps its long body from executing, so the scene measures the editor
+            // drawing a large running script rather than BloodWarp working through 145 setters.
+            blocks[hatId] = {
+                opcode: 'event_whenflagclicked',
+                next: 'hv_run_forever',
+                parent: null,
+                inputs: {},
+                fields: {},
+                shadow: false,
+                topLevel: true,
+                x: 40,
+                y: 40,
+            };
+            blocks.hv_run_forever = {
+                opcode: 'control_forever',
+                next: null,
+                parent: hatId,
+                inputs: {SUBSTACK: [2, 'hv_run_if']},
+                fields: {},
+                shadow: false,
+                topLevel: false,
+            };
+            blocks.hv_run_if = {
+                opcode: 'control_if',
+                next: null,
+                parent: 'hv_run_forever',
+                inputs: {CONDITION: [2, 'hv_run_not'], SUBSTACK: [2, 'hv_set_0_0']},
+                fields: {},
+                shadow: false,
+                topLevel: false,
+            };
+            blocks.hv_run_not = {
+                opcode: 'operator_not',
+                next: null,
+                parent: 'hv_run_if',
+                inputs: {OPERAND: [2, 'hv_run_eq']},
+                fields: {},
+                shadow: false,
+                topLevel: false,
+            };
+            blocks.hv_run_eq = {
+                opcode: 'operator_equals',
+                next: null,
+                parent: 'hv_run_not',
+                inputs: {OPERAND1: [1, [10, '1']], OPERAND2: [1, [10, '1']]},
+                fields: {},
+                shadow: false,
+                topLevel: false,
+            };
+            const body = HEAVY_STACK_LENGTH - 5; // hat + forever + if + not + equals
+            for (let k = 0; k < body; k++) {
+                const id = `hv_set_0_${k}`;
+                const varIndex = (s * 17 + k) % GLOBAL_VARIABLES;
+                blocks[id] = {
+                    opcode: 'data_setvariableto',
+                    next: k < body - 1 ? `hv_set_0_${k + 1}` : null,
+                    parent: k === 0 ? 'hv_run_if' : `hv_set_0_${k - 1}`,
+                    inputs: {VALUE: [1, [10, String((s + k) % 97)]]},
+                    fields: {VARIABLE: [`Global ${varIndex}`, `gvar${varIndex}`]},
+                    shadow: false,
+                    topLevel: false,
+                };
+            }
+            continue;
+        }
         blocks[hatId] = {
             opcode: 'event_whenflagclicked',
             next: `hv_set_${s}_0`,
@@ -206,13 +280,84 @@ function buildFixture() {
         shadow: false,
         topLevel: false,
     };
+    // A dispatcher waits briefly and broadcasts every couple of frames; the receiver runs one
+    // block and finishes, so its stack glow switches off and on repeatedly while the project runs.
+    blocks.blink_hat = {
+        opcode: 'event_whenflagclicked',
+        next: 'blink_forever',
+        parent: null,
+        inputs: {},
+        fields: {},
+        shadow: false,
+        topLevel: true,
+        x: 560,
+        y: 40,
+    };
+    blocks.blink_forever = {
+        opcode: 'control_forever',
+        next: null,
+        parent: 'blink_hat',
+        inputs: {SUBSTACK: [2, 'blink_wait']},
+        fields: {},
+        shadow: false,
+        topLevel: false,
+    };
+    blocks.blink_wait = {
+        opcode: 'control_wait',
+        next: 'blink_bcast',
+        parent: 'blink_forever',
+        inputs: {DURATION: [1, [5, '0.04']]},
+        fields: {},
+        shadow: false,
+        topLevel: false,
+    };
+    blocks.blink_bcast = {
+        opcode: 'event_broadcast',
+        next: null,
+        parent: 'blink_forever',
+        inputs: {BROADCAST_INPUT: [1, [11, 'blink', 'blink-msg']]},
+        fields: {},
+        shadow: false,
+        topLevel: false,
+    };
+    blocks.blink_recv = {
+        opcode: 'event_whenbroadcastreceived',
+        next: 'blink_inc',
+        parent: null,
+        inputs: {},
+        fields: {BROADCAST_OPTION: ['blink', 'blink-msg']},
+        shadow: false,
+        topLevel: true,
+        x: 560,
+        y: 120,
+    };
+    blocks.blink_inc = {
+        opcode: 'data_changevariableby',
+        next: null,
+        parent: 'blink_recv',
+        inputs: {VALUE: [1, [10, '1']]},
+        fields: {VARIABLE: ['Blink Count', 'blinkcount']},
+        shadow: false,
+        topLevel: false,
+    };
+
+    // scratch-vm turns every primitive input into a shadow block in `blocks._blocks`; count them
+    // instead of assuming a fixed number so the fixture's block-count check stays exact.
+    let primitiveInputs = 0;
+    for (const block of Object.values(blocks)) {
+        for (const input of Object.values(block.inputs || {})) {
+            if (Array.isArray(input) && input[0] === 1) primitiveInputs += 1;
+        }
+    }
+    const heavyBlocks = Object.keys(blocks).length;
+    const heavyVmBlocks = heavyBlocks + primitiveInputs;
 
     const targets = [{
         isStage: true,
         name: 'Stage',
         variables,
         lists,
-        broadcasts: {},
+        broadcasts: {'blink-msg': 'blink'},
         blocks: {},
         comments: {},
         currentCostume: 0,
@@ -266,9 +411,9 @@ function buildFixture() {
             sprites: SPRITE_COUNT,
             targets: SPRITE_COUNT + 1,
             heavySprite: 'Heavy Sprite',
-            heavyBlocks: TOTAL_BLOCKS,
+            heavyBlocks,
             // scratch-vm turns every primitive input into a shadow block record in blocks._blocks.
-            heavyVmBlocks: TOTAL_BLOCKS + HEAVY_STACKS * (HEAVY_STACK_LENGTH - 1) + 1,
+            heavyVmBlocks,
             heavyStacks: HEAVY_STACKS,
             heavyStackLength: HEAVY_STACK_LENGTH,
             heavyCostumes: HEAVY_COSTUMES,
@@ -276,9 +421,19 @@ function buildFixture() {
             stageBackdrops: 1,
             globalVariables: GLOBAL_VARIABLES,
             runCounterVariable: 1,
+            blinkCountVariable: 1,
+            // scratch-vm keeps broadcast messages in `target.variables` alongside variables/lists.
+            broadcastMessages: 1,
             lists: LONG_LISTS,
             listItems: LIST_ITEMS,
-            blocks: {hat0: 'hv_hat_0', loopHat: 'hv_loop_hat', forever: 'hv_forever', change: 'hv_change'},
+            blocks: {
+                hat0: 'hv_hat_0',
+                loopHat: 'hv_loop_hat',
+                forever: 'hv_forever',
+                change: 'hv_change',
+                blinkRecv: 'blink_recv',
+                blinkInc: 'blink_inc',
+            },
         },
     };
 }
@@ -814,6 +969,19 @@ function pixelDiff(before, after) {
     return {changed, total: a.width * a.height};
 }
 
+// Count pixels painted with the Scratch stack-glow yellow (#FFF200) inside a crop.
+function countGlowPixels(png) {
+    const image = PNG.sync.read(png);
+    let count = 0;
+    for (let i = 0; i < image.data.length; i += 4) {
+        const r = image.data[i];
+        const g = image.data[i + 1];
+        const b = image.data[i + 2];
+        if (r >= 232 && g >= 205 && b <= 110) count += 1;
+    }
+    return count;
+}
+
 const launchArgs = (process.env.GPU_ARGS?.trim() ||
     '--use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu ' +
     '--enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader ' +
@@ -880,22 +1048,23 @@ async function endScene(page, name) {
 
 // Dispatches wheel events from inside the page at a steady cadence. Playwright's mouse.wheel costs
 // ~0.5 s per call on the software GPU runner, which leaves whole idle frames between events.
-async function wheelBurst(page, {x, y, count, deltaY, intervalMs = 32}) {
-    await page.evaluate(async ({x, y, count, deltaY, intervalMs}) => {
+async function wheelBurst(page, {x, y, count, deltaY, deltaX = 0, ctrlKey = false, intervalMs = 32}) {
+    await page.evaluate(async ({x, y, count, deltaY, deltaX, ctrlKey, intervalMs}) => {
         const canvas = document.getElementById('rustwarp-canvas');
         for (let i = 0; i < count; i++) {
             canvas.dispatchEvent(new WheelEvent('wheel', {
                 clientX: x,
                 clientY: y,
-                deltaX: 0,
+                deltaX,
                 deltaY,
+                ctrlKey,
                 deltaMode: 0,
                 bubbles: true,
                 cancelable: true,
             }));
             await new Promise(resolve => setTimeout(resolve, intervalMs));
         }
-    }, {x, y, count, deltaY, intervalMs});
+    }, {x, y, count, deltaY, deltaX, ctrlKey, intervalMs});
 }
 
 async function measureIdle(page) {
@@ -955,7 +1124,8 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         heavyName: fixture.info.heavySprite,
         blocks: fixture.info.heavyVmBlocks,
         heavyCostumes: fixture.info.heavyCostumes,
-        variables: fixture.info.globalVariables + fixture.info.runCounterVariable + fixture.info.lists,
+        variables: fixture.info.globalVariables + fixture.info.runCounterVariable +
+            fixture.info.blinkCountVariable + fixture.info.broadcastMessages + fixture.info.lists,
         lists: fixture.info.lists,
         listItems: fixture.info.listItems,
     };
@@ -1200,6 +1370,109 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         sample.scenes.blockDrag = {frames: groupFrames(dragScene.frames), maxWasm: dragScene.maxWasm};
         sample.checks.blockDrag = {blockId, from: blockBefore, to: blockAfter};
         mark('blockDrag');
+
+        // 4b. Start the project: a short receiver script blinks (runs and finishes repeatedly) and
+        // the large first stack runs forever under a false conditional, so its glow stays visible.
+        const glowBeforeRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
+        await page.mouse.click(GREEN_FLAG.x, GREEN_FLAG.y);
+        const runStarted = await page.evaluate(async () => {
+            for (let i = 0; i < 600; i++) {
+                if (window.vm?.blood?.session() ||
+                    window.vm?.runtime?._nonMonitorThreadCount > 0 ||
+                    window.vm?.runtime?.threads?.length > 0) return true;
+                await window.__uiSpeed.waitFrames(1);
+            }
+            return false;
+        });
+        if (!runStarted) {
+            throw new Error('green flag did not start the running/blinking fixture scripts');
+        }
+        await waitFrames(page, 8);
+        const glowAfterRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
+        if (!(glowAfterRun > glowBeforeRun + 300)) {
+            throw new Error(`running script glow was not painted (${glowBeforeRun} -> ${glowAfterRun} yellow px in the stack clip)`);
+        }
+
+        // 4c. The short receiver script is started by a broadcast every few frames; count its runs
+        // while measuring a one-second window of normal running frames. The running engine keeps
+        // variables in its own memory, so `blood.pull(true)` copies them into the scratch-vm target first.
+        activeScene = 'runningBlink';
+        await page.mouse.move(620, 30);
+        await waitFrames(page, 2);
+        const blinkBefore = await page.evaluate(() => {
+            window.vm.blood?.pull?.(true);
+            return Number(window.vm.runtime.getTargetForStage()?.variables?.blinkcount?.value ?? NaN);
+        });
+        await beginScene(page, 'runningBlink');
+        await delay(1000);
+        await waitFrames(page, 2);
+        const blinkScene = await endScene(page, 'runningBlink');
+        const blinkAfter = await page.evaluate(() => {
+            window.vm.blood?.pull?.(true);
+            return Number(window.vm.runtime.getTargetForStage()?.variables?.blinkcount?.value ?? NaN);
+        });
+        if (!(Number.isFinite(blinkBefore) && blinkAfter - blinkBefore >= 3)) {
+            throw new Error(`the short script did not blink repeatedly (${blinkBefore} -> ${blinkAfter})`);
+        }
+        sample.scenes.runningBlink = {
+            frames: groupFrames(blinkScene.frames),
+            maxWasm: blinkScene.maxWasm,
+        };
+        sample.checks.runningBlink = {
+            blinkBefore,
+            blinkAfter,
+            runs: blinkAfter - blinkBefore,
+        };
+        mark('runningBlink');
+
+        // 4d. Keep the large script running while scrolling and zooming the workspace, then save a
+        // crop for the base/head visual diff. The blink script is outside this crop.
+        activeScene = 'runningScroll';
+        await page.mouse.move(500, 400);
+        await waitFrames(page, 2);
+        const runningBefore = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
+        await beginScene(page, 'runningScroll');
+        await wheelBurst(page, {x: 500, y: 400, count: 12, deltaY: -20});
+        // Let egui's wheel smoothing apply the whole scroll before zooming, so base and head end
+        // on the same deterministic view.
+        await delay(400);
+        await waitFrames(page, 8);
+        const runningAfterScroll = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
+        for (let i = 0; i < 4; i++) {
+            await page.mouse.click(ZOOM_IN_BUTTON.x, ZOOM_IN_BUTTON.y);
+            await waitFrames(page, 1);
+        }
+        await waitFrames(page, 2);
+        const runningScrollScene = await endScene(page, 'runningScroll');
+        const runningAfterZoom = await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT});
+        const runningScrollDiff = pixelDiff(runningBefore, runningAfterScroll);
+        const runningZoomDiff = pixelDiff(runningAfterScroll, runningAfterZoom);
+        if (runningScrollDiff.changed < 500) {
+            throw new Error(`scrolling with a running script did not move the workspace (${runningScrollDiff.changed} px)`);
+        }
+        if (runningZoomDiff.changed < 300) {
+            throw new Error(`the zoom control with a running script did not zoom the workspace (${runningZoomDiff.changed} px)`);
+        }
+        const glowDuringRun = countGlowPixels(runningAfterZoom);
+        if (!(glowDuringRun > glowBeforeRun + 200)) {
+            throw new Error(`running glow disappeared while scrolling/zooming (${glowDuringRun} yellow px)`);
+        }
+        const visualName = `visual-${side}-${iteration}-runningScroll.png`;
+        await writeFile(join(outputDir, visualName), runningAfterZoom);
+        sample.visual = visualName;
+        sample.scenes.runningScroll = {
+            frames: groupFrames(runningScrollScene.frames),
+            maxWasm: runningScrollScene.maxWasm,
+        };
+        sample.checks.runningScroll = {
+            scrollChangedPixels: runningScrollDiff.changed,
+            zoomChangedPixels: runningZoomDiff.changed,
+            glowPixels: glowDuringRun,
+            glowBeforeRun,
+        };
+        await page.evaluate(() => window.vm.stopAll());
+        await waitFrames(page, 3);
+        mark('runningScroll');
 
         // 5. Pan the workspace with the wheel and verify the workspace pixels changed.
         activeScene = 'workspaceScroll';
@@ -1597,7 +1870,7 @@ function summarizeIdle(samples, side) {
     };
 }
 
-function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure}) {
+function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure, visual}) {
     const base = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'base', scene)]));
     const head = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head', scene)]));
     const baseIdle = summarizeIdle(samples, 'base');
@@ -1618,7 +1891,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head samples), same runner, alternating order A B B A …; a fresh browser context per sample.`,
         '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は UI パス(egui の app-ui)または GPU 提出を行ったフレームの rAF / 初回 ResizeObserver コールバック内の JS + wasm 実行時間(フレームごとに合算)です。待機時の行だけ全 rAF ティックです。',
         '- 比 = base ÷ head(1 超で head が速い)。値は各サンプルのフレーム分布の p50 / p95 の中央値、ばらつきはサンプル間の最小–最大です。',
-        `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
+        `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム、実行中のまま残る長いスクリプトと放送で点滅する短いスクリプト)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable + fixture.info.blinkCountVariable}、放送 ${fixture.info.broadcastMessages}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
         '',
         '| 場面 | base p50 / p95 (ms) | head p50 / p95 (ms) | 比 p50 / p95 (base÷head) | ばらつき p50 base / head (ms) | ばらつき p95 base / head (ms) | wasm最大 base / head (MiB) |',
         '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
@@ -1660,6 +1933,8 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `読み込み: ${c.load?.targets} targets / ${c.load?.heavyBlocks} blocks / ${c.load?.heavyCostumes} costumes / ${c.load?.variables} variables / lists ${JSON.stringify(c.load?.lists)}`,
                 `重いスプライト選択: ${c.selectHeavy?.target}(workspace 変化 ${c.selectHeavy?.workspaceChangedPixels} px, poll ${JSON.stringify(c.selectHeavy?.poll)})`,
                 `ブロックドラッグ: ${c.blockDrag?.blockId} ${JSON.stringify(c.blockDrag?.from)}→${JSON.stringify(c.blockDrag?.to)}`,
+                `点滅スクリプト: ${c.runningBlink?.runs} 回実行 (${c.runningBlink?.blinkBefore}→${c.runningBlink?.blinkAfter})`,
+                `実行中スクロール/拡大: スクロール変化 ${c.runningScroll?.scrollChangedPixels} px / 拡大変化 ${c.runningScroll?.zoomChangedPixels} px / 枠線 ${c.runningScroll?.glowPixels} px`,
                 `ワークスペーススクロール: 変化 ${c.workspaceScroll?.changedPixels} px`,
                 `コスチューム一覧: offset ${c.costumeScroll?.offsetBefore}→${c.costumeScroll?.offsetAfter}`,
                 `スプライト一覧: 変化 ${c.spriteScroll?.changedPixels} px, タイル再クリックで ${c.spriteScroll?.before}→${c.spriteScroll?.after}`,
@@ -1675,6 +1950,16 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         if (!failure && samples.length === pairs * 2) {
             lines.push(`- 全 ${samples.length} サンプルで同じ確認が通りました。`);
         }
+    }
+    if (visual) {
+        lines.push(
+            '',
+            '### 実行中の枠線の見た目 (base と head の同じ場面の画像差)',
+            '',
+            `- 場面: ${visual.scene}、切り抜き ${JSON.stringify(visual.clip)}、${visual.samples} サンプルと base を比較`,
+            `- 差のある画素 (合計差分 > 24/1023): 最大 ${visual.maxChangedPixels} / ${visual.totalPixels} (${(100 * visual.maxChangedPixels / visual.totalPixels).toFixed(2)}%)、許容 ${visual.limit}`,
+            `- 画像: ${visual.base} / ${visual.head}`,
+        );
     }
     const consoleErrors = samples.flatMap(sample => [
         ...(sample.errors?.main?.consoleErrors || []).map(text => `${sample.side}: ${text}`),
@@ -1705,6 +1990,10 @@ async function main() {
     const outputDir = resolve(process.env.UI_SPEED_OUTPUT ?? 'perf-results/ui');
     const baseSha = process.env.UI_SPEED_BASE_SHA ?? 'base';
     const headSha = process.env.UI_SPEED_HEAD_SHA ?? 'head';
+    const visualLimit = Number(process.env.UI_SPEED_VISUAL_MAX_CHANGED ?? 3000);
+    if (!Number.isInteger(visualLimit) || visualLimit < 0) {
+        throw new Error(`visual max changed pixels must be a non-negative integer, got ${process.env.UI_SPEED_VISUAL_MAX_CHANGED}`);
+    }
     await mkdir(outputDir, {recursive: true});
     const fixture = buildFixture();
     await writeFile(join(outputDir, 'fixture.json'), JSON.stringify({info: fixture.info, bytes: fixture.bytes.length}, null, 2) + '\n');
@@ -1756,6 +2045,39 @@ async function main() {
         await servers.head.close().catch(() => {});
     }
 
+    let visual = null;
+    if (!failure) {
+        const baseSample = samples.find(sample => sample.side === 'base' && sample.visual);
+        const headSamples = samples.filter(sample => sample.side === 'head' && sample.visual);
+        if (baseSample && headSamples.length) {
+            const basePng = await readFile(join(outputDir, baseSample.visual));
+            let maxChanged = 0;
+            let totalPixels = 0;
+            for (const sample of headSamples) {
+                const diff = pixelDiff(basePng, await readFile(join(outputDir, sample.visual)));
+                maxChanged = Math.max(maxChanged, diff.changed);
+                totalPixels = diff.total;
+            }
+            visual = {
+                scene: 'runningScroll',
+                clip: STACK_GLOW_CLIP,
+                base: baseSample.visual,
+                head: headSamples[0].visual,
+                samples: headSamples.length,
+                changedPixels: maxChanged,
+                maxChangedPixels: maxChanged,
+                totalPixels,
+                limit: visualLimit,
+            };
+            await writeFile(join(outputDir, 'visual.json'), JSON.stringify(visual, null, 2) + '\n');
+            if (maxChanged > visualLimit) {
+                failure = new Error(
+                    `running-script glow visual diff ${maxChanged}/${totalPixels} px exceeds the limit ${visualLimit} ` +
+                    `(${baseSample.visual} vs ${headSamples[0].visual})`,
+                );
+            }
+        }
+    }
     const summary = buildSummary({
         baseSha,
         headSha,
@@ -1765,6 +2087,7 @@ async function main() {
         samples,
         fixture,
         failure,
+        visual,
     });
     const payload = {
         generatedAt: new Date().toISOString(),
