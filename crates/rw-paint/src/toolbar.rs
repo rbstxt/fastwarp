@@ -13,7 +13,8 @@ use rw_theme::{
 use crate::{
     canvas,
     editor::{Action, ColorField, Editor, MAX_STROKE_WIDTH, Mode},
-    vector::{Gradient, Paint, color_css, color_hex},
+    geometry,
+    vector::{BooleanBlocker, Gradient, Paint, color_css, color_hex},
 };
 
 macro_rules! asset {
@@ -514,6 +515,8 @@ struct ButtonSpec {
     enabled: bool,
     selected: bool,
     flip_x: bool,
+    tooltip: Option<String>,
+    a11y_id: Option<&'static str>,
 }
 
 impl ButtonSpec {
@@ -524,6 +527,8 @@ impl ButtonSpec {
             enabled: true,
             selected: false,
             flip_x: false,
+            tooltip: None,
+            a11y_id: None,
         }
     }
 
@@ -540,6 +545,20 @@ impl ButtonSpec {
     fn flip_x(mut self, flip: bool) -> Self {
         self.flip_x = flip;
         self
+    }
+
+    fn tooltip(mut self, tooltip: Option<String>) -> Self {
+        self.tooltip = tooltip;
+        self
+    }
+
+    fn a11y_id(mut self, id: &'static str) -> Self {
+        self.a11y_id = Some(id);
+        self
+    }
+
+    fn tooltip_text(&self) -> &str {
+        self.tooltip.as_deref().unwrap_or(&self.label)
     }
 }
 
@@ -727,6 +746,15 @@ fn labeled_fitted(
         vec2(width, height),
     );
     let response = button(ui, rect, spec, theme);
+    if let Some(id) = spec.a11y_id {
+        rw_theme::a11y::button_with_disabled(
+            ui.ctx(),
+            id,
+            spec.tooltip_text(),
+            rect,
+            !spec.enabled,
+        );
+    }
     let mut icon_rect = Rect::from_center_size(
         pos2(rect.center().x, rect.top() + 16.0),
         Vec2::splat(24.0),
@@ -801,7 +829,7 @@ fn labeled_fitted(
             );
         }
     }
-    icon_tooltip(ui, icon_rect, spec.icon.name, &spec.label);
+    icon_tooltip(ui, icon_rect, spec.icon.name, spec.tooltip_text());
     response.clicked() && spec.enabled
 }
 
@@ -817,7 +845,7 @@ const FIXED_TOOL_PADDING_X: f32 = 0.325 * 16.0;
 const FIXED_TOOL_MIN_WIDTH: f32 = 3.0 * 16.0;
 const FIXED_TOOL_CHROME_HEIGHT: f32 = 2.0 * GRID_UNIT + 24.0 + 0.125 * 16.0;
 
-fn fixed_vector_tools() -> [(u8, Icon, String, Action); 6] {
+fn fixed_vector_tools() -> [(u8, Icon, String, Action); 10] {
     [
         (
             0,
@@ -867,7 +895,84 @@ fn fixed_vector_tools() -> [(u8, Icon, String, Action); 6] {
                 end: true,
             },
         ),
+        (
+            3,
+            asset!("fixed-tools/icons/union.svg"),
+            t("paint.paintEditor.union", "Union"),
+            Action::Boolean(geometry::BooleanOp::Union),
+        ),
+        (
+            3,
+            asset!("fixed-tools/icons/subtract.svg"),
+            t("paint.paintEditor.subtract", "Subtract"),
+            Action::Boolean(geometry::BooleanOp::Subtract),
+        ),
+        (
+            3,
+            asset!("fixed-tools/icons/intersect.svg"),
+            t("paint.paintEditor.intersect", "Intersect"),
+            Action::Boolean(geometry::BooleanOp::Intersect),
+        ),
+        (
+            3,
+            asset!("fixed-tools/icons/exclude.svg"),
+            t("paint.paintEditor.exclude", "Exclude"),
+            Action::Boolean(geometry::BooleanOp::Exclude),
+        ),
     ]
+}
+
+fn boolean_a11y_id(op: geometry::BooleanOp) -> &'static str {
+    match op {
+        geometry::BooleanOp::Union => "paint.boolean.union",
+        geometry::BooleanOp::Subtract => "paint.boolean.subtract",
+        geometry::BooleanOp::Intersect => "paint.boolean.intersect",
+        geometry::BooleanOp::Exclude => "paint.boolean.exclude",
+    }
+}
+
+fn action_tooltip(editor: &Editor, action: Action, label: &str) -> String {
+    if matches!(action, Action::Boolean(_))
+        && let Some(blocker) = editor.boolean_blocker()
+    {
+        let reason = match blocker {
+            BooleanBlocker::NeedSelection => t(
+                "paint.paintEditor.booleanNeedSelection",
+                "Select two or more shapes, a group, or a compound path",
+            ),
+            BooleanBlocker::NonPath => t(
+                "paint.paintEditor.booleanNonPath",
+                "Text, bitmaps, and other non-path objects can't be combined",
+            ),
+        };
+        return format!("{label}: {reason}");
+    }
+    label.to_owned()
+}
+
+fn fixed_tool_spec(editor: &Editor, icon: Icon, title: String, action: Action) -> ButtonSpec {
+    let enabled = editor.can(action);
+    let tooltip = matches!(action, Action::Boolean(_))
+        .then(|| action_tooltip(editor, action, &title));
+    let mut spec = ButtonSpec::new(icon, title)
+        .enabled(enabled)
+        .tooltip(tooltip);
+    if let Action::Boolean(op) = action {
+        spec = spec.a11y_id(boolean_a11y_id(op));
+    }
+    spec
+}
+
+fn fixed_tool_a11y(ui: &Ui, rect: Rect, spec: &ButtonSpec) {
+    if let Some(id) = spec.a11y_id {
+        rw_theme::a11y::button_with_disabled(
+            ui.ctx(),
+            id,
+            spec.tooltip_text(),
+            rect,
+            !spec.enabled,
+        );
+    }
 }
 
 fn fixed_prefix_width(ctx: &egui::Context) -> f32 {
@@ -880,26 +985,32 @@ fn fixed_prefix_width(ctx: &egui::Context) -> f32 {
         + 8.0
 }
 
-fn fixed_tool_widths(ctx: &egui::Context, labels: &[&str; 6], row_width: f32) -> [f32; 6] {
+fn fixed_tool_widths(ctx: &egui::Context, labels: &[&str], row_width: f32) -> Vec<f32> {
     let style = TextStyle::gui(FONT_SIZE_LABEL);
-    let preferred = labels.map(|label| {
-        text::measure_width(ctx, label, style) + 2.0 * FIXED_TOOL_PADDING_X
-    });
-    let available = row_width - fixed_prefix_width(ctx) - 2.0 * FIXED_GROUP_GAP;
+    let preferred = labels
+        .iter()
+        .map(|label| text::measure_width(ctx, label, style) + 2.0 * FIXED_TOOL_PADDING_X)
+        .collect::<Vec<_>>();
+    let available = row_width - fixed_prefix_width(ctx) - 3.0 * FIXED_GROUP_GAP;
     // A flex row shrinks each item in proportion to its base size, then freezes
     // items at min-width and redistributes the remaining deficit.
-    let mut widths = preferred.map(|width| width.max(FIXED_TOOL_MIN_WIDTH));
+    let mut widths = preferred
+        .iter()
+        .map(|&width| width.max(FIXED_TOOL_MIN_WIDTH))
+        .collect::<Vec<_>>();
     loop {
         let deficit = widths.iter().sum::<f32>() - available;
-        let shrinkable = widths.iter().zip(preferred)
+        let shrinkable = widths
+            .iter()
+            .zip(&preferred)
             .filter(|(width, _)| **width > FIXED_TOOL_MIN_WIDTH)
-            .map(|(_, base)| base)
+            .map(|(_, base)| *base)
             .sum::<f32>();
         if deficit <= 0.01 || shrinkable <= 0.0 {
             return widths;
         }
         let mut clamped = false;
-        for (width, base) in widths.iter_mut().zip(preferred) {
+        for (width, &base) in widths.iter_mut().zip(&preferred) {
             if *width > FIXED_TOOL_MIN_WIDTH {
                 let next = *width - deficit * base / shrinkable;
                 clamped |= next < FIXED_TOOL_MIN_WIDTH;
@@ -926,7 +1037,7 @@ pub fn rtl_vector_editor_preferred_width(ctx: &egui::Context) -> Option<f32> {
                 + 2.0 * FIXED_TOOL_PADDING_X).max(FIXED_TOOL_MIN_WIDTH)
         })
         .sum::<f32>();
-    Some(fixed_prefix_width(ctx) + preferred + 2.0 * FIXED_GROUP_GAP
+    Some(fixed_prefix_width(ctx) + preferred + 3.0 * FIXED_GROUP_GAP
         + 2.0 * metrics::paint_editor_horizontal_padding(viewport))
 }
 
@@ -1016,7 +1127,7 @@ fn fixed(
         let labels = items.each_ref().map(|(_, _, title, _)| title.as_str());
         let widths = fixed_tool_widths(ui.ctx(), &labels, row.width());
         for (i, ((_, icon, title, action), width)) in items.into_iter().zip(widths).enumerate() {
-            if matches!(i, 2 | 4) {
+            if matches!(i, 2 | 4 | 6) {
                 divider_cur(ui, row, &mut cur, theme);
             }
             let label = fixed_tool_label(ui.ctx(), &title, width);
@@ -1026,9 +1137,10 @@ fn fixed(
                 pos2(x, row.center().y - height / 2.0),
                 vec2(width, height),
             );
-            let enabled = editor.can(action);
-            let spec = ButtonSpec::new(icon, title).enabled(enabled);
+            let spec = fixed_tool_spec(editor, icon, title, action);
+            let enabled = spec.enabled;
             let response = button(ui, rect, &spec, theme);
+            fixed_tool_a11y(ui, rect, &spec);
             let icon_rect =
                 Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0));
             icon.paint_ex_themed(
@@ -1039,7 +1151,7 @@ fn fixed(
                 false,
                 theme,
             );
-            icon_tooltip(ui, icon_rect, icon.name, &spec.label);
+            icon_tooltip(ui, icon_rect, icon.name, spec.tooltip_text());
             let mut y = rect.top() + FIXED_TOOL_CHROME_HEIGHT - 4.0;
             let color = chrome_label_color(theme).gamma_multiply(if enabled { 1.0 } else { 0.5 });
             let background = caption_background(theme, highlighted(&spec, &response));
@@ -1068,7 +1180,7 @@ fn fixed(
         .iter()
         .map(|(_, _, title, _)| labeled_width(ui, title, show_labels))
         .collect();
-    let total_all_w: f32 = widths.iter().sum::<f32>() + 17.0 * 2.0;
+    let total_all_w: f32 = widths.iter().sum::<f32>() + 17.0 * 3.0;
 
     if wide && total_all_w <= cur.remaining(row) {
         let mut prev_grp = None;
@@ -1076,7 +1188,7 @@ fn fixed(
             if prev_grp.is_some_and(|pg| pg != *grp) {
                 divider_cur(ui, row, &mut cur, theme);
             }
-            let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
+            let spec = fixed_tool_spec(editor, *icon, title.clone(), *action);
             let x = cur.take(w);
             if labeled_fitted(ui, pos2(x, label_top), &spec, theme, true, show_labels, None) {
                 editor.action(*action);
@@ -1105,7 +1217,7 @@ fn fixed(
             if need_div {
                 divider_cur(ui, row, &mut cur, theme);
             }
-            let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
+            let spec = fixed_tool_spec(editor, *icon, title.clone(), *action);
             let x = cur.take(w);
             if labeled_fitted(ui, pos2(x, label_top), &spec, theme, true, show_labels, None) {
                 editor.action(*action);
@@ -1123,28 +1235,37 @@ fn fixed(
         }
         let btn_w = more_w.min(cur.remaining(row).max(40.0));
         let more_x = cur.take(btn_w);
+        let more_rect = Rect::from_min_size(pos2(more_x, row.center().y - 16.0), vec2(btn_w, 32.0));
         let response = dropdown(
             ui,
-            Rect::from_min_size(pos2(more_x, row.center().y - 16.0), vec2(btn_w, 32.0)),
+            more_rect,
             "paint-more",
             &more_label,
             theme,
             rtl,
         );
+        rw_theme::a11y::button(ui.ctx(), "paint.fixed.more", &more_label, more_rect);
         let popup_w = overflow
             .iter()
             .map(|(_, title, _)| text::measure(ui.ctx(), title, TextStyle::gui(12.8)).x + 48.0)
             .fold(136.0_f32, f32::max);
         let shown = popup(&response, theme, false).show(|ui| {
             for (icon, title, action) in &overflow {
+                let enabled = editor.can(*action);
+                let tooltip = action_tooltip(editor, *action, title);
+                let a11y = match action {
+                    Action::Boolean(op) => Some((boolean_a11y_id(*op), tooltip.as_str())),
+                    _ => None,
+                };
                 if menu_row_sized(
                     ui,
                     title,
                     Some(*icon),
-                    editor.can(*action),
+                    enabled,
                     theme,
                     TextStyle::gui(12.8),
                     popup_w,
+                    a11y,
                     rtl,
                 ) {
                     editor.action(*action);
@@ -3735,6 +3856,7 @@ fn menu_row_sized(
     theme: &Theme,
     style: TextStyle,
     width: f32,
+    a11y: Option<(&str, &str)>,
     rtl: bool,
 ) -> bool {
     // scratch-paint components/fixed-tools/fixed-tools.css:102-135 (padding: calc(3 * $grid-unit) = 12px, icon 20x20 + 8px gap)
@@ -3746,6 +3868,10 @@ fn menu_row_sized(
             Sense::hover()
         },
     );
+    if let Some((id, name)) = a11y {
+        rw_theme::a11y::menuitem(ui.ctx(), id, name, rect, None, !enabled);
+        response = response.on_hover_text(name);
+    }
     if enabled {
         response = response.on_hover_cursor(CursorIcon::PointingHand);
     }
