@@ -433,13 +433,13 @@ impl Bitmap {
         if !in_board(&self.pixels, x, y) {
             return None;
         }
-        let image = Arc::make_mut(&mut self.pixels);
-        let (width, height) = (image.width(), image.height());
-        let old = *image.get_pixel(x as u32, y as u32);
+        let old = *self.pixels.get_pixel(x as u32, y as u32);
         let solid = (paint.gradient == Gradient::Solid).then_some(rgba(paint.colors[0]));
         if solid == Some(old) {
             return None;
         }
+        let image = Arc::make_mut(&mut self.pixels);
+        let (width, height) = (image.width(), image.height());
         let target = old.0;
         // Collected fill region as horizontal spans `(y, x0, x1)` with `x1` exclusive: far smaller
         // than per-pixel pairs, and gradients only need the final bounds plus the pixel coordinates.

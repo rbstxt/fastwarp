@@ -1,11 +1,12 @@
 # FastWarp — agent guide
 
-FastWarp is a Scratch editor in three parts. RustWarp and BloodWarp used to be repositories of their own; both are
-now developed here, and the old repositories are being archived.
+FastWarp is a Scratch editor in three parts. Text that users read (README, docs, issue forms, the repository
+description) says "FastWarp", "the UI" and "the engine". The names RustWarp and BloodWarp, from before the parts were
+joined, survive only in code identifiers, history and the redirects of the old addresses.
 
-- `crates/` — the user interface (was RustWarp): Rust, egui, one canvas. It only draws and edits. It never
+- `crates/` — the user interface: Rust, egui, one canvas. It only draws and edits. It never
   rejects or cuts a project for its size or counts; it does repair broken block graphs (cycles, shared or missing blocks).
-- `engine/` — runs and draws the project (was BloodWarp): `compiler/` and `rt/` in Blood, `web/` in JavaScript. Its own
+- `engine/` — runs and draws the project: `compiler/` and `rt/` in Blood, `web/` in JavaScript. Its own
   guide is `engine/docs/architecture.md`.
 - `web/` — the page that joins the two; `web/blood/` hands a project over to the engine and back.
 
@@ -21,9 +22,9 @@ the costume editor (scratch-paint) and the sound editor.
 
 ## What stays in JavaScript
 
-TurboWarp's packages stay in use: `scratch-vm` keeps the project being edited and runs projects BloodWarp cannot,
+TurboWarp's packages stay in use: `scratch-vm` keeps the project being edited and runs projects the engine cannot,
 `scratch-render` draws the editing stage, and `scratch-audio`, `scratch-storage` and `scratch-svg-renderer`
-serve the host. When BloodWarp runs a project, `web/blood/` compiles it to WebAssembly and draws it on its own
+serve the host. When the engine runs a project, `web/blood/` compiles it to WebAssembly and draws it on its own
 WebGL2 canvas. Everything else (menu bar, block editor, costume editor, sound editor, sprite pane, modals,
 addons) is drawn and handled in Rust with egui 0.37 + wgpu 30, compiled to wasm32 and running in the same page
 as the JavaScript host.
@@ -31,7 +32,7 @@ as the JavaScript host.
 ```
 browser page (web/)
 ├─ <canvas> scratch-render stage (editing)
-├─ <canvas> BloodWarp stage (running; web/blood)
+├─ <canvas> engine stage (running; web/blood)
 ├─ <canvas> egui app (above; transparent where the stage is)
 └─ scratch-vm (JS)  <— window.rustwarpHost —>  rw-bridge (Rust)
 ```
@@ -61,7 +62,7 @@ additive change and mention it in your final report.
 - `rw-addons` – reimplementation of the addons bundled in TurboWarp.
 - `rw-app` – app shell and layout; native binary and wasm entry `start(canvas_id)`.
 - `web/` – JS host page that loads TurboWarp's runtime and the wasm app.
-- `engine/` – BloodWarp engine: compiler and runtime in Blood (`engine/compiler/`, `engine/rt/`), JavaScript host
+- `engine/` – the engine: compiler and runtime in Blood (`engine/compiler/`, `engine/rt/`), JavaScript host
   and WebGL2 renderer in `engine/web/`. See `engine/docs/architecture.md`.
 - `tools/pixeldiff/` – reference screenshots of real TurboWarp and pixel comparison against FastWarp.
 - `deploy/old-domains/` – Cloudflare Worker that redirects the two old host names.
@@ -128,7 +129,7 @@ Heavy checks run in GitHub Actions:
 
 - `.github/workflows/build.yml` builds the wasm32 release (`sh web/build.sh --release`), builds `web/dist` with
   webpack, runs the `node --test` unit tests, enforces the 25 MiB wasm size limit, and runs the Playwright smoke
-  tests: BloodWarp (`web/tests/blood.mjs`), the editor (`web/tests/host-smoke.mjs`) and the player page.
+  tests: the engine (`web/tests/blood.mjs`), the editor (`web/tests/host-smoke.mjs`) and the player page.
 - `.github/workflows/rust.yml` runs `cargo test --locked -p <crates> --lib` in crate groups, Clippy (warnings are
   reported but do not fail the job yet), `cargo check --locked -p rw-app`, and a wasm32 `cargo check`.
 - `.github/workflows/engine.yml` builds the engine and runs its runtime, host, fuzz and browser checks.

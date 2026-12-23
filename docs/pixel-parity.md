@@ -26,13 +26,13 @@ node tools/verify/region_diff.mjs --shots=tools/verify/out/zoom-pixeldiff/shots 
 
 ## Structural differences
 
-The parity audit at commit `e455314` (old RustWarp repository) separated fixable geometry and colour drift from
+The parity audit at commit `e455314` (before the move to this repository) separated fixable geometry and colour drift from
 the differences that come from drawing the same UI with different engines. The growth areas it found (category
 rail height, Japanese sprite-info height, backpack bar, menu-bar title width and save-status inset) were fixed;
 later measurements are in git history. The two remaining classes are the structural floor:
 
 4. **Font / Text Rasterization (Structural — Irreducible Cross-Engine Floor):**
-   - RustWarp rasterizes GUI and block text via `CanvasRenderingContext2D` into premultiplied RGBA textures uploaded to WebGPU/egui, whereas Reference TurboWarp renders HTML/SVG text directly through Chromium's Skia pipeline with LCD/subpixel hinting. Even at exact pixel coordinates, glyph edges differ along 1px strokes (`~1.2–1.8%` in `workspace` for `en`, `~1.8–2.5%` for `ja` CJK glyphs).
+   - FastWarp rasterizes GUI and block text via `CanvasRenderingContext2D` into premultiplied RGBA textures uploaded to WebGPU/egui, whereas Reference TurboWarp renders HTML/SVG text directly through Chromium's Skia pipeline with LCD/subpixel hinting. Even at exact pixel coordinates, glyph edges differ along 1px strokes (`~1.2–1.8%` in `workspace` for `en`, `~1.8–2.5%` for `ja` CJK glyphs).
 5. **Vector / Bezier & Rounded-Corner Anti-Aliasing (Structural — Irreducible Floor):**
    - Tessellated egui/WGSL geometry (`rw-blocks` SDF/mesh paths, rounded pills, circular buttons) vs Chromium Skia SVG Bezier rasterization contributes `~0.3–1.0%` across chrome panels and `~1.5–2.2%` across dense flyout blocks.
 
@@ -73,7 +73,7 @@ zoom.
 
 ### Ceilings from the full-matrix run
 
-[Run 46186334921](https://github.com/rbstxt/rustwarp/actions/runs/46186334921) (old RustWarp repository CI) measured
+[Run 46186334921](https://github.com/rbstxt/rustwarp/actions/runs/46186334921) (before the move to this repository) measured
 the full 20 × 12 matrix under the canonical conditions above (1280×720 CSS px, DPR 1, Chromium, English/Japanese,
 light/dark, five zoom levels). Every (case, region) row in `tools/verify/zoom_pixeldiff_ceilings.json` comes from
 that report with `ceiling = min(previous, ceil(measured + 0.25 pt to 0.01))`: 172 of 240 pairs tightened, 68 were
