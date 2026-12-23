@@ -1447,7 +1447,7 @@ pub const FIX_LIMBS: u64 = 5632
 pub const FIX_DIGITS: u64 = 5664
 
 @overflow(wrap)
-priv fn fix_div10(addr: u64) -> u32 {
+priv fn fix_div10(addr: u64) -> u32 needs { std.Unsafe, Heap } {
     let rem: u64 = 0u64
     let j: u64 = 0u64
     while j < 4u64 {
@@ -1462,14 +1462,14 @@ priv fn fix_div10(addr: u64) -> u32 {
 }
 
 @overflow(wrap)
-priv fn fix_getbit(addr: u64, pos: u64) -> bool {
+priv fn fix_getbit(addr: u64, pos: u64) -> bool needs { std.Unsafe, Heap } {
     let limb: u64 = pos / 32u64
     let bit: u64 = pos % 32u64
     ((rd32(addr + limb * 4u64) >> bit.to_u32()) & 1u32) != 0u32
 }
 
 @overflow(wrap)
-priv fn fix_shl(addr: u64, k: u64) {
+priv fn fix_shl(addr: u64, k: u64) needs { std.Unsafe, Heap } {
     let carry: u64 = 0u64
     let j: u64 = 0u64
     while j < 4u64 {
@@ -1481,7 +1481,7 @@ priv fn fix_shl(addr: u64, k: u64) {
 }
 
 @overflow(wrap)
-priv fn fix_shr(addr: u64, s: u64) {
+priv fn fix_shr(addr: u64, s: u64) needs { std.Unsafe, Heap } {
     let w: u64 = s / 32u64
     let b: u64 = s % 32u64
     let j: u64 = 0u64
@@ -1496,7 +1496,7 @@ priv fn fix_shr(addr: u64, s: u64) {
 }
 
 @overflow(wrap)
-priv fn fix_add1(addr: u64) {
+priv fn fix_add1(addr: u64) needs { std.Unsafe, Heap } {
     let j: u64 = 0u64
     while j < 4u64 {
         let cur: u64 = rd32(addr + j * 4u64).to_u64() + 1u64
@@ -1507,7 +1507,7 @@ priv fn fix_add1(addr: u64) {
 }
 
 @overflow(wrap)
-priv fn fix_limbs_zero(addr: u64) -> bool {
+priv fn fix_limbs_zero(addr: u64) -> bool needs { std.Unsafe, Heap } {
     (rd32(addr) | rd32(addr + 4u64) | rd32(addr + 8u64) | rd32(addr + 12u64)) == 0u32
 }
 
