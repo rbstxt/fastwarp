@@ -1,0 +1,16 @@
+name: ProbeWatch
+on:
+  pull_request: { paths: ["engine/tools/conform/probe-watch.mjs", ".github/workflows/probe-watch.yml"] }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - working-directory: engine
+        run: node tools/conform/probe-watch.mjs
