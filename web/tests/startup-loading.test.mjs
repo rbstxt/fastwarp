@@ -351,6 +351,31 @@ test('startup recovery keeps the retry count when a cache-busted retry fails', (
     assert.match(new URL(harness.inserted[1].src).searchParams.get('fastwarp-entry-retry'), /-2$/);
 });
 
+test('startup recovery reloads the page once when the page itself is out of date', () => {
+    const stored = new Map();
+    let reloads = 0;
+    const fail = () => {
+        const harness = runStartupRecovery();
+        harness.context.sessionStorage = {
+            getItem: key => stored.get(key) ?? null,
+            setItem: (key, value) => stored.set(key, value),
+        };
+        harness.context.location.reload = () => { reloads++; };
+        harness.emitWindow('error', {
+            target: {tagName: 'SCRIPT', src: 'https://fastwarp.test/main.abcdef1234567890.js'},
+        });
+        harness.emitDocument('DOMContentLoaded');
+        harness.runTimer();
+        harness.runTimer();
+        harness.emitWindow('error', {target: {tagName: 'SCRIPT', src: harness.inserted[0].src}});
+        return harness;
+    };
+    assert.equal(fail().timers.length, 0, 'nothing else is tried while the page reloads');
+    assert.equal(reloads, 1);
+    assert.equal(fail().timers[0].ms, 4000, 'the reloaded page goes on retrying');
+    assert.equal(reloads, 1, 'a page must not reload over and over');
+});
+
 test('startup recovery uses DOMContentLoaded as a fallback without retrying a started app', () => {
     const started = runStartupRecovery();
     started.context.rustwarpShowCrash = () => {};

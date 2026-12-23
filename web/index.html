@@ -66,10 +66,24 @@
                 }, {once: true});
                 document.head.appendChild(script);
             };
+            // The Service Worker may have served a page from before the last release, whose files are
+            // gone. It has fetched the current page meanwhile, so loading once more gets that one.
+            const reloadOnce = () => {
+                try {
+                    const key = 'fastwarp-startup-reload';
+                    if (Date.now() - Number(sessionStorage.getItem(key)) < 60000) return false;
+                    sessionStorage.setItem(key, String(Date.now()));
+                    location.reload();
+                    return true;
+                } catch {
+                    return false;
+                }
+            };
             const schedule = url => {
                 if (scheduled) return;
                 scheduled = true;
                 const count = readCount(url);
+                if (count === 1 && reloadOnce()) return;
                 if (count >= retryDelays.length) {
                     writeStatus('FastWarp could not load the updated editor. Check your connection and reload this page in a moment.');
                     return;
