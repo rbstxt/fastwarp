@@ -17,7 +17,7 @@ use crate::{
     ARTBOARD,
     bitmap::{self, Bitmap},
     canvas, fonts, geometry, text_raster, toolbar,
-    vector::{self, Element, EndpointHit, Gradient, Item, NodePath, Paint, Scene, Vector},
+    vector::{self, Element, EndpointHit, Gradient, Item, NodePath, Paint, RenderScene, Scene, Vector},
     workspace,
 };
 
@@ -468,7 +468,7 @@ pub struct Editor {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) scene_has_text: bool,
     pub(crate) drag_scene: Option<DragScene>,
-    pub(crate) shape_preview: Option<Scene>,
+    pub(crate) shape_preview: Option<Arc<resvg::usvg::Tree>>,
     pub(crate) line_preview_endpoints: Option<[Point; 2]>,
     pub(crate) vector_damage: Option<ArtworkDamage>,
     pub(crate) can_patch_vector: bool,
@@ -1114,8 +1114,9 @@ impl Editor {
             let result = bitmap::decode_data_url(&data_url).and_then(|bytes| {
                 if costume.data_format.eq_ignore_ascii_case("svg") {
                     let svg = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                    Vector::import_with_fonts(svg, center, self.board, &self.project_fonts)
-                        .map(|(vector, tree)| (Document::Vector(vector), Some(tree)))
+                    let mut vector = Vector::parse(svg, center, self.board)?;
+                    let scene = vector.render_scene(&self.project_fonts)?;
+                    Ok((Document::Vector(vector), Some(scene)))
                 } else {
                     Bitmap::import(&bytes, center, costume.bitmap_resolution, self.board)
                         .map(|bitmap| (Document::Bitmap(bitmap), None))
@@ -1314,7 +1315,7 @@ impl Editor {
             matches!(&self.document, Document::Vector(vector) if vector.contains_text());
         match (&self.document, self.scene.as_deref()) {
             (Document::Vector(vector), Some(tree)) => {
-                self.scene_bounds = vector::compute_scene_bounds(tree, vector.items.len());
+                self.scene_bounds = tree.bounds(vector.items.len());
                 self.vector_artwork_bounds = self.scene_bounds.artwork;
                 self.can_patch_vector =
                     vector.has_independent_items() && self.scene_bounds.supports_partial;
@@ -1328,8 +1329,8 @@ impl Editor {
     }
 
     fn rebuild_scene(&mut self) {
-        let scene = match &self.document {
-            Document::Vector(vector) => match vector.tree_with_fonts(&self.project_fonts) {
+        let scene = match &mut self.document {
+            Document::Vector(vector) => match vector.render_scene(&self.project_fonts) {
                 Ok(tree) => Some(Arc::new(tree)),
                 Err(error) => {
                     self.error = Some(error);
@@ -1463,54 +1464,40 @@ impl Editor {
         }
         sorted_active.sort_unstable();
 
-        // Partition items into minimal alternating static/active runs in exact z-order.
+        // Reuse the installed parts for both static and active runs. Keep the
+        // old subset path for documents rendered as one SVG.
+        let Some(scene) = self.scene.as_deref() else { return false };
         let mut layers = Vec::new();
         let mut active_layer_indices = Vec::new();
         let mut active_item_groups = Vec::new();
-        let mut run_indices = Vec::new();
-        let mut run_is_active = active_mask[0];
         let mut static_bounds = Vec::new();
-        for (i, &is_active) in active_mask.iter().enumerate() {
-            if is_active != run_is_active && !run_indices.is_empty() {
-                let Ok(tree) = original.tree_for_indices(&run_indices, &self.project_fonts, false)
-                else {
-                    return false;
-                };
-                if run_is_active {
-                    active_layer_indices.push(layers.len());
-                    active_item_groups.push(std::mem::take(&mut run_indices));
-                    layers.push(DragLayer::Active {
-                        tree: Arc::new(tree),
-                        delta: Vec2::ZERO,
-                    });
-                } else {
-                    layers.push(DragLayer::Static(Arc::new(tree)));
-                    run_indices.clear();
-                }
-                run_is_active = is_active;
+        let mut start = 0;
+        while start < active_mask.len() {
+            let active = active_mask[start];
+            let mut end = start + 1;
+            while end < active_mask.len() && active_mask[end] == active {
+                end += 1;
             }
-            if !is_active
-                && let Some(rect) = self.scene_bounds.visual.get(i).copied().flatten()
-            {
-                static_bounds.push(rect);
-            }
-            run_indices.push(i);
-        }
-        if !run_indices.is_empty() {
-            let Ok(tree) = original.tree_for_indices(&run_indices, &self.project_fonts, false)
-            else {
+            let indices: Vec<_> = (start..end).collect();
+            let tree = if let Some(subset) = scene.subset(&indices) {
+                subset
+            } else if let Ok(tree) = original.tree_for_indices(&indices, &self.project_fonts, false) {
+                RenderScene::Whole(tree)
+            } else {
                 return false;
             };
-            if run_is_active {
+            if active {
                 active_layer_indices.push(layers.len());
-                active_item_groups.push(run_indices);
+                active_item_groups.push(indices);
                 layers.push(DragLayer::Active {
                     tree: Arc::new(tree),
                     delta: Vec2::ZERO,
                 });
             } else {
                 layers.push(DragLayer::Static(Arc::new(tree)));
+                static_bounds.extend(self.scene_bounds.visual[start..end].iter().copied().flatten());
             }
+            start = end;
         }
 
         let orig_item_visual: Vec<(usize, Option<Rect>)> = sorted_active
@@ -1599,7 +1586,7 @@ impl Editor {
                 }
             }
             drag.layers[layer_idx] = DragLayer::Active {
-                tree: Arc::new(tree),
+                tree: Arc::new(RenderScene::Whole(tree)),
                 delta: Vec2::ZERO,
             };
         }
@@ -6380,3 +6367,6 @@ mod tests {
         assert!(editor.scene_has_text);
     }
 }
+
+#[cfg(test)]
+mod scene_tests;

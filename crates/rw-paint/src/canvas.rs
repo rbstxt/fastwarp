@@ -2431,7 +2431,8 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 let viewport_tree = if editor.drag_scene.is_none() && has_text {
-                    vector.viewport_tree(
+                    vector.viewport_scene(
+                        tree,
                         &editor.project_fonts,
                         kurbo::Affine::scale(scale)
                             * kurbo::Affine::translate(-world_origin.to_vec2()),
@@ -2573,7 +2574,7 @@ fn artwork_crop(
 }
 
 fn render_vector_artwork(
-    tree: &resvg::usvg::Tree,
+    tree: &dyn vector::SceneSource,
     drag_scene: Option<&DragScene>,
     preview: Option<&resvg::usvg::Tree>,
     [width, height]: [u32; 2],
@@ -2592,7 +2593,7 @@ fn render_vector_artwork(
                     let transform =
                         resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32)
                             .post_translate(tx, ty);
-                    resvg::render(layer_tree, transform, &mut pixmap.as_mut());
+                    vector::SceneSource::draw(layer_tree.as_ref(), transform, &mut pixmap.as_mut());
                 }
                 DragLayer::Active {
                     tree: layer_tree,
@@ -2604,7 +2605,7 @@ fn render_vector_artwork(
                                 tx + (delta.x * scale) as f32,
                                 ty + (delta.y * scale) as f32,
                             );
-                    resvg::render(layer_tree, transform, &mut pixmap.as_mut());
+                    vector::SceneSource::draw(layer_tree.as_ref(), transform, &mut pixmap.as_mut());
                 }
             }
         }
@@ -2622,7 +2623,7 @@ fn render_vector_artwork(
 
 fn patch_vector_texture(
     texture: &mut CanvasTexture,
-    tree: &resvg::usvg::Tree,
+    tree: &dyn vector::SceneSource,
     drag_scene: Option<&DragScene>,
     preview: Option<&resvg::usvg::Tree>,
     bounds: Rect,

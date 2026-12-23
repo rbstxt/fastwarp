@@ -10,6 +10,9 @@ use resvg::{tiny_skia, usvg};
 
 use crate::{ARTBOARD, fonts, geometry, text_raster};
 
+mod scene;
+pub(crate) use scene::{RenderScene, SceneSource};
+
 /// Hard cap on SVG element nesting depth. Deeper SVGs cannot be parsed or drawn safely because
 /// the dependencies recurse on element depth:
 /// - roxmltree 0.20 (`src/tokenizer.rs:519` `parse_element` -> `:574` `parse_content` -> `:618`
@@ -31,6 +34,7 @@ pub(crate) mod counters {
         pub static RESOURCE_SCANS: Cell<usize> = const { Cell::new(0) };
         pub static BEZIER_CLONES: Cell<usize> = const { Cell::new(0) };
         pub static ERASE_CHECKS: Cell<usize> = const { Cell::new(0) };
+        pub static ITEM_TREES: Cell<usize> = const { Cell::new(0) };
         pub static FULL_BOUNDS: Cell<usize> = const { Cell::new(0) };
         pub static VECTOR_CLONES: Cell<usize> = const { Cell::new(0) };
     }
@@ -39,6 +43,7 @@ pub(crate) mod counters {
         RESOURCE_SCANS.with(|c| c.set(0));
         BEZIER_CLONES.with(|c| c.set(0));
         ERASE_CHECKS.with(|c| c.set(0));
+        ITEM_TREES.with(|c| c.set(0));
         FULL_BOUNDS.with(|c| c.set(0));
         VECTOR_CLONES.with(|c| c.set(0));
     }
@@ -1830,17 +1835,50 @@ fn is_identity_affine(transform: Affine) -> bool {
         && f.abs() < 1e-9
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Undo snapshots and gesture originals share both the source and its derived tree.
+/// All writes (including edits deep inside a group) pass through DerefMut.
+#[derive(Clone, Debug)]
 pub(crate) struct Item {
+    data: Arc<ItemData>,
+    rendered: Option<Arc<scene::Part>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ItemData {
     pub node: Element,
     pub transform: Affine,
 }
 
+impl std::ops::Deref for Item {
+    type Target = ItemData;
+
+    fn deref(&self) -> &ItemData {
+        &self.data
+    }
+}
+
+impl std::ops::DerefMut for Item {
+    fn deref_mut(&mut self) -> &mut ItemData {
+        self.rendered = None;
+        Arc::make_mut(&mut self.data)
+    }
+}
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data) || self.data == other.data
+    }
+}
+
 impl Item {
     pub fn new(node: Element) -> Self {
+        Self::placed(node, Affine::IDENTITY)
+    }
+
+    fn placed(node: Element, transform: Affine) -> Self {
         Self {
-            node,
-            transform: Affine::IDENTITY,
+            data: Arc::new(ItemData { node, transform }),
+            rendered: None,
         }
     }
 
@@ -1881,7 +1919,7 @@ impl Item {
         ))
     }
 
-    pub fn text_bounds(&self, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+    pub fn text_bounds(&self, tree: &dyn SceneSource, index: usize) -> Option<Rect> {
         let (node, transform) = self.single_shape();
         if !node.is_point_text() {
             return None;
@@ -1890,7 +1928,7 @@ impl Item {
         Some(transform.transform_rect_bbox(bounds))
     }
 
-    pub fn text_edit_layout(&self, tree: &usvg::Tree, index: usize) -> Option<(Point, f64)> {
+    pub fn text_edit_layout(&self, tree: &dyn SceneSource, index: usize) -> Option<(Point, f64)> {
         let (node, transform) = self.single_shape();
         if !node.is_point_text() {
             return None;
@@ -1979,6 +2017,12 @@ impl Vector {
         board: Rect,
         project: &fonts::ProjectFonts,
     ) -> Result<(Self, usvg::Tree), String> {
+        let vector = Self::parse(svg, center, board)?;
+        let tree = vector.tree_with_fonts(project)?;
+        Ok((vector, tree))
+    }
+
+    pub(crate) fn parse(svg: &str, center: Point, board: Rect) -> Result<Self, String> {
         let xml = parse_svg_with_depth_limit(svg, MAX_SVG_DEPTH)?;
         let root = xml.root_element();
         if root.tag_name().name() != "svg" {
@@ -2083,27 +2127,23 @@ impl Vector {
                             } else {
                                 node.inherit_from_group(&inner_g);
                                 node.inherit_from_group(&outer);
-                                vector.items.push(Item {
-                                    node,
-                                    transform: combined_transform,
-                                });
+                                vector.items.push(Item::placed(node, combined_transform));
                             }
                         }
                     }
                 }
             } else {
                 for node in content_nodes {
-                    vector.items.push(Item { node, transform });
+                    vector.items.push(Item::placed(node, transform));
                 }
             }
         } else {
             for node in content_nodes {
-                vector.items.push(Item { node, transform });
+                vector.items.push(Item::placed(node, transform));
             }
         }
 
-        let tree = vector.tree_with_fonts(project)?;
-        Ok((vector, tree))
+        Ok(vector)
     }
 
     fn svg(
@@ -2122,6 +2162,7 @@ impl Vector {
             annotate,
             crisp,
             render_project,
+            &self.resources,
             None,
             None,
         )
@@ -2136,6 +2177,7 @@ impl Vector {
         annotate: bool,
         crisp: bool,
         render_project: Option<(&fonts::ProjectFonts, Option<(Affine, Rect)>)>,
+        resources: &[Element],
         only_indices: Option<&[usize]>,
         used_resources: Option<&HashSet<String>>,
     ) -> String {
@@ -2159,7 +2201,7 @@ impl Vector {
             output.push('"');
         }
         output.push('>');
-        for res in &self.resources {
+        for res in resources {
             if let Some(used) = used_resources
                 && matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
                 && let Some(id) = res.get("id")
@@ -2189,7 +2231,7 @@ impl Vector {
                 if let Some((project, viewport)) = render_project {
                     item.node.write_for_render(
                         &mut output,
-                        &self.resources,
+                        resources,
                         project,
                         viewport.map(|(world, clip)| (world * item.transform, clip)),
                     );
@@ -2222,14 +2264,14 @@ impl Vector {
     }
 
     pub(crate) fn contains_text(&self) -> bool {
-        fn has_text(element: &Element) -> bool {
-            element.tag == "text"
-                || element
-                    .children
-                    .iter()
-                    .any(|child| matches!(child, Content::Element(child) if has_text(child)))
-        }
-        self.items.iter().any(|item| has_text(&item.node))
+        self.items.iter().any(|item| Self::has_text(&item.node))
+    }
+
+    fn has_text(element: &Element) -> bool {
+        element.tag == "text"
+            || element.children.iter().any(|child| {
+                matches!(child, Content::Element(child) if Self::has_text(child))
+            })
     }
 
     pub(crate) fn tree_for_indices(
@@ -2245,6 +2287,7 @@ impl Vector {
             true,
             crisp,
             Some((project, None)),
+            &self.resources,
             Some(indices),
             None,
         );
@@ -2324,11 +2367,11 @@ impl Vector {
             .ok()
     }
 
-    pub fn export(&self, tree: Option<&usvg::Tree>) -> (String, Point) {
+    pub fn export(&self, tree: Option<&impl SceneSource>) -> (String, Point) {
         let used = self
             .has_prunable_gradient()
             .then(|| self.used_resource_ids());
-        let visual = tree.map(|tree| collect_visual_bounds(tree, self.items.len()));
+        let visual = tree.map(|tree| tree.visual_bounds(self.items.len()));
         let bounds = union_bounds(self.items.iter().enumerate().filter_map(|(index, item)| {
             let drawn = visual
                 .as_ref()
@@ -2368,6 +2411,7 @@ impl Vector {
                 false,
                 false,
                 None,
+                &self.resources,
                 None,
                 used.as_ref(),
             ),
@@ -2606,10 +2650,7 @@ impl Vector {
             let pos = preview.item + 1;
             self.items.insert(
                 pos,
-                Item {
-                    node,
-                    transform,
-                },
+                Item::placed(node, transform),
             );
             preview.hole = Some(pos);
         }
@@ -2663,10 +2704,7 @@ impl Vector {
                     FillOutcome::InsertHole(hole_node) => {
                         insert_hole = Some((
                             index + 1,
-                            Item {
-                                node: hole_node,
-                                transform,
-                            },
+                            Item::placed(hole_node, transform),
                         ));
                         matched = Some(index);
                         break;
@@ -2720,7 +2758,8 @@ impl Vector {
             let Some(item) = self.items.get_mut(index) else {
                 continue;
             };
-            item.node.set_outline_width(width, item.transform);
+            let transform = item.transform;
+            item.node.set_outline_width(width, transform);
         }
     }
 
@@ -2768,17 +2807,14 @@ impl Vector {
         for (index, item) in previous.into_iter().enumerate() {
             let is_selected = selection.contains(&index);
             if is_selected && item.node.tag == "g" {
-                let mut wrapper = item.node;
+                let mut wrapper = item.node.clone();
                 let children = std::mem::take(&mut wrapper.children);
                 for child in children {
                     if let Content::Element(child) = child {
                         let mut node = child.with_transform(wrapper.affine());
                         node.inherit_from_group(&wrapper);
                         selected.push(self.items.len());
-                        self.items.push(Item {
-                            node,
-                            transform: item.transform,
-                        });
+                        self.items.push(Item::placed(node, item.transform));
                     }
                 }
             } else {
@@ -2884,7 +2920,7 @@ impl Vector {
                         if only.is_some() {
                             next_selection.push(next.len());
                         }
-                        next.push(Item { node, transform });
+                        next.push(Item::placed(node, transform));
                     }
                 } else {
                     changed = true;
@@ -3086,7 +3122,7 @@ impl Vector {
 
     pub fn leaf_bounds_outline(
         &self,
-        tree: &usvg::Tree,
+        tree: &dyn SceneSource,
         path: &NodePath,
     ) -> Option<(BezPath, Affine)> {
         let (node, world) = self.leaf_at(path)?;
@@ -3232,13 +3268,13 @@ impl Vector {
 
     /// Subselect hit-test for Reshape mode: descends into `<g>` groups in reverse z-order to find
     /// the topmost leaf shape hit at `point`.
-    pub fn hit_leaf(&self, tree: &usvg::Tree, point: Point, tolerance: f64) -> Option<NodePath> {
+    pub fn hit_leaf(&self, tree: &dyn SceneSource, point: Point, tolerance: f64) -> Option<NodePath> {
         self.hit_leaf_with_bounds(tree, None, point, tolerance)
     }
 
     pub(crate) fn hit_leaf_with_bounds(
         &self,
-        tree: &usvg::Tree,
+        tree: &dyn SceneSource,
         item_visual_bounds: Option<&[Option<Rect>]>,
         point: Point,
         tolerance: f64,
@@ -3298,7 +3334,7 @@ impl Vector {
         }
     }
 
-    pub fn item_bounds(&self, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+    pub fn item_bounds(&self, tree: &dyn SceneSource, index: usize) -> Option<Rect> {
         self.items
             .get(index)?
             .text_bounds(tree, index)
@@ -3307,7 +3343,7 @@ impl Vector {
 
     pub(crate) fn item_bounds_indexed(
         &self,
-        tree: &usvg::Tree,
+        tree: &dyn SceneSource,
         bounds: &SceneBounds,
         index: usize,
     ) -> Option<Rect> {
@@ -3326,7 +3362,7 @@ impl Vector {
     /// test in scratch-paint `src/helper/selection.js` `_checkBoundsItem`. usvg 0.45's image
     /// `abs_bounding_box` is `rect.transform(parent.pre_concat(image_ts))` where `image_ts`
     /// already maps pixels onto that rectangle, so a non-zero origin is applied twice.
-    pub fn item_intersects_marquee(&self, tree: &usvg::Tree, index: usize, rect: Rect) -> bool {
+    pub fn item_intersects_marquee(&self, tree: &dyn SceneSource, index: usize, rect: Rect) -> bool {
         let Some(item) = self.items.get(index) else {
             return false;
         };
@@ -3334,7 +3370,7 @@ impl Vector {
             node: &Element,
             parent_transform: Affine,
             rect: Rect,
-            tree: &usvg::Tree,
+            tree: &dyn SceneSource,
             top_index: usize,
         ) -> bool {
             let world = parent_transform * node.affine();
@@ -3759,7 +3795,7 @@ fn image_quad_hits_marquee(node: &Element, world: Affine, rect: Rect) -> bool {
     geometry::path_intersects_rect(&quad, rect)
 }
 
-fn point_text_bounds(element: &Element, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+fn point_text_bounds(element: &Element, tree: &dyn SceneSource, index: usize) -> Option<Rect> {
     #[cfg(target_arch = "wasm32")]
     if let Some(width) = text_raster::measured_width(element) {
         return Some(text_raster::measured_bounds(element, width));
@@ -3771,14 +3807,14 @@ fn point_text_bounds(element: &Element, tree: &usvg::Tree, index: usize) -> Opti
             _ => None,
         }
     }
-    let width = text_width(svg_node(tree, index)?)?;
+    let width = text_width(tree.item_node(index)?)?;
     Some(text_raster::measured_bounds(element, width))
 }
 
 /// Stroke-inclusive visual bounding box (used for SVG export `width`/`height`/`viewBox`,
 /// viewport fitting, and hit-test broadphase).
-pub(crate) fn visual_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
-    node_bounds(svg_node(tree, index)?, true)
+pub(crate) fn visual_bounds(tree: &dyn SceneSource, index: usize) -> Option<Rect> {
+    node_bounds(tree.item_node(index)?, true)
 }
 
 /// Iterate annotated top-level items in one pass. Looking up every ID separately scans
@@ -3802,8 +3838,8 @@ pub(crate) fn supports_partial_render(tree: &usvg::Tree) -> bool {
 
 /// Stroke-free geometry bounding box (used for selection box handles, resize pivot/ratio math,
 /// and `paint-snap` object bounds, matching Paper.js `item.bounds`).
-pub(crate) fn geometry_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
-    node_bounds(svg_node(tree, index)?, false)
+pub(crate) fn geometry_bounds(tree: &dyn SceneSource, index: usize) -> Option<Rect> {
+    node_bounds(tree.item_node(index)?, false)
 }
 
 fn node_bounds(node: &usvg::Node, include_stroke: bool) -> Option<Rect> {
@@ -3854,7 +3890,7 @@ fn node_bounds(node: &usvg::Node, include_stroke: bool) -> Option<Rect> {
 
 /// Alias kept for callers that need visual bounds (tests / export).
 #[allow(dead_code)]
-pub(crate) fn bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
+pub(crate) fn bounds(tree: &dyn SceneSource, index: usize) -> Option<Rect> {
     visual_bounds(tree, index)
 }
 
@@ -3864,7 +3900,7 @@ pub(crate) fn union_bounds(mut it: impl Iterator<Item = Rect>) -> Option<Rect> {
 }
 
 pub(crate) fn hit(
-    tree: &usvg::Tree,
+    tree: &dyn SceneSource,
     items: &[Item],
     point: Point,
     tolerance: f64,
@@ -3873,7 +3909,7 @@ pub(crate) fn hit(
 }
 
 pub(crate) fn hit_with_bounds(
-    tree: &usvg::Tree,
+    tree: &dyn SceneSource,
     item_visual_bounds: Option<&[Option<Rect>]>,
     items: &[Item],
     point: Point,
@@ -3891,7 +3927,7 @@ pub(crate) fn hit_with_bounds(
 }
 
 struct HitTest<'a> {
-    tree: &'a usvg::Tree,
+    tree: &'a dyn SceneSource,
     item_visual_bounds: Option<&'a [Option<Rect>]>,
     point: Point,
     tolerance: f64,
@@ -3986,7 +4022,7 @@ impl HitTest<'_> {
 fn placed_bounds(
     node: &Element,
     world: Affine,
-    tree: &usvg::Tree,
+    tree: &dyn SceneSource,
     index: usize,
 ) -> Option<Rect> {
     if node.tag == "image" {
@@ -4032,7 +4068,8 @@ fn placed_bounds(
     }
 
     let origin = ["x", "y"].map(|key| node.get(key).and_then(|v| parse_css_length(v, 0.0)));
-    let root = svg_node(tree, index)?;
+    let (tree, annotation) = tree.item_tree(index)?;
+    let root = svg_node(tree, annotation)?;
     let text = match node.get("id").and_then(|id| tree.node_by_id(id)) {
         Some(usvg::Node::Text(text)) => text,
         _ => find_text(root, world, &node.text_content(), origin)?,
@@ -4095,7 +4132,7 @@ impl SelectionStyle {
     }
 }
 
-pub(crate) fn selection_style(tree: &usvg::Tree, indices: &[usize]) -> Option<SelectionStyle> {
+pub(crate) fn selection_style(tree: &dyn SceneSource, indices: &[usize]) -> Option<SelectionStyle> {
     fn collect(node: &usvg::Node, update: &mut impl FnMut(SelectionStyle)) {
         match node {
             usvg::Node::Path(path) => update(SelectionStyle::from_path(path)),
@@ -4123,7 +4160,7 @@ pub(crate) fn selection_style(tree: &usvg::Tree, indices: &[usize]) -> Option<Se
         }
     }
     let mut style: Option<SelectionStyle> = None;
-    for node in indices.iter().filter_map(|&index| svg_node(tree, index)) {
+    for node in indices.iter().filter_map(|&index| tree.item_node(index)) {
         collect(node, &mut |next| {
             if let Some(style) = &mut style {
                 style.merge(next);
@@ -4168,7 +4205,7 @@ fn from_svg_paint(paint: &usvg::Paint, opacity: f32) -> Paint {
 }
 
 pub(crate) fn render(
-    tree: &usvg::Tree,
+    tree: &dyn SceneSource,
     width: u32,
     height: u32,
     scale: f32,
@@ -4177,7 +4214,7 @@ pub(crate) fn render(
 ) -> Option<tiny_skia::Pixmap> {
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
     let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(x, y);
-    resvg::render(tree, transform, &mut pixmap.as_mut());
+    tree.draw(transform, &mut pixmap.as_mut());
     Some(pixmap)
 }
 
@@ -4209,7 +4246,7 @@ pub(crate) fn rasterize_svg(svg: &str, width: u32, height: u32) -> Option<egui::
     Some(egui::ColorImage::new([width as usize, height as usize], pixels))
 }
 
-pub(crate) type Scene = Arc<usvg::Tree>;
+pub(crate) type Scene = Arc<RenderScene>;
 
 #[cfg(test)]
 mod tests {
@@ -4573,10 +4610,7 @@ mod tests {
             let mut node =
                 Element::path(&geometry::rectangle((0.0, 0.0).into(), (40.0, 50.0).into()));
             node.set("fill", "#0055ff");
-            vector.items.push(Item {
-                node,
-                transform: Affine::translate(Vec2::new(x + 300.0, 150.0)),
-            });
+            vector.items.push(Item::placed(node, Affine::translate(Vec2::new(x + 300.0, 150.0))));
         }
         let tree = vector.tree().unwrap();
         assert_eq!(
@@ -4621,7 +4655,7 @@ mod tests {
         let mut node = Element::path(&path);
         node.set("fill", "none");
         let world = Affine::scale_non_uniform(10.0, 0.25);
-        vector.items.push(Item { node, transform: world });
+        vector.items.push(Item::placed(node, world));
         let tree = vector.tree().unwrap();
         for (distance, expected) in [(6.0, true), (6.5, false)] {
             let point = Point::new(100.0, distance);
@@ -4642,7 +4676,7 @@ mod tests {
         image.set("width", "40");
         image.set("height", "10");
         let world = Affine::translate((100.0, 120.0)) * Affine::rotate(std::f64::consts::FRAC_PI_4);
-        vector.items.push(Item { node: image, transform: world });
+        vector.items.push(Item::placed(image, world));
         let tree = vector.tree().unwrap();
         let inside = world * Point::new(40.0, 35.0);
         let outside = world * Point::new(40.0, 45.0);
