@@ -1134,6 +1134,11 @@ fn popover(
             }
         });
     let popover_rect = area.response.rect;
+    // This Area floats above the scratch-render stage (`screenshots` show it crossing the
+    // stage canvas). Register its rect for the current frame so `stage.js` / the native host
+    // treat the popover like the reference's DOM Popover and do not start a stage drag through
+    // it (`rw-app/src/lib.rs` forwards `foreground_popups` to `setStageInputBlocked`).
+    rw_theme::register_foreground_popup(&ctx, popover_rect);
     let inside = ctx
         .input(|i| i.pointer.interact_pos())
         .map(|p| popover_rect.contains(p) || anchor.contains(p))
@@ -1249,11 +1254,30 @@ fn draw_dial(
     let handle_rect = Rect::from_center_size(handle_center, Vec2::splat(40.0));
     let handle_id = egui::Id::unique("rw_direction_handle");
     let response = ui.interact(handle_rect, handle_id, Sense::click_and_drag());
-    if response.drag_started()
-        && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+    // `dial.jsx:40-69` records the grab offset on `mousedown`, not when a drag gesture is
+    // recognized: egui only reports `drag_started` once the pointer passes `max_click_dist`,
+    // several degrees along the arc. Capture the offset on the press frame and keep the press
+    // origin as a fallback for a drag that begins before this widget sees another press frame.
+    let press_origin = ui.ctx().input(|i| {
+        (
+            i.pointer.press_origin(),
+            i.pointer.primary_pressed(),
+            i.pointer.interact_pos(),
+        )
+    });
+    if let (Some(p), true, _) = press_origin
+        && handle_rect.contains(p)
     {
-        let degrees = direction_to(center, p);
-        state.drag_offset = Some(direction - degrees);
+        state.drag_offset = Some(direction - direction_to(center, p));
+    }
+    if response.drag_started() {
+        if state.drag_offset.is_none()
+            && let Some(p) = press_origin
+                .0
+                .or_else(|| ui.ctx().input(|i| i.pointer.interact_pos()))
+        {
+            state.drag_offset = Some(direction - direction_to(center, p));
+        }
         state.live_direction = Some(direction);
     }
     if response.dragged()
@@ -1264,7 +1288,10 @@ fn draw_dial(
         state.live_direction = Some(value);
         rt.send(raw("postSpriteInfo", format!("{{\"direction\":{value}}}")));
     }
-    if response.drag_stopped() {
+    if response.drag_stopped()
+        || (state.drag_offset.is_some()
+            && ui.ctx().input(|i| i.pointer.primary_released() && !response.dragged()))
+    {
         state.drag_offset = None;
     }
     // scratch-gui components/direction-picker/dial.css:26-35.
@@ -1430,5 +1457,113 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn dial_drag_uses_the_press_origin_grab_offset() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+        let dial = Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::splat(112.0));
+        let center = dial.center();
+        let radius = dial.width() / 2.0;
+        // Direction 0 points to the 12 o'clock handle; drag it to the 3 o'clock point (90°).
+        let from = center + Vec2::new(0.0, -radius);
+        let to = center + Vec2::new(radius, 0.0);
+        let mut state = PopoverState::default();
+        let mut frame = |events: Vec<egui::Event>, state: &mut PopoverState| {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(screen);
+            input.events = events;
+            ctx.run_ui(input, |ui| {
+                draw_dial(ui, dial, 0.0, &theme, state, &mut rt);
+            })
+            .drop_without_applying_deltas();
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: if pressed { from } else { to },
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(from)], &mut state);
+        frame(
+            vec![egui::Event::PointerMoved(from), button(true)],
+            &mut state,
+        );
+        let offset = state
+            .drag_offset
+            .expect("mousedown on the handle records the grab offset immediately");
+        assert!(
+            offset.abs() < 1e-4,
+            "pressing the 0° handle must record a zero grab offset, got {offset}"
+        );
+        frame(vec![egui::Event::PointerMoved(from)], &mut state);
+        frame(vec![egui::Event::PointerMoved(to)], &mut state);
+        frame(vec![egui::Event::PointerMoved(to)], &mut state);
+        let live = state
+            .live_direction
+            .expect("moving past the drag threshold updates the live direction");
+        assert!(
+            (live - 90.0).abs() < 0.01,
+            "press-origin grab offset must yield 90°, got {live}"
+        );
+        frame(
+            vec![egui::Event::PointerMoved(to), button(false)],
+            &mut state,
+        );
+        assert_eq!(state.drag_offset, None, "release clears the grab offset");
+    }
+
+    #[test]
+    fn direction_popover_registers_its_foreground_rect() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let target = Target {
+            id: "s1".into(),
+            name: "Sprite1".into(),
+            direction: 45.0,
+            ..Default::default()
+        };
+        let anchor = Rect::from_min_size(Pos2::new(1000.0, 500.0), Vec2::new(60.0, 32.0));
+        let popover_id = egui::Id::unique("rw_direction_popover");
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)));
+        ctx.run_ui(input, |ui| {
+            rw_theme::begin_frame_popups(ui.ctx(), false);
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    popover_id,
+                    PopoverState {
+                        open: true,
+                        ..Default::default()
+                    },
+                );
+                d.insert_temp(egui::Id::unique("rw_direction_anchor"), anchor);
+            });
+            popover(ui, Some(&target), false, &theme, &mut rt);
+        })
+        .drop_without_applying_deltas();
+        let popups = rw_theme::foreground_popups(&ctx);
+        assert_eq!(popups.len(), 1, "open popover must register exactly one rect");
+        let [x, y, w, h] = popups[0];
+        assert!(
+            w > 140.0 && h > 190.0,
+            "registered popover rect must cover the dial and buttons: {popups:?}"
+        );
+        // The body sits 4px above the anchor with a 7px tip, and its dial is the 112px square
+        // inside 16px padding + 1px border (components/direction-picker/dial.css:4).
+        let dial_center = Pos2::new(x + 73.0, y + 73.0);
+        assert!(
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(dial_center),
+            "dial center must be inside the registered foreground popup {popups:?}"
+        );
+        assert!((x + w / 2.0 - anchor.center().x).abs() <= 1.0);
+        assert!((y + h - (anchor.top() - 4.0)).abs() <= 1.0);
     }
 }
