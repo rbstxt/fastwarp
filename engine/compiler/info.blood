@@ -88,6 +88,27 @@ fn config(mut c: C) {
     c.w("}")
 }
 
+/// TurboWarpが足すカスタムフォントの一覧。ホストはmd5extの素材をSVGに埋め込む。
+fn fonts(mut c: C) {
+    c.w("[")
+    let fs = c.get(0, "customFonts")
+    let i = fs + 1
+    while fs != 0 && i < c.js[fs].nx {
+        if i > fs + 1 { c.w(",") }
+        c.w("{\"system\":")
+        c.field_(i, "system", "null")
+        c.w(",\"family\":")
+        c.field_(i, "family", "null")
+        c.w(",\"fallback\":")
+        c.field_(i, "fallback", "null")
+        c.w(",\"md5ext\":")
+        c.field_(i, "md5ext", "null")
+        c.w("}")
+        i = c.js[i].nx
+    }
+    c.w("]")
+}
+
 fn media(mut c: C, o: u64, k: str, sound: bool) {
     c.w("[")
     let a = c.get(o, k)
@@ -163,6 +184,8 @@ fn quote(mut c: C, r: R) {
 pub fn write_info(mut c: C) {
     c.w("{")
     config(mut c)
+    c.w(",\"customFonts\":")
+    fonts(mut c)
     c.w(",\"targets\":[")
     for t in 0..c.ts.len() {
         let g = c.ts[t]
