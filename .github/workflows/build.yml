@@ -74,6 +74,7 @@ jobs:
         with:
           name: pkg
           path: web/pkg
+      - uses: ./.github/actions/engine-wasm
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -93,6 +94,7 @@ jobs:
           web/tests/workspace-rejection-latch.test.mjs
           web/tests/default-project-names.test.mjs
           web/tests/tw-config.test.mjs
+          deploy/old-domains/test.mjs
       - name: Check wasm size
         run: |
           for f in web/dist/*.wasm; do

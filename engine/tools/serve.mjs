@@ -2,7 +2,7 @@
 import http from 'node:http';
 import {createReadStream, statSync} from 'node:fs';
 import {extname, normalize} from 'node:path';
-import {handleApi} from '../worker/api.js';
+import {handleApi} from './api.mjs';
 
 const root = new URL('../', import.meta.url).pathname;
 const types = {

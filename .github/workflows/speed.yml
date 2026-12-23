@@ -7,6 +7,7 @@ on:
       ids: { description: "Project IDs separated by spaces (empty: all in tools/corpus/projects.json)", default: "" }
       reps: { description: "Repetitions of each project", default: "3" }
 permissions: { contents: read, actions: read }
+defaults: { run: { working-directory: engine } }
 
 jobs:
   measure:
@@ -21,7 +22,7 @@ jobs:
         with: { node-version: 24 }
       - name: Take the newest wasm built on main
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$(gh run list -w ci.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
+        run: gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
       - name: Measure
         env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", PART: "${{ matrix.part }}/5" }

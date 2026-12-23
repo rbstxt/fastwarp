@@ -1,0 +1,23 @@
+name: Build the engine's wasm
+description: Writes engine/dist/{rt,bwc}.wasm, or takes them from the cache when their sources have not changed.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      id: dist
+      with:
+        path: engine/dist
+        key: engine-${{ hashFiles('engine/compiler/*.blood', 'engine/rt/**', 'engine/build.sh', 'engine/tools/rtcc', '.github/actions/engine-wasm/action.yml') }}
+    - if: steps.dist.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: engine
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BLOOD_CC: clang-20 # clang 18 cannot read what Blood 0.0.19 writes
+      run: |
+        sudo apt-get update -q && sudo apt-get install -qy clang-20 lld-20
+        mkdir -p "$HOME/.blood/bin" && ln -s "$(command -v wasm-ld-20)" "$HOME/.blood/bin/wasm-ld"
+        gh release download v0.0.19 -R anomalyco/blood -p blood-0.0.19-linux-x86_64.tar.gz -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood"
+        curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+        sh "$RUNNER_TEMP/install.sh" --version 0.0.19 --archive "$RUNNER_TEMP/blood/blood-0.0.19-linux-x86_64.tar.gz" --checksums "$RUNNER_TEMP/blood/SHA256SUMS.txt"
+        sh build.sh

@@ -3,9 +3,9 @@
 BloodWarp runs Scratch projects in the browser. It must behave exactly like TurboWarp (compiler on, default options) and be much faster, first for pen/stamp movie projects and pen 3D engines (`tools/corpus/projects.json`).
 
 ```
-project.json ──> engine/compiler (Blood → bwc.wasm) ──> project.wasm + static image + info JSON
+project.json ──> compiler (Blood → bwc.wasm) ──> project.wasm + static image + info JSON
                                                             │ imports memory
-web/host (JS: loader, scheduler, IO, audio) ── engine/rt (Blood → rt.wasm, owns the memory)
+web/host (JS: loader, scheduler, IO, audio) ── rt (Blood → rt.wasm, owns the memory)
                                                             │ command buffer in memory
 web/render (JS + WebGL2) <──────────────────────────────────┘
 ```
@@ -16,8 +16,8 @@ The source of truth for behaviour is TurboWarp at the pinned commits in `tools/r
 
 | Path | Role |
 |---|---|
-| `engine/compiler/` | project.json → IR → types → wasm. |
-| `engine/rt/` | values, strings, lists, math, target state, pen commands, GC. |
+| `compiler/` | project.json → IR → types → wasm. |
+| `rt/` | values, strings, lists, math, target state, pen commands, GC. |
 | `web/render/` | WebGL2 renderer. |
 | `web/host/`, `web/index.html` | loader, scheduler, input, audio, monitors, player page. |
 | `tools/conform/`, `tests/` | micro projects, comparison with TurboWarp, benchmarks. |
@@ -48,7 +48,7 @@ Generated code reads and writes list data and variables directly.
 +128 penSize f64 (default 1)  +136 penColor f64 (66.66)  +144 penSaturation f64 (100)  +152 penBrightness f64 (100)  +160 penTransparency f64 (0)
 +168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
-+196 dirty i32 (set to 1 whenever anything visible changes)  +200.. private to engine/rt (fence cache etc.)
++196 dirty i32 (set to 1 whenever anything visible changes)  +200.. private to rt (fence cache etc.)
 ```
 
 Costume metrics table (address `rt_metrics(count)`, written by the host once costumes are measured), 32 bytes per global costume id: `f64 width, height, centerX, centerY` in Scratch units (skin size and rotation centre).
@@ -159,9 +159,9 @@ A port of `sequencer.js` `stepThreads` + `runtime.js` `_step`/`startHats` for co
 - Pictures are opened (parsed, decoded) when first needed; `image-size.js` reads a bitmap's size from its header. If a frame needs a picture that is not open yet, `runtime.held` keeps the frame as it is until it is. Projects that measure outlines (`looksAtPictures`) open all pictures before they start.
 - Fonts are downloaded only for drawings that use them. The `AudioContext` is made after the start button is shown.
 
-## Site
+## Page
 
-`tools/site.mjs` bundles the scripts and gathers the published files in `out/site`, under names that contain a hash and may be cached for good, and `wrangler deploy` publishes them. `worker/api.js` only passes on a project's title and token, since Scratch does not let other sites read them. `tools/serve.mjs` serves the same layout locally.
+FastWarp's `web/blood` bundles `web/host` and `web/render` into the editor. `web/index.html` is a bare player for the checks here; `tools/serve.mjs` serves it, with `tools/api.mjs` passing on a project's title and token, since Scratch does not let other sites read them.
 
 ## Building
 

@@ -1,7 +1,7 @@
 // ランダムなプロジェクトを本物のTurboWarpと自作コンパイラで走らせ、出力リストを突き合わせる
 // usage: node fuzz.mjs [seed] [件数] [大きさ] [num]   num: 数値の代入とifが続く形を多く作る(batch.blood用)
 import fs from 'fs'; import { createRequire } from 'module'; import { mock, fill } from './mockrt.mjs';
-const root = new URL('../../../', import.meta.url).pathname, req = createRequire(import.meta.url);
+const root = new URL('../../', import.meta.url).pathname, req = createRequire(import.meta.url);
 const quiet = console.warn; console.warn = console.info = () => {}; const VM = req(root + 'tools/ref/dist/vm.cjs');
 const bwc = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
 let s = +(process.argv[2] ?? 1), rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];

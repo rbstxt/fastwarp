@@ -1,10 +1,12 @@
-name: CI
+# BloodWarp (engine/): build it and check it against TurboWarp.
+name: Engine
 on:
-  push: { branches: [main] }
-  pull_request:
+  push: { branches: [main], paths: ["engine/**", .github/workflows/engine.yml] }
+  pull_request: { paths: ["engine/**", .github/workflows/engine.yml] }
   workflow_dispatch:
 permissions: { contents: read }
-concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: true }
+defaults: { run: { working-directory: engine } }
 
 jobs:
   build:
@@ -14,21 +16,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - name: Install Blood and the linker
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          sudo apt-get update -q && sudo apt-get install -qy clang-20 lld-20
-          mkdir -p "$HOME/.blood/bin" && ln -s "$(command -v wasm-ld-20)" "$HOME/.blood/bin/wasm-ld"
-          gh release download v0.0.19 -R anomalyco/blood -p blood-0.0.19-linux-x86_64.tar.gz -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood"
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.19 --archive "$RUNNER_TEMP/blood/blood-0.0.19-linux-x86_64.tar.gz" --checksums "$RUNNER_TEMP/blood/SHA256SUMS.txt"
-      - run: sh build.sh
-        env: { BLOOD_CC: clang-20 } # clang 18 cannot read what Blood 0.0.19 writes
+      - uses: ./.github/actions/engine-wasm
       - run: node tests/rt/run.mjs
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs
-      - run: node tools/site.mjs
       - uses: actions/upload-artifact@v4
-        with: { name: wasm, path: dist, if-no-files-found: error }
+        with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
   # Random projects, run by TurboWarp and by the compiler.
   fuzz:
@@ -43,9 +35,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
-        with: { name: wasm, path: dist }
+        with: { name: wasm, path: engine/dist }
       - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
-      - run: node engine/compiler/test/fuzz.mjs ${{ matrix.args }}
+      - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
 
   # Small projects in a browser, against results saved from TurboWarp.
   browser:
@@ -57,8 +49,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
-        with: { name: wasm, path: dist }
+        with: { name: wasm, path: engine/dist }
       - run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
-        working-directory: tools/ref
+        working-directory: engine/tools/ref
       - run: node tools/conform/micro.mjs --engine bw
       - run: node tools/conform/player.mjs

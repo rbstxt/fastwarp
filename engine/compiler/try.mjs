@@ -1,6 +1,6 @@
 // コンパイラ単体の確認: 全作品を変換し、wasmの検証と所要時間・未対応ブロックを出す
 import fs from 'fs';
-const root = new URL('../../', import.meta.url).pathname;
+const root = new URL('../', import.meta.url).pathname;
 const mod = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
 const ids = process.argv.slice(2).length ? process.argv.slice(2) : fs.readdirSync(root + 'corpus').filter(d => /^\d+$/.test(d));
 for (const id of ids) {

@@ -8,6 +8,7 @@ on:
       mode: { description: "What to run", type: choice, options: [compare, explore, interpolate, profile, bench, real], default: compare }
       frames: { description: "Frames to compare, such as 10,60 (empty: from scenarios.json)", default: "" }
 permissions: { contents: read, actions: read }
+defaults: { run: { working-directory: engine } }
 
 jobs:
   pick:
@@ -37,7 +38,7 @@ jobs:
         with: { node-version: 24 }
       - name: Take the newest wasm built on main
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$(gh run list -w ci.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
+        run: gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - run: node tools/corpus/fetch.mjs ${{ matrix.id }}
       - name: Compare with TurboWarp
