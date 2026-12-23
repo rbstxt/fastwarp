@@ -2193,9 +2193,10 @@ pub fn rt_list_replace(l: u32, idx: u64, v: u64) {
         let len: u32 = list_len(a)
         if is_num(idx) {
             let fl: f64 = std.f64.from_bits(idx).floor()
-            if fl < 1.0 || fl > len.to_f64() { return }
-            wr64(list_data(a) + (fl - 1.0).to_u64() * 8u64, v)
-            list_note_value(a, v)
+            if fl >= 1.0 && fl <= len.to_f64() {
+                wr64(list_data(a) + (fl - 1.0).to_u64() * 8u64, v)
+                list_note_value(a, v)
+            }
             return
         }
         let index: i64 = list_index(idx, len)

@@ -659,7 +659,7 @@ section('list limits and wide indexes', () => {
       const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
       check(got === want, 'list wide get', `${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
     }
-    for (const idx of [4294967297, 4294967298, -1, 0, 4, 'zz']) {
+    for (const idx of [4294967297, 4294967298, -1, 0, 0.9, NaN, Infinity, 4, 4.5, 'zz']) {
       rt.e.rt_list_replace(l, rt.enc(idx), rt.enc('z'));
       rt.e.rt_list_insert(l, rt.enc(idx), rt.enc('z'));
       rt.e.rt_list_delete(l, rt.enc(idx));
