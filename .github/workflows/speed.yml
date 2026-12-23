@@ -31,8 +31,10 @@ jobs:
           (cd /tmp/measure/before && patch -p1 -R --no-backup-if-mismatch < /tmp/measure/revert.patch)
           echo "before _visibleRegion:"
           grep -A3 "_visibleRegion (costume" /tmp/measure/before/engine/web/render/costumes.js
+          echo "before sourceSize:"
+          grep -A2 "sourceSize" /tmp/measure/before/engine/web/render/costumes.js
           echo "before noCover:"
-          grep -A3 "sourceSize" /tmp/measure/before/engine/web/render/index.js
+          grep -A3 "MOST_COVER_SVG" /tmp/measure/before/engine/web/render/index.js
           echo "wasm from:"
           gh run list -w engine.yml -b main -s success -L 1 --json databaseId,headSha
           gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D dist
@@ -64,46 +66,54 @@ jobs:
       - name: Profile 1444810493 frames for each renderer
         run: |
           set -e
-          cat > /tmp/measure/prof.mjs <<'EOF'
-import {pathToFileURL} from 'node:url';
-const base = pathToFileURL(process.cwd() + '/tools/conform/common.mjs').href;
-const {serve} = await import(pathToFileURL(process.cwd() + '/tools/ref/server.mjs').href);
-const {launch, openProject, median, quantile} = await import(base);
-const id = process.argv[2] || '1444810493';
-const server = await serve(), browser = await launch();
-const {page} = await openProject(browser, server, 'bw', id, {virtual: false, seed: 1});
-const out = await page.evaluate(async (maxFrames) => {
-  const renderer = ref.player.renderer, costumes = renderer.costumes;
-  const acc = {}, counts = {};
-  const wrap = (obj, name, key) => {
-    const orig = obj[name];
-    if (typeof orig !== 'function') return;
-    obj[name] = function (...args) { const t = performance.now(); try { return orig.apply(this, args); } finally { const d = performance.now() - t; acc[key] = (acc[key] || 0) + d; counts[key] = (counts[key] || 0) + 1; } };
-  };
-  for (const n of ['drawFrame', '_consumePen', '_uploadLines', '_drawStamps', '_addInstance', '_visibleParts', '_addPart', '_addBlocks', '_addSolid', '_solidParts', '_hides', '_flushInstances', '_drawSegment', '_programFor', '_selectProgram', '_stillReady', '_prepareCostumeState', '_updatePenSilhouette', '_penChanges', '_drawBubbles']) wrap(renderer, n, n);
-  for (const n of ['variantFor', '_rasterizeSvgMIP', '_visibleRegion', '_store', 'useNearest', 'silhouetteFor', '_evict', 'open']) wrap(costumes, n, 'costumes.' + n);
-  ref.flag();
-  const now = () => performance.now(), start = now(), frames = [];
-  while (frames.length < maxFrames && now() - start < 10000) {
-    for (const k of Object.keys(acc)) delete acc[k];
-    const t = now();
-    const r = await ref.step(1, {budget: 1e9});
-    const d = now() - t;
-    frames.push({cpu: r.cpu[0], wall: d, acc: {...acc}, counts: {...counts}, bytes: costumes.bytes, pages: costumes.atlas.pages.length, stamps: renderer.drawStats.stamps, lines: renderer.drawStats.lines, drawCalls: renderer.drawStats.drawCalls});
-    const rest = 1000 / 30 - (now() - t);
-    if (rest > 0) await new Promise(res => setTimeout(res, rest));
-  }
-  return {frames};
-}, 150);
-await browser.close(); server.close();
-const rows = out.frames.map((r, i) => ({frame: i + 1, ...r}));
-const cpu = rows.slice(30).map(r => r.cpu);
-const top = [...rows.slice(30)].sort((a, b) => b.cpu - a.cpu);
-const totals = {};
-for (const r of rows.slice(30)) for (const [k, v] of Object.entries(r.acc)) totals[k] = (totals[k] || 0) + v;
-console.log('PROFILE', id, 'median', median(cpu).toFixed(2), 'p95', quantile(cpu, 0.95).toFixed(2), 'max', Math.max(...cpu).toFixed(2), 'frames', rows.length);
-console.log('PROFILE totals', JSON.stringify(Object.fromEntries(Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(1)]))));
-for (const r of top.slice(0, 10)) {
-  const parts = Object.entries(r.acc).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(', ');
-  console.log(`F${r.frame} cpu=${r.cpu.toFixed(2)} bytes=${(r.bytes / 1048576).toFixed(1)}M pages=${r.pages} stamps=${r.stamps} lines=${r.lines} draws=${r.drawCalls} | ${parts}`);
-}
+          cat > /tmp/measure/prof.mjs <<'PROF_END'
+          import {pathToFileURL} from 'node:url';
+          const base = pathToFileURL(process.cwd() + '/tools/conform/common.mjs').href;
+          const {serve} = await import(pathToFileURL(process.cwd() + '/tools/ref/server.mjs').href);
+          const {launch, openProject, median, quantile} = await import(base);
+          const id = process.argv[2] || '1444810493';
+          const server = await serve(), browser = await launch();
+          const {page} = await openProject(browser, server, 'bw', id, {virtual: false, seed: 1});
+          const out = await page.evaluate(async (maxFrames) => {
+            const renderer = ref.player.renderer, costumes = renderer.costumes;
+            const acc = {}, counts = {};
+            const wrap = (obj, name, key) => {
+              const orig = obj[name];
+              if (typeof orig !== 'function') return;
+              obj[name] = function (...args) { const t = performance.now(); try { return orig.apply(this, args); } finally { const d = performance.now() - t; acc[key] = (acc[key] || 0) + d; counts[key] = (counts[key] || 0) + 1; } };
+            };
+            for (const n of ['drawFrame', '_consumePen', '_uploadLines', '_drawStamps', '_addInstance', '_visibleParts', '_addPart', '_addBlocks', '_addSolid', '_solidParts', '_hides', '_flushInstances', '_drawSegment', '_programFor', '_selectProgram', '_stillReady', '_prepareCostumeState', '_updatePenSilhouette', '_penChanges', '_drawBubbles']) wrap(renderer, n, n);
+            for (const n of ['variantFor', '_rasterizeSvgMIP', '_visibleRegion', '_store', 'useNearest', 'silhouetteFor', '_evict', 'open']) wrap(costumes, n, 'costumes.' + n);
+            ref.flag();
+            const now = () => performance.now(), start = now(), frames = [];
+            while (frames.length < maxFrames && now() - start < 10000) {
+              for (const k of Object.keys(acc)) delete acc[k];
+              const t = now();
+              const r = await ref.step(1, {budget: 1e9});
+              const d = now() - t;
+              frames.push({cpu: r.cpu[0], wall: d, acc: {...acc}, counts: {...counts}, bytes: costumes.bytes, pages: costumes.atlas.pages.length, stamps: renderer.drawStats.stamps, lines: renderer.drawStats.lines, drawCalls: renderer.drawStats.drawCalls});
+              const rest = 1000 / 30 - (now() - t);
+              if (rest > 0) await new Promise(res => setTimeout(res, rest));
+            }
+            return {frames};
+          }, 150);
+          await browser.close(); server.close();
+          const rows = out.frames.map((r, i) => ({frame: i + 1, ...r}));
+          const cpu = rows.slice(30).map(r => r.cpu);
+          const top = [...rows.slice(30)].sort((a, b) => b.cpu - a.cpu);
+          const totals = {};
+          for (const r of rows.slice(30)) for (const [k, v] of Object.entries(r.acc)) totals[k] = (totals[k] || 0) + v;
+          console.log('PROFILE', id, 'median', median(cpu).toFixed(2), 'p95', quantile(cpu, 0.95).toFixed(2), 'max', Math.max(...cpu).toFixed(2), 'frames', rows.length);
+          console.log('PROFILE totals', JSON.stringify(Object.fromEntries(Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, +v.toFixed(1)]))));
+          for (const r of top.slice(0, 10)) {
+            const parts = Object.entries(r.acc).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(', ');
+            console.log(`F${r.frame} cpu=${r.cpu.toFixed(2)} bytes=${(r.bytes / 1048576).toFixed(1)}M pages=${r.pages} stamps=${r.stamps} lines=${r.lines} draws=${r.drawCalls} | ${parts}`);
+          }
+          PROF_END
+          for variant in main before current; do
+            rm -rf web
+            cp -R /tmp/measure/$variant/engine/web web
+            echo "===== profile variant $variant ====="
+            node /tmp/measure/prof.mjs 1444810493
+            echo "===== profile done $variant ====="
+          done
