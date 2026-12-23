@@ -3870,6 +3870,7 @@ fn menu_row_sized(
     );
     if let Some((id, name)) = a11y {
         rw_theme::a11y::menuitem(ui.ctx(), id, name, rect, None, !enabled);
+        response = response.on_hover_text(name);
     }
     if enabled {
         response = response.on_hover_cursor(CursorIcon::PointingHand);

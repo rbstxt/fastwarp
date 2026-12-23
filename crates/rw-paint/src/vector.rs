@@ -2181,24 +2181,38 @@ fn collect_boolean_node(
     Err(BooleanBlocker::NonPath)
 }
 
-fn gradient_attr_map(resources: &[Element], start: usize) -> HashMap<String, String> {
-    let mut chain = Vec::new();
+fn element_by_id<'a>(node: &'a Element, id: &str) -> Option<&'a Element> {
+    if node.get("id") == Some(id) {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| match child {
+        Content::Element(child) => element_by_id(child, id),
+        Content::Text(_) => None,
+    })
+}
+
+fn resource_by_id<'a>(resources: &'a [Element], id: &str) -> Option<&'a Element> {
+    resources
+        .iter()
+        .find_map(|resource| element_by_id(resource, id))
+}
+
+fn gradient_attr_map(start: &Element, resources: &[Element]) -> HashMap<String, String> {
+    let mut chain: Vec<&Element> = Vec::new();
     let mut current = Some(start);
-    while let Some(index) = current {
-        if chain.contains(&index) {
+    while let Some(element) = current {
+        if chain.iter().any(|seen| std::ptr::eq(*seen, element)) {
             break;
         }
-        chain.push(index);
-        let element = &resources[index];
+        chain.push(element);
         current = element
             .get("href")
             .or_else(|| element.get("xlink:href"))
             .and_then(|value| value.trim().strip_prefix('#'))
-            .and_then(|id| resources.iter().position(|resource| resource.get("id") == Some(id)));
+            .and_then(|id| resource_by_id(resources, id));
     }
     let mut attrs = HashMap::new();
-    for index in chain {
-        let element = &resources[index];
+    for element in chain {
         for name in [
             "gradientUnits",
             "gradientTransform",
@@ -3164,22 +3178,17 @@ impl Vector {
         if let Some(new_id) = frozen.get(&old_id) {
             return replace_paint_url(paint, &old_id, new_id);
         }
-        let Some(resource_index) = self
-            .resources
-            .iter()
-            .position(|resource| resource.get("id") == Some(old_id.as_str()))
-        else {
+        let Some(original) = resource_by_id(&self.resources, &old_id).cloned() else {
             return paint.to_owned();
         };
-        let tag = self.resources[resource_index].tag.clone();
+        let tag = original.tag.clone();
         if !matches!(tag.as_str(), "linearGradient" | "radialGradient") {
             return paint.to_owned();
         }
-        let attrs = gradient_attr_map(&self.resources, resource_index);
+        let attrs = gradient_attr_map(&original, &self.resources);
         let attr = |name: &str| attrs.get(name).map(String::as_str);
         let units = attr("gradientUnits").unwrap_or("objectBoundingBox");
         let original_transform = attr("gradientTransform").map_or(Affine::IDENTITY, parse_svg_affine);
-        let original = self.resources[resource_index].clone();
         let new_id = loop {
             let candidate = format!("rw_Paint_Gradient_{}", self.next_gradient);
             self.next_gradient += 1;

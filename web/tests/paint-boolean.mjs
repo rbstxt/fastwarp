@@ -91,6 +91,9 @@ try {
     // Initial editor boot loads the default project; replace it through the host so the Rust UI
     // follows the normal project-loaded path rather than mutating the VM behind its back.
     await send({type: 'loadProjectId', id: '987654321'});
+    await page.waitForFunction(() => window.vm.runtime.targets.some(target => target.getName() === 'BooleanTest'));
+    const spriteId = await page.evaluate(() => window.vm.runtime.targets.find(target => target.getName() === 'BooleanTest').id);
+    await send({type: 'setEditingTarget', id: spriteId});
     await page.waitForFunction(() => window.vm.editingTarget?.getName?.() === 'BooleanTest');
     await page.waitForFunction(() => {
         const data = window.vm.editingTarget.getCostumes()[0]?.asset?.data;
@@ -120,11 +123,21 @@ try {
     }
     await closeMore();
 
-    // Focus the canvas, select both shapes (Ctrl+A), then open More again.
-    await page.mouse.click(526, 434);
-    await page.keyboard.press('Control+A');
-    await page.waitForTimeout(150);
-    await openMore();
+    // Focus the canvas, select both shapes (Ctrl+A), then open More again. The costume asset may
+    // still be loading into the paint editor right after the tab opens, so retry briefly.
+    let selected = false;
+    for (let attempt = 0; attempt < 20 && !selected; attempt++) {
+        await page.mouse.click(526, 434);
+        await page.keyboard.press('Control+A');
+        await page.waitForTimeout(150);
+        await openMore();
+        selected = await node('paint.boolean.union').evaluate(el => !el.disabled);
+        if (!selected) {
+            await closeMore();
+            await page.waitForTimeout(200);
+        }
+    }
+    assert.ok(selected, 'selecting both shapes should enable the boolean buttons');
     const labels = await page.evaluate(() => {
         const ids = ['union', 'subtract', 'intersect', 'exclude'];
         return ids.map(id => {
