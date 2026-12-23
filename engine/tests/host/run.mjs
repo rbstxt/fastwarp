@@ -650,10 +650,10 @@ await (async () => {
         const runtime = await compileBuilt(b);
         runtime.greenFlag();
         stepBuilt(runtime, 1);
-        assert.equal(readBuiltVar(runtime, 'out:saw_unknown'), 0, 'unknown sound effect does not yield');
+        assert.equal(readBuiltVar(runtime, 'out:saw_unknown'), '0', 'unknown sound effect does not yield');
         assert.equal(readBuiltVar(runtime, 'out:saw_pan'), -1, 'pan effect yields');
         stepBuilt(runtime, 1);
-        assert.equal(readBuiltVar(runtime, 'out:saw_pan'), 1);
+        assert.equal(readBuiltVar(runtime, 'out:saw_pan'), '1');
     }
 
     // Compiled sound menu lookup receives the raw typed value (number 2 is not the name "2").
