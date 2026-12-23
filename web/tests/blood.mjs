@@ -1,0 +1,224 @@
+// Bloodwarp running inside the editor: the flag, monitors, input, stopping, editing and handing back.
+// usage: node web/tests/blood.mjs   (RUSTWARP_URL: where web/dist is served)
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? '../../tools/pixeldiff/node_modules/playwright');
+const site = process.env.RUSTWARP_URL ?? 'http://127.0.0.1:5174/';
+
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#f00"/></svg>';
+const block = (opcode, more = {}) => ({opcode, next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false, ...more});
+const number = value => [1, [4, String(value)]];
+const text = value => [1, [10, String(value)]];
+const key = option => ({fields: {KEY_OPTION: [option, null]}});
+
+function project({unsupported = false} = {}) {
+    const costume = {name: 'red', bitmapResolution: 1, dataFormat: 'svg', assetId: 'ID', md5ext: 'ID.svg', rotationCenterX: 20, rotationCenterY: 20};
+    const blocks = {
+        flag: block('event_whenflagclicked', {next: 'zero', topLevel: true, x: 0, y: 0}),
+        zero: block('data_setvariableto', {parent: 'flag', next: 'clear', inputs: {VALUE: text(0)}, fields: {VARIABLE: ['count', 'count']}}),
+        clear: block('data_deletealloflist', {parent: 'zero', next: 'go', fields: {LIST: ['items', 'items']}}),
+        go: block('motion_gotoxy', {parent: 'clear', next: 'loop', inputs: {X: number(0), Y: number(0)}}),
+        loop: block('control_forever', {parent: 'go', inputs: {SUBSTACK: [2, 'up']}}),
+        up: block('data_changevariableby', {parent: 'loop', next: 'add', inputs: {VALUE: number(1)}, fields: {VARIABLE: ['count', 'count']}}),
+        add: block('data_addtolist', {parent: 'up', next: 'move', inputs: {ITEM: text('x')}, fields: {LIST: ['items', 'items']}}),
+        move: block('motion_changexby', {parent: 'add', inputs: {DX: number(1)}}),
+        space: block('event_whenkeypressed', {next: 'pressed', topLevel: true, x: 0, y: 400, ...key('space')}),
+        pressed: block('data_setvariableto', {parent: 'space', inputs: {VALUE: text('space')}, fields: {VARIABLE: ['last', 'last']}}),
+        click: block('event_whenthisspriteclicked', {next: 'clicked', topLevel: true, x: 0, y: 600}),
+        clicked: block('data_setvariableto', {parent: 'click', inputs: {VALUE: text('click')}, fields: {VARIABLE: ['last', 'last']}}),
+        loose: block('data_setvariableto', {topLevel: true, x: 300, y: 0, inputs: {VALUE: text('loose')}, fields: {VARIABLE: ['last', 'last']}}),
+    };
+    if (unsupported) {
+        blocks.move.next = 'video';
+        blocks.video = block('videoSensing_videoToggle', {parent: 'move', inputs: {VIDEO_STATE: text('off')}});
+    }
+    return {
+        targets: [
+            {isStage: true, name: 'Stage', variables: {count: ['count', 0], last: ['last', '']}, lists: {items: ['items', []]}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 0, tempo: 60},
+            {isStage: false, name: 'Red', variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
+        ],
+        monitors: [{id: 'count', mode: 'default', opcode: 'data_variable', params: {VARIABLE: 'count'}, spriteName: null, value: 0, width: 0, height: 0, x: 5, y: 5, visible: true, sliderMin: 0, sliderMax: 100, isDiscrete: true}],
+        extensions: unsupported ? ['videoSensing'] : [],
+        meta: {semver: '3.0.0', vm: '0.2.0', agent: ''},
+    };
+}
+
+const browser = await chromium.launch({
+    channel: process.env.CHROMIUM_CHANNEL ?? 'chromium',
+    headless: true,
+    args: process.env.SMOKE_GPU_ARGS?.split(/\s+/).filter(Boolean) ?? [],
+});
+try {
+    const page = await browser.newPage({viewport: {width: 1100, height: 700}, locale: 'en-US'});
+    page.setDefaultTimeout(Number(process.env.SMOKE_TIMEOUT_MS ?? 20000));
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.stack ?? error.message));
+    page.on('console', message => { if (/FastWarp/.test(message.text())) console.log(`[page] ${message.text()}`); });
+    await page.goto(new URL('editor.html', site).href);
+    await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 1 && window.rustwarpHost && !document.getElementById('stage').hidden);
+
+    const open = options => page.evaluate(async ([json, picture]) => {
+        const {vm} = window;
+        const asset = vm.runtime.storage.createAsset(vm.runtime.storage.AssetType.ImageVector, 'svg', new TextEncoder().encode(picture), null, true);
+        vm.quit();
+        await vm.loadProject(JSON.stringify(json).replaceAll('ID', asset.assetId));
+        vm.setEditingTarget(vm.runtime.targets[1].id);
+        vm.start();
+    }, [project(options), svg]);
+    const state = () => page.evaluate(() => {
+        const {vm} = window, [stage, sprite] = vm.runtime.targets;
+        vm.blood.pull(true);
+        return {
+            status: vm.blood.status, shown: !document.getElementById('blood-canvas').hidden,
+            count: Number(stage.variables.count.value), last: stage.variables.last.value, items: stage.variables.items.value.length,
+            x: sprite.x, y: sprite.y, visible: sprite.visible, monitor: vm.runtime._monitorState.get('count').value,
+            running: vm.runtime._nonMonitorThreadCount, glow: vm.blood.session()?.twin.threads.length,
+        };
+    });
+    const until = (what, check) => page.waitForFunction(check).catch(async error => {
+        throw new Error(`${what}: ${error.message}\n${JSON.stringify(await state())}\n${errors.join('\n')}`);
+    });
+    const wait = ms => page.waitForTimeout(ms);
+    const vm = action => page.evaluate(action);
+    // The colour of the stage at a place in Scratch coordinates.
+    const colour = (x, y) => page.evaluate(([left, top]) => {
+        const {canvas} = window.vm.renderer;
+        const {r, g, b} = window.vm.renderer.extractColor(((left / 480) + 0.5) * canvas.clientWidth, (0.5 - (top / 360)) * canvas.clientHeight, 20).color;
+        return [r, g, b];
+    }, [x, y]);
+    const section = async (name, run) => { await run(); console.log(`ok - ${name}`); };
+
+    await open();
+    await section('the green flag starts Bloodwarp', async () => {
+        await vm(() => {
+            window.seen = [];
+            for (const name of ['PROJECT_START', 'PROJECT_RUN_START', 'PROJECT_RUN_STOP', 'PROJECT_STOP_ALL']) window.vm.runtime.on(name, () => window.seen.push(name));
+            window.glows = [];
+            window.vm.runtime.on('SCRIPT_GLOW_ON', ({id}) => window.glows.push(id));
+            window.vm.greenFlag();
+        });
+        await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 10);
+        const now = await state();
+        assert.equal(now.status, 'bloodwarp');
+        assert.equal(now.shown, true);
+        assert.equal(now.items, now.count);
+        assert.equal(now.x, now.count);
+        assert.ok(now.running > 0);
+        assert.deepEqual(await vm(() => window.glows), ['flag']);
+        assert.deepEqual(await vm(() => window.seen.filter(name => /START/.test(name))), ['PROJECT_START', 'PROJECT_RUN_START']);
+    });
+    await section('the sprite is drawn, and picked, where it is', async () => {
+        const {x} = await state();
+        assert.deepEqual(await colour(x, 0), [255, 0, 0]);
+        await vm(() => {
+            const {canvas, runtime} = {canvas: window.vm.renderer.canvas, runtime: window.vm.runtime};
+            window.vm.blood.pull();
+            const at = {x: ((runtime.targets[1].x / 480) + 0.5) * canvas.clientWidth, y: canvas.clientHeight / 2, canvasWidth: canvas.clientWidth, canvasHeight: canvas.clientHeight};
+            window.vm.postIOData('mouse', {...at, isDown: true});
+            window.vm.postIOData('mouse', {...at, isDown: false});
+        });
+        await wait(150);
+        assert.equal((await state()).last, 'click');
+    });
+    await section('keys', async () => {
+        await vm(() => {
+            window.vm.postIOData('keyboard', {key: ' ', isDown: true});
+            window.vm.postIOData('keyboard', {key: ' ', isDown: false});
+        });
+        await wait(150);
+        assert.equal((await state()).last, 'space');
+    });
+    await section('a loose block clicked meanwhile works on the running project', async () => {
+        await vm(() => window.vm.runtime.toggleScript('loose', {stackClick: true}));
+        await wait(200);
+        const now = await state();
+        assert.equal(now.last, 'loose');
+        assert.equal(now.status, 'bloodwarp');
+        assert.equal(await vm(() => window.vm.blood.session().twin.getTargetForStage().readVariable(window.vm.blood.session().info.targets[0].variables.find(v => v.id === 'last'))), 'loose');
+    });
+    await section('the sprite pane and variables change the running project', async () => {
+        await vm(() => {
+            window.vm.postSpriteInfo({x: -100, y: 50});
+            window.vm.setVariableValue(window.vm.runtime.targets[0].id, 'count', 5000);
+        });
+        await wait(200);
+        const now = await state();
+        assert.ok(now.x > -101 && now.x < 0 && now.y === 50, JSON.stringify(now));
+        assert.ok(now.count >= 5000);
+    });
+    await section('turbo and stop', async () => {
+        await vm(() => window.vm.setTurboMode(true));
+        const before = await state();
+        await wait(300);
+        const after = await state();
+        assert.ok(after.count - before.count > 200, `${after.count - before.count} in turbo`);
+        await vm(() => { window.vm.setTurboMode(false); window.vm.stopAll(); });
+        await wait(150);
+        const stopped = await state();
+        await wait(150);
+        assert.equal((await state()).count, stopped.count);
+        assert.equal(stopped.running, 0);
+        assert.equal(stopped.status, 'bloodwarp');
+        assert.deepEqual(await vm(() => window.seen.slice(-1)), ['PROJECT_RUN_STOP']);
+    });
+    await section('saving holds what the scripts did', async () => {
+        const saved = JSON.parse(await vm(() => window.vm.toJSON(undefined, {allowOptimization: false})));
+        const now = await state();
+        assert.equal(Number(saved.targets[0].variables.count[1]), now.count);
+        assert.equal(saved.targets[0].lists.items[1].length, now.items);
+        assert.equal(saved.targets[1].x, now.x);
+    });
+    await section('an edit hands the stage back, and the next flag runs the edit', async () => {
+        const before = await state();
+        const old = await colour(before.x, before.y);
+        await vm(() => {
+            const {blocks} = window.vm.runtime.targets[1];
+            const input = blocks.getBlock('up').inputs.VALUE.block;
+            blocks.changeBlock({id: input, element: 'field', name: 'NUM', value: '1000'});
+        });
+        await until('handed back', () => !window.vm.blood.running);
+        const now = await state();
+        assert.equal(now.shown, false);
+        assert.equal(now.count, before.count);
+        assert.equal(now.x, before.x);
+        assert.deepEqual(await colour(before.x, before.y), old);
+        await vm(() => window.vm.greenFlag());
+        await until('counts in thousands', () => Number(window.vm.runtime._monitorState.get('count').value) >= 3000 &&
+            Number(window.vm.runtime._monitorState.get('count').value) % 1000 === 0);
+        assert.equal((await state()).status, 'bloodwarp');
+    });
+    await section('interpolation', async () => {
+        await vm(() => window.vm.setInterpolation(true));
+        await wait(300);
+        assert.equal((await state()).status, 'bloodwarp');
+        assert.ok(await vm(() => Boolean(window.vm.blood.session().interpolator)));
+        await vm(() => window.vm.setInterpolation(false));
+    });
+    await section('scratch-vm runs what Bloodwarp cannot', async () => {
+        await open({unsupported: true});
+        assert.equal((await state()).shown, false);
+        await vm(() => window.vm.greenFlag());
+        await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 5);
+        const now = await state();
+        assert.match(now.status, /unsupported blocks: videoSensing/);
+        assert.equal(now.shown, false);
+        await vm(() => window.vm.stopAll());
+        await wait(100);
+        await vm(() => window.vm.greenFlag());
+        await until('runs again', () => window.vm.runtime._nonMonitorThreadCount > 0);
+    });
+    await section('switching the compiler off switches Bloodwarp off', async () => {
+        await open();
+        await vm(() => { window.vm.setCompilerOptions({enabled: false}); window.vm.greenFlag(); });
+        await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 5);
+        assert.equal((await state()).status, 'compiler disabled');
+        await vm(() => { window.vm.setCompilerOptions({enabled: true}); window.vm.greenFlag(); });
+        await until('Bloodwarp again', () => window.vm.blood.running);
+    });
+    assert.deepEqual(errors, []);
+    if (process.env.SHOT) await page.screenshot({path: process.env.SHOT});
+} finally {
+    await browser.close();
+}
