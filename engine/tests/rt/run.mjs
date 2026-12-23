@@ -493,19 +493,23 @@ section('math operators', () => {
   // parseFloat(x.toFixed(10)) directly: random doubles of every magnitude plus values
   // sitting on and immediately beside a ten-decimal rounding boundary.
   const fixVals = [0, -0, 1e-11, -1e-11, 0.5e-10, -0.5e-10, 1.5e-10, -1.5e-10, 0.89785858505, -0.89785858505, 1e21, -1e21, 1e-300, 5e-324, Number.MAX_VALUE, NaN, Infinity, -Infinity];
+  // Use a private generator so later sections keep the shared deterministic sequence.
+  let fs = 1234567;
+  const frnd = () => (fs = fs * 16807 % 2147483647) / 2147483647;
+  const fri = n => Math.floor(frnd() * n);
   for (let i = 0; i < 60000; i++) {
     const kind = i % 4;
     if (kind === 0) {
-      const n = ((rnd() * 2 + 1) * 1e16) | 0;
+      const n = ((frnd() * 2 + 1) * 1e16) | 0;
       const base = (n + 0.5) / 1e10;
       fixVals.push(base, -base, base + 1e-16, base - 1e-16, -base + 1e-16, -base - 1e-16);
     } else if (kind === 1) {
-      const x = (rnd() - 0.5) * Math.pow(10, ri(25) - 12);
+      const x = (frnd() - 0.5) * Math.pow(10, fri(25) - 12);
       fixVals.push(x);
     } else if (kind === 2) {
-      fixVals.push((rnd() - 0.5) * 2);
+      fixVals.push((frnd() - 0.5) * 2);
     } else {
-      fixVals.push((rnd() - 0.5) * Math.pow(10, ri(600) - 300));
+      fixVals.push((frnd() - 0.5) * Math.pow(10, fri(600) - 300));
     }
   }
   for (const x of fixVals) {
