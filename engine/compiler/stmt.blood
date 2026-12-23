@@ -334,14 +334,18 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let m = c.ns[x].m
     let t = local(mut c, TI)
     pre(mut c, i)
+    let direct = in_bounds(c, l, i)
+    let numeric = fits(c, i)
     index(mut c, i)
     c.set_(t)
     let h = hold(mut c, x)
-    need_data(mut c, l)
-    c.get_(t)
-    read(mut c, l)
-    c.b(0x49)
-    if_(mut c)
+    if !direct {
+        need_data(mut c, l)
+        c.get_(t)
+        read(mut c, l)
+        c.b(0x49)
+        if_(mut c)
+    }
     read_data(mut c, l)
     c.get_(t)
     c.i32(3)
@@ -349,14 +353,16 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     c.b(0x6A)
     put(mut c, h)
     unmark(mut c, l, h, m)
-    else_(mut c)
-    laddr(mut c, l)
-    c.cold = true
-    vs(mut c, i)
-    c.cold = false
-    held(mut c, h)
-    c.call_(RT_LIST_REPLACE)
-    end(mut c)
+    if !numeric {
+        else_(mut c)
+        laddr(mut c, l)
+        c.cold = true
+        vs(mut c, i)
+        c.cold = false
+        held(mut c, h)
+        c.call_(RT_LIST_REPLACE)
+    }
+    if !direct { end(mut c) }
     drop_items(mut c, l)
     free(mut c, TI, t)
     drop_held(mut c, h)
@@ -456,16 +462,33 @@ fn one_stmt(mut c: C, i: u64) {
     let s = c.ss[i]
     if !quiet(s.op) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
+    // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
+    let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
-            if plain_number(c, s.b) {
+            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
+            if c.locd[s.a] != NONE {
+                if r.lo <= r.hi { integer(mut c, s.b) } else {
+                    numn(mut c, s.b)
+                    c.b(0xAA)
+                }
+                c.set_(c.locd[s.a])
+                c.have[s.a] |= 5
+                remember_bounds(mut c, s.a, r)
+                return
+            }
+            let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
+            if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
+                integer(mut c, s.b)
+                c.b(0xB7)
+            } else if plain_number(c, s.b) {
                 numn(mut c, s.b)
             } else {
                 stored(mut c, s.b)
                 c.b(0xBF)
             }
-            if c.sm {
+            if c.sm && !c.deferred {
                 if !c.warp {
                     let t = local(mut c, TD)
                     c.tee_(t)
@@ -483,6 +506,7 @@ fn one_stmt(mut c: C, i: u64) {
                 c.mem(F64ST, off)
             } else {
                 keep_var(mut c, s.a)
+                remember_bounds(mut c, s.a, r)
             }
         }
         .Push => push(mut c, s.a, s.b),
@@ -773,6 +797,10 @@ fn one_stmt(mut c: C, i: u64) {
             place(mut c, l)
         }
     }
+    if defer_stores {
+        flush(mut c)
+        c.deferred = false
+    }
 }
 
 fn branch(mut c: C, s: S) {
@@ -817,8 +845,11 @@ fn branch(mut c: C, s: S) {
 }
 
 fn repeat(mut c: C, s: S) {
-    let n = local(mut c, TL)
-    times(mut c, s.a)
+    let r = int_bounds(c, s.a)
+    let narrow = !s.y && r.lo <= r.hi
+    let ty = if narrow { TI } else { TL }
+    let n = local(mut c, ty)
+    if narrow { integer(mut c, s.a) } else { times(mut c, s.a) }
     c.set_(n)
     if !s.y {
         // 手前の式で使った一時変数はもう要らない
@@ -827,30 +858,48 @@ fn repeat(mut c: C, s: S) {
         walk(c, s.b, mut m)
         split(mut c, m)
         c.get_(n)
-        c.i64(0)
-        c.b(0x55)
+        if narrow {
+            c.i32(0)
+            c.b(0x4A)
+        } else {
+            c.i64(0)
+            c.b(0x55)
+        }
         if_(mut c)
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
+        let active = counters(mut c, s, m, outside, r.hi)
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x03)
         c.b(0x40)
         c.nest += 1
         list_of(mut c, s.b)
         settle(mut c, top, m)
         c.get_(n)
-        c.i64(1)
-        c.b(0x7D)
-        c.tee_(n)
-        c.i64(0)
-        c.b(0x55)
+        if narrow {
+            c.i32(1)
+            c.b(0x6B)
+            c.tee_(n)
+        } else {
+            c.i64(1)
+            c.b(0x7D)
+            c.tee_(n)
+            c.i64(0)
+            c.b(0x55)
+        }
         c.b(0x0D)
         c.b(0)
         end(mut c)
+        c.solo = solo
+        end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
         end(mut c)
         meet(mut c, outside)
-        free(mut c, TL, n)
+        free(mut c, ty, n)
         return
     }
     let k = slot(mut c)
@@ -881,7 +930,12 @@ fn while_(mut c: C, s: S) {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
+        let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
+        let active = counters(mut c, s, m, outside, 0)
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -901,6 +955,9 @@ fn while_(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         end(mut c)
+        c.solo = solo
+        end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
         return
     }
@@ -921,8 +978,12 @@ fn while_(mut c: C, s: S) {
 }
 
 fn each(mut c: C, s: S) {
-    let n = local(mut c, TD)
-    c.f64(0.0)
+    // 上限は周ごとに評価するので、ここでは定数のときだけ狭める。
+    let r = int_bounds(c, s.b)
+    let narrow = !s.y && c.ns[s.b].op == Op.Num && r.lo <= r.hi && r.hi > 0
+    let ty = if narrow { TI } else { TD }
+    let n = local(mut c, ty)
+    if narrow { c.i32(0) } else { c.f64(0.0) }
     c.set_(n)
     if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
@@ -930,6 +991,7 @@ fn each(mut c: C, s: S) {
         walk(c, s.c, mut m)
         m[s.a] |= 2
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -937,23 +999,35 @@ fn each(mut c: C, s: S) {
         c.b(0x40)
         c.nest += 1
         c.get_(n)
-        numx(mut c, s.b)
-        c.b(0x63)
-        c.b(0x45)
+        if narrow {
+            c.i32(r.hi)
+            c.b(0x4E)
+        } else {
+            numx(mut c, s.b)
+            c.b(0x63)
+            c.b(0x45)
+        }
         c.b(0x0D)
         c.b(1)
         release(mut c)
         c.get_(n)
-        c.f64(1.0)
-        c.b(0xA0)
+        if narrow {
+            c.i32(1)
+            c.b(0x6A)
+        } else {
+            c.f64(1.0)
+            c.b(0xA0)
+        }
         c.set_(n)
-        let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
+        let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
-        if c.sm {
+        if narrow { c.b(0xB7) }
+        if c.sm && !c.deferred {
             note(mut c, s.a)
             c.mem(F64ST, off)
         } else {
             keep_var(mut c, s.a)
+            if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
         list_of(mut c, s.c)
         settle(mut c, top, m)
@@ -961,8 +1035,9 @@ fn each(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         end(mut c)
+        end_flags(mut c, flags)
         c.have = move top
-        free(mut c, TD, n)
+        free(mut c, ty, n)
         return
     }
     let k = slot(mut c)
@@ -1069,11 +1144,31 @@ fn glide(mut c: C, s: S) {
     c.call_(RT_GOTO)
 }
 
+/// 小さな代入だけの手続き。引数は本体が変数を書き換える前に一度だけ評価する。
+/// 純粋な式に限るので、別の呼び出しで使うIRをpreが書き換えることもない。
+fn inline_set(mut c: C, k: u64, p: P) -> bool {
+    if c.sm || !c.inlineable[c.args[k]] { return false }
+    if p.an == 1 {
+        let a = c.args[k + 1]
+        if !plain_number(c, a) { return false }
+        let t = local(mut c, TD)
+        numn(mut c, a)
+        c.set_(t)
+        c.inline_arg = t
+    }
+    one_stmt(mut c, p.body)
+    if c.inline_arg != NONE {
+        free(mut c, TD, c.inline_arg)
+        c.inline_arg = NONE
+    }
+    true
+}
+
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
     let p = c.ps[q]
-    if p.body == 0 { return }
+    if p.body == 0 || inline_set(mut c, k, p) { return }
     if !c.warp && q == c.p {
         let l = label(mut c)
         pause(mut c, l)
@@ -1211,13 +1306,30 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
+    let recursive = c.p != NONE && c.carried[c.p].len() != 0
+    if recursive {
+        let p = c.ps[c.p]
+        for j in 0..c.carried[c.p].len() {
+            let v = c.carried[c.p][j]
+            c.loc[v] = 1 + p.an + j
+            c.have[v] = 1
+        }
+        // list_ofは末尾以外でagainを外す。末尾の自己呼び出しはこの周回へ戻れる。
+        c.again = 0
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+    }
     if !y && c.p != NONE { copy_args(mut c) }
     if y {
         let l = label(mut c)
         place(mut c, l)
     }
     list_of(mut c, first)
-    finish_script(mut c)
+    if recursive {
+        end(mut c)
+        for j in 0..c.carried[c.p].len() { c.get_(1 + c.ps[c.p].an + j) }
+    } else { finish_script(mut c) }
     finish(mut c, sig, np)
 }
 
@@ -1232,8 +1344,11 @@ fn proc_code(mut c: C, i: u64) {
     } else {
         let sig = "i"
         for k in 0..p.an { sig.push("f") }
+        let extra = c.carried[i].len()
+        for k in 0..extra { sig.push("f") }
         sig.push(if p.ret { ">I" } else { ">" })
-        body(mut c, p.t, p.warp, false, 1 + p.an, 0, p.body, sig)
+        for k in 0..extra { sig.push("f") }
+        body(mut c, p.t, p.warp, false, 1 + p.an + extra, 0, p.body, sig)
     }
 }
 
@@ -1758,6 +1873,8 @@ pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
     mod_sets(mut c)
+    procedure_shapes(mut c)
+    c.allnum = Vec.filled<u64>(c.vs.len(), NONE)
     helpers(mut c)
     for i in 0..c.scripts.len() { script(mut c, i) }
     for i in 0..c.ps.len() { proc_code(mut c, i) }

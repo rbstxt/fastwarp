@@ -45,6 +45,7 @@ import {
     startupParams,
     wasmMode,
 } from './wasm-startup.js';
+import {perfMark} from './perf-marks.js';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
 
 const overlapStartup = profileStartup && startupParams.has('overlap')
@@ -243,8 +244,11 @@ function installDeferredAudioDecode(vm) {
             this.startingUntil = 0;
             this._sound = sound;
             this._cacheKey = sound.assetId ? `${sound.assetId}:${sound.data.byteLength}` : null;
+            // scratch-audio's decoder copies the bytes before decoding (AudioEngine._decodeSound),
+            // and the asset bytes are never detached, so reference them instead of duplicating
+            // every sound of the project while it loads.
             this._rawData = sound.data instanceof Uint8Array
-                ? sound.data.slice()
+                ? sound.data
                 : new Uint8Array(sound.data);
             this._real = null;
             this._decodePromise = null;
@@ -702,6 +706,7 @@ async function main() {
     ) ? loadInitialProject() : null;
     projectReady?.catch(() => {}); // Reported where it is awaited, after the UI has started.
     await wasmReady;
+    perfMark('main-wasm-ready');
     mark('locale-install-start');
     await externalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
     mark('locale-install-end');
@@ -747,11 +752,13 @@ async function main() {
     if (eagerPaintFonts) loadPaintFonts();
 
     await (projectReady || loadInitialProject());
+    perfMark('main-project-ready');
     if (profileStartup) {
         await editorReady;
     } else {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }
+    perfMark('main-ready');
     // Only the editor can open the Costumes tab. Player pages never register the
     // fonts, so the 2.5 s idle fallback would download the seven costume TTFs
     // (~500 KB compressed) for nothing while the player is starting a project.
