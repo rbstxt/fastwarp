@@ -23,24 +23,19 @@ env:
 
 jobs:
   test:
-    name: Test (${{ matrix.crate }})
+    name: Test (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        crate:
-          - rw-core
-          - rw-bridge
-          - rw-theme
-          - rw-i18n
-          - rw-gui
-          - rw-blocks
-          - rw-paint
-          - rw-sound
-          - rw-addons
-          - rw-host-core
-          - rw-stage-render
+        include:
+          - { name: gui, crates: -p rw-gui }
+          - { name: blocks, crates: -p rw-blocks }
+          - { name: paint, crates: -p rw-paint }
+          - { name: addons, crates: -p rw-addons }
+          - name: others
+            crates: -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-sound -p rw-host-core -p rw-stage-render
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -56,12 +51,12 @@ jobs:
           sudo fc-cache -f
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: test-${{ matrix.crate }}
+          shared-key: test-${{ matrix.name }}
           cache-workspace-crates: false
-      # PR #1's memory measurement runs first on its own so its peak numbers stay readable.
-      - if: matrix.crate == 'rw-blocks'
+      # The memory measurement runs first on its own so its peak numbers stay readable.
+      - if: matrix.name == 'blocks'
         run: cargo test --locked -p rw-blocks --lib a_large_workspace -- --nocapture --test-threads 1
-      - run: cargo test --locked -p ${{ matrix.crate }} --lib -- --test-threads 1
+      - run: cargo test --locked ${{ matrix.crates }} --lib -- --test-threads 1
 
   clippy:
     name: Clippy
@@ -99,13 +94,6 @@ jobs:
           echo "Clippy warnings: **$count**" >> "$GITHUB_STEP_SUMMARY"
           sort "$RUNNER_TEMP/clippy-warnings.txt" | uniq -c | sort -rn | head -60
           cat "$RUNNER_TEMP/clippy.err"
-      - name: Clippy (-D warnings)
-        continue-on-error: true
-        run: >-
-          cargo clippy --locked --all-targets
-          -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks
-          -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render
-          -- -D warnings
 
   wasm:
     name: Wasm check (wasm32-unknown-unknown)
