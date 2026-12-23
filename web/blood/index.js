@@ -12,6 +12,7 @@
 // the editor stays as it is in RustWarp.
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
+import {retryImport} from '../retry-import.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -67,7 +68,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const state = () => `${revision}/${drift}`;
 
-    const load = () => (engine ||= import(/* webpackChunkName: "blood" */ './engine.js').then(modules => (tools = modules)).catch(error => {
+    const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood" */ './engine.js')).then(modules => (tools = modules)).catch(error => {
         engine = null;
         throw error;
     }));
@@ -115,6 +116,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         maxClones: runtime.runtimeOptions.maxClones,
         fencing: runtime.runtimeOptions.fencing !== false,
         miscLimits: runtime.runtimeOptions.miscLimits !== false,
+        listLimit: runtime.runtimeOptions.listLimit === true,
         width: runtime.stageWidth,
         height: runtime.stageHeight,
     });
@@ -529,6 +531,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (twin.turboMode !== next.turbo) twin.setTurboMode(next.turbo);
         twin.fencing = next.fencing;
         twin.miscLimits = next.miscLimits;
+        twin.listLimit = next.listLimit;
         twin.config.maxClones = next.maxClones;
         twin.config.framerate = next.framerate;
         twin.currentStepTime = 1000 / (next.framerate || 60);

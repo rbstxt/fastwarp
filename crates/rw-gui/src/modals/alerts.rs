@@ -639,6 +639,17 @@ fn alert_card(
     // reference's glyph coverage is a plain alpha blend (`#555` over `#FFF0DF` gives
     // `rgb(210,199,187)` at 26% coverage), so keep the grayscale painter here.
     msg_layout.paint(ui.painter(), pos2(msg_x, msg_top), msg_color);
+    rw_theme::a11y::alert(
+        ui.ctx(),
+        &format!("alert.{index}.message"),
+        &msg_layout
+            .lines
+            .iter()
+            .map(|line| line.text.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+        Rect::from_min_size(pos2(msg_x, msg_top), vec2(message_w.max(msg_layout.size.x), msg_layout.size.y)),
+    );
 
     if let (Some(label), Some(url)) = (link_label, alert.link_url.as_deref()) {
         let link_w = text::measure(ui.ctx(), label, msg_layout.style).x;
@@ -667,6 +678,13 @@ fn alert_card(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        rw_theme::a11y::link(
+            ui.ctx(),
+            &format!("alert.{index}.link"),
+            label,
+            url,
+            link_rect,
+        );
         if link_resp.clicked() {
             *open_url = Some(url.to_owned());
         }
@@ -705,6 +723,12 @@ fn alert_card(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        rw_theme::a11y::button(
+            ui.ctx(),
+            &format!("alert.{index}.action.{btn_idx}"),
+            &spec.label,
+            btn_rect,
+        );
         ui.painter().rect_filled(
             btn_rect,
             CornerRadius::same(ACTION_BUTTON_RADIUS),
@@ -748,6 +772,12 @@ fn alert_card(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        rw_theme::a11y::button(
+            ui.ctx(),
+            &format!("alert.{index}.close"),
+            &rw_i18n::t("gui.modal.close", "Close"),
+            container,
+        );
         // `.close-button { background-color: $ui-black-transparent }` (close-button.css:12) plus
         // `.large { box-shadow: 0 0 0 2px $ui-black-transparent }` (close-button.css:40);
         // `.large.orange` overrides both with `hsla(29, 100%, 54%, 0.2)` (close-button.css:41-44).
