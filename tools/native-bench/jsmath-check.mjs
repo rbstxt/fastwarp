@@ -2,13 +2,19 @@
 // Math results, as raw bits, so FastWarp Native's jsmath.rs can be checked against V8 to the last bit.
 // usage: node tools/native-bench/jsmath-check.mjs [out-file] [cases-per-function] [seed]
 //        then: crates/rw-native-engine/target/fast/jsmath-check <out-file> <profile>
-//        profile: "chrome" for V8 >= 15.2 (Node 27+, current Chrome), "legacy" for V8 12.4-14.x (Node 22), see jsmath.rs.
-//        (Math.pow in V8 >= 13.x is the C library's pow, so "chrome" pow matches Node/Chrome on Linux (glibc) only.)
+//        or, to do both:  node tools/native-bench/jsmath-check.mjs --run <jsmath-check binary> [cases-per-function] [seed]
+//        profile (see jsmath.rs) follows process.versions.v8: "chrome" for V8 >= 15.2 (Node 27+, current Chrome),
+//        "node24" for V8 13.6, "legacy" for V8 12.4 (Node 22). The versions between are not checked by anything.
+//        (Math.pow in V8 >= 13.x is the C library's pow, so it matches Node/Chrome on Linux (glibc) only.)
 // File format (little-endian): "JSMC1\0\0\0", then per function: u8 name length, name, u8 arity, u64 count,
 // then `count` records of `arity` input doubles followed by the output double (each as its u64 bits).
-import fs from 'fs'; import os from 'os'; import path from 'path';
+import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process';
 
-const [out = path.join(os.tmpdir(), 'jsmath-cases.bin'), perFn = '2000000', seedArg = '1'] = process.argv.slice(2);
+const v8 = parseFloat(process.versions.v8);
+const profile = v8 >= 15.2 ? 'chrome' : v8 >= 13 ? 'node24' : 'legacy';
+const argv = process.argv.slice(2), check = argv[0] === '--run' ? argv.splice(0, 2)[1] : null;
+if (check) argv.unshift(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jsmath-')), 'cases.bin'));
+const [out = path.join(os.tmpdir(), 'jsmath-cases.bin'), perFn = '2000000', seedArg = '1'] = argv;
 const N = +perFn;
 
 // sfc32: small, fast, and the same in every JS engine.
@@ -160,9 +166,10 @@ const roundInput = () => {
   default: return pick(SPECIAL);
   }
 };
-// h.tan in engine/web/host/imports.js, verbatim.
+// scratch-vm's MathUtil.tan (the compiler's tan() is the same function).
 const scratchTan = angle => {
-  switch (angle % 360) {
+  angle = angle % 360;
+  switch (angle) {
   case -270: case 90: return Infinity;
   case -90: case 270: return -Infinity;
   }
@@ -204,3 +211,9 @@ for (const [name, arity, fn, gen] of fns) {
 }
 fs.closeSync(fd);
 console.log(`${out}: ${fns.length} functions, ${N} cases each, ${process.version} (V8 ${process.versions.v8})`);
+console.log(`profile for this V8: ${profile}`);
+if (check) {
+  const { status } = spawnSync(check, [out, profile], { stdio: 'inherit' });
+  fs.rmSync(path.dirname(out), { recursive: true, force: true });
+  process.exit(status ?? 1);
+}

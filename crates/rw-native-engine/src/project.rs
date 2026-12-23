@@ -222,6 +222,11 @@ impl NativeProject {
         linker.allow_shadowing(true);
         linker.instance(&mut store, "rt", rt_instance)?;
         define_host_imports(&mut linker)?;
+        // Engines with rt_fix10 round sin, cos and tan in compiled code (exactly, as toFixed(10) does); older
+        // ones leave the rounding of h.tan to the host.
+        if rt_instance.get_func(&mut store, "rt_fix10").is_some() {
+            linker.func_wrap("h", "tan", jsmath::scratch_tan_unrounded)?;
+        }
         // Anything not implemented yet records its calls and answers zero.
         for import in module.imports() {
             if import.module() != "h" || linker.get(&mut store, "h", import.name()).is_ok() {

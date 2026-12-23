@@ -14,7 +14,7 @@ fn main() -> Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--math") {
         let v = args.remove(i + 1);
         args.remove(i);
-        rw_native_engine::jsmath::set_profile(if v == "legacy" { rw_native_engine::jsmath::Profile::Legacy } else { rw_native_engine::jsmath::Profile::Chrome });
+        rw_native_engine::jsmath::set_profile(rw_native_engine::jsmath::Profile::from_name(&v));
     }
     // Without it the engine that was built in is used (engine.rs).
     let mut dist: Option<std::path::PathBuf> = None;

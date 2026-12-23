@@ -1,7 +1,7 @@
 //! Checks `rw_native_engine::jsmath` against a case file written by `tools/native-bench/jsmath-check.mjs`
 //! (inputs and a JS engine's own `Math` results, as bits). Every mismatch is counted; NaNs only have to be NaN.
 //!
-//! usage: jsmath-check CASES [chrome|legacy] [--show N] [--bench]
+//! usage: jsmath-check CASES [chrome|node24|legacy] [--show N] [--bench]
 //!        jsmath-check --diff CASES_A CASES_B      (compare two case files with the same inputs)
 
 use rw_native_engine::jsmath;
@@ -45,34 +45,23 @@ enum F {
     Two(F2),
 }
 
+/// The function to check; those of `jsmath` follow the profile set in `main`.
 fn lookup(profile: &str, name: &str) -> Option<F> {
     use F::*;
     Some(match (profile, name) {
         (_, "round") => One(jsmath::js_round),
-        ("chrome", "sin") => One(jsmath::sin),
-        ("chrome", "cos") => One(jsmath::cos),
-        ("chrome", "tan") => One(jsmath::tan_raw),
-        ("chrome", "asin") => One(jsmath::asin),
-        ("chrome", "acos") => One(jsmath::acos),
-        ("chrome", "atan") => One(jsmath::atan),
-        ("chrome", "atan2") => Two(jsmath::atan2),
-        ("chrome", "ln") => One(jsmath::ln),
-        ("chrome", "log10") => One(jsmath::log10),
-        ("chrome", "exp") => One(jsmath::exp),
-        ("chrome", "pow") => Two(jsmath::pow),
-        ("chrome", "scratch_tan") => One(jsmath::scratch_tan),
-        ("legacy", "sin") => One(jsmath::legacy::sin),
-        ("legacy", "cos") => One(jsmath::legacy::cos),
-        ("legacy", "tan") => One(jsmath::legacy::tan),
-        ("legacy", "asin") => One(jsmath::legacy::asin),
-        ("legacy", "acos") => One(jsmath::legacy::acos),
-        ("legacy", "atan") => One(jsmath::legacy::atan),
-        ("legacy", "atan2") => Two(jsmath::legacy::atan2),
-        ("legacy", "ln") => One(jsmath::legacy::ln),
-        ("legacy", "log10") => One(jsmath::legacy::log10),
-        ("legacy", "exp") => One(jsmath::legacy::exp),
-        ("legacy", "pow") => Two(jsmath::legacy::pow),
-        ("legacy", "scratch_tan") => One(jsmath::scratch_tan), // follows the profile set in main
+        ("chrome" | "node24" | "legacy", "sin") => One(jsmath::sin),
+        ("chrome" | "node24" | "legacy", "cos") => One(jsmath::cos),
+        ("chrome" | "node24" | "legacy", "tan") => One(jsmath::tan_raw),
+        ("chrome" | "node24" | "legacy", "asin") => One(jsmath::asin),
+        ("chrome" | "node24" | "legacy", "acos") => One(jsmath::acos),
+        ("chrome" | "node24" | "legacy", "atan") => One(jsmath::atan),
+        ("chrome" | "node24" | "legacy", "atan2") => Two(jsmath::atan2),
+        ("chrome" | "node24" | "legacy", "ln") => One(jsmath::ln),
+        ("chrome" | "node24" | "legacy", "log10") => One(jsmath::log10),
+        ("chrome" | "node24" | "legacy", "exp") => One(jsmath::exp),
+        ("chrome" | "node24" | "legacy", "pow") => Two(jsmath::pow),
+        ("chrome" | "node24" | "legacy", "scratch_tan") => One(jsmath::scratch_tan),
         ("libm", "sin") => One(libm::sin),
         ("libm", "cos") => One(libm::cos),
         ("libm", "tan") => One(libm::tan),
@@ -111,11 +100,11 @@ fn main() {
         }
         std::process::exit(if total == 0 { 0 } else { 1 });
     }
-    let path = args.first().expect("usage: jsmath-check CASES [chrome|legacy|libm] [--show N] [--bench]");
+    let path = args.first().expect("usage: jsmath-check CASES [chrome|node24|legacy|libm] [--show N] [--bench]");
     let profile = args.get(1).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("chrome");
     let show: usize = args.iter().position(|a| a == "--show").map(|i| args[i + 1].parse().unwrap()).unwrap_or(5);
     let bench = args.iter().any(|a| a == "--bench");
-    jsmath::set_profile(if profile == "legacy" { jsmath::Profile::Legacy } else { jsmath::Profile::Chrome });
+    jsmath::set_profile(jsmath::Profile::from_name(profile));
     let mut total = 0;
     for s in load(path) {
         let Some(f) = lookup(profile, &s.name) else {

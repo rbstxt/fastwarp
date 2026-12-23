@@ -1,7 +1,7 @@
 //! The `Math` functions that compiled projects import as `h.*`. They have to give the same bits as V8's
 //! (`engine/docs/architecture.md`: "they match TurboWarp to the last bit").
 //!
-//! V8 has changed its `Math` more than once, so "V8's bits" depend on the version. Two profiles are kept:
+//! V8 has changed its `Math` more than once, so "V8's bits" depend on the version. Three profiles are kept:
 //!
 //! * [`Profile::Chrome`] (the default): V8 15.2 and later (current Chrome, Edge and Electron; Node 27).
 //!   `src/base/ieee754.cc` forwards everything to LLVM libc (`third_party/llvm-libc`, `LIBC_NAMESPACE::shared`),
@@ -18,8 +18,9 @@
 //!     `** 0.5`), then, because `--use-std-math-pow` defaults to true (since V8 13.x), the C library's
 //!     `std::pow`. That is the operating system's, so Chrome's `Math.pow` differs between Linux, macOS and
 //!     Windows. Here it is glibc's (Linux), see `aor_pow`.
-//! * [`Profile::Legacy`]: V8 12.4 to 14.x as built without `v8_use_libm_trig_functions` (Node 22; V8 13.6 in
-//!   Node 24 too, except its `pow`, which is already `std::pow`). `src/base/ieee754.cc` there is fdlibm, ported
+//! * [`Profile::Node24`]: V8 13.6 (Node 24): everything as in `Legacy` except `pow`, which is `Chrome`'s.
+//! * [`Profile::Legacy`]: V8 12.4 as built without `v8_use_libm_trig_functions` (Node 22). `src/base/ieee754.cc`
+//!   there is fdlibm, ported
 //!   line by line in `legacy` (`sin`, `cos`, `tan`, `__kernel_*`, `__ieee754_rem_pio2`, `__kernel_rem_pio2`,
 //!   `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10`, `pow`). Chrome's own clang builds of those versions
 //!   took `sin`/`cos` from `third_party/glibc` instead.
@@ -50,36 +51,59 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub enum Profile {
     /// V8 15.2+ (current Chrome, Node 27): LLVM libc, glibc's `pow`.
     Chrome,
-    /// V8 12.4-14.x fdlibm (Node 22).
+    /// V8 13.6 (Node 24): `Legacy` with glibc's `pow`.
+    Node24,
+    /// V8 12.4 fdlibm (Node 22).
     Legacy,
 }
 
-static PROFILE: AtomicU8 = AtomicU8::new(0); // 0: not read yet, 1: Chrome, 2: Legacy
+impl Profile {
+    /// "legacy" and "node24" (any case) name those profiles; anything else is [`Profile::Chrome`].
+    pub fn from_name(name: &str) -> Profile {
+        if name.eq_ignore_ascii_case("legacy") {
+            Profile::Legacy
+        } else if name.eq_ignore_ascii_case("node24") {
+            Profile::Node24
+        } else {
+            Profile::Chrome
+        }
+    }
+}
 
-/// Chooses the profile for every later call. Until it is called, `FASTWARP_MATH=legacy` in the environment
-/// selects [`Profile::Legacy`]; anything else is [`Profile::Chrome`].
+/// 0: not read yet, else a [`Profile`] plus one; from `NODE24` up everything but `pow` is fdlibm's.
+static PROFILE: AtomicU8 = AtomicU8::new(0);
+const NODE24: u8 = Profile::Node24 as u8 + 1;
+const LEGACY: u8 = Profile::Legacy as u8 + 1;
+
+/// Chooses the profile for every later call. Until it is called, `FASTWARP_MATH` in the environment does
+/// ([`Profile::from_name`]; unset is [`Profile::Chrome`]).
 pub fn set_profile(p: Profile) {
-    PROFILE.store(if p == Profile::Legacy { 2 } else { 1 }, Ordering::Relaxed);
+    PROFILE.store(p as u8 + 1, Ordering::Relaxed);
 }
 
 #[cold]
 fn init_profile() -> u8 {
-    let v = if std::env::var("FASTWARP_MATH").is_ok_and(|v| v.eq_ignore_ascii_case("legacy")) { 2 } else { 1 };
-    PROFILE.store(v, Ordering::Relaxed);
-    v
+    set_profile(Profile::from_name(&std::env::var("FASTWARP_MATH").unwrap_or_default()));
+    PROFILE.load(Ordering::Relaxed)
 }
 
 #[inline(always)]
-fn is_legacy() -> bool {
-    let mut v = PROFILE.load(Ordering::Relaxed);
-    if v == 0 {
-        v = init_profile();
-    }
-    v == 2
+fn profile_byte() -> u8 {
+    let v = PROFILE.load(Ordering::Relaxed);
+    if v == 0 { init_profile() } else { v }
+}
+
+#[inline(always)]
+fn is_fdlibm() -> bool {
+    profile_byte() >= NODE24
 }
 
 pub fn profile() -> Profile {
-    if is_legacy() { Profile::Legacy } else { Profile::Chrome }
+    match profile_byte() {
+        LEGACY => Profile::Legacy,
+        NODE24 => Profile::Node24,
+        _ => Profile::Chrome,
+    }
 }
 
 macro_rules! dispatch {
@@ -87,7 +111,7 @@ macro_rules! dispatch {
         $(#[$m])*
         #[inline]
         pub fn $name($($a: f64),*) -> f64 {
-            if is_legacy() { legacy::$name($($a),*) } else { chrome::$name($($a),*) }
+            if is_fdlibm() { legacy::$name($($a),*) } else { chrome::$name($($a),*) }
         }
     )*};
 }
@@ -110,14 +134,18 @@ dispatch! {
     log10(x);
     /// `Math.exp`
     exp(x);
-    /// `Math.pow` / `**`
-    pow(x, y);
+}
+
+/// `Math.pow` / `**`: the one function whose switch from fdlibm came earlier than the others'.
+#[inline]
+pub fn pow(x: f64, y: f64) -> f64 {
+    if profile_byte() == LEGACY { legacy::pow(x, y) } else { chrome::pow(x, y) }
 }
 
 /// `Math.tan` (radians).
 #[inline]
 pub fn tan_raw(x: f64) -> f64 {
-    if is_legacy() { legacy::tan(x) } else { chrome::tan(x) }
+    if is_fdlibm() { legacy::tan(x) } else { chrome::tan(x) }
 }
 
 /// JavaScript's `Math.round`: halves go up, -0.5 <= x < 0 gives -0.
@@ -127,8 +155,9 @@ pub fn js_round(x: f64) -> f64 {
     if r - 0.5 > x { r - 1.0 } else { r }
 }
 
-/// `h.tan` in `engine/web/host/imports.js`: degrees, exact infinities at the poles, rounded to 10 places.
-pub fn scratch_tan(angle: f64) -> f64 {
+/// scratch-vm's `MathUtil.tan` before rounding: degrees, exact infinities at the poles. The angle has to be
+/// reduced *before* it becomes radians: for a large one `Math.PI * angle / 180` has already lost the digits.
+pub fn scratch_tan_unrounded(angle: f64) -> f64 {
     let a = angle % 360.0;
     if a == -270.0 || a == 90.0 {
         return f64::INFINITY;
@@ -136,7 +165,12 @@ pub fn scratch_tan(angle: f64) -> f64 {
     if a == -90.0 || a == 270.0 {
         return f64::NEG_INFINITY;
     }
-    js_round(tan_raw(std::f64::consts::PI * angle / 180.0) * 1e10) / 1e10
+    tan_raw(std::f64::consts::PI * a / 180.0)
+}
+
+/// TurboWarp's `MathUtil.tan`: [`scratch_tan_unrounded`] rounded to 10 places.
+pub fn scratch_tan(angle: f64) -> f64 {
+    js_round(scratch_tan_unrounded(angle) * 1e10) / 1e10
 }
 
 // ---------------------------------------------------------------------------------------------------------------
