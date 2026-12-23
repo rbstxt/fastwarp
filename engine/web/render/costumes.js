@@ -358,6 +358,7 @@ export class CostumeStore {
             silhouetteScale: 0,
             largestMIPScale: 0,
             maxTextureScale,
+            sourceSize: bytes.length,
             // Not waited for: the size is already known.
             open: () => new Promise((resolve, reject) => {
                 costume.source.onload = resolve;

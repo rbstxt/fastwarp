@@ -197,6 +197,9 @@ const ALL_FEATURES = 127;
 const SINGLE = 128; // every picture of the draw comes from the same texture
 // Past this many changes of program in a frame, one program with everything is quicker.
 const MOST_SPLITS = 64;
+// Above this many bytes of SVG, measuring which parts of a drawing show costs more time than
+// cutting empty margins from a whole-frame picture can give back; draw the whole picture instead.
+const MOST_COVER_SVG_BYTES = 65536;
 
 const colorMatches = (a, b, offset = 0) => (
     (a[0] & 0b11111000) === (b[offset + 0] & 0b11111000) &&
@@ -858,9 +861,13 @@ class Renderer {
                     tintColor(color, state.fx, mask, this._tint);
                     mask = (mask & ~COLOR_EFFECTS) | TINT;
                 }
-            } else if ((costume.uses = (costume.uses || 0) + 1) > 6 && this.examined < 1) {
-                this.examined++;
-                costume.cover = findCover(costume);
+            } else if (!costume.noCover && (costume.uses = (costume.uses || 0) + 1) > 6) {
+                if (costume.type === 'svg' && costume.sourceSize > MOST_COVER_SVG_BYTES) {
+                    costume.noCover = true;
+                } else if (this.examined < 1) {
+                    this.examined++;
+                    costume.cover = findCover(costume);
+                }
             }
         }
         state.drawMask = mask;
