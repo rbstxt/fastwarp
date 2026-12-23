@@ -930,16 +930,18 @@ impl Element {
             return FillOutcome::Miss;
         }
 
-        let Some(path) = self.bezier() else {
+        let Some((_, local_bbox)) = self.bezier_cached() else {
             return FillOutcome::Miss;
         };
-        if !path
-            .bounding_box()
+        if !local_bbox
             .inflate(eff_width + local_tol, eff_width + local_tol)
             .contains(local_pt)
         {
             return FillOutcome::Miss;
         }
+        let Some(path) = self.bezier() else {
+            return FillOutcome::Miss;
+        };
         let has_stroke = eff_stroke.as_deref().is_some_and(|v| v != "none") && eff_width > 0.0;
         if has_stroke && geometry::stroke(&path, eff_width + 2.0 * local_tol).contains(local_pt) {
             self.set_paint_attr("stroke", color, opacity);
@@ -1040,30 +1042,29 @@ impl Element {
             });
         }
 
-        let Some(path) = self.bezier() else {
+        let Some((path, local_bbox)) = self.bezier_cached() else {
             return false;
         };
-        if !path
-            .bounding_box()
+        if !local_bbox
             .inflate(eff_width + local_tol, eff_width + local_tol)
             .contains(local_pt)
         {
             return false;
         }
         let has_stroke = eff_stroke.is_some_and(|v| v != "none") && eff_width > 0.0;
-        if has_stroke && geometry::stroke(&path, eff_width + 2.0 * local_tol).contains(local_pt) {
+        if has_stroke && geometry::stroke(path, eff_width + 2.0 * local_tol).contains(local_pt) {
             return true;
         }
         let closed = path.elements().contains(&kurbo::PathEl::ClosePath);
         let even_odd = eff_fill_rule.is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
         let scale = transform.determinant().abs().sqrt().max(1e-6);
-        let allow_fill = closed || almost_closed(&path, scale) || eff_fill != Some("none");
-        if allow_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
+        let allow_fill = closed || almost_closed(path, scale) || eff_fill != Some("none");
+        if allow_fill && geometry::contains_with_rule(path, local_pt, even_odd) {
             return true;
         }
         // Compound-path holes get a synthesised `<path>` on click, but they are still a fill hit.
         if closed {
-            let subpaths = geometry::split_subpaths(&path);
+            let subpaths = geometry::split_subpaths(path);
             if subpaths.len() > 1 && subpaths.iter().any(|sub| sub.winding(local_pt) != 0) {
                 return true;
             }
@@ -1078,13 +1079,12 @@ impl Element {
         }
         let style = inherited.resolve(self);
         let eraser = transform.inverse() * eraser;
-        if let Some(path) = self.bezier() {
+        if let Some((path, path_bbox)) = self.bezier_cached() {
             let has_fill = style.fill != Some("none") && self.tag != "line";
             let has_stroke = style.stroke.is_some_and(|value| value != "none");
             let width = style.stroke_width;
             if (has_fill || has_stroke)
-                && path
-                    .bounding_box()
+                && path_bbox
                     .inflate(width, width)
                     .intersect(eraser.bounding_box())
                     .area()
@@ -1092,11 +1092,11 @@ impl Element {
             {
                 if has_fill {
                     let pieces = geometry::difference_contours(
-                        &path,
+                        path,
                         &eraser,
                         style.fill_rule == Some("evenodd"),
                     );
-                    if pieces.len() == 1 && pieces[0] == path {
+                    if pieces.len() == 1 && &pieces[0] == path {
                         return Some((vec![self.clone()], false));
                     }
                     let elements: Vec<Self> = pieces
@@ -1116,8 +1116,8 @@ impl Element {
                     let is_closed = path.elements().contains(&kurbo::PathEl::ClosePath);
                     if !is_closed {
                         // Open stroked path: split cleanly along centerline preserving stroke attrs!
-                        let pieces = geometry::split_open_path_by_polygon(&path, &eraser);
-                        if pieces.len() == 1 && pieces[0] == path {
+                        let pieces = geometry::split_open_path_by_polygon(path, &eraser);
+                        if pieces.len() == 1 && &pieces[0] == path {
                             return Some((vec![self.clone()], false));
                         }
                         let elements: Vec<Self> = pieces
@@ -1141,7 +1141,7 @@ impl Element {
                             .collect();
                         return (!elements.is_empty()).then_some((elements, true));
                     }
-                    let stroke_outline = geometry::stroke(&path, width);
+                    let stroke_outline = geometry::stroke(path, width);
                     let pieces = geometry::difference_contours(&stroke_outline, &eraser, false);
                     if pieces.len() == 1 && pieces[0] == stroke_outline {
                         return Some((vec![self.clone()], false));
@@ -2262,7 +2262,24 @@ impl Vector {
     /// topmost hit down into groups. Items whose paint would not change are skipped so the preview
     /// never disagrees with the click.
     pub fn fill_hit_at(&self, point: Point, tolerance: f64) -> Option<usize> {
+        self.fill_hit_at_with_bounds(point, tolerance, None)
+    }
+
+    /// [`Self::fill_hit_at`] with the cached world-space visual bounds used as a broadphase, so
+    /// pointer moves in Fill mode skip items whose bounding box cannot contain the point.
+    pub fn fill_hit_at_with_bounds(
+        &self,
+        point: Point,
+        tolerance: f64,
+        item_visual_bounds: Option<&[Option<Rect>]>,
+    ) -> Option<usize> {
         for (index, item) in self.items.iter().enumerate().rev() {
+            if let Some(bounds) = item_visual_bounds
+                .and_then(|slice| slice.get(index).copied().flatten())
+                && !bounds.inflate(tolerance, tolerance).contains(point)
+            {
+                continue;
+            }
             let transform = item.transform;
             if transform.determinant().abs() <= 1e-9 {
                 continue;
@@ -2280,12 +2297,20 @@ impl Vector {
         None
     }
 
-    pub fn fill_at(&mut self, point: Point, paint: Paint, tolerance: f64, target: Option<usize>) {
+    /// Fill at `point` and return the index of the item whose pixels changed (the item containing
+    /// an inserted hole owner or the recoloured item), if any.
+    pub fn fill_at(
+        &mut self,
+        point: Point,
+        paint: Paint,
+        tolerance: f64,
+        target: Option<usize>,
+    ) -> Option<usize> {
         let original_resource_count = self.resources.len();
         let original_gradient = self.next_gradient;
         let (color, opacity) = self.paint_parts(paint);
         let mut insert_hole: Option<(usize, Item)> = None;
-        let mut matched = false;
+        let mut matched = None;
         for (index, item) in self.items.iter_mut().enumerate().rev() {
             if target.is_some_and(|hit| index < hit) {
                 break;
@@ -2300,7 +2325,7 @@ impl Vector {
                     InheritedStyle::default(),
                 ) {
                     FillOutcome::Hit => {
-                        matched = true;
+                        matched = Some(index);
                         break;
                     }
                     FillOutcome::InsertHole(hole_node) => {
@@ -2311,7 +2336,7 @@ impl Vector {
                                 transform,
                             },
                         ));
-                        matched = true;
+                        matched = Some(index);
                         break;
                     }
                     FillOutcome::Miss => {}
@@ -2319,19 +2344,20 @@ impl Vector {
             }
             if target == Some(index) && item.node.tag == "text" {
                 item.node.set_paint_attr("fill", &color, opacity.as_deref());
-                matched = true;
+                matched = Some(index);
                 break;
             }
         }
         if let Some((pos, hole_item)) = insert_hole {
             self.items.insert(pos, hole_item);
         }
-        if matched {
+        if matched.is_some() {
             self.prune_unused_resources();
         } else {
             self.resources.truncate(original_resource_count);
             self.next_gradient = original_gradient;
         }
+        matched
     }
 
     pub(crate) fn apply_paint_preview(&mut self, selection: &[usize], property: &str, paint: Paint) {
@@ -2530,19 +2556,20 @@ impl Vector {
     }
 
     /// Merge a newly drawn brush stroke with overlapping same-color top-level brush paths
-    /// (`reference/scratch-paint/src/helper/blob-tools/blob.js:195-244`).
-    pub fn merge_brush(&mut self, new_item_index: usize) {
+    /// (`reference/scratch-paint/src/helper/blob-tools/blob.js:195-244`) and return the index of
+    /// the resulting item.
+    pub fn merge_brush(&mut self, new_item_index: usize) -> usize {
         let Some(new_item) = self.items.get(new_item_index) else {
-            return;
+            return new_item_index;
         };
         if new_item.node.tag != "path" {
-            return;
+            return new_item_index;
         }
         let Some(new_fill) = new_item.node.property("fill").map(str::to_owned) else {
-            return;
+            return new_item_index;
         };
         if new_fill == "none" || new_fill.starts_with("url(") {
-            return;
+            return new_item_index;
         }
         let new_fill_opacity = new_item
             .node
@@ -2557,10 +2584,10 @@ impl Vector {
                     .is_some_and(|w| w <= 0.0)
         };
         if !has_no_stroke(&new_item.node) {
-            return;
+            return new_item_index;
         }
         let Some(mut merged_bez) = new_item.node.bezier() else {
-            return;
+            return new_item_index;
         };
         merged_bez.apply_affine(new_item.transform * new_item.node.affine());
         let mut merged_bbox = merged_bez.bounding_box();
@@ -2676,6 +2703,9 @@ impl Vector {
             }
             let pos = (insert_z - shift_down).min(self.items.len());
             self.items.insert(pos, Item::new(merged_node));
+            pos
+        } else {
+            new_item_index
         }
     }
 
@@ -2722,8 +2752,12 @@ impl Vector {
     /// selected leaf path gets a contour; `paper.Path#_drawSelected` + `drawHandles` use
     /// `paper.settings.handleSize`, which the paint editor leaves at 0 (containers/paper-canvas.jsx:63-64),
     /// so only the contour is visible.
-    pub fn selection_contours(&self, indices: &[usize]) -> Vec<(BezPath, Affine)> {
-        fn walk(node: &Element, transform: Affine, out: &mut Vec<(BezPath, Affine)>) {
+    pub fn selection_contours(&self, indices: &[usize]) -> Vec<(&BezPath, Affine)> {
+        fn walk<'a>(
+            node: &'a Element,
+            transform: Affine,
+            out: &mut Vec<(&'a BezPath, Affine)>,
+        ) {
             if matches!(node.tag.as_str(), "g" | "a" | "svg" | "switch") {
                 for child in &node.children {
                     if let Content::Element(child) = child
@@ -2738,7 +2772,7 @@ impl Vector {
                 // `<text>` has no segments in paper either; its bounds box is drawn instead.
                 return;
             }
-            if let Some(path) = node.bezier() {
+            if let Some((path, _)) = node.bezier_cached() {
                 out.push((path, transform));
             }
         }
@@ -3928,15 +3962,75 @@ mod tests {
     }
 
     #[test]
+    fn fill_hit_broadphase_skips_items_outside_cached_bounds() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><circle cx="240" cy="180" r="80" fill="#ff0000"/></svg>"##;
+        let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let point = ARTBOARD.center();
+        assert_eq!(vector.fill_hit_at(point, 2.0), Some(0));
+        // Missing bounds are treated conservatively (no pruning).
+        let none = [None];
+        assert_eq!(
+            vector.fill_hit_at_with_bounds(point, 2.0, Some(&none)),
+            Some(0)
+        );
+        let away = [Some(Rect::new(0.0, 0.0, 10.0, 10.0))];
+        assert_eq!(
+            vector.fill_hit_at_with_bounds(point, 2.0, Some(&away)),
+            None
+        );
+        let around = [Some(Rect::new(
+            point.x - 10.0,
+            point.y - 10.0,
+            point.x + 10.0,
+            point.y + 10.0,
+        ))];
+        assert_eq!(
+            vector.fill_hit_at_with_bounds(point, 2.0, Some(&around)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn fill_hit_broadphase_matches_unbounded_at_small_zoom() {
+        let board = Rect::new(0.0, 0.0, 320.0, 240.0);
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><path d="M20 20 L70 20" fill="none" stroke="#000000" stroke-width="10" stroke-linecap="round"/><rect x="50" y="45" width="60" height="45" fill="#cc3333" stroke="#000000" stroke-width="8"/><circle cx="110" cy="90" r="18" fill="#2244cc"/></svg>"##;
+        let vector = Vector::import(svg, (80.0, 60.0).into(), board).unwrap();
+        let tree = vector.tree().unwrap();
+        let bounds = compute_scene_bounds(&tree, vector.items.len()).visual;
+        for zoom in [1.0, 0.5, 0.333] {
+            let tolerance = 2.0 / zoom;
+            let mut y = 0.5;
+            while y < 240.0 {
+                let mut x = 0.5;
+                while x < 320.0 {
+                    let point = Point::new(x, y);
+                    let unbounded = vector.fill_hit_at(point, tolerance);
+                    let bounded =
+                        vector.fill_hit_at_with_bounds(point, tolerance, Some(&bounds));
+                    assert_eq!(
+                        bounded, unbounded,
+                        "zoom {zoom} at ({x}, {y}) tolerance {tolerance}"
+                    );
+                    x += 3.0;
+                }
+                y += 3.0;
+            }
+        }
+    }
+
+    #[test]
     fn evenodd_donut_hole_fill_inserts_hole_path_and_same_color_merges() {
         let svg = r##"<svg width="480" height="360" viewBox="0 0 480 360"><path fill="#ff0000" fill-rule="evenodd" d="M140,80 L300,80 L300,240 L140,240 Z M210,150 L270,150 L270,210 L210,210 Z"/></svg>"##;
         let mut v = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
         // Hole center in SVG is (240, 180) -> artboard center (480, 360)
-        v.fill_at(
-            ARTBOARD.center(),
-            Paint::solid(Some(Color32::from_rgb(0, 0, 255))),
-            2.0,
-            None,
+        assert!(
+            v.fill_at(
+                ARTBOARD.center(),
+                Paint::solid(Some(Color32::from_rgb(0, 0, 255))),
+                2.0,
+                None,
+            )
+            .is_some()
         );
         assert_eq!(v.items.len(), 2, "hole should become a new blue path");
         assert_eq!(v.items[0].node.property("fill"), Some("#ff0000"));
@@ -3944,11 +4038,14 @@ mod tests {
 
         // Same-color fill removes hole
         let mut v2 = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
-        v2.fill_at(
-            ARTBOARD.center(),
-            Paint::solid(Some(Color32::from_rgb(255, 0, 0))),
-            2.0,
-            None,
+        assert!(
+            v2.fill_at(
+                ARTBOARD.center(),
+                Paint::solid(Some(Color32::from_rgb(255, 0, 0))),
+                2.0,
+                None,
+            )
+            .is_some()
         );
         assert_eq!(v2.items.len(), 1);
         let bez = v2.items[0].node.bezier().unwrap();

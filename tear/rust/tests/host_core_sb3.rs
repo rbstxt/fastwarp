@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Property tests for the `.sb3` archive reader/writer (`rw_host_core::sb3`) and the
-//! malicious-project ceilings (`rw_host_core::project_guard`).
+//! project correctness checks (`rw_host_core::project_guard`).
 //!
 //! These run only in CI (`.github/workflows/tear.yml`). `tear/rust` is edition 2024, where `gen`
 //! is a reserved keyword, so generator paths are spelled `r#gen::…`.
@@ -11,10 +11,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use serde_json::{Value, json};
 use tear_pbt::prelude::*;
 
-use rw_host_core::ProjectLimits;
 use rw_host_core::project_guard::{
-    count_reachable_blocks, duplicate_entry_names, guard_archive, guard_duplicate_entries,
-    guard_project_json, guard_sprite_json, is_project_json_name,
+    count_reachable_blocks, duplicate_entry_names, guard_duplicate_entries, guard_project_json,
+    guard_sprite_json, is_project_json_name,
 };
 use rw_host_core::sb3::{Sb3Project, ZipCompression, plan_initial_asset_priority};
 
@@ -118,29 +117,14 @@ const CYCLIC: &[u8] = br#"{"targets":[{"isStage":true,"blocks":{
     "b":{"opcode":"motion_movesteps","next":"b","topLevel":false}}}]}"#;
 const SPRITE: &[u8] = br#"{"isStage":false,"name":"S","blocks":{},"costumes":[],"sounds":[]}"#;
 
-/// Limits small enough that a mutated archive cannot make the reader allocate megabytes
-/// (`extract_entry_limited` pre-reserves `min(uncomp_size, max_entry_bytes)`).
-fn tight_limits() -> ProjectLimits {
-    ProjectLimits {
-        max_compressed_bytes: 4096,
-        max_uncompressed_total: 8192,
-        max_entry_bytes: 4096,
-        max_project_json_bytes: 4096,
-        max_svg_bytes: 4096,
-        max_zip_entries: 8,
-        ..ProjectLimits::default()
-    }
-}
-
 /// Run every public archive entry point on `bytes` and fail the case on any panic.
-fn assert_archive_entry_points_never_panic(label: &str, bytes: &[u8], limits: ProjectLimits) {
+fn assert_archive_entry_points_never_panic(label: &str, bytes: &[u8]) {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let _ = guard_archive(bytes, limits);
-        let _ = Sb3Project::from_zip_bytes_limited(bytes, limits, true);
-        let _ = Sb3Project::from_zip_bytes_limited(bytes, limits, false);
-        let _ = Sb3Project::extract_project_json_limited(bytes, limits);
-        let _ = Sb3Project::sprite_from_zip_bytes_limited(bytes, limits, true);
-        let _ = Sb3Project::sprite_from_zip_bytes_limited(bytes, limits, false);
+        let _ = Sb3Project::from_zip_bytes_limited(bytes, true);
+        let _ = Sb3Project::from_zip_bytes_limited(bytes, false);
+        let _ = Sb3Project::extract_project_json(bytes);
+        let _ = Sb3Project::sprite_from_zip_bytes_limited(bytes, true);
+        let _ = Sb3Project::sprite_from_zip_bytes_limited(bytes, false);
     }));
     prop_assert!(
         outcome.is_ok(),
@@ -156,8 +140,7 @@ fn assert_archive_entry_points_never_panic(label: &str, bytes: &[u8], limits: Pr
 /// Arbitrary bytes are never a panic: every `.sb3`/`.sprite3` entry point returns an error.
 #[tear_pbt::test(runs = 300)]
 fn arbitrary_bytes_never_panic(bytes: Vec<u8>) {
-    assert_archive_entry_points_never_panic("raw", &bytes, tight_limits());
-    assert_archive_entry_points_never_panic("raw/default limits", &bytes, ProjectLimits::default());
+    assert_archive_entry_points_never_panic("raw", &bytes);
 }
 
 /// Byte mutations of a *valid* archive reach the central-directory, local-header and inflate
@@ -181,7 +164,7 @@ fn mutated_archives_never_panic() {
             }
             let keep_len = usize::from(keep) % (bytes.len() + 1);
             bytes.truncate(keep_len);
-            assert_archive_entry_points_never_panic("mutated", &bytes, tight_limits());
+            assert_archive_entry_points_never_panic("mutated", &bytes);
         },
     )
     .check();
@@ -365,8 +348,8 @@ fn written_archives_read_back_unchanged() {
             project.clone()
         );
         prop_assert_eq!(
-            Sb3Project::from_zip_bytes_limited(&deflated, ProjectLimits::default(), true)
-                .expect("an in-limit project must pass the editor guard"),
+            Sb3Project::from_zip_bytes_limited(&deflated, true)
+                .expect("the project must pass the editor guard"),
             project.clone()
         );
         prop_assert_eq!(
@@ -385,20 +368,19 @@ fn written_archives_read_back_unchanged() {
     .check();
 }
 
-/// The ceilings only ever remove acceptance: deleting a target, a block or an asset from an
-/// accepted project can never make it rejected (and never panics).
+/// Deleting a target, a block or an asset from an accepted project can never make it rejected
+/// (and never panics).
 #[tear_pbt::test(runs = 120)]
-fn guard_ceilings_are_monotone_under_removal() {
+fn guard_accepts_generated_projects_and_removals() {
     property(project_spec(), |cx, specs| {
-        let limits = ProjectLimits::default();
         let (project_json, assets) = render_project(&specs);
         cx.collect(match project_json["targets"].as_array().map(Vec::len) {
             Some(0) => "no targets",
             _ => "targets",
         });
         prop_assert!(
-            guard_project_json(&project_json, limits, true).is_ok(),
-            "the generated project must be inside the default ceilings"
+            guard_project_json(&project_json, true).is_ok(),
+            "the generated project must be accepted"
         );
 
         let targets = project_json["targets"]
@@ -413,14 +395,14 @@ fn guard_ceilings_are_monotone_under_removal() {
             let mut project = project_json.clone();
             project["targets"] = Value::Array(fewer);
             prop_assert!(
-                guard_project_json(&project, limits, true).is_ok(),
+                guard_project_json(&project, true).is_ok(),
                 "removing target {skip} must not make the project invalid"
             );
             let archive = Sb3Project::new(project, assets.clone())
                 .to_zip_bytes()
                 .expect("write");
             prop_assert!(
-                Sb3Project::from_zip_bytes_limited(&archive, limits, true).is_ok(),
+                Sb3Project::from_zip_bytes_limited(&archive, true).is_ok(),
                 "the archive without target {skip} must still load"
             );
         }
@@ -441,7 +423,7 @@ fn guard_ceilings_are_monotone_under_removal() {
                 .expect("object")
                 .remove(&last);
             prop_assert!(
-                guard_project_json(&project, limits, true).is_ok(),
+                guard_project_json(&project, true).is_ok(),
                 "removing block '{last}' must not make the project invalid"
             );
         }
@@ -456,7 +438,7 @@ fn guard_ceilings_are_monotone_under_removal() {
                 .expect("array")
                 .pop();
             prop_assert!(
-                guard_project_json(&project, limits, true).is_ok(),
+                guard_project_json(&project, true).is_ok(),
                 "removing a costume must not make the project invalid"
             );
         }
@@ -538,16 +520,14 @@ fn every_selected_project_json_is_a_guarded_name() {
 fn a_selected_sprite_json_never_gains_a_second_candidate() {
     property(name_part(), |_cx, name| {
         let sprite_name = name.replace("project", "sprite");
-        let limits = ProjectLimits::default();
         let single = Sb3Project::sprite_from_zip_bytes_limited(
             &build_zip(&[(&sprite_name, SPRITE)]),
-            limits,
             true,
         );
         assume!(single.is_ok());
 
         let shadowed = build_zip(&[(&sprite_name, SPRITE), ("sprite.json", SPRITE)]);
-        let both = Sb3Project::sprite_from_zip_bytes_limited(&shadowed, limits, true);
+        let both = Sb3Project::sprite_from_zip_bytes_limited(&shadowed, true);
         prop_assert!(
             both.is_err(),
             "'{sprite_name}' reads as sprite.json, so adding 'sprite.json' must be refused; got {:?}",
@@ -588,61 +568,6 @@ fn duplicate_entry_guard_matches_its_duplicate_list() {
             }
         }
     })
-    .check();
-}
-
-/// One `operator_add` reporter nested `depth` times, optionally with `[1, [4, "0"]]` at the
-/// leaf, which scratch-vm's `deserializeInputDesc` hydrates into one more shadow block
-/// (`sb3.js:787-929`).
-fn nested_operator_add(depth: usize, leaf_literal: bool) -> serde_json::Map<String, Value> {
-    let mut blocks = serde_json::Map::new();
-    for index in 0..=depth {
-        let inputs = if index < depth {
-            json!({"NUM1": [2, format!("n{}", index + 1)]})
-        } else if leaf_literal {
-            json!({"NUM1": [1, [4, "0"]]})
-        } else {
-            json!({})
-        };
-        blocks.insert(
-            format!("n{index}"),
-            json!({
-                "opcode": "operator_add",
-                "next": Value::Null,
-                "topLevel": index == 0,
-                "inputs": inputs,
-            }),
-        );
-    }
-    blocks
-}
-
-/// The nesting ceiling counts every level scratch-vm hydrates, including the shadow a numeric
-/// literal becomes, and is exact at the boundary.
-#[tear_pbt::test(runs = 120)]
-fn the_input_depth_cap_counts_every_hydrated_level() {
-    property(
-        r#gen::tuple((
-            r#gen::constant_from(vec![0usize, 1, 2, 250, 498, 499, 500, 501, 502]),
-            r#gen::bool(),
-        )),
-        |cx, (depth, leaf_literal)| {
-            cx.collect(if leaf_literal { "literal leaf" } else { "no literal" });
-            let limits = ProjectLimits::default();
-            let blocks = nested_operator_add(depth, leaf_literal);
-            let result = count_reachable_blocks(&blocks, limits);
-            // `n0` is depth 0, so `n{depth}` is `depth` levels down; a numeric literal at the
-            // leaf makes one more block at `depth + 1`.
-            let expected_reject = depth + usize::from(leaf_literal) > limits.max_input_depth;
-            prop_assert_eq!(
-                result.is_err(),
-                expected_reject,
-                "depth={} literal={}",
-                depth,
-                leaf_literal
-            );
-        },
-    )
     .check();
 }
 
@@ -715,15 +640,14 @@ fn arbitrary_project_json_never_panics() {
             Value::Array(_) => "array",
             _ => "scalar",
         });
-        let limits = ProjectLimits::default();
         let shown = value.to_string();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let _ = guard_project_json(&value, limits, true);
-            let _ = guard_project_json(&value, limits, false);
-            let _ = guard_sprite_json(&value, limits, true);
+            let _ = guard_project_json(&value, true);
+            let _ = guard_project_json(&value, false);
+            let _ = guard_sprite_json(&value, true);
             let _ = plan_initial_asset_priority(&value);
             if let Some(blocks) = value.get("blocks").and_then(Value::as_object) {
-                let _ = count_reachable_blocks(blocks, limits);
+                let _ = count_reachable_blocks(blocks);
             }
             let _ = Sb3Project::new(value.clone(), HashMap::new()).to_zip_bytes();
         }));

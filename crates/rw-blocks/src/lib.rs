@@ -430,7 +430,7 @@ pub struct Editor {
     pending_alerts: Vec<String>,
     /// Bumped on `ProjectLoaded`. The ingest repair notice is shown once per value.
     load_generation: u64,
-    /// `load_generation` that already queued the repair/truncation notice.
+    /// `load_generation` that already queued the repair notice.
     ingest_notice_generation: Option<u64>,
     /// Per-device-pixel coverage of the category bubble disc (see `widgets::BubbleRaster`).
     bubble_raster: widgets::BubbleRaster,
@@ -857,8 +857,8 @@ impl Editor {
     /// Queue the ingest repair notice once for this project load.
     ///
     /// `pending_alerts` is emptied every frame, so comparing the text only collapses duplicates
-    /// that arrive before the next paint. A changed binary snapshot of the same oversized
-    /// workspace would otherwise raise the truncation notice again.
+    /// that arrive before the next paint. A changed binary snapshot of the same repaired
+    /// workspace would otherwise raise the repair notice again.
     fn queue_ingest_notice(&mut self, notice: String) {
         if self.ingest_notice_generation == Some(self.load_generation) {
             return;
