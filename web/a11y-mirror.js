@@ -376,9 +376,22 @@ export function installA11yMirror(options = {}) {
         return entry && entry.el === el ? entry : null;
     }
 
-    /** eframe's hidden IME input: focused while an egui text field is being edited. */
+    /** eframe's hidden IME input (inserted right after the canvas) that receives typed text. */
+    function eframeTextAgent() {
+        const el = canvas ? canvas.nextElementSibling : null;
+        return el && el.tagName === 'INPUT' ? el : null;
+    }
+
     function isEframeTextAgent(el) {
-        return Boolean(canvas && el && el.tagName === 'INPUT' && el.previousElementSibling === canvas);
+        return Boolean(el && el === eframeTextAgent());
+    }
+
+    /** Hand DOM focus to eframe's text agent so an egui text field can receive keystrokes. */
+    function focusEframeTextAgent() {
+        const agent = eframeTextAgent();
+        if (agent) return focusEl(agent);
+        if (canvas) return focusEl(canvas);
+        return false;
     }
 
     function activate(id) {
@@ -511,6 +524,9 @@ export function installA11yMirror(options = {}) {
             if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
                 if (item.role === 'textbox' || item.role === 'searchbox') {
                     if (event.key !== 'Enter') return;
+                    // Enter hands typing to the egui field. Focus the canvas first so eframe sees
+                    // the app has focus and moves the keyboard into its text agent after the click.
+                    if (canvas) focusEl(canvas);
                 }
                 if (item.role === 'slider') return;
                 event.preventDefault();
@@ -665,12 +681,11 @@ export function installA11yMirror(options = {}) {
             // A modal (or a stacked modal) opened. Remember where focus was so it can be restored.
             // Both the element and its id are kept: a fullscreen modal skips drawing the covered
             // editor, so the opener's DOM node is removed and recreated with the same id on close.
-            const textEditing = isEframeTextAgent(activeBefore);
             let opener = activeInRoot && activeBefore && activeBefore !== root ? activeBefore : null;
             let openerId = opener ? activeId : null;
-            if (!opener && textEditing && lastActivated && performance.now() - lastActivated.at < 1000) {
-                // The dialog autofocused an egui text field before this patch ran, moving DOM focus
-                // to eframe's text agent. Remember the mirror control that opened it.
+            if (!opener && lastActivated && performance.now() - lastActivated.at < 1000) {
+                // eframe's text agent may already have taken DOM focus for the dialog's
+                // autofocused field. Remember the mirror control that opened the dialog.
                 const previous = nodes.get(lastActivated.id);
                 if (previous && previous.el && document.contains(previous.el)) {
                     opener = previous.el;
@@ -684,11 +699,14 @@ export function installA11yMirror(options = {}) {
                 openerId = null;
             }
             lastModalDepth = depth;
-            // Focus starts inside the dialog only when a keyboard user opened it from a mirror
-            // control and egui is not editing a text field. Mouse-opened dialogs and dialogs with
-            // an autofocused egui input (prompt, variable, username, library search) keep the
-            // canvas/text-agent focus so typing works immediately.
-            if (openedFromMirror && !textEditing) {
+            if (patch.textFocus) {
+                // The dialog autofocused an egui text field (prompt, variable, username, ...).
+                // Give the keyboard to eframe's text agent instead of a mirror button, whether
+                // the dialog was opened by keyboard or by pointer, so typing works immediately.
+                focusEframeTextAgent();
+            } else if (openedFromMirror) {
+                // Keyboard-opened dialogs without a text field start focus on their first control.
+                // Pointer-opened dialogs leave DOM focus on the canvas.
                 focusInitial(hint);
             }
             return;

@@ -178,6 +178,10 @@ pub fn sync_frame(ctx: &egui::Context) {
     }
     let frame = rw_theme::a11y::take_frame();
     let now = ctx.input(|input| input.time);
+    // A dialog that autofocuses an egui text field (prompt, username, ...) needs DOM focus on
+    // eframe's text agent even when the dialog was opened from a mirrored button, where eframe
+    // otherwise thinks the app has no focus and never hands the keyboard to the text agent.
+    let text_focus = ctx.text_edit_focused();
     let motion = ctx.input(|input| {
         input.is_scrolling()
             || input.pointer.any_down()
@@ -193,7 +197,7 @@ pub fn sync_frame(ctx: &egui::Context) {
             }
         }
         host.defer_since = None;
-        host.apply(frame);
+        host.apply(frame, text_focus);
     });
     // Inputs nobody consumed this frame must not apply to a later modal.
     rw_theme::a11y::drain_keys();
@@ -307,7 +311,7 @@ impl HostState {
         false
     }
 
-    fn apply(&mut self, frame: Frame) {
+    fn apply(&mut self, frame: Frame, text_focus: bool) {
         let items = frame.items;
         let mut upsert: Vec<Item> = Vec::new();
         let mut missing = false;
@@ -377,6 +381,7 @@ impl HostState {
             },
         );
         patch.insert("modalDepth".to_owned(), Value::from(frame.modal_depth as u64));
+        patch.insert("textFocus".to_owned(), Value::Bool(text_focus));
         if let Some(focus) = focus {
             patch.insert("focus".to_owned(), Value::String(focus));
         }
