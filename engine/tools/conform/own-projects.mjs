@@ -60,7 +60,7 @@ const smod = (a, b) => ((a % b) + b) % b;
 
 // ---- 1. CHIP-8 ---------------------------------------------------------------------------------
 function chip8() {
-  const STEPS = 1800, MODH = 1000000007;
+  const STEPS = 20000, MODH = 1000000007;
   const rom = [
     [0x200, 0x60, 0x00], [0x202, 0x61, 0x00], [0x204, 0xA2, 0x50], [0x206, 0xD1, 0x05],
     [0x208, 0x71, 0x08], [0x20A, 0x31, 0x60], [0x20C, 0x12, 0x06], [0x20E, 0x70, 0x05],
@@ -157,7 +157,7 @@ function chip8() {
 
 // ---- 2. Fluid ----------------------------------------------------------------------------------
 function fluid() {
-  const W = 24, H = 24, CELLS = W * H, STEPS = 14, MODH = 1000000007;
+  const W = 24, H = 24, CELLS = W * H, STEPS = 160, MODH = 1000000007;
   const init = Array.from({ length: CELLS }, (_, i) => ((i * 37 + 11) % 101) / 100);
   function step(d) {
     const out = new Array(CELLS).fill(0);
@@ -253,7 +253,7 @@ function fluid() {
 
 // ---- 3. A* -------------------------------------------------------------------------------------
 function astar() {
-  const W = 24, H = 24, CELLS = W * H, MODH = 1000000007;
+  const W = 44, H = 44, CELLS = W * H, MODH = 1000000007;
   const isWall = (x, y) => !(x === 0 || y === 0 || x === W - 1 || y === H - 1) &&
     ((x * 37 + y * 91 + x * y * 7) % 13) < 5;
   function solve() {
@@ -357,7 +357,7 @@ function astar() {
 
 // ---- 4. N-body physics -------------------------------------------------------------------------
 function nbody() {
-  const NB = 28, STEPS = 80, G = 0.05, SOFT = 4, DT = 0.02, MODH = 1000000007;
+  const NB = 48, STEPS = 160, G = 0.05, SOFT = 4, DT = 0.02, MODH = 1000000007;
   function solve() {
     const x = [], y = [], vx = [], vy = [], m = [], ax = new Array(NB).fill(0), ay = new Array(NB).fill(0);
     let rng = 1234567;
@@ -448,7 +448,7 @@ function nbody() {
 // ---- 5. Software rasteriser --------------------------------------------------------------------
 function raster() {
   const COLS = 8, ROWS = 6, VX = (COLS + 1) * (ROWS + 1), SW = 128, SH = 96, SP = SW * SH;
-  const ANGLES = [[1, 0], [0.955336489125606, 0.29552020666133955], [0.8253356149096783, 0.5646424733950354], [0.6216099682706644, 0.7833269096274834]];
+  const ANGLES = Array.from({ length: 8 }, (_, i) => [Math.cos(i * 0.3), Math.sin(i * 0.3)]);
   const MODH = 1000000007, F = 200, ZOFF = 9, PC = 0.98, PS = 0.2;
   const vx = [], vy = [], vz = [], tris = [];
   for (let iy = 0; iy <= ROWS; iy++) for (let ix = 0; ix <= COLS; ix++) {
@@ -459,9 +459,9 @@ function raster() {
     tris.push([a, b, c], [b, d, c]);
   }
   function solve() {
-    let ans = 0, covered = 0;
+    const z = new Float64Array(SP);
     for (const [ca, sa] of ANGLES) {
-      const z = new Float64Array(SP);
+      z.fill(0);
       const px = new Array(VX + 1), py = new Array(VX + 1), inv = new Array(VX + 1);
       for (let i = 1; i <= VX; i++) {
         const x = vx[i - 1], y = vy[i - 1], zz = vz[i - 1];
@@ -491,10 +491,11 @@ function raster() {
           }
         }
       }
-      for (let i = 0; i < SP; i++) if (z[i] > 0) {
-        covered++;
-        ans = (ans * 31 + Math.floor(z[i] * 1000000 + 0.5)) % MODH;
-      }
+    }
+    let ans = 0, covered = 0;
+    for (let i = 0; i < SP; i++) if (z[i] > 0) {
+      covered++;
+      ans = (ans * 31 + Math.floor(z[i] * 1000000 + 0.5)) % MODH;
     }
     return [ans, covered];
   }
@@ -574,7 +575,7 @@ function raster() {
 
 // ---- 6. Ray tracing ----------------------------------------------------------------------------
 function raytrace() {
-  const W = 128, H = 80, MODH = 1000000007;
+  const W = 320, H = 200, MODH = 1000000007;
   const S = [
     [-1.7, 0.6, 3.2, 0.9], [0.2, -0.4, 2.4, 0.8], [1.8, 0.4, 3.4, 0.85],
     [-0.6, 1.4, 4.5, 0.7], [1.0, -1.1, 4.0, 0.7], [0.0, 0.3, 5.2, 1.0],
@@ -658,15 +659,18 @@ function raytrace() {
 // ---- 7. Lexer / expression evaluator -----------------------------------------------------------
 function lexerSource() {
   let rng = 987654, out = [], ops = ['+', '-', '*', '/'];
-  for (let e = 0; e < 420; e++) {
+  for (let e = 0; e < 6000; e++) {
     rng = lcg(rng); const a = rng % 90 + 1; rng = lcg(rng); const b = rng % 40 + 1;
-    rng = lcg(rng); const o1 = ops[rng % 4]; rng = lcg(rng); const o2 = ops[rng % 4];
+    rng = lcg(rng); let o1 = ops[rng % 4]; rng = lcg(rng); let o2 = ops[rng % 4];
     rng = lcg(rng); const c = rng % 20 + 1; rng = lcg(rng); const form = rng % 3;
+    // No division by a zero subtraction result: these expressions stay finite.
+    if (o2 === '/' && o1 === '-') { if (form === 1) o1 = '+'; else if (form === 0) o1 = '+'; }
+    if (form === 2 && o1 === '/' && o2 === '-') o2 = '+';
     if (form === 0) out.push(`${a}${o1}${b}${o2}${c}`);
     else if (form === 1) out.push(`(${a}${o1}${b})${o2}${c}`);
     else out.push(`${a}${o1}(${b}${o2}${c})`);
   }
-  return out.join(';');
+  return out.join(';') + ';';
 }
 function lexer() {
   const src = lexerSource(), MODH = 1000000007, DIG = [...'0123456789'];
@@ -778,9 +782,9 @@ function lexer() {
 
 // ---- 8. Text processing ------------------------------------------------------------------------
 function textRun() {
-  const ALPHA = 'abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-';
+  const ALPHA = 'abcdefghijklmnopqrstuvwxyz.,-';
   let rng = 24680, T = '';
-  for (let i = 0; i < 800; i++) {
+  for (let i = 0; i < 2000; i++) {
     rng = lcg(rng); const ch = ALPHA[rng % ALPHA.length];
     rng = lcg(rng); const n = 1 + (rng % 12);
     T += ch.repeat(n);
@@ -844,7 +848,7 @@ function textRun() {
 
 // ---- 9. Binary heap ----------------------------------------------------------------------------
 function heap() {
-  const INS = 2500, CAP = 1200, MODH = 1000000007;
+  const INS = 15000, CAP = 4000, MODH = 1000000007;
   function solve() {
     const h = [0]; let rng = 1234567, ans = 0, popped = 0;
     const push = v => {
@@ -923,7 +927,7 @@ function heap() {
 
 // ---- 10. Circular queue ------------------------------------------------------------------------
 function ring() {
-  const CAP = 4096, TICKS = 30000, MODH = 1000000007;
+  const CAP = 4096, TICKS = 240000, MODH = 1000000007;
   function solve() {
     const ring = new Array(CAP).fill(0);
     let head = 1, tail = 0, count = 0, rng = 7654321, ans = 0, completed = 0, dropped = 0;
@@ -953,7 +957,7 @@ function ring() {
         ifElse(lt(V('work'), plus(V('cap'), N(1))), [
           set('cap', minus(V('cap'), V('work'))),
           set('head', plus(mod(V('head'), N(CAP)), N(1))), d.dec('count'),
-          set('ans', mod(plus(times(V('ans'), N(131)), plus(V('tick'), N(1))), N(MODH))), d.inc('completed'),
+          set('ans', mod(plus(times(V('ans'), N(131)), V('tick')), N(MODH))), d.inc('completed'),
         ], [
           replace('ring', V('head'), minus(V('work'), V('cap'))), set('cap', N(0)),
         ]),
@@ -985,7 +989,7 @@ function ring() {
 
 // ---- 11. Merge sort ----------------------------------------------------------------------------
 function sort() {
-  const COUNT = 2048, MODH = 1000000007;
+  const COUNT = 16384, MODH = 1000000007;
   const initial = (() => { const a = []; let rng = 24681357; for (let i = 0; i < COUNT; i++) { rng = lcg(rng); a.push(rng % 1000000); } return a; })();
   function solve() {
     let src = initial.slice(), dst = new Array(COUNT).fill(0);
@@ -1026,7 +1030,7 @@ function sort() {
             ifThen(gt(V('i'), V('mid')), [set('mg', N(1))]),
             ifThen(gt(V('j'), V('right')), [set('mg', N(1))]),
             ifThen(eq(V('mg'), N(0)), [
-              ifElse(lt(item('dst', V('j')), item('src', V('i'))), [
+              ifElse(lt(item('src', V('j')), item('src', V('i'))), [
                 replace('dst', V('k'), item('src', V('j'))), d.inc('j'),
               ], [
                 replace('dst', V('k'), item('src', V('i'))), d.inc('i'),
@@ -1062,7 +1066,7 @@ function sort() {
 
 // ---- 12. Big integers --------------------------------------------------------------------------
 function bignum() {
-  const K = 900, MODH = 1000000007, BASE = 10000, MAXLIMBS = 640;
+  const K = 2200, MODH = 1000000007, BASE = 10000, MAXLIMBS = 2200;
   function solve() {
     const d = new Array(MAXLIMBS).fill(0); d[0] = 1; let len = 1;
     for (let k = 2; k <= K; k++) {
@@ -1110,7 +1114,7 @@ function bignum() {
 
 // ---- 13. Matrix multiplication -----------------------------------------------------------------
 function matmul() {
-  const D = 36, SIZE = D * D, MODH = 1000000007;
+  const D = 90, SIZE = D * D, MODH = 1000000007;
   function solve() {
     const A = [], B = [], C = new Array(SIZE).fill(0); let rng = 1357911;
     for (let i = 0; i < SIZE; i++) { rng = lcg(rng); A.push(rng % 100); rng = lcg(rng); B.push(rng % 100); }
