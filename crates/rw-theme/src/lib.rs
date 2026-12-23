@@ -25,6 +25,7 @@ pub mod blocks;
 mod css;
 pub mod fonts;
 mod input;
+pub mod pinch;
 pub mod preferences;
 mod style;
 pub mod text;
