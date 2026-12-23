@@ -1277,11 +1277,11 @@ impl Editor {
         let (center, bitmap) = match &self.document {
             Document::Vector(vector) => {
                 let (svg, center) = vector.export(self.scene.as_deref());
-                raw(
-                    runtime,
-                    "updateSvg",
-                    json!([index, svg, center.x, center.y, target]),
-                );
+                // Serialize the tuple directly. Building a json! value first
+                // copies the entire costume into an intermediate String.
+                let args_json = serde_json::to_string(&(index, &svg, center.x, center.y, target))
+                    .expect("SVG update arguments contain only numbers and strings");
+                runtime.send(Command::Raw { method: "updateSvg".into(), args_json });
                 (center, false)
             }
             Document::Bitmap(bitmap) => match bitmap.export() {

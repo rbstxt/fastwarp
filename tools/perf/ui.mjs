@@ -2017,7 +2017,9 @@ function paintPhases(scene, marks) {
     const vm = first('vm', saved);
     return {
         ...common,
-        otherUI: begin - ui + (saving - installed) - common.canvas,
+        // Older editors process undo after image(), in which case the
+        // restored artwork is only rasterized on the next UI pass.
+        otherUI: begin - ui + (saving - installed) - (painted <= saving ? common.canvas : 0),
         export: saved - saving,
         send: queued - saved,
         queue: vm - queued,

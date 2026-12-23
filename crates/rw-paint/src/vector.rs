@@ -1395,19 +1395,31 @@ impl Element {
         let _ = write!(output, "</{}>", self.tag);
     }
 
-    fn write_with_transform(&self, output: &mut String, extra: Affine) {
+    fn write_with_transform(
+        &self,
+        output: &mut String,
+        extra: Affine,
+        previous: &mut Option<([u64; 6], String)>,
+    ) {
         if is_identity_affine(extra) {
             self.write(output);
             return;
         }
-        let combined = matrix(extra * self.affine());
+        // Imported siblings often share the same placement. Compare the
+        // exact bits so even the spelling of signed zero stays unchanged.
+        let placement = extra * self.affine();
+        let key = placement.as_coeffs().map(f64::to_bits);
+        let combined = match previous {
+            Some((old, value)) if *old == key => value.as_str(),
+            _ => previous.insert((key, matrix(placement))).1.as_str(),
+        };
         output.push('<');
         output.push_str(&self.tag);
         let mut wrote_transform = false;
         for (key, value) in &self.attrs {
             let _ = write!(output, " {key}=\"");
             if key == "transform" {
-                escape(output, &combined);
+                output.push_str(combined);
                 wrote_transform = true;
             } else {
                 escape(output, value);
@@ -1416,7 +1428,7 @@ impl Element {
         }
         if !wrote_transform {
             output.push_str(" transform=\"");
-            escape(output, &combined);
+            output.push_str(combined);
             output.push('"');
         }
         if self.children.is_empty() {
@@ -2507,6 +2519,7 @@ impl Vector {
             let y = format_num(-crop_origin.y);
             let _ = write!(output, "<g transform=\"translate({x},{y})\"><g>");
         }
+        let mut previous = None;
         let mut write_item = |index: usize, item: &Item| {
             if annotate {
                 let _ = write!(
@@ -2529,7 +2542,7 @@ impl Vector {
                 output.push_str("</g>");
             } else {
                 item.node
-                    .write_with_transform(&mut output, transform * item.transform);
+                    .write_with_transform(&mut output, transform * item.transform, &mut previous);
             }
         };
         if let Some(indices) = only_indices {
@@ -5614,6 +5627,19 @@ mod tests {
             let raster = start.elapsed().as_micros();
             std::hint::black_box((&bounds, &pixels));
             println!("paint {count} items, cold scene {cold} us, median update {} ns, raster {raster} us", edits[2]);
+        }
+    }
+
+    #[test]
+    fn repeated_export_matrices_match_individual_writes() {
+        let mut previous = None;
+        let mut rect = Element::new("rect");
+        for translate in ["translate(4 2)", "translate(4 2)", "translate(-2 1)", "scale(2)"] {
+            rect.set("transform", translate);
+            let extra = Affine::translate((3.25, -4.0));
+            let mut actual = String::new();
+            rect.write_with_transform(&mut actual, extra, &mut previous);
+            assert_eq!(actual, format!(r#"<rect transform="{}"/>"#, matrix(extra * rect.affine())));
         }
     }
 

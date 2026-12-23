@@ -345,6 +345,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         canvas: rect,
         view: editor.view,
     };
+    // History used to restore the document after image(), so the input
+    // frame submitted the old texture and the new one waited a whole frame.
+    // Leave shortcuts to the text widget first while a label is being edited.
+    let history_key = editor.text.is_none() && ui.input(|i| {
+        i.key_pressed(egui::Key::Z) || i.key_pressed(egui::Key::Y)
+    });
+    if history_key {
+        editor.keys(ui, mapping.visible());
+    }
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping, view_moving);
     let crosshair_tex = crosshair_texture(ui.ctx());
@@ -427,7 +436,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         StrokeKind::Inside,
     );
     text(editor, ui, mapping);
-    editor.keys(ui, mapping.visible());
+    if !history_key {
+        editor.keys(ui, mapping.visible());
+    }
     if hovered
         && editor.eyedropper.is_some()
         && let Some(position) = position
@@ -1004,6 +1015,40 @@ mod tests {
     fn costume_canvas_hover_and_drag_avoid_full_artwork_uploads() {
         measure_costume_frames(true);
     }
+    #[test]
+    fn keyboard_history_uploads_only_the_changed_region_in_the_input_frame() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>
+            <rect x='140' y='100' width='20' height='10'/><rect width='480' height='360'/>
+        </svg>";
+        editor.document = Document::Vector(
+            vector::Vector::import(svg, Point::new(240.0, 180.0), editor.board).unwrap(),
+        );
+        editor.invalidate();
+        editor.selection = Selection::Vector(vec![0]);
+        editor.action(Action::Delete);
+        let outer = egui::Rect::from_min_size(Pos2::ZERO, vec2(740.0, 540.0));
+        let theme = Theme::default();
+        let frame = |editor: &mut Editor, events| {
+            let input = egui::RawInput { screen_rect: Some(outer), events, ..Default::default() };
+            ctx.run_ui(input, |ui| show(editor, ui, outer, &theme))
+        };
+        frame(&mut editor, vec![]).drop_without_applying_deltas();
+        for (key, count) in [(egui::Key::Z, 2), (egui::Key::Y, 1)] {
+            let output = frame(&mut editor, vec![egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }]);
+            assert_eq!(editor.scene_bounds.visual.len(), count);
+            let tex = editor.texture.as_ref().unwrap();
+            assert_eq!(tex.generation, editor.generation);
+            let updates = &output.textures_delta.set[&tex.handle.id()];
+            assert!(updates.iter().any(|d| d.image.size() != tex.pixel_size));
+            output.drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn vector_patch_matches_full_render_on_the_same_device_grid() {
         let board = Rect::new(0.0, 0.0, 160.0, 120.0);
