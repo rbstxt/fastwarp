@@ -608,7 +608,8 @@
           stateTexts[frame] = text;
           checkMs += realNow() - c;
           console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame]}`);
-          console.log(`[REPLAY] statetext ${frame} ${JSON.stringify(text)}`);
+          // The state text goes back with the result, not through the console: printing a large
+          // state here would spend the replay's real-time budget on diagnostics.
         }
       }
       console.log('[REPLAY] frames end');

@@ -169,10 +169,14 @@ function comparePair(tw, bw) {
     }
   }
   const agreedThrough = firstDiff === null ? furthest : (common.filter(f => f < firstDiff).at(-1) ?? 0);
-  const twMs = tw.checkpoints[furthest], bwMs = bw.checkpoints[furthest];
+  // protocol: compare script time at the furthest checkpoint reached, only through the frames
+  // whose states agreed (agreedThrough is the furthest when the whole state agreed).
+  const scoreFrame = agreedThrough || furthest;
+  const twMs = tw.checkpoints[scoreFrame], bwMs = bw.checkpoints[scoreFrame];
   return {
     compared: furthest !== undefined,
     furthest,
+    scoreFrame,
     twMs, bwMs,
     ratio: twMs && bwMs ? round(twMs / bwMs, 3) : null,
     agreed: firstDiff === null,
