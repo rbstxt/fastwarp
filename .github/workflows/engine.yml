@@ -39,6 +39,22 @@ jobs:
       - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
       - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
 
+  # Temporary: where the time goes in the compute-heavy projects.
+  probe:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: wasm, path: engine/dist }
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+        working-directory: engine/tools/ref
+      - run: node tools/conform/calls.mjs --from 30 --frames 10 --top 30 1287955754 1440095571 475073453 261202949
+      - run: node tools/conform/profile.mjs --from 30 --frames 30 --top 80 1287955754 1440095571 475073453 261202949
+
   # Small projects in a browser, against results saved from TurboWarp.
   browser:
     needs: build
