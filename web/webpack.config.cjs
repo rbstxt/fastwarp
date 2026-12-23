@@ -23,6 +23,7 @@ const STATIC_ASSETS = [
 
 const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
 const PAINT_FONTS_DIR = path.resolve(__dirname, '..', 'crates', 'rw-paint', 'assets', 'fonts');
+const ADDONS_ASSETS_DIR = path.resolve(__dirname, '..', 'crates', 'rw-addons', 'assets');
 
 function packLocaleBundle(slug) {
     const gui = fs.readFileSync(path.join(I18N_DATA_DIR, 'gui', `${slug}.bin`));
@@ -48,12 +49,40 @@ class EmitStaticAssetsPlugin {
                     }
                     const guiDir = path.join(I18N_DATA_DIR, 'gui');
                     if (fs.existsSync(guiDir)) {
+                        // Addon labels and setting messages are no longer embedded in the
+                        // Web Wasm modules; each non-English session fetches only its own
+                        // bundle (see web/external-assets.js). Resolve the exact-then-base
+                        // fallback here so rw-addons' runtime install matches its tables.
+                        const translations = JSON.parse(
+                            fs.readFileSync(path.join(ADDONS_ASSETS_DIR, 'translations.json'), 'utf8'),
+                        );
+                        const addonMessages = {};
+                        const addonLocalesDir = path.join(ADDONS_ASSETS_DIR, 'locales');
+                        for (const file of fs.readdirSync(addonLocalesDir)) {
+                            if (!file.endsWith('.json')) continue;
+                            const raw = JSON.parse(
+                                fs.readFileSync(path.join(addonLocalesDir, file), 'utf8'),
+                            );
+                            const messages = {};
+                            for (const [key, value] of Object.entries(raw)) {
+                                if (key.includes('/@')) messages[key] = value;
+                            }
+                            addonMessages[file.slice(0, -5)] = messages;
+                        }
                         for (const entry of fs.readdirSync(guiDir)) {
                             if (!entry.endsWith('.bin') || entry === 'keys.bin' || entry === 'en.bin') continue;
                             const slug = entry.slice(0, -4);
                             compilation.emitAsset(
                                 `static/i18n/${slug}.rwi18n`,
                                 new RawSource(packLocaleBundle(slug)),
+                            );
+                            const base = slug.split('-')[0];
+                            compilation.emitAsset(
+                                `static/i18n/addons/${slug}.json`,
+                                new RawSource(JSON.stringify({
+                                    labels: translations[slug] || translations[base] || {},
+                                    addons: addonMessages[slug] || addonMessages[base] || {},
+                                })),
                             );
                         }
                     }
@@ -99,6 +128,7 @@ module.exports = (_env, argv = {}) => ({
     entry: {
         'early-preload': './early-preload.js',
         'external-assets': './external-assets.js',
+        'addons-prefetch': './addons-prefetch.js',
         main: './main.js',
         'addons-entry': './addons-entry.js',
     },
@@ -138,15 +168,28 @@ module.exports = (_env, argv = {}) => ({
             // BloodWarp's own files (engine/).
             {
                 test: /engine[\\/](?:dist|web)[\\/].*\.(?:wasm|pack|woff2)$/,
+                resourceQuery: {not: [/inline/]},
                 type: 'asset/resource',
                 generator: {filename: 'blood/[name].[contenthash][ext]'},
+            },
+            // `?inline` builds a base64 data URI (web/render-fonts-data.js needs
+            // the woff2 bytes as data URIs for @font-face rules inside SVG markup).
+            {
+                test: /\.woff2$/,
+                resourceQuery: /inline/,
+                type: 'asset/inline',
             },
             {test: /\.svg$/, resourceQuery: /url/, type: 'asset/resource'},
         ],
     },
     resolveLoader: {alias: {'./tw-load-script-as-plain-text': workerLoader, 'worker-loader': workerLoader}},
     resolve: {
-        alias: {'rustwarp-addons$': fs.existsSync(addons) ? addons : false},
+        alias: {
+            'rustwarp-addons$': fs.existsSync(addons) ? addons : false,
+            // Loads the built-in SVGSkin fonts on demand instead of bundling
+            // 556 KB of base64 woff2 into the main bundle (web/render-fonts.js).
+            'scratch-render-fonts$': path.join(__dirname, 'render-fonts.js'),
+        },
         fallback: {buffer: require.resolve('buffer/'), events: require.resolve('events/'), fs: false},
     },
     plugins: [
@@ -162,7 +205,7 @@ module.exports = (_env, argv = {}) => ({
             filename,
             chunks: filename === 'addons.html'
                 ? ['external-assets', 'addons-entry']
-                : ['early-preload', 'external-assets', 'main'],
+                : ['early-preload', 'external-assets', 'addons-prefetch', 'main'],
             chunksSortMode: 'manual',
             templateParameters(compilation, assets) {
                 const prefix = filename === 'addons.html' ? 'rw_addons_page_bg' : 'rw_app_bg';

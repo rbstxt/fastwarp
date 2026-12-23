@@ -436,6 +436,7 @@ pub(crate) enum Action {
     Group,
     Ungroup,
     Order { forward: bool, end: bool },
+    Boolean(geometry::BooleanOp),
     Copy,
     Paste,
     Delete,
@@ -2319,11 +2320,19 @@ impl Editor {
         }
     }
 
+    pub(crate) fn boolean_blocker(&self) -> Option<vector::BooleanBlocker> {
+        match &self.document {
+            Document::Vector(vector) => vector.boolean_blocker(self.selection.items()),
+            Document::Bitmap(_) => Some(vector::BooleanBlocker::NeedSelection),
+        }
+    }
+
     pub(crate) fn can(&self, action: Action) -> bool {
         match action {
             Action::Undo => !self.undo.is_empty(),
             Action::Redo => !self.redo.is_empty(),
             Action::Group => self.selection.items().len() > 1,
+            Action::Boolean(_) => self.boolean_blocker().is_none(),
             Action::Ungroup => match &self.document {
                 Document::Vector(vector) => {
                     self.selection.items().iter().any(|&i| vector.is_group(i))
@@ -2657,6 +2666,20 @@ impl Editor {
                 self.clear_selection();
                 self.anchors.clear();
                 self.reshape_target = None;
+            }
+            Action::Boolean(op) => {
+                if let Document::Vector(vector) = &mut self.document {
+                    let indices = self.selection.items().to_vec();
+                    if let Ok(selected) = vector.boolean(&indices, op) {
+                        self.selection = if selected.is_empty() {
+                            Selection::None
+                        } else {
+                            Selection::Vector(selected)
+                        };
+                        self.anchors.clear();
+                        self.reshape_target = None;
+                    }
+                }
             }
             Action::Group | Action::Ungroup | Action::Order { .. } | Action::Curve(_) => {
                 if let Document::Vector(vector) = &mut self.document {
@@ -6378,5 +6401,59 @@ mod tests {
         // Whatever became of the scene, the canvas must still know there is text to redraw.
         editor.install_scene(None);
         assert!(editor.scene_has_text);
+    }
+
+    fn boolean_test_editor() -> Editor {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <rect x="100" y="80" width="100" height="80" fill="#cc0000"/>
+            <rect x="160" y="100" width="100" height="80" fill="#0000cc"/>
+        </svg>"##;
+        let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0, 1]),
+            mode: Mode::Select,
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor
+    }
+
+    #[test]
+    fn boolean_action_is_one_undo_step_selects_the_result_and_refuses_single_shapes() {
+        let union = Action::Boolean(geometry::BooleanOp::Union);
+        let mut editor = boolean_test_editor();
+        let before = editor.document.clone();
+        assert!(editor.can(union));
+        assert_eq!(editor.boolean_blocker(), None);
+        editor.action(union);
+        assert_ne!(editor.document, before);
+        assert_eq!(editor.selection.items(), &[0]);
+        assert_eq!(editor.undo.len(), 1);
+        assert!(editor.redo.is_empty());
+        let after = editor.document.clone();
+
+        editor.action(Action::Undo);
+        assert_eq!(editor.document, before);
+        assert!(editor.selection.is_empty());
+        assert!(editor.undo.is_empty());
+        assert_eq!(editor.redo.len(), 1);
+
+        editor.action(Action::Redo);
+        assert_eq!(editor.document, after);
+        assert_eq!(editor.undo.len(), 1);
+        assert!(editor.redo.is_empty());
+
+        let mut single = boolean_test_editor();
+        single.selection = Selection::Vector(vec![0]);
+        let before = single.document.clone();
+        assert!(!single.can(union));
+        assert_eq!(
+            single.boolean_blocker(),
+            Some(vector::BooleanBlocker::NeedSelection)
+        );
+        single.action(union);
+        assert_eq!(single.document, before, "disabled action must change nothing");
+        assert!(single.undo.is_empty());
     }
 }

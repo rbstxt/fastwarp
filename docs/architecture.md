@@ -1,9 +1,9 @@
 # FastWarp architecture
 
-FastWarp has two halves that share one page. The editor (`crates/`, formerly RustWarp) is a **single shared Rust
+FastWarp has two halves that share one page. The editor (`crates/`) is a **single shared Rust
 core** compiled for both `wasm32-unknown-unknown` (Web) and native desktop targets (macOS / Linux / Windows); the
 editor crates, the stage renderer (`crates/rw-stage-render`) and the native host core (`crates/rw-host-core`) are
-never forked into separate Web and native implementations. The engine (`engine/`, formerly BloodWarp) compiles a
+never forked into separate Web and native implementations. The engine (`engine/`) compiles a
 project to WebAssembly and runs and draws it in the browser. `web/blood/` hands the project between `scratch-vm`
 and the engine.
 
@@ -29,7 +29,7 @@ Web (`wasm32-unknown-unknown`)                     Native (macOS / Linux / Windo
 - Browser JS engine + scratch-vm                   - Embedded V8 (`rusty_v8`) + scratch-vm
 - Browser SVG / text / image / audio / storage      - rw-host-core, rw-native-audio,
 - `?renderer=rust`: wasm stage renderer               rw-native-extensions, resvg/tiny-skia
-- `web/blood`: BloodWarp execution and stage
+- `web/blood`: engine execution and stage
 ```
 
 The Web host keeps TurboWarp's JavaScript pipeline: `web/host.js` owns the VM and assets, `web/stage.js` the
@@ -37,13 +37,13 @@ editing stage canvas, and `web/*.js` the browser-side equivalents of the shared 
 the Rust crates above; its VM (`rw-native-runtime`) runs the same pinned `scratch-vm` bundle in V8 and implements
 `rw-bridge::Runtime`.
 
-## BloodWarp and the Web page
+## The engine and the Web page
 
 `web/blood/index.js` hooks `vm`, `vm.runtime` and `vm.renderer` from the outside. On a green flag it compiles the
 current project to WebAssembly, draws it on a second stage canvas and copies coordinates, looks, variables, lists
 and the pen layer back into `scratch-vm` when the editor needs them (ten times a second for the sprite pane, and
-in full before saving or editing). `scratch-vm` keeps the edited project and runs the project itself when BloodWarp
-cannot: an unsupported block or extension, custom fonts, the compiler switched off in settings or `?nocompile`,
+in full before saving or editing). `scratch-vm` keeps the edited project and runs the project itself when the engine
+cannot: an unsupported block or extension, the compiler switched off in settings or `?nocompile`,
 `?engine=vm`, stage recording, missing assets, or a lost graphics context. `web/blood/index.js` documents the
 handoff; the engine's compiler, runtime, host and renderer are under `engine/`.
 
@@ -66,9 +66,9 @@ handoff; the engine's compiler, runtime, host and renderer are under `engine/`.
 | `crates/rw-native-audio` | Native audio engine (CPAL) implementing `scratch-audio` semantics. | scratch-audio |
 | `crates/rw-native-extensions` | Native implementations of the six built-in software/hardware extensions. | scratch-vm extension sources |
 | `crates/rw-app` | App shell and layout; native binary `rustwarp` and wasm entry `start(canvas_id)`. | scratch-gui `containers/gui.jsx` |
-| `engine/` | BloodWarp: project compiler and runtime in Blood (`compiler/`, `rt/`), JavaScript host, WebGL2 renderer, conformance tests and speed tools (`web/`, `tests/`, `tools/`). | TurboWarp pinned by `engine/tools/ref/setup.sh` |
+| `engine/` | The engine: project compiler and runtime in Blood (`compiler/`, `rt/`), JavaScript host, WebGL2 renderer, conformance tests and speed tools (`web/`, `tests/`, `tools/`). | TurboWarp pinned by `engine/tools/ref/setup.sh` |
 | `web/` | JS host page, TurboWarp runtime wiring and the webpack build. | scratch-gui `src/` runtime code |
-| `web/blood/` | Project handoff between `scratch-vm` and the BloodWarp engine, including fallback rules. | — |
+| `web/blood/` | Project handoff between `scratch-vm` and the engine, including fallback rules. | — |
 | `web/addons/` | Addon settings catalog, manifests and upstream userscripts. | scratch-gui addon bundles |
 | `deploy/old-domains/` | Cloudflare Worker that redirects `rustwarp.1zworks.com` and `bloodwarp.1zworks.com` to `https://fastwarp.1zworks.com/` (tests in `test.mjs`). | — |
 | `assets/gui/` | Images mirrored from `reference/scratch-gui/src` at the same relative paths. | scratch-gui assets |
@@ -151,7 +151,7 @@ wgpu pass.
 
 For editing, the Web build keeps TurboWarp's `scratch-render` and its WebGL stage canvas. Passing `?renderer=rust`
 selects `WasmStageRenderer`, which renders to RGBA8 in wasm; `web/rust-stage-bridge.js` presents the result into
-the stage canvas. The two paths expose the same `RenderWebGL` interface to `scratch-vm`. While BloodWarp runs the
+the stage canvas. The two paths expose the same `RenderWebGL` interface to `scratch-vm`. While the engine runs the
 project, `web/blood/` draws to its own WebGL2 canvas instead.
 
 ## Web renderer status

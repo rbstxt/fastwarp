@@ -33,6 +33,7 @@ export const BLOCK_CYCLE_MESSAGE = 'Project contains a loop in its scripts.';
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
+const textDecoder = new TextDecoder('utf-8');
 
 /** Serialized SB3 input descriptor kinds that name a block id (`sb3.js:57-99`). */
 const INPUT_SAME_BLOCK_SHADOW = 1;
@@ -165,11 +166,17 @@ export function scanZipEntries(bytes) {
         const nameStart = pos + 46;
         const nameEnd = nameStart + nameLen;
         if (nameEnd > len) return null;
+        const localOffset = view.getUint32(pos + 42, true);
+        if (localOffset === 0xffffffff) {
+            return {zip64: true, entries: [], totalUncompressed: 0};
+        }
         entries.push({
-            name: new TextDecoder('utf-8').decode(bytes.subarray(nameStart, nameEnd)),
+            name: textDecoder.decode(bytes.subarray(nameStart, nameEnd)),
             method,
             compSize,
             uncompSize,
+            // Kept so the fast SB3 loader can inflate the same entries without a second scan.
+            localOffset,
         });
         totalUncompressed += uncompSize;
         pos = nameEnd + extraLen + commentLen;
