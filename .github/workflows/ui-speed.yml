@@ -17,8 +17,6 @@ on:
       pairs:
         description: "Pairs of runs (A B B A ...); each pair measures base and head once"
         default: "4"
-  push:
-    branches: [ci/ui-speed]
 
 concurrency:
   group: ui-speed-${{ github.ref }}

@@ -1559,16 +1559,20 @@ function formatRange(values, digits = 2) {
 function summarizeScene(samples, side, scene) {
     const sideSamples = samples.filter(sample => sample.side === side);
     const data = sideSamples.map(sample => sample.scenes[scene]).filter(Boolean);
-    const pooled = frameStats(data.flatMap(entry => entry.frames || []));
+    // Each sample contributes one p50 and one p95 from its painted frames; the reported number is
+    // the median across samples and ばらつき is the min–max across samples.
+    const p50s = data.map(entry => entry.p50).filter(Number.isFinite);
+    const p95s = data.map(entry => entry.p95).filter(Number.isFinite);
     const walls = data.map(entry => entry.wallMs).filter(Number.isFinite);
     const maxWasm = Math.max(0, ...data.map(entry => entry.maxWasm || 0));
+    const frames = data.reduce((sum, entry) => sum + (entry.frameCount || 0), 0);
     return {
         samples: data.length,
-        p50: pooled.p50,
-        p95: pooled.p95,
-        frameCount: pooled.count,
-        p50Range: range(data.map(entry => entry.p50)),
-        p95Range: range(data.map(entry => entry.p95)),
+        p50: median(p50s),
+        p95: median(p95s),
+        frames,
+        p50Range: range(p50s),
+        p95Range: range(p95s),
         wallMedian: median(walls),
         wallRange: range(walls),
         walls,
@@ -1613,11 +1617,11 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         `- ${platform}, Chromium ${browserVersion}, 1280×720 DPR 1, en-US, light, addons off (variable-manager on only for its scene)`,
         `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head samples), same runner, alternating order A B B A …; a fresh browser context per sample.`,
         '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は UI パス(egui の app-ui)または GPU 提出を行ったフレームの rAF / 初回 ResizeObserver コールバック内の JS + wasm 実行時間(フレームごとに合算)です。待機時の行だけ全 rAF ティックです。',
-        '- 比 = base ÷ head(1 超で head が速い)。ばらつき = サンプルごとの p50 の最小–最大。',
+        '- 比 = base ÷ head(1 超で head が速い)。値は各サンプルのフレーム分布の p50 / p95 の中央値、ばらつきはサンプル間の最小–最大です。',
         `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
         '',
-        '| 場面 | base p50 / p95 (ms) | head p50 / p95 (ms) | 比 p50 / p95 (base÷head) | ばらつき p50 base / head (ms) | wasm最大 base / head (MiB) |',
-        '| --- | ---: | ---: | ---: | ---: | ---: |',
+        '| 場面 | base p50 / p95 (ms) | head p50 / p95 (ms) | 比 p50 / p95 (base÷head) | ばらつき p50 base / head (ms) | ばらつき p95 base / head (ms) | wasm最大 base / head (MiB) |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
     ];
     for (const scene of SCENE_ORDER) {
         const b = base[scene];
@@ -1625,6 +1629,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         lines.push(`| ${SCENE_LABELS[scene]} | ${fmt(b.p50)} / ${fmt(b.p95)} | ${fmt(h.p50)} / ${fmt(h.p95)} | ` +
             `${formatRatio(b.p50, h.p50)} / ${formatRatio(b.p95, h.p95)} | ` +
             `${formatRange(b.p50Range ? [b.p50Range.min, b.p50Range.max] : [])} / ${formatRange(h.p50Range ? [h.p50Range.min, h.p50Range.max] : [])} | ` +
+            `${formatRange(b.p95Range ? [b.p95Range.min, b.p95Range.max] : [])} / ${formatRange(h.p95Range ? [h.p95Range.min, h.p95Range.max] : [])} | ` +
             `${fmt(b.maxWasm / (1024 * 1024))} / ${fmt(h.maxWasm / (1024 * 1024))} |`);
     }
 
