@@ -259,16 +259,10 @@ fn push(mut c: C, l: u64, x: u64) {
     let h = hold(mut c, x)
     let n = length(c, l)
     need_data(mut c, l)
-    let t = local(mut c, TI)
     read(mut c, l)
-    c.tee_(t)
     let off = vaddr(mut c, l)
     c.mem(I32LD, off + 8)
     c.b(0x49)
-    c.get_(t)
-    io_i32(mut c, 104u64)
-    c.b(0x49)
-    c.b(0x71)
     if_(mut c)
     read_data(mut c, l)
     read(mut c, l)
@@ -293,7 +287,6 @@ fn push(mut c: C, l: u64, x: u64) {
     read(mut c, l)
     c.b(0x1A)
     end(mut c)
-    free(mut c, TI, t)
     // The fast path stores n+1 through note(); the slow path reloads the real length.
     if n == NONE { drop_items(mut c, l) } else {
         if n < 200000 { learn(mut c, l, n, h) }

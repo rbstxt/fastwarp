@@ -1935,28 +1935,31 @@ priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap }
 priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap } {
     let cap: u32 = list_cap(l)
     if cap >= mincap { return true }
+    let len: u64 = list_len(l).to_u64()
     let gap: u32 = list_gap(l)
     // A queue: enough was taken from the front to move back instead of growing.
-    if gap != 0u32 && gap >= list_len(l) / 2u32 && cap + gap >= mincap {
+    if gap != 0u32 && gap >= list_len(l) / 2u32 && cap + gap >= mincap && len <= cap.to_u64() {
         let from: u64 = list_data(l)
         let start: u64 = from - gap.to_u64() * 8u64
-        list_copy_fwd(start, from, list_len(l).to_u64())
+        list_copy_fwd(start, from, len)
         list_set_start(l, start, cap + gap, 0u32)
         return true
     }
-    let newcap64: u64 = if cap.to_u64() * 2u64 > mincap.to_u64() { cap.to_u64() * 2u64 } else { mincap.to_u64() }
+    let needcap: u64 = if mincap.to_u64() > len { mincap.to_u64() } else { len }
+    let newcap64: u64 = if cap.to_u64() * 2u64 > needcap { cap.to_u64() * 2u64 } else { needcap }
     let nc: u64 = if newcap64 < 4u64 { 4u64 } else { newcap64 }
     if nc > 0x1fff_ffffu64 { return false }
     let bytes: u64 = nc * 8u64
     if bytes > 0xffff_ffffu64 { return false }
     let ndata: u32 = block_alloc(bytes)
     if ndata == 0u32 { return false }
-    let len: u64 = list_len(l).to_u64()
     let old: u64 = list_data(l)
     if old != 0u64 && len != 0u64 { list_copy_fwd(ndata.to_u64(), old, len) }
     list_release(l)
+    let lim: u32 = list_limit()
+    let capf: u64 = if lim != 0xffff_ffffu32 && nc > lim.to_u64() { lim.to_u64() } else { nc }
     wr32(l, ndata)
-    wr32(l + 8u64, nc.to_u32())
+    wr32(l + 8u64, capf.to_u32())
     wr32(l + 12u64, list_flags(l) & ALLNUM)
     true
 }
@@ -2097,9 +2100,12 @@ priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsa
     let keep: u32 = list_flags(l) & ALLNUM
     list_release(l)
     wr64(dst + index * 8u64, v)
+    let lim: u32 = list_limit()
+    let capn: u64 = nc - head
+    let capf: u64 = if lim != 0xffff_ffffu32 && capn > lim.to_u64() { lim.to_u64() } else { capn }
     wr32(l, dst.to_u32())
     wr32(l + 4u64, len + 1u32)
-    wr32(l + 8u64, (nc - head).to_u32())
+    wr32(l + 8u64, capf.to_u32())
     wr32(l + 12u64, keep | (head.to_u32() << 2u32))
     list_note_value(l, v)
     true
@@ -2223,7 +2229,7 @@ pub fn rt_list_delete(l: u32, idx: u64) {
         let iu: u64 = index.to_u64()
         if iu * 2u64 < len.to_u64() {
             let gap: u32 = list_gap(a)
-            if gap < 0x0fff_ffffu32 {
+            if gap < 0x0fff_ffffu32 && list_cap(a) > 0u32 {
                 if iu != 0u64 { list_copy_bwd(data + 8u64, data, iu) }
                 list_set_start(a, data + 8u64, list_cap(a) - 1u32, gap + 1u32)
                 wr32(a + 4u64, len - 1u32)
@@ -2702,9 +2708,11 @@ pub fn rt_list_copy(dst: u32, src: u32) {
             list_copy_fwd(ndata.to_u64(), list_data(s), len.to_u64())
         }
         list_release(d)
+        let lim: u32 = list_limit()
+        let capf: u32 = if lim != 0xffff_ffffu32 && len > lim { lim } else { len }
         wr32(d, ndata)
         wr32(d + 4u64, len)
-        wr32(d + 8u64, len)
+        wr32(d + 8u64, capf)
         wr32(d + 12u64, list_flags(s) & ALLNUM)
     }
 }

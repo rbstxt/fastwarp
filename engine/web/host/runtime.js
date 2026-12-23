@@ -84,6 +84,7 @@ export class HostRuntime {
         }
 
         this.installTargets();
+        if (this._ioListLimit !== 0xffffffff) this.clampListCaps(this._ioListLimit);
         this.scheduler = new Scheduler(this);
         this.input = new Input(this);
     }
@@ -175,10 +176,26 @@ export class HostRuntime {
         i32[(this.ioPtr + 20) >> 2] = value ? 1 : 0;
     }
 
+    // The list limit is enforced through cap: the compiler's append fast path only
+    // compares length with cap, so cap never exceeds the limit while it applies.
+    clampListCaps (limit) {
+        this.values.refresh();
+        const u32 = this.values.u32;
+        for (const target of this.targets) {
+            for (const list of target.info.lists || []) {
+                const addr = target.variableAddress(list);
+                if (!addr) continue;
+                const at = (addr + 8) >> 2;
+                if (u32[at] > limit) u32[at] = limit;
+            }
+        }
+    }
+
     updateFrameIO () {
         const fencing = this.fencing ? 1 : 0, miscLimits = this.miscLimits ? 1 : 0, turbo = this.turboMode ? 1 : 0;
         const listLimit = this.miscLimits && this.listLimit ? 200000 : 0xffffffff;
         if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && listLimit === this._ioListLimit) return;
+        const listLimitChanged = listLimit !== this._ioListLimit;
         this._ioFencing = fencing;
         this._ioMiscLimits = miscLimits;
         this._ioTurbo = turbo;
@@ -189,6 +206,7 @@ export class HostRuntime {
         i32[io + 13] = miscLimits;
         i32[io + 15] = turbo;
         i32[io + 26] = listLimit;
+        if (listLimitChanged && listLimit !== 0xffffffff) this.clampListCaps(listLimit);
     }
 
     resetProjectTimer () {
