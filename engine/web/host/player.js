@@ -81,6 +81,7 @@ export class Player {
         const result = await load({renderer: this.renderer, audio, env: this.env, onProgress});
         if (turn !== this.turn) {
             audio.dispose();
+            result.runtime?.dispose?.();
             throw new Error(SUPERSEDED);
         }
         this.installRuntime(result);
@@ -91,6 +92,7 @@ export class Player {
         this.stopLoop();
         if (this.runtime) {
             this.runtime.stopAll();
+            this.runtime.dispose?.();
             this.runtime.disposed = true;
         }
         if (this.audio) this.audio.dispose();
