@@ -117,13 +117,6 @@ impl SceneGlow {
         self.glow.as_ref().map_or(0, StackGlow::pixels)
     }
 
-    #[cfg(test)]
-    pub(crate) fn tile_coords(&self) -> Vec<(i32, i32)> {
-        self.glow
-            .as_ref()
-            .map_or_else(Vec::new, StackGlow::tile_coords)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape(
         &mut self,
@@ -565,11 +558,6 @@ impl StackGlow {
         let clip = painter.clip_rect();
         let now = painter.ctx().cumulative_frame_nr();
         self.shape_for_view(view, clip, now).ok().flatten()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tile_coords(&self) -> Vec<(i32, i32)> {
-        self.tiles.keys().copied().collect()
     }
 
     pub(crate) fn group_images(&self) -> Vec<crate::render::group_opacity::Image> {
@@ -1121,6 +1109,113 @@ mod tests {
         assert!(at(58) > 0.5);
         assert!(at(56) < 0.5);
         assert!(at(52) > 0.0);
+    }
+
+    #[test]
+    fn glow_tiles_are_reused_across_scrolling_and_zooming() {
+        let color = Color32::from_rgb(0xff, 0xf2, 0x00);
+        let blocks: Vec<_> = (0..30)
+            .map(|i| test_block(&format!("b{i}"), pos2(0.0, i as f32 * 48.0), color))
+            .collect();
+        let refs: Vec<&layout::PlacedBlock> = blocks.iter().collect();
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui
+                .painter()
+                .with_clip_rect(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let mut cache = None;
+            let base = View {
+                origin: pos2(0.0, 100.0),
+                zoom: 1.0,
+            };
+            let shape = StackGlow::shape(
+                &mut cache,
+                &painter,
+                base,
+                color,
+                StackFilter::Glow,
+                refs.iter().copied(),
+                &[],
+            )
+            .unwrap();
+            assert!(shape.visual_bounding_rect().is_positive());
+            let cached = cache.as_mut().unwrap();
+            let tiles_before = cached.tiles.len();
+            let rasters_before = crate::GLOW_RASTERS.with(|count| count.get());
+            assert!(tiles_before > 0 && rasters_before > 0);
+
+            // Small pans and zooming stay inside the prefetched tiles and the local texture
+            // grid, so they neither walk nor rasterize anything new.
+            for offset in [vec2(40.0, 30.0), vec2(-30.0, 60.0), vec2(10.0, -20.0)] {
+                StackGlow::shape(
+                    &mut cache,
+                    &painter,
+                    View {
+                        origin: base.origin + offset,
+                        ..base
+                    },
+                    color,
+                    StackFilter::Glow,
+                    refs.iter().copied(),
+                    &[],
+                )
+                .unwrap();
+            }
+            let zoomed = StackGlow::shape(
+                &mut cache,
+                &painter,
+                View { zoom: 2.0, ..base },
+                color,
+                StackFilter::Glow,
+                refs.iter().copied(),
+                &[],
+            )
+            .unwrap();
+            assert!(zoomed.visual_bounding_rect().is_positive());
+            let cached = cache.as_mut().unwrap();
+            assert_eq!(cached.tiles.len(), tiles_before);
+            assert_eq!(crate::GLOW_RASTERS.with(|count| count.get()), rasters_before);
+
+            // Panning far enough exposes a new tile row; only the newly exposed tiles are built.
+            let panned = View {
+                origin: pos2(0.0, -400.0),
+                ..base
+            };
+            StackGlow::shape(
+                &mut cache,
+                &painter,
+                panned,
+                color,
+                StackFilter::Glow,
+                refs.iter().copied(),
+                &[],
+            )
+            .unwrap();
+            let cached = cache.as_mut().unwrap();
+            let tiles_after_pan = cached.tiles.len();
+            let rasters_after_pan = crate::GLOW_RASTERS.with(|count| count.get());
+            assert!(tiles_after_pan > tiles_before);
+            assert!(rasters_after_pan > rasters_before);
+
+            // Returning to the first view reuses those tiles without rasterizing again.
+            StackGlow::shape(
+                &mut cache,
+                &painter,
+                base,
+                color,
+                StackFilter::Glow,
+                refs.iter().copied(),
+                &[],
+            )
+            .unwrap();
+            let cached = cache.as_mut().unwrap();
+            assert_eq!(cached.tiles.len(), tiles_after_pan);
+            assert_eq!(
+                crate::GLOW_RASTERS.with(|count| count.get()),
+                rasters_after_pan
+            );
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
