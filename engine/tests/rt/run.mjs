@@ -504,7 +504,7 @@ section('string compare, contains and letter edges', () => {
       check(gt === (oracleGt(a, b) ? 1 : 0), `${label} gt`, `${JSON.stringify(a)} / ${JSON.stringify(b)} got ${gt} want ${oracleGt(a, b)}`);
     }
   };
-  const fixedStrings = ['', '0', '\t', ' ', 'false', 'FALSE', 'abc', 'ABC', 'AbC', 'ä', 'Ä', 'é', 'É', 'Ω', 'ω', 'Σ', 'σ', 'ς', 'Я', 'я', 'Ａ', 'ａ', '中', '🙂', '\uD83D', '\uDE00', 'i', 'ß', 'SS', '12', ' 12 ', '1e3', '1000', '0x10', '16', 'NaN', 'nan', 'Infinity', 'infinity', '-0', '1', '01', '1.0', '1.', '.5', '+1', '-1', 'a'.repeat(19) + 'B', 'A'.repeat(19) + 'b'];
+  const fixedStrings = ['', '0', '\t', ' ', 'false', 'FALSE', 'abc', 'ABC', 'AbC', 'ä', 'Ä', 'é', 'É', 'Ω', 'ω', 'Σ', 'σ', 'ς', 'Я', 'я', 'Ａ', 'ａ', 'Ё', 'ё', 'Р', 'р', 'Ϋ', 'ϋ', 'Ｂ', 'ｂ', '中', '🙂', '\uD83D', '\uDE00', 'i', 'ß', 'SS', '12', ' 12 ', '1e3', '1000', '0x10', '16', 'NaN', 'nan', 'Infinity', 'infinity', '-0', '1', '01', '1.0', '1.', '.5', '+1', '-1', 'a'.repeat(19) + 'B', 'A'.repeat(19) + 'b'];
   for (const a of fixedStrings) for (const b of fixedStrings) compareOnce(a, b, 'string fixed');
   for (let i = 0; i < 3000; i++) compareOnce(randText(48, textChunks), randText(48, textChunks), 'string varied');
   console.log(`  ${fixedStrings.length * fixedStrings.length + 3000} string compare pairs`);
