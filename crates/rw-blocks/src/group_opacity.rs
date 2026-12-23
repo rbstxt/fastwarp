@@ -235,70 +235,99 @@ impl Scene {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         ));
         let mut opacity_bindings = FxHashMap::default();
-        for group in &self.groups {
-            if group.opacity <= 0.0 {
-                continue;
-            }
-            let isolated = group.opacity < 1.0;
+        let origin = viewport_min.to_vec2();
+        let clip_of = |group: &Group| {
             // Include the raster fringe beyond the world-space ink bounds.
             let clip = group.ink.expand(2.0 / uniform.ppp);
-            let origin = viewport_min.to_vec2();
-            let clip = egui::epaint::ViewportInPixels::from_points(
+            egui::epaint::ViewportInPixels::from_points(
                 &clip.translate(-origin),
                 uniform.ppp,
                 [extent.width, extent.height],
-            );
-            if clip.width_px == 0 || clip.height_px == 0 {
-                continue;
-            }
-            let (target, load) = if isolated {
-                (
-                    &output.scratch,
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                )
-            } else {
-                (&output.view, wgpu::LoadOp::Load)
-            };
-            {
-                let mut pass = render_pass(encoder, target, load);
-                decorations.draw(&mut pass, pipelines, view_binding, group.filters.clone());
-                if let Some(batch) = solid {
-                    pass.set_pipeline(&blocks.solid);
-                    pass.set_bind_group(0, view_binding, &[]);
-                    pass.set_vertex_buffer(0, batch.vertices.slice(..));
-                    pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for range in &group.ranges {
-                        pass.draw_indexed(range.clone(), 0, 0..1);
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Some((atlas, batch)) = text
-                    && let Some(range) = batch.script_index_ranges.get(group.script)
-                    && !range.is_empty()
-                {
-                    pass.set_pipeline(&blocks.text);
-                    pass.set_bind_group(0, view_binding, &[]);
-                    pass.set_bind_group(1, &atlas.bind_group, &[]);
-                    pass.set_vertex_buffer(0, batch.vertices.slice(..));
-                    pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+            )
+        };
+        let draw_group = |pass: &mut wgpu::RenderPass<'_>, group: &Group| {
+            decorations.draw(pass, pipelines, view_binding, group.filters.clone());
+            if let Some(batch) = solid {
+                pass.set_pipeline(&blocks.solid);
+                pass.set_bind_group(0, view_binding, &[]);
+                pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for range in &group.ranges {
                     pass.draw_indexed(range.clone(), 0, 0..1);
                 }
-                decorations.draw(&mut pass, pipelines, view_binding, group.decoration.clone());
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some((atlas, batch)) = text
+                && let Some(range) = batch.script_index_ranges.get(group.script)
+                && !range.is_empty()
+            {
+                pass.set_pipeline(&blocks.text);
+                pass.set_bind_group(0, view_binding, &[]);
+                pass.set_bind_group(1, &atlas.bind_group, &[]);
+                pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(range.clone(), 0, 0..1);
+            }
+            decorations.draw(pass, pipelines, view_binding, group.decoration.clone());
+        };
+        // Scripts with opacity 1 need no isolated scratch buffer, so consecutive ones share one
+        // render pass (and one bind/vertex buffer setup) instead of opening a pass per script.
+        let mut index = 0;
+        while index < self.groups.len() {
+            let group = &self.groups[index];
+            if group.opacity <= 0.0 {
+                index += 1;
+                continue;
+            }
+            let isolated = group.opacity < 1.0;
+            let clip = clip_of(group);
+            if clip.width_px == 0 || clip.height_px == 0 {
+                index += 1;
+                continue;
             }
             if isolated {
+                {
+                    let mut pass = render_pass(
+                        encoder,
+                        &output.scratch,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    );
+                    draw_group(&mut pass, group);
+                }
                 let binding = opacity_bindings
                     .entry(group.opacity.to_bits())
                     .or_insert_with(|| pipelines.bind(device, &output.scratch, group.opacity));
+                {
+                    let mut pass = render_pass(encoder, &output.view, wgpu::LoadOp::Load);
+                    pass.set_scissor_rect(
+                        clip.left_px as u32,
+                        clip.top_px as u32,
+                        clip.width_px as u32,
+                        clip.height_px as u32,
+                    );
+                    pass.set_pipeline(&pipelines.composite);
+                    pass.set_bind_group(0, &*binding, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                index += 1;
+            } else {
                 let mut pass = render_pass(encoder, &output.view, wgpu::LoadOp::Load);
-                pass.set_scissor_rect(
-                    clip.left_px as u32,
-                    clip.top_px as u32,
-                    clip.width_px as u32,
-                    clip.height_px as u32,
-                );
-                pass.set_pipeline(&pipelines.composite);
-                pass.set_bind_group(0, &*binding, &[]);
-                pass.draw(0..3, 0..1);
+                while let Some(group) = self.groups.get(index) {
+                    if group.opacity <= 0.0 {
+                        index += 1;
+                        continue;
+                    }
+                    if group.opacity < 1.0 {
+                        break;
+                    }
+                    let clip = clip_of(group);
+                    if clip.width_px == 0 || clip.height_px == 0 {
+                        index += 1;
+                        continue;
+                    }
+                    draw_group(&mut pass, group);
+                    index += 1;
+                }
             }
         }
         output

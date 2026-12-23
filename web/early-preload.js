@@ -6,12 +6,14 @@
 // 2. Starts fetching the project token & project.json / .sb3 right away
 // 3. Discovers and deduplicates MD5 asset filenames from project.json, prioritizing
 //    initial visible costumes first, then remaining costumes, then sounds last
-// 4. Fetches assets in parallel (concurrency pool = 12) backed by Cache Storage
+// 4. Fetches assets in parallel (concurrency pool = 32) backed by Cache Storage
 //    (`rustwarp-md5-assets-v1`) so repeat visits load with zero network roundtrips
 // 5. Exposes `window.__rustwarpPreload` for main.js / scratch-storage / scratch-audio
 
 import wasmUrl from './pkg/rw_app_bg.wasm';
 import {resolveRoute} from './routing.js';
+import {createPreloadHandoff} from './preload-handoff.js';
+import {parseProjectJsonBytes} from './sb3-json.js';
 
 (() => {
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
@@ -49,7 +51,10 @@ import {resolveRoute} from './routing.js';
     const PROJECT_HOST = 'https://projects.scratch.mit.edu';
     const ASSET_HOST = 'https://assets.scratch.mit.edu';
     const METADATA_HOSTS = ['trampoline.turbowarp.org', 'trampoline.turbowarp.xyz'];
-    const CONCURRENCY = 12;
+    // Scratch projects carry hundreds of small assets over one HTTP/2 origin; each fetch costs a
+    // round trip, so a small pool leaves the line idle between waves. 32 keeps the connection busy
+    // without flooding it (the engine's own asset loader allows 128).
+    const CONCURRENCY = 32;
     const MD5EXT_RE = /^[0-9a-f]{32}\.[a-z0-9]+$/i;
 
     const nativeFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
@@ -112,6 +117,10 @@ import {resolveRoute} from './routing.js';
         discoveredAssets: 0,
         projectBytes: 0,
     };
+    // `?perf=1` timeline marks (see web/perf-marks.js); silent otherwise.
+    const mark = name => {
+        if (perf) performance.mark(`rustwarp:${name}`);
+    };
 
     // Map<md5ext, Promise<Uint8Array | null>>
     const assetPromises = new Map();
@@ -152,21 +161,15 @@ import {resolveRoute} from './routing.js';
         }
     }
 
-    function enqueueAsset(md5ext) {
-        const key = normalizeMd5ext(md5ext);
-        if (!key) return null;
-        if (assetPromises.has(key)) return assetPromises.get(key);
-        const promise = fetchOrReadCachedAsset(key, true);
-        assetPromises.set(key, promise);
-        return promise;
-    }
-
     function getAsset(md5ext) {
         const key = normalizeMd5ext(md5ext);
         if (!key) return Promise.resolve(null);
+        // An asset from the project's list: wait for the pool, which registered the promise for
+        // every listed asset up front. Answering "not here yet" with a cache-only miss made the
+        // storage helper fetch the asset a second time while the pool fetched it too.
         const existing = assetPromises.get(key);
         if (existing) return existing;
-        // Not preloaded from project.json: still check Cache Storage (warm cross-project hits).
+        // Not in the project's asset list: still check Cache Storage (warm cross-project hits).
         return fetchOrReadCachedAsset(key, false);
     }
 
@@ -236,29 +239,43 @@ import {resolveRoute} from './routing.js';
 
     async function preloadAssetsWithPool(md5List) {
         stats.discoveredAssets = md5List.length;
-        if (md5List.length === 0) return;
-
-        let cursor = 0;
-        const workerCount = Math.min(CONCURRENCY, md5List.length);
-        const workers = [];
-        for (let i = 0; i < workerCount; i++) {
-            workers.push((async () => {
-                while (cursor < md5List.length) {
-                    const md5ext = md5List[cursor++];
-                    await enqueueAsset(md5ext);
-                }
-            })());
+        // Register every listed asset before the first fetch starts: `getAsset` (called by the VM
+        // while it deserializes) must wait for this pool's copy of the bytes instead of deciding
+        // the asset is absent and fetching it again.
+        const queue = [];
+        for (const md5ext of md5List) {
+            const key = normalizeMd5ext(md5ext);
+            if (!key || assetPromises.has(key)) continue;
+            let resolve;
+            const promise = new Promise(done => {
+                resolve = done;
+            });
+            assetPromises.set(key, promise);
+            queue.push({key, resolve});
         }
-        await Promise.all(workers);
+        if (queue.length > 0) {
+            let cursor = 0;
+            const workerCount = Math.min(CONCURRENCY, queue.length);
+            const workers = [];
+            for (let i = 0; i < workerCount; i++) {
+                workers.push((async () => {
+                    while (cursor < queue.length) {
+                        const {key, resolve} = queue[cursor++];
+                        resolve(await fetchOrReadCachedAsset(key, true));
+                    }
+                })());
+            }
+            await Promise.all(workers);
+        }
+        mark('preload-assets-end');
     }
 
     // State for one-shot initial fetch deduplication with web/projects.js.
     let metaPromise = null;
     let metaConsumed = false;
     let projectFetchPromise = null;
-    let projectConsumed = false;
-    let projectJsonValue = null;
-    let projectBufferValue = null;
+    // Hands the fetched bytes (and their parsed project.json) to the page's own loader.
+    const projectHandoff = createPreloadHandoff();
     let assetsReadyPromise = Promise.resolve();
 
     async function fetchMeta(id) {
@@ -302,8 +319,10 @@ import {resolveRoute} from './routing.js';
         } else if (route.projectId) {
             let token = route.token;
             if (!token) {
+                mark('preload-meta-start');
                 metaPromise = fetchMeta(route.projectId);
                 const meta = await metaPromise;
+                mark('preload-meta-end');
                 if (!meta || !meta.ok) return null;
                 token = meta.json?.project_token ?? null;
             }
@@ -314,36 +333,48 @@ import {resolveRoute} from './routing.js';
             return null;
         }
 
+        projectHandoff.begin(fetchUrl);
+        let handedOver = false;
         try {
+            mark('preload-project-start');
             const response = await nativeFetch(fetchUrl);
             if (!response.ok) return null;
             const contentType = response.headers.get('content-type') || 'application/octet-stream';
             const buffer = await response.arrayBuffer();
+            mark('preload-project-fetch-end');
             const bytes = new Uint8Array(buffer);
             stats.projectBytes = bytes.byteLength;
-            projectBufferValue = buffer;
+            let parsedJson = null;
 
             if (looksLikeJson(bytes)) {
                 try {
-                    const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-                    projectJsonValue = parsed;
-                    const md5s = collectPrioritizedMd5s(parsed);
+                    // Same text preparation as scratch-parser (web/sb3-json.js), so the installer can
+                    // reuse this object and skip its own decode and JSON.parse.
+                    parsedJson = parseProjectJsonBytes(bytes);
+                    mark('preload-project-parse-end');
+                    const md5s = collectPrioritizedMd5s(parsedJson);
                     assetsReadyPromise = preloadAssetsWithPool(md5s);
                 } catch {
                     // Invalid JSON or non-Scratch payload; let scratch-vm handle it.
+                    parsedJson = null;
                 }
             }
-            return {status: response.status, contentType, buffer};
+            projectHandoff.finish(fetchUrl, buffer, parsedJson);
+            handedOver = true;
+            return true;
         } catch {
             return null;
+        } finally {
+            if (!handedOver) projectHandoff.fail(fetchUrl);
         }
     }
 
     if (route.projectUrl || route.projectId) {
         projectFetchPromise = startInitialProjectPreload();
 
-        // Targeted one-shot fetch deduplication so web/projects.js consumes the exact
-        // already-in-flight trampoline metadata and project.json responses without re-fetching.
+        // One-shot metadata dedupe so web/projects.js consumes the already-in-flight trampoline
+        // metadata instead of requesting it again. The project bytes themselves are handed to
+        // web/projects.js by `takeProjectBuffer` (no Response round trip, so no extra copies).
         window.fetch = function rustwarpPreloadFetch(input, init) {
             try {
                 const method = (init?.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
@@ -363,22 +394,6 @@ import {resolveRoute} from './routing.js';
                                 return new Response(meta.text, {
                                     status: meta.status,
                                     headers: {'Content-Type': meta.contentType},
-                                });
-                            });
-                        }
-
-                        const matchesProjectId = route.projectId &&
-                            parsed.origin === PROJECT_HOST &&
-                            parsed.pathname === `/${route.projectId}`;
-                        const matchesProjectUrl = route.projectUrl && parsed.href === route.projectUrl;
-
-                        if (projectFetchPromise && !projectConsumed && (matchesProjectId || matchesProjectUrl)) {
-                            projectConsumed = true;
-                            return projectFetchPromise.then(result => {
-                                if (!result) return nativeFetch(input, init);
-                                return new Response(result.buffer.slice(0), {
-                                    status: result.status,
-                                    headers: {'Content-Type': result.contentType},
                                 });
                             });
                         }
@@ -408,13 +423,15 @@ import {resolveRoute} from './routing.js';
         promise: preloadedAssets,
         getAsset,
         putAsset,
+        takeProjectBuffer: url => projectHandoff.takeBuffer(url),
+        takeProjectJson: data => projectHandoff.takeJson(data),
         async getProjectJson() {
             if (projectFetchPromise) await projectFetchPromise;
-            return projectJsonValue;
+            return projectHandoff.peekJson();
         },
         async getProjectBuffer() {
             if (projectFetchPromise) await projectFetchPromise;
-            return projectBufferValue ? projectBufferValue.slice(0) : null;
+            return projectHandoff.peekBuffer();
         },
     };
 })();
