@@ -301,6 +301,8 @@ function installProbe() {
         spanCounts: {},
         invokes: [],
         pollCounts: {workspaceUpdate: 0, targetsUpdate: 0},
+        gpuSubmits: 0,
+        gpuQueueHooked: false,
     };
     window.__uiSpeed = S;
     window.__rustwarpScrollSeen = S.scrollSeen;
@@ -388,6 +390,18 @@ function installProbe() {
             };
         } catch {}
     }
+
+    try {
+        const proto = globalThis.GPUQueue?.prototype;
+        if (proto && typeof proto.submit === 'function') {
+            const originalSubmit = proto.submit;
+            proto.submit = function (...args) {
+                S.gpuSubmits += 1;
+                return originalSubmit.apply(this, args);
+            };
+            S.gpuQueueHooked = true;
+        }
+    } catch {}
 
     // `WebRuntime::connect()` caches host.poll when the wasm starts, before page scripts have
     // finished. Wrap the host as soon as it is assigned so poll counts see every event.
@@ -488,6 +502,7 @@ function installProbe() {
     } catch {}
 
     const originalRaf = window.requestAnimationFrame.bind(window);
+    let insideRaf = 0;
     const waiters = [];
     let flushTimer = 0;
     const flushWaiters = () => {
@@ -527,15 +542,21 @@ function installProbe() {
         if (typeof callback !== 'function') return originalRaf(callback);
         return originalRaf(timestamp => {
             const started = performance.now();
+            const uiBefore = S.spanCounts['app-ui'] || 0;
+            const submitsBefore = S.gpuSubmits;
             let failure = null;
+            insideRaf += 1;
             try {
                 callback(timestamp);
             } catch (error) {
                 failure = error;
+            } finally {
+                insideRaf -= 1;
             }
             const ended = performance.now();
             try {
-                S.frames.push({scene: S.scene, ts: timestamp, t0: started, dur: ended - started});
+                const painted = (S.spanCounts['app-ui'] || 0) > uiBefore || S.gpuSubmits > submitsBefore;
+                S.frames.push({scene: S.scene, ts: timestamp, t0: started, dur: ended - started, painted, source: 'raf'});
                 S.sampleMemory();
                 if (S.scene === 'startup' && S.readyAt === null) {
                     if (S.checkReady()) {
@@ -551,6 +572,38 @@ function installProbe() {
             if (failure) throw failure;
         });
     };
+    // eframe's very first egui pass runs synchronously from the ResizeObserver callback, outside
+    // rAF. Count that callback as a frame too so startup includes the first pass's UI work.
+    try {
+        if (typeof window.ResizeObserver === 'function') {
+            const OriginalResizeObserver = window.ResizeObserver;
+            window.ResizeObserver = class extends OriginalResizeObserver {
+                constructor(callback) {
+                    super((entries, observer) => {
+                        if (insideRaf > 0) return callback(entries, observer);
+                        const started = performance.now();
+                        const uiBefore = S.spanCounts['app-ui'] || 0;
+                        const submitsBefore = S.gpuSubmits;
+                        let failure = null;
+                        try {
+                            callback(entries, observer);
+                        } catch (error) {
+                            failure = error;
+                        }
+                        const ended = performance.now();
+                        try {
+                            const painted = (S.spanCounts['app-ui'] || 0) > uiBefore || S.gpuSubmits > submitsBefore;
+                            S.frames.push({scene: S.scene, ts: ended, t0: started, dur: ended - started, painted, source: 'resize'});
+                            S.sampleMemory();
+                        } finally {
+                            scheduleFlush();
+                        }
+                        if (failure) throw failure;
+                    });
+                }
+            };
+        }
+    } catch {}
     S.begin = name => {
         S.scene = name;
         S.sceneOpen = {
@@ -571,7 +624,13 @@ function installProbe() {
         if (open && open.scene === name) {
             for (let i = open.index; i < S.frames.length; i++) {
                 const frame = S.frames[i];
-                if (frame.scene === name) frames.push({ts: frame.ts, t0: frame.t0, dur: frame.dur});
+                if (frame.scene === name) frames.push({
+                    ts: frame.ts,
+                    t0: frame.t0,
+                    dur: frame.dur,
+                    painted: frame.painted !== false,
+                    source: frame.source,
+                });
             }
         }
         S.sampleMemory();
@@ -725,12 +784,14 @@ function frameStats(frames) {
     };
 }
 
-// Sum rAF callbacks that share one frame timestamp; an isolated eframe callback per frame stays
-// as it was, while two callbacks in one browser frame become one frame's UI time.
-function groupFrames(frames) {
+// Sum rAF/ResizeObserver callbacks that share one frame timestamp; an isolated eframe callback
+// per frame stays as it was, while two callbacks in one browser frame become one frame's UI
+// time. By default only frames that actually ran an app UI pass or submitted GPU work count.
+function groupFrames(frames, {paintedOnly = true} = {}) {
     const byTimestamp = new Map();
     for (const frame of frames) {
         if (!Number.isFinite(frame.dur)) continue;
+        if (paintedOnly && frame.painted === false) continue;
         byTimestamp.set(frame.ts, (byTimestamp.get(frame.ts) || 0) + frame.dur);
     }
     return [...byTimestamp.values()];
@@ -817,6 +878,26 @@ async function endScene(page, name) {
     return page.evaluate(scene => window.__uiSpeed.end(scene), name);
 }
 
+// Dispatches wheel events from inside the page at a steady cadence. Playwright's mouse.wheel costs
+// ~0.5 s per call on the software GPU runner, which leaves whole idle frames between events.
+async function wheelBurst(page, {x, y, count, deltaY, intervalMs = 32}) {
+    await page.evaluate(async ({x, y, count, deltaY, intervalMs}) => {
+        const canvas = document.getElementById('rustwarp-canvas');
+        for (let i = 0; i < count; i++) {
+            canvas.dispatchEvent(new WheelEvent('wheel', {
+                clientX: x,
+                clientY: y,
+                deltaX: 0,
+                deltaY,
+                deltaMode: 0,
+                bubbles: true,
+                cancelable: true,
+            }));
+            await new Promise(resolve => setTimeout(resolve, intervalMs));
+        }
+    }, {x, y, count, deltaY, intervalMs});
+}
+
 async function measureIdle(page) {
     await page.evaluate(installIdleDrawHooks);
     // Let thumbnails and in-flight animations settle; the window is only idle if no draw happens
@@ -845,7 +926,7 @@ async function measureIdle(page) {
     if (!(idle.elapsed >= IDLE_MS * 0.8)) {
         throw new Error(`idle window was too short: ${idle.elapsed.toFixed(0)} ms`);
     }
-    const frames = groupFrames(scene.frames);
+    const frames = groupFrames(scene.frames, {paintedOnly: false});
     if (frames.length < 10) {
         throw new Error(`idle window observed only ${frames.length} animation frames`);
     }
@@ -1126,10 +1207,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 2);
         const workspaceScrollBefore = await page.screenshot({clip: WORKSPACE_CLIP, timeout: TIMEOUT});
         await beginScene(page, 'workspaceScroll');
-        for (let i = 0; i < 12; i++) {
-            await page.mouse.wheel(0, 140);
-            await delay(32);
-        }
+        await wheelBurst(page, {x: 620, y: 400, count: 12, deltaY: 140});
         await delay(300);
         await waitFrames(page, 2);
         const workspaceScrollScene = await endScene(page, 'workspaceScroll');
@@ -1160,10 +1238,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 1);
         const offsetBefore = await page.evaluate(() => window.__uiSpeed.scrollOffsets.get('asset-list') ?? 0);
         await beginScene(page, 'costumeScroll');
-        for (let i = 0; i < 12; i++) {
-            await page.mouse.wheel(0, 120);
-            await delay(32);
-        }
+        await wheelBurst(page, {x: ASSET_SCROLL_POINT.x, y: ASSET_SCROLL_POINT.y, count: 12, deltaY: 120});
         await delay(250);
         await waitFrames(page, 2);
         const costumeScene = await endScene(page, 'costumeScroll');
@@ -1241,10 +1316,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 1);
         const spriteBefore = await page.screenshot({clip: SPRITE_LIST_CLIP, timeout: TIMEOUT});
         await beginScene(page, 'spriteScroll');
-        for (let i = 0; i < 12; i++) {
-            await page.mouse.wheel(0, 120);
-            await delay(32);
-        }
+        await wheelBurst(page, {x: 1000, y: 620, count: 12, deltaY: 120});
         await delay(300);
         await waitFrames(page, 2);
         const spriteScene = await endScene(page, 'spriteScroll');
@@ -1540,7 +1612,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         `- base: \`${baseSha}\`, head: \`${headSha}\``,
         `- ${platform}, Chromium ${browserVersion}, 1280×720 DPR 1, en-US, light, addons off (variable-manager on only for its scene)`,
         `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head samples), same runner, alternating order A B B A …; a fresh browser context per sample.`,
-        '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は各 rAF コールバック内の JS + wasm 実行時間(フレームごとに合算)です。',
+        '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は UI パス(egui の app-ui)または GPU 提出を行ったフレームの rAF / 初回 ResizeObserver コールバック内の JS + wasm 実行時間(フレームごとに合算)です。待機時の行だけ全 rAF ティックです。',
         '- 比 = base ÷ head(1 超で head が速い)。ばらつき = サンプルごとの p50 の最小–最大。',
         `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
         '',
@@ -1588,7 +1660,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `スプライト一覧: 変化 ${c.spriteScroll?.changedPixels} px, タイル再クリックで ${c.spriteScroll?.before}→${c.spriteScroll?.after}`,
                 `ベクター線: paths ${c.vectorLine?.pathsBefore}→${c.vectorLine?.pathsAfter}, len ${c.vectorLine?.lenBefore}→${c.vectorLine?.lenAfter}`,
                 `変数管理タブ: click ${JSON.stringify(c.variableManagerTab?.click)}, 変化 ${c.variableManagerTab?.changedPixels} px`,
-                `実行: Run Counter ${c.variableRun?.counterBefore}→${c.variableRun?.counterAfter}, threads ${c.variableRun?.threads}, getVariables ${c.variableRun?.getVariablesCalls} 回`,
+                `実行: Run Counter ${c.variableRun?.counterBefore}→${c.variableRun?.counterAfter}, BloodWarp 実行 ${c.variableRun?.bloodRunning}, getVariables ${c.variableRun?.getVariablesCalls} 回`,
                 `待機: 描画 ${c.idle?.drawsPerSec}/s, rAF ${c.idle?.rafPerSec}/s`,
             ].join(' / ');
         };
