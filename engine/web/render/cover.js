@@ -7,9 +7,6 @@ const MARGIN = 2; // pixels of that size: rounding and smoothing at the edges
 const MOST = 12; // rectangles per costume; past this the plain box is cheaper
 
 let canvas = null;
-// TEMP stats
-const cs = () => globalThis.__coverStat || (globalThis.__coverStat = {calls: 0, prove: 0, paint: 0, read: 0, scan: 0, color: 0, holes: 0, moveBox: 0, boxPath: 0, gridCover: 0, gridSolid: 0, eachPiece: 0, clearHoles: 0});
-const tt = () => performance.now();
 
 const NOTHING = [];
 // The outermost pixels of a drawing with a fractional size are half transparent.
@@ -47,7 +44,6 @@ const rangeMask = (lo, hi) => ((1 << (hi - lo + 1)) - 1) << lo;
 // one mask per row: the old loop wrote every cell around every pixel, which took most of the time
 // spent examining a costume.
 export const clearHoles = (opaque, data, w, h) => {
-    const st = cs(), tp = tt();
     const edge = MARGIN + 1;
     const columnMasks = new Uint16Array(w);
     for (let x = 0; x < w; x++) columnMasks[x] = rangeMask(cell(x - edge, w), cell(x + 1 + edge, w));
@@ -68,7 +64,6 @@ export const clearHoles = (opaque, data, w, h) => {
             if (opaque[at]) opaque[at] = (keep >> c) & 1;
         }
     }
-    st.clearHoles += tt() - tp;
 };
 
 // The color (0 to 1) of a costume that has just one, however transparent in places, or null.
@@ -95,7 +90,6 @@ const solidRects = opaque => (opaque.includes(1) ? mergeCells(opaque.slice(), CE
  * the color when there is only one, the filled cells and the cells that hide everything below them.
  */
 export const coverPixels = (data, w, h) => {
-    const st = cs(), tp = tt();
     const filled = new Uint8Array(CELLS * CELLS);
     const opaque = new Uint8Array(CELLS * CELLS);
     const filledRows = new Uint16Array(CELLS);
@@ -107,6 +101,9 @@ export const coverPixels = (data, w, h) => {
     const holes = w >= CELLS && h >= CELLS ? new Uint16Array(w) : null;
     const edge = MARGIN + 1;
     if (holes) for (let x = 0; x < w; x++) holes[x] = rangeMask(cell(x - edge, w), cell(x + 1 + edge, w));
+    // What onlyColor() finds, checked while scanning once the strongest pixel is known: a pixel with
+    // full alpha never gets replaced, so everything after it can be checked in the same pass.
+    let colorOk = true, checking = false, strongestAt = -1, cr = 0, cg = 0, cb = 0;
     // Per row, the mask of cells containing or next to an opaque pixel, then spread to the row's
     // margin above and below. One OR per pixel replaces writing every surrounding cell.
     for (let y = 0; y < h; y++) {
@@ -114,13 +111,38 @@ export const coverPixels = (data, w, h) => {
         const hy0 = holes ? cell(y - edge, h) : 0, hy1 = holes ? cell(y + 1 + edge, h) : 0;
         let mask = 0, holeMask = 0, rowLeft = w, rowRight = -1;
         for (let x = 0; x < w; x++) {
-            const pixel = data[row + x], alpha = pixel >>> 24;
-            if (alpha !== 255 && holes) holeMask |= holes[x];
-            if (alpha === 0) continue;
-            if (alpha > strongestAlpha) { strongestAlpha = alpha; strongest = pixel; }
-            if (x < rowLeft) rowLeft = x;
-            if (x > rowRight) rowRight = x;
-            mask |= columnMasks[x];
+            const i = row + x, pixel = data[i], alpha = pixel >>> 24;
+            if (alpha === 255) {
+                if (alpha > strongestAlpha) {
+                    strongestAlpha = alpha; strongest = pixel;
+                    if (!checking) { checking = true; strongestAt = i; cr = pixel & 255; cg = (pixel >>> 8) & 255; cb = (pixel >>> 16) & 255; }
+                } else if (checking && colorOk) {
+                    let dr = (pixel & 255) - cr; if (dr < 0) dr = -dr;
+                    let dg = ((pixel >>> 8) & 255) - cg; if (dg < 0) dg = -dg;
+                    let db = ((pixel >>> 16) & 255) - cb; if (db < 0) db = -db;
+                    if (dg > dr) dr = dg;
+                    if (db > dr) dr = db;
+                    if (dr * 255 > 510) colorOk = false;
+                }
+                if (rowRight < 0) rowLeft = x;
+                rowRight = x;
+                mask |= columnMasks[x];
+            } else {
+                if (holes) holeMask |= holes[x];
+                if (alpha === 0) continue;
+                if (alpha > strongestAlpha) { strongestAlpha = alpha; strongest = pixel; }
+                if (checking && colorOk && pixel !== strongest) {
+                    let dr = (pixel & 255) - cr; if (dr < 0) dr = -dr;
+                    let dg = ((pixel >>> 8) & 255) - cg; if (dg < 0) dg = -dg;
+                    let db = ((pixel >>> 16) & 255) - cb; if (db < 0) db = -db;
+                    if (dg > dr) dr = dg;
+                    if (db > dr) dr = db;
+                    if (dr * alpha > 510) colorOk = false;
+                }
+                if (rowRight < 0) rowLeft = x;
+                rowRight = x;
+                mask |= columnMasks[x];
+            }
         }
         if (holeMask) for (let r = hy0; r <= hy1; r++) holeRows[r] |= holeMask;
         if (rowRight < 0) continue;
@@ -129,6 +151,19 @@ export const coverPixels = (data, w, h) => {
         if (y < top) top = y;
         bottom = y;
         for (let r = y0; r <= y1; r++) filledRows[r] |= mask;
+    }
+    // Pixels before the first full-alpha pixel were scanned before the color to compare with was known.
+    if (strongestAlpha === 255 && colorOk && strongestAt > 0) {
+        for (let i = 0; i < strongestAt; i++) {
+            const pixel = data[i];
+            if (pixel === strongest || pixel >>> 24 === 0) continue;
+            let dr = (pixel & 255) - cr; if (dr < 0) dr = -dr;
+            let dg = ((pixel >>> 8) & 255) - cg; if (dg < 0) dg = -dg;
+            let db = ((pixel >>> 16) & 255) - cb; if (db < 0) db = -db;
+            if (dg > dr) dr = dg;
+            if (db > dr) dr = db;
+            if (dr * (pixel >>> 24) > 510) { colorOk = false; break; }
+        }
     }
     for (let r = 0; r < CELLS; r++) {
         const mask = filledRows[r];
@@ -139,9 +174,9 @@ export const coverPixels = (data, w, h) => {
             for (let c = 0, at = r * CELLS; c < CELLS; c++, at++) opaque[at] = (holeMask >> c) & 1 ? 0 : 1;
         }
     }
-    st.scan += tt() - tp; const tc = tt();
-    const color = onlyColor(data, strongest);
-    st.color += tt() - tc;
+    let color;
+    if (strongestAlpha === 255) color = colorOk ? [cr / 255, cg / 255, cb / 255] : null;
+    else color = onlyColor(data, strongest);
     return {left, right, top, bottom, filled, color, opaque};
 };
 
@@ -152,17 +187,13 @@ export const findCover = costume => {
     // Shrinking a bitmap could lose single dots, so bitmaps are read at full size.
     const w = Math.max(1, type === 'bitmap' ? costume.pixelWidth : Math.floor(width * scale));
     const h = Math.max(1, type === 'bitmap' ? costume.pixelHeight : Math.floor(height * scale));
-    const st = cs(); st.calls++;
     canvas ||= document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const context = canvas.getContext('2d', {willReadFrequently: true});
     if (type !== 'bitmap') context.setTransform(scale, 0, 0, scale, 0, 0);
-    let tp = tt();
     context.drawImage(source, 0, 0);
-    st.paint += tt() - tp; tp = tt();
     const data = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
-    st.read += tt() - tp;
 
     const {left, right, top, bottom, filled, color, opaque} = coverPixels(data, w, h);
     if (right < 0) return {box: [], cells: [], filled, color: null, opaque: null, solid: NOTHING};
@@ -190,15 +221,10 @@ export const proveSolid = costume => {
     const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
     canvas.width = w;
     canvas.height = h;
-    const st = cs(); st.prove++;
     const context = canvas.getContext('2d', {willReadFrequently: true});
-    let tp = tt();
     context.setTransform(scale, 0, 0, scale, 0.5, 0.5);
     context.drawImage(source, 0, 0);
-    st.paint += tt() - tp; tp = tt();
-    const px = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
-    st.read += tt() - tp;
-    clearHoles(cover.opaque, px, w, h);
+    clearHoles(cover.opaque, new Uint32Array(context.getImageData(0, 0, w, h).data.buffer), w, h);
     cover.solid = solidRects(cover.opaque);
     cover.unproven = false;
 };
@@ -210,7 +236,6 @@ export const proveSolid = costume => {
  */
 // The points moveBox walks along the edge of the box, from the middle with edges at 1.
 export const boxPath = box => {
-    const st = cs(), tp = tt();
     const [left, top, right, bottom] = box;
     const steps = 24, path = new Float64Array((steps * 4 + 1) * 2);
     for (let i = 0; i <= steps * 4; i++) {
@@ -220,12 +245,10 @@ export const boxPath = box => {
         path[i * 2] = (x * 2) - 1;
         path[i * 2 + 1] = (y * 2) - 1;
     }
-    st.boxPath += tt() - tp;
     return path;
 };
 
 export const moveBox = (box, fisheye, whirled, path = null) => {
-    const st = cs(), tp0 = tt();
     if (!box.length) return box;
     const steps = 24, points = path || boxPath(box), look = fisheye !== 1;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, farSq = 0, gapSq = 0, lastX = 0, lastY = 0;
@@ -259,32 +282,47 @@ export const moveBox = (box, fisheye, whirled, path = null) => {
     }
     const slack = 0.01 + (Math.sqrt(gapSq) / 2);
     const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
-    st.moveBox += tt() - tp0;
     return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
 };
 
 const GRID = 6;
 const SOLID_GRID = 14;
+// The 17 points walked around a piece of the grid, as side and position along it.
+const EDGE_SIDE = [], EDGE_T = [];
+for (let k = 0; k <= 16; k++) {
+    const side = Math.min(3, k >> 2);
+    EDGE_SIDE.push(side);
+    EDGE_T.push((k / 4) - side);
+}
 
 // Calls `see` with the cells of the costume that each piece of an n by n grid over `box` can show.
 const eachPiece = (box, n, fisheye, see) => {
-    const st = cs(), tp0 = tt();
     const lines = [0, 1].map(axis => Array.from({length: n + 1}, (_, i) => box[axis] + ((box[axis + 2] - box[axis]) * i / n)));
     const cell = v => Math.max(0, Math.min(CELLS - 1, Math.floor(v * CELLS)));
+    const curved = fisheye !== 1, power = fisheye - 1;
     for (let j = 0; j < n; j++) {
+        const top = lines[1][j], bottom = lines[1][j + 1];
         for (let i = 0; i < n; i++) {
-            const left = lines[0][i], right = lines[0][i + 1], top = lines[1][j], bottom = lines[1][j + 1];
+            const left = lines[0][i], right = lines[0][i + 1];
             let x0 = left, x1 = right, y0 = top, y1 = bottom;
-            if (fisheye !== 1) {
+            if (curved) {
+                const width = right - left, height = bottom - top;
                 x0 = y0 = Infinity; x1 = y1 = -Infinity;
                 let gapSq = 0, lastX = 0, lastY = 0;
                 for (let k = 0; k <= 16; k++) {
-                    const side = Math.min(3, k >> 2), t = (k / 4) - side;
-                    const x = ((side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left) * 2) - 1;
-                    const y = ((side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t)) * 2) - 1;
+                    const side = EDGE_SIDE[k], t = EDGE_T[k];
+                    const x = ((side === 0 ? left + (width * t) : side === 1 ? right : side === 2 ? right - (width * t) : left) * 2) - 1;
+                    const y = ((side === 0 ? top : side === 1 ? top + (height * t) : side === 2 ? bottom : bottom - (height * t)) * 2) - 1;
                     const lengthSq = (x * x) + (y * y);
-                    const scale = lengthSq > 0 && lengthSq < 1 ? Math.pow(Math.sqrt(lengthSq), fisheye - 1) : 1;
-                    const ax = ((x * scale) + 1) / 2, ay = ((y * scale) + 1) / 2;
+                    let ax, ay;
+                    if (lengthSq > 0 && lengthSq < 1) {
+                        const scale = Math.pow(Math.sqrt(lengthSq), power);
+                        ax = ((x * scale) + 1) / 2;
+                        ay = ((y * scale) + 1) / 2;
+                    } else {
+                        ax = ((x + 1) / 2);
+                        ay = ((y + 1) / 2);
+                    }
                     if (k) {
                         const dx = ax - lastX, dy = ay - lastY, stepSq = (dx * dx) + (dy * dy);
                         if (stepSq > gapSq) gapSq = stepSq;
@@ -301,7 +339,6 @@ const eachPiece = (box, n, fisheye, see) => {
             see(i, j, cell(x0), cell(y0), cell(x1), cell(y1), left, top, right, bottom);
         }
     }
-    st.eachPiece += tt() - tp0;
 };
 
 /**
@@ -309,27 +346,22 @@ const eachPiece = (box, n, fisheye, see) => {
  * see. Neighbours share their corners exactly, so rotated pieces leave no gaps between them.
  */
 export const gridCover = (cover, box, fisheye) => {
-    const st = cs(), tp0 = tt();
-    if (!box.length) { st.gridCover += tt() - tp0; return box; }
+    if (!box.length) return box;
     const {filled} = cover, parts = [];
     eachPiece(box, GRID, fisheye, (i, j, x0, y0, x1, y1, ...rect) => {
         for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (filled[(y * CELLS) + x]) { parts.push(...rect); return; }
     });
-    st.gridCover += tt() - tp0;
     return parts.length <= GRID * GRID * 4 * 0.7 ? parts : box;
 };
 
 /** The parts of a costume moved by the fisheye that hide everything below them. */
 export const gridSolid = (cover, box, fisheye) => {
-    const st = cs(), tp0 = tt();
-    if (!box.length || !cover.solid.length) { st.gridSolid += tt() - tp0; return NOTHING; }
+    if (!box.length || !cover.solid.length) return NOTHING;
     const {opaque} = cover, marked = new Uint8Array(SOLID_GRID * SOLID_GRID);
     eachPiece(box, SOLID_GRID, fisheye, (i, j, x0, y0, x1, y1) => {
         if (x0 === 0 || y0 === 0 || x1 === CELLS - 1 || y1 === CELLS - 1) return;
         for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (!opaque[(y * CELLS) + x]) return;
         marked[(j * SOLID_GRID) + i] = 1;
     });
-    const res = mergeCells(marked, SOLID_GRID, box, box).rects;
-    st.gridSolid += tt() - tp0;
-    return res;
+    return mergeCells(marked, SOLID_GRID, box, box).rects;
 };
