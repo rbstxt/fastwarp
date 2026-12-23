@@ -2368,6 +2368,7 @@ impl Vector {
                 false,
                 false,
                 None,
+                None,
                 used.as_ref(),
             ),
             (svg_scale * self.board.center() - origin).to_point(),
