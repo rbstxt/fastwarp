@@ -3017,7 +3017,7 @@ mod tests {
                     for block in chunk.blocks.clone() {
                         let id = script.blocks[block].id.clone();
                         if visible_ids.len() < 4 {
-                            visible_ids.push(id);
+                            visible_ids.push(id.clone());
                         }
                         running.insert(id);
                     }
