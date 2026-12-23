@@ -54,6 +54,8 @@ jobs:
         with: { name: wasm, path: engine/dist }
       - run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
         working-directory: engine/tools/ref
+      - run: sh tools/ref/setup.sh && node tools/ref/build.mjs
       - run: node tools/conform/micro.mjs --engine bw
+      - run: node tools/conform/fonts.mjs
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs

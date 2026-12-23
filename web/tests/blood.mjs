@@ -2,12 +2,19 @@
 // usage: node web/tests/blood.mjs   (RUSTWARP_URL: where web/dist is served)
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? '../../tools/pixeldiff/node_modules/playwright');
 const site = process.env.RUSTWARP_URL ?? 'http://127.0.0.1:5174/';
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#f00"/></svg>';
+const FONT_ID = '35f896164d1f0840b8409d4d92501cda';
+const WHITE_ID = '11111111111111111111111111111111';
+const TEXT_ID = '22222222222222222222222222222222';
+const whiteSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="white"/></svg>';
+const fontSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="96"><text transform="translate(5,4)" font-size="24" fill="#000" font-family="&quot;FontTest Pixel&quot;, serif">HAMBURG 123</text><text transform="translate(5,48)" font-size="24" font-weight="bold" fill="#000" font-family="&quot;FontTest Pixel&quot;, serif">HAMBURG 123</text></svg>';
+const fontBytes = readFileSync(new URL('../../engine/web/render/fonts/pixel.woff2', import.meta.url));
 const block = (opcode, more = {}) => ({opcode, next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false, ...more});
 const number = value => [1, [4, String(value)]];
 const text = value => [1, [10, String(value)]];
@@ -53,6 +60,21 @@ function project({unsupported = false} = {}) {
     };
 }
 
+function fontProject() {
+    const stageCostume = {name: 'white', bitmapResolution: 1, dataFormat: 'svg', assetId: WHITE_ID, md5ext: `${WHITE_ID}.svg`, rotationCenterX: 240, rotationCenterY: 180};
+    const textCostume = {name: 'text', bitmapResolution: 1, dataFormat: 'svg', assetId: TEXT_ID, md5ext: `${TEXT_ID}.svg`, rotationCenterX: 110, rotationCenterY: 48};
+    return {
+        targets: [
+            {isStage: true, name: 'Stage', variables: {count: ['count', 0], last: ['last', '']}, lists: {items: ['items', []]}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [stageCostume], sounds: [], volume: 100, layerOrder: 0, tempo: 60},
+            {isStage: false, name: 'Text', variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [textCostume], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
+        ],
+        monitors: [{id: 'count', mode: 'default', opcode: 'data_variable', params: {VARIABLE: 'count'}, spriteName: null, value: 0, width: 0, height: 0, x: 5, y: 5, visible: true, sliderMin: 0, sliderMax: 100, isDiscrete: true}],
+        extensions: [],
+        customFonts: [{system: false, family: 'FontTest Pixel', fallback: 'serif', md5ext: `${FONT_ID}.woff2`}],
+        meta: {semver: '3.0.0', vm: '0.2.0', agent: ''},
+    };
+}
+
 const browser = await chromium.launch({
     ...(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {channel: 'chromium'}),
     headless: true,
@@ -64,19 +86,25 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.stack ?? error.message));
     page.on('console', message => { if (/FastWarp/.test(message.text())) console.log(`[page] ${message.text()}`); });
-    await page.route('https://assets.scratch.mit.edu/**', route => route.fulfill({
-        contentType: 'image/svg+xml', body: svg, headers: {'access-control-allow-origin': '*'},
-    }));
+    await page.route('https://assets.scratch.mit.edu/**', route => {
+        const url = route.request.url();
+        const headers = {'access-control-allow-origin': '*'};
+        if (url.includes(`${FONT_ID}.woff2`)) return route.fulfill({contentType: 'font/woff2', body: fontBytes, headers});
+        if (url.includes(`${WHITE_ID}.svg`)) return route.fulfill({contentType: 'image/svg+xml', body: whiteSvg, headers});
+        if (url.includes(`${TEXT_ID}.svg`)) return route.fulfill({contentType: 'image/svg+xml', body: fontSvg, headers});
+        return route.fulfill({contentType: 'image/svg+xml', body: svg, headers});
+    });
     await page.goto(new URL('editor.html', site).href);
     await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 1 && window.rustwarpHost && !document.getElementById('stage').hidden);
 
-    const open = options => page.evaluate(async json => {
+    const openJson = json => page.evaluate(async json => {
         const {vm} = window;
         vm.quit();
         await vm.loadProject(JSON.stringify(json).replaceAll('ID', '0123456789abcdef0123456789abcdef'));
         vm.setEditingTarget(vm.runtime.targets[1].id);
         vm.start();
-    }, project(options));
+    }, json);
+    const open = options => openJson(project(options));
     const state = () => page.evaluate(() => {
         const {vm} = window, [stage, sprite] = vm.runtime.targets;
         vm.blood.pull(true);
@@ -99,7 +127,7 @@ try {
             if (held || performance.now() < end) requestAnimationFrame(next); else resolve();
         });
     }), ms);
-    const vm = action => page.evaluate(action);
+    const vm = (action, ...args) => page.evaluate(action, ...args);
     // The colour of the stage at a place in Scratch coordinates.
     const colour = (x, y) => page.evaluate(([left, top]) => {
         const {canvas} = window.vm.renderer;
@@ -107,6 +135,46 @@ try {
         return [r, g, b];
     }, [x, y]);
     const section = async (name, run) => { await run(); console.log(`ok - ${name}`); };
+    const picture = () => page.evaluate(async () => {
+        const url = await new Promise(resolve => window.vm.renderer.requestSnapshot(resolve));
+        const image = new Image();
+        await new Promise((resolve, reject) => {
+            image.onload = resolve;
+            image.onerror = () => reject(new Error('stage snapshot cannot be read'));
+            image.src = url;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+        const bits = [];
+        for (let gy = 0; gy < 180; gy++) {
+            const y = Math.floor((gy + 0.5) * canvas.height / 180);
+            for (let gx = 0; gx < 240; gx++) {
+                const x = Math.floor((gx + 0.5) * canvas.width / 240);
+                const at = (y * canvas.width + x) * 4;
+                bits.push(data[at + 3] > 128 && data[at] < 128 && data[at + 1] < 128 && data[at + 2] < 128 ? '1' : '0');
+            }
+        }
+        return bits.join('');
+    });
+    const inkCount = bits => (bits.match(/1/g) || []).length;
+    const bitDiff = (a, b) => {
+        let different = 0;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) different++;
+        return different;
+    };
+    const fontPicture = async () => {
+        let bits = '';
+        for (let tries = 0; tries < 15; tries++) {
+            bits = await picture();
+            if (inkCount(bits) > 100) return bits;
+            await wait(100);
+        }
+        throw new Error('the font test costume never appeared');
+    };
 
     await open();
     await section('the green flag starts BloodWarp', async () => {
@@ -253,6 +321,31 @@ try {
         assert.equal((await state()).status, 'bloodwarp');
         assert.ok(await vm(() => Boolean(window.vm.blood.session().interpolator)));
         await vm(() => window.vm.setInterpolation(false));
+    });
+    await section('custom fonts run in BloodWarp and font edits reach the next flag', async () => {
+        await openJson(fontProject());
+        await vm(() => window.vm.greenFlag());
+        await until('BloodWarp with a custom font', () => window.vm.blood.running);
+        assert.equal((await state()).status, 'bloodwarp');
+        const first = await fontPicture();
+
+        await vm(() => window.vm.runtime.fontManager.deleteFont(0));
+        await vm(() => window.vm.greenFlag());
+        await until('BloodWarp after the font is deleted', () => window.vm.blood.running);
+        const removed = await fontPicture();
+        assert.ok(bitDiff(first, removed) > 100, `deleting the font changed only ${bitDiff(first, removed)} samples`);
+
+        await vm(async data => {
+            const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+            const storage = window.vm.runtime.storage;
+            const asset = storage.createAsset(storage.AssetType.Font, 'woff2', bytes, null, true);
+            await window.vm.runtime.fontManager.addCustomFont('FontTest Pixel', 'serif', asset);
+        }, fontBytes.toString('base64'));
+        await vm(() => window.vm.greenFlag());
+        await until('BloodWarp after the font is added again', () => window.vm.blood.running);
+        const restored = await fontPicture();
+        assert.ok(bitDiff(first, restored) < 20, `the same font came back with ${bitDiff(first, restored)} changed samples`);
+        assert.ok(bitDiff(restored, removed) > 100, `adding the font changed only ${bitDiff(restored, removed)} samples`);
     });
     await section('scratch-vm runs what BloodWarp cannot', async () => {
         await open({unsupported: true});
