@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 
 use egui::{Pos2, Rect, Vec2, pos2};
 use rw_bridge::Runtime;
+use rw_core::AppState;
 use serde_json::json;
 
 use crate::geometry::{FIELD_TEXT_FONT_SIZE, FIELD_TOP_PADDING, MOUTH_HEIGHT};
@@ -354,7 +355,7 @@ fn gather_reading(
             if !is_inline_child(block, child) {
                 continue;
             }
-            stack.push((child.clone(), offset + child_offset.to_vec2()));
+            stack.push((child.clone(), offset + *child_offset));
         }
     }
 }
