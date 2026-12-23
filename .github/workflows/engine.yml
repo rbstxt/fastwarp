@@ -1,0 +1,56 @@
+# BloodWarp (engine/): build it and check it against TurboWarp.
+name: Engine
+on:
+  push: { branches: [main], paths: ["engine/**", .github/workflows/engine.yml] }
+  pull_request: { paths: ["engine/**", .github/workflows/engine.yml] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: true }
+defaults: { run: { working-directory: engine } }
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - run: node tests/rt/run.mjs
+      - run: sh tools/ref/setup.sh && node tests/host/run.mjs
+      - uses: actions/upload-artifact@v4
+        with: { name: wasm, path: engine/dist, if-no-files-found: error }
+
+  # Random projects, run by TurboWarp and by the compiler.
+  fuzz:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { args: ["2024 300 30", "31 120 60", "5 400 40 num", "777 400 40 num"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: wasm, path: engine/dist }
+      - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
+      - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
+
+  # Small projects in a browser, against results saved from TurboWarp.
+  browser:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: wasm, path: engine/dist }
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+        working-directory: engine/tools/ref
+      - run: node tools/conform/micro.mjs --engine bw
+      - run: node tools/conform/player.mjs
