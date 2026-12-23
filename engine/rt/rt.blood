@@ -28,6 +28,7 @@ pub const STR_CMP: u32 = 0x200
 pub const STR_CMP_NAN: u32 = 0x400
 // Lower-case classification cache: STR_LOWER known; STR_ASCII all units < 128;
 // STR_LOWER_FULL needs JS lower-casing (İ, final sigma, or surrogate pairs).
+// 0x4000 is reserved for fix/parity-gaps' undefined string marker; STR_KEEP keeps it.
 pub const STR_LOWER: u32 = 0x800
 pub const STR_LOWER_FULL: u32 = 0x1000
 pub const STR_ASCII: u32 = 0x2000
@@ -1791,11 +1792,28 @@ pub fn rt_join(a: u64, b: u64) -> u64 {
     provide { std.Unsafe, Heap } { join_inner(a, b) }
 }
 
-/// join(a, join(b, join(c, join(d, e)))) in one allocation and copy.
+// A text that can be grown in place, or is long enough to start a growing buffer.
+@overflow(wrap)
+@inline(always)
+priv fn long_or_ext(v: u64) -> bool needs { std.Unsafe, Heap } {
+    if !is_str(v) { return false }
+    let p: u64 = str_ptr(v)
+    (rd32(p + 4u64) & STR_EXT) != 0u32 || rd32(p) >= 48u32
+}
+
+/// join(a, join(b, join(c, join(d, e)))) in one allocation and copy, unless a
+/// leaf is a long/growing text: then keep the nested join order so appends to a
+/// shared buffer stay amortized O(1).
 @overflow(wrap)
 @export("rt_join5")
 pub fn rt_join5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
     provide { std.Unsafe, Heap } {
+        if long_or_ext(a) || long_or_ext(b) || long_or_ext(c) || long_or_ext(d) || long_or_ext(e) {
+            let r: u64 = join_inner(d, e)
+            r = join_inner(c, r)
+            r = join_inner(b, r)
+            return join_inner(a, r)
+        }
         let av: u64 = if is_str(a) { a } else { string_value_inner(a) }
         let bv: u64 = if is_str(b) { b } else { string_value_inner(b) }
         let cv: u64 = if is_str(c) { c } else { string_value_inner(c) }
@@ -3748,7 +3766,9 @@ priv fn gc_word(addr: u64, pages: u64, from: u8) needs { std.Unsafe, Heap } {
     let dst: u32 = alloc_string(len)
     let d: u64 = dst.to_u64()
     copy_units(d + 16u64, str_data(p), len.to_u64())
-    wr32(d + 4u64, rd32(p + 4u64) & 255u32)
+    // Keep the number state and all header flags except the shared-buffer mark
+    // (the copy is inline), including the undefined marker at 0x4000.
+    wr32(d + 4u64, rd32(p + 4u64) & (STR_KEEP ^ STR_EXT))
     wrf64(d + 8u64, rdf64(p + 8u64))
     wr32(p, dst)
     wr32(p + 4u64, STR_FORWARD)

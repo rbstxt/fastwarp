@@ -576,6 +576,27 @@ section('string compare, contains and letter edges', () => {
   check(rt.e.rt_contains(enc('😀x'), enc('😀')) === 1, 'contains surrogate pair', '');
   check(rt.e.rt_contains(enc('😀x'), enc('\uD83D')) === 1, 'contains high surrogate unit', '');
   check(rt.e.rt_contains(enc('😀x'), enc('\uDE00')) === 1, 'contains low surrogate unit', '');
+  // High header flags (including the 0x4000 undefined marker used by parity fixes)
+  // stay set through numeric parsing, comparisons, contains and canonicalization.
+  const marked = enc(' 5 ');
+  let mp = rt.ptr(marked);
+  rt.u32[(mp + 4) / 4] = (rt.u32[(mp + 4) / 4] | 0x4000) >>> 0;
+  rt.e.rt_num(marked); rt.e.rt_eq(marked, f64bits(5)); rt.e.rt_contains(marked, enc('5')); rt.e.rt_canon(marked);
+  check((rt.u32[(rt.ptr(marked) + 4) / 4] & 0x4000) !== 0, 'header high flag kept', '');
+  // join5 keeps nested join append behaviour when a leaf is long or a shared buffer.
+  const longLeaf = rt.enc('L'.repeat(100));
+  for (const args of [
+    [longLeaf, 'a', ' ', '', ''],
+    ['a', ' ', longLeaf, '', ''],
+    ['a', '', '', longLeaf, 'b'],
+    ['', '', '', '', longLeaf],
+    ['', longLeaf, '', '', '']
+  ]) {
+    const vals = args.map(x => x === longLeaf ? x : enc(x));
+    const got = rt.readstr(rt.e.rt_join5(...vals));
+    const want = args.map(x => x === longLeaf ? 'L'.repeat(100) : x).join('');
+    check(got === want, 'join5 long leaf order', `${args.map(x => x === longLeaf ? 'LONG' : x).join('|')}`);
+  }
   // JS trim whitespace around numbers in every comparison direction.
   for (const s of ['\u00a05', '\u30005', '\ufeff5', '\u3000 5 \u00a0', '\u00a0+5', '\u16805', '\u20005', '\u200a5', '\u20285', '\u20295', '\u202f5', '\u205f5']) {
     check(rt.e.rt_eq(enc(s), f64bits(5)) === 1 && rt.e.rt_gt(enc(s), f64bits(4)) === 1 && rt.e.rt_lt(enc(s), f64bits(6)) === 1, 'trim space compare', JSON.stringify(s));
@@ -970,6 +991,8 @@ section('allocator and GC', () => {
   // Collections with real pressure, several times, including a string larger than a chunk.
   const big = 'y'.repeat(3000000);
   rt.e.rt_list_push(lr, rt.enc(big));
+  const markedKeep = rt.ptr(rt.u64[root / 8]);
+  rt.u32[(markedKeep + 4) / 4] = (rt.u32[(markedKeep + 4) / 4] | 0x4000) >>> 0;
   let flips = 0, space = rt.u32[(CTRL + C_STR_SPACE) / 4], peak = 0;
   for (let round = 0; round < 24; round++) {
     for (let i = 0; i < 60000; i++) rt.e.rt_str(80);
@@ -981,6 +1004,8 @@ section('allocator and GC', () => {
     const items = [1, 2, 3, 4].map(i => rt.readstr(rt.e.rt_list_get(lr, f64bits(i))));
     check(items[0] === 'list-survivor' && items[1] === want && items[2] === midText && items[3] === big, 'GC list content survives', `round ${round}`);
     check(rt.readstr(rt.u64[root / 8]) === 'survivor-Ā🙂-0123456789', 'GC root content survives', `round ${round}`);
+    const movedKeep = rt.ptr(rt.u64[root / 8]);
+    check((rt.u32[(movedKeep + 4) / 4] & 0x4000) !== 0, 'GC keeps high header flag', `round ${round}`);
   }
   check(flips >= 4, 'GC ran', String(flips));
   check(rt.mem.byteLength === peak, 'GC reuses memory', `${peak}/${rt.mem.byteLength}`);
@@ -1076,6 +1101,26 @@ section('hot-path timings', () => {
   bench('rt_letter_is nonASCII hit', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_is(1, eqU1, 228); return x; });
   bench('rt_letter_cmp ascii order', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_cmp(2, eLetterText, 97, 1); return x; });
   bench('rt_letter_cmp absent', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_cmp(99, eLetterText, 97, 0); return x; });
+
+  // Building text one character and a space at a time through the flattened
+  // join5 path, compared with the nested rt_join form the old compiler emitted.
+  const chA = rt.enc('a'), sp = rt.enc(' '), emp = rt.enc('');
+  function appendRun(count, nested) {
+    let acc = rt.enc('');
+    const start = performance.now();
+    for (let i = 0; i < count; i++) {
+      acc = nested ? rt.e.rt_join(acc, rt.e.rt_join(chA, sp)) : rt.e.rt_join5(acc, chA, sp, emp, emp);
+    }
+    const ms = performance.now() - start;
+    const len = rt.e.rt_length(acc);
+    check(len === count * 2 && rt.readstr(rt.e.rt_letter(1, acc)) === 'a' && rt.readstr(rt.e.rt_letter(len, acc)) === ' ', 'join5 append result', `${count} len ${len}`);
+    return ms;
+  }
+  appendRun(1000, false); appendRun(1000, true);
+  const a100 = appendRun(100000, false), a200 = appendRun(200000, false), legacy100 = appendRun(100000, true);
+  console.log(`  join5 append 100k chars+spaces: ${a100.toFixed(2)} ms (nested rt_join ${legacy100.toFixed(2)} ms)`);
+  console.log(`  join5 append 200k chars+spaces: ${a200.toFixed(2)} ms (ratio ${(a200 / Math.max(a100, 0.01)).toFixed(2)})`);
+  check(a200 <= a100 * 3.5 + 10, 'join5 append scales roughly linearly', `100k ${a100.toFixed(2)} ms, 200k ${a200.toFixed(2)} ms`);
 });
 
 console.log(`\n${checks} checks`);
