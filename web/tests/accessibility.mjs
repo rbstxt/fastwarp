@@ -435,8 +435,11 @@ try {
 
     await section('clipboard and history shortcuts work from a focused block and return focus to the tree', async () => {
         await open();
-        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="script.flag"]'));
+        await page.waitForFunction(() =>
+            document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length === 4 &&
+            document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.move"]'));
         assert.ok(await enterTreeFromKeyboard(), 'Tab enters the block tree');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'script.flag');
         await page.keyboard.press('End');
         await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.move');
         const treeCount = () => page.evaluate(() => document.querySelectorAll('#rustwarp-a11y-mirror [data-a11y-role="treeitem"]').length);
