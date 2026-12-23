@@ -366,7 +366,9 @@ pub(crate) struct DragScene {
 pub(crate) struct Gesture {
     pub start: Point,
     pub kind: GestureKind,
-    original: Document,
+    /// Snapshot of the document before this gesture changed it. Captured lazily on the first
+    /// mutation so panning, marquee selection and plain clicks never clone a large document.
+    original: Option<Document>,
     floating: Option<FloatingBitmap>,
     selection: Selection,
     restore_selection: Option<Selection>,
@@ -376,6 +378,9 @@ pub(crate) struct Gesture {
     bitmap_preview_bounds: Option<Rect>,
     bitmap_transform_origin: Option<Affine>,
     cached_siblings: Option<Vec<[f64; 4]>>,
+    /// `Some` when the gesture tracks whether it actually changed the document, `None` when
+    /// commit compares the snapshot with the current document instead.
+    changed: Option<bool>,
 }
 
 pub(crate) struct TextEntry {
@@ -444,6 +449,11 @@ pub(crate) struct ArtworkDamage {
     pub bounds: Rect,
 }
 
+pub(crate) struct ColorPreview {
+    before: Option<Document>,
+    changed: bool,
+}
+
 pub struct Editor {
     pub(crate) addon_settings: Option<std::sync::Arc<rw_addons::SettingsStore>>,
     pub(crate) onions: crate::onion::OnionSkins,
@@ -453,6 +463,10 @@ pub struct Editor {
     pub(crate) board: Rect,
     pub(crate) scene: Option<Scene>,
     pub(crate) scene_bounds: vector::SceneBounds,
+    /// Whether the document has text, as of the last scene. Asked of the document, because the
+    /// scene holds a picture in place of text the browser draws (Japanese, bold, system fonts).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) scene_has_text: bool,
     pub(crate) drag_scene: Option<DragScene>,
     pub(crate) shape_preview: Option<Scene>,
     pub(crate) line_preview_endpoints: Option<[Point; 2]>,
@@ -507,14 +521,15 @@ pub struct Editor {
     capture_state: Option<(bool, Mode)>,
     pub(crate) capture_picker: Option<ColorField>,
     pub(crate) font_preview: Option<FontPreview>,
-    pub(crate) color_preview: Option<Document>,
-    /// Vector Fill tool hover preview: the untouched document echoed by the preview.
+    pub(crate) color_preview: Option<ColorPreview>,
+    /// Vector Fill tool hover preview: the single hovered item's pre-preview state.
     ///
     /// scratch-paint helper/tools/fill-tool.js:95-155 (`updateFillPreview`) recolours the hovered
     /// item live and restores `fillItemOrigColor` when the pointer leaves it; the hover pass runs on
     /// every mouse move without pushing an undo snapshot (only `onUpdateImage` on mouse up, :199).
-    /// We mirror that by swapping in a preview document and never calling `record`.
-    pub(crate) fill_preview: Option<Document>,
+    /// We mirror that by mutating only the hovered item and restoring it from this snapshot, never
+    /// cloning the whole document or calling `record`.
+    pub(crate) fill_preview: Option<vector::FillPreview>,
     /// Hovered item, pointer position and paint colour currently being previewed.
     pub(crate) fill_hover: Option<(usize, Point, Paint)>,
     pub(crate) popover_open: bool,
@@ -537,6 +552,7 @@ impl Default for Editor {
             board: ARTBOARD,
             scene: None,
             scene_bounds: vector::SceneBounds::default(),
+            scene_has_text: false,
             drag_scene: None,
             shape_preview: None,
             line_preview_endpoints: None,
@@ -622,8 +638,10 @@ impl Editor {
         self.commit_floating();
         self.clear_fill_preview();
         if let Some(gesture) = self.gesture.take() {
-            self.document = gesture.original;
-            self.invalidate();
+            if let Some(original) = gesture.original {
+                self.document = original;
+                self.invalidate();
+            }
         }
         self.eyedropper = None;
         self.stage_loupe = None;
@@ -975,7 +993,9 @@ impl Editor {
         self.commit_text();
         self.commit_floating();
         if let Some(gesture) = self.gesture.take() {
-            self.document = gesture.original;
+            if let Some(original) = gesture.original {
+                self.document = original;
+            }
         }
         self.clear_selection();
         self.anchors.clear();
@@ -1290,6 +1310,8 @@ impl Editor {
 
     fn install_scene(&mut self, scene: Option<Scene>) {
         self.scene = scene;
+        self.scene_has_text =
+            matches!(&self.document, Document::Vector(vector) if vector.contains_text());
         match (&self.document, self.scene.as_deref()) {
             (Document::Vector(vector), Some(tree)) => {
                 self.scene_bounds = vector::compute_scene_bounds(tree, vector.items.len());
@@ -1399,8 +1421,11 @@ impl Editor {
         let outline = geometry::brush(points, self.vector_eraser);
         let eraser_bounds = outline.bounding_box();
         let affected = self.vector_bounds_intersecting(eraser_bounds);
+        let bounds = &self.scene_bounds.visual;
         let erased = match &mut self.document {
-            Document::Vector(vector) => vector.erase(&outline, self.selection.items()),
+            Document::Vector(vector) => {
+                vector.erase_with_bounds(&outline, self.selection.items(), Some(bounds))
+            }
             _ => None,
         };
         let Some(next_sel) = erased else {
@@ -1561,16 +1586,16 @@ impl Editor {
                 self.drag_scene = None;
                 return false;
             };
-            let partial = vector::compute_scene_bounds(&tree, vector.items.len());
-            for &idx in group {
+            let partial = vector::compute_bounds_for_indices(&tree, group);
+            for (&idx, (visual, geometry)) in group.iter().zip(partial) {
                 if let Some(slot) = self.scene_bounds.visual.get_mut(idx) {
-                    *slot = partial.visual.get(idx).copied().flatten();
+                    *slot = visual;
                     if let Some(r) = *slot {
                         next_active.push(r);
                     }
                 }
                 if let Some(slot) = self.scene_bounds.geometry.get_mut(idx) {
-                    *slot = partial.geometry.get(idx).copied().flatten();
+                    *slot = geometry;
                 }
             }
             drag.layers[layer_idx] = DragLayer::Active {
@@ -1618,9 +1643,9 @@ impl Editor {
         self.dirty = true;
     }
 
-    fn sync_floating_style(&mut self) {
+    fn sync_floating_style(&mut self) -> bool {
         let Some(floating) = &mut self.floating else {
-            return;
+            return false;
         };
         let changed = match &mut floating.kind {
             FloatingKind::Shape {
@@ -1670,7 +1695,9 @@ impl Editor {
             self.selection = Selection::Bitmap(rect);
             let dirty = previous.map_or(rect, |old| old.union(rect));
             self.invalidate_bitmap_rect(dirty);
+            return true;
         }
+        false
     }
 
     /// Live-update color/gradient without pushing undo or exporting SVG (used while dragging HSB sliders).
@@ -1688,7 +1715,26 @@ impl Editor {
             return;
         }
         if self.color_preview.is_none() {
-            self.color_preview = Some(self.document.clone());
+            self.color_preview = Some(ColorPreview {
+                before: None,
+                changed: false,
+            });
+        }
+        let vector_change =
+            matches!(self.document, Document::Vector(_)) && !self.selection.is_empty();
+        let bitmap_change = self.document.is_bitmap()
+            && field == ColorField::Fill
+            && self.floating.is_some();
+        if (vector_change || bitmap_change)
+            && self
+                .color_preview
+                .as_ref()
+                .is_some_and(|preview| preview.before.is_none())
+        {
+            let before = self.document.clone();
+            if let Some(preview) = &mut self.color_preview {
+                preview.before = Some(before);
+            }
         }
         match field {
             ColorField::Fill => self.fill = paint,
@@ -1710,6 +1756,7 @@ impl Editor {
             }
         }
 
+        let mut document_changed = false;
         if let Document::Vector(vector) = &mut self.document
             && !self.selection.is_empty()
         {
@@ -1724,14 +1771,20 @@ impl Editor {
             }
             let selected = self.selection.items().to_vec();
             self.invalidate_vector_items(&selected);
+            document_changed = true;
         } else if self.document.is_bitmap() && field == ColorField::Fill {
-            self.sync_floating_style();
+            document_changed = self.sync_floating_style();
+        }
+        if document_changed
+            && let Some(preview) = &mut self.color_preview
+        {
+            preview.changed = true;
         }
     }
 
     /// Commit any pending live color/gradient slider drag into 1 undo step and 1 export.
     pub(crate) fn commit_style(&mut self) {
-        let Some(before) = self.color_preview.take() else {
+        let Some(preview) = self.color_preview.take() else {
             return;
         };
         if let Document::Vector(vector) = &mut self.document {
@@ -1758,8 +1811,9 @@ impl Editor {
                 defaults.stroke_width = self.stroke_width.clamp(0.0, 100.0) as f32;
             }
         }
-        if before != self.document {
-            self.invalidate();
+        if preview.changed
+            && let Some(before) = preview.before
+        {
             self.record_changed(before);
         }
     }
@@ -1776,18 +1830,23 @@ impl Editor {
         }
         // scratch-paint reducers/stroke-width.js (CHANGE_STROKE_WIDTH).
         let width = width.clamp(0.0, MAX_STROKE_WIDTH);
-        let before = self.document.clone();
+        let selected = self.selection.items().to_vec();
+        let promote_stroke = width > 0.0 && self.stroke.is_transparent() && !self.stroke_mixed;
         self.stroke_width = width;
+        if !matches!(self.document, Document::Vector(_)) || (selected.is_empty() && !promote_stroke) {
+            return;
+        }
+        let before = self.document.clone();
         if let Document::Vector(vector) = &mut self.document {
-            vector.set_outline_width(self.selection.items(), width);
-            if width > 0.0 && self.stroke.is_transparent() && !self.stroke_mixed {
+            vector.set_outline_width(&selected, width);
+            if promote_stroke {
                 self.stroke = Paint::solid(Some(Color32::BLACK));
-                vector.apply_paint(self.selection.items(), "stroke", self.stroke);
+                vector.apply_paint(&selected, "stroke", self.stroke);
             }
-            if self.document != before {
-                self.invalidate();
-                self.record_changed(before);
-            }
+        }
+        if before != self.document {
+            self.invalidate_vector_items(&selected);
+            self.record_changed(before);
         }
     }
 
@@ -1797,8 +1856,7 @@ impl Editor {
         }
         let before = self.document.clone();
         self.filled = filled;
-        self.sync_floating_style();
-        if before != self.document {
+        if self.sync_floating_style() {
             self.record_changed(before);
         }
     }
@@ -1809,8 +1867,7 @@ impl Editor {
         }
         let before = self.document.clone();
         self.bitmap_brush = width;
-        self.sync_floating_style();
-        if before != self.document {
+        if self.sync_floating_style() {
             self.record_changed(before);
         }
     }
@@ -2088,7 +2145,7 @@ impl Editor {
             self.font_preview = Some(FontPreview {
                 font: self.font.clone(),
                 saved_fonts: Vec::new(),
-                before_doc: Some(self.document.clone()),
+                before_doc: None,
             });
             return;
         }
@@ -2104,7 +2161,7 @@ impl Editor {
         self.font_preview = Some(FontPreview {
             font: self.font.clone(),
             saved_fonts,
-            before_doc: Some(self.document.clone()),
+            before_doc: None,
         });
     }
 
@@ -2115,8 +2172,32 @@ impl Editor {
         }
         self.font = font.to_owned();
         if self.text.is_some() {
+            if self
+                .font_preview
+                .as_ref()
+                .is_some_and(|preview| preview.before_doc.is_none())
+            {
+                let before = self.document.clone();
+                if let Some(preview) = &mut self.font_preview {
+                    preview.before_doc = Some(before);
+                }
+            }
             self.preview_text();
             return;
+        }
+        let vector_change =
+            matches!(self.document, Document::Vector(_)) && !self.selection.is_empty();
+        let bitmap_change = self.document.is_bitmap() && self.floating.is_some();
+        if (vector_change || bitmap_change)
+            && self
+                .font_preview
+                .as_ref()
+                .is_some_and(|preview| preview.before_doc.is_none())
+        {
+            let before = self.document.clone();
+            if let Some(preview) = &mut self.font_preview {
+                preview.before_doc = Some(before);
+            }
         }
         if let Document::Vector(vector) = &mut self.document
             && !self.selection.items().is_empty()
@@ -2171,17 +2252,17 @@ impl Editor {
             return;
         }
         if let Document::Vector(vector) = &mut self.document {
-            let mut changed = false;
+            let mut changed = Vec::new();
             for (idx, orig_font) in preview.saved_fonts {
                 if let Some(orig) = orig_font
                     && idx < vector.items.len()
                 {
                     vector.apply_property(&[idx], "font-family", &orig);
-                    changed = true;
+                    changed.push(idx);
                 }
             }
-            if changed {
-                self.invalidate();
+            if !changed.is_empty() {
+                self.invalidate_vector_items(&changed);
             }
         } else if self.document.is_bitmap() {
             self.sync_floating_style();
@@ -2841,7 +2922,7 @@ impl Editor {
         self.clear_fill_preview();
         self.gesture = Some(Gesture {
             start: point,
-            original: self.document.clone(),
+            original: None,
             floating: self.floating.clone(),
             selection: self.selection.clone(),
             restore_selection: None,
@@ -2851,6 +2932,7 @@ impl Editor {
             bitmap_preview_bounds: None,
             bitmap_transform_origin: None,
             cached_siblings: None,
+            changed: None,
             kind,
         });
     }
@@ -2865,7 +2947,7 @@ impl Editor {
         }
         self.gesture = Some(Gesture {
             start: point,
-            original: before,
+            original: Some(before),
             floating: self.floating.clone(),
             selection: self.selection.clone(),
             restore_selection: None,
@@ -2875,6 +2957,7 @@ impl Editor {
             bitmap_preview_bounds: None,
             bitmap_transform_origin: None,
             cached_siblings: None,
+            changed: None,
             kind: GestureKind::BitFill { last_pixel: px },
         });
     }
@@ -2979,8 +3062,11 @@ impl Editor {
                 last,
             } => {
                 if point.distance(*last) >= 0.01 || (modifiers_changed && delta.hypot2() > 0.0) {
-                    match (&mut self.document, &gesture.original) {
-                        (Document::Vector(vector), Document::Vector(original)) => {
+                    if gesture.original.is_none() {
+                        gesture.original = Some(self.document.clone());
+                    }
+                    match (&mut self.document, gesture.original.as_ref()) {
+                        (Document::Vector(vector), Some(Document::Vector(original))) => {
                             vector.reset_gesture_preview(original, None);
                             for &index in gesture.selection.items() {
                                 vector.items[index] = original.items[index].clone();
@@ -3104,6 +3190,13 @@ impl Editor {
                         }
                         Handle::Center => Affine::translate(-delta),
                     };
+                    let [a, b, c, d, tx, ty] = transform.as_coeffs();
+                    let is_identity = (a - 1.0).abs() < 1e-9
+                        && b.abs() < 1e-9
+                        && c.abs() < 1e-9
+                        && (d - 1.0).abs() < 1e-9
+                        && tx.abs() < 1e-9
+                        && ty.abs() < 1e-9;
                     let mut bitmap_dirty = None;
                     if let (Document::Bitmap(bitmap), Selection::Bitmap(rect)) =
                         (&mut self.document, &mut self.selection)
@@ -3123,15 +3216,16 @@ impl Editor {
                         gesture.bitmap_preview_bounds = Some(*rect);
                         bitmap_dirty = Some(previous.union(*rect));
                     } else if matches!(self.document, Document::Vector(_)) {
-                        self.transform(transform);
+                        if !is_identity {
+                            self.transform(transform);
+                        }
                         let selected = self.selection.items().to_vec();
-                        let [a, b, c, d, tx, ty] = transform.as_coeffs();
                         let is_translation = (a - 1.0).abs() < 1e-9
                             && b.abs() < 1e-9
                             && c.abs() < 1e-9
                             && (d - 1.0).abs() < 1e-9;
                         let used_drag = if !gesture.clone_selection
-                            && let Document::Vector(orig_vector) = &gesture.original
+                            && let Some(Document::Vector(orig_vector)) = &gesture.original
                         {
                             if self.drag_scene.is_none() {
                                 self.init_drag_scene(orig_vector, &selected);
@@ -3156,6 +3250,7 @@ impl Editor {
                     if let Some(dirty) = bitmap_dirty {
                         self.invalidate_bitmap_rect(dirty);
                     }
+                    gesture.changed = Some(!is_identity || gesture.clone_selection);
                     *last = point;
                 }
             }
@@ -3164,7 +3259,11 @@ impl Editor {
                 anchors,
                 control,
             } => {
-                if let Document::Vector(orig_vector) = &gesture.original {
+                if gesture.original.is_none() {
+                    gesture.original = Some(self.document.clone());
+                }
+                let mut any_changed = false;
+                if let Some(Document::Vector(orig_vector)) = &gesture.original {
                     if let Some(ctrl) = *control {
                         if let Some((path, transform)) = orig_vector.anchors_at(&primary.path)
                             && transform.determinant().abs() > 1e-9
@@ -3178,18 +3277,24 @@ impl Editor {
                                 target_pt,
                                 modifiers.alt,
                             );
+                            let differs = moved != path;
                             if let Document::Vector(vector) = &mut self.document
                                 && let Some(index) = primary.path.top()
                             {
                                 vector.items[index] = orig_vector.items[index].clone();
-                                vector.replace_path_at(&primary.path, &moved);
-                                if self.drag_scene.is_none() {
-                                    self.init_drag_scene(orig_vector, &[index]);
+                                if differs {
+                                    vector.replace_path_at(&primary.path, &moved);
                                 }
-                                if !self.update_drag_scene_rebuild_active() {
-                                    self.invalidate_vector_items(&[index]);
+                                if differs || self.drag_scene.is_some() {
+                                    if self.drag_scene.is_none() {
+                                        self.init_drag_scene(orig_vector, &[index]);
+                                    }
+                                    if !self.update_drag_scene_rebuild_active() {
+                                        self.invalidate_vector_items(&[index]);
+                                    }
                                 }
                             }
+                            any_changed = differs;
                         }
                     } else {
                         let movement = if modifiers.shift {
@@ -3201,11 +3306,12 @@ impl Editor {
                         for a in anchors.iter() {
                             by_path.entry(a.path.clone()).or_default().push(a.index);
                         }
-                        let mut changed = Vec::new();
+                        let mut touched = Vec::new();
+                        let mut differs = false;
                         if let Document::Vector(vector) = &mut self.document {
-                            changed.extend(by_path.keys().filter_map(NodePath::top));
-                            changed.dedup();
-                            for &index in &changed {
+                            touched.extend(by_path.keys().filter_map(NodePath::top));
+                            touched.dedup();
+                            for &index in &touched {
                                 vector.items[index] = orig_vector.items[index].clone();
                             }
                             for (node_path, indices) in by_path {
@@ -3216,20 +3322,25 @@ impl Editor {
                                     let local_delta = inv * (Point::ORIGIN + movement)
                                         - inv * Point::ORIGIN;
                                     let moved = geometry::move_points(&bez, &indices, local_delta);
-                                    vector.replace_path_at(&node_path, &moved);
+                                    if moved != bez {
+                                        differs = true;
+                                        vector.replace_path_at(&node_path, &moved);
+                                    }
                                 }
                             }
                         }
-                        if !changed.is_empty() {
+                        if !touched.is_empty() && (differs || self.drag_scene.is_some()) {
                             if self.drag_scene.is_none() {
-                                self.init_drag_scene(orig_vector, &changed);
+                                self.init_drag_scene(orig_vector, &touched);
                             }
                             if !self.update_drag_scene_rebuild_active() {
-                                self.invalidate_vector_items(&changed);
+                                self.invalidate_vector_items(&touched);
                             }
                         }
+                        any_changed = differs;
                     }
                 }
+                gesture.changed = Some(any_changed);
             }
             GestureKind::Paint {
                 points,
@@ -3247,6 +3358,9 @@ impl Editor {
                 // O(1) incremental Bitmap Brush & Eraser (with dirty rect for set_partial!)
                 if self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
                     if last_bitmap_point.distance(point) > 0.25 {
+                        if gesture.original.is_none() {
+                            gesture.original = Some(self.document.clone());
+                        }
                         points.push(point);
                         let prev = *last_bitmap_point;
                         *last_bitmap_point = point;
@@ -3257,8 +3371,8 @@ impl Editor {
                             self.bitmap_brush
                         };
                         let color = if is_erase { None } else { self.fill.colors[0] };
-                        if let (Document::Bitmap(bitmap), Document::Bitmap(orig)) =
-                            (&mut self.document, &gesture.original)
+                        if let (Document::Bitmap(bitmap), Some(Document::Bitmap(orig))) =
+                            (&mut self.document, gesture.original.as_ref())
                             && let Some(dirty) = bitmap.brush_segment(
                                 orig,
                                 stroke_mask,
@@ -3287,8 +3401,11 @@ impl Editor {
                     return;
                 }
 
-                if let (Document::Bitmap(bitmap), Document::Bitmap(original)) =
-                    (&mut self.document, &gesture.original)
+                if gesture.original.is_none() {
+                    gesture.original = Some(self.document.clone());
+                }
+                if let (Document::Bitmap(bitmap), Some(Document::Bitmap(original))) =
+                    (&mut self.document, gesture.original.as_ref())
                 {
                     let previous = gesture.bitmap_preview_bounds;
                     if let Some(rect) = previous {
@@ -3331,11 +3448,15 @@ impl Editor {
                     self.gesture = Some(gesture);
                     return;
                 }
-                match (&mut self.document, &gesture.original) {
-                    (Document::Vector(vector), Document::Vector(original)) => {
+                if gesture.original.is_none() {
+                    gesture.original = Some(self.document.clone());
+                }
+                match (&mut self.document, gesture.original.as_ref()) {
+                    (Document::Vector(vector), Some(Document::Vector(original))) => {
                         vector.reset_gesture_preview(original, start_hit.map(|hit| hit.item));
                     }
-                    (document, original) => *document = original.clone(),
+                    (document, Some(original)) => *document = original.clone(),
+                    _ => {}
                 }
                 self.apply_draw(
                     gesture.start,
@@ -3360,7 +3481,7 @@ impl Editor {
 
     pub(crate) fn end_gesture(&mut self) {
         self.snap_guides.clear();
-        let Some(gesture) = self.gesture.take() else {
+        let Some(mut gesture) = self.gesture.take() else {
             return;
         };
         let was_line = self.mode == Mode::Line;
@@ -3380,6 +3501,9 @@ impl Editor {
                 line_start_hit,
                 ..
             } => {
+                if gesture.original.is_none() {
+                    gesture.original = Some(self.document.clone());
+                }
                 // Incremental bitmap brush already wrote all segments directly into `self.document`!
                 if self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
                     if points.len() == 1 {
@@ -3426,15 +3550,19 @@ impl Editor {
                 } else {
                     let mut restored_preview = false;
                     if self.document.is_bitmap() {
-                        if let (Some(prev), Document::Bitmap(bitmap), Document::Bitmap(original)) = (
+                        if let (
+                            Some(prev),
+                            Document::Bitmap(bitmap),
+                            Some(Document::Bitmap(original)),
+                        ) = (
                             gesture.bitmap_preview_bounds,
                             &mut self.document,
-                            &gesture.original,
+                            gesture.original.as_ref(),
                         ) {
                             bitmap.restore_rect(original, prev);
                         }
                         restored_preview = true;
-                    } else if matches!(gesture.original, Document::Vector(_)) {
+                    } else if matches!(gesture.original, Some(Document::Vector(_))) {
                         self.set_shape_preview(None);
                         self.line_preview_endpoints = None;
                         let item = if self.mode == Mode::Line {
@@ -3443,18 +3571,20 @@ impl Editor {
                             None
                         };
                         if let Document::Vector(vector) = &mut self.document
-                            && let Document::Vector(original) = &gesture.original
+                            && let Some(Document::Vector(original)) = &gesture.original
                         {
                             vector.reset_gesture_preview(original, item);
                         }
                         restored_preview = true;
                     }
                     if !restored_preview {
-                        self.document = gesture.original.clone();
+                        if let Some(original) = &gesture.original {
+                            self.document = original.clone();
+                        }
                     }
                     let original_bitmap = match &gesture.original {
-                        Document::Bitmap(bitmap) => Some(bitmap),
-                        Document::Vector(_) => None,
+                        Some(Document::Bitmap(bitmap)) => Some(bitmap),
+                        _ => None,
                     };
                     self.apply_draw(
                         gesture.start,
@@ -3552,13 +3682,18 @@ impl Editor {
             }
             _ => {}
         }
-        if self.drag_scene.take().is_some() {
+        if self.drag_scene.take().is_some() && gesture.changed != Some(false) {
             self.rebuild_scene();
         }
-        if known_changed {
-            self.record_changed(gesture.original);
-        } else if !skip_record {
-            self.record(gesture.original);
+        let tracked = gesture.changed;
+        if tracked == Some(true) || (tracked.is_none() && known_changed) {
+            if let Some(original) = gesture.original {
+                self.record_changed(original);
+            }
+        } else if tracked.is_none() && !skip_record {
+            if let Some(original) = gesture.original {
+                self.record(original);
+            }
         }
         if !was_line {
             self.refresh_styles(&previous);
@@ -3571,10 +3706,15 @@ impl Editor {
         self.clear_fill_preview();
         self.drag_scene = None;
         if let Some(gesture) = self.gesture.take() {
-            self.document = gesture.original;
             self.floating = gesture.floating;
             self.selection = gesture.restore_selection.unwrap_or(gesture.selection);
-            self.invalidate();
+            if let Some(original) = gesture.original {
+                self.document = original;
+                self.invalidate();
+            } else {
+                self.set_shape_preview(None);
+                self.line_preview_endpoints = None;
+            }
         } else {
             self.commit_floating();
             self.clear_selection();
@@ -3869,13 +4009,21 @@ impl Editor {
     pub(crate) fn fill_at(&mut self, point: Point, global: bool) {
         // A click that lands on the hover preview target commits exactly what was shown.
         self.clear_fill_preview();
+        let tolerance = 2.0 / self.view.zoom;
+        if let Document::Vector(vector) = &self.document
+            && vector
+                .fill_hit_at_with_bounds(point, tolerance, Some(&self.scene_bounds.visual))
+                .is_none()
+        {
+            return;
+        }
         let before = self.document.clone();
         let hit = self.hit(point);
         let mut vector_changed = None;
         let mut bitmap_dirty = None;
         match &mut self.document {
             Document::Vector(vector) => {
-                vector_changed = vector.fill_at(point, self.fill, 2.0 / self.view.zoom, hit);
+                vector_changed = vector.fill_at(point, self.fill, tolerance, hit);
             }
             Document::Bitmap(bitmap) => {
                 bitmap_dirty = bitmap.fill(point, self.fill, global);
@@ -3898,7 +4046,7 @@ impl Editor {
     /// the click (`handleMouseUp`, :165-201, is the only `onUpdateImage`), and
     /// `bit-tools/fill-tool.js` has no `onMouseMove` at all, so bitmap filling stays preview-free.
     ///
-    /// The preview is produced by running the very same `Vector::fill_at` on a scratch copy, so what
+    /// The preview is produced by running the same element fill logic on the hovered item, so what
     /// the pointer shows is exactly what the click will commit (including compound-path holes).
     pub(crate) fn preview_fill_hover(&mut self, point: Option<Point>) {
         if self.mode != Mode::Fill || self.document.is_bitmap() {
@@ -3909,15 +4057,25 @@ impl Editor {
         // the hovered item cannot change which item is under the pointer (no fill/stroke flicker).
         // scratch-paint relies on `hitUnstrokedPaths` (helper/tools/fill-tool.js:66-72) for the same
         // stability; testing the untouched document achieves it without a special case.
-        let base = self.fill_preview.as_ref().unwrap_or(&self.document);
         let paint = self.fill;
-        let bounds = &self.scene_bounds.visual;
-        // The hit result owns its data, so the shared borrow of `self` ends here.
-        let hit = match (point, base) {
-            (Some(point), Document::Vector(vector)) => vector
-                // scratch-paint helper/tools/fill-tool.js:8-10,73 (TOLERANCE = 2 / paper.view.zoom).
-                .fill_hit_at_with_bounds(point, 2.0 / self.view.zoom, Some(bounds))
-                .map(|item| (item, point, paint)),
+        let tolerance = 2.0 / self.view.zoom;
+        // The hit result owns its data, so the borrows of `self` end here.
+        let hit = match (point, &self.document) {
+            (Some(point), Document::Vector(vector)) => {
+                let preview = self.fill_preview.as_ref();
+                let override_item = preview.map(|preview| preview.original_item());
+                let hole = preview.and_then(|preview| preview.hole());
+                vector
+                    // scratch-paint helper/tools/fill-tool.js:8-10,73 (TOLERANCE = 2 / paper.view.zoom).
+                    .fill_hit_at_pristine(
+                        point,
+                        tolerance,
+                        Some(&self.scene_bounds.visual),
+                        override_item,
+                        hole,
+                    )
+                    .map(|item| (item, point, paint))
+            }
             _ => None,
         };
         // A solid or gradient fill does not depend on where inside the item the pointer is
@@ -3935,47 +4093,55 @@ impl Editor {
             return;
         }
         // Always rebuild from the pristine document so moving between items cannot accumulate edits.
-        self.restore_fill_preview();
+        let previous_item = self.restore_fill_preview();
         let Some((item, point, _)) = hit else {
             self.fill_hover = None;
+            if let Some(previous) = previous_item {
+                self.invalidate_vector_items(&[previous]);
+            }
             return;
         };
-        let mut preview = self.document.clone();
-        let changed = match &mut preview {
-            Document::Vector(vector) => vector
-                .fill_at(point, self.fill, 2.0 / self.view.zoom, Some(item))
-                .is_some(),
-            Document::Bitmap(_) => false,
-        };
+        let mut next_preview = None;
+        if let Document::Vector(vector) = &mut self.document
+            && let Some(mut snapshot) = vector.start_fill_preview(item)
+            && vector.apply_fill_preview(&mut snapshot, point, paint, tolerance)
+        {
+            next_preview = Some(snapshot);
+        }
         self.fill_hover = Some((item, point, paint));
-        if !changed {
+        if next_preview.is_none() {
+            if let Some(previous) = previous_item {
+                self.invalidate_vector_items(&[previous]);
+            }
             return;
         }
-        // Swap in the preview and only re-raster the recoloured item's pixels when the document can
-        // be patched, so moving across shapes stays as cheap as the existing shape preview.
-        let before = std::mem::replace(&mut self.document, preview);
-        self.fill_preview = Some(before);
-        self.invalidate_vector_items(&[item]);
+        self.fill_preview = next_preview;
+        // Only re-raster the recoloured (and previously previewed) item's pixels when the document
+        // can be patched, in one scene rebuild for moving between two items.
+        match previous_item {
+            Some(previous) if previous != item => {
+                self.invalidate_vector_items(&[previous, item]);
+            }
+            _ => self.invalidate_vector_items(&[item]),
+        }
     }
 
     /// Drop the Fill-tool hover preview and put the document back exactly as it was.
     pub(crate) fn clear_fill_preview(&mut self) {
         // Restore first: `restore_fill_preview` uses `fill_hover` to pick the texture patch.
-        self.restore_fill_preview();
+        if let Some(item) = self.restore_fill_preview() {
+            self.invalidate_vector_items(&[item]);
+        }
         self.fill_hover = None;
     }
 
-    fn restore_fill_preview(&mut self) {
-        let Some(before) = self.fill_preview.take() else {
-            return;
-        };
-        let item = self.fill_hover.map(|(index, _, _)| index);
-        self.document = before;
-        if let Some(index) = item {
-            self.invalidate_vector_items(&[index]);
-        } else {
-            self.invalidate();
+    fn restore_fill_preview(&mut self) -> Option<usize> {
+        let preview = self.fill_preview.take()?;
+        let item = preview.item();
+        if let Document::Vector(vector) = &mut self.document {
+            vector.restore_fill_preview(preview);
         }
+        Some(item)
     }
 
     pub(crate) fn open_text_item(&mut self, index: usize) -> bool {
@@ -5906,5 +6072,311 @@ mod tests {
             .expect("a bitmap fill should keep its dirty rect for set_partial");
         let dirty = damage.bounds;
         assert!(dirty.width() < 210.0, "dirty={dirty:?}");
+    }
+
+    fn many_rects_svg(count: usize) -> String {
+        let mut svg = String::from(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360' viewBox='0 0 480 360'>",
+        );
+        for i in 0..count {
+            let x = (i % 20) * 23 + 2;
+            let y = (i / 20) * 23 + 2;
+            svg.push_str(&format!(
+                "<rect x='{x}' y='{y}' width='18' height='18' fill='#9966ff'/>"
+            ));
+        }
+        svg.push_str("</svg>");
+        svg
+    }
+
+    fn many_rect_editor() -> Editor {
+        let vector = Vector::import(&many_rects_svg(120), (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            mode: Mode::Select,
+            fill: Paint::solid(Some(Color32::RED)),
+            stroke: Paint::solid(Some(Color32::BLACK)),
+            stroke_width: 4.0,
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor
+    }
+
+    #[test]
+    fn pan_marquee_and_plain_click_do_not_snapshot_the_document() {
+        let mut editor = many_rect_editor();
+        // Panning never changes the document.
+        editor.begin(
+            ARTBOARD.center(),
+            GestureKind::Pan {
+                center: editor.view.center,
+                screen: egui::pos2(0.0, 0.0),
+            },
+        );
+        assert!(editor.gesture.as_ref().unwrap().original.is_none());
+        editor.update_gesture(
+            ARTBOARD.center() + Vec2::new(5.0, 0.0),
+            egui::pos2(0.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert!(editor.gesture.as_ref().unwrap().original.is_none());
+        editor.end_gesture();
+        assert!(editor.undo.is_empty());
+
+        // Marquee selection never changes the document either.
+        editor.begin(
+            Point::new(10.0, 10.0),
+            GestureKind::Marquee {
+                end: Point::new(10.0, 10.0),
+                extend: false,
+            },
+        );
+        editor.update_gesture(
+            Point::new(40.0, 40.0),
+            egui::pos2(0.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert!(editor.gesture.as_ref().unwrap().original.is_none());
+        editor.end_gesture();
+        assert!(editor.undo.is_empty());
+
+        // Selecting a shape starts a Transform gesture; a click without movement must not clone it.
+        editor.selection = Selection::Vector(vec![0]);
+        let bounds = Rect::new(4.0, 4.0, 40.0, 40.0);
+        editor.begin(
+            Point::new(20.0, 20.0),
+            GestureKind::Transform {
+                handle: Handle::Move,
+                bounds,
+                last: Point::new(20.0, 20.0),
+            },
+        );
+        assert!(editor.gesture.as_ref().unwrap().original.is_none());
+        editor.update_gesture(
+            Point::new(20.0, 20.0),
+            egui::pos2(0.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        editor.end_gesture();
+        assert!(editor.undo.is_empty());
+
+        // Dragging captures one snapshot and records one undo step; dragging back is a no-op.
+        editor.begin(
+            Point::new(20.0, 20.0),
+            GestureKind::Transform {
+                handle: Handle::Move,
+                bounds,
+                last: Point::new(20.0, 20.0),
+            },
+        );
+        editor.update_gesture(
+            Point::new(30.0, 20.0),
+            egui::pos2(0.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert!(editor.gesture.as_ref().unwrap().original.is_some());
+        assert_eq!(editor.gesture.as_ref().unwrap().changed, Some(true));
+        editor.update_gesture(
+            Point::new(20.0, 20.0),
+            egui::pos2(0.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(editor.gesture.as_ref().unwrap().changed, Some(false));
+        editor.end_gesture();
+        assert!(editor.undo.is_empty());
+    }
+
+    #[test]
+    fn anchor_drag_updates_without_recomputing_whole_scene_bounds() {
+        let mut editor = many_rect_editor();
+        let anchor = AnchorRef {
+            path: NodePath(vec![0]),
+            index: 0,
+        };
+        let start = Point::new(20.0, 20.0);
+        editor.begin(
+            start,
+            GestureKind::Anchor {
+                primary: anchor.clone(),
+                anchors: vec![anchor],
+                control: None,
+            },
+        );
+        crate::vector::counters::reset();
+        editor.update_gesture(
+            Point::new(26.0, 20.0),
+            egui::pos2(0.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(
+            crate::vector::counters::full_bounds(),
+            0,
+            "active drag layer bounds must not allocate/count the whole document's items"
+        );
+        assert_eq!(editor.gesture.as_ref().unwrap().changed, Some(true));
+        editor.end_gesture();
+        assert_eq!(editor.undo.len(), 1);
+    }
+
+    #[test]
+    fn committing_style_previews_keeps_partial_damage_without_rebuilding() {
+        let mut editor = fill_test_editor(CIRCLE_SVG);
+        editor.selection = Selection::Vector(vec![0]);
+        editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::RED)));
+        editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::BLUE)));
+        let generation = editor.generation;
+        let scene = editor.scene.clone().unwrap();
+        assert!(editor.vector_damage.is_some());
+        editor.commit_style();
+        assert_eq!(editor.generation, generation);
+        assert!(editor.vector_damage.is_some());
+        assert!(std::sync::Arc::ptr_eq(
+            editor.scene.as_ref().unwrap(),
+            &scene
+        ));
+        assert_eq!(editor.undo.len(), 1);
+
+        // With no selection the style preview never touches the document or clones it.
+        let mut editor = fill_test_editor(CIRCLE_SVG);
+        crate::vector::counters::reset();
+        editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::RED)));
+        assert_eq!(crate::vector::counters::vector_clones(), 0);
+        assert!(editor.color_preview.as_ref().is_some_and(|preview| preview.before.is_none()));
+        editor.commit_style();
+        assert!(editor.undo.is_empty());
+    }
+
+    #[test]
+    fn bitmap_style_commit_keeps_partial_dirty_rect() {
+        let mut editor = Editor {
+            document: Document::Bitmap(Bitmap::default()),
+            mode: Mode::Rectangle,
+            filled: true,
+            fill: Paint::solid(Some(Color32::RED)),
+            stroke_width: 0.0,
+            bitmap_brush: 4.0,
+            ..Default::default()
+        };
+        let start = Point::new(100.0, 100.0);
+        let end = Point::new(220.0, 180.0);
+        begin_stroke(&mut editor, start);
+        editor.update_gesture(end, egui::pos2(0.0, 0.0), egui::Modifiers::NONE);
+        editor.end_gesture();
+        editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::BLUE)));
+        let generation = editor.generation;
+        assert!(editor.bitmap_dirty.is_some());
+        editor.commit_style();
+        assert_eq!(editor.generation, generation);
+        assert!(editor.bitmap_dirty.is_some());
+        assert_eq!(editor.undo.len(), 2);
+    }
+
+    #[test]
+    fn fill_hover_switches_items_without_cloning_the_document() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+            <rect x="20" y="20" width="40" height="40" fill="#ff0000"/>
+            <rect x="200" y="20" width="40" height="40" fill="#0000ff"/>
+        </svg>"##;
+        let mut editor = fill_test_editor(svg);
+        let generation = editor.generation;
+        crate::vector::counters::reset();
+        editor.preview_fill_hover(Some(Point::new(80.0, 80.0)));
+        assert_eq!(editor.fill_hover.unwrap().0, 0);
+        assert_eq!(editor.generation, generation + 1);
+        assert_eq!(crate::vector::counters::vector_clones(), 0);
+
+        editor.preview_fill_hover(Some(Point::new(440.0, 80.0)));
+        assert_eq!(editor.fill_hover.unwrap().0, 1);
+        assert_eq!(
+            editor.generation,
+            generation + 2,
+            "moving from one item to another should rebuild the scene once"
+        );
+        assert_eq!(crate::vector::counters::vector_clones(), 0);
+        editor.clear_fill_preview();
+        assert!(editor.fill_preview.is_none());
+        assert!(editor.undo.is_empty());
+    }
+
+    #[test]
+    fn fill_hover_hole_preview_restores_the_original_items() {
+        let svg = r##"<svg width="480" height="360" viewBox="0 0 480 360"><path fill="#ff0000" fill-rule="evenodd" d="M140,80 L300,80 L300,240 L140,240 Z M210,150 L270,150 L270,210 L210,210 Z"/></svg>"##;
+        let mut editor = fill_test_editor(svg);
+        let before = editor.document.clone();
+        editor.preview_fill_hover(Some(Point::new(480.0, 360.0)));
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector expected");
+        };
+        assert_eq!(vector.items.len(), 2, "hovering a hole inserts a preview path");
+        assert!(
+            editor
+                .fill_preview
+                .as_ref()
+                .and_then(|preview| preview.hole())
+                .is_some()
+        );
+        editor.clear_fill_preview();
+        assert_eq!(editor.document, before);
+        assert!(editor.fill_preview.is_none());
+    }
+
+    #[test]
+    fn font_preview_without_a_selection_does_not_clone_the_document() {
+        let mut editor = many_rect_editor();
+        crate::vector::counters::reset();
+        editor.preview_font("Marker");
+        assert_eq!(crate::vector::counters::vector_clones(), 0);
+        assert!(
+            editor
+                .font_preview
+                .as_ref()
+                .is_some_and(|preview| preview.before_doc.is_none())
+        );
+        editor.cancel_font_preview();
+        assert!(editor.font_preview.is_none());
+    }
+
+    #[test]
+    fn bitmap_fill_same_colour_does_not_copy_the_pixel_buffer() {
+        let board = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let mut bitmap = Bitmap::new(board);
+        let red = Paint::solid(Some(Color32::RED));
+        let _ = bitmap.fill(Point::new(16.0, 16.0), red, false);
+        let mut editor = Editor {
+            document: Document::Bitmap(bitmap),
+            board,
+            mode: Mode::Fill,
+            fill: red,
+            ..Default::default()
+        };
+        let ptr = match &editor.document {
+            Document::Bitmap(bitmap) => bitmap.pixels().as_ptr(),
+            _ => unreachable!(),
+        };
+        let generation = editor.generation;
+        editor.fill_at(Point::new(16.0, 16.0), false);
+        let after = match &editor.document {
+            Document::Bitmap(bitmap) => bitmap.pixels().as_ptr(),
+            _ => unreachable!(),
+        };
+        assert_eq!(after, ptr);
+        assert_eq!(editor.generation, generation);
+        assert!(editor.undo.is_empty());
+        assert!(editor.bitmap_dirty.is_none());
+    }
+
+    #[test]
+    fn text_is_noticed_when_the_scene_does_not_hold_it_as_text() {
+        let mut editor = many_rect_editor();
+        assert!(!editor.scene_has_text);
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><g><text x='20' y='40' font-size='20'>日本語</text></g></svg>";
+        editor.document =
+            Document::Vector(Vector::import(svg, Point::new(240.0, 180.0), ARTBOARD).unwrap());
+        editor.invalidate();
+        assert!(editor.scene_has_text);
+        // Whatever became of the scene, the canvas must still know there is text to redraw.
+        editor.install_scene(None);
+        assert!(editor.scene_has_text);
     }
 }

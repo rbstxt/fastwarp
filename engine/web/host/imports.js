@@ -118,7 +118,7 @@ export function createHostImports (runtime) {
             const t = target(ptr);
             if (t) runtime.stopForTarget(t, runtime.scheduler.activeThread);
         },
-        stop_all: () => runtime.stopAll(),
+        stop_all: () => runtime.stopAll(true),
 
         touching: (ptr, value) => runtime.touchingObject(target(ptr), str(value)) ? 1 : 0,
         // For both color questions: rt_saw has noted which color is asked for.
