@@ -192,6 +192,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     edit.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&request.value)));
                     egui::TextEdit::store_state(ui.ctx(), input_id, edit);
                 }
+                rw_theme::a11y::textbox(
+                    ui.ctx(),
+                    "modal.prompt.input",
+                    &request.label,
+                    &request.value,
+                    input_rect,
+                    focused,
+                );
                 // containers/prompt.jsx:30-32 submits Enter from the input only.
                 if focused && response.lost_focus() && enter {
                     ok = true;
@@ -291,6 +299,24 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     local_resp =
                                         local_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 }
+                                rw_theme::a11y::radio(
+                                    ui.ctx(),
+                                    "modal.prompt.scope.global",
+                                    &global_label,
+                                    "prompt.scope",
+                                    global_col,
+                                    request.global_selected,
+                                    false,
+                                );
+                                rw_theme::a11y::radio(
+                                    ui.ctx(),
+                                    "modal.prompt.scope.local",
+                                    &local_label,
+                                    "prompt.scope",
+                                    local_col,
+                                    !request.global_selected,
+                                    request.cloud_selected,
+                                );
                                 let focused_radio = if global_resp.has_focus() {
                                     Some(&global_resp)
                                 } else if local_resp.has_focus() {
@@ -407,6 +433,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     ui.scope_id().with("prompt-cloud"),
                                     if can { Sense::click() } else { Sense::hover() },
                                 );
+                            rw_theme::a11y::checkbox_disabled(
+                                ui.ctx(),
+                                "modal.prompt.cloud",
+                                &label,
+                                target,
+                                request.cloud_selected,
+                                !can,
+                            );
                             if can {
                                 cloud_resp =
                                     cloud_resp.on_hover_cursor(egui::CursorIcon::PointingHand);

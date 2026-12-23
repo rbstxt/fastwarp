@@ -1,5 +1,6 @@
 use rw_theme::{Theme, preferences::Preferences};
 
+use crate::a11y_host;
 use crate::web_runner::{
     install_wasm_panic_hook, prime_gpu_pipeline, register_pagehide_destroy, web_options,
 };
@@ -46,6 +47,9 @@ impl AddonsPageApp {
             let title = format!("{title} - FastWarp");
             document.set_title(&title);
         }
+        a11y_host::set_repaint_ctx(cc.egui_ctx.clone());
+        a11y_host::reset();
+        rw_theme::a11y::set_enabled(a11y_host::available());
         let pending_system_prefs = std::rc::Rc::new(std::cell::Cell::new(None));
         let slot = std::rc::Rc::clone(&pending_system_prefs);
         let ctx = cc.egui_ctx.clone();
@@ -72,8 +76,14 @@ impl eframe::App for AddonsPageApp {
         self.theme.page_background.to_normalized_gamma_f32()
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        a11y_host::inject_pending(input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        rw_theme::a11y::set_enabled(a11y_host::available());
+        rw_theme::a11y::begin_frame();
         if let Some(prefs) = self.pending_system_prefs.take()
             && Preferences::from(&self.theme) != prefs
         {
@@ -84,6 +94,7 @@ impl eframe::App for AddonsPageApp {
         self.addons.before_frame_settings(&ctx);
         self.addons
             .show_settings(ui, &self.theme, rw_i18n::locale_code());
+        a11y_host::sync_frame(&ctx);
     }
 }
 

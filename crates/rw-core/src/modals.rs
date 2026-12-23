@@ -674,6 +674,9 @@ pub struct LibraryUiState {
     /// 開いた時点のお気に入り（`library.jsx` の `initialFavorites`）。
     /// 「すべて」表示の先頭セクションはこれを使うので、お気に入りにしても並びが跳ねない。
     pub initial_favorites: Vec<String>,
+    /// Accessibility grid navigation: the cell the arrow keys asked to reveal and focus.
+    /// `(cell index, data index, favourite copy)` so a relaid-out grid drops a stale target.
+    pub a11y_target: Option<(usize, usize, bool)>,
 }
 
 impl Default for LibraryUiState {
@@ -691,6 +694,7 @@ impl Default for LibraryUiState {
             icon_index: 0,
             next_rotate_at: 0.0,
             scroll_to_top: true,
+            a11y_target: None,
             favorites: Vec::new(),
             initial_favorites: Vec::new(),
         }
