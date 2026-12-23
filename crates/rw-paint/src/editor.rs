@@ -463,6 +463,10 @@ pub struct Editor {
     pub(crate) board: Rect,
     pub(crate) scene: Option<Scene>,
     pub(crate) scene_bounds: vector::SceneBounds,
+    /// Whether the document has text, as of the last scene. Asked of the document, because the
+    /// scene holds a picture in place of text the browser draws (Japanese, bold, system fonts).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) scene_has_text: bool,
     pub(crate) drag_scene: Option<DragScene>,
     pub(crate) shape_preview: Option<Scene>,
     pub(crate) line_preview_endpoints: Option<[Point; 2]>,
@@ -548,6 +552,7 @@ impl Default for Editor {
             board: ARTBOARD,
             scene: None,
             scene_bounds: vector::SceneBounds::default(),
+            scene_has_text: false,
             drag_scene: None,
             shape_preview: None,
             line_preview_endpoints: None,
@@ -1305,6 +1310,8 @@ impl Editor {
 
     fn install_scene(&mut self, scene: Option<Scene>) {
         self.scene = scene;
+        self.scene_has_text =
+            matches!(&self.document, Document::Vector(vector) if vector.contains_text());
         match (&self.document, self.scene.as_deref()) {
             (Document::Vector(vector), Some(tree)) => {
                 self.scene_bounds = vector::compute_scene_bounds(tree, vector.items.len());
@@ -6357,5 +6364,19 @@ mod tests {
         assert_eq!(editor.generation, generation);
         assert!(editor.undo.is_empty());
         assert!(editor.bitmap_dirty.is_none());
+    }
+
+    #[test]
+    fn text_is_noticed_when_the_scene_does_not_hold_it_as_text() {
+        let mut editor = many_rect_editor();
+        assert!(!editor.scene_has_text);
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><g><text x='20' y='40' font-size='20'>日本語</text></g></svg>";
+        editor.document =
+            Document::Vector(Vector::import(svg, Point::new(240.0, 180.0), ARTBOARD).unwrap());
+        editor.invalidate();
+        assert!(editor.scene_has_text);
+        // Whatever became of the scene, the canvas must still know there is text to redraw.
+        editor.install_scene(None);
+        assert!(editor.scene_has_text);
     }
 }

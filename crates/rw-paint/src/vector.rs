@@ -3655,7 +3655,6 @@ pub(crate) struct SceneBounds {
     pub(crate) geometry: Vec<Option<Rect>>,
     pub(crate) artwork: Option<Rect>,
     pub(crate) supports_partial: bool,
-    pub(crate) has_text: bool,
 }
 
 fn collect_visual_bounds(tree: &usvg::Tree, item_count: usize) -> Vec<Option<Rect>> {
@@ -3682,24 +3681,12 @@ pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> Scen
     counters::FULL_BOUNDS.with(|c| c.set(c.get() + 1));
     let mut visual = vec![None; item_count];
     let mut geometry = vec![None; item_count];
-    let mut has_text = false;
-    fn tree_has_text(node: &usvg::Node) -> bool {
-        match node {
-            usvg::Node::Text(_) => true,
-            usvg::Node::Group(group) => group.children().iter().any(tree_has_text),
-            _ => false,
-        }
-    }
     fn walk(
         group: &usvg::Group,
         visual: &mut [Option<Rect>],
         geometry: &mut [Option<Rect>],
-        has_text: &mut bool,
     ) {
         for node in group.children() {
-            if !*has_text && tree_has_text(node) {
-                *has_text = true;
-            }
             if let Some(index) = parse_paint_item_id(node.id())
                 && index < visual.len()
             {
@@ -3708,11 +3695,11 @@ pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> Scen
                 continue;
             }
             if let usvg::Node::Group(child) = node {
-                walk(child, visual, geometry, has_text);
+                walk(child, visual, geometry);
             }
         }
     }
-    walk(tree.root(), &mut visual, &mut geometry, &mut has_text);
+    walk(tree.root(), &mut visual, &mut geometry);
     let artwork = union_bounds(visual.iter().copied().flatten());
     let supports_partial = supports_partial_render(tree);
     SceneBounds {
@@ -3720,7 +3707,6 @@ pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> Scen
         geometry,
         artwork,
         supports_partial,
-        has_text,
     }
 }
 
@@ -4965,25 +4951,15 @@ mod tests {
     }
 
     #[test]
-    fn subset_scene_bounds_match_full_bounds_and_mark_text() {
+    fn subset_scene_bounds_match_full_bounds() {
         let vector = Vector::import(&grid_svg(30), (240.0, 180.0).into(), ARTBOARD).unwrap();
         let full_tree = vector.tree().unwrap();
         let full = compute_scene_bounds(&full_tree, vector.items.len());
-        assert!(!full.has_text);
         let subset = vector
             .tree_for_indices(&[3, 17], &fonts::ProjectFonts::default(), false)
             .unwrap();
         let partial = compute_bounds_for_indices(&subset, &[3, 17]);
         assert_eq!(partial[0], (full.visual[3], full.geometry[3]));
         assert_eq!(partial[1], (full.visual[17], full.geometry[17]));
-
-        let text_svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><text x='20' y='40' font-size='20'>Hi</text></svg>";
-        let text_vector = Vector::import(text_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
-        let text_tree = text_vector.tree().unwrap();
-        assert!(compute_scene_bounds(&text_tree, text_vector.items.len()).has_text);
-        let grouped_text = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><g><text x='20' y='40' font-size='20'>Hi</text></g></svg>";
-        let grouped = Vector::import(grouped_text, (240.0, 180.0).into(), ARTBOARD).unwrap();
-        let grouped_tree = grouped.tree().unwrap();
-        assert!(compute_scene_bounds(&grouped_tree, grouped.items.len()).has_text);
     }
 }
