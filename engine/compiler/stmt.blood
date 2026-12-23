@@ -287,9 +287,9 @@ fn push(mut c: C, l: u64, x: u64) {
     read(mut c, l)
     c.b(0x1A)
     end(mut c)
+    // The fast path stores n+1 through note(); the slow path reloads the real length.
     if n == NONE { drop_items(mut c, l) } else {
-        set_length(mut c, l, n + 1)
-        if n < 1000000 { learn(mut c, l, n, h) }
+        if n < 200000 { learn(mut c, l, n, h) }
     }
     drop_held(mut c, h)
 }

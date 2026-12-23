@@ -81,6 +81,8 @@ fn config(mut c: C) {
     c.opt(r, "\"fencing\"", "true")
     c.w(",\"miscLimits\":")
     c.opt(r, "\"miscLimits\"", "true")
+    c.w(",\"listLimit\":")
+    c.opt(r, "\"listLimit\"", "false")
     c.w(",\"width\":")
     c.opt(r, "\"width\"", "480")
     c.w(",\"height\":")

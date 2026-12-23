@@ -18,6 +18,7 @@ jobs:
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
       - run: node tests/rt/run.mjs
+      - run: node tests/rt/lists.mjs
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
