@@ -640,6 +640,8 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         lastDynamic = null;
         lastMonitorVisibility = null;
         lastVisibleMonitorsKey = null;
+        glowingScripts.clear();
+        glowingBlocks.clear();
         pendingTargetsPayload = null;
         if (targetsFlushTimer !== null) {
             clearTimeout(targetsFlushTimer);
@@ -702,6 +704,8 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         lastDynamic = null;
         lastMonitorVisibility = null;
         lastVisibleMonitorsKey = null;
+        glowingScripts.clear();
+        glowingBlocks.clear();
         flushPendingTargets();
         emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(runtime.hasCloudData?.())});
     });
@@ -750,14 +754,29 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
     });
 
-    for (const [name, type, active] of [
-        ['SCRIPT_GLOW_ON', 'scriptGlow', true],
-        ['SCRIPT_GLOW_OFF', 'scriptGlow', false],
-        ['BLOCK_GLOW_ON', 'blockGlow', true],
-        ['BLOCK_GLOW_OFF', 'blockGlow', false],
-    ]) {
-        vm.on(name, ({id}) => emit(type, {id, active}));
-    }
+    // The editor only cares about glow transitions. A repeated ON/OFF (from a guest runtime
+    // re-reporting the same glowing thread) would otherwise wake the UI for a frame that cannot
+    // change anything.
+    const glowingScripts = new Set();
+    const glowingBlocks = new Set();
+    vm.on('SCRIPT_GLOW_ON', ({id}) => {
+        if (glowingScripts.has(id)) return;
+        glowingScripts.add(id);
+        emit('scriptGlow', {id, active: true});
+    });
+    vm.on('SCRIPT_GLOW_OFF', ({id}) => {
+        if (!glowingScripts.delete(id)) return;
+        emit('scriptGlow', {id, active: false});
+    });
+    vm.on('BLOCK_GLOW_ON', ({id}) => {
+        if (glowingBlocks.has(id)) return;
+        glowingBlocks.add(id);
+        emit('blockGlow', {id, active: true});
+    });
+    vm.on('BLOCK_GLOW_OFF', ({id}) => {
+        if (!glowingBlocks.delete(id)) return;
+        emit('blockGlow', {id, active: false});
+    });
     vm.on('VISUAL_REPORT', ({id, value}) => emit('visualReport', {id, value: String(value)}));
     vm.on('COMPILE_ERROR', (target, error) => {
         const msg = String(error);

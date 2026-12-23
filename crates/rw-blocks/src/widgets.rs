@@ -370,6 +370,20 @@ fn corner_mask_mesh(
 }
 
 impl Editor {
+    /// Bound the glow texture maps by entry count and total pixels while keeping recently used
+    /// (and currently glowing/executing) entries across blink-off/blink-on transitions.
+    fn prune_glow_cache(&mut self, stepping: bool) {
+        if stepping {
+            let executing = &self.executing_blocks;
+            prune_scene_glows(&mut self.stepping_textures, |id| {
+                executing.iter().any(|active| active.as_str() == id)
+            });
+        } else {
+            let glowing = &self.script_glows;
+            prune_scene_glows(&mut self.stack_glow_textures, |id| glowing.contains(id));
+        }
+    }
+
     /// The rounded `.injectionDiv` corners for a fill at `radius`.
     ///
     /// scratch-gui/src/components/blocks/blocks.css:21-36 rounds the stage-facing side by 8px
@@ -476,8 +490,9 @@ impl Editor {
         } else {
             None
         };
-        self.stack_glow_textures
-            .retain(|id, _| self.script_glows.contains(id));
+        // Keep short-lived glow textures across blink-off/blink-on transitions; the cache is
+        // bounded by entry count and pixels below (and evicts least-recently-used entries).
+        self.prune_glow_cache(false);
         let mut grouped_glows = Vec::new();
         let stack_glows: Vec<_> =
             self.script_glows
@@ -497,6 +512,7 @@ impl Editor {
                             &wp,
                             view,
                             color,
+                            stack_glow::StackFilter::Glow,
                             |glow| {
                                 let blocks = self.workspace.descendants(id).into_iter().filter_map(
                                     |desc_id| {
@@ -522,7 +538,11 @@ impl Editor {
                         && !skipped_scripts.contains(&script)
                         && let Some(glow) = cache.glow.as_ref()
                     {
-                        grouped_glows.push((script, glow.group_image()));
+                        grouped_glows.extend(
+                            glow.group_images()
+                                .into_iter()
+                                .map(|image| (script, image)),
+                        );
                         return None;
                     }
                     Some(shape)
@@ -582,8 +602,7 @@ impl Editor {
             .filter(|settings| settings.enabled("editor-stepping"))
             .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
         {
-            self.stepping_textures
-                .retain(|id, _| self.executing_blocks.contains(id));
+            self.prune_glow_cache(true);
             let mut active: Vec<_> = self
                 .executing_blocks
                 .iter()
@@ -602,6 +621,7 @@ impl Editor {
                     &wp,
                     view,
                     color,
+                    stack_glow::StackFilter::PathGlow,
                     |glow| {
                         let occluders: Vec<_> = self
                             .layout
@@ -707,6 +727,7 @@ impl Editor {
                         &fp,
                         fview,
                         color,
+                        stack_glow::StackFilter::Glow,
                         |glow| {
                             let blocks = self.flyout.workspace.descendants(root).into_iter()
                                 .filter_map(|desc_id| self.flyout.layout.block(desc_id));
@@ -720,7 +741,11 @@ impl Editor {
                         && self.flyout.layout.scripts[script].opacity < 1.0
                         && let Some(glow) = cache.glow.as_ref()
                     {
-                        grouped_glows.push((script, glow.group_image()));
+                        grouped_glows.extend(
+                            glow.group_images()
+                                .into_iter()
+                                .map(|image| (script, image)),
+                        );
                         return None;
                     }
                     Some(shape)
@@ -1249,6 +1274,18 @@ impl Editor {
                 {
                     shadow_painter.add(shadow);
                 }
+                let drag_group_filters: Vec<(usize, render::group_opacity::Image)> = self
+                    .drag_shadow_texture
+                    .as_ref()
+                    .filter(|_| grouped)
+                    .map(|shadow| {
+                        shadow
+                            .group_images()
+                            .into_iter()
+                            .map(|image| (0, image))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 render::draw(
                     &drag_painter,
                     &drag.layout,
@@ -1260,12 +1297,7 @@ impl Editor {
                     &[],
                     None,
                     None,
-                    self.drag_shadow_texture
-                        .as_ref()
-                        .filter(|_| grouped)
-                        .map(|shadow| (0, shadow.group_image()))
-                        .into_iter()
-                        .collect(),
+                    drag_group_filters,
                 );
             }
         }
@@ -1282,6 +1314,29 @@ impl Editor {
                 self.draw_drag_comments(ui, &dp, view, rt);
             }
         }
+    }
+}
+
+fn prune_scene_glows(
+    map: &mut BTreeMap<Id, stack_glow::SceneGlow>,
+    is_active: impl Fn(&str) -> bool,
+) {
+    let mut pixels: usize = map.values().map(stack_glow::SceneGlow::pixels).sum();
+    if map.len() <= stack_glow::CACHE_MAX_ENTRIES && pixels <= stack_glow::CACHE_MAX_PIXELS {
+        return;
+    }
+    let mut candidates: Vec<(u64, Id, usize)> = map
+        .iter()
+        .filter(|(id, _)| !is_active(id.as_str()))
+        .map(|(id, entry)| (entry.last_used(), (*id).clone(), entry.pixels()))
+        .collect();
+    candidates.sort_by_key(|(last_used, _, _)| *last_used);
+    for (_, id, entry_pixels) in candidates {
+        if map.len() <= stack_glow::CACHE_MAX_ENTRIES && pixels <= stack_glow::CACHE_MAX_PIXELS {
+            break;
+        }
+        map.remove(&id);
+        pixels = pixels.saturating_sub(entry_pixels);
     }
 }
 
