@@ -12,6 +12,7 @@
 // the editor stays as it is in RustWarp.
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
+import {retryImport} from '../retry-import.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -67,7 +68,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const state = () => `${revision}/${drift}`;
 
-    const load = () => (engine ||= import(/* webpackChunkName: "blood" */ './engine.js').then(modules => (tools = modules)).catch(error => {
+    const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood" */ './engine.js')).then(modules => (tools = modules)).catch(error => {
         engine = null;
         throw error;
     }));
