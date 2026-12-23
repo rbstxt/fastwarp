@@ -135,6 +135,11 @@ describe('fastViewBox (BloodWarp costume fast path)', () => {
             {x: 0, y: 0, width: 60, height: 60});
     });
 
+    test('rounds to 32-bit floats like the DOM', () => {
+        assert.deepEqual(fastViewBox('<svg viewBox="0.1 -0.2 95.18 66.70001"/>'),
+            {x: Math.fround(0.1), y: Math.fround(-0.2), width: Math.fround(95.18), height: Math.fround(66.70001)});
+    });
+
     test('leaves drawings without a complete root viewBox to the normal parser', () => {
         const cases = [
             '',

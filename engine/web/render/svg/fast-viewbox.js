@@ -48,10 +48,11 @@ export const fastViewBox = text => {
     if (!attr) return null;
     const match = VIEWBOX_VALUE_RE.exec(attr[1] ?? attr[2]);
     if (!match) return null;
-    const x = Number(match[1]);
-    const y = Number(match[2]);
-    const width = Number(match[3]);
-    const height = Number(match[4]);
+    // The DOM keeps these as 32-bit floats, and size limits show the difference.
+    const x = Math.fround(Number(match[1]));
+    const y = Math.fround(Number(match[2]));
+    const width = Math.fround(Number(match[3]));
+    const height = Math.fround(Number(match[4]));
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
         return null;
     }
