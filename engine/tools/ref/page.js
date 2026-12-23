@@ -60,5 +60,6 @@ window.ref = {
   key (key, isDown) { this.vm.postIOData('keyboard', { key, isDown }); }, mouse (x, y, isDown) { this.vm.postIOData('mouse', { x, y, isDown, canvasWidth: 480, canvasHeight: 360 }); },
   shot () { this.render.dirty = true; this.render.draw(); return this.render.canvas.toDataURL('image/png'); },
   digest (items) { let h = 0; for (const c of items.map(String).join('\n')) h = (h * 31 + c.charCodeAt(0)) | 0; return h; },
+  list (name) { for (const t of this.vm.runtime.targets) for (const v of Object.values(t.variables)) if (v.type === 'list' && v.name === name) return v.value; return null; },
   state (looks = false) { return this.vm.runtime.targets.map(t => ({ name: t.getName(), clone: !t.isOriginal, x: t.x, y: t.y, ...(looks && { direction: t.direction, size: t.size, costume: t.currentCostume, visible: t.visible, effects: ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'].map(k => t.effects[k]) }), vars: Object.values(t.variables).filter(v => v.type === '').map(v => [v.name, v.value]), lists: Object.values(t.variables).filter(v => v.type === 'list').map(v => [v.name, v.value.length, ...(looks ? [this.digest(v.value.slice(0, 2000))] : [])]) })); }
 };
