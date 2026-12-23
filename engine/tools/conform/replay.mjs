@@ -222,6 +222,22 @@ function comparePair(tw, bw) {
       }
     }
   }
+  // The hat traces are the scheduling story next to the states: where they part ways is the
+  // first frame one engine started a broadcast or input hat the other did not.
+  let traceDiff = null;
+  const tt = tw.trace ?? [], bt = bw.trace ?? [];
+  if (tt.length || bt.length) {
+    for (let i = 0; i < Math.max(tt.length, bt.length); i++) {
+      if (tt[i] !== bt[i]) {
+        traceDiff = {
+          index: i,
+          tw: tt.slice(Math.max(0, i - 2), i + 3),
+          bw: bt.slice(Math.max(0, i - 2), i + 3),
+        };
+        break;
+      }
+    }
+  }
   const agreedThrough = firstDiff === null ? furthest : (common.filter(f => f < firstDiff).at(-1) ?? 0);
   // protocol: compare script time at the furthest checkpoint reached, only through the frames
   // whose states agreed (agreedThrough is the furthest when the whole state agreed).
@@ -237,6 +253,7 @@ function comparePair(tw, bw) {
     agreedThrough,
     firstDiffFrame: firstDiff,
     detail,
+    traceDiff,
   };
 }
 

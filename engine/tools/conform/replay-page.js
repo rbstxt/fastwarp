@@ -243,7 +243,30 @@
     ctx.finishGpu = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
     ctx.stateText = () => stateText(twTargets(vm));
     setupTWInput(ctx, recording);
+    traceHats(ctx, runtime);
     return ctx;
+  };
+
+  // Every hat start of a kind a broadcast or input can cause, with the frame it happened in.
+  // Comparing the two engines' traces shows the first frame their thread scheduling parts ways,
+  // which a state hash only narrates from the outside.
+  const traceHats = (ctx, runtime) => {
+    const startHats = runtime.startHats;
+    const compact = {
+      event_whenflagclicked: 'flag', event_whenkeypressed: 'key',
+      event_whenbroadcastreceived: 'broadcast', event_whenthisspriteclicked: 'click',
+      event_whenstageclicked: 'click', event_whenbackdropswitchesto: 'backdrop',
+      event_whenclonecreated: 'clone'
+    };
+    ctx.trace = [];
+    runtime.startHats = function (hat, opt, target) {
+      const name = compact[hat] || hat;
+      if (name !== 'touching' && name !== 'greater') {
+        const arg = typeof opt === 'string' ? opt : (opt && (opt.BROADCAST_OPTION ?? opt.KEY_OPTION)) || '';
+        ctx.trace.push(name === 'broadcast' ? `${ctx.frame}:b:${arg}` : `${ctx.frame}:${name}`);
+      }
+      return startHats.apply(this, arguments);
+    };
   };
 
   const setupTWInput = (ctx, recording) => {
@@ -421,6 +444,7 @@
     ctx.passesOf = () => passes;
     ctx.stateText = () => stateText(bwTargets(runtime));
     setupBWInput(ctx, recording);
+    traceHats(ctx, runtime);
     return ctx;
   };
 
@@ -649,7 +673,7 @@
       }
       return {
         id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
-        checkpoints, states, stateTexts,
+        checkpoints, states, stateTexts, trace: ctx.trace,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };
     },
