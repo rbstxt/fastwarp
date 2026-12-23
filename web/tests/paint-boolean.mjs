@@ -91,6 +91,9 @@ try {
     // Initial editor boot loads the default project; replace it through the host so the Rust UI
     // follows the normal project-loaded path rather than mutating the VM behind its back.
     // A token skips metadata trampoline lookups, like host-smoke.mjs's test load.
+    const loadedCount = () => page.evaluate(() => window.__rustwarpA11yDebug.live.polite.filter(text => text === 'Project loaded').length);
+    await page.waitForFunction(() => window.__rustwarpA11yDebug.live.polite.includes('Project loaded'));
+    const loadedBefore = await loadedCount();
     await send({type: 'loadProjectId', id: '987654321?token=smoke'});
     await page.waitForFunction(() => window.vm.runtime.targets.some(target => target.getName() === 'BooleanTest'));
     const spriteId = await page.evaluate(() => window.vm.runtime.targets.find(target => target.getName() === 'BooleanTest').id);
@@ -100,6 +103,10 @@ try {
         const data = window.vm.editingTarget.getCostumes()[0]?.asset?.data;
         return data ? new TextDecoder().decode(data).includes('ff7a00') : false;
     });
+
+    // The VM has the project before the loading screen is gone, and that screen takes the clicks.
+    await page.waitForFunction(before => window.__rustwarpA11yDebug.live.polite.filter(text => text === 'Project loaded').length > before &&
+        !document.querySelector('.modal-blocked'), loadedBefore);
 
     await clickMirror('tab.costumes');
     await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.costumes"]')?.getAttribute('aria-selected') === 'true');
