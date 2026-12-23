@@ -8,6 +8,7 @@
 pub mod compile;
 pub mod exnref;
 pub mod image_size;
+pub mod input;
 pub mod jsmath;
 pub mod project;
 pub mod render;
