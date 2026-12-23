@@ -202,6 +202,25 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
     const target = monitor => monitor.targetId == null ? vm.runtime.getTargetForStage() :
         vm.runtime.getTargetById(monitor.targetId);
 
+    function resolvedForView(view, monitor) {
+        const cached = view.resolved;
+        if (cached &&
+            cached.opcode === monitor.opcode &&
+            cached.spriteName === monitor.spriteName &&
+            cached.params === monitor.params) {
+            return cached;
+        }
+        const resolved = resolveOpcode(vm, monitor);
+        view.resolved = {
+            opcode: monitor.opcode,
+            spriteName: monitor.spriteName,
+            params: monitor.params,
+            label: resolved.label,
+            color: resolved.color,
+        };
+        return view.resolved;
+    }
+
     function change(monitor, properties) {
         vm.runtime.requestUpdateMonitor({id: monitor.id, ...properties});
         vm.runtime.emitProjectChanged();
@@ -347,7 +366,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
         if (!view.listBody) return;
         const top = index * ROW_HEIGHT;
         const bottom = top + ROW_HEIGHT;
-        const height = view.listBody.clientHeight;
+        const height = view.bodyHeight || (view.bodyHeight = view.listBody.clientHeight);
         const {scale} = listScrollMetrics(getListValues(view).length, height);
         const viewTop = view.listBody.scrollTop * scale;
         const viewBottom = viewTop + height;
@@ -389,11 +408,24 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
         if (!view.listBody || !view.listSpacer || !view.listEmpty) return;
         const values = getListValues(view);
         const len = values.length;
-        view.listEmpty.hidden = len > 0;
-        view.listSpacer.hidden = len === 0;
-        const bodyH = view.listBody.clientHeight || (parseFloat(view.element.style.height) || 200);
+        const emptyHidden = len > 0;
+        if (view.lastListEmptyHidden !== emptyHidden) {
+            view.lastListEmptyHidden = emptyHidden;
+            view.listEmpty.hidden = emptyHidden;
+        }
+        const spacerHidden = len === 0;
+        if (view.lastListSpacerHidden !== spacerHidden) {
+            view.lastListSpacerHidden = spacerHidden;
+            view.listSpacer.hidden = spacerHidden;
+        }
+        const bodyH = view.bodyHeight || (view.bodyHeight =
+            view.listBody.clientHeight || (parseFloat(view.element.style.height) || 200));
         const {spacerHeight, scale} = listScrollMetrics(len, bodyH);
-        view.listSpacer.style.height = `${spacerHeight}px`;
+        const spacerHeightPx = `${spacerHeight}px`;
+        if (view.lastSpacerHeight !== spacerHeightPx) {
+            view.lastSpacerHeight = spacerHeightPx;
+            view.listSpacer.style.height = spacerHeightPx;
+        }
 
         if (len === 0) {
             if (view.listSpacer.childElementCount > 0) view.listSpacer.replaceChildren();
@@ -624,6 +656,9 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             const nextH = Math.round(Math.max(60, Math.min(nativeHeight, resizeDrag.startH + dy)));
             view.element.style.width = `${nextW}px`;
             view.element.style.height = `${nextH}px`;
+            view.lastWidth = `${nextW}px`;
+            view.lastHeight = `${nextH}px`;
+            view.bodyHeight = null;
             renderVisibleRows(view);
         });
         const finishResize = event => {
@@ -646,10 +681,12 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
         element.dataset.id = monitor.id;
         element.dataset.opcode = monitor.opcode;
 
-        const {color} = resolveOpcode(vm, monitor);
-        if (color) element.style.setProperty('--monitor-color', color);
-
         const view = {element, monitor, activeIndex: null, listValues: [], renderedRange: null};
+        const {color} = resolvedForView(view, monitor);
+        if (color) {
+            element.style.setProperty('--monitor-color', color);
+            view.lastColor = color;
+        }
 
         if (monitor.mode === 'list') {
             const label = document.createElement('div');
@@ -688,7 +725,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
 
             const lengthSpan = document.createElement('span');
             lengthSpan.className = 'monitor-list-length';
-            lengthSpan.textContent = listLengthLabel(0);
 
             const resizeHandle = document.createElement('div');
             resizeHandle.className = 'monitor-list-resize no-drag';
@@ -734,7 +770,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                 animateDrop([element, body], false);
                 try {
                     const text = await file.text();
-                    parseListText(text, values => {
+                    await parseListText(text, values => {
                         commitListValues(view.monitor, values);
                     }, reportError);
                 } catch (error) {
@@ -781,6 +817,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             draggable = Boolean(value);
             closeMenu();
             for (const view of elements.values()) {
+                view.lastDraggable = draggable;
                 if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
                 if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
                 if (!draggable && view.activeIndex !== null) {
@@ -802,11 +839,15 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                 }
                 view.monitor = monitor;
 
-                const resolved = resolveOpcode(vm, monitor);
-                if (resolved.color) {
+                const resolved = resolvedForView(view, monitor);
+                if (resolved.color && view.lastColor !== resolved.color) {
+                    view.lastColor = resolved.color;
                     view.element.style.setProperty('--monitor-color', resolved.color);
                 }
-                view.label.textContent = resolved.label;
+                if (view.lastLabel !== resolved.label) {
+                    view.lastLabel = resolved.label;
+                    view.label.textContent = resolved.label;
+                }
 
                 if (monitor.mode === 'list') {
                     const values = Array.isArray(monitor.value) ? monitor.value : [];
@@ -815,22 +856,55 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                         view.activeIndex = null;
                     }
                     if (resizeDrag?.view !== view) {
-                        view.element.style.width = `${monitor.width || 100}px`;
-                        view.element.style.height = `${monitor.height || 200}px`;
+                        const widthPx = `${monitor.width || 100}px`;
+                        const heightPx = `${monitor.height || 200}px`;
+                        if (view.lastWidth !== widthPx) {
+                            view.lastWidth = widthPx;
+                            view.element.style.width = widthPx;
+                        }
+                        if (view.lastHeight !== heightPx) {
+                            view.lastHeight = heightPx;
+                            view.element.style.height = heightPx;
+                            view.bodyHeight = null;
+                        }
                     }
-                    if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
-                    if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
-                    view.listLength.textContent = listLengthLabel(values.length);
+                    if (view.lastDraggable !== draggable) {
+                        view.lastDraggable = draggable;
+                        if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
+                        if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
+                    }
+                    if (view.lastListLength !== values.length) {
+                        view.lastListLength = values.length;
+                        view.listLength.textContent = listLengthLabel(values.length);
+                    }
                     renderVisibleRows(view);
                 } else {
-                    view.value.textContent = formatMonitorValue(monitor.value ?? '');
+                    const text = formatMonitorValue(monitor.value ?? '');
+                    if (view.lastValueText !== text) {
+                        view.lastValueText = text;
+                        view.value.textContent = text;
+                    }
                 }
 
                 if (view.slider) {
-                    view.slider.min = monitor.sliderMin;
-                    view.slider.max = monitor.sliderMax;
-                    view.slider.step = monitor.isDiscrete ? '1' : '0.01';
-                    view.slider.value = Number(monitor.value) || 0;
+                    const step = monitor.isDiscrete ? '1' : '0.01';
+                    const value = Number(monitor.value) || 0;
+                    if (view.lastSliderMin !== monitor.sliderMin) {
+                        view.lastSliderMin = monitor.sliderMin;
+                        view.slider.min = monitor.sliderMin;
+                    }
+                    if (view.lastSliderMax !== monitor.sliderMax) {
+                        view.lastSliderMax = monitor.sliderMax;
+                        view.slider.max = monitor.sliderMax;
+                    }
+                    if (view.lastSliderStep !== step) {
+                        view.lastSliderStep = step;
+                        view.slider.step = step;
+                    }
+                    if (view.lastSliderValue !== value) {
+                        view.lastSliderValue = value;
+                        view.slider.value = value;
+                    }
                 }
 
                 let x = monitor.x;
@@ -849,8 +923,14 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                     layout.add(monitor.id, x, y, w, h, true);
                 }
                 if (drag?.view !== view) {
-                    view.element.style.left = `${x}px`;
-                    view.element.style.top = `${y}px`;
+                    if (view.lastLeft !== x) {
+                        view.lastLeft = x;
+                        view.element.style.left = `${x}px`;
+                    }
+                    if (view.lastTop !== y) {
+                        view.lastTop = y;
+                        view.element.style.top = `${y}px`;
+                    }
                 }
             }
             for (const id of hidden) {

@@ -1,10 +1,10 @@
 // List import and export follow TurboWarp's monitor container (GPL-3.0).
-import Papa from 'papaparse';
 import {download} from './download.js';
 import {guiTextArgs} from './i18n.js';
 
-export function parseListText(text, onValues, reportError) {
+export async function parseListText(text, onValues, reportError) {
     try {
+        const {default: Papa} = await import(/* webpackChunkName: "list-import" */ 'papaparse');
         const {data: rows} = Papa.parse(text);
         const columns = rows[0]?.length ?? 1;
         // `containers/list-monitor.jsx`: the column prompt is `gui.monitors.importListColumnPrompt`.
@@ -26,7 +26,7 @@ export function importList(onValues, reportError) {
     input.onchange = async () => {
         try {
             const text = await input.files[0].text();
-            parseListText(text, onValues, reportError);
+            await parseListText(text, onValues, reportError);
         } catch (error) {
             reportError(error, 'Import list');
         }

@@ -132,6 +132,7 @@ export function installFastSvgSkin(renderer) {
     const hydrating = new Set();
     const pendingSkins = new Set();
     let attachedVm = null;
+    let detached = false;
     let idleScheduled = false;
     let idleHandle = null;
     let bgQueue = [];
@@ -161,7 +162,7 @@ export function installFastSvgSkin(renderer) {
     };
 
     const scheduleBgDrain = (urgent = false) => {
-        if (idleScheduled) return;
+        if (detached || idleScheduled) return;
         // Pause low-priority background DOMParser hydration while VM threads are actively running
         // or while Green Flag startup priming is in progress.
         if (!urgent && isBgPaused()) return;
@@ -208,12 +209,22 @@ export function installFastSvgSkin(renderer) {
         }
     };
 
+    const analyzePending = pending => {
+        if (!pending._rwAnalysis) {
+            const vb = fastParseViewBox(pending.svgData);
+            pending._rwAnalysis = {
+                vb,
+                wrapper: vb ? detectSingleImageWrapper(pending.svgData, vb) : null,
+            };
+        }
+        return pending._rwAnalysis;
+    };
+
     const isFastDirectRasterPending = skin => {
         const pending = skin?._rwPendingSvg;
         if (!pending) return false;
         if (skin._renderer?.customFonts && Object.keys(skin._renderer.customFonts).length > 0) return false;
-        const vb = fastParseViewBox(pending.svgData);
-        return detectSingleImageWrapper(pending.svgData, vb)?.mode === 'direct-data-uri';
+        return analyzePending(pending).wrapper?.mode === 'direct-data-uri';
     };
 
     const hydrateNeighbors = skin => {
@@ -326,7 +337,7 @@ export function installFastSvgSkin(renderer) {
             }
         };
 
-        const hydrateNow = (skin, svgData, rotationCenter) => {
+        const hydrateNow = (skin, svgData, rotationCenter, pending = null) => {
             cancelPendingLoad(skin);
             skin._rwPendingSvg = null;
             skin._renderer?._rwPendingSkins?.delete(skin);
@@ -336,8 +347,7 @@ export function installFastSvgSkin(renderer) {
             const hasCustomFonts = Boolean(
                 skin._renderer?.customFonts && Object.keys(skin._renderer.customFonts).length > 0
             );
-            const fastVb = !hasCustomFonts ? fastParseViewBox(svgData) : null;
-            const wrapper = fastVb ? detectSingleImageWrapper(svgData, fastVb) : null;
+            const wrapper = hasCustomFonts || !pending ? null : analyzePending(pending).wrapper;
 
             let x;
             let y;
@@ -504,13 +514,15 @@ export function installFastSvgSkin(renderer) {
             const pending = this._rwPendingSvg;
             if (!pending) return;
             try {
-                hydrateNow(this, pending.svgData, pending.rotationCenter);
+                hydrateNow(this, pending.svgData, pending.rotationCenter, pending);
             } catch {
                 this._rwPendingSvg = null;
                 this._renderer?._rwPendingSkins?.delete(this);
+                revokeBlob(this);
                 origSetSVG.call(this, pending.svgData, pending.rotationCenter);
             }
         };
+        proto._rwCancelLoad = cancelPendingLoad;
 
         proto.setSVG = function (svgData, rotationCenter) {
             cancelPendingLoad(this);
@@ -536,6 +548,7 @@ export function installFastSvgSkin(renderer) {
             try {
                 hydrateNow(this, svgData, rotationCenter);
             } catch {
+                revokeBlob(this);
                 origSetSVG.call(this, svgData, rotationCenter);
             }
         };
@@ -636,14 +649,37 @@ export function installFastSvgSkin(renderer) {
             scheduleBgDrain(false);
         }
     };
+    let runStopListener = null;
+    renderer._rwDetachVm = () => {
+        detached = true;
+        if (attachedVm?.runtime?.off && runStopListener) {
+            attachedVm.runtime.off('PROJECT_RUN_STOP', runStopListener);
+        }
+        runStopListener = null;
+        attachedVm = null;
+        cancelBg();
+        const skins = renderer._allSkins;
+        if (skins) {
+            for (const skin of Object.values(skins)) {
+                if (!skin) continue;
+                skin._rwCancelLoad?.();
+                skin._rwPendingSvg = null;
+            }
+        }
+        hydrating.clear();
+        pendingSkins.clear();
+    };
     renderer._rwAttachVm = vm => {
         if (attachedVm === vm) return;
+        renderer._rwDetachVm?.();
+        detached = false;
         attachedVm = vm;
-        vm?.runtime?.on?.('PROJECT_RUN_STOP', () => {
+        runStopListener = () => {
             if (!isBgPaused() && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
                 scheduleBgDrain(false);
             }
-        });
+        };
+        vm?.runtime?.on?.('PROJECT_RUN_STOP', runStopListener);
     };
     renderer._rwResetPrehydrate = () => {
         prioritizingRun = false;
