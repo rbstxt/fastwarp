@@ -331,10 +331,6 @@ test('startup recovery retries only the critical entry script with a fresh cache
     assert.equal(harness.timers.length, 1);
     assert.equal(harness.timers[0].ms, 2000);
     assert.equal(harness.inserted.length, 0);
-    assert.match(
-        harness.store.get('fastwarp-startup-entry-retry') || '',
-        /main\.abcdef1234567890\.js/,
-    );
     harness.runTimer();
     assert.equal(harness.inserted.length, 1);
     const retryUrl = new URL(harness.inserted[0].src);
@@ -357,7 +353,6 @@ test('startup recovery keeps the retry count when a cache-busted retry fails', (
     });
     assert.equal(harness.timers.length, 1);
     assert.equal(harness.timers[0].ms, 4000);
-    assert.match(harness.store.get('fastwarp-startup-entry-retry') || '', /"count":2/);
     harness.runTimer();
     assert.equal(harness.inserted.length, 2);
     assert.equal(new URL(harness.inserted[1].src).searchParams.get('fastwarp-entry-retry'), '2');

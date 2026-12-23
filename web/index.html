@@ -23,7 +23,7 @@
     </script>
     <script data-rustwarp-startup-recovery>
         (() => {
-            const retryKey = 'fastwarp-startup-entry-retry';
+            const retryCounts = new Map();
             const retryDelays = [2000, 4000, 8000];
             let entriesReady = false;
             let failedUrl = null;
@@ -50,26 +50,9 @@
                 note.textContent = text;
             };
             window.__rustwarpStartupStatus = writeStatus;
-            const clearRetries = () => {
-                try {
-                    sessionStorage.removeItem(retryKey);
-                } catch {
-                }
-            };
-            const readCount = url => {
-                try {
-                    const state = JSON.parse(sessionStorage.getItem(retryKey) || 'null');
-                    return state && state.url === url && Number.isFinite(state.count) ? state.count : 0;
-                } catch {
-                    return 0;
-                }
-            };
-            const writeCount = (url, count) => {
-                try {
-                    sessionStorage.setItem(retryKey, JSON.stringify({url, count}));
-                } catch {
-                }
-            };
+            const clearRetries = () => retryCounts.clear();
+            const readCount = url => retryCounts.get(url) || 0;
+            const writeCount = (url, count) => retryCounts.set(url, count);
             const insertRetry = (url, count) => {
                 const retryUrl = new URL(url);
                 retryUrl.searchParams.set('fastwarp-entry-retry', String(count));
