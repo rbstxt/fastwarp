@@ -1,0 +1,228 @@
+//! The wasmtime engine that every part of this crate shares, and the two modules that are the same for all
+//! projects: `rt.wasm` (the runtime) and `bwc.wasm` (the project compiler).
+//!
+//! Compiling those two takes far longer than everything else a start does, so a release embeds them as
+//! machine code. That takes two builds, so that no second copy of Cranelift has to be built for a build script:
+//!
+//! ```text
+//! cargo build …                                   # compiles them at each start
+//! fastwarp-run --engine engine/dist precompile    # writes engine/dist/native/<target>/
+//! cargo build …                                   # build.rs finds that directory and embeds it
+//! ```
+
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+use wasmtime::{Config, Engine, Module, OptLevel};
+
+/// The triple this binary was built for, as build.rs names the directory of the precompiled modules.
+pub const TARGET: &str = env!("FASTWARP_TARGET");
+
+/// What a processor must have to run the embedded code (x86-64-v3, in practice any since 2013–2015). On an
+/// older one the modules are compiled at the start instead. Only what Cranelift makes use of is listed.
+#[cfg(target_arch = "x86_64")]
+const ISA_FLAGS: &[&str] = &[
+    "has_cmpxchg16b", "has_sse3", "has_ssse3", "has_sse41", "has_sse42", "has_popcnt", "has_avx", "has_avx2", "has_bmi1", "has_bmi2", "has_fma", "has_lzcnt",
+];
+#[cfg(not(target_arch = "x86_64"))]
+const ISA_FLAGS: &[&str] = &[];
+
+/// Settings that decide whether machine code fits an engine: the same for precompiled modules and projects.
+fn config() -> Config {
+    let mut config = Config::new();
+    config.cranelift_opt_level(OptLevel::Speed);
+    // exnref.rs turns the project's `try` into these.
+    config.wasm_exceptions(true);
+    // Nothing here reads wasm backtraces; without them no table from machine code to wasm offsets is made.
+    config.generate_address_map(false);
+    config.wasm_backtrace_max_frames(None);
+    // Windows requires unwind information; elsewhere only outside debuggers and profilers would read it.
+    config.native_unwind_info(cfg!(windows));
+    config.concurrency_support(false);
+    config
+}
+
+/// The engine that all modules of this crate are made for.
+pub fn engine() -> Result<Engine> {
+    let mut config = config();
+    config.parallel_compilation(true);
+    #[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+    config.with_custom_code_memory(Some(std::sync::Arc::new(in_place::Code)));
+    Ok(Engine::new(&config)?)
+}
+
+pub struct Modules {
+    pub rt: Module,
+    pub bwc: Module,
+}
+
+/// `rt.wasm` and `bwc.wasm`, ready to instantiate: those built into this binary, or those in `dir` if it is
+/// given and holds other ones.
+pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
+    let load = |name: &str| -> Result<Module> {
+        let embedded = embedded::get(name);
+        let Some(dir) = dir else {
+            let (wasm, code) = embedded.context("this build has no engine built in: give its directory with --engine")?;
+            return Ok(match precompiled(engine, code) {
+                Some(m) => m,
+                None => Module::new(engine, wasm)?,
+            });
+        };
+        let path = dir.join(name);
+        let wasm = std::fs::read(&path).with_context(|| path.display().to_string())?;
+        if let Some((_, code)) = embedded.filter(|(w, _)| *w == wasm) {
+            if let Some(m) = precompiled(engine, code) {
+                return Ok(m);
+            }
+        }
+        Ok(Module::new(engine, wasm)?)
+    };
+    Ok(Modules { rt: load("rt.wasm")?, bwc: load("bwc.wasm")? })
+}
+
+/// `None` when this processor lacks something the code was compiled for.
+fn precompiled(engine: &Engine, code: &'static [u8]) -> Option<Module> {
+    // SAFETY: wasmtime asks that the bytes are the unchanged output of `Engine::precompile_module`, because it
+    // runs the code in them unseen. They are: `precompile` below wrote them, the build put them into this
+    // executable's read-only pages, and whoever could change those could change any other code of the program.
+    // Wasmtime itself checks its version, the settings and the processor's features, and errs on a mismatch.
+    #[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+    let module = unsafe {
+        // Used in place, which adds that the bytes live and stay unchanged as long as the module: they are
+        // 'static, and the pages are never made writable.
+        Module::deserialize_raw(engine, std::ptr::NonNull::from(code))
+    };
+    #[cfg(not(all(precompiled, target_os = "linux", target_arch = "x86_64")))]
+    let module = unsafe { Module::deserialize(engine, code) };
+    module.ok()
+}
+
+/// Gives back the pages of the project compiler's code, once no module uses them.
+pub fn release_compiler() {
+    // SAFETY: the pages are a private mapping of the executable that was never written to; touched again, they
+    // are read from the file cache again.
+    #[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+    unsafe {
+        let code = embedded::code::bwc();
+        let _ = rustix::mm::madvise(code.as_ptr().cast_mut().cast(), code.len(), rustix::mm::Advice::LinuxDontNeed);
+    }
+}
+
+/// Compiles the modules in `dir` for this binary's target and writes what build.rs looks for.
+/// The wasm is written next to the code so that the two that get embedded always belong together.
+pub fn precompile(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
+    let out = out.map_or_else(|| dir.join("native").join(TARGET), Path::to_path_buf);
+    let mut config = config();
+    // A named target turns off the detection of this machine's features: the code has to run on others too.
+    config.target(TARGET)?;
+    for flag in ISA_FLAGS {
+        // SAFETY: the engine that loads the code checks each of these against the processor it runs on.
+        unsafe { config.cranelift_flag_enable(flag) };
+    }
+    let engine = Engine::new(&config)?;
+    std::fs::create_dir_all(&out)?;
+    for name in ["rt", "bwc"] {
+        let wasm = std::fs::read(dir.join(name).with_extension("wasm")).with_context(|| format!("{name}.wasm"))?;
+        std::fs::write(out.join(name).with_extension("cwasm"), engine.precompile_module(&wasm)?)?;
+        std::fs::write(out.join(name).with_extension("wasm"), wasm)?;
+    }
+    Ok(out)
+}
+
+/// Resident memory of this process in MB, now and at its peak; `None` where /proc does not tell.
+pub fn rss_mb() -> (Option<f64>, Option<f64>) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse::<f64>().ok()).map(|kb| kb / 1024.0);
+    (field("VmRSS:"), field("VmHWM:"))
+}
+
+#[cfg(not(precompiled))]
+mod embedded {
+    pub fn get(_name: &str) -> Option<(&'static [u8], &'static [u8])> { None }
+}
+
+#[cfg(precompiled)]
+mod embedded {
+    macro_rules! dir { ($f:literal) => { concat!(env!("FASTWARP_PRECOMPILED_DIR"), "/", $f) }; }
+
+    /// The wasm and its machine code.
+    pub fn get(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        Some(match name {
+            "rt.wasm" => (include_bytes!(dir!("rt.wasm")), code::rt()),
+            "bwc.wasm" => (include_bytes!(dir!("bwc.wasm")), code::bwc()),
+            _ => return None,
+        })
+    }
+
+    /// On Linux the code lies page-aligned in a section that the loader maps readable and executable, so it
+    /// runs where it is: no copy, and only pages that are used take memory, shared with the file cache.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub mod code {
+        std::arch::global_asm!(
+            ".pushsection .fastwarp_code,\"ax\",@progbits",
+            ".p2align 12",
+            "fastwarp_code_start:",
+            "fastwarp_rt_start:",
+            concat!(".incbin \"", dir!("rt.cwasm"), "\""),
+            "fastwarp_rt_end:",
+            ".p2align 12",
+            "fastwarp_bwc_start:",
+            concat!(".incbin \"", dir!("bwc.cwasm"), "\""),
+            "fastwarp_bwc_end:",
+            ".p2align 12",
+            "fastwarp_code_end:",
+            ".popsection",
+        );
+        unsafe extern "C" {
+            static fastwarp_code_start: u8;
+            static fastwarp_code_end: u8;
+            static fastwarp_rt_start: u8;
+            static fastwarp_rt_end: u8;
+            static fastwarp_bwc_start: u8;
+            static fastwarp_bwc_end: u8;
+        }
+        macro_rules! range { ($a:ident, $b:ident) => {{
+            let (a, b) = (&raw const $a, &raw const $b);
+            // SAFETY: both labels bound the same bytes of the section above, which nothing writes to.
+            unsafe { std::slice::from_raw_parts(a, b as usize - a as usize) }
+        }}; }
+        pub fn all() -> &'static [u8] { range!(fastwarp_code_start, fastwarp_code_end) }
+        pub fn rt() -> &'static [u8] { range!(fastwarp_rt_start, fastwarp_rt_end) }
+        pub fn bwc() -> &'static [u8] { range!(fastwarp_bwc_start, fastwarp_bwc_end) }
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    pub mod code {
+        pub fn rt() -> &'static [u8] { include_bytes!(dir!("rt.cwasm")) }
+        pub fn bwc() -> &'static [u8] { include_bytes!(dir!("bwc.cwasm")) }
+    }
+}
+
+#[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+mod in_place {
+    use super::embedded::code;
+    use rustix::mm::{MprotectFlags, mprotect};
+    use wasmtime::CustomCodeMemory;
+
+    /// Makes code executable as wasmtime does, except for the embedded code, which already is.
+    pub struct Code;
+
+    fn embedded(ptr: *const u8) -> bool { code::all().as_ptr_range().contains(&ptr) }
+
+    impl CustomCodeMemory for Code {
+        fn required_alignment(&self) -> usize { 4096 }
+        fn publish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
+            if !embedded(ptr) {
+                // SAFETY: wasmtime passes the text of a module in a mapping it owns.
+                unsafe { mprotect(ptr.cast_mut().cast(), len, MprotectFlags::READ | MprotectFlags::EXEC)? };
+            }
+            Ok(())
+        }
+        fn unpublish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
+            if !embedded(ptr) {
+                // SAFETY: as above; wasmtime no longer runs this code.
+                unsafe { mprotect(ptr.cast_mut().cast(), len, MprotectFlags::READ | MprotectFlags::WRITE)? };
+            }
+            Ok(())
+        }
+    }
+}

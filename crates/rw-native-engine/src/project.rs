@@ -2,6 +2,7 @@
 //! (`compileProject` and `createHostImports` in `engine/web/host`).
 
 use crate::compile::{Compiled, Compiler};
+use crate::engine::Modules;
 use crate::jsmath;
 use crate::values::{Mem, MemMut, Value};
 use anyhow::{Context, Result};
@@ -113,9 +114,16 @@ pub struct NativeProject {
     pub timing: Timing,
 }
 
+/// Where the time of a load went.
 #[derive(Clone, Debug, Default)]
 pub struct Timing {
+    /// Instantiating `rt.wasm`.
+    pub runtime_ms: f64,
+    /// `bwc.wasm`: from project.json to the project's wasm.
     pub compile_ms: f64,
+    /// Cranelift: from that wasm to machine code.
+    pub codegen_ms: f64,
+    /// Linking and instantiating the project's module.
     pub instantiate_ms: f64,
 }
 
@@ -124,6 +132,31 @@ fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1000.0 }
 impl NativeProject {
     /// Loads project.json with an instantiated compiler and the runtime module.
     pub fn load(engine: &Engine, rt_module: &Module, compiler: &mut Compiler, project_json: &[u8], options: &Options) -> Result<NativeProject> {
+        Self::load_with(engine, rt_module, options, |place| {
+            let (ctx, size) = compiler.parse(project_json)?;
+            compiler.emit(ctx, place(size)?)
+        })
+    }
+
+    /// As `load`, for a process that runs one project: the compiler, its memory and the text of project.json
+    /// are gone before Cranelift starts, so that they do not add to the peak.
+    pub fn load_once(engine: &Engine, modules: Modules, project_json: Vec<u8>, options: &Options) -> Result<NativeProject> {
+        let Modules { rt, bwc } = modules;
+        Self::load_with(engine, &rt, options, move |place| {
+            let mut compiler = Compiler::new(engine, &bwc)?;
+            let (ctx, size) = compiler.parse(&project_json)?;
+            drop(project_json);
+            let compiled = compiler.emit(ctx, place(size)?)?;
+            drop(compiler);
+            drop(bwc);
+            crate::engine::release_compiler();
+            Ok(compiled)
+        })
+    }
+
+    /// `emit` is given a function that places the project's static image (of the size it passes) in the
+    /// runtime's memory.
+    fn load_with(engine: &Engine, rt_module: &Module, options: &Options, emit: impl FnOnce(&mut dyn FnMut(u32) -> Result<u32>) -> Result<Compiled>) -> Result<NativeProject> {
         let t0 = Instant::now();
         let clock = match options.virtual_clock {
             Some(t) => Clock::Virtual(t),
@@ -166,17 +199,23 @@ impl NativeProject {
         }
         store.data_mut().memory = Some(memory);
         store.data_mut().rt = Some(rt.clone());
-        let instantiate0 = ms(t0);
+        let runtime_ms = ms(t0);
 
         let t1 = Instant::now();
-        let (ctx, size) = compiler.parse(project_json)?;
-        let base = rt.alloc.call(&mut store, size as i32)? as u32;
-        let Compiled { wasm, image, info } = compiler.emit(ctx, base)?;
+        let mut base = 0;
+        let Compiled { wasm, image, info } = emit(&mut |size| {
+            base = rt.alloc.call(&mut store, size as i32)? as u32;
+            Ok(base)
+        })?;
         MemMut(memory.data_mut(&mut store)).0[base as usize..base as usize + image.len()].copy_from_slice(&image);
         let compile_ms = ms(t1);
 
         let t2 = Instant::now();
         let module = Module::new(engine, &crate::exnref::translate(&wasm)?)?;
+        drop(wasm);
+        let codegen_ms = ms(t2);
+
+        let t3 = Instant::now();
         let mut linker: Linker<Host> = Linker::new(engine);
         linker.allow_shadowing(true);
         linker.instance(&mut store, "rt", rt_instance)?;
@@ -204,8 +243,7 @@ impl NativeProject {
             run: instance.get_typed_func(&mut store, "run")?,
             spin: instance.get_typed_func(&mut store, "spin").ok(),
         };
-        let instantiate_ms = instantiate0 + ms(t2);
-        Ok(NativeProject { store, memory, rt, exports, info, image: (base, base + image.len() as u32), timing: Timing { compile_ms, instantiate_ms } })
+        Ok(NativeProject { store, memory, rt, exports, info, image: (base, base + image.len() as u32), timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })
     }
 
     pub fn mem(&self) -> Mem<'_> { Mem(self.memory.data(&self.store)) }

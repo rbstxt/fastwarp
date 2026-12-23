@@ -4,11 +4,10 @@
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
 //! and list as JSON. Numbers are printed as their IEEE bits so that -0 and NaN survive.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use rw_native_engine::values::Value;
-use rw_native_engine::{Compiler, NativeProject, Options};
+use rw_native_engine::{Compiler, NativeProject, Options, engine};
 use std::time::Instant;
-use wasmtime::{Config, Engine, Module, OptLevel};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -17,27 +16,45 @@ fn main() -> Result<()> {
         args.remove(i);
         rw_native_engine::jsmath::set_profile(if v == "legacy" { rw_native_engine::jsmath::Profile::Legacy } else { rw_native_engine::jsmath::Profile::Chrome });
     }
-    let mut dist = std::path::PathBuf::from("engine/dist");
+    // Without it the engine that was built in is used (engine.rs).
+    let mut dist: Option<std::path::PathBuf> = None;
     if let Some(i) = args.iter().position(|a| a == "--engine") {
-        dist = args.remove(i + 1).into();
+        dist = Some(args.remove(i + 1).into());
         args.remove(i);
     }
+    if args.first().is_some_and(|a| a == "precompile") {
+        let dir = dist.unwrap_or_else(|| "engine/dist".into());
+        println!("{}", engine::precompile(&dir, args.get(1).map(std::path::Path::new))?.display());
+        return Ok(());
+    }
     let t0 = Instant::now();
-    let mut config = Config::new();
-    config.cranelift_opt_level(OptLevel::Speed);
-    config.wasm_exceptions(true);
-    let engine = Engine::new(&config)?;
-    let rt_module = Module::new(&engine, std::fs::read(dist.join("rt.wasm")).context("rt.wasm")?)?;
-    let bwc_module = Module::new(&engine, std::fs::read(dist.join("bwc.wasm")).context("bwc.wasm")?)?;
+    let engine = engine::engine()?;
+    let modules = engine::modules(&engine, dist.as_deref())?;
     let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let mut compiler = Compiler::new(&engine, &bwc_module)?;
+    // Loads a project to the point where its scripts could start and says where the time went (tools/native-bench/startup.mjs).
+    if args.first().is_some_and(|a| a == "startup") && args.len() == 2 {
+        let t1 = Instant::now();
+        let json = std::fs::read(&args[1])?;
+        let read_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let p = NativeProject::load_once(&engine, modules, json, &Options::default())?;
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (rss, rss_peak) = engine::rss_mb();
+        let t = &p.timing;
+        println!(
+            "{}",
+            serde_json::json!({ "total": total_ms, "rss": rss, "rss_peak": rss_peak, "engine": engine_ms, "read": read_ms, "runtime": t.runtime_ms, "compile": t.compile_ms, "codegen": t.codegen_ms,
+                "instantiate": t.instantiate_ms })
+        );
+        return Ok(());
+    }
+    let mut compiler = Compiler::new(&engine, &modules.bwc)?;
 
     match args.first().map(String::as_str) {
         Some("flag-dump") => {
             for path in &args[1..] {
                 let json = std::fs::read(path)?;
                 let options = Options { seed: Some(1), virtual_clock: Some(0.0) };
-                let mut p = NativeProject::load(&engine, &rt_module, &mut compiler, &json, &options)?;
+                let mut p = NativeProject::load(&engine, &modules.rt, &mut compiler, &json, &options)?;
                 flag_dump(&mut p)?;
             }
         }
@@ -50,7 +67,7 @@ fn main() -> Result<()> {
             let (ctx, size) = compiler.parse(&json)?;
             // The base must be what rt_alloc would answer in a fresh runtime; load a project to find it.
             let options = Options { seed: Some(1), virtual_clock: Some(0.0) };
-            let p = NativeProject::load(&engine, &rt_module, &mut compiler, &json, &options)?;
+            let p = NativeProject::load(&engine, &modules.rt, &mut compiler, &json, &options)?;
             let _ = (ctx, size);
             let c = compiler_output(&mut compiler, &json, p.image.0)?;
             std::fs::write(out.join("project.wasm"), &c.wasm)?;
@@ -59,7 +76,7 @@ fn main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] flag-dump project.json... | compile project.json OUTDIR"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())

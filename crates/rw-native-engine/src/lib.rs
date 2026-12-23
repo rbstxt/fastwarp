@@ -6,6 +6,7 @@
 //! `engine/web/host` is in the browser.
 
 pub mod compile;
+pub mod engine;
 pub mod exnref;
 pub mod image_size;
 pub mod jsmath;
