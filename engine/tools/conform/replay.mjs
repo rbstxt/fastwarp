@@ -211,11 +211,15 @@ function comparePair(tw, bw) {
     .sort((a, b) => a - b);
   const furthest = common.at(-1);
   let firstDiff = null, detail = null;
+  const diffs = [];
   for (const f of common) {
     if (tw.states[f] !== bw.states[f]) {
-      firstDiff = f;
-      detail = (tw.stateTexts?.[f] && bw.stateTexts?.[f]) ? diffState(tw.stateTexts[f], bw.stateTexts[f]) : null;
-      break;
+      const d = (tw.stateTexts?.[f] && bw.stateTexts?.[f]) ? diffState(tw.stateTexts[f], bw.stateTexts[f]) : null;
+      diffs.push({ frame: f, ...(d ?? {}) });
+      if (firstDiff === null) {
+        firstDiff = f;
+        detail = d;
+      }
     }
   }
   const agreedThrough = firstDiff === null ? furthest : (common.filter(f => f < firstDiff).at(-1) ?? 0);
