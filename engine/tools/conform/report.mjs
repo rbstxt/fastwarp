@@ -12,7 +12,7 @@ const HEAVY = 16.7;
 const median = a => { a = [...a].sort((x, y) => x - y); const n = a.length; return n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2; };
 const results = fs.readFileSync(log, 'utf8').split('\n').map(line => line.match(/RESULT (\{.*\})/)?.[1]).filter(Boolean).map(JSON.parse);
 if (new Set(results.map(r => r.id)).size !== results.length) throw new Error('a project appears twice');
-// TurboWarp goes round a waiting loop until its time is up (thousands of times a frame) where BloodWarp stops. That
+// TurboWarp goes round a waiting loop until its time is up (thousands of times a frame) where FastWarp stops. That
 // saves CPU but does not make the project faster, so such projects are left out of the charts and the medians.
 const spins = x => !x.passes && x.twPasses > 1000 && x.bwPasses < x.twPasses / 100;
 const rows = results.map(r => {
@@ -66,7 +66,7 @@ function heavyChart(t) {
   });
   body.unshift(`<path d="M${at(1)} ${top - 6}V${bottom}" stroke="${t.soft}" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${at(1)}" y="${top - 13}" text-anchor="middle" fill="${t.soft}">TurboWarp = 1倍</text>`);
   const twice = heavy.filter(r => r.ratio >= 2).length;
-  return svg(t, bottom + 38, `重い作品 ${heavy.length} 本のうち ${twice} 本が 2 倍以上`, `TurboWarp を 1 としたときの BloodWarp の速さ（${REPS} 回の中央値）。待ち時間だけの作品は除く`, body);
+  return svg(t, bottom + 38, `重い作品 ${heavy.length} 本のうち ${twice} 本が 2 倍以上`, `TurboWarp を 1 としたときの FastWarp の速さ（${REPS} 回の中央値）。待ち時間だけの作品は除く`, body);
 }
 const BINS = [[0, 1, '1倍未満'], [1, 1.5, '1～1.5倍'], [1.5, 2, '1.5～2倍'], [2, 3, '2～3倍'], [3, 5, '3～5倍'], [5, 10, '5～10倍'], [10, Infinity, '10倍以上']];
 const bin = ([from, to]) => timed.filter(r => r.ratio >= from && r.ratio < to).length;
@@ -85,7 +85,7 @@ for (const [mode, t] of Object.entries(THEMES)) {
 }
 
 const cell = s => s.replace(/\|/g, '\\|');
-const table = list => ['| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | BloodWarp ms（中央値 / 95%） | 比較したフレーム |', '| --- | ---: | ---: | ---: | ---: | ---: |',
+const table = list => ['| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | FastWarp ms（中央値 / 95%） | 比較したフレーム |', '| --- | ---: | ---: | ---: | ---: | ---: |',
   ...list.map(r => `| [${cell(name(r, 60)).replace(/[[\]]/g, '\\$&')}](https://scratch.mit.edu/projects/${r.id}) | ${r.ratio.toFixed(2)}${r.byWork ? ' ※' : ''} | ${r.low.toFixed(2)}～${r.high.toFixed(2)} | ${ms(r.tw)} / ${ms(r.twP95)} | ${ms(r.bw)} / ${ms(r.bwP95)} | ${r.frames} |`)].join('\n');
 const count = (list, k) => list.filter(r => r.ratio >= k).length;
 const page = new URL('README.md', out), text = fs.existsSync(page) ? fs.readFileSync(page, 'utf8') : '<!-- results -->\n';

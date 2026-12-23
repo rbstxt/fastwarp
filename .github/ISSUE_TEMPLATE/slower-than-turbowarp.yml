@@ -1,0 +1,157 @@
+name: TurboWarpより遅い
+description: FastWarp で作品が TurboWarp より遅いとき。数値はなくても、体感と場面があれば出せます。
+title: "遅い: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        TurboWarp より遅い作品は、それだけで Issue にしてよいです。
+
+        出す前に [既存の Issue](https://github.com/rbstxt/fastwarp/issues) を検索してください。同じ問題があれば、新しい Issue は立てず、その Issue に環境と作品を足してください。1 つの Issue に 1 つの問題だけを書いてください。
+
+        他人の作品ファイルは添付せず、Scratch の作品 URL を書いてください。未公開の自作品を添付すると、そのファイルは公開されます。
+
+        計測するときは、ほかのタブを閉じ、両方を交互に 3 回以上動かし、電源につなぎ、開発者ツールを閉じ、片方ずつ動かしてください。厳密な手順は [速さの計測](https://github.com/rbstxt/fastwarp/blob/main/docs/speed/README.md) にあります。数値が測れなくても、体感と場面が書いてあれば出してよいです。
+
+        専用エンジンが動いているかの確認方法は [README.md](https://github.com/rbstxt/fastwarp/blob/main/README.md) の「使い方」にあります。
+  - type: checkboxes
+    id: before
+    attributes:
+      label: 出す前の確認
+      options:
+        - label: 既存の Issue を検索し、同じ問題がないことを確かめた。同じ問題がある場合は、このフォームではなく既存の Issue に書く。
+          required: true
+        - label: この Issue には 1 つの問題だけを書く。
+          required: true
+        - label: 他人の作品ファイルは添付しない。未公開の自作品を添付する場合は、公開されることを理解している。
+          required: true
+  - type: textarea
+    id: project
+    attributes:
+      label: 作品の URL、または再現のしかた
+      description: Scratch の作品 URL を書いてください。URL がない場合は、どうすれば同じ状態を再現できるかを書いてください。
+      placeholder: https://scratch.mit.edu/projects/123456789
+    validations:
+      required: true
+  - type: textarea
+    id: scene
+    attributes:
+      label: どの場面で遅いか
+      description: タイトル画面、プレイ中の特定の場面、など。数値がない場合も、体感と場面を書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 操作の手順
+      description: ページを開いてから、遅いと感じるまでの操作を順に書いてください。
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: measurements
+    attributes:
+      label: 両方で測った値
+      description: fps か、1 フレームのミリ秒。測れていない場合は空のままで構いません。
+      placeholder: |
+        TurboWarp: 60 fps / 16.7 ms
+        FastWarp: 40 fps / 25 ms
+    validations:
+      required: false
+  - type: textarea
+    id: method
+    attributes:
+      label: 測り方
+      description: 何を、どの道具で測ったか。測っていない場合は「測っていない」と書いてください。
+    validations:
+      required: true
+  - type: dropdown
+    id: same-conditions
+    attributes:
+      label: 同じ機械・同じブラウザー・同じウィンドウの大きさで比べたか
+      options:
+        - はい
+        - いいえ
+        - 比べていない
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: 設定
+      description: ターボモード、fps 設定、高品質ペン、フレーム補間など。両方で同じにしたかも書いてください。
+      placeholder: |
+        ターボモード:
+        fps:
+        高品質ペン:
+        フレーム補間:
+        その他:
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: ブラウザーと版
+      placeholder: Chrome 131
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: macOS 15.2
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: CPU と GPU
+      placeholder: |
+        CPU:
+        GPU:
+    validations:
+      required: true
+  - type: input
+    id: scale
+    attributes:
+      label: 画面の倍率
+      description: ブラウザーのズームと、OS の表示倍率。
+      placeholder: ブラウザー 100%、OS 2x
+    validations:
+      required: true
+  - type: dropdown
+    id: dedicated-engine
+    attributes:
+      label: FastWarp で専用エンジンが動いているか
+      description: 確認方法は README.md の「使い方」にあります。
+      options:
+        - 動いている
+        - 動いていない
+        - 確認していない
+    validations:
+      required: true
+  - type: dropdown
+    id: always
+    attributes:
+      label: 毎回起きるか
+      options:
+        - 毎回起きる
+        - ときどき起きる
+        - 一度だけ起きた
+    validations:
+      required: true
+  - type: checkboxes
+    id: measure-conditions
+    attributes:
+      label: 計測条件
+      description: 測った場合は、当てはまるものを選んでください。測っていない場合は選ばなくて構いません。
+      options:
+        - label: ほかのタブを閉じた
+        - label: 両方を交互に 3 回以上動かした
+        - label: 電源につないだ
+        - label: 開発者ツールを閉じた
+        - label: 片方ずつ動かした

@@ -6,8 +6,8 @@ All notable changes to FastWarp are documented here. The format follows
 
 ## [Unreleased]
 
-- RustWarp (the editor) and BloodWarp (the engine that compiles, runs and draws projects) are now one project,
-  FastWarp, at <https://fastwarp.1zworks.com/>. Releases up to 0.1.0 describe RustWarp before that; its Web
+- The editor (released as RustWarp up to 0.1.0) and the engine that compiles, runs and draws projects are now one
+  project, FastWarp, at <https://fastwarp.1zworks.com/>. Releases up to 0.1.0 describe the editor before that; its Web
   address, branch names and release workflow no longer apply. The old addresses redirect here.
 
 ## [0.1.0] - 2026-11-29
