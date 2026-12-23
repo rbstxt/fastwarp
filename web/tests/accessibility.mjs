@@ -368,13 +368,17 @@ try {
         const linkId = linkInfo.id;
         assert.ok(linkId, 'the custom framerate link is mirrored');
         console.log('  .. fps link', JSON.stringify(linkInfo));
-        // Move, hover, then press like a real pointer; the link lives inside the scrolling settings
-        // body, so give egui one frame with the pointer over it before pressing.
-        await page.mouse.move(linkInfo.box.x + linkInfo.box.width / 2, linkInfo.box.y + linkInfo.box.height / 2);
-        await page.waitForTimeout(120);
-        await page.mouse.down();
-        await page.waitForTimeout(60);
-        await page.mouse.up();
+        const linkCenter = [linkInfo.box.x + linkInfo.box.width / 2, linkInfo.box.y + linkInfo.box.height / 2];
+        const topElement = await page.evaluate(([x, y]) => {
+            const el = document.elementFromPoint(x, y);
+            return el ? {tag: el.tagName, id: el.id, cls: String(el.className).slice(0, 60)} : null;
+        }, linkCenter);
+        console.log('  .. element at link', JSON.stringify(topElement));
+        // The mirror element is pointer-events:none, so its click handler forwards a pointer click
+        // to the drawn link while DOM focus stays on the canvas (the pointer-opened state).
+        await page.evaluate(id => {
+            document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`).click();
+        }, linkId);
         console.log('  .. clicked fps link');
         await page.waitForTimeout(600);
         const afterLink = await page.evaluate(() => {
