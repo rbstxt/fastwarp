@@ -599,9 +599,16 @@
         }
         const t = performance.now();
         const drawBefore = ctx.drawInsideMs;
+        let appliedInputs = false;
         while (next < recording.inputs.length && recording.inputs[next].frame <= frame) {
           ctx.apply(recording.inputs[next++]);
+          appliedInputs = true;
         }
+        // In a real browser an input event lands between frames, so the microtasks it queues
+        // (for example the promise resolution that wakes an ask-and-wait thread after ANSWER)
+        // run before the next step. Applying inputs synchronously here needs the same flush or
+        // the thread wakes one frame late.
+        if (appliedInputs && kind === 'tw') await yieldToEventLoop();
         ctx.mouseHold();
         if (kind === 'tw') ctx.runtime._step();
         else ctx.runtime.step();

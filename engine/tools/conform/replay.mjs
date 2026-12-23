@@ -46,20 +46,28 @@ function fieldName(stage, i) {
 }
 function describeField(stage, field, i) {
   if (field.includes('=')) return `variable ${field.slice(0, field.indexOf('='))}`;
-  if (field.includes('#')) return `list ${field.slice(0, field.indexOf('#'))}`;
+  const list = parseListField(field);
+  if (list) return `list ${list.name}`;
   return fieldName(stage, i);
 }
+// Names may themselves contain '#', so the first '#' is not necessarily the separator.
+// A valid separator is followed by the decimal length, another '#', and then the encoded items.
 function parseListField(field) {
   if (!field || !field.includes('#')) return null;
   if (field.includes('=') && field.indexOf('=') < field.indexOf('#')) return null;
-  const hash = field.indexOf('#');
-  const hash2 = field.indexOf('#', hash + 1);
-  if (hash2 < 0) return null;
-  const lengthText = field.slice(hash + 1, hash2);
-  if (!/^\d+$/.test(lengthText)) return null;
-  const length = +lengthText;
-  const items = length === 0 ? [] : field.slice(hash2 + 1).split('\x1e');
-  return { name: field.slice(0, hash), length, items };
+  let fallback = null;
+  for (let hash = field.indexOf('#'); hash >= 0; hash = field.indexOf('#', hash + 1)) {
+    const match = /^#(\d+)#/.exec(field.slice(hash));
+    if (!match) continue;
+    const length = +match[1];
+    const start = hash + match[0].length;
+    const items = length === 0 ? [] : field.slice(start).split('\x1e');
+    const parsed = { name: field.slice(0, hash), length, items };
+    if (!fallback) fallback = parsed;
+    // Long lists are sampled to 1000 entries by the state serializer; the others are complete.
+    if (items.length === (length > 10000 ? 1000 : length)) return parsed;
+  }
+  return fallback;
 }
 function diffListField(twField, bwField, target) {
   const tw = parseListField(twField), bw = parseListField(bwField);
