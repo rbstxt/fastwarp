@@ -108,14 +108,12 @@ class TextureAtlas {
         ctx.clearRect(0, 0, cw, ch);
         ctx.drawImage(source, PAD, PAD, w, h);
         if (w > 0 && h > 0) {
-            ctx.drawImage(source, 0, 0, w, 1, PAD, 0, w, PAD);
-            ctx.drawImage(source, 0, h - 1, w, 1, PAD, PAD + h, w, PAD);
-            ctx.drawImage(source, 0, 0, 1, h, 0, PAD, PAD, h);
-            ctx.drawImage(source, w - 1, 0, 1, h, PAD + w, PAD, PAD, h);
-            ctx.drawImage(source, 0, 0, 1, 1, 0, 0, PAD, PAD);
-            ctx.drawImage(source, w - 1, 0, 1, 1, PAD + w, 0, PAD, PAD);
-            ctx.drawImage(source, 0, h - 1, 1, 1, 0, PAD + h, PAD, PAD);
-            ctx.drawImage(source, w - 1, h - 1, 1, 1, PAD + w, PAD + h, PAD, PAD);
+            // Copy the drawn picture's own edges outwards: top and bottom rows first, then the
+            // full-height side columns (which carry the corners too).
+            ctx.drawImage(canvas, PAD, PAD, w, 1, PAD, 0, w, PAD);
+            ctx.drawImage(canvas, PAD, PAD + h - 1, w, 1, PAD, PAD + h, w, PAD);
+            ctx.drawImage(canvas, PAD, 0, 1, ch, 0, 0, PAD, ch);
+            ctx.drawImage(canvas, PAD + w - 1, 0, 1, ch, PAD + w, 0, PAD, ch);
         }
         return canvas;
     }

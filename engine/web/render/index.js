@@ -1,5 +1,5 @@
 // MPL-2.0. WebGL renderer behaviour ported from TurboWarp scratch-render.
-import {findCover, proveSolid, gridCover, gridSolid, moveBox} from './cover.js';
+import {findCover, proveSolid, gridCover, gridSolid, moveBox, boxPath} from './cover.js';
 import {tightBounds} from './hull.js';
 import {ortho, Affine, computeDrawableAffine, moveDrawableAffine, aabbFromAffine, Bounds} from './math.js';
 import {convertEffects, tintColor, transformColor, transformPoint} from './effects.js';
@@ -928,7 +928,7 @@ class Renderer {
         if (cover.fisheye !== fisheye || cover.whirl !== whirl) {
             cover.fisheye = fisheye;
             cover.whirl = whirl;
-            cover.moved = moving ? moveBox(cover.box, fisheye, whirl !== 0) : cover.box;
+            cover.moved = moving ? moveBox(cover.box, fisheye, whirl !== 0, cover.path ||= boxPath(cover.box)) : cover.box;
             cover.grid = cover.gridSolid = null;
             cover.same = 0;
         }

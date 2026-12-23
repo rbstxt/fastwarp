@@ -93,22 +93,30 @@ export const coverPixels = (data, w, h) => {
     const filled = new Uint8Array(CELLS * CELLS);
     const opaque = new Uint8Array(CELLS * CELLS);
     const filledRows = new Uint16Array(CELLS);
+    const holeRows = new Uint16Array(CELLS);
     let left = w, right = -1, top = h, bottom = -1, strongest = 0, strongestAlpha = 0;
     const columnMasks = new Uint16Array(w);
     for (let x = 0; x < w; x++) columnMasks[x] = rangeMask(cell(x - MARGIN, w), cell(x + 1 + MARGIN, w));
+    // Holes are looked for in the same pass as the filled cells and the strongest pixel.
+    const holes = w >= CELLS && h >= CELLS ? new Uint16Array(w) : null;
+    const edge = MARGIN + 1;
+    if (holes) for (let x = 0; x < w; x++) holes[x] = rangeMask(cell(x - edge, w), cell(x + 1 + edge, w));
     // Per row, the mask of cells containing or next to an opaque pixel, then spread to the row's
     // margin above and below. One OR per pixel replaces writing every surrounding cell.
     for (let y = 0; y < h; y++) {
         const row = y * w, y0 = cell(y - MARGIN, h), y1 = cell(y + 1 + MARGIN, h);
-        let mask = 0, rowLeft = w, rowRight = -1;
+        const hy0 = holes ? cell(y - edge, h) : 0, hy1 = holes ? cell(y + 1 + edge, h) : 0;
+        let mask = 0, holeMask = 0, rowLeft = w, rowRight = -1;
         for (let x = 0; x < w; x++) {
             const pixel = data[row + x], alpha = pixel >>> 24;
+            if (alpha !== 255 && holes) holeMask |= holes[x];
             if (alpha === 0) continue;
             if (alpha > strongestAlpha) { strongestAlpha = alpha; strongest = pixel; }
             if (x < rowLeft) rowLeft = x;
             if (x > rowRight) rowRight = x;
             mask |= columnMasks[x];
         }
+        if (holeMask) for (let r = hy0; r <= hy1; r++) holeRows[r] |= holeMask;
         if (rowRight < 0) continue;
         if (rowLeft < left) left = rowLeft;
         if (rowRight > right) right = rowRight;
@@ -118,15 +126,14 @@ export const coverPixels = (data, w, h) => {
     }
     for (let r = 0; r < CELLS; r++) {
         const mask = filledRows[r];
-        if (!mask) continue;
-        for (let c = 0, at = r * CELLS; c < CELLS; c++, at++) if ((mask >> c) & 1) filled[at] = 1;
+        if (mask) for (let c = 0, at = r * CELLS; c < CELLS; c++, at++) if ((mask >> c) & 1) filled[at] = 1;
+        // Cells that hide everything below them, smoothing at the edges included.
+        if (strongestAlpha === 255 && holes) {
+            const holeMask = holeRows[r];
+            for (let c = 0, at = r * CELLS; c < CELLS; c++, at++) opaque[at] = (holeMask >> c) & 1 ? 0 : 1;
+        }
     }
     const color = onlyColor(data, strongest);
-    // Cells that hide everything below them, smoothing at the edges included.
-    if (strongestAlpha === 255 && w >= CELLS && h >= CELLS) {
-        opaque.fill(1);
-        clearHoles(opaque, data, w, h);
-    }
     return {left, right, top, bottom, filled, color, opaque};
 };
 
@@ -184,30 +191,53 @@ export const proveSolid = costume => {
  * The shader asks, for each place on screen, which place of the costume shows there; this follows the
  * edge of the box the other way.
  */
-export const moveBox = (box, fisheye, whirled) => {
-    if (!box.length) return box;
+// The points moveBox walks along the edge of the box, from the middle with edges at 1.
+export const boxPath = box => {
     const [left, top, right, bottom] = box;
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, far = 0, gap = 0, lastX = 0, lastY = 0;
-    const steps = 24;
+    const steps = 24, path = new Float64Array((steps * 4 + 1) * 2);
     for (let i = 0; i <= steps * 4; i++) {
         const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
-        let x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
-        let y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
-        x = (x * 2) - 1; y = (y * 2) - 1; // from the middle, edges at 1
-        const length = Math.sqrt(x * x + y * y);
-        if (fisheye !== 1 && length > 0 && length < 1) {
-            const k = Math.pow(length, (1 / fisheye) - 1);
-            x *= k; y *= k;
+        const x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
+        const y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
+        path[i * 2] = (x * 2) - 1;
+        path[i * 2 + 1] = (y * 2) - 1;
+    }
+    return path;
+};
+
+export const moveBox = (box, fisheye, whirled, path = null) => {
+    if (!box.length) return box;
+    const steps = 24, points = path || boxPath(box), look = fisheye !== 1;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, farSq = 0, gapSq = 0, lastX = 0, lastY = 0;
+    for (let i = 0; i <= steps * 4; i++) {
+        let x = points[i * 2], y = points[i * 2 + 1];
+        if (look) {
+            const lengthSq = (x * x) + (y * y);
+            if (lengthSq > 0 && lengthSq < 1) {
+                const k = Math.pow(Math.sqrt(lengthSq), (1 / fisheye) - 1);
+                x *= k; y *= k;
+            }
         }
-        far = Math.max(far, Math.sqrt(x * x + y * y));
-        if (i) gap = Math.max(gap, Math.sqrt((x - lastX) * (x - lastX) + (y - lastY) * (y - lastY)));
+        const distSq = (x * x) + (y * y);
+        if (distSq > farSq) farSq = distSq;
+        if (i) {
+            const dx = x - lastX, dy = y - lastY, stepSq = (dx * dx) + (dy * dy);
+            if (stepSq > gapSq) gapSq = stepSq;
+        }
         lastX = x; lastY = y;
-        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
     }
     if (whirled) { // turns everything within reach of the middle, so any side can hold it
-        x0 = Math.min(x0, -far); x1 = Math.max(x1, far); y0 = Math.min(y0, -far); y1 = Math.max(y1, far);
+        const far = Math.sqrt(farSq);
+        if (-far < x0) x0 = -far;
+        if (far > x1) x1 = far;
+        if (-far < y0) y0 = -far;
+        if (far > y1) y1 = far;
     }
-    const slack = 0.01 + (gap / 2);
+    const slack = 0.01 + (Math.sqrt(gapSq) / 2);
     const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
     return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
 };
@@ -225,18 +255,25 @@ const eachPiece = (box, n, fisheye, see) => {
             let x0 = left, x1 = right, y0 = top, y1 = bottom;
             if (fisheye !== 1) {
                 x0 = y0 = Infinity; x1 = y1 = -Infinity;
-                let gap = 0, lastX = 0, lastY = 0;
+                let gapSq = 0, lastX = 0, lastY = 0;
                 for (let k = 0; k <= 16; k++) {
                     const side = Math.min(3, k >> 2), t = (k / 4) - side;
                     const x = ((side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left) * 2) - 1;
                     const y = ((side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t)) * 2) - 1;
-                    const length = Math.sqrt(x * x + y * y);
-                    const scale = length > 0 && length < 1 ? Math.pow(length, fisheye - 1) : 1;
+                    const lengthSq = (x * x) + (y * y);
+                    const scale = lengthSq > 0 && lengthSq < 1 ? Math.pow(Math.sqrt(lengthSq), fisheye - 1) : 1;
                     const ax = ((x * scale) + 1) / 2, ay = ((y * scale) + 1) / 2;
-                    if (k) gap = Math.max(gap, Math.sqrt((ax - lastX) * (ax - lastX) + (ay - lastY) * (ay - lastY)));
+                    if (k) {
+                        const dx = ax - lastX, dy = ay - lastY, stepSq = (dx * dx) + (dy * dy);
+                        if (stepSq > gapSq) gapSq = stepSq;
+                    }
                     lastX = ax; lastY = ay;
-                    x0 = Math.min(x0, ax); x1 = Math.max(x1, ax); y0 = Math.min(y0, ay); y1 = Math.max(y1, ay);
+                    if (ax < x0) x0 = ax;
+                    if (ax > x1) x1 = ax;
+                    if (ay < y0) y0 = ay;
+                    if (ay > y1) y1 = ay;
                 }
+                const gap = Math.sqrt(gapSq);
                 x0 -= gap / 2; x1 += gap / 2; y0 -= gap / 2; y1 += gap / 2;
             }
             see(i, j, cell(x0), cell(y0), cell(x1), cell(y1), left, top, right, bottom);

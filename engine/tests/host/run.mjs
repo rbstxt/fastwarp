@@ -1,5 +1,5 @@
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles, coverPixels} from '../../web/render/cover.js';
+import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {makeRuntime} from './fakes.js';
 import {createOracle} from './oracle.js';
@@ -328,6 +328,55 @@ console.log('ok - holes in costumes');
         }
     }
     console.log('ok - cover cell masks');
+}
+
+// Fitting the visible box of a rotated or fisheye-distorted costume stays as close as before.
+{
+    const referenceMoveBox = (box, fisheye, whirled) => {
+        if (!box.length) return box;
+        const [left, top, right, bottom] = box;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, far = 0, gap = 0, lastX = 0, lastY = 0;
+        const steps = 24;
+        for (let i = 0; i <= steps * 4; i++) {
+            const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
+            let x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
+            let y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
+            x = (x * 2) - 1; y = (y * 2) - 1;
+            const length = Math.hypot(x, y);
+            if (fisheye !== 1 && length > 0 && length < 1) {
+                const k = Math.pow(length, (1 / fisheye) - 1);
+                x *= k; y *= k;
+            }
+            far = Math.max(far, Math.hypot(x, y));
+            if (i) gap = Math.max(gap, Math.hypot(x - lastX, y - lastY));
+            lastX = x; lastY = y;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        }
+        if (whirled) {
+            x0 = Math.min(x0, -far); x1 = Math.max(x1, far); y0 = Math.min(y0, -far); y1 = Math.max(y1, far);
+        }
+        const slack = 0.01 + (gap / 2);
+        const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
+        return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
+    };
+    for (const box of [[], [0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7]]) {
+        if (!box.length) {
+            for (const fisheye of [0.5, 1, 2]) for (const whirled of [false, true]) assert.deepEqual(moveBox(box, fisheye, whirled), []);
+            continue;
+        }
+        const path = boxPath(box);
+        for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2]) {
+            for (const whirled of [false, true]) {
+                const want = referenceMoveBox(box, fisheye, whirled);
+                const got = moveBox(box, fisheye, whirled), cached = moveBox(box, fisheye, whirled, path);
+                for (let i = 0; i < 4; i++) {
+                    assert.ok(Math.abs(got[i] - want[i]) < 1e-12, `moveBox ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                    assert.equal(cached[i], got[i], `moveBox cached ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                }
+            }
+        }
+    }
+    console.log('ok - moveBox');
 }
 
 // Interpolation: pictures on the way, nothing left behind in the project's numbers, no work at rest.
