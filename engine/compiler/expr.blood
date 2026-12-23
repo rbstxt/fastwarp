@@ -202,7 +202,7 @@ fn degrees(mut c: C, f: u64) {
 }
 
 /// Math.round: 端数0.5は+∞側、符号付き0も合わせる
-fn round(mut c: C) {
+pub fn round(mut c: C) {
     let x = local(mut c, TD)
     let r = local(mut c, TD)
     c.tee_(x)
@@ -724,9 +724,18 @@ fn cnum(c: C, i: u64) -> f64 {
     number(c, c.strs[n.a].r).v
 }
 
+/// cnumで読める定数か。前後に空白がある文字列や0xなどの文字列はrtに読ませる
+fn plain_const(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Num { return true }
+    if n.op != Op.Str { return false }
+    let r = c.strs[n.a].r
+    r.s == r.e || number(c, r).ok
+}
+
 fn random(mut c: C, n: N) {
-    let ka = c.ns[n.a].op is .Num | .Str
-    let kb = c.ns[n.b].op is .Num | .Str
+    let ka = plain_const(c, n.a)
+    let kb = plain_const(c, n.b)
     if ka && kb {
         let a = cnum(c, n.a)
         let b = cnum(c, n.b)
@@ -1244,7 +1253,11 @@ fn wordy(c: C, i: u64) -> bool {
     let r = c.strs[n.a].r
     if r.s == r.e { return true }
     let x = c.src[r.s]
+    // U+00A0やU+FEFFなどASCIIの外の空白(1バイト目がC2 E1 E2 E3 EF)で始まれば数値かもしれない
+    if x == 194 || x == 225 || x == 226 || (x == 227 && c.src[r.s + 1] == 128) || (x == 239 && c.src[r.s + 1] == 187) { return false }
     if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x >= 128 || x == '_') { return false }
+    // Infinityの後ろに空白が付いたもの
+    if x == 'I' && c.src[r.s + 1] == 'n' { return false }
     let y = x | 32
     !(y == 'n' || y == 'i' || y == 't' || y == 'f') || r.e - r.s > 8
 }

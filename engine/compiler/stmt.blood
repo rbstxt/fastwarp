@@ -389,14 +389,14 @@ fn clear(mut c: C, l: u64) {
 fn times(mut c: C, x: u64) {
     let n = c.ns[x]
     if n.op == Op.Num && n.f.abs() < 1.0e15 {
-        let k = (n.f + 0.5).floor()
+        // floor(n + 0.5)は0.49999999999999994で1になる
+        let w = n.f.floor()
+        let k = if n.f - w >= 0.5 { w + 1.0 } else { w }
         c.i64(if k > 0.0 { k.to_u64() } else { 0 })
         return
     }
     numx(mut c, x)
-    c.f64(0.5)
-    c.b(0xA0)
-    c.b(0x9C)
+    round(mut c)
     c.b(0xFC)
     c.b(6)
 }
