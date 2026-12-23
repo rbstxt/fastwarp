@@ -16,6 +16,12 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
+      - run: mv engine/dist "$RUNNER_TEMP/updated"
+      - uses: actions/cache/restore@v4
+        with:
+          path: engine/dist
+          key: engine-8b174a681f5eb36cd82b18dd4785d695f5f87a98e5d98b258c7650d6c055eaab
+          fail-on-cache-miss: true
       - name: Build the suite
         run: |
           git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
@@ -29,7 +35,24 @@ jobs:
         run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - working-directory: engine
         run: |
-          set -o pipefail
-          lscpu | grep 'Model name'
-          node tools/conform/scratchbench.mjs --reps 3 | tee result.md
-          cat result.md >> "$GITHUB_STEP_SUMMARY"
+          node tools/ref/build-node.mjs
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const p = JSON.parse(fs.readFileSync('corpus/scratchbench/project.json'));
+          const sprites = p.targets.filter(t => !t.isStage);
+          for(let i = 0; i < 15; i++) for(const t of sprites) p.targets.push({...t, name:t.name+i});
+          fs.mkdirSync('corpus/large', {recursive:true});
+          fs.writeFileSync('corpus/large/project.json', JSON.stringify(p));
+          console.log('large blocks',p.targets.reduce((a,t)=>a+Object.keys(t.blocks).length,0));
+          JS
+          for compiler in Base Current; do
+            if [ "$compiler" = Current ]; then
+              mv dist "$RUNNER_TEMP/original"
+              mv "$RUNNER_TEMP/updated" dist
+            fi
+            echo "$compiler"
+            node compiler/try.mjs scratchbench large large large large large
+            node compiler/test/ranges.mjs --time
+          done
+          npm exec --yes --package=wabt -- wasm2wat --enable-exceptions out/wasm/scratchbench.wasm > /tmp/project.wat
+          awk '/^  \(func / {p=($2 ~ /algo_matmul|algo_sort|algo_primes|k_loops_repeat|fib_|ack_/)} p {print $0}' /tmp/project.wat | sed -E 's/^ +//;s/;;.*//;s/\(;[^)]*;\)//g;s/local\.(get|set|tee) /\1/g' | paste -sd' ' | fold -w 200
