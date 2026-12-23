@@ -1,7 +1,7 @@
-# UI animations — reference vs RustWarp
+# UI animations — reference vs FastWarp
 
 TurboWarp only animates what a component declares with `transition` / `animation` or drives from JS.
-Anything else switches on the frame the state changes. This page lists every animation RustWarp draws,
+Anything else switches on the frame the state changes. This page lists every animation FastWarp draws,
 the exact upstream declaration it mirrors (or drops), and where the code lives.
 
 `reference/` is the read-only TurboWarp checkout; all `file:line` references below are relative to it
@@ -9,7 +9,7 @@ the exact upstream declaration it mirrors (or drops), and where the code lives.
 
 ## Global egui defaults (the P0 bug)
 
-| Source of animation | Upstream behaviour | RustWarp before | RustWarp after |
+| Source of animation | Upstream behaviour | FastWarp before | FastWarp after |
 | --- | --- | --- | --- |
 | `Style::animation_time` (egui default `0.2`, `egui-0.37 src/style.rs:1550`) fade-in for every `Area`/`Window` (`containers/area.rs:698-710`, `containers/window.rs:639`), collapsing headers (`collapsing_header.rs:78`), panels (`panel.rs:27`), scroll-bar show/hide (`scroll_area.rs:832,1391,1482,1611`) | No default transition anywhere: menus, context menus, popups, tooltips, modals and tabs are opaque on the frame they appear (`components/menu/menu.css` has no `transition`, `components/modal/modal.css` has none, `components/gui/gui.css:72-140` `.tab` has none) | 0.2 s fade/expansion everywhere | `animation_time = 0.0` (`crates/rw-theme/src/style.rs`) |
 | `Style::scroll_animation` (egui default 1000 px/s, clamped to 0.1–0.3 s, `egui-0.37 src/style.rs:941-956`) for `Ui::scroll_to_rect` / `scroll_to_cursor` | Instant: `addons/find-bar/userscript.js:466` `scrollIntoView({block: "nearest"})` without `behavior`; `components/menu-bar/language-menu.jsx:58` assigns `scrollTop` | Animated | `ScrollAnimation::none()` (same file) |
@@ -17,7 +17,7 @@ the exact upstream declaration it mirrors (or drops), and where the code lives.
 
 ## Animations kept (they exist upstream)
 
-| Animation | Upstream value | RustWarp |
+| Animation | Upstream value | FastWarp |
 | --- | --- | --- |
 | Prompt close button | `transition: all 0.15s ease-out`, hover scales the button to 1.1 and increases its shadow spread from 2px to 4px (`components/close-button/close-button.css:15-20,35-39`) | Same timing, scale, and shadow spread (`crates/rw-gui/src/modals/frame.rs`) |
 | Library search field width | `.filter-input { width: 11.5rem; transition: .2s }`, `:focus`/non-empty → `18.75rem` (`components/library/library.css:41-48`); default `ease` | 0.2 s, CSS `ease`, lerping 184 → 300 px (`crates/rw-gui/src/modals/library.rs`) |
@@ -31,7 +31,7 @@ the exact upstream declaration it mirrors (or drops), and where the code lives.
 
 ## Animations removed (nothing upstream animates them)
 
-| Animation | Why it was wrong | RustWarp |
+| Animation | Why it was wrong | FastWarp |
 | --- | --- | --- |
 | Stage-size toggle icons scaling to `0.92` on press | `.button > img { transition: transform 0.1s }` (`components/toggle-buttons/toggle-buttons.css:28`) exists, but no rule ever changes the transform on press or hover. The only toggle-icon transform is the RTL mirror `[dir="rtl"] .stage-button-icon { transform: scaleX(-1) }` (`components/stage-header/stage-header.css:87`); the pressed state is only `.button:active { background-color: $looks-transparent }` (`:79-81`) | Removed; the icon always fills the CSS content box (`crates/rw-gui/src/stage_header.rs`) |
 | Every implicit egui fade listed above (menus, context menus, popups, tooltips, modals, collapsing headers, tab switching, hover/selected fill interpolation, scroll-bar fade-in) | No upstream declaration | `animation_time = 0.0` |

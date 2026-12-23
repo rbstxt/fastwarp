@@ -117,20 +117,18 @@ The key list is shared by all locales, so ids are stored once per namespace inst
 identical to English are omitted for non-English locales and resolved through `en.bin`. Lookup is a binary
 search over the sorted key list plus a binary search over the locale's sorted entries.
 
-### Embedding trade-off
+### Web and native loading
 
-The tables are embedded uncompressed with `include_bytes!`. Compression (zstd/flate) would shave the wasm
-download by roughly 1.5–2 MiB, but:
+The tables are uncompressed binary data and lookups return `&'static str` without allocating during layout. Only
+the tables actually used are parsed: `OnceLock`s per namespace/locale mean a Japanese editor touches the 80-locale
+key list once plus the `ja` tables, and never allocates the other 79 locales. English block/addon labels are always
+parsed because they are the fallback.
 
-- wasm data segments are compressed in transit by the web server anyway;
-- a decompressor adds a dependency and code size, and would force every lookup to allocate or cache;
-- uncompressed `'static` strings let [`block_msg`] and friends return `&'static str` with no allocation during
-  layout.
-
-Instead, only the tables actually used are parsed: `OnceLock`s per namespace/locale mean a Japanese editor
-touches the 80-locale key list once plus the `ja` tables, and never allocates the other 79 locales. English
-block/addon labels are always parsed because they are the fallback. If wasm size becomes a problem, the format
-can be wrapped in a per-locale compressed blob without changing the public API.
+On native builds every locale's tables are embedded with `include_bytes!`. On `wasm32`, only the shared key lists
+and the English tables stay in the module: `web/build.sh` writes every other locale as a per-locale pack
+`static/i18n/<slug>.rwi18n`, and `web/external-assets.js` fetches the selected locale's pack and calls
+`install_locale_pack`, which stores the tables and bumps `revision()`. An English session downloads no locale
+pack; another language costs one request for that locale. Both paths use the same lookup code.
 
 ## License
 
