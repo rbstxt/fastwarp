@@ -7,8 +7,10 @@
 
 pub mod compile;
 pub mod exnref;
+pub mod image_size;
 pub mod jsmath;
 pub mod project;
+pub mod render;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};
