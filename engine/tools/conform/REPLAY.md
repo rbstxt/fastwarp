@@ -32,16 +32,6 @@ tree contains only `projects/state-check/recording.json` (no `project.json`, no 
 hash check, and `tests/host/replay-state.mjs` pins `stateHash` to scratch-bench's synthetic
 snapshot `76e285c6`.
 
-## Scratch parity suite
-
-`parity-diff.mjs` runs the parity project once in one engine (manual stepping at 30 fps) and saves
-its output list; `parity-diff-summary.mjs` lists groups and tests that fail only in FastWarp. The
-workflow (`parity-diff.yml`) fetches the project from
-`https://git.rotur.dev/Mist/scratch-parity` at `10f1487f90545779eb29e1c4944459a62263cfdf` and
-builds its sb3 with `fractch` inside the job. No license file was found in that repository's tree
-at the pinned commit, so its sources are neither committed nor uploaded. The simpler
-`parity.mjs` / `parity.yml` from main run the same suite without the per-test difference list.
-
 ## Self-made problems
 
 `own-projects.mjs` writes 13 projects in the engine's own project builder: CHIP-8 interpreter,

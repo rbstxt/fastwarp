@@ -7,7 +7,7 @@ on:
     inputs:
       reps: { description: "Repetitions per engine", default: "3" }
   push:
-    branches: [ci/replay, main]
+    branches: [main]
     paths:
       - .github/workflows/ownbench.yml
       - engine/tools/conform/own-projects.mjs

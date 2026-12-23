@@ -9,7 +9,7 @@ on:
       ids: { description: "Scratch project IDs to replay (empty: all 12)", default: "" }
       reps: { description: "Replays of each project per engine", default: "3" }
   push:
-    branches: [ci/replay, main]
+    branches: [main]
     paths:
       - .github/workflows/replay.yml
       - engine/tools/conform/replay.mjs
