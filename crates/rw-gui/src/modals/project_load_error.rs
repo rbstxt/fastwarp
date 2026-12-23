@@ -240,6 +240,19 @@ pub fn show(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let link_name = layout
+                    .lines
+                    .iter()
+                    .map(|line| line.text.trim())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                rw_theme::a11y::link(
+                    ui.ctx(),
+                    &format!("projectLoadError.link.{idx}"),
+                    &link_name,
+                    &url,
+                    link_rect,
+                );
                 layout.paint(&painter, pos2(x, y), Color32::WHITE);
                 // `project-load-error.css:42-47` `.link { text-decoration: underline }`: Chromium
                 // draws the decoration at the font's underline position, 2px below the baseline
@@ -272,6 +285,12 @@ pub fn show(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
+                rw_theme::a11y::button(
+                    ui.ctx(),
+                    "projectLoadError.reload",
+                    &label,
+                    btn_rect,
+                );
                 let fill = if resp.hovered() {
                     Color32::from_rgb(0xF2, 0xF6, 0xFF)
                 } else {
@@ -399,6 +418,7 @@ pub fn show_crash(
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(ui.ctx(), "crashMessage.reload", &reload_label, btn_rect);
     let fill = if resp.hovered() {
         Color32::from_rgb(0xF2, 0xF6, 0xFF)
     } else {

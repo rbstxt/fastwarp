@@ -169,6 +169,19 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
         TextStyle::gui(MESSAGE_FONT_SIZE),
         Color32::WHITE,
     );
+    rw_theme::a11y::heading(
+        ui.ctx(),
+        "loader.title",
+        &title,
+        2,
+        Rect::from_center_size(pos2(container.center().x, title_y + 12.0), vec2(BAR_WIDTH, 24.0)),
+    );
+    rw_theme::a11y::alert(
+        ui.ctx(),
+        "loader.status",
+        &message,
+        Rect::from_center_size(pos2(container.center().x, title_y + 51.0 + 12.0), vec2(BAR_WIDTH, 24.0)),
+    );
 
     // scratch-gui components/loader/loader.css:176-192 (.bar-outer, .bar-inner)
     let bar = Rect::from_min_size(
