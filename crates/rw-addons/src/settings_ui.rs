@@ -331,7 +331,7 @@ impl SettingsPage {
             });
             ui.add_space(ADDONS_PADDING);
         });
-        self.last_scroll_offset = scroll_output.state.offset.y;
+        self.last_scroll_offset = scroll_output.state.clamped_offset().y;
 
         // settings.css:52-57: the positioned header casts its shadow over the scrolling cards.
         paint_box_shadow(
