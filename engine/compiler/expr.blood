@@ -280,8 +280,8 @@ fn effect_free(c: C, i: u64) -> bool {
     let n = c.ns[i]
     match n.op {
         .Call | .Random | .Ext => false,
-        .Get | .Of | .ColorTouch => effect_free(c, n.a) && effect_free(c, n.b),
-        .Has | .Find => effect_free(c, n.b),
+        .Get | .Has | .Find => effect_free(c, n.b),
+        .Of | .ColorTouch => effect_free(c, n.a) && effect_free(c, n.b),
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => effect_free(c, n.a) && effect_free(c, n.b),
         .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => effect_free(c, n.a),
         _ => true
