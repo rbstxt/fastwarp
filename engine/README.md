@@ -1,4 +1,4 @@
-# BloodWarp
+# FastWarpのエンジン
 
 FastWarpで作品を実行し、描画する部分です。作品をその場でWebAssemblyに変換し、WebGL2で描きます。変換器と実行時の部品は[Blood](https://github.com/anomalyco/blood)で書いています。
 

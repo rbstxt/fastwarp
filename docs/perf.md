@@ -1,8 +1,8 @@
 # Performance notes
 
 Design decisions behind FastWarp's Web startup and rendering, and the measurements that led to them. The numbers
-below come from benchmarks against the former `rustwarp.1zworks.com` deployment and the old RustWarp repository's
-CI. They are historical evidence for these decisions, not current performance claims; later runs in the old
+below come from benchmarks against the editor's deployment and CI before it moved to this
+repository. They are historical evidence for these decisions, not current performance claims; later runs in the old
 repository were recorded per trial and are left to git history. Earlier text also described a scheduled startup
 benchmark and a separate deployment workflow that are not part of `.github/workflows/` in this repository.
 

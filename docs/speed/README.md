@@ -1,6 +1,6 @@
 # 速さの計測
 
-BloodWarp（FastWarp が作品の実行と描画に使うエンジン）と TurboWarp の公式コードを、同じ機械・同じブラウザーで交互に動かして比べた結果です。負けた作品も含めて、測った作品をすべて載せています。
+FastWarp のエンジンと TurboWarp の公式コードを、同じ機械・同じブラウザーで交互に動かして比べた結果です。負けた作品も含めて、測った作品をすべて載せています。
 
 ## 何を比べたか
 
@@ -13,7 +13,7 @@ BloodWarp（FastWarp が作品の実行と描画に使うエンジン）と Turb
 1. 作品を新しいページで開き、緑の旗を押して、1 秒 30 フレームの間隔で最大 150 フレーム（最長 10 秒）進めます。キーやマウスの入力はしません。
 2. 起動直後の 30 フレームを除き、両方のエンジンが到達したフレームだけを比べます。遅いほうが作品の手前の場面だけで測られることはありません。
 3. 作品ごとに 3 回以上（回数は結果の先頭に記載）繰り返し、先に動かすエンジンを毎回入れ替えます。2 つを同時には動かしません。
-4. 各回の倍率は「TurboWarp の中央値 ÷ BloodWarp の中央値」です。表の倍率は全部の回の中央値で、最小と最大も載せています。
+4. 各回の倍率は「TurboWarp の中央値 ÷ FastWarp の中央値」です。表の倍率は全部の回の中央値で、最小と最大も載せています。
 5. ※印の作品は、与えられた時間をどちらのエンジンでも使い切ります。フレーム時間に差が出ないので、1 ミリ秒あたりに繰り返しを何回進められたかで比べています。
 6. GPU で描画できる機械で測ります。機械の名前は結果の先頭に載せています。GPU のない機械ではブラウザーが CPU で描くため、描画の少ないエンジンが実際より大幅に有利になります。GPU を使えないときは計測が失敗します。
 
@@ -21,11 +21,11 @@ BloodWarp（FastWarp が作品の実行と描画に使うエンジン）と Turb
 
 - **重い作品**: TurboWarp で 1 フレームの中央値が 16.7 ミリ秒（60 fps の 1 フレーム分）を超える作品。
 - **軽い作品**: それ以外の作品。どちらのエンジンでも十分に間に合うので、倍率の差は体感に出にくいものです。
-- **待ち時間だけの作品**: 音や時刻を待つ空のループを、TurboWarp だけがフレームの残り時間いっぱい回し続ける作品。BloodWarp は途中でやめるので数十倍から数百倍と出ますが、減ったのは無駄な CPU の使用で、作品の進みは速くなっていません。図と中央値には入れません。
+- **待ち時間だけの作品**: 音や時刻を待つ空のループを、TurboWarp だけがフレームの残り時間いっぱい回し続ける作品。FastWarp は途中でやめるので数十倍から数百倍と出ますが、減ったのは無駄な CPU の使用で、作品の進みは速くなっていません。図と中央値には入れません。
 
 ## 結果の読み方と限界
 
-- 作品は無作為に選んだものではありません。重い作品、TurboWarp の Featured、有名な作者の作品、苦手そうな作品を意図して集めました。BloodWarp の最適化にも同じ作品を使っています。Scratch の作品全体の平均ではありません。
+- 作品は無作為に選んだものではありません。重い作品、TurboWarp の Featured、有名な作者の作品、苦手そうな作品を意図して集めました。FastWarp の最適化にも同じ作品を使っています。Scratch の作品全体の平均ではありません。
 - 作品の最初の数秒だけを、操作なしで測っています。タイトル画面で止まるゲームは、その画面の速さです。
 - クラウドの仮想マシンで測っているため、値は揺れます。最小と最大の差が大きい作品の倍率は、あてにしないでください。
 - 機械やブラウザーが違えば倍率も変わります。
@@ -51,7 +51,7 @@ REPS=5 sh engine/tools/conform/colab.sh 1/1
 
 <!-- results -->
 <!-- この下は engine/tools/conform/report.mjs が書きます -->
-- 計測: [GitHub Actions の実行記録](https://github.com/rbstxt/bloodwarp/actions/runs/51394471724)、コミット rbstxt/bloodwarp@28947f61（統合前のリポジトリ。エンジンのコードは engine/ と同じ）、3 回ずつ
+- 計測: [GitHub Actions の実行記録](https://github.com/rbstxt/bloodwarp/actions/runs/51394471724)、コミット [28947f61](https://github.com/rbstxt/fastwarp/commit/28947f61)、3 回ずつ
 - 機械: Apple M1 (Virtual), ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)
 - 生の結果: [results.json](results.json)
 
@@ -63,7 +63,7 @@ REPS=5 sh engine/tools/conform/colab.sh 1/1
 
 ## 重い作品
 
-| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | BloodWarp ms（中央値 / 95%） | 比較したフレーム |
+| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | FastWarp ms（中央値 / 95%） | 比較したフレーム |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Zend Space \| Engine Ver.1.0](https://scratch.mit.edu/projects/1220329768) | 3.93 | 1.60～4.25 | 34.2 / 283.9 | 11.6 / 72.9 | 63 |
 | [Linux 6.1.14-rv32ima On Scratch](https://scratch.mit.edu/projects/1201938491) | 3.88 ※ | 2.17～3.97 | 200.0 / 201.8 | 50.3 / 201.1 | 36 |
@@ -83,7 +83,7 @@ REPS=5 sh engine/tools/conform/colab.sh 1/1
 
 ## 軽い作品
 
-| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | BloodWarp ms（中央値 / 95%） | 比較したフレーム |
+| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | FastWarp ms（中央値 / 95%） | 比較したフレーム |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Animdustry](https://scratch.mit.edu/projects/600000221) | 9.99 | 9.17～11.23 | 7.3 / 9.2 | 0.72 / 0.97 | 60 |
 | [CUBES v0.19 - Work In Progress](https://scratch.mit.edu/projects/948573479) | 5.76 | 5.51～6.03 | 1.8 / 2.2 | 0.31 / 1.0 | 66 |
@@ -181,7 +181,7 @@ REPS=5 sh engine/tools/conform/colab.sh 1/1
 
 ## 待ち時間だけの作品
 
-| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | BloodWarp ms（中央値 / 95%） | 比較したフレーム |
+| 作品 | 倍率 | 最小～最大 | TurboWarp ms（中央値 / 95%） | FastWarp ms（中央値 / 95%） | 比較したフレーム |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [HOUSE](https://scratch.mit.edu/projects/1389090246) | 491.80 | 448.18～494.80 | 24.6 / 25.1 | 0.05 / 0.10 | 77 |
 | [Fractal Snowflakes](https://scratch.mit.edu/projects/1382315430) | 328.27 | 308.75～328.33 | 24.6 / 25.1 | 0.07 / 0.18 | 62 |
