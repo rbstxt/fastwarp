@@ -12,7 +12,7 @@ body:
 
         他人の作品ファイルは添付せず、Scratch の作品 URL を書いてください。未公開の自作品を添付すると、そのファイルは公開されます。
 
-        脆弱性の内容は公開の Issue に書かないでください。報告のしかたは [CONTRIBUTING.md](https://github.com/rbstxt/fastwarp/blob/main/CONTRIBUTING.md#脆弱性) にあります。
+        脆弱性の内容は公開の Issue に書かないでください。報告のしかたは [SECURITY.md](https://github.com/rbstxt/fastwarp/blob/main/SECURITY.md) にあります。
   - type: checkboxes
     id: before
     attributes:
