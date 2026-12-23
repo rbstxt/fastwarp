@@ -2704,11 +2704,11 @@ mod tests {
 
         // Scrolling far enough for new tiles only rasterizes the newly exposed tiles; returning
         // to the starting view reuses the earlier tiles.
-        editor.pan.y += 350.0;
+        editor.pan.y -= 350.0;
         frame(&mut editor, &[]);
         let (_, _, rasters) = take();
         assert!(rasters > 0, "newly exposed tiles are built once");
-        editor.pan.y -= 350.0;
+        editor.pan.y += 350.0;
         frame(&mut editor, &[]);
         let (_, walks, rasters) = take();
         assert_eq!(walks, 0);
