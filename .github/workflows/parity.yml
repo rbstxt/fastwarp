@@ -7,6 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       seconds: { description: "Time limit for the parity project per engine", default: "300" }
+  push:
+    branches: [ci/replay, main]
+    paths:
+      - .github/workflows/parity.yml
+      - engine/tools/conform/parity.mjs
+      - engine/tools/conform/parity-summary.mjs
 permissions: { contents: read }
 jobs:
   build:
@@ -51,7 +57,7 @@ jobs:
           ls "$dir/assets" | wc -l
       - name: Run the parity suite
         working-directory: engine
-        env: { ENGINE: "${{ matrix.engine }}", SECONDS: "${{ inputs.seconds }}" }
+        env: { ENGINE: "${{ matrix.engine }}", SECONDS: "${{ inputs.seconds || 300 }}" }
         run: node tools/conform/parity.mjs --engine "$ENGINE" --seconds "$SECONDS" --out "out/parity-$ENGINE.json"
       - uses: actions/upload-artifact@v4
         if: always()

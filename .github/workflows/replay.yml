@@ -8,6 +8,16 @@ on:
     inputs:
       ids: { description: "Scratch project IDs to replay (empty: all 12)", default: "" }
       reps: { description: "Replays of each project per engine", default: "3" }
+  push:
+    branches: [ci/replay, main]
+    paths:
+      - .github/workflows/replay.yml
+      - engine/tools/conform/replay.mjs
+      - engine/tools/conform/replay-page.js
+      - engine/tools/conform/replay-summary.mjs
+      - engine/tools/conform/fetch-replay.mjs
+      - engine/tools/conform/statecheck.mjs
+      - engine/tests/host/replay-state.mjs
 permissions: { contents: read, actions: read }
 jobs:
   plan:
@@ -15,7 +25,7 @@ jobs:
     outputs: { ids: "${{ steps.ids.outputs.ids }}" }
     steps:
       - id: ids
-        env: { IDS: "${{ inputs.ids }}" }
+        env: { IDS: "${{ inputs.ids || '' }}" }
         run: |
           node -e '
             const all = ["1274137785","650322979","531881458","475073453","1059423894","1143869507","621621130","1137819146","425324462","1146991627","318213127","324569477"];
@@ -52,7 +62,7 @@ jobs:
         run: node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus corpus --root replay --ids "$ID"
       - name: Replay in both engines, alternating
         working-directory: engine
-        env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps }}" }
+        env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps || 3 }}" }
         run: node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --reps "$REPS" --engine both --corpus-root replay --out "out/replay-$ID.json"
       - uses: actions/upload-artifact@v4
         if: always()

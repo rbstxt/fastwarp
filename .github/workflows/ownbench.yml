@@ -6,6 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       reps: { description: "Repetitions per engine", default: "3" }
+  push:
+    branches: [ci/replay, main]
+    paths:
+      - .github/workflows/ownbench.yml
+      - engine/tools/conform/own-projects.mjs
+      - engine/tools/conform/ownbench.mjs
+      - engine/tools/conform/ownbench-summary.mjs
 permissions: { contents: read }
 jobs:
   build:
@@ -38,7 +45,7 @@ jobs:
         run: node tools/conform/own-projects.mjs --out corpus/own
       - name: Measure the problems in both engines, alternating
         working-directory: engine
-        env: { PART: "${{ matrix.part }}", REPS: "${{ inputs.reps }}" }
+        env: { PART: "${{ matrix.part }}", REPS: "${{ inputs.reps || 3 }}" }
         run: node tools/conform/ownbench.mjs --engine both --reps "$REPS" --part "$PART/3" --corpus own --out "out/ownbench-$PART.json"
       - uses: actions/upload-artifact@v4
         if: always()
