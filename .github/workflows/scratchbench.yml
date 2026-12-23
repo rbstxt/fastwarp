@@ -35,4 +35,4 @@ jobs:
           node compiler/try.mjs scratchbench
           npm exec --yes --package=wabt -- wasm2wat --enable-exceptions out/wasm/scratchbench.wasm > /tmp/project.wat
           grep -m 3 -E '^  \(func' /tmp/project.wat
-          awk '/^  \(func / {if (length(line)) print line; line=""} {gsub(/^ +/,""); line=line" "$0} END {print line}' /tmp/project.wat | grep -E 'func \(;1(3[1-9]|6[1-6]|8[23]);' | sed -E 's/local\.(get|set|tee) /\1/g; s/;;[^ ]*//g; s/\(;[^)]*;\)//g; s/0x[^ ]+ //g' | cut -c1-4300
+          awk 'BEGIN {n=98} /^  \(func / {n++} n==131 || (n>=134 && n<=139) || (n>=161 && n<=166) || n==182 || n==183 {gsub(/^ +/,""); a[n]=a[n]" "$0} END {for(i=131;i<=183;i++) if(length(a[i])) print i,a[i]}' /tmp/project.wat | sed -E 's/local\.(get|set|tee) /\1/g;  s/\(;[^)]*;\)//g; s/0x[^ ]+ //g' | cut -c1-4200
