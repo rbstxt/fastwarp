@@ -131,3 +131,7 @@ TurboWarp のランタイムパッケージ（`scratch-vm`、`scratch-render`、
 FastWarp は非公式かつ独立したプロジェクトであり、TurboWarp、Scratch、Scratch Foundation、MIT Scratch Team のいずれとも提携しておらず、推奨やサポートも受けていません。「Scratch」はマサチューセッツ工科大学（MIT）の商標です。FastWarp は Scratch 作品との互換性を説明する目的でのみこの名称を使用しています。
 
 FastWarp に関する不具合や問題は、TurboWarp や Scratch Team ではなく、[このリポジトリの Issue](https://github.com/rbstxt/fastwarp/issues) に報告してください。
+
+## 貢献する
+
+Issue と Pull Request の決まりは [CONTRIBUTING.md](CONTRIBUTING.md) にあります。
