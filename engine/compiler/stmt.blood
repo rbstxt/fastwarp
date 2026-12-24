@@ -344,7 +344,7 @@ fn edit_pair(mut c: C, i: u64) -> bool {
 fn delete_run(mut c: C, i: u64) -> u64 {
     let s = c.ss[i]
     if s.op != Sp.Del || c.ns[s.b].op == Op.Str || !apart(c, s.b, s.a) { return NONE }
-    let n = 1
+    let n: u64 = 1
     let next = s.nx
     while next != 0 {
         let t = c.ss[next]
