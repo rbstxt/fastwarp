@@ -6,6 +6,9 @@
 //! once. One without them prints what arrives in its list "output", after each frame. With `--list NAME` it is that
 //! list for every project, and what is logged goes to stderr. So nothing that a project both logs and lists comes twice.
 //!
+//! `fastwarp-run project.sb3 --replay RECORDING.json --replay-id ID --replay-budget MS` replays a recorded play for
+//! scratch-bench's `projects` suite (`replay.rs`). With `--replay-states DIR` what the state's hash is made of goes there.
+//!
 //! `fastwarp-run --engine engine/dist flag-dump project.json` compiles the project, runs its green-flag
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
 //! and list as JSON.
@@ -66,6 +69,9 @@ fn real_main() -> Result<()> {
     let engine = engine::engine()?;
     let modules = engine::modules(&engine, dist.as_deref())?;
     let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if args.iter().any(|a| a == "--replay") {
+        return replay(&engine, modules, args);
+    }
     if args.first().is_some_and(|a| a == "run") {
         return run(&engine, modules, args.split_off(1), t0);
     }
@@ -126,7 +132,7 @@ fn real_main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list NAME] [--seed N] [--timing] [--unpaced] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] PROJECT --replay RECORDING [--replay-id ID] [--replay-budget MS] | run PROJECT [--limit SECONDS] [--frames N] [--list NAME] [--seed N] [--timing] [--unpaced] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())
@@ -230,6 +236,23 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
                 "collections": p.store.data().gc.count, "collections_ms": p.store.data().gc.nanos as f64 / 1e6 })
         );
     }
+    Ok(())
+}
+
+fn replay(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String>) -> Result<()> {
+    args.retain(|a| a != "run");
+    let mut option = |name: &str| args.iter().position(|a| a == name).filter(|i| i + 1 < args.len()).map(|i| args.drain(i..i + 2).nth(1).unwrap());
+    let recording = option("--replay");
+    let (id, budget, states) = (option("--replay-id"), option("--replay-budget"), option("--replay-states"));
+    let ([path], Some(recording)) = (&args[..], recording) else { bail!("--replay: which project, and which recording?") };
+    let (id, budget) = (id.unwrap_or_else(|| "project".into()), Duration::from_secs_f64(budget.map_or(Ok(10_000.0), |b| b.parse::<f64>())?.max(0.0) / 1000.0));
+    let mut detail = states.map(|dir| move |frame: usize, text: &str| {
+        let _ = std::fs::write(format!("{dir}/{frame}.txt"), text);
+    });
+    let line = std::fs::read(recording).map_err(anyhow::Error::from).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)).and_then(|recording| {
+        rw_native_engine::replay::replay(engine, modules, path, &recording, &id, budget, detail.as_mut().map(|d| d as &mut dyn FnMut(usize, &str)))
+    });
+    println!("[PROJECT] {}\nDONE", line.unwrap_or_else(|e| format!("{id} | error | {}", format!("{e:#}").replace(['\n', '|'], " "))));
     Ok(())
 }
 

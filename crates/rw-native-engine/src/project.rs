@@ -23,6 +23,10 @@ pub struct Options {
     /// Virtual clock: starts at this many ms and moves 1 ms per pass over the scripts, and to the next frame
     /// (`play.rs`), so that a run can be repeated.
     pub virtual_clock: Option<f64>,
+    /// For `replay.rs`: the clock starts at `virtual_clock` and only moves when it is told to.
+    pub replay: bool,
+    /// All of the project's code is compiled before it starts.
+    pub whole: bool,
     pub settings: Settings,
 }
 
@@ -31,6 +35,9 @@ pub enum Clock {
     /// The clock of `engine/tools/ref/page.js`: it stands still inside a pass, because engines look at it a
     /// different number of times. Only what looks at it without end sees it move.
     Virtual { origin_ms: f64, ms: Cell<f64>, looks: Cell<u32>, frame: Cell<f64> },
+    /// A recording gives the time of each frame, and in a frame it stands still. `late`: how often a script asked in
+    /// this frame whether it took too long.
+    Replay { ms: Cell<f64>, late: Cell<u32> },
 }
 
 impl Clock {
@@ -50,6 +57,24 @@ impl Clock {
                 }
                 (origin_ms + ms.get()).floor()
             }
+            Clock::Replay { ms, .. } => ms.get(),
+        }
+    }
+    /// The answer to a script without screen refresh that wants to know whether half a second is over. In a replay the
+    /// machine counts as infinitely fast, so what such a script waits for cannot come in this frame: it is over at once.
+    pub fn late(&self) -> f64 {
+        if let Clock::Replay { ms, late } = self {
+            late.set(late.get() + 1);
+            return ms.get() + 501.0 * late.get() as f64;
+        }
+        self.pass();
+        self.now()
+    }
+    /// The time of the next frame of a recording.
+    pub fn set(&self, to: f64) {
+        if let Clock::Replay { ms, late } = self {
+            ms.set(to);
+            late.set(0);
         }
     }
     pub fn is_real(&self) -> bool { matches!(self, Clock::Real { .. }) }
@@ -77,8 +102,12 @@ impl Clock {
 }
 
 /// V8's `Math.random`: xorshift128+ producing doubles in [0, 1) from the top 52 bits. Along with a made-up clock
-/// (second state 0, which the other never has) the one of `engine/tools/ref/page.js`.
-pub struct Random(u64, u64);
+/// the one of `engine/tools/ref/page.js`, and for replays the one that scratch-bench gives every runtime (sfc32).
+pub enum Random {
+    V8(u64, u64),
+    MadeUp(u64),
+    Replay([u32; 4]),
+}
 
 impl Random {
     pub fn new(seed: u64) -> Self {
@@ -91,22 +120,39 @@ impl Random {
             h ^ (h >> 33)
         };
         let a = mix(seed);
-        Random(a, mix(!a).max(1))
+        Random::V8(a, mix(!a).max(1))
     }
-    pub fn made_up(seed: u64) -> Self { Random(seed % 2147483647, 0) }
-    pub fn next(&mut self) -> f64 {
-        if self.1 == 0 {
-            self.0 = self.0 * 16807 % 2147483647;
-            return self.0 as f64 / 2147483647.0;
+    pub fn made_up(seed: u64) -> Self { Random::MadeUp(seed % 2147483647) }
+    pub fn replay(seed: u32) -> Self {
+        let mut random = Random::Replay([0x9E37_79B9, 0x243F_6A88, 0xB7E1_5162, seed]);
+        for _ in 0..16 {
+            random.next();
         }
-        let (mut s1, s0) = (self.0, self.1);
-        self.0 = s0;
-        s1 ^= s1 << 23;
-        s1 ^= s1 >> 17;
-        s1 ^= s0;
-        s1 ^= s0 >> 26;
-        self.1 = s1;
-        f64::from_bits((self.0 >> 12) | 0x3FF0_0000_0000_0000) - 1.0
+        random
+    }
+    pub fn next(&mut self) -> f64 {
+        let (s0, s1) = match self {
+            Random::V8(s0, s1) => (s0, s1),
+            Random::MadeUp(state) => {
+                *state = *state * 16807 % 2147483647;
+                return *state as f64 / 2147483647.0;
+            }
+            Random::Replay([a, b, c, d]) => {
+                let t = a.wrapping_add(*b).wrapping_add({ *d = d.wrapping_add(1); *d });
+                *a = *b ^ (*b >> 9);
+                *b = c.wrapping_add(*c << 3);
+                *c = c.rotate_left(21).wrapping_add(t);
+                return t as f64 / 4294967296.0;
+            }
+        };
+        let (mut x, y) = (*s0, *s1);
+        *s0 = y;
+        x ^= x << 23;
+        x ^= x >> 17;
+        x ^= y;
+        x ^= y >> 26;
+        *s1 = x;
+        f64::from_bits((*s0 >> 12) | 0x3FF0_0000_0000_0000) - 1.0
     }
 }
 
@@ -171,6 +217,7 @@ impl NativeProject {
     fn load_with(engine: &Engine, rt_module: &Module, options: &Options, assets: &dyn Assets, renderer: Box<dyn Renderer>, emit: impl FnOnce(&mut dyn FnMut(u32) -> Result<u32>) -> Result<Compiled>) -> Result<NativeProject> {
         let t0 = Instant::now();
         let clock = match options.virtual_clock {
+            Some(t) if options.replay => Clock::Replay { ms: Cell::new(t), late: Cell::new(0) },
             Some(t) => Clock::made_up(t),
             None => Clock::Real {
                 origin_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as f64,
@@ -235,7 +282,7 @@ impl NativeProject {
         drop(wasm);
         let mut info = Info::parse(&info_json)?;
         // Large projects begin with a part of their code (lazy.rs).
-        let (mode, mut wasm) = (crate::lazy::mode(), with_pass.wasm);
+        let (mode, mut wasm) = (if options.whole { Mode::Off } else { crate::lazy::mode() }, with_pass.wasm);
         let split = with_pass.lazy.and_then(|pass| Split::new(&mut wasm, pass, store.data().threads.watcher.functions()).ok()).map(Arc::new);
         let flags = info.scripts.iter().filter(|s| s.hat == "flag").map(|s| s.func as u32);
         let cached = split.as_ref().map(|split| crate::engine::cached_project(engine, split.size(), || split.whole())).transpose()?.flatten();

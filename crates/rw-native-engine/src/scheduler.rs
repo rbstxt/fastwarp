@@ -743,16 +743,28 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     let start = cx.data().now();
     let (m, h) = split(cx);
     let c = h.threads.ctl;
-    let (end, turbo, redraw) = (start + 0.75 * h.step_ms, h.turbo, h.io + io::REDRAW);
+    let (turbo, redraw) = (h.turbo, h.io + io::REDRAW);
+    // With this end the compiled code comes back after each pass.
+    let end = if h.passes.is_some() { f64::NEG_INFINITY } else { start + 0.75 * h.step_ms };
     MemMut(m).set_f64(h.io + io::FRAME_START, start);
     MemMut(m).set_i32(c + ctl::FIRST, 1);
     let pass = h.wasm().pass.clone().expect("the project is there before it runs");
+    let mut passes = 0;
     loop {
         let (m, h) = split(cx);
         h.clock.pass();
-        if count(m, h) == 0 || h.now() >= end || (!turbo && Mem(m).i32(redraw) != 0) {
+        // A recording says how many passes there were.
+        let over = match &mut h.passes {
+            Some((wanted, made)) => {
+                *made = passes;
+                passes >= *wanted
+            }
+            None => h.now() >= end || (!turbo && Mem(m).i32(redraw) != 0),
+        };
+        if over || count(m, h) == 0 {
             break;
         }
+        passes += 1;
         let mut resume = 0;
         let code = loop {
             match pass.call(cx.as_context_mut(), (end, resume)) {
@@ -787,7 +799,7 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         };
         settle(cx)?;
         sync_redraw(cx);
-        if code == exit::REST {
+        if code == exit::REST && cx.data().passes.is_none() {
             break;
         }
     }
