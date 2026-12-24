@@ -9,14 +9,22 @@
 //
 // usage: node tools/conform/replay.mjs --manifest jobs.json --recordings DIR [--ids a,b] [--reps 3]
 //          [--engine both|tw|bw] [--corpus-root replay] [--out out/replay.json] [--draw]
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+//          [--native fastwarp-run]
+//   --native  FastWarp Native too, by the command line that REPLAY.md asks of native runtimes. Its state is compared
+//             with TurboWarp's, or with that of the first engine
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { serve } from '../ref/server.mjs';
-import { launch, pagePath, median, round } from './common.mjs';
 
 const LATE_MS = 3_000;
-const here = new URL('./', import.meta.url).pathname;
+const round = (x, n = 3) => x == null ? null : +x.toFixed(n);
+const median = xs => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[s.length >> 1];
+};
 const ms = x => Math.round(x * 10) / 10;
 
 function parse(argv = process.argv.slice(2)) {
@@ -130,6 +138,8 @@ function diffState(a, b) {
 }
 
 async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFrames }) {
+  const { serve } = await import('../ref/server.mjs');
+  const { launch, pagePath } = await import('./common.mjs');
   const s = await serve(), br = await launch();
   const page = await br.newPage({ viewport: { width: 480, height: 360 } });
   page.setDefaultTimeout(120_000);
@@ -203,8 +213,61 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
   return result;
 }
 
+/** The same by a native runtime, which reports in one line. */
+async function runNative(binary, entry, recording, { budget, corpusId, maxFrames }) {
+  const dir = mkdtempSync(`${tmpdir()}/replay-`), result = { engine: 'native', id: entry.id, corpusId, cut: false, errors: [] };
+  try {
+    const file = `${dir}/recording.json`;
+    // As short as the others play it.
+    writeFileSync(file, JSON.stringify({ ...recording, frames: Math.min(recording.frames, maxFrames || Infinity) }));
+    const project = resolve(new URL('../../corpus/', import.meta.url).pathname, corpusId);
+    const args = [project, '--replay', file, '--replay-id', String(entry.id), '--replay-budget', String(budget), '--replay-states', dir];
+    const { error, stdout, stderr } = await new Promise(done => execFile(binary, args, { timeout: 180_000, maxBuffer: 1 << 26 },
+      (error, stdout, stderr) => done({ error, stdout, stderr })));
+    result.log = stderr.trim().slice(-600);
+    const line = stdout.split('\n').find(l => l.startsWith('[PROJECT] '))?.slice(10);
+    if (!line) throw new Error(String(error?.message ?? 'no result').split('\n')[0].slice(0, 200) + ' ' + result.log);
+    const [, scriptMs, drawMs, frameMs, frames, drifted, hash, marks] = line.split(' | ');
+    if (scriptMs === 'error') throw new Error(drawMs);
+    const checkpoints = {}, states = {}, stateTexts = {};
+    for (const [frame, ms, state] of (marks ?? '').split(',').filter(Boolean).map(m => m.split(':'))) {
+      checkpoints[frame] = +ms;
+      if (state) states[frame] = state;
+    }
+    for (const name of readdirSync(dir).filter(n => n.endsWith('.txt'))) stateTexts[name.slice(0, -4)] = readFileSync(`${dir}/${name}`, 'utf8');
+    const [reached, recorded] = frames.split('/').map(Number);
+    Object.assign(result, { cut: hash === 'unfinished', line, scriptMs: +scriptMs, drawMs: +drawMs, frameMs: +frameMs, frames: reached, recorded, drifted: +drifted, checkpoints, states, stateTexts });
+  } catch (e) {
+    result.error = String(e?.message ?? e).slice(0, 800);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return result;
+}
+
+function runProblem(engine, run) {
+  const name = engine === 'tw' ? 'TurboWarp' : 'FastWarp';
+  if (!run) return `${name} did not run`;
+  if (run.error) return `${name} error: ${run.error}`;
+  if (run.errors?.length) return `${name} page error: ${run.errors[0]}`;
+  if (run.cut) return `${name} cut after ${run.frames}/${run.recorded} frames (frame ${run.frames} did not finish)`;
+  // TurboWarp regularly runs out of the recording's real-time budget; FastWarp stopping before the
+  // end is an incomplete replay, not a pass.
+  if (engine === 'bw' && run.frames < run.recorded) {
+    return `${name} stopped at the time budget after ${run.frames}/${run.recorded} frames`;
+  }
+  return null;
+}
+
 function comparePair(tw, bw) {
-  if (!tw || !bw || tw.error || bw.error) return { compared: false, reason: 'error' };
+  const problems = [runProblem('tw', tw), runProblem('bw', bw)].filter(Boolean);
+  if (!tw || !bw) {
+    return {
+      compared: false, agreed: false, comparedThrough: null, reason: problems.join('; ') || 'missing run',
+      furthest: undefined, scoreFrame: undefined, twMs: undefined, bwMs: undefined, ratio: null,
+      agreedThrough: undefined, firstDiffFrame: null, detail: null, diffs: [], traceDiff: null, stepsDiff: null,
+    };
+  }
   const common = [...new Set([...Object.keys(tw.checkpoints ?? {}), ...Object.keys(bw.checkpoints ?? {})].map(Number))]
     .filter(f => f <= tw.frames && f <= bw.frames &&
       tw.states?.[f] !== undefined && bw.states?.[f] !== undefined)
@@ -256,14 +319,24 @@ function comparePair(tw, bw) {
   // protocol: compare script time at the furthest checkpoint reached, only through the frames
   // whose states agreed (agreedThrough is the furthest when the whole state agreed).
   const scoreFrame = agreedThrough || furthest;
-  const twMs = tw.checkpoints[scoreFrame], bwMs = bw.checkpoints[scoreFrame];
+  const twMs = tw.checkpoints?.[scoreFrame], bwMs = bw.checkpoints?.[scoreFrame];
+  const compared = furthest !== undefined;
+  const agreed = problems.length === 0 && compared && firstDiff === null;
+  let reason = problems.join('; ');
+  if (!reason && firstDiff !== null) reason = `states differ at frame ${firstDiff}`;
+  if (!reason && tw.frames < tw.recorded) {
+    reason = `TurboWarp stopped at the time budget after ${tw.frames}/${tw.recorded} frames; compared through frame ${furthest ?? '-'}`;
+  }
+  if (!reason && !compared) reason = 'no common checkpoint compared';
   return {
-    compared: furthest !== undefined,
+    compared,
+    agreed,
+    comparedThrough: furthest ?? null,
+    reason: reason || '-',
     furthest,
     scoreFrame,
     twMs, bwMs,
     ratio: twMs && bwMs ? round(twMs / bwMs, 3) : null,
-    agreed: firstDiff === null,
     agreedThrough,
     firstDiffFrame: firstDiff,
     detail,
@@ -278,9 +351,42 @@ function medianOf(xs) {
   return v.length ? median(v) : null;
 }
 
+function summarizeProject(project) {
+  const pairs = project.pairs;
+  const comp = pairs.filter(p => p.compared && p.agreed);
+  const failedPairs = pairs.filter(p => !p.agreed);
+  const runs = project.runs;
+  const reasons = [];
+  for (const p of pairs) if (p.reason && p.reason !== '-' && !reasons.includes(p.reason)) reasons.push(p.reason);
+  for (const r of runs) {
+    const problem = runProblem(r.engine, r);
+    if (problem && !reasons.includes(problem)) reasons.push(problem);
+  }
+  if (!pairs.length) reasons.push('no pair was compared');
+  return {
+    twScriptMs: medianOf(pairs.map(p => p.twMs)),
+    bwScriptMs: medianOf(pairs.map(p => p.bwMs)),
+    ratio: medianOf(comp.map(p => p.ratio)),
+    frames: { tw: runs.filter(r => r.engine === 'tw').map(r => r.frames), bw: runs.filter(r => r.engine === 'bw').map(r => r.frames) },
+    comparedThrough: pairs.map(p => p.comparedThrough ?? null),
+    agreed: pairs.length > 0 && pairs.every(p => p.compared && p.agreed),
+    reason: reasons.length ? reasons.join(' | ') : '-',
+    firstDiffFrame: failedPairs.find(p => p.firstDiffFrame != null)?.firstDiffFrame ?? null,
+    detail: failedPairs.find(p => p.firstDiffFrame != null)?.detail ?? null,
+    drifted: { tw: medianOf(runs.filter(r => r.engine === 'tw').map(r => r.drifted)), bw: medianOf(runs.filter(r => r.engine === 'bw').map(r => r.drifted)) },
+  };
+}
+
+function projectFailed(project) {
+  const s = project.summary;
+  if (!s.agreed) return true;
+  return project.runs.some(r => r.cut || r.error || r.errors?.length || (r.engine === 'bw' && r.frames < r.recorded));
+}
+
 async function main() {
   const { opt, pos } = parse();
   const engines = opt.engine === 'both' || !opt.engine ? ['tw', 'bw'] : [opt.engine];
+  if (opt.native) engines.push('native');
   const reps = +(opt.reps ?? 1);
   let entries;
   if (opt.manifest) {
@@ -308,14 +414,15 @@ async function main() {
     const corpusId = `${corpusRoot}/${entry.project ?? entry.id}`;
     const project = out.projects[String(entry.id)] = {
       id: String(entry.id), title: entry.title ?? null, corpusId, recording: recPath,
-      recordingMs, budgetMs: budget, runs: [], pairs: [],
+      recordingMs, budgetMs: budget, runs: [], pairs: [], native: opt.native ? [] : undefined,
     };
     for (let rep = 0; rep < reps; rep++) {
       // Alternate which engine goes first. Fresh browser and page for every replay.
       const order = rep % 2 ? [...engines].reverse() : [...engines];
       const byEngine = {};
       for (const engine of order) {
-        const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) });
+        const how = { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) };
+        const r = engine === 'native' ? await runNative(resolve(opt.native), entry, recording, how) : await runOnce(engine, entry, recording, how);
         byEngine[engine] = r;
         // Keep state texts out of the saved results; only the pair comparison needs them.
         // Frame-capped diagnostic runs keep them: their whole point is reading the difference.
@@ -323,36 +430,53 @@ async function main() {
         project.runs.push(opt.frames ? r : slim);
         console.error(`${entry.id} rep${rep + 1} ${engine}: ${r.error ? 'ERROR ' + r.error : (r.cut ? 'CUT ' : '') + `frames ${r.frames}/${r.recorded} script ${ms(r.scriptMs)} draw ${ms(r.drawMs)} frame ${ms(r.frameMs)} drift ${r.drifted} hash ${r.states?.[r.frames] ?? '?'}`}`);
       }
+      if (byEngine.native) project.native.push(comparePair(byEngine[engines[0]], byEngine.native));
       if (byEngine.tw && byEngine.bw) {
         const pair = { rep: rep + 1, ...comparePair(byEngine.tw, byEngine.bw) };
         project.pairs.push(pair);
         console.error(`  pair rep${rep + 1}: compare@${pair.furthest} tw=${pair.twMs} bw=${pair.bwMs} x${pair.ratio} agreed=${pair.agreed}${pair.firstDiffFrame != null ? ' firstDiff=' + pair.firstDiffFrame + ' ' + JSON.stringify(pair.detail) : ''}`);
       }
     }
-    const comp = project.pairs.filter(p => p.compared && p.agreed);
-    project.summary = {
-      twScriptMs: medianOf(project.pairs.map(p => p.twMs)),
-      bwScriptMs: medianOf(project.pairs.map(p => p.bwMs)),
-      ratio: medianOf(project.pairs.filter(p => p.compared && p.agreed).map(p => p.ratio)),
-      frames: { tw: project.runs.filter(r => r.engine === 'tw').map(r => r.frames), bw: project.runs.filter(r => r.engine === 'bw').map(r => r.frames) },
-      agreed: project.pairs.length > 0 && project.pairs.every(p => p.compared && p.agreed),
-      firstDiffFrame: project.pairs.find(p => p.compared && !p.agreed)?.firstDiffFrame ?? null,
-      detail: project.pairs.find(p => p.compared && !p.agreed)?.detail ?? null,
-      drifted: { tw: medianOf(project.runs.filter(r => r.engine === 'tw').map(r => r.drifted)), bw: medianOf(project.runs.filter(r => r.engine === 'bw').map(r => r.drifted)) },
-    };
+    if (opt.native) {
+      const runs = project.runs.filter(r => r.engine === 'native');
+      project.native = {
+        engine: engines[0], ratio: medianOf(project.native.map(p => p.ratio)),
+        scoreFrame: project.native[0]?.scoreFrame ?? null, theirMs: medianOf(project.native.map(p => p.twMs)), ms: medianOf(project.native.map(p => p.bwMs)),
+        firstDiffFrame: project.native.find(p => p.firstDiffFrame != null)?.firstDiffFrame ?? null, detail: project.native.find(p => p.firstDiffFrame != null)?.detail ?? null,
+        frames: runs.map(r => r.frames ?? null), recorded: recording.frames, drifted: medianOf(runs.map(r => r.drifted)), error: runs.find(r => r.error)?.error ?? null, cut: runs.some(r => r.cut), log: runs[0]?.log,
+      };
+    }
+    project.summary = summarizeProject(project);
   }
   const outFile = opt.out ?? 'out/replay/replay.json';
   mkdirSync(dirname(resolve(outFile)), { recursive: true });
   writeFileSync(resolve(outFile), JSON.stringify(out, null, 1));
-  console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\tfirst differing frame / field\tframes TW / FW');
+  console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\treason\tcompared through\tfirst differing frame / field\tframes TW / FW');
   for (const p of Object.values(out.projects)) {
     const s = p.summary;
+    const through = (s.comparedThrough ?? []).map(x => x ?? '-').join('/');
     console.log([p.id, s.twScriptMs ?? '-', s.bwScriptMs ?? '-', s.ratio ?? '-', s.agreed ? 'yes' : 'NO',
+      s.reason ?? '-', through || '-',
       s.firstDiffFrame != null ? `${s.firstDiffFrame} ${s.detail?.target ?? ''} ${s.detail?.field ?? ''}` : '-',
       `${s.frames.tw.join('/')} | ${s.frames.bw.join('/')}`].join('\t'));
+  }
+  if (opt.native) {
+    console.log(`\n| project | ${engines[0]} / native | ${engines[0]} ms | native ms | at frame | reached | first other state | drifted |\n| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |`);
+    for (const { id, title, native: n } of Object.values(out.projects)) {
+      // The two values as well where they are numbers: a text may be the author's.
+      const number = v => /(?:^|[=:])(-?[\d.]+(?:e[+-]?\d+)?|true|false|-?Infinity|NaN)$/.exec(v ?? '')?.[1], values = [number(n.detail?.tw), number(n.detail?.bw)];
+      const other = n.error ? `ERROR ${n.error}` : n.firstDiffFrame === null ? '' : `${n.firstDiffFrame}: ${n.detail?.target ?? ''} ${n.detail?.field ?? ''}${values.every(v => v !== undefined) ? ` ${values.join(' / ')}` : ''}`;
+      console.log(`| ${id} ${(title ?? '').replaceAll('|', '/')} | ${n.ratio ?? '-'} | ${n.theirMs ?? '-'} | ${n.ms ?? '-'} | ${n.scoreFrame ?? '-'} | ${n.frames.join(' ')} of ${n.recorded}${n.cut ? ' cut' : ''} | ${other.replaceAll('|', '/').slice(0, 160)} | ${n.drifted ?? '-'} |`);
+    }
+  }
+  // With --native the table above is the result.
+  const failed = opt.native ? [] : Object.values(out.projects).filter(projectFailed);
+  if (failed.length) {
+    console.error(`replay failed: ${failed.map(p => `${p.id} (${p.summary.reason})`).join('; ')}`);
+    process.exitCode = 1;
   }
   console.log(`wrote ${outFile}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
-export { comparePair, diffState };
+export { comparePair, diffState, summarizeProject, projectFailed };

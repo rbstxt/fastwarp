@@ -1458,7 +1458,11 @@ class Renderer {
         return true;
     }
 
+    // The box of the sprite that asks what it touches. As in scratch-render, asking needs its costume in full
+    // size: the outline of a sprite that is tiny now comes from that picture and still covers a point.
     _queryBounds (state) {
+        const costume = state.costume;
+        if (costume.type !== 'bitmap' && costume.largestMIPScale < 1) this.costumes.outlineScale(costume);
         const b = this._queryBox.copy(state.bounds);
         b.clamp(-this.stageWidth / 2, this.stageWidth / 2, -this.stageHeight / 2, this.stageHeight / 2);
         b.snapToInt();

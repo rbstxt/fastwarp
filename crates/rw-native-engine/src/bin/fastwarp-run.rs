@@ -6,6 +6,9 @@
 //! once. One without them prints what arrives in its list "output", after each frame. With `--list NAME` it is that
 //! list for every project, and what is logged goes to stderr. So nothing that a project both logs and lists comes twice.
 //!
+//! `fastwarp-run project.sb3 --replay RECORDING.json --replay-id ID --replay-budget MS` replays a recorded play for
+//! scratch-bench's `projects` suite (`replay.rs`). With `--replay-states DIR` what the state's hash is made of goes there.
+//!
 //! `fastwarp-run --engine engine/dist flag-dump project.json` compiles the project, runs its green-flag
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
 //! and list as JSON.
@@ -31,6 +34,12 @@ use std::time::{Duration, Instant};
 const STACK: usize = engine::WASM_STACK + (4 << 20);
 
 fn main() -> Result<()> {
+    // Threads that compile would each keep memory of their own: a quarter more at the peak of a large project.
+    // SAFETY: only sets a limit, before there are other threads.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
     std::thread::Builder::new().stack_size(STACK).spawn(real_main)?.join().map_err(|_| anyhow::anyhow!("the runner failed"))?
 }
 
@@ -60,6 +69,9 @@ fn real_main() -> Result<()> {
     let engine = engine::engine()?;
     let modules = engine::modules(&engine, dist.as_deref())?;
     let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if args.iter().any(|a| a == "--replay") {
+        return replay(&engine, modules, args);
+    }
     if args.first().is_some_and(|a| a == "run") {
         return run(&engine, modules, args.split_off(1), t0);
     }
@@ -120,7 +132,7 @@ fn real_main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list NAME] [--seed N] [--timing] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] PROJECT --replay RECORDING [--replay-id ID] [--replay-budget MS] | run PROJECT [--limit SECONDS] [--frames N] [--list NAME] [--seed N] [--timing] [--unpaced] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())
@@ -129,7 +141,7 @@ fn real_main() -> Result<()> {
 fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String>, t0: Instant) -> Result<()> {
     let engine_ms = ms(t0);
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
-    let (timing, turbo, at_once) = (flag("--timing"), flag("--turbo"), flag("--exit-when-idle"));
+    let (timing, turbo, at_once, unpaced) = (flag("--timing"), flag("--turbo"), flag("--exit-when-idle"), flag("--unpaced"));
     let mut option = |name: &str| args.iter().position(|a| a == name).filter(|i| i + 1 < args.len()).map(|i| args.drain(i..i + 2).nth(1).unwrap());
     let limit = option("--limit").map(|v| v.parse::<f64>()).transpose()?.unwrap_or(f64::INFINITY);
     let frames = option("--frames").map(|v| v.parse::<u64>()).transpose()?.unwrap_or(u64::MAX);
@@ -163,15 +175,22 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
 
     let mut out = std::io::stdout().lock();
     let output = if by_log { None } else { p.list_named(list.as_deref().unwrap_or("output")) };
-    let (mut printed, mut count, mut first_step_ms, mut idle_since) = (0, 0u64, 0.0, None::<Instant>);
+    let (mut printed, mut count, mut idle_since) = (0, 0u64, None::<Instant>);
+    // Until the first frame was over, and the thirtieth; the longest after the first.
+    let (mut first_step_ms, mut second_ms, mut worst_ms) = (0.0, 0.0, 0f64);
     let step_time = Duration::from_secs_f64(p.store.data().step_ms / 1000.0);
     let started = Instant::now();
     let mut due = started;
     while count < frames && started.elapsed().as_secs_f64() < limit {
+        let begun = Instant::now();
         p.step()?;
         count += 1;
-        if count == 1 {
-            first_step_ms = ms(t0);
+        match count {
+            1 => first_step_ms = ms(t0),
+            _ => worst_ms = worst_ms.max(ms(begun)),
+        }
+        if count <= 30 {
+            second_ms = ms(t0);
         }
         if let Some(list) = output {
             let (data, len, _, _) = p.mem().list(list);
@@ -189,6 +208,9 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
             }
         } else {
             idle_since = None;
+        }
+        if unpaced {
+            continue;
         }
         due = (due + step_time).max(Instant::now());
         std::thread::sleep(due - Instant::now());
@@ -210,10 +232,27 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
         eprintln!(
             "{}",
             serde_json::json!({ "engine_ms": engine_ms, "read_ms": read_ms, "runtime_ms": t.runtime_ms, "compile_ms": t.compile_ms, "codegen_ms": t.codegen_ms, "instantiate_ms": t.instantiate_ms,
-                "load_ms": load_ms, "first_step_ms": first_step_ms, "run_ms": run_ms, "frames": count, "rss_peak_mb": engine::rss_mb().1,
+                "load_ms": load_ms, "first_step_ms": first_step_ms, "frame30_ms": second_ms, "worst_ms": worst_ms, "run_ms": run_ms, "frames": count, "rss_peak_mb": engine::rss_mb().1,
                 "collections": p.store.data().gc.count, "collections_ms": p.store.data().gc.nanos as f64 / 1e6 })
         );
     }
+    Ok(())
+}
+
+fn replay(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String>) -> Result<()> {
+    args.retain(|a| a != "run");
+    let mut option = |name: &str| args.iter().position(|a| a == name).filter(|i| i + 1 < args.len()).map(|i| args.drain(i..i + 2).nth(1).unwrap());
+    let recording = option("--replay");
+    let (id, budget, states) = (option("--replay-id"), option("--replay-budget"), option("--replay-states"));
+    let ([path], Some(recording)) = (&args[..], recording) else { bail!("--replay: which project, and which recording?") };
+    let (id, budget) = (id.unwrap_or_else(|| "project".into()), Duration::from_secs_f64(budget.map_or(Ok(10_000.0), |b| b.parse::<f64>())?.max(0.0) / 1000.0));
+    let mut detail = states.map(|dir| move |frame: usize, text: &str| {
+        let _ = std::fs::write(format!("{dir}/{frame}.txt"), text);
+    });
+    let line = std::fs::read(recording).map_err(anyhow::Error::from).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)).and_then(|recording| {
+        rw_native_engine::replay::replay(engine, modules, path, &recording, &id, budget, detail.as_mut().map(|d| d as &mut dyn FnMut(usize, &str)))
+    });
+    println!("[PROJECT] {}\nDONE", line.unwrap_or_else(|e| format!("{id} | error | {}", format!("{e:#}").replace(['\n', '|'], " "))));
     Ok(())
 }
 

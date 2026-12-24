@@ -209,6 +209,8 @@ const S_LEFT: u64 = 384 // i32: 次に時計を見るまでの回数
 const S_GAP: u64 = 388 // i32: 時計を見る間隔。0なら、このステップではまだワープに入っていない
 const S_FROM: u64 = 392 // f64: ワープに入った時刻
 const S_LAST: u64 = 400 // f64: 前に時計を見た時刻
+const S_SAME: u64 = 408 // i32: 続けて同じ時刻だった回数
+const S_STILL: u64 = 412 // i32: 時計が止まっているホストだと分かっていれば1
 
 fn get_io(mut c: C, off: u64) {
     c.b(0x23)
@@ -260,7 +262,7 @@ fn retire(mut c: C) {
 
 fn finish_script(mut c: C) {
     flush(mut c)
-    if c.sm { c.i32(0) } else { if !c.inproc { c.i32(0) } else { if c.retv { c.i64(TAG_STR | empty(c)) } } }
+    if c.sm { c.i32(0) } else { if !c.inproc { c.i32(0) } else { if c.retv { if numeric_return(c, c.p) { c.f64(0.0) } else { c.i64(TAG_STR | empty(c)) } } } }
     c.b(0x0F)
 }
 
@@ -309,9 +311,12 @@ fn edit_pair(mut c: C, i: u64) -> bool {
 
 pub fn list_of(mut c: C, head: u64) {
     let i = head
+    let kept = c.kept.len()
+    let share = c.warp && !c.sm && c.inline_arg == NONE
     while i != 0 {
         let e = batch_end(c, i)
         if e != i {
+            drop_reads(mut c, kept)
             noise(mut c)
             batch(mut c, i, e)
             release(mut c)
@@ -319,17 +324,23 @@ pub fn list_of(mut c: C, head: u64) {
             continue
         }
         if edit_pair(mut c, i) {
+            drop_reads(mut c, kept)
             release(mut c)
             i = c.ss[c.ss[i].nx].nx
             continue
         }
         let again = c.again
         if c.ss[i].nx != 0 { c.again = NONE }
+        let undo: Vec<(u64, N, bool)> = []
+        let gone: Vec<u64> = []
+        if share { share_reads(mut c, i, mut undo, mut gone) }
         one_stmt(mut c, i)
+        end_reads(mut c, undo, gone)
         c.again = again
         release(mut c)
         i = c.ss[i].nx
     }
+    drop_reads(mut c, kept)
 }
 
 /// 中断しうるループの本体
@@ -570,7 +581,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     drop_held(mut c, h)
 }
 
-fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
+pub fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
 
 fn clear(mut c: C, l: u64) {
     let off = vaddr(mut c, l)
@@ -765,6 +776,7 @@ fn one_stmt(mut c: C, i: u64) {
         .Repeat => repeat(mut c, s),
         .Forever | .Until | .While => while_(mut c, s),
         .For => each(mut c, s),
+        // 本家と同じくフレームの始まりの時刻を見る。ワープ中は進まないので、500msの見張りまで待つことになる
         .Wait => {
             let a = slot(mut c)
             let d = slot(mut c)
@@ -788,6 +800,13 @@ fn one_stmt(mut c: C, i: u64) {
             load_slot(mut c, d, F64LD)
             c.b(0x63)
             if_(mut c)
+            if c.warp {
+                // 時計が止まっているホストでは、ここで見続けても進まない
+                get_io(mut c, S_STILL)
+                if_(mut c)
+                pause(mut c, l)
+                end(mut c)
+            }
             spin(mut c, l, true, 0)
             end(mut c)
         }
@@ -815,7 +834,7 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0x1A)
                     finish_script(mut c)
                 } else {
-                    val(mut c, s.a)
+                    if numeric_return(c, c.p) { numn(mut c, s.a) } else { stored_at(mut c, s.a, c.retsens[c.p]) }
                     flush(mut c)
                     c.b(0x0F)
                 }
@@ -1064,6 +1083,40 @@ fn branch(mut c: C, s: S) {
     place(mut c, done)
 }
 
+/// repeatの周回。入口のhaveはtop、残りの回数はnにある。guessesは、整数だと確かめた変数
+fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, r: Bounds, n: u64, narrow: bool) {
+    let active = counters(mut c, s, m, before, r.hi, r.lo)
+    steady_integers(mut c, guesses, m, mut active)
+    let texts = own_texts(mut c, s, s.b, m)
+    let tests = remember_tests(mut c, s, m)
+    let solo = c.solo
+    if active.len() != 0 { c.solo = true }
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    list_of(mut c, s.b)
+    settle(mut c, top, m)
+    c.get_(n)
+    if narrow {
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(n)
+    } else {
+        c.i64(1)
+        c.b(0x7D)
+        c.tee_(n)
+        c.i64(0)
+        c.b(0x55)
+    }
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    c.solo = solo
+    for v in texts { c.own[v] = false }
+    forget_tests(mut c, tests)
+    end_counters(mut c, active)
+}
+
 fn repeat(mut c: C, s: S) {
     let r = int_bounds(c, s.a)
     let narrow = !s.y && r.lo <= r.hi
@@ -1089,35 +1142,33 @@ fn repeat(mut c: C, s: S) {
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
-        let active = counters(mut c, s, m, outside, r.hi, r.lo)
-        let texts = own_texts(mut c, s, s.b, m)
-        let tests = remember_tests(mut c, s, m)
-        let solo = c.solo
-        if active.len() != 0 { c.solo = true }
-        c.b(0x03)
-        c.b(0x40)
-        c.nest += 1
-        list_of(mut c, s.b)
-        settle(mut c, top, m)
-        c.get_(n)
-        if narrow {
-            c.i32(1)
-            c.b(0x6B)
-            c.tee_(n)
-        } else {
-            c.i64(1)
-            c.b(0x7D)
-            c.tee_(n)
-            c.i64(0)
-            c.b(0x55)
+        let guesses = guess_integers(mut c, s, m, outside, r.lo > r.hi || r.hi > MANY)
+        if guesses.len() != 0 {
+            c.get_(n)
+            if narrow {
+                c.i32(FEW)
+                c.b(0x6B)
+                c.i32(MANY - FEW + 1)
+                c.b(0x49)
+            } else {
+                c.i64(FEW.to_u64())
+                c.b(0x7D)
+                c.i64((MANY - FEW + 1).to_u64())
+                c.b(0x54)
+            }
+            check_integers(mut c, guesses, outside)
+            if_(mut c)
+            let known = believe(mut c, guesses, outside)
+            c.twice = true
+            rounds(mut c, s, m, known, top, guesses, Bounds { lo: FEW, hi: MANY }, n, narrow)
+            c.sure = []
+            unspill(mut c)
+            else_(mut c)
+            c.have = top.clone()
         }
-        c.b(0x0D)
-        c.b(0)
-        end(mut c)
-        c.solo = solo
-        for v in texts { c.own[v] = false }
-        forget_tests(mut c, tests)
-        end_counters(mut c, active)
+        let none: Vec<u64> = []
+        rounds(mut c, s, m, outside, top, none, r, n, narrow)
+        if guesses.len() != 0 { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
@@ -1601,7 +1652,7 @@ fn proc_code(mut c: C, i: u64) {
         for k in 0..p.an { sig.push("f") }
         let extra = c.carried[i].len()
         for k in 0..extra { sig.push("f") }
-        sig.push(if p.ret { ">I" } else { ">" })
+        sig.push(if p.ret { if numeric_return(c, i) { ">f" } else { ">I" } } else { ">" })
         for k in 0..extra { sig.push("f") }
         body(mut c, p.t, p.warp, false, 1 + p.an + extra, 0, p.body, sig)
     }
@@ -1743,12 +1794,47 @@ fn helpers(mut c: C) {
     c.i32(0)
     c.b(0x0F)
     end(mut c)
+    // 時計がこのステップの間止まっているホスト(録画の再生など)では500msは来ない。約3万回(10msほど)見ても同じ時刻なら、
+    // 過ぎたとみなす。ブラウザの時計の刻みは普通1ms以下。もっと粗くても、早く離れるだけで済む。一度そうと分かれば、次からは
+    // 64回で離れる。ステップの途中で時計が進んだら、また長く待つ
+    c.get_(clock)
+    now(mut c, S_LAST)
+    c.b(0x62)
+    if_(mut c)
+    set_io(mut c, S_STILL, 0)
+    end(mut c)
+    c.b(0x23)
+    c.b(0)
+    get_io(mut c, S_SAME)
+    c.i32(1)
+    c.b(0x6A)
+    c.i32(0)
+    c.get_(clock)
+    now(mut c, S_LAST)
+    c.b(0x61)
+    c.b(0x1B)
+    c.mem(I32ST, S_SAME)
     c.get_(clock)
     now(mut c, S_FROM)
     c.b(0xA1)
     c.f64(500.0)
     c.b(0x64)
     if_(mut c)
+    set_io(mut c, S_SAME, 0)
+    set_io(mut c, S_LEFT, 0)
+    set_io(mut c, S_GAP, 0)
+    c.i32(1)
+    c.b(0x0F)
+    end(mut c)
+    get_io(mut c, S_SAME)
+    c.i32(64)
+    c.i32(32768)
+    get_io(mut c, S_STILL)
+    c.b(0x1B)
+    c.b(0x4A)
+    if_(mut c)
+    set_io(mut c, S_STILL, 1)
+    set_io(mut c, S_SAME, 0)
     set_io(mut c, S_LEFT, 0)
     set_io(mut c, S_GAP, 0)
     c.i32(1)
@@ -1808,10 +1894,24 @@ fn helpers(mut c: C) {
     c.get_(r)
     c.b(0x0F)
     c.b(0x0B)
+    // ペンの命令があれば絵が変わる。周の数が決まっているなら、絵が変わっても止まらない
+    c.i32(0)
+    let pen: Vec<u64> = [4, 16, 28, 36]
+    for off in pen {
+        c.get_(3)
+        c.mem(I32LD, off)
+        c.b(0x72)
+    }
+    c.i32(0)
+    c.get_(4)
+    c.f64(0.0)
+    c.b(0x66)
+    c.b(0x1B)
     c.b(0x23)
     c.b(0)
     c.mem(I32LD, 20)
-    let words: Vec<u64> = [4, 16, 28, 36, 44, 48]
+    c.b(0x72)
+    let words: Vec<u64> = [44, 48]
     for off in words {
         c.get_(3)
         c.mem(I32LD, off)
@@ -1820,6 +1920,28 @@ fn helpers(mut c: C) {
     c.b(0x45)
     c.b(0x04)
     c.b(0x40)
+    // 期限が負なら、時計ではなく残りの周の数。数えるのは2周目から: skipped
+    c.get_(4)
+    c.f64(0.0)
+    c.b(0x63)
+    c.b(0x04)
+    c.b(0x40)
+    c.get_(4)
+    c.f64(1.0)
+    c.b(0xA0)
+    c.tee_(4)
+    c.f64(0.0)
+    c.b(0x63)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(skipped)
+    c.i32(1)
+    c.b(0x6A)
+    c.set_(skipped)
+    c.b(0x0C)
+    c.b(2)
+    c.b(0x0B)
     // turn += 1; if same >= 8 && turn % 8 != 0 { skipped += 1; もう1周 }
     c.get_(turn)
     c.i32(1)

@@ -125,8 +125,24 @@ const rt = new RT();
     assert.equal(got, want, `find ${JSON.stringify(v)}`);
     assert.equal(rt.e.rt_list_has(l, rt.enc(v)), listContains(model, v) ? 1 : 0, `has ${JSON.stringify(v)}`);
   }
+  // Texts of about the same length that differ in few places, some with letters whose lowercase has another length.
+  {
+    let state = 7;
+    const next = n => (state = Math.imul(state, 1103515245) + 12345 >>> 0, (state >>> 16) % n);
+    const text = () => {
+      const plain = next(3) > 0, letters = plain ? ['a', 'A', 'b', '#', '1'] : ['a', 'A', 'k', 'K', 'i', '\u212a', '\u0130', '\u0307', '\u03a3', '\u03c3', '#'];
+      return Array.from({length: 1 + next(9)}, () => letters[next(letters.length)]).join('');
+    };
+    for (let k = 0; k < 300; k++) {
+      const list = Array.from({length: 30}, text), item = next(2) ? list[next(30)].toLowerCase() : text(), rl = newList(rt);
+      for (const v of list) rt.e.rt_list_push(rl, rt.enc(v));
+      assert.equal(rt.e.rt_list_find(rl, rt.enc(item)), listFind(list, item) + 1, `find ${JSON.stringify(item)} in ${JSON.stringify(list)}`);
+      assert.equal(rt.e.rt_list_has(rl, rt.enc(item)), listContains(list, item) ? 1 : 0, `has ${JSON.stringify(item)} in ${JSON.stringify(list)}`);
+      rt.e.rt_list_drop(rl);
+    }
+  }
   // Every pair of a smaller pool, against lists with and without ALLNUM.
-  const pool = [0, -0, 1, -1, NaN, Infinity, -Infinity, true, false, '', ' ', '0', '0.0', '01', '1', '1.0', 'NaN', 'nan', 'Infinity', 'infinity', '-infinity', 'true', 'false', 'aB', 'Ab', 'x'];
+  const pool = [0, -0, 1, -1, NaN, Infinity, -Infinity, true, false, '', ' ', '0', '0.0', '01', '1', '1.0', 'NaN', 'nan', 'Infinity', 'infinity', '-infinity', 'true', 'false', 'aB', 'Ab', 'x', 'X', 'a', 'A', '@', '[', '`', '{', 'k', '\u212a', 'i\u0307', '\u0130', '\u00e9', '\u00c9', 'infinity ', '1e21', '1E21'];
   for (const seed of [1, 2, 3]) {
     for (let k = 0; k < 40; k++) {
       const list = [], n = 1 + (k % 9);
@@ -141,6 +157,30 @@ const rt = new RT();
     }
   }
   rt.e.rt_list_drop(l);
+}
+
+// Long texts joined again and again, next to one that grows in place: every text made earlier stays as it was.
+{
+  let state = 5;
+  const next = n => (state = Math.imul(state, 1103515245) + 12345 >>> 0, (state >>> 16) % n);
+  const piece = () => 'abcdefgh '.slice(next(5), 5 + next(5)).repeat(1 + next(3));
+  for (let round = 0; round < 60; round++) {
+    const fixed = ['x'.repeat(40 + next(200)), 'y'.repeat(1 + next(60)), piece()].map(text => ({text, bits: rt.enc(text)}));
+    let own = {text: 'z'.repeat(30 + next(40)), bits: 0n};
+    own.bits = rt.enc(own.text);
+    const made = [];
+    for (let k = 0; k < 120; k++) {
+      if (next(3) === 0) {
+        const b = next(2) ? {text: piece()} : fixed[next(3)];
+        own = {text: own.text + b.text, bits: rt.e.rt_join_own(own.bits, b.bits ?? rt.enc(b.text))};
+      } else {
+        const a = next(3) ? fixed[next(3)] : own, b = next(3) ? fixed[next(3)] : own;
+        for (let again = 0; again < 2; again++) made.push({text: a.text + b.text, bits: rt.e.rt_join(a.bits, b.bits)});
+      }
+      assert.equal(rt.readstr(own.bits), own.text, `growing text, round ${round} step ${k}`);
+    }
+    for (const {text, bits} of made) assert.equal(rt.readstr(bits), text, `joined text, round ${round}`);
+  }
 }
 
 // Insert, delete and replace at every position for several sizes and container kinds.

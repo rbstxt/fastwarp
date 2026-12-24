@@ -2,23 +2,26 @@
 namespace bwc
 
 pub fn analyze(mut c: C) {
+    known_of(mut c)
     clones(mut c)
     if c.conflict { taint(mut c) }
     observe(mut c)
+    plain_constants(mut c)
+    fold_pass(mut c)
     layout(mut c)
+    return_shapes(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
         kinds(mut c)
     }
-    flags(mut c)
     endless(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
         for i in 0..c.ps.len() {
             let p = c.ps[i]
-            let y = yields(mut c, p.body, p.warp, i)
+            let y = yields(mut c, p.body, p.warp, i) || p.y
             if y != p.y {
                 c.ps[i].y = y
                 c.changed = true
@@ -123,6 +126,36 @@ fn observe(mut c: C) {
     for v in 0..c.params.len() { if said_args[v] { c.psens[v] = true } }
 }
 
+/// 数値としてしか使われない文字列の定数("0x800"、"1.0"、"abc"など)を、先に数値にする。
+/// 計算ではNaNが0になる。等号では、数値に読める文字列との比較はいつも数値の比較と同じ答えになる:
+/// 相手が数値に読めなければ、どちらの書き方とも文字列として等しくならない。"infinity"は数値に読めないのに
+/// "Infinity"と等しいので、無限大だけは文字列のまま残す
+fn plain_constants(mut c: C) {
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if is_arith(n.op) {
+            as_number(mut c, n.a, true)
+            if is_binary(n.op) { as_number(mut c, n.b, true) }
+        } else if n.op == Op.Eq {
+            as_number(mut c, n.a, false)
+            as_number(mut c, n.b, false)
+        }
+    }
+}
+
+fn as_number(mut c: C, i: u64, cast: bool) {
+    if c.ns[i].op != Op.Str { return }
+    let r = trim_js(c, c.strs[c.ns[i].a].r)
+    if r.s == r.e && !cast { return }
+    let v = js_text_num(c, r)
+    if v != v {
+        if !cast { return }
+        v = 0.0
+    }
+    if v.abs() == std.f64.INFINITY && !cast { return }
+    c.ns[i] = N { op: .Num, m: if v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v }
+}
+
 fn fraction(x: f64) -> bool { x.abs() != std.f64.INFINITY && x != x.floor() }
 
 /// 変数・リストの初期値を文字列のまま持つか
@@ -174,6 +207,42 @@ fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
         for i in 0..c.ns.len() {
             if c.ns[i].op == Op.Call {
                 if taint_call(mut c, c.ns[i].a) { c.changed = true }
+            }
+        }
+    }
+}
+
+/// 「〜の変数」のうち、名前がどちらも定数で、読む変数が決まるものを、変数を直接読む式にする。
+/// 読むのはいつも元のスプライトの変数。クローンされうるスプライトが自分を名指しするときは、クローンの変数と
+/// 区別できないので、そのまま残す
+fn known_of(mut c: C) {
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if n.op != Op.Of || c.ns[n.a].op != Op.Str || c.ns[n.b].op != Op.Str { continue }
+        let who = c.strs[c.ns[n.a].a].r
+        let what = c.strs[c.ns[n.b].a].r
+        let t = NONE
+        if eqs(c, who, "_stage_") {
+            if eqs(c, what, "background #") || eqs(c, what, "backdrop #") || eqs(c, what, "backdrop name") || eqs(c, what, "volume") { continue }
+            t = 0
+        } else {
+            if eqs(c, what, "costume #") || eqs(c, what, "costume name") || eqs(c, what, "volume") { continue }
+            for k in 1..c.ts.len() {
+                if t == NONE && eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), who) { t = k }
+            }
+            if t == NONE { continue }
+            // 元のスプライトはメモリの中で動かないので、位置・向き・大きさはその場所から読める
+            let at: u64 = if eqs(c, what, "x position") { 0 } else { if eqs(c, what, "y position") { 8 } else { if eqs(c, what, "direction") { 16 } else { if eqs(c, what, "size") { 24 } else { NONE } } } }
+            if at != NONE {
+                c.ns[i] = N { op: .Spot, m: if at < 16 { 7 } else { 1 }, a: t, b: at, c: 0, f: 0.0 }
+                continue
+            }
+            if t == n.c { continue }
+        }
+        for v in 0..c.vs.len() {
+            if c.vs[v].t == t && !c.vs[v].list && !c.vs[v].nogen && eqr(c, c.vs[v].name, what) {
+                c.ns[i] = N { op: .Var, m: 0, a: v, b: 0, c: 0, f: 0.0 }
+                break
             }
         }
     }
@@ -240,6 +309,74 @@ fn mark_of(mut c: C, prop: u64) -> bool {
         }
     }
     changed
+}
+
+/// この文へ来た実行が、手続きの終わりへ落ちずに戻るか止まるか
+fn stmt_seals(c: C, s: S) -> bool {
+    match s.op {
+        .Return | .StopThis | .StopAll | .Forever => true,
+        .If => stack_sealed(c, s.b) && stack_sealed(c, s.c),
+        _ => false
+    }
+}
+
+/// 文の列の終わりへ落ちることがないか。途中に必ず戻るか止まる文があればよい
+fn stack_sealed(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if stmt_seals(c, s) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// 戻り値を持つ手続きについて、終わりへ落ちて空文字を返すことがあるかを先に調べる
+fn return_shapes(mut c: C) {
+    c.retm = Vec.filled<u64>(c.ps.len(), 0)
+    c.retfull = Vec.filled<bool>(c.ps.len(), false)
+    for p in 0..c.ps.len() {
+        if c.ps[p].ret { c.retfull[p] = stack_sealed(c, c.ps[p].body) }
+    }
+}
+
+fn grow_ret(mut c: C, p: u64, m: u64) {
+    if (c.retm[p] | m) != c.retm[p] {
+        c.retm[p] |= m
+        c.changed = true
+    }
+}
+
+fn scan_returns(mut c: C, head: u64, p: u64) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Return { grow_ret(mut c, p, kept(c, s.a)) }
+        if s.op == Sp.StopThis { grow_ret(mut c, p, 8) }
+        if s.op is .If | .Repeat | .Forever | .Until | .While { scan_returns(mut c, s.b, p) }
+        if s.op is .If | .For { scan_returns(mut c, s.c, p) }
+        i = s.nx
+    }
+}
+
+/// 粗い種類だけで数値(有限・無限・NaN)に限られるか。空文字・文字列・真偽値は除く
+fn numeric_coarse(m: u64) -> bool { m != 0 && (m & 56) == 0 }
+
+/// 中断しない手続きの戻り値を、箱を通さずf64で返してよいか
+pub fn numeric_return(c: C, p: u64) -> bool {
+    c.ps[p].ret && !c.ps[p].y && c.retfull[p] && numeric_coarse(c.retm[p])
+}
+
+/// 粗い種類をTurboWarpの入力型格子へ移す。文字列の中身までは分けない
+fn coarse_ty(m: u64) -> u32 {
+    if m == 0 { return TY_ANY }
+    let t = 0u32
+    if (m & 1) != 0 { t |= TY_REAL | TY_ANY_ZERO }
+    if (m & 2) != 0 { t |= TY_INF }
+    if (m & 4) != 0 { t |= TY_NAN }
+    if (m & 24) != 0 { t |= TY_STRING }
+    if (m & 32) != 0 { t |= TY_BOOL }
+    t
 }
 
 pub fn put32(mut c: C, at: u64, v: u64) { c.img.put_u32_le(at, v.to_u32()) }
@@ -577,15 +714,21 @@ fn kinds(mut c: C) {
             }
             .Div => {
                 let a = numk(c.ns[n.a].m)
+                let x = c.ns[n.a].f
+                let ka = c.ns[n.a].op == Op.Num && x == x && x != 0.0 && x.abs() != std.f64.INFINITY
                 let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
-                m = if kb { a | 2 } else { 7 }
+                m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
             }
             .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
             .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
             .Round | .Floor | .Ceil | .Abs => { m = numk(c.ns[n.a].m) }
             .Atan => { m = 1 }
             .Exp | .Pow10 => { m = 3 }
-            .Call => { call_kinds(mut c, n.a) }
+            .Call => {
+                call_kinds(mut c, n.a)
+                let q = c.args[n.a]
+                m = if c.ps[q].ret { c.retm[q] } else { 1 }
+            }
             _ => {}
         }
         if m != n.m {
@@ -599,6 +742,11 @@ fn kinds(mut c: C) {
         if s.op is .Insert | .Replace { grow(mut c, s.a, kept(c, s.c)) }
         if s.op == Sp.For { grow(mut c, s.a, 1) }
         if s.op == Sp.Call { call_kinds(mut c, s.a) }
+    }
+    for p in 0..c.ps.len() {
+        if !c.ps[p].ret { continue }
+        scan_returns(mut c, c.ps[p].body, p)
+        if !c.retfull[p] { grow_ret(mut c, p, 8) }
     }
 }
 
@@ -645,9 +793,13 @@ fn flags(mut c: C) {
             .Not => { p = c.imp[n.a] }
             .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext | .StrLen | .Touching | .TouchColor | .Dist | .Has | .Find | .Contents | .Current | .Days | .Loud | .UserId | .LastKey => { p = true }
             .Key => { p = !(c.ns[n.a].op is .Str | .Num) }
-            .Random | .Call => {
+            .Random => {
                 p = true
                 b = true
+            }
+            .Call => {
+                p = true
+                b = (n.m & 4) != 0
             }
             _ => {}
         }
@@ -782,9 +934,8 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
 }
 
 // TurboWarp compiler InputType bits (compiler/enums.js) and its type state flow.
-// Used only to decide whether an index operand is always NUMBER_INDEX (no 32-bit
-// wrap) or may be fractional/other (TurboWarp wraps with |0 / listGet). The
-// runtime fast paths add no work for this.
+// Index operands use it to avoid a 32-bit wrap; arithmetic uses the absence of
+// NaN to avoid checks that the fast numeric path would otherwise need.
 const TY_POS_INF: u32 = 0x001
 const TY_POS_INT: u32 = 0x002
 const TY_POS_FRACT: u32 = 0x004
@@ -1073,35 +1224,35 @@ fn of_ty(mut c: C, n: N) -> u32 {
     TY_ANY
 }
 
-fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
+fn expr_ty(mut c: C, i: u64, mut state: Vec<u32>) -> u32 {
     let n = c.ns[i]
     let t: u32 = TY_ANY
     match n.op {
         .Num => { t = ty_of_num(n.f) }
         .Str => { t = TY_STRING }
         .True => { t = TY_BOOL }
-        .Arg => { t = TY_ANY }
+        .Arg => { t = coarse_ty(c.params[n.a].m) }
         .Var => {
             let v = state[n.a]
-            t = if v == 0u32 { TY_ANY } else { v }
+            t = if v == 0u32 { coarse_ty(c.vs[n.a].m) } else { v }
         }
         .Get => {
-            let _ = expr_ty(mut c, n.b, state)
-            t = TY_ANY
+            let _ = expr_ty(mut c, n.b, mut state)
+            t = coarse_ty(c.vs[n.a].m | (if present(c, n) { 0 } else { 8 }))
         }
         .Len => { t = TY_POS_INT | TY_ZERO }
         .Has => {
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_BOOL
         }
         .Find => {
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_POS_INT | TY_ZERO
         }
         .Contents => { t = TY_STRING }
         .Add | .Sub | .Mul | .Div => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             let a = cast_number_ty(mut c, n.a)
             let b = cast_number_ty(mut c, n.b)
             if n.op == Op.Add { t = ty_add(a, b) }
@@ -1110,91 +1261,135 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
             else { t = ty_div(a, b) }
         }
         .Mod => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_NUMBER_OR_NAN
         }
         .Round => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_INT | TY_INF
         }
         .Abs => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_POS | TY_ZERO
         }
         .Floor | .Ceil => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_INT | TY_INF
         }
-        .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Ln | .Log => {
-            let _ = expr_ty(mut c, n.a, state)
+        .Sqrt => {
+            let _ = expr_ty(mut c, n.a, mut state)
+            let a = cast_number_ty(mut c, n.a)
+            t = 0u32
+            if (a & (TY_POS | TY_ANY_ZERO)) != 0u32 {
+                t = TY_POS_REAL
+                if (a & TY_ZERO) != 0u32 { t |= TY_ZERO }
+                if (a & TY_NEG_ZERO) != 0u32 { t |= TY_NEG_ZERO }
+                if (a & TY_POS_INF) != 0u32 { t |= TY_POS_INF }
+            }
+            if (a & TY_NEG) != 0u32 { t |= TY_NAN }
+        }
+        .Ln | .Log => {
+            let _ = expr_ty(mut c, n.a, mut state)
+            let a = cast_number_ty(mut c, n.a)
+            t = 0u32
+            if (a & (TY_POS | TY_ANY_ZERO)) != 0u32 { t = TY_NUMBER }
+            if (a & TY_NEG) != 0u32 { t |= TY_NAN }
+        }
+        .Sin | .Cos => {
+            let _ = expr_ty(mut c, n.a, mut state)
+            let a = cast_number_ty(mut c, n.a)
+            t = 0u32
+            if (a & (TY_REAL | TY_ANY_ZERO)) != 0u32 { t = TY_REAL | TY_ANY_ZERO }
+            if (a & TY_INF) != 0u32 { t |= TY_NAN }
+        }
+        .Tan => {
+            let _ = expr_ty(mut c, n.a, mut state)
+            let a = cast_number_ty(mut c, n.a)
+            t = 0u32
+            if (a & (TY_REAL | TY_ANY_ZERO)) != 0u32 { t = TY_NUMBER }
+            if (a & TY_INF) != 0u32 { t |= TY_NAN }
+        }
+        .Asin | .Acos => {
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_NUMBER_OR_NAN
         }
         .Atan | .Exp | .Pow10 => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_NUMBER
         }
         .Lt | .Gt | .Eq | .And | .Or => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_BOOL
         }
         .Not => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_BOOL
         }
         .Join => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_STRING
         }
         .Letter => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_STRING
         }
         .StrLen => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_POS_INT | TY_ZERO
         }
         .Contains | .ColorTouch => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_BOOL
         }
         .Touching | .TouchColor | .Key => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_BOOL
         }
         .MouseDown | .Online => { t = TY_BOOL }
         .Random => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = random_ty(c, i)
         }
         .X | .Y | .MouseX | .MouseY | .Days | .Dist => { t = TY_NUMBER }
         .Dir => { t = TY_REAL }
         .Size => { t = TY_POS | TY_ZERO }
+        .Spot => { t = if n.b < 16 { TY_NUMBER } else { if n.b == 16 { TY_REAL } else { TY_POS | TY_ZERO } } }
         .Timer => { t = TY_POS_REAL | TY_ZERO }
         .CosNum | .BackNum => { t = TY_POS_INT }
         .CosName | .BackName | .Answer | .User | .LastKey | .UserId => { t = TY_STRING }
         .Current => { t = TY_POS_INT | TY_ZERO }
         .Of => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = of_ty(mut c, n)
         }
         .Ext => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
         }
         .Call => {
             let k = n.a
             let p = c.args[k]
             for j in 0..c.ps[p].an {
-                let _ = expr_ty(mut c, c.args[k + 1u64 + j], state)
+                let _ = expr_ty(mut c, c.args[k + 1u64 + j], mut state)
             }
-            t = TY_ANY
+            if c.pstat[p] != 2u8 || c.ps[p].y || c.ps[p].logs {
+                let _ = state_clear(mut state)
+            } else {
+                let end = c.endst[p]
+                for v in 0..state.len() {
+                    if end[v] == 0u32 { continue }
+                    let before = if state[v] == 0u32 { TY_ANY } else { state[v] }
+                    state[v] = before | end[v]
+                }
+            }
+            t = if c.ps[p].ret { coarse_ty(c.retm[p]) } else { TY_ZERO }
         }
         _ => { t = TY_ANY }
     }
@@ -1283,7 +1478,7 @@ fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
 fn analyze_loop(mut c: C, body: u64, cond: u64, has_cond: bool, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>, loop_yields: bool, will_reeval: bool, warp: bool, cur: u64) {
     if loop_yields {
         let _ = state_clear(mut state)
-        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, state) }
+        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, mut state) }
         analyze_stack(mut c, body, mut state, mut exits, warp, cur)
         return
     }
@@ -1292,14 +1487,14 @@ fn analyze_loop(mut c: C, body: u64, cond: u64, has_cond: bool, mut state: Vec<u
         iterations += 1u64
         if iterations > 10000u64 {
             let _ = state_clear(mut state)
-            if will_reeval && has_cond { let _ = expr_ty(mut c, cond, state) }
+            if will_reeval && has_cond { let _ = expr_ty(mut c, cond, mut state) }
             analyze_stack(mut c, body, mut state, mut exits, warp, cur)
             return
         }
         let new_state = state.clone()
         analyze_stack(mut c, body, mut new_state, mut exits, warp, cur)
         let keep = state_or(mut state, new_state)
-        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, state) }
+        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, mut state) }
         if !keep { break }
     }
 }
@@ -1308,71 +1503,71 @@ fn analyze_stmt(mut c: C, i: u64, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>,
     let s = c.ss[i]
     match s.op {
         .Set => {
-            let t = expr_ty(mut c, s.b, state)
+            let t = expr_ty(mut c, s.b, mut state)
             let _ = state_set(mut state, s.a, t)
         }
-        .Push => { let _ = expr_ty(mut c, s.b, state) }
+        .Push => { let _ = expr_ty(mut c, s.b, mut state) }
         .Replace | .Insert => {
-            let _ = expr_ty(mut c, s.b, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.b, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
-        .Del => { let _ = expr_ty(mut c, s.b, state) }
+        .Del => { let _ = expr_ty(mut c, s.b, mut state) }
         .DelAll => {}
         .If => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             let ts = state.clone()
             analyze_stack(mut c, s.b, mut ts, mut exits, warp, cur)
             analyze_stack(mut c, s.c, mut state, mut exits, warp, cur)
             let _ = state_or(mut state, ts)
         }
         .Repeat => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp, false, warp, cur)
         }
         .Forever => {
             analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp || s.c == 1u64, true, warp, cur)
         }
         .While => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             analyze_loop(mut c, s.b, s.a, true, mut state, mut exits, !warp || s.c == 1u64, true, warp, cur)
         }
         .Until => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             analyze_loop(mut c, s.b, s.a, true, mut state, mut exits, !warp || s.c == 1u64, true, warp, cur)
         }
         .For => {
-            let _ = expr_ty(mut c, s.b, state)
+            let _ = expr_ty(mut c, s.b, mut state)
             analyze_loop(mut c, s.c, s.b, true, mut state, mut exits, !warp, true, warp, cur)
         }
         .Glide => {
-            let _ = expr_ty(mut c, s.a, state)
-            let _ = expr_ty(mut c, s.b, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.a, mut state)
+            let _ = expr_ty(mut c, s.b, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
         .Ext => {
-            let _ = expr_ty(mut c, s.b, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.b, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
         .SayFor => {
-            let _ = expr_ty(mut c, s.a, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.a, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
         .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => {
-            let _ = expr_ty(mut c, s.b, state)
+            let _ = expr_ty(mut c, s.b, mut state)
         }
         .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             if s.op == Sp.Return || s.op == Sp.StopThis { exits.push(state.clone()) }
         }
         .Goto => {
-            if s.a != NONE { let _ = expr_ty(mut c, s.a, state) }
-            if s.b != NONE { let _ = expr_ty(mut c, s.b, state) }
+            if s.a != NONE { let _ = expr_ty(mut c, s.a, mut state) }
+            if s.b != NONE { let _ = expr_ty(mut c, s.b, mut state) }
         }
         .Call => {
             let k = s.a
             let p = c.args[k]
             for j in 0..c.ps[p].an {
-                let _ = expr_ty(mut c, c.args[k + 1u64 + j], state)
+                let _ = expr_ty(mut c, c.args[k + 1u64 + j], mut state)
             }
             if c.pstat[p] != 2u8 {
                 let _ = state_clear(mut state)
@@ -1441,6 +1636,22 @@ fn analyze_proc(mut c: C, p: u64) {
     c.pstat[p] = 2u8
 }
 
+/// 型の流れでNaNにならないと分かった演算は、粗い種類でもNaNを落とす。
+/// flagsはこの結果を使うので、ここで組む。
+fn refine_arith_kinds(mut c: C) {
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if !(n.op is .Add | .Sub | .Mul | .Div | .Mod | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10) { continue }
+        let t = c.tys[i]
+        if t == 0u32 || (t & (TY_ANY ^ TY_NUMBER)) != 0u32 { continue }
+        let m: u64 = (if (t & (TY_REAL | TY_ANY_ZERO)) != 0u32 { 1 } else { 0 }) | (if (t & TY_INF) != 0u32 { 2 } else { 0 })
+        if m != 0 && m != n.m { c.ns[i].m = m }
+    }
+    c.bail = []
+    c.imp = []
+    flags(mut c)
+}
+
 fn index_types(mut c: C) {
     c.tys = Vec.filled<u32>(c.ns.len(), TY_ANY)
     c.pstat = Vec.filled<u8>(c.ps.len(), 0u8)
@@ -1455,6 +1666,7 @@ fn index_types(mut c: C) {
         let exits: Vec<Vec<u32>> = []
         analyze_stack(mut c, c.scripts[i].body, mut st, mut exits, false, NONE)
     }
+    refine_arith_kinds(mut c)
 }
 
 pub fn unknown_bounds() -> Bounds { Bounds { lo: 1, hi: 0 } }

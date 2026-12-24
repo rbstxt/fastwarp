@@ -104,6 +104,11 @@ export class Input {
         }
     }
 
+    // Scrolling over the stage starts the scripts of an arrow key, though the key does not count as pressed.
+    wheel (deltaY) {
+        if (deltaY) this.runtime.startHats('key', deltaY < 0 ? 'up arrow' : 'down arrow');
+    }
+
     updateKeyByte (scratch) {
         const index = keyIndex(scratch);
         if (!index && scratch !== 'any') return;
@@ -182,6 +187,8 @@ export class Input {
         // Renderer target arrays are back-to-front everywhere in the host contract;
         // pick walks them in reverse and returns an index into this same array.
         const ptrs = rt.targetPointersBackToFront();
+        // Looking at the pictures can mean waiting for the GPU. Where nothing answers a click, it makes no difference.
+        if (!rt.scriptsByHat.has('click') && !rt.targets.some(target => target.draggable)) return rt.getTargetForStage();
         const index = rt.renderer.pick(rt.memory, this.pointerX, this.pointerY, ptrs) | 0;
         return rt.targetByPtr.get(ptrs[index]) || rt.getTargetForStage();
     }

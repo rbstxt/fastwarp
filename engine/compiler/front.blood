@@ -101,6 +101,15 @@ fn fvar(mut c: C, b: u64, k: str, list: bool) -> u64 {
     variable(mut c, id, name, list)
 }
 
+/// 連結の長さは、つなぐ文字列の長さの和。「joinした文字列の終わりまで」のループは毎周これを聞く
+fn length_of(mut c: C, x: u64) -> u64 {
+    let n = c.ns[x]
+    if n.op != Op.Join { return node(mut c, .StrLen, 1, x, 0) }
+    let a = length_of(mut c, n.a)
+    let z = length_of(mut c, n.b)
+    node(mut c, .Add, 0, a, z)
+}
+
 fn op_is(c: C, b: u64, k: str) -> bool { eqs(c, c.r(c.get(b, "opcode")), k) }
 
 fn unsupported(mut c: C, b: u64) {
@@ -117,6 +126,9 @@ pub fn block(c: C, id: R) -> u64 {
 /// 入力。無い・壊れている場合はTurboWarpと同じく定数0
 fn ex(mut c: C, b: u64, k: str) -> u64 { input(mut c, c.get(c.get(b, "inputs"), k), false) }
 fn exk(mut c: C, b: u64, k: str) -> u64 { input(mut c, c.get(c.get(b, "inputs"), k), true) }
+
+/// リストlの何番目か。「最後」は長さと同じ番目で、空ならどちらも無い項目を指す
+fn list_place(mut c: C, i: u64, l: u64) -> u64 { if is_text(c, i, "last") { node(mut c, .Len, 1, l, 0) } else { i } }
 
 fn input(mut c: C, arr: u64, keep: bool) -> u64 {
     let v = c.at(arr, 1)
@@ -258,7 +270,10 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "operator_round") { return one(mut c, .Round, 0, b, "NUM") }
         if eqs(c, o, "operator_join") { return two(mut c, .Join, 24, b, "STRING1", "STRING2") }
         if eqs(c, o, "operator_letter_of") { return two(mut c, .Letter, 24, b, "LETTER", "STRING") }
-        if eqs(c, o, "operator_length") { return one(mut c, .StrLen, 1, b, "STRING") }
+        if eqs(c, o, "operator_length") {
+            let x = ex(mut c, b, "STRING")
+            return length_of(mut c, x)
+        }
         if eqs(c, o, "operator_contains") { return two(mut c, .Contains, 32, b, "STRING1", "STRING2") }
         if eqs(c, o, "operator_random") {
             let x = ex(mut c, b, "FROM")
@@ -289,7 +304,7 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         }
         let l = fvar(mut c, b, "LIST", true)
         if eqs(c, o, "data_itemoflist") {
-            let i = ex(mut c, b, "INDEX")
+            let i = list_place(mut c, ex(mut c, b, "INDEX"), l)
             return node(mut c, .Get, 0, l, i)
         }
         if eqs(c, o, "data_lengthoflist") { return node(mut c, .Len, 1, l, 0) }
@@ -367,13 +382,18 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "sensing_of") {
             let x = ex(mut c, b, "OBJECT")
             let y = strn(mut c, scalar(mut c, field(mut c, b, "PROPERTY")))
-            return node(mut c, .Of, 63, x, y)
+            let k = node(mut c, .Of, 63, x, y)
+            c.ns[k].c = c.t
+            return k
         }
     }
     if eqs(c, o, "procedures_call") {
         let k = call(mut c, b)
         if k == NONE { return num(mut c, 0.0) }
-        return node(mut c, .Call, 63, k, 0)
+        let q = c.args[k]
+        c.ps[q].ret = true
+        if !c.warp && c.p != NONE && q == c.p { c.ps[c.p].y = true }
+        return node(mut c, .Call, 0, k, 0)
     }
     if q == 'm' && eqs(c, o, "music_getTempo") {
         let z = num(mut c, 0.0)
@@ -552,9 +572,15 @@ fn statement(mut c: C, b: u64) -> u64 {
             return stmt(mut c, .Del, l, x, 0)
         }
         if eqs(c, o, "data_insertatlist") || eqs(c, o, "data_replaceitemoflist") {
+            let insert = eqs(c, o, "data_insertatlist")
             let i = ex(mut c, b, "INDEX")
+            let from = c.ns.len()
             let x = exk(mut c, b, "ITEM")
-            return stmt(mut c, if eqs(c, o, "data_insertatlist") { Sp.Insert } else { Sp.Replace }, l, i, x)
+            // 入れる値の中の定義がリストの長さを変えうるなら、「最後」はその後に決まる
+            let calls = false
+            for k in from..c.ns.len() { if c.ns[k].op == Op.Call { calls = true } }
+            if !insert && !calls { i = list_place(mut c, i, l) }
+            return stmt(mut c, if insert { Sp.Insert } else { Sp.Replace }, l, i, x)
         }
     }
     if q == 'c' {

@@ -1,0 +1,191 @@
+/// 続く文がリストの同じ場所を何度も読むとき、読んだ値をローカルに置いて使い回す。
+///
+/// 「item i of X」をくり返す計算は多く、そのたびに範囲と値の種類を調べている。値が変わらないと分かる間だけ使い回す:
+/// リストにも、番号の式が読む変数にも書かない文が続いていて、最初に読む場所が必ず通る場所である間。
+/// 覚えたものは文の並びの中だけで使い、並びの終わりで忘れる。中断しうる手続きでは使わない。
+namespace bwc
+
+const MOST_KEPT: u64 = 12
+const FAR: u64 = 16
+
+/// keptに入れるもの。get: 最初に読んだ式、loc: 値のローカル(f64)、num: 数値に直してあるか
+@derive(Copy)
+pub struct Kept { get: u64, loc: u64, num: bool }
+
+@derive(Copy)
+struct Use { i: u64, num: bool }
+
+fn wrote_to(m: Vec<u64>, v: u64) -> bool { (m[v] & 102) != 0 }
+
+/// 番号の式。くり返しても同じ番号になり、「last」のような特別な文字列にならないものだけ
+fn plain_place(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Len => true,
+        .Var | .Arg => (n.m & 60) == 0,
+        _ => is_arith(n.op) && steady_number(c, i)
+    }
+}
+
+/// 数値として使うなら、書き込みがない限り同じ値になる式
+fn steady_number(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op is .Num | .Len | .Var | .Arg { return true }
+    if n.op == Op.Get { return plain_place(c, n.b) }
+    if is_binary(n.op) { return steady_number(c, n.a) && steady_number(c, n.b) }
+    is_arith(n.op) && steady_number(c, n.a)
+}
+
+fn moved_by(c: C, i: u64, m: Vec<u64>) -> bool {
+    let n = c.ns[i]
+    if n.op is .Var | .Len { return wrote_to(m, n.a) }
+    if n.op == Op.Get { return wrote_to(m, n.a) || moved_by(c, n.b, m) }
+    if is_binary(n.op) { return moved_by(c, n.a, m) || moved_by(c, n.b, m) }
+    if is_arith(n.op) { return moved_by(c, n.a, m) }
+    false
+}
+
+/// 必ず通るリストの読み出し。中にあるものを先に並べる
+fn gather(c: C, i: u64, num: bool, mut out: Vec<Use>) {
+    let n = c.ns[i]
+    if n.op == Op.Get {
+        gather(c, n.b, false, mut out)
+        if place_of(c, n.b) == NONE && !c.imp[i] && plain_place(c, n.b) { out.push(Use { i: i, num: num }) }
+        return
+    }
+    if is_binary(n.op) {
+        gather(c, n.a, true, mut out)
+        gather(c, n.b, true, mut out)
+        return
+    }
+    if is_arith(n.op) {
+        gather(c, n.a, true, mut out)
+        return
+    }
+    if n.op is .Lt | .Gt | .Eq {
+        gather(c, n.a, false, mut out)
+        gather(c, n.b, false, mut out)
+        return
+    }
+    if n.op is .And | .Or | .Not { gather(c, n.a, false, mut out) }
+}
+
+/// 文の中で1度だけ必ず計算する式
+fn roots(c: C, s: S) -> Vec<u64> {
+    if s.op is .Set | .Push { return [s.b] }
+    if s.op == Sp.Replace { return [s.b, s.c] }
+    if s.op is .If | .Repeat { return [s.a] }
+    []
+}
+
+fn uses_of(c: C, s: S) -> Vec<Use> {
+    let out: Vec<Use> = []
+    let from = roots(c, s)
+    for i in from { if c.imp[i] { return [] } }
+    for i in from { gather(c, i, false, mut out) }
+    out
+}
+
+/// 数値に直した値は、数値として使う場所にだけ使える
+fn serves(c: C, have: Use, want: Use) -> bool { (want.num || !have.num) && c.ns[have.i].a == c.ns[want.i].a && same_expr(c, have.i, want.i) }
+
+/// 文の列iのどこかで、uと同じ読み出しがまだ使える間に使われるか
+fn needed(c: C, head: u64, u: Use, far: u64) -> bool {
+    let i = head
+    let k: u64 = 0
+    while i != 0 && k < far {
+        let s = c.ss[i]
+        for w in uses_of(c, s) { if serves(c, u, w) { return true } }
+        let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+        walk_one(c, s, mut m)
+        if m[c.vs.len()] != 0 || moved_by(c, u.i, m) { return false }
+        if s.op == Sp.If && (needed(c, s.b, u, 4) || needed(c, s.c, u, 4)) { return true }
+        if s.op is .Repeat | .Until | .While && needed(c, s.b, u, 4) { return true }
+        if s.op is .Return | .StopThis | .Forever { return false }
+        i = s.nx
+        k += 1
+    }
+    false
+}
+
+/// 文iを出す直前に呼ぶ。使い回せる読み出しをローカルに置き換え、元の式をundoに残す。
+/// 文iが変えるものはkeptから外す。そのローカルは文iを出し終えてから返すのでgoneに残す
+pub fn share_reads(mut c: C, i: u64, mut undo: Vec<(u64, N, bool)>, mut gone: Vec<u64>) {
+    let s = c.ss[i]
+    let all = uses_of(c, s)
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    walk_one(c, s, mut m)
+    // 置き換えると式の形が変わるので、先に全部決める。at: keptの番号、作るなら自分の番号+MOST_KEPT、何もしないならNONE
+    let at: Vec<u64> = []
+    let made: u64 = 0
+    for k in 0..all.len() {
+        let u = all[k]
+        let found = NONE
+        for j in 0..c.kept.len() { if found == NONE && serves(c, Use { i: c.kept[j].get, num: c.kept[j].num }, u) { found = j } }
+        for j in 0..k { if found == NONE && at[j] == MOST_KEPT + j && serves(c, all[j], u) { found = MOST_KEPT + j } }
+        if found == NONE && c.kept.len() + made < MOST_KEPT {
+            let again = false
+            for j in k + 1..all.len() { if serves(c, u, all[j]) { again = true } }
+            if !again && m[c.vs.len()] == 0 && !moved_by(c, u.i, m) {
+                if s.op == Sp.If { again = needed(c, s.b, u, 4) || needed(c, s.c, u, 4) }
+                if s.op == Sp.Repeat { again = needed(c, s.b, u, 4) }
+                if !again { again = needed(c, s.nx, u, FAR) }
+            }
+            if again {
+                found = MOST_KEPT + k
+                made += 1
+            }
+        }
+        at.push(found)
+    }
+    // 文iの後まで残るか。これも置き換える前に調べる
+    let stays: Vec<Kept> = []
+    for x in c.kept { if m[c.vs.len()] != 0 || moved_by(c, x.get, m) { gone.push(x.loc) } else { stays.push(x) } }
+    let ends: Vec<bool> = []
+    for u in all { ends.push(m[c.vs.len()] != 0 || moved_by(c, u.i, m)) }
+    let locs = Vec.filled<u64>(all.len(), NONE)
+    for k in 0..all.len() {
+        if at[k] == NONE { continue }
+        let u = all[k]
+        let n = c.ns[u.i]
+        let num = u.num
+        if at[k] == MOST_KEPT + k {
+            let t = local(mut c, TD)
+            if num { nx(mut c, u.i) } else {
+                val(mut c, u.i)
+                c.b(0xBF)
+            }
+            c.set_(t)
+            locs[k] = t
+            if ends[k] { gone.push(t) } else { stays.push(Kept { get: u.i, loc: t, num: num }) }
+        } else {
+            if at[k] >= MOST_KEPT {
+                locs[k] = locs[at[k] - MOST_KEPT]
+                num = all[at[k] - MOST_KEPT].num
+            } else {
+                locs[k] = c.kept[at[k]].loc
+                num = c.kept[at[k]].num
+            }
+        }
+        undo.push((u.i, n, c.bail[u.i]))
+        jot(mut c, u.i)
+        c.ns[u.i] = N { op: .Tmp, m: if num { 3 } else { n.m }, a: locs[k], b: 0, c: 1, f: 0.0 }
+        if num { c.bail[u.i] = false }
+    }
+    c.kept = move stays
+}
+
+pub fn end_reads(mut c: C, undo: Vec<(u64, N, bool)>, gone: Vec<u64>) {
+    for x in undo {
+        c.ns[x.0] = x.1
+        c.bail[x.0] = x.2
+    }
+    for l in gone { free(mut c, TD, l) }
+}
+
+pub fn drop_reads(mut c: C, n: u64) {
+    while c.kept.len() > n {
+        let x = c.kept.pop() ?? Kept { get: 0, loc: NONE, num: false }
+        free(mut c, TD, x.loc)
+    }
+}
