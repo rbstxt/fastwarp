@@ -1022,6 +1022,7 @@ impl Editor {
                 && self.layout.scripts.get(script_idx).is_some_and(|s| s.root == drag.root)
             {
                 self.layout.translate_script(script_idx, delta);
+                self.layout.bring_script_to_front(script_idx);
                 self.layout.rebuild_spatial_index();
                 if !no_bumping {
                     let bumps = connect::bump_neighbours(

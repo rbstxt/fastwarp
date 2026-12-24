@@ -475,45 +475,59 @@ pub(crate) fn drop(
         return;
     };
     root_blk.at = at;
-    let Some(snap) = snap else { return };
-    match snap.dock {
-        Dock::At(socket, statement) => {
-            if let Some(replaced) = workspace.connect(root, &socket, statement, snap.at) {
-                if statement && has_next {
-                    workspace.connect(&replaced, &Socket::Next(tail), true, snap.at);
-                } else if let (Some(port), Some(offset)) = (
-                    connection_point(layout, &socket),
-                    connection_offset(layout, &replaced),
-                ) {
-                    // `Connection.connect_` bumps a displaced orphan away from the parent
-                    // connection along both axes by `SNAP_RADIUS`
-                    // (`core/connection.js:200-219`, `core/rendered_connection.js:97-102`).
-                    if let Some(block) = workspace.blocks.get_mut(&replaced) {
-                        block.at = port - offset + Vec2::splat(SNAP_RADIUS);
+    if let Some(snap) = snap {
+        match snap.dock {
+            Dock::At(socket, statement) => {
+                if let Some(replaced) = workspace.connect(root, &socket, statement, snap.at) {
+                    if statement && has_next {
+                        workspace.connect(&replaced, &Socket::Next(tail), true, snap.at);
+                    } else if let (Some(port), Some(offset)) = (
+                        connection_point(layout, &socket),
+                        connection_offset(layout, &replaced),
+                    ) {
+                        // `Connection.connect_` bumps a displaced orphan away from the parent
+                        // connection along both axes by `SNAP_RADIUS`
+                        // (`core/connection.js:200-219`, `core/rendered_connection.js:97-102`).
+                        if let Some(block) = workspace.blocks.get_mut(&replaced) {
+                            block.at = port - offset + Vec2::splat(SNAP_RADIUS);
+                        }
                     }
                 }
             }
-        }
-        Dock::Before(block) => {
-            if let Some(root_blk) = workspace.blocks.get_mut(root) {
-                root_blk.at = snap.at;
+            Dock::Before(block) => {
+                if let Some(root_blk) = workspace.blocks.get_mut(root) {
+                    root_blk.at = snap.at;
+                }
+                workspace.connect(&block, &Socket::Next(tail), true, snap.at);
             }
-            workspace.connect(&block, &Socket::Next(tail), true, snap.at);
-        }
-        Dock::Surround { target, input } => {
-            let parent = workspace.parent_of(target.as_str());
-            workspace.connect(
-                &target,
-                &Socket::Input(root.to_owned(), input),
-                true,
-                snap.at,
-            );
-            if let Some(parent) = parent {
-                workspace.connect(root, &parent, true, snap.at);
-            } else if let Some(root_blk) = workspace.blocks.get_mut(root) {
-                root_blk.at = snap.at;
+            Dock::Surround { target, input } => {
+                let parent = workspace.parent_of(target.as_str());
+                workspace.connect(
+                    &target,
+                    &Socket::Input(root.to_owned(), input),
+                    true,
+                    snap.at,
+                );
+                if let Some(parent) = parent {
+                    workspace.connect(root, &parent, true, snap.at);
+                } else if let Some(root_blk) = workspace.blocks.get_mut(root) {
+                    root_blk.at = snap.at;
+                }
             }
         }
+    }
+
+    // scratch-blocks brings the dropped script's top-level block to the front after a connect
+    // (`core/insertion_marker_manager.js:206-224`). A free drop also lands at the end of the
+    // workspace canvas because `moveOffDragSurface_` appends the dragged `<g>`
+    // (`core/block_svg.js:458-466`, `core/block_drag_surface.js:281-289`).
+    let mut front = root.to_owned();
+    while let Some(parent) = workspace.parent_of(&front) {
+        front = parent.parent().clone();
+    }
+    if let Some(position) = workspace.roots.iter().position(|id| id == &front) {
+        let id = workspace.roots.remove(position);
+        workspace.roots.push(id);
     }
 }
 

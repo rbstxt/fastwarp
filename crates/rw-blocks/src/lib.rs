@@ -182,6 +182,32 @@ fn hash_bytes(data: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// VM snapshots serialize blocks in `_scripts` order, which does not track the z-order changes
+/// scratch-blocks makes with `bringToFront`. Keep the editor's existing order for roots the
+/// snapshot still contains; genuinely new roots follow in snapshot order.
+fn preserve_root_order(current: &Workspace, next: &mut Workspace) {
+    if current.roots.is_empty() || next.roots.is_empty() || current.roots == next.roots {
+        return;
+    }
+    let incoming: BTreeSet<&str> = next.roots.iter().map(String::as_str).collect();
+    let existing: BTreeSet<&str> = current.roots.iter().map(String::as_str).collect();
+    let mut roots = Vec::with_capacity(next.roots.len());
+    roots.extend(
+        current
+            .roots
+            .iter()
+            .filter(|id| incoming.contains(id.as_str()))
+            .cloned(),
+    );
+    roots.extend(
+        next.roots
+            .iter()
+            .filter(|id| !existing.contains(id.as_str()))
+            .cloned(),
+    );
+    next.roots = roots;
+}
+
 enum Press {
     Block {
         id: Id,
@@ -961,6 +987,7 @@ impl Editor {
             }
             self.binary_hash = Some(hash);
             next.restore_prototype_arguments();
+            preserve_root_order(&self.workspace, &mut next);
             if self.workspace != next {
                 self.cancel_drag();
                 self.workspace = next;
@@ -973,22 +1000,24 @@ impl Editor {
                 self.drop_stale_dialog();
             }
         }
-        if let Some(next) = self
+        if let Some(mut next) = self
             .target
             .as_ref()
             .and_then(|target| self.pending.remove(target))
-            && self.workspace != next
         {
-            self.binary_hash = None;
-            self.cancel_drag();
-            self.workspace = next;
-            self.layout_dirty = true;
-            self.flyout_dirty = true;
-            self.context_block = None;
-            self.editing_comment = None;
-            self.editing_comment_before = None;
-            self.cancel_field(rt);
-            self.drop_stale_dialog();
+            preserve_root_order(&self.workspace, &mut next);
+            if self.workspace != next {
+                self.binary_hash = None;
+                self.cancel_drag();
+                self.workspace = next;
+                self.layout_dirty = true;
+                self.flyout_dirty = true;
+                self.context_block = None;
+                self.editing_comment = None;
+                self.editing_comment_before = None;
+                self.cancel_field(rt);
+                self.drop_stale_dialog();
+            }
         }
         if !state.procedure_returns_enabled
             && self.workspace.blocks.values().any(|b| {
@@ -2590,6 +2619,111 @@ mod tests {
         let (layouts, _, visibility, _) = take_counts();
         assert_eq!(layouts, 0, "a zoom inside the bucket reuses the layout");
         assert!(visibility > 0, "zooming invalidates culling");
+    }
+
+    /// A dropped script keeps scratch-blocks' front-most z-order even though VM snapshots do not
+    /// serialize that order, and even when a later zoom reuses the cached measured layout.
+    #[test]
+    fn dragged_script_stays_in_front_through_snapshots_and_zoom() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="back" type="event_whenflagclicked" x="360" y="90"/>
+                <block id="front" type="event_whenflagclicked" x="440" y="90"/>
+            </xml>"#
+                .into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut frame = |editor: &mut Editor, app_events: &[Event], events| {
+            for event in app_events {
+                state.apply(event);
+                editor.on_event(event);
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, &mut runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let overlap_hit = |editor: &Editor| {
+            let back = editor.layout.block("back").expect("back block").bounds;
+            let front = editor.layout.block("front").expect("front block").bounds;
+            let overlap = back.intersect(front);
+            assert!(
+                overlap.width() > 10.0 && overlap.height() > 10.0,
+                "the two hats must overlap for a z-order hit test: {back:?} vs {front:?}"
+            );
+            editor
+                .layout
+                .hit_in(overlap.center(), Rect::EVERYTHING)
+                .map(|block| block.id.clone())
+        };
+
+        frame(&mut editor, &[], vec![]);
+        let back_at = editor.layout.block("back").expect("back block").at;
+        let start = editor
+            .view(editor.workspace_rect)
+            .point(back_at + vec2(32.0, 18.0));
+        assert!(editor.workspace_rect.contains(start));
+        let end = start + vec2(48.0, 0.0);
+        frame(
+            &mut editor,
+            &[],
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        frame(&mut editor, &[], vec![egui::Event::PointerMoved(end)]);
+        assert!(editor.drag.is_some());
+        frame(&mut editor, &[], vec![button(end, false)]);
+
+        assert_eq!(editor.workspace.roots, ["front", "back"]);
+        assert_eq!(overlap_hit(&editor).as_deref(), Some("back"));
+
+        // The VM still reports `_scripts` in the pre-drag order. That snapshot must not put the
+        // dragged script back underneath; coordinate rounding makes this a real replacement too.
+        let back_at = editor.workspace.blocks["back"].at;
+        let front_at = editor.workspace.blocks["front"].at;
+        let snapshot = format!(
+            r#"<xml><block id="back" type="event_whenflagclicked" x="{:.0}" y="{:.0}"/><block id="front" type="event_whenflagclicked" x="{:.0}" y="{:.0}"/></xml>"#,
+            back_at.x, back_at.y, front_at.x, front_at.y
+        );
+        let event = Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: snapshot,
+        };
+        frame(&mut editor, &[event], vec![]);
+        assert_eq!(editor.workspace.roots, ["front", "back"]);
+        assert_eq!(overlap_hit(&editor).as_deref(), Some("back"));
+
+        // 0.8 is a flatten bucket edge. Reusing the measured layout across that edge must keep
+        // the front-to-back order as well as the geometry.
+        editor.zoom = 0.81;
+        frame(&mut editor, &[], vec![]);
+        assert_eq!(overlap_hit(&editor).as_deref(), Some("back"));
     }
 
     #[test]

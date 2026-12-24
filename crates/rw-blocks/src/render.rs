@@ -519,7 +519,8 @@ impl Visibility {
         let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
         let mut visible_chunks: Vec<(usize, usize)> = Vec::new();
         let mut pack_script_ids: Vec<usize> = Vec::new();
-        for (idx, script) in layout.scripts.iter().enumerate() {
+        for &idx in &layout.draw_order {
+            let script = &layout.scripts[idx];
             if skip_scripts.contains(&idx) {
                 continue;
             }
@@ -1126,7 +1127,8 @@ fn draw_text_fallback(
     view: View,
     skip_scripts: &[usize],
 ) {
-    for (idx, script) in layout.scripts.iter().enumerate() {
+    for &idx in &layout.draw_order {
+        let script = &layout.scripts[idx];
         if skip_scripts.contains(&idx) || !script.bounds.intersects(world) {
             continue;
         }

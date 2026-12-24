@@ -685,11 +685,14 @@ impl SpatialGrid {
         (min_x, max_x, min_y, max_y)
     }
 
-    fn build(scripts: &[Script]) -> Self {
+    fn build(scripts: &[Script], draw_order: &[usize]) -> Self {
         let total_blocks: usize = scripts.iter().map(|s| s.blocks.len()).sum();
         let mut cells: FxHashMap<(i32, i32), Vec<(u32, u32)>> =
             FxHashMap::with_capacity_and_hasher((total_blocks / 4).max(16), Default::default());
-        for (si, script) in scripts.iter().enumerate() {
+        for &si in draw_order {
+            let Some(script) = scripts.get(si) else {
+                continue;
+            };
             let si = si as u32;
             for (bi, block) in script.blocks.iter().enumerate() {
                 let bi = bi as u32;
@@ -718,6 +721,8 @@ impl SpatialGrid {
 pub(crate) struct Layout {
     pub(crate) visibility: std::cell::RefCell<crate::render::VisibilityCache>,
     pub scripts: Vec<Script>,
+    /// Back-to-front paint and hit-test order as indices into `scripts`.
+    pub(crate) draw_order: Vec<usize>,
     pub bounds: Option<Rect>,
     pub(crate) block_index: FxHashMap<Id, (usize, usize)>,
     solid: std::cell::RefCell<Arc<SolidBatch>>,
@@ -901,6 +906,7 @@ impl Layout {
         let mut result = Self {
             visibility: Default::default(),
             scripts: Vec::with_capacity(workspace.roots.len()),
+            draw_order: Vec::with_capacity(workspace.roots.len()),
             bounds: None,
             block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
             solid: std::cell::RefCell::new(Arc::new(SolidBatch::new(solid_lineage.clone()))),
@@ -1221,7 +1227,8 @@ impl Layout {
             .map(|script| script.chunks.iter().map(|chunk| chunk.blocks.clone()).collect())
             .collect();
         result.text = Arc::new(text_scene);
-        result.spatial = SpatialGrid::build(&result.scripts);
+        result.draw_order = (0..result.scripts.len()).collect();
+        result.spatial = SpatialGrid::build(&result.scripts, &result.draw_order);
         result
     }
 
@@ -1853,7 +1860,21 @@ impl Layout {
             .scripts
             .iter()
             .fold(None, |acc, s| Some(acc.map_or(s.bounds, |b| b.union(s.bounds))));
-        self.spatial = SpatialGrid::build(&self.scripts);
+        self.spatial = SpatialGrid::build(&self.scripts, &self.draw_order);
+    }
+
+    /// Move a script to the front of the draw order without touching its baked geometry.
+    /// Callers rebuild the spatial index once after pairing this with any translations.
+    pub(crate) fn bring_script_to_front(&mut self, script_idx: usize) {
+        let Some(order_idx) = self.draw_order.iter().position(|&idx| idx == script_idx) else {
+            return;
+        };
+        if order_idx + 1 == self.draw_order.len() {
+            return;
+        }
+        let idx = self.draw_order.remove(order_idx);
+        self.draw_order.push(idx);
+        *self.visibility.get_mut() = Default::default();
     }
 
     pub fn block(&self, id: &str) -> Option<&PlacedBlock> {
