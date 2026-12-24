@@ -47,6 +47,26 @@ pub struct Log {
     wiped: bool,
 }
 
+/// Which commands reach which square. A frame of many thousand lines that is asked about at many places would else
+/// have all its lines looked through for every square.
+#[derive(Default)]
+struct Bins {
+    /// Row by row; each command by its place in the order of all commands, and what it is: `line * 2` or `stamp * 2 + 1`.
+    lists: Vec<Vec<(u32, u32)>>,
+    /// So many runs are in, with so many commands.
+    runs: usize,
+    commands: u32,
+    /// Where each run begins in the order of all commands.
+    starts: Vec<u32>,
+}
+
+/// A command of the log.
+#[derive(Clone, Copy)]
+pub enum Command {
+    Line(usize),
+    Stamp(usize),
+}
+
 pub struct Pen {
     pub width: usize,
     pub height: usize,
@@ -55,6 +75,9 @@ pub struct Pen {
     /// How many runs of the log each square shows, row by row, or `UNWIPED`.
     tiles: Vec<u32>,
     pub log: Log,
+    bins: Bins,
+    /// How many commands were looked through since the last wipe.
+    looked: usize,
     /// Nothing has been drawn since the last wipe.
     pub empty: bool,
     /// Counts the changes of the picture.
@@ -104,7 +127,7 @@ fn same(a: &[f32], b: &[u8]) -> bool {
 
 impl Pen {
     pub fn new(width: f64, height: f64) -> Pen {
-        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), empty: true, revision: 0 }
+        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), bins: Bins::default(), looked: 0, empty: true, revision: 0 }
     }
 
     /// Takes the waiting commands. True when the kept ones should be painted now.
@@ -124,6 +147,7 @@ impl Pen {
             log.stamps.clear();
             log.wiped = true;
             self.tiles.fill(UNWIPED);
+            self.forget_bins();
             self.empty = true;
         }
         if new.runs.is_empty() {
@@ -194,7 +218,76 @@ impl Pen {
         if self.log.lines.len() + self.log.stamps.len() > MOST_KEPT {
             self.log = Log::default();
             self.tiles.fill(0);
+            self.forget_bins();
         }
+    }
+
+    fn forget_bins(&mut self) {
+        if self.bins.runs != 0 {
+            self.bins.lists.iter_mut().for_each(Vec::clear);
+            self.bins.starts.clear();
+            (self.bins.runs, self.bins.commands) = (0, 0);
+        }
+        self.looked = 0;
+    }
+
+    /// Whether commands should be looked up by square from now on: after they were looked through a few times.
+    /// `part` is about to be painted from the run `first` on.
+    pub fn by_square(&mut self, first: usize, part: Rect) -> bool {
+        // Putting a command into its squares takes about as long as finding a few times that it is somewhere else.
+        const TIMES: usize = 3;
+        let all = self.log.lines.len() / LINE + self.log.stamps.len() / STAMP;
+        // A large part has room for most of them, and paints each line in one go.
+        if (part.right - part.left) * (part.bottom - part.top) > 16 * TILE * TILE || all < 64 {
+            return false;
+        }
+        if self.bins.runs != 0 || self.looked > TIMES * all {
+            return true;
+        }
+        self.looked += self.log.runs[first..].iter().map(|run| run.count).sum::<usize>();
+        false
+    }
+
+    /// Puts the commands since the last time into the squares that they reach. `stamp` tells the box of one.
+    pub fn fill_bins(&mut self, mut stamp: impl FnMut(&[f32]) -> Option<Rect>) {
+        let columns = self.width.div_ceil(TILE);
+        let bins = &mut self.bins;
+        bins.lists.resize(columns * self.height.div_ceil(TILE), Vec::new());
+        for run in &self.log.runs[bins.runs..] {
+            bins.starts.push(bins.commands);
+            for i in run.first..run.first + run.count {
+                let reached = if run.stamps { stamp(&self.log.stamps[i * STAMP..][..STAMP]) } else { reached(&self.log.lines[i * LINE..][..LINE], self.width, self.height) };
+                if let Some(r) = reached {
+                    for y in r.top / TILE..=(r.bottom - 1) / TILE {
+                        for x in r.left / TILE..=(r.right - 1) / TILE {
+                            bins.lists[y * columns + x].push((bins.commands, (i * 2) as u32 | run.stamps as u32));
+                        }
+                    }
+                }
+                bins.commands += 1;
+            }
+        }
+        bins.runs = self.log.runs.len();
+    }
+
+    /// The squares of `part` with what has to be painted there, from the run `first` on.
+    pub fn squares(&self, first: usize, part: Rect) -> impl Iterator<Item = (Rect, usize, usize)> + use<> {
+        let columns = self.width.div_ceil(TILE);
+        let start = self.bins.starts.get(first).copied().unwrap_or(self.bins.commands);
+        let mut out = Vec::new();
+        for y in part.top / TILE..part.bottom.div_ceil(TILE) {
+            for x in part.left / TILE..part.right.div_ceil(TILE) {
+                let at = y * columns + x;
+                let from = self.bins.lists[at].partition_point(|c| c.0 < start);
+                out.push((Rect { left: x * TILE, right: ((x + 1) * TILE).min(self.width), top: y * TILE, bottom: ((y + 1) * TILE).min(self.height) }, at, from));
+            }
+        }
+        out.into_iter()
+    }
+
+    /// The command number `i` of the square `at`.
+    pub fn command(&self, at: usize, i: usize) -> Option<Command> {
+        self.bins.lists[at].get(i).map(|&(_, what)| if what & 1 == 0 { Command::Line(what as usize / 2) } else { Command::Stamp(what as usize / 2) })
     }
 }
 
@@ -210,8 +303,25 @@ fn blend(px: &mut [u8], c: [f32; 4]) {
     });
 }
 
+/// The box of the pixels that a line may touch, a little too large; `line` looks closer.
+fn reached(l: &[f32], width: usize, height: usize) -> Option<Rect> {
+    let (x, y, reach) = (l[6] + width as f32 / 2.0, l[7] + height as f32 / 2.0, l[4] * 0.5 + 2.5);
+    let (left, right) = (x.min(x + l[8]) - reach, x.max(x + l[8]) + reach);
+    let (top, bottom) = (y.min(y + l[9]) - reach, y.max(y + l[9]) + reach);
+    // Not a number makes these false.
+    if !(right > 0.0 && bottom > 0.0 && left < width as f32 && top < height as f32) {
+        return None;
+    }
+    Some(Rect { left: left.max(0.0) as usize, right: (right as usize + 1).min(width), top: top.max(0.0) as usize, bottom: (bottom as usize + 1).min(height) })
+}
+
 /// Draws the part of one line that lies in `part`: r, g, b, a premultiplied, thickness, length, x0, -y0, dx, -dy.
 pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]) {
+    // Most lines are somewhere else, which a rough look shows.
+    let (rough, x, y) = (l[4] * 0.5 + 2.5, l[6] + width as f32 / 2.0, l[7] + height as f32 / 2.0);
+    if x.max(x + l[8]) + rough < part.left as f32 || x.min(x + l[8]) - rough > part.right as f32 || y.max(y + l[9]) + rough < part.top as f32 || y.min(y + l[9]) - rough > part.bottom as f32 {
+        return;
+    }
     let color = [l[0], l[1], l[2], l[3]].map(|v| v.clamp(0.0, 1.0));
     let (length, thickness) = (l[5], l[4]);
     // The middle of the first pixel lies at 0.
@@ -234,6 +344,8 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]
     let inner = if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 };
     let solid = color.map(|v| (v * 255.0 + 0.5) as u8);
     let (side, ahead) = (1.0 / -ny, 1.0 / nx);
+    #[cfg(target_arch = "x86_64")]
+    let wide = std::is_x86_feature_detected!("avx2");
     for y in first as usize..=last as usize {
         // The part of the row in the rectangle around the line: not too far to the side, nor past the ends.
         let py = y as f32 - y0;
@@ -250,24 +362,114 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]
         if from > to {
             continue;
         }
-        let row = &mut layer[y * width * 4..][..width * 4];
-        for x in from as usize..=to as usize {
-            let px = x as f32 - x0;
-            let along = px * nx + py * ny;
-            let off = along - along.clamp(0.0, length);
-            let across = py * nx - px * ny;
+        let row = &mut layer[(y * width + from as usize) * 4..(y * width + to as usize + 1) * 4];
+        let first = Row { x: from as i32, x0, py, nx, ny, length, reach, inner, color, solid };
+        #[cfg(target_arch = "x86_64")]
+        if wide {
+            // SAFETY: the processor has it.
+            unsafe { first.paint_avx2(row) };
+            continue;
+        }
+        first.paint(row);
+    }
+}
+
+/// A row of pixels across a line.
+struct Row {
+    /// The first pixel.
+    x: i32,
+    x0: f32,
+    py: f32,
+    nx: f32,
+    ny: f32,
+    length: f32,
+    reach: f32,
+    inner: f32,
+    color: [f32; 4],
+    solid: [u8; 4],
+}
+
+impl Row {
+    fn paint(&self, row: &mut [u8]) {
+        for (i, to) in row.chunks_exact_mut(4).enumerate() {
+            let px = (self.x + i as i32) as f32 - self.x0;
+            let along = px * self.nx + self.py * self.ny;
+            let off = along - along.clamp(0.0, self.length);
+            let across = self.py * self.nx - px * self.ny;
             let distance = off * off + across * across;
-            if distance >= reach * reach {
+            if distance >= self.reach * self.reach {
                 continue;
             }
-            let to = &mut row[x * 4..x * 4 + 4];
-            if distance <= inner {
-                if color[3] == 1.0 { to.copy_from_slice(&solid) } else { blend(to, color) }
+            if distance <= self.inner {
+                if self.color[3] == 1.0 { to.copy_from_slice(&self.solid) } else { blend(to, self.color) }
             } else {
-                let cover = (reach - distance.sqrt()).clamp(0.0, 1.0);
-                blend(to, color.map(|v| v * cover));
+                let cover = (self.reach - distance.sqrt()).clamp(0.0, 1.0);
+                blend(to, self.color.map(|v| v * cover));
             }
         }
+    }
+
+    /// The same, eight pixels at a time.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn paint_avx2(&self, row: &mut [u8]) {
+        let mut x = self.x;
+        let mut chunks = row.chunks_exact_mut(32);
+        for chunk in &mut chunks {
+            self.eight(x, chunk.try_into().unwrap());
+            x += 8;
+        }
+        let rest = chunks.into_remainder();
+        if !rest.is_empty() {
+            let mut eight = [0; 32];
+            eight[..rest.len()].copy_from_slice(rest);
+            self.eight(x, &mut eight);
+            rest.copy_from_slice(&eight[..rest.len()]);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn eight(&self, x: i32, to: &mut [u8; 32]) {
+        use std::arch::x86_64::*;
+        let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
+        let px = _mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_add_epi32(_mm256_set1_epi32(x), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7))), all(self.x0));
+        let along = _mm256_add_ps(_mm256_mul_ps(px, all(self.nx)), all(self.py * self.ny));
+        let off = _mm256_sub_ps(along, _mm256_min_ps(_mm256_max_ps(along, zero), all(self.length)));
+        let across = _mm256_sub_ps(all(self.py * self.nx), _mm256_mul_ps(px, all(self.ny)));
+        let distance = _mm256_add_ps(_mm256_mul_ps(off, off), _mm256_mul_ps(across, across));
+        let near = _mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(self.reach * self.reach));
+        if _mm256_movemask_ps(near) == 0 {
+            return;
+        }
+        let whole = _mm256_cmp_ps::<_CMP_LE_OQ>(distance, all(self.inner));
+        if _mm256_movemask_ps(whole) == 0xFF && self.color[3] == 1.0 {
+            let solid = _mm256_set1_epi32(i32::from_le_bytes(self.solid));
+            // SAFETY: 32 bytes.
+            return unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), solid) };
+        }
+        let edge = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(all(self.reach), _mm256_sqrt_ps(distance)), zero), one);
+        let cover = _mm256_and_ps(_mm256_blendv_ps(edge, one, whole), near);
+        // Two pixels at a time, a number for each channel; nothing changes where the line does not cover anything.
+        let [r, g, b, a] = self.color;
+        let (color, alpha) = (_mm256_setr_ps(r, g, b, a, r, g, b, a), all(a));
+        let mut made = [_mm256_setzero_si256(); 4];
+        for (i, made) in made.iter_mut().enumerate() {
+            let i = i as i32 * 2;
+            let cover = _mm256_permutevar8x32_ps(cover, _mm256_setr_epi32(i, i, i, i, i + 1, i + 1, i + 1, i + 1));
+            // SAFETY: i is at most 6: 8 bytes from 24 on are the last ones.
+            let was = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(unsafe { _mm_loadl_epi64(to.as_ptr().add(i as usize * 4).cast()) }));
+            let over = _mm256_mul_ps(_mm256_mul_ps(color, cover), all(255.0));
+            let under = _mm256_mul_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(alpha, cover)));
+            let sum = _mm256_add_ps(_mm256_add_ps(over, under), all(0.5));
+            *made = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(sum, zero), all(255.0)));
+        }
+        let words = _mm256_packus_epi16(_mm256_packs_epi32(made[0], made[1]), _mm256_packs_epi32(made[2], made[3]));
+        // Packing goes by halves of the vectors.
+        let bytes = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+        // SAFETY: 32 bytes.
+        unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), bytes) };
     }
 }
 
@@ -384,6 +586,18 @@ mod tests {
                 }
             }
             slow(&mut want, 60, 40, &l);
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                let (mut a, mut b): (Vec<u8>, Vec<u8>) = ((0..60 * 4).map(|i| i as u8).collect(), (0..60 * 4).map(|i| i as u8).collect());
+                let (nx, ny) = (dx / l[5], dy / l[5]);
+                let reach = (l[4] + 1.0) * 0.5;
+                let color = [l[0], l[1], l[2], if random(1.0) < 0.0 { 1.0 } else { l[3] }].map(|v: f32| v.clamp(0.0, 1.0));
+                let row = Row { x: 0, x0: l[6] + 30.0, py: random(30.0), nx, ny, length: l[5], reach, inner: if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 }, color, solid: color.map(|v| (v * 255.0 + 0.5) as u8) };
+                row.paint(&mut a);
+                // SAFETY: looked for above.
+                unsafe { row.paint_avx2(&mut b) };
+                assert_eq!(a, b);
+            }
             for (i, (a, b)) in fast.iter().zip(&want).enumerate() {
                 assert!(a.abs_diff(*b) <= 1, "{l:?} at {i}: {a} {b}");
             }
