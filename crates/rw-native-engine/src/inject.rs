@@ -181,6 +181,8 @@ struct Numbers {
     blocks: Vec<u32>,
     /// The first function that is added.
     added: u32,
+    /// The compiler's modules have the globals of its half-second limit on scripts without screen refresh.
+    limit: bool,
     /// How many functions `part` makes; none where one place is enough.
     parts: u32,
 }
@@ -258,7 +260,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     }
     let count_all = scripts.len() + blocks.len();
     let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
-    let numbers = Numbers { now, days, broadcast, busy, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let numbers = Numbers { now, days, broadcast, busy, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, limit: count(6)? > WARP_GAP, parts };
     let globals = count(6)?;
 
     let first_type = count(1)?;
@@ -549,9 +551,16 @@ fn part(first: usize, functions: &[u32]) -> Function {
     f
 }
 
+/// `G_GAP` in `stmt.blood`.
+const WARP_GAP: u32 = 3;
+
 /// Calls function `leaf_func` of all that can stop with the target and frame, and puts what it returns into `r`.
 /// A script that ends itself from inside a custom block leaves `leaf` as `frame`, as if it had come to its end.
 fn call_any(c: &mut InstructionSink, numbers: &Numbers, [p, leaf, leaf_func, r]: [u32; 4]) {
+    if numbers.limit {
+        // As the compiler's `run` does: this turn has not come to a block without screen refresh yet.
+        c.i32_const(0).global_set(WARP_GAP);
+    }
     c.block(EMPTY); // out
     c.block(EMPTY); // caught
     c.try_table(EMPTY, [Catch::One { tag: 0, label: 0 }]);
