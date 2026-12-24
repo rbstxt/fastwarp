@@ -10,6 +10,24 @@ jobs:
       - run: |
           lscpu | grep "Model name"; node -p process.versions.v8
           for k in 1 2; do
-            echo "## なし"; REPS=1 node bn.mjs d_op a_*.sb3 | grep 最速
             echo "## 印"; REPS=1 node bn.mjs d_hint a_*.sb3 | grep 最速
+            echo "## 文字"; REPS=1 node bn.mjs d_let a_*.sb3 | grep 最速
           done
+  perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 26}
+      - run: |
+          sudo apt-get -q install -y linux-tools-common linux-tools-$(uname -r) > /dev/null 2>&1 || true
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for n in raycast brainfuck algo_matmul algo_sort app_projection app_ast list_append str_letter; do
+            REPS=2 perf record -q -k mono -e cpu-clock -F 5000 -o $n.data node --perf-prof bn.mjs d_let a_$n.sb3 > /dev/null 2>&1
+            perf inject -j -i $n.data -o $n.jit 2>/dev/null
+            echo "## $n"; perf report -i $n.jit --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | head -7
+            S=$(perf report -i $n.jit --stdio 2>/dev/null | grep -o 'JS:.*turbofan' | head -1)
+            perf annotate -i $n.jit --stdio -s "$S" 2>/dev/null > $n.txt; wc -l $n.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: perf, path: "*.txt"}
