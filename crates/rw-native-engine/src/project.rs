@@ -147,6 +147,11 @@ impl NativeProject {
         let (io, cmd) = (address(&mut store, "rt_io")?, address(&mut store, "rt_cmd")?);
         let look = address(&mut store, "rt_look")?;
         store.data_mut().attach(wasm, io, cmd, look);
+        let ctl = alloc.call(&mut store, crate::inject::ctl::END as i32)? as u32;
+        store.data_mut().threads.ctl = ctl;
+        if let Clock::Real { origin_ms, start } = store.data().clock {
+            store.data_mut().ticker = crate::tick::Ticker::new(origin_ms, || start.elapsed());
+        }
         crate::imports::seed(&mut store.as_context_mut());
         let runtime_ms = ms(t0);
 
@@ -162,8 +167,11 @@ impl NativeProject {
         let compile_ms = ms(t1);
 
         let t2 = Instant::now();
-        let translated = crate::exnref::translate(&wasm)?;
+        let places = crate::inject::Places { ctl, io, cmd, clock: store.data().ticker.is_some() };
+        let with_pass = crate::inject::inject(&wasm, places)?;
         drop(wasm);
+        let translated = crate::exnref::translate(&with_pass)?;
+        drop(with_pass);
         let module = crate::engine::compile_project(engine, &translated)?;
         drop(translated);
         let codegen_ms = ms(t2);
@@ -198,9 +206,9 @@ impl NativeProject {
         }
         let instance = linker.instantiate(&mut store, &module)?;
         let run = instance.get_typed_func(&mut store, "run")?;
-        let spin = instance.get_typed_func(&mut store, "spin").ok();
+        let pass = instance.get_typed_func(&mut store, "pass")?;
         let wasm = store.data_mut().wasm.as_mut().unwrap();
-        (wasm.run, wasm.spin) = (Some(run), spin);
+        (wasm.run, wasm.pass) = (Some(run), Some(pass));
         let mut info = Info::parse(&info_json)?;
         let unsupported = std::mem::take(&mut info.unsupported);
         load_costumes(&mut store, &rt, &info, assets)?;
@@ -215,7 +223,7 @@ impl NativeProject {
     /// One frame.
     pub fn step(&mut self) -> Result<()> { Ok(host::step(&mut self.cx())?) }
     /// How many scripts run or wait.
-    pub fn threads(&self) -> usize { self.store.data().list.len() }
+    pub fn threads(&self) -> usize { crate::scheduler::count(self.mem().0, self.store.data()) }
 
     /// Text of any value, as `String(v)` in JavaScript.
     pub fn text(&mut self, bits: u64) -> Result<String> { Ok(host::text(&mut self.cx(), bits as i64)?) }
@@ -268,7 +276,7 @@ fn exports(store: &mut Store<Host>, rt: &Instance) -> Result<Wasm> {
         pen_param_change: f!("rt_pen_param_change"),
         undefined: rt.get_typed_func(&mut *store, "rt_undefined").ok(),
         run: None,
-        spin: None,
+        pass: None,
     })
 }
 

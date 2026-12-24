@@ -51,15 +51,14 @@ fn start_and_wait(cx: &mut Cx, starts: u32, wait: i32) -> Result<i32> {
         scheduler::start(cx, starts, None, None)?;
         return Ok(0);
     }
-    let mut threads = Vec::new();
+    let mut threads = cx.data_mut().new_list();
     scheduler::start(cx, starts, None, Some(&mut threads))?;
-    Ok(if threads.is_empty() { 0 } else { cx.data_mut().new_handle(Handle::Threads(threads)) })
+    Ok(if threads.is_empty() { 0 } else { host::new_handle(cx, Handle::Threads(threads)) })
 }
 
 fn clone(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
     let Some(this) = cx.data().target_at(ptr) else { return Ok(()) };
-    let name = text(cx, name)?;
-    match if name == "_myself_" { Some(this) } else { cx.data().target_named(&name) } {
+    match host::to_clone(cx, this, name)? {
         Some(source) => host::make_clone(cx, source),
         None => Ok(()),
     }
@@ -68,7 +67,7 @@ fn clone(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
 fn delete_clone(cx: &mut Cx, ptr: i32) -> Result<i32> {
     let h = cx.data();
     let Some(id) = h.target_at(ptr).filter(|t| h.targets.get(*t).is_some_and(|t| !t.is_original)) else { return Ok(0) };
-    let active = h.active;
+    let active = scheduler::active(cx);
     host::dispose(cx, id, active)?;
     Ok(1)
 }
@@ -159,18 +158,7 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     }
     let now = h.clock.now();
     let player = h.audio.play(id, (target.sprite, index as u32), sound.seconds, target.pitch, wait != 0, now);
-    Ok(if wait != 0 { h.new_handle(Handle::Sound(player)) } else { 0 })
-}
-
-/// A block that takes a frame because it returns a promise in scratch-vm.
-fn next_frame(cx: &mut Cx) -> i32 {
-    match cx.data_mut().next_frame() {
-        Some(handle) => handle,
-        None => {
-            host::request_redraw(cx);
-            0
-        }
-    }
+    Ok(if wait != 0 { host::new_handle(cx, Handle::Sound(player)) } else { 0 })
 }
 
 fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i32 {
@@ -179,14 +167,14 @@ fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i
     let Some(target) = h.target_at(ptr).and_then(|t| h.targets.get_mut(t)) else { return 0 };
     let (effect, limit) = if which == 0 { (&mut target.pitch, limit) } else { (&mut target.pan, 100.0) };
     *effect = clamp(value + if change != 0 { *effect } else { 0.0 }, -limit, limit);
-    next_frame(cx)
+    host::next_frame(cx)
 }
 
 fn volume(cx: &mut Cx, ptr: i32, value: f64, change: i32) -> i32 {
     let Some(id) = cx.data().target_at(ptr) else { return 0 };
     let before = if change != 0 { host::f64_of(cx, id, at::VOLUME) } else { 0.0 };
     mem_mut(cx).set_f64(ptr as u32 + at::VOLUME, clamp(before + value, 0.0, 100.0));
-    next_frame(cx)
+    host::next_frame(cx)
 }
 
 /// "[x position] of [Sprite1]".
@@ -288,8 +276,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("h", "pow", jsmath::pow)?;
     linker.func_wrap("h", "random", |mut c: Caller<'_, Host>| c.data_mut().random.next())?;
     linker.func_wrap("h", "now", |c: Caller<'_, Host>| c.data().now())?;
-    // Days since 2000 in local time, where summer time does not count: the time zone cancels out.
-    linker.func_wrap("h", "days", |c: Caller<'_, Host>| (c.data().now() - 946_684_800_000.0) / 86_400_000.0)?;
+    linker.func_wrap("h", "days", |c: Caller<'_, Host>| crate::tick::days(c.data().now()))?;
     linker.func_wrap("h", "current", |c: Caller<'_, Host>, which: i32| current(c.data().now(), which))?;
     linker.func_wrap("h", "loudness", || -1.0f64)?;
     linker.func_wrap("h", "online", || 1i32)?;
@@ -299,7 +286,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("clone", |cx, t: i32, name: i64| -> () { clone(&mut cx, t, name) });
     h!("delete_clone", |cx, t: i32| -> i32 { delete_clone(&mut cx, t) });
     h!("stop_others", |cx, t: i32| -> () {
-        let (target, active) = (cx.data().target_at(t), cx.data().active);
+        let (target, active) = (cx.data().target_at(t), scheduler::active(&cx));
         target.map_or(Ok(()), |t| host::stop_scripts_of(&mut cx, t, active))
     });
     h!("stop_all", |cx| -> () { host::stop_all(&mut cx) });
@@ -352,10 +339,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         Ok(())
     });
     h!("sleep", |cx, seconds: f64| -> i32 {
-        let h = cx.data_mut();
         // Math.max(0, NaN) is NaN, and no time is before that: such a wait ends when it is looked at again.
-        let until = h.now() + if seconds.is_nan() { f64::NEG_INFINITY } else { (seconds * 1000.0).max(0.0) };
-        Ok(h.new_handle(Handle::Sleep { until, first: true, rest: false }))
+        let until = cx.data().now() + if seconds.is_nan() { f64::NEG_INFINITY } else { (seconds * 1000.0).max(0.0) };
+        Ok(host::new_handle(&mut cx, Handle::Sleep { until, first: true, rest: false }))
     });
     h!("last_key", |cx| -> i64 {
         let name = cx.data().input.last.map(|k| k.to_string()).unwrap_or_default();

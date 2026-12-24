@@ -162,13 +162,14 @@ fn seconds(cx: &Cx, beats: f64) -> f64 { 60.0 / cx.data().extensions.tempo * cla
 /// Waits end between frames, up to a frame late. The next note then counts from when this one should have
 /// ended, or a tune would drag; Scratch hides it by asking again and again.
 fn rest(cx: &mut Cx, seconds: f64) -> i32 {
-    let h = cx.data_mut();
-    let last = h.active.and_then(|t| h.threads.get(t)).and_then(|t| t.rest);
+    let active = crate::scheduler::active(cx);
+    let h = cx.data();
+    let last = h.rests.iter().find(|r| Some(r.0) == active);
     let from = match last {
-        Some((until, ended)) if ended == h.msecs && h.clock.is_real() => until,
+        Some(&(_, until, ended)) if ended == h.msecs && h.clock.is_real() => until,
         _ => h.now(),
     };
-    h.new_handle(Handle::Sleep { until: from + (seconds * 1000.0), first: true, rest: true })
+    host::new_handle(cx, Handle::Sleep { until: from + (seconds * 1000.0), first: true, rest: true })
 }
 
 /// scratch-vm stores brightness / 2 as the shade when "set pen color to" runs. `rt_pen_color` leaves that
