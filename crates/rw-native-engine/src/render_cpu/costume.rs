@@ -160,6 +160,16 @@ impl Costume {
         }
     }
 
+    /// `scale_for(100.0).is_some()`, which every question asks.
+    #[inline]
+    pub fn has_texels(&self) -> bool {
+        match self.kind {
+            // `max_scale` is never below 1.
+            Kind::Svg { .. } => self.size[0] >= 1.0 && self.size[1] >= 1.0,
+            _ => true,
+        }
+    }
+
     /// The scale of the picture that questions read, or `None` as long as there is none.
     pub fn asked_scale(&self) -> Option<f64> {
         match self.kind {

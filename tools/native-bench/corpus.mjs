@@ -195,6 +195,10 @@ for (const [k, id] of ids.entries()) {
                 // The names in the path say more than their numbers.
                 const [, t, kind, n] = /^\$\[(\d+)\](?:\.(\w+)\[(\d+)\])?/.exec(d.path) ?? [], state = first.states[f];
                 out[e].differs = {frame: f, path: d.path, sprite: state[t]?.name, what: kind, name: n && [...state[t][kind]].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))[n]?.[0], tw: d.a, got: d.b, };
+                if (!t) {
+                    const count = (all, name) => all.filter(s => s.name === name).length;
+                    out[e].differs.sprites = [...new Set([...want[f], ...state].map(s => s.name))].map(name => [name, count(want[f], name), count(state, name)]).filter(([, a, b]) => a !== b).slice(0, 8);
+                }
                 if (kind === 'lists' && opt.items && first.items) out[e].differs.items = firstItems(runs.tw[0].states.items?.[f]?.[t], first.items[f][t]);
                 break;
             }

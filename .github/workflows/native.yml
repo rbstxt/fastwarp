@@ -17,7 +17,7 @@ on:
       baseline: { description: "ID of an earlier run of this workflow to compare with (empty: none)", default: "" }
       projects: { description: "Play ScratchBench's recorded projects", type: boolean, default: false }
 permissions: { contents: read }
-concurrency: { group: "native-${{ github.ref }}${{ contains(github.event.head_commit.message, '[corpus') && '-corpus' || '' }}", cancel-in-progress: true }
+concurrency: { group: "native-${{ github.ref }}${{ contains(github.event.head_commit.message, '[corpus') && github.sha || '' }}", cancel-in-progress: true }
 
 jobs:
   check:
