@@ -1151,9 +1151,9 @@ fn repeat(mut c: C, s: S) {
                 c.i32(MANY - FEW + 1)
                 c.b(0x49)
             } else {
-                c.i64(FEW)
+                c.i64(FEW.to_u64())
                 c.b(0x7D)
-                c.i64(MANY - FEW + 1)
+                c.i64((MANY - FEW + 1).to_u64())
                 c.b(0x54)
             }
             check_integers(mut c, guesses, outside)
