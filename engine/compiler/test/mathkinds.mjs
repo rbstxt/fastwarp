@@ -47,6 +47,8 @@ const math = (op, x) => {
   if (op === 'sqrt') return Math.sqrt(n);
   if (op === 'ln') return Math.log(n);
   if (op === 'log') return Math.log(n) / 2.302585092994046;
+  if (op === 'sin') return Math.round(Math.sin(Math.PI * n / 180) * 1e10) / 1e10;
+  if (op === 'cos') return Math.round(Math.cos(Math.PI * n / 180) * 1e10) / 1e10;
   return tan(n);
 };
 
@@ -124,6 +126,12 @@ for (const x of [0, -0, 90, -90, 270, 'text:90', 'text:hello', Infinity]) {
   check('tan', x);
   check('tan', x, 'add');
 }
+for (const x of [0, -0, 30, 90, 180, -180, Infinity, -Infinity, 'text:90', 'text:hello']) {
+  check('sin', x);
+  check('sin', x, 'add');
+  check('cos', x);
+  check('cos', x, 'add');
+}
 for (const op of ['sqrt', 'ln', 'tan']) check(op, 1, 'flow');
 
 // A monitor slider or another outside writer can replace a variable while a
@@ -161,7 +169,7 @@ await checkWaitWrite();
 let seed = 246813579;
 const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647;
 const pick = a => a[Math.floor(rnd() * a.length)];
-const ops = ['sqrt', 'ln', 'log', 'tan'];
+const ops = ['sqrt', 'ln', 'log', 'tan', 'sin', 'cos'];
 const xs = [-1000, -91, -1, -0, 0, 0.5, 1, 2, 90, 91, 270, 1000, Infinity, -Infinity, 'text:2', 'text:-1', 'text:hello', 'text:'];
 for (let i = 0; i < 64; i++) check(pick(ops), pick(xs), pick(['direct', 'add']));
 console.log('math kind boundaries and random cases passed');

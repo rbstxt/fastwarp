@@ -545,9 +545,8 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
 }
 
 // TurboWarp compiler InputType bits (compiler/enums.js) and its type state flow.
-// Used only to decide whether an index operand is always NUMBER_INDEX (no 32-bit
-// wrap) or may be fractional/other (TurboWarp wraps with |0 / listGet). The
-// runtime fast paths add no work for this.
+// Index operands use it to avoid a 32-bit wrap; arithmetic uses the absence of
+// NaN to avoid checks that the fast numeric path would otherwise need.
 const TY_POS_INF: u32 = 0x001
 const TY_POS_INT: u32 = 0x002
 const TY_POS_FRACT: u32 = 0x004
