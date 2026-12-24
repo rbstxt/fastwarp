@@ -34,3 +34,4 @@ for (const {label, benchmarks} of Object.values(CATEGORIES)) {
     if (list.length) console.log(`| ${label} | ${geomean(list).toFixed(2)} |`);
 }
 // 1057
+// native/all: 1316
