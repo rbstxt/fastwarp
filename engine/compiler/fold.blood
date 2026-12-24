@@ -1,0 +1,854 @@
+/// 定数ループの事前計算と、線形漸化式の閉形式変換。
+/// analyze の observe の後に N/S の木へ行う。値は rt.blood と TurboWarp の cast.js と
+/// 同じ規則で評価し、保証できない演算(三角関数・ln・exp・pow・文字列を絡む強制や
+/// 比較の難しいもの)は畳まない。
+namespace bwc
+
+// 評価器の値。k: 0 不明 1 数値 2 真偽値 3 文字列の定数
+const FU: u64 = 0
+const FN: u64 = 1
+const FB: u64 = 2
+const FS: u64 = 3
+
+@derive(Copy)
+pub struct FV { k: u64, f: f64, s: u64 }
+
+pub struct FE {
+    fail: bool, work: u64, total: u64, folded: u64, closed: u64
+}
+
+const FV_UNKNOWN: FV = FV { k: 0, f: 0.0, s: 0 }
+
+// 1回のループ評価とプロジェクト全体の仕事量の上限。
+const FOLD_WORK: u64 = 500000
+const FOLD_TOTAL: u64 = 2000000
+
+fn ffail(mut e: FE) -> FV {
+    e.fail = true
+    FV_UNKNOWN
+}
+
+// 文字列が0x/0o/0bではじまる整数に見えるか(見えるものは正確に読めないので畳まない)
+fn fradixy(mut c: C, si: u64) -> bool {
+    let r = c.strs[c.ns[si].a].r
+    let i = r.s
+    // 空白と符号を読み飛ばす(ASCIIだけ。多バイトの空白を含むものは畳まない方向なのでよい)
+    while i < r.e && (c.src[i] == ' ' || c.src[i] == 9u8 || c.src[i] == 10u8 || c.src[i] == 13u8) { i += 1 }
+    if i < r.e && (c.src[i] == '+' || c.src[i] == '-') { i += 1 }
+    if i + 1 < r.e && c.src[i] == '0' {
+        let k = c.src[i + 1]
+        if k == 'x' || k == 'X' || k == 'o' || k == 'O' || k == 'b' || k == 'B' { return true }
+    }
+    false
+}
+
+// 数値の入力場所では NaN は 0 になる(TurboWarpは演算の入力ごとに直す。
+// 変数に入ったNaNも読み出すとき0になる)。文字列は数値に読めなければ0。
+fn fcoerce(mut c: C, mut e: FE, v: FV) -> f64 {
+    if v.k == FN {
+        if v.f == v.f { return v.f }
+        return 0.0
+    }
+    if v.k == FB { return v.f }
+    if v.k == FS {
+        let n = fstr_num(mut c, mut e, v.s)
+        if e.fail { return 0.0 }
+        if n.1 { return n.0 }
+        return 0.0
+    }
+    e.fail = true
+    0.0
+}
+
+// rt_bool と同じ: 数値は0でもNaNでもなければ真、真偽値はそのまま。
+// 文字列はソースが読めるときだけ(空・"0"・"false"のみ特別)。
+fn ftruth(mut c: C, mut e: FE, v: FV) -> u64 {
+    if v.k == FN { return (if v.f != 0.0 && v.f == v.f { 1 } else { 0 }) }
+    if v.k == FB { return v.f.to_u64() }
+    if v.k == FS {
+        let r = c.strs[c.ns[v.s].a].r
+        if r.s == r.e { return 0 }
+        if r.e - r.s == 1u64 && c.src[r.s] == '0' { return 0 }
+        if r.e - r.s == 5u64 {
+            let ok = true
+            let w = "false"
+            for k in 0..5u64 {
+                let b = c.src[r.s + k].to_u64()
+                let d = w.byte(k).to_u64()
+                if b != d && b + 32u64 != d { ok = false }
+            }
+            if ok { return 0 }
+        }
+        // エスケープを含むものは読めない
+        for k in r.s..r.e { if c.src[k] == '\\' { e.fail = true; return 2 } }
+        return 1
+    }
+    e.fail = true
+    2
+}
+
+// rt.blood の rt_mod と同じ操作を同じ順序で行う(wasmのf64はIEEEで両者同一)
+fn fmod(n: f64, modulus: f64) -> f64 {
+    if modulus > 0.0 && modulus <= 2097152.0 && n.abs() < 2147483648.0 && modulus == modulus.floor() {
+        let r: f64 = n - (n / modulus).floor() * modulus
+        if r > 0.0 { return r }
+        if r == 0.0 { return (if n.to_bits() >= 0x8000_0000_0000_0000u64 { -0.0 } else { 0.0 }) }
+    }
+    let size: f64 = n.abs()
+    let step: f64 = modulus.abs()
+    if step > 1.0e-200 && step < 1.0e100 && size < step * 33554432.0 && size > 1.0e-200 {
+        let rest: f64 = size
+        if size >= step {
+            let q: f64 = (size / step).floor()
+            let high: f64 = std.f64.from_bits(step.to_bits() & 0xffff_ffff_f800_0000u64)
+            rest = (size - q * high) - q * (step - high)
+            if rest < 0.0 { rest = rest + step }
+        }
+        if n < 0.0 { rest = -rest }
+        if rest != 0.0 && (rest < 0.0) != (modulus < 0.0) { return rest + modulus }
+        return rest
+    }
+    let result: f64 = n % modulus
+    if result / modulus < 0.0 { result + modulus } else { result }
+}
+
+// rt.blood の round_js と同じ
+fn fround(x: f64) -> f64 {
+    if x != x || x == std.f64.INFINITY || x == std.f64.NEG_INFINITY || x == 0.0 { return x }
+    let w: f64 = x.floor()
+    let f: f64 = x - w
+    let r: f64 = if f >= 0.5 { w + 1.0 } else { w }
+    if r == 0.0 && x < 0.0 { return -0.0 }
+    r
+}
+
+fn fnumv(x: f64) -> FV { FV { k: FN, f: x, s: 0 } }
+fn fboolv(x: u64) -> FV { FV { k: FB, f: x.to_f64(), s: 0 } }
+
+fn fhex(c: u8) -> u32 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_u32() }
+    if c >= 65u8 && c <= 70u8 { return (c - 55u8).to_u32() }
+    if c >= 97u8 && c <= 102u8 { return (c - 87u8).to_u32() }
+    255
+}
+
+fn fjs_space(c: u8) -> bool {
+    c == 9u8 || c == 10u8 || c == 11u8 || c == 12u8 || c == 13u8 || c == 32u8
+}
+
+// rt.blood の parse_js_string_num をASCIIだけの文字列へ移したもの。
+// 同じ操作を同じ順序で行うので結果はビット単位で同じ。
+fn fparse_js(c: C, r: R) -> f64 {
+    let lo: u64 = r.s
+    let hi: u64 = r.e
+    while lo < hi && fjs_space(c.src[lo]) { lo += 1 }
+    while hi > lo && fjs_space(c.src[hi - 1]) { hi -= 1 }
+    if lo == hi { return 0.0 }
+    let first = c.src[lo]
+    let start = lo
+    let sign: f64 = 1.0
+    if first == 43u8 || first == 45u8 {
+        if first == 45u8 { sign = -1.0 }
+        start += 1
+    }
+    if start >= hi { return std.f64.NAN }
+    let lead = c.src[start]
+    if lead > 73u8 || lead < 46u8 || (lead > 57u8 && lead < 73u8) { return std.f64.NAN }
+    let infinity: str = "Infinity"
+    if hi - start == infinity.len() {
+        let same = true
+        for i in 0..infinity.len() {
+            if c.src[start + i] != infinity.byte(i) { same = false }
+        }
+        if same { return sign * std.f64.INFINITY }
+    }
+    if hi - lo > 2u64 && c.src[lo] == 48u8 {
+        let kind = c.src[lo + 1]
+        let radix: u32 = 0
+        if kind == 120u8 || kind == 88u8 { radix = 16 }
+        if kind == 98u8 || kind == 66u8 { radix = 2 }
+        if kind == 111u8 || kind == 79u8 { radix = 8 }
+        if radix != 0u32 {
+            if lo + 2 == hi { return std.f64.NAN }
+            // rt.blood と同じ: 60ビットまではbitsへ、それより先はスケールだけ数え、
+            // 落ちた桁の情報はrestで残す(何度も丸めないため)
+            let width: u64 = if radix == 16u32 { 4 } else if radix == 8u32 { 3 } else { 1 }
+            let bits: u64 = 0
+            let more: u64 = 0
+            let rest = false
+            let any = false
+            let bad = false
+            let j = lo + 2
+            while j < hi {
+                let ch = c.src[j]
+                let d: u32 = if radix == 16u32 { fhex(ch) } else if ch >= 48u8 && ch < 48u8 + radix.to_u8() { (ch - 48u8).to_u32() } else { 255 }
+                if d >= radix { bad = true } else {
+                    any = true
+                    if bits < 0x0800_0000_0000_0000u64 { bits = (bits << width) | d.to_u64() } else {
+                        more += width
+                        if d != 0u32 { rest = true }
+                    }
+                }
+                j += 1
+            }
+            if bad || !any { return std.f64.NAN }
+            if rest { bits = bits | 1u64 }
+            let value: f64 = bits.to_f64()
+            if more > 1024u64 { more = 1024 }
+            while more > 0u64 {
+                value = value * 2.0
+                more -= 1
+            }
+            return value
+        }
+    }
+    {
+        let m: u64 = 0
+        let digits: u64 = 0
+        let scale: f64 = 1.0
+        let dot = false
+        let k = start
+        while k < hi {
+            let ch = c.src[k]
+            if ch >= 48u8 && ch <= 57u8 {
+                m = m * 10 + (ch - 48u8).to_u64()
+                digits += 1
+                if digits > 15u64 { break }
+                if dot { scale = scale * 10.0 }
+            } else if ch == 46u8 && !dot {
+                dot = true
+            } else if ch == 101u8 || ch == 69u8 {
+                break
+            } else {
+                return std.f64.NAN
+            }
+            k += 1
+        }
+        if k == hi {
+            if digits == 0u64 { return std.f64.NAN }
+            return sign * (m.to_f64() / scale)
+        }
+    }
+    let out: Vec<u8> = []
+    let bad = false
+    let digits_before: u64 = 0
+    let digits_after: u64 = 0
+    let expdigits: u64 = 0
+    let j = lo
+    let state: u32 = 0
+    while j < hi {
+        let ch = c.src[j]
+        out.push(ch)
+        if ch >= 48u8 && ch <= 57u8 {
+            if state == 0u32 { digits_before += 1 }
+            else if state == 1u32 { digits_after += 1 }
+            else { expdigits += 1 }
+        } else if ch == 46u8 && state == 0u32 {
+            state = 1
+        } else if (ch == 101u8 || ch == 69u8) && state <= 1u32 {
+            state = 2
+        } else if (ch == 43u8 || ch == 45u8) && (j == lo || (state == 2u32 && expdigits == 0u64 && (c.src[j - 1] == 101u8 || c.src[j - 1] == 69u8))) {
+        } else {
+            bad = true
+        }
+        j += 1
+    }
+    if bad || digits_before + digits_after == 0u64 || (state == 2u32 && expdigits == 0u64) { return std.f64.NAN }
+    let s = out.to_str() ?? ""
+    std.num.parse_f64(s) ?? std.f64.NAN
+}
+
+// 文字列の定数の数値読み。読めれば(値, true)、数値でなければ(0, false)。
+// エスケープやASCIIでないものは読まずに fail にする(判断を誤らないため)。
+fn fstr_num(mut c: C, mut e: FE, si: u64) -> (f64, bool) {
+    let r = c.strs[c.ns[si].a].r
+    for k in r.s..r.e {
+        let b = c.src[k]
+        if b == '\\' || b >= 128u8 { e.fail = true; return (0.0, false) }
+    }
+    let v = fparse_js(c, r)
+    if v == v { return (v, true) }
+    (0.0, false)
+}
+
+// isNotActuallyZero: 数字もタブも無ければ0と見なさない
+fn fnot_zero(mut c: C, si: u64) -> bool {
+    let r = c.strs[c.ns[si].a].r
+    for k in r.s..r.e {
+        let b = c.src[k]
+        if b == 9u8 || (b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+// Cast.compare と同じ規則の比較。難しい場合は fail になる。戻り: -1/0/1
+fn fcompare(mut c: C, mut e: FE, a: FV, b: FV) -> i64 {
+    // 両方の数値読みを得る。文字列で数値にならないものは文字列どうしの比較が必要で、
+    // 同じ定数なら等しいとだけ分かる。それ以外は畳まない。
+    let an = fcmp_num(mut c, mut e, a)
+    let bn = fcmp_num(mut c, mut e, b)
+    if e.fail { return 0 }
+    if an.1 && bn.1 {
+        let x = an.0
+        let y = bn.0
+        if x < y { return -1 }
+        if x > y { return 1 }
+        return 0
+    }
+    // どちらも数値に読めない文字列なら、小文字に畳んだコード単位の順で比べる。
+    // ASCIIだけと分かっているので、JavaScriptの小文字とコード単位の順に一致する。
+    if a.k == FS && b.k == FS && !an.1 && !bn.1 {
+        let ra = c.strs[c.ns[a.s].a].r
+        let rb = c.strs[c.ns[b.s].a].r
+        let n = if ra.e - ra.s < rb.e - rb.s { ra.e - ra.s } else { rb.e - rb.s }
+        for k in 0..n {
+            let ca = c.src[ra.s + k]
+            let da = if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+            let cb = c.src[rb.s + k]
+            let db = if cb >= 65u8 && cb <= 90u8 { cb + 32u8 } else { cb }
+            if da != db { return if da < db { -1 } else { 1 } }
+        }
+        let la = ra.e - ra.s
+        let lb = rb.e - rb.s
+        if la < lb { return -1 }
+        if la > lb { return 1 }
+        return 0
+    }
+    e.fail = true
+    0
+}
+
+// 比較のための数値読み。文字列は数値に読めないとき(false)。NaNはfail。
+fn fcmp_num(mut c: C, mut e: FE, v: FV) -> (f64, bool) {
+    if v.k == FN {
+        if v.f != v.f { e.fail = true }
+        return (v.f, true)
+    }
+    if v.k == FB { return (v.f, true) }
+    if v.k == FS {
+        let n = fstr_num(mut c, mut e, v.s)
+        if e.fail { return (0.0, false) }
+        if n.1 {
+            // 0に読めるが数字を含まない文字列は数値として扱わない
+            if n.0 == 0.0 && fnot_zero(mut c, v.s) { return (0.0, false) }
+            return n
+        }
+        return (0.0, false)
+    }
+    e.fail = true
+    (0.0, false)
+}
+
+// 式の評価。畳めないものでは fail になる。
+fn fexpr(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> FV {
+    if e.fail { return FV_UNKNOWN }
+    e.work += 1
+    if e.work > FOLD_WORK { return ffail(mut e) }
+    let n = c.ns[i]
+    match n.op {
+        .Num => { return fnumv(n.f) }
+        .Str => { return FV { k: FS, f: 0.0, s: i } }
+        .True => { return fboolv(1) }
+        .Var => {
+            let v = env[n.a]
+            if v.k == FU { return ffail(mut e) }
+            return v
+        }
+        .Not => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            let t = ftruth(mut c, mut e, x)
+            if t == 2u64 { return ffail(mut e) }
+            return fboolv(1 - t)
+        }
+        .Abs => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            return fnumv(fcoerce(mut c, mut e, x).abs())
+        }
+        .Floor => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            return fnumv(fcoerce(mut c, mut e, x).floor())
+        }
+        .Ceil => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            return fnumv(fcoerce(mut c, mut e, x).ceil())
+        }
+        .Sqrt => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            return fnumv(fcoerce(mut c, mut e, x).sqrt())
+        }
+        .Round => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            return fnumv(fround(fcoerce(mut c, mut e, x)))
+        }
+        .And | .Or => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            let xt = ftruth(mut c, mut e, x)
+            if xt == 2u64 { return ffail(mut e) }
+            if n.op == Op.And && xt == 0u64 { return fboolv(0) }
+            if n.op == Op.Or && xt == 1u64 { return fboolv(1) }
+            let y = fexpr(mut c, mut e, env, n.b)
+            let yt = ftruth(mut c, mut e, y)
+            if yt == 2u64 { return ffail(mut e) }
+            return fboolv(yt)
+        }
+        .Add | .Sub | .Mul | .Div | .Mod => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            let xv = fcoerce(mut c, mut e, x)
+            let y = fexpr(mut c, mut e, env, n.b)
+            let yv = fcoerce(mut c, mut e, y)
+            if e.fail { return FV_UNKNOWN }
+            if n.op == Op.Add { return fnumv(xv + yv) }
+            if n.op == Op.Sub { return fnumv(xv - yv) }
+            if n.op == Op.Mul { return fnumv(xv * yv) }
+            if n.op == Op.Div { return fnumv(xv / yv) }
+            return fnumv(fmod(xv, yv))
+        }
+        .Lt | .Gt | .Eq => {
+            let x = fexpr(mut c, mut e, env, n.a)
+            let y = fexpr(mut c, mut e, env, n.b)
+            if e.fail { return FV_UNKNOWN }
+            let d = fcompare(mut c, mut e, x, y)
+            if e.fail { return FV_UNKNOWN }
+            if n.op == Op.Lt { return fboolv(if d < 0 { 1 } else { 0 }) }
+            if n.op == Op.Gt { return fboolv(if d > 0 { 1 } else { 0 }) }
+            return fboolv(if d == 0 { 1 } else { 0 })
+        }
+        _ => {}
+    }
+    ffail(mut e)
+}
+
+// 本体が代入と純粋な制御だけかどうか。
+fn fpure_stmts(c: C, head: u64, depth: u64) -> bool {
+    if depth > 100u64 { return false }
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set || s.op == Sp.If || s.op == Sp.Repeat || s.op == Sp.Until || s.op == Sp.While {
+            if s.op != Sp.Set {
+                if !fpure_stmts(c, s.b, depth + 1) { return false }
+                if s.op == Sp.If && !fpure_stmts(c, s.c, depth + 1) { return false }
+            }
+        } else { return false }
+        i = s.nx
+    }
+    true
+}
+
+// 文1つの評価。
+fn fstep(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, depth: u64) {
+    {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            let v = fexpr(mut c, mut e, env, s.b)
+            if !e.fail { env[s.a] = v }
+        } else if s.op == Sp.Repeat {
+            // コンパイラのtimesと同じ: floor(n + 0.49999999999999994) 回。NaNや負は0回
+            let cv = fexpr(mut c, mut e, env, s.a)
+            let count = fcoerce(mut c, mut e, cv)
+            if e.fail { return }
+            let k = (count + 0.49999999999999994).floor()
+            while k >= 1.0 && !e.fail {
+                frun(mut c, mut e, mut env, s.b, depth + 1)
+                k = k - 1.0
+            }
+        } else if s.op == Sp.Until || s.op == Sp.While {
+            loop {
+                let x = fexpr(mut c, mut e, env, s.a)
+                let t = ftruth(mut c, mut e, x)
+                if t == 2u64 { e.fail = true }
+                if e.fail { return }
+                let stop = if s.op == Sp.Until { t == 1u64 } else { t == 0u64 }
+                if stop { break }
+                frun(mut c, mut e, mut env, s.b, depth + 1)
+                if e.fail { return }
+            }
+        } else if s.op == Sp.If {
+            let x = fexpr(mut c, mut e, env, s.a)
+            let t = ftruth(mut c, mut e, x)
+            if t == 2u64 { e.fail = true; return }
+            frun(mut c, mut e, mut env, if t == 1u64 { s.b } else { s.c }, depth + 1)
+        } else {
+            e.fail = true
+            return
+        }
+    }
+}
+
+// 文の列の評価。envは呼び出し側のものを直接書き換える。
+fn frun(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64, depth: u64) {
+    if depth > 60u64 { e.fail = true; return }
+    let i = head
+    while i != 0 && !e.fail {
+        e.work += 1
+        if e.work > FOLD_WORK { e.fail = true; return }
+        fstep(mut c, mut e, mut env, i, depth)
+        i = c.ss[i].nx
+    }
+}
+
+// 値のノードを作る。文字列はもとの定数ノードを写す(フラグごと)
+fn stmt_set(mut c: C, v: u64, val: u64) -> u64 {
+    c.ss.push(S { op: Sp.Set, a: v, b: val, c: 0, d: 0, y: false, nx: 0 })
+    c.ss.len() - 1
+}
+
+fn fvalue_node(mut c: C, v: FV) -> u64 {
+    if v.k == FN { return num(mut c, v.f) }
+    if v.k == FB {
+        let t = node(mut c, .True, 32, 0, 0)
+        if v.f == 0.0 { return node(mut c, .Not, 32, t, 0) }
+        return t
+    }
+    let o = c.ns[v.s]
+    let i = node(mut c, .Str, o.m, o.a, 0)
+    c.ns[i].c = o.c
+    i
+}
+
+// 同じ値か(ビット単位。-0と+0、文字列は同じ定数ノードなら同じ)
+fn fsame(a: FV, b: FV) -> bool {
+    if a.k != b.k { return false }
+    if a.k == FN { return a.f.to_bits() == b.f.to_bits() }
+    if a.k == FB { return a.f == b.f }
+    if a.k == FS { return a.s == b.s }
+    true
+}
+
+// 変数を書き込む文を集める。最初に書いた順で返す
+fn fcollect_writes(c: C, head: u64, mut seen: Vec<bool>, mut order: Vec<u64>, depth: u64) {
+    if depth > 100u64 { return }
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            if !seen[s.a] {
+                seen[s.a] = true
+                order.push(s.a)
+            }
+        } else if s.op is .If | .Repeat | .Until | .While | .Forever {
+            fcollect_writes(c, s.b, mut seen, mut order, depth + 1)
+            if s.op == Sp.If { fcollect_writes(c, s.c, mut seen, mut order, depth + 1) }
+        } else if s.op == Sp.For {
+            // for each はカウンタの変数を暗に書く
+            if !seen[s.a] {
+                seen[s.a] = true
+                order.push(s.a)
+            }
+            fcollect_writes(c, s.c, mut seen, mut order, depth + 1)
+        }
+        i = s.nx
+    }
+}
+
+fn fclear(c: C, mut env: Vec<FV>) {
+    for i in 0..env.len() { env[i] = FV_UNKNOWN }
+}
+
+// 文の列が、代入のほかにも変数を変えうるか。手続きの呼び出しは何を書くか分からない。待つ文や、500msたつと離れる
+// 終わらないループの間には、ほかのスクリプトが動く
+fn fopaque(c: C, head: u64, depth: u64) -> bool {
+    if depth > 100u64 { return true }
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set | .Push | .Del | .DelAll | .Insert | .Replace => {}
+            .If => { if fopaque(c, s.b, depth + 1) || fopaque(c, s.c, depth + 1) { return true } }
+            .Repeat => { if fopaque(c, s.b, depth + 1) { return true } }
+            .For => { if fopaque(c, s.c, depth + 1) { return true } }
+            _ => { return true }
+        }
+        i = s.nx
+    }
+    false
+}
+
+// 文の列headを何度か、または全部は動かさずに通った後の知識。書かれた変数は捨てる
+fn finvalidate(c: C, mut env: Vec<FV>, head: u64) {
+    if fopaque(c, head, 0) {
+        fclear(c, mut env)
+        return
+    }
+    let seen = Vec.filled<bool>(c.vs.len(), false)
+    let order: Vec<u64> = []
+    fcollect_writes(c, head, mut seen, mut order, 0)
+    for v in order { env[v] = FV_UNKNOWN }
+}
+
+// 閉形式の対象にできる式か: 変数xを読まず、入力・乱数・時計・リストを読まない。
+// 純粋な演算だけならループの何周目でも同じ値で、1回の評価と変わらない。
+fn fpure_expr_strict(c: C, i: u64, x: u64, depth: u64) -> bool {
+    if depth > 100u64 { return false }
+    let n = c.ns[i]
+    match n.op {
+        .Num | .True => { return true }
+        .Arg => { return true }
+        .Var => { return n.a != x }
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => {
+            return fpure_expr_strict(c, n.a, x, depth + 1) && fpure_expr_strict(c, n.b, x, depth + 1)
+        }
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not => {
+            return fpure_expr_strict(c, n.a, x, depth + 1)
+        }
+        _ => {}
+    }
+    false
+}
+
+// 純粋な式の写し(fpure_expr_strict が通るものだけ)
+fn fclone(mut c: C, i: u64) -> u64 {
+    let n = c.ns[i]
+    match n.op {
+        .Num => { return num(mut c, n.f) }
+        .True => { return node(mut c, .True, 32, 0, 0) }
+        .Var => { return node(mut c, .Var, 0, n.a, 0) }
+        .Arg => { return node(mut c, .Arg, 0, n.a, 0) }
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => {
+            let a = fclone(mut c, n.a)
+            let b = fclone(mut c, n.b)
+            return node(mut c, n.op, n.m, a, b)
+        }
+        _ => {
+            let a = fclone(mut c, n.a)
+            return node(mut c, n.op, n.m, a, 0)
+        }
+    }
+}
+
+fn fbin(mut c: C, op: Op, a: u64, b: u64) -> u64 { node(mut c, op, if op is .Lt | .Gt | .Eq | .And | .Or { 32 } else { 0 }, a, b) }
+fn fun(mut c: C, op: Op, a: u64) -> u64 { node(mut c, op, 0, a, 0) }
+
+// 「v が整数で絶対値が 2^b 未満」の検査式を作る(厳密な整数だけ通す)
+fn fint_guard(mut c: C, v: u64, bits: f64) -> u64 {
+    let vi = fclone(mut c, v)
+    let fl = fun(mut c, .Floor, vi)
+    let vi2 = fclone(mut c, v)
+    let isint = fbin(mut c, .Eq, vi2, fl)
+    let vi3 = fclone(mut c, v)
+    let ab = fun(mut c, .Abs, vi3)
+    let lim = num(mut c, bits)
+    let small = fbin(mut c, .Lt, ab, lim)
+    fbin(mut c, .And, isint, small)
+}
+
+// 式の値がコンパイル時に分かれば返す。分からなければ false。失敗状態は残さない
+fn fstatic(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> (f64, bool) {
+    let saved = e.work
+    let fl = e.fail
+    e.fail = false
+    let v = fexpr(mut c, mut e, env, i)
+    let bad = e.fail || v.k != FN
+    e.fail = fl
+    if bad { e.work = saved; return (0.0, false) }
+    (v.f, true)
+}
+
+// repeat n { x = x + d } の形を、検査つきの閉形式に書き換える。
+// 検査: n・d・x がすべて厳密な整数で小さければ、途中の値はすべて2^53以内の厳密な整数で、
+// 足し算は1回も丸められない。単調なので両端だけ見ればよい。検査を外したら元のループ。
+// known: 全部コンパイル時に分かるときだけ書き換える(何周もまねるより速い)
+fn ftry_closed(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, known: bool) -> bool {
+    let s = c.ss[i]
+    if s.op != Sp.Repeat { return false }
+    let only = c.ss[s.b]
+    if only.op != Sp.Set || only.nx != 0 { return false }
+    let x = only.a
+    let rhs = c.ns[only.b]
+    let d: u64 = 0
+    let neg = false
+    if rhs.op == Op.Add {
+        if c.ns[rhs.a].op == Op.Var && c.ns[rhs.a].a == x {
+            d = rhs.b
+        } else if c.ns[rhs.b].op == Op.Var && c.ns[rhs.b].a == x {
+            d = rhs.a
+        } else { return false }
+    } else if rhs.op == Op.Sub {
+        if c.ns[rhs.a].op == Op.Var && c.ns[rhs.a].a == x {
+            d = rhs.b
+            neg = true
+        } else { return false }
+    } else { return false }
+    if !fpure_expr_strict(c, d, x, 0) { return false }
+    if !fpure_expr_strict(c, s.a, x, 0) { return false }
+    // 検査: n は1以上の整数で 2^25 未満、d は整数で 2^25 未満、x は整数で 2^51 未満。
+    // コンパイル時に証明できる部分は検査を省く。証明できない定数(検査が必ず失敗する)なら
+    // 閉形式は死にコードなので元のループのままにする。
+    let (nv, nst) = fstatic(mut c, mut e, env, s.a)
+    if nst && (nv != nv.floor() || nv < 1.0 || nv >= 33554432.0) { return false }
+    let (dv, dst) = fstatic(mut c, mut e, env, d)
+    if dst && (dv != dv.floor() || dv.abs() >= 33554432.0) { return false }
+    let xv0 = env[x]
+    let xst = xv0.k == FN
+    if xst && (xv0.f != xv0.f.floor() || xv0.f.abs() >= 2251799813685248.0) { return false }
+    if nst && dst && xst {
+        env[x] = fnumv(if neg { xv0.f - nv * dv } else { xv0.f + nv * dv })
+        let end = num(mut c, env[x].f)
+        c.ss[i] = S { op: Sp.Set, a: x, b: end, c: 0, d: 0, y: false, nx: s.nx }
+        e.folded += 1
+        return true
+    }
+    if known { return false }
+    let guard: u64 = 0
+    if !nst {
+        let gn = fint_guard(mut c, s.a, 33554432.0)
+        let one = num(mut c, 1.0)
+        let nle = fclone(mut c, s.a)
+        let pos = fbin(mut c, .Lt, one, fbin(mut c, .Add, nle, num(mut c, 1.0)))
+        guard = fbin(mut c, .And, gn, pos)
+    }
+    if !dst {
+        let gd = fint_guard(mut c, d, 33554432.0)
+        guard = if guard == 0u64 { gd } else { fbin(mut c, .And, guard, gd) }
+    }
+    if !xst {
+        let xv = node(mut c, .Var, 0, x, 0)
+        let gx = fint_guard(mut c, xv, 2251799813685248.0)
+        guard = if guard == 0u64 { gx } else { fbin(mut c, .And, guard, gx) }
+    }
+    // x + n*d(引くときは x - n*d)
+    let nn = fclone(mut c, s.a)
+    let dd = fclone(mut c, d)
+    let prod = fbin(mut c, .Mul, nn, dd)
+    let xr = node(mut c, .Var, 0, x, 0)
+    let sum = fbin(mut c, if neg { Op.Sub } else { Op.Add }, xr, prod)
+    c.ss.push(S { op: Sp.Set, a: x, b: sum, c: 0, d: 0, y: false, nx: 0 })
+    let seti = c.ss.len() - 1
+    c.ss.push(S { op: Sp.Repeat, a: s.a, b: s.b, c: 0, d: 0, y: s.y, nx: 0 })
+    let repi = c.ss.len() - 1
+    c.ss[i] = S { op: Sp.If, a: guard, b: seti, c: repi, d: 0, y: s.y, nx: s.nx }
+    e.closed += 1
+    true
+}
+
+// ループ1つの畳み込みを試す。成功すれば env は終了時の値になり、
+// 書いた変数を最初に書いた順で返す。失敗なら何も変えない
+fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>) -> bool {
+    let s = c.ss[i]
+    if e.total == 0 || !fpure_stmts(c, s.b, 0) { return false }
+    let trial = env.clone()
+    e.work = 0
+    e.fail = false
+    fstep(mut c, mut e, mut trial, i, 0)
+    // 畳めなかった仕事にも時間はかかっている
+    e.total = if e.work < e.total { e.total - e.work } else { 0 }
+    e.work = 0
+    if e.fail {
+        e.fail = false
+        return false
+    }
+    // 成功。書いた変数を集め、envへ反映する
+    let seen = Vec.filled<bool>(c.vs.len(), false)
+    fcollect_writes(c, s.b, mut seen, mut order, 0)
+    for v in order { env[v] = trial[v] }
+    true
+}
+
+// 文の列をたどり、畳めるループを代入の列に書き換える。新しい先頭を返す
+fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
+    let i = head
+    let prev: u64 = 0
+    let newhead = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            let saved = e.work
+            e.fail = false
+            let v = fexpr(mut c, mut e, env, s.b)
+            if e.fail {
+                e.fail = false
+                e.work = saved
+                env[s.a] = FV_UNKNOWN
+            } else {
+                env[s.a] = v
+            }
+        } else if s.op is .Repeat | .Until | .While {
+            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, mut env, i, true) {
+                prev = i
+                i = s.nx
+                continue
+            }
+            let order: Vec<u64> = []
+            let pre = env.clone()
+            if ftry_fold(mut c, mut e, mut env, i, mut order) {
+                // 値の変わらない代入は省く
+                let outs: Vec<u64> = []
+                for v in order {
+                    let w = env[v]
+                    if w.k == FU { continue }
+                    if fsame(w, pre[v]) { continue }
+                    outs.push(v)
+                }
+                // ループの文を最初の代入に変え、残りを後ろへつなぐ
+                if outs.len() == 0 {
+                    // 本体を実行しないか、何も書かない: 文ごと消す
+                    if prev == 0 { newhead = s.nx } else { c.ss[prev].nx = s.nx }
+                    i = s.nx
+                    continue
+                }
+                let at = i
+                for k in 0..outs.len() {
+                    let v = outs[k]
+                    let val = fvalue_node(mut c, env[v])
+                    if k == 0 {
+                        c.ss[at] = S { op: Sp.Set, a: v, b: val, c: 0, d: 0, y: false, nx: 0 }
+                    } else {
+                        let nx = stmt_set(mut c, v, val)
+                        c.ss[at].nx = nx
+                        at = nx
+                    }
+                }
+                c.ss[at].nx = s.nx
+                e.folded += 1
+                i = s.nx
+                continue
+            }
+            // 定数でなくても、1変数の累積なら検査つきの閉形式にする
+            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, mut env, i, false) {
+                finvalidate(c, mut env, s.b)
+                prev = i
+                i = s.nx
+                continue
+            }
+            // 畳めない: 中のループは試すが、この本体で書かれる変数は
+            // 何周目かで変わるので不明として入る。出たあとの知識も捨てる
+            if s.op == Sp.Repeat { finvalidate(c, mut env, s.b) } else { fclear(c, mut env) }
+            let inner = env.clone()
+            c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
+        } else if s.op == Sp.Forever {
+            fclear(c, mut env)
+            let inner = env.clone()
+            c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
+        } else if s.op == Sp.For {
+            finvalidate(c, mut env, s.c)
+            env[s.a] = FV_UNKNOWN
+            let inner = env.clone()
+            c.ss[i].c = fprocess(mut c, mut e, mut inner, s.c)
+        } else if s.op == Sp.If {
+            let t1 = env.clone()
+            let t2 = env.clone()
+            c.ss[i].b = fprocess(mut c, mut e, mut t1, s.b)
+            c.ss[i].c = fprocess(mut c, mut e, mut t2, s.c)
+            finvalidate(c, mut env, s.b)
+            finvalidate(c, mut env, s.c)
+        } else {
+            fclear(c, mut env)
+        }
+        prev = i
+        i = s.nx
+    }
+    newhead
+}
+
+// 手続きごとの入口
+pub fn fold_pass(mut c: C) {
+    let e = FE { fail: false, work: 0, total: FOLD_TOTAL, folded: 0, closed: 0 }
+    for p in 0..c.ps.len() {
+        if !c.ps[p].warp { continue }
+        let env = Vec.filled<FV>(c.vs.len(), FV_UNKNOWN)
+        e.work = 0
+        c.ps[p].body = fprocess(mut c, mut e, mut env, c.ps[p].body)
+    }
+    c.folded = e.folded
+    c.closed = e.closed
+}
