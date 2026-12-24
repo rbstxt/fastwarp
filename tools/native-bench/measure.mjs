@@ -5,7 +5,7 @@
 // Peak memory: measure.ts reads the child's ru_maxrss. Bun spawns with vfork, and Linux counts the memory of the
 // spawning process into ru_maxrss across the exec, so there a child never shows less than Bun's own peak (about
 // 20 MB for /bin/true; more in a long session). Here it is VmHWM of the process itself, which has no such floor.
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,7 +23,9 @@ export function median (values) {
     return v.length ? (v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2) : null;
 }
 
+// Elsewhere there is no VmHWM: on macOS this is what `ps` shows at each look, the greatest of which counts.
 const peakRssMb = pid => {
+    if (process.platform === 'darwin') return +spawnSync('ps', ['-o', 'rss=', '-p', pid], {encoding: 'utf8'}).stdout / 1024 || null;
     try { return +/VmHWM:\s+(\d+)/.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'))[1] / 1024; } catch { return null; }
 };
 

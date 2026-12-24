@@ -8,10 +8,11 @@
 //   --allow: kinds that do not fail the run.
 //   num: engine/compiler/test/fuzz.mjs's numeric projects; odd: those of fuzz-odd.mjs; neither: its usual ones.
 //   Needs engine/dist and engine/tools/ref/dist/vm.cjs. FASTWARP_RUN names the binary; the maths follow this Node's V8.
+import { fileURLToPath } from 'node:url';
 import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process';
 import { official, turbowarp, browserEngine } from './fuzz-engines.mjs';
 import { genOdd } from './fuzz-odd.mjs';
-const root = new URL('../../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../../', import.meta.url));
 const args = process.argv.slice(2), shrinking = args.includes('--shrink') && !!args.splice(args.indexOf('--shrink'), 1);
 const show = args.includes('--show') ? +args.splice(args.indexOf('--show'), 2)[1] : 8;
 const allowed = args.includes('--allow') ? args.splice(args.indexOf('--allow'), 2)[1].split(',') : [];
@@ -23,7 +24,7 @@ const v8 = parseFloat(process.versions.v8), math = process.env.FASTWARP_MATH ?? 
 
 // fuzz.mjs runs its own loop only when it is the main module, and reads its seed and mode from process.argv.
 process.argv[1] = ''; process.argv[2] = String(seed); process.argv[5] = mode;
-const { gen, dump } = await import(root + 'engine/compiler/test/fuzz.mjs');
+const { gen, dump } = await import(new URL('../../engine/compiler/test/fuzz.mjs', import.meta.url));
 const make = k => (mode === 'odd' ? genOdd(+seed * 100003 + k, +size) : gen(+size));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-fuzz-'));

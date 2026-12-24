@@ -5,7 +5,7 @@
 //! that file has the rules and does everything that is not needed at each step. The scripts themselves are not
 //! changed, but for what they call:
 //!
-//! - Reading the clock is a load of the word that `tick.rs` keeps right.
+//! - Reading the clock is a load of the word that `tick.rs` keeps right, where there is one.
 //! - `throw` in a script itself, which ends the script by way of `run`, is a plain return.
 //! - `broadcast` and `busy` try to do without the host (`send`, `wait`).
 //! - A custom block that can stop in the middle is called through `enter`, which notes in its frame which one it is
@@ -13,6 +13,7 @@
 //!   script down through all of them. When that one is over it says so with a state of -1, and the script goes on
 //!   from the top once: `enter` returns at once for a frame with that state.
 
+use crate::tick::Source;
 use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
 use wasm_encoder::{BlockType, Catch, Encode, Function, InstructionSink, MemArg, MemArgTarget, ValType};
@@ -137,8 +138,8 @@ pub struct Places {
     pub ctl: u32,
     pub io: u32,
     pub cmd: u32,
-    /// `ctl::NOW` and `ctl::DAYS` are kept right while scripts run.
-    pub clock: bool,
+    /// `Memory`: `ctl::NOW` and `ctl::DAYS` are kept right while scripts run.
+    pub clock: Source,
 }
 
 fn read_leb(bytes: &[u8], pos: &mut usize) -> Result<u32> {
@@ -332,8 +333,8 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
         let mut s = InstructionSink::new(&mut new);
         match reader.read()? {
             Operator::Call { function_index: f } => match Some(f) {
-                _ if f == now && at.clock => clock(&mut s, at.ctl + ctl::NOW),
-                f if f == days && at.clock => clock(&mut s, at.ctl + ctl::DAYS),
+                _ if f == now && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::NOW),
+                f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast => _ = s.call(numbers.send()),
                 f if f == busy => _ = s.call(numbers.wait()),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
@@ -580,6 +581,10 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     let base = at.ctl as i32;
     macro_rules! ctl { ($word:ident) => { c.i32_const(base).i32_load(arg(ctl::$word, 2)) }; }
     macro_rules! get { ($of:ident, $word:ident) => { c.local_get($of).i32_load(arg(thread::$word, 2)) }; }
+    let time_now = |c: &mut InstructionSink| match at.clock {
+        Source::Memory => clock(c, at.ctl + ctl::NOW),
+        _ => _ = c.call(numbers.now),
+    };
     // Labels are counted from the inside; the comments name them.
 
     c.local_get(resume).if_(EMPTY);
@@ -701,14 +706,14 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.i32_const(0).local_set(clean);
     get!(p, STATE).local_tee(s).local_get(r).i32_const(1).i32_xor().i32_or().i32_eqz().if_(EMPTY);
     c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
-    if at.clock {
+    if at.clock != Source::Host {
         // The only one there is: no need to look for the next, as long as another pass follows. One that has restarted
         // itself is no longer in the list.
         ctl!(LEN).i32_const(1).i32_xor();
         get!(p, PLACE).i32_or().i32_eqz().if_(EMPTY);
         picture(&mut c, at);
         ctl!(DETACHED).i32_or().i32_eqz();
-        clock(&mut c, at.ctl + ctl::NOW);
+        time_now(&mut c);
         c.local_get(end).f64_lt().i32_and().if_(EMPTY);
         c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
         c.i32_const(base);
@@ -814,8 +819,8 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     for local in [i, active, idle, over, clean] {
         c.i32_const(0).local_set(local);
     }
-    if at.clock {
-        clock(&mut c, at.ctl + ctl::NOW);
+    if at.clock != Source::Host {
+        time_now(&mut c);
         c.local_get(end).f64_lt().br_if(0); // passes
     } else {
         // Asking the host for the time takes longer than a short pass. Once eight in a row ended in the same

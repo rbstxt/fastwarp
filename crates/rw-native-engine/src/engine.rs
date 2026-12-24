@@ -55,7 +55,7 @@ fn config() -> Config {
 pub fn engine() -> Result<Engine> {
     let mut config = config();
     config.parallel_compilation(true);
-    #[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(in_place)]
     config.with_custom_code_memory(Some(std::sync::Arc::new(in_place::Code)));
     Ok(Engine::new(&config)?)
 }
@@ -232,13 +232,13 @@ fn precompiled(engine: &Engine, code: &'static [u8]) -> Option<Module> {
     // runs the code in them unseen. They are: `precompile` below wrote them, the build put them into this
     // executable's read-only pages, and whoever could change those could change any other code of the program.
     // Wasmtime itself checks its version, the settings and the processor's features, and errs on a mismatch.
-    #[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(in_place)]
     let module = unsafe {
         // Used in place, which adds that the bytes live and stay unchanged as long as the module: they are
         // 'static, and the pages are never made writable.
         Module::deserialize_raw(engine, std::ptr::NonNull::from(code))
     };
-    #[cfg(not(all(precompiled, target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(in_place))]
     let module = unsafe { Module::deserialize(engine, code) };
     module.ok()
 }
@@ -247,7 +247,7 @@ fn precompiled(engine: &Engine, code: &'static [u8]) -> Option<Module> {
 pub fn release_compiler() {
     // SAFETY: the pages are a private mapping of the executable that was never written to; touched again, they
     // are read from the file cache again.
-    #[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(in_place, target_os = "linux"))]
     unsafe {
         let code = embedded::code::bwc();
         let _ = rustix::mm::madvise(code.as_ptr().cast_mut().cast(), code.len(), rustix::mm::Advice::LinuxDontNeed);
@@ -275,8 +275,21 @@ pub fn precompile(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Resident memory of this process in MB, now and at its peak; `None` where /proc does not tell.
+/// Resident memory of this process in MB, now and at its peak; `None` where the system does not tell.
 pub fn rss_mb() -> (Option<f64>, Option<f64>) {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a plain question; bytes here, unlike on Linux.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        let known = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0;
+        return (None, known.then(|| usage.ru_maxrss as f64 / (1 << 20) as f64));
+    }
+    #[cfg(not(target_os = "macos"))]
+    rss_from_proc()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rss_from_proc() -> (Option<f64>, Option<f64>) {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse::<f64>().ok()).map(|kb| kb / 1024.0);
     (field("VmRSS:"), field("VmHWM:"))
@@ -291,6 +304,12 @@ mod embedded {
 mod embedded {
     macro_rules! dir { ($f:literal) => { concat!(env!("FASTWARP_PRECOMPILED_DIR"), "/", $f) }; }
 
+    /// As a power of two, the largest that Linux has on the processor.
+    #[cfg(all(in_place, target_os = "linux", target_arch = "x86_64"))]
+    macro_rules! page { () => { "12" }; }
+    #[cfg(all(in_place, target_os = "linux", not(target_arch = "x86_64")))]
+    macro_rules! page { () => { "16" }; }
+
     /// The wasm and its machine code.
     pub fn get(name: &str) -> Option<(&'static [u8], &'static [u8])> {
         Some(match name {
@@ -300,23 +319,55 @@ mod embedded {
         })
     }
 
-    /// On Linux the code lies page-aligned in a section that the loader maps readable and executable, so it
+    /// On Linux and macOS the code lies page-aligned in a section that the loader maps readable and executable, so it
     /// runs where it is: no copy, and only pages that are used take memory, shared with the file cache.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(in_place)]
     pub mod code {
+        // Pages of 16 KiB. To the linker all of it is one piece, whose parts stay where they are.
+        #[cfg(target_os = "macos")]
+        std::arch::global_asm!(
+            concat!("/* ", env!("FASTWARP_PRECOMPILED_HASH"), " */"),
+            ".section __TEXT,__fastwarp,regular",
+            ".alt_entry _fastwarp_rt_start",
+            ".alt_entry _fastwarp_rt_end",
+            ".alt_entry _fastwarp_bwc_start",
+            ".alt_entry _fastwarp_bwc_end",
+            ".alt_entry _fastwarp_code_end",
+            // Other parts of the crate name them too.
+            ".private_extern _fastwarp_code_start",
+            ".private_extern _fastwarp_rt_start",
+            ".private_extern _fastwarp_rt_end",
+            ".private_extern _fastwarp_bwc_start",
+            ".private_extern _fastwarp_bwc_end",
+            ".private_extern _fastwarp_code_end",
+            ".p2align 14",
+            "_fastwarp_code_start:",
+            "_fastwarp_rt_start:",
+            concat!(".incbin \"", dir!("rt.cwasm"), "\""),
+            "_fastwarp_rt_end:",
+            ".p2align 14",
+            "_fastwarp_bwc_start:",
+            concat!(".incbin \"", dir!("bwc.cwasm"), "\""),
+            "_fastwarp_bwc_end:",
+            ".p2align 14",
+            "_fastwarp_code_end:",
+            ".byte 0",
+            ".section __TEXT,__text,regular,pure_instructions",
+        );
+        #[cfg(target_os = "linux")]
         std::arch::global_asm!(
             concat!("/* ", env!("FASTWARP_PRECOMPILED_HASH"), " */"),
             ".pushsection .fastwarp_code,\"ax\",@progbits",
-            ".p2align 12",
+            concat!(".p2align ", page!()),
             "fastwarp_code_start:",
             "fastwarp_rt_start:",
             concat!(".incbin \"", dir!("rt.cwasm"), "\""),
             "fastwarp_rt_end:",
-            ".p2align 12",
+            concat!(".p2align ", page!()),
             "fastwarp_bwc_start:",
             concat!(".incbin \"", dir!("bwc.cwasm"), "\""),
             "fastwarp_bwc_end:",
-            ".p2align 12",
+            concat!(".p2align ", page!()),
             "fastwarp_code_end:",
             ".popsection",
         );
@@ -338,18 +389,19 @@ mod embedded {
         pub fn bwc() -> &'static [u8] { range!(fastwarp_bwc_start, fastwarp_bwc_end) }
     }
 
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(in_place))]
     pub mod code {
         pub fn rt() -> &'static [u8] { include_bytes!(dir!("rt.cwasm")) }
         pub fn bwc() -> &'static [u8] { include_bytes!(dir!("bwc.cwasm")) }
     }
 }
 
-#[cfg(all(precompiled, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(in_place)]
 mod in_place {
     use super::embedded::code;
     use rustix::mm::{MprotectFlags, mprotect};
     use wasmtime::CustomCodeMemory;
+    use wasmtime_internal_jit_icache_coherence::{clear_cache, pipeline_flush_mt};
 
     /// Makes code executable as wasmtime does, except for the embedded code, which already is.
     pub struct Code;
@@ -357,11 +409,16 @@ mod in_place {
     fn embedded(ptr: *const u8) -> bool { code::all().as_ptr_range().contains(&ptr) }
 
     impl CustomCodeMemory for Code {
-        fn required_alignment(&self) -> usize { 4096 }
+        fn required_alignment(&self) -> usize { crate::gc::page_size() }
         fn publish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
             if !embedded(ptr) {
-                // SAFETY: wasmtime passes the text of a module in a mapping it owns.
-                unsafe { mprotect(ptr.cast_mut().cast(), len, MprotectFlags::READ | MprotectFlags::EXEC)? };
+                // SAFETY: wasmtime passes the text of a module in a mapping it owns. Processors but x86 have to be
+                // told that code was written there; both calls do nothing on that one.
+                unsafe {
+                    clear_cache(ptr.cast(), len)?;
+                    mprotect(ptr.cast_mut().cast(), len, MprotectFlags::READ | MprotectFlags::EXEC)?;
+                }
+                pipeline_flush_mt()?;
             }
             Ok(())
         }

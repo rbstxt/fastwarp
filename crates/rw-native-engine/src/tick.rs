@@ -1,8 +1,12 @@
-//! The clock as two words in the runtime's memory, so that scripts read the time without leaving compiled code.
+//! `Date.now()` for scripts, without the way to the host.
 //!
-//! `Date.now()` changes once in a millisecond. While scripts run, a timer of the system interrupts their very thread at
-//! each of those moments, and what it calls writes the new time: no instruction of the thread runs in between, so
-//! this is no coarser than asking. Where there is no such timer the project asks the host each time.
+//! It changes once in a millisecond. On Linux it is two words in the runtime's memory (`Ticker`): while scripts run,
+//! a timer of the system interrupts their very thread at each of those moments, and what it calls writes the new
+//! time. No instruction of the thread runs in between, so this is no coarser than asking.
+//!
+//! No other system can interrupt a thread that punctually, and a second thread that writes the words would be late
+//! whenever it does not get to run. There the project calls a function that looks at the processor's own counter
+//! (`Counter`) and asks the system only when a millisecond may be over.
 
 #[cfg(target_os = "linux")]
 mod timer {
@@ -152,5 +156,171 @@ mod timer {
 
 pub use timer::Ticker;
 
+use crate::direct::{Context, leaf_code};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+/// How the scripts of a project learn the time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// `Ticker`.
+    Memory,
+    /// `Counter`.
+    Counter,
+    /// Always from the host; the only one for a made-up clock.
+    Host,
+}
+
+/// The processor's counter: a register that every core counts up in step, at the same pace whatever the core's own
+/// speed. `None` where there is none like that.
+fn ticks() -> Option<u64> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{__cpuid, _rdtsc};
+        static STEADY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| __cpuid(0x8000_0000).eax >= 0x8000_0007 && __cpuid(0x8000_0007).edx & 1 << 8 != 0);
+        // SAFETY: only reads the counter.
+        return STEADY.then(|| unsafe { _rdtsc() });
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let ticks: u64;
+        // SAFETY: only reads the counter, which all of the systems this runs on let programs do.
+        unsafe { std::arch::asm!("mrs {}, cntvct_el0", out(reg) ticks, options(nomem, nostack, preserves_flags)) };
+        return Some(ticks);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// The time as last asked for, and for how long it is that.
+///
+/// The end of that time is reckoned from below: too early means asking the system once more, never a late answer. So
+/// what scripts see is what asking each time would give them.
+#[repr(C)]
+pub struct Counter {
+    /// The time holds as long as the counter is less than `span` past `from`. A counter that was set back (the
+    /// machine slept) is very far past it.
+    from: Cell<u64>,
+    span: Cell<u64>,
+    now: Cell<f64>,
+    days: Cell<f64>,
+    origin_ms: f64,
+    start: Instant,
+    /// Ticks of the counter in a nanosecond, and a little less; 0 while that is not known. Measured, because what
+    /// processors say about it is not always right.
+    pace: Cell<f64>,
+    /// Where measuring began.
+    measured_from: Cell<Option<(Duration, u64)>>,
+}
+
+impl Counter {
+    pub fn new(origin_ms: f64, start: Instant) -> Counter {
+        let zero = || Cell::new(0.0);
+        let counter = Counter { from: Cell::new(0), span: Cell::new(0), now: zero(), days: zero(), origin_ms, start, pace: zero(), measured_from: Cell::new(None) };
+        counter.ask();
+        counter
+    }
+
+    /// Asks the system. Everything here is in the order that can only make `span` too short.
+    #[cold]
+    fn ask(&self) {
+        let ticks_before = ticks();
+        let elapsed = self.start.elapsed();
+        let now = self.origin_ms + elapsed.as_millis() as f64;
+        self.now.set(now);
+        self.days.set(days(now));
+        let Some(ticks_before) = ticks_before else { return };
+        if self.pace.get() == 0.0 {
+            self.measure(elapsed, ticks_before);
+        }
+        // Systems round their clocks down, Windows to 100 nanoseconds.
+        let left = (1_000_000 - elapsed.subsec_nanos() % 1_000_000).saturating_sub(500);
+        self.from.set(ticks_before);
+        self.span.set((left as f64 * self.pace.get()) as u64);
+    }
+
+    /// From two looks at both clocks, between one and a hundred milliseconds apart.
+    fn measure(&self, elapsed: Duration, ticks_before: u64) {
+        if let Some((from, ticks_from)) = self.measured_from.get() {
+            let nanos = (elapsed - from).as_nanos();
+            if nanos < 1_000_000 {
+                return;
+            }
+            if nanos < 100_000_000 && ticks_before > ticks_from {
+                self.pace.set((ticks_before - ticks_from) as f64 / nanos as f64 * (1.0 - 1.0 / 256.0));
+                return;
+            }
+        }
+        // The other way round than in `ask`, so that a pause in between makes the pace too slow, not too fast.
+        let elapsed = self.start.elapsed();
+        self.measured_from.set(ticks().map(|t| (elapsed, t)));
+    }
+
+    #[inline(always)]
+    fn look(&self) {
+        if ticks().is_none_or(|t| t.wrapping_sub(self.from.get()) >= self.span.get()) {
+            self.ask();
+        }
+    }
+    #[inline(always)]
+    pub fn now(&self) -> f64 {
+        self.look();
+        self.now.get()
+    }
+    #[inline(always)]
+    pub fn days(&self) -> f64 {
+        self.look();
+        self.days.get()
+    }
+}
+
+leaf_code! {
+    // SAFETY: `define` gives these a `Counter` for their context.
+    fn now_code(context) -> f64 { unsafe { &*context.cast::<Counter>() }.now() }
+    fn days_code(context) -> f64 { unsafe { &*context.cast::<Counter>() }.days() }
+}
+
+/// Puts `Counter` in the place of the host's functions for the time.
+pub fn define(linker: &mut wasmtime::Linker<crate::host::Host>, store: &mut wasmtime::Store<crate::host::Host>, origin_ms: f64, start: Instant) -> wasmtime::Result<()> {
+    let counter = std::rc::Rc::new(Counter::new(origin_ms, start));
+    for (name, code) in [("now", now_code as *const ()), ("days", days_code as *const ())] {
+        let Some(func) = linker.get(&mut *store, "h", name)?.into_func() else { continue };
+        let mut records = std::mem::take(&mut store.data_mut().leaves);
+        // SAFETY: the type is that of the host's function; `code` touches nothing but the counter, which lives as
+        // long as the record.
+        let func = unsafe { records.with_context(&mut *store, func, code, counter.clone(), std::rc::Rc::as_ptr(&counter).cast()) };
+        store.data_mut().leaves = records;
+        linker.define(&mut *store, "h", name, func)?;
+    }
+    Ok(())
+}
+
 /// Days since 2000 in local time, where summer time does not count: the time zone cancels out.
 pub fn days(now: f64) -> f64 { (now - 946_684_800_000.0) / 86_400_000.0 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The counter's answer lies between two of the system's, always.
+    #[test]
+    fn is_what_asking_would_give() {
+        let start = Instant::now();
+        let origin = 1_700_000_000_000.0;
+        let asked = || origin + start.elapsed().as_millis() as f64;
+        let counter = Counter::new(origin, start);
+        let mut looks = 0u64;
+        while start.elapsed() < Duration::from_millis(400) {
+            let before = asked();
+            let (now, days) = (counter.now(), counter.days());
+            let after = asked();
+            assert!(before <= now && now <= after, "{before} {now} {after}");
+            assert!(super::days(before) <= days && days <= super::days(after));
+            looks += 1;
+            if looks % 50_000 == 0 {
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        }
+        assert!(ticks().is_none() || counter.pace.get() > 0.0);
+    }
+}

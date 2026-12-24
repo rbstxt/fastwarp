@@ -969,6 +969,7 @@ dependencies = [
  "wasm-encoder",
  "wasmparser 0.244.0",
  "wasmtime",
+ "wasmtime-internal-jit-icache-coherence",
  "zune-jpeg",
 ]
 

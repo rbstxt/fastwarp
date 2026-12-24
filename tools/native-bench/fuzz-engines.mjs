@@ -1,12 +1,13 @@
 // The three ways tools/native-bench/fuzz.mjs runs a project besides FastWarp Native itself. Each answers
 // {variable or list name: value(s)} once every green-flag script has ended, or throws.
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { loadProjectData } from '../../engine/web/host/loader.js';
 import HostAudio from '../../engine/web/host/audio.js';
 import createFallbackRenderer from '../../engine/web/host/fallback-renderer.js';
 
-const root = new URL('../../', import.meta.url).pathname, req = createRequire(import.meta.url);
+const root = fileURLToPath(new URL('../../', import.meta.url)), req = createRequire(import.meta.url);
 console.warn = console.info = () => {}; // scratch-vm's log
 export const VM = req(root + 'engine/tools/ref/dist/vm.cjs');
 

@@ -6,6 +6,7 @@
 //   --stream prints each new item of the list as "[PROJECT] <text>" after the step that added it, --timing one JSON line
 //   on stderr at the end, --frames stops after N steps: the command line of fastwarp-run, for scratchbench.mjs.
 //   DIR holds project.json and assets/ (tools/native-bench/suite.sh makes one); needs engine/dist/{rt,bwc}.wasm.
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import {loadProjectData} from '../../engine/web/host/loader.js';
@@ -22,7 +23,7 @@ const json = has('--json'), stream = has('--stream'), printTiming = has('--timin
 const limitMs = +flag('--limit', 420) * 1000, listName = flag('--list', 'output'), maxFrames = +flag('--frames', Infinity);
 const dir = args[0];
 if (!dir) { console.error('usage: node tools/native-bench/v8-host.mjs DIR [--limit SECONDS] [--list output] [--json]'); process.exit(2); }
-const engineDist = new URL('../../engine/dist/', import.meta.url).pathname;
+const engineDist = fileURLToPath(new URL('../../engine/dist/', import.meta.url));
 
 // Costume sizes: there is no renderer, so they come from the file itself, as the WebGL renderer measures them:
 // a bitmap's pixel size from its PNG/JPEG header (engine/web/render/image-size.js) divided by its resolution,
