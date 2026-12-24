@@ -657,36 +657,45 @@
       ctx.drawInsideMs = 0;
       const checkpoints = {}, states = {}, stateTexts = {};
       const driftFrames = [];
+      const refs = {};
+      if (kind === 'tw') {
+        for (const t of ctx.runtime.targets) {
+          for (const v of Object.values(t.variables || {})) {
+            if (v.name === 'frameskip thing') refs.fs = v;
+            if (v.name === 'frames') refs.frames = v;
+            if (v.name === 'frames2') refs.frames2 = v;
+          }
+        }
+      } else {
+        for (const t of ctx.runtime.targets) {
+          for (const v of (t.info.variables || [])) {
+            if (v.name === 'frameskip thing') refs.fs = [t, v];
+            if (v.name === 'frames') refs.frames = [t, v];
+            if (v.name === 'frames2') refs.frames2 = [t, v];
+          }
+        }
+      }
+      const readRef = r => !r ? null : (kind === 'tw' ? r.value : r[0].readVariable(r[1]));
       const interesting = () => {
-        const out = { fs: null, frames: null, frames2: null, timer: null };
+        const out = { fs: readRef(refs.fs), frames: readRef(refs.frames), frames2: readRef(refs.frames2) };
         if (kind === 'tw') {
           out.timer = ctx.runtime.ioDevices.clock.projectTimer();
-          for (const t of ctx.runtime.targets) {
-            for (const v of Object.values(t.variables || {})) {
-              if (v.name === 'frameskip thing') out.fs = v.value;
-              if (v.name === 'frames') out.frames = v.value;
-              if (v.name === 'frames2') out.frames2 = v.value;
-            }
-          }
+          out.timerStart = ctx.runtime.ioDevices.clock._projectTimer.startTime;
         } else {
           ctx.runtime.values.refresh();
           out.timer = ctx.runtime.values.dv.getFloat64(ctx.runtime.ioPtr + 24, true);
-          for (const t of ctx.runtime.targets) {
-            for (const v of (t.info.variables || [])) {
-              if (v.name === 'frameskip thing') out.fs = t.readVariable(v);
-              if (v.name === 'frames') out.frames = t.readVariable(v);
-              if (v.name === 'frames2') out.frames2 = t.readVariable(v);
-            }
-          }
+          out.timerStart = ctx.runtime.projectTimerStart;
         }
+        out.now = ctx.runtime.currentMSecs;
         return out;
       };
       const passSamples = [], frameDiag = [];
       let lastSample = '';
       ctx.passSampler = pass => {
+        if (ctx.frame < 150) return;
         const v = interesting();
-        const row = [ctx.frame, pass, v.fs, v.frames, v.frames2, +v.timer.toFixed(9)];
-        const key = [ctx.frame, v.fs, v.frames, v.frames2, +v.timer.toFixed(9)].join('\x1f');
+        const row = [ctx.frame, pass, v.fs, v.frames, v.frames2, +v.timer.toFixed(9), v.timerStart, v.now];
+        const key = [ctx.frame, v.fs, v.frames, v.frames2, +v.timer.toFixed(9), v.timerStart, v.now].join('\x1f');
         if (key !== lastSample) {
           lastSample = key;
           passSamples.push(row);
@@ -742,7 +751,7 @@
         {
           const v = interesting();
           const statuses = ctx.runtime.threads.map(t => `${t.target ? (t.target.getName ? t.target.getName() : t.target.name) : '?'}:${t.status}`).join(',');
-          frameDiag.push([frame, ctx.passesOf(), wantedPasses, v.fs, v.frames, v.frames2, +v.timer.toFixed(9), statuses]);
+          frameDiag.push([frame, ctx.passesOf(), wantedPasses, v.fs, v.frames, v.frames2, +v.timer.toFixed(9), v.timerStart, v.now, statuses]);
         }
         frame++;
         await yieldToEventLoop();
