@@ -13,7 +13,6 @@ on:
       - engine/compiler/test/retkinds.mjs
       - engine/tools/conform/compilebench.mjs
       - engine/tools/conform/typebench.mjs
-      - engine/tools/conform/scratchbench.mjs
       - .github/workflows/type-inference.yml
 permissions: { contents: read, actions: read }
 concurrency: { group: "type-inference-${{ github.ref }}", cancel-in-progress: true }
@@ -54,5 +53,3 @@ jobs:
           cat compilebench.md >> "$GITHUB_STEP_SUMMARY"
           node tools/conform/typebench.mjs --main maindist/bwc.wasm --branch dist/bwc.wasm --reps 11 --scale 64 | tee typebench.md
           cat typebench.md >> "$GITHUB_STEP_SUMMARY"
-          node tools/conform/scratchbench.mjs --reps 3 --main maindist/bwc.wasm | tee scratchcompare.md
-          cat scratchcompare.md >> "$GITHUB_STEP_SUMMARY"
