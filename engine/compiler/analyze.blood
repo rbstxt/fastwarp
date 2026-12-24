@@ -288,8 +288,8 @@ fn scan_returns(mut c: C, head: u64, p: u64) {
     }
 }
 
-/// 粗い種類だけでNaNを含まない数値(有限・無限)に限られるか。NaN・空文字・文字列・真偽値は除く
-fn numeric_coarse(m: u64) -> bool { m != 0 && (m & 60) == 0 }
+/// 粗い種類だけで数値(有限・無限・NaN)に限られるか。空文字・文字列・真偽値は除く
+fn numeric_coarse(m: u64) -> bool { m != 0 && (m & 56) == 0 }
 
 /// 中断しない手続きの戻り値を、箱を通さずf64で返してよいか
 pub fn numeric_return(c: C, p: u64) -> bool {

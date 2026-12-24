@@ -156,6 +156,10 @@ check('NaN return is exact in arithmetic', b => {
   b.def('nan', [], () => [b.ret(b.sqrt(b.num(-1)))]);
 }, b => b.set('total', b.add(b.call('nan'), b.num(1))), 'total', 1);
 
+check('NaN return stays NaN as a value', b => {
+  b.def('nanvalue', [], () => [b.ret(b.sqrt(b.num(-1)))]);
+}, b => b.set('total', b.call('nanvalue')), 'total', NaN);
+
 check('signed zero return', b => {
   b.def('z', [], () => [b.ret(b.num(-0))]);
 }, b => b.set('total', b.div(b.num(1), b.call('z'))), 'total', -Infinity);
