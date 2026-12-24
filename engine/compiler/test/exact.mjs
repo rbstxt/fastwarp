@@ -92,7 +92,7 @@ function texts (run) {
 
 // Texts that grow at their end, some of them kept elsewhere while they do.
 function growing (run) {
-  const pieces = ['a', 'xy', 'é水!', 'four', 'fives', '', '7', '\t'], join = (a, b) => ['operator_join', { STRING1: a, STRING2: b }], letter = (i, t) => ['operator_letter_of', { LETTER: i, STRING: t }], length = x => ['operator_length', { STRING: x }];
+  const pieces = ['a', 'xy', 'é水!', 'four', 'fives', '', '7', '\t', '\\"\n'], join = (a, b) => ['operator_join', { STRING1: a, STRING2: b }], letter = (i, t) => ['operator_letter_of', { LETTER: i, STRING: t }], length = x => ['operator_length', { STRING: x }];
   let count = 0;
   for (const a of pieces) for (const b of pieces) {
     const got = run(project({ in: [a, b] }, ['p', 'q', 'r', 'i'], [set('p', ''), set('q', item('in', 1)), set('r', ''), set('i', 0), repeat(300, [
@@ -108,5 +108,28 @@ function growing (run) {
   return count;
 }
 
-export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}`); }
+// Numbers spelled out, read back, and written into texts, for all lengths of digits and every form of String(x).
+function spelled (run) {
+  const join = (a, b) => ['operator_join', { STRING1: a, STRING2: b }], values = [0, -0, 5e-324, 2 ** -1022, 1.7976931348623157e308, 1e21, 1e20, 123456789012345680000, 1e-6, 1e-7, 1.5e-7, 9007199254740993, 1e23, 1 / 3, 0.1 + 0.2, NaN, Infinity, -Infinity];
+  for (let i = 0; i < 40; i++) values.push((i * 7919 + 1) / 4, -(i * 37 + 1) / 100, 10 ** i, 10 ** -i, (10 ** (i % 16) - 1) / 1000, Math.sin(i) * 10 ** (i % 25 - 4), 2 ** (i * 25), 2 ** (i * -26));
+  const got = run(project({ in: values.map(v => (Object.is(v, -0) ? '-0' : String(v))) }, ['i', 'x', 't', 'p', 'q'], [set('i', 1), set('p', ''), repeat(values.length, [
+    set('x', two('multiply', item('in', get('i')), 1)), set('t', join(get('x'), '')), out(get('t')), out(two('add', get('t'), 0)), out(two('divide', 1, two('multiply', get('t'), 1))),
+    out(join(get('x'), ' px')), out(join('x = ', get('x'))), out(join('a text of more than forty-eight characters, to be sure: ', get('x'))), out(less(get('t'), 5)), out(same(get('t'), get('x'))),
+    set('p', join(join(get('p'), get('x')), ',')), add('i', 1)
+  ]), out(get('p')), set('q', get('p')), repeat(9, [set('p', join(get('p'), get('x')))]), out(get('p')), out(get('q'))])).out;
+  const want = [];
+  let p = '';
+  for (const v of values) {
+    // An infinity times 1 is one; a NaN does not outlive the multiplication as a number that is read again.
+    const x = number(v) * 1, t = String(x), n = number(t);
+    want.push(t, n + 0, 1 / (n * 1), t + ' px', 'x = ' + t, 'a text of more than forty-eight characters, to be sure: ' + t, compare(t, 5) < 0, true);
+    p += t + ',';
+  }
+  want.push(p, p + String(number(values.at(-1))).repeat(9), p);
+  got.forEach((g, i) => assert.ok(Object.is(g, want[i]) || String(g) === String(want[i]) && typeof g !== 'number', `spelled ${i}: Scratch ${inspect(want[i])} / FastWarp ${inspect(g)}`));
+  assert.equal(got.length, want.length);
+  return want.length;
+}
+
+export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}, numbers as texts: ${spelled(run)}`); }
 if (process.argv[1] === new URL(import.meta.url).pathname) checkExact((await import('./fuzz.mjs')).bw);
