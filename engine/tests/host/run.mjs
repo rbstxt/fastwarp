@@ -685,6 +685,92 @@ function attachBody (builder, hat, body) {
         builder.blocks[first].parent = hat;
     }
 }
+// Threads that wait for variables are left alone until one is written. Random projects have to go the
+// same way as when every thread runs in every pass.
+await (async () => {
+    let seed = Number(process.env.WAIT_SEED || 991);
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const rounds = Number(process.env.WAIT_ROUNDS || 150);
+    let skipped = 0;
+    for (let round = 0; round < rounds; round++) {
+        const b = new ProjectBuilder(`waits${round}`);
+        const names = ['a', 'b', 'c', 'own'], messages = ['m0', 'm1', 'm2'];
+        const V = name => b.variableExpr(name);
+        const condition = depth => {
+            const kind = random(depth ? 7 : 5), name = names[random(4)];
+            if (kind < 3) return b.expr('operator_equals', {OPERAND1: V(name), OPERAND2: random(3)});
+            if (kind === 3) return b.expr('operator_lt', {OPERAND1: V(name), OPERAND2: V(names[random(4)])});
+            if (kind === 4) return b.expr('operator_gt', {OPERAND1: b.expr('operator_add', {NUM1: V(name), NUM2: 1}), OPERAND2: random(4)});
+            if (kind === 5) return b.expr('operator_not', {OPERAND: condition(0)});
+            return b.expr(random(2) ? 'operator_and' : 'operator_or', {OPERAND1: condition(0), OPERAND2: condition(0)});
+        };
+        let mark = 0;
+        const log = () => b.addList('log', b.expr('operator_join', {STRING1: S(`${mark++}:`), STRING2: b.expr('operator_join', {STRING1: V('a'), STRING2: V('own')})}));
+        const body = (depth, level) => {
+            const out = [];
+            for (let k = 1 + random(3); k > 0; k--) out.push(...statement(depth, level));
+            return b.chain(out);
+        };
+        const statement = (depth, level) => {
+            const kind = random(depth ? 18 : 10), name = names[random(4)];
+            if (kind < 2) return [log()];
+            if (kind < 4) return [b.setVar(name, random(3))];
+            if (kind === 4) return [b.setVar(name, b.expr('operator_mod', {NUM1: b.expr('operator_add', {NUM1: V(names[random(4)]), NUM2: 1}), NUM2: 3}))];
+            if (kind === 5) return [b.stmt('control_wait', {DURATION: random(2) ? 0 : 0.05})];
+            if (kind === 6 && level < 2) return [b.stmt(random(2) ? 'event_broadcast' : 'event_broadcastandwait', {BROADCAST_INPUT: b.broadcast(messages[level + 1 + random(2 - level)])})];
+            if (kind === 7) return [random(3) ? log() : b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})];
+            if (kind < 10) return [b.stmt('control_wait_until', {CONDITION: condition(1)}), log()];
+            if (kind < 13) return [b.stmt('control_repeat_until', {CONDITION: condition(1), SUBSTACK: body(depth - 1, level)}), log()];
+            if (kind < 16) return [b.stmt('control_if', {CONDITION: condition(1), SUBSTACK: body(depth - 1, level)})];
+            return [b.stmt('control_repeat', {TIMES: 3, SUBSTACK: body(depth - 1, level)})];
+        };
+        const start = (hat, level, forever) => {
+            const loop = forever ? [b.stmt('control_forever', {SUBSTACK: b.stmt('control_if', {CONDITION: condition(1), SUBSTACK: body(1, level)})})] : [];
+            attachBody(b, hat, [...Array.from({length: 1 + random(3)}, () => statement(2, level)).flat(), ...loop]);
+        };
+        for (let k = 2 + random(4); k > 0; k--) start(topHat(b, 'event_whenflagclicked'), -1, random(2));
+        messages.forEach((name, level) => {
+            const [, , id] = b.broadcast(name);
+            for (let k = 1 + random(2); k > 0; k--) start(topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [name, id]}}), level, !random(4));
+        });
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.setVar('own', random(3)), ...statement(1, 1), ...(random(2) ? [b.stmt('control_delete_this_clone')] : [])]);
+        for (const name of names) b.variable(name);
+        b.list('log');
+        // Everything but "own" is shared by the clones.
+        const edit = json => {
+            const [stage, sprite] = json.targets;
+            sprite.variables = structuredClone(sprite.variables);
+            for (const id of Object.keys(sprite.variables)) if (id !== 'v_own') { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+            stage.lists = sprite.lists;
+            sprite.lists = {};
+            for (const variable of [...Object.values(stage.variables), ...Object.values(sprite.variables)]) variable[1] = 0;
+        };
+        const runs = [];
+        for (const every of [true, false]) {
+            let now = 0;
+            const runtime = await compileBuilt(b, {edit, clock: () => (now += 2)});
+            runtime.config.maxClones = 12;
+            if (every) runtime.projectExports = {...runtime.projectExports, threads: undefined};
+            const shots = [];
+            runtime.greenFlag();
+            for (let frame = 0; frame < 12; frame++) {
+                if (frame === 4) runtime.targets[0].writeVariable(runtime.targets[0].info.variables.find(v => v.name === 'b'), 2);
+                if (frame === 7) runtime.startHats('broadcast', 'm0');
+                runtime.step();
+                const list = runtime.targets[0].info.lists[0];
+                shots.push(`${runtime.targets[0].readListItems(list, 0, runtime.targets[0].listLength(list)).join(' ')} | ${runtime.threads.length}`);
+                runtime.rt.rt_list_clear(runtime.targets[0].variableAddress(list));
+            }
+            assert.deepEqual(runtime.errors, []);
+            runs.push(shots);
+            if (!every) for (const thread of runtime.threads) if (runtime.values.readI32(thread.descPtr + 24)) skipped++;
+        }
+        assert.deepEqual(runs[1], runs[0], `random waits ${round}`);
+    }
+    assert.ok(skipped > rounds / 10, `only ${skipped} threads were left waiting`);
+    console.log(`ok - ${rounds} random projects with waiting threads (${skipped} left waiting)`);
+})();
+
 await (async () => {
     // tan(360) is +0 and loud? is loudness > 10 (false without a microphone).
     {
