@@ -542,6 +542,8 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
     let mut now = false;
     // Locals that are one less than another, and in how many blocks that is known.
     let (mut less, mut level): (Vec<(u32, u32, usize)>, usize) = (Vec::new(), 0);
+    // Locals that were made by adding a constant: Cranelift takes 1 less of them for nothing.
+    let mut sums: Vec<u32> = Vec::new();
     let mark = |out: &mut Vec<u8>, hints: &mut Vec<(u32, bool)>| {
         out.extend_from_slice(&[0x02, 0x40, 0x41, 0x01]);
         hints.push((out.len() as u32, false));
@@ -577,15 +579,20 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
                 less.retain(|(a, b, _)| a != local_index && b != local_index);
                 if let [(Operator::LocalGet { local_index: of }, _), (Operator::I32Const { value: 1 }, _), (Operator::I32Sub, _)] = ops[i.saturating_sub(3)..i] {
-                    if of != *local_index {
+                    if of != *local_index && !sums.contains(&of) {
                         less.push((*local_index, of, level));
                     }
+                }
+                sums.retain(|a| a != local_index);
+                if let [(Operator::I32Const { .. }, _), (Operator::I32Add, _)] = ops[i.saturating_sub(2)..i] {
+                    sums.push(*local_index);
                 }
             }
             Operator::If { .. } | Operator::Block { .. } | Operator::TryTable { .. } => level += 1,
             Operator::Loop { .. } => {
                 level += 1;
                 less.clear();
+                sums.clear();
             }
             Operator::Else => less.retain(|(_, _, at)| *at < level),
             Operator::End => {
