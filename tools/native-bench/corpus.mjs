@@ -178,14 +178,23 @@ function profile (id, what) {
         if (process.env.CALLERS) {
             const file = data + 'g';
             spawnSync('perf', ['record', '-q', '--call-graph', 'fp', '-e', 'cpu-clock', '-F', '499', '-o', file, binary(), path.resolve(root, 'corpus', id), '--replay', path.join(opt.replays, path.basename(id) + '.json'), '--replay-id', path.basename(id), '--replay-budget', '10000'], {stdio: 'ignore', env: {...process.env, FASTWARP_PERF_MAP: '1', FASTWARP_LAZY: 'off'}});
-            const chains = new Map();
-            for (const part of execFileSync('perf', ['script', '-i', file, '-F', 'ip,sym,dso'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString().split('\n\n')) {
-                const names = part.trim().split('\n').map(l => l.trim().replace(/^[0-9a-f]+ /, '').replace(/::h[0-9a-f]{16}/, '').slice(0, 90));
+            const chains = new Map(), script = execFileSync('perf', ['script', '-i', file, '-F', 'pid,ip,sym,dso'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString(), who = /^\s*(\d+)/.exec(script)[1], exported = runtimeNames();
+            const table = fs.readFileSync(`/tmp/perf-${who}.map`, 'utf8').trim().split('\n').map(l => l.split(' ')).map(([start, size, name]) => [parseInt(start, 16), parseInt(size, 16), exported[name] ?? name]).sort((x, y) => x[0] - y[0]);
+            for (const part of script.split('\n\n')) {
+                const names = part.trim().split('\n').slice(1).map(l => {
+                    const m = /^\s*([0-9a-f]+) (.*)$/.exec(l), at = parseInt(m?.[1], 16);
+                    let low = 0, high = table.length;
+                    while (low < high) { const mid = low + high >> 1; if (table[mid][0] <= at) low = mid + 1; else high = mid; }
+                    const t = table[low - 1];
+                    return t && at < t[0] + t[1] ? t[2] : (m?.[2] ?? l).replace(/::h[0-9a-f]{16}/, '').slice(0, 60);
+                }).filter((n, i, all) => n !== all[i - 1]);
                 if (!/libc/.test(names[0] ?? '')) continue;
                 const key = names.slice(0, 7).join(' < ');
                 chains.set(key, (chains.get(key) ?? 0) + 1);
             }
-            for (const [key, n] of [...chains].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log('CHAIN', n, key);
+            const top = [...chains].sort((a, b) => b[1] - a[1]).slice(0, 6), callers = [...new Set(top.slice(0, 2).flatMap(([key]) => key.match(/project:f\d+/g) ?? []))];
+            for (const [key, n] of top) console.log('CHAIN', n, key);
+            for (const [name, what] of Object.entries(wasmFunctions(`/tmp/perf-${who}.wasm`, callers))) console.log('CALLER', name, what);
         }
         const count = new Map(), places = new Map(), names = runtimeNames();
         let all = 0, map = [];
