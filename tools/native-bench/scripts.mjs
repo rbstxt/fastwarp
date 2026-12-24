@@ -76,7 +76,7 @@ const BLOCKS = {
     // Reporters
     '+': ['operator_add', ['NUM1', 'NUM2']],
     '*': ['operator_multiply', ['NUM1', 'NUM2']],
-    mod: ['operator_mod', ['NUM1', 'NUM2']],
+    mod: ['operator_mod', ['NUM1', 'NUM2']], letter: ['operator_letter_of', ['LETTER', 'STRING']],
     '>': ['operator_gt', ['OPERAND1', 'OPERAND2']],
     '<': ['operator_lt', ['OPERAND1', 'OPERAND2']],
     '=': ['operator_equals', ['OPERAND1', 'OPERAND2']],

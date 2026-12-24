@@ -51,12 +51,23 @@
                 note.textContent = text;
             };
             window.__rustwarpStartupStatus = writeStatus;
-            const clearRetries = () => retryCounts.clear();
+            const clearRetries = () => {
+                retryCounts.clear();
+                try {
+                    const url = new URL(location.href);
+                    if (!url.searchParams.has('fastwarp-shell-refresh')) return;
+                    url.searchParams.delete('fastwarp-shell-refresh');
+                    history.replaceState(null, '', url.href);
+                } catch {
+                    // Keeping the parameter only costs one network-first shell load.
+                }
+            };
             const readCount = url => retryCounts.get(url) || 0;
             const writeCount = (url, count) => retryCounts.set(url, count);
             const insertRetry = (url, count) => {
                 const retryUrl = new URL(url);
-                retryUrl.searchParams.set('fastwarp-entry-retry', `${retryRun}-${count}`);
+                retryUrl.pathname = `/fastwarp-asset-retry/${retryRun}-${count}${retryUrl.pathname}`;
+                retryUrl.search = '';
                 const script = document.createElement('script');
                 script.src = retryUrl.href;
                 script.addEventListener('load', () => {
@@ -67,18 +78,22 @@
                 document.head.appendChild(script);
             };
             // The Service Worker may have served a page from before the last release, whose files are
-            // gone. It has fetched the current page meanwhile, so loading once more gets that one.
+            // gone. Ask it for the network shell this time: the cached page can still be fresh enough
+            // that the ordinary stale-while-revalidate path would serve the same old files again.
             const reloadOnce = () => {
                 try {
                     const key = 'fastwarp-startup-reload';
                     if (Date.now() - Number(sessionStorage.getItem(key)) < 60000) return false;
                     sessionStorage.setItem(key, String(Date.now()));
-                    location.reload();
+                    const url = new URL(location.href);
+                    url.searchParams.set('fastwarp-shell-refresh', retryRun);
+                    location.replace(url.href);
                     return true;
                 } catch {
                     return false;
                 }
             };
+            window.__rustwarpReloadForStartup = reloadOnce;
             const schedule = url => {
                 if (scheduled) return;
                 scheduled = true;
@@ -103,7 +118,13 @@
             const criticalUrl = target => {
                 try {
                     const url = new URL(target.src, location.href);
-                    return criticalPath(url.pathname) ? `${url.origin}${url.pathname}` : null;
+                    let pathname = url.pathname;
+                    if (pathname.startsWith('/fastwarp-asset-retry/')) {
+                        const rest = pathname.slice('/fastwarp-asset-retry/'.length);
+                        const slash = rest.indexOf('/');
+                        if (slash > 0) pathname = rest.slice(slash);
+                    }
+                    return criticalPath(pathname) ? `${url.origin}${pathname}` : null;
                 } catch {
                     return null;
                 }
