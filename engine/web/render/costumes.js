@@ -87,25 +87,34 @@ class TextureAtlas {
         this.gl = gl;
         this.pageSize = pageSize;
         this.pages = [];
-        this.padCanvas = document.createElement('canvas');
+        // Padding canvases of the sizes recently uploaded keep their backing store; resizing a
+        // shared canvas for every costume made each upload allocate one again.
+        this.padCanvases = new Map();
     }
     _paddedSource (source, w, h) {
-        const cw = w + PAD * 2, ch = h + PAD * 2;
-        const canvas = this.padCanvas;
-        canvas.width = cw;
-        canvas.height = ch;
+        const cw = w + PAD * 2, ch = h + PAD * 2, key = cw * 65536 + ch;
+        let canvas = this.padCanvases.get(key);
+        if (canvas) {
+            this.padCanvases.delete(key);
+        } else {
+            if (this.padCanvases.size >= 8) {
+                this.padCanvases.delete(this.padCanvases.keys().next().value);
+            }
+            canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+        }
+        this.padCanvases.set(key, canvas);
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, cw, ch);
         ctx.drawImage(source, PAD, PAD, w, h);
         if (w > 0 && h > 0) {
-            ctx.drawImage(source, 0, 0, w, 1, PAD, 0, w, PAD);
-            ctx.drawImage(source, 0, h - 1, w, 1, PAD, PAD + h, w, PAD);
-            ctx.drawImage(source, 0, 0, 1, h, 0, PAD, PAD, h);
-            ctx.drawImage(source, w - 1, 0, 1, h, PAD + w, PAD, PAD, h);
-            ctx.drawImage(source, 0, 0, 1, 1, 0, 0, PAD, PAD);
-            ctx.drawImage(source, w - 1, 0, 1, 1, PAD + w, 0, PAD, PAD);
-            ctx.drawImage(source, 0, h - 1, 1, 1, 0, PAD + h, PAD, PAD);
-            ctx.drawImage(source, w - 1, h - 1, 1, 1, PAD + w, PAD + h, PAD, PAD);
+            // Copy the drawn picture's own edges outwards: top and bottom rows first, then the
+            // full-height side columns (which carry the corners too).
+            ctx.drawImage(canvas, PAD, PAD, w, 1, PAD, 0, w, PAD);
+            ctx.drawImage(canvas, PAD, PAD + h - 1, w, 1, PAD, PAD + h, w, PAD);
+            ctx.drawImage(canvas, PAD, 0, 1, ch, 0, 0, PAD, ch);
+            ctx.drawImage(canvas, PAD + w - 1, 0, 1, ch, PAD + w, 0, PAD, ch);
         }
         return canvas;
     }
@@ -363,6 +372,7 @@ export class CostumeStore {
             silhouetteScale: 0,
             largestMIPScale: 0,
             maxTextureScale,
+            sourceSize: svgText.length,
             // Not waited for: the size is already known.
             open: async () => {
                 let text = svgText;
@@ -408,6 +418,9 @@ export class CostumeStore {
     _visibleRegion (costume, mipScale) {
         const width = Math.floor(costume.width * mipScale), height = Math.floor(costume.height * mipScale);
         if (width * height < 200000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
+        // Finding the part that shows draws the drawing a second time. While there is room, a texture
+        // of at most a megapixel is cheaper to keep whole than to measure first.
+        if (!costume.cover && width * height <= 1048576 && this.bytes < TEXTURE_BUDGET / 2) return null;
         const {box} = costume.cover ||= findCover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
@@ -518,6 +531,7 @@ export class CostumeStore {
         for (const holder of this.holders) this.gl.deleteTexture(holder.texture);
         this.holders.clear();
         this.atlas.pages.length = 0;
+        this.atlas.padCanvases.clear();
         this.bytes = 0;
         this.costumes = [];
         this.closed.clear();
