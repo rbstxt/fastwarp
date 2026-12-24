@@ -4856,7 +4856,10 @@ pub fn rt_pen_stamp(t32: u32) {
     }
 }
 
-// Targets. Private cache at +200: valid, center offset x/y, half extents x/y.
+/// sin(pi) of doubles, in single precision.
+const SINE_OF_PI: f64 = 0.00000000000000012246468525851679
+
+// Targets. Private cache at +200: valid (2: not worked out, but far from the fence), center offset x/y, half extents x/y.
 @overflow(wrap)
 priv fn target_invalidate(t: u64) needs { std.Unsafe, Heap } {
     wr32(t + 200u64, 0u32)
@@ -4888,10 +4891,11 @@ priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
     let dir: f64 = if style == 2u32 { 90.0 } else if style == 1u32 { 90.0 } else { rdf64(t + 16u64) }
     let flip: f64 = if style == 1u32 && rdf64(t + 16u64) < 0.0 { -1.0 } else { 1.0 }
     let rotation: f64 = (270.0 - dir) * std.f64.PI / 180.0
+    let straight: bool = dir == 90.0
     // scratch-render keeps every step in Float32Arrays, and the fence rounds with ceil/floor,
     // so the same rounding has to happen at the same places.
-    let c: f64 = single(std.f64.cos(rotation))
-    let s: f64 = single(std.f64.sin(rotation))
+    let c: f64 = if straight { -1.0 } else { single(std.f64.cos(rotation)) }
+    let s: f64 = if straight { SINE_OF_PI } else { single(std.f64.sin(rotation)) }
     let sizex: f64 = single(flip * rdf64(t + 24u64))
     let sizey: f64 = single(rdf64(t + 24u64))
     let adjx: f64 = single((centerx - width / 2.0) * sizex / 100.0)
@@ -4917,6 +4921,16 @@ priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
     wrf32(t + 252u64, (sy - cy + hy - 0.01).to_f32())
     wr32(t + 200u64, 1u32)
     true
+}
+
+/// Whether the sprite cannot touch the fence there, however it is turned: its middle is no further from its position
+/// than the costume's middle is from the rotation center, and the fence lets it leave by all but 15 at most.
+@overflow(wrap)
+priv fn far_from_fence(t: u64, x: f64, y: f64) -> bool needs { std.Unsafe, Heap } {
+    let m: u64 = target_metrics_entry(t)
+    if m == 0u64 { return false }
+    let off: f64 = (std.f64.abs(rdf64(m + 16u64) - rdf64(m) * 0.5) + std.f64.abs(rdf64(m + 24u64) - rdf64(m + 8u64) * 0.5)) * rdf64(t + 24u64) * 0.0101 + 15.1
+    std.f64.abs(x) + off < rdf64(IO + 32u64) * 0.5 && std.f64.abs(y) + off < rdf64(IO + 40u64) * 0.5
 }
 
 @overflow(wrap)
@@ -4974,7 +4988,10 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
     let oy: f64 = rdf64(t + 8u64)
     let nx: f64 = x
     let ny: f64 = y
-    if rd32(t + 200u64) != 1u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
+    if rd32(t + 200u64) == 0u32 && far_from_fence(t, x, y) {
+        // Projects that stamp change the costume before every move. The box is worked out for the second one.
+        wr32(t + 200u64, 2u32)
+    } else if rd32(t + 200u64) != 1u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
         fenced_position(t, x, y)
         nx = rdf64(SCRATCH_NUM)
         ny = rdf64(SCRATCH_NUM + 8u64)
@@ -5071,6 +5088,15 @@ pub fn rt_size(t32: u32, size: f64) {
 priv fn set_costume_index(t: u64, index: f64) needs { std.Unsafe, Heap } {
     let count: i32 = rd32(t + 192u64).to_i32()
     if count <= 0 { return }
+    let same: u32 = rd32(t + 96u64)
+    let whole: i32 = index.to_i32_sat()
+    if whole >= 0 && whole < count && whole.to_f64() == index {
+        if whole.to_u32() == same { mark_dirty(t) } else {
+            wr32(t + 96u64, whole.to_u32())
+            target_invalidate(t)
+        }
+        return
+    }
     let muti: f64 = round_js(index)
     if muti != muti || muti == std.f64.INFINITY || muti == std.f64.NEG_INFINITY || muti == 0.0 { muti = 0.0 }
     let range: f64 = count.to_f64()

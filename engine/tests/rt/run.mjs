@@ -19,6 +19,7 @@ function rnd() {
   return seed / 4294967296;
 }
 function ri(n) { return Math.floor(rnd() * n); }
+function pick(list) { return list[ri(list.length)]; }
 function choice(a) { return a[ri(a.length)]; }
 
 function f64bits(x) {
@@ -1169,6 +1170,40 @@ section('undefined', () => {
   rt.e.rt_gc_maybe();
   const again = rt.e.rt_undefined();
   check(rt.dec(again) === 'undefined' && rt.e.rt_bool(again) === 0, 'undefined survives collection', '');
+});
+
+// A costume is chosen, then the sprite goes to two places: only for the second does the runtime work out its box.
+section('fence after a new costume', () => {
+  const rt = sharedRT;
+  const costumes = Array.from({length: 60}, () => {
+    const w = 1 + ri(400), h = 1 + ri(400);
+    // Centers far outside the picture too.
+    return [w, h, w * (0.5 + (rnd() - 0.5) * pick([0, 0.2, 1, 6])), h * (0.5 + (rnd() - 0.5) * pick([0, 0.2, 1, 6]))];
+  });
+  rt.metrics(costumes);
+  rt.f64v[(IO + 32) / 8] = 480; rt.f64v[(IO + 40) / 8] = 360; rt.u32[(IO + 48) / 4] = 1;
+  const T = rt.target();
+  rt.u32[(T + 188) / 4] = 0; rt.u32[(T + 192) / 4] = costumes.length;
+  let fenced = 0;
+  for (let i = 0; i < 40000; i++) {
+    const t = {x: ri(400) - 200, y: ri(300) - 150, direction: pick([90, 90, 0, 180, -90, rnd() * 360 - 180]), size: pick([100, 100, 5, 37, 250, 400]), rotationStyle: ri(3)};
+    rt.f64v[T / 8] = t.x; rt.f64v[(T + 8) / 8] = t.y; rt.f64v[(T + 16) / 8] = t.direction; rt.f64v[(T + 24) / 8] = t.size; rt.u32[(T + 108) / 4] = t.rotationStyle;
+    const k = ri(costumes.length), [width, height, cx, cy] = costumes[k];
+    rt.u32[(T + 200) / 4] = 0;
+    rt.e.rt_costume_index(T, k);
+    for (let step = 0; step < 2; step++) {
+      // Mostly near where the fence begins for some costume.
+      const tx = (rnd() < 0.7 ? pick([-1, 1]) * (225 + rnd() * 40 * pick([0.1, 1, 10])) : (rnd() - 0.5) * 460), ty = (rnd() < 0.5 ? pick([-1, 1]) * (165 + rnd() * 40 * pick([0.1, 1, 10])) : (rnd() - 0.5) * 340);
+      const [wx, wy] = fenceOracle({...t, x: rt.f64v[T / 8], y: rt.f64v[(T + 8) / 8], width, height, cx, cy}, tx, ty);
+      rt.e.rt_goto(T, tx, ty);
+      const gx = rt.f64v[T / 8], gy = rt.f64v[(T + 8) / 8];
+      fenced += wx !== tx || wy !== ty;
+      // Rounding in single precision may move the fence by one where the box ends on a whole pixel.
+      check((wx === tx) === (gx === tx) && (wy === ty) === (gy === ty) && Math.abs(gx - wx) <= 1 && Math.abs(gy - wy) <= 1, 'goto after a costume', `case ${i}.${step} costume ${costumes[k]} ${JSON.stringify(t)} -> ${tx},${ty} got ${gx},${gy} want ${wx},${wy}`);
+      if (gx % 1 || gy % 1) { rt.f64v[T / 8] = Math.round(gx); rt.f64v[(T + 8) / 8] = Math.round(gy); }
+    }
+  }
+  check(fenced > 8000, 'the fence was met', String(fenced));
 });
 
 section('pen', () => {
