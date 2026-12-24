@@ -11,6 +11,7 @@
 
 mod costume;
 mod effects;
+mod jpeg;
 mod math;
 mod outline;
 mod pen;

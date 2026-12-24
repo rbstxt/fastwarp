@@ -3402,19 +3402,37 @@ priv fn list_find_inner(l: u32, item: u64) -> f64 needs { std.Unsafe, Heap } {
         }
         return 0.0
     }
+    // Lowercasing keeps an ASCII first unit first, so two texts whose first units are both ASCII
+    // and differ in more than case are different. That settles most items without a comparison.
+    let first: u32 = if ilen == 0u64 { 128u32 } else { rd16(idata).to_u32() }
+    let folded: u32 = fold_ascii(first)
     let i: u64 = 0u64
     while i < len {
         let e: u64 = rd64(data + i * 8u64)
         if is_str(e) {
             let ep: u64 = str_ptr(e)
-            if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) { return (i + 1u64).to_f64() }
-            if compare_text_values(e, item) == 0 { return (i + 1u64).to_f64() }
+            let elen: u64 = rd32(ep).to_u64()
+            let c: u32 = if elen == 0u64 { 128u32 } else { rd16(str_data(ep)).to_u32() }
+            if (c | first) >= 128u32 {
+                if compare_text_values(e, item) == 0 { return (i + 1u64).to_f64() }
+            } else if fold_ascii(c) == folded {
+                if elen + ilen == 2u64 || compare_text_values(e, item) == 0 { return (i + 1u64).to_f64() }
+            }
+        } else if is_num(e) {
+            // The text of a finite number reads as a number, which this item's does not.
+            let x: f64 = std.f64.from_bits(e)
+            if x - x != 0.0 && compare_text_values(e, item) == 0 { return (i + 1u64).to_f64() }
         } else if compare_text_values(e, item) == 0 {
             return (i + 1u64).to_f64()
         }
         i += 1u64
     }
     0.0
+}
+
+@overflow(wrap)
+priv fn fold_ascii(c: u32) -> u32 {
+    if c - 65u32 < 26u32 { c + 32u32 } else { c }
 }
 
 @overflow(wrap)
@@ -3455,7 +3473,8 @@ pub fn rt_list_has(l: u32, item: u64) -> u32 {
                 if rd64(data + i * 8u64) == item { return 1u32 }
                 i += 1u64
             }
-        } else {
+        } else if numeric == 1u32 {
+            // For other text list_find_inner meets the very same text no later.
             let ip: u64 = str_ptr(item)
             let ilen: u64 = rd32(ip).to_u64()
             let idata: u64 = str_data(ip)

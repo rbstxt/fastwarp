@@ -14,7 +14,7 @@ use crate::render::{Bounds, Renderer};
 use crate::scheduler::{Receivers, Table, ThreadId};
 use crate::slab::{Key, Slab};
 use crate::tick::Ticker;
-use crate::values::{Mem, MemMut, STRING_TAG, TAG_MASK, Value};
+use crate::values::{Mem, MemMut, Name, STRING_TAG, TAG_MASK, Value};
 use std::collections::HashMap;
 use wasmtime::{AsContextMut, Memory, Result, StoreContextMut, TypedFunc};
 
@@ -258,7 +258,7 @@ pub struct Host {
     named: Addresses<Option<TargetId>>,
     /// The project's own data, which stays where it is.
     pub image: (u32, u32),
-    names: HashMap<String, TargetId>,
+    names: HashMap<String, TargetId, std::hash::BuildHasherDefault<NameHasher>>,
     pub targets: Slab<Target>,
     /// In the order they came in.
     order: Vec<TargetId>,
@@ -304,6 +304,22 @@ pub struct Host {
     picture_changed: bool,
 }
 
+/// For the names of a project's sprites, of which there are few.
+#[derive(Default)]
+pub struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.0 = (self.0.rotate_left(23) ^ u64::from_le_bytes(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            self.0 ^= self.0 >> 32;
+        }
+    }
+}
+
 type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// Addresses are well spread once their low bits are gone.
@@ -343,6 +359,14 @@ pub fn units(cx: &mut Cx, bits: i64) -> Result<Vec<u16>> {
 }
 
 pub fn text(cx: &mut Cx, bits: i64) -> Result<String> { Ok(String::from_utf16_lossy(&units(cx, bits)?)) }
+
+/// `text` for names, which are looked up over and over.
+pub fn name(cx: &mut Cx, bits: i64) -> Result<Name> {
+    Ok(match Value::from_bits(bits as u64) {
+        Value::Str(ptr) => mem(cx).name(ptr),
+        _ => Name::Long(text(cx, bits)?),
+    })
+}
 
 /// A new text in the runtime's memory.
 pub fn new_text(cx: &mut Cx, units: &[u16]) -> Result<i64> {
@@ -390,7 +414,7 @@ impl Host {
             messages: Addresses::default(),
             named: Addresses::default(),
             image: (0, 0),
-            names: HashMap::new(),
+            names: HashMap::default(),
             targets: Slab::default(),
             order: Vec::new(),
             layers: Vec::new(),

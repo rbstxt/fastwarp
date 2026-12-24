@@ -82,9 +82,9 @@ fn delete_clone(cx: &mut Cx, ptr: i32) -> Result<i32> {
 fn distance(cx: &mut Cx, ptr: i32, name: i64) -> Result<f64> {
     let h = cx.data();
     let Some(id) = h.target_at(ptr).filter(|t| h.targets.get(*t).is_some_and(|t| !t.is_stage)) else { return Ok(10000.0) };
-    let name = text(cx, name)?;
+    let name = host::name(cx, name)?;
     // "random position" is no place here.
-    let Some((x, y)) = (if name == "_random_" { named_place(cx, &name) } else { host::place_of(cx, &name) }) else { return Ok(10000.0) };
+    let Some((x, y)) = (if &*name == "_random_" { named_place(cx, &name) } else { host::place_of(cx, &name) }) else { return Ok(10000.0) };
     let (dx, dy) = (host::f64_of(cx, id, at::X) - x, host::f64_of(cx, id, at::Y) - y);
     Ok((dx * dx + dy * dy).sqrt())
 }
@@ -95,7 +95,7 @@ fn goto(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
     if cx.data().target_at(ptr).is_none() {
         return Ok(());
     }
-    let name = text(cx, name)?;
+    let name = host::name(cx, name)?;
     let Some((x, y)) = host::place_of(cx, &name) else { return Ok(()) };
     let goto = cx.data().wasm().goto.clone();
     goto.call(cx.as_context_mut(), (ptr, x, y))
@@ -103,8 +103,8 @@ fn goto(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
 
 fn towards(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
     let Some(id) = cx.data().target_at(ptr) else { return Ok(()) };
-    let name = text(cx, name)?;
-    let direction = if name == "_random_" {
+    let name = host::name(cx, name)?;
+    let direction = if &*name == "_random_" {
         js_round(cx.data_mut().random.next() * 360.0) - 180.0
     } else {
         let Some((x, y)) = host::place_of(cx, &name) else { return Ok(()) };
@@ -122,12 +122,12 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
     let (by_value, by_index) = (wasm.costume.clone(), wasm.costume_index.clone());
     let mut index = None;
     if value as u64 & TAG_MASK == STRING_TAG {
-        let name = text(cx, value)?;
+        let name = host::name(cx, value)?;
         let costumes = &cx.data().sprites[sprite as usize].costumes;
-        if !costumes.contains(&name) {
+        if !costumes.iter().any(|c| **c == *name) {
             let count = costumes.len() as f64;
             let now = host::i32_of(cx, stage, at::COSTUME) as f64;
-            index = match name.as_str() {
+            index = match &*name {
                 "next backdrop" => Some(now + 1.0),
                 "previous backdrop" => Some(now - 1.0),
                 "random backdrop" if count > 1.0 => {
@@ -193,14 +193,14 @@ fn volume(cx: &mut Cx, ptr: i32, value: f64, change: i32) -> i32 {
 
 /// "[x position] of [Sprite1]".
 fn of(cx: &mut Cx, object: i64, property: i64) -> Result<i64> {
-    let object = text(cx, object)?;
-    let property = text(cx, property)?;
+    let object = host::name(cx, object)?;
+    let property = host::name(cx, property)?;
     let h = cx.data();
-    let Some(id) = (if object == "_stage_" { Some(h.stage) } else { h.target_named(&object) }) else { return Ok(0) };
+    let Some(id) = (if &*object == "_stage_" { Some(h.stage) } else { h.target_named(&object) }) else { return Ok(0) };
     let Some(target) = h.targets.get(id) else { return Ok(0) };
     let field = |offset| host::f64_of(cx, id, offset);
     let costume = || host::i32_of(cx, id, at::COSTUME) as f64 + 1.0;
-    let n = match (target.is_stage, property.as_str()) {
+    let n = match (target.is_stage, &*property) {
         (true, "background #" | "backdrop #") | (false, "costume #") => costume(),
         (true, "backdrop name") | (false, "costume name") => {
             let name = host::costume_name(cx, id);
@@ -315,7 +315,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     });
     h!("touching", |cx, t: i32, object: i64| -> i32 {
         let Some(target) = cx.data().target_at(t) else { return Ok(0) };
-        let object = text(&mut cx, object)?;
+        let object = host::name(&mut cx, object)?;
         Ok(host::touching(&mut cx, target, &object) as i32)
     });
     h!("touching_color", |cx, t: i32| -> i32 { Ok(host::touching_color(&mut cx, t)? as i32) });
