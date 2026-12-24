@@ -208,6 +208,7 @@ export class HostTarget {
 
     disposeCloneMemory () {
         const rt = this.runtime.rt;
+        this.runtime.scheduler.releaseTarget(this);
         const varsSize = this.info.varsSize >>> 0;
         if (varsSize && this.varsPtr) {
             for (const off of variableLayout(this.info).lists) rt.rt_list_drop(this.varsPtr + off);

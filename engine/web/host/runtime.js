@@ -1,8 +1,11 @@
 import Values from './values.js';
 import HostTarget, {TargetOffset} from './targets.js';
-import Scheduler, {STATUS_RUNNING, STATUS_PROMISE_WAIT, STATUS_YIELD_TICK, STATUS_DONE} from './scheduler.js';
+import Scheduler, {STATUS_RUNNING, STATUS_PROMISE_WAIT, STATUS_YIELD_TICK} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
+
+/** The time unless the host brings a clock of its own. */
+export const systemClock = () => Date.now();
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -18,7 +21,7 @@ export class HostRuntime {
         this.audio = audio;
         this.monitors = monitors;
         this.env = Object.assign({
-            now: () => Date.now(),
+            now: systemClock,
             random: () => Math.random(),
             username: () => '',
             online: () => typeof navigator !== 'object' || navigator.onLine !== false
@@ -53,9 +56,6 @@ export class HostRuntime {
         this.targets = [];
         this.executableTargets = [];
         this.targetByPtr = new Map();
-        this.threads = [];
-        // target -> Map(script.index -> live thread), kept in step order only for lookup.
-        this.threadMap = new Map();
         this.handles = [];
         this.freeHandles = [];
         // What threads wait for, other than each other: scratch-vm has promises for these.
@@ -99,6 +99,9 @@ export class HostRuntime {
         this.scheduler = new Scheduler(this);
         this.input = new Input(this);
     }
+
+    /** Every start of a script that is not over, in the order in which they take turns. */
+    get threads () { return this.scheduler.threads; }
 
     // Names of messages, keys and backdrops match whatever their case.
     hatKey (hat, argument) { return `${hat}:${String(argument ?? '').toUpperCase()}`; }
@@ -268,6 +271,7 @@ export class HostRuntime {
     // A sprite came, went or moved in front of another.
     layersChanged () {
         this._pointers = null;
+        if (this.scheduler) this.scheduler.layoutChanged();
         if (this.renderer && this.renderer.forgetLook) this.renderer.forgetLook();
     }
 
@@ -333,9 +337,7 @@ export class HostRuntime {
     }
 
     stopForTarget (target, exception = null) {
-        for (const thread of this.threads) {
-            if (thread !== exception && thread.target === target) this.scheduler._stopThread(thread);
-        }
+        this.scheduler.stopTarget(target, exception);
         this.clearTargetQuestions(target);
         if (this.audio) this.audio.stopTarget(target);
     }
@@ -379,7 +381,7 @@ export class HostRuntime {
         this.clearAsk();
         this.resetAnswer();
         if (this.videoSensing) this.videoSensing.reset();
-        this.startHats('flag');
+        this.startHats('flag', null, null, true);
     }
 
     dispose () {
@@ -408,20 +410,7 @@ export class HostRuntime {
         this.targets = survivors;
         this.executableTargets = this.executableTargets.filter(target => target.isOriginal && !target.disposed);
         this.layersChanged();
-        // As in scratch-vm, only the script that asked stops at once: the others in the same pass
-        // still get their turn, and nothing runs them again.
-        const active = this.scheduler && this.scheduler.activeThread;
-        if (active) this.scheduler._stopThread(active);
-        else for (const thread of this.threads) this.scheduler._stopThread(thread);
-        this.scheduler.abandon(this.threads);
-        for (const thread of this.threads) thread.inThreads = false;
-        this.threads = [];
-        this.threadMap.clear();
-        this.scheduler.clearThreadMap();
-        // A pass already running in generated code finishes its old thread table
-        // this pass; threads started afterwards wait for the next pass.
-        if (!this.scheduler.inThreads) this.scheduler.clearThreads();
-        else this.scheduler.holdTable = true;
+        this.scheduler.stopAll();
     }
 
     touchingObject (target, object) {
@@ -553,31 +542,13 @@ export class HostRuntime {
 
     _step () {
         // Remove threads killed outside the previous sequencer pass, mirroring runtime._step.
-        let killed = false;
-        for (let i = 0; i < this.threads.length; i++) {
-            if (this.threads[i].isKilled) { killed = true; break; }
-        }
-        if (killed) {
-            const kept = [];
-            for (const thread of this.threads) {
-                if (thread.isKilled) {
-                    thread.inThreads = false;
-                    this.scheduler.cleanupThread(thread);
-                } else kept.push(thread);
-            }
-            this.threads = kept;
-            this.threadMap.clear();
-            this.scheduler.clearThreadMap();
-            for (const thread of this.threads) this.scheduler._mapAdd(thread);
-            this.scheduler.syncThreads();
-        }
-
+        this.scheduler.sweep();
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
         if (this.waits.length || this.unsays.length) this._keepPromises();
         // Edge-activated hats are evaluated before every execution pass.
-        this.startHats('touching');
-        this.startHats('greater');
+        this.startHats('touching', null, null, true);
+        this.startHats('greater', null, null, true);
         // What changed before the scripts run, such as effects cleared by the green flag, is drawn but
         // does not end their first pass.
         if (this.needsDraw()) {
@@ -616,7 +587,7 @@ export class HostRuntime {
         for (const handle of this.waits) {
             const {thread} = handle;
             // Stopped, or begun anew: the thread's object may already run another script.
-            if (thread && thread.waitsFor !== handle) {
+            if (thread && (thread.over || thread.waitsFor !== handle)) {
                 if (this.handles[handle.id] === handle) this._releaseHandle(handle.id);
                 continue;
             }
@@ -678,50 +649,6 @@ export class HostRuntime {
         if (first) {
             handle.first = false;
             this.scheduler.mustPassAgain();
-        }
-        if (handle.threads) {
-            const list = handle.threads;
-            let anyRunning = false;
-            for (let i = 0; i < list.length; i++) {
-                if (list[i].inThreads) {
-                    anyRunning = true;
-                    break;
-                }
-            }
-            if (!anyRunning) {
-                this._releaseHandle(id | 0);
-                for (let i = 0; i < list.length; i++) {
-                    const thread = list[i];
-                    thread.held = false;
-                    if (thread.recyclable && thread.cleanedUp && !thread.inThreads && !thread.executing) {
-                        this.scheduler._poolThread(thread);
-                    }
-                }
-                return 0;
-            }
-            const values = this.values;
-            values.refresh();
-            const i32 = values.i32;
-            let allWaiting = true;
-            for (let i = 0; i < list.length; i++) {
-                const thread = list[i];
-                const desc = thread.descPtr;
-                let status, flags;
-                if (desc) {
-                    const at = desc >> 2;
-                    status = i32[at + 3];
-                    flags = i32[at + 4];
-                } else {
-                    status = thread._status;
-                    flags = thread._flags;
-                }
-                const active = status !== STATUS_DONE && (flags & 1) === 0 && thread.inThreads;
-                if (status !== STATUS_PROMISE_WAIT && status !== STATUS_YIELD_TICK && active) {
-                    allWaiting = false;
-                    break;
-                }
-            }
-            return allWaiting ? 2 : 1;
         }
         const thread = this.scheduler.activeThread;
         if (first) {

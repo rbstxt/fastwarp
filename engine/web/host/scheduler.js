@@ -7,6 +7,12 @@
 // different (a compiled wasm entry point and one immutable frame per thread),
 // but ordering, restarting, yielding, work-time, redraw, clone and stop rules
 // intentionally follow those files.
+//
+// The threads lie in wasm memory. A script of a sprite or clone keeps its place there, and with it its
+// frame, from one start to the next; what tells one thread from the one before is its generation. Only
+// when a script starts over while its old thread still has something to do, such as when it starts itself
+// over, does it get another place. So compiled code can send messages, wait, end and take turns without
+// this file: rt_send, rt_busy, rt_sweep, rt_pass and rt_tick in rt.blood, and the compiler's `threads`.
 
 export const STATUS_RUNNING = 0;
 export const STATUS_PROMISE_WAIT = 1;
@@ -14,137 +20,96 @@ export const STATUS_YIELD = 2;
 export const STATUS_YIELD_TICK = 3;
 export const STATUS_DONE = 4;
 
-// Returned when no hat starts and when no script finishes; callers only read it.
 const NOTHING = Object.freeze([]);
-const HAT_RESTART = {restartExistingThreads: true};
-const HAT_ADD = {restartExistingThreads: false};
-const HAT_EDGE = {restartExistingThreads: false, edgeActivated: true};
+// Hats that start a running script over, and those that leave it alone. The last two are asked every frame.
+const RESTARTS = {flag: true, broadcast: true, click: true, backdrop: true, key: false, clone: false, greater: false, touching: false};
 
-// Thread table and descriptor words shared with the generated `threads` export.
-// Kept in wasm memory so the generated loop can walk threads and let host
-// imports change the list or a thread's status without returning to JS between
-// threads.
-const S_TABLE = 0; // u32: pointer to descriptor pointers
-const S_COUNT = 4; // u32: valid entries
-const S_CAP = 8; // u32
-const S_FIRST = 12; // i32: ranFirstTick
-const S_ACTIVE = 16; // i32: threads still runnable
-const S_IDLE = 20; // i32: threads that returned status 3
-const S_STOPPED = 24; // i32: some thread finished or was stopped
-const S_CURRENT = 28; // i32: descriptor of the thread running right now
-const S_NEXT = 32; // i32: where the pass goes on; past the running thread while it runs
-const S_GEN = 36; // i32: changes whenever a run of waiting threads may no longer be one
-const S_WORDS = 11; // the last: bits of the variables written in the pass before
-const S_BYTES = S_WORDS * 4;
+// The words shared with compiled code, by their place among 4-byte words. rt.blood describes them too.
+const S_TABLE = 0; // where the addresses of the threads are, in order; 0 for one that was taken out
+const S_COUNT = 1;
+const S_CAP = 2;
+const S_FIRST = 3; // 0 in the first pass of a frame
+const S_ACTIVE = 4; // threads still runnable
+const S_IDLE = 5; // threads that only wait
+const S_STOPPED = 6; // 1: some thread was found to be over and has to leave the table; 2: the next pass will differ
+const S_CURRENT = 7; // the thread running right now
+const S_NEXT = 8; // where the pass goes on; past the running thread while it runs
+const S_GEN = 9; // changes whenever a run of waiting threads may no longer be one
+const S_LAYOUT = 11; // changes when a message may have other receivers than before
+const S_AGAIN = 12; // the next pass will differ from this one, however many threads only wait
+const S_DETACHED = 13; // the host has to clean up after this pass, and until then only it starts scripts
+const S_PASSES = 14; // of this frame
+const S_EVERY = 15; // passes for each look at the clock
+const S_LEFT = 16; // -1: time is up
+const S_SAME = 17;
+const S_LAST = 18; // f64: the time of the last look
+const S_MESSAGES = 20; // KNOWN entries: the text of a message, 8 bytes, and where its receivers are
+const S_ENDED = 21; // the scripts that ended since the host last asked, linked by T_ENDED; 1 at the end
+const S_BYTES = 88;
+const KNOWN = 256;
 
-const DESC_FUNC = 0;
-const DESC_TARGET = 4;
-const DESC_FRAME = 8;
-const DESC_STATUS = 12;
-const DESC_FLAGS = 16;
-// Word 5 is the slot. A thread that only waits for variables to change has their bits here; the
-// generated loop leaves it alone until one is written. Words 7 to 9 describe the waiting threads
-// that follow it in the table, for S_GEN as it was then.
-const DESC_WATCH = 24;
-const DESC_BYTES = 40;
-const FLAG_KILLED = 1;
-const FLAG_EXECUTING = 2;
+// A thread, the same way.
+const T_FUNC = 0;
+const T_TARGET = 1;
+const T_FRAME = 2;
+const T_STATUS = 3;
+const T_SLOT = 5;
+// A thread that only waits for variables to change has their bits here; the generated loop leaves it alone
+// until one is written. The three words after it describe the waiting threads that follow it in the table.
+const T_WATCH = 6;
+const T_PLACE = 10; // in the table, or one of the next two
+const NOWHERE = -1;
+const LEFT_BEHIND = -2; // not in the table, but a pass over an older one may still run it
+const T_GENERATION = 11;
+const T_WAITED = 12; // the threads that it waits for: how many, room, and for each the address and generation
+const T_SIZE = 13;
+const T_ENDED = 14;
+const T_BYTES = 64;
 
-export class CompiledThread {
-    constructor (scheduler, script, target, opts = {}, recyclable = false) {
+const IO_BUDGET = 104, IO_GIVEN = 105;
+
+/** The place of a script in one sprite or clone. */
+class Place {
+    constructor (scheduler, ptr, slot, script, target) {
         this.scheduler = scheduler;
-        this._setup(script, target, opts, recyclable);
-    }
-
-    _setup (script, target, opts, recyclable) {
+        this.ptr = ptr;
+        this.at = ptr >> 2;
+        this.slot = slot;
         this.script = script;
-        this.topBlock = script.id ?? script.index;
-        this.func = script.func;
-        this.frameSize = script.frame;
         this.target = target;
-        this.stackClick = !!opts.stackClick;
-        this.updateMonitor = !!opts.updateMonitor;
-        this.cleanedUp = false;
-        this.detached = false;
-        this.inThreads = false;
-        this.recyclable = !!recyclable;
-        this._status = STATUS_RUNNING;
-        this._flags = 0;
-        this.held = false;
+        this.loose = false; // started by hand: no hat finds it
+        this.last = null;
+    }
+
+    /** The thread that is there now. */
+    get thread () {
+        const generation = this.scheduler.i32[this.at + T_GENERATION];
+        if (!this.last || this.last.generation !== generation) this.last = new Thread(this, generation);
+        return this.last;
+    }
+}
+
+/** One start of a script. Made only for those who ask. */
+export class Thread {
+    constructor (place, generation) {
+        this.place = place;
+        this.generation = generation;
+        this.script = place.script;
+        this.target = place.target;
         this.waitsFor = null;
-        this._id = undefined;
-        this.descPtr = this.scheduler.acquireDesc();
-        this.framePtr = this.frameSize ? this.scheduler.acquireFrame(this.frameSize) : 0;
+        this.lastRest = null;
     }
 
-    get id () {
-        if (this._id === undefined) this._id = `${this.target.id}&${this.topBlock}`;
-        return this._id;
-    }
-    set id (value) {
-        this._id = value;
-    }
-
-    _read (offset) {
-        if (this.detached) return 0;
-        const values = this.scheduler.runtime.values;
-        values.refresh();
-        return values.i32[(this.descPtr >> 2) + (offset >> 2)];
-    }
-
-    _write (offset, value) {
-        if (this.detached) return;
-        const values = this.scheduler.runtime.values;
-        values.refresh();
-        values.i32[(this.descPtr >> 2) + (offset >> 2)] = value | 0;
-        this.scheduler._changed();
-    }
-
-    _detach () {
-        if (this.detached) return;
-        this._status = this._read(DESC_STATUS);
-        this._flags = this._read(DESC_FLAGS);
-        this.detached = true;
-    }
-
-    get status () {
-        return this.detached ? this._status : this._read(DESC_STATUS);
-    }
-    set status (value) {
-        value |= 0;
-        if (this.detached) this._status = value;
-        else this._write(DESC_STATUS, value);
-    }
-
-    get isKilled () {
-        return ((this.detached ? this._flags : this._read(DESC_FLAGS)) & FLAG_KILLED) !== 0;
-    }
-    set isKilled (value) {
-        if (this.detached) {
-            this._flags = value ? (this._flags | FLAG_KILLED) : (this._flags & ~FLAG_KILLED);
-        } else {
-            const flags = this._read(DESC_FLAGS);
-            this._write(DESC_FLAGS, value ? (flags | FLAG_KILLED) : (flags & ~FLAG_KILLED));
-        }
-    }
-
-    get executing () {
-        if (this.detached) return (this._flags & FLAG_EXECUTING) !== 0;
-        // The generated loop only notes which thread it is at.
-        return (this._read(DESC_FLAGS) & FLAG_EXECUTING) !== 0 || this.scheduler._isCurrent(this.descPtr);
-    }
-    set executing (value) {
-        if (this.detached) {
-            this._flags = value ? (this._flags | FLAG_EXECUTING) : (this._flags & ~FLAG_EXECUTING);
-        } else {
-            const flags = this._read(DESC_FLAGS);
-            this._write(DESC_FLAGS, value ? (flags | FLAG_EXECUTING) : (flags & ~FLAG_EXECUTING));
-        }
-    }
-
-    get alive () {
-        return this.status !== STATUS_DONE && !this.isKilled;
-    }
+    get over () { return this.place.scheduler.i32[this.place.at + T_GENERATION] !== this.generation; }
+    get status () { return this.over ? STATUS_DONE : this.place.scheduler.i32[this.place.at + T_STATUS]; }
+    set status (value) { if (!this.over) this.place.scheduler.i32[this.place.at + T_STATUS] = value; }
+    get inThreads () { return !this.over && this.place.scheduler.i32[this.place.at + T_PLACE] >= 0; }
+    get alive () { return this.status !== STATUS_DONE; }
+    get stackClick () { return this.place.loose; }
+    get descPtr () { return this.place.ptr; }
+    get framePtr () { return this.place.scheduler.i32[this.place.at + T_FRAME] >>> 0; }
+    get topBlock () { return this.script.id ?? this.script.index; }
+    get id () { return `${this.target.id}&${this.topBlock}`; }
 }
 
 class StepTimer {
@@ -161,782 +126,574 @@ class StepTimer {
 
 export class Scheduler {
     constructor (runtime) {
-        this.abandoned = [];
         this.runtime = runtime;
         this.timer = new StepTimer(runtime);
-        this._activeThread = null;
-        this.inThreads = false;
-        this.idle = 0; // threads of this pass that are only waiting, or far below 0: see mustPassAgain
-        this.unclocked = 0; // passes after which spin did not look at the clock
         // Passes that a frame takes, for replays of a recording. 0: as many as there is time for.
         this.passLimit = 0;
-        this.passes = 0; // of the last frame with a limit
-        this.slotThreads = [undefined];
-        this.nextSlot = 1;
-        this.threadPool = [];
-        this.descPool = [];
-        this.deferredDescs = [];
-        this.framePools = new Map();
-        this.holdTable = false;
-        this.pendingCleanup = [];
-        this._initThreadTable();
+        this.passes = 0; // of the last frame
+        this.slots = [null];
+        this.spare = []; // by script: places that belong to no sprite
+        this.left = []; // places given up to a pass that may still run them
+        this.loose = [];
+        this.fresh = null; // after "stop all" within a pass: the table that is used from now on
+        this.stopped = false; // some thread was stopped since the last sweep
+        const {rt} = runtime;
+        const words = rt.rt_alloc(S_BYTES) >>> 0, messages = rt.rt_alloc(KNOWN * 16) >>> 0, table = rt.rt_alloc(64 * 4) >>> 0;
+        this.s = words >> 2;
+        this.io = runtime.ioPtr >> 2;
+        const {i32} = this, {s} = this;
+        i32.fill(0, s, s + (S_BYTES >> 2));
+        i32.fill(-1, messages >> 2, (messages >> 2) + (KNOWN * 4)); // no value is this
+        i32[s + S_TABLE] = table;
+        i32[s + S_CAP] = 64;
+        i32[s + S_GEN] = i32[s + S_LAYOUT] = i32[s + S_EVERY] = i32[s + S_ENDED] = 1;
+        i32[s + S_MESSAGES] = messages;
+        if (rt.rt_sched) rt.rt_sched(words);
     }
 
     static get WARP_TIME () { return 500; }
 
+    /** The memory as words, which moves when it grows. */
+    get i32 () {
+        const {values} = this.runtime;
+        values.refresh();
+        return values.i32;
+    }
+
     /** False where the time is made up, for comparing. */
     get inRealTime () { return this.timer.timeElapsed === StepTimer.prototype.timeElapsed; }
 
+    _placeAt (ptr) { return this.slots[this.i32[(ptr >> 2) + T_SLOT]]; }
+
+    /** The thread that runs right now. */
     get activeThread () {
-        if (!this.inThreads) return this._activeThread;
-        const values = this.runtime.values;
-        values.refresh();
-        const desc = values.i32[(this.statePtr >> 2) + (S_CURRENT >> 2)] >>> 0;
-        if (!desc) return null;
-        const slot = values.i32[(desc >> 2) + 5] >>> 0;
-        return this.slotThreads[slot] || null;
+        const ptr = this.i32[this.s + S_CURRENT];
+        return ptr ? this._placeAt(ptr).thread : null;
     }
-    set activeThread (thread) {
-        this._activeThread = thread;
+    set activeThread (thread) { this.i32[this.s + S_CURRENT] = thread ? thread.place.ptr : 0; }
+
+    _places () {
+        if (this.fresh) return this.fresh;
+        const {i32, s} = this, table = i32[s + S_TABLE] >> 2, places = [];
+        for (let i = 0, n = i32[s + S_COUNT]; i < n; i++) if (i32[table + i]) places.push(this._placeAt(i32[table + i]));
+        return places;
     }
 
-    _initThreadTable () {
-        const rt = this.runtime.rt;
-        this.statePtr = rt.rt_alloc(S_BYTES) >>> 0;
-        this.tableCap = 16;
-        this.tablePtr = rt.rt_alloc(this.tableCap * 4) >>> 0;
-        const values = this.runtime.values;
-        values.refresh();
-        const si = this.statePtr >> 2;
-        values.u32[si] = this.tablePtr;
-        values.u32[si + 1] = 0;
-        values.u32[si + 2] = this.tableCap;
-        values.i32[si + 3] = 0;
-        values.i32[si + 4] = 0;
-        values.i32[si + 5] = 0;
-        values.i32[si + 6] = 0;
-        values.i32[si + 7] = 0;
-        values.i32[si + 8] = 0;
-        values.i32[si + 9] = 1;
-        values.i32[si + 10] = 0;
+    /** All threads in the order in which they take turns. */
+    get threads () { return this._places().map(place => place.thread); }
+
+    /** A message may have other receivers than before. */
+    layoutChanged () { this.i32[this.s + S_LAYOUT]++; }
+
+    /** The next pass will differ from this one, however many threads only wait. */
+    mustPassAgain () { this.i32[this.s + S_AGAIN] = 1; }
+
+    // The running thread has to come back here at the end of its turn.
+    _noBudget (i32 = this.i32) {
+        i32[this.io + IO_GIVEN] -= i32[this.io + IO_BUDGET];
+        i32[this.io + IO_BUDGET] = 0;
     }
 
-    _isCurrent (desc) {
-        return this.inThreads && this.runtime.values.i32[(this.statePtr + S_CURRENT) >> 2] === (desc | 0);
-    }
-
-    // The table or a thread in it is not as the generated loop left it.
-    _changed () {
-        this.runtime.values.i32[(this.statePtr + S_GEN) >> 2]++;
-    }
-
-    acquireDesc () {
-        if (this.descPool.length) return this.descPool.pop();
-        const ptr = this.runtime.rt.rt_alloc(DESC_BYTES) >>> 0;
-        const values = this.runtime.values;
-        values.refresh();
-        const slot = this.nextSlot++;
-        values.i32[(ptr >> 2) + 5] = slot;
-        this.slotThreads[slot] = undefined;
-        return ptr;
-    }
-
-    releaseDesc (ptr) {
-        if (!ptr) return;
-        if (this.descPool.length < 4096) this.descPool.push(ptr);
-        else this.runtime.rt.rt_free(ptr);
-    }
-
-    _flushDeferred () {
-        if (!this.deferredDescs.length) return;
-        for (const desc of this.deferredDescs.splice(0)) this.releaseDesc(desc);
-    }
-
-    acquireFrame (size) {
-        if (!size) return 0;
-        const rt = this.runtime.rt;
-        let ptr = 0;
-        const pool = this.framePools.get(size);
-        if (pool && pool.length) {
-            ptr = pool.pop();
-            const values = this.runtime.values;
-            values.refresh();
-            values.u8.fill(0, ptr, ptr + (size | 0));
-        } else {
-            ptr = rt.rt_alloc(size | 0) >>> 0;
+    _newPlace (script, target) {
+        const spare = this.spare[script.index];
+        if (spare && spare.length) {
+            const place = spare.pop();
+            place.target = target;
+            this.i32[place.at + T_TARGET] = target.ptr;
+            return place;
         }
-        if (ptr && rt.rt_root_add) rt.rt_root_add(ptr, size | 0);
-        return ptr;
+        const {rt} = this.runtime, size = (script.frame + 7) & ~7;
+        const ptr = rt.rt_alloc(T_BYTES) >>> 0, frame = size ? rt.rt_alloc(size) >>> 0 : 0;
+        const place = new Place(this, ptr, this.slots.length, script, target), {i32} = this;
+        this.slots.push(place);
+        i32.fill(0, place.at, place.at + (T_BYTES >> 2));
+        if (frame) {
+            i32.fill(0, frame >> 2, (frame + size) >> 2);
+            // For good: an empty frame holds nothing.
+            rt.rt_root_add(frame, size);
+        }
+        i32[place.at + T_FUNC] = script.func;
+        i32[place.at + T_TARGET] = target.ptr;
+        i32[place.at + T_FRAME] = frame;
+        i32[place.at + T_SIZE] = size;
+        i32[place.at + T_STATUS] = STATUS_DONE;
+        i32[place.at + T_SLOT] = place.slot;
+        i32[place.at + T_PLACE] = NOWHERE;
+        return place;
     }
 
-    releaseFrame (ptr, size) {
-        if (!ptr) return;
-        let pool = this.framePools.get(size);
-        if (!pool) this.framePools.set(size, pool = []);
-        if (pool.length < 2048) pool.push(ptr);
-        else this.runtime.rt.rt_free(ptr);
+    _placeOf (script, target) {
+        const places = target.places ||= new Map();
+        let place = places.get(script);
+        if (!place) places.set(script, place = this._newPlace(script, target));
+        return place;
     }
 
-    initDesc (thread) {
-        const values = this.runtime.values;
-        values.refresh();
-        const at = thread.descPtr >> 2;
-        values.i32[at + (DESC_FUNC >> 2)] = thread.func | 0;
-        values.i32[at + (DESC_TARGET >> 2)] = thread.target.ptr | 0;
-        values.i32[at + (DESC_FRAME >> 2)] = thread.framePtr | 0;
-        values.i32[at + (DESC_STATUS >> 2)] = STATUS_RUNNING;
-        values.i32[at + (DESC_FLAGS >> 2)] = 0;
-        values.i32[at + (DESC_WATCH >> 2)] = 0;
+    // Nothing runs there any more, and the sprite it was for is gone or has another one.
+    _release (place) {
+        place.target = null;
+        place.last = null;
+        place.loose = false;
+        const {i32} = this;
+        i32[place.at + T_PLACE] = NOWHERE;
+        i32[place.at + T_GENERATION]++;
+        (this.spare[place.script.index] ||= []).push(place);
     }
 
-    _ensureTable (need) {
-        if (need <= this.tableCap) return;
-        let cap = this.tableCap;
+    /** A clone is gone for good. */
+    releaseTarget (target) {
+        if (!target.places) return;
+        this.sweep();
+        for (const place of target.places.values()) {
+            this._clean(place);
+            this._release(place);
+        }
+        target.places = null;
+    }
+
+    // Empties the frame. Those of custom blocks still running are linked at +4; compiled code zeroes links it
+    // has already released. Each of them can be a GC root, so it stops being one first.
+    _clean (place) {
+        const {rt} = this.runtime, {i32} = this, frame = i32[place.at + T_FRAME] >> 2;
+        if (!frame) return;
+        let child = i32[frame + 1] >>> 0;
+        while (child) {
+            const next = i32[(child + 4) >> 2] >>> 0;
+            rt.rt_root_remove(child);
+            rt.rt_free(child);
+            child = next;
+        }
+        i32.fill(0, frame, frame + (i32[place.at + T_SIZE] >> 2));
+    }
+
+    _ensureRoom (need) {
+        const {rt} = this.runtime, {s} = this;
+        let cap = this.i32[s + S_CAP];
+        if (need <= cap) return;
         while (cap < need) cap *= 2;
-        const rt = this.runtime.rt;
-        const oldPtr = this.tablePtr;
-        const newPtr = rt.rt_alloc(cap * 4) >>> 0;
-        const values = this.runtime.values;
-        values.refresh();
-        const count = values.u32[(this.statePtr >> 2) + (S_COUNT >> 2)];
-        if (count) values.u8.copyWithin(newPtr, oldPtr, oldPtr + count * 4);
-        rt.rt_free(oldPtr);
-        this.tablePtr = newPtr;
-        this.tableCap = cap;
-        values.refresh();
-        values.u32[(this.statePtr >> 2) + (S_TABLE >> 2)] = newPtr;
-        values.u32[(this.statePtr >> 2) + (S_CAP >> 2)] = cap;
+        const table = rt.rt_alloc(cap * 4) >>> 0, {i32} = this, old = i32[s + S_TABLE];
+        i32.copyWithin(table >> 2, old >> 2, (old >> 2) + i32[s + S_COUNT]);
+        i32[s + S_TABLE] = table;
+        i32[s + S_CAP] = cap;
+        rt.rt_free(old);
     }
 
-    _tableSet (index, desc) {
-        if (this.holdTable) return;
-        if (index >= this.tableCap) this._ensureTable(index + 1);
-        const values = this.runtime.values;
-        values.refresh();
-        const base = this.tablePtr >> 2;
-        values.u32[base + index] = desc >>> 0;
-        this._changed();
-        const countAt = (this.statePtr >> 2) + (S_COUNT >> 2);
-        if (index + 1 > values.u32[countAt]) values.u32[countAt] = index + 1;
-    }
-
-    _tableAppend (desc) {
-        if (this.holdTable) return;
-        const values = this.runtime.values;
-        values.refresh();
-        const si = this.statePtr >> 2;
-        const index = values.u32[si + (S_COUNT >> 2)] >>> 0;
-        if (index >= this.tableCap) this._ensureTable(index + 1);
-        const base = this.tablePtr >> 2;
-        values.u32[base + index] = desc >>> 0;
-        values.u32[si + (S_COUNT >> 2)] = index + 1;
-    }
-
-    syncThreads () {
-        this.holdTable = false;
-        const threads = this.runtime.threads;
-        const n = threads.length;
-        this._ensureTable(n);
-        const values = this.runtime.values;
-        values.refresh();
-        const base = this.tablePtr >> 2;
-        for (let i = 0; i < n; i++) {
-            const thread = threads[i];
-            values.u32[base + i] = thread && thread.descPtr ? thread.descPtr >>> 0 : 0;
+    // At the end, as a new thread.
+    _push (place) {
+        const {s} = this;
+        let at;
+        if (this.fresh) at = this.fresh.push(place) - 1;
+        else {
+            at = this.i32[s + S_COUNT];
+            this._ensureRoom(at + 1);
+            const {i32} = this;
+            i32[(i32[s + S_TABLE] >> 2) + at] = place.ptr;
+            i32[s + S_COUNT] = at + 1;
         }
-        const si = this.statePtr >> 2;
-        values.u32[si + (S_COUNT >> 2)] = n;
-        this._changed();
-        if (!this.inThreads) this._flushDeferred();
+        const {i32} = this;
+        i32[place.at + T_PLACE] = at;
+        i32[place.at + T_STATUS] = STATUS_RUNNING;
+        this._noBudget(i32);
+        return place;
     }
 
-    clearThreads () {
-        this.holdTable = false;
-        const values = this.runtime.values;
-        values.refresh();
-        values.u32[(this.statePtr >> 2) + (S_COUNT >> 2)] = 0;
-        this._flushDeferred();
+    _forgetWatch (place, i32) {
+        i32[place.at + T_WATCH] = 0;
+        i32[this.s + S_GEN]++;
     }
 
-    _mapAdd (thread) {
-        if (!thread || thread.stackClick || thread.updateMonitor) return;
-        const target = thread.target;
-        const script = thread.script;
-        if (!target || !script) return;
-        let slots = target._threadSlots;
-        if (!slots) target._threadSlots = slots = [];
-        slots[script.index] = thread;
+    // Leaves a place to the pass that may still run it. Its script gets another one.
+    _replace (place) {
+        const {script, target} = place, next = this._newPlace(script, target);
+        this.left.push(place);
+        target.places.set(script, next);
+        this.layoutChanged();
+        this.i32[this.s + S_DETACHED] = 1; // come back after this pass
+        return next;
     }
 
-    _mapDelete (thread) {
-        if (!thread) return;
-        const target = thread.target;
-        const script = thread.script;
-        if (!target || !script) return;
-        const slots = target._threadSlots;
-        if (slots && slots[script.index] === thread) slots[script.index] = undefined;
-    }
-
-    _mapGet (target, index) {
-        const slots = target && target._threadSlots;
-        return slots ? slots[index] : undefined;
-    }
-
-    clearThreadMap () {
-        for (const target of this.runtime.targets) target._threadSlots = undefined;
-        for (const target of this.runtime.executableTargets) target._threadSlots = undefined;
-    }
-
-    threadDone (thread) {
-        return thread.status === STATUS_DONE || thread.isKilled;
-    }
-
-    cleanupThread (thread) {
-        if (!thread || thread.cleanedUp) return;
-        const rt = this.runtime.rt;
-        const values = this.runtime.values;
-        values.refresh();
-        if (thread.executing) return;
-        thread.cleanedUp = true;
-        thread.waitsFor = null;
-        if (thread.framePtr) {
-            this._freeCalled(thread.framePtr);
-            if (rt.rt_root_remove) rt.rt_root_remove(thread.framePtr);
-            this.releaseFrame(thread.framePtr, thread.frameSize);
-            thread.framePtr = 0;
+    // Starts the script anew, or lets it go on: null.
+    _start (place, restarts) {
+        const {i32, s} = this, at = i32[place.at + T_PLACE];
+        if (at === NOWHERE) return this._push(place);
+        if (at === LEFT_BEHIND) return this._push(this._replace(place));
+        const running = i32[s + S_CURRENT] === place.ptr;
+        if (restarts) {
+            // In the same place of the table. A script that starts itself over goes on until it waits or ends, and
+            // counts in this pass like any other, but it has left the table.
+            const next = running ? this._replace(place) : place, now = this.i32;
+            if (running) now[place.at + T_PLACE] = NOWHERE;
+            else this._clean(place);
+            now[place.at + T_GENERATION]++;
+            this._forgetWatch(next, now);
+            this._put(at, next);
+            now[next.at + T_PLACE] = at;
+            now[next.at + T_STATUS] = STATUS_RUNNING;
+            this.mustPassAgain(); // it may be past its place
+            this._noBudget(now);
+            return next;
         }
-        const desc = thread.descPtr;
-        if (desc) {
-            const at = desc >> 2;
-            thread._status = values.i32[at + (DESC_STATUS >> 2)];
-            thread._flags = values.i32[at + (DESC_FLAGS >> 2)];
-            thread.detached = true;
-            thread.descPtr = 0;
-            const slot = values.i32[at + 5] >>> 0;
-            if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
-            // The table may still point here until it is written again; used for
-            // another thread before that, it would run that thread twice.
-            this.deferredDescs.push(desc);
+        if (i32[place.at + T_STATUS] !== STATUS_DONE) return null;
+        this._put(at, null);
+        if (running) return this._push(this._replace(place));
+        this._clean(place);
+        i32[place.at + T_GENERATION]++;
+        this._forgetWatch(place, i32);
+        return this._push(place);
+    }
+
+    _put (at, place) {
+        const {i32} = this;
+        if (this.fresh) this.fresh[at] = place;
+        else i32[(i32[this.s + S_TABLE] >> 2) + at] = place ? place.ptr : 0;
+    }
+
+    // The scripts that a hat starts, in order, as places. For messages, rt_send reads them too.
+    _receivers (plan) {
+        const {i32, s} = this, layout = i32[s + S_LAYOUT];
+        const to = plan.receivers ||= {ptr: 0, room: 0, layout: 0, places: []};
+        if (to.layout === layout) return to;
+        const places = to.places = [], targets = this.runtime.executableTargets;
+        for (let i = targets.length - 1; i >= 0; i--) {
+            const target = targets[i], scripts = target.disposed ? null : plan[target.infoIndex];
+            if (scripts) for (const script of scripts) places.push(this._placeOf(script, target));
+        }
+        to.layout = layout;
+        if (to.ptr) this._writeReceivers(to);
+        return to;
+    }
+
+    _writeReceivers (to) {
+        const {rt} = this.runtime, n = to.places.length;
+        if (!to.ptr || to.room < n) {
+            const old = to.ptr;
+            to.room = Math.max(4, n, to.room * 2);
+            to.ptr = rt.rt_alloc(8 + (to.room * 4)) >>> 0;
+            if (old) {
+                const {i32, s} = this;
+                for (let i = 0, at = (i32[s + S_MESSAGES] >> 2) + 2; i < KNOWN; i++, at += 4) if (i32[at] === old) i32[at] = to.ptr;
+                rt.rt_free(old);
+            }
+        }
+        const {i32} = this, at = to.ptr >> 2;
+        i32[at] = to.layout;
+        i32[at + 1] = n;
+        for (let i = 0; i < n; i++) i32[at + 2 + i] = to.places[i].ptr;
+    }
+
+    /** From now on compiled code sends this message itself. `text`: one that the project holds, whose address stays. */
+    know (text, plan) {
+        const to = this._receivers(plan);
+        if (!to.ptr) this._writeReceivers(to);
+        const low = Number(text & 0xffffffffn) | 0, {i32} = this;
+        const at = (i32[this.s + S_MESSAGES] >> 2) + (((low >>> 3) & (KNOWN - 1)) * 4);
+        i32[at] = low;
+        i32[at + 1] = Number(text >> 32n) | 0;
+        i32[at + 2] = to.ptr;
+    }
+
+    /**
+     * startHats, including the target order and restart rules of runtime.js. Hat names are the compact names in
+     * the compiler's info JSON. `quiet`: nobody asks which threads have started.
+     */
+    startHats (hat, argument = null, optTarget = null, quiet = false) {
+        const plan = this.runtime.planFor(hat, argument), restarts = RESTARTS[hat];
+        if (!plan || restarts === undefined || (optTarget && optTarget.disposed)) return NOTHING;
+        const started = quiet ? null : [];
+        const start = place => {
+            const now = this._start(place, restarts);
+            if (now && started) started.push(now.thread);
+        };
+        if (hat === 'greater' || hat === 'touching') {
+            this._startEdges(this._receivers(plan).places);
+            return NOTHING;
+        }
+        if (optTarget) for (const script of plan[optTarget.infoIndex] || NOTHING) start(this._placeOf(script, optTarget));
+        else for (const place of this._receivers(plan).places) start(place);
+        return started || NOTHING;
+    }
+
+    // Scratch evaluates edge-triggered hat predicates immediately after the hats have been collected, before the
+    // ordinary sequencer pass. In the compiled representation the script itself knows the value before: when the
+    // edge is inactive it ends here; when it fires it yields once and the body is then run by the normal pass.
+    _startEdges (places) {
+        const started = [];
+        for (const place of places) {
+            const now = this._start(place, false);
+            if (now) started.push(now);
+        }
+        for (const place of started) if (this.i32[place.at + T_STATUS] === STATUS_RUNNING) this._run(place);
+        this.i32[this.s + S_CURRENT] = 0;
+    }
+
+    /** Starts one script by hand. Hats neither start it over nor mind that it runs. */
+    _pushThread (script, target) {
+        const place = this._newPlace(script, target);
+        place.loose = true;
+        this.loose.push(place);
+        return this._push(place).thread;
+    }
+
+    /** Ends a thread. It stays in the table until the pass is over. */
+    _stopThread (thread) { if (thread.inThreads) this._stop(thread.place); }
+
+    _stop (place) {
+        const {i32, s} = this;
+        i32[place.at + T_STATUS] = STATUS_DONE;
+        this._forgetWatch(place, i32);
+        this._noBudget(i32);
+        this.mustPassAgain();
+        this.stopped = true;
+        // The pass takes care of the one that runs when it returns.
+        if (i32[s + S_CURRENT] !== place.ptr) this._clean(place);
+    }
+
+    /** Ends the threads of a sprite or clone. `exception`: the running one. */
+    stopTarget (target, exception = null) {
+        for (const place of [...(target.places ? target.places.values() : NOTHING), ...this.loose]) {
+            if (place.target === target && this.i32[place.at + T_PLACE] >= 0 && !(exception && exception.place === place)) this._stop(place);
         }
     }
 
-    // Frames of custom blocks still running are linked at +4. Generated code zeroes links it has
-    // already released; a script stopped from outside can still have a live chain. Each of them
-    // can be a GC root, so it stops being one first.
-    _freeCalled (framePtr) {
-        const {rt, values} = this.runtime;
-        let ptr = values.i32[(framePtr + 4) >> 2] >>> 0;
-        let guard = 1024;
-        while (ptr && guard-- > 0) {
-            const child = values.i32[(ptr + 4) >> 2] >>> 0;
-            if (rt.rt_root_remove) rt.rt_root_remove(ptr);
-            rt.rt_free(ptr);
-            ptr = child;
+    stopAll () {
+        const {i32, s} = this, current = i32[s + S_CURRENT];
+        // As in scratch-vm, only the script that asked stops at once: the others in the same pass
+        // still get their turn, and nothing runs them again.
+        if (current) this._stop(this._placeAt(current));
+        if (!current || this.fresh) {
+            const places = this._places();
+            if (this.fresh) this.fresh = [];
+            else i32[s + S_COUNT] = 0;
+            this._drop(places);
+            return;
+        }
+        for (const place of this._places()) i32[place.at + T_PLACE] = LEFT_BEHIND;
+        i32[s + S_DETACHED] = 1;
+        this.fresh = [];
+    }
+
+    // Threads of a table that is no longer in use.
+    _drop (places) {
+        for (const place of places) {
+            if (!place) continue;
+            const {i32} = this;
+            i32[place.at + T_STATUS] = STATUS_DONE;
+            i32[place.at + T_PLACE] = NOWHERE;
+            i32[place.at + T_GENERATION]++;
+            this._forgetWatch(place, i32);
+            this._clean(place);
         }
     }
 
-    _poolThread (thread) {
-        if (!thread.recyclable || thread.held || this.threadPool.length >= 4096) return;
-        thread.recyclable = false;
-        thread.held = false;
-        thread.script = null;
-        thread.target = null;
-        thread.topBlock = 0;
-        thread.func = 0;
-        thread.frameSize = 0;
-        thread.stackClick = false;
-        thread.updateMonitor = false;
-        thread.inThreads = false;
-        thread._id = undefined;
-        this.threadPool.push(thread);
-    }
-
-    _newThread (script, target, opts = {}, recyclable = false) {
-        const pool = this.threadPool;
-        if (pool.length) {
-            const thread = pool.pop();
-            thread._setup(script, target, opts, recyclable);
-            return thread;
+    // After a pass: the table that "stop all" has begun takes the place of the old one, and places that only the
+    // pass still knew can be used again.
+    _settle () {
+        if (this.fresh) {
+            const {fresh, i32, s} = this, table = i32[s + S_TABLE] >> 2, old = [];
+            for (let i = 0; i < i32[s + S_COUNT]; i++) if (i32[table + i]) old.push(this._placeAt(i32[table + i]));
+            this.fresh = null;
+            i32[s + S_COUNT] = 0;
+            this._drop(old);
+            this._ensureRoom(fresh.length);
+            const now = this.i32, to = now[s + S_TABLE] >> 2;
+            fresh.forEach((place, i) => { now[to + i] = place ? place.ptr : 0; });
+            now[s + S_COUNT] = fresh.length;
+            now[s + S_STOPPED] |= 1;
         }
-        return new CompiledThread(this, script, target, opts, recyclable);
+        if (this.left.length) for (const place of this.left.splice(0)) {
+            this._clean(place);
+            this._release(place);
+        }
+        this.i32[this.s + S_DETACHED] = 0;
+        // One that was stopped after its turn stays until the next pass finds it, as in scratch-vm: whoever waits
+        // for it can tell.
+        if (this.i32[this.s + S_STOPPED] & 1) this._sweep();
     }
 
-    retireThread (thread) {
-        if (!thread) return;
-        thread.status = STATUS_DONE;
-        if (!thread.executing) this.cleanupThread(thread);
-    }
-
-    // Threads dropped by "stop all". Their memory can go only after the pass that may still run them.
-    abandon (threads) {
-        for (const thread of threads) this.abandoned.push(thread);
-        if (!this.activeThread) this.sweep();
-    }
-
+    /** Between two frames: forgets the threads that were stopped. */
     sweep () {
-        for (const thread of this.abandoned.splice(0)) this.cleanupThread(thread);
+        if (this.stopped) this._sweep();
     }
 
-    _stopThread (thread) {
-        thread.isKilled = true;
-        this.runtime.values.writeI32(this.runtime.cmdPtr + 48, 1);
-        this.retireThread(thread);
-        // Stopping the executing thread or restarting it defers cleanup until
-        // its wasm call returns; keep it so the host can clean it afterwards.
-        if (!thread.cleanedUp && thread.executing) this.pendingCleanup.push(thread);
-    }
-
-    _flushPendingCleanup () {
-        if (!this.pendingCleanup.length) return;
-        for (const thread of this.pendingCleanup.splice(0)) {
-            if (!thread.cleanedUp && !thread.executing) this.cleanupThread(thread);
-        }
-    }
-
-    _pushThread (script, target, opts = {}) {
-        const thread = new CompiledThread(this, script, target, opts);
-        this._pushThreads([thread]);
-        return thread;
-    }
-
-    _pushThreads (created) {
-        if (!created.length) return;
-        const runtime = this.runtime;
-        const values = runtime.values;
-        const threads = runtime.threads;
-        const baseIndex = threads.length;
-        if (!this.holdTable) this._ensureTable(baseIndex + created.length);
-        values.refresh();
-        const i32 = values.i32;
-        const stateBase = this.statePtr >> 2;
-        const tableBase = this.tablePtr >> 2;
-        let count = values.u32[stateBase + (S_COUNT >> 2)] >>> 0;
-        for (let k = 0; k < created.length; k++) {
-            const thread = created[k];
-            const desc = thread.descPtr;
-            const at = desc >> 2;
-            i32[at + (DESC_FUNC >> 2)] = thread.func | 0;
-            i32[at + (DESC_TARGET >> 2)] = thread.target.ptr | 0;
-            i32[at + (DESC_FRAME >> 2)] = thread.framePtr | 0;
-            i32[at + (DESC_STATUS >> 2)] = STATUS_RUNNING;
-            i32[at + (DESC_FLAGS >> 2)] = 0;
-            i32[at + (DESC_WATCH >> 2)] = 0;
-            const slot = i32[at + 5] >>> 0;
-            this.slotThreads[slot] = thread;
-            threads.push(thread);
-            thread.inThreads = true;
-            if (!this.holdTable) values.u32[tableBase + count] = desc >>> 0;
-            count++;
-            if (!thread.stackClick && !thread.updateMonitor) {
-                const target = thread.target;
-                const script = thread.script;
-                if (target && script) {
-                    let slots = target._threadSlots;
-                    if (!slots) target._threadSlots = slots = [];
-                    slots[script.index] = thread;
-                }
+    // Takes the threads that are over out of the table.
+    _sweep () {
+        this.stopped = false;
+        const {i32, s} = this, table = i32[s + S_TABLE] >> 2;
+        let kept = 0;
+        for (let i = 0, n = i32[s + S_COUNT]; i < n; i++) {
+            const ptr = i32[table + i], at = ptr >> 2;
+            if (!ptr) continue;
+            if (i32[at + T_STATUS] !== STATUS_DONE) {
+                i32[table + kept] = ptr;
+                i32[at + T_PLACE] = kept++;
+                continue;
+            }
+            this._clean(this._placeAt(ptr));
+            i32[at + T_PLACE] = NOWHERE;
+            i32[at + T_GENERATION]++;
+            if (!i32[at + T_ENDED]) {
+                i32[at + T_ENDED] = i32[s + S_ENDED];
+                i32[s + S_ENDED] = ptr;
             }
         }
-        if (!this.holdTable) values.u32[stateBase + (S_COUNT >> 2)] = count;
-        i32[(runtime.cmdPtr + 48) >> 2] = 1;
+        i32[s + S_COUNT] = kept;
+        i32[s + S_GEN]++;
     }
 
-    _restartThread (thread) {
-        const runtime = this.runtime;
-        this.mustPassAgain(); // it may be past its place
-        if (thread.recyclable && !thread.held && thread.inThreads && !thread.cleanedUp && !thread.executing) {
-            // Nobody holds the old run, so the new one can take its place with the same parts.
-            const {values} = runtime;
-            values.refresh();
-            if (thread.framePtr) {
-                this._freeCalled(thread.framePtr);
-                values.u8.fill(0, thread.framePtr, thread.framePtr + thread.frameSize);
-            }
-            const {i32} = values;
-            i32[(thread.descPtr + DESC_STATUS) >> 2] = STATUS_RUNNING;
-            i32[(thread.descPtr + DESC_FLAGS) >> 2] = 0;
-            i32[(thread.descPtr + DESC_WATCH) >> 2] = 0;
-            if (thread.waitsFor) thread.waitsFor = null;
-            this._changed();
-            i32[(runtime.cmdPtr + 48) >> 2] = 1;
-            return thread;
+    // The scripts that have ended since the last time, each once.
+    _takeEnded () {
+        const {i32, s} = this;
+        let ptr = i32[s + S_ENDED];
+        if (ptr === 1) return NOTHING;
+        const scripts = [];
+        while (ptr !== 1) {
+            scripts.push(this._placeAt(ptr).script);
+            const next = i32[(ptr >> 2) + T_ENDED];
+            i32[(ptr >> 2) + T_ENDED] = 0;
+            ptr = next;
         }
-        return this._replaceThread(thread);
+        i32[s + S_ENDED] = 1;
+        return scripts;
     }
 
-    // The next pass will differ from this one, however many threads only wait.
-    mustPassAgain () { this.idle = -0x20000000; }
-
-    _replaceThread (thread) {
-        const runtime = this.runtime;
-        const index = runtime.threads.indexOf(thread);
-        const script = thread.script;
-        const target = thread.target;
-        const id = thread.id;
-        const recyclable = thread.recyclable;
-        const opts = {stackClick: thread.stackClick, updateMonitor: thread.updateMonitor};
-        // A script that restarts itself goes on until it waits or ends, and counts in this pass like any other,
-        // but it has left the list.
-        if (thread.executing && index !== -1) {
-            this.pendingCleanup.push(thread);
-            runtime.values.writeI32(runtime.cmdPtr + 48, 1);
-        } else this._stopThread(thread);
-        const replacement = this._newThread(script, target, opts, recyclable);
-        this.initDesc(replacement);
-        {
-            const values = runtime.values;
-            values.refresh();
-            this.slotThreads[values.i32[(replacement.descPtr >> 2) + 5] >>> 0] = replacement;
+    /** Has the running thread wait for these: a handle for `busy`, or 0. */
+    waitFor (threads) {
+        const current = this.i32[this.s + S_CURRENT] >> 2;
+        if (!threads.length || !current) return 0;
+        const {rt} = this.runtime;
+        let ptr = this.i32[current + T_WAITED];
+        if (!ptr || this.i32[(ptr >> 2) + 1] < threads.length) {
+            if (ptr) rt.rt_free(ptr);
+            const room = Math.max(3, threads.length);
+            ptr = rt.rt_alloc(8 + (room * 8)) >>> 0;
+            const {i32} = this;
+            i32[current + T_WAITED] = ptr;
+            i32[(ptr >> 2) + 1] = room;
         }
-        replacement.id = id;
-        this._mapAdd(replacement);
-        if (index !== -1) {
-            runtime.threads[index] = replacement;
-            replacement.inThreads = true;
-            thread.inThreads = false;
-            this._tableSet(index, replacement.descPtr);
-            if (recyclable && thread.cleanedUp && !thread.executing) this._poolThread(thread);
-            return replacement;
-        }
-        // This odd fallback is deliberate runtime.js behaviour.
-        runtime.threads.push(thread);
-        thread.inThreads = true;
-        this._tableAppend(thread.descPtr);
-        runtime.values.writeI32(runtime.cmdPtr + 48, 1);
-        return thread;
-    }
-
-    isActiveThread (thread) {
-        return thread.alive && thread.inThreads;
+        const {i32} = this, at = ptr >> 2;
+        i32[at] = threads.length;
+        threads.forEach((thread, i) => {
+            i32[at + 2 + (i * 2)] = thread.place.ptr;
+            i32[at + 3 + (i * 2)] = thread.generation;
+        });
+        return ptr;
     }
 
     isWaitingThread (thread) {
-        return thread.status === STATUS_PROMISE_WAIT || thread.status === STATUS_YIELD_TICK || !this.isActiveThread(thread);
+        const {status} = thread;
+        return status === STATUS_PROMISE_WAIT || status === STATUS_YIELD_TICK || status === STATUS_DONE || !thread.inThreads;
     }
 
-    // startHats, including the target order and restart rules of runtime.js.
-    // Hat names are the compact names in the compiler's info JSON.
-    startHats (requestedHat, argument = null, optTarget = null, recyclable = false) {
-        const runtime = this.runtime;
-        const sprites = runtime.planFor(requestedHat, argument);
-        if (!sprites) return NOTHING;
-        const hatMeta = Scheduler.hatMeta(requestedHat);
-        if (!hatMeta) return NOTHING;
-        const newThreads = [];
-        const created = [];
-        const startingThreadListLength = runtime.threads.length;
-        const targets = optTarget ? [optTarget] : runtime.executableTargets;
-
-        for (let ti = targets.length - 1; ti >= 0; ti--) {
-            const target = targets[ti];
-            if (!target || target.disposed) continue;
-            const scripts = sprites[target.infoIndex];
-            if (!scripts) continue;
-            for (let si = 0; si < scripts.length; si++) {
-                const script = scripts[si];
-
-                if (hatMeta.restartExistingThreads) {
-                    const existing = this._mapGet(target, script.index);
-                    if (existing) {
-                        if (created.length) {
-                            this._pushThreads(created);
-                            created.length = 0;
-                        }
-                        newThreads.push(this._restartThread(existing));
-                        continue;
-                    }
-                } else if (requestedHat !== 'clone') { // nothing of a new clone runs yet
-                    let alreadyRunning = false;
-                    for (let j = 0; j < startingThreadListLength; j++) {
-                        const other = runtime.threads[j];
-                        if (other && other.target === target && other.script === script && !other.stackClick && other.status !== STATUS_DONE) {
-                            alreadyRunning = true;
-                            break;
-                        }
-                    }
-                    if (alreadyRunning) continue;
-                }
-                const thread = this._newThread(script, target, {}, recyclable);
-                created.push(thread);
-                newThreads.push(thread);
-            }
-        }
-        if (created.length) this._pushThreads(created);
-
-        // Scratch evaluates edge-triggered hat predicates immediately after the
-        // hats have been collected, before the ordinary sequencer pass. In the
-        // compiled representation HAT_EDGE owns the previous-value state: when
-        // the edge is inactive it retires here; when it fires it yields once and
-        // the body is then run by the normal pass.
-        if (hatMeta.edgeActivated) {
-            for (const thread of newThreads) this.stepThread(thread);
-        }
-        return newThreads;
-    }
-
-    static hatMeta (hat) {
-        switch (hat) {
-        case 'flag': return HAT_RESTART;
-        case 'key': return HAT_ADD;
-        case 'broadcast': return HAT_RESTART;
-        case 'clone': return HAT_ADD;
-        case 'click': return HAT_RESTART;
-        case 'backdrop': return HAT_RESTART;
-        case 'greater': return HAT_EDGE;
-        case 'touching': return HAT_EDGE;
-        default: return null;
-        }
-    }
-
-    stepThread (thread, until = 0) {
-        const values = this.runtime.values;
-        values.refresh();
-        const desc = thread.descPtr;
-        const at = desc >> 2;
-        if (desc) {
-            const status = values.i32[at + (DESC_STATUS >> 2)];
-            const flags = values.i32[at + (DESC_FLAGS >> 2)];
-            if (status === STATUS_DONE || (flags & FLAG_KILLED) !== 0) {
-                this.retireThread(thread);
-                return;
-            }
-        } else if (!thread.alive) {
-            this.retireThread(thread);
-            return;
-        }
-        if (!thread.target || thread.target.disposed) {
-            this.retireThread(thread);
-            return;
-        }
-        if (desc) {
-            values.i32[at + (DESC_FLAGS >> 2)] |= FLAG_EXECUTING;
-            values.i32[at + (DESC_WATCH >> 2)] = 0;
-            this._changed();
-        }
-        else thread.executing = true;
+    // Gives a thread its turn, and returns what its script did.
+    _run (place) {
+        const {runtime, s} = this, before = this.i32;
+        before[s + S_CURRENT] = place.ptr;
+        if (before[place.at + T_WATCH]) this._forgetWatch(place, before);
         let result = 0;
         try {
-            const {projectExports, threads, cmdPtr} = this.runtime;
-            if (until && threads.length === 1) {
-                // Passes with nothing else to do between them need not come back here.
-                values.writeI32(cmdPtr + 48, 0);
-                result = projectExports.spin(thread.func | 0, thread.target.ptr | 0, thread.framePtr | 0, cmdPtr | 0, until) | 0;
-                this.unclocked += values.readI32(cmdPtr + 52);
-            } else result = projectExports.run(thread.func | 0, thread.target.ptr | 0, thread.framePtr | 0) | 0;
-            // 3 and 4: it stopped where it had stopped before, and changed nothing on the way there.
-            if (result >= 3) this.idle++;
+            result = runtime.projectExports.run(place.script.func | 0, place.target.ptr | 0, before[place.at + T_FRAME]) | 0;
         } catch (error) {
-            this.runtime.errors.push(`${thread.target.name}: ${error && error.stack || error}`);
-            result = 0;
-        } finally {
-            values.refresh();
-            if (desc) values.i32[at + (DESC_FLAGS >> 2)] = values.i32[at + (DESC_FLAGS >> 2)] & ~FLAG_EXECUTING;
-            else thread.executing = false;
+            runtime.errors.push(`${place.target.name}: ${error && error.stack || error}`);
         }
+        const {i32} = this;
+        if (i32[place.at + T_STATUS] !== STATUS_DONE) {
+            i32[place.at + T_STATUS] = result === 0 ? STATUS_DONE : result === 2 ? STATUS_YIELD_TICK : STATUS_RUNNING;
+        }
+        if (result === 2) this.mustPassAgain();
+        return result;
+    }
 
-        if (desc) {
-            values.refresh();
-            const status = values.i32[at + (DESC_STATUS >> 2)];
-            const flags = values.i32[at + (DESC_FLAGS >> 2)];
-            if (status !== STATUS_DONE && (flags & FLAG_KILLED) === 0) {
-                let next;
-                if (result === 0) next = STATUS_DONE;
-                else if (result === 2) next = STATUS_YIELD_TICK;
-                else next = STATUS_RUNNING;
-                values.i32[at + (DESC_STATUS >> 2)] = next;
-                if (next === STATUS_DONE) this.cleanupThread(thread);
-            } else if (status === STATUS_DONE) this.cleanupThread(thread);
-        } else {
-            if (thread.status !== STATUS_DONE && !thread.isKilled) {
-                if (result === 0) thread.status = STATUS_DONE;
-                else if (result === 2) thread.status = STATUS_YIELD_TICK;
-                else thread.status = STATUS_RUNNING;
+    // One pass, thread by thread, where the compiled loop is missing. The table is read again for every thread, as
+    // they add, replace and stop others.
+    _pass () {
+        const {s} = this;
+        let active = 0, idle = 0, stopped = 0;
+        for (let i = 0; i < this.i32[s + S_COUNT]; i++) {
+            const {i32} = this, ptr = i32[(i32[s + S_TABLE] >> 2) + i], at = ptr >> 2;
+            if (!ptr || i32[at + T_STATUS] === STATUS_DONE) {
+                stopped = 1;
+                continue;
             }
-            if (thread.status === STATUS_DONE) this.cleanupThread(thread);
+            if (i32[at + T_STATUS] === STATUS_YIELD_TICK && !i32[s + S_FIRST]) i32[at + T_STATUS] = STATUS_RUNNING;
+            // 3 and 4: it stopped where it had stopped before, and changed nothing on the way there.
+            if ((i32[at + T_STATUS] === STATUS_RUNNING || i32[at + T_STATUS] === STATUS_YIELD) && this._run(this._placeAt(ptr)) >= 3) idle++;
+            const status = this.i32[at + T_STATUS];
+            if (status === STATUS_RUNNING) active++;
+            else if (status === STATUS_DONE) stopped = 1;
         }
+        const {i32} = this;
+        i32[s + S_ACTIVE] = active;
+        i32[s + S_IDLE] = idle;
+        i32[s + S_STOPPED] = stopped | (i32[s + S_AGAIN] * 2);
+        i32[s + S_FIRST] = 1;
+        i32[s + S_AGAIN] = 0;
+        i32[s + S_PASSES]++;
     }
 
     // Ends the thread the generated loop was running when it threw. False if there was none.
     _failCurrent (error) {
-        const {runtime} = this, {values} = runtime;
-        values.refresh();
-        const at = (this.statePtr + S_CURRENT) >> 2;
-        const desc = values.i32[at] >>> 0;
-        const thread = this.activeThread;
-        runtime.errors.push(`${thread ? thread.target.name : 'threads'}: ${error && error.stack || error}`);
-        values.i32[at] = 0;
-        if (!desc) return false;
-        values.i32[(desc + DESC_FLAGS) >> 2] &= ~FLAG_EXECUTING;
-        values.i32[(desc + DESC_STATUS) >> 2] = STATUS_DONE;
+        const {i32, s, runtime} = this, ptr = i32[s + S_CURRENT];
+        const place = ptr ? this._placeAt(ptr) : null;
+        runtime.errors.push(`${place ? place.target.name : 'threads'}: ${error && error.stack || error}`);
+        if (!place) return false;
+        i32[s + S_CURRENT] = 0;
+        i32[place.at + T_STATUS] = STATUS_DONE;
+        // The counts cover only the part of the pass after the failure.
         return true;
     }
 
+    /** Runs the scripts for one frame, and returns those that ended. */
     stepThreads () {
-        const runtime = this.runtime;
-        const WORK_TIME = 0.75 * runtime.currentStepTime;
+        const {runtime, s} = this, WORK_TIME = 0.75 * runtime.currentStepTime, limit = this.passLimit;
         runtime.updateCurrentMSecs();
         this.timer.start();
-        // Measurements that count the passes replace timeElapsed.
-        const limit = this.passLimit;
-        let until = this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
-        this.passes = 0;
-        let numActiveThreads = Infinity;
-        let ranFirstTick = false;
-        let doneScripts = null;
-
-        while (runtime.threads.length > 0 &&
-               numActiveThreads > 0 &&
-               (limit ? this.passes < limit : this.timer.timeElapsed() < WORK_TIME &&
+        {
+            const {i32} = this;
+            i32[s + S_FIRST] = i32[s + S_AGAIN] = i32[s + S_PASSES] = i32[s + S_LEFT] = i32[s + S_SAME] = 0;
+            runtime.values.f64[(s + S_LAST) >> 1] = this.timer.startTime;
+        }
+        // Measurements that count the passes replace timeElapsed, and see every one.
+        const until = limit ? -limit : this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
+        const {threads} = runtime.projectExports;
+        let active = Infinity;
+        while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 &&
+               (limit ? this.i32[s + S_PASSES] < limit : this.timer.timeElapsed() < WORK_TIME &&
                (runtime.turboMode || !runtime.redrawRequested))) {
-            numActiveThreads = this.idle = 0;
-            if (limit) until = this.passes - limit;
-            const alone = this.unclocked;
-            let stoppedThread = false;
-            const threads = runtime.threads;
-            const values = runtime.values;
-            const runner = runtime.projectExports.threads;
-            let from = 0;
-            if (!runner || threads.length === 1) {
-                for (; from < threads.length; from++) {
-                    // Started by the first script: the generated loop goes on with them.
-                    if (from && runner && threads === runtime.threads) break;
-                    const activeThread = this.activeThread = threads[from];
-                    if (!activeThread) continue;
-                    if (this.threadDone(activeThread)) {
-                        stoppedThread = true;
-                        continue;
+            let failed = false;
+            if (threads) {
+                this.i32[s + S_NEXT] = 0;
+                for (;;) {
+                    try {
+                        threads(s << 2, until);
+                        break;
+                    } catch (error) {
+                        // Only the thread that failed ends; the ones after it still get their turn.
+                        failed = true;
+                        if (!this._failCurrent(error)) break;
                     }
-                    if (activeThread.status === STATUS_YIELD_TICK && !ranFirstTick) {
-                        activeThread.status = STATUS_RUNNING;
-                    }
-                    if (activeThread.status === STATUS_RUNNING || activeThread.status === STATUS_YIELD) {
-                        this.stepThread(activeThread, until);
-                    }
-                    if (activeThread.status === STATUS_RUNNING) numActiveThreads++;
-                    if (this.threadDone(activeThread)) stoppedThread = true;
                 }
-            }
-            if (from < threads.length) {
-                // Walk the whole thread list in generated code. Threads added,
-                // restarted or stopped by host imports during the pass update the
-                // table in place, so the order matches the JavaScript loop below.
-                values.refresh();
-                const si = this.statePtr >> 2;
-                const state = values.i32;
-                state[si + (S_FIRST >> 2)] = ranFirstTick ? 1 : 0;
-                state[si + (S_ACTIVE >> 2)] = 0;
-                state[si + (S_IDLE >> 2)] = 0;
-                state[si + (S_STOPPED >> 2)] = 0;
-                state[si + (S_CURRENT >> 2)] = 0;
-                state[si + (S_NEXT >> 2)] = from;
-                let failed = false;
-                this.inThreads = true;
-                try {
-                    for (;;) {
-                        try {
-                            runner(this.statePtr | 0);
-                            break;
-                        } catch (error) {
-                            // Only the thread that failed ends; the ones after it still get their turn.
-                            failed = true;
-                            if (!this._failCurrent(error)) break;
-                        }
-                    }
-                } finally {
-                    this.inThreads = false;
-                }
-                values.refresh();
-                values.i32[si + (S_CURRENT >> 2)] = 0;
-                numActiveThreads += values.i32[si + (S_ACTIVE >> 2)] | 0;
-                this.idle += values.i32[si + (S_IDLE >> 2)] | 0;
-                if (values.i32[si + (S_STOPPED >> 2)] !== 0) stoppedThread = true;
-                if (failed) {
-                    // The counts cover only the part of the pass after the failure.
-                    stoppedThread = true;
-                    numActiveThreads++;
-                }
-            }
-            ranFirstTick = true;
-            this.activeThread = null;
-            this.passes += 1 + this.unclocked - alone;
+            } else this._pass();
+            const {i32} = this;
+            i32[s + S_CURRENT] = 0;
+            if (failed) i32[s + S_STOPPED] |= 1;
+            active = failed ? 1 : i32[s + S_ACTIVE];
+            const changed = i32[s + S_STOPPED] !== 0;
             runtime.syncVisualRedraw();
-            if (this.idle < 0 && this.pendingCleanup.length) {
-                this._flushPendingCleanup();
-                stoppedThread = true;
-            }
-
-            if (stoppedThread) {
-                let nextActiveThread = 0;
-                const live = runtime.threads;
-                // Threads started while the old table was held for a running pass
-                // need room before their entries are written here.
-                if (this.holdTable) this._ensureTable(live.length);
-                values.refresh();
-                const i32 = values.i32;
-                const stateBase = this.statePtr >> 2;
-                const tableBase = this.tablePtr >> 2;
-                let rewrite = this.holdTable;
-                for (let i = 0; i < live.length; i++) {
-                    const thread = live[i];
-                    const desc = thread.descPtr;
-                    let done;
-                    if (desc) {
-                        const at = desc >> 2;
-                        done = i32[at + (DESC_STATUS >> 2)] === STATUS_DONE ||
-                            (i32[at + (DESC_FLAGS >> 2)] & FLAG_KILLED) !== 0;
-                    } else done = this.threadDone(thread);
-                    if (!done) {
-                        live[nextActiveThread] = thread;
-                        if (rewrite) values.u32[tableBase + nextActiveThread] = desc >>> 0;
-                        nextActiveThread++;
-                        continue;
-                    }
-                    rewrite = true;
-                    thread.inThreads = false;
-                    const target = thread.target;
-                    const script = thread.script;
-                    if (target && script) {
-                        const slots = target._threadSlots;
-                        if (slots && slots[script.index] === thread) slots[script.index] = undefined;
-                    }
-                    if (!thread.cleanedUp) {
-                        if (!thread.framePtr && desc && (i32[(desc >> 2) + (DESC_FLAGS >> 2)] & FLAG_EXECUTING) === 0) {
-                            thread.cleanedUp = true;
-                            const at = desc >> 2;
-                            thread._status = i32[at + (DESC_STATUS >> 2)];
-                            thread._flags = i32[at + (DESC_FLAGS >> 2)];
-                            thread.detached = true;
-                            thread.descPtr = 0;
-                            const slot = i32[at + 5] >>> 0;
-                            if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
-                            this.deferredDescs.push(desc);
-                            this._poolThread(thread);
-                        } else {
-                            this.cleanupThread(thread);
-                        }
-                    } else if (thread.recyclable) {
-                        this._poolThread(thread);
-                    }
-                    // The thread object may already serve another script.
-                    if (script) (doneScripts || (doneScripts = [])).push(script);
-                }
-                live.length = nextActiveThread;
-                values.u32[stateBase + (S_COUNT >> 2)] = nextActiveThread;
-                this._changed();
-                this.holdTable = false;
-                this._flushDeferred();
-            } else if (numActiveThreads === this.idle) {
-                // Neither the time, the input nor any variable is different in the next pass, so it would
-                // go the same way. scratch-vm repeats it until the time for this frame has run out.
-                this.passes = Math.max(this.passes, limit);
+            this._settle();
+            // Neither the time, the input nor any variable is different in the next pass, so it would
+            // go the same way. scratch-vm repeats it until the time for this frame has run out.
+            if (!changed && active === i32[s + S_IDLE]) {
+                this.i32[s + S_PASSES] = Math.max(this.i32[s + S_PASSES], limit);
                 break;
             }
         }
-
-        this.activeThread = null;
-        this.sweep();
-        this._flushPendingCleanup();
-        return doneScripts || NOTHING;
+        this.passes = this.i32[s + S_PASSES];
+        this.loose = this.loose.filter(place => {
+            if (this.i32[place.at + T_PLACE] !== NOWHERE) return true;
+            this._release(place);
+            return false;
+        });
+        return this._takeEnded();
     }
 }
 

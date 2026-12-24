@@ -1,5 +1,7 @@
 // Implementations of every h.* host import used by compiled projects.
 
+import {systemClock} from './runtime.js';
+
 const wrapClamp = (n, min, max) => {
     const range = max - min + 1;
     return min + ((((n - min) % range) + range) % range);
@@ -28,6 +30,20 @@ const keyArgToScratch = value => {
     return value.toUpperCase();
 };
 
+// Days since 2000 by the clock itself. Loops that last for a while ask for them at every turn, and compiled code
+// reaches a builtin like Date.now faster than a function around it: this is () => (Date.now() - 946684800000) / 86400000.
+const systemDays = () => {
+    const section = (id, ...bytes) => [id, bytes.length, ...bytes];
+    const number = value => [0x44, ...new Uint8Array(new Float64Array([value]).buffer)];
+    const code = [0, 0x10, 0, ...number(946684800000), 0xa1, ...number(86400000), 0xa3, 0x0b];
+    const module = new WebAssembly.Module(new Uint8Array([
+        0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...section(1, 1, 0x60, 0, 1, 0x7c), ...section(2, 1, 1, 0x64, 1, 0x6e, 0, 0), ...section(3, 1, 0),
+        ...section(7, 1, 1, 0x64, 0, 1), ...section(10, 1, code.length, ...code)
+    ]));
+    return new WebAssembly.Instance(module, {d: {n: Date.now}}).exports.d;
+};
+
 export function createHostImports (runtime) {
     const V = runtime.values;
     const rt = runtime.rt;
@@ -44,6 +60,7 @@ export function createHostImports (runtime) {
         return text;
     };
     const target = ptr => runtime.targetFromPtr(ptr | 0);
+    const unheard = []; // the scripts that a message without receivers starts
     // Volume and sound effect blocks return Promise.resolve() in scratch-vm, which costs one
     // frame. Without the misc limits they only ask for a redraw.
     const nextFrame = () => {
@@ -51,13 +68,6 @@ export function createHostImports (runtime) {
         runtime.requestRedraw();
         return 0;
     };
-    // It holds the threads until all are over: none may begin anew as the same object.
-    const threadHandle = threads => {
-        if (!threads.length) return 0;
-        for (const thread of threads) thread.recyclable = thread.held = true;
-        return runtime.allocateHandle({threads, first: true});
-    };
-
     const findSoundIndex = (targetObject, name) => {
         const sounds = targetObject.getSounds();
         if (!sounds.length) return -1;
@@ -69,7 +79,7 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
-        days: () => (env.now() - 946684800000) / 86400000,
+        days: env.now === systemClock ? systemDays() : () => (env.now() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
@@ -89,11 +99,14 @@ export function createHostImports (runtime) {
 
         broadcast: (ptr, value, wait) => {
             const name = str(value);
-            // Without a wait nothing keeps the started threads after this call;
-            // with a wait the handle holds them until it is finished.
+            if ((value >> 48n) === TEXT) {
+                const at = Number(value & 0xffffffffn);
+                if (at >= runtime.image.from && at < runtime.image.to) runtime.scheduler.know(value, runtime.planFor('broadcast', name) || unheard);
+            }
             const started = runtime.startHats('broadcast', name, null, !wait);
-            return wait ? threadHandle(started) : 0;
+            return wait ? runtime.scheduler.waitFor(started) : 0;
         },
+        // Only for what the host itself has to look at; compiled code sees to threads.
         busy: handle => runtime.handleBusy(handle | 0),
 
         ask: (ptr, value) => {
@@ -202,7 +215,7 @@ export function createHostImports (runtime) {
             }
             const costume = stage.currentCostume || {};
             const started = runtime.startHats('backdrop', costume.name || '', null, !wait);
-            return wait ? threadHandle(started) : 0;
+            return wait ? runtime.scheduler.waitFor(started) : 0;
         },
 
         sound: (ptr, value, wait) => {

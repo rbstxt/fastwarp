@@ -75,6 +75,8 @@ pub const C_FIXED_LIMIT: u64 = 112
 // The text header that only the variable now being appended to holds, or 0. Compiled loops
 // clear it at their start (address 1164 in the compiler).
 pub const C_OWN: u64 = 140
+// The scheduler's words (S_ below), or 0 where the host keeps its threads some other way.
+pub const C_SCHED: u64 = 144
 // Bytes of a chunk of strings, and whether the host collects while a script runs (rt_chunks).
 pub const C_CHUNK_SIZE: u64 = 172
 pub const C_ASK: u64 = 176
@@ -5022,6 +5024,295 @@ pub fn rt_saw(t: u32, color: u64, mask: u64, masked: u32) -> u32 {
     }
 }
 
+// ---- Threads. engine/web/host/scheduler.js has the rules and does everything that seldom happens; here is what a
+// script does again and again: send a message, wait for the scripts that got it, end. The native host has its own.
+
+// The scheduler's words. The first eleven are those of the compiler's threads().
+pub const S_TABLE: u64 = 0
+pub const S_COUNT: u64 = 4
+pub const S_CAP: u64 = 8
+pub const S_FIRST: u64 = 12
+pub const S_ACTIVE: u64 = 16
+pub const S_IDLE: u64 = 20
+pub const S_STOPPED: u64 = 24
+pub const S_CURRENT: u64 = 28
+pub const S_NEXT: u64 = 32
+pub const S_GEN: u64 = 36
+pub const S_LAYOUT: u64 = 44
+pub const S_AGAIN: u64 = 48
+pub const S_DETACHED: u64 = 52
+pub const S_PASSES: u64 = 56
+pub const S_EVERY: u64 = 60
+pub const S_LEFT: u64 = 64
+pub const S_SAME: u64 = 68
+pub const S_LAST: u64 = 72
+pub const S_MESSAGES: u64 = 80
+pub const S_ENDED: u64 = 84
+// Entries of S_MESSAGES: the text of a message, 8 bytes, and where its receivers are.
+pub const KNOWN: u64 = 256
+
+// A thread.
+pub const T_FRAME: u64 = 8
+pub const T_STATUS: u64 = 12
+pub const T_WATCH: u64 = 24
+pub const T_PLACE: u64 = 40
+pub const T_GENERATION: u64 = 44
+pub const T_WAITED: u64 = 48
+pub const T_SIZE: u64 = 52
+pub const T_ENDED: u64 = 56
+// T_PLACE of a thread that is not in the table, and of one that only a pass over an older table may still run.
+pub const NOWHERE: u32 = 0xffff_ffff
+pub const LEFT_BEHIND: u32 = 0xffff_fffe
+
+// Turns that the only thread there is may still take without coming back, and how many it was given.
+pub const IO_BUDGET: u64 = 416
+pub const IO_GIVEN: u64 = 420
+
+@overflow(wrap)
+@export("rt_sched")
+pub fn rt_sched(words: u32) {
+    provide { std.Unsafe, Heap } { wr32(ctrl(C_SCHED), words) }
+}
+
+// Has a thread begin with an empty frame, and gives back those of the custom blocks that it was in.
+@overflow(wrap)
+@inline(always)
+priv fn thread_clean(p: u64) needs { std.Unsafe, Heap } {
+    let frame: u64 = rd32(p + T_FRAME).to_u64()
+    if frame == 0u64 { return }
+    let child: u32 = rd32(frame + 4u64)
+    while child != 0u32 {
+        let next: u32 = rd32(child.to_u64() + 4u64)
+        root_remove_inner(child)
+        fixed_free_inner(child)
+        child = next
+    }
+    let end: u64 = frame + rd32(p + T_SIZE).to_u64()
+    while frame < end {
+        wr64(frame, 0u64)
+        frame += 8u64
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn no_budget() needs { std.Unsafe, Heap } {
+    wr32(IO + IO_GIVEN, rd32(IO + IO_GIVEN) - rd32(IO + IO_BUDGET))
+    wr32(IO + IO_BUDGET, 0u32)
+}
+
+// Starts the receivers of a message: 0, or where the threads are that the sender waits for. All ones: the host has to
+// do it, and nothing has happened yet.
+@overflow(wrap)
+@export("rt_send")
+pub fn rt_send(message: u64, wait: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
+        if s == 0u64 { return 0xffff_ffffu32 }
+        let entry: u64 = rd32(s + S_MESSAGES).to_u64() + ((message >> 3u64) & (KNOWN - 1u64)) * 16u64
+        if rd64(entry) != message || rd32(s + S_DETACHED) != 0u32 { return 0xffff_ffffu32 }
+        let to: u64 = rd32(entry + 8u64).to_u64()
+        if rd32(to) != rd32(s + S_LAYOUT) { return 0xffff_ffffu32 }
+        let n: u32 = rd32(to + 4u64)
+        let count: u32 = rd32(s + S_COUNT)
+        if n == 0u32 { return 0u32 }
+        if count + n > rd32(s + S_CAP) { return 0xffff_ffffu32 }
+        let current: u32 = rd32(s + S_CURRENT)
+        let list: u64 = to + 8u64
+        let end: u64 = list + n.to_u64() * 4u64
+        let at: u64 = list
+        while at < end {
+            // A script that starts itself over goes on for a while, beside the new one.
+            let p: u32 = rd32(at)
+            if p == current || rd32(p.to_u64() + T_PLACE) == LEFT_BEHIND { return 0xffff_ffffu32 }
+            at += 4u64
+        }
+        let waited: u32 = 0u32
+        if wait != 0u32 {
+            if current == 0u32 { return 0xffff_ffffu32 }
+            waited = rd32(current.to_u64() + T_WAITED)
+            if waited == 0u32 || rd32(waited.to_u64() + 4u64) < n {
+                if waited != 0u32 { fixed_free_inner(waited) }
+                let room: u32 = if n < 3u32 { 3u32 } else { n }
+                waited = fixed_alloc_inner(8u32 + room * 8u32)
+                wr32(current.to_u64() + T_WAITED, waited)
+                if waited == 0u32 { return 0xffff_ffffu32 }
+                wr32(waited.to_u64() + 4u64, room)
+            }
+            wr32(waited.to_u64(), n)
+        }
+        let table: u64 = rd32(s + S_TABLE).to_u64()
+        let pair: u64 = waited.to_u64() + 8u64
+        at = list
+        while at < end {
+            let p: u64 = rd32(at).to_u64()
+            if rd32(p + T_PLACE) == NOWHERE {
+                wr32(table + count.to_u64() * 4u64, p.to_u32())
+                wr32(p + T_PLACE, count)
+                count += 1u32
+            } else {
+                // Over again, in its place. Whoever waited for the old one goes on, and the pass may be past it already.
+                thread_clean(p)
+                if rd32(p + T_WATCH) != 0u32 {
+                    wr32(p + T_WATCH, 0u32)
+                    wr32(s + S_GEN, rd32(s + S_GEN) + 1u32)
+                }
+                wr32(p + T_GENERATION, rd32(p + T_GENERATION) + 1u32)
+                wr32(s + S_AGAIN, 1u32)
+            }
+            wr32(p + T_STATUS, 0u32)
+            if wait != 0u32 {
+                wr32(pair, p.to_u32())
+                wr32(pair + 4u64, rd32(p + T_GENERATION))
+                pair += 8u64
+            }
+            at += 4u64
+        }
+        wr32(s + S_COUNT, count)
+        no_budget()
+        waited
+    }
+}
+
+// What waiting for a handle comes to: 0 it is over, 1 a thread still has something to do now, 2 all of them wait.
+// All ones: it is one of the host's.
+@overflow(wrap)
+@export("rt_busy")
+pub fn rt_busy(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    if handle < 65536u32 { return 0xffff_ffffu32 }
+    provide { std.Unsafe, Heap } {
+        if rd32(ctrl(C_SCHED)) == 0u32 { return 0xffff_ffffu32 }
+        let at: u64 = handle.to_u64() + 8u64
+        let end: u64 = at + rd32(handle.to_u64()).to_u64() * 8u64
+        let any: u32 = 0u32
+        while at < end {
+            let p: u64 = rd32(at).to_u64()
+            if rd32(p + T_GENERATION) == rd32(at + 4u64) && rd32(p + T_PLACE) < LEFT_BEHIND {
+                let status: u32 = rd32(p + T_STATUS)
+                if status == 0u32 || status == 2u32 { return 1u32 }
+                any = 2u32
+            }
+            at += 8u64
+        }
+        any
+    }
+}
+
+// Takes the threads that are over out of the table.
+@overflow(wrap)
+@export("rt_sweep")
+pub fn rt_sweep() {
+    provide { std.Unsafe, Heap } {
+        let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
+        let table: u64 = rd32(s + S_TABLE).to_u64()
+        let end: u64 = table + rd32(s + S_COUNT).to_u64() * 4u64
+        let at: u64 = table
+        let kept: u32 = 0u32
+        while at < end {
+            let p: u64 = rd32(at).to_u64()
+            if p != 0u64 {
+                if rd32(p + T_STATUS) == 4u32 {
+                    thread_clean(p)
+                    wr32(p + T_PLACE, NOWHERE)
+                    wr32(p + T_GENERATION, rd32(p + T_GENERATION) + 1u32)
+                    if rd32(p + T_ENDED) == 0u32 {
+                        wr32(p + T_ENDED, rd32(s + S_ENDED))
+                        wr32(s + S_ENDED, p.to_u32())
+                    }
+                } else {
+                    wr32(table + kept.to_u64() * 4u64, p.to_u32())
+                    wr32(p + T_PLACE, kept)
+                    kept += 1u32
+                }
+            }
+            at += 4u64
+        }
+        wr32(s + S_COUNT, kept)
+        wr32(s + S_GEN, rd32(s + S_GEN) + 1u32)
+    }
+}
+
+// After a pass. until: when the frame ends, or below 0 how many passes it has, or 0 where the host wants every pass
+// back. 0: back to the host. 1: another pass. 2: another, unless rt_tick says that time is up.
+@overflow(wrap)
+@export("rt_pass")
+pub fn rt_pass(until: f64) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
+        let passes: u32 = rd32(s + S_PASSES) + 1u32 + rd32(IO + IO_GIVEN) - rd32(IO + IO_BUDGET)
+        wr32(IO + IO_GIVEN, 0u32)
+        wr32(IO + IO_BUDGET, 0u32)
+        wr32(s + S_PASSES, passes)
+        wr32(s + S_FIRST, 1u32)
+        wr32(s + S_NEXT, 0u32)
+        let stopped: u32 = rd32(s + S_STOPPED)
+        let changed: u32 = stopped | (rd32(s + S_AGAIN) << 1u32)
+        wr32(s + S_AGAIN, 0u32)
+        if rd32(s + S_DETACHED) != 0u32 {
+            wr32(s + S_STOPPED, changed)
+            return 0u32
+        }
+        if stopped != 0u32 { rt_sweep() }
+        if changed != 0u32 { wr32(s + S_STOPPED, 2u32) }
+        let active: u32 = rd32(s + S_ACTIVE)
+        let count: u32 = rd32(s + S_COUNT)
+        if until == 0.0 || active == 0u32 || count == 0u32 { return 0u32 }
+        // Neither the time, the input nor any variable is different in the next pass: it would go the same way.
+        if changed == 0u32 && active == rd32(s + S_IDLE) { return 0u32 }
+        let seen: u32 = rd32(IO + 20u64) | rd32(CMD + 44u64)
+        if until < 0.0 {
+            let more: f64 = 0.0 - until - passes.to_f64()
+            if seen != 0u32 || more <= 0.0 { return 0u32 }
+            if count == 1u32 {
+                let turns: u32 = more.to_u32() - 1u32
+                wr32(IO + IO_GIVEN, turns)
+                wr32(IO + IO_BUDGET, turns)
+            }
+            return 1u32
+        }
+        if (seen | rd32(CMD + 4u64) | rd32(CMD + 16u64) | rd32(CMD + 28u64) | rd32(CMD + 36u64)) != 0u32 { return 0u32 }
+        let left: u32 = rd32(s + S_LEFT)
+        if left == 0u32 { return 2u32 }
+        wr32(s + S_LEFT, left - 1u32)
+        1u32
+    }
+}
+
+// The host was asked for the time, which takes longer than a short pass. While passes are short, it is asked less and less
+// often, at least at every 32nd.
+@overflow(wrap)
+@export("rt_tick")
+pub fn rt_tick(now: f64, until: f64) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
+        if !(now < until) {
+            wr32(s + S_LEFT, 0xffff_ffffu32)
+            return 0u32
+        }
+        let since: f64 = now - rdf64(s + S_LAST)
+        let every: u32 = rd32(s + S_EVERY)
+        let same: u32 = 0u32
+        if since == 0.0 {
+            same = rd32(s + S_SAME) + 1u32
+            if same >= 4u32 && every < 32u32 { every *= 2u32 }
+        } else {
+            wrf64(s + S_LAST, now)
+            if !(since < 2.0) { every = 1u32 }
+        }
+        wr32(s + S_SAME, same)
+        wr32(s + S_EVERY, every)
+        let left: u32 = every - 1u32
+        if rd32(s + S_COUNT) == 1u32 {
+            wr32(IO + IO_GIVEN, left)
+            wr32(IO + IO_BUDGET, left)
+            left = 0u32
+        }
+        wr32(s + S_LEFT, left)
+        1u32
+    }
+}
+
 @overflow(wrap)
 @export("rt_gc_maybe")
 pub fn rt_gc_maybe() {
@@ -5203,6 +5494,12 @@ pub fn root(flag: u32) -> u32 {
         rt_list_root(0u32)
         rt_list_unroot(0u32)
         rt_list_drop(0u32)
+        rt_sched(0u32)
+        let _ = rt_send(sv, 0u32)
+        let _ = rt_busy(0u32)
+        rt_sweep()
+        let _ = rt_pass(0.0)
+        let _ = rt_tick(0.0, 0.0)
         rt_gc_maybe()
         let _ = rt_look()
         let _ = rt_look_others(0u32)
