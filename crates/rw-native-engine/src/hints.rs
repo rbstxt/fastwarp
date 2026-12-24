@@ -22,7 +22,7 @@
 //! - `x == x ? x : 0` becomes an `if` that is seldom taken instead of a `select`, which takes three jumps.
 //! - Whether any of several numbers is NaN is asked once, of their sum, in front of a slow path. The sum is
 //!   also NaN for ∞ and -∞; then the slow path runs, which is right for every value.
-//! - The remainder of a division by a constant multiplies by the inverse instead of dividing (`remainder`).
+//! - The remainder of a division by a power of two is found with one test instead of two (`remainder`).
 //!
 //! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
@@ -40,6 +40,8 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
     // The number of parameters by type, and the types of the functions with code.
     let (mut params, mut types) = (Vec::new(), Vec::new());
     let mut runtime = Vec::new();
+    // But these of them are the fast way themselves.
+    let mut fast = Vec::new();
     // The sections in front of the code, and the functions, by their old places.
     let (mut sections, mut before, mut bodies) = (Vec::new(), Vec::new(), Vec::new());
     let mut order = Order::unchanged(0, 0);
@@ -92,13 +94,21 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
                 });
             }
             Payload::CodeSectionEntry(body) => bodies.push(body),
+            Payload::CustomSection(section) if section.name() == "name" => {
+                for part in wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(section.data(), section.data_offset())) {
+                    if let Ok(wasmparser::Name::Function(names)) = part {
+                        let known = names.into_iter().flatten().take_while(|n| n.index < first_script);
+                        fast.extend(known.filter(|n| ["sin", "cos", "append"].contains(&n.name)).map(|n| n.index));
+                    }
+                }
+            }
             _ => {}
         }
     }
     if bodies.is_empty() {
         return Ok(module.to_vec());
     }
-    let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script);
+    let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script && !fast.contains(&f));
     let one = |(body, ty): (&FunctionBody, &u32)| {
         let ops = crate::exnref::ops(body)?;
         rewrite(body, params[*ty as usize], &ops, &cold_arms(&ops, &is_slow), &order)
@@ -268,7 +278,9 @@ fn any_nan(ops: &[Op], cold: &[Cold], locals: &mut Vec<u32>) -> Option<usize> {
 }
 
 /// The dividend, divisor and result of `r = x - floor(x / k) * k; r > 0 and |x| < 2^31` in front of an `if`, when
-/// the operators from here on are that. The first x, which `-` takes, is already there.
+/// the operators from here on are that. The first x, which `-` takes, is already there. The compiler makes this of
+/// remainders by a power of two (with `x * (1 / k)`), where V8 is faster with two tests than with one; for others it
+/// does what is done here itself.
 ///
 /// `x * i`, with i the least number that is no less than 1 / k, serves as well as `x / k` there, for whole k below
 /// 2^21. Its floor q is at most 1 away from that of x / k, and q * k is exact. So for x >= 0, where q can only be
@@ -279,14 +291,16 @@ fn any_nan(ops: &[Op], cold: &[Cold], locals: &mut Vec<u32>) -> Option<usize> {
 /// for x < 0 would have to be -0, and asks for x >= 0 and x < 2^31 with one comparison of its bits.
 fn remainder(ops: &[Op]) -> Option<(u32, f64, u32)> {
     use Operator::*;
-    let [(LocalGet { local_index: x }, _), (F64Const { value: k }, _), (F64Div, _), (F64Floor, _), (F64Const { value: k2 }, _), (F64Mul, _), (F64Sub, _), (LocalTee { local_index: r }, _), (F64Const { value: zero }, _), (F64Gt, _), (LocalGet { local_index: x2 }, _), (F64Abs, _), (F64Const { value: limit }, _), (F64Lt, _), (I32And, _), (If { .. }, _)] =
+    let [(LocalGet { local_index: x }, _), (F64Const { value: by }, _), (F64Div | F64Mul, _), (F64Floor, _), (F64Const { value: k }, _), (F64Mul, _), (F64Sub, _), (LocalTee { local_index: r }, _), (F64Const { value: zero }, _), (F64Gt, _), (LocalGet { local_index: x2 }, _), (F64Abs, _), (F64Const { value: limit }, _), (F64Lt, _), (I32And, _), (If { .. }, _)] =
         ops.get(..REMAINDER + 1)?
     else {
         return None;
     };
-    let k = (k == k2).then_some(f64::from_bits(k.bits()))?;
+    let (by, k) = (f64::from_bits(by.bits()), f64::from_bits(k.bits()));
     let whole = (1.0..2097152.0).contains(&k) && k.trunc() == k;
-    (whole && x == x2 && x != r && zero.bits() == 0 && limit.bits() == LIMIT.to_bits()).then_some((*x, k, *r))
+    // By a power of two the compiler multiplies already.
+    let divides = if matches!(ops[2].0, F64Mul) { k.log2().trunc() == k.log2() && by == 1.0 / k } else { by == k };
+    (whole && divides && x == x2 && x != r && zero.bits() == 0 && limit.bits() == LIMIT.to_bits()).then_some((*x, k, *r))
 }
 
 /// The operators that `remainder` looks at, without the `if`.
@@ -493,11 +507,11 @@ mod tests {
             random >> 11
         };
         let mut rewritten = 0;
-        for k in [1.0, 2.0, 3.0, 7.0, 10.0, 49.0, 97.0, 360.0, 1000.0, 65537.0, 1000003.0, 2097143.0, 2097151.0, 2097152.0, 2.5, -3.0] {
+        for (k, multiply) in [(8.0, true), (1024.0, true), (3.0, true)].into_iter().chain([1.0, 2.0, 3.0, 7.0, 10.0, 49.0, 97.0, 360.0, 1000.0, 65537.0, 1000003.0, 2097143.0, 2097151.0, 2097152.0, 2.5, -3.0].map(|k| (k, false))) {
             // The slow path answers -1.
             let number = |n: f64| [&[0x44][..], &n.to_le_bytes()].concat();
             let code = [
-                &[1, 1, 0x7C, 0x20, 0, 0x20, 0][..], &number(k), &[0xA3, 0x9C], &number(k), &[0xA2, 0xA1, 0x22, 1], &number(0.0),
+                &[1, 1, 0x7C, 0x20, 0, 0x20, 0][..], &number(if multiply { 1.0 / k } else { k }), &[if multiply { 0xA2 } else { 0xA3 }, 0x9C], &number(k), &[0xA2, 0xA1, 0x22, 1], &number(0.0),
                 &[0x64, 0x20, 0, 0x99], &number(super::LIMIT), &[0x63, 0x71, 0x04, 0x7C, 0x20, 1, 0x05], &number(-1.0), &[0x0B, 0x0B],
             ]
             .concat();
@@ -523,6 +537,11 @@ mod tests {
                 };
                 let (a, b) = (old.call(&mut store, x).unwrap(), new.call(&mut store, x).unwrap());
                 let exact = if x % k * k < 0.0 { x % k + k } else { x % k };
+                if multiply && k == 3.0 {
+                    // Not a remainder: it has to stay what it was.
+                    assert_eq!(a.to_bits(), b.to_bits());
+                    continue;
+                }
                 if a != -1.0 && k > 0.0 {
                     assert_eq!(a.to_bits(), exact.to_bits(), "{x} mod {k}");
                 }
@@ -531,7 +550,7 @@ mod tests {
             }
             assert!(asked[1] <= asked[0] + 20, "{k}: {asked:?}");
         }
-        assert_eq!(rewritten, 13);
+        assert_eq!(rewritten, 15);
     }
 
     /// The module still does the same, whether its functions can be put in another order or not.
