@@ -50,6 +50,9 @@ mod rt {
     pub const OWN: u32 = CTRL + 140;
     /// Whether the words before this hold the last letter that was asked for, with its text by address.
     pub const LETTER_KNOWN: u32 = CTRL + 168;
+    /// The last long text that was joined, and the last one joined many times, by the addresses of the parts.
+    pub const LAST_JOIN: u32 = CTRL + 184;
+    pub const LAST_RUN: u32 = CTRL + 224;
     /// Tables by the address of a text, which a collection empties, and their sizes.
     pub const CACHES: [(u32, u32); 3] = [(SPELLED, 32768), (JOINS, 65536), (NAMED, 16384)];
     /// In the header of a block from `rt_alloc` that is in use, 12 bytes before what it holds.
@@ -798,6 +801,8 @@ impl Gc {
         // They know texts by address too, and another text may come to lie there.
         m.set(rt::OWN, 0);
         m.set(rt::LETTER_KNOWN, 0);
+        m.set_u64(rt::LAST_JOIN, 0);
+        m.set_u64(rt::LAST_RUN, 0);
         // As in the runtime, but what had to be looked at counts too, so that this never takes most of the time.
         // Under stress it collects between almost any two frames as well.
         let budget = if self.stress { 0 } else { self.least.max(live * 2).max(marks.scanned) };

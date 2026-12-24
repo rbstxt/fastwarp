@@ -81,6 +81,10 @@ pub const C_OWN: u64 = 140
 pub const C_SCHED: u64 = 216
 // Records of the lists that were searched, see list_seek.
 pub const C_SEEKS: u64 = 248
+// The last text of rt_join_run: the two texts by address, how often, and what came out.
+pub const C_RUN: u64 = 224
+pub const C_RUN_TIMES: u64 = 232
+pub const C_RUN_MADE: u64 = 240
 // The letter remember_letter keeps: index, text, letter, and whether there is one.
 pub const C_LETTER: u64 = 144
 pub const C_LETTER_TEXT: u64 = 152
@@ -1892,6 +1896,13 @@ pub fn rt_join_run(v: u64, piece: u64, n: i64) -> u64 {
         // Longer than a text can be, as alloc_string answers it.
         if n > 0x3fff_ffff || alen + blen * n.to_u64() > 0x3fff_ffffu64 { return box_str_ptr(rd32(ctrl(C_EMPTY))) }
         let all: u64 = blen * n.to_u64()
+        // A script that makes the same row of spaces again and again gets the one it has. The length tells a text
+        // that has since grown in place from the one that was joined.
+        let key: u64 = str_ptr(a) | (str_ptr(p) << 32u64)
+        if rd64(ctrl(C_RUN)) == key && rd64(ctrl(C_RUN_TIMES)) == n.to_u64() {
+            let known: u64 = rd64(ctrl(C_RUN_MADE))
+            if rd32(str_ptr(known)).to_u64() == alen + all { return known }
+        }
         let out: u32 = alloc_string((alen + all).to_u32())
         if out == rd32(ctrl(C_EMPTY)) { return box_str_ptr(out) }
         let to: u64 = str_data(out.to_u64())
@@ -1906,6 +1917,9 @@ pub fn rt_join_run(v: u64, piece: u64, n: i64) -> u64 {
             copy_units(start + (done + words * 4u64) * 2u64, start + words * 8u64, more - words * 4u64)
             done += more
         }
+        wr64(ctrl(C_RUN), key)
+        wr64(ctrl(C_RUN_TIMES), n.to_u64())
+        wr64(ctrl(C_RUN_MADE), box_str_ptr(out))
         box_str_ptr(out)
     }
 }
@@ -5170,6 +5184,7 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     zero_bytes(rd32(ctrl(C_NAMED)).to_u64(), 16384u64)
     wr32(ctrl(C_LETTER_SET), 0u32)
     wr64(ctrl(C_LAST), 0u64)
+    wr64(ctrl(C_RUN), 0u64)
     // 文字列は動くので、その場で伸ばしてよい相手の番地も古くなる
     wr32(ctrl(C_OWN), 0u32)
     let old: u32 = rd32(ctrl(C_CHUNKS))
