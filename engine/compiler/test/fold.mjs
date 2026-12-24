@@ -81,6 +81,36 @@ function generate() {
   };
 }
 
+
+function generateClosed() {
+  let id = 0;
+  const blocks = {};
+  const B = (opcode, inputs = {}, fields = {}, extra = {}) => {
+    const k = 'c' + (id++);
+    blocks[k] = { opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra };
+    return k;
+  };
+  const variable = name => [3, B('data_variable', {}, { VARIABLE: [name, 'id_' + name] }), [10, '']];
+  const initial = pick(['0', '1', '-2', '5', '2.5', 'abc', '', ' 5 ', '007']);
+  const step = pick(['1', '2', '-3', '0', '2.5', 'abc', '007']);
+  const count = pick(['0', '1', '2', '5', '-1', '2.5', 'abc', '3']);
+  const change = B('data_changevariableby', { VALUE: variable('step') }, { VARIABLE: ['x', 'id_x'] });
+  const loop = B('control_repeat', { TIMES: variable('n'), SUBSTACK: [2, change] });
+  const proto = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: 'f', argumentids: '[]', argumentnames: '[]', argumentdefaults: '[]', warp: 'true' } });
+  const def = B('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true, x: 40, y: 200 });
+  blocks[proto].parent = def;
+  blocks[def].next = loop;
+  blocks[loop].parent = def;
+  const call = B('procedures_call', {}, {}, { mutation: { tagName: 'mutation', children: [], proccode: 'f', argumentids: '[]', warp: 'true' } });
+  const top = B('event_whenflagclicked', {}, {}, { topLevel: true, x: 40, y: 40 });
+  blocks[top].next = call;
+  blocks[call].parent = top;
+  return {
+    targets: [{ isStage: true, name: 'Stage', variables: { id_x: ['x', initial], id_step: ['step', step], id_n: ['n', count] }, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'backdrop1', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }],
+    monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' },
+  };
+}
+
 const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && String(Number(v)) === v && v !== 'NaN' ? Number(v) : v;
 const canon = v => JSON.stringify(norm(v));
 function compareValues(label, a, b) {
@@ -90,7 +120,7 @@ function compareValues(label, a, b) {
 }
 
 const count = +(process.argv[3] ?? 120);
-let foldedProjects = 0, foldedLoops = 0;
+let foldedProjects = 0, foldedLoops = 0, closedForms = 0;
 for (let i = 0; i < count; i++) {
   const original = generate();
   const foldedInput = structuredClone(original);
@@ -106,9 +136,28 @@ for (let i = 0; i < count; i++) {
     console.error(JSON.stringify(original));
     process.exit(1);
   }
+
+  const dynamicOriginal = generateClosed();
+  const dynamicFoldedInput = structuredClone(dynamicOriginal);
+  const dynamicResult = foldProjectData(dynamicFoldedInput);
+  closedForms += dynamicResult.stats.closedForms;
+  if (dynamicResult.stats.closedForms !== 1) {
+    console.error(`seed ${seed} case ${i}: closed form coverage missing`);
+    console.error(JSON.stringify(dynamicOriginal));
+    process.exit(1);
+  }
+  const [dynamicReference, dynamicUnoptimized, dynamicOptimized] = [await tw(structuredClone(dynamicOriginal)), bw(structuredClone(dynamicOriginal)), bw(dynamicFoldedInput)];
+  const dynamicBad = compareValues('closed unoptimized/TurboWarp', dynamicReference, dynamicUnoptimized) ||
+    compareValues('closed folded/TurboWarp', dynamicReference, dynamicOptimized) ||
+    compareValues('closed folded/unoptimized', dynamicUnoptimized, dynamicOptimized);
+  if (dynamicBad) {
+    console.error(`seed ${seed} case ${i}: ${dynamicBad}`);
+    console.error(JSON.stringify(dynamicOriginal));
+    process.exit(1);
+  }
 }
 if (foldedProjects < count * 0.75) {
   console.error(`fold coverage too low: ${foldedProjects}/${count}`);
   process.exit(1);
 }
-console.log(`fold fuzz ok: ${count} projects, ${foldedLoops} folded loops in ${foldedProjects} projects`);
+console.log(`fold fuzz ok: ${count} projects, ${foldedLoops} folded loops in ${foldedProjects} projects, ${closedForms} closed forms`);

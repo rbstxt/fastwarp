@@ -14,7 +14,7 @@ const MAX_DEPTH = 100;
 const fail = () => { throw FAIL; };
 const isFail = e => e === FAIL;
 
-export const foldStats = () => ({ candidates: 0, folded: 0, iterations: 0, assignments: 0, skipped: 0 });
+export const foldStats = () => ({ candidates: 0, folded: 0, closedForms: 0, iterations: 0, assignments: 0, skipped: 0 });
 
 function fieldValue(field) {
   return Array.isArray(field) ? field[0] : field?.value ?? field?.name ?? '';
@@ -443,6 +443,206 @@ function tryFoldLoop(ctx, block, env) {
   return { env: local, writes: run.writes, writeOrder: run.writeOrder, iterations: run.iterations, work: run.work };
 }
 
+
+// Runtime-checked closed forms. Unlike the constant evaluator above, this pass
+// does not need to know the initial value or trip count when the project is
+// compiled. It recognizes the linear recurrence
+//   repeat n: x += d
+// where n and d are loop-invariant pure expressions. The generated guard is
+// deliberately much narrower than the mathematical limit: n and d must be
+// exact integers no larger than 2^26 and x an exact integer no larger than
+// 2^52. The product is then an exact binary64 integer no larger than 2^52,
+// and the endpoint addition is exact because its magnitude is at most 2^53.
+// Since the recurrence is monotone, every intermediate value is between the
+// two endpoints and is therefore also an exact binary64 integer. Anything
+// outside that box runs the original loop unchanged.
+const CLOSED_COUNT_LIMIT = 67108864; // 2^26
+const CLOSED_STATE_LIMIT = 4503599627370496; // 2^52
+
+function deepCopyJSON(value) {
+  return value === undefined ? value : JSON.parse(JSON.stringify(value));
+}
+function cloneBlockTree(ctx, id, parent, seen = new Set()) {
+  const source = ctx.target.blocks?.[id];
+  if (!source || seen.has(id)) return null;
+  seen.add(id);
+  const copyId = uniqueId(ctx.target, ctx.state, 'c');
+  const copy = {
+    opcode: source.opcode, next: null, parent,
+    inputs: {}, fields: deepCopyJSON(source.fields || {}),
+    shadow: !!source.shadow, topLevel: false,
+  };
+  if (source.mutation) copy.mutation = deepCopyJSON(source.mutation);
+  ctx.target.blocks[copyId] = copy;
+  for (const [name, input] of Object.entries(source.inputs || {})) copy.inputs[name] = cloneInputTree(ctx, input, copyId, seen);
+  return copyId;
+}
+function cloneInputTree(ctx, input, parent, seen = new Set()) {
+  if (!Array.isArray(input)) return deepCopyJSON(input);
+  const copy = deepCopyJSON(input);
+  if (typeof copy?.[1] === 'string' && ctx.target.blocks?.[copy[1]]) {
+    copy[1] = cloneBlockTree(ctx, copy[1], parent, seen);
+  }
+  return copy;
+}
+function cloneExpressionInput(ctx, input) {
+  return cloneInputTree(ctx, input, null, new Set());
+}
+function reporterRef(input) {
+  return Array.isArray(input) && typeof input[1] === 'string' ? input[1] : null;
+}
+function booleanInput(input) {
+  const id = reporterRef(input);
+  return id ? [2, id] : input;
+}
+function makeExpression(ctx, opcode, inputs = {}, fields = {}) {
+  const id = makeBlock(ctx, opcode, inputs, fields, null);
+  return [3, id, [10, '']];
+}
+function makeVariableExpression(ctx, ref) {
+  return makeExpression(ctx, 'data_variable', {}, { VARIABLE: [ref.name, ref.id] });
+}
+function makeNumberExpression(ctx, value) {
+  return [1, [4, String(value)]];
+}
+function makeRound(ctx, input) {
+  return makeExpression(ctx, 'operator_round', { NUM: input });
+}
+function makeAbs(ctx, input) {
+  return makeExpression(ctx, 'operator_mathop', { NUM: input }, { OPERATOR: ['abs', null] });
+}
+function makeCompare(ctx, opcode, left, right) {
+  return makeExpression(ctx, opcode, { OPERAND1: left, OPERAND2: right });
+}
+function makeNot(ctx, input) {
+  return makeExpression(ctx, 'operator_not', { OPERAND: booleanInput(input) });
+}
+function makeAnd(ctx, left, right) {
+  return makeExpression(ctx, 'operator_and', { OPERAND1: booleanInput(left), OPERAND2: booleanInput(right) });
+}
+function makeAtLeast(ctx, input, minimum) {
+  return makeNot(ctx, makeCompare(ctx, 'operator_lt', input, makeNumberExpression(ctx, minimum)));
+}
+function makeAtMost(ctx, input, maximum) {
+  return makeNot(ctx, makeCompare(ctx, 'operator_lt', makeNumberExpression(ctx, maximum), input));
+}
+function makeExactIntegerCheck(ctx, cloneInput) {
+  return makeCompare(ctx, 'operator_equals', makeRound(ctx, cloneInput()), cloneInput());
+}
+function combineGuards(ctx, parts) {
+  let combined = parts[0];
+  for (const part of parts.slice(1)) combined = makeAnd(ctx, combined, part);
+  return combined;
+}
+
+function resolveInputVariable(ctx, input) {
+  if (!Array.isArray(input)) return null;
+  const direct = input[1];
+  if (Array.isArray(direct) && direct[0] === 12) return resolveVariable(ctx.project, ctx.target, [direct[1], direct[2] ?? null]);
+  if (typeof direct !== 'string') return null;
+  const block = ctx.target.blocks?.[direct];
+  if (block?.opcode !== 'data_variable') return null;
+  return resolveVariable(ctx.project, ctx.target, block.fields?.VARIABLE);
+}
+
+const CLOSED_PURE_OPS = new Set([
+  'operator_add', 'operator_subtract', 'operator_multiply', 'operator_divide', 'operator_mod',
+  'operator_round', 'operator_mathop', 'operator_lt', 'operator_gt', 'operator_equals',
+  'operator_and', 'operator_or', 'operator_not', 'operator_join', 'operator_letter_of',
+  'operator_length', 'operator_contains',
+]);
+function pureRuntimeInput(ctx, input, blockedKey, seen = new Set()) {
+  if (!Array.isArray(input)) return true;
+  const direct = input[1];
+  if (Array.isArray(direct)) {
+    if (direct[0] === 13) return false;
+    if (direct[0] === 12) {
+      const ref = resolveVariable(ctx.project, ctx.target, [direct[1], direct[2] ?? null]);
+      return !ref.missing && !isCloudVariable(ref.entry) && ref.key !== blockedKey;
+    }
+    return true;
+  }
+  if (typeof direct !== 'string') return true;
+  const block = ctx.target.blocks?.[direct];
+  if (!block) return true; // A missing reporter compiles as constant zero.
+  if (seen.has(direct)) return false;
+  seen.add(direct);
+  if (block.opcode === 'data_variable') {
+    const ref = resolveVariable(ctx.project, ctx.target, block.fields?.VARIABLE);
+    return !ref.missing && !isCloudVariable(ref.entry) && ref.key !== blockedKey;
+  }
+  if (block.opcode === 'argument_reporter_string_number' || block.opcode === 'argument_reporter_boolean') return true;
+  if (!CLOSED_PURE_OPS.has(block.opcode)) return false;
+  for (const child of Object.values(block.inputs || {})) if (!pureRuntimeInput(ctx, child, blockedKey, seen)) return false;
+  return true;
+}
+
+function inputIsVariable(ctx, input, key) {
+  const ref = resolveInputVariable(ctx, input);
+  return !!ref && !ref.missing && ref.key === key;
+}
+function incrementPattern(ctx, loop) {
+  const bodyId = inputBlockId(blockInput(loop, 'SUBSTACK'));
+  const body = bodyId && ctx.target.blocks?.[bodyId];
+  if (!body || body.next) return null;
+  if (body.opcode !== 'data_changevariableby' && body.opcode !== 'data_setvariableto') return null;
+  const ref = resolveVariable(ctx.project, ctx.target, body.fields?.VARIABLE);
+  if (ref.missing || isCloudVariable(ref.entry)) return null;
+  const valueInput = blockInput(body, 'VALUE');
+  let deltaInput = valueInput;
+  let subtract = false;
+  if (body.opcode === 'data_setvariableto') {
+    if (!Array.isArray(valueInput) || typeof valueInput[1] !== 'string') return null;
+    const expression = ctx.target.blocks?.[valueInput[1]];
+    if (!expression || (expression.opcode !== 'operator_add' && expression.opcode !== 'operator_subtract')) return null;
+    const left = blockInput(expression, 'NUM1');
+    const right = blockInput(expression, 'NUM2');
+    const leftIsX = inputIsVariable(ctx, left, ref.key);
+    const rightIsX = inputIsVariable(ctx, right, ref.key);
+    if (expression.opcode === 'operator_add') {
+      if (leftIsX === rightIsX) return null;
+      deltaInput = rightIsX ? left : right;
+    } else {
+      if (!leftIsX || rightIsX) return null;
+      deltaInput = right;
+      subtract = true;
+    }
+  }
+  const timesInput = blockInput(loop, 'TIMES');
+  if (!pureRuntimeInput(ctx, timesInput, null) || !pureRuntimeInput(ctx, deltaInput, ref.key)) return null;
+  return { ref, timesInput, deltaInput, subtract };
+}
+
+function tryClosedFormRewrite(ctx, loop, loopId) {
+  const pattern = incrementPattern(ctx, loop);
+  if (!pattern) return null;
+  const count = () => cloneExpressionInput(ctx, pattern.timesInput);
+  const delta = () => cloneExpressionInput(ctx, pattern.deltaInput);
+  const state = () => makeVariableExpression(ctx, pattern.ref);
+
+  const guard = combineGuards(ctx, [
+    makeExactIntegerCheck(ctx, count),
+    makeExactIntegerCheck(ctx, delta),
+    makeExactIntegerCheck(ctx, state),
+    makeAtLeast(ctx, count(), 1),
+    makeAtMost(ctx, makeAbs(ctx, count()), CLOSED_COUNT_LIMIT),
+    makeAtMost(ctx, makeAbs(ctx, delta()), CLOSED_COUNT_LIMIT),
+    makeAtMost(ctx, makeAbs(ctx, state()), CLOSED_STATE_LIMIT),
+  ]);
+
+  const product = makeExpression(ctx, 'operator_multiply', { NUM1: count(), NUM2: delta() });
+  const finalValue = makeExpression(ctx, pattern.subtract ? 'operator_subtract' : 'operator_add', { NUM1: state(), NUM2: product });
+  const setId = makeBlock(ctx, 'data_setvariableto', { VALUE: finalValue }, { VARIABLE: [pattern.ref.name, pattern.ref.id] }, null);
+  const ifId = makeBlock(ctx, 'control_if_else', {
+    CONDITION: booleanInput(guard),
+    SUBSTACK: [2, setId],
+    SUBSTACK2: [2, loopId],
+  }, {}, null);
+  ctx.target.blocks[setId].parent = ifId;
+  ctx.target.blocks[loopId].parent = ifId;
+  return ifId;
+}
+
 function uniqueId(target, state, prefix) {
   let id;
   do id = `fwf${prefix}${state.nextId++}`;
@@ -623,8 +823,14 @@ function processStack(ctx, head, env) {
         ctx.stats.folded++;
         ctx.stats.iterations += folded.iterations;
       } else {
-        ctx.stats.skipped++;
-        processLoopBranches(ctx, block);
+        const closedForm = block.opcode === 'control_repeat' ? tryClosedFormRewrite(ctx, block, id) : null;
+        if (closedForm) {
+          replacement = closedForm;
+          ctx.stats.closedForms++;
+        } else {
+          ctx.stats.skipped++;
+          processLoopBranches(ctx, block);
+        }
         clearEnv(env);
       }
     } else if (block.opcode === 'control_if' || block.opcode === 'control_if_else') {
@@ -691,7 +897,7 @@ export function foldProjectData(project, options = {}) {
       processWarpDefinition({ project, target, names, stats, state, budget, maxTotalWork }, defId);
     }
   }
-  return { project, changed: stats.folded > 0, stats };
+  return { project, changed: stats.folded > 0 || stats.closedForms > 0, stats };
 }
 
 export function foldProjectBytes(bytes, options = {}) {

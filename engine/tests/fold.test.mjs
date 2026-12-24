@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ProjectBuilder, N, S } from './projects/builder.mjs';
-import { foldProjectData } from '../web/host/fold.js';
+import { foldProjectBytes, foldProjectData } from '../web/host/fold.js';
 
 function make(bodyFor, { warp = true, cloudX = false } = {}) {
   const P = new ProjectBuilder('foldtest');
@@ -127,7 +127,8 @@ test('a skipped outer loop does not leak first-iteration values into its body', 
   assert.equal(noReset.result.stats.folded, 0);
   const outerBlock = Object.values(noReset.target.blocks).find(b => b.opcode === 'control_repeat_until');
   const bodyHead = outerBlock.inputs.SUBSTACK[1];
-  assert.equal(noReset.target.blocks[bodyHead].opcode, 'control_repeat');
+  assert.equal(noReset.target.blocks[bodyHead].opcode, 'control_if_else');
+  assert.equal(noReset.result.stats.closedForms, 1);
 
   const reset = make(P => {
     const cond = P.expr('operator_gt', { OPERAND1: P.variableExpr('n'), OPERAND2: N(4) });
@@ -194,4 +195,71 @@ test('exponentially growing strings exhaust the compile-time work budget', () =>
   assert.equal(result.stats.folded, 0);
   assert.equal(result.stats.skipped, 1);
   assert.equal(defChain(target).some(b => b.opcode === 'control_repeat'), true);
+});
+
+test('a runtime-count linear increment becomes a guarded closed form', () => {
+  const { target, result } = make(P => {
+    const count = P.variableExpr('n');
+    return [P.stmt('control_repeat', { TIMES: count, SUBSTACK: P.chain([P.changeVar('x', N(3))]) })];
+  });
+  assert.equal(result.stats.folded, 0);
+  assert.equal(result.stats.closedForms, 1);
+  const chain = defChain(target);
+  assert.equal(chain.length, 1);
+  assert.equal(chain[0].opcode, 'control_if_else');
+  const yes = chain[0].inputs.SUBSTACK[1];
+  const no = chain[0].inputs.SUBSTACK2[1];
+  assert.equal(target.blocks[yes].opcode, 'data_setvariableto');
+  assert.equal(target.blocks[no].opcode, 'control_repeat');
+  assert.equal(target.blocks[chain[0].inputs.CONDITION[1]].opcode, 'operator_and');
+});
+
+test('closed forms keep impure or recurrence-dependent loops unchanged', () => {
+  const randomDelta = make(P => {
+    const rnd = P.expr('operator_random', { FROM: N(1), TO: N(2) });
+    return [P.stmt('control_repeat', { TIMES: P.variableExpr('n'), SUBSTACK: P.chain([P.changeVar('x', rnd)]) })];
+  });
+  assert.equal(randomDelta.result.stats.closedForms, 0);
+
+  const dependent = make(P => {
+    const xplus = P.expr('operator_add', { NUM1: P.variableExpr('x'), NUM2: N(1) });
+    return [P.stmt('control_repeat', { TIMES: P.variableExpr('n'), SUBSTACK: P.chain([P.changeVar('x', xplus)]) })];
+  });
+  assert.equal(dependent.result.stats.closedForms, 0);
+});
+
+test('set-to-x-plus and set-to-x-minus recurrences are recognized', () => {
+  for (const op of ['operator_add', 'operator_subtract']) {
+    const { result } = make(P => {
+      const rhs = P.expr(op, { NUM1: P.variableExpr('x'), NUM2: P.variableExpr('step') });
+      return [P.stmt('control_repeat', { TIMES: P.variableExpr('n'), SUBSTACK: P.chain([P.setVar('x', rhs)]) })];
+    });
+    assert.equal(result.closedForms ?? result.stats.closedForms, 1, op);
+  }
+});
+
+
+test('repeat-until is not mistaken for a counting closed form', () => {
+  const { target, result } = make(P => {
+    const cond = P.expr('operator_gt', { OPERAND1: P.variableExpr('x'), OPERAND2: N(10) });
+    return [P.stmt('control_repeat_until', { CONDITION: cond, SUBSTACK: P.chain([P.changeVar('x', P.variableExpr('step'))]) })];
+  });
+  assert.equal(result.stats.closedForms, 0);
+  assert.equal(defChain(target).some(b => b.opcode === 'control_repeat_until'), true);
+  assert.equal(defChain(target).some(b => b.opcode === 'control_if_else'), false);
+});
+
+test('closed forms alone mark serialized compiler input as changed', () => {
+  const { project, result } = make(P => [
+    P.stmt('control_repeat', { TIMES: P.variableExpr('n'), SUBSTACK: P.chain([P.changeVar('x', P.variableExpr('step'))]) }),
+  ]);
+  assert.equal(result.stats.closedForms, 1);
+  const bytes = new TextEncoder().encode(JSON.stringify(project));
+  const serialized = foldProjectBytes(bytes);
+  assert.equal(serialized.changed, true);
+  assert.notDeepEqual(Array.from(serialized.bytes), Array.from(bytes));
+  const roundTrip = JSON.parse(new TextDecoder().decode(serialized.bytes));
+  const target = roundTrip.targets[1];
+  const def = Object.values(target.blocks).find(b => b.opcode === 'procedures_definition');
+  assert.equal(target.blocks[def.next].opcode, 'control_if_else');
 });
