@@ -15,6 +15,7 @@
 use crate::host::Host;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use wasmtime::{Instance, ResourceLimiter, Store};
 
 /// Fixed addresses and offsets in `rt.blood`.
@@ -112,7 +113,7 @@ impl Raw {
 }
 
 #[cfg(unix)]
-fn page_size() -> usize {
+pub(crate) fn page_size() -> usize {
     static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     // SAFETY: a plain question.
     *SIZE.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize)
@@ -303,12 +304,20 @@ pub struct Gc {
     /// The least that is made between two collections.
     least: u64,
     space: u32,
+    /// The first free chunk after the last frame, and since when it has been the same; `None` once the free
+    /// ones were given back.
+    first: u32,
+    quiet: Option<Instant>,
+    /// Bytes of texts that the runtime's last collection kept.
+    live: u64,
     /// Free chunks that the runtime does not know of. Their pages are given back.
     reserve: Vec<u32>,
     /// Chunks that the last collection found something on the stack to lead to.
     pinned: Vec<u32>,
     /// What is left in chunks of which parts were given back.
     parts: HashMap<u32, Ranges>,
+    /// Bytes of the runtime's memory. Growth of any other one, like that of exceptions, starts elsewhere.
+    len: usize,
     /// How often this ran, and how long.
     pub count: u32,
     pub nanos: u64,
@@ -370,7 +379,7 @@ impl Gc {
         if fits {
             let m = raw(store);
             let gc = &mut store.data_mut().gc;
-            (gc.base, gc.chunk, gc.least, gc.space) = (m.base as usize, size, m.u64(rt::THRESHOLD), m.u32(rt::STR_SPACE));
+            (gc.base, gc.len, gc.chunk, gc.least, gc.space) = (m.base as usize, m.len, size, m.u64(rt::THRESHOLD), m.u32(rt::STR_SPACE));
             store.limiter(|host| &mut host.gc);
         }
         Ok(())
@@ -378,19 +387,40 @@ impl Gc {
 
     /// How many free chunks the runtime gets beside those it needs until the next collection. Each collection
     /// lets the memory grow by one chunk of addresses, so projects that need many get more at a time.
-    fn extra(&self, m: Raw) -> usize { if m.len > 2 << 30 { usize::MAX / 2 } else { m.len.saturating_sub(512 << 20) / self.chunk as usize / 16 } }
+    fn extra(&self, m: Raw) -> usize { if m.len > 2 << 30 { usize::MAX / 2 } else { m.len.saturating_sub(1 << 30) / self.chunk as usize / 8 } }
 
-    /// After the runtime's own collection between two frames: keeps what the next frames are likely to need
-    /// and gives the rest back.
+    /// Between two frames. If the runtime has collected: keeps what the next frames are likely to need and
+    /// gives the rest back.
     pub fn settle(&mut self, len: usize) {
+        self.len = len;
         let m = Raw { base: self.base as *mut u8, len };
-        if self.base == 0 || m.u32(rt::STR_SPACE) == self.space {
+        if self.base == 0 {
+            return;
+        }
+        if m.u32(rt::STR_SPACE) == self.space {
+            let first = m.u32(rt::FREE_CHUNKS);
+            if first != self.first {
+                (self.first, self.quiet) = (first, Some(Instant::now()));
+            } else if self.quiet.is_some_and(|since| since.elapsed().as_secs_f64() > 1.0) {
+                // No chunk was needed for a while: the pages can come back when one is. If enough texts were made
+                // before, the runtime collects after the next frame, and this comes round again.
+                self.quiet = None;
+                if m.u64(rt::ALLOCATED) > self.live + self.chunk as u64 {
+                    m.set_u64(rt::THRESHOLD, 0);
+                }
+                let mut c = first;
+                while c != 0 {
+                    m.give_back(c + 16, c + m.u32(c + 4));
+                    c = m.u32(c);
+                }
+            }
             return;
         }
         self.space = m.u32(rt::STR_SPACE);
+        self.live = m.u64(rt::ALLOCATED);
         self.pinned.clear();
         self.parts.clear();
-        self.hand_out(m, Vec::new(), 4);
+        self.hand_out(m, Vec::new(), 3);
     }
 
     /// Makes the runtime's list of free chunks out of `fresh`, what is on it now and the reserve.
@@ -424,7 +454,7 @@ impl Gc {
     #[inline(never)]
     fn collect(&mut self, m: Raw, growing: bool) {
         let Some(top) = stack_top() else { return };
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let mut marks = Marks { page: vec![0; m.len >> 16], ..Marks::default() };
         let mut c = m.u32(rt::CHUNKS);
         while c != 0 {
@@ -605,7 +635,10 @@ impl ResourceLimiter for Gc {
     fn memory_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
         // More than there can be: the runtime only wants to know whether there is anything to collect.
         let possible = desired < 1 << 32;
-        self.asked(current, possible);
+        if current == self.len {
+            self.asked(current, possible);
+            self.len = if possible { desired } else { current };
+        }
         Ok(possible)
     }
 
