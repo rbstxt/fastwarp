@@ -852,6 +852,10 @@ pub fn nf(mut c: C, i: u64) {
         if got.1 { free(mut c, TI, t) }
         return
     }
+    if n.op == Op.Call && plain_number(c, i) {
+        numeric_call(mut c, n.a)
+        return
+    }
     exact(mut c, i)
 }
 
@@ -1224,7 +1228,7 @@ fn numn(mut c: C, i: u64) {
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
+    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m) && !c.ps[c.args[n.a]].y) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
 }
 
 /// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く
@@ -1375,7 +1379,7 @@ pub fn val(mut c: C, i: u64) {
                 c.b(0xBD)
             } else {
                 call_plain(mut c, n.a)
-                if !c.ps[p].ret { c.i64(0) }
+                if !c.ps[p].ret { c.i64(0) } else { if numeric_return(c, p) { c.b(0xBD) } }
             }
         }
         _ => c.i64(0)
@@ -1388,6 +1392,17 @@ fn name_at(mut c: C) {
     c.b(0x74)
     c.b(0x6A)
     c.mem(I64LD, 0)
+}
+
+/// 数値と証明できた手続きの戻り値をf64で受け取る
+fn numeric_call(mut c: C, k: u64) {
+    let q = c.args[k]
+    call_plain(mut c, k)
+    if !c.ps[q].ret {
+        c.f64(0.0)
+    } else if !numeric_return(c, q) {
+        c.b(0xBF)
+    }
 }
 
 /// 中断しない手続きを呼ぶ
