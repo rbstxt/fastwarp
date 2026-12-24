@@ -25,10 +25,12 @@ async function inMadeUpTime (seed, body) {
     const clock = {t: 1e6, looks: 0, stepping: false, timers: []};
     clock.pass = () => { clock.t += 1; clock.looks = 0; };
     clock.now = () => Math.floor(1.7e12 + (++clock.looks > 100000 ? (clock.t += 1 / 128) : clock.t));
+    // Engines end a frame early where nothing more can happen in it; what comes between two frames sees the same time.
+    clock.endFrame = () => { clock.t = Math.max(clock.t, clock.start + 26); };
     clock.nextFrame = async () => {
-        clock.t = Math.floor(clock.t / 1000 * 29.7 + 1.0001) * 1000 / 29.7;
-        const over = clock.timers.filter(timer => timer.end <= clock.t);
-        clock.timers = clock.timers.filter(timer => timer.end > clock.t);
+        clock.start = clock.t = Math.floor(clock.t / 1000 * 29.7 + 1.0001) * 1000 / 29.7;
+        const now = clock.now(), over = clock.timers.filter(timer => timer.end <= now);
+        clock.timers = clock.timers.filter(timer => timer.end > now);
         for (const {f} of over) f();
         await settle();
     };
@@ -38,8 +40,8 @@ async function inMadeUpTime (seed, body) {
     Math.random = () => (s = s * 16807 % 2147483647) / 2147483647;
     Date.now = clock.now;
     performance.now = () => clock.now() - 1.7e12;
-    // Blocks such as "say for 2 seconds" wait with it.
-    globalThis.setTimeout = (f, ms, ...rest) => (clock.stepping ? -clock.timers.push({f: () => f(...rest), end: clock.t + (ms || 0)}) : real.setTimeout(f, ms, ...rest));
+    // Blocks such as "say for 2 seconds" wait with it. In whole milliseconds, as Date.now counts, which the engines use.
+    globalThis.setTimeout = (f, ms, ...rest) => (clock.stepping ? -clock.timers.push({f: () => f(...rest), end: clock.now() + (ms || 0)}) : real.setTimeout(f, ms, ...rest));
     try {
         return await body(clock);
     } finally {
@@ -119,6 +121,7 @@ async function scratchVm (spec, compiled) {
             clock.stepping = true;
             rt._step();
             clock.stepping = false;
+            clock.endFrame();
             await settle();
             if (trace) lengths.push(list().value.length);
         }
@@ -168,6 +171,7 @@ export async function browserEngine (spec) {
             }
             await clock.nextFrame();
             runtime.step();
+            clock.endFrame();
             await settle();
             if (stage) lengths.push(stage.listLength(stage.info.lists.find(l => l.name === trace)));
         }

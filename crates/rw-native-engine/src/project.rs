@@ -28,20 +28,20 @@ pub enum Clock {
     Real { origin_ms: f64, start: Instant },
     /// The clock of `engine/tools/ref/page.js`: it stands still inside a pass, because engines look at it a
     /// different number of times. Only what looks at it without end sees it move.
-    Virtual { origin_ms: f64, ms: Cell<f64>, looks: Cell<u32> },
+    Virtual { origin_ms: f64, ms: Cell<f64>, looks: Cell<u32>, frame: Cell<f64> },
 }
 
 impl Clock {
     /// Starts like `page.js`, whose own count is short enough to add fractions of a millisecond to.
     pub fn made_up(start_ms: f64) -> Clock {
         let ms = start_ms.min(1e6);
-        Clock::Virtual { origin_ms: start_ms - ms, ms: Cell::new(ms), looks: Cell::new(0) }
+        Clock::Virtual { origin_ms: start_ms - ms, ms: Cell::new(ms), looks: Cell::new(0), frame: Cell::new(ms) }
     }
     /// `Date.now()`.
     pub fn now(&self) -> f64 {
         match self {
             Clock::Real { origin_ms, start } => (origin_ms + start.elapsed().as_secs_f64() * 1000.0).floor(),
-            Clock::Virtual { origin_ms, ms, looks } => {
+            Clock::Virtual { origin_ms, ms, looks, .. } => {
                 looks.set(looks.get().saturating_add(1));
                 if looks.get() > 100_000 {
                     ms.set(ms.get() + 1.0 / 128.0);
@@ -60,8 +60,16 @@ impl Clock {
     }
     /// The next frame begins: a little fewer than 30 a second, so that none falls together with a wait.
     pub fn next_frame(&self) {
-        if let Clock::Virtual { ms, .. } = self {
+        if let Clock::Virtual { ms, frame, .. } = self {
             ms.set((ms.get() / 1000.0 * 29.7 + 1.0001).floor() * 1000.0 / 29.7);
+            frame.set(ms.get());
+        }
+    }
+    /// The frame is over. Engines end one early where nothing more can happen in it; what comes before the next
+    /// sees the same time after all of them.
+    pub fn end_frame(&self) {
+        if let Clock::Virtual { ms, frame, .. } = self {
+            ms.set(ms.get().max(frame.get() + 26.0));
         }
     }
 }

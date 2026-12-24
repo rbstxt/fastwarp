@@ -97,6 +97,7 @@ pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) 
         }
         p.store.data().clock.next_frame();
         p.step()?;
+        p.store.data().clock.end_frame();
         if let Some(list) = trace {
             lengths.push(p.mem().list(list).1);
         }
