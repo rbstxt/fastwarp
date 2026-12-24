@@ -35,3 +35,11 @@ test('tabs open since before the move still get their files, pages move', async 
   }
   assert.equal(asked.length, 1);
 });
+
+test('the page that hands over what a browser keeps', async () => {
+  const page = await worker.fetch(new Request('https://fastwarp.1zworks.com/bring-over')), text = await page.text();
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.match(text, /const home = 'https:\/\/fastwarp\.org'/);
+  assert.equal(worker.fetch(new Request('https://rustwarp.1zworks.com/bring-over')).status, 301);
+});

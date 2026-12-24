@@ -726,7 +726,44 @@ const getThumbnailBytes = id => openDB().then(db => new Promise((resolve, reject
     };
 }));
 
+/**
+ * Adds restore points that another address of FastWarp had, except those that are here already.
+ * @param {Record<string, Array<[IDBValidKey, unknown]>>} stores Keys and values of each store
+ * @returns {Promise<number>} How many were added
+ */
+const addRestorePoints = stores => openDB().then(db => new Promise((resolve, reject) => {
+    const transaction = db.transaction(ALL_STORES, 'readwrite');
+    attachTransactionHandlers(transaction, 'Adding restore points', reject);
+    let added = 0;
+    transaction.oncomplete = () => resolve(added);
+    const metadataStore = transaction.objectStore(METADATA_STORE);
+    const assetStore = transaction.objectStore(ASSET_STORE);
+    const identity = ({title, created, projectSize}) => JSON.stringify([title, created, projectSize]);
+    const data = name => new Map(Array.isArray(stores?.[name]) ? stores[name] : []);
+    const [projects, thumbnails, assets] = [PROJECT_STORE, THUMBNAIL_STORE, ASSET_STORE].map(data);
+
+    const known = metadataStore.getAll();
+    known.onsuccess = () => {
+        const here = new Set(known.result.map(metadata => identity(parseMetadata(metadata))));
+        const wanted = new Set();
+        for (const [key, value] of data(METADATA_STORE)) {
+            const metadata = parseMetadata(value);
+            if (!projects.has(key) || here.has(identity(metadata))) continue;
+            added++;
+            for (const id of Object.keys(metadata.assets)) wanted.add(id);
+            const request = metadataStore.add(metadata);
+            request.onsuccess = () => {
+                transaction.objectStore(PROJECT_STORE).put(projects.get(key), request.result);
+                if (thumbnails.has(key)) transaction.objectStore(THUMBNAIL_STORE).put(thumbnails.get(key), request.result);
+            };
+        }
+        // An asset is named after what is in it, so one that is here already is the same.
+        for (const id of wanted) if (assets.has(id)) assetStore.put(assets.get(id), id);
+    };
+}));
+
 export default {
+    addRestorePoints,
     TYPE_AUTOMATIC,
     TYPE_MANUAL,
     getAllRestorePoints,

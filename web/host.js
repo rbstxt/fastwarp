@@ -1525,7 +1525,7 @@ export function createHost(editorCanvas) {
         'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
         'pickCustomFontFile', 'setPaintEyedropper', 'highlightTarget',
-        'stageRecording.start', 'stageRecording.stop',
+        'stageRecording.start', 'stageRecording.stop', 'restorePoints.bringOver',
     ]);
     const projectCommands = new Set(['loadProject', 'loadProjectId', 'loadProjectUrl']);
     const projectMethods = new Set(['tw.newProject', 'loadDefaultProject', 'restorePoints.load']);

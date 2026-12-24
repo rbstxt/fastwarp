@@ -141,6 +141,11 @@ jobs:
           SMOKE_LOG_CONSOLE: "1"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5173 editor.html /tmp/http.log web/tests/host-smoke.mjs
+      - name: Restore points come over from the earlier address
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5191 editor.html /tmp/http-bring-over.log web/tests/bring-over.mjs
       - name: Addons prefetch intent test
         env:
           SMOKE_TIMEOUT_MS: "120000"
