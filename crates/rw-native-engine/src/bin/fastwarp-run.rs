@@ -144,13 +144,7 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
     let files = Arc::new(files);
     let read_ms = ms(t1);
     let options = Options { seed, settings: Settings { turbo, ..Settings::default() }, ..Options::default() };
-    let mut renderer = CpuRenderer::default();
-    let (source, looks) = (files.clone(), true);
-    if !looks {
-        renderer.never_reads_pen();
-    }
-    let _ = source;
-    let mut p = NativeProject::load_once(engine, modules, json, &options, &*files, Box::new(renderer))?;
+    let mut p = NativeProject::load_once(engine, modules, json, &options, &files, Box::new(CpuRenderer::default()))?;
     for name in &p.unsupported {
         eprintln!("unknown block: {name}");
     }

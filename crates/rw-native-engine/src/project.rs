@@ -310,6 +310,8 @@ impl NativeProject {
 pub trait Assets {
     fn read(&self, name: &str) -> Option<Vec<u8>>;
     fn has(&self, name: &str) -> bool;
+    /// To read files later instead of keeping copies of them, where the files outlive the loading.
+    fn later(&self) -> Option<Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>> { None }
 }
 
 /// For projects that are nothing but a project.json.
@@ -366,6 +368,13 @@ fn load_costumes(store: &mut Store<Host>, rt: &Instance, info: &Info, assets: &d
     let (alloc, root_add) = (store.data().wasm().alloc.clone(), store.data().wasm().root_add.clone());
     let (width, height) = (if info.config.width > 0.0 { info.config.width } else { 480.0 }, if info.config.height > 0.0 { info.config.height } else { 360.0 });
     store.data_mut().renderer.reset(width, height);
+    if let Some(read) = assets.later() {
+        let names: Vec<String> = info.targets.iter().flat_map(|t| t.costumes.iter().enumerate().map(|(i, c)| (t.costume_base as usize + i, &c.md5ext))).fold(vec![String::new(); count], |mut all, (id, name)| {
+            all[id].clone_from(name);
+            all
+        });
+        store.data_mut().renderer.read_later(Box::new(move |id| read(names.get(id as usize)?)));
+    }
     for target in info.targets.iter().filter(|t| !t.costumes.is_empty()) {
         // The runtime keeps this array.
         let list = alloc.call(&mut *store, target.costumes.len() as i32 * 8)? as u32;

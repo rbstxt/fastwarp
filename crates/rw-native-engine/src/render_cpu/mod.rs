@@ -301,7 +301,7 @@ impl Pictures {
 }
 
 /// Gives a costume's file again, by its global id.
-pub type Source = Box<dyn FnMut(u32) -> Option<Vec<u8>> + Send>;
+pub use crate::render::Source;
 
 #[derive(Default)]
 struct Costumes {
@@ -750,6 +750,7 @@ impl Renderer for CpuRenderer {
         metrics
     }
 
+    fn read_later(&mut self, source: Source) { self.set_source(source); }
     fn colors_are_never_asked(&mut self) { self.never_reads_pen(); }
 
     /// `getBounds`: the hull is measured at the first question and kept until the shape changes.

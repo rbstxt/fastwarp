@@ -25,6 +25,15 @@ impl Assets for ProjectFiles {
     fn has(&self, name: &str) -> bool { self.asset(name).is_some() }
 }
 
+impl Assets for std::sync::Arc<ProjectFiles> {
+    fn read(&self, name: &str) -> Option<Vec<u8>> { (**self).read(name) }
+    fn has(&self, name: &str) -> bool { (**self).has(name) }
+    fn later(&self) -> Option<Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>> {
+        let files = self.clone();
+        Some(Box::new(move |name| files.read(name)))
+    }
+}
+
 /// What to play. The flag is clicked before the first frame and before any action.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -42,8 +42,13 @@ pub struct ColorQuery<'a> {
     pub targets: &'a [u32],
 }
 
+/// Reads the file of a costume by its global number.
+pub type Source = Box<dyn FnMut(u32) -> Option<Vec<u8>> + Send>;
+
 pub trait Renderer: Send {
     fn reset(&mut self, stage_width: f64, stage_height: f64);
+    /// Where to get the file of a costume whenever it is needed, so that `add_costume` need not keep it.
+    fn read_later(&mut self, _source: Source) {}
     fn add_costume(&mut self, global_id: u32, spec: &CostumeSpec<'_>) -> Metrics;
     /// The box around the visible part of a sprite, or `None` without a costume.
     fn touch_bounds(&mut self, mem: &[u8], target: u32) -> Option<Bounds>;
