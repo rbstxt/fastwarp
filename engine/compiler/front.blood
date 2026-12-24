@@ -370,7 +370,9 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "sensing_of") {
             let x = ex(mut c, b, "OBJECT")
             let y = strn(mut c, scalar(mut c, field(mut c, b, "PROPERTY")))
-            return node(mut c, .Of, 63, x, y)
+            let k = node(mut c, .Of, 63, x, y)
+            c.ns[k].c = c.t
+            return k
         }
     }
     if eqs(c, o, "procedures_call") {

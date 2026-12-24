@@ -472,28 +472,11 @@
       runtime.projectExports = exact;
     }
 
-    // syncVisualRedraw() runs once after each pass of Scheduler.stepThreads. The reference patch
-    // counts passes where every pass checks the clock and stops the frame at the recorded count;
-    // before the first pass and while one runs, no time has passed.
+    // The frame takes as many passes as the recording says; within it no time passes.
     const scheduler = runtime.scheduler;
-    let passes = 0, stop = false, target = 1, inNeedsDraw = false;
-    scheduler.timer = { start () {}, time: () => 0, timeElapsed: () => (stop ? Infinity : 0) };
-    const sync = runtime.syncVisualRedraw;
-    // needsDraw() also calls syncVisualRedraw() before the passes; only the scheduler's call marks a pass.
-    const needsDraw = runtime.needsDraw;
-    runtime.needsDraw = function () {
-      inNeedsDraw = true;
-      try { return needsDraw.call(runtime); } finally { inNeedsDraw = false; }
-    };
-    runtime.syncVisualRedraw = function () {
-      if (!inNeedsDraw) {
-        passes++;
-        if (passes >= target) stop = true;
-      }
-      return sync.call(runtime);
-    };
-    ctx.beginFrame = targetPasses => { passes = 0; stop = false; target = targetPasses; };
-    ctx.passesOf = () => passes;
+    scheduler.timer = { start () {}, time: () => 0, timeElapsed: () => 0 };
+    ctx.beginFrame = targetPasses => { scheduler.passLimit = targetPasses; };
+    ctx.passesOf = () => scheduler.passes;
     ctx.stateText = () => stateText(bwTargets(runtime));
     setupBWInput(ctx, recording);
     traceHats(ctx, runtime);
