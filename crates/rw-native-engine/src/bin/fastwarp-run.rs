@@ -7,8 +7,8 @@
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
 //! and list as JSON.
 //!
-//! `fastwarp-run play spec.json` plays a project in made-up time with given input and prints what its sprites hold
-//! afterwards (`play.rs`). Numbers are printed as their IEEE bits so that -0 and NaN survive, and text that is not
+//! `fastwarp-run play` reads on each line which project to play in made-up time and with what input, and prints what
+//! its sprites hold afterwards (`play.rs`). Numbers are printed as their IEEE bits so that -0 and NaN survive, and text that is not
 //! valid UTF-16 as its units.
 
 use anyhow::{Result, bail};
@@ -88,12 +88,15 @@ fn real_main() -> Result<()> {
                 flag_dump(&mut p)?;
             }
         }
-        // Each file says what to play and how (play.rs); the answers come one per line.
+        // A line of the input says what to play and how (play.rs), a line of the output how it went.
         Some("play") => {
-            for path in &args[1..] {
-                let spec = serde_json::from_slice(&std::fs::read(path)?)?;
-                let answer = play::play(&engine, &modules.rt, &mut compiler, &spec).unwrap_or_else(|e| serde_json::json!({ "failed": format!("{e:#}") }));
-                println!("{answer}");
+            for (n, line) in std::io::stdin().lines().enumerate() {
+                if n % 64 == 63 {
+                    compiler = Compiler::new(&engine, &modules.bwc)?; // it never frees anything
+                }
+                let line = line?;
+                let answer = serde_json::from_str(&line).map_err(Into::into).and_then(|spec| play::play(&engine, &modules.rt, &mut compiler, &spec));
+                println!("{}", answer.unwrap_or_else(|e| serde_json::json!({ "failed": format!("{e:#}") })));
             }
         }
         // Writes what bwc.wasm makes for a project: project.wasm (exceptions rewritten for wasmtime are not
@@ -114,7 +117,7 @@ fn real_main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list output] [--seed N] [--timing] [--dump FILE] [--turbo] | play SPEC.json... | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list output] [--seed N] [--timing] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())

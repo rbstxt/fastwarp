@@ -8,7 +8,9 @@ use crate::render_cpu::CpuRenderer;
 use crate::sb3::ProjectFiles;
 use crate::values::Value;
 use crate::{Compiler, NativeProject, Options, input};
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 use wasmtime::{Engine, Module};
 
@@ -22,39 +24,75 @@ impl Assets for ProjectFiles {
     fn has(&self, name: &str) -> bool { self.asset(name).is_some() }
 }
 
-/// `spec`: `{project, frames, seed, trace, actions, turbo, listLimit}`.
-///
-/// `project` is a project.json, or the path of an .sb3 or of a folder. `trace` names a list whose length after each
-/// frame is reported. An action has `at`, the number of frames that ran before it, and one of `key` (a DOM name, with
-/// `down`), `mouse` (`[x, y]` on the stage, with `down`), `answer`, `broadcast`, `flag` and `stop`. The flag is
-/// clicked before the first frame and before any action. Without `listLimit: false` lists end at 200,000 items, as in Scratch.
-pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Json) -> Result<Json> {
-    let seed = spec["seed"].as_u64().unwrap_or(1);
-    let option = |name: &str, usual| spec[name].as_bool().unwrap_or(usual);
-    let settings = Settings { turbo: option("turbo", false), list_limit: option("listLimit", true), ..Settings::default() };
-    let options = Options { seed: Some(seed), virtual_clock: Some(START_MS), settings };
+/// What to play. The flag is clicked before the first frame and before any action.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spec<'a> {
+    /// A project.json, or the path of an .sb3 or of a folder. Kept as text: the order of the blocks in it counts.
+    #[serde(borrow)]
+    project: &'a RawValue,
+    frames: u64,
+    #[serde(default = "one")]
+    seed: u64,
+    /// A list whose length after each frame is reported.
+    trace: Option<String>,
+    #[serde(default)]
+    actions: Vec<Action>,
+    #[serde(default)]
+    turbo: bool,
+    /// Without it lists do not end at 200,000 items, as they do in Scratch.
+    #[serde(default = "yes")]
+    list_limit: bool,
+}
+
+/// `at` is the number of frames that ran before it.
+#[derive(Deserialize)]
+struct Action {
+    #[serde(default)]
+    at: u64,
+    #[serde(flatten)]
+    what: What,
+    /// For keys and the mouse.
+    down: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum What {
+    /// As a browser names it.
+    Key(String),
+    /// Where on the stage.
+    Mouse([f64; 2]),
+    Answer(String),
+    Broadcast(String),
+    #[allow(dead_code)] // true, whatever it says
+    Flag(bool),
+    #[allow(dead_code)]
+    Stop(bool),
+}
+
+fn one() -> u64 { 1 }
+fn yes() -> bool { true }
+
+pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) -> Result<Json> {
+    let settings = Settings { turbo: spec.turbo, list_limit: spec.list_limit, ..Settings::default() };
+    let options = Options { seed: Some(spec.seed), virtual_clock: Some(START_MS), settings };
     let files;
-    let owned;
-    let (json, assets): (&[u8], &dyn Assets) = match &spec["project"] {
-        Json::String(path) => {
+    let (json, assets): (&[u8], &dyn Assets) = match serde_json::from_str::<String>(spec.project.get()) {
+        Ok(path) => {
             files = ProjectFiles::open(path)?;
             (files.project_json(), &files)
         }
-        Json::Null => bail!("no project"),
-        project => {
-            owned = serde_json::to_vec(project)?;
-            (&owned, &NoAssets)
-        }
+        Err(_) => (spec.project.get().as_bytes(), &NoAssets),
     };
     let mut p = NativeProject::load_with_assets(engine, rt, compiler, json, &options, assets, Box::new(CpuRenderer::default()))?;
-    let trace = spec["trace"].as_str().and_then(|name| p.list_named(name));
-    let actions = spec["actions"].as_array().map_or(&[][..], |a| a);
+    let trace = spec.trace.as_deref().and_then(|name| p.list_named(name));
     // `page.js` begins its random numbers anew with the flag.
-    p.store.data_mut().random = crate::project::Random::made_up(seed);
+    p.store.data_mut().random = crate::project::Random::made_up(spec.seed);
     p.green_flag()?;
     let mut lengths = Vec::new();
-    for frame in 0..spec["frames"].as_u64().context("how many frames?")? {
-        for action in actions.iter().filter(|a| a["at"].as_u64().unwrap_or(0) == frame) {
+    for frame in 0..spec.frames {
+        for action in spec.actions.iter().filter(|a| a.at == frame) {
             act(&mut p, action)?;
         }
         p.store.data().clock.next_frame();
@@ -68,25 +106,19 @@ pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Json) 
     Ok(json!({ "state": state(&mut p)?, "trace": lengths, "threads": p.threads(), "errors": errors, "missing": missing, "unsupported": p.unsupported }))
 }
 
-fn act(p: &mut NativeProject, action: &Json) -> Result<()> {
+fn act(p: &mut NativeProject, action: &Action) -> Result<()> {
     let mut cx = p.cx();
-    let down = action["down"].as_bool();
-    if let Some(key) = action["key"].as_str() {
-        input::key(&mut cx, key, down.unwrap_or(true))?;
-    } else if let Some([x, y]) = action["mouse"].as_array().map(|a| &a[..]) {
-        input::mouse(&mut cx, x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), down)?;
-    } else if let Some(text) = action["answer"].as_str() {
-        host::answer(&mut cx, text)?;
-    } else if let Some(message) = action["broadcast"].as_str() {
-        if let Some(starts) = cx.data().hat_named(host::Hat::Broadcast, message) {
-            crate::scheduler::start(&mut cx, starts, None, None)?;
+    match &action.what {
+        What::Key(key) => input::key(&mut cx, key, action.down.unwrap_or(true))?,
+        What::Mouse([x, y]) => input::mouse(&mut cx, *x, *y, action.down)?,
+        What::Answer(text) => host::answer(&mut cx, text)?,
+        What::Broadcast(message) => {
+            if let Some(starts) = cx.data().hat_named(host::Hat::Broadcast, message) {
+                crate::scheduler::start(&mut cx, starts, None, None)?;
+            }
         }
-    } else if action["flag"].as_bool() == Some(true) {
-        host::green_flag(&mut cx)?;
-    } else if action["stop"].as_bool() == Some(true) {
-        host::stop_all(&mut cx)?;
-    } else {
-        bail!("unknown action {action}");
+        What::Flag(_) => host::green_flag(&mut cx)?,
+        What::Stop(_) => host::stop_all(&mut cx)?,
     }
     Ok(())
 }

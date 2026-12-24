@@ -14,21 +14,19 @@ const NUMBERS = {NaN, Infinity, '-Infinity': -Infinity, '-0': -0};
 const decode = v => (Array.isArray(v) ? v.map(decode) : v && typeof v === 'object' ? ('$number' in v ? NUMBERS[v.$number] : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decode(x)]))) : v);
 const digest = items => { let h = 0; for (const c of items.slice(0, 2000).map(String).join('\n')) h = (h * 31 + c.charCodeAt(0)) | 0; return h; };
 
-const answers = native(cases.map(name => {
+let failures = 0;
+for (const name of cases) {
     const {frames, seed, keys = []} = read(name + '/test.json');
     // TurboWarp has no list limit.
-    return {project: root + name, frames, seed, listLimit: false, actions: keys.map(key => ({at: 0, key}))};
-}));
-let failures = 0;
-for (const [i, name] of cases.entries()) {
-    const want = decode(read(name + '/expected.json').state), got = answers[i];
+    const spec = {project: root + name, frames, seed, listLimit: false, actions: keys.map(key => ({at: 0, key}))};
+    const want = decode(read(name + '/expected.json').state), got = await native(spec).catch(e => e);
     // Of lists expected.json tells the length and, with the looks, a digest.
     for (const t of got.state ?? []) t.lists = t.lists.map(([n, items]) => [n, [items.length, digest(items)]]);
     for (const [k, t] of want.entries()) {
         t.lists = t.lists.map(([n, ...facts]) => [n, facts]);
         for (const list of got.state?.[k]?.lists ?? []) list[1].length = t.lists.find(l => l[0] === list[0])?.[1].length ?? 0;
     }
-    const wrong = difference({state: want}, got, ignored) ?? (Object.keys(got.missing).length ? `not implemented: ${JSON.stringify(got.missing)}` : null);
+    const wrong = difference({state: want}, got, {ignored}) ?? (Object.keys(got.missing).length ? `not implemented: ${JSON.stringify(got.missing)}` : null);
     if (wrong) failures++;
     console.log(`${name}\t${wrong ? 'FAIL\t' + wrong : 'PASS'}`);
 }
