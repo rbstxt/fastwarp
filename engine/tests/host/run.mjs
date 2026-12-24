@@ -1089,8 +1089,8 @@ await (async () => {
         assert.equal(runtime.errors.length, 0);
     }
 
-    // With list contents read anywhere, saved projects, the editor, monitors, say bubbles,
-    // sound names and sensing "of" can see value types, so variables and lists keep strings.
+    // Only values that can reach a list whose contents are read keep their string type; the
+    // other lists and variables of the same project hold plain numbers.
     {
         const b = new ProjectBuilder('value_types');
         b.list('observed', []);
@@ -1115,8 +1115,7 @@ await (async () => {
         stepBuilt(runtime, 1);
         assert.equal(readBuiltVar(runtime, 'out:contents'), 'a56');
         assert.deepEqual(readBuiltList(runtime, 'observed'), ['a', '5', '6']);
-        // With list contents read anywhere, saved projects, the editor and monitors can see every type.
-        assert.deepEqual(readBuiltList(runtime, 'plain'), ['5']);
+        assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
     }
 
     // A project that never reads list contents has no type-visible path, so canonical strings are numbers as on main.
@@ -1199,45 +1198,51 @@ await (async () => {
         assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
     }
 
-    // Monitors and the editor read the stored variable; a long decimal must stay a string.
+    // Real projects store a list dropped into an input as the short form [13, name, id], not as
+    // a data_listcontents block. Initial items, pushed items and joined text all keep their type.
     {
-        const b = new ProjectBuilder('value_type_monitor');
-        b.list('trigger', []);
-        b.variable('m', 0);
-        b.variable('out:contents', '');
+        const b = new ProjectBuilder('value_type_primitive');
+        const id = b.list('digits', ['1', '2']);
+        b.variable('out', '');
         b.flag([
-            b.setVar('m', S('0.30000000000000004')),
-            b.stmt('data_showvariable', {}, {VARIABLE: b.variable('m')}),
-            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+            b.addList('digits', S('3')),
+            b.setVar('out', b.expr('operator_join', {STRING1: S('LIST'), STRING2: S('!')}))
         ]);
-        const runtime = await compileBuilt(b);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                const join = Object.values(sprite.blocks).find(block => block.opcode === 'operator_join');
+                join.inputs.STRING1 = [3, [13, 'digits', Array.isArray(id) ? id[1] : id], [10, '']];
+            }
+        });
         runtime.greenFlag();
         stepBuilt(runtime, 1);
-        assert.strictEqual(readBuiltVar(runtime, 'm'), '0.30000000000000004');
+        assert.equal(readBuiltVar(runtime, 'out'), '123!');
     }
 
-    // Saving a project serializes every live variable and list item, including ones that no script displays.
+    // A bubble rounds numbers to two decimals but shows text as it is, also in a project that
+    // never reads list contents. Whole numbers look the same either way and stay numbers.
     {
-        const b = new ProjectBuilder('value_type_saved');
-        b.list('L', ['7']);
-        b.list('trigger', []);
-        b.variable('init', '0.30000000000000004');
-        b.variable('assigned', 0);
-        b.variable('out:contents', '');
+        const b = new ProjectBuilder('value_type_bubble');
+        b.variable('typed', '');
+        b.variable('whole', '');
+        b.variable('sum', 0);
+        const says = [];
         b.flag([
-            b.setVar('assigned', S('12')),
-            b.addList('L', S('8')),
-            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+            b.setVar('typed', S('1.5')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('typed')}),
+            b.setVar('sum', b.expr('operator_add', {NUM1: b.variableExpr('typed'), NUM2: 1})),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('sum')}),
+            b.setVar('whole', S('7')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('whole')})
         ]);
-        const runtime = await compileBuilt(b);
+        const renderer = createFallbackRenderer(null, {});
+        renderer.setBubble = (ptr, text) => { says.push(text); };
+        const runtime = await compileBuilt(b, {renderer});
         runtime.greenFlag();
         stepBuilt(runtime, 1);
-        const target = builtTarget(runtime);
-        const variable = name => target.info.variables.find(entry => entry.name === name);
-        assert.strictEqual(target.readVariable(variable('init')), '0.30000000000000004');
-        assert.strictEqual(target.readVariable(variable('assigned')), '12');
-        const list = target.info.lists.find(entry => entry.name === 'L');
-        assert.deepEqual(target.readListItems(list), ['7', '8']);
+        assert.deepEqual(says.filter(Boolean), ['1.5', '2.50', '7']);
+        assert.strictEqual(readBuiltVar(runtime, 'whole'), 7);
     }
 })();
 console.log('ok - parity gap regressions');

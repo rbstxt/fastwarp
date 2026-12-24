@@ -91,54 +91,84 @@ fn mark(mut c: C, i: u64) {
     }
 }
 
-/// 値の型を外から見える場所へ運ぶ経路を求め、その経路上の数値文字列だけを文字列のまま残す。
-/// data_listcontents がなければ型は見えないので、main と同じく正規表記の文字列を数値にする。
-/// あれば、リストの中身・say/think・音・sensing of に加えて、保存したプロジェクトと
-/// エディタの変数・リスト(モニターもここを読む)から型が見えるので、全部を文字列のまま残す。
+/// "5"という文字列と5という数値の違いが外から見える場所へ、値を運ぶ経路だけを求める。
+/// 違いが見えるのは、リストの中身を1つの文字列として読む場所(1文字の文字列だけなら空白なしでつなぐ)と、
+/// 音の名前(数値は番号)と、吹き出し(数値だけ小数を2桁に丸める)。その経路に乗らない値は数値にして速く計算する。
+/// 吹き出しへ向かう値は、小数のときだけ違いが見えるので、整数の定数は数値のままでよい。
 fn observe(mut c: C) {
+    let owner = Vec.filled<u64>(c.ss.len(), NONE)
+    for p in 0..c.ps.len() { mark_owner(c, c.ps[p].body, p, mut owner) }
+    flow(mut c, owner, true)
+    let said = c.sens.clone()
+    let said_args = c.psens.clone()
+    for i in 0..c.ns.len() {
+        if c.ns[i].op == Op.Str { c.ns[i].c = (c.ns[i].c & 1) | ((c.ns[i].c & 2) << 1) }
+    }
+    flow(mut c, owner, false)
+    // 正規表記の文字列のうち、違いが見えないものを数値の定数へ戻す
+    for i in 0..c.ns.len() {
+        let flags = c.ns[i].c
+        if c.ns[i].op != Op.Str || (flags & 1) == 0 || (flags & 2) != 0 { continue }
+        let v = number(c, c.strs[c.ns[i].a].r)
+        if !v.ok || !v.canon || ((flags & 4) != 0 && fraction(v.v)) { continue }
+        c.ns[i] = N { op: .Num, m: if v.v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v.v }
+    }
+    c.exact = c.sens.clone()
+    for v in 0..c.vs.len() { if said[v] { c.sens[v] = true } }
+    for v in 0..c.params.len() { if said_args[v] { c.psens[v] = true } }
+}
+
+fn fraction(x: f64) -> bool { x.abs() != std.f64.INFINITY && x != x.floor() }
+
+/// 変数・リストの初期値を文字列のまま持つか
+fn typed(c: C, i: u64, r: R) -> bool {
+    if c.exact[i] { return true }
+    if !c.sens[i] { return false }
+    let v = number(c, r)
+    v.ok && fraction(v.v)
+}
+
+/// 見える場所から代入を逆にたどり、通る変数・リスト(sens)、引数(psens)、戻り値(retsens)、定数(N.cの2)に印を付ける
+fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
     c.sens = Vec.filled<bool>(c.vs.len(), false)
     c.psens = Vec.filled<bool>(c.params.len(), false)
     c.retsens = Vec.filled<bool>(c.ps.len(), false)
-    if c.has_contents {
-        for i in 0..c.vs.len() { c.sens[i] = true }
-        let owner = Vec.filled<u64>(c.ss.len(), NONE)
-        for p in 0..c.ps.len() { mark_owner(c, c.ps[p].body, p, mut owner) }
-        c.changed = true
-        while c.changed {
-            c.changed = false
-            for i in 1..c.ss.len() {
-                let s = c.ss[i]
-                if s.op is .Set | .Push {
-                    if c.sens[s.a] && taint_expr(mut c, s.b) { c.changed = true }
-                }
-                if s.op is .Insert | .Replace {
-                    if c.sens[s.a] && taint_expr(mut c, s.c) { c.changed = true }
-                }
-                if s.op == Sp.Return && owner[i] != NONE && c.retsens[owner[i]] {
-                    if taint_expr(mut c, s.a) { c.changed = true }
-                }
-                if s.op is .Say | .SayFor | .Sound | .SoundWait {
-                    if taint_expr(mut c, s.a) { c.changed = true }
-                }
-                if s.op == Sp.Call {
-                    if taint_call(mut c, s.a) { c.changed = true }
-                }
-            }
-            for i in 0..c.ns.len() {
-                if c.ns[i].op == Op.Call {
-                    if taint_call(mut c, c.ns[i].a) { c.changed = true }
-                }
-            }
+    let any = false
+    if bubbles {
+        for i in 1..c.ss.len() {
+            let s = c.ss[i]
+            if s.op is .Say | .SayFor { any = true; let _ = taint_expr(mut c, s.a) }
+        }
+    } else {
+        for i in 0..c.ns.len() {
+            if c.ns[i].op == Op.Contents { any = true; c.sens[c.ns[i].a] = true }
+        }
+        for i in 1..c.ss.len() {
+            let s = c.ss[i]
+            if s.op is .Sound | .SoundWait { any = true; let _ = taint_expr(mut c, s.a) }
         }
     }
-    // 数値として扱ってよい正規表記の文字列を、元の高速な数値定数へ戻す。
-    for i in 0..c.ns.len() {
-        let flags = c.ns[i].c
-        if c.ns[i].op == Op.Str && (flags & 1u64) != 0u64 && (flags & 2u64) == 0u64 {
-            let r = c.strs[c.ns[i].a].r
-            let v = number(c, r)
-            if v.ok && v.canon {
-                c.ns[i] = N { op: .Num, m: if v.v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v.v }
+    c.changed = any
+    while c.changed {
+        c.changed = false
+        for i in 1..c.ss.len() {
+            let s = c.ss[i]
+            if s.op is .Set | .Push {
+                if c.sens[s.a] && taint_expr(mut c, s.b) { c.changed = true }
+            }
+            if s.op is .Insert | .Replace {
+                if c.sens[s.a] && taint_expr(mut c, s.c) { c.changed = true }
+            }
+            if s.op == Sp.Return && owner[i] != NONE && c.retsens[owner[i]] {
+                if taint_expr(mut c, s.a) { c.changed = true }
+            }
+            if s.op == Sp.Call {
+                if taint_call(mut c, s.a) { c.changed = true }
+            }
+        }
+        for i in 0..c.ns.len() {
+            if c.ns[i].op == Op.Call {
+                if taint_call(mut c, c.ns[i].a) { c.changed = true }
             }
         }
     }
@@ -337,7 +367,7 @@ fn layout(mut c: C) {
         } else {
             if v.init == 0 { continue }
             let j = c.js[v.init]
-            let keep = c.sens[i] || (v.keep && conflicts(c, c.r(v.init)))
+            let keep = typed(c, i, c.r(v.init)) || (v.keep && conflicts(c, c.r(v.init)))
             let x = json_value(mut c, j.k, c.r(v.init), keep)
             store(mut c, at, x)
             c.vs[i].m = kind_of(x, j.s == j.e || j.k == 0)
@@ -423,7 +453,7 @@ fn list(mut c: C, i: u64, at: u64) {
             y = y * 10 + (c.src[f] - '0').to_u64()
             f += 1
         }
-        if f > q && (f == q + 1 || c.src[q] != '0') && (if ch == '"' { c.src[f] == '"' && !v.keep && !c.sens[i] } else { c.src[f] == ',' || c.src[f] == ']' }) {
+        if f > q && (f == q + 1 || c.src[q] != '0') && (if ch == '"' { c.src[f] == '"' && !v.keep && !c.exact[i] } else { c.src[f] == ',' || c.src[f] == ']' }) {
             xs.push(y.to_f64().to_bits())
             m |= 1
             p = if ch == '"' { f + 1 } else { f }
@@ -434,7 +464,7 @@ fn list(mut c: C, i: u64, at: u64) {
             let w = R { s: p + 1, e: e }
             // 同じ文字列が続くことが多い
             if !eqr(c, w, last) {
-                let keep = c.sens[i] || (v.keep && conflicts(c, w))
+                let keep = typed(c, i, w) || (v.keep && conflicts(c, w))
                 before = json_value(mut c, 4, w, keep)
                 last = w
             }

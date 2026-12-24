@@ -871,10 +871,7 @@ fn blocks(mut c: C, t: u64, o: u64) {
     if o == 0 { return }
     let i = o + 1
     while i < c.js[o].nx {
-        if c.js[i + 1].k == 6 {
-            c.insert(tg(t, 0), c.r(i), i + 1)
-            if op_is(c, i + 1, "data_listcontents") { c.has_contents = true }
-        }
+        if c.js[i + 1].k == 6 { c.insert(tg(t, 0), c.r(i), i + 1) }
         i = c.js[i + 1].nx
     }
     c.t = t
