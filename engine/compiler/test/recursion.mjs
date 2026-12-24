@@ -1,42 +1,65 @@
-// 自分だけを呼ぶ、計算だけのカスタムブロックを乱数で作り、本家のインタープリターと比べる。
-// コンパイラは変える変数を引数と戻り値に載せ(procedure_shapes)、呼び出しを何重かその場に書く(inline_self)。
-export function genRecursion(rnd) {
-  const ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
-  let id = 0; const blocks = {};
-  const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const k = 'r' + id++; blocks[k] = { opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra }; return k; };
-  const chain = ids => { for (let i = 1; i < ids.length; i++) { blocks[ids[i - 1]].next = ids[i]; blocks[ids[i]].parent = ids[i - 1]; } return ids[0] ?? null; };
-  const f = (k, n) => ({ [k]: [n, n] }), X = (o, i, g) => [3, B(o, i, g), [10, '']], num = x => [1, [10, String(x)]], v = n => [3, [12, n, n], [10, '']], arg = n => X('argument_reporter_string_number', {}, { VALUE: [n, null] });
-  const two = (o, a, b) => X('operator_' + o, { NUM1: a, NUM2: b });
-  const names = ['d', 'p', 'q'].slice(0, 1 + ri(3)), vars = ['a', 'b'].slice(0, 1 + ri(2));
-  const E = d => pick([() => arg(pick(names)), () => arg(pick(names)), () => v(pick(vars)), () => v('fixed'), () => num(pick([0, 1, 2, -1, 0.5, 3])), ...(d > 0 ? [() => two(pick(['add', 'subtract', 'multiply']), E(d - 1), E(d - 1)), () => two(pick(['add', 'subtract', 'multiply']), E(d - 1), E(d - 1)), () => X('operator_round', { NUM: E(d - 1) }), () => X('operator_mathop', { NUM: E(d - 1) }, { OPERATOR: [pick(['abs', 'floor', 'ceiling']), null] })] : [])])();
-  const cond = d => [2, pick([...(d > 0 ? [() => B('operator_not', { OPERAND: cond(d - 1) }), () => B('operator_' + pick(['and', 'or']), { OPERAND1: cond(d - 1), OPERAND2: cond(d - 1) })] : []), () => B('operator_' + pick(['lt', 'gt', 'equals']), { OPERAND1: E(1), OPERAND2: E(0) })])()];
-  const mutation = { tagName: 'mutation', children: [], proccode: 'go' + ' %s'.repeat(names.length), argumentids: JSON.stringify(names), warp: 'true' };
-  let calls = 0;
-  const call = () => { calls++; return B('procedures_call', Object.fromEntries(names.map(n => [n, n === 'd' ? two('subtract', arg('d'), num(pick([1, 1, 2]))) : E(1)])), {}, { mutation }); };
-  const set = () => pick([() => B('data_setvariableto', { VALUE: E(1) }, f('VARIABLE', pick(vars))), () => B('data_changevariableby', { VALUE: E(1) }, f('VARIABLE', pick(vars)))])();
-  const S = d => (calls < 4 && rnd() < 0.45 ? call() : d > 0 && rnd() < 0.4 ? B(...(rnd() < 0.5 ? ['control_if', { CONDITION: cond(1), SUBSTACK: [2, body(d - 1)] }] : ['control_if_else', { CONDITION: cond(1), SUBSTACK: [2, body(d - 1)], SUBSTACK2: [2, body(d - 1)] }])) : set());
-  const body = d => chain(Array.from({ length: 1 + ri(3) }, () => S(d)));
-  const shown = names.map(a => B('argument_reporter_string_number', {}, { VALUE: [a, null] }, { shadow: true }));
-  const proto = B('procedures_prototype', Object.fromEntries(names.map((a, k) => [a, [1, shown[k]]])), {}, { shadow: true, mutation: { ...mutation, argumentnames: mutation.argumentids, argumentdefaults: JSON.stringify(names.map(() => '')) } });
-  const def = B('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true }); blocks[proto].parent = def;
-  // その深さまでしか呼ばない
-  const inner = body(2), deep = () => [2, B('operator_gt', { OPERAND1: arg('d'), OPERAND2: num(0) })];
-  chain([def, ...(rnd() < 0.5 ? [set()] : []), rnd() < 0.7 ? B('control_if', { CONDITION: deep(), SUBSTACK: [2, inner] }) : B('control_if_else', { CONDITION: deep(), SUBSTACK: [2, inner], SUBSTACK2: [2, chain([set()])] })]);
-  const outer = Object.fromEntries(names.map(n => [n, n === 'd' ? num(ri(7)) : num(pick([0, 1, 2, 5, -3, 0.25, '', 'x', '7', 'Infinity', '-0']))]));
-  const log = () => vars.concat('fixed').map(n => B('data_addtolist', { ITEM: v(n) }, f('LIST', 'out')));
-  chain([B('event_whenflagclicked', {}, {}, { topLevel: true }), ...[0, 1, 2].flatMap(() => [B('procedures_call', { ...outer, d: num(ri(7)) }, {}, { mutation }), ...log()])]);
-  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: Object.fromEntries([['a', pick([0, 1, '5', 'x', ''])], ['b', 1], ['fixed', pick([2, 0.5, '3', 'x'])]].map(([n, x]) => [n, [n, x]])), lists: { out: ['out', []] }, broadcasts: {}, comments: {}, currentCostume: 0,
-    costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
+// Random custom blocks that run themselves, compared with Scratch's interpreter: calls in the middle, at the
+// end and inside loops, scripts stopped halfway, clones of a sprite, numbers and texts as arguments.
+// usage: node recursion.mjs [seed] [projects]
+import {bw, tw, norm, same} from './fuzz.mjs';
+let s = +(process.argv[2] ?? 1);
+const rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
+const num = x => [1, [4, String(x)]], text = x => [1, [10, x]];
+
+function project () {
+    const blocks = {}, vars = ['a', 'b', 'c'];
+    const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const id = 'b' + Object.keys(blocks).length; blocks[id] = {opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra}; return id; };
+    const seq = ids => { ids.forEach((id, i) => { blocks[id].next = ids[i + 1] ?? null; }); return ids[0]; };
+    const plain = rnd() < 0.6; // only numbers: variables then travel in registers
+    const from = id => [3, id, [10, '']];
+    const get = () => from(B('data_variable', {}, {VARIABLE: [pick(vars), '']}));
+    const arg = name => from(B('argument_reporter_string_number', {}, {VALUE: [name, null]}));
+    const op = (o, x, y) => from(B('operator_' + o, {NUM1: x, NUM2: y}));
+    const value = d => pick([get, get, () => arg('x'), () => arg('d'), () => num(ri(7) - 2), () => num(ri(9) / 4),
+        ...(d ? [() => op(pick(['add', 'subtract', 'multiply']), value(d - 1), value(d - 1)), () => op('mod', value(d - 1), num(97)), ...(plain ? [] : [() => from(B('operator_join', {STRING1: from(B('operator_letter_of', {LETTER: num(1 + ri(3)), STRING: value(0)})), STRING2: text(pick(['', 'q', '1']))}))])] : [])])();
+    const say = () => B('data_addtolist', {ITEM: value(1)}, {LIST: ['out', '']});
+    // Kept small, for a product could double its digits at every step.
+    const set = () => B('data_setvariableto', {VALUE: !plain && rnd() < 0.3 ? value(1) : op('mod', value(2), num(pick([101, 64, 7.5])))}, {VARIABLE: [pick(vars), '']});
+    const test = () => [2, B(pick(['operator_lt', 'operator_gt', 'operator_equals']), {OPERAND1: value(1), OPERAND2: value(1)})];
+    const stop = () => B('control_stop', {}, {STOP_OPTION: ['this script', null]}, {mutation: {tagName: 'mutation', children: [], hasnext: 'false'}});
+    const some = (n, extra = []) => [2, seq([...Array.from({length: 1 + ri(n)}, () => pick([set, set, say])()), ...extra])];
+    const procs = Array.from({length: 1 + ri(2)}, (_, i) => 'r' + i + ' %s %s');
+    const mutation = proccode => ({tagName: 'mutation', children: [], proccode, argumentids: '["D","X"]', warp: 'true'});
+    const call = (code, down) => B('procedures_call', {D: down ? op('subtract', arg('d'), num(down)) : num(3 + ri(4)), X: value(1)}, {}, {mutation: mutation(code)});
+    const top = B('event_whenflagclicked', {}, {}, {topLevel: true});
+    seq([top, ...procs.map(code => call(code, 0)), B('procedures_call', {D: num(2), X: num(1)}, {}, {mutation: mutation(procs[0])})]);
+    procs.forEach((code, i) => {
+        const proto = B('procedures_prototype', {}, {}, {shadow: true, mutation: {...mutation(code), argumentnames: '["d","x"]', argumentdefaults: '["",""]'}});
+        const next = () => call(rnd() < 0.8 ? code : pick(procs), 1 + ri(2));
+        const wrap = () => pick([next, next, () => B('control_if', {CONDITION: test(), SUBSTACK: [2, seq([set(), next()])]}), () => B('control_repeat', {TIMES: num(ri(3)), SUBSTACK: [2, seq([next(), set()])]}),
+            () => B('control_if_else', {CONDITION: test(), SUBSTACK: [2, seq([next()])], SUBSTACK2: some(2, [next()])})])();
+        const deeper = () => [2, seq([...(rnd() < 0.5 ? [set()] : []), ...Array.from({length: 1 + ri(2)}, () => [wrap(), pick([set, say])()]).flat().slice(0, rnd() < 0.5 ? undefined : -1)])];
+        const base = [2, B('operator_lt', {OPERAND1: arg('d'), OPERAND2: num(1)})];
+        const body = rnd() < 0.5 ? [B('control_if_else', {CONDITION: base, SUBSTACK: some(2), SUBSTACK2: deeper()})] : [B('control_if', {CONDITION: base, SUBSTACK: some(2, [stop()])}), ...list(deeper()[1])];
+        seq([B('procedures_definition', {custom_block: [1, proto]}, {}, {topLevel: true}), ...body, ...(rnd() < 0.3 ? [say()] : [])]);
+    });
+    function list (id) { const out = []; while (id) { out.push(id); id = blocks[id].next; } return out; }
+    for (const b of Object.values(blocks)) for (const f of ['VARIABLE', 'LIST']) if (b.fields[f]) b.fields[f][1] = 'id_' + b.fields[f][0];
+    const costumes = [{name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0}];
+    const variables = Object.fromEntries(vars.map(v => ['id_' + v, [v, plain ? ri(9) : pick([0, 1.5, 'x', '7', ''])]]));
+    const stage = {isStage: true, name: 'Stage', variables, lists: {id_out: ['out', []]}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes, sounds: [], volume: 100, layerOrder: 0, tempo: 60};
+    const targets = [stage];
+    if (rnd() < 0.5) { // on a sprite that could have clones, with a variable of its own
+        const own = {id_b: variables.id_b}; delete variables.id_b;
+        const menu = {opcode: 'control_create_clone_of_menu', next: null, parent: 'zc', inputs: {}, fields: {CLONE_OPTION: ['_myself_', null]}, shadow: true, topLevel: false};
+        targets.push({...stage, isStage: false, name: 'S', variables: own, lists: {}, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around', layerOrder: 1, blocks: {...blocks,
+            zk: {opcode: 'event_whenkeypressed', next: 'zc', parent: null, inputs: {}, fields: {KEY_OPTION: ['z', null]}, shadow: false, topLevel: true}, zc: {opcode: 'control_create_clone_of', next: null, parent: 'zk', inputs: {CLONE_OPTION: [1, 'zm']}, fields: {}, shadow: false, topLevel: false}, zm: menu}});
+        stage.blocks = {};
+    }
+    return {targets, monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}};
 }
-export async function checkRecursion(bw, tw, rnd, n) {
-  let bad = 0, values = 0;
-  for (let k = 0; k < n; k++) {
-    const p = genRecursion(rnd), a = await tw(p, 5);
-    let b; try { b = bw(p); } catch (x) { b = { out: [String(x)] }; }
-    values += a.out.length;
-    const x = JSON.stringify(a.out.map(String)), y = JSON.stringify((b.out ?? []).map(String));
-    if (x !== y && ++bad < 4) console.log(`RECURSION DIFF project ${k}\n  Scratch  ${x.slice(0, 300)}\n  FastWarp ${y.slice(0, 300)}`);
-  }
-  console.log(`recursion fuzz: ${n} projects, ${values} values, ${bad} bad`);
-  return bad || !values;
+
+const count = +(process.argv[3] ?? 300);
+let bad = 0, values = 0;
+for (let k = 0; k < count; k++) {
+    const at = s, p = project(), want = await tw(p), got = bw(p);
+    const wrong = Object.keys(want).find(n => { const [x, y] = [norm(want[n]), norm(got[n])]; if (Array.isArray(x)) { values += x.length; return x.length !== y.length || x.some((v, i) => !same(v, y[i])); } return !same(x, y); });
+    if (wrong && bad++ < 3) console.log(`project at ${at}: ${wrong}\n  Scratch  ${JSON.stringify(want[wrong]).slice(0, 300)}\n  FastWarp ${JSON.stringify(got[wrong]).slice(0, 300)}`);
 }
+console.log(`recursion: ${count} projects, ${values} values, ${bad} bad`);
+process.exit(bad || !values ? 1 : 0);

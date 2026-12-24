@@ -1429,9 +1429,9 @@ pub fn call_plain(mut c: C, k: u64) {
     }
     if tail {
         // 全引数を先に評価してから同時に入れ替える。変更した変数は既に引数ローカルにある。
-        for i in 0..p.an { c.set_(if c.deep != 0 { c.inlined[p.an - 1 - i] } else { p.an - i }) }
+        for i in 0..p.an { c.set_(p.an - i) }
         c.b(0x0C)
-        c.u(c.nest - c.again_at)
+        c.u(c.nest - 1)
         return
     }
     for i in 0..extra { read(mut c, c.carried[q][i]) }
