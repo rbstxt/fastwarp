@@ -1997,7 +1997,6 @@ priv fn remember_letter(index: f64, v: u64, r: u64) -> u64 needs { std.Unsafe, H
 
 @overflow(wrap)
 priv fn letter_inner(index: f64, v: u64) -> u64 needs { std.Unsafe, Heap } {
-    if index != index { return empty_value() }
     // First character of a number (the common "is it a colour or a costume" test).
     if index == 1.0 && is_num(v) {
         let x: f64 = std.f64.from_bits(v)
