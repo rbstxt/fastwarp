@@ -202,7 +202,7 @@ fn wait_slot(mut c: C) -> u64 {
 }
 
 /// 値を一時変数に入れる。(ローカル, f64か)
-fn hold(mut c: C, x: u64) -> (u64, bool) {
+fn hold(mut c: C, x: u64, preserve: bool) -> (u64, bool) {
     if plain_number(c, x) && (c.ns[x].m & 60) == 0 {
         let t = local(mut c, TD)
         numx(mut c, x)
@@ -210,7 +210,7 @@ fn hold(mut c: C, x: u64) -> (u64, bool) {
         return (t, true)
     }
     let t = local(mut c, TL)
-    stored(mut c, x)
+    stored_at(mut c, x, preserve)
     c.set_(t)
     (t, false)
 }
@@ -256,7 +256,7 @@ fn learn(mut c: C, l: u64, k: u64, h: (u64, bool)) {
 
 fn push(mut c: C, l: u64, x: u64) {
     let m = c.ns[x].m
-    let h = hold(mut c, x)
+    let h = hold(mut c, x, c.sens[l])
     let n = length(c, l)
     need_data(mut c, l)
     read(mut c, l)
@@ -297,7 +297,7 @@ fn push(mut c: C, l: u64, x: u64) {
 /// 決まった番号の要素を書き換える。範囲外なら何も起きない
 fn replace_at(mut c: C, l: u64, k: u64, x: u64) {
     let m = c.ns[x].m
-    let h = hold(mut c, x)
+    let h = hold(mut c, x, c.sens[l])
     let n = length(c, l)
     if n == NONE || k < n {
         if n == NONE {
@@ -338,7 +338,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let numeric = fits(c, i)
     index(mut c, i)
     c.set_(t)
-    let h = hold(mut c, x)
+    let h = hold(mut c, x, c.sens[l])
     if !direct {
         need_data(mut c, l)
         c.get_(t)
@@ -485,7 +485,7 @@ fn one_stmt(mut c: C, i: u64) {
             } else if plain_number(c, s.b) {
                 numn(mut c, s.b)
             } else {
-                stored(mut c, s.b)
+                stored_at(mut c, s.b, c.sens[s.a])
                 c.b(0xBF)
             }
             if c.sm && !c.deferred {
@@ -538,7 +538,7 @@ fn one_stmt(mut c: C, i: u64) {
         .Insert => {
             laddr(mut c, s.a)
             val(mut c, s.b)
-            stored(mut c, s.c)
+            stored_at(mut c, s.c, c.sens[s.a])
             c.call_(RT_LIST_INSERT)
             forget(mut c, s.a)
             drop_items(mut c, s.a)
@@ -1189,7 +1189,7 @@ fn call_stmt(mut c: C, s: S) {
     c.set_(f)
     for i in 0..p.an {
         c.get_(f)
-        stored(mut c, c.args[k + 1 + i])
+        stored_at(mut c, c.args[k + 1 + i], c.psens[p.a0 + i])
         c.mem(I64ST, 16 + i * 8)
     }
     store_slot(mut c, 4, I32ST, f)

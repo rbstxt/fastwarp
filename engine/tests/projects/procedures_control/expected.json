@@ -37,7 +37,7 @@
         ],
         [
           "out:slowdone",
-          "1"
+          1
         ],
         [
           "out:afterwarp",
@@ -61,7 +61,7 @@
         ],
         [
           "out:warpyield_done",
-          "1"
+          1
         ],
         [
           "out:warpyield_aftercall",
@@ -81,12 +81,12 @@
         ],
         [
           "out:for_each_done",
-          "1"
+          1
         ]
       ],
       "lists": []
     }
   ],
-  "capturedWith": "TurboWarp interpreter with official Scratch math",
+  "capturedWith": "TurboWarp pinned tools/ref",
   "seed": 1234567
 }

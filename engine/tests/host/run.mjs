@@ -404,6 +404,12 @@ function readBuiltVar (runtime, name) {
     }
     throw new Error(`missing variable ${name}`);
 }
+function readBuiltList (runtime, name) {
+    const target = builtTarget(runtime);
+    const entry = (target.info.lists || []).find(list => list.name === name);
+    if (!entry) throw new Error(`missing list ${name}`);
+    return target.readListItems(entry);
+}
 function builtTarget (runtime, name = 'tester') {
     return runtime.targets.find(target => !target.isStage && target.name === name);
 }
@@ -708,6 +714,95 @@ await (async () => {
         stepBuilt(runtime, 1);
         assert.deepEqual(played, [1, 2]);
         assert.equal(runtime.errors.length, 0);
+    }
+
+    // Canonical numeric strings stay numbers unless their type reaches a visible sink:
+    // list contents, say bubbles, sound-name lookup, and sensing "of" variables.
+    {
+        const b = new ProjectBuilder('value_types');
+        b.list('observed', []);
+        b.list('plain', []);
+        b.variable('v', 0);
+        b.variable('w', 0);
+        b.variable('out:contents', '');
+        const pushArg = b.procedure('pushArg', [['x', 's']], [
+            b.addList('observed', b.argExpr('x'))
+        ]);
+        b.flag([
+            b.addList('observed', S('a')),
+            b.setVar('v', S('5')),
+            b.setVar('w', b.variableExpr('v')),
+            b.addList('observed', b.variableExpr('w')),
+            b.callProc(pushArg, [S('6')]),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('observed')})),
+            b.addList('plain', S('5'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:contents'), 'a56');
+        assert.deepEqual(readBuiltList(runtime, 'observed'), ['a', '5', '6']);
+        assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
+    }
+
+    // A say bubble and a sound name distinguish a canonical string from a number.
+    {
+        const b = new ProjectBuilder('value_type_say');
+        b.variable('text', '');
+        b.variable('snd', '');
+        b.flag([
+            b.setVar('text', S('1.5')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('text')}),
+            b.setVar('snd', S('2')),
+            b.stmt('sound_play', {SOUND_MENU: b.variableExpr('snd')}),
+            b.stmt('sound_play', {SOUND_MENU: b.expr('operator_add', {NUM1: 1, NUM2: 1})})
+        ]);
+        const played = [];
+        const audio = {
+            play (target, spriteIndex, index) { played.push(index); return {finished: () => true}; },
+            updateTarget () {}, stopTarget () {}, stopAll () {}, clearEffects () {}
+        };
+        const renderer = createFallbackRenderer(null, {});
+        let bubble = null;
+        renderer.setBubble = (ptr, text) => { bubble = text; };
+        const runtime = await compileBuilt(b, {
+            renderer,
+            audio,
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                sprite.sounds = ['a', 'b', '2'].map(name => ({
+                    name, dataFormat: 'wav', rate: 8000, sampleCount: 800,
+                    assetId: '0'.repeat(32), md5ext: `${'0'.repeat(32)}.wav`
+                }));
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(bubble, '1.5');
+        assert.deepEqual(played, [2, 1]);
+    }
+
+    // sensing "of" returns the stored variable type; a variable on another target flows to list contents.
+    {
+        const b = new ProjectBuilder('value_type_of');
+        b.list('L', []);
+        b.variable('out', '');
+        const menu = b.block('sensing_of_object_menu', {fields: {OBJECT: ['_stage_', null]}, shadow: true});
+        const sensed = b.expr('sensing_of', {OBJECT: menu}, {PROPERTY: ['stage_num', null]});
+        b.flag([
+            b.addList('L', S('a')),
+            b.addList('L', sensed),
+            b.setVar('out', b.expr('data_listcontents', {}, {LIST: b.list('L')}))
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                json.targets[0].variables = { v_stage_num: ['stage_num', '7'] };
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out'), 'a7');
+        assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
     }
 })();
 console.log('ok - parity gap regressions');

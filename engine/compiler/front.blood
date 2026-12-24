@@ -31,13 +31,17 @@ pub fn strn(mut c: C, r: R) -> u64 {
     node(mut c, .Str, if r.s == r.e { 8 } else { 16 }, i, 0)
 }
 
-/// createConstantInput: a project literal stays a string unless the JSON itself had a number
+/// createConstantInput: numeric-looking text may later become a number; bit 0 of N.c
+/// records that, and analysis keeps it a string when its type can reach list contents.
 pub fn konst(mut c: C, r: R, keep: bool) -> u64 {
-    strn(mut c, r)
+    let n = number(c, r)
+    let i = strn(mut c, r)
+    if n.ok && n.canon && !(keep && c.lookup(T_NAME, r) != NONE) { c.ns[i].c = 1 }
+    i
 }
 
-/// 入力値やフィールド値。JSONの数値なら数値、文字列なら文字列のまま
-fn literal_at(mut c: C, n: u64) -> u64 {
+/// 入力値やフィールド値。JSONの数値なら数値、文字列は konst の規則に従う
+fn literal_at(mut c: C, n: u64, keep: bool) -> u64 {
     if n != 0 && c.js[n].k == 3 {
         let v = number(c, c.r(n))
         if v.ok { return num(mut c, v.v) }
@@ -48,7 +52,7 @@ fn literal_at(mut c: C, n: u64) -> u64 {
         let t = node(mut c, .True, 32, 0, 0)
         return node(mut c, .Not, 32, t, 0)
     }
-    strn(mut c, scalar(mut c, n))
+    konst(mut c, scalar(mut c, n), keep)
 }
 
 /// JSONの文字列・数値・真偽値の中身
@@ -140,7 +144,7 @@ fn prim(mut c: C, v: u64, keep: bool) -> u64 {
         let r = scalar(mut c, if i == NONE { x } else { i })
         return strn(mut c, r)
     }
-    literal_at(mut c, x)
+    literal_at(mut c, x, keep || kind == 9.0)
 }
 
 fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
@@ -352,7 +356,7 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
     let f = c.get(b, "fields")
     if f != 0 && c.js[f].nx > f + 1 {
         let v = c.at(f + 2, 0)
-        return literal_at(mut c, v)
+        return literal_at(mut c, v, keep || eqs(c, o, "sound_sounds_menu"))
     }
     unsupported(mut c, b)
     num(mut c, 0.0)
@@ -860,7 +864,10 @@ fn blocks(mut c: C, t: u64, o: u64) {
     if o == 0 { return }
     let i = o + 1
     while i < c.js[o].nx {
-        if c.js[i + 1].k == 6 { c.insert(tg(t, 0), c.r(i), i + 1) }
+        if c.js[i + 1].k == 6 {
+            c.insert(tg(t, 0), c.r(i), i + 1)
+            if op_is(c, i + 1, "data_listcontents") { c.has_contents = true }
+        }
         i = c.js[i + 1].nx
     }
     c.t = t

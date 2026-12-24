@@ -1004,11 +1004,32 @@ pub fn plain_number(c: C, i: u64) -> bool {
     is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
 }
 
-/// 変数・リスト・引数へ入れる値(i64)。scratch-vmと同じく、数値の表示そのものの
-/// 文字列も文字列のまま入れる(計算結果だけが数値になる)。
-pub fn stored(mut c: C, i: u64) {
-    val(mut c, i)
+/// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く
+pub fn strung(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    !c.conflict && (n.m & 16) != 0 && !(n.op is .Join | .Str | .Contents)
 }
+
+/// 値の型が外から見える経路(preserve)にあるときは文字列のまま、それ以外は
+/// 数値の表示とまったく同じ文字列を数値にして入れる(mainと同じ最適化)。
+pub fn stored_at(mut c: C, i: u64, preserve: bool) {
+    val(mut c, i)
+    if preserve || !strung(c, i) { return }
+    let t = local(mut c, TL)
+    c.tee_(t)
+    c.i64(TAG_STR - 1)
+    c.b(0x56)
+    c.b(0x04)
+    c.b(TL)
+    c.get_(t)
+    c.call_(FCANON)
+    c.b(0x05)
+    c.get_(t)
+    c.b(0x0B)
+    free(mut c, TL, t)
+}
+
+pub fn stored(mut c: C, i: u64) { stored_at(mut c, i, false) }
 
 /// 任意の値(i64)
 pub fn val(mut c: C, i: u64) {
@@ -1129,7 +1150,7 @@ pub fn call_plain(mut c: C, k: u64) {
     for i in 0..p.an {
         let a = c.args[k + 1 + i]
         if plain_number(c, a) { numn(mut c, a) } else {
-            stored(mut c, a)
+            stored_at(mut c, a, c.psens[p.a0 + i])
             c.b(0xBF)
         }
     }

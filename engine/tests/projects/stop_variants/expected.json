@@ -29,12 +29,12 @@
         ],
         [
           "out:stopother_done",
-          "1"
+          1
         ]
       ],
       "lists": []
     }
   ],
-  "capturedWith": "TurboWarp interpreter with official Scratch math",
+  "capturedWith": "TurboWarp pinned tools/ref",
   "seed": 1234567
 }
