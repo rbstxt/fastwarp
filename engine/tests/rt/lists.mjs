@@ -126,7 +126,7 @@ const rt = new RT();
     assert.equal(rt.e.rt_list_has(l, rt.enc(v)), listContains(model, v) ? 1 : 0, `has ${JSON.stringify(v)}`);
   }
   // Every pair of a smaller pool, against lists with and without ALLNUM.
-  const pool = [0, -0, 1, -1, NaN, Infinity, -Infinity, true, false, '', ' ', '0', '0.0', '01', '1', '1.0', 'NaN', 'nan', 'Infinity', 'infinity', '-infinity', 'true', 'false', 'aB', 'Ab', 'x'];
+  const pool = [0, -0, 1, -1, NaN, Infinity, -Infinity, true, false, '', ' ', '0', '0.0', '01', '1', '1.0', 'NaN', 'nan', 'Infinity', 'infinity', '-infinity', 'true', 'false', 'aB', 'Ab', 'x', 'X', 'a', 'A', '@', '[', '`', '{', 'k', '\u212a', 'i\u0307', '\u0130', '\u00e9', '\u00c9', 'infinity ', '1e21', '1E21'];
   for (const seed of [1, 2, 3]) {
     for (let k = 0; k < 40; k++) {
       const list = [], n = 1 + (k % 9);
