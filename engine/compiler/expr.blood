@@ -1252,13 +1252,13 @@ fn random(mut c: C, n: N) {
         let hi = if a <= b { b } else { a }
         if is_int(c, n.a) && is_int(c, n.b) {
             c.f64(lo)
-            c.call_(H_RANDOM)
+            c.call_(FRANDOM)
             c.f64(hi + 1.0 - lo)
             c.b(0xA2)
             c.b(0x9C)
             c.b(0xA0)
         } else {
-            c.call_(H_RANDOM)
+            c.call_(FRANDOM)
             c.f64(hi - lo)
             c.b(0xA2)
             c.f64(lo)
@@ -1269,13 +1269,19 @@ fn random(mut c: C, n: N) {
     // "5e-1"のように小数点のない文字列は、Scratchでは整数の端として扱うので、rtに任せる
     if ka && !is_int(c, n.a) && cnum(c, n.a) != cnum(c, n.a).floor() {
         let a = cnum(c, n.a)
-        c.call_(H_RANDOM)
+        c.call_(FRANDOM)
         numx(mut c, n.b)
         c.f64(a)
         c.b(0xA1)
         c.b(0xA2)
         c.f64(a)
         c.b(0xA0)
+        return
+    }
+    if plain_end(c, n.a) && plain_end(c, n.b) {
+        nx(mut c, n.a)
+        nx(mut c, n.b)
+        c.call_(FPICK)
         return
     }
     // 両端が等しいときは乱数を引かない
@@ -1296,7 +1302,7 @@ fn random(mut c: C, n: N) {
     c.b(TD)
     c.get_(x)
     c.b(0x05)
-    c.call_(H_RANDOM)
+    c.call_(FRANDOM)
     c.get_(va)
     c.get_(vb)
     c.call_(RT_RANDOM)
@@ -1304,6 +1310,13 @@ fn random(mut c: C, n: N) {
     free(mut c, TL, va)
     free(mut c, TL, vb)
     free(mut c, TD, x)
+}
+
+/// 必ず数値か、数値と同じに読める定数か
+fn plain_end(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Num { return true }
+    (n.m & 60) == 0 && !c.bail[i]
 }
 
 /// 厳密な経路の数値(NaNは0)

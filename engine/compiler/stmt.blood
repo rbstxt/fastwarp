@@ -22,7 +22,9 @@ pub const FAPPEND: u64 = IMPORTS + 17
 pub const FSEND: u64 = IMPORTS + 18
 pub const FBUSY: u64 = IMPORTS + 19
 pub const FBOTH: u64 = IMPORTS + 20
-pub const FIRST: u64 = IMPORTS + 21
+pub const FRANDOM: u64 = IMPORTS + 21
+pub const FPICK: u64 = IMPORTS + 22
+pub const FIRST: u64 = IMPORTS + 23
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -241,6 +243,7 @@ const S_GAP: u64 = 388 // i32: 時計を見る間隔。0なら、このステッ
 const S_FROM: u64 = 392 // f64: ワープに入った時刻
 const S_LAST: u64 = 400 // f64: 前に時計を見た時刻
 const S_SAME: u64 = 408 // i32: 続けて同じ時刻だった回数
+const S_CHANCE: u64 = 424 // i32: 0でなければ、乱数を自分で作ってよい(ホストのMath.randomが差し替えられていない)
 const S_STILL: u64 = 412 // i32: 時計が止まっているホストだと分かっていれば1
 
 fn get_io(mut c: C, off: u64) {
@@ -2205,6 +2208,115 @@ fn helpers(mut c: C) {
     host_or(mut c, RT_SEND, H_BROADCAST)
     host_or(mut c, RT_BUSY, H_BUSY)
     trig_both(mut c)
+    chance(mut c)
+    pick(mut c)
+}
+
+/// 0以上1未満の乱数。ホストに聞かずに作れるなら、rtのrng_nextと同じxorshift64*。状態(rtのC_RNG)も共有する
+fn chance(mut c: C) {
+    begin(mut c, 0)
+    let x = local(mut c, TL)
+    get_io(mut c, S_CHANCE)
+    c.b(0x45)
+    if_(mut c)
+    c.call_(H_RANDOM)
+    c.b(0x0F)
+    end(mut c)
+    c.i32(RNG)
+    c.i32(RNG)
+    c.mem(I64LD, 0)
+    c.set_(x)
+    for step in [(12u64, 0x88u8), (25u64, 0x86u8), (27u64, 0x88u8)] {
+        c.get_(x)
+        c.get_(x)
+        c.word(step.0)
+        c.b(step.1)
+        c.b(0x85)
+        c.set_(x)
+    }
+    c.get_(x)
+    c.mem(I64ST, 0)
+    c.get_(x)
+    c.word(2685821657736338717)
+    c.b(0x7E)
+    c.word(11)
+    c.b(0x88)
+    c.b(0xB9)
+    c.f64(0.00000000000000011102230246251565)
+    c.b(0xA2)
+    finish(mut c, ">f", 0)
+}
+
+/// rtの管理領域(1024)のC_RNG
+const RNG: i64 = 1064
+
+/// 数値aからbまでの乱数。どちらも整数なら整数。NaNと無限大はrtに任せる
+fn pick(mut c: C) {
+    begin(mut c, 2)
+    let r = local(mut c, TD)
+    let low = local(mut c, TD)
+    c.get_(0)
+    c.get_(1)
+    c.b(0x61)
+    if_(mut c)
+    c.get_(0)
+    c.b(0x0F)
+    end(mut c)
+    c.call_(FRANDOM)
+    c.set_(r)
+    c.get_(0)
+    c.get_(1)
+    c.b(0xA1)
+    c.tee_(low)
+    c.get_(low)
+    c.b(0xA1)
+    c.f64(0.0)
+    c.b(0x62)
+    if_(mut c)
+    c.get_(r)
+    c.get_(0)
+    c.b(0xBD)
+    c.get_(1)
+    c.b(0xBD)
+    c.call_(RT_RANDOM)
+    c.b(0x0F)
+    end(mut c)
+    c.get_(0)
+    c.get_(1)
+    c.b(0xA4)
+    c.set_(low)
+    for k in 0..2u64 {
+        c.get_(k)
+        c.get_(k)
+        c.b(0x9C)
+        c.b(0x61)
+    }
+    c.b(0x71)
+    if_(mut c)
+    c.get_(low)
+    c.get_(r)
+    c.get_(0)
+    c.get_(1)
+    c.b(0xA5)
+    c.f64(1.0)
+    c.b(0xA0)
+    c.get_(low)
+    c.b(0xA1)
+    c.b(0xA2)
+    c.b(0x9C)
+    c.b(0xA0)
+    c.b(0x0F)
+    end(mut c)
+    c.get_(r)
+    c.get_(0)
+    c.get_(1)
+    c.b(0xA5)
+    c.get_(low)
+    c.b(0xA1)
+    c.b(0xA2)
+    c.get_(low)
+    c.b(0xA0)
+    finish(mut c, "ff>f", 2)
 }
 
 /// send(T, 名前, 待つか)とbusy(handle): まずrtに頼み、rtにできなければ(-1)ホストに頼む

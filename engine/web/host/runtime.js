@@ -7,6 +7,19 @@ import Extensions from './extensions.js';
 /** The time unless the host brings a clock of its own. */
 export const systemClock = () => Date.now();
 
+/** The page's random numbers, unless the host brings a generator of its own. */
+export const pageRandom = () => Math.random();
+// A page may replace Math.random, to get the same numbers each time. Then scripts ask for every one of
+// them; else the project's code makes its own, as good as the browser's.
+let seenRandom = null, usualRandom = false;
+function plainRandom () {
+    if (Math.random !== seenRandom) {
+        seenRandom = Math.random;
+        usualRandom = /\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(seenRandom)) && seenRandom.name === 'random';
+    }
+    return usualRandom;
+}
+
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 // Array.splice for one element, which is most often near the end. It makes no array of what it took.
@@ -37,7 +50,7 @@ export class HostRuntime {
         this.monitors = monitors;
         this.env = Object.assign({
             now: systemClock,
-            random: () => Math.random(),
+            random: pageRandom,
             username: () => '',
             online: () => typeof navigator !== 'object' || navigator.onLine !== false
         }, env);
@@ -65,6 +78,7 @@ export class HostRuntime {
         this._ioFencing = this.fencing ? 1 : 0;
         this._ioMiscLimits = this.miscLimits ? 1 : 0;
         this._ioListLimit = 0;
+        this._ioChance = 0;
         this._ioTurbo = this.turboMode ? 1 : 0;
         this.initializeIO();
 
@@ -236,6 +250,12 @@ export class HostRuntime {
     updateFrameIO () {
         const fencing = this.fencing ? 1 : 0, miscLimits = this.miscLimits ? 1 : 0, turbo = this.turboMode ? 1 : 0;
         const listLimit = this.listLimit ? 200000 : 0xffffffff;
+        const chance = plainRandom() && (this.env.random === pageRandom || this.env.random === Math.random) ? 1 : 0;
+        if (chance !== this._ioChance) {
+            this._ioChance = chance;
+            this.values.refresh();
+            this.values.i32[(this.ioPtr >> 2) + 106] = chance; // S_CHANCE of stmt.blood
+        }
         if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && listLimit === this._ioListLimit) return;
         const listLimitChanged = listLimit !== this._ioListLimit;
         this._ioFencing = fencing;
