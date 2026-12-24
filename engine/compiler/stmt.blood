@@ -1191,7 +1191,27 @@ fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses:
     end_counters(mut c, active)
 }
 
+/// repeat n { x = x に同じ文字を足す } なら、できあがる文字列を一度に作る
+fn join_run(mut c: C, s: S) -> bool {
+    let only = c.ss[s.b]
+    if s.y || breaks(c) || only.op != Sp.Set || only.nx != 0 || c.locd[only.a] != NONE { return false }
+    let n = c.ns[only.b]
+    if n.op != Op.Join || c.ns[n.a].op != Op.Var || c.ns[n.a].a != only.a { return false }
+    let piece = c.ns[n.b]
+    if !(piece.op is .Num | .Str | .Arg | .Var) || (piece.op == Op.Var && (piece.a == only.a || c.vs[piece.a].list)) { return false }
+    val(mut c, n.a)
+    val(mut c, n.b)
+    times(mut c, s.a)
+    c.call_(RT_JOIN_RUN)
+    tidy(mut c, only.b, c.sens[only.a])
+    c.b(0xBF)
+    keep_var(mut c, only.a)
+    remember_bounds(mut c, only.a, unknown_bounds())
+    true
+}
+
 fn repeat(mut c: C, s: S) {
+    if join_run(mut c, s) { return }
     let r = int_bounds(c, s.a)
     let narrow = !s.y && r.lo <= r.hi
     let ty = if narrow { TI } else { TL }

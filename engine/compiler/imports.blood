@@ -111,7 +111,8 @@ pub const RT_PASS: u64 = 107
 pub const RT_TICK: u64 = 108
 pub const RT_HAS_LETTER: u64 = 109
 pub const RT_LIST_DELETE_RUN: u64 = 110
-pub const IMPORTS: u64 = 111
+pub const RT_JOIN_RUN: u64 = 111
+pub const IMPORTS: u64 = 112
 
 pub fn import_table() -> Vec<str> {
     [
@@ -225,6 +226,7 @@ pub fn import_table() -> Vec<str> {
         "rt_pass:f>i",
         "rt_tick:ff>i",
         "rt_has_letter:Ii>i",
-        "rt_list_delete_run:iII>"
+        "rt_list_delete_run:iII>",
+        "rt_join_run:III>I"
     ]
 }
