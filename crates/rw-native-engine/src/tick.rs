@@ -169,6 +169,8 @@ pub enum Source {
     Counter,
     /// Always from the host; the only one for a made-up clock.
     Host,
+    /// From the host too, where time stands still within a frame: a recording says how many passes there are.
+    Recorded,
 }
 
 /// The processor's counter: a register that every core counts up in step, at the same pace whatever the core's own
