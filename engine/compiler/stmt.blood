@@ -804,6 +804,11 @@ fn one_stmt(mut c: C, i: u64) {
                 remember_bounds(mut c, s.a, r)
                 return
             }
+            if keep_letter(mut c, s.a, s.b) {
+                remember_bounds(mut c, s.a, r)
+                c.have[s.a] |= 16
+                return
+            }
             let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
             if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
                 integer(mut c, s.b)
@@ -3554,6 +3559,7 @@ pub fn emit(mut c: C) -> Vec<u8> {
     c.watch = Vec.filled<u64>(c.vs.len(), NONE)
     for i in 0..c.scripts.len() { watch_all(mut c, c.scripts[i].body) }
     find_twins(mut c)
+    find_glyphs(mut c)
     helpers(mut c)
     for i in 0..c.scripts.len() { script(mut c, i) }
     for i in 0..c.ps.len() { proc_code(mut c, i) }
