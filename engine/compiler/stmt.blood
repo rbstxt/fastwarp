@@ -275,7 +275,7 @@ fn load_chunk(mut c: C, ch: u64) {
 }
 
 /// ループの終わりの中断(TurboWarpのyieldLoop)
-fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp { spin(mut c, l, still, park) } else { goto(mut c, l) } }
+fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp || force { spin(mut c, l, still, park) } else { goto(mut c, l) } }
 
 fn retire(mut c: C) {
     c.b(0x08)
