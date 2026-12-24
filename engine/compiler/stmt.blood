@@ -16,7 +16,9 @@ pub const FTHREADS: u64 = IMPORTS + 11
 pub const FSKIP: u64 = IMPORTS + 12
 pub const FSETTLE: u64 = IMPORTS + 13
 pub const FTEXT: u64 = IMPORTS + 14
-pub const FIRST: u64 = IMPORTS + 15
+pub const FSIN: u64 = IMPORTS + 15
+pub const FCOS: u64 = IMPORTS + 16
+pub const FIRST: u64 = IMPORTS + 17
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -1034,6 +1036,7 @@ fn repeat(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, r.hi, r.lo)
         let texts = own_texts(mut c, s, s.b, m)
+        let tests = remember_tests(mut c, s, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x03)
@@ -1058,6 +1061,7 @@ fn repeat(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
+        forget_tests(mut c, tests)
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -1100,6 +1104,7 @@ fn while_(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, 0, 0)
         let texts = own_texts(mut c, s, s.b, m)
+        let tests = remember_tests(mut c, s, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x02)
@@ -1123,6 +1128,7 @@ fn while_(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
+        forget_tests(mut c, tests)
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -1764,6 +1770,8 @@ fn helpers(mut c: C) {
     skip(mut c)
     settle_wait(mut c)
     text_helper(mut c)
+    trig(mut c, H_SIN)
+    trig(mut c, H_COS)
 }
 
 /// a = a + b
