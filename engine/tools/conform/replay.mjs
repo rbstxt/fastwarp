@@ -49,6 +49,30 @@ function describeField(stage, field, i) {
   if (field.includes('#')) return `list ${field.slice(0, field.indexOf('#'))}`;
   return fieldName(stage, i);
 }
+// A differing field can be a list of thousands of items. Report the first differing item,
+// not just the identical first 160 characters.
+function fieldExcerpts(x, y) {
+  x ??= '(absent)'; y ??= '(absent)';
+  if (x === y) return { tw: x.slice(0, 160), bw: y.slice(0, 160) };
+  let at = 0;
+  while (at < Math.min(x.length, y.length) && x[at] === y[at]) at++;
+  const first = x.indexOf('#'), second = first < 0 ? -1 : x.indexOf('#', first + 1);
+  if (second >= 0 && x.slice(0, second + 1) === y.slice(0, second + 1) && at > second) {
+    const xi = x.slice(second + 1).split('\x1e'), yi = y.slice(second + 1).split('\x1e');
+    let item = 0;
+    while (item < Math.min(xi.length, yi.length) && xi[item] === yi[item]) item++;
+    const one = (parts, side) => item >= parts.length
+      ? `item ${item}: (absent; ${parts.length} items in state sample)`
+      : `item ${item}: ${parts[item].slice(0, 140)}`;
+    return { tw: one(xi, x), bw: one(yi, y) };
+  }
+  const one = (s, other) => {
+    const end = Math.min(s.length, at + 140);
+    const suffix = s.length === other.length ? '' : ` (length ${s.length}, other ${other.length})`;
+    return `at ${at}: ${s.slice(Math.max(0, at - 30), end)}${suffix}`;
+  };
+  return { tw: one(x, y), bw: one(y, x) };
+}
 function diffState(a, b) {
   if (a === b) return null;
   const ar = a.split('\x1d'), br = b.split('\x1d');
@@ -70,8 +94,7 @@ function diffState(a, b) {
         return {
           target,
           field: describeField(stage, af[i] ?? bf[i] ?? '', i),
-          tw: (af[i] ?? '(absent)').slice(0, 160),
-          bw: (bf[i] ?? '(absent)').slice(0, 160),
+          ...fieldExcerpts(af[i], bf[i]),
         };
       }
     }
