@@ -43,6 +43,8 @@ pub const STR_KEEP: u32 = 0xffff_ff00
 pub const STR_FORWARD: u32 = 0xffff_ffff
 pub const ALLNUM: u32 = 1
 pub const STATIC: u32 = 2
+// The list has a table for searching (list_seek). Whoever changes or moves its items clears this; the compiler does too.
+pub const INDEXED: u32 = 0x8000_0000
 
 // Control words.
 pub const C_INIT: u64 = 0
@@ -77,6 +79,8 @@ pub const C_FIXED_LIMIT: u64 = 112
 pub const C_OWN: u64 = 140
 // The scheduler's words (S_ below), or 0 where the host keeps its threads some other way.
 pub const C_SCHED: u64 = 216
+// Records of the lists that were searched, see list_seek.
+pub const C_SEEKS: u64 = 248
 // The letter remember_letter keeps: index, text, letter, and whether there is one.
 pub const C_LETTER: u64 = 144
 pub const C_LETTER_TEXT: u64 = 152
@@ -2893,11 +2897,18 @@ priv fn list_note_value(l: u64, v: u64) needs { std.Unsafe, Heap } {
     }
 }
 
+// Items changed or moved in place: a table made from them is no longer true.
+@overflow(wrap)
+@inline(always)
+priv fn list_stir(l: u64) needs { std.Unsafe, Heap } {
+    wr32(l + 12u64, list_flags(l) & 0x7fff_ffffu32)
+}
+
 // Items may start past the beginning of their block: deleting near the front moves the start
 // instead of the whole rest. The number of skipped slots is in the upper bits of the flags.
 @overflow(wrap)
 @inline(always)
-priv fn list_gap(l: u64) -> u32 needs { std.Unsafe, Heap } { list_flags(l) >> 2u32 }
+priv fn list_gap(l: u64) -> u32 needs { std.Unsafe, Heap } { (list_flags(l) << 1u32) >> 3u32 }
 
 @overflow(wrap)
 priv fn list_set_start(l: u64, data: u64, cap: u32, gap: u32) needs { std.Unsafe, Heap } {
@@ -3022,7 +3033,7 @@ priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap, L
     let capf: u64 = if lim != 0xffff_ffffu32 && nc > lim.to_u64() { lim.to_u64() } else { nc }
     wr32(l, ndata)
     wr32(l + 8u64, capf.to_u32())
-    wr32(l + 12u64, list_flags(l) & ALLNUM)
+    wr32(l + 12u64, list_flags(l) & (ALLNUM | INDEXED))
     true
 }
 
@@ -3193,6 +3204,7 @@ pub fn rt_list_insert(l: u32, idx: u64, v: u64) {
         let iu: u64 = index.to_u64()
         let len64: u64 = len.to_u64()
         let data: u64 = list_data(a)
+        list_stir(a)
         // scratch-vm inserts first and then pops the last item when the list is at
         // its limit, so an over-full list keeps its length and loses the old last item.
         if len >= limit {
@@ -3267,6 +3279,7 @@ pub fn rt_list_replace(l: u32, idx: u64, v: u64) {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
+        list_stir(a)
         if is_num(idx) {
             let fl: f64 = std.f64.from_bits(idx).floor()
             if fl >= 1.0 && fl <= len.to_f64() {
@@ -3296,6 +3309,7 @@ pub fn rt_list_delete(l: u32, idx: u64) {
         let index: i64 = list_index(idx, len)
         if index < 0 { return }
         let data: u64 = list_data(a)
+        list_stir(a)
         let iu: u64 = index.to_u64()
         if iu * 2u64 < len.to_u64() {
             let gap: u32 = list_gap(a)
@@ -3327,6 +3341,7 @@ pub fn rt_list_delete_run(l: u32, idx: u64, n: i64) {
             let count: u64 = if n.to_u64() < len - iu { n.to_u64() } else { len - iu }
             let rest: u64 = len - iu - count
             let data: u64 = list_data(a)
+            list_stir(a)
             let gap: u64 = list_gap(a).to_u64() + count
             if iu < rest && gap < 0x0fff_ffffu64 && list_cap(a).to_u64() >= count {
                 if iu != 0u64 { list_copy_bwd(data + count * 8u64, data, iu) }
@@ -3368,6 +3383,7 @@ priv fn list_shift(l: u64, from: u64, to: u64, v: u64) -> bool needs { std.Unsaf
     let a: u64 = if from * 2u64 < len { from } else { len - from }
     let b: u64 = if to * 2u64 < len { to } else { len - to }
     if words > a + b { return false }
+    list_stir(l)
     if from < to { list_copy_fwd(data + from * 8u64, data + (from + 1u64) * 8u64, words) }
     if to < from { list_copy_bwd(data + (to + 1u64) * 8u64, data + to * 8u64, words) }
     wr64(data + to * 8u64, v)
@@ -3596,11 +3612,260 @@ priv fn fold_ascii(c: u32) -> u32 {
     if c - 65u32 < 26u32 { c + 32u32 } else { c }
 }
 
+// Searching a list again and again. Once a list that has not changed in between was read through often enough,
+// its items get a hash table, and "item # of" and "contains" look there instead.
+// Only items whose equality is plain take part: finite numbers, text that reads as one, and text of ASCII or of
+// scripts without upper and lower case. One other item, and the list is searched as before.
+//
+// A record: 0 list  4 table  8 slots - 1  12 items in the table  16 items read since the last change
+//   24 answers from the table  28 how often the list must be read through before a table pays
+// A slot of the table: hash in the upper half, position + 1 in the lower. An equal later item is left out.
+const SEEKS: u64 = 64
+const SEEK_SIZE: u64 = 32
+const SEEK_FROM: u64 = 16
+
+@overflow(wrap)
+@inline(always)
+priv fn seek_mix(x: u64) -> u32 {
+    let h: u64 = (x ^ (x >> 32u64)) * 0x9e37_79b9_7f4a_7c15u64
+    (h >> 32u64).to_u32()
+}
+
+// The hash of an item by what it equals, with bit 32 set for a number and bit 33 for text. 0: no plain equality.
+@overflow(wrap)
+priv fn seek_hash(v: u64) -> u64 needs { std.Unsafe, Heap } {
+    if is_bool(v) { return 0u64 }
+    let x: f64 = std.f64.from_bits(v)
+    if is_str(v) {
+        let p: u64 = str_ptr(v)
+        if string_cmp_nan(p) { return seek_hash_text(p) }
+        x = string_num(p)
+    }
+    if x - x != 0.0 { return 0u64 }
+    // -0 + 0 is 0
+    seek_mix((x + 0.0).to_bits()).to_u64() | 0x1_0000_0000u64
+}
+
+@overflow(wrap)
+priv fn seek_hash_text(p: u64) -> u64 needs { std.Unsafe, Heap } {
+    let len: u64 = rd32(p).to_u64()
+    if len > 256u64 { return 0u64 }
+    let d: u64 = str_data(p)
+    let h: u64 = len * 0xff51_afd7_ed55_8ccdu64
+    let i: u64 = 0u64
+    while i < len {
+        let w: u64 = rd64(d + i * 2u64)
+        let left: u64 = len - i
+        if left < 4u64 { w = w & ((1u64 << (left * 16u64)) - 1u64) }
+        if (w & 0xff80_ff80_ff80_ff80u64) == 0u64 {
+            w = lower_ascii_word(w)
+        } else {
+            let folded: u64 = 0u64
+            for k in 0..4u64 {
+                let c: u32 = ((w >> (k * 16u64)) & 0xffffu64).to_u32()
+                if c < 128u32 {
+                    c = fold_ascii(c)
+                } else if !((c >= 0x2e80u32 && c < 0xa640u32) || (c >= 0xac00u32 && c < 0xd7a4u32) || (c >= 0xff61u32 && c < 0xffa0u32)) {
+                    return 0u64
+                }
+                folded = folded | (c.to_u64() << (k * 16u64))
+            }
+            w = folded
+        }
+        h = (h ^ w) * 0x9e37_79b9_7f4a_7c15u64
+        h = h ^ (h >> 29u64)
+        i += 4u64
+    }
+    seek_mix(h).to_u64() | 0x2_0000_0000u64
+}
+
+@overflow(wrap)
+priv fn seek_same(other: u64, item: u64, text: bool) -> bool needs { std.Unsafe, Heap } {
+    let a: u32 = compare_number(other)
+    let x: f64 = rdf64(SCRATCH_NUM)
+    if text { return a == 0u32 && compare_text_values(other, item) == 0 }
+    if a == 0u32 { return false }
+    let _ = compare_number(item)
+    x == rdf64(SCRATCH_NUM)
+}
+
+// The first item equal to `item`: its position + 1 in the lower half, or 0 there and above it the slot it belongs in.
+@overflow(wrap)
+@inline(always)
+priv fn seek_probe(table: u64, mask: u64, data: u64, item: u64, h: u64) -> u64 needs { std.Unsafe, Heap } {
+    let hash: u64 = h & LOW32
+    let i: u64 = hash & mask
+    let e: u64 = rd64(table + i * 8u64)
+    while e != 0u64 {
+        if (e >> 32u64) == hash {
+            let at: u64 = e & LOW32
+            let other: u64 = rd64(data + (at - 1u64) * 8u64)
+            if other == item || seek_same(other, item, (h >> 32u64) == 2u64) { return at }
+        }
+        i = (i + 1u64) & mask
+        e = rd64(table + i * 8u64)
+    }
+    i << 32u64
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn seek_record(l: u64) -> u64 needs { std.Unsafe, Heap } {
+    rd32(ctrl(C_SEEKS)).to_u64() + ((l >> 4u64) ^ (l >> 10u64)) % SEEKS * SEEK_SIZE
+}
+
+// Takes the items not yet in the table into it. False when one of them has no plain equality or memory is out.
+@overflow(wrap)
+priv fn seek_fill(l: u64, r: u64) -> bool needs { std.Unsafe, Heap } {
+    let len: u64 = list_len(l).to_u64()
+    let table: u64 = rd32(r + 4u64).to_u64()
+    let mask: u64 = rd32(r + 8u64).to_u64()
+    if table == 0u64 || len * 2u64 > mask + 1u64 {
+        let slots: u64 = 64u64
+        while slots < len * 3u64 { slots = slots * 2u64 }
+        if table != 0u64 { fixed_free_inner(table.to_u32()) }
+        wr32(r + 4u64, 0u32)
+        wr32(r + 12u64, 0u32)
+        if slots > 0x800_0000u64 { return false }
+        table = block_alloc(slots * 8u64).to_u64()
+        if table == 0u64 { return false }
+        mask = slots - 1u64
+        wr32(r + 4u64, table.to_u32())
+        wr32(r + 8u64, mask.to_u32())
+    }
+    let i: u64 = rd32(r + 12u64).to_u64()
+    if i == 0u64 { zero_bytes(table, (mask + 1u64) * 8u64) }
+    let data: u64 = list_data(l)
+    while i < len {
+        let v: u64 = rd64(data + i * 8u64)
+        let h: u64 = seek_hash(v)
+        if h == 0u64 { return false }
+        let found: u64 = seek_probe(table, mask, data, v, h)
+        i += 1u64
+        if (found & LOW32) == 0u64 { wr64(table + (found >> 32u64) * 8u64, (h << 32u64) | i) }
+    }
+    wr32(r + 12u64, len.to_u32())
+    true
+}
+
+// Something in the list has no plain equality: do not look again soon.
+@overflow(wrap)
+priv fn seek_refuse(l: u64, r: u64) needs { std.Unsafe, Heap } {
+    list_stir(l)
+    let table: u32 = rd32(r + 4u64)
+    if table != 0u32 { fixed_free_inner(table) }
+    wr32(r + 4u64, 0u32)
+    wr32(r + 12u64, 0u32)
+    wr32(r + 16u64, 0u32)
+    wr32(r + 28u64, 4096u32)
+}
+
+// Where `item` is by the table: 0 for nowhere, -1 when the list must be read.
+@overflow(wrap)
+priv fn list_seek(l: u64, item: u64) -> f64 needs { std.Unsafe, Heap } {
+    let r: u64 = seek_record(l)
+    if rd32(r) != l.to_u32() {
+        list_stir(l)
+        return -1.0
+    }
+    if rd32(r + 12u64) != list_len(l) {
+        if !seek_fill(l, r) {
+            seek_refuse(l, r)
+            return -1.0
+        }
+    }
+    let h: u64 = seek_hash(item)
+    if h == 0u64 { return -1.0 }
+    wr32(r + 24u64, rd32(r + 24u64) + 1u32)
+    (seek_probe(rd32(r + 4u64).to_u64(), rd32(r + 8u64).to_u64(), list_data(l), item, h) & LOW32).to_f64()
+}
+
+// `read` items were read for one search. Often enough, and the list gets its table.
+@overflow(wrap)
+priv fn seek_count(l: u64, read: u64) needs { std.Unsafe, Heap } {
+    if rd32(ctrl(C_SEEKS)) == 0u32 {
+        let all: u32 = fixed_alloc_inner((SEEKS * SEEK_SIZE).to_u32())
+        if all == 0u32 { return }
+        wr32(ctrl(C_SEEKS), all)
+    }
+    let r: u64 = seek_record(l)
+    if rd32(r) != l.to_u32() {
+        let table: u32 = rd32(r + 4u64)
+        if table != 0u32 { fixed_free_inner(table) }
+        zero_bytes(r, SEEK_SIZE)
+        wr32(r, l.to_u32())
+        wr32(r + 28u64, 32u32)
+    }
+    let sum: u64 = rd32(r + 16u64).to_u64() + read
+    let len: u64 = list_len(l).to_u64()
+    let factor: u32 = rd32(r + 28u64)
+    if sum < len * factor.to_u64() {
+        wr32(r + 16u64, if sum > LOW32 { 0xffff_ffffu32 } else { sum.to_u32() })
+        return
+    }
+    wr32(r + 16u64, 0u32)
+    if rd32(r + 12u64) != 0u32 {
+        // Was the last table thrown away before it paid for itself? Then wait longer each time.
+        let paid: bool = rd32(r + 24u64).to_u64() > 64u64 + len / 8u64
+        factor = if paid { 32u32 } else { if factor < 4096u32 { factor * 2u32 } else { factor } }
+        wr32(r + 28u64, factor)
+    }
+    wr32(r + 12u64, 0u32)
+    wr32(r + 24u64, 0u32)
+    if seek_fill(l, r) { wr32(l + 12u64, list_flags(l) | INDEXED) } else { seek_refuse(l, r) }
+}
+
+// The common case of list_seek, a number in a table that is up to date. -1 for anything else.
+@overflow(wrap)
+@inline(always)
+priv fn seek_number(l: u64, item: u64) -> f64 needs { std.Unsafe, Heap } {
+    let r: u64 = seek_record(l)
+    let x: f64 = std.f64.from_bits(item)
+    if x - x != 0.0 || rd32(r) != l.to_u32() || rd32(r + 12u64) != list_len(l) { return -1.0 }
+    wr32(r + 24u64, rd32(r + 24u64) + 1u32)
+    let table: u64 = rd32(r + 4u64).to_u64()
+    let mask: u64 = rd32(r + 8u64).to_u64()
+    let data: u64 = list_data(l)
+    let hash: u64 = seek_mix((x + 0.0).to_bits()).to_u64()
+    let i: u64 = hash & mask
+    let e: u64 = rd64(table + i * 8u64)
+    while e != 0u64 {
+        if (e >> 32u64) == hash {
+            let at: u64 = e & LOW32
+            let other: u64 = rd64(data + at * 8u64 - 8u64)
+            if std.f64.from_bits(other) == x || seek_same(other, item, false) { return at.to_f64() }
+        }
+        i = (i + 1u64) & mask
+        e = rd64(table + i * 8u64)
+    }
+    0.0
+}
+
+// The position of the first item equal to `item`, or 0.
+@overflow(wrap)
+priv fn list_find(l: u32, item: u64) -> f64 needs { std.Unsafe, Heap } {
+    if l == 0u32 { return 0.0 }
+    let a: u64 = l.to_u64()
+    if (list_flags(a) & INDEXED) != 0u32 {
+        if is_num(item) {
+            let quick: f64 = seek_number(a, item)
+            if quick >= 0.0 { return quick }
+        }
+        let known: f64 = list_seek(a, item)
+        if known >= 0.0 { return known }
+        return list_find_inner(l, item)
+    }
+    let at: f64 = list_find_inner(l, item)
+    let read: u64 = if at == 0.0 { list_len(a).to_u64() } else { at.to_u64() }
+    if read > SEEK_FROM { seek_count(a, read) }
+    at
+}
+
 @overflow(wrap)
 @export("rt_list_find")
 pub fn rt_list_find(l: u32, item: u64) -> f64 {
     provide { std.Unsafe, Heap } {
-        list_find_inner(l, item)
+        list_find(l, item)
     }
 }
 
@@ -3613,11 +3878,15 @@ pub fn rt_list_has(l: u32, item: u64) -> u32 {
         let len: u64 = list_len(a).to_u64()
         let data: u64 = list_data(a)
         if len == 0u64 || data == 0u64 { return 0u32 }
+        if (list_flags(a) & INDEXED) != 0u32 {
+            let known: f64 = list_seek(a, item)
+            if known >= 0.0 { return if known != 0.0 { 1u32 } else { 0u32 } }
+        }
         // TurboWarp's contains runs a strict indexOf before listFind. Keep that exact
         // pass cheap: it settles exact numbers and strings without case folding.
         let numeric: u32 = compare_number(item)
         if numeric == 1u32 && (list_flags(a) & ALLNUM) != 0u32 {
-            return if list_find_inner(l, item) != 0.0 { 1u32 } else { 0u32 }
+            return if list_find(l, item) != 0.0 { 1u32 } else { 0u32 }
         }
         let i: u64 = 0u64
         if is_num(item) {
@@ -3625,7 +3894,10 @@ pub fn rt_list_has(l: u32, item: u64) -> u32 {
             if x == x {
                 while i < len {
                     let e: u64 = rd64(data + i * 8u64)
-                    if is_num(e) && std.f64.from_bits(e) == x { return 1u32 }
+                    if is_num(e) && std.f64.from_bits(e) == x {
+                        if i > SEEK_FROM { seek_count(a, i) }
+                        return 1u32
+                    }
                     i += 1u64
                 }
             }
@@ -3643,12 +3915,15 @@ pub fn rt_list_has(l: u32, item: u64) -> u32 {
                 let e: u64 = rd64(data + i * 8u64)
                 if is_str(e) {
                     let ep: u64 = str_ptr(e)
-                    if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) { return 1u32 }
+                    if rd32(ep).to_u64() == ilen && utf16_equal_exact(str_data(ep), ilen, idata, ilen) {
+                        if i > SEEK_FROM { seek_count(a, i) }
+                        return 1u32
+                    }
                 }
                 i += 1u64
             }
         }
-        if list_find_inner(l, item) != 0.0 { 1u32 } else { 0u32 }
+        if list_find(l, item) != 0.0 { 1u32 } else { 0u32 }
     }
 }
 
