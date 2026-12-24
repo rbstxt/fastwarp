@@ -332,15 +332,22 @@ async function profileOne(entry, recording, corpusId, opt) {
     const done = page.evaluate(([rec, id, budget]) => Replay.run(rec, { id, budgetMs: budget, withDrawing: false }), [recording, entry.id, budgetMs])
       .catch(error => ({ error: String(error && error.message || error).slice(0, 800) }));
 
-    const earlyStopped = await tracker.waitFor(earlyEnd, done);
+    const waitForFrame = async target => {
+      try {
+        return await withTimeout(tracker.waitFor(target, done), budgetMs + 5_000, `frame ${target}`);
+      } catch (_) {
+        return -1;
+      }
+    };
+    const earlyStopped = await waitForFrame(earlyEnd);
     const earlyProfile = await stopProfiler(cdp);
 
     let steadyProfile = null;
     if (earlyStopped >= 0 && steadyEnd > steadyStart) {
-      const began = await tracker.waitFor(steadyStart, done);
+      const began = await waitForFrame(steadyStart);
       if (began >= 0) {
         await startProfiler(cdp);
-        await tracker.waitFor(steadyEnd, done);
+        await waitForFrame(steadyEnd);
         steadyProfile = await stopProfiler(cdp);
       }
     }
