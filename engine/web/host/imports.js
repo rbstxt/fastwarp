@@ -46,7 +46,7 @@ export function createHostImports (runtime) {
     // Volume and sound effect blocks return Promise.resolve() in scratch-vm, which costs one
     // frame. Without the misc limits they only ask for a redraw.
     const nextFrame = () => {
-        if (runtime.miscLimits) return runtime.allocateHandle({sleepUntil: -Infinity, first: true});
+        if (runtime.miscLimits) return runtime.allocateHandle({sleepUntil: -Infinity, first: true, framePromise: true});
         runtime.requestRedraw();
         return 0;
     };

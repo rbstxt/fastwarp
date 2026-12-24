@@ -33,6 +33,13 @@ function* hostProgram (thread, runtime, script, log) {
         case 'broadcastWait':
             yield* waitThreads(runtime.startHats('broadcast', action.message));
             break;
+        case 'volumeWait': {
+            // sound_setvolumeto with misc limits: Promise.resolve() in scratch-vm, settling in the
+            // microtasks before the next frame. The host shape is a one-tick frame promise.
+            const h = runtime.allocateHandle({sleepUntil: -Infinity, first: true, framePromise: true});
+            while (runtime.handleBusy(h) !== 0) yield 'tick';
+            break;
+        }
         case 'stopOthers':
             runtime.stopForTarget(thread.target, thread);
             break;
@@ -289,6 +296,35 @@ console.log('ok - holes in costumes');
     renderer.late = false;
     assert.equal(it.draw(1), true);
     console.log('ok - interpolation');
+}
+
+
+// A receiver waiting on a frame promise (volume/sound effect with misc limits) enters the next
+// frame RUNNING, like scratch-vm's settled Promise.resolve(): a broadcastAndWait polling before
+// its position in the pass sees active work and does not sink into a tick wait. Before the fix
+// the waiter stayed tick until its own position and 'init-done' slipped a whole frame.
+{
+    const log = [];
+    const host = createHost({
+        targets: T,
+        scripts: [
+            {target: 'A', hat: 'flag', id: 'main', actions: [
+                {op: 'broadcastWait', message: 'init'},
+                {op: 'log', text: 'init-done'}
+            ]},
+            {target: 'B', hat: 'broadcast', arg: 'init', id: 'vol', actions: [
+                {op: 'step'},
+                {op: 'volumeWait'},
+                {op: 'log', text: 'vol-done'}
+            ]}
+        ]
+    }, log);
+    host.runtime.greenFlag();
+    host.runtime.step();
+    host.runtime.step();
+    assert.deepEqual(log, ['B:vol', 'vol-done', 'init-done'],
+        `frame promise must settle before the next frame's pass: ${JSON.stringify(log)}`);
+    console.log('ok - frame promise settles before the next pass');
 }
 
 console.log('scheduler comparison tests passed');

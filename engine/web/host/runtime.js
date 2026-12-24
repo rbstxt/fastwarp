@@ -1,6 +1,6 @@
 import Values from './values.js';
 import HostTarget, {TargetOffset} from './targets.js';
-import Scheduler from './scheduler.js';
+import Scheduler, {STATUS_RUNNING, STATUS_YIELD_TICK} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
 
@@ -501,6 +501,15 @@ export class HostRuntime {
 
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
+        // A volume or sound effect block in scratch-vm returns Promise.resolve(), which the
+        // microtask queue settles before the next frame: the thread enters that frame running,
+        // not tick-waiting, so an early broadcastAndWait poll sees it as active work. Resolve
+        // the equivalent handles here, at the same point the event loop would.
+        for (const handle of this.handles.values()) {
+            if (handle.framePromise && handle.waiter && handle.waiter.status === STATUS_YIELD_TICK) {
+                handle.waiter.status = STATUS_RUNNING;
+            }
+        }
         // Edge-activated hats are evaluated before every execution pass.
         this.startHats('touching');
         this.startHats('greater');
@@ -541,6 +550,7 @@ export class HostRuntime {
         // 0 finished, 1 runnable work remains, 2 a tick/promise-style wait.
         const handle = this.handles.get(id | 0);
         if (!handle) return 0;
+        handle.waiter = this.scheduler.activeThread || handle.waiter;
         if (handle.threads) {
             let anyRunning = false;
             for (const thread of handle.threads) {
