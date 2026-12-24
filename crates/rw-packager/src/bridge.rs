@@ -1,10 +1,21 @@
 //! Calls into `window.fastwarpPackager` and receives `packager_event` calls.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static EVENTS: RefCell<Vec<String>> = RefCell::new(Vec::new());
     static REPAINT: RefCell<Option<egui::Context>> = RefCell::new(None);
+    static RECEIVED: Cell<u64> = const { Cell::new(0) };
+    static DRAINED: Cell<u64> = const { Cell::new(0) };
+}
+
+pub fn debug_counters() -> String {
+    format!(
+        "received={} drained={} queued={}",
+        RECEIVED.with(Cell::get),
+        DRAINED.with(Cell::get),
+        EVENTS.with(|events| events.borrow().len())
+    )
 }
 
 pub fn set_repaint_ctx(ctx: egui::Context) {
@@ -22,12 +33,15 @@ fn repaint() {
 
 /// Queue one event JSON for the next UI frame.
 pub fn enqueue_event(json: String) {
+    RECEIVED.with(|count| count.set(count.get() + 1));
     EVENTS.with(|events| events.borrow_mut().push(json));
     repaint();
 }
 
 pub fn drain_events() -> Vec<String> {
-    EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+    let events = EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()));
+    DRAINED.with(|count| count.set(count.get() + events.len() as u64));
+    events
 }
 
 #[cfg(target_arch = "wasm32")]

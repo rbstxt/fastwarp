@@ -110,6 +110,7 @@ try {
         turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
         active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
         events: window.__packagerEvents,
+        wasm: window.fastwarpPackagerDebug?.(),
     }));
     console.log('[debug after Enter]', JSON.stringify(afterEnter));
     let turboAfterMove = afterEnter.turbo;
@@ -121,6 +122,7 @@ try {
         console.log('[debug after pointer move]', JSON.stringify(await page.evaluate(() => ({
             turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
             active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
+            wasm: window.fastwarpPackagerDebug?.(),
         }))));
     }
     if (afterEnter.loadCalls.length === 0) {

@@ -18,6 +18,11 @@ pub fn packager_event_export(json: &str) {
 }
 
 #[wasm_bindgen]
+pub fn packager_debug_state() -> String {
+    rw_packager::debug_state()
+}
+
+#[wasm_bindgen]
 pub fn install_packager_locale(lang: &str, json: &str) -> bool {
     rw_packager::i18n::install_locale(lang, json)
 }

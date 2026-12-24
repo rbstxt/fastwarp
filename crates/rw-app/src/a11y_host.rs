@@ -423,7 +423,10 @@ impl HostState {
                 None => Value::Null,
             },
         );
-        patch.insert("modalDepth".to_owned(), Value::from(frame.modal_depth as u64));
+        patch.insert(
+            "modalDepth".to_owned(),
+            Value::from(frame.modal_depth as u64),
+        );
         patch.insert("textFocus".to_owned(), Value::Bool(text_focus));
         patch.insert(
             "tree".to_owned(),

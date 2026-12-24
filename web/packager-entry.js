@@ -4,6 +4,7 @@ import init, {
     a11y_key,
     a11y_slider,
     install_packager_locale,
+    packager_debug_state,
     packager_event,
     restart_packager,
     start_packager,
@@ -84,6 +85,7 @@ async function main() {
     });
     // Kept for the locale packs the page requests on demand from /static/i18n/packager/.
     window.fastwarpInstallPackagerLocale = install_packager_locale;
+    window.fastwarpPackagerDebug = () => packager_debug_state();
     await start_packager(canvas.id);
     window.__fastwarpPackagerReady = true;
     mark('packager-ui-ready');

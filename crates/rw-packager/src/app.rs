@@ -659,6 +659,13 @@ impl PackagerPage {
             platform::set_document_title(&desired);
             self.last_title = desired;
         }
+        crate::set_page_debug(format!(
+            "project={} modal={} progress={} result={}",
+            self.project.is_some(),
+            self.modal_error.is_some(),
+            self.progress.visible,
+            self.result.is_some()
+        ));
     }
 
     fn page_body(&mut self, ui: &mut Ui, colors: &Colors) {
