@@ -155,7 +155,7 @@ fn mark_owner(c: C, head: u64, p: u64, mut owner: Vec<u64>) {
 
 fn taint_call(mut c: C, k: u64) -> bool {
     let p = c.ps[c.args[k]]
-    let mut changed = false
+    let changed = false
     for i in 0..p.an {
         if c.psens[p.a0 + i] {
             if taint_expr(mut c, c.args[k + 1 + i]) { changed = true }
@@ -191,7 +191,7 @@ fn taint_expr(mut c: C, i: u64) -> bool {
 
 fn mark_of(mut c: C, prop: u64) -> bool {
     let n = c.ns[prop]
-    let mut changed = false
+    let changed = false
     if n.op == Op.Str {
         let r = c.strs[n.a].r
         for v in 0..c.vs.len() {
