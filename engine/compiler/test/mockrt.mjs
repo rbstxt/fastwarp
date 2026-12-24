@@ -13,7 +13,10 @@ export function mock() {
   const eq = (a, b) => { if (typeof a === 'number' && typeof b === 'number' && a === a && b === b || a === b) return a === b; const x = +a, y = +b; if (x !== x || (x === 0 && notz(a)) || y !== y || (y === 0 && notz(b))) return lo(a) === lo(b); return x === y; };
   const cmp = (a, b, f) => { let x = +a, y = +b; if (x === 0 && notz(a)) x = NaN; else if (y === 0 && notz(b)) y = NaN; return x !== x || y !== y ? f(lo(a), lo(b)) : f(x, y); };
   const L = l => { const p = d().getUint32(l, true), n = D.getUint32(l + 4, true), r = []; for (let i = 0; i < n; i++) r.push(dec(D.getBigInt64(p + i * 8, true))); return r; };
-  const setL = (l, a) => { const p = alloc(a.length * 8 + 64); const w = a.map(enc); d(); w.forEach((x, i) => D.setBigInt64(p + i * 8, x, true)); D.setUint32(l, p, true); D.setUint32(l + 4, a.length, true); D.setUint32(l + 8, a.length + 8, true); D.setUint32(l + 12, a.every(x => typeof x === 'number' && x === x) ? 1 : 0, true); };
+  // 置き場所のすぐ後ろの見張り。リストの外へ書いたら、作品の答えが合っていても見つける
+  const guard = 0x5AFE5AFE5AFE5AFEn, guards = [];
+  const intact = () => { d(); return guards.every(at => D.getBigInt64(at, true) === guard); };
+  const setL = (l, a) => { const cap = a.length + (a.length % 3 ? 2 + (a.length >> 1) : a.length * 2 + 8), p = alloc(cap * 8 + 16); const w = a.map(enc); d(); w.forEach((x, i) => D.setBigInt64(p + i * 8, x, true)); D.setUint32(l, p, true); D.setUint32(l + 4, a.length, true); D.setUint32(l + 8, cap, true); guards.push(p + cap * 8); D.setBigInt64(p + cap * 8, guard, true); D.setUint32(l + 12, a.every(x => typeof x === 'number' && x === x) ? 1 : 0, true); };
   const toNum = v => { if (typeof v === 'number') return Number.isNaN(v) ? 0 : v; const x = Number(v); return Number.isNaN(x) ? 0 : x; };
   const ix = (i, n) => { if (typeof i !== 'number') { if (i === 'last') return n > 0 ? n - 1 : -1; if (i === 'random' || i === 'any') return n > 0 ? Math.floor(Math.random() * n) : -1; } i = Math.floor(toNum(i)); return i < 1 || i > n ? -1 : i - 1; };
   const fix10 = x => parseFloat(x.toFixed(10)), rad = x => Math.PI * x / 180;
@@ -53,7 +56,7 @@ export function mock() {
     rt_list_insert_delete: (l, i, v, gone) => { rt.rt_list_insert(l, i, v); rt.rt_list_delete(l, gone); }, rt_list_delete_insert: (l, gone, i, v) => { rt.rt_list_delete(l, gone); rt.rt_list_insert(l, i, v); }, rt_join_run: (v, s, n) => (n <= 0n ? v : enc('' + dec(v) + ('' + dec(s)).repeat(Number(n)))), rt_list_delete_run: (l, i, n) => { while (n-- > 0n) rt.rt_list_delete(l, i); },
     rt_list_find: (l, v) => { v = dec(v); return L(l).findIndex(x => eq(x, v)) + 1; }, rt_list_has: (l, v) => { v = dec(v); return +L(l).some(x => eq(x, v)); }, rt_list_string: l => { const a = L(l); return enc(a.every(x => typeof x === 'string' && x.length === 1) ? a.join('') : a.join(' ')); },
     rt_goto: (t, x, y) => { set(t, 0, x); set(t, 8, y); } };
-  return { memory, rt, h: { sin: Math.sin, cos: Math.cos, tan: offTan, asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow, random: () => Math.random(), now: () => Date.now(), busy: () => 0, delete_clone: () => 0 }, enc, dec, L, alloc, io, log, stub };
+  return { memory, rt, intact, h: { sin: Math.sin, cos: Math.cos, tan: offTan, asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow, random: () => Math.random(), now: () => Date.now(), busy: () => 0, delete_clone: () => 0 }, enc, dec, L, alloc, io, log, stub };
 }
 // 足りない関数は記録するだけの空関数で埋める
 export function fill(mod, m) { const r = { rt: { ...m.rt }, h: { ...m.h } }; for (const i of WebAssembly.Module.imports(mod)) if (!(i.name in r[i.module])) r[i.module][i.name] = m.stub(i.name); return r; }

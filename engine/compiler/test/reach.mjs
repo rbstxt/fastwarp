@@ -66,9 +66,21 @@ export function genReach(rnd) {
       head.push(push('R', R('operator_join', { STRING1: R('operator_join', { STRING1: R('operator_join', { STRING1: v('a'), STRING2: text('/') }), STRING2: R('operator_join', { STRING1: v('b'), STRING2: v('i') }) }), STRING2: R('operator_join', { STRING1: text('/'), STRING2: [3, [13, 'L', 'L'], [10, '']] }) })));
     }
   }
+  // 3つのリストが交互に伸びる。置き場所を数え違えると、隣のリストの中身を壊す
+  const three = ['A', 'B', 'C'], times = () => pick([() => num(ri(9)), () => arg('n'), () => arg('d'), () => v('d'), () => len(pick(three)), () => bin('add', arg('n'), num(ri(4)))])();
+  const grow = d => Array.from({ length: 1 + ri(3) }, () => { const k = rnd(), i = v(pick(['i', 'j']));
+    if (k < .5 || !d) return push(pick(three), pick([i, v('a'), num(ri(99))]));
+    if (k < .7) return B(rnd() < .5 ? 'control_if' : 'control_if_else', { CONDITION: cmp(pick(['lt', 'gt']), bin('mod', i, num(2 + ri(3))), num(1)), SUBSTACK: [2, chain(grow(d - 1))], SUBSTACK2: [2, chain(grow(d - 1))] });
+    if (k < .9) return B('control_repeat', { TIMES: rnd() < .5 ? num(ri(6)) : v('d'), SUBSTACK: [2, chain([...grow(d - 1), add('j', num(1)), ...stop(200)])] });
+    return add('a', num(1)); });
+  for (let q = 0; q < 2; q++) make('g' + q, ['n', 'd'], [set('i', num(0)), B('control_repeat', { TIMES: times(), SUBSTACK: [2, chain([...grow(2), add('i', num(1)), ...stop(200)])] })]);
+  for (const l of three) head.push(B('data_deletealloflist', {}, f('LIST', l)));
+  for (let k = 0; k < 8; k++) { const d = num(ri(5)); head.push(set('fuel', num(0)), set('d', d), call('g' + (k & 1), num(4 + ri(24)), rnd() < .8 ? d : tiny())); }
+  for (const l of three) head.push(push('R', [3, [13, l, l], [10, '']]));
   chain(head);
+  for (const b of Object.values(blocks)) if (b.opcode === 'control_if') delete b.inputs.SUBSTACK2;
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
-  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: Object.fromEntries(['a', 'b', 'i', 'j', 'n', 'd', 'fuel'].map(n => [n, [n, 0]])), lists: { L: ['L', []], R: ['R', []] }, broadcasts: {}, comments: {}, currentCostume: 0,
+  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: Object.fromEntries(['a', 'b', 'i', 'j', 'n', 'd', 'fuel'].map(n => [n, [n, 0]])), lists: Object.fromEntries(['L', 'R', 'A', 'B', 'C'].map(l => [l, [l, []]])), broadcasts: {}, comments: {}, currentCostume: 0,
     costumes: [{ name: 'c', assetId, md5ext: assetId + '.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }],
     sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
 }
@@ -80,7 +92,7 @@ export async function checkReach(bw, tw, rnd, n) {
     values += a.R.length;
     const at = a.R.findIndex((x, i) => String(x) !== String((b.R ?? [])[i]));
     if (at < 0 && a.R.length) continue;
-    if (++bad < 4) { console.log(`REACH DIFF project ${k} w${at >> 2} call ${at & 3}\n  Scratch  ${a.R[at]}\n  FastWarp ${(b.R ?? [])[at]}`); if (process.env.KEEP) (await import('node:fs')).writeFileSync(process.env.KEEP + '/reach' + k + '.json', JSON.stringify(p)); }
+    if (++bad < 4) { console.log(`REACH DIFF project ${k} w${at >> 2} call ${at & 3}\n  Scratch  ${String(a.R[at]).slice(0, 300)}\n  FastWarp ${String((b.R ?? [])[at]).slice(0, 300)}`); if (process.env.KEEP) (await import('node:fs')).writeFileSync(process.env.KEEP + '/reach' + k + '.json', JSON.stringify(p)); }
   }
   console.log(`loops near the ends of lists fuzz: ${n} projects, ${values} calls, ${bad} bad`);
   return bad || !values;

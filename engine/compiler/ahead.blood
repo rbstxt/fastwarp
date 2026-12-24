@@ -10,6 +10,9 @@
 namespace bwc
 
 const MOST_WORK: u64 = 420
+/// 省ける確認が、式と文のこれだけにつき1つより少ないループは、2つに書き出すほうが高くつく
+const DENSE: u64 = 9
+const BUSY: f64 = 1000.0
 /// 足し込みがこれを超えなければ、f64の足し算は1回も丸められない
 const EXACT: f64 = 4503599627370496.0
 /// 回数の分からないループは、これだけ回るとみなす
@@ -25,7 +28,11 @@ struct Plan {
     ids: Vec<u64>, slot: Vec<u64>,
     still: Vec<bool>, pure: Vec<bool>, low: Vec<u64>, top: Vec<u64>,
     sure: Vec<bool>, index: Vec<bool>, whole: Vec<bool>, asked: Vec<bool>, args: Vec<(u64, u64)>,
-    less: Vec<(u64, u64)>, gain: u64, weight: u64, trips: u64, dropped: bool, grew: bool
+    less: Vec<(u64, u64)>, gain: u64, weight: u64, trips: u64, dropped: bool, grew: bool,
+    // リストごとに、多くて何個追加するか(0は分からない)と、置き場所の確認を省ける手間
+    adds: Vec<u64>, spare: Vec<u64>,
+    // 省ける確認の数。書き出すコードの大きさと比べる
+    hits: u64
 }
 
 /// 今のところ書き出してよい文だけの列か。中断しうるなら大きな値、でなければ手間
@@ -547,6 +554,11 @@ fn learn_list(mut c: C, head: u64, mut w: View, mut p: Plan) {
                 if s.op == Sp.Replace { grasp(mut c, s.b, mut w, mut p) }
                 grasp(mut c, x, mut w, mut p)
                 let k = p.slot[s.a]
+                if s.op == Sp.Push && p.still[k] {
+                    let one = fixed_line(mut c, 1.0)
+                    p.adds[k] = blend(mut c, LN_ADD, p.adds[k], one)
+                    p.spare[k] += p.weight
+                }
                 if p.pure[k] && (kept(c, x) & ODD) != 0 {
                     p.pure[k] = false
                     p.dropped = true
@@ -564,9 +576,13 @@ fn learn_list(mut c: C, head: u64, mut w: View, mut p: Plan) {
                 let other = View { env: w.env.clone(), kind: w.kind.clone() }
                 refine(mut c, s.a, true, mut w, mut p)
                 refine(mut c, s.a, false, mut other, mut p)
+                let before = p.adds.clone()
                 learn_list(mut c, s.b, mut w, mut p)
+                let first = p.adds.clone()
+                p.adds = before
                 learn_list(mut c, s.c, mut other, mut p)
                 for k in 0..p.ids.len() {
+                    p.adds[k] = blend(mut c, LN_MAX, first[k], p.adds[k])
                     w.kind[k] |= other.kind[k]
                     let a = w.env[k]
                     let b = other.env[k]
@@ -747,6 +763,8 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
     let high = p.top.clone()
     let less = p.less.clone()
     let gain = p.gain
+    let base = p.adds.clone()
+    let spare = p.spare.clone()
     let kind = w.kind.clone()
     if each { kind[me] = 1 }
     let pure = p.pure.clone()
@@ -761,6 +779,8 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
             p.top = high.clone()
             p.less = less.clone()
             p.gain = gain
+            p.spare = spare.clone()
+            for k in 0..p.ids.len() { p.adds[k] = zero }
             now = View { env: top.clone(), kind: kind.clone() }
             if s.op is .Until | .While { grasp(mut c, s.a, mut now, mut p) }
             now.env = inside.clone()
@@ -845,7 +865,9 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
         if each { kind[me] = 1 }
     }
     p.weight = weight
+    let most = if each || s.op == Sp.Repeat { all } else { 0 }
     for k in 0..p.ids.len() {
+        p.adds[k] = if is_line(c, p.adds[k], 0.0) { base[k] } else { blend(mut c, LN_ADD, base[k], blend(mut c, LN_MUL, p.adds[k], most)) }
         w.kind[k] = kind[k] | w.kind[k]
         w.env[k] = after[k]
     }
@@ -855,12 +877,13 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
 pub fn proven(mut c: C, s: S) -> bool {
     if s.y || c.ahead || !c.warp || breaks(c) || c.cold || c.deep != 0 || s.op == Sp.Forever { return false }
     let body = if s.op == Sp.For { s.c } else { s.b }
-    if work(c, body) + size_of(c, if s.op == Sp.For { s.b } else { s.a }) > MOST_WORK { return false }
+    let size = work(c, body) + size_of(c, if s.op == Sp.For { s.b } else { s.a })
+    if size > MOST_WORK { return false }
     let n = c.vs.len()
     let m = Vec.filled<u64>(n + 1, 0)
     walk_one(c, s, mut m)
     if m[n] != 0 { return false }
-    let p = Plan { ids: [], slot: Vec.filled<u64>(n, NONE), still: [], pure: [], low: [], top: [], sure: [], index: [], whole: [], asked: [], args: [], less: [], gain: 0, weight: 1, trips: 0, dropped: false, grew: false }
+    let p = Plan { ids: [], slot: Vec.filled<u64>(n, NONE), still: [], pure: [], low: [], top: [], sure: [], index: [], whole: [], asked: [], args: [], less: [], gain: 0, weight: 1, trips: 0, dropped: false, grew: false, adds: [], spare: [], hits: 0 }
     let any = false
     for v in 0..n {
         if m[v] == 0 { continue }
@@ -868,9 +891,11 @@ pub fn proven(mut c: C, s: S) -> bool {
         p.ids.push(v)
         // 長さは、末尾への追加で伸びるだけなら入る時の長さまでは確か。wholeは、リストでは「伸びうる」の意味
         let grows = c.vs[v].list && (m[v] & 2) != 0
-        let still = c.vs[v].list && (m[v] & 84) == 0 && (m[v] & 41) != 0 && !(grows && cuts(c, body, v))
+        let still = c.vs[v].list && (m[v] & 84) == 0 && (m[v] & 43) != 0 && !(grows && cuts(c, body, v))
         p.still.push(still)
         p.pure.push(still)
+        p.adds.push(0)
+        p.spare.push(0)
         p.low.push(0)
         p.top.push(0)
         p.sure.push(false)
@@ -907,6 +932,8 @@ pub fn proven(mut c: C, s: S) -> bool {
             let v = p.ids[k]
             p.low[k] = 0
             p.top[k] = 0
+            p.spare[k] = 0
+            p.adds[k] = fixed_line(mut c, 0.0)
             p.asked[k] = false
             w.kind[k] = c.vs[v].m
             if c.vs[v].list { continue }
@@ -920,7 +947,14 @@ pub fn proven(mut c: C, s: S) -> bool {
         learn_loop(mut c, s, mut w, mut p)
         if !p.dropped { break }
     }
-    let least = worth(mut c, m, mut p)
+    for k in 0..p.ids.len() {
+        if p.spare[k] == 0 || p.adds[k] == 0 { continue }
+        p.gain += p.spare[k]
+        make_room(mut c, body, p.ids[k])
+    }
+    p.hits = 0
+    for x in c.cleared { if x != 0 { p.hits += 1 } }
+    let least = worth(mut c, m, size, mut p)
     if least == 0 {
         unspill(mut c, mark)
         c.twice = twice
@@ -975,8 +1009,22 @@ pub fn proven(mut c: C, s: S) -> bool {
     true
 }
 
+/// リストlへの追加はすべて、入口で確かめた置き場所に収まると印を付ける
+fn make_room(mut c: C, head: u64, l: u64) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Push && s.a == l { c.cleared[s.b] = c.vs.len() + l + 1 }
+        if s.op is .If | .Repeat | .Until | .While { make_room(mut c, s.b, l) }
+        if s.op is .If | .For { make_room(mut c, s.c, l) }
+        i = s.nx
+    }
+}
+
+fn roomy(c: C, p: Plan, k: u64) -> bool { c.vs[p.ids[k]].list && p.spare[k] != 0 && p.adds[k] != 0 }
+
 /// 要る条件をp.lessにまとめ、入口の手間に見合う回数を答える。見合わないなら0
-fn worth(mut c: C, m: Vec<u64>, mut p: Plan) -> u64 {
+fn worth(mut c: C, m: Vec<u64>, size: u64, mut p: Plan) -> u64 {
     if p.gain == 0 { return 0 }
     let one = fixed_line(mut c, 1.0)
     let cost: u64 = 0
@@ -984,6 +1032,10 @@ fn worth(mut c: C, m: Vec<u64>, mut p: Plan) -> u64 {
     for k in 0..p.ids.len() {
         let v = p.ids[k]
         if !c.vs[v].list { continue }
+        if roomy(c, p, k) {
+            cost += 3
+            useful = true
+        }
         if p.low[k] != 0 { below(mut p, one, p.low[k]) }
         if p.top[k] != 0 {
             cost += 2
@@ -1002,10 +1054,15 @@ fn worth(mut c: C, m: Vec<u64>, mut p: Plan) -> u64 {
         cost += 1
     }
     for t in p.top { use_line(c, t, mut used) }
+    for k in 0..p.ids.len() { if roomy(c, p, k) { use_line(c, p.adds[k], mut used) } }
     for u in used { if u { cost += 1 } }
     // 長さが変わらず数値しか入らないと最初から分かっているリストを、決まった範囲で読むだけなら、いつもの版で足りる
     if !useful || c.lines.len() > 200 || cost > 60 { return 0 }
     let most = (cost * 2 + p.gain - 1) / p.gain
+    // 回数が決まっていて、よく回ると分かっているなら、大きくなってもよい
+    let known = p.trips != 0 && c.lines[p.trips].op == LN_NUM
+    let busy = known && c.lines[p.trips].f * p.gain.to_f64() >= BUSY
+    if p.hits * DENSE < size && !busy { return 0 }
     if p.trips == 0 { return if most <= USUAL { 1 } else { 0 } }
     if c.lines[p.trips].op != LN_NUM { return most }
     if c.lines[p.trips].f >= most.to_f64() { 1 } else { 0 }
@@ -1019,6 +1076,7 @@ fn check(mut c: C, m: Vec<u64>, mut p: Plan) {
         use_line(c, x.1, mut used)
     }
     for t in p.top { use_line(c, t, mut used) }
+    for k in 0..p.ids.len() { if roomy(c, p, k) { use_line(c, p.adds[k], mut used) } }
     for i in 1..used.len() { if used[i] && c.lines[i].op == LN_VAR { p.asked[p.slot[c.lines[i].a]] = true } }
     c.i32(1)
     for a in p.args {
@@ -1069,6 +1127,18 @@ fn check(mut c: C, m: Vec<u64>, mut p: Plan) {
         c.b(0x71)
     }
     for k in 0..p.ids.len() {
+        if !roomy(c, p, k) { continue }
+        push_line(mut c, at, p.adds[k])
+        read(mut c, p.ids[k])
+        c.b(0xB8)
+        c.b(0xA0)
+        laddr(mut c, p.ids[k])
+        c.mem(I32LD, 8)
+        c.b(0xB8)
+        c.b(0x65)
+        c.b(0x71)
+    }
+    for k in 0..p.ids.len() {
         if p.top[k] == 0 { continue }
         push_line(mut c, at, p.top[k])
         read(mut c, p.ids[k])
@@ -1085,3 +1155,6 @@ fn forget_cleared(mut c: C) { for i in 0..c.cleared.len() { c.cleared[i] = 0 } }
 
 /// 番号の式iが、リストlの中を必ず指すと入口で確かめてあるか
 pub fn is_cleared(c: C, l: u64, i: u64) -> bool { i < c.cleared.len() && c.cleared[i] == l + 1 }
+
+/// 式xをリストlへ追加するとき、置き場所が足りると入口で確かめてあるか
+pub fn has_room(c: C, l: u64, x: u64) -> bool { x < c.cleared.len() && c.cleared[x] == c.vs.len() + l + 1 }
