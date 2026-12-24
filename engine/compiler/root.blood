@@ -56,7 +56,7 @@ pub fn bwc_parse(ptr: u32, len: u32) -> u32 {
         wr(x + 12, c.img.len().to_u32())
         wr(x + 16, keep(c.info))
         wr(x + 20, c.info.len().to_u32())
-        wr(x + 24, 0)
+        wr(x + 24, c.folded.to_u32() + c.closed.to_u32() * 65536)
         wr(x + 28, 0)
         wr(x + 32, keep_words(c.coderel))
         wr(x + 36, c.coderel.len().to_u32())

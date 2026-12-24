@@ -7,6 +7,7 @@ pub fn analyze(mut c: C) {
     if c.conflict { taint(mut c) }
     observe(mut c)
     plain_constants(mut c)
+    fold_pass(mut c)
     layout(mut c)
     c.changed = true
     while c.changed {

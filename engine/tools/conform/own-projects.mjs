@@ -1160,7 +1160,83 @@ function matmul() {
   };
 }
 
-export const problems = [chip8(), fluid(), astar(), nbody(), raster(), raytrace(), lexer(), textRun(), heap(), ring(), sort(), bignum(), matmul()];
+
+// ---- 14. Compile-time arithmetic loop ------------------------------------------------------------
+function foldArith() {
+  const ITER = 8000, MODH = 1000003;
+  function solve() {
+    let x = 1, acc = 0;
+    for (let i = 1; i <= ITER; i++) {
+      x = (x * 31 + i) % MODH;
+      acc += Math.floor(x / 3) + Math.round(x / 7) + Math.abs(17 - (i % 53));
+    }
+    return [acc];
+  }
+  return {
+    id: 'foldarith', title: 'Constant arithmetic repeat',
+    build(P) {
+      const d = dsl(P);
+      const { set, V, plus, times, mod, floor, abs, repeat, addL } = d;
+      const round = a => d.E('operator_round', { NUM: a });
+      const body = [
+        set('i', N(0)), set('x', N(1)), set('acc', N(0)),
+        repeat(N(ITER), [
+          d.inc('i'),
+          set('x', mod(plus(times(V('x'), N(31)), V('i')), N(MODH))),
+          set('acc', plus(V('acc'), plus(plus(floor(d.divide(V('x'), N(3))), round(d.divide(V('x'), N(7)))), abs(d.minus(N(17), mod(V('i'), N(53))))))),
+        ]),
+        addL('answers', V('acc')),
+      ];
+      const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
+      P.flag([P.callProc(proc, [])]);
+    },
+    solve,
+  };
+}
+
+// ---- 15. Compile-time repeat-until ---------------------------------------------------------------
+function foldCollatz() {
+  const OUTER = 250;
+  function solve() {
+    let acc = 0;
+    for (let i = 1; i <= OUTER; i++) {
+      let n = i;
+      while (n !== 1) {
+        n = n % 2 === 0 ? n / 2 : n * 3 + 1;
+        acc++;
+      }
+    }
+    return [acc];
+  }
+  return {
+    id: 'foldcollatz', title: 'Constant repeat-until Collatz',
+    build(P) {
+      const d = dsl(P);
+      const { set, V, plus, times, divide, mod, eq, ifElse, repeat, repeatUntil, addL } = d;
+      const body = [
+        set('i', N(0)), set('acc', N(0)),
+        repeat(N(OUTER), [
+          d.inc('i'),
+          set('n', V('i')),
+          repeatUntil(eq(V('n'), N(1)), [
+            ifElse(eq(mod(V('n'), N(2)), N(0)), [
+              set('n', divide(V('n'), N(2))),
+            ], [
+              set('n', plus(times(V('n'), N(3)), N(1))),
+            ]),
+            d.inc('acc'),
+          ]),
+        ]),
+        addL('answers', V('acc')),
+      ];
+      const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
+      P.flag([P.callProc(proc, [])]);
+    },
+    solve,
+  };
+}
+
+export const problems = [chip8(), fluid(), astar(), nbody(), raster(), raytrace(), lexer(), textRun(), heap(), ring(), sort(), bignum(), matmul(), foldArith(), foldCollatz()];
 
 if (process.argv[1] && import.meta.url === new URL('file://' + resolve(process.argv[1])).href) {
   const opt = {}, names = [];
