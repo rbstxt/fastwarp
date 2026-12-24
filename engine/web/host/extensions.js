@@ -173,7 +173,7 @@ export class Extensions {
         const {runtime} = this, thread = runtime.scheduler.activeThread, now = runtime.dateNow();
         const last = thread && thread.lastRest;
         const from = last && last.endedAt === runtime.currentMSecs && runtime.scheduler.inRealTime ? last.sleepUntil : now;
-        const handle = {sleepUntil: from + (seconds * 1000), first: true, rest: true, endedAt: 0};
+        const handle = {sleepUntil: from + (seconds * 1000), rest: true, endedAt: 0};
         if (thread) thread.lastRest = handle;
         return runtime.allocateHandle(handle);
     }
