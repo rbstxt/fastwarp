@@ -46,8 +46,56 @@ function fieldName(stage, i) {
 }
 function describeField(stage, field, i) {
   if (field.includes('=')) return `variable ${field.slice(0, field.indexOf('='))}`;
-  if (field.includes('#')) return `list ${field.slice(0, field.indexOf('#'))}`;
+  const list = parseListField(field);
+  if (list) return `list ${list.name}`;
   return fieldName(stage, i);
+}
+// Names may themselves contain '#', so the first '#' is not necessarily the separator.
+// A valid separator is followed by the decimal length, another '#', and then the encoded items.
+function parseListField(field) {
+  if (!field || !field.includes('#')) return null;
+  if (field.includes('=') && field.indexOf('=') < field.indexOf('#')) return null;
+  let fallback = null;
+  for (let hash = field.indexOf('#'); hash >= 0; hash = field.indexOf('#', hash + 1)) {
+    const match = /^#(\d+)#/.exec(field.slice(hash));
+    if (!match) continue;
+    const length = +match[1];
+    const start = hash + match[0].length;
+    const items = length === 0 ? [] : field.slice(start).split('\x1e');
+    const parsed = { name: field.slice(0, hash), length, items };
+    if (!fallback) fallback = parsed;
+    // Long lists are sampled to 1000 entries by the state serializer; the others are complete.
+    if (items.length === (length > 10000 ? 1000 : length)) return parsed;
+  }
+  return fallback;
+}
+function diffListField(twField, bwField, target) {
+  const tw = parseListField(twField), bw = parseListField(bwField);
+  if (!tw || !bw || tw.name !== bw.name) return null;
+  if (tw.length !== bw.length) {
+    return {
+      target,
+      field: `list ${tw.name} length`,
+      tw: String(tw.length), bw: String(bw.length),
+    };
+  }
+  for (let i = 0; i < Math.max(tw.items.length, bw.items.length); i++) {
+    if (tw.items[i] === bw.items[i]) continue;
+    return {
+      target,
+      field: `list ${tw.name}[${i + 1}]`,
+      tw: (tw.items[i] ?? '(absent)').slice(0, 160),
+      bw: (bw.items[i] ?? '(absent)').slice(0, 160),
+      listIndex: i + 1,
+      listLength: tw.length,
+    };
+  }
+  return {
+    target,
+    field: `list ${tw.name}`,
+    tw: twField.slice(0, 160),
+    bw: bwField.slice(0, 160),
+  };
 }
 function diffState(a, b) {
   if (a === b) return null;
@@ -67,6 +115,8 @@ function diffState(a, b) {
     const target = stage ? 'Stage' : `${af[0]} ${af[1]}`;
     for (let i = 0; i < Math.max(af.length, bf.length); i++) {
       if (af[i] !== bf[i]) {
+        const list = af[i] !== undefined && bf[i] !== undefined ? diffListField(af[i], bf[i], target) : null;
+        if (list) return list;
         return {
           target,
           field: describeField(stage, af[i] ?? bf[i] ?? '', i),
@@ -79,7 +129,7 @@ function diffState(a, b) {
   return { target: 'state', field: 'hash', tw: a.slice(0, 80), bw: b.slice(0, 80) };
 }
 
-async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
+async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFrames }) {
   const s = await serve(), br = await launch();
   const page = await br.newPage({ viewport: { width: 480, height: 360 } });
   page.setDefaultTimeout(120_000);
@@ -132,8 +182,8 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
       }
     });
 
-    const evaluated = page.evaluate(([rec, id, budgetMs, withDrawing]) =>
-      Replay.run(rec, { id, budgetMs, withDrawing }), [recording, entry.id, budget, !!draw])
+    const evaluated = page.evaluate(([rec, id, budgetMs, withDrawing, maxFrames]) =>
+      Replay.run(rec, { id, budgetMs, withDrawing, maxFrames }), [recording, entry.id, budget, !!draw, maxFrames || 0])
       .then(r => ({ ...r, cut: false }))
       .catch(e => ({ error: String(e && e.message || e).slice(0, 800) }));
     const outcome = await Promise.race([evaluated, cutPromise]);
@@ -161,11 +211,45 @@ function comparePair(tw, bw) {
     .sort((a, b) => a - b);
   const furthest = common.at(-1);
   let firstDiff = null, detail = null;
+  const diffs = [];
   for (const f of common) {
     if (tw.states[f] !== bw.states[f]) {
-      firstDiff = f;
-      detail = (tw.stateTexts?.[f] && bw.stateTexts?.[f]) ? diffState(tw.stateTexts[f], bw.stateTexts[f]) : null;
-      break;
+      const d = (tw.stateTexts?.[f] && bw.stateTexts?.[f]) ? diffState(tw.stateTexts[f], bw.stateTexts[f]) : null;
+      diffs.push({ frame: f, ...(d ?? {}) });
+      if (firstDiff === null) {
+        firstDiff = f;
+        detail = d;
+      }
+    }
+  }
+  // The hat traces are the scheduling story next to the states: where they part ways is the
+  // first frame one engine started a broadcast or input hat the other did not.
+  let traceDiff = null;
+  const tt = tw.trace ?? [], bt = bw.trace ?? [];
+  if (tt.length || bt.length) {
+    for (let i = 0; i < Math.max(tt.length, bt.length); i++) {
+      if (tt[i] !== bt[i]) {
+        traceDiff = {
+          index: i,
+          tw: tt.slice(Math.max(0, i - 2), i + 3),
+          bw: bt.slice(Math.max(0, i - 2), i + 3),
+        };
+        break;
+      }
+    }
+  }
+  // Execution-order traces over the first frames: the step where they part ways names the
+  // target whose thread one engine ran and the other did not (yet).
+  let stepsDiff = null;
+  const ts = tw.steps ?? [], bs = bw.steps ?? [];
+  if (ts.length || bs.length) {
+    // The pass counters of the two harnesses do not line up exactly; compare frame and target.
+    const norm = s => s.replace(/^(\d+)\.\d+\./, '$1.');
+    for (let i = 0; i < Math.max(ts.length, bs.length); i++) {
+      if (norm(ts[i] ?? '') !== norm(bs[i] ?? '')) {
+        stepsDiff = { index: i, tw: ts.slice(Math.max(0, i - 4), i + 5), bw: bs.slice(Math.max(0, i - 4), i + 5) };
+        break;
+      }
     }
   }
   const agreedThrough = firstDiff === null ? furthest : (common.filter(f => f < firstDiff).at(-1) ?? 0);
@@ -183,6 +267,9 @@ function comparePair(tw, bw) {
     agreedThrough,
     firstDiffFrame: firstDiff,
     detail,
+    diffs,
+    traceDiff,
+    stepsDiff,
   };
 }
 
@@ -228,11 +315,12 @@ async function main() {
       const order = rep % 2 ? [...engines].reverse() : [...engines];
       const byEngine = {};
       for (const engine of order) {
-        const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId });
+        const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) });
         byEngine[engine] = r;
         // Keep state texts out of the saved results; only the pair comparison needs them.
+        // Frame-capped diagnostic runs keep them: their whole point is reading the difference.
         const { stateTexts, ...slim } = r;
-        project.runs.push(slim);
+        project.runs.push(opt.frames ? r : slim);
         console.error(`${entry.id} rep${rep + 1} ${engine}: ${r.error ? 'ERROR ' + r.error : (r.cut ? 'CUT ' : '') + `frames ${r.frames}/${r.recorded} script ${ms(r.scriptMs)} draw ${ms(r.drawMs)} frame ${ms(r.frameMs)} drift ${r.drifted} hash ${r.states?.[r.frames] ?? '?'}`}`);
       }
       if (byEngine.tw && byEngine.bw) {

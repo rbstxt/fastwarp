@@ -1,6 +1,6 @@
 import Values from './values.js';
 import HostTarget, {TargetOffset} from './targets.js';
-import Scheduler, {STATUS_PROMISE_WAIT, STATUS_YIELD_TICK, STATUS_DONE} from './scheduler.js';
+import Scheduler, {STATUS_RUNNING, STATUS_PROMISE_WAIT, STATUS_YIELD_TICK, STATUS_DONE} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
 
@@ -58,6 +58,8 @@ export class HostRuntime {
         this.threadMap = new Map();
         this.handles = [];
         this.freeHandles = [];
+        // Threads whose wait ends before the next frame.
+        this.framePromises = [];
         this.nextHandle = 1;
         this.cloneCounter = 0;
         this.pendingMemoryFrees = [];
@@ -562,6 +564,20 @@ export class HostRuntime {
 
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
+        // A volume or sound effect block in scratch-vm returns Promise.resolve(), which the
+        // microtask queue settles before the next frame: the thread enters that frame running,
+        // not tick-waiting, so an early broadcastAndWait poll sees it as active work. Resolve
+        // the equivalent waiters here, at the same point the event loop would.
+        if (this.framePromises.length) {
+            for (const {thread, serial} of this.framePromises) {
+                // A stopped thread's object may already run another script.
+                if (thread.serial === serial &&
+                    (thread.status === STATUS_YIELD_TICK || thread.status === STATUS_PROMISE_WAIT)) {
+                    thread.status = STATUS_RUNNING;
+                }
+            }
+            this.framePromises.length = 0;
+        }
         // Edge-activated hats are evaluated before every execution pass.
         this.startHats('touching');
         this.startHats('greater');
@@ -671,6 +687,8 @@ export class HostRuntime {
         if (Object.prototype.hasOwnProperty.call(handle, 'sleepUntil')) {
             const first = handle.first;
             handle.first = false;
+            const thread = this.scheduler.activeThread;
+            if (first && handle.framePromise && thread) this.framePromises.push({thread, serial: thread.serial});
             // A rest is looked at again within the frame: one of no length ends there.
             if (first && handle.rest) return 1;
             if (first || this.dateNow() < handle.sleepUntil) return 2;

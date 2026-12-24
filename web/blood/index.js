@@ -468,7 +468,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     function pushLook(target, keys, twin = pairOf(target)?.twin) {
         if (!twin) return;
         const {rt} = session.twin;
-        if (keys.has('x') || keys.has('y')) rt.rt_goto(twin.ptr, target.x, target.y);
+        // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
+        if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
         if (keys.has('size')) rt.rt_size(twin.ptr, target.size);
         if (keys.has('visible')) rt.rt_show(twin.ptr, target.visible ? 1 : 0);

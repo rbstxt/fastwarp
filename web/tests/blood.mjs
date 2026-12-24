@@ -232,6 +232,20 @@ try {
         assert.ok((await state()).count > before.count);
         assert.deepEqual(errors, []);
     });
+    await section('a sprite dragged on the stage follows the pointer while its script moves it', async () => {
+        const at = await vm(() => {
+            const {vm} = window, id = vm.runtime.targets[1].id;
+            vm.startDrag(id);
+            vm.postSpriteInfo({x: 77, y: -33, force: true});
+            return id;
+        });
+        await wait(150);
+        const dragged = await state();
+        await vm(id => window.vm.stopDrag(id), at);
+        assert.deepEqual([dragged.x, dragged.y], [77, -33]);
+        await wait(150);
+        assert.notEqual((await state()).x, 77);
+    });
     await section('a loose block clicked meanwhile works on the running project', async () => {
         await vm(() => {
             window.vm.runtime.requestRedraw();
