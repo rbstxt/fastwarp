@@ -46,6 +46,7 @@ export class HostTarget {
         this.edgeActivatedHatValues = Object.create(null);
         this.soundEffects = {pitch: 0, pan: 0};
         this.disposed = false;
+        this.bubble = null;
         this.sprite = this;
         this.clones = original ? [this] : [];
         if (original) {
@@ -200,6 +201,7 @@ export class HostTarget {
         this.original.clones.push(clone);
         runtime.addTarget(clone);
         runtime.placeBehindOther(clone, this);
+        if (clone.visible) runtime.requestRedraw();
         runtime.startHats('clone', null, clone, true);
         return clone;
     }
