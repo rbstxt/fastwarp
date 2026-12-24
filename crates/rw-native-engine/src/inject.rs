@@ -309,7 +309,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let lazy = numbers.scripts.first().and_then(|s| types.get((s - imports) as usize)).map(|&script_type| {
         let need = (functions.len() + types.len() + code.len()) as u32;
         let lazy = Some(Lazy { need, need_type: first_type + 5, script_type });
-        LazyPass { body: pass(at, &numbers, lazy).into_raw_body(), run: run(&numbers, lazy).into_raw_body(), need, enters: numbers.added..numbers.send() }
+        LazyPass { body: pass(at, &numbers, lazy).into_raw_body(), run: run(at, &numbers, lazy).into_raw_body(), need, enters: numbers.added..numbers.send() }
     });
 
     let mut out = module[..8].to_vec();
@@ -345,7 +345,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                     bodies.push((imports + i, &data[pos..pos + size]));
                     pos += size;
                 }
-                let one = |&(f, body): &(u32, &[u8])| if old_run == Some(f) { Ok(Some(run(&numbers, None).into_raw_body())) } else { rewrite(body, known.contains(&f), at, &numbers) };
+                let one = |&(f, body): &(u32, &[u8])| if old_run == Some(f) { Ok(Some(run(at, &numbers, None).into_raw_body())) } else { rewrite(body, known.contains(&f), at, &numbers) };
                 // Worth other threads only where there are many.
                 let new: Vec<Option<Vec<u8>>> = if data.len() > 1 << 18 { bodies.par_iter().map(one).collect::<Result<_>>()? } else { bodies.iter().map(one).collect::<Result<_>>()? };
                 for ((_, body), new) in bodies.iter().zip(&new) {
@@ -616,7 +616,9 @@ fn part(first: usize, functions: &[u32]) -> Function {
 
 /// Calls function `leaf_func` of all that can stop with what `args` leaves, and puts what it returns into `r`. One that ends by
 /// an exception runs what the caller puts next; any other leaves the block around that.
-fn dispatch(c: &mut InstructionSink, numbers: &Numbers, lazy: Option<Lazy>, leaf_func: u32, args: impl Fn(&mut InstructionSink), r: u32) {
+fn dispatch(c: &mut InstructionSink, at: Places, numbers: &Numbers, lazy: Option<Lazy>, leaf_func: u32, args: impl Fn(&mut InstructionSink), r: u32) {
+    // As the compiler's `run` does: this turn has not come to a block without screen refresh yet.
+    c.i32_const(at.io as i32).i32_const(0).i32_store(arg(crate::host::io::WARP_CLOCK, 2));
     c.block(EMPTY); // caught
     c.try_table(EMPTY, [Catch::One { tag: 0, label: 0 }]);
     if let Some(Lazy { need, need_type, script_type }) = lazy {
@@ -638,9 +640,9 @@ fn dispatch(c: &mut InstructionSink, numbers: &Numbers, lazy: Option<Lazy>, leaf
 
 /// As `dispatch` for a thread. A script that ends itself from inside a custom block leaves `leaf` as `frame`, as if it had
 /// come to its end.
-fn call_any(c: &mut InstructionSink, numbers: &Numbers, lazy: Option<Lazy>, [p, leaf, leaf_func, r]: [u32; 4]) {
+fn call_any(c: &mut InstructionSink, at: Places, numbers: &Numbers, lazy: Option<Lazy>, [p, leaf, leaf_func, r]: [u32; 4]) {
     c.block(EMPTY); // out
-    dispatch(c, numbers, lazy, leaf_func, |c| _ = c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf), r);
+    dispatch(c, at, numbers, lazy, leaf_func, |c| _ = c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf), r);
     c.i32_const(0).local_set(r);
     c.local_get(p).i32_load(arg(thread::FRAME, 2)).local_set(leaf);
     c.end(); // out
@@ -648,11 +650,11 @@ fn call_any(c: &mut InstructionSink, numbers: &Numbers, lazy: Option<Lazy>, [p, 
 
 /// `run(script, target, frame)`, in place of the compiler's own, which needs a table of all scripts. Each function in a table
 /// costs a second one, by which the host could call it.
-fn run(numbers: &Numbers, lazy: Option<Lazy>) -> Function {
+fn run(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     let mut f = Function::new([(1, ValType::I32)]);
     let mut c = f.instructions();
     c.block(EMPTY);
-    dispatch(&mut c, numbers, lazy, 0, |c| _ = c.local_get(1).local_get(2), 3);
+    dispatch(&mut c, at, numbers, lazy, 0, |c| _ = c.local_get(1).local_get(2), 3);
     c.i32_const(0).local_set(3);
     c.end();
     c.local_get(3);
@@ -776,7 +778,7 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     get!(p, LEAF).local_set(leaf);
     get!(p, LEAF_FUNC).local_set(leaf_func);
     c.loop_(EMPTY); // whole
-    call_any(&mut c, numbers, lazy, [p, leaf, leaf_func, r]);
+    call_any(&mut c, at, numbers, lazy, [p, leaf, leaf_func, r]);
     c.local_get(r).if_(EMPTY);
     {
         // It stopped: go on where it did.

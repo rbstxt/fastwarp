@@ -60,6 +60,8 @@ pub mod io {
     pub const FRAME_START: u32 = 96;
     pub const LIST_LIMIT: u32 = 104;
     pub const KEYS: u32 = 128;
+    /// 0 when a turn of a thread starts, for the half-second limit on blocks without screen refresh.
+    pub const WARP_CLOCK: u32 = 388;
 }
 
 /// Offsets in the pen command buffer.
