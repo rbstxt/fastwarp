@@ -1159,8 +1159,10 @@ fn repeat(mut c: C, s: S) {
             check_integers(mut c, guesses, outside)
             if_(mut c)
             let known = believe(mut c, guesses, outside)
+            c.twice = true
             rounds(mut c, s, m, known, top, guesses, Bounds { lo: FEW, hi: MANY }, n, narrow)
             c.sure = []
+            unspill(mut c)
             else_(mut c)
             c.have = top.clone()
         }

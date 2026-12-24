@@ -86,7 +86,7 @@ pub struct C {
     o: Vec<u8>, rel: Vec<u64>, code: Vec<u8>, coderel: Vec<u64>, nfun: u64,
     lt: Vec<u8>, fi: Vec<u64>, fl: Vec<u64>, fd: Vec<u64>, np: u64, vl: u64, ti: Vec<u64>, tl: Vec<u64>, td: Vec<u64>,
     sm: bool, deferred: bool, st: u64, noisy: u64, slots: u64, nest: u64, labels: u64, depth: u64, places: Vec<u64>, starts: Vec<u64>, fixes: Vec<Fix>, inproc: bool, retv: bool,
-    allnum: Vec<u64>, inlineable: Vec<bool>, inline_arg: u64, carried: Vec<Vec<u64>>, bounds: Vec<Bounds>, hull: Vec<Bounds>, own: Vec<bool>, spine: u64, have: Vec<u64>, loc: Vec<u64>, locd: Vec<u64>, cold: bool, solo: bool, sure: Vec<u64>, again: u64, mods: Vec<bool>, acc: Vec<bool>, pokes: Vec<bool>, els: Vec<El>,
+    allnum: Vec<u64>, inlineable: Vec<bool>, inline_arg: u64, carried: Vec<Vec<u64>>, bounds: Vec<Bounds>, hull: Vec<Bounds>, own: Vec<bool>, spine: u64, have: Vec<u64>, loc: Vec<u64>, locd: Vec<u64>, cold: bool, solo: bool, sure: Vec<u64>, spilled: Vec<(u64, N, bool, bool)>, twice: bool, again: u64, mods: Vec<bool>, acc: Vec<bool>, pokes: Vec<bool>, els: Vec<El>,
     types: Vec<Vec<u8>>, ftypes: Vec<u64>,
     idx_src: u64, idx_loc: u64, idx_list: u64,
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
@@ -111,7 +111,7 @@ pub fn C.new(move src: Vec<u8>) -> C {
         img: [], imgrel: [], names: 0, zeros: 0, blank: [], o: [], rel: [], code: [], coderel: [], nfun: 0,
         lt: [], fi: [], fl: [], fd: [], np: 0, vl: 0, ti: [], tl: [], td: [],
         sm: false, deferred: false, st: 0, noisy: 0, slots: 0, nest: 0, labels: 0, depth: 0, places: [], starts: [], fixes: [], inproc: false, retv: false,
-        allnum: [], inlineable: [], inline_arg: NONE, carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, sure: [], again: NONE, mods: [], acc: [], pokes: [], els: [],
+        allnum: [], inlineable: [], inline_arg: NONE, carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, sure: [], spilled: [], twice: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
         types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false, logs: false,
         exact: [], sens: [], psens: [], retsens: [],
         watch: [], watches: 0, gly: [], memos: [], kept: [] }
