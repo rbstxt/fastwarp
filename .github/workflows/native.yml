@@ -299,7 +299,7 @@ jobs:
     needs: corpus-binary
     if: contains(github.event.head_commit.message, '[replay')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 16
@@ -328,8 +328,11 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
       - run: |
           cd engine && node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 2 \
-            --engine tw --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
+            --engine both --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
           sed -n '/^| project/,/^wrote/p' replay.md | grep -v ^wrote >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "beside-${{ strategy.job-index }}", path: "${{ runner.temp }}/replay.json", if-no-files-found: ignore, retention-days: 7 }
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 

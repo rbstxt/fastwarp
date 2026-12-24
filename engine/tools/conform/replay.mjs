@@ -431,6 +431,7 @@ async function main() {
         console.error(`${entry.id} rep${rep + 1} ${engine}: ${r.error ? 'ERROR ' + r.error : (r.cut ? 'CUT ' : '') + `frames ${r.frames}/${r.recorded} script ${ms(r.scriptMs)} draw ${ms(r.drawMs)} frame ${ms(r.frameMs)} drift ${r.drifted} hash ${r.states?.[r.frames] ?? '?'}`}`);
       }
       if (byEngine.native) project.native.push(comparePair(byEngine[engines[0]], byEngine.native));
+      if (byEngine.bw && byEngine.native) (project.beside ??= []).push(comparePair(byEngine.bw, byEngine.native));
       if (byEngine.tw && byEngine.bw) {
         const pair = { rep: rep + 1, ...comparePair(byEngine.tw, byEngine.bw) };
         project.pairs.push(pair);
