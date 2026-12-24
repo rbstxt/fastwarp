@@ -643,10 +643,10 @@ impl CpuRenderer {
         if n > 200 && n % 1000 != 0 { return; }
         let mut h = std::collections::BTreeMap::new();
         for l in self.pen.log.lines.chunks_exact(pen::LINE) {
-            *h.entry(((l[4].max(1.0).log2() * 2.0) as i32, (l[5].max(1.0).log2()) as i32, l[3] == 1.0)).or_insert(0usize) += 1;
+            *h.entry((l[4].to_bits(), l[3].to_bits(), l[..3].iter().all(|v| *v == 0.0), l[9] == 0.0)).or_insert(0usize) += 1;
         }
         let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/pen-stats") else { return };
-        let _ = writeln!(f, "paint {n} {asked:?} {}x{} runs {} lines {} stamps {} by (2log2 thickness, log2 length, solid) {h:?}", self.pen.width, self.pen.height, self.pen.log.runs.len(), self.pen.log.lines.len() / pen::LINE, self.pen.log.stamps.len() / pen::STAMP);
+        let _ = writeln!(f, "paint {n} {asked:?} {}x{} runs {} lines {} stamps {} kinds {} by (thickness, alpha, black, level) {:?}", self.pen.width, self.pen.height, self.pen.log.runs.len(), self.pen.log.lines.len() / pen::LINE, self.pen.log.stamps.len() / pen::STAMP, h.len(), { let mut v: Vec<_> = h.iter().map(|(k, n)| (*n, f32::from_bits(k.0), f32::from_bits(k.1), k.2, k.3)).collect(); v.sort_by_key(|x| std::cmp::Reverse(x.0)); v.truncate(12); v });
     }
 
     /// Makes a part of the pen layer show all commands.
