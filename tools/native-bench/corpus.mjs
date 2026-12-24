@@ -186,7 +186,7 @@ function profile (id, what) {
             const ip = parseInt(m[2], 16);
             let low = 0, high = map.length;
             while (low < high) { const mid = low + high >> 1; if (map[mid][0] <= ip) low = mid + 1; else high = mid; }
-            const f = map[low - 1], known = f && ip < f[0] + f[1], name = known ? f[2] : m[3].replace(/::h[0-9a-f]{16}$/, '');
+            const f = map[low - 1], known = f && ip < f[0] + f[1], name = known ? f[2] : m[3] === '[unknown]' ? `[unknown] ${m[2].padStart(16, '0').slice(0, 10)}` : m[3].replace(/::h[0-9a-f]{16}$/, '');
             if (opt.replays && !known && /regalloc|cranelift|wasmparser|serde|wasmtime|gimli|zlib|inflate|png|usvg|resvg|roxml|fontdb|page|fault|spin|tlb|kernel|clear_|mprotect|_fini|bwc/i.test(name)) continue;
             all++;
             count.set(name, (count.get(name) ?? 0) + 1);
