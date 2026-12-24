@@ -8,7 +8,7 @@
 //
 // Usage:
 //   node tools/perf/bench_load.mjs --project=60917032
-//   node tools/perf/bench_load.mjs --url=https://rustwarp.1zworks.com/ --project=60917032
+//   node tools/perf/bench_load.mjs --url=https://fastwarp.1zworks.com/ --project=60917032
 //   node tools/perf/bench_load.mjs --sb3=path/to/project.sb3 --ref-url=https://turbowarp.org/editor
 //   node tools/perf/bench_load.mjs --runs=3 --json=out.json
 

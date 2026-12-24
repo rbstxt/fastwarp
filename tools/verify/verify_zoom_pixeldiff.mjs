@@ -16,7 +16,7 @@
 //                         (default: <dirname(out)>/shots)
 //   --filter=<substring>  Run only cases whose id or zoom matches <substring>
 //   --dpr=<number>        Device pixel ratio (default: 1; e.g. --dpr=2 for HiDPI)
-//   --zoom-method=<mode>  auto | api | wheel | buttons (default: auto)
+//   --zoom-method=<mode>  auto | wheel | buttons (default: auto)
 //   --no-shots            Skip saving PNG images
 //   --no-ref              Run RustWarp-only checks without Reference TurboWarp
 //   --self-test           Run fast offline sanity check of fixture/diff/markdown helpers
@@ -538,7 +538,7 @@ Options:
                         (default: <dirname(out)>/shots)
   --filter=<substring>  Only run cases matching <substring> (e.g. dark_ja, zmax, 0.3)
   --dpr=<number>        Device pixel ratio (default: 1; e.g. --dpr=2 for HiDPI)
-  --zoom-method=<mode>  auto | api | wheel | buttons (default: auto)
+  --zoom-method=<mode>  auto | wheel | buttons (default: auto)
   --no-shots            Skip saving PNG files (alias: --no-screenshots)
   --no-ref              Run RustWarp-only checks even if Reference build exists
   --ceilings=<json>     Per-(case, region) ratchet ceilings
@@ -596,8 +596,8 @@ function parseCli(argv) {
         throw new Error(`Invalid --dpr value: ${values.dpr} (expected number in (0, 4])`);
     }
     const zoomMethod = values['zoom-method'];
-    if (!['auto', 'api', 'wheel', 'buttons'].includes(zoomMethod)) {
-        throw new Error(`Invalid --zoom-method value: ${zoomMethod} (expected auto|api|wheel|buttons)`);
+    if (!['auto', 'wheel', 'buttons'].includes(zoomMethod)) {
+        throw new Error(`Invalid --zoom-method value: ${zoomMethod} (expected auto|wheel|buttons)`);
     }
 
     return {
@@ -1836,12 +1836,11 @@ async function applyRustWarpButtonZoom(page, targetScale, { settleMs = RW_ATLAS_
     };
 }
 
-// Apply zoom to RustWarp using:
-//   1. `window.rustwarpPixelTest?.setZoom` or `window.rustwarpTest?.setZoom` if available
-//   2. Exact eframe ctrlKey WheelEvent pinch-zoom at RW_ZOOM_PIVOT_CSS (hits exact float zoom in 1 event!)
-//      Note: eframe's wheel listener queues Event::Zoom for the next rAF without running logic()
-//      synchronously, so we MUST waitForFrames BEFORE parking the cursor outside the workspace.
-//   3. Fallback zoom control buttons (`--zoom-method=buttons`, or auto-fallback if wheel shows no pixel delta)
+// Apply zoom to RustWarp using the product's workspace pinch routing (#17/#47):
+//   - Ctrl+wheel/pinch zoom the blocks only when the event is over the area published in
+//     `window.__rustwarpPinchAreas`; outside it the browser page zooms.
+//   - `--zoom-method=buttons` explicitly chooses the zoom control buttons for framing comparisons.
+// `auto` refuses to silently fall back to another pivot/method when wheel events do not paint.
 async function setRustWarpZoom(
     page,
     targetScale,
@@ -1849,41 +1848,32 @@ async function setRustWarpZoom(
     zoomMethod = 'auto',
     { settleMs = RW_ATLAS_SETTLE_MS, parkCursor = true, verifyChange = zoomMethod === 'auto' } = {}
 ) {
-    // Strategy 1: Programmatic API hook if present
-    if (zoomMethod === 'auto' || zoomMethod === 'api') {
-        const apiApplied = await page.evaluate(async scale => {
-            const fn =
-                (typeof window.rustwarpPixelTest?.setZoom === 'function' && window.rustwarpPixelTest.setZoom) ||
-                (typeof window.rustwarpTest?.setZoom === 'function' && window.rustwarpTest.setZoom) ||
-                null;
-            if (!fn) return false;
-            await fn(scale, 0, 0);
-            return true;
-        }, targetScale);
-
-        if (apiApplied) {
-            if (parkCursor) await page.mouse.move(1279, 719);
-            if (settleMs > 0) await page.waitForTimeout(settleMs);
-            await waitForFrames(page, settleMs > 0 ? 6 : 2);
-            return {
-                method: 'api',
-                scale: targetScale,
-                pan: { x: 0, y: 0 },
-                buttonSteps: null,
-            };
-        }
-        if (zoomMethod === 'api') {
-            throw new Error('--zoom-method=api requested, but neither window.rustwarpPixelTest.setZoom nor window.rustwarpTest.setZoom exists');
-        }
-    }
-
-    // Strategy 2: Zoom button clicks fallback
     if (zoomMethod === 'buttons') {
         return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
     }
 
-    // Strategy 3 (default in auto when no JS setZoom hook exists):
-    // Exact eframe ctrlKey WheelEvent pinch zoom at RW_ZOOM_PIVOT_CSS (335, 113).
+    // A synthetic ctrlKey WheelEvent is only routed to the editor when its target is the
+    // eframe canvas and its coordinates fall inside the workspace rect published by the app.
+    const pivotInArea = await page.evaluate(({ x, y }) => {
+        const areas = window.__rustwarpPinchAreas;
+        const canvas = document.getElementById('rustwarp-canvas');
+        if (!areas?.length || !canvas) return false;
+        const rect = canvas.getBoundingClientRect();
+        const localX = x - rect.left;
+        const localY = y - rect.top;
+        for (let i = 0; i + 3 < areas.length; i += 4) {
+            if (localX >= areas[i] && localY >= areas[i + 1] &&
+                localX < areas[i + 2] && localY < areas[i + 3]) return true;
+        }
+        return false;
+    }, RW_ZOOM_PIVOT_CSS);
+    if (!pivotInArea) {
+        throw new Error(
+            `zoom pivot ${JSON.stringify(RW_ZOOM_PIVOT_CSS)} is not inside window.__rustwarpPinchAreas; ` +
+            'Ctrl+wheel there is browser page zoom, not workspace zoom'
+        );
+    }
+
     const ratio = targetScale / currentZoom;
     const shouldCheckDelta =
         zoomMethod === 'auto' && verifyChange && Math.abs(targetScale - currentZoom) > 0.1;
@@ -1930,11 +1920,11 @@ async function setRustWarpZoom(
             h: beforeSample.height,
         });
         if (delta.diffAbove16Pct < 0.05) {
-            console.warn(
-                `[warn] wheel zoom (${currentZoom.toFixed(3)} -> ${targetScale.toFixed(3)}) ` +
-                `did not change workspace pixels (diff>16=${delta.diffAbove16Pct}%); falling back to buttons`
+            throw new Error(
+                `Ctrl+wheel zoom over the workspace (${currentZoom.toFixed(3)} -> ${targetScale.toFixed(3)}) ` +
+                `did not change workspace pixels (diff>16=${delta.diffAbove16Pct}%); refusing to fall back ` +
+                'silently (check window.__rustwarpPinchAreas and use --zoom-method=buttons only explicitly)'
             );
-            return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
         }
     }
 
@@ -2795,9 +2785,6 @@ async function runSuite(cli) {
                         activeZoomMethod
                     );
                     currentRwZoom = appliedRw.scale;
-                    if (activeZoomMethod === 'auto' && appliedRw.method === 'buttons') {
-                        activeZoomMethod = 'buttons';
-                    }
 
                     const rwShotPath = cli.saveShots ? join(caseDir, 'rw.png') : null;
                     const rwPng = await captureDevicePng(rwPage, rwShotPath);

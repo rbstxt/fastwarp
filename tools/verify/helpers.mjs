@@ -262,6 +262,9 @@ export async function waitForFrames(page, count = 4) {
     }), count);
 }
 
+// Some older harnesses (tools/verify/extras/verify_paint_tools.mjs) import the shorter name.
+export const waitFrames = waitForFrames;
+
 export async function waitForEditorReady(page, timeout = 20000) {
     await page.waitForFunction(() => {
         const canvas = document.getElementById('rustwarp-canvas');

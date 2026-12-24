@@ -9,7 +9,7 @@
 # 「使われていない」= その target を最近10分間誰も書いておらず、そのツリーで cargo/rustc/npm/node が動いていない。
 
 set -u
-REPO="/Users/dia/.t3/projects/rustwarp"
+REPO="/Users/dia/.t3/projects/fastwarp"
 LOG="$HOME/Library/Logs/rustwarp-disk-guard.log"
 SOFT_GB="${SOFT_GB:-80}"
 HARD_GB="${HARD_GB:-40}"
