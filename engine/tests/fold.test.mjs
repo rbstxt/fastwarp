@@ -114,7 +114,7 @@ test('string, boolean, NaN and -0 final values keep representable types', () => 
   assert.equal(inputBlock(byName.s).opcode, 'operator_join');
   assert.equal(inputBlock(byName.b).opcode, 'operator_equals');
   assert.equal(inputBlock(byName.negz).opcode, 'operator_multiply');
-  assert.equal(inputBlock(byName.nan).opcode, 'operator_multiply');
+  assert.equal(inputBlock(byName.nan).opcode, 'operator_divide');
 });
 
 test('a skipped outer loop does not leak first-iteration values into its body', () => {
@@ -141,4 +141,34 @@ test('a skipped outer loop does not leak first-iteration values into its body', 
   const ids = [];
   for (let id = resetBody; id; id = reset.target.blocks[id]?.next) ids.push(reset.target.blocks[id].opcode);
   assert.equal(ids.includes('control_repeat'), false);
+});
+
+test('false is false in any ASCII letter case', () => {
+  const { target, result } = make(P => {
+    const cond = P.expr('operator_not', { OPERAND: [2, P.expr('operator_not', { OPERAND: S('FaLsE') })] });
+    return [P.setVar('x', N(0)), repeat(1, [P.stmt('control_if', { CONDITION: cond, SUBSTACK: P.chain([P.changeVar('x', N(1))]) })], P)];
+  });
+  assert.equal(result.stats.folded, 1);
+  assert.equal(defChain(target).filter(b => b.opcode === 'data_setvariableto').length, 1);
+});
+
+test('letter indexes fold only when both compiler index paths agree', () => {
+  const fractional = make(P => {
+    const letter = P.expr('operator_letter_of', { LETTER: N(1.5), STRING: S('abc') });
+    return [repeat(1, [P.setVar('s', letter)], P)];
+  });
+  assert.equal(fractional.result.stats.folded, 0);
+
+  const integral = make(P => {
+    const letter = P.expr('operator_letter_of', { LETTER: N(2), STRING: S('abc') });
+    return [repeat(1, [P.setVar('s', letter)], P)];
+  });
+  assert.equal(integral.result.stats.folded, 1);
+});
+
+test('small exponent notation is the compiler numeric constant it represents', () => {
+  const { target, result } = make(P => [repeat(1, [P.setVar('s', S('1e-7'))], P)]);
+  assert.equal(result.stats.folded, 1);
+  const set = defChain(target).find(b => b.fields.VARIABLE?.[0] === 's');
+  assert.deepEqual(set.inputs.VALUE, [1, [4, '1e-7']]);
 });

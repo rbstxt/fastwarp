@@ -86,10 +86,18 @@ function toNumber(value) {
   }
   return 0;
 }
+function asciiFalse(value) {
+  return value.length === 5 &&
+    (value.charCodeAt(0) === 70 || value.charCodeAt(0) === 102) &&
+    (value.charCodeAt(1) === 65 || value.charCodeAt(1) === 97) &&
+    (value.charCodeAt(2) === 76 || value.charCodeAt(2) === 108) &&
+    (value.charCodeAt(3) === 83 || value.charCodeAt(3) === 115) &&
+    (value.charCodeAt(4) === 69 || value.charCodeAt(4) === 101);
+}
 function toBoolean(value) {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return value !== 0 && !Number.isNaN(value);
-  if (typeof value === 'string') return value !== '' && value !== '0' && value !== 'false';
+  if (typeof value === 'string') return value !== '' && value !== '0' && !asciiFalse(value);
   return !!value;
 }
 function toStringValue(value) {
@@ -103,6 +111,10 @@ function isNotActuallyZero(value) {
     if (code === 9) return false;
   }
   return true;
+}
+function hasNonAscii(value) {
+  for (let i = 0; i < value.length; i++) if (value.charCodeAt(i) >= 128) return true;
+  return false;
 }
 function lowerUnit(c) {
   if (c >= 65 && c <= 90) return c + 32;
@@ -121,6 +133,7 @@ function lowerCompareText(a, b) {
   return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
 }
 function containsFolded(haystack, needle) {
+  if (hasNonAscii(haystack) || hasNonAscii(needle)) fail();
   const n = needle.length;
   if (!n) return true;
   for (let at = 0; at + n <= haystack.length; at++) {
@@ -140,7 +153,11 @@ function compare(v1, v2) {
   let n2 = Number(v2);
   if (n1 === 0 && isNotActuallyZero(v1)) n1 = NaN;
   else if (n2 === 0 && isNotActuallyZero(v2)) n2 = NaN;
-  if (Number.isNaN(n1) || Number.isNaN(n2)) return lowerCompareText(String(v1), String(v2));
+  if (Number.isNaN(n1) || Number.isNaN(n2)) {
+    const a = String(v1), b = String(v2);
+    if (hasNonAscii(a) || hasNonAscii(b)) fail();
+    return lowerCompareText(a, b);
+  }
   if (n1 === Infinity && n2 === Infinity) return 0;
   if (n1 === -Infinity && n2 === -Infinity) return 0;
   return n1 - n2;
@@ -214,8 +231,10 @@ function costumeAndSoundNames(project) {
 }
 
 function canonicalCompilerNumber(constant, num) {
-  return num.toString() === constant &&
-    (!Number.isFinite(num) || (!/[eE]/.test(constant) && Math.abs(num) < 9007199254740992));
+  if (num.toString() !== constant) return false;
+  if (!Number.isFinite(num)) return true;
+  if (/[eE]/.test(constant)) return !constant.includes('E') && Math.abs(num) < 0.000001;
+  return Math.abs(num) < 9007199254740992;
 }
 function constantValue(raw, preserveStrings, names) {
   if (typeof raw === 'number' || typeof raw === 'boolean') return raw;
@@ -236,6 +255,7 @@ function literalInputValue(lit, preserveStrings, names) {
     const n = Number(value);
     return Number.isNaN(n) ? 0 : n;
   }
+  if (kind === 11) return String(value);
   return constantValue(value, preserveStrings, names);
 }
 
@@ -248,7 +268,10 @@ function evalInput(ctx, input, preserveStrings = false) {
   bump(ctx);
   if (!Array.isArray(input)) return 0;
   const direct = input[1];
-  if (typeof direct === 'string' && ctx.target.blocks?.[direct] && input[0] !== 1) return evalBlock(ctx, direct);
+  if (typeof direct === 'string') {
+    if (!ctx.target.blocks?.[direct]) return 0;
+    return evalBlock(ctx, direct);
+  }
   if (Array.isArray(direct)) {
     if (direct[0] === 12) {
       const ref = resolveVariable(ctx.project, ctx.target, [direct[1], direct[2] ?? null]);
@@ -291,7 +314,12 @@ function evalBlock(ctx, id) {
     case 'operator_join': return toStringValue(input('STRING1')) + toStringValue(input('STRING2'));
     case 'operator_letter_of': {
       const str = toStringValue(input('STRING'));
-      const index = toNumber(input('LETTER')) - 1;
+      const letter = toNumber(input('LETTER'));
+      // Unless the compiler can prove an integer index, TurboWarp casts it with
+      // int32 truncation. Small exact integers are the same on both paths; for
+      // fractional, huge, infinite and NaN indexes stay conservative.
+      if (!Number.isFinite(letter) || !Number.isInteger(letter) || Math.abs(letter) >= 2147483648) fail();
+      const index = letter - 1;
       if (index < 0 || index >= str.length) return '';
       return str.charAt(index);
     }
@@ -426,6 +454,13 @@ function numberInput(v) {
 function reporterInput(ctx, value, parent) {
   if (typeof value === 'number') {
     if (Number.isFinite(value) && !Object.is(value, -0) && canonicalCompilerNumber(String(value), value)) return numberInput(value);
+    if (Number.isNaN(value)) {
+      const id = makeBlock(ctx, 'operator_divide', {
+        NUM1: [1, [4, '0']],
+        NUM2: [1, [4, '0']],
+      }, {}, parent);
+      return [3, id, [10, '']];
+    }
     const id = makeBlock(ctx, 'operator_multiply', {
       NUM1: [1, [10, '1']],
       NUM2: [1, [10, String(value)]],
