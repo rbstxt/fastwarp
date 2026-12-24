@@ -49,7 +49,7 @@ fn as_in_scratch() {
 
         // Not Scratch but TurboWarp: a script without screen refresh that waits for the timer gives way when 500 ms are
         // over. It looks at the clock again after 1, 2, 4 and at last always 128 turns, and made-up time moves by 1 ms with
-        // each look, which makes 63,359 turns; every second frame is late by then. Here and not in a test of its own: the
+        // each look, which makes some 63,360 turns; every second frame is late by then. Here and not in a test of its own: the
         // code of the engine is there once in a process.
         let spec = format!(r#"{{"project":{},"frames":8}}"#, include_str!("late.json"));
         let got = play::play(&engine, &modules.rt, &mut compiler, &serde_json::from_str(&spec).unwrap()).unwrap();
