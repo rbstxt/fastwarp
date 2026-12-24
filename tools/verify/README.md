@@ -1,10 +1,10 @@
-# RustWarp Verification Harnesses (`tools/verify`)
+# FastWarp Verification Harnesses (`tools/verify`)
 
-Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), running-script glow and reporter value-bubble parity (`extras/verify_glow_parity.mjs`), and user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`).
+Portable Playwright verification suites covering FastWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), running-script glow and reporter value-bubble parity (`extras/verify_glow_parity.mjs`), and user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`).
 
 ## Prerequisites
 
-- Built RustWarp web bundle (`web/dist`, or override via `RUSTWARP_BUILD_DIR` / `--build`)
+- Built FastWarp web bundle (`web/dist`, or override via `RUSTWARP_BUILD_DIR` / `--build`)
 - Playwright and `pngjs` installed in `tools/pixeldiff` (`npm --prefix tools/pixeldiff ci`)
 - Optional: pinned Reference TurboWarp `scratch-gui` build at `tools/pixeldiff/out/scratch-gui/build` (or override via `TURBOWARP_BUILD_DIR`) for reference-comparison checks in `verify_b4_extras.mjs`, `verify_b7_extras.mjs`, `verify_user_regressions.mjs` and `verify_glow_parity.mjs`
 
@@ -55,7 +55,7 @@ node tools/verify/extras/verify_glow_parity.mjs --out tools/verify/out/glow.json
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `RUSTWARP_BUILD_DIR` | `<repo>/web/dist` | Path to the built RustWarp `web/dist` directory |
+| `RUSTWARP_BUILD_DIR` | `<repo>/web/dist` | Path to the built FastWarp `web/dist` directory |
 | `TURBOWARP_BUILD_DIR` | `<repo>/tools/pixeldiff/out/scratch-gui/build` | Path to the optional Reference TurboWarp build |
 | `VERIFY_OUT_DIR` | `<repo>/tools/verify/out` | Default output directory for JSON reports and screenshots |
 | `SOMATO_SB3_PATH` | *(unset)* | Optional path to a local Somato Labyrinth `.sb3` fixture for `batch2`'s playback benchmark; skipped cleanly when unset or missing |
@@ -64,43 +64,34 @@ node tools/verify/extras/verify_glow_parity.mjs --out tools/verify/out/glow.json
 
 ## GitHub Actions
 
-`.github/workflows/verify.yml` runs on pushes to `integration` (full suite) and on manual
-`workflow_dispatch`:
+`.github/workflows/verify.yml` is started by hand (`workflow_dispatch`) and runs each check as
+its own job so nothing waits behind one long job:
 
-1. **`build-web`** builds `web/dist` and uploads the `verify-web-dist` artifact.
-2. **`build-reference`** restores or builds the pinned Reference TurboWarp `scratch-gui` bundle (`28132778f766e97d1cc7553bc5e4f269c6737bb8`) with `actions/cache`.
-3. **`verify-batches`** and **`verify-extras`** run the Playwright verification harnesses on headless Ubuntu with SwiftShader WebGPU flags (`continue-on-error: true` where software GPU / font rasterization diverges from hardware baselines) and upload all JSON reports as workflow artifacts.
-4. **`verify-zoom-pixeldiff`** runs `tools/verify/verify_zoom_pixeldiff.mjs` against the reference build and uploads `report.json`, `summary.md` and the shot PNGs.
-
-### Reading zoom-pixeldiff region numbers (reduced dispatch)
-
-A full run costs ~17 runners. When you only need the multi-zoom pixeldiff region numbers, dispatch
-the reduced job set — `build-web`, `build-reference` and `Verify Multi-Zoom Pixeldiff`, with
-`verify-batches` / `verify-extras` skipped:
-
-```sh
-gh workflow run verify.yml --ref <your-branch> -f only=zoom-pixeldiff
-
-# then read the numbers
-gh run download -n verify-zoom-pixeldiff -D tools/verify/out/zoom-pixeldiff
-cat tools/verify/out/zoom-pixeldiff/summary.md
-```
-
-`only` is a `choice` input (`all` | `extras` | `zoom-pixeldiff`) and defaults to `all`, so a
-dispatch without it keeps the full suite. `build-reference` is always built for
-`only=zoom-pixeldiff` because the pixeldiff compares against the reference bundle. Pushes to
-`integration` are unchanged and always run the full suite.
-
-### Running a single extras job (reduced dispatch)
-
-`only=extras` keeps `build-web`, `build-reference`, `extras-plan` and the `verify-extras` matrix,
-and skips the batch suites and the zoom pixeldiff. The `extras` input narrows the matrix to the
-ids you name (unknown ids fail `extras-plan` before any runner is spent on them):
+1. **`deps`** caches Playwright's Chromium and the Noto CJK fonts used by every browser job.
+2. **`build-web`** reuses the `web-dist` artifact from the newest successful Build run of the same
+   commit when it exists; otherwise it builds `web/dist` the same way Build does.
+3. **`build-reference`** restores or builds the pinned Reference TurboWarp `scratch-gui` bundle
+   (`28132778f766e97d1cc7553bc5e4f269c6737bb8`) with `actions/cache`.
+4. **`verify-batches`** runs one job per `batch1`..`batch12` suite (use `-f suite=batch6` to narrow
+   a dispatch to one suite), **`verify-extras`** runs one job per extras harness, and
+   **`verify-zoom-pixeldiff`** splits the matrices into `light-en`, `light-ja`, `dark-en` and
+   `dark-ja` jobs. Reports and screenshots are uploaded as artifacts.
 
 ```sh
-gh workflow run verify.yml --ref <your-branch> -f only=extras -f extras="paint-addons spl"
-
-# then read the reports
-gh run download <run-id> -n verify-extras-spl -D /tmp/spl
+gh workflow run verify.yml
+gh workflow run verify.yml -f only=extras -f extras="vreg spl"
+gh workflow run verify.yml -f only=zoom-pixeldiff
+gh workflow run verify.yml -f only=crash
 ```
 
+The `only` input (`all` | `batches` | `extras` | `zoom-pixeldiff` | `crash`) skips the other job
+families; `extras` narrows the extras matrix by id, and `suite` narrows the batch matrix.
+`build_reference` controls whether the reference build is produced when it is not cached.
+
+### Reading zoom-pixeldiff region numbers
+
+```sh
+gh workflow run verify.yml --ref <branch> -f only=zoom-pixeldiff
+gh run download <run-id> -n verify-zoom-pixeldiff-light-en
+cat tools/verify/out/zoom-pixeldiff/light-en/summary.md
+```

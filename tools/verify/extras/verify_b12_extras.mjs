@@ -1099,8 +1099,10 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             const paintIconPeakLuma = paintIconLumas.length ? paintIconLumas[Math.min(10, paintIconLumas.length - 1)] : 0;
             const paintDarkIconsBright = paintIconPeakLuma >= 140;
 
-            // Global Tooltip Frame styling in Dark Mode on Paint Zoom In button (x=742, y=657; tooltip appears below at y=674..715)
-            const zoomProbe = await probeTooltipOutsideButton(page, 742, 657, { x: 650, y: 673, w: 140, h: 42 }, 'c3_dark_paint_zoom_tooltip');
+            // Global Tooltip Frame styling in Dark Mode. The paint zoom buttons are plain upstream
+            // <Button>s whose icon has no title (scratch-paint paint-editor.jsx:272-311), so use
+            // the Stage Header fullscreen button, which has an upstream title tooltip.
+            const zoomProbe = await probeTooltipOutsideButton(page, 1255, 70, { x: 1060, y: 88, w: 220, h: 68 }, 'c3_dark_fullscreen_tooltip');
             let tooltipBgRgb = null;
             let tooltipHasPerimeterBorder = false;
             let tooltipHeight = zoomProbe.diffBbox?.h ?? 0;

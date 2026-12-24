@@ -556,7 +556,7 @@ async function checkAskPrompt(browser, rwUrl) {
             id: document.activeElement?.id ?? null,
         }));
         // Type without clicking: reference autofocuses #answer (scratch-gui containers/stage.jsx).
-        await page.keyboard.type('RustWarp');
+        await page.keyboard.type('FastWarp');
         await waitForFrames(page, 3);
         const typedValue = await page.locator('#answer').inputValue();
         const png = await capturePngSafe(page, { savePath: shot('vreg2_prompt') });
@@ -568,15 +568,15 @@ async function checkAskPrompt(browser, rwUrl) {
 
         const pass =
             focus.id === 'answer' &&
-            typedValue === 'RustWarp' &&
-            answer === 'RustWarp' &&
+            typedValue === 'FastWarp' &&
+            answer === 'FastWarp' &&
             !stillVisible &&
             diag.pageErrors.length === 0;
 
         const reasons = [];
         if (focus.id !== 'answer') reasons.push(`#answer not focused when the prompt opened (active=${JSON.stringify(focus)})`);
-        if (typedValue !== 'RustWarp') reasons.push(`typing without a click did not reach #answer (value=${JSON.stringify(typedValue)})`);
-        if (answer !== 'RustWarp') reasons.push(`Enter did not resolve ANSWER (got ${JSON.stringify(answer)})`);
+        if (typedValue !== 'FastWarp') reasons.push(`typing without a click did not reach #answer (value=${JSON.stringify(typedValue)})`);
+        if (answer !== 'FastWarp') reasons.push(`Enter did not resolve ANSWER (got ${JSON.stringify(answer)})`);
         if (stillVisible) reasons.push('#question stayed visible after Enter');
         if (diag.pageErrors.length) reasons.push(`pageErrors=${diag.pageErrors.length}`);
 
@@ -995,10 +995,11 @@ async function checkFindBar(browser, rwUrl) {
         await waitForFrames(page, 4);
         const base = await capturePngSafe(page, { savePath: shot('vreg6_base') });
 
+        // Clear before opening so the row label's first paint (cached afterwards) is captured.
+        await clearTextTelemetry(page);
         await page.mouse.click(330, 72);
         await waitForFrames(page, 6);
         await page.waitForTimeout(200);
-        await clearTextTelemetry(page);
         await page.keyboard.type('flag');
         await waitForFrames(page, 8);
         await page.waitForTimeout(200);
