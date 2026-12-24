@@ -7,8 +7,6 @@ on:
     inputs:
       ids: { description: "Scratch project IDs (empty: all)", default: "" }
       reps: { description: "Replays of each project per engine", default: "1" }
-  push:
-    paths: [.github/workflows/replay-wide.yml, engine/tools/conform/replay-wide.mjs]
 permissions: { contents: read }
 jobs:
   replay:
