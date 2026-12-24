@@ -68,6 +68,8 @@ export function* oracleProgram (thread, runtime, script, log) {
             return;
         case 'clone':
             runtime.ext_scratch3_control._createClone(action.name || '_myself_', thread.target);
+            // What a renderer would ask for: there is none here.
+            runtime.requestRedraw();
             break;
         case 'deleteClone':
             if (!thread.target.isOriginal) {
@@ -101,6 +103,12 @@ export function createOracle ({targets, scripts}, log) {
     const byName = new Map();
     const scriptByBlock = new Map();
     const oldTryCompile = Thread.prototype.tryCompile;
+    const oldDispose = RenderedTarget.prototype.dispose;
+    // As with a renderer.
+    RenderedTarget.prototype.dispose = function () {
+        oldDispose.call(this);
+        if (this.visible) runtime.requestRedraw();
+    };
 
     Thread.prototype.tryCompile = function () {
         this.triedToCompile = true;
@@ -152,7 +160,10 @@ export function createOracle ({targets, scripts}, log) {
     return {
         runtime,
         byName,
-        finish () { Thread.prototype.tryCompile = oldTryCompile; },
+        finish () {
+            Thread.prototype.tryCompile = oldTryCompile;
+            RenderedTarget.prototype.dispose = oldDispose;
+        },
         greenFlag () { runtime.greenFlag(); },
         step () { runtime._step(); },
         key (key) { runtime.startHats('event_whenkeypressed', {KEY_OPTION: key}); runtime.startHats('event_whenkeypressed', {KEY_OPTION: 'any'}); },

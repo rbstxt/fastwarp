@@ -31,6 +31,7 @@ const keyArgToScratch = value => {
 export function createHostImports (runtime) {
     const V = runtime.values;
     const rt = runtime.rt;
+    const env = runtime.env;
     const js = bits => V.bitsToJS(bits);
     // Texts written in the project stay where they are, unlike those made while it runs.
     const written = new Map();
@@ -63,15 +64,7 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
-        days: () => {
-            const msPerDay = 24 * 60 * 60 * 1000;
-            const start = new Date(2000, 0, 1);
-            const today = new Date(runtime.dateNow());
-            const dstAdjust = today.getTimezoneOffset() - start.getTimezoneOffset();
-            let ms = today.valueOf() - start.valueOf();
-            ms += (today.getTimezoneOffset() - dstAdjust) * 60 * 1000;
-            return ms / msPerDay;
-        },
+        days: () => (env.now() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
@@ -91,8 +84,18 @@ export function createHostImports (runtime) {
 
         broadcast: (ptr, value, wait) => {
             const name = str(value);
-            const started = runtime.startHats('broadcast', name);
-            return wait ? threadHandle(started) : 0;
+            // Without a wait nothing keeps the started threads after this call;
+            // with a wait the handle holds them until it is finished.
+            const started = runtime.startHats('broadcast', name, null, !wait);
+            if (!wait) return 0;
+            const handle = threadHandle(started);
+            if (handle) {
+                for (let i = 0; i < started.length; i++) {
+                    started[i].recyclable = true;
+                    started[i].held = true;
+                }
+            }
+            return handle;
         },
         busy: handle => runtime.handleBusy(handle | 0),
 
@@ -199,7 +202,7 @@ export function createHostImports (runtime) {
                 rt.rt_costume(stage.ptr, value);
             }
             const costume = stage.currentCostume || {};
-            const started = runtime.startHats('backdrop', costume.name || '');
+            const started = runtime.startHats('backdrop', costume.name || '', null, !wait);
             runtime.requestRedraw();
             return wait ? threadHandle(started) : 0;
         },
