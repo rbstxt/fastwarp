@@ -79,6 +79,7 @@ jobs:
         run: cp dist/rt.wasm /tmp/current.wasm
       - name: Build baseline runtime
         run: |
+          git fetch --depth=20 origin perf/list-shift
           git show 1955360b:engine/rt/rt.blood > rt/rt.blood
           git show 1955360b:engine/rt/package.blood > rt/package.blood
           rm -f rt/list_copy.c
