@@ -209,11 +209,12 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
 }
 
 /** The same by a native runtime, which reports in one line. */
-async function runNative(binary, entry, recording, recordingFile, { budget, corpusId, maxFrames }) {
+async function runNative(binary, entry, recording, { budget, corpusId, maxFrames }) {
   const dir = mkdtempSync(`${tmpdir()}/replay-`), result = { engine: 'native', id: entry.id, corpusId, cut: false, errors: [] };
   try {
-    let file = recordingFile;
-    if (maxFrames) writeFileSync(file = `${dir}/recording.json`, JSON.stringify({ ...recording, frames: Math.min(recording.frames, maxFrames) }));
+    const file = `${dir}/recording.json`;
+    // As short as the others play it.
+    writeFileSync(file, JSON.stringify({ ...recording, frames: Math.min(recording.frames, maxFrames || Infinity) }));
     const project = resolve(new URL('../../corpus/', import.meta.url).pathname, corpusId);
     const args = [project, '--replay', file, '--replay-id', String(entry.id), '--replay-budget', String(budget), '--replay-states', dir];
     const { error, stdout, stderr } = await new Promise(done => execFile(binary, args, { timeout: 180_000, maxBuffer: 1 << 26 },
@@ -353,7 +354,7 @@ async function main() {
       const byEngine = {};
       for (const engine of order) {
         const how = { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) };
-        const r = engine === 'native' ? await runNative(resolve(opt.native), entry, recording, recPath, how) : await runOnce(engine, entry, recording, how);
+        const r = engine === 'native' ? await runNative(resolve(opt.native), entry, recording, how) : await runOnce(engine, entry, recording, how);
         byEngine[engine] = r;
         // Keep state texts out of the saved results; only the pair comparison needs them.
         // Frame-capped diagnostic runs keep them: their whole point is reading the difference.
