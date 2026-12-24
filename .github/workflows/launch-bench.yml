@@ -1,4 +1,4 @@
-# ScratchBench's performance suite in TurboWarp, xyo-cpp, oscratchl, FastWarp and FastWarp Native, in turns on one machine.
+# ScratchBench's performance suite in TurboWarp, xyo-cpp, oscratchl, sb3c, FastWarp and FastWarp Native, in turns on one machine.
 # The rivals are installed and timed by ScratchBench's own harness. Three machines, so that one odd machine shows.
 name: Launch benchmark
 on: { push: { branches: [bench/launch] }, workflow_dispatch: {} }
@@ -47,6 +47,16 @@ jobs:
           (cd engine && sh tools/ref/setup.sh && node tools/ref/build.mjs)
           sh tools/native-bench/suite.sh "$RUNNER_TEMP/suite"
           mkdir -p engine/corpus && cp -r "$RUNNER_TEMP/suite" engine/corpus/scratchbench
+      # sb3c compiles the suite to a program that prints what is said, so the suite's log blocks say their text here.
+      - name: Build the suite with sb3c
+        run: |
+          git init -q "$RUNNER_TEMP/sb3c" && cd "$RUNNER_TEMP/sb3c"
+          git fetch -q --depth 1 https://github.com/LordCat0/sb3c 94b9d9a44ce3850e602d6edea4d8c12c07d913a6 && git checkout -q FETCH_HEAD
+          npm ci --ignore-scripts --no-audit --no-fund && node scripts/build.mjs
+          cp -r "$GITHUB_WORKSPACE/engine/corpus/scratchbench" "$RUNNER_TEMP/say" && cd "$RUNNER_TEMP/say" && rm -f suite.sb3 COMMIT
+          node "$GITHUB_WORKSPACE/engine/tools/conform/say-results.mjs" project.json project.json
+          mv assets/* . && rmdir assets && zip -q "$RUNNER_TEMP/say.sb3" *
+          node "$RUNNER_TEMP/sb3c/dist/sb3c.js" "$RUNNER_TEMP/say.sb3" -o "$RUNNER_TEMP/suite-sb3c"
       - name: Measure
         run: |
           mkdir -p out && lscpu > out/cpu.txt && grep 'Model name' out/cpu.txt && google-chrome --version | tee out/chrome.txt
@@ -57,8 +67,9 @@ jobs:
           osc() { rival "osc-$1" --runtime oscratchl --no-variants; }
           web() { (cd engine && node tools/conform/scratchbench.mjs --reps 1) > "out/web-$1.md" || echo "::warning::web $1: checksums or an error"; }
           native() { node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners native --reps 1 --startup-reps 0 --json "out/native-$1.json" > "out/native-$1.md" || echo "::warning::native $1 failed"; }
-          order=(tw xyo osc web native)
-          for ((i = 0; i < ROUNDS; i++)); do for ((k = 0; k < 5; k++)); do "${order[(i * 2 + k) % 5]}" "$i"; done; done
+          sb3c() { timeout 420 "$RUNNER_TEMP/suite-sb3c" --headless --print-say --exit-when-done > "out/sb3c-$1.txt" || echo "::warning::sb3c $1 failed"; }
+          order=(tw xyo osc web native sb3c)
+          for ((i = 0; i < ROUNDS; i++)); do for ((k = 0; k < 6; k++)); do "${order[(i * 2 + k) % 6]}" "$i"; done; done
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "launch-${{ matrix.machine }}", path: out, retention-days: 90 }
