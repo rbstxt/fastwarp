@@ -71,6 +71,8 @@ pub struct ListData { v: u64, at: u64, n: u64, num: bool }
 @derive(Copy)
 pub struct Bounds { lo: i64, hi: i64 }
 
+pub struct DirectWrites { plain: bool, writes: Vec<u64>, last: Vec<u64> }
+
 pub struct C {
     src: Vec<u8>, js: Vec<J>, tab: Vec<Slot>, used: u64,
     ns: Vec<N>, ss: Vec<S>, vs: Vec<V>, ts: Vec<Target>, ps: Vec<P>, params: Vec<Param>, args: Vec<u64>, scripts: Vec<Script>, strs: Vec<Str>, lists: Vec<ListData>,
