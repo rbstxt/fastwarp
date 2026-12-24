@@ -78,7 +78,9 @@ function generateThreads (k) {
         () => ['=', ['var', 'v'], int(3)], () => (still ? ['=', ['var', 'a'], int(9)] : ['>', ['timer'], pick([0.03, 0.1, 0.2])]), () => ['key', pick(keys)], () => ['mouseDown'],
         () => ['not', ['>', ['logLength'], 10 + int(60)]], () => ['>', ['logLength'], int(40)]
     ])();
-    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => [still ? 'answer' : 'timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName']])();
+    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => [still ? 'answer' : 'timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName'],
+        // Letters the compiled code leaves to the runtime: of a number, and past U+00FF.
+        () => ['letter', 2, ['+', ['var', 'v'], 120]], () => ['letter', ['+', ['var', 'v'], 1], 'あいうえお']])();
     const log = () => { const tag = `${sprite}.${mark++}`; return ['log', chance(0.6) ? ['join', tag + ' ', ['join', ['var', 'v'], chance(0.4) ? ['join', ' ', value()] : '']] : tag]; };
     // What a block of each kind needs. In warp nothing may wait for time, which stands still there.
     const kinds = {
