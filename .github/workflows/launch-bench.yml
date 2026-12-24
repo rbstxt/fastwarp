@@ -6,21 +6,8 @@ permissions: { contents: read }
 concurrency: { group: "launch-${{ github.ref }}", cancel-in-progress: true }
 defaults: { run: { shell: bash } }
 jobs:
-  native:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/engine-wasm
-      - uses: dtolnay/rust-toolchain@master
-        with: { toolchain: "1.100.0" }
-      - run: |
-          build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml; }
-          build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
-      - uses: actions/upload-artifact@v4
-        with: { name: fastwarp-run, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 7 }
   measure:
-    needs: native
+    permissions: { contents: read, actions: read }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy: { fail-fast: false, matrix: { machine: [1, 2, 3] } }
@@ -33,7 +20,7 @@ jobs:
         with: { go-version: stable, cache: false }
       - uses: ./.github/actions/engine-wasm
       - uses: actions/download-artifact@v4
-        with: { name: fastwarp-run, path: bin }
+        with: { name: fastwarp-run, path: bin, run-id: 51600299643, github-token: "${{ github.token }}" } # built from this same engine
       - name: What ScratchBench's Dockerfile installs
         run: |
           chmod +x bin/fastwarp-run
@@ -42,15 +29,19 @@ jobs:
             libcurl4-openssl-dev libdbus-1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libasound2-dev libsdl2-dev librsvg2-2 llvm-dev
           mkdir "$RUNNER_TEMP/bun" && cd "$RUNNER_TEMP/bun" && npm install --ignore-scripts --no-audit --no-fund @oven/bun-linux-x64@1.4.5
           echo "$PWD/node_modules/@oven/bun-linux-x64/bin" >> "$GITHUB_PATH"
-          git init -q "$RUNNER_TEMP/osl" && cd "$RUNNER_TEMP/osl"
-          git fetch -q --depth 1 https://git.rotur.dev/osl/.go b60485a8c78d30eb6c7f515452963c239f334b4e && git checkout -q FETCH_HEAD
-          mkdir -p "$HOME/.local/bin" && go build -o "$HOME/.local/bin/osl" . && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: ScratchBench and the rivals
         run: |
           git init -q "$SCRATCH_BENCH" && cd "$SCRATCH_BENCH"
           git fetch -q --depth 1 https://github.com/gradylink/scratch-bench 526b1a373a6cc668e1500643547f7b32037121ff && git checkout -q FETCH_HEAD
           bun install --frozen-lockfile --ignore-scripts
-          bun src/cli.ts setup --suite performance --runtime turbowarp,xyo-cpp,oscratchl
+          # ScratchBench's own OSL is older than what oscratchl's current source is written for (OSL 30).
+          git clone -q --filter=blob:none https://git.rotur.dev/osl/.go "$RUNNER_TEMP/osl" && mkdir -p "$HOME/.local/bin" "$GITHUB_WORKSPACE/out"
+          export PATH="$HOME/.local/bin:$PATH"; echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          for ref in dc50afc4 44f58478 a967bed2; do
+            (cd "$RUNNER_TEMP/osl" && git checkout -q $ref && go build -o "$HOME/.local/bin/osl" .)
+            if bun src/cli.ts setup --suite performance --runtime turbowarp,xyo-cpp,oscratchl 2>&1 | tee "$GITHUB_WORKSPACE/out/setup.txt"; then echo "osl $ref" >> "$GITHUB_WORKSPACE/out/setup.txt"; exit 0; fi
+          done
+          exit 1
       - name: TurboWarp for Chrome, and the suite unpacked
         run: |
           (cd engine && sh tools/ref/setup.sh && node tools/ref/build.mjs)
