@@ -572,7 +572,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     drop_held(mut c, h)
 }
 
-fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
+pub fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
 
 fn clear(mut c: C, l: u64) {
     let off = vaddr(mut c, l)

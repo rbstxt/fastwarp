@@ -18,13 +18,20 @@ on:
       - engine/tools/conform/replay-summary.mjs
       - engine/tools/conform/fetch-replay.mjs
       - engine/tools/conform/statecheck.mjs
+      - engine/tools/conform/profile-replay.mjs
       - engine/tests/host/replay-state.mjs
+      - engine/tests/host/replay-compare.mjs
 permissions: { contents: read, actions: read }
 jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs: { ids: "${{ steps.ids.outputs.ids }}" }
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Test the replay comparison
+        run: node --test engine/tests/host/replay-compare.mjs
       - id: ids
         env: { IDS: "${{ inputs.ids || '' }}" }
         run: |
@@ -65,4 +72,11 @@ jobs:
         working-directory: engine
         env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps || 3 }}", FRAMES: "${{ inputs.frames || 0 }}" }
         run: node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --reps "$REPS" --frames "$FRAMES" --engine both --corpus-root replay --out "out/replay-$ID.json"
+      - name: Keep the replay result JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-${{ matrix.id }}
+          path: engine/out/replay-${{ matrix.id }}.json
+          if-no-files-found: ignore
  
