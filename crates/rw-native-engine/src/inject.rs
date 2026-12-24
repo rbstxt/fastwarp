@@ -50,6 +50,8 @@ pub mod ctl {
     pub const LAYOUT: u32 = 68;
     /// Where `broadcast` goes on after `send` has started the first receivers.
     pub const FROM: u32 = 72;
+    /// A thread began anew in its place, which the pass may have left behind already: another one must follow.
+    pub const AGAIN: u32 = 76;
     /// Who receives a message, by its text: `KNOWN` entries of the text, 8 bytes, and the address of its receivers.
     pub const MESSAGES: u32 = 80;
     pub const KNOWN: u32 = 64;
@@ -436,6 +438,7 @@ fn send(at: Places, numbers: &Numbers) -> Function {
         c.end();
         c.local_get(p);
         get!(p, GENERATION).i32_const(1).i32_add().i32_store(arg(thread::GENERATION, 2));
+        c.i32_const(base).i32_const(1).i32_store(arg(ctl::AGAIN, 2));
     }
     c.end();
     c.local_get(p).i32_const(state::RUNNING as i32).i32_store(arg(thread::STATE, 2));
@@ -697,7 +700,9 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     // variable is different in the next pass, so it would go the same way. scratch-vm repeats it until the time for
     // this frame has run out.
     c.local_get(active).i32_eqz();
-    c.local_get(over).i32_eqz().local_get(active).local_get(idle).i32_eq().i32_and().i32_or().local_set(r);
+    c.local_get(over);
+    ctl!(AGAIN).i32_or().i32_eqz().local_get(active).local_get(idle).i32_eq().i32_and().i32_or().local_set(r);
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::AGAIN, 2));
     ctl!(DETACHED).if_(EMPTY);
     c.local_get(r).return_();
     c.end();

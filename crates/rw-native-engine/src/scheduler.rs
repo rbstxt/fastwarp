@@ -403,6 +403,7 @@ fn start_again(cx: &mut Cx, at: u32, restarts: bool, target: TargetId, script: u
         old.place = NOWHERE;
         record(m, new).begin(place);
         put(m, h, place, new);
+        MemMut(m).set_u32(h.threads.ctl + ctl::AGAIN, 1);
         return Ok(Some(new));
     }
     if r.state != state::DONE {
