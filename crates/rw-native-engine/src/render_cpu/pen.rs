@@ -433,9 +433,6 @@ impl Cover {
     }
 }
 
-/// Nanoseconds of looking and of painting, pieces, their pixels, lines painted whole, calls.
-pub static STATS: std::sync::Mutex<[u64; 6]> = std::sync::Mutex::new([0; 6]);
-
 /// A part of a line that has to be painted.
 #[derive(Clone, Copy)]
 struct Piece {
@@ -591,13 +588,11 @@ pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, width: usize
     layer[part.top * width * 4..part.bottom * width * 4].par_chunks_mut(ROWS * width * 4).enumerate().for_each(|(i, band)| {
         let top = part.top + i * ROWS;
         let part = Rect { top, bottom: (top + ROWS).min(part.bottom), ..part };
-        let begun = std::time::Instant::now();
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the processor has it.
         let seen = if std::is_x86_feature_detected!("avx2") { unsafe { Uncovered::look_avx2(&all, part, width, height) } } else { Uncovered::look(&all, part, width, height) };
         #[cfg(not(target_arch = "x86_64"))]
         let seen = Uncovered::look(&all, part, width, height);
-        let looked = begun.elapsed().as_nanos() as u64;
         for l in all.iter().flat_map(|run| run.chunks_exact(LINE)).take(seen.whole) {
             line(band, top, width, height, part, l);
         }
@@ -606,11 +601,6 @@ pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, width: usize
             let run = starts.partition_point(|start| *start <= number) - 1;
             let l = &all[run][(number - starts[run]) * LINE..][..LINE];
             line(band, top, width, height, Rect { left: piece.left as usize, right: piece.right as usize, top: piece.top as usize, bottom: piece.bottom as usize }, l);
-        }
-        let mut stats = STATS.lock().unwrap();
-        let pixels = seen.pieces.iter().map(|p| (p.right - p.left) as u64 * (p.bottom - p.top) as u64).sum();
-        for (to, v) in stats.iter_mut().zip([looked, begun.elapsed().as_nanos() as u64 - looked, seen.pieces.len() as u64, pixels, seen.whole as u64, 1]) {
-            *to += v;
         }
     });
     true

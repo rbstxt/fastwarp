@@ -65,6 +65,8 @@ pub mod io {
     pub const WARP_COUNT: u32 = 384;
     /// 0 when a turn of a thread starts, for the half-second limit on blocks without screen refresh.
     pub const WARP_CLOCK: u32 = 388;
+    /// How many turns a script may take without coming back, which the scheduler in wasm sets.
+    pub const TURNS: u32 = 416;
 }
 
 /// Offsets in the pen command buffer.
