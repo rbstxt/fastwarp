@@ -224,6 +224,7 @@ pub fn begin(mut c: C, np: u64) {
     c.tight = false
     c.argn.clear()
     c.again = NONE
+    c.small = false
     c.idx_src = NONE
     c.idx_loc = NONE
     c.idx_list = 0
