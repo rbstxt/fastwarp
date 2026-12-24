@@ -23,6 +23,23 @@ const FAMILIES: [(&str, &[u8]); 7] = [
 
 type Families = Arc<Vec<(String, fontdb::ID)>>;
 
+/// Photos in drawings are decoded here, as browsers do it, and handed on as a PNG.
+fn photos() -> usvg::ImageHrefDataResolverFn<'static> {
+    let others = usvg::ImageHrefResolver::default_data_resolver();
+    Box::new(move |mime, data, options| {
+        let png = || {
+            let (width, height, rgba) = super::costume::decode_jpeg(&data)?;
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_compression(png::Compression::Fast);
+            encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
+            Some(usvg::ImageKind::PNG(Arc::new(out)))
+        };
+        if data.starts_with(&[0xFF, 0xD8]) && let Some(picture) = png() { Some(picture) } else { others(mime, data, options) }
+    })
+}
+
 /// The fonts of drawings, read when the first drawing with text comes.
 #[derive(Default)]
 pub struct Fonts {
@@ -42,7 +59,7 @@ impl Fonts {
             font_family: FAMILIES[0].0.into(),
             resources_dir: None,
             // Costumes never link to files: a project must not make this read from the disk.
-            image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
+            image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), resolve_data: photos() },
             ..Default::default()
         };
         if !text {
@@ -464,6 +481,20 @@ mod tests {
         let svg = format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 4 4'><image width='4' height='4' xlink:href='data:img/png;base64,{png}'/></svg>");
         let p = draw(&svg, [0.0; 2], [4.0, 4.0], 1.0, &mut Fonts::default()).unwrap();
         assert!(p.rgba.chunks(4).all(|px| px == [255, 0, 0, 255]), "{:?}", &p.rgba[..8]);
+        // A photo keeps the bytes that browsers show: the first of testdata/jpeg.bin that is 8 by 8.
+        let all = include_bytes!("testdata/jpeg.bin");
+        let (mut at, word) = (0, |at: usize| u32::from_le_bytes(all[at..at + 4].try_into().unwrap()) as usize);
+        while word(at + 4 + word(at)) != 8 {
+            at += 16 + word(at);
+        }
+        let photo = &all[at + 4..][..word(at)];
+        let base64: String = photo.chunks(3).map(|c| {
+            let n = c.iter().fold(0, |n, b| n << 8 | *b as usize) << (8 * (3 - c.len()));
+            (0..4).map(|i| if i > c.len() { '=' } else { b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[n >> (18 - 6 * i) & 63] as char }).collect::<String>()
+        }).collect();
+        let svg = format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 8 8'><image width='8' height='8' xlink:href='data:image/jpeg;base64,{base64}'/></svg>");
+        let p = draw(&svg, [0.0; 2], [8.0, 8.0], 1.0, &mut Fonts::default()).unwrap();
+        assert!(p.rgba == super::super::jpeg::decode(photo).unwrap().2);
     }
 
     #[test]

@@ -293,7 +293,7 @@ fn retire(mut c: C) {
 
 fn finish_script(mut c: C) {
     flush(mut c)
-    if c.sm { c.i32(0) } else { if !c.inproc { c.i32(0) } else { if c.retv { c.i64(TAG_STR | empty(c)) } } }
+    if c.sm { c.i32(0) } else { if !c.inproc { c.i32(0) } else { if c.retv { if numeric_return(c, c.p) { c.f64(0.0) } else { c.i64(TAG_STR | empty(c)) } } } }
     c.b(0x0F)
 }
 
@@ -865,7 +865,7 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0x1A)
                     finish_script(mut c)
                 } else {
-                    val(mut c, s.a)
+                    if numeric_return(c, c.p) { numn(mut c, s.a) } else { stored_at(mut c, s.a, c.retsens[c.p]) }
                     flush(mut c)
                     c.b(0x0F)
                 }
@@ -1651,7 +1651,7 @@ fn proc_code(mut c: C, i: u64) {
         for k in 0..p.an { sig.push("f") }
         let extra = c.carried[i].len()
         for k in 0..extra { sig.push("f") }
-        sig.push(if p.ret { ">I" } else { ">" })
+        sig.push(if p.ret { if numeric_return(c, i) { ">f" } else { ">I" } } else { ">" })
         for k in 0..extra { sig.push("f") }
         body(mut c, p.t, p.warp, false, 1 + p.an + extra, 0, p.body, sig)
     }
