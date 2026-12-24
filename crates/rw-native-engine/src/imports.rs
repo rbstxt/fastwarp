@@ -36,7 +36,8 @@ fn sound_index(h: &Host, id: TargetId, name: Option<&str>, number: Option<f64>) 
     if let Some(i) = name.and_then(|name| sounds.iter().position(|s| s.name == name)) {
         return Some(i);
     }
-    // parseInt sees the text of a number; that only differs for ones that no list of sounds is as long as.
+    // parseInt sees the text of a number. `sound` gives that for tiny ones; otherwise it only differs for numbers that
+    // no list of sounds is as long as.
     let n = number.map(f64::trunc).filter(|n| n.is_finite()).or_else(|| name.and_then(parse_int))?;
     Some(wrap_clamp(n - 1.0, 0.0, sounds.len() as f64 - 1.0) as usize)
 }
@@ -153,6 +154,8 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
 fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     let Some(id) = cx.data().target_at(ptr) else { return Ok(0) };
     let (name, number) = match Value::from_bits(value as u64) {
+        // A sound's number is read from the text of the number: "2e-7" is 2.
+        Value::Number(n) if n != 0.0 && n.abs() < 1e-6 => (Some(text(cx, value)?), None),
         Value::Number(n) => (None, Some(n)),
         Value::Bool(_) => (None, None),
         Value::Str(_) => (Some(text(cx, value)?), None),
