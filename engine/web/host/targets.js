@@ -16,6 +16,22 @@ export const TargetOffset = {
     penSet: 256
 };
 
+// Where a sprite's lists are among its variables, and the stretches of eight-byte slots between them.
+const layouts = new WeakMap();
+function variableLayout (info) {
+    let layout = layouts.get(info);
+    if (layout) return layout;
+    const lists = (info.lists || []).map(list => ((list.addr >>> 0) - (info.vars >>> 0)) >>> 0);
+    const skip = new Set(lists), scalars = [], size = info.varsSize >>> 0;
+    for (let off = 0; off < size; off += 8) {
+        if (skip.has(off)) continue;
+        if (scalars[scalars.length - 1] === off) scalars[scalars.length - 1] = off + 8;
+        else scalars.push(off, off + 8);
+    }
+    layouts.set(info, layout = {lists, scalars});
+    return layout;
+}
+
 export class HostTarget {
     constructor (runtime, info, ptr, original = true) {
         this.runtime = runtime;
@@ -158,26 +174,17 @@ export class HostTarget {
             const oldBase = this.varsPtr;
             const newBase = rt.rt_alloc(varsSize) >>> 0;
             clone.dv.setUint32(ptr + TargetOffset.vars, newBase, true);
-            // Copy scalar slots, then deep-copy every list through rt. The compiler lays
-            // scalars first and list headers later inside one contiguous block.
-            const listOffsets = new Set((this.info.lists || []).map(list => ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0));
+            const {lists, scalars} = variableLayout(this.info);
             // Root before copying: rt_list_copy may allocate, and a moving GC during
             // cloning must be able to update every string word already copied here.
             rt.rt_root_add(newBase, varsSize);
-            for (const list of this.info.lists || []) {
-                const off = ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0;
-                rt.rt_list_root(newBase + off);
+            for (let i = 0; i < lists.length; i++) rt.rt_list_root(newBase + lists[i]);
+            const {values} = runtime;
+            values.refresh();
+            for (let i = 0; i < scalars.length; i += 2) {
+                values.u8.copyWithin(newBase + scalars[i], oldBase + scalars[i], oldBase + scalars[i + 1]);
             }
-            for (let off = 0; off < varsSize; off += 8) {
-                if (!listOffsets.has(off)) {
-                    const b = clone.values.dv.getBigUint64(oldBase + off, true);
-                    clone.values.dv.setBigUint64(newBase + off, b, true);
-                }
-            }
-            for (const list of this.info.lists || []) {
-                const off = ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0;
-                rt.rt_list_copy(newBase + off, oldBase + off);
-            }
+            for (let i = 0; i < lists.length; i++) rt.rt_list_copy(newBase + lists[i], oldBase + lists[i]);
         }
 
         runtime.changeCloneCounter(1);
@@ -192,10 +199,7 @@ export class HostTarget {
         const rt = this.runtime.rt;
         const varsSize = this.info.varsSize >>> 0;
         if (varsSize && this.varsPtr) {
-            for (const list of this.info.lists || []) {
-                const off = ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0;
-                rt.rt_list_drop(this.varsPtr + off);
-            }
+            for (const off of variableLayout(this.info).lists) rt.rt_list_drop(this.varsPtr + off);
             rt.rt_root_remove(this.varsPtr);
             rt.rt_free(this.varsPtr);
         }
