@@ -1175,7 +1175,7 @@ function touchScan() {
         d.B('pen_setPenColorToColor', { COLOR: [9, '#ff0000'] }),
         d.B('pen_setPenSizeTo', { SIZE: N(2) }),
         d.B('pen_penDown'),
-        set('hits', N(0)), set('n', N(0)), set('y', N(-60)),
+        set('hits', N(0)), set('n', N(0)), set('sawPen', N(0)), set('y', N(-60)),
         repeat(N(ROWS), [
           set('x', N(-80)),
           repeat(N(COLS), [
@@ -1187,12 +1187,13 @@ function touchScan() {
           d.chg('y', N(15)),
         ]),
         d.B('pen_penUp'),
-        addL('answers', V('hits')), addL('answers', V('n')),
+        d.ifThen(d.E('sensing_touchingcolor', { COLOR: [9, '#ff0000'] }), [set('sawPen', N(1))]),
+        addL('answers', V('hits')), addL('answers', V('n')), addL('answers', V('sawPen')),
       ];
       const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
       P.flag([P.callProc(proc, [])]);
     },
-    solve: () => [0, COLS * ROWS],
+    solve: () => [0, COLS * ROWS, 1],
   };
 }
 

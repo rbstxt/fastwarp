@@ -1384,7 +1384,7 @@ class Renderer {
         const x0 = tx * PEN_TILE, y0 = ty * PEN_TILE;
         const w = Math.min((txEnd + 1) * PEN_TILE, this.penWidth) - x0, h = Math.min(PEN_TILE, this.penHeight - y0);
         const room = w * h * 4;
-        if (!this._penTilePixels || this._penTilePixels.length < room) this._penTilePixels = new Uint8ClampedArray(PEN_TILE * PEN_TILE * 4);
+        if (!this._penTilePixels || this._penTilePixels.length < room) this._penTilePixels = new Uint8ClampedArray(room);
         const part = this._penTilePixels, gl = this.gl;
         this._bindFramebuffer(this.penFramebuffer);
         gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, part);
