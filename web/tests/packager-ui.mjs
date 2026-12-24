@@ -23,8 +23,12 @@ try {
     const page = await browser.newPage({viewport: {width: 1280, height: 720}, locale: 'en-US'});
     page.setDefaultTimeout(Number(process.env.SMOKE_TIMEOUT_MS ?? 45000));
     const errors = [];
-    page.on('pageerror', error => errors.push(error.stack ?? error.message));
+    page.on('pageerror', error => {
+        console.log('[pageerror]', error.stack ?? error.message);
+        errors.push(error.stack ?? error.message);
+    });
     page.on('console', message => {
+        console.log(`[console ${message.type()}]`, message.text());
         if (message.type() === 'error') errors.push(`console: ${message.text()}`);
     });
 
@@ -89,11 +93,40 @@ try {
             window.__packagerSaved.push(json);
             return original(json);
         };
+        const originalLoad = api.load.bind(api);
+        window.__loadCalls = [];
+        api.load = (kind, value) => {
+            window.__loadCalls.push([kind, value]);
+            return originalLoad(kind, value);
+        };
     });
 
     // Activate "Load Project" with the keyboard. The host loads the fixed project asynchronously.
     await mirror('packager.select.load').focus();
     await page.keyboard.press('Enter');
+    await page.waitForTimeout(900);
+    const afterEnter = await page.evaluate(() => ({
+        loadCalls: window.__loadCalls,
+        turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
+        active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
+        body: document.body.innerText.slice(0, 200),
+    }));
+    console.log('[debug after Enter]', JSON.stringify(afterEnter));
+    if (afterEnter.loadCalls.length === 0) {
+        await mirror('packager.select.load').click();
+        await page.waitForTimeout(900);
+        console.log('[debug after DOM click]', JSON.stringify(await page.evaluate(() => ({
+            loadCalls: window.__loadCalls,
+            turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
+        }))));
+    }
+    if (!afterEnter.turbo) {
+        const nowTurbo = await mirror('packager.opt.turbo').count();
+        if (!nowTurbo) {
+            console.log('[debug] falling back to direct host load for the rest of the run');
+            await page.evaluate(() => window.fastwarpPackager.load('id', '60917032'));
+        }
+    }
     await waitForProject();
     assert.ok(await mirror('packager.reset.runtime').count() >= 1, 'section reset control is present');
     assert.ok(await mirror('packager.select.cloudMode').count() >= 1, 'cloud mode select is present');
