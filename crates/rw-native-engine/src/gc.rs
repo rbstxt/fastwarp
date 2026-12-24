@@ -1,0 +1,613 @@
+//! Takes back the memory of dead texts while a script is still running.
+//!
+//! `rt.wasm` collects garbage between frames only, because it cannot see which texts the machine code that
+//! is running holds in registers and on the stack. A script that joins texts in a loop without a screen
+//! refresh can make hundreds of megabytes of them within one frame. The host can look at that stack: when the
+//! runtime asks for more memory (wasmtime lets the host decide about that) and enough texts were made since
+//! the last time, this marks everything in use and hands the runtime back the chunks that hold nothing else.
+//!
+//! Nothing ever moves here, so a wrong guess can only keep too much. Words on the stack are taken for
+//! addresses if they could be one, and then the whole chunk stays, the second time only what they lead to;
+//! variables and lists are read exactly.
+//! What this relies on is the layout in `engine/rt/rt.blood`, which `attach` checks against the live runtime:
+//! where it differs, the collector stays off and all is as before.
+
+use crate::host::Host;
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+use wasmtime::{Instance, ResourceLimiter, Store};
+
+/// Fixed addresses and offsets in `rt.blood`.
+mod rt {
+    /// Its stack grows down to scratch space that never holds an address while memory is asked for.
+    pub const STACK: (u32, u32) = (8192, 1 << 20);
+    pub const CTRL: u32 = 1024;
+    pub const MAGIC: u32 = 0x51AC_1234;
+    pub const STR_SPACE: u32 = CTRL + 12;
+    pub const STR_BUMP: u32 = CTRL + 16;
+    pub const ROOTS: u32 = CTRL + 60;
+    pub const LIST_ROOTS: u32 = CTRL + 64;
+    pub const CHUNKS: u32 = CTRL + 72;
+    pub const FREE_CHUNKS: u32 = CTRL + 76;
+    pub const STR_END: u32 = CTRL + 80;
+    pub const PAGES: u32 = CTRL + 84;
+    pub const ONES: u32 = CTRL + 88;
+    pub const COLORS: u32 = CTRL + 92;
+    pub const ALLOCATED: u32 = CTRL + 96;
+    pub const THRESHOLD: u32 = CTRL + 104;
+    pub const SPELLED: u32 = CTRL + 120;
+    pub const JOINS: u32 = CTRL + 124;
+    pub const NAMED: u32 = CTRL + 128;
+    pub const LOOK: u32 = CTRL + 132;
+    /// Tables by the address of a text, which a collection empties, and their sizes.
+    pub const CACHES: [(u32, u32); 3] = [(SPELLED, 32768), (JOINS, 65536), (NAMED, 16384)];
+    /// In the header of a block from `rt_alloc` that is in use, 12 bytes before what it holds.
+    pub const BLOCK: u32 = 0x5AC3_0001;
+    /// Flag of a text whose units are in a shared buffer: at +16 where they start, at +20 the buffer.
+    pub const VIEW: u32 = 0x100;
+    /// What else such a text can have set: what it is known to be as a number, and "undefined".
+    pub const VIEW_FLAGS: u32 = 0x40FF;
+    pub const TAG_STR: u64 = 0xFFFA_0000_0000_0000;
+    pub const ALL_NUMBERS: u32 = 1;
+}
+
+const PAGE: usize = 1 << 16;
+
+/// The runtime's memory while no code that uses it runs.
+#[derive(Clone, Copy)]
+struct Raw {
+    base: *mut u8,
+    len: usize,
+}
+
+impl Raw {
+    #[inline]
+    fn u32(self, p: u32) -> u32 {
+        // SAFETY: inside the memory, which outlives this; wasm has no alignment to keep.
+        if p as usize + 4 <= self.len { unsafe { self.base.add(p as usize).cast::<u32>().read_unaligned() } } else { 0 }
+    }
+    #[inline]
+    fn u64(self, p: u32) -> u64 {
+        // SAFETY: as above.
+        if p as usize + 8 <= self.len { unsafe { self.base.add(p as usize).cast::<u64>().read_unaligned() } } else { 0 }
+    }
+    fn set(self, p: u32, v: u32) {
+        if p as usize + 4 <= self.len {
+            // SAFETY: as above, and nothing else looks at the memory meanwhile.
+            unsafe { self.base.add(p as usize).cast::<u32>().write_unaligned(v) }
+        }
+    }
+    fn set_u64(self, p: u32, v: u64) {
+        self.set(p, v as u32);
+        self.set(p + 4, (v >> 32) as u32);
+    }
+    fn zero(self, p: u32, bytes: u32) {
+        if p as usize + bytes as usize <= self.len {
+            // SAFETY: as above.
+            unsafe { self.base.add(p as usize).write_bytes(0, bytes as usize) }
+        }
+    }
+    /// Gives whole pages inside the range back to the system. They read as zero afterwards.
+    fn give_back(self, from: u32, to: u32) {
+        #[cfg(unix)]
+        {
+            let page = page_size();
+            let (a, b) = ((from as usize).next_multiple_of(page), to as usize / page * page);
+            if a < b && b <= self.len {
+                // SAFETY: private anonymous pages of the runtime's memory that hold nothing in use.
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::madvise(self.base.add(a).cast(), b - a, libc::MADV_DONTNEED);
+                }
+                // SAFETY: as above. Elsewhere MADV_DONTNEED promises nothing, a new mapping does (as in wasmtime).
+                #[cfg(not(target_os = "linux"))]
+                unsafe {
+                    libc::mmap(self.base.add(a).cast(), b - a, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (from, to);
+    }
+}
+
+#[cfg(unix)]
+fn page_size() -> usize {
+    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: a plain question.
+    *SIZE.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize)
+}
+
+/// Where the stack of this thread starts (its highest address); `None` where nobody has looked that up yet.
+fn stack_top() -> Option<usize> {
+    thread_local!(static TOP: Option<usize> = find_stack_top());
+    TOP.with(|top| *top)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn find_stack_top() -> Option<usize> {
+    // SAFETY: the attributes are written before they are read, and released.
+    unsafe {
+        let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        if libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let (mut low, mut size) = (std::ptr::null_mut(), 0);
+        let found = libc::pthread_attr_getstack(attr.as_ptr(), &mut low, &mut size) == 0;
+        libc::pthread_attr_destroy(attr.as_mut_ptr());
+        found.then(|| low as usize + size)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn find_stack_top() -> Option<usize> {
+    // SAFETY: a plain question.
+    Some(unsafe { libc::pthread_get_stackaddr_np(libc::pthread_self()) } as usize)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+fn find_stack_top() -> Option<usize> { None }
+
+/// Calls `f` with every aligned word of this thread's stack above here, and the registers that a function
+/// has to keep for its caller. Compiled code saves all others itself before it calls anything.
+#[inline(never)]
+fn stack_words(top: usize, f: &mut dyn FnMut(u64)) {
+    let mut saved = [0u64; 12];
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: only stores registers into the array.
+    unsafe {
+        std::arch::asm!("mov [{0}], rbx", "mov [{0} + 8], rbp", "mov [{0} + 16], r12", "mov [{0} + 24], r13", "mov [{0} + 32], r14", "mov [{0} + 40], r15",
+            in(reg) saved.as_mut_ptr(), options(nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: only stores registers into the array.
+    unsafe {
+        std::arch::asm!("stp x19, x20, [{0}]", "stp x21, x22, [{0}, #16]", "stp x23, x24, [{0}, #32]", "stp x25, x26, [{0}, #48]", "stp x27, x28, [{0}, #64]", "str x29, [{0}, #80]",
+            in(reg) saved.as_mut_ptr(), options(nostack, preserves_flags));
+    }
+    let mut p = std::hint::black_box(saved.as_ptr());
+    while (p as usize) < top {
+        // SAFETY: between here and the start of this thread's stack everything is mapped. The words may be
+        // anything; they are only compared.
+        f(unsafe { p.read_volatile() });
+        p = p.wrapping_add(1);
+    }
+}
+
+/// A piece of memory that the runtime fills with texts from front to back.
+struct Chunk {
+    addr: u32,
+    size: u32,
+    /// What may be addresses leads here.
+    hits: Vec<u32>,
+    /// It stays whatever `live` says.
+    pinned: bool,
+    /// Bytes of the texts that variables and lists lead to.
+    live: u32,
+    /// Where those start, one bit for 16 bytes. Empty before the first.
+    starts: Vec<u64>,
+}
+
+/// Pieces of a chunk that hold something, in order. All else in it was given back.
+type Ranges = Vec<(u32, u32)>;
+
+#[derive(Default)]
+struct Marks {
+    /// By page of 64 KiB: the chunk it belongs to, counted from 1.
+    page: Vec<u16>,
+    chunks: Vec<Chunk>,
+    /// Blocks of `rt_alloc` that are read exactly or need not be read, in order.
+    known: Vec<u32>,
+    /// Other blocks that something leads to: frames of custom blocks that have not waited yet.
+    found: HashSet<u32>,
+    todo: Vec<u32>,
+    scanned: u64,
+}
+
+impl Marks {
+    #[inline]
+    fn chunk_at(&self, p: u32) -> Option<usize> { self.page.get(p as usize >> 16).and_then(|n| (*n as usize).checked_sub(1)) }
+
+    /// Something that may be an address: into a text, a buffer, or a frame.
+    #[inline]
+    fn maybe(&mut self, m: Raw, p: u32) {
+        if (p as usize) < PAGE || p as usize >= m.len {
+            return;
+        }
+        if let Some(i) = self.chunk_at(p) {
+            self.chunks[i].hits.push(p);
+            // If it is a view, or lies in one, its buffer stays too.
+            for view in [p & !15, (p & !15) - 16] {
+                let buffer = m.u32(view + 20);
+                if m.u32(view + 4) & rt::VIEW != 0
+                    && let Some(i) = self.chunk_at(buffer)
+                {
+                    self.chunks[i].hits.push(buffer);
+                }
+            }
+        } else if p & 15 == 0 && m.u32(p - 12) == rt::BLOCK && self.known.binary_search(&p).is_err() && self.found.insert(p) {
+            self.todo.push(p);
+        }
+    }
+
+    fn maybe_range(&mut self, m: Raw, from: u32, to: u32) {
+        self.scanned += to.saturating_sub(from) as u64;
+        for block in (from..to).step_by(128) {
+            // Most of the runtime's stack was never used.
+            if (0..16).fold(0, |any, i| any | m.u64(block + i * 8)) != 0 {
+                for p in (block..to.min(block + 128)).step_by(4) {
+                    self.maybe(m, m.u32(p));
+                }
+            }
+        }
+    }
+
+    /// Blocks that only the stack or other frames lead to, and those that they lead to.
+    fn follow(&mut self, m: Raw) {
+        while let Some(p) = self.todo.pop() {
+            self.maybe_range(m, p, p + block_size(m.u32(p - 16)) - 16);
+        }
+    }
+
+    /// A value in a variable or list.
+    #[inline]
+    fn value(&mut self, m: Raw, v: u64) {
+        if v >= rt::TAG_STR {
+            self.object(m, v as u32, false);
+        }
+    }
+
+    fn object(&mut self, m: Raw, p: u32, buffer: bool) {
+        let Some(i) = self.chunk_at(p) else { return };
+        let c = &mut self.chunks[i];
+        let at = (p - c.addr) as usize / 16;
+        if c.starts.is_empty() {
+            c.starts = vec![0; c.size as usize / 1024];
+        }
+        if c.starts[at / 64] >> (at % 64) & 1 != 0 {
+            return;
+        }
+        c.starts[at / 64] |= 1 << (at % 64);
+        let view = !buffer && m.u32(p + 4) & rt::VIEW != 0;
+        c.live += extent(m, p);
+        if view {
+            self.object(m, m.u32(p + 20), true);
+        }
+    }
+}
+
+/// How many bytes of an object count. Texts have their length at +0, buffers what fits in and at +4 what is
+/// used; both begin 16 bytes in. Counting all that fits also covers those views whose flag a buffer could have.
+fn extent(m: Raw, p: u32) -> u32 { ((16 + m.u32(p) as u64 * 2).max(32).next_multiple_of(16)).min(1 << 31) as u32 }
+
+/// Whether this is a view and not a buffer that looks like one. The buffer of a dead one may be long gone.
+fn is_view(m: Raw, p: u32) -> bool {
+    let buffer = m.u32(p + 20);
+    m.u32(p + 4) & !rt::VIEW_FLAGS == rt::VIEW && buffer & 15 == 0 && m.u32(p + 16) == buffer.wrapping_add(16)
+}
+
+/// Four sizes for each power of two, as `block_alloc` numbers them.
+fn block_size(class: u32) -> u32 {
+    if class == 0 || class > 108 {
+        return 32;
+    }
+    let base = 32u64 << ((class - 1) / 4);
+    (base + ((class - 1) % 4 + 1) as u64 * (base / 4)).next_multiple_of(16) as u32
+}
+
+#[derive(Default)]
+pub struct Gc {
+    /// Address of the runtime's memory, which never moves; 0 while the collector is off.
+    base: usize,
+    chunk: u32,
+    /// The least that is made between two collections.
+    least: u64,
+    space: u32,
+    /// Free chunks that the runtime does not know of. Their pages are given back.
+    reserve: Vec<u32>,
+    /// Chunks that the last collection found something on the stack to lead to.
+    pinned: Vec<u32>,
+    /// What is left in chunks of which parts were given back.
+    parts: HashMap<u32, Ranges>,
+    /// How often this ran, and how long.
+    pub count: u32,
+    pub nanos: u64,
+}
+
+impl Gc {
+    /// Looks whether the runtime is laid out as this file believes, and starts to watch it if so.
+    pub fn attach(store: &mut Store<Host>, runtime: &Instance) -> Result<()> {
+        let (Some(memory), Some(_)) = (runtime.get_memory(&mut *store, "memory"), stack_top()) else { return Ok(()) };
+        let (Ok(text), Ok(join), Ok(alloc), Ok(free)) = (
+            runtime.get_typed_func::<i32, i64>(&mut *store, "rt_str"),
+            runtime.get_typed_func::<(i64, i64), i64>(&mut *store, "rt_join"),
+            runtime.get_typed_func::<i32, i32>(&mut *store, "rt_alloc"),
+            runtime.get_typed_func::<i32, ()>(&mut *store, "rt_free"),
+        ) else {
+            return Ok(());
+        };
+        let raw = |store: &Store<Host>| Raw { base: memory.data_ptr(store), len: memory.data_size(store) };
+        let m = raw(store);
+        let look = m.u32(rt::LOOK);
+        let caches_fit = rt::CACHES.iter().zip([rt::JOINS, rt::NAMED, rt::COLORS]).all(|(&(table, size), next)| (size..size + 64).contains(&m.u32(next).wrapping_sub(m.u32(table))));
+        let last_root = m.u32(rt::ROOTS);
+        if m.u32(rt::CTRL) != rt::MAGIC || !caches_fit || look != store.data().look() || last_root == 0 {
+            return Ok(());
+        }
+        // A frame, a long text and what comes of appending to it.
+        let block = alloc.call(&mut *store, 1000)? as u32;
+        let (a, b) = (text.call(&mut *store, 60)?, text.call(&mut *store, 4)?);
+        for (value, units) in [(a, 60), (b, 4)] {
+            let m = raw(store);
+            (0..units).for_each(|i| m.set(value as u32 + 16 + i / 2 * 4, 0x0061_0061));
+        }
+        let joined = join.call(&mut *store, (a, b))?;
+        let m = raw(store);
+        let tagged = [a, joined].iter().all(|v| *v as u64 >> 32 == rt::TAG_STR >> 32);
+        let (a, view, buffer) = (a as u32, joined as u32, m.u32(joined as u32 + 20));
+        let chunk = m.u32(rt::CHUNKS);
+        let size = m.u32(chunk + 4);
+        let fits = m.u32(block - 12) == rt::BLOCK
+            && block_size(m.u32(block - 16)) == 1024
+            && tagged
+            && m.u32(a) == 60
+            && m.u32(a + 4) & rt::VIEW == 0
+            && m.u32(view) == 64
+            && m.u32(view + 4) == rt::VIEW
+            && m.u32(view + 16) == buffer + 16
+            && m.u32(buffer) >= 64
+            && m.u32(buffer + 4) == 64
+            && extent(m, buffer) == view - buffer
+            && m.u32(rt::STR_BUMP) == view + 32
+            && m.u32(rt::STR_END) == chunk + size
+            && chunk as usize % PAGE == 0
+            && size.is_power_of_two()
+            && (chunk..chunk + size).contains(&a)
+            && m.u32(m.u32(rt::PAGES) + (chunk >> 16)) & 0xFF == m.u32(rt::STR_SPACE) + 1
+            && m.u64(rt::ALLOCATED) >= 32
+            && m.u64(rt::THRESHOLD) >= m.u64(rt::ALLOCATED);
+        free.call(&mut *store, block as i32)?;
+        if fits {
+            let m = raw(store);
+            let gc = &mut store.data_mut().gc;
+            (gc.base, gc.chunk, gc.least, gc.space) = (m.base as usize, size, m.u64(rt::THRESHOLD), m.u32(rt::STR_SPACE));
+            store.limiter(|host| &mut host.gc);
+        }
+        Ok(())
+    }
+
+    /// How many free chunks the runtime gets beside those it needs until the next collection. Each collection
+    /// lets the memory grow by one chunk of addresses, so projects that need many get more at a time.
+    fn extra(&self, m: Raw) -> usize { if m.len > 2 << 30 { usize::MAX / 2 } else { m.len.saturating_sub(512 << 20) / self.chunk as usize / 16 } }
+
+    /// After the runtime's own collection between two frames: keeps what the next frames are likely to need
+    /// and gives the rest back.
+    pub fn settle(&mut self, len: usize) {
+        let m = Raw { base: self.base as *mut u8, len };
+        if self.base == 0 || m.u32(rt::STR_SPACE) == self.space {
+            return;
+        }
+        self.space = m.u32(rt::STR_SPACE);
+        self.pinned.clear();
+        self.parts.clear();
+        self.hand_out(m, Vec::new(), 4);
+    }
+
+    /// Makes the runtime's list of free chunks out of `fresh`, what is on it now and the reserve.
+    fn hand_out(&mut self, m: Raw, mut warm: Vec<u32>, count: usize) {
+        let count = count.saturating_add(self.extra(m));
+        let (mut head, mut c) = (0, m.u32(rt::FREE_CHUNKS));
+        let mut link = |c: u32, size: u32| {
+            m.set(c, head);
+            m.set(c + 4, size);
+            head = c;
+        };
+        while c != 0 {
+            let (next, size) = (m.u32(c), m.u32(c + 4));
+            if size == self.chunk { warm.push(c) } else { link(c, size) }
+            c = next;
+        }
+        for &c in warm.iter().skip(count) {
+            m.give_back(c, c + self.chunk);
+        }
+        self.reserve.splice(0..0, warm.drain(count.min(warm.len())..));
+        while warm.len() < count
+            && let Some(c) = self.reserve.pop()
+        {
+            warm.push(c);
+        }
+        // The first is the first to be used.
+        warm.iter().rev().for_each(|&c| link(c, self.chunk));
+        m.set(rt::FREE_CHUNKS, head);
+    }
+
+    #[inline(never)]
+    fn collect(&mut self, m: Raw, growing: bool) {
+        let Some(top) = stack_top() else { return };
+        let start = std::time::Instant::now();
+        let mut marks = Marks { page: vec![0; m.len >> 16], ..Marks::default() };
+        let mut c = m.u32(rt::CHUNKS);
+        while c != 0 {
+            let size = m.u32(c + 4);
+            marks.chunks.push(Chunk { addr: c, size, hits: Vec::new(), pinned: false, live: 0, starts: Vec::new() });
+            marks.page[c as usize >> 16..(c + size) as usize >> 16].fill(marks.chunks.len() as u16);
+            c = m.u32(c);
+        }
+
+        // Variables, and lists that are not all numbers.
+        let mut node = m.u32(rt::ROOTS);
+        let mut roots = Vec::new();
+        while node != 0 {
+            roots.push((m.u32(node + 4), m.u32(node + 8)));
+            node = m.u32(node);
+        }
+        let mut node = m.u32(rt::LIST_ROOTS);
+        let mut lists = Vec::new();
+        while node != 0 {
+            let l = m.u32(node + 4);
+            let (data, len, flags) = (m.u32(l), m.u32(l + 4), m.u32(l + 12));
+            marks.known.push(data.wrapping_sub(flags >> 2 << 3));
+            if flags & rt::ALL_NUMBERS == 0 {
+                lists.push((data, len));
+            }
+            node = m.u32(node);
+        }
+        marks.known.extend(roots.iter().map(|r| r.0));
+        marks.known.sort_unstable();
+        for &(from, bytes) in &roots {
+            // If it is a frame: the frame of the custom block it is in, which is a root only once it has waited.
+            marks.maybe(m, m.u32(from + 4));
+            marks.scanned += bytes as u64;
+            (0..bytes / 8).for_each(|i| marks.value(m, m.u64(from + i * 8)));
+        }
+        for &(data, len) in &lists {
+            marks.scanned += len as u64 * 8;
+            (0..len).for_each(|i| marks.value(m, m.u64(data + i * 8)));
+        }
+
+        // The runtime's own stack, and what lies between its tables but for those that hold no addresses or are
+        // emptied below: a table that this file does not know then only keeps its texts.
+        marks.maybe_range(m, rt::STACK.0, rt::STACK.1);
+        let after = |table: u32, size: u32| m.u32(table) + size;
+        marks.maybe_range(m, after(rt::ONES, 8192), m.u32(rt::SPELLED));
+        marks.maybe_range(m, after(rt::COLORS, 262_144), m.u32(rt::LOOK) + 320);
+        let base = self.base as u64;
+        stack_words(top, &mut |word| {
+            marks.scanned += 8;
+            marks.maybe(m, word as u32);
+            // Compiled code may keep a real address instead.
+            if word.wrapping_sub(base) < m.len as u64 {
+                marks.maybe(m, (word - base) as u32);
+            }
+        });
+        marks.follow(m);
+
+        let bump_end = m.u32(rt::STR_END);
+        let (mut kept, mut live, mut warm) = (0, 0, Vec::new());
+        let (before, mut parts) = (std::mem::take(&mut self.pinned), std::mem::take(&mut self.parts));
+        for c in &mut marks.chunks {
+            let old = parts.remove(&c.addr);
+            c.pinned = match &old {
+                Some(ranges) => c.hits.iter().any(|&p| ranges.iter().any(|r| (r.0..=r.1).contains(&p))),
+                None => !c.hits.is_empty(),
+            };
+            if c.pinned || c.live != 0 {
+                live += c.live as u64;
+                m.set(c.addr, kept);
+                kept = c.addr;
+                let ranges = match old {
+                    Some(ranges) => Some(ranges),
+                    // What is still being filled has no end to walk to.
+                    None if c.live >= c.size / 2 || bump_end == c.addr + c.size => None,
+                    None if !c.pinned => Some(trim(m, c, Vec::new())),
+                    None if before.contains(&c.addr) => c.walk(m).map(|found| trim(m, c, found)),
+                    None => None,
+                };
+                if c.pinned {
+                    self.pinned.push(c.addr);
+                }
+                if let Some(ranges) = ranges {
+                    self.parts.insert(c.addr, ranges);
+                }
+                continue;
+            }
+            if bump_end == c.addr + c.size {
+                m.set(rt::STR_BUMP, 0);
+                m.set(rt::STR_END, 0);
+            }
+            if c.size == self.chunk {
+                warm.push(c.addr);
+            } else {
+                // The runtime looks for these by their size.
+                m.give_back(c.addr, c.addr + c.size);
+                m.set(c.addr, m.u32(rt::FREE_CHUNKS));
+                m.set(c.addr + 4, c.size);
+                m.set(rt::FREE_CHUNKS, c.addr);
+            }
+        }
+        m.set(rt::CHUNKS, kept);
+        for (table, size) in rt::CACHES {
+            m.zero(m.u32(table), size);
+        }
+        // As in the runtime, but what had to be looked at counts too, so that this never takes most of the time.
+        let budget = self.least.max(live * 2).max(marks.scanned);
+        m.set_u64(rt::ALLOCATED, live);
+        m.set_u64(rt::THRESHOLD, live + budget);
+        self.hand_out(m, warm, (budget / self.chunk as u64).saturating_sub(growing as u64) as usize);
+        self.count += 1;
+        self.nanos += start.elapsed().as_nanos() as u64;
+    }
+}
+
+impl Chunk {
+    /// Where the texts start that variables and lists lead to.
+    fn starts(&self) -> impl Iterator<Item = u32> + '_ {
+        self.starts.iter().enumerate().flat_map(move |(i, &bits)| {
+            std::iter::successors(Some(bits), |b| Some(b & b.wrapping_sub(1))).take_while(|b| *b != 0).map(move |b| self.addr + (i as u32 * 64 + b.trailing_zeros()) * 16)
+        })
+    }
+
+    /// The objects that `hits` lead to, found by going from one to the next from the start. `None` when that
+    /// passes by one that is known to be there.
+    fn walk(&mut self, m: Raw) -> Option<Ranges> {
+        let end = self.addr + self.size;
+        self.hits.sort_unstable();
+        let (mut hits, mut starts) = (self.hits.iter().copied().peekable(), self.starts().peekable());
+        let mut found = Vec::new();
+        let mut p = self.addr + 16;
+        while p < end && (hits.peek().is_some() || starts.peek().is_some()) {
+            // Behind the last one lies whatever was there before.
+            let next = p.saturating_add(if is_view(m, p) { 32 } else { extent(m, p) }).min(end);
+            if starts.next_if_eq(&p).is_none() && starts.peek().is_some_and(|s| *s < next) {
+                return None;
+            }
+            // An address of the end may stand for the object, or for the one that follows.
+            let mut hit = false;
+            while hits.next_if(|h| *h < next).is_some() {
+                hit = true;
+            }
+            if hit || hits.peek() == Some(&next) {
+                found.push((p, next));
+            }
+            p = next;
+        }
+        Some(found)
+    }
+}
+
+/// Gives back the pages of a chunk between the texts that are in use and the ranges in `also`.
+fn trim(m: Raw, c: &Chunk, also: Ranges) -> Ranges {
+    let mut used: Ranges = c.starts().map(|p| (p, p + extent(m, p))).chain(also).collect();
+    used.sort_unstable();
+    // The first page holds the header. Small gaps are not worth a call.
+    let mut ranges = vec![(c.addr, c.addr + 16)];
+    for (from, to) in used {
+        let last = ranges.last_mut().unwrap();
+        if from.saturating_sub(last.1) < 32768 { last.1 = last.1.max(to) } else { ranges.push((from, to)) }
+    }
+    let ends = ranges.iter().skip(1).map(|r| r.0).chain([c.addr + c.size]);
+    ranges.iter().zip(ends).for_each(|(r, next)| m.give_back(r.1, next));
+    ranges
+}
+
+impl Gc {
+    /// `growing`: the runtime gets one chunk of new memory whatever happens here.
+    fn asked(&mut self, len: usize, growing: bool) {
+        let m = Raw { base: self.base as *mut u8, len };
+        // Not worth it for lists that grow while few texts are made. A chunk is never filled to the last byte.
+        if m.u64(rt::ALLOCATED) + (self.chunk / 4) as u64 > m.u64(rt::THRESHOLD) {
+            self.collect(m, growing);
+        }
+    }
+}
+
+impl ResourceLimiter for Gc {
+    fn memory_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        // More than there can be: the runtime only wants to know whether there is anything to collect.
+        let possible = desired < 1 << 32;
+        self.asked(current, possible);
+        Ok(possible)
+    }
+
+    fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> { Ok(true) }
+}

@@ -210,6 +210,7 @@ pub struct Host {
     pub io: u32,
     pub cmd: u32,
     look: u32,
+    pub gc: crate::gc::Gc,
     pub random: Random,
     pub clock: Clock,
     pub renderer: Box<dyn Renderer>,
@@ -337,6 +338,7 @@ impl Host {
             io: 0,
             cmd: 0,
             look: 0,
+            gc: Default::default(),
             random,
             clock,
             renderer,
@@ -386,6 +388,8 @@ impl Host {
         }
     }
 
+    #[inline]
+    pub fn look(&self) -> u32 { self.look }
     #[inline]
     pub fn wasm(&self) -> &Wasm { self.wasm.as_ref().expect("the runtime is there before anything runs") }
     pub fn now(&self) -> f64 { self.clock.now() }
@@ -857,6 +861,8 @@ pub fn step(cx: &mut Cx) -> Result<()> {
     }
     let collect = cx.data().wasm().gc_maybe.clone();
     collect.call(cx.as_context_mut(), ())?;
+    let (m, h) = split(cx);
+    h.gc.settle(m.len());
     Ok(())
 }
 

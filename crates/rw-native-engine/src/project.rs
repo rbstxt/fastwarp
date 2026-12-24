@@ -205,6 +205,7 @@ impl NativeProject {
         let unsupported = std::mem::take(&mut info.unsupported);
         load_costumes(&mut store, &rt, &info, assets)?;
         host::install(&mut store.as_context_mut(), info, &options.settings, &|name| assets.has(name))?;
+        crate::gc::Gc::attach(&mut store, &rt)?;
         Ok(NativeProject { store, info: info_json, unsupported, image, timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })
     }
 
