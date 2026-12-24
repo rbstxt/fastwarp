@@ -22,7 +22,7 @@ import {median, parseArgs, round, runOnce, timingOf} from './measure.mjs';
 import {binary} from './virtual.mjs';
 import {stateDiff} from '../../engine/tools/conform/state.mjs';
 
-const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf', 'code', 'items']);
+const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json', 'replays'], ['memory', 'perf', 'code', 'items']);
 const reps = +(opt.reps ?? 3), engines = (opt.engines ?? 'tw,bw,native').split(','), LIMIT = 15000;
 const root = new URL('../../engine/', import.meta.url).pathname, here = path.dirname(new URL(import.meta.url).pathname);
 const browsers = engines.some(e => !e.startsWith('native')) ? await import('../../engine/tools/conform/common.mjs') : null;
@@ -171,7 +171,7 @@ function profile (id, what) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf-')), data = path.join(dir, 'perf.data');
     let pid = null;
     try {
-        const run = spawnSync('perf', ['record', '-q', '-e', 'cpu-clock', '-F', '1999', '-o', data, binary(), '--math', math, 'play'], {input: spec(id, what), maxBuffer: 1 << 30, env: {...process.env, FASTWARP_PERF_MAP: '1', FASTWARP_LAZY: 'off'}});
+        const run = spawnSync('perf', ['record', '-q', '-e', 'cpu-clock', '-F', '1999', '-o', data, binary(), ...(opt.replays ? [path.resolve(root, 'corpus', id), '--replay', path.join(opt.replays, path.basename(id) + '.json'), '--replay-id', path.basename(id), '--replay-budget', '10000'] : ['--math', math, 'play'])], {input: opt.replays ? '' : spec(id, what), maxBuffer: 1 << 30, env: {...process.env, FASTWARP_PERF_MAP: '1', FASTWARP_LAZY: 'off'}});
         if (run.error) return [String(run.error)];
         const text = execFileSync('perf', ['script', '-i', data, '-F', 'pid,ip,sym'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
         const count = new Map(), places = new Map(), names = runtimeNames();
@@ -187,6 +187,7 @@ function profile (id, what) {
             let low = 0, high = map.length;
             while (low < high) { const mid = low + high >> 1; if (map[mid][0] <= ip) low = mid + 1; else high = mid; }
             const f = map[low - 1], known = f && ip < f[0] + f[1], name = known ? f[2] : m[3].replace(/::h[0-9a-f]{16}$/, '');
+            if (opt.replays && !known && /regalloc|cranelift|wasmparser|serde|wasmtime|gimli|zlib|inflate|png|usvg|resvg|roxml|fontdb|page|fault|spin|tlb|kernel|clear_|mprotect|_fini|bwc/i.test(name)) continue;
             all++;
             count.set(name, (count.get(name) ?? 0) + 1);
             if (known && name.startsWith('project:')) places.set(ip, [name, (places.get(ip)?.[1] ?? 0) + 1]);
@@ -280,6 +281,7 @@ function firstItems (want = [], got = []) {
 
 const sum = list => list.reduce((a, b) => a + b, 0), results = {}, rows = [];
 for (const [k, id] of ids.entries()) {
+    if (opt.replays) { console.log(`DATA ${JSON.stringify({id: path.basename(id), profile: profile(id, {})})}`); continue; }
     if (!fs.existsSync(path.join(root, 'corpus', id, 'project.json'))) { console.log(`${id}: not fetched`); continue; }
     const what = plan(id), runs = Object.fromEntries(engines.map(e => [e, []])), failed = {};
     for (let i = 0; i < reps; i++) for (let j = 0; j < engines.length; j++) {

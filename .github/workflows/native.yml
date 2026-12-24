@@ -322,8 +322,11 @@ jobs:
           git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
           cd engine && node tools/conform/pianola.mjs "$RUNNER_TEMP/pianola" "$PART" "$RUNNER_TEMP/manifest.json"
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
-      - run: d=engine/corpus/replay/393464757; [ ! -d $d ] || node tools/native-bench/shapes.mjs $d 'size|clone|switchcostume|bounce' 60
-      - run: cd engine && timeout 1500 node tools/conform/pictures.mjs "$PWD/../bin/fastwarp-run" $(cd corpus && ls -d replay/*/ | sed 's,/$,,')
+      - run: |
+          timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" . 70; done
+          node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 
