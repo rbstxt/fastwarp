@@ -5,7 +5,7 @@ use crate::compile::{Compiled, Compiler};
 use crate::engine::{Code, Modules};
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
-use crate::lazy::{FirstParts, Mode, Parts, Split};
+use crate::lazy::{Mode, Parts, Split};
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::tick::Source;
 use crate::values::Mem;
@@ -129,7 +129,7 @@ pub struct Timing {
     pub runtime_ms: f64,
     /// `bwc.wasm`: from project.json to the project's wasm.
     pub compile_ms: f64,
-    /// Cranelift: from that wasm to machine code.
+    /// Cranelift: from that wasm to machine code, as much as the start needs. The costumes are measured meanwhile.
     pub codegen_ms: f64,
     /// Linking and instantiating the project's module.
     pub instantiate_ms: f64,
@@ -227,7 +227,7 @@ impl NativeProject {
 
         let t2 = Instant::now();
         let places = crate::inject::Places { ctl, io, cmd, clock };
-        let with_pass = crate::inject::inject(&wasm, places)?;
+        let with_pass = crate::engine::spread(wasm.len(), || crate::inject::inject(&wasm, places))?;
         store.data_mut().threads.watcher = crate::watch::Watcher::new(&with_pass.wasm, with_pass.functions)?;
         if !with_pass.asks_colors {
             store.data_mut().renderer.colors_are_never_asked();
@@ -242,18 +242,27 @@ impl NativeProject {
             Some(split) if mode != Mode::Off && !crate::engine::has_code_cache() => split.first_parts(flags, mode)?,
             _ => None,
         };
-        let (mut parts, mut busy) = (None, None);
-        let module = match (first, &split) {
-            (Some(FirstParts { codes: [once, loops], there }), Some(split)) => {
-                let whole = (mode != Mode::Never).then(|| crate::lazy::compile_whole(engine, split)).transpose()?;
-                let compiled = crate::engine::compile_parts(engine, once, loops)?;
-                busy = compiled.1;
-                parts = Some((there, whole));
-                compiled.0.context("no first part")?
-            }
-            (_, Some(split)) => crate::engine::compile_project(engine, split.size(), false, || split.whole())?,
-            _ => crate::engine::compile_project(engine, wasm.len(), false, || Ok(Code { wasm, first_script: u32::MAX }))?,
-        };
+        let (mut there, mut whole) = (None, None);
+        // Pictures are read and measured meanwhile.
+        let (module, busy) = std::thread::scope(|scope| {
+            let (split, there, whole) = (&split, &mut there, &mut whole);
+            let compiled = scope.spawn(move || match (first, split) {
+                (Some(first), Some(split)) => {
+                    if mode != Mode::Never {
+                        *whole = Some(crate::lazy::compile_whole(engine, split)?);
+                    }
+                    *there = Some(first.there);
+                    let [once, busy] = first.codes;
+                    let (once, busy) = crate::engine::compile_parts(engine, once, busy)?;
+                    Ok((once.context("no first part")?, busy))
+                }
+                (_, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?, None)),
+                _ => Ok((crate::engine::compile_project(engine, wasm.len(), false, || Ok(Code { wasm, first_script: u32::MAX }))?, None)),
+            });
+            let costumes = load_costumes(&mut store, &rt, &info, assets);
+            let compiled = compiled.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            costumes.and(compiled)
+        })?;
         let codegen_ms = ms(t2);
         crate::engine::perf_map("rt", rt_module);
         crate::engine::perf_map("project", &module);
@@ -280,7 +289,7 @@ impl NativeProject {
             crate::engine::perf_map("project", &busy);
             crate::lazy::link(&mut store.as_context_mut(), &mut linker, &busy)?;
         }
-        if let (Some((there, whole)), Some(split)) = (parts, split) {
+        if let (Some(there), Some(split)) = (there, split) {
             store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0 }));
         }
         // The one that holds the address of the IO block never changes.
@@ -291,7 +300,6 @@ impl NativeProject {
         crate::lazy::attach(&mut store.as_context_mut(), &instance)?;
         let unsupported = std::mem::take(&mut info.unsupported);
         let logs = info.logs;
-        load_costumes(&mut store, &rt, &info, assets)?;
         host::install(&mut store.as_context_mut(), info, &options.settings, &|name| assets.has(name))?;
         crate::gc::Gc::attach(&mut store, &rt)?;
         Ok(NativeProject { store, info: info_json, unsupported, logs, image, timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })

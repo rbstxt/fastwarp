@@ -55,6 +55,10 @@ fn config() -> Config {
 pub fn engine() -> Result<Engine> {
     let mut config = config();
     config.parallel_compilation(true);
+    // A small loop runs at half speed where it lies across two lines of the cache. With this, at least where functions
+    // happen to be in a module does not decide that.
+    // SAFETY: changes where functions begin and nothing else.
+    unsafe { config.cranelift_flag_set("log2_min_function_alignment", "6") };
     #[cfg(in_place)]
     config.with_custom_code_memory(Some(std::sync::Arc::new(in_place::Code)));
     Ok(Engine::new(&config)?)
@@ -65,6 +69,9 @@ pub fn engine() -> Result<Engine> {
 pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> { compile_in(pool(wasm.len())?, engine, wasm) }
 
 fn pool(size: usize) -> Result<rayon::ThreadPool> { Ok(pool_builder(size).build()?) }
+
+/// Does something whose parts may go to other threads, where there is enough to do for them.
+pub fn spread<T: Send>(size: usize, work: impl FnOnce() -> Result<T> + Send) -> Result<T> { if size > 1 << 18 { pool(size)?.install(work) } else { work() } }
 
 fn pool_builder(size: usize) -> rayon::ThreadPoolBuilder {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());

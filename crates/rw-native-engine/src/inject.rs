@@ -15,7 +15,9 @@
 
 use crate::tick::Source;
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use std::collections::HashSet;
+use std::sync::atomic::Ordering::Relaxed;
 use wasm_encoder::{BlockType, Catch, Encode, Function, InstructionSink, MemArg, MemArgTarget, ValType};
 use wasmparser::{BinaryReader, ElementItems, ElementSectionReader, FunctionBody, ImportSectionReader, Operator, TypeRef};
 
@@ -174,7 +176,7 @@ struct Numbers {
     busy: Option<u32>,
     /// The imports that ask for colors, and whether one is called.
     colors: Vec<u32>,
-    asks_colors: std::cell::Cell<bool>,
+    asks_colors: std::sync::atomic::AtomicBool,
     /// By their numbers in the table.
     scripts: Vec<u32>,
     /// Custom blocks that can stop in the middle: their functions take and return what those of scripts do.
@@ -335,18 +337,17 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                 let mut out = Vec::with_capacity(data.len() + data.len() / 8 + 1024);
                 (count + code.len() as u32).encode(&mut out);
                 let known: HashSet<u32> = numbers.scripts.iter().copied().collect();
+                let mut bodies = Vec::with_capacity(count as usize);
                 for i in 0..count {
                     let size = read_leb(data, &mut pos)? as usize;
-                    let body = &data[pos..pos + size];
+                    bodies.push((imports + i, &data[pos..pos + size]));
                     pos += size;
-                    if old_run == Some(imports + i) {
-                        run(&numbers, None).encode(&mut out);
-                        continue;
-                    }
-                    match rewrite(body, known.contains(&(imports + i)), at, &numbers)? {
-                        Some(new) => new.as_slice().encode(&mut out),
-                        None => body.encode(&mut out),
-                    }
+                }
+                let one = |&(f, body): &(u32, &[u8])| if old_run == Some(f) { Ok(Some(run(&numbers, None).into_raw_body())) } else { rewrite(body, known.contains(&f), at, &numbers) };
+                // Worth other threads only where there are many.
+                let new: Vec<Option<Vec<u8>>> = if data.len() > 1 << 18 { bodies.par_iter().map(one).collect::<Result<_>>()? } else { bodies.iter().map(one).collect::<Result<_>>()? };
+                for ((_, body), new) in bodies.iter().zip(&new) {
+                    new.as_deref().unwrap_or(body).encode(&mut out);
                 }
                 for (_, f) in &code {
                     f.encode(&mut out);
@@ -357,7 +358,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         };
         section(&mut out, id, &new);
     }
-    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.get(), lazy })
+    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), lazy })
 }
 
 fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: MemArgTarget::Memory(0), ordering: None } }
@@ -386,7 +387,7 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast => _ = s.call(numbers.send()),
                 f if f == busy => _ = s.call(numbers.wait()),
-                Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.set(true),
+                Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.store(true, Relaxed),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
             },
             Operator::Try { .. } | Operator::TryTable { .. } => caught = true,
