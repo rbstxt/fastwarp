@@ -433,16 +433,51 @@ impl Cover {
     }
 }
 
-/// A part of a line that has to be painted.
+/// Which rows of a block of the layer a line has to be painted in.
 #[derive(Clone, Copy)]
 struct Piece {
     /// Counted from the first line that was looked at.
     line: u32,
-    left: u16,
-    right: u16,
-    top: u16,
-    bottom: u16,
+    across: u16,
+    down: u8,
+    /// A bit for each row.
+    rows: u8,
 }
+
+/// A line as `line` sees it, with the middle of the first pixel of a part of the layer at 0.
+struct Shape {
+    x0: f32,
+    y0: f32,
+    nx: f32,
+    ny: f32,
+    length: f32,
+    reach: f32,
+    alpha: f32,
+}
+
+impl Shape {
+    /// Nothing for what `line` leaves out.
+    #[inline(always)]
+    fn new(l: &[f32], part: Rect, width: usize, height: usize) -> Option<Shape> {
+        let (length, reach) = (l[5], (l[4] + 1.0) * 0.5);
+        let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5 - part.left as f32, l[7] + height as f32 / 2.0 - 0.5 - part.top as f32);
+        let (nx, ny) = if l[8].abs() < 1e-3 && l[9].abs() < 1e-3 { (1.0, 0.0) } else { (l[8] / length.max(1e-3), l[9] / length.max(1e-3)) };
+        let sound = reach > 0.0 && reach.is_finite() && length.is_finite() && x0.is_finite() && y0.is_finite() && nx.is_finite() && ny.is_finite();
+        sound.then_some(Shape { x0, y0, nx, ny, length, reach, alpha: l[3].clamp(0.0, 1.0) })
+    }
+
+    /// The square of the distance of a point.
+    #[inline(always)]
+    fn distance(&self, x: f32, y: f32) -> f32 {
+        let (px, py) = (x - self.x0, y - self.y0);
+        let along = px * self.nx + py * self.ny;
+        let (off, across) = (along - along.max(0.0).min(self.length), py * self.nx - px * self.ny);
+        off * off + across * across
+    }
+}
+
+/// How far two different pictures below may be apart, in the pixels of a row of a block.
+type Apart = [f32; BLOCK];
 
 /// What `Cover` does, for each pixel, among rows of a layer that has only lines: what of them can still be seen.
 ///
@@ -456,14 +491,15 @@ struct Uncovered {
 }
 
 impl Uncovered {
-    /// Too many to be worth it. They take 12 MB.
+    /// Too many to be worth it. They take 8 MB.
     const MOST: usize = 1 << 20;
 
+    /// `row`: takes a row of a block, tells which pixels the line touches that can be seen, and how far they may be apart below.
     #[inline(always)]
-    fn look(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered {
+    fn look(lines: &[&[f32]], part: Rect, width: usize, height: usize, row: impl Fn(&Shape, f32, f32, &mut Apart) -> (u32, bool)) -> Uncovered {
         let (columns, rows) = ((part.right - part.left).div_ceil(BLOCK), (part.bottom - part.top).div_ceil(BLOCK));
-        // How far two different pictures below may be apart, by rows of blocks, and in which rows not all may be anything.
-        let mut apart = vec![[255.0f32; BLOCK]; columns * rows * BLOCK];
+        // By rows of blocks, and in which rows not all may be anything.
+        let mut apart: Vec<Apart> = vec![[255.0; BLOCK]; columns * rows * BLOCK];
         let mut open = vec![0u8; columns * rows];
         for y in 0..part.bottom - part.top {
             for x in 0..part.right - part.left {
@@ -483,82 +519,124 @@ impl Uncovered {
                 return Uncovered { pieces, whole: number };
             }
             number -= 1;
-            // As in `line`, but the first pixel is that of the part.
-            let (length, reach) = (l[5], (l[4] + 1.0) * 0.5);
-            let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5 - part.left as f32, l[7] + height as f32 / 2.0 - 0.5 - part.top as f32);
-            let (nx, ny) = if l[8].abs() < 1e-3 && l[9].abs() < 1e-3 { (1.0, 0.0) } else { (l[8] / length.max(1e-3), l[9] / length.max(1e-3)) };
-            let range = |a: f32, b: f32, count: usize| (((a.min(b) - reach - 1.0).max(0.0) as usize), ((a.max(b) + reach + 2.0).clamp(0.0, count as f32) as usize));
-            let ((left, right), (top, bottom)) = (range(x0, x0 + nx * length, part.right - part.left), range(y0, y0 + ny * length, part.bottom - part.top));
-            // Not a number makes `line` leave it out.
-            if left >= right || top >= bottom || !(reach > 0.0 && reach.is_finite() && length.is_finite() && x0.is_finite() && y0.is_finite() && nx.is_finite() && ny.is_finite()) {
+            let Some(shape) = Shape::new(l, part, width, height) else { continue };
+            let range = |a: f32, b: f32, count: usize| (((a.min(b) - shape.reach - 1.0).max(0.0) as usize), ((a.max(b) + shape.reach + 2.0).clamp(0.0, count as f32) as usize));
+            let (top, bottom) = range(shape.y0, shape.y0 + shape.ny * shape.length, part.bottom - part.top);
+            let (left, right) = range(shape.x0, shape.x0 + shape.nx * shape.length, part.right - part.left);
+            if left >= right || top >= bottom {
                 continue;
             }
-            // A little more counts as reached, and a little less as covered.
-            let far = (reach + 0.01) * (reach + 0.01);
-            let inner = (reach - 1.01).max(0.0) * (reach - 1.01);
-            let alpha = l[3].clamp(0.0, 1.0);
+            // From the middle of a block to the pixels in its corners it is less than 5.
+            let rough = (shape.reach + 5.0) * (shape.reach + 5.0);
             for down in top / BLOCK..bottom.div_ceil(BLOCK) {
-                let mut last: Option<Piece> = None;
                 for across in left / BLOCK..right.div_ceil(BLOCK) {
                     let block = down * columns + across;
                     let mut rest = open[block];
-                    let (mut touched, mut above, mut below) = (0u32, BLOCK, 0);
-                    while rest != 0 {
-                        let row = rest.trailing_zeros() as usize;
-                        rest &= rest - 1;
-                        let py = (down * BLOCK + row) as f32 - y0;
-                        let (from, along, side) = ((across * BLOCK) as f32 - x0, py * ny, py * nx);
-                        let apart = &mut apart[block * BLOCK + row];
-                        let distance: [f32; BLOCK] = std::array::from_fn(|i| {
-                            let px = from + i as f32;
-                            let along = px * nx + along;
-                            let off = along - along.max(0.0).min(length);
-                            let across = side - px * ny;
-                            off * off + across * across
-                        });
-                        let hit: [bool; BLOCK] = std::array::from_fn(|i| (distance[i] < far) & (apart[i] < 255.0));
-                        let hits = (0..BLOCK).fold(0u32, |all, i| all | (hit[i] as u32) << i);
-                        if hits == 0 {
-                            continue;
-                        }
-                        (touched, above, below) = (touched | hits, above.min(row), row + 1);
-                        *apart = std::array::from_fn(|i| {
-                            let cover = if distance[i] <= inner { 1.0 } else { (reach - 0.01 - distance[i].sqrt()).max(0.0).min(1.0) };
-                            if hit[i] { (apart[i] / (1.0 - alpha * cover)).floor() } else { apart[i] }
-                        });
-                        if apart.iter().fold(255.0f32, |least, v| least.min(*v)) >= 255.0 {
-                            open[block] &= !(1 << row);
-                            blocks -= (open[block] == 0) as usize;
-                        }
-                    }
-                    if touched == 0 {
+                    if rest == 0 {
                         continue;
                     }
-                    let (x, y) = (part.left + across * BLOCK, part.top + down * BLOCK);
-                    let piece = Piece {
-                        line: number as u32,
-                        left: (x + touched.trailing_zeros() as usize) as u16,
-                        right: (x + 32 - touched.leading_zeros() as usize) as u16,
-                        top: (y + above) as u16,
-                        bottom: (y + below) as u16,
-                    };
-                    last = Some(match last {
-                        Some(before) if piece.left - before.right < 4 => Piece { right: piece.right, top: before.top.min(piece.top), bottom: before.bottom.max(piece.bottom), ..before },
-                        before => {
-                            pieces.extend(before);
-                            piece
-                        }
-                    });
+                    let (x, y) = ((across * BLOCK) as f32, (down * BLOCK) as f32);
+                    if shape.distance(x + 3.5, y + 3.5) > rough {
+                        continue;
+                    }
+                    let mut touched = 0;
+                    while rest != 0 {
+                        let i = rest.trailing_zeros() as usize;
+                        rest &= rest - 1;
+                        let (hit, closed) = row(&shape, x, y + i as f32, &mut apart[block * BLOCK + i]);
+                        touched |= ((hit != 0) as u8) << i;
+                        open[block] &= !((closed as u8) << i);
+                    }
+                    if touched != 0 {
+                        blocks -= (open[block] == 0) as usize;
+                        pieces.push(Piece { line: number as u32, across: across as u16, down: down as u8, rows: touched });
+                    }
                 }
-                pieces.extend(last);
             }
         }
         Uncovered { pieces, whole: 0 }
     }
 
+    fn look_slow(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered {
+        Self::look(lines, part, width, height, |shape, x, y, apart| {
+            // A little more counts as reached, and a little less as covered.
+            let far = (shape.reach + 0.01) * (shape.reach + 0.01);
+            let mut hit = 0;
+            for (i, apart) in apart.iter_mut().enumerate() {
+                let distance = shape.distance(x + i as f32, y);
+                if distance < far && *apart < 255.0 {
+                    let cover = (shape.reach - 0.01 - distance.sqrt()).clamp(0.0, 1.0);
+                    *apart = (*apart / (1.0 - shape.alpha * cover)).floor();
+                    hit |= 1 << i;
+                }
+            }
+            (hit, hit != 0 && apart.iter().all(|v| *v >= 255.0))
+        })
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    fn look_avx2(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered { Self::look(lines, part, width, height) }
+    fn look_avx2(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered {
+        use std::arch::x86_64::*;
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        fn row(shape: &Shape, x: f32, y: f32, apart: &mut Apart) -> (u32, bool) {
+            let (all, zero, one, most) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0), _mm256_set1_ps(255.0));
+            let py = y - shape.y0;
+            let px = _mm256_add_ps(all(x - shape.x0), _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0));
+            let along = _mm256_add_ps(_mm256_mul_ps(px, all(shape.nx)), all(py * shape.ny));
+            let off = _mm256_sub_ps(along, _mm256_min_ps(_mm256_max_ps(along, zero), all(shape.length)));
+            let across = _mm256_sub_ps(all(py * shape.nx), _mm256_mul_ps(px, all(shape.ny)));
+            let distance = _mm256_add_ps(_mm256_mul_ps(off, off), _mm256_mul_ps(across, across));
+            // SAFETY: eight floats.
+            let was = unsafe { _mm256_loadu_ps(apart.as_ptr()) };
+            let far = (shape.reach + 0.01) * (shape.reach + 0.01);
+            let hit = _mm256_and_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(far)), _mm256_cmp_ps::<_CMP_LT_OQ>(was, most));
+            let hits = _mm256_movemask_ps(hit) as u32;
+            if hits == 0 {
+                return (0, false);
+            }
+            let cover = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(all(shape.reach - 0.01), _mm256_sqrt_ps(distance)), zero), one);
+            let wider = _mm256_floor_ps(_mm256_div_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(all(shape.alpha), cover))));
+            let now = _mm256_blendv_ps(was, wider, hit);
+            // SAFETY: eight floats.
+            unsafe { _mm256_storeu_ps(apart.as_mut_ptr(), now) };
+            (hits, _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(now, most)) == 0xFF)
+        }
+        Self::look(lines, part, width, height, |shape, x, y, apart| row(shape, x, y, apart))
+    }
+
+    /// Paints them, the oldest first. `band` has the rows of the part.
+    fn paint(&self, band: &mut [u8], lines: &[&[f32]], starts: &[usize], part: Rect, width: usize, height: usize) {
+        #[cfg(target_arch = "x86_64")]
+        let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
+        let mut row = None;
+        let mut last = u32::MAX;
+        for piece in self.pieces.iter().rev() {
+            if piece.line != last {
+                last = piece.line;
+                let run = starts.partition_point(|start| *start <= last as usize) - 1;
+                row = Row::new(&lines[run][(last as usize - starts[run]) * LINE..][..LINE], width, height);
+            }
+            let Some((row, y0)) = &mut row else { continue };
+            let from = part.left + piece.across as usize * BLOCK;
+            let to = (from + BLOCK).min(part.right);
+            let mut rest = piece.rows;
+            while rest != 0 {
+                let down = piece.down as usize * BLOCK + rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                row.py = (part.top + down) as f32 - *y0;
+                let pixels = &mut band[down * width * 4..][..width * 4];
+                #[cfg(target_arch = "x86_64")]
+                if wide {
+                    // SAFETY: the processor has it.
+                    unsafe { row.edge(pixels, from, to) };
+                    continue;
+                }
+                row.paint(pixels, from, to);
+            }
+        }
+    }
 }
 
 /// Whether lines lie over each other often.
@@ -590,18 +668,13 @@ pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, width: usize
         let part = Rect { top, bottom: (top + ROWS).min(part.bottom), ..part };
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the processor has it.
-        let seen = if std::is_x86_feature_detected!("avx2") { unsafe { Uncovered::look_avx2(&all, part, width, height) } } else { Uncovered::look(&all, part, width, height) };
+        let seen = if std::is_x86_feature_detected!("avx2") { unsafe { Uncovered::look_avx2(&all, part, width, height) } } else { Uncovered::look_slow(&all, part, width, height) };
         #[cfg(not(target_arch = "x86_64"))]
-        let seen = Uncovered::look(&all, part, width, height);
+        let seen = Uncovered::look_slow(&all, part, width, height);
         for l in all.iter().flat_map(|run| run.chunks_exact(LINE)).take(seen.whole) {
             line(band, top, width, height, part, l);
         }
-        for piece in seen.pieces.iter().rev() {
-            let number = piece.line as usize;
-            let run = starts.partition_point(|start| *start <= number) - 1;
-            let l = &all[run][(number - starts[run]) * LINE..][..LINE];
-            line(band, top, width, height, Rect { left: piece.left as usize, right: piece.right as usize, top: piece.top as usize, bottom: piece.bottom as usize }, l);
-        }
+        seen.paint(band, &all, &starts, part, width, height);
     });
     true
 }
@@ -638,17 +711,8 @@ pub fn line(layer: &mut [u8], base: usize, width: usize, height: usize, part: Re
     if x.max(x + l[8]) + rough < part.left as f32 || x.min(x + l[8]) - rough > part.right as f32 || y.max(y + l[9]) + rough < part.top as f32 || y.min(y + l[9]) - rough > part.bottom as f32 {
         return;
     }
-    let color = [l[0], l[1], l[2], l[3]].map(|v| v.clamp(0.0, 1.0));
-    let (length, thickness) = (l[5], l[4]);
-    // The middle of the first pixel lies at 0.
-    let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5, l[7] + height as f32 / 2.0 - 0.5);
-    let (dx, dy) = (l[8], l[9]);
-    // Along the line; a point counts as going right. The shader adds a little to the length for that.
-    let (nx, ny) = if dx.abs() < 1e-3 && dy.abs() < 1e-3 { (1.0, 0.0) } else { (dx / length.max(1e-3), dy / length.max(1e-3)) };
-    let reach = (thickness + 1.0) * 0.5;
-    if !(reach > 0.0 && reach.is_finite() && length.is_finite() && x0.is_finite() && y0.is_finite() && nx.is_finite() && ny.is_finite()) {
-        return;
-    }
+    let Some((mut row, y0)) = Row::new(l, width, height) else { return };
+    let Row { x0, nx, ny, length, reach, .. } = row;
     let y1 = y0 + ny * length;
     let first = (y0.min(y1) - reach).ceil().max(part.top as f32);
     let last = (y0.max(y1) + reach).floor().min(part.bottom as f32 - 1.0);
@@ -656,9 +720,6 @@ pub fn line(layer: &mut [u8], base: usize, width: usize, height: usize, part: Re
     if first > last || x0.min(x1) - reach > far || x0.max(x1) + reach < near {
         return;
     }
-    // Up to here the line covers whole pixels.
-    let inner = if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 };
-    let solid = color.map(|v| (v * 255.0 + 0.5) as u8);
     let (side, ahead) = (1.0 / -ny, 1.0 / nx);
     #[cfg(target_arch = "x86_64")]
     let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
@@ -678,16 +739,16 @@ pub fn line(layer: &mut [u8], base: usize, width: usize, height: usize, part: Re
         if from > to {
             continue;
         }
-        let row = &mut layer[(y - base) * width * 4..][..width * 4];
+        let pixels = &mut layer[(y - base) * width * 4..][..width * 4];
         let (from, to) = (from as usize, to as usize + 1);
-        let first = Row { x0, py, nx, ny, length, reach, inner, color, solid };
+        row.py = py;
         #[cfg(target_arch = "x86_64")]
         if wide {
             // SAFETY: the processor has it.
-            unsafe { first.paint_avx2(row, from, to) };
+            unsafe { row.paint_avx2(pixels, from, to) };
             continue;
         }
-        first.paint(row, from, to);
+        row.paint(pixels, from, to);
     }
 }
 
@@ -705,6 +766,25 @@ struct Row {
 }
 
 impl Row {
+    /// The row at the beginning of a line, and where that is. Nothing for a line that cannot be drawn.
+    #[inline]
+    fn new(l: &[f32], width: usize, height: usize) -> Option<(Row, f32)> {
+        let color = [l[0], l[1], l[2], l[3]].map(|v| v.clamp(0.0, 1.0));
+        let (length, thickness) = (l[5], l[4]);
+        // The middle of the first pixel lies at 0.
+        let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5, l[7] + height as f32 / 2.0 - 0.5);
+        let (dx, dy) = (l[8], l[9]);
+        // Along the line; a point counts as going right. The shader adds a little to the length for that.
+        let (nx, ny) = if dx.abs() < 1e-3 && dy.abs() < 1e-3 { (1.0, 0.0) } else { (dx / length.max(1e-3), dy / length.max(1e-3)) };
+        let reach = (thickness + 1.0) * 0.5;
+        if !(reach > 0.0 && reach.is_finite() && length.is_finite() && x0.is_finite() && y0.is_finite() && nx.is_finite() && ny.is_finite()) {
+            return None;
+        }
+        // Up to here the line covers whole pixels.
+        let inner = if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 };
+        Some((Row { x0, py: 0.0, nx, ny, length, reach, inner, color, solid: color.map(|v| (v * 255.0 + 0.5) as u8) }, y0))
+    }
+
     /// Pixels between two of the row that the line covers as a whole. Close to its edge some may be left out.
     #[inline(always)]
     fn covered(&self, from: usize, to: usize) -> (usize, usize) {
@@ -1069,6 +1149,35 @@ mod tests {
             }
         }
         assert!(skipped * 2 > all, "{skipped} of {all}");
+    }
+
+    /// Spirals from the middle outwards, half transparent, again and again.
+    #[test]
+    #[ignore = "measures"]
+    fn time_of_spirals() {
+        let (width, height) = (640, 480);
+        let mut log = Log::default();
+        for _ in 0..1200 {
+            let (mut x, mut y, mut turn) = (0.0f32, 0.0f32, 0.0f32);
+            for i in 0..179 {
+                let (dx, dy) = ((i as f32).powf(1.4) * 0.14 * turn.sin(), (i as f32).powf(1.4) * 0.14 * turn.cos());
+                log.lines.extend([0.5, i as f32 / 400.0, 0.0, 0.5, 33.0, 0.0, x, y, 0.0, 0.0]);
+                log.lines.extend([0.5, i as f32 / 400.0, 0.0, 0.5, 33.0, (dx * dx + dy * dy).sqrt(), x, y, dx, dy]);
+                (x, y, turn) = (x + dx, y + dy, turn + 0.9);
+            }
+        }
+        let count = log.lines.len() / LINE;
+        log.runs.push(Run { stamps: false, first: 0, count });
+        let part = Rect { left: 0, right: width, top: 0, bottom: height };
+        let mut layer = vec![0; width * height * 4];
+        let start = std::time::Instant::now();
+        assert!(lines(&mut layer, &log, 0, part, width, height));
+        println!("{count} lines of spirals: {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let mut all = vec![0; width * height * 4];
+        log.lines.chunks_exact(LINE).for_each(|l| line(&mut all, 0, width, height, part, l));
+        println!("all of them on one thread: {:?}", start.elapsed());
+        assert!(layer.iter().zip(&all).all(|(a, b)| a.abs_diff(*b) <= 1));
     }
 
     /// Dots and short lines on a grid with gaps, again and again, as an emulator's screen draws them.
