@@ -2,7 +2,7 @@
 
 [`paper-minecraft-web.mjs`](paper-minecraft-web.mjs) loads griffpatch's **Paper Minecraft**
 (Scratch `#10128407`, 30 targets / 748 costumes / 90 sounds / 4.8 MB `project.json`) into the
-RustWarp **editor** (`editor.html#10128407`; `/` alone is the player-only homepage since PR #102,
+FastWarp **editor** (`editor.html#10128407`; `/` alone is the player-only homepage since PR #102,
 `web/routing.js`) and plays it, run by
 [`.github/workflows/paper-minecraft-web.yml`](../../.github/workflows/paper-minecraft-web.yml).
 
@@ -33,11 +33,11 @@ the workflow run.
 
 `compare-reference` re-runs the same project in the pinned TurboWarp build (shared with
 `verify.yml`) and compares the splash frame statistics numerically; its findings are recorded as
-`WARN` rows so a reference-build problem cannot fail the RustWarp gate.
+`WARN` rows so a reference-build problem cannot fail the FastWarp gate.
 
 # Production E2E
 
-Real-browser checks against the deployed site (`https://rustwarp.1zworks.com/` by default),
+Real-browser checks against the deployed site (`https://fastwarp.1zworks.com/` by default),
 run by [`.github/workflows/e2e-prod.yml`](../../.github/workflows/e2e-prod.yml) on GitHub
 Actions runners.
 
@@ -74,7 +74,7 @@ Environment variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `E2E_BASE_URL` | `https://rustwarp.1zworks.com/` | Site under test |
+| `E2E_BASE_URL` | `https://fastwarp.1zworks.com/` | Site under test |
 | `E2E_TIMEOUT_MS` | `120000` | Per-navigation / wait timeout |
 | `E2E_GPU_ARGS` | SwiftShader flags from the workflow | Chromium GPU flags |
 | `E2E_HEADED` | unset (headless) | Set to `1` for a headed run |

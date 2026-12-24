@@ -1180,8 +1180,19 @@ const WIGGLE_DURATION_SECS: f64 = 0.50;
 #[derive(Clone, Debug)]
 struct ReceivedGlow {
     target_id: String,
-    started_at: f64,
+    /// Animation time accumulated across rendered passes.
+    elapsed: f64,
+    /// Frame time at which `elapsed` was last advanced.
+    last_time: f64,
+    /// Pass that last advanced `elapsed`, so helper reads within one pass never double-step.
+    last_pass: u64,
 }
+
+/// Cap the per-pass time step when advancing the 250ms `receivedBlocks` glow so a single slow
+/// software-rendered frame (e.g. SwiftShader screenshot capture) cannot skip past the entire
+/// animation window before it is painted. At 60fps (`dt ≈ 0.0167s < 0.05s`) the wall-clock
+/// duration matches `animation: glowing 250ms` (`sprite-selector.css:115`) exactly.
+const RECEIVED_BLOCKS_MAX_DT_SECS: f64 = 0.05;
 
 fn drop_feedback_id() -> egui::Id {
     egui::Id::unique("rw_target_drop_feedback")
@@ -1189,13 +1200,16 @@ fn drop_feedback_id() -> egui::Id {
 
 /// Trigger the 250ms `#7fff1e` `receivedBlocks` glow on `target_id`.
 pub fn trigger_received_blocks_glow(ctx: &egui::Context, target_id: &str) {
-    let started_at = ctx.input(|i| i.time);
+    let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
         d.insert_temp(
             drop_feedback_id(),
             ReceivedGlow {
                 target_id: target_id.to_owned(),
-                started_at,
+                elapsed: 0.0,
+                last_time: now,
+                last_pass: pass,
             },
         )
     });
@@ -1206,28 +1220,41 @@ pub fn trigger_received_blocks_glow(ctx: &egui::Context, target_id: &str) {
 /// reference/scratch-gui/src/components/stage-selector/stage-selector.css:111–119.
 pub fn received_blocks_glow_alpha(ctx: &egui::Context, target_id: &str) -> Option<f32> {
     let now = ctx.input(|i| i.time);
-    let glow = ctx.data(|d| d.get_temp::<ReceivedGlow>(drop_feedback_id()))?;
-    if glow.target_id != target_id {
-        return None;
-    }
-    let elapsed = (now - glow.started_at).max(0.0);
-    if elapsed >= RECEIVED_BLOCKS_GLOW_SECS {
-        return None;
-    }
+    let pass = ctx.cumulative_pass_nr();
+    let mut active_elapsed: Option<f64> = None;
+    ctx.data_mut(|d| {
+        let Some(mut glow) = d.get_temp::<ReceivedGlow>(drop_feedback_id()) else {
+            return;
+        };
+        if glow.target_id != target_id {
+            return;
+        }
+        if pass != glow.last_pass {
+            let dt = (now - glow.last_time).clamp(0.0, RECEIVED_BLOCKS_MAX_DT_SECS);
+            glow.elapsed += dt;
+            glow.last_time = now;
+            glow.last_pass = pass;
+        }
+        if glow.elapsed >= RECEIVED_BLOCKS_GLOW_SECS {
+            d.remove::<ReceivedGlow>(drop_feedback_id());
+            return;
+        }
+        active_elapsed = Some(glow.elapsed);
+        d.insert_temp(drop_feedback_id(), glow);
+    });
+    let elapsed = active_elapsed?;
+    ctx.request_repaint();
     if rw_theme::reduced_motion() {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-            (RECEIVED_BLOCKS_GLOW_SECS - elapsed).max(0.0),
-        ));
         return Some(1.0);
     }
-    let progress = (elapsed / RECEIVED_BLOCKS_GLOW_SECS) as f32;
-    ctx.request_repaint();
-    Some(if progress < 0.10 {
-        rw_theme::css_ease(progress / 0.10)
-    } else if progress <= 0.90 {
+    // `@keyframes glowing { 10% { box-shadow: 0 0 10px #7fff1e; } 90% { ... } 100% { none; } }`
+    // (`sprite-selector.css:118-122`, `stage-selector.css:115-119`). The drop frame itself paints
+    // at full strength; the fade runs across the final 10% of the animation.
+    let frac = (elapsed / RECEIVED_BLOCKS_GLOW_SECS) as f32;
+    Some(if frac <= 0.90 {
         1.0
     } else {
-        1.0 - rw_theme::css_ease((progress - 0.90) / 0.10)
+        ((1.0 - frac) / 0.10).clamp(0.0, 1.0)
     })
 }
 
@@ -1593,26 +1620,98 @@ mod tests {
     #[test]
     fn block_share_feedback_targets_only_the_recipient_for_the_css_duration() {
         let ctx = egui::Context::default();
-        for (time, expected) in [
-            (0.0, None),
-            (1.0, Some(0.0)),
-            (1.1, Some(1.0)),
-            (1.25, None),
-        ] {
+        let frame = |time: f64, trigger: bool| {
+            let mut alpha = None;
             ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
                     ..Default::default()
                 },
                 |ui| {
-                    if time == 1.0 {
+                    if trigger {
                         trigger_received_blocks_glow(ui.ctx(), "sprite");
                     }
                     assert_eq!(received_blocks_glow_alpha(ui.ctx(), "stage"), None);
-                    assert_eq!(received_blocks_glow_alpha(ui.ctx(), "sprite"), expected);
+                    alpha = received_blocks_glow_alpha(ui.ctx(), "sprite");
                 },
             )
             .drop_without_applying_deltas();
+            alpha
+        };
+        assert_eq!(frame(0.0, false), None);
+        // The drop frame itself paints at full strength (no invisible alpha=0 frame).
+        assert_eq!(frame(1.0, true), Some(1.0));
+        // Step un-clamped 35ms frames: full opacity through 90%, fade in the final 10%,
+        // and the effect ends once 250ms of animation time has elapsed.
+        let mut t = 1.0;
+        let mut saw_full = false;
+        let mut saw_fade = false;
+        let mut ended = false;
+        for _ in 0..10 {
+            t += 0.035;
+            match frame(t, false) {
+                Some(alpha) if alpha == 1.0 => saw_full = true,
+                Some(alpha) if alpha > 0.0 && alpha < 1.0 => saw_fade = true,
+                None => {
+                    ended = true;
+                    break;
+                }
+                other => panic!("unexpected glow alpha at t={t}: {other:?}"),
+            }
+        }
+        assert!(saw_full, "glow must hold the full-opacity span");
+        assert!(saw_fade, "glow must fade over the final 10% of the animation");
+        assert!(ended, "glow must finish after 250ms of animation time");
+        assert!((t - 1.28).abs() < 0.001, "expected expiry at 250ms, got {}", t - 1.0);
+    }
+
+    #[test]
+    fn received_blocks_glow_survives_a_stalled_frame() {
+        let ctx = egui::Context::default();
+        let mut first = None;
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.0),
+                ..Default::default()
+            },
+            |ui| {
+                trigger_received_blocks_glow(ui.ctx(), "sprite2");
+                first = received_blocks_glow_alpha(ui.ctx(), "sprite2");
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(first, Some(1.0), "glow must be visible on the drop frame");
+        // The next rendered pass arrives 350ms later (e.g. a SwiftShader screenshot capture).
+        // Wall-clock time alone is past the 250ms window, but the 50ms dt cap keeps the glow
+        // alive for this pass so the feedback is actually painted.
+        let mut stalled = None;
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.35),
+                ..Default::default()
+            },
+            |ui| stalled = received_blocks_glow_alpha(ui.ctx(), "sprite2"),
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(stalled, Some(1.0));
+        // One capped step (50ms) has elapsed; four more finish the 250ms animation.
+        let mut t = 2.35;
+        for _ in 0..4 {
+            t += 1.0;
+            let mut alpha = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| alpha = received_blocks_glow_alpha(ui.ctx(), "sprite2"),
+            )
+            .drop_without_applying_deltas();
+            if t < 6.0 {
+                assert_eq!(alpha, Some(1.0), "glow frame at t={t}");
+            } else {
+                assert_eq!(alpha, None, "glow must expire after five capped steps");
+            }
         }
     }
 
