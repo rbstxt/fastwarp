@@ -590,6 +590,11 @@
         ctx.mouseHold();
         if (kind === 'tw') ctx.runtime._step();
         else ctx.runtime.step();
+        if (kind === 'bw' && frame < 8) {
+          const seen = ctx.runtime.threads.filter(th => th.target && th.target.infoIndex === 8)
+            .map(th => `s${th.script?.index}:st${th.status}:in${th.inThreads ? 1 : 0}:cl${th.cleanedUp ? 1 : 0}:ex${th.executing ? 1 : 0}`).join(',');
+          console.log(`[TRACE] frame${frame} target8 ${seen}`);
+        }
         const stepped = performance.now();
         const drawInside = ctx.drawInsideMs - drawBefore;
         scriptMs += stepped - t - drawInside;
