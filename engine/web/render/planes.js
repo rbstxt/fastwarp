@@ -26,15 +26,18 @@ const rowOf = ({i1, i5, i13, height}, x, y) => {
     const at = Math.fround((i1 * x) + (i5 * y) + i13 + 0.5);
     return Math.abs(at) < 1e-6 ? 0 : Math.max(-2, Math.min(height, Math.floor(at * (height - 1))));
 };
+export function makeRoom (plane, across, up) {
+    if (plane.columns.length <= across) plane.columns = new Int16Array(across + 64);
+    if (plane.rows.length <= up) plane.rows = new Int16Array(up + 64);
+}
 /**
  * Fills in the column of the picture for each x and the row for each y, if they do not depend on each other. The matrix
  * of a sprite that is not turned has tiny numbers instead of zeros. Rounding keeps the order, so what is the same at both
  * ends is the same between them.
  */
-function straighten (plane, left, right, bottom, top) {
+export function straighten (plane, left, right, bottom, top) {
     if (Math.abs(plane.i4) > 1e-9 || Math.abs(plane.i1) > 1e-9) return false;
-    if (plane.columns.length <= right - left) plane.columns = new Int16Array(right - left + 64);
-    if (plane.rows.length <= top - bottom) plane.rows = new Int16Array(top - bottom + 64);
+    makeRoom(plane, right - left, top - bottom);
     const {columns, rows} = plane;
     for (let x = left; x <= right; x++) {
         const column = columnOf(plane, x, bottom);
@@ -49,15 +52,15 @@ function straighten (plane, left, right, bottom, top) {
     return true;
 }
 /** The first place from `x` on whose column has its bit in the row that begins at `from`, or `count`. */
-function nextCovered (columns, count, words, from, stride, x) {
-    const forward = columns[count - 1] >= columns[0];
+function nextCovered (columns, count, words, from, x) {
+    const last = columns[count - 1] >> 5, forward = columns[count - 1] >= columns[0];
     while (x < count) {
         const column = columns[x];
         let word = column >> 5, bits, wanted;
         if (forward) {
             bits = words[from + word] & (-1 << (column & 31));
             while (bits === 0) {
-                if (++word >= stride) return count;
+                if (++word > last) return count;
                 bits = words[from + word];
             }
             wanted = (word << 5) + 31 - Math.clz32(bits & -bits);
@@ -66,7 +69,7 @@ function nextCovered (columns, count, words, from, stride, x) {
         } else {
             bits = words[from + word] & (-1 >>> (31 - (column & 31)));
             while (bits === 0) {
-                if (--word < 0) return count;
+                if (--word < last) return count;
                 bits = words[from + word];
             }
             wanted = (word << 5) + 31 - Math.clz32(bits);
@@ -76,27 +79,32 @@ function nextCovered (columns, count, words, from, stride, x) {
     }
     return count;
 }
-function straightMeets (a, b, straight, left, right, bottom, top) {
-    const count = right - left + 1, one = a.silhouette.outline(a.linear), other = straight ? b.silhouette.outline(b.linear) : null;
+/**
+ * Whether the outlines have a point in common that `test` agrees with. `one` belongs to `a`, which is straight, and `other`
+ * to `b`, or it is null when that is not and has to be looked at point by point.
+ */
+export function outlinesMeet (a, one, b, other, left, right, bottom, top, test) {
+    const count = right - left + 1, straight = other !== null;
     let lastA = -3, lastB = -3;
     for (let y = bottom; y <= top; y++) {
         const rowA = a.rows[y - bottom], rowB = straight ? b.rows[y - bottom] : y;
         // Rows that were looked at for the y before.
-        if (rowA === lastA && rowB === lastB) continue;
+        if (rowA === lastA && rowB === lastB && test === null) continue;
         lastA = rowA; lastB = rowB;
         if (rowA < -1 || rowA >= a.height || (straight && (rowB < -1 || rowB >= b.height))) continue;
-        const fromA = one.row(rowA), fromB = straight ? other.row(rowB) : 0;
+        const fromA = one.row(rowA), fromB = straight && fromA >= 0 ? other.row(rowB) : 0;
+        if (fromA < 0 || fromB < 0) continue;
         for (let x = 0; ; x++) {
-            x = nextCovered(a.columns, count, one.words, fromA, one.stride, x);
+            x = nextCovered(a.columns, count, one.words, fromA, x);
             if (x >= count) break;
             if (!straight) {
-                if (planeCovers(b, left + x, y)) return true;
+                if (planeCovers(b, left + x, y) && (test === null || test(left + x, y))) return true;
                 continue;
             }
-            const both = nextCovered(b.columns, count, other.words, fromB, other.stride, x);
-            if (both === x) return true;
+            const both = nextCovered(b.columns, count, other.words, fromB, x);
             if (both >= count) break;
-            x = both - 1;
+            if (both > x) x = both - 1;
+            else if (test === null || test(left + x, y)) return true;
         }
     }
     return false;
@@ -106,8 +114,8 @@ export function planesMeet (a, b, left, right, bottom, top) {
     // The outlines are worth their making for pictures that are asked about again.
     if ((right - left + 1) * (top - bottom + 1) >= FEW_POINTS && a.silhouette.asked + b.silhouette.asked > 4) {
         const one = straighten(a, left, right, bottom, top), other = straighten(b, left, right, bottom, top);
-        if (one) return straightMeets(a, b, other, left, right, bottom, top);
-        if (other) return straightMeets(b, a, false, left, right, bottom, top);
+        if (one) return outlinesMeet(a, a.silhouette.outline(a.linear), b, other ? b.silhouette.outline(b.linear) : null, left, right, bottom, top, null);
+        if (other) return outlinesMeet(b, b.silhouette.outline(b.linear), a, null, left, right, bottom, top, null);
     }
     for (let y = bottom; y <= top; y++) {
         for (let x = left; x <= right; x++) if (planeCovers(a, x, y) && planeCovers(b, x, y)) return true;

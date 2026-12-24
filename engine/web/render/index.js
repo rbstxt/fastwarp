@@ -7,7 +7,7 @@ import {CostumeStore} from './costumes.js';
 import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
-import {newPlane, planesMeet} from './planes.js';
+import {makeRoom, newPlane, outlinesMeet, planesMeet, straighten} from './planes.js';
 import {createProgram, spriteSources, uniformLocations, createTexture, setTextureFilter} from './gl.js';
 
 const FLOATS_PER_LINE = 10;
@@ -1576,12 +1576,59 @@ class Renderer {
             this._lookAhead(target, targetPtr, maskRgb, mask, scene);
             return found;
         }
+        const filtered = this._findColor(target, tb, wanted, maskRgb, mask, scene);
+        if (filtered !== null) return filtered;
         for (let y = tb.bottom; y <= tb.top; y++) {
             for (let x = tb.left; x <= tb.right; x++) {
                 if (this._covers(target, x, y, maskRgb, mask) && ((this._colorBehind(scene, x, y) ^ wanted) & 0xf8f8f0) === 0) return true;
             }
         }
         return false;
+    }
+
+    // A color can only be seen where one of the pictures has it or is half transparent. Looks at those points alone, or gives
+    // null when a picture does not allow it.
+    _findColor (target, tb, wanted, maskRgb, mask, scene) {
+        // White also shows where there is no picture.
+        if (((0xffffff ^ wanted) & 0xf8f8f0) === 0 || !this._plainOutline(target, planeA)) return null;
+        const {layers} = scene, {left, right, bottom, top} = tb, last = [left, right, bottom, top], straight = straighten(planeA, left, right, bottom, top), {silhouette} = target;
+        for (const state of layers) {
+            if (!state || !state.snapped.intersects(tb)) continue;
+            this._readyOutline(state);
+            if (!this._plainOutline(state, planeB) || !(straight || (Math.abs(planeB.i4) < 1e-9 && Math.abs(planeB.i1) < 1e-9))) return null;
+        }
+        if (maskRgb) planeA.linear = false;
+        const own = !straight ? null : maskRgb && !(mask & COLOR_EFFECTS) ? silhouette.colored(packColor(maskRgb), 0xfcfcfc) : silhouette.outline(planeA.linear);
+        const test = (x, y) => (!maskRgb || this._covers(target, x, y, maskRgb, mask)) && ((this._colorBehind(scene, x, y) ^ wanted) & 0xf8f8f0) === 0;
+        for (const state of layers) {
+            let l = left, r = right, b = bottom, t = top;
+            if (state) {
+                const box = state.snapped;
+                l = Math.max(l, box.left); r = Math.min(r, box.right); b = Math.max(b, box.bottom); t = Math.min(t, box.top);
+                if (l > r || b > t) continue;
+                this._plainOutline(state, planeB);
+            } else if (this.penEmpty) continue;
+            else this._penPlane(planeB, l, r, b, t);
+            // The columns and rows are those of the last box.
+            if (straight && (l !== last[0] || r !== last[1] || b !== last[2] || t !== last[3])) straighten(planeA, l, r, b, t);
+            last[0] = l; last[1] = r; last[2] = b; last[3] = t;
+            const even = !state || straighten(planeB, l, r, b, t);
+            if (!even && !straight) return null;
+            // A color effect changes what the picture looks like, and ghost lets others show through.
+            const seen = !even ? null : state && state.mask ? planeB.silhouette.outline(false) : planeB.silhouette.colored(wanted, 0xf8f8f0);
+            planeB.linear = false;
+            if (straight ? outlinesMeet(planeA, own, planeB, seen, l, r, b, t, test) : outlinesMeet(planeB, seen, planeA, null, l, r, b, t, test)) return true;
+        }
+        return false;
+    }
+
+    // The pen layer as _penScratchColor reads it.
+    _penPlane (plane, left, right, bottom, top) {
+        const silhouette = this.penSilhouette, {_width: width, _height: height} = silhouette;
+        makeRoom(plane, right - left, top - bottom);
+        plane.silhouette = silhouette; plane.width = width; plane.height = height; plane.data = silhouette._colorData;
+        for (let x = left; x <= right; x++) plane.columns[x - left] = Math.max(0, Math.min(width - 1, Math.floor((0.5 + (x / (this.stageWidth / 2) / 2)) * (width - 1)))) + 2;
+        for (let y = bottom; y <= top; y++) plane.rows[y - bottom] = Math.max(0, Math.min(height - 1, Math.floor((0.5 - (y / (this.stageHeight / 2) / 2)) * (height - 1))));
     }
 
     _covers (target, x, y, maskRgb, mask) {

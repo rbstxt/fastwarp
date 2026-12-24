@@ -15,31 +15,38 @@ const random = () => (seed = seed * 48271 % 2147483647) / 2147483647, whole = (a
 const colors = [0, 0x000800, 0x080000, 0x080800, 0xffffff, 0x204060, 0xf8f8f0, 0x808080];
 
 /** Costumes of random blocks of color: [width, height, block, share of see-through ones]. */
-function picture ([width, height, block, holes, dots = 1]) {
-    const w = width * dots, h = height * dots, data = new Uint8ClampedArray(w * h * 4), across = Math.ceil(w / block), cells = Array.from({length: across * Math.ceil(h / block)}, () => [one(colors), random() < holes ? one([0, 0, 90]) : 255]);
+function picture ([width, height, block, holes, dots = 1, plain = 0]) {
+    const w = width * dots, h = height * dots, data = new Uint8ClampedArray(w * h * 4), across = Math.ceil(w / block), palette = plain ? [one(colors), one(colors)] : colors, cells = Array.from({length: across * Math.ceil(h / block)}, () => [one(palette), random() < holes ? one([0, 0, 90]) : 255]);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const [c, alpha] = cells[(Math.floor(y / block) * across) + Math.floor(x / block)];
         data.set([c >> 16, (c >> 8) & 255, c & 255, alpha], ((y * w) + x) * 4);
+    }
+    // In a picture of two colors a single pixel can decide.
+    for (let k = 0; k < plain; k++) {
+        const c = one(colors);
+        data.set([c >> 16, (c >> 8) & 255, c & 255, one([255, 255, 255, 90, 0])], ((whole(0, h - 1) * w) + whole(0, w - 1)) * 4);
     }
     const silhouette = new Silhouette();
     silhouette.updatePixels(w, h, data);
     return {type: 'bitmap', width, height, centerX: width / 2, centerY: height / 2, pixelWidth: w, pixelHeight: h, source: null, imageLoaded: true, variants: new Map(), silhouette, maxTextureScale: 1};
 }
-function rendererFor (pictures, forgetful, count) {
+function rendererFor (pictures, forgetful, count, pen = null) {
     const renderer = createRenderer({getContext: () => gl, width: 480, height: 360}, {width: 480, height: 360});
     renderer.addCostume = async id => { const c = renderer.costumes.costumes[id] = pictures[id]; return {width: c.width, height: c.height, centerX: c.centerX, centerY: c.centerY}; };
     renderer.costumes.openAll = async () => {};
     renderer.drawFrame = renderer.flushPen = () => {};
-    const {touchingColor} = renderer;
+    if (pen) { renderer.penPixels.set(pen); renderer.penEmpty = false; }
+    const {touchingColor, _findColor} = renderer;
+    renderer._findColor = function (...a) { const found = forgetful ? null : _findColor.apply(this, a); count.found += found !== null; return found; };
     renderer.touchingColor = function (...a) { count.asked++; const seen = touchingColor.apply(this, a); if (forgetful) this.forgetLook(); return seen; };
     return renderer;
 }
 async function play (names, script, sprites, sizes, warp, times = 2) {
-    const pictures = sizes.map(picture), result = [];
+    const pictures = sizes.map(picture), pen = times === 2 && random() < 0.5 ? picture([480, 360, whole(1, 60), 0.9, 1, 3]).silhouette._colorData : null, result = [];
     for (let k = 0; k < times; k++) {
-        const count = {asked: 0}, start = performance.now();
-        const out = await run(names, {out: []}, script, {sprites, warp, renderer: rendererFor(pictures, times === 2 && k === 1, count)});
-        result.push({out, asked: count.asked, ms: performance.now() - start});
+        const count = {asked: 0, found: 0}, start = performance.now();
+        const out = await run(names, {out: []}, script, {sprites, warp, renderer: rendererFor(pictures, times === 2 && k === 1, count, pen)});
+        result.push({out, asked: count.asked, found: count.found, ms: performance.now() - start});
     }
     return result;
 }
@@ -53,7 +60,7 @@ if (process.argv[2] === 'time') {
     process.exit(0);
 }
 
-let questions = 0, asked = 0;
+let questions = 0, asked = 0, found = 0;
 for (let round = 0; round < (Number(process.argv[3]) || 150); round++) {
     const script = [], names = ['n'], ask = () => out(random() < 0.75 ? touching(hex(one(colors))) : both(hex(one(colors)), hex(one(colors))));
     if (random() < 0.3) script.push(['motion_pointindirection', {DIRECTION: whole(0, 180)}]);
@@ -68,15 +75,16 @@ for (let round = 0; round < (Number(process.argv[3]) || 150); round++) {
         if (random() < 0.3) body.push(one([move('x', 1), ['looks_changeeffectby', {CHANGE: 9}, {EFFECT: one(['GHOST', 'COLOR', 'BRIGHTNESS', 'FISHEYE', 'PIXELATE', 'MOSAIC'])}], ['motion_turnright', {DEGREES: 7}], ['looks_changesizeby', {CHANGE: 3}], ['looks_nextcostume']]));
         script.push(place('x', whole(-250, 250)), place('y', whole(-190, 190)), repeat(whole(1, 3), [repeat(length, body), place('x', whole(-250, 100)), move('y', 1)]));
     }
-    const small = () => [whole(1, 5), whole(1, 5), 1, one([0, 0, 0.4]), one([1, 2])], large = () => [whole(20, 300), whole(20, 300), whole(1, 9), one([0, 0.2, 0.5]), one([1, 2])];
+    const small = () => [whole(1, 5), whole(1, 5), 1, one([0, 0, 0.4]), one([1, 2])], large = () => [whole(20, 300), whole(20, 300), whole(1, 9), one([0, 0.2, 0.5, 0.95]), one([1, 2]), one([0, 1, 3])], asker = random() < 0.4 ? () => [whole(8, 60), whole(8, 60), whole(1, 30), one([0, 0.5, 0.95]), one([1, 2]), one([0, 2])] : small;
     const [now, plain] = await play(names, script, [{costumes: 2, rotationStyle: one(['all around', 'left-right', "don't rotate"])}, ...Array.from({length: whole(0, 3)}, () => ({x: whole(-100, 100), y: whole(-80, 80), direction: one([90, 90, 45, -30]), size: one([100, 100, 250])}))],
-        [[480, 360, whole(5, 60), 0.1], small(), small(), large(), large(), large()], random() < 0.8);
+        [[480, 360, whole(5, 60), one([0, 0.1]), 1, one([0, 2])], asker(), asker(), large(), large(), large()], random() < 0.8);
     const first = now.out.findIndex((x, i) => x !== plain.out[i]);
     assert.equal(first, -1, `round ${round}: answer ${first} of ${now.out.length}`);
     assert.equal(now.out.length, plain.out.length);
-    questions += now.out.length; asked += now.asked;
+    questions += now.out.length; asked += now.asked; found += now.found;
 }
-console.log(`${questions} questions about colors, ${asked} for the renderer PASS`);
+assert.ok(found > questions / 50);
+console.log(`${questions} questions about colors, ${asked} for the renderer, ${found} by outlines PASS`);
 
 // "touching sprite?" against looking at every point of the box in the general way.
 let pairs = 0, met = 0, linear = 0, straight = 0;

@@ -30,45 +30,60 @@ const getPremultipliedColor4b = ({_width: width, _height: height, _colorData: da
     return dst;
 };
 
+// Colors that a picture is asked for, before the first one is forgotten.
+const MOST_COLORS = 16;
+
 /**
  * Where a picture is not transparent, one bit for each pixel, with two columns and rows of nothing before it and one
- * after. With `linear` a bit tells whether the pixel, the one to the right, or the two below them are not. The rows are
- * worked out when they are first looked at.
+ * after. With `linear` a bit tells whether the pixel, the one to the right, or the two below them are not. With `color`
+ * only the pixels count that may look like it: those that agree in the bits of `care`, and half transparent ones. The
+ * rows are worked out when they are first looked at.
  */
 class Outline {
-    constructor (data, width, height, linear) {
+    constructor (data, width, height, linear, color = 0, care = 0) {
+        this.color = color; this.care = care;
         this.data = data; this.width = width; this.height = height;
         this.stride = (width + 34) >> 5;
         this.words = new Int32Array(this.stride * (height + 3));
         this.ready = new Uint8Array(height + 3);
         this.exact = linear ? new Outline(data, width, height, false) : null;
     }
-    /** Where the row begins in `words`. Row -1 is what lies above the picture. */
+    /** Where the row begins in `words`, or -1 if there is nothing in it. Row -1 is what lies above the picture. */
     row (row) {
-        const {stride, words, exact} = this, at = row + 2, from = at * stride;
-        if (this.ready[at]) return from;
-        this.ready[at] = 1;
+        const {ready, stride} = this, at = row + 2, from = at * stride;
+        if (ready[at] === 0) ready[at] = this._make(row, from) ? 1 : 2;
+        return ready[at] === 1 ? from : -1;
+    }
+    _make (row, from) {
+        const {stride, words, exact} = this;
+        let any = 0;
         if (exact) {
-            const above = exact.row(row), below = exact.row(row + 1), w = exact.words;
-            let next = w[above] | w[below];
+            const above = exact.row(row), below = exact.row(row + 1), w = exact.words, word = i => (above < 0 ? 0 : w[above + i]) | (below < 0 ? 0 : w[below + i]);
+            if (above < 0 && below < 0) return false;
+            let next = word(0);
             for (let i = 0; i < stride; i++) {
                 const here = next;
-                next = i + 1 < stride ? w[above + i + 1] | w[below + i + 1] : 0;
-                words[from + i] = here | (here >>> 1) | (next << 31);
+                next = i + 1 < stride ? word(i + 1) : 0;
+                any |= words[from + i] = here | (here >>> 1) | (next << 31);
             }
         } else if (row >= 0 && row < this.height) {
-            const {data, width} = this;
+            const {data, width, color, care} = this;
             for (let x = 0, pixel = (row * width * 4) + 3; x < width; x++, pixel += 4) {
-                if (data[pixel] !== 0) words[from + ((x + 2) >> 5)] |= 1 << ((x + 2) & 31);
+                const alpha = data[pixel];
+                if (alpha !== 0 && (care === 0 || alpha !== 255 || ((((data[pixel - 3] << 16) | (data[pixel - 2] << 8) | data[pixel - 1]) ^ color) & care) === 0)) {
+                    words[from + ((x + 2) >> 5)] |= 1 << ((x + 2) & 31);
+                    any = 1;
+                }
             }
         }
-        return from;
+        return any !== 0;
     }
 }
 
 export class Silhouette {
     constructor () {
         this._outlines = [null, null];
+        this._colored = [];
         this.asked = 0;
         this._width = 0;
         this._height = 0;
@@ -78,6 +93,7 @@ export class Silhouette {
     }
     update (bitmapData, isPremultiplied = false) {
         this._outlines[0] = this._outlines[1] = null;
+        this._colored.length = 0;
         if (bitmapData instanceof ImageData) {
             this._width = bitmapData.width;
             this._height = bitmapData.height;
@@ -94,6 +110,7 @@ export class Silhouette {
     }
     updatePixels (width, height, pixels, isPremultiplied = false) {
         this._outlines[0] = this._outlines[1] = null;
+        this._colored.length = 0;
         this._width = width;
         this._height = height;
         this._lazyData = null;
@@ -105,6 +122,16 @@ export class Silhouette {
         const which = linear ? 1 : 0, known = this._outlines[which];
         if (known && known.data === this._colorData) return known;
         return (this._outlines[which] = new Outline(this._colorData, this._width, this._height, linear));
+    }
+    /** The Outline of what may look like a color. */
+    colored (color, care) {
+        const known = this._colored;
+        color &= care;
+        for (let i = 0; i < known.length; i++) if (known[i].color === color && known[i].care === care && known[i].data === this._colorData) return known[i];
+        if (known.length === MOST_COLORS) known.shift();
+        const made = new Outline(this._colorData, this._width, this._height, false, color, care);
+        known.push(made);
+        return made;
     }
     unlazy () {
         if (!this._lazyData) return;
