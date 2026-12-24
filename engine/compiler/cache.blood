@@ -300,6 +300,9 @@ pub fn quiet(s: S) -> bool {
     s.op is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
 }
 
+/// 今の関数から文として呼んだとき、手続きpを呼ばずにその場に書くか。walkと実際の書き出しで同じ答えになる
+pub fn in_place(c: C, p: u64) -> bool { c.small && p != c.p && c.fits[p] <= SMALL && c.carried[p].len() == 0 }
+
 /// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える 64: 代入が複数ある
 pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     let i = head
@@ -371,15 +374,22 @@ pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
         }
         .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => see(c, s.b, mut m),
         .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => see(c, s.a, mut m),
-        .Call => see_call(c, s.a, mut m),
+        .Call => see_call(c, s.a, true, mut m),
         _ => {}
     }
 }
 
-fn see_call(c: C, k: u64, mut m: Vec<u64>) {
+fn see_call(c: C, k: u64, placed: bool, mut m: Vec<u64>) {
     let p = c.args[k]
     for i in 0..c.ps[p].an { see(c, c.args[k + 1 + i], mut m) }
     let n = c.vs.len() + 1
+    if placed && in_place(c, p) {
+        // その場に書く手続きの代入は、この関数の代入になる。どの文が書くかを数える処理からは隠す
+        let own = Vec.filled<u64>(n, 0)
+        walk(c, c.ps[p].body, mut own)
+        for i in 0..n { m[i] |= own[i] | (if (own[i] & 38) != 0 { 80 } else { 0 }) }
+        return
+    }
     for i in 0..n {
         if c.mods[p * n + i] {
             // 自己再帰の戻り値はローカルを直接更新する。
@@ -400,7 +410,7 @@ fn see(c: C, i: u64, mut m: Vec<u64>) {
             see(c, n.b, mut m)
         }
         .Has | .Find => see(c, n.b, mut m),
-        .Call => see_call(c, n.a, mut m),
+        .Call => see_call(c, n.a, false, mut m),
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext | .Random => {
             see(c, n.a, mut m)
             see(c, n.b, mut m)

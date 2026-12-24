@@ -343,7 +343,7 @@ fn edit_pair(mut c: C, i: u64) -> bool {
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     let kept = c.kept.len()
-    let share = c.warp && !c.sm && c.inline_arg == NONE
+    let share = c.warp && !c.sm && c.deep == 0
     while i != 0 {
         let e = batch_end(c, i)
         if e != i {
@@ -1193,7 +1193,8 @@ fn repeat(mut c: C, s: S) {
             c.twice = true
             rounds(mut c, s, m, known, top, guesses, Bounds { lo: FEW, hi: MANY }, n, narrow)
             c.sure = []
-            unspill(mut c)
+            unspill(mut c, 0)
+            c.twice = false
             else_(mut c)
             c.have = top.clone()
         }
@@ -1479,31 +1480,130 @@ fn glide(mut c: C, s: S) {
     c.call_(RT_GOTO)
 }
 
-/// 小さな代入だけの手続き。引数は本体が変数を書き換える前に一度だけ評価する。
-/// 純粋な式に限るので、別の呼び出しで使うIRをpreが書き換えることもない。
-fn inline_set(mut c: C, k: u64, p: P) -> bool {
-    if c.sm || !c.inlineable[c.args[k]] { return false }
-    if p.an == 1 {
-        let a = c.args[k + 1]
-        if !plain_number(c, a) { return false }
+/// 呼び出しの引数を、順にf64のローカルへ入れる
+fn args_to_locals(mut c: C, k: u64, p: P) -> Vec<u64> {
+    let args: Vec<u64> = []
+    for i in 0..p.an {
+        let a = c.args[k + 1 + i]
         let t = local(mut c, TD)
-        numn(mut c, a)
+        if plain_number(c, a) { numn(mut c, a) } else {
+            stored_at(mut c, a, c.psens[p.a0 + i])
+            c.b(0xBF)
+        }
         c.set_(t)
-        c.inline_arg = t
+        args.push(t)
     }
-    one_stmt(mut c, p.body)
-    if c.inline_arg != NONE {
-        free(mut c, TD, c.inline_arg)
-        c.inline_arg = NONE
-    }
+    args
+}
+
+/// 小さな手続きを、呼ばずにその場に書く。変数をローカルに置いたまま続けられる。
+/// 式はpreなどが書き換えるので、終わったら元に戻し、別の呼び出しや手続き自身の本体でも使えるようにする
+fn inline_small(mut c: C, k: u64, p: P) -> bool {
+    if !in_place(c, c.args[k]) { return false }
+    let args = args_to_locals(mut c, k, p)
+    let was = c.inlined.clone()
+    let base = c.inline_base
+    let twice = c.twice
+    let mark = c.spilled.len()
+    c.inlined = args.clone()
+    c.inline_base = p.a0
+    c.twice = true
+    c.deep += 1
+    // 自分を呼ぶ手続きの中なら、そこからの呼び出しは普通の呼び出しにする
+    let again = c.again
+    c.again = NONE
+    release(mut c)
+    list_of(mut c, p.body)
+    c.again = again
+    c.deep -= 1
+    unspill(mut c, mark)
+    c.twice = twice
+    c.inlined = move was
+    c.inline_base = base
+    for t in args { free(mut c, TD, t) }
     true
+}
+
+/// その場に書く手続きの大きさの上限。式と文の数
+pub const SMALL: u64 = 40
+const LARGE: u64 = 100000
+
+/// 手続きpをその場に書いたときの、式と文の数を求める。書けないものはLARGE。中断も途中の終了もせず、ループもない本体に限る。
+/// 調べている途中の手続きへ戻ってきたら、それは必ず普通に呼ぶことにして、互いの呼び出しの輪を切る
+fn weigh(mut c: C, p: u64) {
+    if c.fits[p] == ASKED { c.fits[p] = BACK }
+    if c.fits[p] != UNKNOWN { return }
+    let q = c.ps[p]
+    c.fits[p] = ASKED
+    let size = if q.body == 0 || q.y || q.ret { LARGE } else { weight_of(mut c, q.body) }
+    c.fits[p] = if size > SMALL || c.fits[p] == BACK { LARGE } else { size }
+}
+
+const UNKNOWN: u64 = 1000001
+const ASKED: u64 = 1000002
+const BACK: u64 = 1000003
+
+/// 列の中の、その場に書く呼び出しの大きさの合計
+fn placed_size(c: C, head: u64) -> u64 {
+    let sum: u64 = 0
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .If => { sum += placed_size(c, s.b) + placed_size(c, s.c) }
+            .Repeat | .Until | .While | .Forever => { sum += placed_size(c, s.b) }
+            .For => { sum += placed_size(c, s.c) }
+            .Call => { if c.fits[c.args[s.a]] <= SMALL { sum += c.fits[c.args[s.a]] } }
+            _ => {}
+        }
+        i = s.nx
+    }
+    sum
+}
+
+fn weight_of(mut c: C, head: u64) -> u64 {
+    let size: u64 = 0
+    let i = head
+    while i != 0 && size <= SMALL {
+        let s = c.ss[i]
+        size += 1
+        match s.op {
+            .Set | .Push | .Del => { size += nodes(c, s.b) }
+            .DelAll => {}
+            .Insert | .Replace => { size += nodes(c, s.b) + nodes(c, s.c) }
+            .If => {
+                size += nodes(c, s.a) + weight_of(mut c, s.b)
+                size += weight_of(mut c, s.c)
+            }
+            .Call => {
+                let q = c.args[s.a]
+                weigh(mut c, q)
+                size += if c.fits[q] > SMALL { 6 } else { c.fits[q] }
+                for j in 0..c.ps[q].an { size += nodes(c, c.args[s.a + 1 + j]) }
+            }
+            _ => { return LARGE }
+        }
+        i = s.nx
+    }
+    size
+}
+
+fn nodes(c: C, i: u64) -> u64 {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Arg | .Var | .Len | .X | .Y | .Dir | .Size | .Spot | .True | .MouseX | .MouseY | .MouseDown => 1,
+        .Get => 1 + nodes(c, n.b),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => 1 + nodes(c, n.a) + nodes(c, n.b),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => 1 + nodes(c, n.a),
+        _ => LARGE
+    }
 }
 
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
     let p = c.ps[q]
-    if p.body == 0 || inline_set(mut c, k, p) { return }
+    if p.body == 0 || inline_small(mut c, k, p) { return }
     // ScratchのisRecursiveCallが調べるのは手前の6段だけ。それより深いところからの呼び出しは再帰と気づかれず、中断しない
     if !c.warp && q == c.p && c.depth <= 5 {
         let l = label(mut c)
@@ -1643,6 +1743,7 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
+    c.small = warp && !y && placed_size(c, first) <= 4000
     let recursive = c.p != NONE && c.carried[c.p].len() != 0
     if recursive {
         let p = c.ps[c.p]
@@ -1657,12 +1758,19 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
         c.b(0x40)
         c.nest += 1
     }
+    // ほかの手続きの中にも書く本体は、書き終えたら式を元に戻す
+    let reused = c.p != NONE && c.fits[c.p] <= SMALL
+    if reused { c.twice = true }
     if !y && c.p != NONE { copy_args(mut c) }
     if y {
         let l = label(mut c)
         place(mut c, l)
     }
     list_of(mut c, first)
+    if reused {
+        unspill(mut c, 0)
+        c.twice = false
+    }
     if recursive {
         end(mut c)
         for j in 0..c.carried[c.p].len() { c.get_(1 + c.ps[c.p].an + j) }
@@ -2961,6 +3069,8 @@ pub fn emit(mut c: C) -> Vec<u8> {
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
     mod_sets(mut c)
     procedure_shapes(mut c)
+    c.fits = Vec.filled<u64>(c.ps.len(), UNKNOWN)
+    for i in 0..c.ps.len() { weigh(mut c, i) }
     c.allnum = Vec.filled<u64>(c.vs.len(), NONE)
     c.watch = Vec.filled<u64>(c.vs.len(), NONE)
     for i in 0..c.scripts.len() { watch_all(mut c, c.scripts[i].body) }
