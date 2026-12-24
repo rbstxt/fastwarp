@@ -3,7 +3,7 @@
 # suite (native, the same wasm in V8, TurboWarp), startup, memory and the parity test. The engine must never recognize a test.
 # By hand, or with a word in the last commit's message: [wasm] prints the engine's wasm, [projects] plays
 # ScratchBench's recorded projects (by hand: tick the box), [corpus] the real projects of engine/tools/corpus in made-up
-# time against TurboWarp and the engine in Chromium; [corpus 318213127 1143869507] only those. [binary RUN] with it takes
+# time against TurboWarp and the engine in Chrome; [corpus 318213127 1143869507] only those. [binary RUN] with it takes
 # the binary that an earlier run built.
 name: Native
 on:
@@ -193,10 +193,12 @@ jobs:
       - uses: ./.github/actions/engine-wasm
       - uses: actions/download-artifact@v4
         with: { name: fastwarp-run-corpus, path: bin }
-      - name: Prepare TurboWarp, Chromium and perf
+      - name: Prepare TurboWarp and perf
         run: |
           chmod +x bin/fastwarp-run
-          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs && node tools/ref/build.mjs && cd tools/ref && timeout 180 npx playwright-core install --only-shell chromium)
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs && node tools/ref/build.mjs)
+          echo "CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV" # the runner's own: nothing to download
+          google-chrome --version
           timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
       - name: Fetch the projects into a temporary directory
