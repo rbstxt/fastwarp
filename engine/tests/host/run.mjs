@@ -1099,6 +1099,23 @@ await (async () => {
         assert.ok(readBuiltVar(runtime, 'n') > 0);
     }
 
+    // A replay says how many passes a frame takes, whether one script runs or two, and whether or not it draws.
+    for (const scripts of [1, 2]) for (const draws of [false, true]) {
+        const b = new ProjectBuilder('counted_passes');
+        const names = ['n', 'm'].slice(0, scripts);
+        for (const v of names) b.variable(v, 0);
+        for (const v of names) b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([b.changeVar(v, 1), ...(draws ? [b.stmt('motion_changexby', {DX: 1}), b.stmt('pen_clear')] : [])])})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        let want = 0;
+        for (const passes of [1, 2, 5, 1000]) {
+            runtime.scheduler.passLimit = passes;
+            stepBuilt(runtime);
+            assert.equal(runtime.scheduler.passes, passes);
+            for (const v of names) assert.equal(readBuiltVar(runtime, v), want += v === 'n' ? passes : 0, `${v} after ${passes} more passes`);
+        }
+    }
+
     // A script yields when a block calls itself, unless the call is more than five blocks deep.
     for (const depth of [0, 5, 6]) {
         const b = new ProjectBuilder('deep_recursion');
