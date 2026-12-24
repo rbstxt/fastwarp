@@ -125,7 +125,7 @@ export class Player {
         // After the start button has been painted.
         requestAnimationFrame(() => setTimeout(() => this.audio === result.runtime.audio && this.audio.begin(), 0));
         this.openCostumes(result.looksAtPictures);
-        this.prepareCostumes();
+        this.prepareCostumes(result.looksAtPictures);
     }
 
     // Opens the pictures nobody has needed yet: fast while the project waits for its start, then only
@@ -147,14 +147,14 @@ export class Player {
     }
 
     // Large drawings take long to examine, which would hold up the frame that first shows them.
-    prepareCostumes () {
+    prepareCostumes (looksAtPictures) {
         if (typeof requestIdleCallback !== 'function') return;
         const {runtime, renderer: {costumes}} = this;
         const some = deadline => {
             if (this.runtime !== runtime || this.started) return;
             if (costumes.unready.size) return void setTimeout(() => requestIdleCallback(some), 100);
             let more = true;
-            while (more && deadline.timeRemaining() > 5) more = costumes.prepareNext();
+            while (more && deadline.timeRemaining() > 5) more = costumes.prepareNext() || (looksAtPictures && costumes.prepareOutline());
             if (more) requestIdleCallback(some);
         };
         requestIdleCallback(some);

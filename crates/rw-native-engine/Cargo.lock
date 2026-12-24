@@ -201,8 +201,6 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.139.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b4ac76ca4f9f2490e2c21855fe855d93c6a94c65ef9e89aaa00b3b6a14d3f01"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",

@@ -190,7 +190,8 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
                     dataFormat: costume.dataFormat,
                     cx: costume.cx,
                     cy: costume.cy,
-                    res: costume.res
+                    res: costume.res,
+                    worn: i === targetInfo.currentCostume
                 });
                 if (metricsPtr) {
                     runtime.values.writeF64(metricsPtr + globalId * 32, +measured.width || 0);
@@ -231,6 +232,12 @@ async function loadChecked (options) {
     try {
         const result = await loadProjectData(options);
         result.looksAtPictures = looksAtPictures(projectBytes);
+        // As above: steps made by hand leave no spare moments to do this in.
+        const {costumes} = options.renderer;
+        if (result.looksAtPictures && options.audio && options.audio.headless && costumes && costumes.prepareOutline) {
+            const end = performance.now() + 1000;
+            while (performance.now() < end && costumes.prepareOutline());
+        }
         return result;
     } catch (error) {
         checkProject(projectBytes);
