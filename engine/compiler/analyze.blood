@@ -13,6 +13,7 @@ pub fn analyze(mut c: C) {
     }
     flags(mut c)
     endless(mut c)
+    rings(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -742,6 +743,62 @@ fn leaves(c: C, head: u64, body: u64, held: bool) -> bool {
     false
 }
 
+/// 互いに呼び合う手続き(ワープでないもの)に1から31の番号を付ける。Scratchは、呼び出しの手前6段に同じ手続きの
+/// 呼び出しがあれば再帰とみなして中断する。その6段は、番号の列としてフレームに入れて渡す(call_stmt)。
+/// 自分だけを呼ぶ手続きは、コードを作る時に分かるので含めない。
+fn rings(mut c: C) {
+    c.ring = Vec.filled<u64>(c.ps.len(), 0)
+    // 値を返す呼び出しは途中で止まれない
+    for n in c.ns { if n.op == Op.Call { return } }
+    let from: Vec<u64> = []
+    let to: Vec<u64> = []
+    for p in 0..c.ps.len() { if !c.ps[p].warp { calls_of(c, c.ps[p].body, p, mut from, mut to) } }
+    // 呼ばれない、または呼ばないものを除いていくと、輪とその間だけが残る
+    let alive: Vec<bool> = Vec.filled<bool>(c.ps.len(), true)
+    let again = true
+    while again {
+        again = false
+        let calls: Vec<bool> = Vec.filled<bool>(c.ps.len(), false)
+        let called: Vec<bool> = Vec.filled<bool>(c.ps.len(), false)
+        for i in 0..from.len() {
+            if alive[from[i]] && alive[to[i]] {
+                calls[from[i]] = true
+                called[to[i]] = true
+            }
+        }
+        for p in 0..c.ps.len() {
+            if alive[p] && !(calls[p] && called[p]) {
+                alive[p] = false
+                again = true
+            }
+        }
+    }
+    let k: u64 = 0
+    for p in 0..c.ps.len() {
+        if alive[p] && k < 31 {
+            k += 1
+            c.ring[p] = k
+        }
+    }
+}
+
+fn calls_of(c: C, head: u64, p: u64, mut from: Vec<u64>, mut to: Vec<u64>) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Call && c.args[s.a] != p {
+            from.push(p)
+            to.push(c.args[s.a])
+        }
+        if s.op is .If | .Repeat | .Forever | .Until | .While { calls_of(c, s.b, p, mut from, mut to) }
+        if s.op is .If | .For { calls_of(c, s.c, p, mut from, mut to) }
+        i = s.nx
+    }
+}
+
+/// ワープでない手続きpからqを呼ぶと、再帰として中断しうるか
+fn recurs(c: C, p: u64, q: u64) -> bool { p == q || (p != NONE && c.ring[p] != 0 && c.ring[q] != 0) }
+
 /// 文の列が中断しうるか。各文のyも更新する
 fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
     let any = false
@@ -771,7 +828,7 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
             .Ext => { y = ext_waits(s.a) }
             .Call => {
                 let q = c.args[s.a]
-                y = c.ps[q].y || (!warp && q == me)
+                y = c.ps[q].y || (!warp && recurs(c, me, q))
             }
             _ => {}
         }
@@ -1275,7 +1332,7 @@ fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
         .Call => {
             if warp || cur == NONE { return false }
             let callee = c.args[s.a]
-            eqr(c, c.ps[cur].code, c.ps[callee].code)
+            eqr(c, c.ps[cur].code, c.ps[callee].code) || recurs(c, cur, callee)
         }
         _ => { false }
     }
