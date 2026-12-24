@@ -1110,9 +1110,22 @@ fn each(mut c: C, s: S) {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         see(c, s.b, mut m)
         walk(c, s.c, mut m)
+        if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
         m[s.a] |= 2
+        let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
+        let active: Vec<u64> = []
+        // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
+        let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
+        if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active) }
+        if whole_var {
+            c.locd[s.a] = local(mut c, TI)
+            c.hull[s.a] = Bounds { lo: 1, hi: r.hi }
+            active.push(s.a)
+        }
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -1142,6 +1155,11 @@ fn each(mut c: C, s: S) {
         c.set_(n)
         let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
+        if whole_var {
+            c.set_(c.locd[s.a])
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+            remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
+        } else {
         if narrow { c.b(0xB7) }
         if c.sm && !c.deferred {
             note(mut c, s.a)
@@ -1151,12 +1169,15 @@ fn each(mut c: C, s: S) {
             keep_var(mut c, s.a)
             if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
+        }
         list_of(mut c, s.c)
         settle(mut c, top, m)
         c.b(0x0C)
         c.b(0)
         end(mut c)
         end(mut c)
+        c.solo = solo
+        end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
         free(mut c, ty, n)

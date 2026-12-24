@@ -63,7 +63,8 @@ export function bw(p) {
   const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); return o;
 }
 // 整数化されやすい剰余漸化式を狙う小さなwarp作品。最後に変数と逆数を出し、±0まで比べる。
-export function genModulo() {
+// nestedなら、入れ子のrepeatとfor eachの中で足し込む作品にする(整数の範囲の証明を外側のループ全体で試す)。
+export function genModulo(nested = false) {
   let id = 0; const blocks = {};
   const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const k = 'm' + id++; blocks[k] = { opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra }; return k; };
   const chain = (...ids) => { ids = ids.flat().filter(Boolean); for (let i = 1; i < ids.length; i++) { blocks[ids[i - 1]].next = ids[i]; blocks[ids[i]].parent = ids[i - 1]; } return ids[0]; };
@@ -77,9 +78,11 @@ export function genModulo() {
   const kind = pick(['repeat', 'until', 'while']);
   const wide = rnd() < .5;
   const vars = wide ? ['a', 'b', 'c', 'n'] : ['a', 'b', 'n'];
-  const written = kind === 'repeat' ? vars : vars.filter(v => v !== 'n');
+  const written = kind === 'repeat' ? [...vars] : vars.filter(v => v !== 'n');
+  if (nested) { vars.push('j', 'k'); if (rnd() < .1) written.push('j'); }
   const smallInt = () => pick([0, 1, 2, 3, 5, 7, 11, -1, -2, -5, -7, -11]);
   const initial = () => {
+    if (nested && rnd() < .5) return value(rnd() < .5 ? 2147483647 - ri(90) : ri(90) - 2147483648);
     const k = rnd();
     if (k < .09) return expr('multiply', value(0), value(-1));
     if (k < .18) return expr('add', value(0), value(pick([0.5, -2.5, 1.25, -0.75])));
@@ -94,6 +97,7 @@ export function genModulo() {
   const divisor = () => rnd() < .68 ? pick([1, 2, 7, 13, 97, 1000003, 2097153]) : pick([1, 2, 7, 0, -2, -7, 2.5, -0.5, 1000003]);
   const assignment = () => {
     const v = pick(written), k = rnd();
+    if (nested && k < .8) return rnd() < .7 ? change(v, rnd() < .5 ? value(smallInt()) : rnd() < .6 ? variable(pick(['j', 'k'])) : atom(1)) : set(v, rnd() < .5 ? expr('subtract', variable(v), atom(1)) : expr('add', atom(1), variable(v)));
     if (k < .46) {
       const inner = rnd() < .78 ? expr(pick(['add', 'subtract']), variable(v), atom(1)) : atom(2);
       return set(v, expr('mod', inner, value(divisor())));
@@ -103,6 +107,11 @@ export function genModulo() {
     return set(v, atom(2));
   };
   const statement = depth => {
+    if (nested && depth > 0 && rnd() < .5) {
+      const inside = [2, chain(Array.from({ length: 1 + ri(3) }, () => statement(depth - 1)))];
+      if (rnd() < .5) return B('control_repeat', { TIMES: rnd() < .8 || written.includes('j') ? value(pick([0, 1, 2, 3, 5, 9])) : variable('j'), SUBSTACK: inside });
+      return B('control_for_each', { VALUE: value(pick([1, 2, 3, 5, 8, 0, 2.5])), SUBSTACK: inside }, (v => ({ VARIABLE: [v, v] }))(pick(['j', 'k'])));
+    }
     if (depth > 0 && rnd() < .24) {
       const then = chain(Array.from({ length: 1 + ri(2) }, () => statement(depth - 1)));
       const input = { CONDITION: compare(pick(['lt', 'gt', 'equals']), atom(1), atom(1)), SUBSTACK: [2, then] };
@@ -112,14 +121,14 @@ export function genModulo() {
     }
     return assignment();
   };
-  const bodyIds = Array.from({ length: 3 + ri(4) }, () => statement(1));
+  const bodyIds = Array.from({ length: 3 + ri(4) }, () => statement(nested ? 3 : 1));
   if (kind !== 'repeat') bodyIds.push(change('n', value(1)));
   const body = chain(bodyIds);
   const times = 2 + ri(7);
   const loop = kind === 'repeat' ? B('control_repeat', { TIMES: value(times), SUBSTACK: [2, body] })
     : kind === 'until' ? B('control_repeat_until', { CONDITION: compare('gt', variable('n'), value(times - 1)), SUBSTACK: [2, body] })
       : B('control_while', { CONDITION: compare('lt', variable('n'), value(times)), SUBSTACK: [2, body] });
-  const setup = vars.map(v => set(v, v === 'n' && kind !== 'repeat' ? value(0) : initial()));
+  const setup = vars.map(v => set(v, v === 'n' && kind !== 'repeat' ? value(0) : v === 'j' || v === 'k' ? value(ri(5)) : initial()));
   const results = vars.flatMap(v => [out(variable(v)), out(expr('divide', value(1), variable(v)))]);
   const mutation = { tagName: 'mutation', children: [], proccode: 'mix', argumentids: '[]', warp: 'true' };
   const proto = B('procedures_prototype', {}, {}, { shadow: true, mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
@@ -135,10 +144,10 @@ export function genModulo() {
     meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
 }
 
-async function fuzzModulo(n) {
+async function fuzzModulo(n, nested) {
   let bad = 0, values = 0;
   for (let k = 0; k < n; k++) {
-    const at = s, p = genModulo();
+    const at = s, p = genModulo(nested);
     let a, b;
     try { a = await tw(p, 2); } catch (x) { bad++; if (bad < 4) console.log('MOD TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; }
     try { b = bw(p); } catch (x) { bad++; if (bad < 4) console.log('MOD CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-mod-${at}.json`, JSON.stringify(p)); continue; }
@@ -152,7 +161,7 @@ async function fuzzModulo(n) {
       fs.writeFileSync(root + `out/fuzz-mod-${at}.json`, JSON.stringify(p));
     }
   }
-  console.log(`modulo recurrence fuzz: ${n} projects, ${values} exact values, ${bad} bad`);
+  console.log(`${nested ? 'nested sum' : 'modulo recurrence'} fuzz: ${n} projects, ${values} exact values, ${bad} bad`);
   return bad || !values;
 }
 
@@ -232,7 +241,7 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
   return p; }
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
-  const modBad = await fuzzModulo(600);
+  const modBad = +(await fuzzModulo(600)) + +(await fuzzModulo(600, true));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
