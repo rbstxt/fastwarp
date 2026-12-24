@@ -451,7 +451,7 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
 /// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
 pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
     let active: Vec<u64> = []
-    if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
+    if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || (c.sm && !c.deferred) || !c.warp || m[c.vs.len()] != 0 { return active }
     let i = loop_stmt.b
     while i != 0 {
         let s = c.ss[i]

@@ -81,13 +81,15 @@ try {
         const orig = rt.projectExports.threads;
         let frame = 0;
         window.traceFrame = () => ++frame;
-        rt.projectExports.threads = function (st) {
-            const t0 = performance.now(), before = readTick();
-            const r = orig(st);
-            const dt = performance.now() - t0;
-            if (dt > 20) window.traceLog.push(`f${frame} dt=${dt.toFixed(1)} tick ${before}->${readTick()} order=${rt.threads.map(t => (t.target?.name || '?') + ':' + (t.script?.index ?? '?')).join(',')} log=${(ref.list('output') ?? []).length}`);
-            return r;
-        };
+        rt.projectExports = Object.assign({}, rt.projectExports, {
+            threads (st) {
+                const t0 = performance.now(), before = readTick();
+                const r = orig(st);
+                const dt = performance.now() - t0;
+                if (dt > 20) window.traceLog.push(`f${frame} dt=${dt.toFixed(1)} tick ${before}->${readTick()} order=${rt.threads.map(t => (t.target?.name || '?') + ':' + (t.script?.index ?? '?')).join(',')} statuses=${rt.threads.map(t => t.status).join(',')}`);
+                return r;
+            }
+        });
     });
     await p2.evaluate(() => ref.flag());
     for (let f = 0; f < 60; f++) {

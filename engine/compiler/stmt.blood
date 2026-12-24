@@ -552,7 +552,7 @@ fn one_stmt(mut c: C, i: u64) {
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
+            let r = if c.warp { int_bounds(c, s.b) } else { unknown_bounds() }
             if c.locd[s.a] != NONE {
                 if r.lo <= r.hi { integer(mut c, s.b) } else {
                     numn(mut c, s.b)
@@ -589,6 +589,7 @@ fn one_stmt(mut c: C, i: u64) {
                 }
                 note(mut c, s.a)
                 c.mem(F64ST, off)
+                if c.warp { remember_bounds(mut c, s.a, r) }
             } else {
                 keep_var(mut c, s.a)
                 remember_bounds(mut c, s.a, r)
@@ -949,6 +950,7 @@ fn fast_repeat(mut c: C, s: S, r: Bounds) {
     c.get_(1)
     c.get_(n)
     c.mem(store_op, k)
+    let outside = c.have.clone()
     let top = label(mut c)
     place(mut c, top)
     c.get_(1)
@@ -961,9 +963,10 @@ fn fast_repeat(mut c: C, s: S, r: Bounds) {
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
     walk(c, s.b, mut m)
     c.deferred = true
-    let outside = c.have.clone()
-    for i in 0..c.have.len() { c.have[i] &= 0xFFFF_FFFF_FFFF_FF00 }
     let _ = enter_loop(mut c, m)
+    let active = counters(mut c, s, m, outside, r.hi)
+    let solo = c.solo
+    if active.len() != 0 { c.solo = true }
     let stop = local(mut c, ty)
     c.b(0x02)
     c.b(0x40)
@@ -1011,10 +1014,11 @@ fn fast_repeat(mut c: C, s: S, r: Bounds) {
     c.b(0)
     end(mut c)
     end(mut c)
+    c.solo = solo
+    end_counters(mut c, active)
     flush(mut c)
     c.deferred = false
     forget_all(mut c)
-    c.have = move outside
     free(mut c, ty, stop)
     free(mut c, TI, ch)
     free(mut c, ty, n)
@@ -1109,6 +1113,7 @@ fn repeat(mut c: C, s: S) {
 }
 
 fn fast_while(mut c: C, s: S) {
+    let outside = c.have.clone()
     let top = label(mut c)
     place(mut c, top)
     c.call_(FSTUCK)
@@ -1119,9 +1124,10 @@ fn fast_while(mut c: C, s: S) {
     if s.op != Sp.Forever { see(c, s.a, mut m) }
     walk(c, s.b, mut m)
     c.deferred = true
-    let outside = c.have.clone()
-    for i in 0..c.have.len() { c.have[i] &= 0xFFFF_FFFF_FFFF_FF00 }
     let _ = enter_loop(mut c, m)
+    let active = counters(mut c, s, m, outside, 0)
+    let solo = c.solo
+    if active.len() != 0 { c.solo = true }
     c.b(0x02)
     c.b(0x40)
     c.nest += 1
@@ -1162,10 +1168,11 @@ fn fast_while(mut c: C, s: S) {
     c.b(0)
     end(mut c)
     end(mut c)
+    c.solo = solo
+    end_counters(mut c, active)
     flush(mut c)
     c.deferred = false
     forget_all(mut c)
-    c.have = move outside
     free(mut c, TI, ch)
 }
 
@@ -1255,8 +1262,6 @@ fn fast_each(mut c: C, s: S) {
     walk(c, s.c, mut m)
     m[s.a] |= 2
     c.deferred = true
-    let outside = c.have.clone()
-    for i in 0..c.have.len() { c.have[i] &= 0xFFFF_FFFF_FFFF_FF00 }
     let _ = enter_loop(mut c, m)
     c.b(0x02)
     c.b(0x40)
@@ -1344,7 +1349,6 @@ fn fast_each(mut c: C, s: S) {
     flush(mut c)
     c.deferred = false
     forget_all(mut c)
-    c.have = move outside
     free(mut c, TI, stop)
     free(mut c, TI, ch)
     free(mut c, ty, n)
