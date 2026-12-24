@@ -329,7 +329,7 @@ async function profileOne(entry, recording, corpusId, opt) {
     const tracker = frameTracker(page);
     console.error(`${entry.id}: replaying`);
     await startProfiler(cdp);
-    const done = page.evaluate(([rec, id, budget]) => Replay.run(rec, { id, budgetMs: budget, withDrawing: false }), [recording, entry.id, budgetMs])
+    const done = page.evaluate(([rec, id, budget]) => Replay.run(rec, { id, budgetMs: budget, withDrawing: false, withStates: false }), [recording, entry.id, budgetMs])
       .catch(error => ({ error: String(error && error.message || error).slice(0, 800) }));
 
     const waitForFrame = async target => {

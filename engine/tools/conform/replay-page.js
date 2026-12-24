@@ -558,7 +558,7 @@
       window.__replayContext = ctx;
       return true;
     },
-    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false } = {}) {
+    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false, withStates = true } = {}) {
       const ctx = window.__replayContext;
       const kind = ctx.kind;
       ctx.frame = 0;
@@ -604,11 +604,13 @@
         if (CHECKPOINTS.includes(frame)) {
           const c = realNow();
           checkpoints[frame] = scriptMs;
-          const text = ctx.stateText();
-          states[frame] = fnv1aBytes(text);
-          stateTexts[frame] = text;
+          if (withStates) {
+            const text = ctx.stateText();
+            states[frame] = fnv1aBytes(text);
+            stateTexts[frame] = text;
+          }
           checkMs += realNow() - c;
-          console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame]}`);
+          console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame] ?? '-'}`);
           // The state text goes back with the result, not through the console: printing a large
           // state here would spend the replay's real-time budget on diagnostics.
         }
@@ -616,7 +618,7 @@
       console.log('[REPLAY] frames end');
       if (kind === 'tw') virtualTimers(false);
       checkpoints[frame] = scriptMs;
-      if (states[frame] === undefined) {
+      if (withStates && states[frame] === undefined) {
         const text = ctx.stateText();
         states[frame] = fnv1aBytes(text);
         stateTexts[frame] = text;
