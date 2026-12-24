@@ -1807,16 +1807,21 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
         c.unroll = unrolled(c, c.p)
         c.twice = c.unroll != 0
     }
+    // ほかの手続きの中にも書く本体は、書き終えたら式を元に戻す
+    let reused = c.p != NONE && c.fits[c.p] <= SMALL
+    if reused { c.twice = true }
     if !y && c.p != NONE { copy_args(mut c) }
     if y {
         let l = label(mut c)
         place(mut c, l)
     }
     list_of(mut c, first)
-    if recursive {
-        end(mut c)
+    if recursive || reused {
         unspill(mut c, 0)
         c.twice = false
+    }
+    if recursive {
+        end(mut c)
         c.unroll = 0
         for j in 0..c.carried[c.p].len() { c.get_(1 + c.ps[c.p].an + j) }
     } else { finish_script(mut c) }
