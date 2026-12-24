@@ -1348,6 +1348,19 @@ section('allocator and GC', () => {
     for (let i = 0; i < 4000; i++) tall = rt.e.rt_join(row, tall);
     check(rt.e.rt_length(tall) === 4e6 && rt.e.memory.buffer.byteLength - before < 64 << 20, 'text growing at its front copies little', String(rt.e.memory.buffer.byteLength - before));
   }
+  // The same long texts joined again and again, while others grow in place and collections come between.
+  {
+    const texts = Array.from({length: 12}, (_, i) => 'text ' + i + 'abc'.repeat(i * i * 3)), held = texts.map(t => rt.enc(t)); // all are roots
+    let mine = rt.enc(''), mineText = '', bad = 0;
+    for (let i = 0; i < 20000; i++) {
+      const a = ri(12), b = ri(12);
+      if (ri(3) === 0) { const p = ri(12) % 3; mine = rt.e.rt_join_own(mine, held[p]); mineText += texts[p]; }
+      if (mineText.length > 3000) { mine = rt.enc(''); mineText = ''; }
+      const whole = rt.e.rt_join(held[a], held[b]), more = rt.e.rt_join(whole, held[a]), other = rt.e.rt_join(mine, held[b]);
+      if (rt.readstr(whole) !== texts[a] + texts[b] || rt.readstr(more) !== texts[a] + texts[b] + texts[a] || rt.readstr(other) !== mineText + texts[b] || rt.readstr(mine) !== mineText) bad++;
+    }
+    check(bad === 0, 'long joins again', `${bad} wrong`);
+  }
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');
   rt.e.rt_list_push(lr, grown);
