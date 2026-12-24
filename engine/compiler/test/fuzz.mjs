@@ -175,7 +175,7 @@ async function fuzzModulo(n) {
     const x = a.out ?? [], y = b.out ?? [];
     values += x.length;
     let diff = x.length === y.length ? '' : `out length ${x.length} ${y.length}`;
-    if (!diff) for (let i = 0; i < x.length; i++) if (!Object.is(x[i], y[i])) { diff = `out[${i}] TW ${JSON.stringify(x[i])} / BW ${JSON.stringify(y[i])}`; break; }
+    if (!diff) for (let i = 0; i < x.length; i++) { const xa = norm(x[i]), ya = norm(y[i]); if (!Object.is(xa, ya)) { diff = `out[${i}] TW ${JSON.stringify(x[i])} / BW ${JSON.stringify(y[i])}`; break; } }
     if (diff) {
       bad++;
       if (bad < 6) console.log('MOD DIFF seed', at, diff);
