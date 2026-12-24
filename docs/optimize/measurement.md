@@ -51,7 +51,7 @@
 
 | ワークフロー | 起動 | 内容 |
 | --- | --- | --- |
-| `build.yml` | push / PR | Web のリングビルド、エンジン Wasm の準備、`node --test`、Playwright スモーク、Wasm 25 MiB 制限、ビルド SHA 照合 |
+| `build.yml` | push / PR | Web のリリースビルド、エンジン Wasm の準備、`node --test`、Playwright スモーク、Wasm 25 MiB 制限、ビルド SHA 照合 |
 | `engine.yml` | push/PR（`engine/**`） | ランタイム・ホスト・fuzz・畳み込み・再帰・適合・フォント・ビデオのテスト |
 | `rust.yml` | push / PR | クレート別テスト、Clippy、`rw-app` の check、wasm32 check |
 | `native.yml` | push/PR（`crates/rw-native-engine/**` ほか） | ネイティブビルド・テスト、`jsmath-check`、自前テスト作品、スレッド順序、fuzz、GC ストレス |
@@ -118,7 +118,7 @@ GitHub 上では、フォークして Actions の該当ワークフローを手�
 - **クラウド環境の揺れ**: 仮想マシンで測るため分散が大きく、最小と最大の差が大きい作品の倍率は参考になりません。GPU のない機械ではソフトウェア描画になり、描画の少ないエンジンが過大に有利になります。
 - **ソフトウェア GPU の CI ランナー**: `ui.mjs` は GPU 時間や fps を性能の主張にしません。ループバック計測には WAN 遅延や CDN の圧縮時間が含まれません。
 - **合成フィクスチャ**: 291 コスチューム・20,000 ブロックなどの合成プロジェクトは再現性のためのもので、実作品の分布を代表しません。実作品のバイト列はコミット・アップロードされず、計測スクリプトが一時的に取得します。
-- **ネスト・スタックのスタートアップ計測**: `fastwarp-run startup` はプロセスの spawn からスクリプト開始までで、ウォームアップの実行を除きます。`measure.mjs` のピークメモリは Linux の `VmHWM` で、OS によって意味が異なります（macOS では別の手段）。
+- **ネイティブの起動計測**: `fastwarp-run startup` はプロセスの spawn からスクリプト開始までで、ウォームアップの実行を除きます。`measure.mjs` のピークメモリは Linux の `VmHWM` で、OS によって意味が異なります（macOS では別の手段）。
 - **CI の有無**: `tools/native-parity` と `verify.yml` の全ピクセル一致は自動実行されません。手元または手動実行で確かめます。
 
 ## 関連ファイル
