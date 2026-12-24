@@ -534,17 +534,20 @@ pub fn reset_button(ui: &mut Ui, rect: Rect, id: Id, colors: &Colors) -> Respons
         ui.painter().rect_filled(rect, 4.0, colors.reset_hover());
     }
     let icon_rect = rect.shrink(4.0);
-    let tint = if colors.dark {
-        Color32::WHITE
+    // `src/p4/reset.svg` from TurboWarp/packager (MPL-2.0); dark mode inverts it to white
+    // (`[theme="dark"] img { filter: invert(100%); }`). Image::tint multiplies the source, so
+    // the dark variant is a second copy of the SVG with `fill="#fff"`.
+    let image = if colors.dark {
+        egui::Image::from_bytes(
+            "bytes://packager/reset-dark.svg",
+            include_bytes!("../assets/reset-dark.svg").as_slice(),
+        )
     } else {
-        Color32::BLACK
+        egui::Image::from_bytes(
+            "bytes://packager/reset.svg",
+            include_bytes!("../assets/reset.svg").as_slice(),
+        )
     };
-    // `src/p4/reset.svg` from TurboWarp/packager (MPL-2.0).
-    let image = egui::Image::from_bytes(
-        "bytes://packager/reset.svg",
-        include_bytes!("../assets/reset.svg").as_slice(),
-    )
-    .tint(tint);
     ui.put(icon_rect, image.fit_to_exact_size(icon_rect.size()));
     response
 }

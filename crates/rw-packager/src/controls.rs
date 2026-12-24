@@ -243,13 +243,14 @@ pub fn text_row(
         } else {
             colors.link
         };
+        // LearnMore.svelte renders "(?)"; the localized label is the title / ARIA name.
         text::paint(
             flow.ui.painter(),
             pos2(
                 help_rect.left(),
                 help_rect.top() + (line_h - help_layout.size.y) / 2.0,
             ),
-            help_label,
+            "(?)",
             style,
             color,
         );
