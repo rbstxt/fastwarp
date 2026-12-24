@@ -1062,8 +1062,8 @@ async function checkG2DirtyBeforeunloadSaveStatusDocTitle({ editorUrl }, browser
             dirtyBarStrings.some(s => /save to your computer|save now|save as/i.test(s)) &&
             dirtyBarDiff.changed >= 20;
 
-        // 5. Check document.title synced to "MyGame - RustWarp"
-        const docTitleSynced = docTitleAfterSet === 'MyGame - RustWarp';
+        // 5. Check document.title synced to "MyGame - FastWarp"
+        const docTitleSynced = docTitleAfterSet === 'MyGame - FastWarp';
 
         // 6. Check File > New dirty confirm does NOT wipe DirtyHeroB9
         await clearTelemetry(page);
@@ -1102,7 +1102,7 @@ async function checkG2DirtyBeforeunloadSaveStatusDocTitle({ editorUrl }, browser
             );
         }
         if (!saveStatusVisible) reasons.push('TWSaveStatus "Save to your computer" indicator not rendered on menu bar when dirty');
-        if (!docTitleSynced) reasons.push(`document.title expected "MyGame - RustWarp", got ${JSON.stringify(docTitleAfterSet)}`);
+        if (!docTitleSynced) reasons.push(`document.title expected "MyGame - FastWarp", got ${JSON.stringify(docTitleAfterSet)}`);
         if (!dirtyConfirmShown) {
             reasons.push(`File > New dirty confirm failed (survived=${spriteSurvivedNew}, backdrop=${confirmBackdrop})`);
         }
