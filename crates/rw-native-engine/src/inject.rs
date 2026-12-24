@@ -702,8 +702,10 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     get!(p, STATE).local_tee(s).local_get(r).i32_const(1).i32_xor().i32_or().i32_eqz().if_(EMPTY);
     c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
     if at.clock {
-        // The only one there is: no need to look for the next, as long as another pass follows.
-        ctl!(LEN).i32_const(1).i32_eq().if_(EMPTY);
+        // The only one there is: no need to look for the next, as long as another pass follows. One that has restarted
+        // itself is no longer in the list.
+        ctl!(LEN).i32_const(1).i32_xor();
+        get!(p, PLACE).i32_or().i32_eqz().if_(EMPTY);
         picture(&mut c, at);
         ctl!(DETACHED).i32_or().i32_eqz();
         clock(&mut c, at.ctl + ctl::NOW);
