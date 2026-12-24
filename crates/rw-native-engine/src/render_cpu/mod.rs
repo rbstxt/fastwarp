@@ -621,38 +621,40 @@ impl CpuRenderer {
         (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite())).then_some(b)
     }
 
-    fn paint_pen(&mut self) {
-        for i in self.pen.begin() {
-            let run = self.pen.log.runs[i];
-            if !run.stamps {
-                let pen = &mut self.pen;
-                for line in pen.log.lines[run.first * pen::LINE..][..run.count * pen::LINE].chunks_exact(pen::LINE) {
-                    pen::line(&mut pen.layer, pen.width, pen.height, line);
+    /// Makes a part of the pen layer show all commands.
+    fn paint_pen(&mut self, asked: pen::Rect) {
+        for (first, part) in self.pen.begin(asked) {
+            for i in first..self.pen.log.runs.len() {
+                let run = self.pen.log.runs[i];
+                if !run.stamps {
+                    let pen = &mut self.pen;
+                    for line in pen.log.lines[run.first * pen::LINE..][..run.count * pen::LINE].chunks_exact(pen::LINE) {
+                        pen::line(&mut pen.layer, pen.width, pen.height, part, line);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            for at in run.first..run.first + run.count {
-                let s: [f32; pen::STAMP] = self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP].try_into().unwrap();
-                let look = Look {
-                    x: s[1] as f64,
-                    y: s[2] as f64,
-                    direction: s[3] as f64,
-                    size: s[4] as f64,
-                    effects: std::array::from_fn(|k| s[6 + k] as f64),
-                    costume: s[0].round() as u32,
-                    style: s[5] as i32,
-                    visible: true,
-                };
-                let mut layer = std::mem::take(&mut self.pen.layer);
-                self.draw(&mut layer, look);
-                self.pen.layer = layer;
+                for at in run.first..run.first + run.count {
+                    let s: [f32; pen::STAMP] = self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP].try_into().unwrap();
+                    let look = Look {
+                        x: s[1] as f64,
+                        y: s[2] as f64,
+                        direction: s[3] as f64,
+                        size: s[4] as f64,
+                        effects: std::array::from_fn(|k| s[6 + k] as f64),
+                        costume: s[0].round() as u32,
+                        style: s[5] as i32,
+                        visible: true,
+                    };
+                    let mut layer = std::mem::take(&mut self.pen.layer);
+                    self.draw(&mut layer, look, part);
+                    self.pen.layer = layer;
+                }
             }
         }
-        self.pen.trim();
     }
 
     /// Draws a sprite as it looks on a stage of its own size.
-    fn draw(&mut self, layer: &mut [u8], look: Look) {
+    fn draw(&mut self, layer: &mut [u8], look: Look, part: pen::Rect) {
         let Some(costume) = self.costumes.get(look.costume) else { return };
         let Some(scale) = costume.scale_for(look.size) else { return };
         let (state, size) = (State::new(look, costume, self.exact), costume.size);
@@ -664,7 +666,7 @@ impl CpuRenderer {
             return;
         }
         let Some(picture) = self.costumes.picture(look.costume, scale, true) else { return };
-        let paint = pen::Paint { affine: &state.affine, picture: &picture, size, fx: &state.fx, mask: state.mask, nearest: state.nearest, clip };
+        let paint = pen::Paint { affine: &state.affine, picture: &picture, size, fx: &state.fx, mask: state.mask, nearest: state.nearest, clip, part };
         pen::sprite(layer, self.pen.width, self.pen.height, &paint);
     }
 
@@ -672,7 +674,7 @@ impl CpuRenderer {
     /// Pen commands still in the buffer at `cmd` are taken out, as in `draw_frame`.
     pub fn snapshot(&mut self, mem: &[u8], cmd: u32, targets: &[u32]) -> (u32, u32, Vec<u8>) {
         self.flush_pen(mem, cmd);
-        self.paint_pen();
+        self.paint_pen(self.pen.all());
         let mut out = vec![255; self.pen.width * self.pen.height * 4];
         let mut pen_shown = self.pen.empty || self.pen.layer.is_empty();
         let show_pen = |out: &mut Vec<u8>, pen: &pen::Pen| {
@@ -688,7 +690,7 @@ impl CpuRenderer {
                 show_pen(&mut out, &self.pen);
             }
             if is_visible(mem, target) || is_stage(mem, target) {
-                self.draw(&mut out, Look::read(mem, target));
+                self.draw(&mut out, Look::read(mem, target), self.pen.all());
             }
         }
         if !pen_shown {
@@ -906,7 +908,14 @@ impl Renderer for CpuRenderer {
         if query.mask.is_none() { self.outline(asker) } else { self.show(asker) }
         // The pictures of what is near.
         if self.near.iter().any(|n| n.0 == PEN) {
-            self.paint_pen();
+            // The columns and rows that `shows` reads for the corners, and one more for its rounding.
+            let (a, b) = (self.pen_state.affine.local(area.left, area.bottom), self.pen_state.affine.local(area.right, area.top));
+            let ends = |k: usize, n: usize| {
+                let (low, high) = (a[k].min(b[k]) as f64 * (n - 1) as f64, a[k].max(b[k]) as f64 * (n - 1) as f64);
+                ((low.floor() - 1.0).max(0.0) as usize, (high.floor() + 2.0).clamp(0.0, n as f64) as usize)
+            };
+            let ((left, right), (top, bottom)) = (ends(0, self.pen.width), ends(1, self.pen.height));
+            self.paint_pen(pen::Rect { left, right, top, bottom });
         }
         let mut layers = Vec::with_capacity(self.near.len());
         for i in 0..self.near.len() {
@@ -1067,7 +1076,8 @@ impl Renderer for CpuRenderer {
 
     fn flush_pen(&mut self, mem: &[u8], cmd: u32) {
         if self.keeps_pen && self.pen.take(mem, cmd) {
-            self.paint_pen();
+            self.paint_pen(self.pen.all());
+            self.pen.trim();
         }
     }
 
