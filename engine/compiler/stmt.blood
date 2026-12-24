@@ -44,13 +44,13 @@ fn place(mut c: C, l: u64) {
     forget_all(mut c)
 }
 
-fn if_(mut c: C) {
+pub fn if_(mut c: C) {
     c.b(0x04)
     c.b(0x40)
     c.nest += 1
 }
-fn else_(mut c: C) { c.b(0x05) }
-fn end(mut c: C) {
+pub fn else_(mut c: C) { c.b(0x05) }
+pub fn end(mut c: C) {
     c.b(0x0B)
     c.nest -= 1
 }
@@ -299,7 +299,7 @@ fn finish_script(mut c: C) {
 
 fn empty(c: C) -> u64 { c.strs[0].at & 0xFFFF_FFFF }
 
-fn release(mut c: C) {
+pub fn release(mut c: C) {
     while c.ti.len() > 0 { c.fi.push(c.ti.pop() ?? 0) }
     while c.tl.len() > 0 { c.fl.push(c.tl.pop() ?? 0) }
     while c.td.len() > 0 { c.fd.push(c.td.pop() ?? 0) }
@@ -640,7 +640,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     c.b(0x6A)
     put(mut c, h)
     unmark(mut c, l, h, m)
-    if !numeric {
+    if !numeric && !direct {
         else_(mut c)
         laddr(mut c, l)
         c.cold = true
@@ -849,9 +849,8 @@ fn one_stmt(mut c: C, i: u64) {
             drop_items(mut c, s.a)
         }
         .If => branch(mut c, s),
-        .Repeat => { if !delete_loop(mut c, s) { repeat(mut c, s) } }
-        .Forever | .Until | .While => while_(mut c, s),
-        .For => each(mut c, s),
+        .Repeat => { if !delete_loop(mut c, s) && !proven(mut c, s) { repeat(mut c, s) } }
+        .Forever | .Until | .While | .For => { if !proven(mut c, s) { any_loop(mut c, s) } }
         // 本家と同じくフレームの始まりの時刻を見る。ワープ中は進まないので、500msの見張りまで待つことになる
         .Wait => {
             let a = slot(mut c)
@@ -1212,6 +1211,11 @@ fn join_run(mut c: C, s: S) -> bool {
     true
 }
 
+/// 中断しないループを書き出す
+pub fn any_loop(mut c: C, s: S) {
+    if s.op == Sp.Repeat { repeat(mut c, s) } else if s.op == Sp.For { each(mut c, s) } else { while_(mut c, s) }
+}
+
 fn repeat(mut c: C, s: S) {
     if join_run(mut c, s) { return }
     let r = int_bounds(c, s.a)
@@ -1255,11 +1259,13 @@ fn repeat(mut c: C, s: S) {
             check_integers(mut c, guesses, outside)
             if_(mut c)
             let known = believe(mut c, guesses, outside)
+            let twice = c.twice
+            let mark = c.spilled.len()
             c.twice = true
             rounds(mut c, s, m, known, top, guesses, Bounds { lo: FEW, hi: MANY }, n, narrow)
             c.sure = []
-            unspill(mut c, 0)
-            c.twice = false
+            unspill(mut c, mark)
+            c.twice = twice
             else_(mut c)
             c.have = top.clone()
         }

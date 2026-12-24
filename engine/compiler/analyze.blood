@@ -688,10 +688,43 @@ fn grow(mut c: C, v: u64, m: u64) {
 }
 
 /// 入れたあとの種類。storedが数値へ直すことがある
-fn kept(c: C, i: u64) -> u64 { c.ns[i].m | (if strung(c, i) { 1 } else { 0 }) }
+pub fn kept(c: C, i: u64) -> u64 { c.ns[i].m | (if strung(c, i) { 1 } else { 0 }) }
 
 /// 必ずある要素か: 長さの変わらないリストの、範囲内の定数の番号
 fn present(c: C, n: N) -> bool { c.vs[n.a].fixed && fixed_index(c, n.b) && c.ns[n.b].f < (c.vs[n.a].n + 1).to_f64() }
+
+/// 演算の答えの種類を、中の値の種類から求める
+pub fn arith_kind(c: C, n: N) -> u64 {
+    let m = n.m
+    match n.op {
+        .Add | .Sub => {
+            let a = numk(c.ns[n.a].m)
+            let b = numk(c.ns[n.b].m)
+            m = 3 | (if (a & b & 2) != 0 { 4 } else { 0 })
+        }
+        .Mul => {
+            let a = numk(c.ns[n.a].m)
+            let b = numk(c.ns[n.b].m)
+            let ka = c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0
+            let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0
+            m = 3 | (if ((a & 2) != 0 && !kb) || ((b & 2) != 0 && !ka) { 4 } else { 0 })
+        }
+        .Div => {
+            let a = numk(c.ns[n.a].m)
+            let x = c.ns[n.a].f
+            let ka = c.ns[n.a].op == Op.Num && x == x && x != 0.0 && x.abs() != std.f64.INFINITY
+            let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
+            m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
+        }
+        .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
+        .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
+        .Round | .Floor | .Ceil | .Abs => { m = numk(c.ns[n.a].m) }
+        .Atan => { m = 1 }
+        .Exp | .Pow10 => { m = 3 }
+        _ => {}
+    }
+    m
+}
 
 fn kinds(mut c: C) {
     for i in 0..c.ns.len() {
@@ -701,30 +734,7 @@ fn kinds(mut c: C) {
             .Var => { m = c.vs[n.a].m }
             .Get => { m = c.vs[n.a].m | (if present(c, n) { 0 } else { 8 }) }
             .Arg => { m = c.params[n.a].m }
-            .Add | .Sub => {
-                let a = numk(c.ns[n.a].m)
-                let b = numk(c.ns[n.b].m)
-                m = 3 | (if (a & b & 2) != 0 { 4 } else { 0 })
-            }
-            .Mul => {
-                let a = numk(c.ns[n.a].m)
-                let b = numk(c.ns[n.b].m)
-                let ka = c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0
-                let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0
-                m = 3 | (if ((a & 2) != 0 && !kb) || ((b & 2) != 0 && !ka) { 4 } else { 0 })
-            }
-            .Div => {
-                let a = numk(c.ns[n.a].m)
-                let x = c.ns[n.a].f
-                let ka = c.ns[n.a].op == Op.Num && x == x && x != 0.0 && x.abs() != std.f64.INFINITY
-                let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
-                m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
-            }
-            .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
-            .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
-            .Round | .Floor | .Ceil | .Abs => { m = numk(c.ns[n.a].m) }
-            .Atan => { m = 1 }
-            .Exp | .Pow10 => { m = 3 }
+            .Add | .Sub | .Mul | .Div | .Mod | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 => { m = arith_kind(c, n) }
             .Call => {
                 call_kinds(mut c, n.a)
                 let q = c.args[n.a]

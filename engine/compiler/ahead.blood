@@ -1,0 +1,388 @@
+/// ループに入る前に、中で使う番号の範囲と値の種類を先に読み、確かめる手間を入口の1回にまとめる。
+///
+/// 「item i of X」は毎回、番号が範囲内か、値が数値かを調べている。iの動く範囲が分かっていれば、入口で
+/// 「Xは十分に長く、全部が数値」と1度確かめるだけで、中では何も調べなくてよい。
+/// ループを2回書き出し、確かめられたら調べない版を、だめなら今までの版を走らせる。入れ子は一番外側でまとめて確かめる。
+///
+/// 範囲はここだけで求め、書き出す側はそれを信じる(cleared)。分からないものは今までどおり調べる。
+namespace bwc
+
+const MOST_WORK: u64 = 420
+const LONGEST: i64 = 16000000
+/// kindsと同じ値の種類のうち、数値としてそのまま使えないもの
+const ODD: u64 = 60
+
+/// 今いる所で成り立つこと。env: 整数の範囲、kind: 値の種類
+struct View { env: Vec<Bounds>, kind: Vec<u64> }
+
+/// 入口で確かめること。still: 長さが変わらないリスト、pure: 数値しか入らないリスト、need: 要る長さ、sure: 数値だと確かめる変数
+struct Plan { still: Vec<bool>, pure: Vec<bool>, need: Vec<i64>, sure: Vec<bool>, gain: u64, dropped: bool }
+
+/// 扱う文だけの列か。扱えないものがあれば大きな値、扱えるなら手間
+fn work(c: C, head: u64) -> u64 {
+    let sum: u64 = 0
+    let i = head
+    while i != 0 && sum < NO {
+        let s = c.ss[i]
+        if s.y { return NO }
+        sum += match s.op {
+            .Set => 1 + size_of(c, s.b),
+            .Replace => 1 + size_of(c, s.b) + size_of(c, s.c),
+            .If => 1 + size_of(c, s.a) + work(c, s.b) + work(c, s.c),
+            .Repeat | .Until | .While => 4 + size_of(c, s.a) + work(c, s.b),
+            .For => 4 + size_of(c, s.b) + work(c, s.c),
+            _ => NO
+        }
+        i = s.nx
+    }
+    sum
+}
+
+fn size_of(c: C, i: u64) -> u64 {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .True | .Arg | .Var | .Len | .X | .Y | .Dir | .Size | .Timer | .MouseX | .MouseY | .MouseDown => 1,
+        .Get => 2 + size_of(c, n.b),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Letter => 1 + size_of(c, n.a) + size_of(c, n.b),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => 1 + size_of(c, n.a),
+        _ => NO
+    }
+}
+
+fn hull_of(a: Bounds, b: Bounds) -> Bounds {
+    if a.lo > a.hi || b.lo > b.hi { return unknown_bounds() }
+    Bounds { lo: if a.lo < b.lo { a.lo } else { b.lo }, hi: if a.hi > b.hi { a.hi } else { b.hi } }
+}
+
+/// 数値として使う変数。入口で数値だと確かめる値打ちがある
+fn wanted(c: C, i: u64, num: bool, mut p: Plan) {
+    let n = c.ns[i]
+    if n.op == Op.Var {
+        if num && (c.vs[n.a].m & ODD) != 0 { p.sure[n.a] = true }
+        return
+    }
+    if n.op == Op.Get {
+        wanted(c, n.b, true, mut p)
+        return
+    }
+    if n.op is .Lt | .Gt | .Eq | .And | .Or {
+        let both = !(n.op is .And | .Or) && !texty(c.ns[n.a].op) && !texty(c.ns[n.b].op)
+        wanted(c, n.a, both, mut p)
+        wanted(c, n.b, both, mut p)
+        return
+    }
+    if is_binary(n.op) {
+        wanted(c, n.a, true, mut p)
+        wanted(c, n.b, true, mut p)
+        return
+    }
+    if is_arith(n.op) || n.op == Op.Not { wanted(c, n.a, n.op != Op.Not, mut p) }
+}
+
+fn wanted_in(c: C, head: u64, mut p: Plan) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set => wanted(c, s.b, false, mut p),
+            .Replace => {
+                wanted(c, s.b, true, mut p)
+                wanted(c, s.c, false, mut p)
+            }
+            .If => {
+                wanted(c, s.a, false, mut p)
+                wanted_in(c, s.b, mut p)
+                wanted_in(c, s.c, mut p)
+            }
+            .For => {
+                wanted(c, s.b, true, mut p)
+                wanted_in(c, s.c, mut p)
+            }
+            _ => {
+                wanted(c, s.a, s.op == Sp.Repeat, mut p)
+                wanted_in(c, s.b, mut p)
+            }
+        }
+        i = s.nx
+    }
+}
+
+/// 番号iが必ずリストlの中に入るなら、要る長さを控える
+fn placed(mut c: C, l: u64, i: u64, w: View, mut p: Plan) -> bool {
+    if !p.still[l] { return false }
+    let r = env_bounds(c, i, w.env)
+    let most = if c.vs[l].fixed { c.vs[l].n.to_i64() } else { LONGEST }
+    if r.lo < 1 || r.lo > r.hi || r.hi > most { return false }
+    if r.hi > p.need[l] { p.need[l] = r.hi }
+    true
+}
+
+/// 式を下から見て、分かった種類に書き換える(jotが元を控える)
+fn learn_kind(mut c: C, i: u64, w: View, mut p: Plan) {
+    let n = c.ns[i]
+    let m = n.m
+    match n.op {
+        .Var => { if !c.vs[n.a].list { m = w.kind[n.a] } }
+        .Get => {
+            learn_kind(mut c, n.b, w, mut p)
+            let constant = place_of(c, n.b) != NONE
+            let own = if p.pure[n.a] { 3 } else { c.vs[n.a].m }
+            if !constant && placed(mut c, n.a, n.b, w, mut p) {
+                c.cleared[n.b] = n.a + 1
+                p.gain += 1
+                m = own
+            } else {
+                c.cleared[n.b] = 0
+                m = m & (own | 8)
+            }
+        }
+        .Lt | .Gt | .Eq | .And | .Or | .Letter => {
+            learn_kind(mut c, n.a, w, mut p)
+            learn_kind(mut c, n.b, w, mut p)
+        }
+        .Not | .StrLen => learn_kind(mut c, n.a, w, mut p),
+        _ => {
+            if !is_arith(n.op) { return }
+            learn_kind(mut c, n.a, w, mut p)
+            if is_binary(n.op) { learn_kind(mut c, n.b, w, mut p) }
+            m = m & arith_kind(c, n)
+        }
+    }
+    if m == 0 || c.imp[i] { m = n.m }
+    let b = c.bail[i]
+    if !c.imp[i] {
+        if n.op is .Var | .Get { b = (m & ODD) != 0 }
+        if is_binary(n.op) { b = shaky(c, n.a) || shaky(c, n.b) || (m & 4) != 0 } else if is_arith(n.op) { b = shaky(c, n.a) || (m & 4) != 0 }
+    }
+    if m == n.m && b == c.bail[i] { return }
+    jot(mut c, i)
+    c.ns[i].m = m
+    c.bail[i] = b
+}
+
+fn learn_list(mut c: C, head: u64, mut w: View, mut p: Plan) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set => {
+                learn_kind(mut c, s.b, w, mut p)
+                let k = kept(c, s.b)
+                let r = env_bounds(c, s.b, w.env)
+                w.kind[s.a] = k
+                w.env[s.a] = r
+            }
+            .Replace => {
+                learn_kind(mut c, s.b, w, mut p)
+                learn_kind(mut c, s.c, w, mut p)
+                if p.pure[s.a] && (kept(c, s.c) & ODD) != 0 {
+                    p.pure[s.a] = false
+                    p.dropped = true
+                }
+                let constant = place_of(c, s.b) != NONE
+                if !constant && placed(mut c, s.a, s.b, w, mut p) {
+                    c.cleared[s.b] = s.a + 1
+                    p.gain += 1
+                } else { c.cleared[s.b] = 0 }
+            }
+            .If => {
+                learn_kind(mut c, s.a, w, mut p)
+                let other = View { env: w.env.clone(), kind: w.kind.clone() }
+                learn_list(mut c, s.b, mut w, mut p)
+                learn_list(mut c, s.c, mut other, mut p)
+                for v in 0..c.vs.len() {
+                    w.kind[v] |= other.kind[v]
+                    w.env[v] = hull_of(w.env[v], other.env[v])
+                }
+            }
+            _ => learn_loop(mut c, s, mut w, mut p)
+        }
+        i = s.nx
+    }
+}
+
+fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
+    let each = s.op == Sp.For
+    let body = if each { s.c } else { s.b }
+    let count = unknown_bounds()
+    if s.op == Sp.Repeat {
+        learn_kind(mut c, s.a, w, mut p)
+        count = env_bounds(c, s.a, w.env)
+    }
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    walk(c, body, mut m)
+    if each {
+        // 上限は周ごとに評価される。本体が変えないときだけ、範囲に使える
+        let e = Vec.filled<u64>(c.vs.len() + 1, 0)
+        see(c, s.b, mut e)
+        let same = true
+        for v in 0..c.vs.len() { if e[v] != 0 && ((m[v] & 38) != 0 || v == s.a) { same = false } }
+        if same { count = env_bounds(c, s.b, w.env) }
+    }
+    // 周の先頭の範囲。start: 入る前、steps: 1周で動く幅
+    let flat = w.env.clone()
+    for v in 0..c.vs.len() { if (m[v] & 6) != 0 { flat[v] = unknown_bounds() } }
+    let top = flat.clone()
+    let after = flat.clone()
+    let inside = flat.clone()
+    for v in 0..c.vs.len() {
+        if (m[v] & 6) != 2 || c.vs[v].list || (each && v == s.a) { continue }
+        let start = w.env[v]
+        if start.lo > start.hi { continue }
+        let step = reach(mut c, body, v, m, mut flat)
+        if step.lo > step.hi { continue }
+        if s.op is .Until | .While {
+            let limit = guard_limit(c, s.a, v, s.op == Sp.Until, m)
+            if step.lo < 0 || limit.lo > limit.hi { continue }
+            let far = bounded_range(start.lo, limit.hi + step.hi)
+            if far.lo > far.hi { continue }
+            top[v] = hull_of(start, far)
+            after[v] = top[v]
+            inside[v] = if limit.hi < top[v].hi { Bounds { lo: start.lo, hi: limit.hi } } else { top[v] }
+            if inside[v].lo > inside[v].hi { inside[v] = top[v] }
+        } else {
+            if count.lo > count.hi || count.hi < 1 { continue }
+            top[v] = bounded_range(start.lo + step.lo * (count.hi - 1), start.hi + step.hi * (count.hi - 1))
+            after[v] = bounded_range(start.lo + step.lo * count.hi, start.hi + step.hi * count.hi)
+            inside[v] = top[v]
+        }
+    }
+    let before = w.kind.clone()
+    let kind = w.kind.clone()
+    if each {
+        kind[s.a] = 1
+        if (m[s.a] & 6) == 0 && count.lo <= count.hi && count.hi >= 1 { inside[s.a] = Bounds { lo: 1, hi: count.hi } } else { inside[s.a] = unknown_bounds() }
+        after[s.a] = hull_of(w.env[s.a], inside[s.a])
+    }
+    // 種類は、周の先頭と終わりで同じになるまで広げる
+    let mark = c.spilled.len()
+    let turns: u64 = 0
+    while true {
+        unspill(mut c, mark)
+        let now = View { env: top.clone(), kind: kind.clone() }
+        if s.op is .Until | .While { learn_kind(mut c, s.a, now, mut p) }
+        if each { learn_kind(mut c, s.b, now, mut p) }
+        now.env = inside.clone()
+        learn_list(mut c, body, mut now, mut p)
+        let same = true
+        for v in 0..c.vs.len() {
+            if (m[v] & 6) == 0 || (each && v == s.a) { continue }
+            let all = kind[v] | now.kind[v]
+            if all != kind[v] {
+                kind[v] = if turns >= 4 { all | c.vs[v].m } else { all }
+                same = false
+            }
+        }
+        if same { break }
+        turns += 1
+    }
+    for v in 0..c.vs.len() {
+        w.kind[v] = if each && v == s.a { before[v] | 1 } else { kind[v] | before[v] }
+        w.env[v] = after[v]
+    }
+}
+
+/// ループsを、入口で確かめて調べない版と、今までの版の2つにする。値打ちがなければ何もせずfalse
+pub fn proven(mut c: C, s: S) -> bool {
+    if s.y || c.ahead || !c.warp || breaks(c) || c.cold || c.deep != 0 || s.op == Sp.Forever { return false }
+    let body = if s.op == Sp.For { s.c } else { s.b }
+    if work(c, body) + size_of(c, if s.op == Sp.For { s.b } else { s.a }) > MOST_WORK { return false }
+    let n = c.vs.len()
+    let m = Vec.filled<u64>(n + 1, 0)
+    walk_one(c, s, mut m)
+    if m[n] != 0 { return false }
+    let p = Plan { still: Vec.filled<bool>(n, false), pure: Vec.filled<bool>(n, false), need: Vec.filled<i64>(n, 0), sure: Vec.filled<bool>(n, false), gain: 0, dropped: false }
+    let any = false
+    for v in 0..n {
+        if !c.vs[v].list || (m[v] & 86) != 0 || (m[v] & 40) == 0 { continue }
+        p.still[v] = true
+        p.pure[v] = true
+        any = true
+    }
+    if !any { return false }
+    if s.op == Sp.For { wanted(c, s.b, true, mut p) } else { wanted(c, s.a, s.op == Sp.Repeat, mut p) }
+    wanted_in(c, body, mut p)
+    if c.cleared.len() != c.ns.len() { c.cleared = Vec.filled<u64>(c.ns.len(), 0) }
+    let twice = c.twice
+    c.twice = true
+    let mark = c.spilled.len()
+    let turns: u64 = 0
+    while true {
+        unspill(mut c, mark)
+        p.gain = 0
+        p.dropped = false
+        p.need = Vec.filled<i64>(n, 0)
+        let w = View { env: Vec.filled<Bounds>(n, unknown_bounds()), kind: Vec.filled<u64>(n, 0) }
+        for v in 0..n {
+            w.kind[v] = c.vs[v].m
+            if c.vs[v].list { continue }
+            if p.sure[v] { w.kind[v] = if (c.vs[v].m & 3) != 0 { c.vs[v].m & 3 } else { 3 } }
+            w.env[v] = var_bounds(c, v)
+        }
+        learn_loop(mut c, s, mut w, mut p)
+        turns += 1
+        if !p.dropped { break }
+    }
+    // 長さが変わらないと最初から分かっているリストだけなら、いつもの版で足りる
+    let checks: u64 = 0
+    for v in 0..n { if p.need[v] > 0 && (!c.vs[v].fixed || (c.vs[v].m & ODD) != 0) { checks += 1 } }
+    if p.gain == 0 || checks == 0 || checks > 6 {
+        unspill(mut c, mark)
+        c.twice = twice
+        forget_cleared(mut c)
+        return false
+    }
+    // 入口の確かめ。書き換える前の状態で読む
+    c.i32(1)
+    for v in 0..n {
+        if p.still[v] && p.need[v] > 0 && !c.vs[v].fixed {
+            read(mut c, v)
+            c.i32(p.need[v])
+            c.b(0x4F)
+            c.b(0x71)
+        }
+        if p.still[v] && p.pure[v] && (c.vs[v].m & ODD) != 0 {
+            laddr(mut c, v)
+            c.mem(I32LD, 12)
+            c.i32(1)
+            c.b(0x71)
+            c.b(0x71)
+        }
+        if p.sure[v] && (m[v] & 1) != 0 {
+            read(mut c, v)
+            read(mut c, v)
+            c.b(0x61)
+            c.b(0x71)
+        }
+    }
+    let t = local(mut c, TI)
+    c.set_(t)
+    split(mut c, m)
+    c.get_(t)
+    free(mut c, TI, t)
+    if_(mut c)
+    release(mut c)
+    let before = c.have.clone()
+    c.ahead = true
+    any_loop(mut c, s)
+    release(mut c)
+    settle(mut c, before, m)
+    unspill(mut c, mark)
+    c.twice = twice
+    forget_cleared(mut c)
+    let then = std.mem.take(mut c.have)
+    c.have = before.clone()
+    else_(mut c)
+    any_loop(mut c, s)
+    release(mut c)
+    settle(mut c, before, m)
+    c.ahead = false
+    end(mut c)
+    meet(mut c, then)
+    true
+}
+
+fn forget_cleared(mut c: C) { for i in 0..c.cleared.len() { c.cleared[i] = 0 } }
+
+/// 番号の式iが、リストlの中を必ず指すと入口で確かめてあるか
+pub fn is_cleared(c: C, l: u64, i: u64) -> bool { i < c.cleared.len() && c.cleared[i] == l + 1 }
