@@ -88,6 +88,16 @@ export function generate() {
     B('data_setvariableto', { VALUE: lit(pick(['0', '3', '4', '1e-7', 'false', '007'])) }, { VARIABLE: ['c', 'id_c'] }),
     B('control_repeat', { TIMES: [1, [6, pick(counts)]], SUBSTACK: [2, seq([...Array.from({ length: 1 + ri(4) }, statement), calls ? B('procedures_call', {}, {}, mutation('g')) : null])] }),
     calls ? B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: [2, seq([assign()])] }) : null,
+    // what may follow: loops that disappear, loops inside loops, a loop that calls a block, assignments
+    ...Array.from({ length: ri(4) }, () => {
+      const loop = (times, inside) => B('control_repeat', { TIMES: [1, [6, times]], SUBSTACK: [2, seq(inside)] });
+      const some = () => Array.from({ length: 1 + ri(3) }, statement);
+      const k = ri(calls ? 4 : 3);
+      if (k === 0) return loop('0', some());
+      if (k === 1) return loop(pick(counts), [...some(), loop(pick(counts), some())]);
+      if (k === 2) return assign();
+      return loop(pick(counts), [...some(), B('procedures_call', {}, {}, mutation('g')), ...some()]);
+    }),
   ];
 
   const proto = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: 'f', argumentids: '[]', argumentnames: '[]', argumentdefaults: '[]', warp: 'true' } });
@@ -102,6 +112,11 @@ export function generate() {
     blocks[head].next = seq([assign(), assign()]);
     blocks[blocks[head].next].parent = head;
   }
+  const proto2 = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: 'g', argumentids: '[]', argumentnames: '[]', argumentdefaults: '[]', warp: 'true' } });
+  const def2 = B('procedures_definition', { custom_block: [1, proto2] }, {}, { topLevel: true, x: 400, y: 200 });
+  blocks[proto2].parent = def2;
+  blocks[def2].next = assign();
+  blocks[blocks[def2].next].parent = def2;
   const call = B('procedures_call', {}, {}, { mutation: { tagName: 'mutation', children: [], proccode: 'f', argumentids: '[]', warp: 'true' } });
   const top = B('event_whenflagclicked', {}, {}, { topLevel: true, x: 40, y: 40 });
   blocks[top].next = call;

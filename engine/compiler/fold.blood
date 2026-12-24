@@ -800,6 +800,7 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
                 }
                 c.ss[at].nx = s.nx
                 e.folded += 1
+                prev = at
                 i = s.nx
                 continue
             }
