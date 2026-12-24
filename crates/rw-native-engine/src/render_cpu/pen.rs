@@ -298,8 +298,9 @@ impl Pen {
 /// Where older commands cannot be seen any more, in blocks of 8 by 8 pixels of a part of the layer.
 ///
 /// Projects that never wipe may draw hundreds of thousands of thick lines over each other. Two different pictures under
-/// a line of opacity `a` come out nearer to each other: a difference `d` becomes at most `ceil((1 - a) * d)`. When it
-/// has come down from 255 to 1, what was there before does not count: blending in 8 bits is only defined that far.
+/// a line of opacity `a` come out nearer to each other: a difference `d` becomes at most `ceil((1 - a) * d)`. In the end
+/// it may be 1, for blending in 8 bits is only defined that far. So it may be `floor(1 / (1 - a))` below the last line,
+/// and so on downwards; where that has come to 255, what is further down does not count.
 pub struct Cover {
     part: Rect,
     columns: usize,
@@ -315,23 +316,14 @@ const BLOCK: usize = 8;
 impl Cover {
     /// Looks through the lines of the runs from `first` on. Nothing, where they do not lie over each other often.
     pub fn new(log: &Log, first: usize, part: Rect, width: usize, height: usize) -> Option<Cover> {
-        const DEEP: usize = 12;
-        let runs = &log.runs[first..];
-        let lines = |run: &Run| if run.stamps { &[] } else { &log.lines[run.first * LINE..(run.first + run.count) * LINE] };
-        let area = (part.right - part.left) * (part.bottom - part.top);
-        let mut painted = 0;
-        let deep = runs.iter().flat_map(|run| lines(run).chunks_exact(LINE)).any(|l| {
-            if let Some(r) = reached(l, width, height) {
-                painted += r.right.min(part.right).saturating_sub(r.left.max(part.left)) * r.bottom.min(part.bottom).saturating_sub(r.top.max(part.top));
-            }
-            painted > DEEP * area
-        });
-        if !deep {
+        if !deep(log, first, part, width, height) {
             return None;
         }
+        let runs = &log.runs[first..];
+        let lines = |run: &Run| if run.stamps { &[] } else { &log.lines[run.first * LINE..(run.first + run.count) * LINE] };
         let (columns, rows) = ((part.right - part.left).div_ceil(BLOCK), (part.bottom - part.top).div_ceil(BLOCK));
         let mut from = vec![0; columns * rows];
-        let mut apart = vec![255.0f32; columns * rows];
+        let mut apart = vec![1.0f32; columns * rows];
         let mut open = columns * rows;
         let mut number = runs.iter().map(|run| run.count).sum::<usize>();
         // Long slanted lines have many blocks in their box and cover few.
@@ -373,15 +365,15 @@ impl Cover {
                 for y in top..bottom {
                     for x in left..right {
                         let block = y * columns + x;
-                        if apart[block] <= 1.0 {
+                        if apart[block] >= 255.0 {
                             continue;
                         }
                         // A line is convex: it covers what is between the corners.
                         let (a, b) = ((x * BLOCK) as f32, (y * BLOCK) as f32);
                         let (c, d) = (a + (BLOCK - 1) as f32, b + (BLOCK - 1) as f32);
                         if inside(a, b) && inside(c, b) && inside(a, d) && inside(c, d) {
-                            apart[block] = (apart[block] * keep).ceil();
-                            if apart[block] <= 1.0 {
+                            apart[block] = (apart[block] / keep).floor();
+                            if apart[block] >= 255.0 {
                                 from[block] = at as u32;
                                 open -= 1;
                             }
@@ -441,32 +433,177 @@ impl Cover {
     }
 }
 
-/// Draws the lines of runs without stamps, all below the row where another thread begins: each has rows of its own.
-/// `cover` says which parts of them count. What comes out does not depend on the number of threads.
-pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, cover: Option<&Cover>, width: usize, height: usize) {
-    use rayon::prelude::*;
-    let rows = (part.bottom - part.top).div_ceil(rayon::current_num_threads().max(1) * 2).next_multiple_of(BLOCK);
-    let skipped = cover.map_or(0, |cover| cover.first);
-    layer[part.top * width * 4..part.bottom * width * 4].par_chunks_mut(rows * width * 4).enumerate().for_each(|(i, band)| {
-        let top = part.top + i * rows;
-        let band_part = Rect { top, bottom: (top + rows).min(part.bottom), ..part };
-        let mut number = 0;
-        for run in &log.runs[first..] {
-            for k in skipped.saturating_sub(number).min(run.count)..run.count {
-                let l = &log.lines[(run.first + k) * LINE..][..LINE];
-                let open = match cover {
-                    Some(cover) => cover.open(number + k, l, (top, band_part.bottom), width, height)
-                        .map(|open| Rect { top: open.top.max(top), bottom: open.bottom.min(band_part.bottom), ..open })
-                        .filter(|open| open.top < open.bottom),
-                    None => Some(band_part),
-                };
-                if let Some(open) = open {
-                    line(band, top, width, height, open, l);
-                }
+/// A part of a line that has to be painted.
+#[derive(Clone, Copy)]
+struct Piece {
+    /// Counted from the first line that was looked at.
+    line: u32,
+    left: u16,
+    right: u16,
+    top: u16,
+    bottom: u16,
+}
+
+/// What `Cover` does, for each pixel, among rows of a layer that has only lines: what of them can still be seen.
+///
+/// Thick lines on a grid leave gaps, and the blocks around those never count as covered, though all but a few pixels
+/// there are. Here only the pixels that are left are looked at, line after line from the newest on.
+struct Uncovered {
+    /// The newest first.
+    pieces: Vec<Piece>,
+    /// Lines before this one are painted as a whole: there was too much to note.
+    whole: usize,
+}
+
+impl Uncovered {
+    /// Too many to be worth it. They take 12 MB.
+    const MOST: usize = 1 << 20;
+
+    #[inline(always)]
+    fn look(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered {
+        let (columns, rows) = ((part.right - part.left).div_ceil(BLOCK), (part.bottom - part.top).div_ceil(BLOCK));
+        // How far two different pictures below may be apart, by rows of blocks, and in which rows not all may be anything.
+        let mut apart = vec![[255.0f32; BLOCK]; columns * rows * BLOCK];
+        let mut open = vec![0u8; columns * rows];
+        for y in 0..part.bottom - part.top {
+            for x in 0..part.right - part.left {
+                let block = y / BLOCK * columns + x / BLOCK;
+                apart[block * BLOCK + y % BLOCK][x % BLOCK] = 1.0;
+                open[block] |= 1 << (y % BLOCK);
             }
-            number += run.count;
+        }
+        let mut blocks = columns * rows;
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut number = lines.iter().map(|run| run.len() / LINE).sum::<usize>();
+        for l in lines.iter().rev().flat_map(|run| run.chunks_exact(LINE).rev()) {
+            if blocks == 0 {
+                break;
+            }
+            if pieces.len() > Self::MOST {
+                return Uncovered { pieces, whole: number };
+            }
+            number -= 1;
+            // As in `line`, but the first pixel is that of the part.
+            let (length, reach) = (l[5], (l[4] + 1.0) * 0.5);
+            let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5 - part.left as f32, l[7] + height as f32 / 2.0 - 0.5 - part.top as f32);
+            let (nx, ny) = if l[8].abs() < 1e-3 && l[9].abs() < 1e-3 { (1.0, 0.0) } else { (l[8] / length.max(1e-3), l[9] / length.max(1e-3)) };
+            let range = |a: f32, b: f32, count: usize| (((a.min(b) - reach - 1.0).max(0.0) as usize), ((a.max(b) + reach + 2.0).clamp(0.0, count as f32) as usize));
+            let ((left, right), (top, bottom)) = (range(x0, x0 + nx * length, part.right - part.left), range(y0, y0 + ny * length, part.bottom - part.top));
+            // Not a number makes `line` leave it out.
+            if left >= right || top >= bottom || !(reach > 0.0 && reach.is_finite() && length.is_finite() && x0.is_finite() && y0.is_finite() && nx.is_finite() && ny.is_finite()) {
+                continue;
+            }
+            // A little more counts as reached, and a little less as covered.
+            let far = (reach + 0.01) * (reach + 0.01);
+            let inner = (reach - 1.01).max(0.0) * (reach - 1.01);
+            let alpha = l[3].clamp(0.0, 1.0);
+            for down in top / BLOCK..bottom.div_ceil(BLOCK) {
+                let mut last: Option<Piece> = None;
+                for across in left / BLOCK..right.div_ceil(BLOCK) {
+                    let block = down * columns + across;
+                    let mut rest = open[block];
+                    let (mut touched, mut above, mut below) = (0u32, BLOCK, 0);
+                    while rest != 0 {
+                        let row = rest.trailing_zeros() as usize;
+                        rest &= rest - 1;
+                        let py = (down * BLOCK + row) as f32 - y0;
+                        let (from, along, side) = ((across * BLOCK) as f32 - x0, py * ny, py * nx);
+                        let apart = &mut apart[block * BLOCK + row];
+                        let distance: [f32; BLOCK] = std::array::from_fn(|i| {
+                            let px = from + i as f32;
+                            let along = px * nx + along;
+                            let off = along - along.max(0.0).min(length);
+                            let across = side - px * ny;
+                            off * off + across * across
+                        });
+                        let hit: [bool; BLOCK] = std::array::from_fn(|i| (distance[i] < far) & (apart[i] < 255.0));
+                        let hits = (0..BLOCK).fold(0u32, |all, i| all | (hit[i] as u32) << i);
+                        if hits == 0 {
+                            continue;
+                        }
+                        (touched, above, below) = (touched | hits, above.min(row), row + 1);
+                        *apart = std::array::from_fn(|i| {
+                            let cover = if distance[i] <= inner { 1.0 } else { (reach - 0.01 - distance[i].sqrt()).max(0.0).min(1.0) };
+                            if hit[i] { (apart[i] / (1.0 - alpha * cover)).floor() } else { apart[i] }
+                        });
+                        if apart.iter().fold(255.0f32, |least, v| least.min(*v)) >= 255.0 {
+                            open[block] &= !(1 << row);
+                            blocks -= (open[block] == 0) as usize;
+                        }
+                    }
+                    if touched == 0 {
+                        continue;
+                    }
+                    let (x, y) = (part.left + across * BLOCK, part.top + down * BLOCK);
+                    let piece = Piece {
+                        line: number as u32,
+                        left: (x + touched.trailing_zeros() as usize) as u16,
+                        right: (x + 32 - touched.leading_zeros() as usize) as u16,
+                        top: (y + above) as u16,
+                        bottom: (y + below) as u16,
+                    };
+                    last = Some(match last {
+                        Some(before) if piece.left - before.right < 4 => Piece { right: piece.right, top: before.top.min(piece.top), bottom: before.bottom.max(piece.bottom), ..before },
+                        before => {
+                            pieces.extend(before);
+                            piece
+                        }
+                    });
+                }
+                pieces.extend(last);
+            }
+        }
+        Uncovered { pieces, whole: 0 }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn look_avx2(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered { Self::look(lines, part, width, height) }
+}
+
+/// Whether lines lie over each other often.
+fn deep(log: &Log, first: usize, part: Rect, width: usize, height: usize) -> bool {
+    const DEEP: usize = 12;
+    let area = (part.right - part.left) * (part.bottom - part.top);
+    let mut painted = 0;
+    log.runs[first..].iter().filter(|run| !run.stamps).flat_map(|run| log.lines[run.first * LINE..(run.first + run.count) * LINE].chunks_exact(LINE)).any(|l| {
+        if let Some(r) = reached(l, width, height) {
+            painted += r.right.min(part.right).saturating_sub(r.left.max(part.left)) * r.bottom.min(part.bottom).saturating_sub(r.top.max(part.top));
+        }
+        painted > DEEP * area
+    })
+}
+
+/// Draws the lines of runs without stamps, on several threads, and only what of them can still be seen. `false`, and
+/// nothing done, where they do not lie over each other often. What comes out does not depend on the number of threads.
+pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, width: usize, height: usize) -> bool {
+    use rayon::prelude::*;
+    if !deep(log, first, part, width, height) || width.max(height) > u16::MAX as usize {
+        return false;
+    }
+    let all: Vec<&[f32]> = log.runs[first..].iter().map(|run| &log.lines[run.first * LINE..(run.first + run.count) * LINE]).collect();
+    let starts: Vec<usize> = log.runs[first..].iter().scan(0, |sum, run| { *sum += run.count; Some(*sum - run.count) }).collect();
+    // Rows of blocks: with a height that did not depend on the threads, neither does `Uncovered::whole`.
+    const ROWS: usize = 4 * BLOCK;
+    layer[part.top * width * 4..part.bottom * width * 4].par_chunks_mut(ROWS * width * 4).enumerate().for_each(|(i, band)| {
+        let top = part.top + i * ROWS;
+        let part = Rect { top, bottom: (top + ROWS).min(part.bottom), ..part };
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the processor has it.
+        let seen = if std::is_x86_feature_detected!("avx2") { unsafe { Uncovered::look_avx2(&all, part, width, height) } } else { Uncovered::look(&all, part, width, height) };
+        #[cfg(not(target_arch = "x86_64"))]
+        let seen = Uncovered::look(&all, part, width, height);
+        for l in all.iter().flat_map(|run| run.chunks_exact(LINE)).take(seen.whole) {
+            line(band, top, width, height, part, l);
+        }
+        for piece in seen.pieces.iter().rev() {
+            let number = piece.line as usize;
+            let run = starts.partition_point(|start| *start <= number) - 1;
+            let l = &all[run][(number - starts[run]) * LINE..][..LINE];
+            line(band, top, width, height, Rect { left: piece.left as usize, right: piece.right as usize, top: piece.top as usize, bottom: piece.bottom as usize }, l);
         }
     });
+    true
 }
 
 /// One colored pixel over another (`blendFunc(ONE, ONE_MINUS_SRC_ALPHA)`), rounded as 8 bit targets round.
@@ -923,8 +1060,10 @@ mod tests {
                 }
             }
             let mut threads = was;
-            lines(&mut threads, &log, first, part, Some(&cover), width, height);
-            assert!(threads == got);
+            assert!(lines(&mut threads, &log, first, part, width, height));
+            for (i, (a, b)) in threads.iter().zip(&want).enumerate() {
+                assert!(a.abs_diff(*b) <= 1, "round {round} by pixels at {i}: {a} {b}");
+            }
             for (i, (a, b)) in got.iter().zip(&want).enumerate() {
                 assert!(a.abs_diff(*b) <= 1, "round {round} at {i}: {a} {b}");
             }
@@ -932,34 +1071,29 @@ mod tests {
         assert!(skipped * 2 > all, "{skipped} of {all}");
     }
 
+    /// Dots and short lines on a grid with gaps, again and again, as an emulator's screen draws them.
     #[test]
     #[ignore = "measures"]
     fn time_of_covered_lines() {
         let (width, height) = (640, 480);
-        let mut log = Log::default();
-        for n in 0..430_000 {
-            let (x, y) = ((n % 256) as f32 * 2.0 - 256.0, (n / 256 % 240) as f32 * 2.0 - 240.0);
-            log.lines.extend([0.5, 0.25, 0.0, 0.5, 33.333332, 0.0, x, y, 0.0, 0.0]);
-        }
-        log.runs.push(Run { stamps: false, first: 0, count: 430_000 });
-        let part = Rect { left: 0, right: width, top: 0, bottom: height };
-        let mut layer = vec![0; width * height * 4];
-        let start = std::time::Instant::now();
-        let cover = Cover::new(&log, 0, part, width, height).unwrap();
-        println!("looked in {:?}, from {}", start.elapsed(), cover.first);
-        for (number, l) in log.lines.chunks_exact(LINE).enumerate().skip(cover.first) {
-            if let Some(open) = cover.open(number, l, (0, height), width, height) {
-                line(&mut layer, 0, width, height, open, l);
+        for gaps in [false, true] {
+            let mut log = Log::default();
+            for n in 0..430_000 {
+                let (x, y) = if gaps { ((n % 14) as f32 * 48.0 + (n / 14 % 2) as f32 * 24.0, (n / 14 % 21) as f32 * 24.0) } else { ((n % 256) as f32 * 2.0 + 64.0, (n / 256 % 240) as f32 * 2.0) };
+                let dx = if n % 9 < 5 { 0.0 } else { (1 << (n % 9 - 4)) as f32 * 0.7 };
+                log.lines.extend([0.5, (n % 7) as f32 / 14.0, 0.0, 0.5, 33.333332, dx, x - 320.0, y - 240.0, dx, 0.0]);
             }
+            log.runs.push(Run { stamps: false, first: 0, count: 430_000 });
+            let part = Rect { left: 0, right: width, top: 0, bottom: height };
+            let start = std::time::Instant::now();
+            let mut layer = vec![0; width * height * 4];
+            assert!(lines(&mut layer, &log, 0, part, width, height));
+            println!("gaps {gaps}: {:?}", start.elapsed());
+            let start = std::time::Instant::now();
+            let mut all = vec![0; width * height * 4];
+            log.lines.chunks_exact(LINE).for_each(|l| line(&mut all, 0, width, height, part, l));
+            println!("all of them on one thread: {:?}", start.elapsed());
+            assert!(layer.iter().zip(&all).all(|(a, b)| a.abs_diff(*b) <= 1));
         }
-        println!("painted by {:?}", start.elapsed());
-        let start = std::time::Instant::now();
-        let mut other = vec![0; width * height * 4];
-        lines(&mut other, &log, 0, part, Some(&cover), width, height);
-        println!("by all threads in {:?}", start.elapsed());
-        assert!(layer == other);
-        let start = std::time::Instant::now();
-        log.lines.chunks_exact(LINE).for_each(|l| line(&mut layer, 0, width, height, part, l));
-        println!("without: {:?}", start.elapsed());
     }
 }
