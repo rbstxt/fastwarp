@@ -19,6 +19,9 @@ function pickRandom (a, b, joinedEnd) {
   return isInt(a) && isInt(b) ? lo + Math.floor(DRAW * (hi + 1 - lo)) : DRAW * (hi - lo) + lo;
 }
 
+// Cast.compare: as numbers when both are, else as lower-case text. None of these texts is zero.
+const equal = (a, b) => (Number.isNaN(Number(a)) || Number.isNaN(Number(b)) ? a.toLowerCase() === b.toLowerCase() : Number(a) === Number(b));
+
 export function checkValues (run) {
   const blocks = {}, want = [], of = [], random = Math.random; let id = 0, last;
   const add = (b, chain) => { const k = 'b' + id++; blocks[k] = { next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false, ...b }; if (chain) { if (last) blocks[last].next = k; last = k; } return k; };
@@ -31,7 +34,7 @@ export function checkValues (run) {
   }
   for (const a of infinite) for (const b of [...infinite, ...others]) for (const [x, y] of [[lit(a), lit(b)], [lit(b), lit(a)], [lit(a), joined(b)], [lit(b), joined(a)]]) {
     out([2, add({ opcode: 'operator_equals', inputs: { OPERAND1: x, OPERAND2: y } })], true);
-    want.push(infinite.includes(b)); of.push(`${JSON.stringify(a)} = ${JSON.stringify(b)}`);
+    want.push(equal(a, b)); of.push(`${JSON.stringify(a)} = ${JSON.stringify(b)}`);
   }
   for (const n of counts) for (const x of [lit(n), joined(n)]) {
     out(lit('start'), true); add({ opcode: 'control_repeat', inputs: { TIMES: x, SUBSTACK: [2, out(lit('once'))] } }, true);
