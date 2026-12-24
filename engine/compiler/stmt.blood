@@ -651,6 +651,9 @@ fn now(mut c: C, off: u64) {
     c.mem(F64LD, off)
 }
 
+/// 待つブロックが見る時刻。ワープ中はこのステップの間にも進めないと、500msの見張りまで終わらない
+fn clock(mut c: C) { if c.warp { c.call_(H_NOW) } else { now(mut c, 88) } }
+
 fn redraw(mut c: C) {
     c.b(0x23)
     c.b(0)
@@ -787,18 +790,25 @@ fn one_stmt(mut c: C, i: u64) {
             c.b(0xA5)
             c.mem(F64ST, d)
             c.get_(1)
-            now(mut c, 88)
+            clock(mut c)
             c.mem(F64ST, a)
             redraw(mut c)
             let l = label(mut c)
             if !c.warp { pause(mut c, l) }
             place(mut c, l)
-            now(mut c, 88)
+            clock(mut c)
             load_slot(mut c, a, F64LD)
             c.b(0xA1)
             load_slot(mut c, d, F64LD)
             c.b(0x63)
             if_(mut c)
+            if c.warp {
+                // 時計が止まっているホストでは、ここで見続けても進まない
+                get_io(mut c, S_STILL)
+                if_(mut c)
+                pause(mut c, l)
+                end(mut c)
+            }
             spin(mut c, l, true, 0)
             end(mut c)
         }

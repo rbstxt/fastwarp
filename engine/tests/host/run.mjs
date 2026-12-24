@@ -1078,6 +1078,41 @@ await (async () => {
         assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
     }
 
+    // Waiting inside a warp block takes as long as it says, in the same step when that is under 500 ms.
+    {
+        const b = new ProjectBuilder('warp_wait');
+        for (const v of ['t0', 't1', 'after']) b.variable(v, 0);
+        const days = () => b.expr('sensing_dayssince2000');
+        const nap = b.procedure('nap', [], [b.setVar('t0', days()), b.stmt('control_wait', {DURATION: 0.1}), b.setVar('t1', days()), b.setVar('after', 1)], {warp: true});
+        b.flag([b.callProc(nap, [])]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+        const ms = (readBuiltVar(runtime, 't1') - readBuiltVar(runtime, 't0')) * 86400000;
+        assert.ok(ms > 98 && ms < 140, `waited ${ms} ms`);
+    }
+
+    // Where the clock stands still, waiting inside a warp block gives way at once and does not keep asking.
+    {
+        const b = new ProjectBuilder('warp_wait_frozen');
+        b.variable('after', 0);
+        b.flag([b.callProc(b.procedure('nap', [], [b.stmt('control_wait', {DURATION: 0.1}), b.setVar('after', 1)], {warp: true}), [])]);
+        let t = 1000000, asked = 0;
+        const runtime = await compileBuilt(b, {clock: () => (asked++, t)});
+        runtime.scheduler.passLimit = 200;
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        asked = 0;
+        t += 33;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 0);
+        assert.ok(asked < 1000, `asked ${asked} times`);
+        t += 100;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+    }
+
     // A host whose clock stands still during a step (replays) gets out of the same blocks as well.
     {
         const b = new ProjectBuilder('warp_frozen_clock');
