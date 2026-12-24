@@ -10,6 +10,7 @@ pub mod compile;
 pub mod engine;
 pub mod exnref;
 pub mod extensions;
+pub mod gc;
 pub mod host;
 pub mod image_size;
 pub mod imports;

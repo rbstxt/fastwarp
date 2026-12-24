@@ -204,7 +204,8 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
         eprintln!(
             "{}",
             serde_json::json!({ "engine_ms": engine_ms, "read_ms": read_ms, "runtime_ms": t.runtime_ms, "compile_ms": t.compile_ms, "codegen_ms": t.codegen_ms, "instantiate_ms": t.instantiate_ms,
-                "load_ms": load_ms, "first_step_ms": first_step_ms, "run_ms": run_ms, "frames": count, "rss_peak_mb": engine::rss_mb().1 })
+                "load_ms": load_ms, "first_step_ms": first_step_ms, "run_ms": run_ms, "frames": count, "rss_peak_mb": engine::rss_mb().1,
+                "collections": p.store.data().gc.count, "collections_ms": p.store.data().gc.nanos as f64 / 1e6 })
         );
     }
     Ok(())

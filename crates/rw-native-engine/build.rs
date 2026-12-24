@@ -20,5 +20,8 @@ fn main() {
         let dir = dir.canonicalize().unwrap();
         println!("cargo::rustc-cfg=precompiled");
         println!("cargo::rustc-env=FASTWARP_PRECOMPILED_DIR={}", dir.display());
+        // Cargo does not see what `.incbin` reads: another value has it build the crate again.
+        let changed = files.iter().filter_map(|f| f.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).max().unwrap_or_default();
+        println!("cargo::rustc-env=FASTWARP_PRECOMPILED_TIME={}", changed.as_millis());
     }
 }
