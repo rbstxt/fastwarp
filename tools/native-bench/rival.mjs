@@ -33,3 +33,4 @@ for (const {label, benchmarks} of Object.values(CATEGORIES)) {
     const list = benchmarks.map(id => ratios[id]).filter(r => r);
     if (list.length) console.log(`| ${label} | ${geomean(list).toFixed(2)} |`);
 }
+// 1057
