@@ -1175,6 +1175,7 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
         .X | .Y | .MouseX | .MouseY | .Days | .Dist => { t = TY_NUMBER }
         .Dir => { t = TY_REAL }
         .Size => { t = TY_POS | TY_ZERO }
+        .Spot => { t = if n.b < 16 { TY_NUMBER } else { if n.b == 16 { TY_REAL } else { TY_POS | TY_ZERO } } }
         .Timer => { t = TY_POS_REAL | TY_ZERO }
         .CosNum | .BackNum => { t = TY_POS_INT }
         .CosName | .BackName | .Answer | .User | .LastKey | .UserId => { t = TY_STRING }

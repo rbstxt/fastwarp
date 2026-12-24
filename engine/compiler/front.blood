@@ -101,6 +101,46 @@ fn fvar(mut c: C, b: u64, k: str, list: bool) -> u64 {
     variable(mut c, id, name, list)
 }
 
+/// "[x position] of [Sprite1]": originals never move in memory, so where the names are known the value is read from its
+/// place like the sprite's own. Whatever is not so clear, the host looks up by name.
+fn property_of(mut c: C, object: u64, property: u64) -> u64 {
+    let known = known_property(mut c, object, property)
+    if known == NONE { node(mut c, .Of, 63, object, property) } else { known }
+}
+
+fn known_property(mut c: C, object: u64, property: u64) -> u64 {
+    if c.ns[object].op != Op.Str || c.ns[property].op != Op.Str { return NONE }
+    let who = c.strs[c.ns[object].a].r
+    let what = c.strs[c.ns[property].a].r
+    let t = NONE
+    if eqs(c, who, "_stage_") {
+        t = 0
+    } else {
+        for k in 1..c.ts.len() {
+            if eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), who) {
+                if t != NONE { return NONE }
+                t = k
+            }
+        }
+    }
+    if t == NONE || eqs(c, what, "volume") { return NONE }
+    if t == 0 {
+        if eqs(c, what, "background #") || eqs(c, what, "backdrop #") || eqs(c, what, "backdrop name") { return NONE }
+    } else {
+        if eqs(c, what, "costume #") || eqs(c, what, "costume name") { return NONE }
+        if eqs(c, what, "x position") { return node(mut c, .Spot, 7, t, 0) }
+        if eqs(c, what, "y position") { return node(mut c, .Spot, 7, t, 8) }
+        if eqs(c, what, "direction") { return node(mut c, .Spot, 1, t, 16) }
+        if eqs(c, what, "size") { return node(mut c, .Spot, 1, t, 24) }
+        // In a clone, a variable of its own sprite would be the clone's.
+        if t == c.t { return NONE }
+    }
+    for v in 0..c.declared {
+        if c.vs[v].t == t && !c.vs[v].list && eqr(c, c.vs[v].name, what) { return node(mut c, .Var, 24, v, 0) }
+    }
+    NONE
+}
+
 fn op_is(c: C, b: u64, k: str) -> bool { eqs(c, c.r(c.get(b, "opcode")), k) }
 
 fn unsupported(mut c: C, b: u64) {
@@ -370,7 +410,7 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "sensing_of") {
             let x = ex(mut c, b, "OBJECT")
             let y = strn(mut c, scalar(mut c, field(mut c, b, "PROPERTY")))
-            return node(mut c, .Of, 63, x, y)
+            return property_of(mut c, x, y)
         }
     }
     if eqs(c, o, "procedures_call") {
@@ -850,6 +890,7 @@ pub fn front(mut c: C) {
         variables(mut c, t, c.get(j, "lists"), true)
         blocks(mut c, t, c.get(j, "blocks"))
     }
+    c.declared = c.vs.len()
     let casts = c.get(c.at(targets, 0), "broadcasts")
     if casts != 0 {
         let i = casts + 1
