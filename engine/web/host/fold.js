@@ -172,30 +172,11 @@ function scratchRound(x) {
   if (r === 0 && x < 0) return -0;
   return r;
 }
-const modBits = new Float64Array(1);
-const modView = new DataView(modBits.buffer);
 function scratchMod(n, modulus) {
-  if (modulus > 0 && modulus <= 2097152 && Math.abs(n) < 2147483648 && modulus === Math.floor(modulus)) {
-    const r = n - Math.floor(n / modulus) * modulus;
-    if (r > 0) return r;
-    if (r === 0) return Object.is(n, -0) || n < 0 ? -0 : 0;
-  }
-  const size = Math.abs(n);
-  const step = Math.abs(modulus);
-  if (step > 1e-200 && step < 1e100 && size < step * 33554432 && size > 1e-200) {
-    let rest = size;
-    if (size >= step) {
-      const q = Math.floor(size / step);
-      modBits[0] = step;
-      modView.setBigUint64(0, modView.getBigUint64(0, false) & 0xfffffffff8000000n, false);
-      const h = modBits[0];
-      rest = (size - q * h) - q * (step - h);
-      if (rest < 0) rest += step;
-    }
-    if (n < 0) rest = -rest;
-    if (rest !== 0 && (rest < 0) !== (modulus < 0)) return rest + modulus;
-    return rest;
-  }
+  // TurboWarp's mod block: JavaScript's exact truncated remainder, then one
+  // addition when floored division needs the opposite sign. The final addition
+  // is intentionally not replaced by a more accurate reconstruction: its rounding
+  // is part of the observable result.
   const result = n % modulus;
   return result / modulus < 0 ? result + modulus : result;
 }
@@ -900,14 +881,183 @@ export function foldProjectData(project, options = {}) {
   return { project, changed: stats.folded > 0 || stats.closedForms > 0, stats };
 }
 
+
+// JSON text scanner used to avoid constructing every large initial list when only
+// the much smaller block graph needs to be inspected. Regular expressions do the
+// long spans in native code; only strings and nesting punctuation are seen here.
+const JSON_STRING_RE = /["\\]/g;
+const JSON_STRUCTURE_RE = /["{}\[\]]/g;
+const JSON_PRIMITIVE_END_RE = /[\s,\]}]/g;
+function skipSpaceText(text, i) {
+  for (;;) {
+    while (i < text.length && text.charCodeAt(i) <= 32) i++;
+    return i;
+  }
+}
+function skipStringText(text, i) {
+  if (text[i] !== '"') throw new Error('expected JSON string');
+  JSON_STRING_RE.lastIndex = i + 1;
+  for (;;) {
+    const match = JSON_STRING_RE.exec(text);
+    if (!match) throw new Error('unterminated JSON string');
+    if (text[match.index] === '"') return match.index + 1;
+    JSON_STRING_RE.lastIndex = match.index + 2;
+  }
+}
+function skipCompositeText(text, i) {
+  let depth = 0;
+  JSON_STRUCTURE_RE.lastIndex = i;
+  for (;;) {
+    const match = JSON_STRUCTURE_RE.exec(text);
+    if (!match) throw new Error('unterminated JSON value');
+    const ch = text[match.index];
+    if (ch === '"') {
+      JSON_STRUCTURE_RE.lastIndex = skipStringText(text, match.index);
+      continue;
+    }
+    if (ch === '{' || ch === '[') depth++;
+    else {
+      depth--;
+      if (depth === 0) return match.index + 1;
+      if (depth < 0) throw new Error('unbalanced JSON value');
+    }
+  }
+}
+function skipValueText(text, i) {
+  i = skipSpaceText(text, i);
+  const first = text[i];
+  if (first === '"') return skipStringText(text, i);
+  if (first === '{' || first === '[') return skipCompositeText(text, i);
+  JSON_PRIMITIVE_END_RE.lastIndex = i;
+  const match = JSON_PRIMITIVE_END_RE.exec(text);
+  if (!match || match.index === i) throw new Error('expected JSON value');
+  return match.index;
+}
+function objectFieldsText(text, start) {
+  const fields = new Map();
+  let i = skipSpaceText(text, start);
+  if (text[i] !== '{') throw new Error('expected JSON object');
+  i++;
+  for (;;) {
+    i = skipSpaceText(text, i);
+    if (text[i] === '}') return [fields, i + 1];
+    const keyEnd = skipStringText(text, i);
+    const key = JSON.parse(text.slice(i, keyEnd));
+    i = skipSpaceText(text, keyEnd);
+    if (text[i] !== ':') throw new Error('expected object colon');
+    const valueStart = skipSpaceText(text, i + 1);
+    const valueEnd = skipValueText(text, valueStart);
+    fields.set(key, [valueStart, valueEnd]);
+    i = skipSpaceText(text, valueEnd);
+    if (text[i] === ',') {
+      i++;
+      continue;
+    }
+    if (text[i] === '}') return [fields, i + 1];
+    throw new Error('expected object separator');
+  }
+}
+function findObjectFieldText(text, start, wanted) {
+  let i = skipSpaceText(text, start);
+  if (text[i] !== '{') throw new Error('expected JSON object');
+  i++;
+  for (;;) {
+    i = skipSpaceText(text, i);
+    if (text[i] === '}') return null;
+    const keyEnd = skipStringText(text, i);
+    const key = JSON.parse(text.slice(i, keyEnd));
+    i = skipSpaceText(text, keyEnd);
+    if (text[i] !== ':') throw new Error('expected object colon');
+    const valueStart = skipSpaceText(text, i + 1);
+    if (key === wanted) return [valueStart, skipValueText(text, valueStart)];
+    i = skipSpaceText(text, skipValueText(text, valueStart));
+    if (text[i] === ',') {
+      i++;
+      continue;
+    }
+    if (text[i] === '}') return null;
+    throw new Error('expected object separator');
+  }
+}
+function targetObjectsText(text, start) {
+  const values = [];
+  let i = skipSpaceText(text, start);
+  if (text[i] !== '[') throw new Error('expected JSON array');
+  i++;
+  for (;;) {
+    i = skipSpaceText(text, i);
+    if (text[i] === ']') return values;
+    const [fields, end] = objectFieldsText(text, i);
+    values.push({ start: i, end, fields });
+    i = skipSpaceText(text, end);
+    if (text[i] === ',') {
+      i++;
+      continue;
+    }
+    if (text[i] === ']') return values;
+    throw new Error('expected array separator');
+  }
+}
+function parseTextSlice(text, range, fallback) {
+  if (!range) return fallback;
+  return JSON.parse(text.slice(range[0], range[1]));
+}
+
+// Fast path for large projects: scan the target shells, parse only variables,
+// assets metadata and block graphs, and splice rewritten block objects back into
+// the original text. Large initial list values are scanned but never materialized.
+function foldProjectBytesScanned(input, text, options) {
+  const rootStart = skipSpaceText(text, 0);
+  const targetsRange = findObjectFieldText(text, rootStart, 'targets');
+  if (!targetsRange) throw new Error('project has no targets');
+  const targetObjects = targetObjectsText(text, targetsRange[0]);
+  const targets = [];
+  const blocksRanges = [];
+  for (const { fields } of targetObjects) {
+    const blocksRange = fields.get('blocks');
+    const target = {
+      isStage: parseTextSlice(text, fields.get('isStage'), false),
+      name: parseTextSlice(text, fields.get('name'), ''),
+      variables: parseTextSlice(text, fields.get('variables'), {}),
+      lists: {},
+      broadcasts: {},
+      blocks: blocksRange ? JSON.parse(text.slice(blocksRange[0], blocksRange[1])) : {},
+      costumes: parseTextSlice(text, fields.get('costumes'), []),
+      sounds: parseTextSlice(text, fields.get('sounds'), []),
+    };
+    blocksRanges[targets.length] = blocksRange;
+    targets.push(target);
+  }
+  const project = { targets, monitors: [], extensions: [] };
+  const result = foldProjectData(project, options);
+  if (!result.changed) return { bytes: input, project, changed: false, stats: result.stats };
+  const replacements = [];
+  for (let i = 0; i < targets.length; i++) {
+    const range = blocksRanges[i];
+    if (!range) continue;
+    replacements.push([range[0], range[1], JSON.stringify(targets[i].blocks)]);
+  }
+  let rewritten = text;
+  for (const [start, end, replacement] of replacements.reverse()) {
+    rewritten = rewritten.slice(0, start) + replacement + rewritten.slice(end);
+  }
+  return { bytes: new TextEncoder().encode(rewritten), project, changed: true, stats: result.stats };
+}
+
 export function foldProjectBytes(bytes, options = {}) {
   const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  let project;
   try {
-    project = JSON.parse(new TextDecoder().decode(input));
-    const result = foldProjectData(project, options);
-    if (!result.changed) return { bytes: input, project, changed: false, stats: result.stats };
-    return { bytes: new TextEncoder().encode(JSON.stringify(result.project)), project: result.project, changed: true, stats: result.stats };
+    const text = new TextDecoder().decode(input);
+    try {
+      return foldProjectBytesScanned(input, text, options);
+    } catch (scanError) {
+      // Hand-written or damaged JSON can differ from the shape the scanner expects.
+      // The ordinary parser path is both a correctness fallback and the strict error path.
+      const project = JSON.parse(text);
+      const result = foldProjectData(project, options);
+      if (!result.changed) return { bytes: input, project, changed: false, stats: result.stats };
+      return { bytes: new TextEncoder().encode(JSON.stringify(result.project)), project: result.project, changed: true, stats: result.stats };
+    }
   } catch (e) {
     if (options.strict) throw e;
     return { bytes: input, project: null, changed: false, stats: foldStats(), error: e };
