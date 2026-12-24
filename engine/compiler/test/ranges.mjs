@@ -28,7 +28,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const residue = expr('mod', variable('phase'), value(divisor));
   const even = block('operator_equals', { OPERAND1: expr('mod', variable('phase'), value(2)), OPERAND2: value(0) });
   const evenadd = block('control_if', { CONDITION: [2, even], SUBSTACK: [2, add('total', value(1))] });
-  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'evenmod'
+  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'latetotal'
+    ? chain(add('phase', value(stride)), add('total', variable('phase'))) : kind === 'evenmod'
     ? chain(evenadd, add('phase', value(stride))) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : kind === 'modrec'
@@ -110,7 +111,7 @@ export async function checkRanges(bw, tw) {
     ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2], ['evenmod', 20, 0, 0.5],
     ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
-    ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
+    ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3], ['latetotal', 2, 1073740823, 1000], ['latetotal', 2, -1073740824, -1000],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
     ['phase', 3, 0, 1, 9, false], ['table', 3], ['table', 4], ['table', 1, -1], ['table', 2, 1],
   ]) {

@@ -706,7 +706,10 @@ pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, ea
         if tried > 8 { break }
         if env.len() == 0 {
             env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
-            for x in 0..c.vs.len() { if !c.vs[x].list && (m[x] & 6) == 0 { env[x] = var_bounds(c, x) } }
+            for x in 0..c.vs.len() {
+                if c.vs[x].list { continue }
+                if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
+            }
             if each != NONE && (m[each] & 84) == 0 { env[each] = Bounds { lo: 1, hi: count } }
         }
         let step = reach(mut c, body, v, m, mut env)
@@ -831,6 +834,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
                     let input = env_bounds(c, n.a, env)
                     if input.lo >= 0 && input.lo <= input.hi {
                         activate_integer(mut c, v, r, mut active)
+                        c.hull[v] = r
                     }
                 }
             }
@@ -856,7 +860,13 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
             // ループの先頭には最後の条件判定も含まれる。
             if limit.hi + hi > r.hi { r.hi = limit.hi + hi }
         }
+        let whole = r
+        if loop_stmt.op == Sp.Repeat {
+            if lo < 0 { whole.lo += lo }
+            if hi > 0 { whole.hi += hi }
+        }
         activate_integer(mut c, v, r, mut active)
+        c.hull[v] = whole
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0) }
