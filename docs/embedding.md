@@ -7,7 +7,7 @@
 Put a project on your page with an `<iframe>`. Replace `60917032` with the ID in the project's Scratch URL.
 
 ```html
-<iframe src="https://fastwarp.1zworks.com/60917032/embed" width="482" height="412"
+<iframe src="https://fastwarp.org/60917032/embed" width="482" height="412"
   allowtransparency="true" frameborder="0" scrolling="no" allowfullscreen></iframe>
 ```
 
@@ -16,7 +16,7 @@ grows and shrinks with the frame.
 
 The project must be shared on Scratch. For a project that is not, put the `.sb3` on a server that
 [allows other sites to read it](https://developer.mozilla.org/docs/Web/HTTP/Guides/CORS) and pass its address:
-`https://fastwarp.1zworks.com/embed?project_url=https://example.com/game.sb3`.
+`https://fastwarp.org/embed?project_url=https://example.com/game.sb3`.
 
 These parameters are for embeds only:
 
@@ -27,11 +27,11 @@ These parameters are for embeds only:
 | `addons=pause,mute-project` | Turns on these addons, by ID. |
 | `fullscreen-background=black` | The color around the stage in full screen: a name, `#rgb` or `#rrggbb`. |
 
-An embed written for TurboWarp works after changing `turbowarp.org` to `fastwarp.1zworks.com`.
+An embed written for TurboWarp works after changing `turbowarp.org` to `fastwarp.org`.
 
 ## URL parameters
 
-Add them to the address of any page, as in `https://fastwarp.1zworks.com/60917032?fps=60&turbo`. They win over the
+Add them to the address of any page, as in `https://fastwarp.org/60917032?fps=60&turbo`. They win over the
 settings stored in the project.
 
 | Parameter | What it does |
@@ -56,7 +56,7 @@ settings stored in the project.
 `<iframe>`で作品をページに置けます。`60917032`は、Scratchの作品URLにあるIDに変えてください。
 
 ```html
-<iframe src="https://fastwarp.1zworks.com/60917032/embed" width="482" height="412"
+<iframe src="https://fastwarp.org/60917032/embed" width="482" height="412"
   allowtransparency="true" frameborder="0" scrolling="no" allowfullscreen></iframe>
 ```
 
@@ -65,7 +65,7 @@ settings stored in the project.
 
 使えるのは、Scratchで共有されている作品です。共有していない作品は、ほかのサイトからの読み込みを
 [許可した](https://developer.mozilla.org/ja/docs/Web/HTTP/Guides/CORS)サーバーに`.sb3`を置き、
-`https://fastwarp.1zworks.com/embed?project_url=https://example.com/game.sb3`のように指定します。
+`https://fastwarp.org/embed?project_url=https://example.com/game.sb3`のように指定します。
 
 埋め込みだけで使うパラメーター:
 
@@ -76,9 +76,9 @@ settings stored in the project.
 | `addons=pause,mute-project` | 指定したIDのアドオンを有効にします。 |
 | `fullscreen-background=black` | 全画面でステージの周りに塗る色です。色の名前、`#rgb`、`#rrggbb`で書きます。 |
 
-TurboWarp用の埋め込みは、`turbowarp.org`を`fastwarp.1zworks.com`に変えれば動きます。
+TurboWarp用の埋め込みは、`turbowarp.org`を`fastwarp.org`に変えれば動きます。
 
-どのページでも使えるパラメーターは次のとおりです。`https://fastwarp.1zworks.com/60917032?fps=60&turbo`のように
+どのページでも使えるパラメーターは次のとおりです。`https://fastwarp.org/60917032?fps=60&turbo`のように
 付けます。作品に保存された設定より優先されます。
 
 | パラメーター | 働き |

@@ -2299,9 +2299,14 @@ pub fn extract_scratch_id(input: &str) -> Option<String> {
     }
     // Known Scratch / TurboWarp / FastWarp project URLs only — never steal digits from arbitrary `.sb3` URLs!
     let lower = trimmed.to_ascii_lowercase();
-    let after_host = ["scratch.mit.edu/projects/", "turbowarp.org/", "fastwarp.1zworks.com/"]
-        .iter()
-        .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
+    let after_host = [
+        "scratch.mit.edu/projects/",
+        "turbowarp.org/",
+        "fastwarp.org/",
+        "fastwarp.1zworks.com/",
+    ]
+    .iter()
+    .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
     let digits: String = after_host
         .split(|c: char| !c.is_ascii_digit())
         .find(|s| !s.is_empty())?
@@ -2487,6 +2492,10 @@ mod tests {
         );
         assert_eq!(
             extract_scratch_id("https://turbowarp.org/60917032/editor").as_deref(),
+            Some("60917032")
+        );
+        assert_eq!(
+            extract_scratch_id("https://fastwarp.org/60917032/editor").as_deref(),
             Some("60917032")
         );
         assert_eq!(
