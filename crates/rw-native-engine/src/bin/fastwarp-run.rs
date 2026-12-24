@@ -157,8 +157,9 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
     let by_log = p.logs && list.is_none();
     p.log_to(Box::new(move |level, text| {
         // Standard output is flushed at the end of every line. Without a reader there is nothing left to do.
-        let done = if by_log { writeln!(std::io::stdout(), "[PROJECT] {text}") } else { writeln!(std::io::stderr(), "{level:?}: {text}") };
-        if by_log && done.is_err() {
+        if !by_log {
+            let _ = std::io::stderr().write_all(format!("{level:?}: {text}\n").as_bytes());
+        } else if writeln!(std::io::stdout(), "[PROJECT] {text}").is_err() {
             std::process::exit(1);
         }
     }));
