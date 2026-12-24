@@ -1786,6 +1786,8 @@ pub fn rt_join(a: u64, b: u64) -> u64 {
                 }
             }
         }
+        // Joining nothing is how a project makes a text of a number.
+        if is_str(b) && rd32(str_ptr(b)) == 0u32 { return as_text(a) }
         join_inner(a, b)
     }
 }

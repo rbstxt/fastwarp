@@ -87,6 +87,14 @@ static inline void put(uint16_t *to, uint64_t x, uint32_t n) {
     }
 }
 
+// A number below 10000 without zeros in front; returns its length. Writes four units.
+static inline uint32_t put_small(uint16_t *to, uint32_t x) {
+    uint64_t word = four(x);
+    uint32_t zeros = (uint32_t)__builtin_ctzll((word ^ 0x0030003000300030ull) | 1ull << 48) >> 4;
+    ((any64 *)to)->v = word >> zeros * 16;
+    return 4 - zeros;
+}
+
 static const uint64_t TENS[20] = {
     1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u, 100000000u, 1000000000u, 10000000000u, 100000000000u,
     1000000000000u, 10000000000000u, 100000000000000u, 1000000000000000u, 10000000000000000u, 100000000000000000u,
@@ -99,11 +107,9 @@ static inline uint32_t digits_of(uint64_t x) {
     return n + (x >= TENS[n]) + (x == 0);
 }
 
-static inline uint64_t to_odd(u128 g, uint64_t c) {
-    u128 x = mul64(g.lo, c), y = mul64(g.hi, c);
-    uint64_t lo = y.lo + x.hi;
-    return (y.hi + (lo < y.lo)) | (lo > 1);
-}
+// The whole part of a product of three words that has two words behind the point; its lowest bit says whether there
+// is more behind it.
+static inline uint64_t to_odd(uint64_t whole, uint64_t part) { return whole | (part > 1); }
 
 // The shortest digits that read back as c * 2^q (the nearest ones if there are several), times 10^k.
 static uint64_t shortest(uint64_t c, int q, int closer, int *k_out) {
@@ -113,8 +119,17 @@ static uint64_t shortest(uint64_t c, int q, int closer, int *k_out) {
         g.lo++;
         g.hi += g.lo == 0;
     }
-    uint64_t lower = to_odd(g, (4 * c - 2 + closer) << h) + !even, v = to_odd(g, 4 * c << h);
-    uint64_t upper = to_odd(g, (4 * c + 2) << h) - !even, s = v / 4;
+    // g times 4c * 2^h, and the same with 4c - 2 (or - 1) and 4c + 2 by a subtraction and an addition.
+    u128 x = mul64(g.lo, 4 * c << h), y = mul64(g.hi, 4 * c << h);
+    uint64_t p0 = x.lo, p1 = y.lo + x.hi, p2 = y.hi + (p1 < x.hi);
+    int by = h + 1 - closer;
+    uint64_t d0 = g.lo << by, d1 = g.hi << by | g.lo >> (64 - by), d2 = g.hi >> (64 - by);
+    uint64_t borrow = p0 < d0, l1 = p1 - d1, l2 = p2 - d2 - (p1 < d1) - (l1 < borrow);
+    uint64_t lower = to_odd(l2, l1 - borrow) + !even, v = to_odd(p2, p1), s = v / 4;
+    d0 = g.lo << (h + 1), d1 = g.hi << (h + 1) | g.lo >> (63 - h), d2 = g.hi >> (63 - h);
+    uint64_t carry = p0 + d0 < d0, u1 = p1 + d1, u2 = p2 + d2 + (u1 < d1);
+    u2 += u1 + carry < carry;
+    uint64_t upper = to_odd(u2, u1 + carry) - !even;
     if (s >= 10) {
         uint64_t t = s / 10;
         int down = lower <= 40 * t, up = 40 * t + 40 <= upper;
@@ -141,8 +156,9 @@ uint64_t bwrt_number_text(uint64_t bits, uint64_t at) {
     if (x < 1e15) {
         whole = (uint64_t)x;
         if ((double)whole == x) {
-            uint32_t n = digits_of(whole);
-            put(to, whole, n);
+            uint32_t n;
+            if (whole < 10000) n = put_small(to, (uint32_t)whole);
+            else put(to, whole, n = digits_of(whole));
             return (uint64_t)(to + n - start);
         }
         // A decimal of at most 15 digits that reads back as x is the shortest one without its last zeros.
@@ -208,8 +224,9 @@ uint64_t bwrt_number_text(uint64_t bits, uint64_t at) {
     }
 decimal:
     {
-        uint32_t n = digits_of(whole);
-        put(to, whole, n);
+        uint32_t n;
+        if (whole < 10000) n = put_small(to, (uint32_t)whole);
+        else put(to, whole, n = digits_of(whole));
         to += n;
         uint64_t word = four((uint32_t)part * 10u);
         to[0] = '.';
