@@ -5,7 +5,10 @@
   "main": "worker.js",
   "account_id": "06a22facf684f7266a7e1722c236cd18",
   "compatibility_date": "2026-12-22",
-  "routes": [{ "pattern": "fastwarp.1zworks.com", "custom_domain": true }],
+  "routes": [
+    { "pattern": "fastwarp.org", "custom_domain": true },
+    { "pattern": "fastwarp.1zworks.com", "custom_domain": true }
+  ],
   "workers_dev": false,
   "preview_urls": false,
   // /editor, /embed, … are files; every other route (/<project id>/editor) gets index.html.

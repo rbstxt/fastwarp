@@ -408,7 +408,7 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
             // 名前は訳さない（`{/* Do not translate */}`、render-interface.jsx:135-140）。
             (
                 "FastWarp Packager".to_owned(),
-                "https://fastwarp.1zworks.com/packager",
+                "/packager", // on the site this page is open on
             ),
             (
                 rw_i18n::t("tw.footer.embed", "Embedding"),

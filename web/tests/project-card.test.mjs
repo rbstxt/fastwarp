@@ -44,6 +44,12 @@ test('a project link shows the project, whichever page it opens', async t => {
     assert.deepEqual(new Set(asked), new Set(['https://api.scratch.mit.edu/projects/104']));
 });
 
+test('the card gives the address the page was opened at', async t => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json({title: 'A', author: {username: 'b'}}));
+    const {done} = await rewriting(() => worker.fetch(new Request('https://fastwarp.org/104/editor'), env));
+    assert.equal(done.head[0], '<meta property="og:url" content="https://fastwarp.org/104">');
+});
+
 test('without an answer from Scratch the page keeps its own card', async t => {
     for (const answer of [async () => new Response('{}', {status: 404}), async () => { throw new Error('offline'); }, async () => new Response('not json')]) {
         const mock = t.mock.method(globalThis, 'fetch', answer);
