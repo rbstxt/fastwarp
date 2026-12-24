@@ -180,7 +180,7 @@ pub fn text_row(
         (None, _) => (INPUT_HEIGHT, 0.0, 0.0),
     };
     let input_x = input_x.min(width - input_width).max(0.0);
-    let help_same_line = help_layout.as_ref().is_some_and(|help_layout| {
+    let help_same_line = help_layout.as_ref().is_some_and(|_| {
         let input_right = input_x + input_width;
         (input_right + space_w + help_w <= width)
             && (input_right + space_w + help_w

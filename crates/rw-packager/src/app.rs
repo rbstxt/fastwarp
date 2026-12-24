@@ -2286,8 +2286,8 @@ impl PackagerPage {
             let auto_id = flow.ui.make_persistent_id("cursor-auto-center");
             if native_button(flow.ui, auto_rect, auto_id, &auto_label, colors, disabled) {
                 let size = self.images.cursor.size();
-                self.options.cursor.center.x = JsNumber((size.x / 2.0).round());
-                self.options.cursor.center.y = JsNumber((size.y / 2.0).round());
+                self.options.cursor.center.x = JsNumber(f64::from((size.x / 2.0).round()));
+                self.options.cursor.center.y = JsNumber(f64::from((size.y / 2.0).round()));
                 changed = true;
             }
             if rw_theme::a11y::enabled() {
@@ -2373,10 +2373,6 @@ impl PackagerPage {
     }
 
     fn cloud_card(&mut self, ui: &mut Ui, colors: &Colors) {
-        let has_cloud = self
-            .project
-            .as_ref()
-            .is_some_and(|project| !project.cloud_variables.is_empty());
         let reset_label = self.tr("reset.reset");
         let reset = if options::cloud_section_has_reset(self.cloud_count()) {
             Some(("cloud", reset_label.as_str()))
@@ -3000,7 +2996,6 @@ impl PackagerPage {
     // ---------------------------------------------- application / zip options
 
     fn app_card(&mut self, ui: &mut Ui, colors: &Colors) {
-        let is_zip = self.options.target.starts_with("zip");
         let reset_label = self.tr("reset.reset");
         let reset = if options::can_reset_app_section(&self.options.target) {
             Some(("app", reset_label.as_str()))
@@ -3953,7 +3948,7 @@ impl PackagerPage {
             .fold(0.0_f32, f32::max);
         let popup_w = (max_label + 22.0).max(info.anchor.width()).max(80.0);
         let popup_h = info.options.len() as f32 * item_h + 6.0;
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let mut pos = pos2(info.anchor.left(), info.anchor.bottom() + 1.0);
         if pos.y + popup_h > screen.bottom() - 4.0 {
             pos.y = (info.anchor.top() - popup_h - 1.0).max(4.0);
@@ -3971,7 +3966,7 @@ impl PackagerPage {
         } else {
             Color32::from_rgb(0x76, 0x76, 0x76)
         };
-        let area = egui::Area::new(Id::new("packager-select-popup"))
+        let area = egui::Area::new(Id::unique("packager-select-popup"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .constrain(true)
@@ -4081,7 +4076,7 @@ impl PackagerPage {
         let mut changed_hex: Option<String> = None;
         let mut changed = false;
         let popup_w = 220.0;
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let popup_h = 250.0;
         let mut pos = pos2(popup.anchor.left(), popup.anchor.bottom() + 4.0);
         if pos.y + popup_h > screen.bottom() - 4.0 {
@@ -4099,7 +4094,7 @@ impl PackagerPage {
         } else {
             Color32::from_rgb(0xcc, 0xcc, 0xcc)
         };
-        let area = egui::Area::new(Id::new("packager-color-popup"))
+        let area = egui::Area::new(Id::unique("packager-color-popup"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .constrain(true)
@@ -4356,7 +4351,7 @@ impl PackagerPage {
         let error_text = i18n::tr(&self.locale, "p4.errorMessage", &[("{error}", &message)]);
         let close_label = self.tr("p4.close");
         let report_label = self.tr("p4.reportBug");
-        egui::Area::new(Id::new("packager-error-modal"))
+        egui::Area::new(Id::unique("packager-error-modal"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -4736,16 +4731,20 @@ impl PackagerPage {
 // ------------------------------------------------------------------ helpers
 
 fn apply_style(ctx: &egui::Context, dark: bool) {
-    let mut style = (*ctx.style()).clone();
-    let mut visuals = if dark {
-        egui::Visuals::dark()
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
     } else {
-        egui::Visuals::light()
-    };
+        egui::Theme::Light
+    });
     let fg = if dark {
         Color32::from_rgb(0xee, 0xee, 0xee)
     } else {
         Color32::BLACK
+    };
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
     };
     visuals.text_cursor.stroke = Stroke::new(1.0, fg);
     visuals.selection.bg_fill = if dark {
@@ -4754,10 +4753,11 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
         Color32::from_rgba_unmultiplied(0x80, 0xbc, 0xff, 153)
     };
     visuals.selection.stroke = Stroke::new(1.0, fg);
-    style.visuals = visuals;
-    style.animation_time = 0.0;
-    style.spacing.item_spacing = Vec2::ZERO;
-    ctx.set_style(style);
+    ctx.global_style_mut(|style| {
+        style.visuals = visuals;
+        style.animation_time = 0.0;
+        style.spacing.item_spacing = Vec2::ZERO;
+    });
 }
 
 fn learn_more(slug: &str) -> String {
@@ -5146,7 +5146,7 @@ fn disclosure_summary(
     response.clicked()
 }
 
-fn native_button_size(ui: &Ui, label: &str, colors: &Colors) -> Vec2 {
+fn native_button_size(ui: &Ui, label: &str, _colors: &Colors) -> Vec2 {
     let layout = text::layout(ui.ctx(), label, TextStyle::gui(13.333), Overflow::Visible);
     vec2(layout.size.x + 14.0, (layout.size.y + 4.0).max(21.0))
 }

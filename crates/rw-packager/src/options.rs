@@ -437,24 +437,7 @@ impl Options {
             if !found {
                 continue;
             }
-            if parts.len() == 1 {
-                if let Some(map) = current.as_object_mut() {
-                    map.insert(parts[0].to_owned(), default_value.clone());
-                }
-                continue;
-            }
-            let mut target = &mut current;
-            let mut missing = false;
-            for part in &parts[..parts.len() - 1] {
-                let Some(next) = target.get_mut(*part) else {
-                    missing = true;
-                    break;
-                };
-                target = next;
-            }
-            if !missing && let Some(map) = target.as_object_mut() {
-                map.insert(parts[parts.len() - 1].to_owned(), default_value.clone());
-            }
+            set_at_path(&mut current, &parts, default_value.clone());
         }
         if let Ok(options) = serde_json::from_value(current) {
             *self = options;
@@ -499,6 +482,20 @@ impl Options {
             || self.project_id != defaults.project_id
             || self.packaged_runtime != defaults.packaged_runtime
             || self.max_texture_dimension != defaults.max_texture_dimension
+    }
+}
+
+fn set_at_path(target: &mut Value, parts: &[&str], value: Value) {
+    let Some(map) = target.as_object_mut() else {
+        return;
+    };
+    let Some((last, parents)) = parts.split_last() else {
+        return;
+    };
+    if parents.is_empty() {
+        map.insert((*last).to_owned(), value);
+    } else if let Some(child) = map.get_mut(parents[0]) {
+        set_at_path(child, &parents[1..], value);
     }
 }
 
