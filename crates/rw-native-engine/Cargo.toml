@@ -10,7 +10,7 @@ description = "FastWarp Native: runs the engine's own WebAssembly as machine cod
 serde_json = { version = "1", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 anyhow = "1"
-wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std", "anyhow", "gc", "gc-null", "parallel-compilation"] }
+wasmtime = { version = "=52.0.1", default-features = false, features = ["runtime", "cranelift", "std", "anyhow", "gc", "gc-null", "parallel-compilation"] }
 libc = "0.2"
 libm = "0.2"
 # Correctly rounded f64 math (BSD-3-Clause OR Apache-2.0), for jsmath.rs.

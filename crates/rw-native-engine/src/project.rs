@@ -5,7 +5,6 @@ use crate::compile::{Compiled, Compiler};
 use crate::engine::Modules;
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
-use crate::jsmath;
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::values::Mem;
 use anyhow::{Context, Result};
@@ -175,9 +174,8 @@ impl NativeProject {
         crate::imports::define(&mut linker)?;
         // Engines with rt_fix10 round sin, cos and tan in compiled code (exactly, as toFixed(10) does); older
         // ones leave the rounding of h.tan to the host.
-        if rt.get_func(&mut store, "rt_fix10").is_some() {
-            linker.func_wrap("h", "tan", jsmath::scratch_tan_unrounded)?;
-        }
+        let unrounded = rt.get_func(&mut store, "rt_fix10").is_some();
+        crate::direct::define_math(&mut linker, &mut store, unrounded)?;
         // Anything that this host does not know records its calls and answers zero.
         for import in module.imports() {
             if import.module() != "h" || linker.get(&mut store, "h", import.name()).is_ok() {

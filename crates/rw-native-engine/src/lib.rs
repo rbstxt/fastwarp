@@ -7,6 +7,7 @@
 
 pub mod audio;
 pub mod compile;
+pub mod direct;
 pub mod engine;
 pub mod exnref;
 pub mod extensions;

@@ -216,6 +216,8 @@ pub struct Host {
     pub audio: Audio,
     pub input: Input,
     pub extensions: Extensions,
+    /// Keeps the functions of direct.rs alive.
+    pub leaves: crate::direct::Records,
     pub sprites: Vec<Sprite>,
     pub scripts: Vec<Script>,
     starts: Vec<Starts>,
@@ -343,6 +345,7 @@ impl Host {
             audio: Audio::default(),
             input: Input::default(),
             extensions: Extensions::default(),
+            leaves: Default::default(),
             sprites: Vec::new(),
             scripts: Vec::new(),
             starts: Vec::new(),
