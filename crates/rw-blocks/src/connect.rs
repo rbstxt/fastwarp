@@ -518,9 +518,10 @@ pub(crate) fn drop(
     }
 
     // Ending a scratch-blocks drag moves the script off the drag surface by appending its `<g>`
-    // to the workspace canvas (`core/block_dragger.js:237`, `core/block_drag_surface.js:281-285`).
-    // SVG paints sibling groups in DOM order, so the dropped script remains front-most whether or
-    // not `applyConnections` then attaches it (`core/block_dragger.js:252-254`).
+    // to the workspace canvas (`core/block_dragger.js:237`, `core/block_drag_surface.js:281-285`),
+    // so a free drop is front-most in SVG DOM order. When the drop connects,
+    // `applyConnections` also brings the edited root to the front
+    // (`core/block_dragger.js:252-254`, `core/insertion_marker_manager.js:213-223`).
     let mut front = root.to_owned();
     while let Some(parent) = workspace.parent_of(&front) {
         front = parent.parent().clone();
