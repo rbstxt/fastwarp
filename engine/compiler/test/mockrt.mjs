@@ -3,7 +3,7 @@ const dv = new DataView(new ArrayBuffer(8));
 const f2i = f => (dv.setFloat64(0, f), dv.getBigInt64(0)), i2f = i => (dv.setBigInt64(0, i), dv.getFloat64(0));
 const u = i => BigInt.asUintN(64, i), TB = 0xFFF9n << 48n, TS = 0xFFFAn << 48n;
 export function mock() {
-  const memory = new WebAssembly.Memory({ initial: 256, maximum: 65536 }); let top = 1024, D;
+  const memory = new WebAssembly.Memory({ initial: 256, maximum: 65536 }); let top = 4096, D;
   const need = n => { while (top + n > memory.buffer.byteLength) memory.grow(256); if (D?.buffer !== memory.buffer) D = new DataView(memory.buffer); return D; };
   const alloc = n => { need(n + 32); const p = top; top = (top + n + 31) & ~15; return p; };
   const d = () => D?.buffer === memory.buffer ? D : (D = new DataView(memory.buffer));
@@ -29,10 +29,14 @@ export function mock() {
     const c = low.charCodeAt(0);
     return +(op === 0 ? c === unit : op === 1 ? c < unit : c > unit);
   };
+  // The table of one-character texts, which compiled code reads itself (C_ONES).
+  const ones = alloc(8192);
+  for (let i = 0; i < 256; i++) { d().setUint32(ones + i * 32, 1, true); D.setUint16(ones + i * 32 + 16, i, true); }
+  D.setUint32(1112, ones, true);
   const io = alloc(512), T = {}, log = [];
   const set = (t, o, x) => d().setFloat64(t + o, x, true), stub = k => (...a) => { log.push([k, ...a]); return 0; };
   const rt = { memory, rt_io: () => io, rt_alloc: alloc, rt_free() {}, rt_root_add() {}, rt_root_remove() {}, rt_num: v => num(dec(v)), rt_bool: v => { v = dec(v); return +(typeof v === 'string' ? !(v === '' || v === '0' || v.toLowerCase() === 'false') : !!v); },
-    rt_eq: (a, b) => +eq(dec(a), dec(b)), rt_lt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x < y), rt_gt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x > y), rt_join: (a, b) => enc('' + dec(a) + dec(b)), rt_join5: (a, b, c, d, e) => enc('' + dec(a) + dec(b) + dec(c) + dec(d) + dec(e)), rt_letter: (i, s) => enc(('' + dec(s))[(i | 0) - 1] || ''), rt_letter_32: (i, s) => enc(('' + dec(s))[(i | 0) - 1] || ''), rt_canon: v => { const s = dec(v); return typeof s === 'string' && s !== 'Infinity' && s !== '-Infinity' && s !== 'NaN' && String(+s) === s ? enc(+s) : v; }, rt_letter_is: (i, s, u) => +((('' + dec(s))[(i | 0) - 1] || '').toLowerCase() === String.fromCharCode(u)), rt_eq_join: (a, b, c) => +eq('' + dec(a) + dec(b), dec(c)), rt_length: v => ('' + dec(v)).length, rt_contains: (a, b) => +lo(dec(a)).includes(lo(dec(b))),
+    rt_eq: (a, b) => +eq(dec(a), dec(b)), rt_lt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x < y), rt_gt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x > y), rt_join: (a, b) => enc('' + dec(a) + dec(b)), rt_join5: (a, b, c, d, e) => enc('' + dec(a) + dec(b) + dec(c) + dec(d) + dec(e)), rt_letter: (i, s) => enc(('' + dec(s))[(i | 0) - 1] || ''), rt_letter_32: (i, s) => enc(('' + dec(s))[(i | 0) - 1] || ''), rt_canon: v => { const s = dec(v); return typeof s === 'string' && s !== 'Infinity' && s !== '-Infinity' && s !== 'NaN' && String(+s) === s ? enc(+s) : v; }, rt_letter_cmp: letterCmp, rt_letter_is: (i, s, u) => letterCmp(i, s, u, 0), rt_eq_join: (a, b, c) => +eq('' + dec(a) + dec(b), dec(c)), rt_length: v => ('' + dec(v)).length, rt_contains: (a, b) => +lo(dec(a)).includes(lo(dec(b))),
     rt_mod: (n, m) => { let r = n % m; if (r / m < 0) r += m; return r; }, rt_sin: x => R10(Math.sin(rad(x))), rt_cos: x => R10(Math.cos(rad(x))), rt_tan: a => { a %= 360; if (a === -270 || a === 90) return Infinity; if (a === -90 || a === 270) return -Infinity; return R10(Math.tan(rad(a))); }, rt_asin: x => Math.asin(x) * 180 / Math.PI, rt_acos: x => Math.acos(x) * 180 / Math.PI, rt_atan: x => Math.atan(x) * 180 / Math.PI, rt_ln: Math.log, rt_log: x => Math.log(x) / Math.LN10, rt_exp: Math.exp, rt_pow10: x => 10 ** x, rt_random: (r, a, b) => num(dec(a)) + r * (num(dec(b)) - num(dec(a))),
     rt_list_get: (l, i) => { const a = L(l), k = ix(dec(i), a.length); return enc(k < 0 ? '' : a[k]); }, rt_list_push: (l, v) => { const a = L(l); a.push(dec(v)); setL(l, a); }, rt_list_insert: (l, i, v) => { const a = L(l), k = ix(dec(i), a.length + 1); if (k >= 0) { a.splice(k, 0, dec(v)); setL(l, a); } }, rt_list_replace: (l, i, v) => { const a = L(l), k = ix(dec(i), a.length); if (k >= 0) { d().setBigInt64(D.getUint32(l, true) + k * 8, v, true); const x = dec(v); if (typeof x !== 'number' || x !== x) D.setUint32(l + 12, D.getUint32(l + 12, true) & ~1, true); } }, rt_list_delete: (l, i) => { i = dec(i); if (i === 'all') return setL(l, []); const a = L(l), k = ix(i, a.length); if (k >= 0) { a.splice(k, 1); setL(l, a); } }, rt_list_clear: l => setL(l, []),
     rt_list_find: (l, v) => { v = dec(v); return L(l).findIndex(x => eq(x, v)) + 1; }, rt_list_has: (l, v) => { v = dec(v); return +L(l).some(x => eq(x, v)); }, rt_list_string: l => { const a = L(l); return enc(a.every(x => ('' + x).length === 1) ? a.join('') : a.join(' ')); },

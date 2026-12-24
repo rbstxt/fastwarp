@@ -1,6 +1,7 @@
 /// 変数の値と、リストの長さ・中身の番地を関数内のローカルに覚えておく。
 ///
-/// have[v]の印: 1 ローカルに変数の値/リストの長さがある、2 リストの中身の番地がある、4 変数の値をまだメモリへ書いていないかもしれない。
+/// have[v]の印: 1 ローカルに変数の値/リストの長さがある、2 リストの中身の番地がある、4 変数の値をまだメモリへ書いていないかもしれない、
+/// 16 変数の値が1文字の文字列なら、その文字(でなければ-1)がglyにある。代入と合流で消える。
 ///
 /// 中断しない関数では、変数への代入はローカルだけに行い、メモリへはまとめて書く(flush)。書くのは、関数を出るとき、
 /// その変数に触る手続きを呼ぶ前、スレッドの終了やほかのスクリプトに見えうる処理の前。文字列の回収はフレームの間だけなので、
@@ -76,14 +77,14 @@ pub fn need_data(mut c: C, v: u64) {
 pub fn note(mut c: C, v: u64) {
     let l = slot_of(mut c, v)
     c.tee_(l)
-    c.have[v] |= 1
+    c.have[v] = (c.have[v] | 1) & (NONE - 16)
 }
 
 /// 積まれた値(f64)を変数へ入れる。中断しない関数専用
 pub fn keep_var(mut c: C, v: u64) {
     let l = slot_of(mut c, v)
     c.set_(l)
-    c.have[v] |= 5
+    c.have[v] = (c.have[v] | 5) & (NONE - 16)
 }
 
 /// もしの片側を試し計算する間、書く変数を写しのローカルへ向ける。戻り値は元のローカル
@@ -92,7 +93,7 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
     for i in 0..c.vs.len() {
         if (m[i] & 2) == 0 { continue }
         // 試し計算では各代入の範囲を追わない。
-        c.have[i] &= 255
+        c.have[i] &= 239
         c.lt.push(TD)
         let t = c.np + c.lt.len() - 1
         c.get_(old[i])
@@ -106,7 +107,10 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
 pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
     let was = c.loc.clone()
     for i in 0..c.vs.len() {
-        if (m[i] & 2) != 0 { c.loc[i] = old[i] }
+        if (m[i] & 2) != 0 {
+            c.loc[i] = old[i]
+            c.have[i] &= 239
+        }
     }
     was
 }
@@ -389,7 +393,7 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
     for i in 0..c.vs.len() {
-        if (m[i] & 2) != 0 { c.have[i] &= 255 }
+        if (m[i] & 2) != 0 { c.have[i] &= 239 }
         if (m[i] & 4) != 0 {
             c.have[i] = 0
             continue
@@ -419,7 +423,7 @@ pub fn var_bounds(c: C, v: u64) -> Bounds {
 }
 
 pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
-    c.have[v] &= 255
+    c.have[v] &= 239
     if r.lo <= r.hi {
         c.bounds.push(r)
         c.have[v] |= c.bounds.len() << 8

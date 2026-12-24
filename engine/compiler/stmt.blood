@@ -485,7 +485,7 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0xAA)
                 }
                 c.set_(c.locd[s.a])
-                c.have[s.a] |= 5
+                c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
                 remember_bounds(mut c, s.a, r)
                 return
             }
