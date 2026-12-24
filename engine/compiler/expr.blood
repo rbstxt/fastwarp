@@ -2216,6 +2216,43 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
     true
 }
 
+/// 覚えた表で文字unitがあるかを答え、外側のblockを抜ける。最初に表を作る。表にしない文字列なら続きへ
+fn set_has(mut c: C, x: Letters, text: u64, unit: u64) {
+    c.get_(x.known)
+    c.b(0x45)
+    c.b(0x04)
+    c.b(0x40)
+    c.get_(text)
+    c.call_(RT_LETTERS)
+    c.set_(x.known)
+    for k in 0..2 {
+        c.i32(SCRATCH_NUM + k.to_i64() * 8)
+        c.mem(I64LD, 0)
+        c.set_(if k == 0 { x.low } else { x.high })
+    }
+    c.b(0x0B)
+    c.get_(x.known)
+    c.i32(1)
+    c.b(0x46)
+    c.b(0x04)
+    c.b(0x40)
+    c.get_(x.high)
+    c.get_(x.low)
+    c.get_(unit)
+    c.i32(64)
+    c.b(0x71)
+    c.b(0x1B)
+    c.get_(unit)
+    c.b(0xAD)
+    c.b(0x88)
+    c.b(0xA7)
+    c.i32(1)
+    c.b(0x71)
+    c.b(0x0C)
+    c.b(2)
+    c.b(0x0B)
+}
+
 /// 1文字が含まれるか。区切り文字かどうかを1文字ずつ調べる処理に多い。1文字の文字列は作らず、文字のまま探す
 fn has_letter(mut c: C, n: N) -> bool {
     let part = c.ns[n.b]
@@ -2242,6 +2279,7 @@ fn has_letter(mut c: C, n: N) -> bool {
     c.b(0x4B)
     c.b(0x0D)
     c.b(0)
+    for x in c.letters { if c.deep == 0 && same_expr(c, x.node, n.a) { set_has(mut c, x, text, at.unit) } }
     c.get_(text)
     c.get_(at.unit)
     c.call_(RT_HAS_LETTER)

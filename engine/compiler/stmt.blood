@@ -1203,6 +1203,7 @@ fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses:
     let active = counters(mut c, s, m, before, r.hi, r.lo)
     steady_integers(mut c, guesses, m, mut active)
     let texts = own_texts(mut c, s, s.b, m)
+    let sets = c.letters.len()
     let tests = remember_tests(mut c, s, m)
     let solo = c.solo
     if active.len() != 0 { c.solo = true }
@@ -1228,7 +1229,7 @@ fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses:
     end(mut c)
     c.solo = solo
     for v in texts { c.own[v] = false }
-    forget_tests(mut c, tests)
+    forget_tests(mut c, tests, sets)
     end_counters(mut c, active)
 }
 
@@ -1353,6 +1354,7 @@ fn while_(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, 0, 0)
         let texts = own_texts(mut c, s, s.b, m)
+        let sets = c.letters.len()
         let tests = remember_tests(mut c, s, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
@@ -1377,7 +1379,7 @@ fn while_(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
-        forget_tests(mut c, tests)
+        forget_tests(mut c, tests, sets)
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top

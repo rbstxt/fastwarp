@@ -2254,6 +2254,32 @@ pub fn rt_has_letter(a: u64, unit: u32) -> u32 {
     }
 }
 
+/// 小さなASCIIの文字列にどの文字があるか。大文字と小文字は区別せず、文字の番号の位を立ててSCRATCH_NUMから16バイトに書く。
+/// 1: 書いた、2: 長いかASCIIでないので、rt_has_letterに1文字ずつ聞くほうがよい
+@overflow(wrap)
+@export("rt_letters")
+pub fn rt_letters(a: u64) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let ap: u64 = str_ptr(if is_str(a) { a } else { string_value_inner(a) })
+        let len: u64 = rd32(ap).to_u64()
+        if len > 64u64 || lower_kind(ap) != 0u32 { return 2u32 }
+        let ad: u64 = str_data(ap)
+        let low: u64 = 0u64
+        let high: u64 = 0u64
+        for i in 0u64..len {
+            let unit: u32 = rd16(ad + i * 2u64).to_u32()
+            let letter: u32 = unit | 32u32
+            if unit < 64u32 { low = low | (1u64 << unit) } else {
+                high = high | (1u64 << (unit - 64u32))
+                if letter >= 97u32 && letter <= 122u32 { high = high | (0x1_0000_0001u64 << (unit & 31u32)) }
+            }
+        }
+        wr64(SCRATCH_NUM, low)
+        wr64(SCRATCH_NUM + 8u64, high)
+        1u32
+    }
+}
+
 @overflow(wrap)
 @export("rt_contains")
 pub fn rt_contains(a: u64, b: u64) -> u32 {

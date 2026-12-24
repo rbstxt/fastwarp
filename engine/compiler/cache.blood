@@ -27,6 +27,9 @@ fn data_of(mut c: C, v: u64) -> u64 {
     c.locd[v]
 }
 
+/// rtのSCRATCH_NUMの番地
+pub const SCRATCH_NUM: i64 = 4480
+
 /// rtのC_OWNの番地
 pub const OWN_TEXT: i64 = 1164
 
@@ -832,6 +835,20 @@ fn steady(c: C, i: u64, m: Vec<u64>) -> bool {
     n.op is .Num | .Str | .Arg
 }
 
+/// 式iの中で「変わらない文字列に、ほかの文字列のi文字目があるか」と聞くものの、変わらない文字列を集める
+fn letter_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
+    let n = c.ns[i]
+    if n.op is .And | .Or {
+        letter_tests(c, n.a, m, mut found)
+        letter_tests(c, n.b, m, mut found)
+    }
+    if n.op == Op.Not { letter_tests(c, n.a, m, mut found) }
+    if n.op != Op.Contains || c.ns[n.b].op != Op.Letter || found.len() >= 4 || !steady(c, n.a, m) { return }
+    for x in found { if same_expr(c, x, n.a) { return } }
+    for x in c.letters { if same_expr(c, x.node, n.a) { return } }
+    found.push(n.a)
+}
+
 /// 式iの中の条件のうち、文字列を比べるものとリストを探すもので、ループの間ずっと同じ答えになるものを集める。
 /// 数値どうしや1文字との等号は、その場で比べるほうが速い
 fn steady_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
@@ -854,23 +871,28 @@ fn steady_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
     found.push(i)
 }
 
-fn steady_walk(c: C, head: u64, m: Vec<u64>, mut found: Vec<u64>) {
+fn steady_walk(c: C, head: u64, m: Vec<u64>, mut found: Vec<u64>, mut sets: Vec<u64>) {
     let i = head
     while i != 0 {
         let s = c.ss[i]
         match s.op {
-            .Set => steady_tests(c, s.b, m, mut found),
+            .Set => {
+                steady_tests(c, s.b, m, mut found)
+                letter_tests(c, s.b, m, mut sets)
+            }
             .If => {
                 steady_tests(c, s.a, m, mut found)
-                steady_walk(c, s.b, m, mut found)
-                steady_walk(c, s.c, m, mut found)
+                letter_tests(c, s.a, m, mut sets)
+                steady_walk(c, s.b, m, mut found, mut sets)
+                steady_walk(c, s.c, m, mut found, mut sets)
             }
             .Until | .While => {
                 steady_tests(c, s.a, m, mut found)
-                steady_walk(c, s.b, m, mut found)
+                letter_tests(c, s.a, m, mut sets)
+                steady_walk(c, s.b, m, mut found, mut sets)
             }
-            .Repeat | .Forever => steady_walk(c, s.b, m, mut found),
-            .For => steady_walk(c, s.c, m, mut found),
+            .Repeat | .Forever => steady_walk(c, s.b, m, mut found, mut sets),
+            .For => steady_walk(c, s.c, m, mut found, mut sets),
             _ => {}
         }
         i = s.nx
@@ -882,8 +904,18 @@ fn steady_walk(c: C, head: u64, m: Vec<u64>, mut found: Vec<u64>) {
 pub fn remember_tests(mut c: C, loop_stmt: S, m: Vec<u64>) -> u64 {
     let n = c.memos.len()
     let found: Vec<u64> = []
-    if loop_stmt.op is .Until | .While { steady_tests(c, loop_stmt.a, m, mut found) }
-    steady_walk(c, loop_stmt.b, m, mut found)
+    let sets: Vec<u64> = []
+    if loop_stmt.op is .Until | .While {
+        steady_tests(c, loop_stmt.a, m, mut found)
+        letter_tests(c, loop_stmt.a, m, mut sets)
+    }
+    steady_walk(c, loop_stmt.b, m, mut found, mut sets)
+    for i in sets {
+        let x = Letters { node: i, known: local(mut c, TI), low: local(mut c, TL), high: local(mut c, TL) }
+        c.i32(0)
+        c.set_(x.known)
+        c.letters.push(x)
+    }
     for i in found {
         let l = local(mut c, TI)
         c.i32(2)
@@ -894,7 +926,13 @@ pub fn remember_tests(mut c: C, loop_stmt: S, m: Vec<u64>) -> u64 {
 }
 
 /// ループを出たら忘れる
-pub fn forget_tests(mut c: C, n: u64) {
+pub fn forget_tests(mut c: C, n: u64, sets: u64) {
+    while c.letters.len() > sets {
+        let x = c.letters.pop() ?? Letters { node: NONE, known: NONE, low: NONE, high: NONE }
+        free(mut c, TI, x.known)
+        free(mut c, TL, x.low)
+        free(mut c, TL, x.high)
+    }
     while c.memos.len() > n {
         let x = c.memos.pop() ?? Memo { node: NONE, loc: NONE }
         free(mut c, TI, x.loc)
