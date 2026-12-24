@@ -7,9 +7,9 @@
 // pass, and a frame lasts 1/29.7 s. A spec is {project, frames, seed, trace, actions, ...}, as crates/rw-native-engine/src/play.rs
 // explains; the answer is {state, trace}: what every sprite and clone holds, and how long the list `trace` was after each frame.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
 import {officialTrig, link, VM} from './fuzz-engines.mjs';
 import {loadProjectData} from '../../engine/web/host/loader.js';
 import HostAudio from '../../engine/web/host/audio.js';
@@ -68,6 +68,18 @@ function blindRenderer () {
     return new Proxy(known, {get: (o, name) => (name in o ? o[name] : typeof name === 'string' && /^create/.test(name) ? create : nothing)});
 }
 
+// The interpreter's "switch backdrop and wait" lets the scripts that it starts take the place of its own in the shared
+// `util`, looks for the list of them in the wrong frame and throws, which ends that frame for all scripts. The next frame
+// goes on as if nothing had happened. Broadcasts put `util` back (BlockUtility.startHats); so does this.
+function mendBackdropWait (rt) {
+    const mended = rt._primitives.looks_switchbackdroptoandwait;
+    rt._primitives.looks_switchbackdroptoandwait = (args, util) => {
+        const {thread, sequencer} = util, start = rt.startHats;
+        rt.startHats = (...hat) => { const started = start.apply(rt, hat); util.thread = thread; util.sequencer = sequencer; return started; };
+        try { return mended(args, util); } finally { delete rt.startHats; }
+    };
+}
+
 async function scratchVm (spec, compiled) {
     globalThis.document ??= {hidden: false};
     const {seed = 1, actions = [], trace = null} = spec;
@@ -76,13 +88,18 @@ async function scratchVm (spec, compiled) {
         const errors = [];
         vm.setCompilerOptions({enabled: compiled});
         vm.on('COMPILE_ERROR', (t, e) => errors.push(String(e)));
-        if (!compiled) officialTrig(vm);
+        if (!compiled) { officialTrig(vm); mendBackdropWait(rt); }
         vm.attachRenderer(blindRenderer());
         await vm.loadProject(jsonOf(spec.project));
         rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
         if (spec.turbo) vm.setTurboMode(true);
         const {timer} = rt.sequencer, elapsed = timer.timeElapsed.bind(timer);
         timer.timeElapsed = () => { clock.pass(); return elapsed(); };
+        if (spec.turns) { // more than anyone wants to wait for
+            const {sequencer} = rt, step = sequencer.stepThread;
+            let turns = 0;
+            sequencer.stepThread = thread => { if (++turns > spec.turns) throw new Error('too many turns'); step.call(sequencer, thread); };
+        }
         clock.reseed();
         vm.greenFlag();
         const list = () => rt.targets.flatMap(t => Object.values(t.variables)).find(v => v.type === 'list' && v.name === trace);
@@ -175,32 +192,39 @@ const decode = v => {
     return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decode(x)]));
 };
 
-/** Plays many at once, because starting the binary takes longer than most of them. An Error stands for one that failed. */
-export function native (specs) {
+// One process plays them all: starting it takes longer than most projects.
+let runner = null;
+function startRunner () {
     const bin = binary();
     if (!bin) throw new Error('no fastwarp-run: build crates/rw-native-engine or set FASTWARP_RUN');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-play-'));
-    try {
-        const files = specs.map((spec, i) => {
-            const file = path.join(dir, `${i}.json`);
-            fs.writeFileSync(file, JSON.stringify({...spec, project: typeof spec.project === 'string' ? path.resolve(spec.project) : link(structuredClone(spec.project))}));
-            return file;
-        });
-        const out = [];
-        while (out.length < specs.length) {
-            const r = spawnSync(bin, ['--engine', root + 'engine/dist', 'play', ...files.slice(out.length)], {maxBuffer: 1 << 30, encoding: 'utf8'});
-            const lines = (r.stdout ?? '').split('\n').filter(Boolean).slice(0, specs.length - out.length);
-            for (const line of lines) {
-                const answer = JSON.parse(line);
-                out.push('failed' in answer ? new Error(answer.failed) : {...decode({state: answer.state, trace: answer.trace}), errors: answer.errors, missing: answer.missing, unsupported: answer.unsupported});
-            }
-            // It died at the next one.
-            if (out.length < specs.length) out.push(new Error(String(r.stderr || r.error || r.signal).trim().split('\n').slice(0, 3).join(' | ')));
-        }
-        return out;
-    } finally {
-        fs.rmSync(dir, {recursive: true, force: true});
-    }
+    const child = spawn(bin, ['--engine', root + 'engine/dist', 'play'], {stdio: ['pipe', 'pipe', 'pipe']});
+    const waiting = [];
+    let errors = '';
+    child.stderr.setEncoding('utf8').on('data', text => { errors = (errors + text).slice(-2000); });
+    child.stdin.on('error', () => {});
+    createInterface({input: child.stdout}).on('line', line => waiting.shift()?.(line));
+    child.on('close', (code, signal) => {
+        if (runner?.child === child) runner = null;
+        for (const done of waiting.splice(0)) done(new Error(`${signal ?? `status ${code}`}: ${errors.trim().split('\n').slice(0, 3).join(' | ')}`));
+    });
+    child.unref(); // it ends when its input does
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.unref();
+    return {child, waiting};
+}
+/** Throws when the project cannot be played or the runner dies of it. */
+export async function native (spec) {
+    runner ??= startRunner();
+    const {child, waiting} = runner;
+    const project = typeof spec.project === 'string' ? path.resolve(spec.project) : link(structuredClone(spec.project));
+    child.ref();
+    child.stdout.ref();
+    const line = await new Promise(done => { waiting.push(done); child.stdin.write(JSON.stringify({...spec, project}) + '\n'); });
+    child.unref();
+    child.stdout.unref();
+    if (line instanceof Error) throw line;
+    const {failed, ...answer} = JSON.parse(line);
+    if (failed) throw new Error(failed);
+    return {...answer, state: decode(answer.state)};
 }
 
 // A text that is exactly how a number prints is not told apart from the number, here as in stateDiff of
@@ -209,8 +233,8 @@ const plain = v => (typeof v === 'string' && v !== 'NaN' && String(Number(v)) ==
 const same = (a, b) => { a = plain(a); b = plain(b); return Object.is(a, b) || (a === 0 && b === 0); };
 const brief = v => { const s = JSON.stringify(v, (k, x) => (typeof x === 'number' && !Number.isFinite(x) ? String(x) : x)) ?? 'nothing'; return s.length > 200 ? s.slice(0, 200) + '...' : s; };
 
-/** The first difference as text, or null. */
-export function difference (want, got, ignored = () => false) {
+/** The first difference as text, or null. Without `looks` only what scripts can store counts. */
+export function difference (want, got, {ignored = () => false, looks = true} = {}) {
     if (got instanceof Error) return `failed: ${got.message.slice(0, 300)}`;
     const names = state => state.map(t => t.name + (t.clone ? '*' : ''));
     const [a, b] = [names(want.state), names(got.state)];
@@ -233,6 +257,7 @@ export function difference (want, got, ignored = () => false) {
                 }
             }
         }
+        if (!looks) continue;
         for (const k of ['x', 'y', 'direction', 'size', 'costume', 'visible']) if (k in t && !same(t[k], u[k])) return `${a[i]} ${k}: ${brief(t[k])}, not ${brief(u[k])}`;
         for (const k of t.effects ? EFFECTS.keys() : []) if (!same(t.effects[k], u.effects[k])) return `${a[i]} ${EFFECTS[k]}: ${t.effects[k]}, not ${u.effects[k]}`;
     }

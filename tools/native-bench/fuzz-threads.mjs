@@ -1,0 +1,152 @@
+// Random projects of many scripts that wait, send messages, make clones and stop each other, with keys and answers in
+// between, played in made-up time. The order in which the scripts got their turns, frame by frame, must be that of
+// scratch-vm's interpreter. The first word of a difference says who else has it, as in fuzz.mjs:
+//   native  only FastWarp Native: a fault in crates/rw-native-engine
+//   engine  the engine in the browser too: a fault in engine/
+//   turbowarp  as `engine`, but TurboWarp's compiler differs from Scratch in the same way
+// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp]
+//   --avoid  blocks to leave out; --only  plays project K alone and prints it; --allow  kinds that do not fail the run
+import {browserEngine, difference, native, official, turbowarp} from './virtual.mjs';
+import {project, show} from './scripts.mjs';
+
+const args = process.argv.slice(2), has = name => args.includes(name) && !!args.splice(args.indexOf(name), 1);
+const option = (name, usual) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : usual);
+const shrinking = has('--shrink'), shown = +option('--show', 8), only = option('--only', null);
+const avoid = new Set(option('--avoid', '').split(',')), allowed = option('--allow', '').split(',');
+const [seed = 1, count = 200, size = 24] = args.map(Number);
+
+/** A tree for scripts.mjs, with the frames to play and the input. */
+function generate (k) {
+    let s = (seed * 7919 + k * 104729 + 1) % 2147483647;
+    for (let i = 0; i < 5; i++) s = s * 48271 % 2147483647;
+    const random = () => (s = s * 48271 % 2147483647) / 2147483647;
+    const int = n => Math.floor(random() * n), pick = list => list[int(list.length)], chance = p => random() < p;
+    const messages = ['m1', 'm2', 'm3'], globals = ['a', 'b'], keys = ['space', 'a', 'any'], backdrops = ['one', 'two', 'three'];
+    const names = ['S1', 'S2', 'S3'].slice(0, 1 + int(3));
+    let mark = 0, left = 0, sprite = null, procs = [];
+    const seconds = () => pick([0, 0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.1, 0.2, -1, 'x']);
+    const number = () => pick([['var', 'a'], ['var', 'b'], ['var', 'v'], 1, 2, 3, ['+', ['var', 'v'], 1]]);
+    const condition = () => pick([
+        () => ['>', ['var', pick(globals)], int(8)], () => ['<', ['var', pick(globals)], int(8)], () => ['=', ['mod', ['var', pick(globals)], 2], 0],
+        () => ['=', ['var', 'v'], int(3)], () => ['>', ['timer'], pick([0.03, 0.1, 0.2])], () => ['key', pick(keys)], () => ['mouseDown'],
+        () => ['not', ['>', ['logLength'], 10 + int(60)]], () => ['>', ['logLength'], int(40)]
+    ])();
+    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => ['timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName']])();
+    const log = () => { const tag = `${sprite}.${mark++}`; return ['log', chance(0.6) ? ['join', tag + ' ', ['join', ['var', 'v'], chance(0.4) ? ['join', ' ', value()] : '']] : tag]; };
+    // What a block of each kind needs. In warp nothing may wait for time, which stands still there.
+    const kinds = {
+        log: [8, log], change: [4, () => ['change', pick([...globals, 'v']), 1]], set: [1, () => ['set', pick([...globals, 'v']), int(4)]],
+        wait: [4, () => ['wait', seconds()], true], waitUntil: [2, () => ['waitUntil', condition()], true],
+        repeat: [3, (d, w) => ['repeat', int(5), body(d, w)]], until: [2, (d, w) => ['until', condition(), body(d, w)], true],
+        while: [1, (d, w) => ['while', condition(), body(d, w)], true], forever: [2, (d, w) => ['forever', body(d, w)], true],
+        forEach: [1, (d, w) => ['forEach', pick(globals.concat('v')), int(4), body(d, w)]], atOnce: [0.3, (d, w) => ['atOnce', body(d, w)]],
+        if: [2, (d, w) => ['if', condition(), body(d, w)]], ifElse: [2, (d, w) => ['ifElse', condition(), body(d, w), body(d, w)]],
+        broadcast: [4, () => ['broadcast', pick(messages)]], broadcastWait: [4, () => ['broadcastWait', pick(messages)], true],
+        stopAll: [0.2, () => ['stopAll']], stopThis: [1, () => ['stopThis']], stopOthers: [1, () => ['stopOthers']],
+        clone: [2, () => ['clone', chance(0.7) ? '_myself_' : pick(names)]], deleteClone: [1.5, () => ['deleteClone']],
+        ask: [1, () => ['ask', 'q'], true], say: [0.5, () => ['say', 'hi']], sayFor: [1, () => ['sayFor', 'hi', seconds()], true], thinkFor: [0.5, () => ['thinkFor', 'hm', seconds()], true],
+        show: [1, () => ['show']], hide: [1, () => ['hide']], moveX: [2, () => ['moveX', 1 + int(3)]], glide: [1, () => ['glide', seconds(), int(50), int(50)], true], ghost: [1, () => ['ghost', 5]],
+        volume: [0.7, () => ['volume', int(100)], true], pitch: [0.5, () => ['pitch', 10], true],
+        backdrop: [1, () => ['backdrop', pick(backdrops)]], backdropWait: [1, () => ['backdropWait', pick(backdrops)], true], nextBackdrop: [0.5, () => ['nextBackdrop']],
+        front: [0.7, () => ['front']], back: [0.7, () => ['back']], forward: [0.7, () => ['forward', pick([1, 2, -1])]],
+        resetTimer: [0.5, () => ['resetTimer']], count: [0.5, () => ['count']], call: [3, () => (procs.length ? ['call', pick(procs), number()] : log())],
+        clearPen: [0.3, () => ['clearPen']]
+    };
+    const notOnStage = new Set(['clone', 'deleteClone', 'say', 'sayFor', 'thinkFor', 'show', 'hide', 'moveX', 'glide', 'front', 'back', 'forward']);
+    function block (depth, warp) {
+        left--;
+        for (;;) {
+            let at = random() * Object.values(kinds).reduce((n, k) => n + k[0], 0);
+            const [name, [, make, waits]] = Object.entries(kinds).find(([, k]) => (at -= k[0]) < 0) ?? ['log', kinds.log];
+            if (avoid.has(name) || (warp && waits) || (depth <= 0 && /body/.test(String(make))) || (sprite === 'Stage' && notOnStage.has(name))) continue;
+            return make(depth - 1, warp);
+        }
+    }
+    const body = (depth, warp) => Array.from({length: left > 0 ? int(5) : int(2)}, () => block(depth, warp));
+    const hat = () => pick([['flag'], ['flag'], ['flag'], ['receive', pick(messages)], ['receive', pick(messages)], ['receive', pick(messages)], ['cloned'], ['cloned'], ['key', pick(keys)], ['backdropIs', pick(backdrops)], ['timerOver', pick([0.02, 0.1, 0.3])]]);
+    const sprites = ['Stage', ...names].map((name, i) => {
+        sprite = name; left = size; procs = [];
+        const defined = {};
+        for (let n = int(3); n--;) { const warp = chance(0.4), list = body(2, warp); procs.push(`p${n}`); defined[`p${n}`] = {warp, body: [...list, log()]}; }
+        const scripts = [];
+        // The variable v tells clones apart.
+        if (i) scripts.push([['cloned'], ['change', 'v', 1], ...(chance(0.7) ? [log()] : [])]);
+        while (left > 0 && (i || scripts.length < 3)) scripts.push([i === 1 && scripts.length === 1 ? ['flag'] : hat(), ...body(3, false)]);
+        return {name, hidden: i > 0 && chance(0.4), vars: i ? {v: 0} : {a: 0, b: 0, v: 0}, scripts, procs: defined};
+    });
+    const frames = 8 + int(16);
+    const actions = Array.from({length: int(6)}, () => ({at: int(frames), ...pick([
+        () => ({key: pick([' ', 'a', 'b']), down: chance(0.7)}), () => ({answer: 'yes' + int(9)}), () => ({answer: 'yes' + int(9)}), () => (chance(0.3) ? {flag: true} : {key: ' ', down: true}), () => (chance(0.2) ? {stop: true} : {broadcast: pick(messages).toUpperCase()})
+    ])()})).sort((x, y) => x.at - y.at);
+    return {sprites, backdrops, frames, actions, turbo: chance(0.1)};
+}
+const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo, turns: 30000});
+const attempt = async (run, x) => { try { return await run(x); } catch (e) { return e instanceof Error ? e : new Error(String(e)); } };
+// The renderer that stands in for scratch-vm's knows no edge of the stage, so places do not count.
+const wordy = (want, got) => (want instanceof Error ? null : difference(want, got, {looks: false}));
+
+/** Who else differs from Scratch in the same way. */
+async function classify (one, want, got) {
+    const wrong = wordy(want, got);
+    if (!wrong) return null;
+    const alike = async run => { const other = await attempt(run, one); return !(other instanceof Error) && !(got instanceof Error) && !wordy(got, other); };
+    const kind = !(await alike(browserEngine)) ? 'native' : await alike(turbowarp) ? 'turbowarp' : 'engine';
+    return {kind, wrong};
+}
+
+/** Leaves out whatever the difference does not need. */
+async function shrink (tree, kind) {
+    const differs = async t => {
+        const one = spec(t), want = await attempt(official, one);
+        if (want instanceof Error) return false;
+        return (await classify(one, want, await attempt(native, one)))?.kind === kind;
+    };
+    const lists = t => { // every place from which something can be taken out
+        const out = [t.actions, ...t.sprites.map(s => s.scripts)];
+        const walk = v => { if (!Array.isArray(v)) return; if (!v.length || Array.isArray(v[0])) out.push(v); v.forEach(walk); };
+        for (const s of t.sprites) { for (const x of s.scripts) { out.push([x, 1]); x.slice(1).forEach(b => b.forEach(walk)); } for (const p of Object.values(s.procs ?? {})) walk(p.body); }
+        return out;
+    };
+    // A script is its hat and then its blocks: the hat stays.
+    const cut = (t, i, from, n) => { const at = lists(t)[i]; if (!at) return false; const [list, first] = Array.isArray(at[0]) && at[1] === 1 ? [at[0], 1] : [at, 0]; return list.length > first + from && list.splice(first + from, n).length > 0; };
+    let again = true;
+    while (again) {
+        again = false;
+        const keep = async change => { const t = structuredClone(tree); if (change(t) === false || !(await differs(t))) return false; tree = t; return (again = true); };
+        for (let i = 0; i < lists(tree).length; i++) for (let n = 8; n >= 1; n >>= 1) for (let from = 0; ;) {
+            const t = structuredClone(tree);
+            if (!cut(t, i, from, n)) break;
+            if (await differs(t)) { tree = t; again = true; } else from += n;
+        }
+        // The body in place of the block that holds it.
+        const holders = t => { const out = []; const walk = list => list.forEach((b, i) => { if (!Array.isArray(b)) return; for (const x of b) if (Array.isArray(x) && Array.isArray(x[0])) { out.push([list, i, x]); walk(x); } }); for (const s of t.sprites) { s.scripts.forEach(x => walk(x)); Object.values(s.procs ?? {}).forEach(p => walk(p.body)); } return out; };
+        for (let i = 0; i < holders(tree).length; i++) await keep(t => { const [list, at, x] = holders(t)[i]; list.splice(at, 1, ...x); });
+        while (tree.frames > 1 && await keep(t => { t.frames--; }));
+        for (const [i, s] of tree.sprites.entries()) {
+            for (const name of Object.keys(s.procs ?? {})) if (!JSON.stringify(s).includes(`["call","${name}"`)) await keep(t => { delete t.sprites[i].procs[name]; });
+            if (s.hidden) await keep(t => { t.sprites[i].hidden = false; });
+        }
+        if (tree.turbo) await keep(t => { t.turbo = false; });
+        const last = tree.sprites.length - 1;
+        if (last > 1) await keep(t => { t.sprites.pop(); });
+    }
+    return tree;
+}
+
+const kinds = {native: 0, engine: 0, turbowarp: 0};
+let played = 0, skipped = 0, turns = 0;
+for (let k = only === null ? 0 : +only; k < (only === null ? count : +only + 1); k++) {
+    const tree = generate(k), one = spec(tree), want = await attempt(official, one);
+    if (only !== null) console.log(show(tree));
+    if (want instanceof Error) { if (skipped++ < 3 && want.message !== 'too many turns') console.log(`SKIPPED ${k}: ${want.stack.slice(0, 300)}`); continue; }
+    played++;
+    turns += want.trace.at(-1) ?? 0;
+    const diff = await classify(one, want, await attempt(native, one));
+    if (!diff || kinds[diff.kind]++ >= shown) continue;
+    console.log(`${diff.kind.toUpperCase()} project ${k}: ${diff.wrong}`);
+    if (!shrinking) continue;
+    const small = await shrink(tree, diff.kind), last = spec(small);
+    console.log(`${show(small).replace(/^/gm, '    ')}\n    ${small.frames} frames: ${wordy(await official(last), await attempt(native, last))}`);
+}
+console.log(`${played} projects (${skipped} skipped), ${turns} lines logged: ` + Object.entries(kinds).map(([kind, n]) => `${kind} ${n}`).join(', '));
+process.exit(Object.entries(kinds).some(([kind, n]) => n && !allowed.includes(kind)) || !played ? 1 : 0);
