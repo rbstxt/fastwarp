@@ -23,11 +23,11 @@ use wasmtime::{AsContextMut, Func, Linker, Result, Store};
 /// brings a trampoline), the number of its type, and the context that both get.
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct FuncRef {
+pub struct FuncRef {
     array_call: usize,
-    wasm_call: usize,
+    pub wasm_call: usize,
     type_index: usize,
-    context: usize,
+    pub context: Context,
 }
 
 /// What stands in front of the arguments: the function's own context and its caller's.
@@ -36,9 +36,33 @@ pub type Context = *const u8;
 pub type F64ToF64 = extern "sysv64" fn(Context, Context, f64) -> f64;
 pub type F64F64ToF64 = extern "sysv64" fn(Context, Context, f64, f64) -> f64;
 
-/// The records of leaves, which have to live as long as the store that uses them.
+/// The records of leaves, which have to live as long as the store that uses them, and their contexts.
 #[derive(Default)]
-pub struct Records(Vec<Box<FuncRef>>);
+pub struct Records(Vec<Box<dyn std::any::Any>>);
+
+/// The address of a value that is put away.
+fn keep<T: 'static>(kept: &mut Vec<Box<dyn std::any::Any>>, value: T) -> *mut T {
+    let mut value = Box::new(value);
+    let address = &raw mut *value;
+    kept.push(value);
+    address
+}
+
+impl Records {
+    /// As `leaf`, for a function that compiled code calls and Rust never does through a `Func`: `code` gets a
+    /// context of its own, made from the record of the original so that it can call that one.
+    ///
+    /// # Safety
+    /// As for `leaf`. `code` may call the original, whatever that does.
+    pub unsafe fn replace<C: 'static>(&mut self, mut store: impl AsContextMut, func: Func, code: *const (), context: impl FnOnce(FuncRef) -> C) -> Func {
+        // SAFETY: a `Func` points to such a record as long as its store lives.
+        let original = unsafe { *func.to_raw(&store).cast::<FuncRef>() };
+        let context = keep(&mut self.0, context(original));
+        let record = keep(&mut self.0, FuncRef { wasm_call: code as usize, context: context.cast_const().cast(), ..original });
+        // SAFETY: a record of the same type in this store, with an address that the caller vouches for.
+        unsafe { Func::from_raw(store.as_context_mut(), record.cast()) }.unwrap_or(func)
+    }
+}
 
 /// `func` with `code` in its place for compiled code. `code` must do the same as `func`.
 ///
@@ -51,12 +75,8 @@ pub unsafe fn leaf(mut store: impl AsContextMut, records: &mut Records, func: Fu
     }
     let raw = func.to_raw(&store).cast::<FuncRef>();
     // SAFETY: a `Func` points to such a record as long as its store lives.
-    let mut record = Box::new(unsafe { *raw });
-    record.wasm_call = code as usize;
-    let pointer = &raw mut *record;
-    records.0.push(record);
+    let pointer = keep(&mut records.0, FuncRef { wasm_call: code as usize, ..unsafe { *raw } });
     // SAFETY: the record is a valid one of this store: the original with an address that the caller vouches for.
-    // Boxes do not move when the vector grows.
     unsafe { Func::from_raw(store.as_context_mut(), pointer.cast()) }.unwrap_or(func)
 }
 

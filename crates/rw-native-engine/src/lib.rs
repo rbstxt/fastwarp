@@ -25,6 +25,7 @@ pub mod render_cpu;
 pub mod sb3;
 pub mod scheduler;
 pub mod slab;
+pub mod text;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};

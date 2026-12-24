@@ -177,6 +177,8 @@ impl NativeProject {
         // ones leave the rounding of h.tan to the host.
         let unrounded = rt.get_func(&mut store, "rt_fix10").is_some();
         crate::direct::define_math(&mut linker, &mut store, unrounded)?;
+        let (memory, contains) = (store.data().wasm().memory, rt.get_func(&mut store, "rt_contains"));
+        crate::text::define(&mut linker, &mut store, memory, contains)?;
         // Anything that this host does not know records its calls and answers zero.
         for import in module.imports() {
             if import.module() != "h" || linker.get(&mut store, "h", import.name()).is_ok() {
