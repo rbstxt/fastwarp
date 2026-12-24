@@ -402,6 +402,15 @@ pub mod chrome {
         Dd { lo: f64::from_bits(ATAN_I[i].0), hi: f64::from_bits(ATAN_I[i].1) }
     }
 
+    /// The whole number nearest to `x`, which is from 0 to 64 (halves go to the even one), as an index and as itself.
+    /// Next to 2^52 numbers are whole and have that number in their lowest bits; `round` and `as` take longer.
+    #[inline(always)]
+    pub(super) fn nearest(x: f64) -> (usize, f64) {
+        const WHOLE: f64 = (1u64 << 52) as f64;
+        let sum = x + WHOLE;
+        ((sum.to_bits() & 127) as usize, sum - WHOLE)
+    }
+
     #[inline(always)]
     fn atan_eval(x: Dd) -> Dd {
         let x_hi_sq = x.hi * x.hi;
@@ -448,8 +457,7 @@ pub mod chrome {
                 return mla(-TWO_M54, x, x);
             }
             let x_d = f64::from_bits(x_abs);
-            let k = (64.0 * x_d).round_ties_even();
-            let idx = k as usize;
+            let (idx, k) = nearest(64.0 * x_d);
             let k = k * (1.0 / 64.0);
             let num = Dd { lo: 0.0, hi: x_d - k };
             let den_hi = mla(x_d, k, 1.0);
@@ -469,8 +477,7 @@ pub mod chrome {
         }
         let x_d = f64::from_bits(x_abs);
         let y = 1.0 / x_d;
-        let k = (64.0 * y).round_ties_even();
-        let idx = k as usize;
+        let (idx, k) = nearest(64.0 * y);
         let k = k * (1.0 / 64.0);
         let den = exact_add(x_d, k);
         let num_hi = mla(-x_d, k, 1.0);
@@ -2226,6 +2233,19 @@ pub mod legacy {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nearest_is_what_round_and_as_give() {
+        for i in 0..=64u32 << 14 {
+            let x = i as f64 / 16384.0;
+            for x in [x, x.next_up(), x.next_down()] {
+                if (0.0..=64.0).contains(&x) {
+                    let k = x.round_ties_even();
+                    assert_eq!(super::chrome::nearest(x), (k as usize, k), "{x}");
+                }
+            }
+        }
+    }
+
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn atan_is_the_same_with_fma() {
