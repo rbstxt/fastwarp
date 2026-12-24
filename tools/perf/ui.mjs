@@ -40,12 +40,13 @@ const TOTAL_BLOCKS = HEAVY_STACKS * HEAVY_STACK_LENGTH + FOREVER_BLOCKS;
 const GLOBAL_VARIABLES = 1000;
 const LONG_LISTS = 2;
 const LIST_ITEMS = 500;
+const PAINT_ITEMS = Number(process.env.UI_SPEED_PAINT_ITEMS || 5000);
 const IDLE_MS = 1000;
 
 const SCROLL_ONLY = process.env.UI_SPEED_SCROLL_ONLY === '1';
 const ALL_SCENE_ORDER = [
     'startup', 'load', 'selectHeavy', 'blockDrag', 'runningBlink', 'runningScroll',
-    'workspaceScroll', 'costumeScroll', 'spriteScroll', 'vectorLine', 'variableRun', 'idle',
+    'workspaceScroll', 'costumeScroll', 'spriteScroll', 'vectorLine', 'vectorEdit', 'vectorUndo', 'variableRun', 'idle',
 ];
 const SCENE_ORDER = SCROLL_ONLY
     ? ['startup', 'load', 'selectHeavy', 'workspaceScroll']
@@ -61,6 +62,8 @@ const SCENE_LABELS = {
     costumeScroll: 'コスチューム一覧のスクロール',
     spriteScroll: 'スプライト一覧のスクロール',
     vectorLine: 'ベクター編集で線を引いて確定',
+    vectorEdit: `${PAINT_ITEMS} 図形に線を追加（マウスを離して確定）`,
+    vectorUndo: `${PAINT_ITEMS} 図形で元に戻す`,
     variableRun: '変数管理タブを開いた状態で作品を実行',
     idle: '何もしていないとき',
 };
@@ -108,6 +111,18 @@ function buildFixture() {
 
     const heavyCostumes = [];
     for (let i = 0; i < HEAVY_COSTUMES; i++) {
+        if (i === 1) {
+            const shapes = Array.from({length: PAINT_ITEMS}, (_, j) =>
+                `<rect x="${j % 100 * 4}" y="${Math.floor(j / 100) * 6}" width="3" height="5" fill="#cc3333"/>`
+            );
+            const height = Math.ceil(PAINT_ITEMS / 100) * 6;
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="${height}">${shapes.join('')}</svg>`;
+            heavyCostumes.push({
+                ...addAsset(svg, 'svg'), name: 'Paint grid', bitmapResolution: 1,
+                rotationCenterX: 200, rotationCenterY: height / 2,
+            });
+            continue;
+        }
         const width = 48 + (i % 5) * 8;
         const height = 48 + (i % 3) * 8;
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
@@ -469,7 +484,16 @@ function installProbe() {
     window.__rustwarpScrollOffset = (name, offset) => {
         S.scrollOffsets.set(name, offset);
     };
-    window.__rustwarpScrollPerf = name => {
+    S.paintMarks = {};
+    window.__paintMark = (name, start = performance.now(), end) => {
+        if (['vectorOpen', 'vectorEdit', 'vectorUndo'].includes(S.scene)) {
+            (S.paintMarks[S.scene] ??= []).push([name, start, end]);
+        }
+    };
+    window.addEventListener('pointerdown', () => window.__paintMark('down'), true);
+    window.addEventListener('pointerup', () => window.__paintMark('up'), true);
+    window.__rustwarpScrollPerf = (name, start, end) => {
+        if (name === 'app-ui') window.__paintMark(name, start, end);
         S.scrollSeen.add(name);
         S.spanCounts[name] = (S.spanCounts[name] || 0) + 1;
     };
@@ -556,6 +580,7 @@ function installProbe() {
             const originalSubmit = proto.submit;
             proto.submit = function (...args) {
                 S.gpuSubmits += 1;
+                window.__paintMark('submit');
                 return originalSubmit.apply(this, args);
             };
             S.gpuQueueHooked = true;
@@ -853,6 +878,7 @@ function readCostumeSvg() {
         name: costume?.name,
         format: costume?.dataFormat,
         len: svg.length,
+        rects: (svg.match(/<rect\b/g) || []).length,
         paths: (svg.match(/<path\b/g) || []).length,
         svg: svg.slice(0, 400),
     };
@@ -1637,6 +1663,99 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('vectorLine');
 
+        // Separate mouse-up and undo from the tool selection, preview and costume load.
+        activeScene = 'vectorEdit';
+        // rw-app remembers its own asset selection. Select the second tile via
+        // the UI (asset_list.rs, 80 px height and 8 px margins on each side).
+        await page.mouse.move(ASSET_SCROLL_POINT.x, ASSET_SCROLL_POINT.y);
+        await waitFrames(page, 1);
+        await wheelBurst(page, {...ASSET_SCROLL_POINT, count: 12, deltaY: -240});
+        await waitUntil(page, () => window.__uiSpeed.scrollOffsets.get('asset-list') === 0,
+            null, {label: 'return to first costume'});
+        const wasmBeforeGrid = await page.evaluate(() => window.__uiSpeed.sampleMemory());
+        await beginScene(page, 'vectorOpen');
+        await page.mouse.click(48, 236);
+        await waitUntil(page, () => window.vm.editingTarget.currentCostume === 1,
+            null, {label: 'select paint grid'});
+        await waitFrames(page, 8);
+        await endScene(page, 'vectorOpen');
+        const grid = await page.evaluate(readCostumeSvg);
+        if (grid.index !== 1 || grid.rects !== PAINT_ITEMS) throw new Error('paint grid missing');
+        await page.mouse.click(VECTOR_LINE_TOOL.x, VECTOR_LINE_TOOL.y);
+        await waitFrames(page, 2);
+        await page.mouse.move(VECTOR_LINE_FROM.x, VECTOR_LINE_FROM.y);
+        await page.mouse.down();
+        await waitFrames(page, 1);
+        await page.mouse.move(VECTOR_LINE_TO.x, VECTOR_LINE_TO.y, {steps: 3});
+        await waitFrames(page, 2);
+        // eframe 0.37 web/events.rs install_pointerup runs runner.logic()
+        // synchronously outside rAF. Measure both operations from browser input
+        // dispatch to the VM handoff (web/assets.js updateSvg), separately from
+        // the usual frame distribution. Undo includes waiting for its UI pass.
+        await page.evaluate(() => {
+            const probe = window.__uiSpeed;
+            const vm = window.vm;
+            const update = vm._updateSvg;
+            const start = event => {
+                if ((probe.scene === 'vectorEdit' && event.type === 'pointerup') ||
+                    (probe.scene === 'vectorUndo' && event.ctrlKey && event.code === 'KeyZ')) {
+                    probe.paintStart = performance.now();
+                    window.__paintMark('input', probe.paintStart);
+                }
+            };
+            window.addEventListener('pointerup', start, true);
+            window.addEventListener('keydown', start, true);
+            vm._updateSvg = function (...args) {
+                if (probe.paintStart != null) {
+                    probe.paintTimes[probe.scene] = performance.now() - probe.paintStart;
+                    probe.paintStart = null;
+                    window.__paintMark('vm');
+                    try {
+                        return update.apply(this, args);
+                    } finally {
+                        window.__paintMark('vmReturned');
+                    }
+                }
+                return update.apply(this, args);
+            };
+            probe.paintTimes = {};
+            probe.restorePaint = () => {
+                vm._updateSvg = update;
+                window.removeEventListener('pointerup', start, true);
+                window.removeEventListener('keydown', start, true);
+            };
+        });
+        for (const scene of ['vectorEdit', 'vectorUndo']) {
+            activeScene = scene;
+            await beginScene(page, scene);
+            if (scene === 'vectorEdit') await page.mouse.up();
+            else await page.keyboard.press('Control+z');
+            await waitFrames(page, 2);
+            const result = await endScene(page, scene);
+            const frames = groupFrames(result.frames);
+            await delay(250);
+            const saved = await page.evaluate(readCostumeSvg);
+            const expected = grid.paths + Number(scene === 'vectorEdit');
+            if (!frames.length || saved.index !== grid.index || saved.rects !== PAINT_ITEMS || saved.paths !== expected) {
+                throw new Error(`${scene} expected ${expected} paths, got ${JSON.stringify(saved)} in ${frames.length} frames`);
+            }
+            const wallMs = await page.evaluate(name => window.__uiSpeed.paintTimes[name], scene);
+            if (!Number.isFinite(wallMs)) throw new Error(`${scene} missed input or SVG handoff`);
+            const growthMiB = (result.maxWasm - wasmBeforeGrid) / (1024 * 1024);
+            console.log(`${side} ${scene} input to SVG ${wallMs.toFixed(2)} ms, wasm growth ${growthMiB.toFixed(2)} MiB`);
+            sample.scenes[scene] = {frames, maxWasm: result.maxWasm, wallMs};
+            sample.checks[scene] = {rects: saved.rects, paths: saved.paths, growthMiB};
+            mark(scene);
+        }
+
+        sample.checks.paintMarks = await page.evaluate(() => {
+            window.__uiSpeed.restorePaint();
+            return window.__uiSpeed.paintMarks;
+        });
+        for (const [scene, marks] of Object.entries(sample.checks.paintMarks)) {
+            console.log('PAINT ' + JSON.stringify({side, pair, scene, marks}));
+        }
+
         // 8. Sprite list: scroll it, verify pixels moved, and verify the first tile is another sprite.
         activeScene = 'spriteScroll';
         await page.mouse.click(CODE_TAB.x, CODE_TAB.y);
@@ -1961,6 +2080,46 @@ function summarizeIdle(samples, side) {
     };
 }
 
+function paintPhases(scene, marks) {
+    const first = (key, after = -Infinity) => marks.find(([name, at]) => name === key && at >= after)?.[1];
+    const opening = scene === 'vectorOpen';
+    const input = first(opening ? 'down' : 'input');
+    const begin = first(opening ? 'decode' : 'scene', input);
+    if (begin == null) return null;
+    const installed = first(opening ? 'decoded' : 'installed', begin);
+    const ui = marks.find(([name, start, end]) => name === 'app-ui' && start <= begin && end >= begin)?.[1];
+    const canvas = first('canvas', installed);
+    const painted = first('painted', canvas);
+    const raster = first('raster', canvas);
+    const texture = first('texture', raster);
+    const submit = first('submit', painted);
+    const common = {
+        wait: ui - input,
+        scene: installed - begin,
+        canvas: painted - canvas,
+        raster: texture - raster,
+        texture: painted - texture,
+        submit: submit - input,
+    };
+    if (opening) return common;
+    const saving = first('export', installed);
+    const saved = first('exported', saving);
+    const queued = first('queued', saved);
+    const vm = first('vm', saved);
+    return {
+        ...common,
+        // Older editors process undo after image(), in which case the
+        // restored artwork is only rasterized on the next UI pass.
+        otherUI: begin - ui + (saving - installed) - (painted <= saving ? common.canvas : 0),
+        export: saved - saving,
+        send: queued - saved,
+        queue: vm - queued,
+        vm: first('vmReturned', vm) - vm,
+        work: vm - ui,
+        wall: vm - input,
+    };
+}
+
 function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure, visual, a11yOff = false}) {
     const base = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'base', scene)]));
     const head = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head', scene)]));
@@ -2035,7 +2194,10 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         '| 指標 | base 中央値 [最小–最大] | head 中央値 [最小–最大] | 比 (base÷head) |',
         '| --- | ---: | ---: | ---: |',
     );
-    for (const [scene, label] of [['startup', '起動→操作可能 (ms)'], ['load', '大きな作品の読み込み (ms)'], ['selectHeavy', '重いスプライト選択→表示 (ms)']]) {
+    for (const [scene, label] of [['startup', '起動→操作可能 (ms)'], ['load', '大きな作品の読み込み (ms)'], ['selectHeavy', '重いスプライト選択→表示 (ms)'],
+        ['vectorEdit', '線の確定からVMへのSVG引き渡しまで (ms)'],
+        ['vectorUndo', '元に戻すキーの押下からVMへのSVG引き渡しまで (ms)']]) {
+        if (!SCENE_ORDER.includes(scene)) continue;
         const b = base[scene];
         const h = head[scene];
         lines.push(`| ${label} | ${fmt(b.wallMedian, 1)} [${formatRange(b.walls, 1)}] | ${fmt(h.wallMedian, 1)} [${formatRange(h.walls, 1)}] | ${formatRatio(b.wallMedian, h.wallMedian)} |`);
@@ -2046,6 +2208,36 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
     lines.push(`| 待機時 GL draw/秒 | ${fmt(baseIdle.glDrawsPerSec)} | ${fmt(headIdle.glDrawsPerSec)} | ${formatRatio(baseIdle.glDrawsPerSec, headIdle.glDrawsPerSec)} |`);
     lines.push(`| 待機時 rAF/秒 | ${fmt(baseIdle.rafPerSec, 1)} | ${fmt(headIdle.rafPerSec, 1)} | ${formatRatio(baseIdle.rafPerSec, headIdle.rafPerSec)} |`);
     lines.push(`| スクロール停止直後の1枚 中央値 / 最悪 (ms) | ${fmt(baseStop.median)} / ${fmt(baseStop.worst)} | ${fmt(headStop.median)} / ${fmt(headStop.worst)} | ${formatRatio(baseStop.median, headStop.median)} |`);
+
+    const phases = samples.filter(sample => sample.checks.paintMarks).map(sample => ({
+        side: sample.side,
+        open: paintPhases('vectorOpen', sample.checks.paintMarks.vectorOpen),
+        undo: paintPhases('vectorUndo', sample.checks.paintMarks.vectorUndo),
+    }));
+    if (phases.some(p => p.open && p.undo)) {
+        lines.push('', '### ペイントの区間別中央値（ms）', '',
+            'GPU提出は描画コマンドを渡す時点。GPUの完了は含みません。各行を個別に集計しています。', '',
+            '| 区間 | base | head |', '| --- | ---: | ---: |');
+        for (const [scene, key, label] of [
+            ['open', 'submit', 'コスチュームの押下から読み込み後のGPU提出まで'],
+            ['open', 'scene', 'アセットのデコードとSVG読み込み、木の構築'],
+            ['undo', 'wait', '元に戻すキーから該当UIパスの開始まで'],
+            ['undo', 'scene', '描画木と境界の更新'],
+            ['undo', 'canvas', 'キャンバス画像の更新'],
+            ['undo', 'raster', '　うちラスタライズ'],
+            ['undo', 'texture', '　うちテクスチャ登録と画像配置'],
+            ['undo', 'otherUI', 'その他のUI処理と履歴操作'],
+            ['undo', 'export', 'SVG書き出し'],
+            ['undo', 'send', 'JSON変換とホストへの送信'],
+            ['undo', 'queue', '送信後の描画処理とVM呼び出し待ち'],
+            ['undo', 'vm', 'VM呼び出し後の同期処理'],
+            ['undo', 'submit', '元に戻すキーからGPU提出まで'],
+        ]) {
+            const values = ['base', 'head'].map(side =>
+                median(phases.filter(p => p.side === side).map(p => p[scene]?.[key])));
+            lines.push(`| ${label} | ${fmt(values[0])} | ${fmt(values[1])} |`);
+        }
+    }
 
     lines.push('', '### 計測が操作をしたことの確認', '');
     if (samples.length) {
@@ -2062,6 +2254,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `コスチューム一覧: offset ${c.costumeScroll?.offsetBefore}→${c.costumeScroll?.offsetAfter}`,
                 `スプライト一覧: 変化 ${c.spriteScroll?.changedPixels} px, タイル再クリックで ${c.spriteScroll?.before}→${c.spriteScroll?.after}`,
                 `ベクター線: paths ${c.vectorLine?.pathsBefore}→${c.vectorLine?.pathsAfter}, len ${c.vectorLine?.lenBefore}→${c.vectorLine?.lenAfter}`,
+                ...(c.vectorEdit ? [`多数図形: ${c.vectorEdit.rects} rects, paths ${c.vectorEdit.paths}→${c.vectorUndo?.paths}`] : []),
                 `変数管理タブ: click ${JSON.stringify(c.variableManagerTab?.click)}, 変化 ${c.variableManagerTab?.changedPixels} px`,
                 `実行: Run Counter ${c.variableRun?.counterBefore}→${c.variableRun?.counterAfter}, BloodWarp 実行 ${c.variableRun?.bloodRunning}, getVariables ${c.variableRun?.getVariablesCalls} 回`,
                 `待機: 描画 ${c.idle?.drawsPerSec}/s, rAF ${c.idle?.rafPerSec}/s`,

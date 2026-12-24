@@ -455,14 +455,14 @@ export class CostumeStore {
         return 0;
     }
 
+    _levelFor (costume, scaleX, scaleY) {
+        const requestedScale = Math.min(Math.max(Math.abs(scaleX), Math.abs(scaleY)) / 100, costume.maxTextureScale);
+        return Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
+    }
+
     variantFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume) return null;
-        let level = 0;
-        if (costume.type !== 'bitmap') {
-            const scaleMax = Math.max(Math.abs(scaleX), Math.abs(scaleY));
-            const requestedScale = Math.min(scaleMax / 100, costume.maxTextureScale);
-            level = Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
-        }
+        const level = costume.type === 'bitmap' ? 0 : this._levelFor(costume, scaleX, scaleY);
         const variant = costume.variants.get(level);
         if (variant) {
             variant.holder.lastUse = this.time;
@@ -487,16 +487,27 @@ export class CostumeStore {
         return this._store(costume, level, canvas, canvas.width, canvas.height, region || undefined);
     }
 
-    // As in SVGSkin, the outline comes from the largest picture made so far. It is read from the
-    // picture only when a project asks, because most costumes are only ever drawn.
+    // As in SVGSkin, the outline comes from the largest picture asked for so far. A question makes no
+    // texture: reading a canvas back waits for whatever the GPU was given before.
+    outlineScale (costume, scaleX = 100, scaleY = 100) {
+        if (costume.imageLoaded) {
+            const scale = Math.pow(2, this._levelFor(costume, scaleX, scaleY) - INDEX_OFFSET);
+            if (scale > costume.largestMIPScale && Math.floor(costume.width * scale) > 0 && Math.floor(costume.height * scale) > 0 &&
+                costume.source.naturalWidth > 0 && costume.source.naturalHeight > 0) {
+                costume.largestMIPScale = scale;
+                this._outlineChanged();
+            }
+        }
+        return costume.largestMIPScale;
+    }
+
+    // Read only when a project asks, because most costumes are only ever drawn.
     silhouetteFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;
-        this.variantFor(costume, scaleX, scaleY);
-        const scale = costume.largestMIPScale;
+        const scale = this.outlineScale(costume, scaleX, scaleY);
         if (scale && costume.silhouetteScale !== scale) {
-            const canvas = this._rasterizeSvgMIP(costume, scale);
             costume.silhouette = new Silhouette();
-            costume.silhouette.update(canvas);
+            costume.silhouette.update(this._rasterizeSvgMIP(costume, scale));
             costume.silhouette.unlazy();
             costume.silhouetteScale = scale;
         }
