@@ -83,8 +83,12 @@ function project(op, x, wrap) {
     chain(definition, set('x', input(x)), repeat);
     body = block('procedures_call', {}, {}, { mutation });
   } else {
-    const y = wrap === 'add' ? expr('add', unary(variable('x')), numberInput(1)) : unary(variable('x'));
-    body = chain(set('x', input(x)), set('total', y));
+    const y = wrap === 'add' || wrap === 'wait' ? expr('add', unary(variable('x')), numberInput(1)) : unary(variable('x'));
+    if (wrap === 'wait') {
+      body = chain(set('x', input(x)), block('control_repeat', { TIMES: numberInput(1), SUBSTACK: [2, set('total', numberInput(0))] }), set('total', y));
+    } else {
+      body = chain(set('x', input(x)), set('total', y));
+    }
   }
   chain(block('event_whenflagclicked', {}, {}, { topLevel: true }), body);
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
@@ -121,6 +125,38 @@ for (const x of [0, -0, 90, -90, 270, 'text:90', 'text:hello', Infinity]) {
   check('tan', x, 'add');
 }
 for (const op of ['sqrt', 'ln', 'tan']) check(op, 1, 'flow');
+
+// A monitor slider or another outside writer can replace a variable while a
+// thread is yielded. The type proof must not carry the pre-write value across the yield.
+async function checkWaitWrite() {
+  const e = new WebAssembly.Instance(bwc, {}).exports;
+  e.__wasm_call_ctors?.();
+  const src = Buffer.from(JSON.stringify(project('sqrt', 1, 'wait')));
+  const q = e.bwc_alloc(src.length) >>> 0;
+  new Uint8Array(e.memory.buffer).set(src, q);
+  const c = e.bwc_parse(q, src.length) >>> 0;
+  const m = mock();
+  const base = m.alloc(e.bwc_size(c));
+  e.bwc_emit(c, base);
+  const r = new Uint32Array(e.memory.buffer, c, 8);
+  const b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
+  new Uint8Array(m.memory.buffer).set(b(2), base);
+  const info = JSON.parse(new TextDecoder().decode(b(4)));
+  const mod = new WebAssembly.Module(b(0));
+  const I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
+  const x = info.scripts.find(x => x.hat === 'flag');
+  const frame = x.frame ? m.alloc(x.frame) : 0;
+  const target = info.targets[x.target].ptr;
+  if (!I.run(x.func, target, frame)) throw new Error('wait test finished before the write');
+  const D = new DataView(m.memory.buffer);
+  const xv = info.targets.flatMap(t => t.variables).find(v => v.name === 'x');
+  D.setBigInt64(xv.addr, m.enc(-1), true);
+  for (let k = 0; k < 100; k++) if (!I.run(x.func, target, frame)) break;
+  const total = info.targets.flatMap(t => t.variables).find(v => v.name === 'total');
+  const actual = m.dec(D.getBigInt64(total.addr, true));
+  assert.ok(Object.is(actual, 1) || actual === 1, `sqrt write during yield: got ${actual}, want 1`);
+}
+await checkWaitWrite();
 
 let seed = 246813579;
 const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647;
