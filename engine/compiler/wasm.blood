@@ -217,6 +217,7 @@ pub fn begin(mut c: C, np: u64) {
     c.sm = false
     c.nest = 0
     c.labels = 0
+    c.depth = 0
     c.slots = 0
     c.cold = false
     c.solo = false

@@ -1012,6 +1012,90 @@ await (async () => {
         assert.equal(target.y, 0);
     }
 
+    // A warp block that cannot end by its own work is left after 500 ms, once per step, and goes on in the next one.
+    {
+        const n = b => b.variableExpr('n');
+        const is = (b, name, value) => b.expr('operator_equals', {OPERAND1: b.variableExpr(name), OPERAND2: value});
+        const loops = {
+            forever: b => b.stmt('control_forever', {SUBSTACK: b.changeVar('n', 1)}),
+            'forever with a way out that nobody opens': b => b.stmt('control_forever', {SUBSTACK: b.chain([
+                b.stmt('control_if', {CONDITION: is(b, 'go', 2), SUBSTACK: b.stmt('control_stop', {}, {STOP_OPTION: ['this script', null]})}), b.changeVar('n', 1)])}),
+            'repeat until another script answers': b => b.stmt('control_repeat_until', {CONDITION: is(b, 'go', 1), SUBSTACK: b.changeVar('n', 1)}),
+            'while another script does not answer': b => b.stmt('control_while', {CONDITION: b.expr('operator_not', {OPERAND: is(b, 'go', 1)}), SUBSTACK: b.changeVar('n', 1)})
+        };
+        for (const [name, loop] of Object.entries(loops)) {
+            const b = new ProjectBuilder('warp_leaves');
+            for (const v of ['n', 'go', 'done', 'turns']) b.variable(v, 0);
+            const inner = b.procedure('inner', [], [loop(b)], {warp: true});
+            const outer = b.procedure('outer', [], [b.callProc(inner, []), b.setVar('done', n(b))], {warp: true, y: 300});
+            b.flag([b.callProc(outer, [])]);
+            b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([b.changeVar('turns', 1), b.stmt('motion_movesteps', {STEPS: 1})])})]);
+            let t = 1000000, asked = 0;
+            const runtime = await compileBuilt(b, {clock: () => { asked++; return ++t; }});
+            runtime.greenFlag();
+            stepBuilt(runtime);
+            const first = readBuiltVar(runtime, 'n'), took = t - 1000000;
+            assert.equal(readBuiltVar(runtime, 'turns'), 1, `${name}: the other script runs in the same pass`);
+            assert.equal(readBuiltVar(runtime, 'done'), 0, name);
+            assert.ok(took > 500 && took < 540, `${name}: left after ${took} ms`);
+            assert.ok(first > 128 * 400, `${name}: the clock is not read in every round (${first})`);
+            stepBuilt(runtime);
+            assert.equal(readBuiltVar(runtime, 'turns'), 2, name);
+            assert.ok(readBuiltVar(runtime, 'n') > first * 1.9, `${name}: goes on with a fresh 500 ms`);
+            if (/another/.test(name)) {
+                const go = builtTarget(runtime).info.variables.find(v => v.name === 'go');
+                const last = readBuiltVar(runtime, 'n');
+                runtime.values.refresh();
+                runtime.values.writeF64(builtTarget(runtime).variableAddress(go), 1);
+                stepBuilt(runtime);
+                assert.equal(readBuiltVar(runtime, 'done'), last, `${name}: goes on after the loop`);
+            }
+        }
+    }
+
+    // "broadcast and wait" in a warp block looks again and again without letting the receiver run, until 500 ms are over.
+    {
+        const b = new ProjectBuilder('warp_broadcast');
+        const go = b.broadcast('go');
+        for (const v of ['ran', 'after', 't0', 't1']) b.variable(v, 0);
+        attachBody(b, topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [go[1], go[2]]}}), [b.setVar('ran', 1)]);
+        const warp = b.procedure('ask', [], [
+            b.setVar('t0', b.expr('sensing_dayssince2000')),
+            b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go}),
+            b.setVar('t1', b.expr('sensing_dayssince2000')),
+            b.setVar('after', b.variableExpr('ran'))
+        ], {warp: true});
+        b.flag([b.callProc(warp, [])]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.deepEqual(['ran', 'after'].map(v => readBuiltVar(runtime, v)), [1, 0]);
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+        const ms = (readBuiltVar(runtime, 't1') - readBuiltVar(runtime, 't0')) * 86400000;
+        assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
+    }
+
+    // A script yields when a block calls itself, unless the call is more than five blocks deep.
+    for (const depth of [0, 5, 6]) {
+        const b = new ProjectBuilder('deep_recursion');
+        for (const v of ['turns', 'seen']) b.variable(v, 0);
+        const count = b.procedure('count', [['n', 's']], [], {warp: false});
+        let call = b.callProc(count, [b.expr('operator_subtract', {NUM1: b.argExpr('n'), NUM2: 1})]);
+        const more = () => b.expr('operator_gt', {OPERAND1: b.argExpr('n'), OPERAND2: 0});
+        if (!depth) call = b.stmt('control_if', {CONDITION: more(), SUBSTACK: call});
+        for (let i = 0; i < depth; i++) call = b.stmt('control_if', {CONDITION: more(), SUBSTACK: call});
+        const definition = Object.keys(b.blocks).find(id => b.blocks[id].opcode === 'procedures_definition');
+        b.blocks[definition].next = call;
+        b.blocks[call].parent = definition;
+        b.flag([b.callProc(count, [3]), b.setVar('seen', b.variableExpr('turns'))]);
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('turns', 1)})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'seen'), depth > 5 ? 0 : 3, `recursion inside ${depth} blocks`);
+    }
+
     // Unknown rotation styles, unknown sound effects and dynamic pen parameters.
     {
         const b = new ProjectBuilder('effects_and_params');
