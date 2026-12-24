@@ -10,7 +10,7 @@
 //   --frames      so many after the project has loaded (scenarios.json knows when that is)
 //   --recordings  scratch-bench's projects/recordings: whose keys and clicks to use where scenarios.json has none
 //   --memory      also load time and memory of whole processes, without a renderer for the two in Node
-//   --perf        also where FastWarp Native spends its time (Linux's perf)
+//   --perf        also where FastWarp Native spends its time (Linux's perf), and what the busiest functions are made of
 //   --code        with --perf, the machine code around the busiest places. It is made from somebody's project: not in Actions
 //   --items       also the values that differ and the first items of a list that do: not in Actions either
 import fs from 'node:fs';
