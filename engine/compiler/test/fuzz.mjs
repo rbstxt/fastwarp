@@ -292,6 +292,7 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
   (await import('./values.mjs')).checkValues(bw);
+  (await import('./exact.mjs')).checkExact(bw);
   const modBad = +(await fuzzModulo(600)) + +(await fuzzModulo(600, true));
   const typeBad = +(await (await import('./types.mjs')).checkTypes(bw, tw, rnd, 400));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
