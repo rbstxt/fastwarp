@@ -38,7 +38,7 @@ async function runCase(name) {
   const frames = +(opt.frames ?? meta.frames ?? 8), seed = +(opt.seed ?? meta.seed ?? 1);
   let page;
   try {
-    const { page: opened, info, errors: pageErrors } = await openProject(br, s, engine, '../tests/projects/' + name, { virtual: true, seed });
+    const { page: opened, info, errors: pageErrors } = await openProject(br, s, engine, '../tests/projects/' + name, { virtual: true, seed, ...(engine === 'tw' ? { compiler: false, scratch: true } : {}) });
     page = opened;
     await page.evaluate(keys => { ref.flag(); for (const key of keys) ref.key(key, true); }, meta.keys ?? []);
     const stepped = await page.evaluate(([n]) => ref.step(n, { gpu: false, budget: 20000 }), [frames]);
@@ -54,7 +54,7 @@ for (const name of cases) {
   const r = await runCase(name);
   if (opt.capture) {
     if (engine !== 'tw') throw new Error('expected values may only be captured with --engine tw');
-    writeFileSync(root + name + '/expected.json', JSON.stringify({ frames: r.frames, state: r.encodedState, capturedWith: 'TurboWarp pinned tools/ref', seed: +(opt.seed ?? JSON.parse(readFileSync(root + name + '/test.json', 'utf8')).seed ?? 1) }, null, 2));
+    writeFileSync(root + name + '/expected.json', JSON.stringify({ frames: r.frames, state: r.encodedState, capturedWith: 'TurboWarp interpreter with official Scratch math', seed: +(opt.seed ?? JSON.parse(readFileSync(root + name + '/test.json', 'utf8')).seed ?? 1) }, null, 2));
     console.log(`${name}\tCAPTURED${r.errors.length ? ` (errors!) ${r.errors.join(' | ').slice(0, 300)}` : ''}`);
     if (r.errors.length) failures++;
     continue;

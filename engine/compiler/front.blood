@@ -31,11 +31,28 @@ pub fn strn(mut c: C, r: R) -> u64 {
     node(mut c, .Str, if r.s == r.e { 8 } else { 16 }, i, 0)
 }
 
-/// createConstantInput
+/// createConstantInput: numeric-looking text may later become a number; bit 0 of N.c
+/// records that, and analysis keeps it a string when its type can reach list contents.
 pub fn konst(mut c: C, r: R, keep: bool) -> u64 {
     let n = number(c, r)
-    if n.ok && n.canon && !(keep && c.lookup(T_NAME, r) != NONE) { return num(mut c, n.v) }
-    strn(mut c, r)
+    let i = strn(mut c, r)
+    if n.ok && n.canon && !(keep && c.lookup(T_NAME, r) != NONE) { c.ns[i].c = 1 }
+    i
+}
+
+/// 入力値やフィールド値。JSONの数値なら数値、文字列は konst の規則に従う
+fn literal_at(mut c: C, n: u64, keep: bool) -> u64 {
+    if n != 0 && c.js[n].k == 3 {
+        let v = number(c, c.r(n))
+        if v.ok { return num(mut c, v.v) }
+        return num(mut c, 0.0)
+    }
+    if n != 0 && c.js[n].k == 1 { return node(mut c, .True, 32, 0, 0) }
+    if n != 0 && c.js[n].k == 2 {
+        let t = node(mut c, .True, 32, 0, 0)
+        return node(mut c, .Not, 32, t, 0)
+    }
+    konst(mut c, scalar(mut c, n), keep)
 }
 
 /// JSONの文字列・数値・真偽値の中身
@@ -127,13 +144,19 @@ fn prim(mut c: C, v: u64, keep: bool) -> u64 {
         let r = scalar(mut c, if i == NONE { x } else { i })
         return strn(mut c, r)
     }
-    let r = scalar(mut c, x)
-    konst(mut c, r, keep || kind == 9.0)
+    literal_at(mut c, x, keep || kind == 9.0)
 }
 
-fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
+pub fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
     let x = ex(mut c, b, k1)
     let y = ex(mut c, b, k2)
+    if c.ns[x].op == Op.Num && c.ns[y].op == Op.Num && (op is .Add | .Sub | .Mul | .Div) {
+        let p = c.ns[x].f
+        let q = c.ns[y].f
+        let r = if op == Op.Add { p + q } else { if op == Op.Sub { p - q } else { if op == Op.Mul { p * q } else { if q == 0.0 { std.f64.NAN } else { p / q } } } }
+        // Keep infinities and NaN for the runtime, where Boxing and comparison see them.
+        if r - r == 0.0 { return num(mut c, r) }
+    }
     node(mut c, op, m, x, y)
 }
 
@@ -339,8 +362,8 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
     // メニューなど、フィールド1つだけのブロック
     let f = c.get(b, "fields")
     if f != 0 && c.js[f].nx > f + 1 {
-        let v = scalar(mut c, c.at(f + 2, 0))
-        return konst(mut c, v, keep || eqs(c, o, "sound_sounds_menu"))
+        let v = c.at(f + 2, 0)
+        return literal_at(mut c, v, keep || eqs(c, o, "sound_sounds_menu"))
     }
     unsupported(mut c, b)
     num(mut c, 0.0)

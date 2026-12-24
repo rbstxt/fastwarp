@@ -1,6 +1,7 @@
 /// 変数の値と、リストの長さ・中身の番地を関数内のローカルに覚えておく。
 ///
-/// have[v]の印: 1 ローカルに変数の値/リストの長さがある、2 リストの中身の番地がある、4 変数の値をまだメモリへ書いていないかもしれない。
+/// have[v]の印: 1 ローカルに変数の値/リストの長さがある、2 リストの中身の番地がある、4 変数の値をまだメモリへ書いていないかもしれない、
+/// 16 変数の値が1文字の文字列なら、その文字(でなければ-1)がglyにある。代入と合流で消える。
 ///
 /// 中断しない関数では、変数への代入はローカルだけに行い、メモリへはまとめて書く(flush)。書くのは、関数を出るとき、
 /// その変数に触る手続きを呼ぶ前、スレッドの終了やほかのスクリプトに見えうる処理の前。文字列の回収はフレームの間だけなので、
@@ -25,6 +26,9 @@ fn data_of(mut c: C, v: u64) -> u64 {
     }
     c.locd[v]
 }
+
+/// rtのC_OWNの番地
+const OWN_TEXT: i64 = 1164
 
 /// 中身の番地がずっと変わらないリストか(クローンごとの複製があるものを除く)
 fn still(c: C, v: u64) -> bool { c.vs[v].fixed && c.vs[v].data != 0 && !c.ts[c.vs[v].t].clonable }
@@ -76,14 +80,14 @@ pub fn need_data(mut c: C, v: u64) {
 pub fn note(mut c: C, v: u64) {
     let l = slot_of(mut c, v)
     c.tee_(l)
-    c.have[v] |= 1
+    c.have[v] = (c.have[v] | 1) & (NONE - 16)
 }
 
 /// 積まれた値(f64)を変数へ入れる。中断しない関数専用
 pub fn keep_var(mut c: C, v: u64) {
     let l = slot_of(mut c, v)
     c.set_(l)
-    c.have[v] |= 5
+    c.have[v] = (c.have[v] | 5) & (NONE - 16)
 }
 
 /// もしの片側を試し計算する間、書く変数を写しのローカルへ向ける。戻り値は元のローカル
@@ -92,7 +96,7 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
     for i in 0..c.vs.len() {
         if (m[i] & 2) == 0 { continue }
         // 試し計算では各代入の範囲を追わない。
-        c.have[i] &= 255
+        c.have[i] &= 239
         c.lt.push(TD)
         let t = c.np + c.lt.len() - 1
         c.get_(old[i])
@@ -106,7 +110,10 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
 pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
     let was = c.loc.clone()
     for i in 0..c.vs.len() {
-        if (m[i] & 2) != 0 { c.loc[i] = old[i] }
+        if (m[i] & 2) != 0 {
+            c.loc[i] = old[i]
+            c.have[i] &= 239
+        }
     }
     was
 }
@@ -123,6 +130,23 @@ fn write_back(mut c: C, v: u64) {
     let off = vaddr(mut c, v)
     cached(mut c, v)
     c.mem(F64ST, off)
+    wrote(mut c, v)
+}
+
+/// 待っているスレッドが見ている変数を書いたという印(大域変数2)。印を見て、threads()が起こす
+pub fn wrote(mut c: C, v: u64) {
+    if c.watch[v] == NONE { return }
+    c.b(0x23)
+    c.b(2)
+    c.i32(watch_bit(c, v).to_i64())
+    c.b(0x72)
+    c.b(0x24)
+    c.b(2)
+}
+
+pub fn watch_bit(c: C, v: u64) -> u64 {
+    let one: u64 = 1
+    if c.watch[v] == NONE { 0 } else { one << c.watch[v] }
 }
 
 /// まだ書いていない変数をすべてメモリへ書く
@@ -389,7 +413,7 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
     for i in 0..c.vs.len() {
-        if (m[i] & 2) != 0 { c.have[i] &= 255 }
+        if (m[i] & 2) != 0 { c.have[i] &= 239 }
         if (m[i] & 4) != 0 {
             c.have[i] = 0
             continue
@@ -413,13 +437,17 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
 
 /// 変数のhave上位は範囲表の番号+1。リストの長さと同じく、合流と呼び出しで
 /// 保証が失われれば自動的に消える。変数とリストで領域を共有しない。
+/// リストのhaveの上位には別のものが入るので、範囲としては読まない。
 pub fn var_bounds(c: C, v: u64) -> Bounds {
+    if c.vs[v].list { return unknown_bounds() }
     let k = c.have[v] >> 8
-    if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
+    if k != 0 { return c.bounds[k - 1] }
+    // 合流などで今の範囲が分からなくても、ループを通しての範囲からは出ない
+    if !c.vs[v].list && c.locd[v] != NONE { c.hull[v] } else { unknown_bounds() }
 }
 
 pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
-    c.have[v] &= 255
+    c.have[v] &= 239
     if r.lo <= r.hi {
         c.bounds.push(r)
         c.have[v] |= c.bounds.len() << 8
@@ -447,19 +475,371 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     unknown_bounds()
 }
 
-/// 本体直下に代入が一つだけある等差数列。各周の先頭の範囲と最終値を別々に
-/// 検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
-pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64) -> Vec<u64> {
+fn bounded_range(lo: i64, hi: i64) -> Bounds {
+    if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
+    Bounds { lo: lo, hi: hi }
+}
+
+/// ループへ入る前に保存したhaveから整数範囲を取り出す。
+fn saved_bounds(c: C, have: Vec<u64>, v: u64) -> Bounds {
+    if c.vs[v].list { return unknown_bounds() }
+    let k = have[v] >> 8
+    if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
+}
+
+/// envで表した周回先頭の値を使う整数式の範囲。
+fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
+    let n = c.ns[i]
+    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
+        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
+    }
+    if n.op == Op.Var { return env[n.a] }
+    if n.op == Op.Len {
+        let k = c.vs[n.a].n
+        if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+    }
+    if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
+    let a = env_bounds(c, n.a, env)
+    if a.lo > a.hi { return unknown_bounds() }
+    let b = env_bounds(c, n.b, env)
+    if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Add { return bounded_range(a.lo + b.lo, a.hi + b.hi) }
+    if n.op == Op.Sub { return bounded_range(a.lo - b.hi, a.hi - b.lo) }
+    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
+    if n.op == Op.Mul { return bounded_range(a.lo * b.lo, a.hi * b.hi) }
+    if b.lo == 0 { return unknown_bounds() }
+    bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+}
+
+/// 剰余の候補meをrと仮定した、周回先頭の範囲表。すでに整数化した変数は
+/// その不変条件を使い、ループで変わらない変数だけは入る前の範囲を使う。
+fn recurrence_top_env(c: C, me: u64, r: Bounds, m: Vec<u64>, before: Vec<u64>) -> Vec<Bounds> {
+    let env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    for v in 0..c.vs.len() {
+        if v == me {
+            env[v] = r
+        } else if c.locd[v] != NONE {
+            env[v] = var_bounds(c, v)
+        } else if (m[v] & 6) == 0 {
+            env[v] = saved_bounds(c, before, v)
+        }
+    }
+    env
+}
+
+/// 本体の先頭からstopの手前まで、代入を順に範囲表へ写す。代入以外の文が
+/// 変えうる変数は分からなくする。文1つだけを見るため、nxを一時的に切る。
+fn advance_env(mut c: C, body: u64, stop: u64, mut env: Vec<Bounds>) {
+    let i = body
+    while i != stop {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            env[s.a] = env_bounds(c, s.b, env)
+        } else {
+            let w = Vec.filled<u64>(c.vs.len() + 1, 0)
+            let nx = s.nx
+            c.ss[i].nx = 0
+            walk(c, i, mut w)
+            c.ss[i].nx = nx
+            for v in 0..c.vs.len() {
+                if (w[v] & 6) != 0 { env[v] = unknown_bounds() }
+            }
+        }
+        i = s.nx
+    }
+}
+
+/// 本体直下の代入の回数と最後の位置。plainは、本体が代入だけの列か。
+fn direct_writes(c: C, body: u64) -> DirectWrites {
+    let r = DirectWrites { plain: true, writes: Vec.filled<u64>(c.vs.len(), 0), last: Vec.filled<u64>(c.vs.len(), 0) }
+    let i = body
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            r.writes[s.a] += 1
+            r.last[s.a] = i
+        } else {
+            r.plain = false
+        }
+        i = s.nx
+    }
+    r
+}
+
+/// 整数ローカルへの移し替えを1つ出す。
+fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
+    remember_bounds(mut c, v, r)
+    c.hull[v] = unknown_bounds()
+    let l = local(mut c, TI)
+    c.get_(c.loc[v])
+    c.b(0xBD)
+    to_num(mut c)
+    c.b(0xAA)
+    c.set_(l)
+    c.locd[v] = l
+    active.push(v)
+}
+
+/// 加算などのあとに剰余で丸める代入列。剰余で終わる変数どうしが互いを読んでいても、
+/// 周回先頭の上限を先に仮定し、1周を順に写して不変条件になることを確かめる。
+fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut active: Vec<u64>, must_run: bool) {
+    let scan = direct_writes(c, body)
+    if !scan.plain { return }
+    let top = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    let cand = Vec.filled<bool>(c.vs.len(), false)
+    let any = false
+    for v in 0..c.vs.len() {
+        if scan.writes[v] == 0 || c.locd[v] != NONE {
+            top[v] = var_bounds(c, v)
+            continue
+        }
+        if scan.writes[v] < 2 || (m[v] & 20) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        // A string-valued variable must keep its string when the loop body never runs.
+        if (c.vs[v].m & 56) != 0 && !must_run { continue }
+        let n = c.ns[c.ss[scan.last[v]].b]
+        if n.op != Op.Mod || c.ns[n.b].op != Op.Num { continue }
+        let kf = c.ns[n.b].f
+        if !(kf > 0.0 && kf <= 2147483647.0 && kf == kf.floor()) { continue }
+        let k = kf.to_i64()
+        let start = c.bounds[(before[v] >> 8) - 1]
+        if start.lo < 0 { continue }
+        top[v] = Bounds { lo: 0, hi: if start.hi > k - 1 { start.hi } else { k - 1 } }
+        cand[v] = true
+        any = true
+    }
+    if !any { return }
+    // 周回先頭の仮定から、本体の代入を順に写す。候補へ入る値はすべて整数で、
+    // 最後の値が仮定した範囲に戻らなければ、どの候補も使わない。
+    let cur = top.clone()
+    let ok = true
+    let i = body
+    while i != 0 {
+        let s = c.ss[i]
+        let r = env_bounds(c, s.b, cur)
+        if cand[s.a] && r.lo > r.hi { ok = false }
+        cur[s.a] = r
+        i = s.nx
+    }
+    for v in 0..c.vs.len() {
+        if !cand[v] { continue }
+        if cur[v].lo > cur[v].hi || cur[v].lo < top[v].lo || cur[v].hi > top[v].hi { ok = false }
+    }
+    if !ok { return }
+    for v in 0..c.vs.len() {
+        if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], mut active) }
+    }
+}
+
+/// 文の列を1度通るとき、vに足される量の範囲。途中のどの時点の和も [lo, hi] に入るよう、いつも0を含める。
+/// vへの代入が v = v ± 範囲の分かる整数 だけでないとき、回数の分からないループで変わるときは分からない。
+/// 入れ子のループと分岐も数える。envは、本体で変わらない変数と、外のfor eachの変数の範囲
+fn reach(mut c: C, head: u64, v: u64, m: Vec<u64>, mut env: Vec<Bounds>) -> Bounds {
+    let sum = Bounds { lo: 0, hi: 0 }
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        i = s.nx
+        let r = Bounds { lo: 0, hi: 0 }
+        if s.op == Sp.Set {
+            if s.a != v { continue }
+            let n = c.ns[s.b]
+            let left = c.ns[n.a].op == Op.Var && c.ns[n.a].a == v
+            if n.op == Op.Add {
+                let step = env_bounds(c, if left { n.b } else { n.a }, env)
+                if !left && !(c.ns[n.b].op == Op.Var && c.ns[n.b].a == v) { return unknown_bounds() }
+                r = step
+            } else if n.op == Op.Sub && left {
+                let step = env_bounds(c, n.b, env)
+                if step.lo > step.hi { return step }
+                r = Bounds { lo: -step.hi, hi: -step.lo }
+            } else {
+                return unknown_bounds()
+            }
+        } else if s.op == Sp.If {
+            let a = reach(mut c, s.b, v, m, mut env)
+            if a.lo > a.hi { return a }
+            let b = reach(mut c, s.c, v, m, mut env)
+            if b.lo > b.hi { return b }
+            r = Bounds { lo: if a.lo < b.lo { a.lo } else { b.lo }, hi: if a.hi > b.hi { a.hi } else { b.hi } }
+        } else if s.op is .Repeat | .For {
+            let each = s.op == Sp.For
+            if each && s.a == v { return unknown_bounds() }
+            let count = env_bounds(c, if each { s.b } else { s.a }, env)
+            let known = count.lo <= count.hi
+            let was = unknown_bounds()
+            if each {
+                was = env[s.a]
+                if known && count.hi > 0 && (m[s.a] & 84) == 0 { env[s.a] = Bounds { lo: 1, hi: count.hi } }
+            }
+            let a = reach(mut c, if each { s.c } else { s.b }, v, m, mut env)
+            if each { env[s.a] = was }
+            if a.lo > a.hi { return a }
+            if a.lo != 0 || a.hi != 0 {
+                if !known { return unknown_bounds() }
+                let k = if count.hi > 0 { count.hi } else { 0 }
+                r = Bounds { lo: a.lo * k, hi: a.hi * k }
+            }
+        } else if s.op is .Until | .While | .Forever {
+            let a = reach(mut c, s.b, v, m, mut env)
+            if a.lo != 0 || a.hi != 0 { return unknown_bounds() }
+        } else {
+            continue
+        }
+        if r.lo > r.hi { return r }
+        sum = bounded_range(sum.lo + (if r.lo < 0 { r.lo } else { 0 }), sum.hi + (if r.hi > 0 { r.hi } else { 0 }))
+        if sum.lo > sum.hi { return sum }
+    }
+    sum
+}
+
+/// 多くてもcount回まわるループを通して整数の範囲に収まる和を、i32のローカルで持つ。
+/// eachは、周ごとに1からcountまで進むfor eachの変数(なければNONE)
+pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, each: u64, mut active: Vec<u64>, must_run: bool) {
+    if count <= 0 || c.sm || !c.warp || m[c.vs.len()] != 0 { return }
+    let env: Vec<Bounds> = []
+    let tried: u64 = 0
+    for v in 0..c.vs.len() {
+        if (m[v] & 22) != 2 || v == each || c.vs[v].list || c.locd[v] != NONE || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        // A string-valued variable must keep its string when the loop body never runs.
+        if (c.vs[v].m & 56) != 0 && !must_run { continue }
+        tried += 1
+        if tried > 8 { break }
+        if env.len() == 0 {
+            env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+            for x in 0..c.vs.len() {
+                if c.vs[x].list { continue }
+                if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
+            }
+            if each != NONE && (m[each] & 84) == 0 { env[each] = Bounds { lo: 1, hi: count } }
+        }
+        let step = reach(mut c, body, v, m, mut env)
+        if step.lo > step.hi || (step.lo == 0 && step.hi == 0) { continue }
+        let start = c.bounds[(before[v] >> 8) - 1]
+        let all = bounded_range(start.lo + step.lo * count, start.hi + step.hi * count)
+        if all.lo > all.hi { continue }
+        activate_integer(mut c, v, all, mut active)
+        c.hull[v] = all
+    }
+}
+
+/// 式iが、変数vの文字列そのものを結果として残しうるか。keptは、iの結果が代入やリストに残る位置か。
+/// 空文字との連結は元の文字列をそのまま返すので、連結の中身も残る扱いにする。知らない式は残すとみなす。
+fn leaks(c: C, i: u64, v: u64, kept: bool) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Var => kept && n.a == v,
+        .Num | .Str | .Arg | .Len | .True => false,
+        .Get | .Has | .Find => leaks(c, n.b, v, false),
+        .Join => leaks(c, n.a, v, true) || leaks(c, n.b, v, true),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Letter | .Contains => leaks(c, n.a, v, false) || leaks(c, n.b, v, false),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => leaks(c, n.a, v, false),
+        _ => true
+    }
+}
+
+/// iが v ++ … の形か。左端から順に書き足すので、2つ目以降の足す側はvを読んではいけない。
+pub fn appends(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    if n.op != Op.Join { return false }
+    if c.ns[n.a].op == Op.Var && c.ns[n.a].a == v { return !leaks(c, n.b, v, true) }
+    if !appends(c, n.a, v) || leaks(c, n.b, v, true) { return false }
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    see(c, n.b, mut m)
+    m[v] == 0
+}
+
+/// 文の列のどこかで、vの文字列がv以外にも残りうるか
+fn text_leaks(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        let bad = match s.op {
+            .Set => !(s.a == v && appends(c, s.b, v)) && leaks(c, s.b, v, true),
+            .Push => leaks(c, s.b, v, true),
+            .Insert | .Replace => leaks(c, s.b, v, false) || leaks(c, s.c, v, true),
+            .Del => leaks(c, s.b, v, false),
+            .DelAll => false,
+            .If => leaks(c, s.a, v, false) || text_leaks(c, s.b, v) || text_leaks(c, s.c, v),
+            .Repeat | .Until | .While => leaks(c, s.a, v, false) || text_leaks(c, s.b, v),
+            .Forever => text_leaks(c, s.b, v),
+            .For => leaks(c, s.b, v, false) || text_leaks(c, s.c, v),
+            _ => true
+        }
+        if bad { return true }
+        i = s.nx
+    }
+    false
+}
+
+fn has_append(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set && s.a == v && appends(c, s.b, v) { return true }
+        if (s.op is .If | .Repeat | .Until | .While | .Forever) && has_append(c, s.b, v) { return true }
+        if (s.op is .If | .For) && has_append(c, s.c, v) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// ループの中で後ろに書き足すだけの文字列のうち、ほかの変数やリストに残らないもの。
+/// 前の周で作った見出しを使い回せる。入口で消すので、ループの外で共有された文字列は変わらない。
+pub fn own_texts(mut c: C, loop_stmt: S, body: u64, m: Vec<u64>) -> Vec<u64> {
+    let texts: Vec<u64> = []
+    if c.sm || !c.warp || m[c.vs.len()] != 0 { return texts }
+    for v in 0..c.vs.len() {
+        if c.vs[v].list || c.own[v] || (m[v] & 22) != 2 || !has_append(c, body, v) { continue }
+        if (loop_stmt.op is .Until | .While) && leaks(c, loop_stmt.a, v, false) { continue }
+        if loop_stmt.op == Sp.For && (loop_stmt.a == v || leaks(c, loop_stmt.b, v, false)) { continue }
+        if text_leaks(c, body, v) { continue }
+        c.own[v] = true
+        texts.push(v)
+    }
+    if texts.len() != 0 {
+        c.i32(OWN_TEXT)
+        c.i32(0)
+        c.mem(I32ST, 0)
+    }
+    texts
+}
+
+/// 本体直下の代入だけで進む整数の列を、i32のローカルで持つ。各周の先頭の範囲と
+/// 最終値を別々に検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
+pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64, min_count: i64) -> Vec<u64> {
     let active: Vec<u64> = []
     if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
     let i = loop_stmt.b
     while i != 0 {
-        let s = c.ss[i]
+        let at = i
+        let s = c.ss[at]
         i = s.nx
         if s.op != Sp.Set { continue }
         let v = s.a
         if (m[v] & 84) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        // A string-valued variable must keep its string when the loop body never runs.
+        if (c.vs[v].m & 56) != 0 && (loop_stmt.op != Sp.Repeat || min_count <= 0) { continue }
         let n = c.ns[s.b]
+        // x = … % 正の整数 が毎周の代入なら、xは最初の値と剰余の範囲の和集合に収まる。
+        // 入力もその範囲で負にならない整数と示せるときだけ、xを整数ローカルで持つ。
+        if n.op == Op.Mod && c.ns[n.b].op == Op.Num {
+            let kf = c.ns[n.b].f
+            if kf > 0.0 && kf <= 2147483647.0 && kf == kf.floor() {
+                let k = kf.to_i64()
+                let start = c.bounds[(before[v] >> 8) - 1]
+                if start.lo >= 0 {
+                    let r = Bounds { lo: 0, hi: if start.hi > k - 1 { start.hi } else { k - 1 } }
+                    let env = recurrence_top_env(c, v, r, m, before)
+                    advance_env(mut c, loop_stmt.b, at, mut env)
+                    let input = env_bounds(c, n.a, env)
+                    if input.lo >= 0 && input.lo <= input.hi {
+                        activate_integer(mut c, v, r, mut active)
+                        c.hull[v] = r
+                    }
+                }
+            }
+        }
+        if c.locd[v] != NONE { continue }
         if !(n.op is .Add | .Sub) || c.ns[n.a].op != Op.Var || c.ns[n.a].a != v { continue }
         let rhs = c.ns[n.b]
         if rhs.op != Op.Num && !(rhs.op == Op.Var && (m[rhs.a] & 6) == 0) { continue }
@@ -480,14 +860,16 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
             // ループの先頭には最後の条件判定も含まれる。
             if limit.hi + hi > r.hi { r.hi = limit.hi + hi }
         }
-        remember_bounds(mut c, v, r)
-        let l = local(mut c, TI)
-        c.get_(c.loc[v])
-        c.b(0xAA)
-        c.set_(l)
-        c.locd[v] = l
-        active.push(v)
+        let whole = r
+        if loop_stmt.op == Sp.Repeat {
+            if lo < 0 { whole.lo += lo }
+            if hi > 0 { whole.hi += hi }
+        }
+        activate_integer(mut c, v, r, mut active)
+        c.hull[v] = whole
     }
+    mod_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
+    if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0) }
     active
 }
 

@@ -16,6 +16,22 @@ export const TargetOffset = {
     penSet: 256
 };
 
+// Where a sprite's lists are among its variables, and the stretches of eight-byte slots between them.
+const layouts = new WeakMap();
+function variableLayout (info) {
+    let layout = layouts.get(info);
+    if (layout) return layout;
+    const lists = (info.lists || []).map(list => ((list.addr >>> 0) - (info.vars >>> 0)) >>> 0);
+    const skip = new Set(lists), scalars = [], size = info.varsSize >>> 0;
+    for (let off = 0; off < size; off += 8) {
+        if (skip.has(off)) continue;
+        if (scalars[scalars.length - 1] === off) scalars[scalars.length - 1] = off + 8;
+        else scalars.push(off, off + 8);
+    }
+    layouts.set(info, layout = {lists, scalars});
+    return layout;
+}
+
 export class HostTarget {
     constructor (runtime, info, ptr, original = true) {
         this.runtime = runtime;
@@ -29,7 +45,6 @@ export class HostTarget {
         this.isOriginal = original;
         this.edgeActivatedHatValues = Object.create(null);
         this.soundEffects = {pitch: 0, pan: 0};
-        this.dragging = false;
         this.disposed = false;
         this.sprite = this;
         this.clones = original ? [this] : [];
@@ -53,13 +68,22 @@ export class HostTarget {
     get volume () { return this.f64(TargetOffset.volume); }
     get costumeIndex () { return this.i32(TargetOffset.costume); }
     get visible () { return this.i32(TargetOffset.visible) !== 0; }
-    get draggable () { return this.i32(TargetOffset.draggable) !== 0; }
+    get draggable () { return (this.i32(TargetOffset.draggable) & 1) !== 0; }
     get rotationStyle () { return this.i32(TargetOffset.rotationStyle); }
     get cloneId () { return this.i32(TargetOffset.cloneId); }
     get varsPtr () { return this.dv.getUint32(this.ptr + TargetOffset.vars, true); }
 
     setVolume (value) { this.setF64(TargetOffset.volume, value); }
-    setDraggable (value) { this.setI32(TargetOffset.draggable, value ? 1 : 0); }
+    // Draggable is bit 0 and dragging bit 1 of one word: rt_goto reads it there to refuse
+    // script motion during a drag, like scratch-vm setXY's `if (this.dragging && !force) return`.
+    setDraggable (value) {
+        this.setI32(TargetOffset.draggable, (this.i32(TargetOffset.draggable) & 2) | (value ? 1 : 0));
+    }
+
+    get dragging () { return (this.i32(TargetOffset.draggable) & 2) !== 0; }
+    set dragging (value) {
+        this.setI32(TargetOffset.draggable, (this.i32(TargetOffset.draggable) & 1) | (value ? 2 : 0));
+    }
 
     getCostumes () { return this.original.info.costumes || []; }
     getSounds () { return this.original.info.sounds || []; }
@@ -150,6 +174,7 @@ export class HostTarget {
         if (this.extensionState) clone.extensionState = Object.assign({}, this.extensionState);
         clone.setI32(TargetOffset.cloneId, nextCloneId++);
         clone.setI32(TargetOffset.isStage, 0);
+        clone.dragging = false;
         // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
         clone.setF64(TargetOffset.volume, 100);
 
@@ -158,33 +183,24 @@ export class HostTarget {
             const oldBase = this.varsPtr;
             const newBase = rt.rt_alloc(varsSize) >>> 0;
             clone.dv.setUint32(ptr + TargetOffset.vars, newBase, true);
-            // Copy scalar slots, then deep-copy every list through rt. The compiler lays
-            // scalars first and list headers later inside one contiguous block.
-            const listOffsets = new Set((this.info.lists || []).map(list => ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0));
+            const {lists, scalars} = variableLayout(this.info);
             // Root before copying: rt_list_copy may allocate, and a moving GC during
             // cloning must be able to update every string word already copied here.
             rt.rt_root_add(newBase, varsSize);
-            for (const list of this.info.lists || []) {
-                const off = ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0;
-                rt.rt_list_root(newBase + off);
+            for (let i = 0; i < lists.length; i++) rt.rt_list_root(newBase + lists[i]);
+            const {values} = runtime;
+            values.refresh();
+            for (let i = 0; i < scalars.length; i += 2) {
+                values.u8.copyWithin(newBase + scalars[i], oldBase + scalars[i], oldBase + scalars[i + 1]);
             }
-            for (let off = 0; off < varsSize; off += 8) {
-                if (!listOffsets.has(off)) {
-                    const b = clone.values.dv.getBigUint64(oldBase + off, true);
-                    clone.values.dv.setBigUint64(newBase + off, b, true);
-                }
-            }
-            for (const list of this.info.lists || []) {
-                const off = ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0;
-                rt.rt_list_copy(newBase + off, oldBase + off);
-            }
+            for (let i = 0; i < lists.length; i++) rt.rt_list_copy(newBase + lists[i], oldBase + lists[i]);
         }
 
         runtime.changeCloneCounter(1);
         this.original.clones.push(clone);
         runtime.addTarget(clone);
         runtime.placeBehindOther(clone, this);
-        runtime.startHats('clone', null, clone);
+        runtime.startHats('clone', null, clone, true);
         return clone;
     }
 
@@ -192,10 +208,7 @@ export class HostTarget {
         const rt = this.runtime.rt;
         const varsSize = this.info.varsSize >>> 0;
         if (varsSize && this.varsPtr) {
-            for (const list of this.info.lists || []) {
-                const off = ((list.addr >>> 0) - (this.info.vars >>> 0)) >>> 0;
-                rt.rt_list_drop(this.varsPtr + off);
-            }
+            for (const off of variableLayout(this.info).lists) rt.rt_list_drop(this.varsPtr + off);
             rt.rt_root_remove(this.varsPtr);
             rt.rt_free(this.varsPtr);
         }

@@ -18,12 +18,31 @@ on:
       head:
         description: "Head commit (empty: this workflow's commit)"
         default: ""
+      paint_profile:
+        description: "Instrument paint phases and measure retained native heap on both commits"
+        type: boolean
+        default: false
+      paint_items:
+        description: "Number of rectangles for vector edit and undo"
+        default: "5000"
       pairs:
         description: "Pairs of runs (A B B A ...); each pair measures base and head once"
         default: "4"
+      a11y_off:
+        description: "Also measure head with ?a11y=0 (third alternating variant)"
+        type: boolean
+        default: false
       visual_max_changed:
         description: "Maximum changed pixels allowed between base and head in the running-glow crop"
         default: "3000"
+      allow_missing_glow:
+        description: "Record a missing running-script glow as a warning instead of failing (benchmark comparison)"
+        type: boolean
+        default: false
+      scroll_only:
+        description: "Measure only startup, load, selectHeavy and the long workspace scroll scene"
+        type: boolean
+        default: false
 
 concurrency:
   group: ui-speed-${{ github.ref }}
@@ -84,6 +103,9 @@ jobs:
         with:
           ref: ${{ matrix.ref }}
           fetch-depth: 0
+      - if: inputs.paint_profile
+        name: Instrument paint phases
+        run: git show "$GITHUB_SHA:tools/perf/paint-probe.mjs" | node --input-type=module
       # The editor's wasm changes far less often than web/, so it is kept by the hash of its
       # sources (same shape as build.yml, keyed per side so the two commits never share a build).
       - uses: actions/cache@v4
@@ -132,10 +154,42 @@ jobs:
           path: web/dist
           retention-days: 2
 
+  paint-memory:
+    if: inputs.paint_profile
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - side: base
+            ref: ${{ needs.resolve.outputs.base }}
+          - side: head
+            ref: ${{ needs.resolve.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-paint
+          cache-workspace-crates: false
+      - name: Count retained bytes for 5000 shapes and up to 50 undo snapshots
+        run: |
+          mkdir -p crates/rw-paint/src/editor
+          git show "$GITHUB_SHA:tools/perf/paint-memory.rs" > crates/rw-paint/src/editor/paint_memory.rs
+          echo '
+          #[cfg(test)]
+          mod paint_memory;' >> crates/rw-paint/src/editor.rs
+          cargo test --locked -p rw-paint --lib paint_history_memory -- --ignored --nocapture --test-threads 1
+
   measure:
     needs: [resolve, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -163,7 +217,11 @@ jobs:
           UI_SPEED_BASE_SHA: ${{ needs.resolve.outputs.base }}
           UI_SPEED_HEAD_SHA: ${{ needs.resolve.outputs.head }}
           UI_SPEED_PAIRS: ${{ inputs.pairs || '4' }}
+          UI_SPEED_PAINT_ITEMS: ${{ inputs.paint_items || '5000' }}
+          UI_SPEED_A11Y_OFF: ${{ inputs.a11y_off && '1' || '0' }}
           UI_SPEED_VISUAL_MAX_CHANGED: ${{ inputs.visual_max_changed || '3000' }}
+          UI_SPEED_ALLOW_MISSING_GLOW: ${{ inputs.allow_missing_glow && '1' || '0' }}
+          UI_SPEED_SCROLL_ONLY: ${{ inputs.scroll_only && '1' || '0' }}
           UI_SPEED_OUTPUT: perf-results/ui
           GPU_ARGS: ${{ env.GPU_ARGS }}
         run: node tools/perf/ui.mjs
