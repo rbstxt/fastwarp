@@ -30,21 +30,22 @@ const downloadProject = async (buffer, progressCallback) => {
   };
 };
 
-const fromURL = async (url, progressCallback) => {
+const fromURL = async (url, progressCallback, abortTarget) => {
   const buffer = await request({
     url,
     type: 'arraybuffer',
     progressCallback: (progress) => {
       progressCallback('fetch', progress);
-    }
+    },
+    abortTarget
   });
   return downloadProject(buffer, progressCallback);
 };
 
-const fromID = (id, token, progressCallback) => {
+const fromID = (id, token, progressCallback, abortTarget) => {
   const tokenPart = token ? `?token=${token}` : '';
   const url = `https://projects.scratch.mit.edu/${id}${tokenPart}`;
-  return fromURL(url, progressCallback);
+  return fromURL(url, progressCallback, abortTarget);
 };
 
 const fromFile = async (file, progressCallback) => {

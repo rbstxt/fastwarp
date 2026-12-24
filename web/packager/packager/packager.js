@@ -14,10 +14,11 @@ import {buildId, verifyBuildId} from './build-id.js';
 import {encode} from './base85.js';
 import {parsePlist, generatePlist} from './plist.js';
 import {APP_NAME, WEBSITE, COPYRIGHT_NOTICE, ACCENT_COLOR} from './brand.js';
-import {OutdatedPackagerError} from '../common/errors.js';
+import {OutdatedPackagerError, UserError} from '../common/errors.js';
 import {darken} from './colors.js';
 import {Adapter} from './adapter.js';
 import encodeBigString from './encode-big-string.js';
+import {escapeInlineScriptSource, escapeInlineStyleSource, stringifyForInlineScript} from '../escape-inline.js';
 
 const PROGRESS_LOADED_SCRIPTS = 0.1;
 
@@ -28,13 +29,6 @@ const PROGRESS_EXTRACTED_COMPRESSED = 0.98;
 // Used by environments that pass a project.json into loadProject() and fetch assets separately
 const PROGRESS_FETCHED_PROJECT_JSON = 0.2;
 const PROGRESS_FETCHED_ASSETS = 0.98;
-
-/**
- * JSON.stringify but it also escapes < so that it can't break out of an inline <script>
- * @param {unknown} value
- * @returns {string}
- */
-const stringifyForInlineScript = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 
 /**
  * Escape for safe use in shell script.
@@ -241,6 +235,9 @@ class Packager extends EventTarget {
         progress
       }
     }));
+    if (asset.unavailable) {
+      throw new UserError(asset.unavailable);
+    }
     dispatchProgress(0);
     let result;
     let cameFromCache = false;
@@ -255,19 +252,25 @@ class Packager extends EventTarget {
       console.warn(e);
     }
     if (!result) {
-      let url = asset.src;
-      if (asset.useBuildId) {
-        url += `?${buildId}`;
-      }
-      result = await request({
-        url,
-        type,
-        estimatedSize: asset.estimatedSize,
-        progressCallback: (progress) => {
+      if (asset.localScaffolding) {
+        result = await Adapter.fetchLocalScaffolding(asset, type, (progress) => {
           dispatchProgress(progress);
-        },
-        abortTarget: this
-      });
+        }, this);
+      } else {
+        let url = asset.src;
+        if (asset.useBuildId) {
+          url += `?${buildId}`;
+        }
+        result = await request({
+          url,
+          type,
+          estimatedSize: asset.estimatedSize,
+          progressCallback: (progress) => {
+            dispatchProgress(progress);
+          },
+          abortTarget: this
+        });
+      }
     }
     if (asset.useBuildId && !verifyBuildId(buildId, result)) {
       throw new OutdatedPackagerError('Build ID does not match.');
@@ -308,7 +311,7 @@ class Packager extends EventTarget {
     if (Object.values(this.getAddonOptions()).some((i) => i)) {
       texts.push(await this.fetchLargeAsset('addons', 'text'));
     }
-    this.script = texts.join('\n').replace(/<\/script>/g,"</scri'+'pt>");
+    this.script = escapeInlineScriptSource(texts.join('\n'));
   }
 
   computeWindowSize () {
@@ -1415,7 +1418,7 @@ cd "$(dirname "$0")"
     .sc-monitor-row-value-editing .sc-monitor-row-value-outer {
       background-color: ${darken(this.options.monitors.listColor)};
     }
-    ${this.options.custom.css}
+    ${escapeInlineStyleSource(this.options.custom.css)}
   </style>
   <meta name="theme-color" content="${this.options.appearance.background}">
   ${await this.generateFavicon()}
@@ -1679,7 +1682,7 @@ cd "$(dirname "$0")"
   `)}</script>
   ${this.options.custom.js ? `<script>
     try {
-      ${this.options.custom.js}
+      ${escapeInlineScriptSource(this.options.custom.js)}
     } catch (e) {
       handleError(e);
     }

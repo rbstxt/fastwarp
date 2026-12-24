@@ -165,7 +165,7 @@
         "feedback": "反馈",
         "importingInterface": "正在加载选项...",
         "networkError": "无法下载 {url}。请确保你已连接到互联网，并尝试禁用浏览器扩展。",
-        "outdated": "TurboWarp Packager 在您打开此页面后推送了更新。请刷新并重试。",
+        "outdated": "FastWarp Packager 在您打开此页面后推送了更新。请刷新并重试。",
         "privacy": "隐私政策",
         "refresh": "刷新",
         "reportBug": "反馈问题",

@@ -4,8 +4,6 @@
 //
 // Derived from TurboWarp/packager@33ff9ff. FastWarp changes are described in web/packager/UPSTREAM-CHANGES.md.
 
-require('fastestsmallesttextencoderdecoder');
-
 module.exports = {
   TextEncoder,
   TextDecoder
