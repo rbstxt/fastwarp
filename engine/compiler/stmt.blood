@@ -1592,7 +1592,7 @@ fn recursion_size(c: C, head: u64, last: bool) -> (u64, u64) {
     (size, calls)
 }
 
-/// 自分の呼び出しを何重まで、呼ばずにその場に書くか。書き出す文の数が増えすぎない範囲で、最大3
+/// 自分の呼び出しを何重まで、呼ばずにその場に書くか。書き出す文の数が増えすぎない範囲で、最大8
 pub fn unrolled(c: C, p: u64) -> u64 {
     if c.carried[p].len() == 0 { return 0 }
     let r = recursion_size(c, c.ps[p].body, true)
@@ -1600,10 +1600,10 @@ pub fn unrolled(c: C, p: u64) -> u64 {
     let depth: u64 = 0
     let copies: u64 = 1
     let total: u64 = 1
-    while depth < 3 {
+    while depth < 8 {
         copies *= r.1
         total += copies
-        if total * r.0 > 40 { break }
+        if total * r.0 > 64 { break }
         depth += 1
     }
     depth
