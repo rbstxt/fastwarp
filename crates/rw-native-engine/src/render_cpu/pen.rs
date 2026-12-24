@@ -403,8 +403,12 @@ impl Cover {
     }
 
     /// The part of the layer where the line with this number still has to be painted: around all such blocks.
-    pub fn open(&self, number: usize, l: &[f32], width: usize, height: usize) -> Option<Rect> {
+    /// Nothing, too, where it reaches none of the rows.
+    pub fn open(&self, number: usize, l: &[f32], rows: (usize, usize), width: usize, height: usize) -> Option<Rect> {
         let r = reached(l, width, height)?;
+        if r.top >= rows.1 || r.bottom <= rows.0 {
+            return None;
+        }
         let part = self.part;
         let (left, right, top, bottom) = (r.left.max(part.left), r.right.min(part.right), r.top.max(part.top), r.bottom.min(part.bottom));
         if left >= right || top >= bottom {
@@ -437,6 +441,34 @@ impl Cover {
     }
 }
 
+/// Draws the lines of runs without stamps, all below the row where another thread begins: each has rows of its own.
+/// `cover` says which parts of them count. What comes out does not depend on the number of threads.
+pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, cover: Option<&Cover>, width: usize, height: usize) {
+    use rayon::prelude::*;
+    let rows = (part.bottom - part.top).div_ceil(rayon::current_num_threads().max(1) * 2).next_multiple_of(BLOCK);
+    let skipped = cover.map_or(0, |cover| cover.first);
+    layer[part.top * width * 4..part.bottom * width * 4].par_chunks_mut(rows * width * 4).enumerate().for_each(|(i, band)| {
+        let top = part.top + i * rows;
+        let band_part = Rect { top, bottom: (top + rows).min(part.bottom), ..part };
+        let mut number = 0;
+        for run in &log.runs[first..] {
+            for k in skipped.saturating_sub(number).min(run.count)..run.count {
+                let l = &log.lines[(run.first + k) * LINE..][..LINE];
+                let open = match cover {
+                    Some(cover) => cover.open(number + k, l, (top, band_part.bottom), width, height)
+                        .map(|open| Rect { top: open.top.max(top), bottom: open.bottom.min(band_part.bottom), ..open })
+                        .filter(|open| open.top < open.bottom),
+                    None => Some(band_part),
+                };
+                if let Some(open) = open {
+                    line(band, top, width, height, open, l);
+                }
+            }
+            number += run.count;
+        }
+    });
+}
+
 /// One colored pixel over another (`blendFunc(ONE, ONE_MINUS_SRC_ALPHA)`), rounded as 8 bit targets round.
 #[inline(always)]
 fn blend(px: &mut [u8], c: [f32; 4]) {
@@ -462,7 +494,8 @@ fn reached(l: &[f32], width: usize, height: usize) -> Option<Rect> {
 }
 
 /// Draws the part of one line that lies in `part`: r, g, b, a premultiplied, thickness, length, x0, -y0, dx, -dy.
-pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]) {
+/// `layer` begins with the row `base`.
+pub fn line(layer: &mut [u8], base: usize, width: usize, height: usize, part: Rect, l: &[f32]) {
     // Most lines are somewhere else, which a rough look shows.
     let (rough, x, y) = (l[4] * 0.5 + 2.5, l[6] + width as f32 / 2.0, l[7] + height as f32 / 2.0);
     if x.max(x + l[8]) + rough < part.left as f32 || x.min(x + l[8]) - rough > part.right as f32 || y.max(y + l[9]) + rough < part.top as f32 || y.min(y + l[9]) - rough > part.bottom as f32 {
@@ -491,7 +524,7 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]
     let solid = color.map(|v| (v * 255.0 + 0.5) as u8);
     let (side, ahead) = (1.0 / -ny, 1.0 / nx);
     #[cfg(target_arch = "x86_64")]
-    let wide = std::is_x86_feature_detected!("avx2");
+    let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
     for y in first as usize..=last as usize {
         // The part of the row in the rectangle around the line: not too far to the side, nor past the ends.
         let py = y as f32 - y0;
@@ -508,22 +541,21 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]
         if from > to {
             continue;
         }
-        let row = &mut layer[(y * width + from as usize) * 4..(y * width + to as usize + 1) * 4];
-        let first = Row { x: from as i32, x0, py, nx, ny, length, reach, inner, color, solid };
+        let row = &mut layer[(y - base) * width * 4..][..width * 4];
+        let (from, to) = (from as usize, to as usize + 1);
+        let first = Row { x0, py, nx, ny, length, reach, inner, color, solid };
         #[cfg(target_arch = "x86_64")]
         if wide {
             // SAFETY: the processor has it.
-            unsafe { first.paint_avx2(row) };
+            unsafe { first.paint_avx2(row, from, to) };
             continue;
         }
-        first.paint(row);
+        first.paint(row, from, to);
     }
 }
 
 /// A row of pixels across a line.
 struct Row {
-    /// The first pixel.
-    x: i32,
     x0: f32,
     py: f32,
     nx: f32,
@@ -536,9 +568,51 @@ struct Row {
 }
 
 impl Row {
-    fn paint(&self, row: &mut [u8]) {
-        for (i, to) in row.chunks_exact_mut(4).enumerate() {
-            let px = (self.x + i as i32) as f32 - self.x0;
+    /// Pixels between two of the row that the line covers as a whole. Close to its edge some may be left out.
+    #[inline(always)]
+    fn covered(&self, from: usize, to: usize) -> (usize, usize) {
+        if self.inner <= 0.0 {
+            return (to, to);
+        }
+        // The circles around both ends and the rectangle between them: each has an interval in the row, and the line,
+        // which is convex, has all that is between the leftmost and the rightmost.
+        let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+        for along in [0.0, self.length] {
+            let (cx, cy) = (along * self.nx, along * self.ny);
+            let rest = self.inner - (self.py - cy) * (self.py - cy);
+            if rest > 0.0 {
+                let half = rest.sqrt();
+                (left, right) = (left.min(cx - half), right.max(cx + half));
+            }
+        }
+        if self.length > 0.0 {
+            let radius = self.inner.sqrt();
+            let (mut low, mut high) = (f32::NEG_INFINITY, f32::INFINITY);
+            for (slope, near, far) in [(-self.ny, -radius - self.py * self.nx, radius - self.py * self.nx), (self.nx, -self.py * self.ny, self.length - self.py * self.ny)] {
+                if slope.abs() > 1e-3 {
+                    let (a, b) = (near / slope, far / slope);
+                    (low, high) = (low.max(a.min(b)), high.min(a.max(b)));
+                } else if !(near <= 0.0 && far >= 0.0) {
+                    return if left < right { self.within(left, right, from, to) } else { (to, to) };
+                }
+            }
+            if low < high {
+                (left, right) = (left.min(low), right.max(high));
+            }
+        }
+        if left < right { self.within(left, right, from, to) } else { (to, to) }
+    }
+
+    #[inline(always)]
+    fn within(&self, left: f32, right: f32, from: usize, to: usize) -> (usize, usize) {
+        let first = (left + self.x0 + 0.01).ceil().max(from as f32) as usize;
+        let end = ((right + self.x0 - 0.01).floor() + 1.0).clamp(0.0, to as f32) as usize;
+        if first < end { (first, end) } else { (to, to) }
+    }
+
+    fn paint(&self, row: &mut [u8], from: usize, to: usize) {
+        for (x, to) in row.chunks_exact_mut(4).enumerate().take(to).skip(from) {
+            let px = x as f32 - self.x0;
             let along = px * self.nx + self.py * self.ny;
             let off = along - along.clamp(0.0, self.length);
             let across = self.py * self.nx - px * self.ny;
@@ -555,29 +629,79 @@ impl Row {
         }
     }
 
-    /// The same, eight pixels at a time.
+    /// The same, eight pixels at a time. The row is at least that long.
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    fn paint_avx2(&self, row: &mut [u8]) {
-        let mut x = self.x;
-        let mut chunks = row.chunks_exact_mut(32);
-        for chunk in &mut chunks {
-            self.eight(x, chunk.try_into().unwrap());
-            x += 8;
+    fn paint_avx2(&self, row: &mut [u8], from: usize, to: usize) {
+        let (first, end) = self.covered(from, to);
+        // Below that, going to and fro takes longer.
+        if end - first < 8 {
+            return self.edge(row, from, to);
         }
-        let rest = chunks.into_remainder();
-        if !rest.is_empty() {
-            let mut eight = [0; 32];
-            eight[..rest.len()].copy_from_slice(rest);
-            self.eight(x, &mut eight);
-            rest.copy_from_slice(&eight[..rest.len()]);
+        self.edge(row, from, first);
+        self.whole(row, first, end);
+        self.edge(row, end, to);
+    }
+
+    /// Calls `eight` for all pixels between two, with the eight in memory and which of them are meant. They are
+    /// loaded and stored as a whole: copying single ones to and fro would wait for the memory each time.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn eights(row: &mut [u8], from: usize, to: usize, eight: impl Fn(i32, &mut [u8; 32], std::arch::x86_64::__m256i)) {
+        use std::arch::x86_64::*;
+        let last = row.len() / 4 - 8;
+        let numbers = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let mut x = from;
+        while x < to {
+            let at = x.min(last);
+            let (low, high) = ((x - at) as i32 - 1, (to - at) as i32);
+            let meant = _mm256_and_si256(_mm256_cmpgt_epi32(numbers, _mm256_set1_epi32(low)), _mm256_cmpgt_epi32(_mm256_set1_epi32(high), numbers));
+            eight(at as i32, (&mut row[at * 4..at * 4 + 32]).try_into().unwrap(), meant);
+            x = at + 8;
         }
+    }
+
+    /// Pixels that the line covers as a whole.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn whole(&self, row: &mut [u8], from: usize, to: usize) {
+        use std::arch::x86_64::*;
+        if self.color[3] == 1.0 {
+            return row[from * 4..to * 4].chunks_exact_mut(4).for_each(|to| to.copy_from_slice(&self.solid));
+        }
+        let [r, g, b, a] = self.color;
+        let over = _mm256_mul_ps(_mm256_setr_ps(r, g, b, a, r, g, b, a), _mm256_set1_ps(255.0));
+        let (keep, half) = (_mm256_set1_ps(1.0 - a), _mm256_set1_ps(0.5));
+        let two = |was: __m128i| _mm256_cvttps_epi32(_mm256_add_ps(_mm256_add_ps(over, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(was)), keep)), half));
+        Self::eights(row, from, to, |_, to, meant| {
+            // SAFETY: 32 bytes are read and written.
+            unsafe {
+                let was = _mm256_loadu_si256(to.as_ptr().cast());
+                let (low, high) = (_mm256_castsi256_si128(was), _mm256_extracti128_si256::<1>(was));
+                let words = _mm256_packus_epi16(
+                    _mm256_packs_epi32(two(low), two(_mm_unpackhi_epi64(low, low))),
+                    _mm256_packs_epi32(two(high), two(_mm_unpackhi_epi64(high, high))),
+                );
+                let made = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+                _mm256_storeu_si256(to.as_mut_ptr().cast(), _mm256_blendv_epi8(was, made, meant));
+            }
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn edge(&self, row: &mut [u8], from: usize, to: usize) {
+        Self::eights(row, from, to, |x, to, meant| {
+            // SAFETY: the processor has AVX2 here.
+            self.eight(x, to, meant)
+        });
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
     #[inline]
-    fn eight(&self, x: i32, to: &mut [u8; 32]) {
+    fn eight(&self, x: i32, to: &mut [u8; 32], meant: std::arch::x86_64::__m256i) {
         use std::arch::x86_64::*;
         let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
         let px = _mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_add_epi32(_mm256_set1_epi32(x), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7))), all(self.x0));
@@ -585,38 +709,48 @@ impl Row {
         let off = _mm256_sub_ps(along, _mm256_min_ps(_mm256_max_ps(along, zero), all(self.length)));
         let across = _mm256_sub_ps(all(self.py * self.nx), _mm256_mul_ps(px, all(self.ny)));
         let distance = _mm256_add_ps(_mm256_mul_ps(off, off), _mm256_mul_ps(across, across));
-        let near = _mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(self.reach * self.reach));
+        let near = _mm256_and_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(self.reach * self.reach)), _mm256_castsi256_ps(meant));
         if _mm256_movemask_ps(near) == 0 {
             return;
         }
         let whole = _mm256_cmp_ps::<_CMP_LE_OQ>(distance, all(self.inner));
-        if _mm256_movemask_ps(whole) == 0xFF && self.color[3] == 1.0 {
+        if _mm256_movemask_ps(_mm256_and_ps(whole, near)) == 0xFF && self.color[3] == 1.0 {
             let solid = _mm256_set1_epi32(i32::from_le_bytes(self.solid));
             // SAFETY: 32 bytes.
             return unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), solid) };
         }
         let edge = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(all(self.reach), _mm256_sqrt_ps(distance)), zero), one);
         let cover = _mm256_and_ps(_mm256_blendv_ps(edge, one, whole), near);
-        // Two pixels at a time, a number for each channel; nothing changes where the line does not cover anything.
-        let [r, g, b, a] = self.color;
-        let (color, alpha) = (_mm256_setr_ps(r, g, b, a, r, g, b, a), all(a));
-        let mut made = [_mm256_setzero_si256(); 4];
-        for (i, made) in made.iter_mut().enumerate() {
-            let i = i as i32 * 2;
-            let cover = _mm256_permutevar8x32_ps(cover, _mm256_setr_epi32(i, i, i, i, i + 1, i + 1, i + 1, i + 1));
-            // SAFETY: i is at most 6: 8 bytes from 24 on are the last ones.
-            let was = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(unsafe { _mm_loadl_epi64(to.as_ptr().add(i as usize * 4).cast()) }));
-            let over = _mm256_mul_ps(_mm256_mul_ps(color, cover), all(255.0));
-            let under = _mm256_mul_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(alpha, cover)));
-            let sum = _mm256_add_ps(_mm256_add_ps(over, under), all(0.5));
-            *made = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(sum, zero), all(255.0)));
-        }
-        let words = _mm256_packus_epi16(_mm256_packs_epi32(made[0], made[1]), _mm256_packs_epi32(made[2], made[3]));
-        // Packing goes by halves of the vectors.
-        let bytes = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
-        // SAFETY: 32 bytes.
-        unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), bytes) };
+        blend_eight(to, cover, self.color);
     }
+}
+
+/// Eight pixels covered so much by a color.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn blend_eight(to: &mut [u8; 32], cover: std::arch::x86_64::__m256, color: [f32; 4]) {
+    use std::arch::x86_64::*;
+    let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
+    // Two pixels at a time, a number for each channel; nothing changes where the line does not cover anything.
+    let [r, g, b, a] = color;
+    let (color, alpha) = (_mm256_setr_ps(r, g, b, a, r, g, b, a), all(a));
+    let mut made = [_mm256_setzero_si256(); 4];
+    for (i, made) in made.iter_mut().enumerate() {
+        let i = i as i32 * 2;
+        let cover = _mm256_permutevar8x32_ps(cover, _mm256_setr_epi32(i, i, i, i, i + 1, i + 1, i + 1, i + 1));
+        // SAFETY: i is at most 6: 8 bytes from 24 on are the last ones.
+        let was = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(unsafe { _mm_loadl_epi64(to.as_ptr().add(i as usize * 4).cast()) }));
+        let over = _mm256_mul_ps(_mm256_mul_ps(color, cover), all(255.0));
+        let under = _mm256_mul_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(alpha, cover)));
+        let sum = _mm256_add_ps(_mm256_add_ps(over, under), all(0.5));
+        *made = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(sum, zero), all(255.0)));
+    }
+    let words = _mm256_packus_epi16(_mm256_packs_epi32(made[0], made[1]), _mm256_packs_epi32(made[2], made[3]));
+    // Packing goes by halves of the vectors.
+    let bytes = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+    // SAFETY: 32 bytes.
+    unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), bytes) };
 }
 
 /// How a sprite is drawn, for stamps and snapshots.
@@ -681,7 +815,7 @@ mod tests {
 
     fn dot(thickness: f32, x: f32, y: f32) -> Vec<u8> {
         let mut layer = vec![0; 16 * 16 * 4];
-        line(&mut layer, 16, 16, Rect { left: 0, right: 16, top: 0, bottom: 16 }, &[1.0, 0.0, 0.0, 1.0, thickness, 0.0, x, -y, 0.0, 0.0]);
+        line(&mut layer, 0, 16, 16, Rect { left: 0, right: 16, top: 0, bottom: 16 }, &[1.0, 0.0, 0.0, 1.0, thickness, 0.0, x, -y, 0.0, 0.0]);
         layer
     }
 
@@ -728,7 +862,7 @@ mod tests {
             let (x, y) = ((random(59.0) + 30.0) as usize, (random(39.0) + 20.0) as usize);
             for (left, right) in [(0, x), (x, 60)] {
                 for (top, bottom) in [(y, 40), (0, y)] {
-                    line(&mut fast, 60, 40, Rect { left, right, top, bottom }, &l);
+                    line(&mut fast, 0, 60, 40, Rect { left, right, top, bottom }, &l);
                 }
             }
             slow(&mut want, 60, 40, &l);
@@ -738,10 +872,10 @@ mod tests {
                 let (nx, ny) = (dx / l[5], dy / l[5]);
                 let reach = (l[4] + 1.0) * 0.5;
                 let color = [l[0], l[1], l[2], if random(1.0) < 0.0 { 1.0 } else { l[3] }].map(|v: f32| v.clamp(0.0, 1.0));
-                let row = Row { x: 0, x0: l[6] + 30.0, py: random(30.0), nx, ny, length: l[5], reach, inner: if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 }, color, solid: color.map(|v| (v * 255.0 + 0.5) as u8) };
-                row.paint(&mut a);
+                let row = Row { x0: l[6] + 30.0, py: random(30.0), nx, ny, length: l[5], reach, inner: if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 }, color, solid: color.map(|v| (v * 255.0 + 0.5) as u8) };
+                row.paint(&mut a, 3, 57);
                 // SAFETY: looked for above.
-                unsafe { row.paint_avx2(&mut b) };
+                unsafe { row.paint_avx2(&mut b, 3, 57) };
                 assert_eq!(a, b);
             }
             for (i, (a, b)) in fast.iter().zip(&want).enumerate() {
@@ -775,19 +909,22 @@ mod tests {
             let part = if round % 2 == 0 { Rect { left: 0, right: width, top: 0, bottom: height } } else { Rect { left: 32, right: 160, top: 64, bottom: height } };
             let first = round % 3;
             let was: Vec<u8> = (0..width * height * 4).map(|_| random(255.9) as u8).collect();
-            let (mut want, mut got) = (was.clone(), was);
+            let (mut want, mut got) = (was.clone(), was.clone());
             let Some(cover) = Cover::new(&log, first, part, width, height) else { continue };
             for (number, l) in log.lines[first * 700 * LINE..].chunks_exact(LINE).enumerate() {
-                line(&mut want, width, height, part, l);
+                line(&mut want, 0, width, height, part, l);
                 all += 1;
                 if number < cover.first {
                     skipped += 1;
-                } else if let Some(open) = cover.open(number, l, width, height) {
-                    line(&mut got, width, height, open, l);
+                } else if let Some(open) = cover.open(number, l, (0, height), width, height) {
+                    line(&mut got, 0, width, height, open, l);
                 } else {
                     skipped += 1;
                 }
             }
+            let mut threads = was;
+            lines(&mut threads, &log, first, part, Some(&cover), width, height);
+            assert!(threads == got);
             for (i, (a, b)) in got.iter().zip(&want).enumerate() {
                 assert!(a.abs_diff(*b) <= 1, "round {round} at {i}: {a} {b}");
             }
@@ -811,13 +948,18 @@ mod tests {
         let cover = Cover::new(&log, 0, part, width, height).unwrap();
         println!("looked in {:?}, from {}", start.elapsed(), cover.first);
         for (number, l) in log.lines.chunks_exact(LINE).enumerate().skip(cover.first) {
-            if let Some(open) = cover.open(number, l, width, height) {
-                line(&mut layer, width, height, open, l);
+            if let Some(open) = cover.open(number, l, (0, height), width, height) {
+                line(&mut layer, 0, width, height, open, l);
             }
         }
         println!("painted by {:?}", start.elapsed());
         let start = std::time::Instant::now();
-        log.lines.chunks_exact(LINE).for_each(|l| line(&mut layer, width, height, part, l));
+        let mut other = vec![0; width * height * 4];
+        lines(&mut other, &log, 0, part, Some(&cover), width, height);
+        println!("by all threads in {:?}", start.elapsed());
+        assert!(layer == other);
+        let start = std::time::Instant::now();
+        log.lines.chunks_exact(LINE).for_each(|l| line(&mut layer, 0, width, height, part, l));
         println!("without: {:?}", start.elapsed());
     }
 }

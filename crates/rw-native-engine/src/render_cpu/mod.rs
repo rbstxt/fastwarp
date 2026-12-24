@@ -668,6 +668,11 @@ impl CpuRenderer {
             let commands: usize = self.pen.log.runs[first..].iter().map(|run| run.count).sum();
             let (width, height) = (self.pen.width, self.pen.height);
             if part.large() && commands >= 256 && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
+                if self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
+                    let pen = &mut self.pen;
+                    pen::lines(&mut pen.layer, &pen.log, first, part, Some(&cover), width, height);
+                    continue;
+                }
                 let mut number = 0;
                 for i in first..self.pen.log.runs.len() {
                     let run = self.pen.log.runs[i];
@@ -675,7 +680,7 @@ impl CpuRenderer {
                         let at = run.first + k;
                         if run.stamps {
                             self.paint(pen::Command::Stamp(at), part);
-                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], width, height) {
+                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], (0, height), width, height) {
                             self.paint(pen::Command::Line(at), open);
                         }
                     }
@@ -697,7 +702,7 @@ impl CpuRenderer {
         match command {
             pen::Command::Line(at) => {
                 let pen = &mut self.pen;
-                pen::line(&mut pen.layer, pen.width, pen.height, part, &pen.log.lines[at * pen::LINE..][..pen::LINE]);
+                pen::line(&mut pen.layer, 0, pen.width, pen.height, part, &pen.log.lines[at * pen::LINE..][..pen::LINE]);
             }
             pen::Command::Stamp(at) => {
                 let look = stamp_look(&self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP]);
