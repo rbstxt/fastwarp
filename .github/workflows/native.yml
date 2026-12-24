@@ -27,7 +27,6 @@ concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_c
 env: { FASTWARP_STRICT: "1" }
 
 # A mistake that the compiler finds in its own work is an error here, instead of slower code.
-env: { FASTWARP_STRICT: "1" }
 
 jobs:
   check:
