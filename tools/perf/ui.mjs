@@ -42,10 +42,14 @@ const LONG_LISTS = 2;
 const LIST_ITEMS = 500;
 const IDLE_MS = 1000;
 
-const SCENE_ORDER = [
+const SCROLL_ONLY = process.env.UI_SPEED_SCROLL_ONLY === '1';
+const ALL_SCENE_ORDER = [
     'startup', 'load', 'selectHeavy', 'blockDrag', 'runningBlink', 'runningScroll',
     'workspaceScroll', 'costumeScroll', 'spriteScroll', 'vectorLine', 'variableRun', 'idle',
 ];
+const SCENE_ORDER = SCROLL_ONLY
+    ? ['startup', 'load', 'selectHeavy', 'workspaceScroll']
+    : ALL_SCENE_ORDER;
 const SCENE_LABELS = {
     startup: '起動して操作可能になるまで',
     load: '大きな作品の読み込み',
@@ -1370,6 +1374,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('selectHeavy');
 
+        if (!SCROLL_ONLY) {
         // 4. Drag the first heavy stack's hat block on the workspace.
         activeScene = 'blockDrag';
         const blockId = fixture.info.blocks.hat0;
@@ -1513,6 +1518,8 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 3);
         mark('runningScroll');
 
+        }
+
         // 5. Pan the workspace with the wheel and verify the workspace pixels changed.
         activeScene = 'workspaceScroll';
         await page.mouse.move(620, 400);
@@ -1557,6 +1564,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('workspaceScroll');
 
+        if (!SCROLL_ONLY) {
         // 6. Open the Costumes tab and scroll the costume list; verify the real scroll offset moved.
         activeScene = 'costumeScroll';
         await page.mouse.click(COSTUME_TAB.x, COSTUME_TAB.y);
@@ -1696,6 +1704,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('idle');
 
+        }
         sample.maxWasmTotal = await page.evaluate(() => window.__uiSpeed.maxWasmTotal);
         if (diagnostics.pageErrors.length) {
             throw new Error(`page errors: ${diagnostics.pageErrors.join(' | ')}`);
@@ -1706,6 +1715,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await contextMain.close().catch(() => {});
     }
 
+    if (!SCROLL_ONLY) {
     // The variable-manager tab is an addon, so it gets its own fresh page with only that addon on.
     activePage = null;
     activeScene = 'variableSetup';
@@ -1848,6 +1858,8 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await fail(error);
     } finally {
         await contextVariable.close().catch(() => {});
+    }
+
     }
 
     for (const scene of SCENE_ORDER) {
