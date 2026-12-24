@@ -109,7 +109,7 @@ jobs:
       - if: steps.pkg.outputs.cache-hit != 'true'
         name: Build editor wasm
         run: |
-          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          curl -fsSL --retry 6 --retry-all-errors "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
           sh web/build.sh --release
       - name: Build engine wasm
