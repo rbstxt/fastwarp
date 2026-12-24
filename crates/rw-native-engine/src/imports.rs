@@ -212,17 +212,8 @@ fn key(cx: &mut Cx, value: i64) -> Result<i32> {
 
 fn say(cx: &mut Cx, ptr: i32, value: i64, think: i32) -> Result<()> {
     let text = said(cx, value)?;
-    cx.data_mut().renderer.set_bubble(ptr as u32, (!text.is_empty()).then_some(text.as_str()), think != 0);
-    cx.data_mut().bubbles.insert(ptr as u32, text);
-    Ok(())
-}
-
-/// Clears what a "say for 2 seconds" block said, if the sprite still says it.
-fn unsay(cx: &mut Cx, ptr: i32, value: i64) -> Result<()> {
-    let text = said(cx, value)?;
-    let h = cx.data_mut();
-    if h.bubbles.get(&(ptr as u32)).is_none_or(|now| *now == text) {
-        h.renderer.set_bubble(ptr as u32, None, false);
+    if let Some(target) = cx.data().target_at(ptr) {
+        host::say(cx, target, &text, think != 0);
     }
     Ok(())
 }
@@ -235,8 +226,7 @@ fn said(cx: &mut Cx, value: i64) -> Result<String> {
     {
         return Ok(format!("{n:.2}"));
     }
-    let units = units(cx, value)?;
-    Ok(String::from_utf16_lossy(&units[..units.len().min(330)]))
+    Ok(host::bubble_text(&units(cx, value)?))
 }
 
 /// The parts of the local time, as the "current [year]" block numbers them.
@@ -329,7 +319,8 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     });
     linker.func_wrap("h", "monitor", |_t: i32, _id: i64, _visible: i32| {})?;
     h!("say", |cx, t: i32, value: i64, think: i32| -> () { say(&mut cx, t, value, think) });
-    h!("unsay", |cx, t: i32, value: i64| -> () { unsay(&mut cx, t, value) });
+    // The end of "say for 2 seconds": `sleep` has seen to it.
+    linker.func_wrap("h", "unsay", |_t: i32, _value: i64| {})?;
     h!("drag", |cx, t: i32, draggable: i32| -> () {
         mem_mut(&mut cx).set_i32(t as u32 + at::DRAGGABLE, (draggable != 0) as i32);
         Ok(())
@@ -338,9 +329,13 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         host::reset_timer(&mut cx);
         Ok(())
     });
+    // Only "say for 2 seconds" and its like sleep, right after they said it.
     h!("sleep", |cx, seconds: f64| -> i32 {
         // Math.max(0, NaN) is NaN, and no time is before that: such a wait ends when it is looked at again.
         let until = cx.data().now() + if seconds.is_nan() { f64::NEG_INFINITY } else { (seconds * 1000.0).max(0.0) };
+        if let Some(target) = scheduler::active_target(&cx) {
+            host::say_until(cx.data_mut(), target, until);
+        }
         Ok(host::new_handle(&mut cx, Handle::Sleep { until, first: true, rest: false }))
     });
     h!("last_key", |cx| -> i64 {

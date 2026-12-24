@@ -185,6 +185,7 @@ pub struct Target {
     pub pitch: f64,
     pub pan: f64,
     pub extension: SpriteState,
+    pub bubble: Bubble,
     /// Where the thread of each script of the sprite is, or 0 before its first start.
     pub records: Vec<u32>,
 }
@@ -193,6 +194,19 @@ pub struct Ask {
     pub id: u32,
     pub target: TargetId,
     pub question: String,
+    /// The sprite was visible, so it says the question itself.
+    pub said: bool,
+}
+
+/// What a sprite says or thinks (`BubbleState` of scratch-vm's looks blocks).
+#[derive(Default)]
+pub struct Bubble {
+    /// It stays when the sprite hides, and comes back with it.
+    text: String,
+    think: bool,
+    shown: bool,
+    /// Which "say" it is from.
+    usage: u32,
 }
 
 /// What a waiting block looks at again and again.
@@ -251,8 +265,12 @@ pub struct Host {
     pub ticker: Option<Ticker>,
     asks: Vec<Ask>,
     ask_ids: u32,
-    /// What each sprite says.
-    pub bubbles: HashMap<u32, String>,
+    /// How often anything was said.
+    said: u32,
+    /// Ends of "say for 2 seconds": when, who, and the `usage` of the bubble to take away.
+    unsay: Vec<(f64, TargetId, u32)>,
+    /// When this frame began. What scratch-vm waits for with a promise ends only between two frames.
+    frame_start: f64,
     pub errors: Vec<String>,
     /// Called for imports that this host does not know.
     pub missing: std::collections::BTreeMap<String, u64>,
@@ -368,7 +386,9 @@ impl Host {
             ticker: None,
             asks: Vec::new(),
             ask_ids: 0,
-            bubbles: HashMap::new(),
+            said: 0,
+            unsay: Vec::new(),
+            frame_start: 0.0,
             errors: Vec::new(),
             missing: Default::default(),
             width: 480.0,
@@ -513,6 +533,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
             pitch: 0.0,
             pan: 0.0,
             extension: SpriteState::default(),
+            bubble: Bubble::default(),
             records: Vec::new(),
         });
         let target = h.targets.get_mut(id).unwrap();
@@ -719,6 +740,7 @@ fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<Target> {
         pitch: 0.0,
         pan: 0.0,
         extension: SpriteState::default(),
+        bubble: Bubble::default(),
         records: vec![0; scripts],
     })
 }
@@ -733,9 +755,9 @@ pub fn dispose(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()
     let (ptr, original) = (target.ptr, target.original);
     stop_scripts_of(cx, id, except)?;
     let visible = mem(cx).i32(ptr + at::VISIBLE) != 0;
+    say(cx, id, "", false);
     let pass = crate::scheduler::passes(cx);
     let h = cx.data_mut();
-    h.renderer.set_bubble(ptr, None, false);
     remove_last(&mut h.layers, id);
     remove_last(&mut h.order, id);
     h.by_ptr.remove(&ptr);
@@ -792,8 +814,13 @@ pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> R
         crate::scheduler::stop_record(cx, record, except)?;
     }
     let h = cx.data_mut();
-    h.asks.retain(|ask| ask.target != id);
     h.audio.stop_target(id);
+    let asking = h.asks.first().is_some_and(|ask| ask.target == id);
+    h.asks.retain(|ask| ask.target != id);
+    if asking {
+        say(cx, id, "", false);
+        say_question(cx);
+    }
     Ok(())
 }
 
@@ -859,6 +886,9 @@ pub fn sync_redraw(cx: &mut Cx) -> bool {
     // one is shown.
     if m.i32(c + cmd::ANY_DIRTY) != 0 {
         m.set_i32(c + cmd::ANY_DIRTY, 0);
+        if h.said != 0 {
+            redraw |= follow_bubbles(&m, h);
+        }
         redraw = redraw || h.order.iter().filter_map(|t| h.targets.get(*t)).any(|t| m.i32(t.ptr + at::DIRTY) != 0 && (m.i32(t.ptr + at::VISIBLE) != 0 || t.is_stage));
     }
     if redraw {
@@ -867,6 +897,57 @@ pub fn sync_redraw(cx: &mut Cx) -> bool {
         return true;
     }
     m.i32(h.io + io::REDRAW) != 0
+}
+
+/// "Hide" takes the bubble along and "show" brings it back. Answers whether one went.
+fn follow_bubbles(m: &MemMut, h: &mut Host) -> bool {
+    let mut gone = false;
+    for id in &h.order {
+        let Some(target) = h.targets.get_mut(*id).filter(|t| !t.bubble.text.is_empty()) else { continue };
+        let visible = m.i32(target.ptr + at::VISIBLE) != 0;
+        if visible != target.bubble.shown {
+            target.bubble.shown = visible;
+            h.renderer.set_bubble(target.ptr, visible.then_some(&target.bubble.text), target.bubble.think);
+            gone |= !visible;
+        }
+    }
+    gone
+}
+
+/// `_updateBubble`: an empty text takes the bubble away.
+pub fn say(cx: &mut Cx, id: TargetId, text: &str, think: bool) {
+    let (m, h) = split(cx);
+    let Some(target) = h.targets.get_mut(id).filter(|t| !(text.is_empty() && t.bubble.text.is_empty())) else { return };
+    h.said += 1;
+    let (was, bubble) = (target.bubble.shown, &mut target.bubble);
+    bubble.shown = !text.is_empty() && Mem(m).i32(target.ptr + at::VISIBLE) != 0;
+    (bubble.text.clear(), bubble.text.push_str(text));
+    (bubble.think, bubble.usage) = (think, h.said);
+    if was || bubble.shown {
+        h.renderer.set_bubble(target.ptr, bubble.shown.then_some(text), think);
+        request_redraw(cx);
+    }
+}
+
+/// "Say for 2 seconds" takes back what it said even if the script was stopped in between, but not what was said since.
+pub fn say_until(h: &mut Host, id: TargetId, until: f64) {
+    if let Some(target) = h.targets.get(id) {
+        h.unsay.push((until, id, target.bubble.usage));
+    }
+}
+
+fn unsay(cx: &mut Cx) {
+    let mut i = 0;
+    while let Some(&(until, id, usage)) = cx.data().unsay.get(i) {
+        if cx.data().frame_start < until {
+            i += 1;
+            continue;
+        }
+        cx.data_mut().unsay.remove(i);
+        if cx.data().targets.get(id).is_some_and(|t| t.bubble.usage == usage) {
+            say(cx, id, "", false);
+        }
+    }
 }
 
 fn needs_draw(cx: &mut Cx) -> bool {
@@ -897,6 +978,8 @@ fn draw(cx: &mut Cx) -> Result<()> {
 
 /// One frame (`runtime._step`).
 pub fn step(cx: &mut Cx) -> Result<()> {
+    cx.data_mut().frame_start = cx.data().now();
+    unsay(cx);
     if cx.data().ticker.is_none() {
         return step_with(cx);
     }
@@ -982,7 +1065,7 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
             target.pan = 0.0;
             let ptr = target.ptr;
             clear.call(cx.as_context_mut(), ptr as i32)?;
-            cx.data_mut().renderer.set_bubble(ptr, None, false);
+            say(cx, id, "", false);
         } else {
             dispose(cx, id, None)?;
         }
@@ -1003,14 +1086,14 @@ pub fn busy(cx: &mut Cx, id: i32) -> i32 {
             (true, false) => 1,
             (true, true) => 2,
         },
-        Handle::Sound(player) => if h.audio.finished(*player, h.clock.now()) { 0 } else { 2 },
+        Handle::Sound(player) => if h.audio.finished(*player, h.frame_start) { 0 } else { 2 },
         Handle::Ask(ask) => if h.asks.iter().any(|a| a.id == *ask) { 2 } else { 0 },
         Handle::Sleep { until, first, rest } => {
             if std::mem::take(first) {
                 // A rest is looked at again within the frame: one of no length ends there.
                 return if *rest { 1 } else { 2 };
             }
-            if h.clock.now() < *until {
+            if (if *rest { h.clock.now() } else { h.frame_start }) < *until {
                 2
             } else {
                 if *rest && let Some(thread) = active {
@@ -1029,16 +1112,30 @@ pub fn busy(cx: &mut Cx, id: i32) -> i32 {
 }
 
 pub fn ask(cx: &mut Cx, target: TargetId, question: String) -> i32 {
+    let said = i32_of(cx, target, at::VISIBLE) != 0 && target != cx.data().stage;
     let h = cx.data_mut();
     h.ask_ids += 1;
     let id = h.ask_ids;
-    h.asks.push(Ask { id, target, question });
+    h.asks.push(Ask { id, target, question, said });
+    if h.asks.len() == 1 {
+        say_question(cx);
+    }
     new_handle(cx, Handle::Ask(id))
 }
 
+fn say_question(cx: &mut Cx) {
+    if let Some(ask) = cx.data().asks.first().filter(|ask| ask.said) {
+        let (target, question) = (ask.target, ask.question.clone());
+        say(cx, target, bubble_text(&question.encode_utf16().collect::<Vec<_>>()).as_str(), false);
+    }
+}
+
+/// As much as a bubble shows.
+pub fn bubble_text(units: &[u16]) -> String { String::from_utf16_lossy(&units[..units.len().min(330)]) }
+
 impl Host {
     /// The question that waits for an answer.
-    pub fn question(&self) -> Option<&str> { self.asks.first().map(|a| a.question.as_str()) }
+    pub fn question(&self) -> Option<&Ask> { self.asks.first() }
 }
 
 pub fn answer(cx: &mut Cx, text: &str) -> Result<()> {
@@ -1046,7 +1143,11 @@ pub fn answer(cx: &mut Cx, text: &str) -> Result<()> {
     let (m, h) = split(cx);
     MemMut(m).set_u64(h.io + io::ANSWER, bits as u64);
     if !h.asks.is_empty() {
-        h.asks.remove(0);
+        let ask = h.asks.remove(0);
+        if ask.said {
+            say(cx, ask.target, "", false);
+        }
+        say_question(cx);
     }
     Ok(())
 }

@@ -157,6 +157,12 @@ pub fn active(cx: &Cx) -> Option<ThreadId> {
     (record != 0).then(|| ThreadId { record, generation: m.u32(record + crate::inject::thread::GENERATION) })
 }
 
+/// The sprite or clone whose thread runs right now.
+pub fn active_target(cx: &Cx) -> Option<TargetId> {
+    let target = mem(cx).u32(active(cx)?.record + crate::inject::thread::TARGET);
+    cx.data().target_at(target as i32)
+}
+
 /// Passes since the start.
 pub fn passes(cx: &Cx) -> u32 { mem(cx).u32(cx.data().threads.ctl + ctl::PASSES) }
 
@@ -296,9 +302,14 @@ fn start_again(cx: &mut Cx, at: u32, restarts: bool, target: TargetId, script: u
         return Ok(Some(new));
     }
     if restarts {
-        // Anew in the same place of the list.
-        stop(cx, at)?;
-        let new = if running { replace(cx, at, target, script)? } else { at };
+        // Anew in the same place of the list. A script that restarts itself goes on to where it stops next, and if
+        // that is not its end, another pass follows as after any other thread.
+        let new = if running {
+            replace(cx, at, target, script)?
+        } else {
+            stop(cx, at)?;
+            at
+        };
         let (m, h) = split(cx);
         let old = record(m, at);
         old.generation = old.generation.wrapping_add(1);
