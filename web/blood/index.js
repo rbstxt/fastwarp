@@ -468,7 +468,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     function pushLook(target, keys, twin = pairOf(target)?.twin) {
         if (!twin) return;
         const {rt} = session.twin;
-        if (keys.has('x') || keys.has('y')) rt.rt_goto(twin.ptr, target.x, target.y);
+        // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
+        if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
         if (keys.has('size')) rt.rt_size(twin.ptr, target.size);
         if (keys.has('visible')) rt.rt_show(twin.ptr, target.visible ? 1 : 0);
@@ -651,12 +652,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (index < 0) return showGlows([]);
         const tops = topsOf(session);
         const next = new Set();
-        for (const threads of [twin.threads, done]) {
-            for (const {script} of threads) {
-                // A "when timer > …" hat is asked every frame, which is not running.
-                if (script.target === index && script.hat !== 'greater' && tops.has(script.index)) next.add(tops.get(script.index));
-            }
-        }
+        const mark = script => {
+            // A "when timer > …" hat is asked every frame, which is not running.
+            if (script.target === index && script.hat !== 'greater' && tops.has(script.index)) next.add(tops.get(script.index));
+        };
+        for (const {script} of twin.threads) mark(script);
+        done.forEach(mark);
         showGlows([...next]);
     }
 
@@ -709,6 +710,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         current.stepTime = performance.now();
         current.frame++;
         if (current.frame === 1) perfMark('blood-first-step-start');
+        // The scripts that finished during this frame.
         const done = twin.step() ?? [];
         if (current.frame === 1) perfMark('blood-first-step-end');
         if (interpolator) interpolator.compare();
@@ -718,8 +720,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
         runtime._cloneCounter = twin.cloneCounter;
         if (guests || runtime._scriptGlowsPreviousFrame.length) runtime._updateGlows(guestsDone);
-        const asked = threads => threads.reduce((count, {script}) => count + (script.hat === 'greater' ? 0 : 1), 0);
-        runtime._emitProjectRunStatus(asked(twin.threads) + asked(done) + runtime.threads.length + guestsDone.length);
+        const asked = scripts => scripts.reduce((count, script) => count + (script.hat === 'greater' ? 0 : 1), 0);
+        runtime._emitProjectRunStatus(asked(twin.threads.map(({script}) => script)) + asked(done) + runtime.threads.length + guestsDone.length);
         for (const [variable, last] of current.cloud) {
             const value = current.pairs[0].twin.readVariable(variable);
             if (Object.is(value, last)) continue;

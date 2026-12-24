@@ -20,6 +20,12 @@ const LANGUAGES = {
     ro: ['ro-RO', 1], ru: ['ru-RU'], es: ['es-ES'], 'es-419': ['es-US'], sv: ['sv-SE', 1], tr: ['tr-TR', 1], cy: ['cy-GB', 1]
 };
 
+// The debugger's blocks, and how many lines of theirs the console gets per frame. A project that prints in a loop
+// would freeze the page otherwise: until something is drawn, a loop goes round as often as fits in a frame.
+const LOG = 48;
+const LEVELS = ['log', 'warn', 'error'];
+const MOST_LINES = 100;
+
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const wrap = (v, count) => v - (Math.floor(v / count) * count);
 const mix = (a, b, share) => a.map((x, i) => ((1 - share) * x) + (share * b[i]));
@@ -48,6 +54,7 @@ export class Extensions {
         this.decoded = new Map();
         this.sounding = 0;
         this.counter = 0;
+        this.lines = 0;
     }
 
     get audio () {
@@ -89,6 +96,7 @@ export class Extensions {
     run (ptr, kind, a, b) {
         const {runtime} = this, rt = runtime.rt, V = runtime.values, num = rt.rt_num, target = runtime.targetFromPtr(ptr >>> 0);
         if (!target) return 0;
+        if (kind >= LOG) { this.log(kind - LOG, a, target); return 0; }
         const number = num(a);
         const state = this.state(target);
         switch (kind) {
@@ -137,6 +145,18 @@ export class Extensions {
         return 0;
     }
 
+    // `env.log(level, value, target)` gets every line instead of the console, if there is one.
+    log (level, bits, target) {
+        const {env, values} = this.runtime;
+        if (env.log) env.log(LEVELS[level], values.bitsToJS(bits), target);
+        else if (this.lines++ < MOST_LINES) console[LEVELS[level]](String(values.bitsToJS(bits)));
+    }
+
+    endFrame () {
+        if (this.lines > MOST_LINES) console.warn(`[FastWarp] ${this.lines - MOST_LINES} more lines in this frame`);
+        this.lines = 0;
+    }
+
     // Scratch-vm stores legacy _shade = brightness / 2 when "set pen color to" runs. rt_pen_color
     // leaves that colour and a mark on the target; take it before a Scratch 2 shade block uses it.
     consumeLegacyPen (target, state) {
@@ -173,7 +193,7 @@ export class Extensions {
         const {runtime} = this, thread = runtime.scheduler.activeThread, now = runtime.dateNow();
         const last = thread && thread.lastRest;
         const from = last && last.endedAt === runtime.currentMSecs && runtime.scheduler.inRealTime ? last.sleepUntil : now;
-        const handle = {sleepUntil: from + (seconds * 1000), first: true, rest: true, endedAt: 0};
+        const handle = {sleepUntil: from + (seconds * 1000), rest: true, endedAt: 0};
         if (thread) thread.lastRest = handle;
         return runtime.allocateHandle(handle);
     }

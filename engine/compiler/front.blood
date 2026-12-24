@@ -31,11 +31,28 @@ pub fn strn(mut c: C, r: R) -> u64 {
     node(mut c, .Str, if r.s == r.e { 8 } else { 16 }, i, 0)
 }
 
-/// createConstantInput
+/// createConstantInput: numeric-looking text may later become a number; bit 0 of N.c
+/// records that, and analysis keeps it a string when its type can reach list contents.
 pub fn konst(mut c: C, r: R, keep: bool) -> u64 {
     let n = number(c, r)
-    if n.ok && n.canon && !(keep && c.lookup(T_NAME, r) != NONE) { return num(mut c, n.v) }
-    strn(mut c, r)
+    let i = strn(mut c, r)
+    if n.ok && n.canon && !(keep && c.lookup(T_NAME, r) != NONE) { c.ns[i].c = 1 }
+    i
+}
+
+/// 入力値やフィールド値。JSONの数値なら数値、文字列は konst の規則に従う
+fn literal_at(mut c: C, n: u64, keep: bool) -> u64 {
+    if n != 0 && c.js[n].k == 3 {
+        let v = number(c, c.r(n))
+        if v.ok { return num(mut c, v.v) }
+        return num(mut c, 0.0)
+    }
+    if n != 0 && c.js[n].k == 1 { return node(mut c, .True, 32, 0, 0) }
+    if n != 0 && c.js[n].k == 2 {
+        let t = node(mut c, .True, 32, 0, 0)
+        return node(mut c, .Not, 32, t, 0)
+    }
+    konst(mut c, scalar(mut c, n), keep)
 }
 
 /// JSONの文字列・数値・真偽値の中身
@@ -127,13 +144,19 @@ fn prim(mut c: C, v: u64, keep: bool) -> u64 {
         let r = scalar(mut c, if i == NONE { x } else { i })
         return strn(mut c, r)
     }
-    let r = scalar(mut c, x)
-    konst(mut c, r, keep || kind == 9.0)
+    literal_at(mut c, x, keep || kind == 9.0)
 }
 
-fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
+pub fn two(mut c: C, op: Op, m: u64, b: u64, k1: str, k2: str) -> u64 {
     let x = ex(mut c, b, k1)
     let y = ex(mut c, b, k2)
+    if c.ns[x].op == Op.Num && c.ns[y].op == Op.Num && (op is .Add | .Sub | .Mul | .Div) {
+        let p = c.ns[x].f
+        let q = c.ns[y].f
+        let r = if op == Op.Add { p + q } else { if op == Op.Sub { p - q } else { if op == Op.Mul { p * q } else { if q == 0.0 { std.f64.NAN } else { p / q } } } }
+        // Keep infinities and NaN for the runtime, where Boxing and comparison see them.
+        if r - r == 0.0 { return num(mut c, r) }
+    }
     node(mut c, op, m, x, y)
 }
 
@@ -164,7 +187,7 @@ fn param(mut c: C, name: R) -> u64 {
     NONE
 }
 
-/// 拡張機能のブロック。番号はweb/host/extensions.jsと合わせる。16以上の文は終わるまで待つ
+/// 拡張機能のブロック。番号はweb/host/extensions.jsと合わせる。待つかどうかはext_waits
 fn ext_stmt(mut c: C, b: u64, o: R) -> u64 {
     let names: Vec<str> = ["music_setTempo", "music_changeTempo", "music_setInstrument", "music_midiSetInstrument",
         "pen_setPenHueToNumber", "pen_changePenHueBy", "pen_setPenShadeToNumber", "pen_changePenShadeBy",
@@ -179,6 +202,36 @@ fn ext_stmt(mut c: C, b: u64, o: R) -> u64 {
         }
     }
     NONE
+}
+
+/// A call of a block that the sprite does not define does nothing, unless it is one that TurboWarp's debugger
+/// brings along: "log", "warn" and "error", with their names between zero-width spaces. The debugger names its
+/// input arg0, whatever the project says. Its "breakpoint" does nothing here.
+fn log_stmt(mut c: C, b: u64) -> u64 {
+    let n = c.get(c.get(b, "mutation"), "proccode")
+    if n == 0 { return 0 }
+    let code = text(mut c, c.r(n))
+    let names: Vec<str> = ["log", "warn", "error"]
+    for i in 0..names.len() {
+        let o: Vec<u8> = []
+        utf8(mut o, 0x200B)
+        utf8(mut o, 0x200B)
+        o.push_str(names[i])
+        utf8(mut o, 0x200B)
+        utf8(mut o, 0x200B)
+        o.push_str(" %s")
+        let name = add(mut c, o)
+        if eqr(c, code, name) {
+            c.logs = true
+            let a = c.get(c.get(b, "inputs"), "arg0")
+            let v = c.at(a, 1)
+            let empty = lit(mut c, "")
+            let x = if v == 0 || c.js[v].k == 0 { strn(mut c, empty) } else { input(mut c, a, true) }
+            let z = num(mut c, 0.0)
+            return stmt(mut c, .Ext, EXT_LOG + i, x, z)
+        }
+    }
+    0
 }
 
 fn ext(mut c: C, kind: u64, a: u64, b: u64) -> u64 {
@@ -339,8 +392,8 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
     // メニューなど、フィールド1つだけのブロック
     let f = c.get(b, "fields")
     if f != 0 && c.js[f].nx > f + 1 {
-        let v = scalar(mut c, c.at(f + 2, 0))
-        return konst(mut c, v, keep || eqs(c, o, "sound_sounds_menu"))
+        let v = c.at(f + 2, 0)
+        return literal_at(mut c, v, keep || eqs(c, o, "sound_sounds_menu"))
     }
     unsupported(mut c, b)
     num(mut c, 0.0)
@@ -420,7 +473,7 @@ fn proc(mut c: C, pr: u64, df: u64, code: R, warp: bool) -> u64 {
     }
     let ids = parsed(mut c, c.get(pr, "argumentids"))
     let defs = parsed(mut c, c.get(pr, "argumentdefaults"))
-    c.ps.push(P { t: c.t, def: df, ids: ids, defs: defs, code: code, warp: warp, a0: a0, an: n, body: 0, y: false, ret: false, fidx: 0, frame: 0 })
+    c.ps.push(P { t: c.t, def: df, ids: ids, defs: defs, code: code, warp: warp, a0: a0, an: n, body: 0, y: false, logs: false, ret: false, fidx: 0, frame: 0 })
     c.insert(key, code, c.ps.len() - 1)
     c.ps.len() - 1
 }
@@ -702,7 +755,7 @@ fn statement(mut c: C, b: u64) -> u64 {
     if q == 'p' {
         if eqs(c, o, "procedures_call") {
             let k = call(mut c, b)
-            if k == NONE { return 0 }
+            if k == NONE { return log_stmt(mut c, b) }
             return stmt(mut c, .Call, k, 0, 0)
         }
         if eqs(c, o, "procedures_return") {

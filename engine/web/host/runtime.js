@@ -1,6 +1,6 @@
 import Values from './values.js';
 import HostTarget, {TargetOffset} from './targets.js';
-import Scheduler from './scheduler.js';
+import Scheduler, {STATUS_RUNNING, STATUS_PROMISE_WAIT, STATUS_YIELD_TICK, STATUS_DONE} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
 
@@ -23,6 +23,7 @@ export class HostRuntime {
             username: () => '',
             online: () => typeof navigator !== 'object' || navigator.onLine !== false
         }, env);
+        this.dateNow = this.env.now;
 
         this.config = Object.assign({
             framerate: 30, turbo: false, hq: false, interpolation: false,
@@ -53,14 +54,19 @@ export class HostRuntime {
         this.executableTargets = [];
         this.targetByPtr = new Map();
         this.threads = [];
+        // target -> Map(script.index -> live thread), kept in step order only for lookup.
         this.threadMap = new Map();
-        this.handles = new Map();
+        this.handles = [];
+        this.freeHandles = [];
+        // What threads wait for, other than each other: scratch-vm has promises for these.
+        this.waits = [];
         this.nextHandle = 1;
         this.cloneCounter = 0;
         this.pendingMemoryFrees = [];
         this.askQueue = [];
         this.currentAsk = null;
-        this.bubbleState = new Map();
+        this.speakers = new Set(); // targets with a text in their bubble, seen or not
+        this.unsays = [];
         this.costumeMetrics = [];
         this.projectTimerStart = this.dateNow();
         this.currentMSecs = this.projectTimerStart;
@@ -72,16 +78,21 @@ export class HostRuntime {
             index,
             id: script.id ?? index
         }));
-        // For each hat, and each hat with its argument: the scripts of every sprite that has some.
+        // For each hat, and each hat with its argument: the scripts of each sprite,
+        // indexed by the sprite's info target index so a clone shares its original's list.
         this.scriptsByHat = new Map();
         for (const script of this.scripts) {
             for (const key of [script.hat, this.hatKey(script.hat, script.arg)]) {
-                if (!this.scriptsByHat.has(key)) this.scriptsByHat.set(key, new Map());
-                const sprites = this.scriptsByHat.get(key);
-                if (!sprites.has(script.target)) sprites.set(script.target, []);
-                sprites.get(script.target).push(script);
+                let plan = this.scriptsByHat.get(key);
+                if (!plan) this.scriptsByHat.set(key, plan = []);
+                let list = plan[script.target];
+                if (!list) plan[script.target] = list = [];
+                list.push(script);
             }
         }
+        // Raw broadcast arguments repeat every time a loop sends one; avoid uppercasing and
+        // building the hat key on every send. The normalized spelling still decides the plan.
+        this.planCache = new Map();
 
         this.installTargets();
         if (this._ioListLimit !== 0xffffffff) this.clampListCaps(this._ioListLimit);
@@ -91,6 +102,18 @@ export class HostRuntime {
 
     // Names of messages, keys and backdrops match whatever their case.
     hatKey (hat, argument) { return `${hat}:${String(argument ?? '').toUpperCase()}`; }
+
+    planFor (hat, argument) {
+        if (argument === null) return this.scriptsByHat.get(hat);
+        let cache = this.planCache.get(hat);
+        if (!cache) this.planCache.set(hat, cache = new Map());
+        let plan = cache.get(argument);
+        if (plan !== undefined) return plan;
+        plan = this.scriptsByHat.get(`${hat}:${String(argument ?? '').toUpperCase()}`) || null;
+        if (cache.size >= 512) cache.clear();
+        cache.set(argument, plan);
+        return plan;
+    }
 
     initializeIO () {
         const io = this.ioPtr;
@@ -287,8 +310,13 @@ export class HostRuntime {
     }
 
     placeBehindOther (target, other) {
-        const position = this.executableTargets.indexOf(other);
-        this.setExecutablePosition(target, position);
+        const list = this.executableTargets, position = list.indexOf(other);
+        // A new clone is last.
+        if (position > 0 && list[list.length - 1] === target) {
+            list.pop();
+            list.splice(position, 0, target);
+            this.layersChanged();
+        } else this.setExecutablePosition(target, position);
     }
 
     layer (target, mode, amount) {
@@ -300,8 +328,8 @@ export class HostRuntime {
         this.pictureChanged = true;
     }
 
-    startHats (hat, argument = null, target = null) {
-        return this.scheduler ? this.scheduler.startHats(hat, argument, target) : [];
+    startHats (hat, argument = null, target = null, recyclable = false) {
+        return this.scheduler ? this.scheduler.startHats(hat, argument, target, recyclable) : [];
     }
 
     stopForTarget (target, exception = null) {
@@ -317,9 +345,10 @@ export class HostRuntime {
         target.disposed = true;
         this.layersChanged();
         this.stopForTarget(target, exception);
-        if (this.renderer && this.renderer.setBubble) this.renderer.setBubble(target.ptr, null, false);
+        this.say(target, '', false);
         this.removeExecutable(target);
-        this.targets = this.targets.filter(other => other !== target);
+        const place = this.targets.lastIndexOf(target);
+        if (place !== -1) this.targets.splice(place, 1);
         this.targetByPtr.delete(target.ptr);
         const siblings = target.original.clones;
         const index = siblings.indexOf(target);
@@ -346,7 +375,6 @@ export class HostRuntime {
         for (const target of this.targets) {
             target.clearEdgeActivatedValues();
             if (this.rt.rt_effects_clear) this.rt.rt_effects_clear(target.ptr);
-            if (this.renderer && this.renderer.setBubble) this.renderer.setBubble(target.ptr, null, false);
         }
         this.clearAsk();
         this.resetAnswer();
@@ -374,7 +402,7 @@ export class HostRuntime {
                 target.soundEffects.pan = 0;
                 if (this.audio) this.audio.updateTarget(target);
                 if (this.rt.rt_effects_clear) this.rt.rt_effects_clear(target.ptr);
-                if (this.renderer && this.renderer.setBubble) this.renderer.setBubble(target.ptr, null, false);
+                this.say(target, '', false);
             }
         }
         this.targets = survivors;
@@ -386,8 +414,14 @@ export class HostRuntime {
         if (active) this.scheduler._stopThread(active);
         else for (const thread of this.threads) this.scheduler._stopThread(thread);
         this.scheduler.abandon(this.threads);
+        for (const thread of this.threads) thread.inThreads = false;
         this.threads = [];
         this.threadMap.clear();
+        this.scheduler.clearThreadMap();
+        // A pass already running in generated code finishes its old thread table
+        // this pass; threads started afterwards wait for the next pass.
+        if (!this.scheduler.inThreads) this.scheduler.clearThreads();
+        else this.scheduler.holdTable = true;
     }
 
     touchingObject (target, object) {
@@ -457,8 +491,18 @@ export class HostRuntime {
         if (i32[cmd + 1] | i32[cmd + 4] | i32[cmd + 7] | i32[cmd + 9]) this._setRedraw(true, i32);
         // rt sets this word along with any target's. Only hidden targets being dirty stays so until
         // rt marks one again, which it also does when one is shown.
-        if (!i32[cmd + 11]) return;
+        if (i32[cmd + 11]) this._syncTargets(i32, cmd);
+    }
+
+    _syncTargets (i32, cmd) {
         i32[cmd + 11] = 0;
+        // Hiding a sprite asks for no redraw, but its bubble goes with it and comes back with it.
+        for (const target of this.speakers) {
+            const visible = i32[(target.ptr + TargetOffset.visible) >> 2] !== 0;
+            if (target.bubble.shown === visible) continue;
+            target.bubble.shown = visible;
+            this._setRedraw(true, i32);
+        }
         for (const target of this.targets) {
             if (target.disposed) continue;
             if (i32[target.dirtyWord] && (i32[(target.ptr + TargetOffset.visible) >> 2] || target.isStage)) {
@@ -516,16 +560,21 @@ export class HostRuntime {
         if (killed) {
             const kept = [];
             for (const thread of this.threads) {
-                if (thread.isKilled) this.scheduler.cleanupThread(thread);
-                else kept.push(thread);
+                if (thread.isKilled) {
+                    thread.inThreads = false;
+                    this.scheduler.cleanupThread(thread);
+                } else kept.push(thread);
             }
             this.threads = kept;
             this.threadMap.clear();
-            for (const thread of this.threads) if (!thread.stackClick && !thread.updateMonitor) this.threadMap.set(thread.id, thread);
+            this.scheduler.clearThreadMap();
+            for (const thread of this.threads) this.scheduler._mapAdd(thread);
+            this.scheduler.syncThreads();
         }
 
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
+        if (this.waits.length || this.unsays.length) this._keepPromises();
         // Edge-activated hats are evaluated before every execution pass.
         this.startHats('touching');
         this.startHats('greater');
@@ -536,7 +585,8 @@ export class HostRuntime {
             this.clearTargetDirty();
         }
         this.redrawRequested = false;
-        const doneThreads = this.scheduler.stepThreads();
+        const doneScripts = this.scheduler.stepThreads();
+        if (this.extensions.lines) this.extensions.endFrame();
         this.flushPendingMemoryFrees();
         if (this.monitors && this.monitors.update) this.monitors.update();
         if (this.needsDraw()) this.drawFrame();
@@ -544,10 +594,60 @@ export class HostRuntime {
             this.rt.rt_gc_maybe();
             this.values.refresh();
         }
-        return doneThreads;
+        return doneScripts;
     }
 
     step () { return this._step(); }
+
+    // In scratch-vm promises are kept between two frames: the thread enters the next one running, not
+    // tick-waiting, so an early "broadcast and wait" sees it as active work. Within a frame none is, whatever
+    // happens to the sound or question.
+    _keepPromises () {
+        const now = this.dateNow();
+        if (this.unsays.length) {
+            // Whether or not the script still runs. What was said since stays.
+            this.unsays = this.unsays.filter(({until, target, bubble}) => {
+                if (now < until) return true;
+                if (target.bubble === bubble && !target.disposed) this.say(target, '', false);
+                return false;
+            });
+        }
+        let kept = 0;
+        for (const handle of this.waits) {
+            const {thread} = handle;
+            // Stopped, or begun anew: the thread's object may already run another script.
+            if (thread && thread.waitsFor !== handle) {
+                if (this.handles[handle.id] === handle) this._releaseHandle(handle.id);
+                continue;
+            }
+            if (handle.player) handle.kept = handle.player.finished();
+            else if (handle.ask) handle.kept = handle.ask.done;
+            else if (!handle.rest) handle.kept = !(now < handle.sleepUntil);
+            if (!handle.kept) this.waits[kept++] = handle;
+            // A rest is no promise there: its thread asks again and again.
+            if (thread && (handle.kept || handle.rest) &&
+                (thread.status === STATUS_YIELD_TICK || thread.status === STATUS_PROMISE_WAIT)) thread.status = STATUS_RUNNING;
+        }
+        this.waits.length = kept;
+    }
+
+    /** scratch-vm's _updateBubble: an empty text takes the bubble away. */
+    say (target, text, think) {
+        const was = target.bubble;
+        if (!this.renderer || !this.renderer.setBubble || (text === '' && !was)) return;
+        const shown = text !== '' && target.visible;
+        if (text === '') this.speakers.delete(target);
+        else this.speakers.add(target);
+        // Another object each time, by which "say for 2 seconds" knows its own.
+        target.bubble = text === '' ? null : {text, think, shown};
+        this.renderer.setBubble(target.ptr, text === '' ? null : text, think);
+        if (shown || (was && was.shown)) this.requestRedraw();
+    }
+
+    /** Has the bubble that the target shows now go away at that time, unless it says something else until then. */
+    unsayAt (target, until) {
+        if (target.bubble) this.unsays.push({until, target, bubble: target.bubble});
+    }
 
     setTurboMode (value) {
         this.turboMode = !!value;
@@ -556,55 +656,86 @@ export class HostRuntime {
     }
 
     allocateHandle (data) {
-        const id = this.nextHandle++;
-        this.handles.set(id, data);
+        const id = this.freeHandles.length ? this.freeHandles.pop() : this.nextHandle++;
+        this.handles[id] = data;
         return id;
+    }
+
+    _releaseHandle (id) {
+        if (this.handles[id] !== undefined) {
+            this.handles[id] = undefined;
+            this.freeHandles.push(id);
+        }
     }
 
     handleBusy (id) {
         // Generated wait_handle returns this value directly as the wasm thread status:
         // 0 finished, 1 runnable work remains, 2 a tick/promise-style wait.
-        const handle = this.handles.get(id | 0);
+        const handle = this.handles[id | 0];
         if (!handle) return 0;
+        // The thread did something before it came to wait here, which others may have been waiting for.
+        const first = handle.first !== false;
+        if (first) {
+            handle.first = false;
+            this.scheduler.mustPassAgain();
+        }
         if (handle.threads) {
+            const list = handle.threads;
             let anyRunning = false;
-            for (const thread of handle.threads) {
-                if (this.threads.indexOf(thread) !== -1) {
+            for (let i = 0; i < list.length; i++) {
+                if (list[i].inThreads) {
                     anyRunning = true;
                     break;
                 }
             }
             if (!anyRunning) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
+                for (let i = 0; i < list.length; i++) {
+                    const thread = list[i];
+                    thread.held = false;
+                    if (thread.recyclable && thread.cleanedUp && !thread.inThreads && !thread.executing) {
+                        this.scheduler._poolThread(thread);
+                    }
+                }
                 return 0;
             }
-            return handle.threads.every(thread => this.scheduler.isWaitingThread(thread)) ? 2 : 1;
-        }
-        if (handle.player) {
-            if (handle.player.finished()) {
-                this.handles.delete(id | 0);
-                return 0;
+            const values = this.values;
+            values.refresh();
+            const i32 = values.i32;
+            let allWaiting = true;
+            for (let i = 0; i < list.length; i++) {
+                const thread = list[i];
+                const desc = thread.descPtr;
+                let status, flags;
+                if (desc) {
+                    const at = desc >> 2;
+                    status = i32[at + 3];
+                    flags = i32[at + 4];
+                } else {
+                    status = thread._status;
+                    flags = thread._flags;
+                }
+                const active = status !== STATUS_DONE && (flags & 1) === 0 && thread.inThreads;
+                if (status !== STATUS_PROMISE_WAIT && status !== STATUS_YIELD_TICK && active) {
+                    allWaiting = false;
+                    break;
+                }
             }
-            if (handle.first) handle.first = false;
-            return 2;
+            return allWaiting ? 2 : 1;
         }
-        if (handle.ask) {
-            if (handle.ask.done) {
-                this.handles.delete(id | 0);
-                return 0;
-            }
-            return 2;
-        }
-        if (Object.prototype.hasOwnProperty.call(handle, 'sleepUntil')) {
-            const first = handle.first;
-            handle.first = false;
+        const thread = this.scheduler.activeThread;
+        if (first) {
+            handle.id = id | 0;
+            handle.thread = thread;
+            if (thread) thread.waitsFor = handle;
+            this.waits.push(handle);
             // A rest is looked at again within the frame: one of no length ends there.
-            if (first && handle.rest) return 1;
-            if (first || this.dateNow() < handle.sleepUntil) return 2;
-            handle.endedAt = this.currentMSecs;
-            this.handles.delete(id | 0);
-            return 0;
+            return handle.rest ? 1 : 2;
         }
+        if (handle.rest ? this.dateNow() < handle.sleepUntil : !handle.kept) return 2;
+        if (handle.rest) handle.endedAt = this.currentMSecs;
+        if (thread && thread.waitsFor === handle) thread.waitsFor = null;
+        this._releaseHandle(id | 0);
         return 0;
     }
 
@@ -625,9 +756,7 @@ export class HostRuntime {
         const ask = this.currentAsk;
         ask.done = true;
         this.currentAsk = null;
-        if (ask.visible && !target.isStage && this.renderer && this.renderer.setBubble) {
-            this.renderer.setBubble(target.ptr, null, false);
-        }
+        this.say(target, '', false);
         if (this.askQueue.length) this.askNext();
         else if (this.onAsk) this.onAsk(null);
     }
@@ -642,9 +771,7 @@ export class HostRuntime {
             const ask = this.currentAsk;
             this.currentAsk = null;
             ask.done = true;
-            if (ask.visible && !ask.target.isStage && this.renderer && this.renderer.setBubble) {
-                this.renderer.setBubble(ask.target.ptr, null, false);
-            }
+            if (ask.visible && !ask.target.isStage) this.say(ask.target, '', false);
             this.askNext();
         }
     }
@@ -653,7 +780,7 @@ export class HostRuntime {
         if (this.currentAsk || this.askQueue.length === 0) return;
         const ask = this.currentAsk = this.askQueue.shift();
         if (ask.visible && !ask.target.isStage) {
-            if (this.renderer && this.renderer.setBubble) this.renderer.setBubble(ask.target.ptr, ask.question, false);
+            this.say(ask.target, ask.question.substr(0, 330), false);
             if (this.onAsk) this.onAsk('');
         } else if (this.onAsk) {
             this.onAsk(ask.question);

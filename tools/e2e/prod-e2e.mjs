@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// Production E2E: exercises the deployed RustWarp site with real Chromium.
+// Production E2E: exercises the deployed FastWarp site with real Chromium.
 //
 // The matrix mirrors TurboWarp's behaviour:
 // - Routes: `reference/scratch-gui/src/playground/embed.jsx`,
@@ -11,7 +11,7 @@
 //   stuck, clones, limitless, size, username, autoplay, addons, project_url).
 //
 // Usage:
-//   E2E_BASE_URL=https://rustwarp.1zworks.com/ node tools/e2e/prod-e2e.mjs
+//   E2E_BASE_URL=https://fastwarp.1zworks.com/ node tools/e2e/prod-e2e.mjs
 //
 // Writes tools/e2e/out/prod-e2e.json and tools/e2e/out/prod-e2e.md, and exits
 // non-zero when any check fails. Run it in GitHub Actions (see
@@ -29,7 +29,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, 'out');
-const BASE_URL = (process.env.E2E_BASE_URL ?? 'https://rustwarp.1zworks.com/').replace(/\/+$/, '') + '/';
+const BASE_URL = (process.env.E2E_BASE_URL ?? 'https://fastwarp.1zworks.com/').replace(/\/+$/, '') + '/';
 const TIMEOUT = Number(process.env.E2E_TIMEOUT_MS ?? 120_000);
 const PROJECT_104_TITLE = 'Weekend';
 // docs/perf.md §3C uses this stable public .sb3 for `?project_url=`.
@@ -325,16 +325,16 @@ add('Routes', 'route_embed', '`/embed` runs the transparent player',
     });
 
 add('Routes', 'route_hash_project', '`/#104` loads Scratch project 104 and rewrites to `/104`',
-    'title "Weekend - RustWarp", project page, hash normalised to the wildcard path',
+    'title "Weekend - FastWarp", project page, hash normalised to the wildcard path',
     async (session, measured, expect) => {
         const page = await session.openRoute('/#104');
         await softWait(() => page.waitForFunction(
             title => document.title === title,
-            `${PROJECT_104_TITLE} - RustWarp`,
+            `${PROJECT_104_TITLE} - FastWarp`,
             {timeout: 90_000}
         ), 91_000);
         Object.assign(measured, await measure(page));
-        expect('project title', measured.title === `${PROJECT_104_TITLE} - RustWarp`);
+        expect('project title', measured.title === `${PROJECT_104_TITLE} - FastWarp`);
         expect('project targets >= 2', measured.targets.length >= 2);
         // `WildcardRouter.onhashchange` (scratch-gui lib/tw-state-manager-hoc.jsx:160-172)
         // replaces the legacy hash with the wildcard path instead of keeping it, and
@@ -346,17 +346,17 @@ add('Routes', 'route_hash_project', '`/#104` loads Scratch project 104 and rewri
     });
 
 add('Routes', 'route_wildcard_player', '`/104` is the project page',
-    'player mode, title "Weekend - RustWarp", >=2 targets', async (session, measured, expect) => {
+    'player mode, title "Weekend - FastWarp", >=2 targets', async (session, measured, expect) => {
         const page = await session.openRoute('/104');
         await softWait(() => page.waitForFunction(
             title => document.title === title,
-            `${PROJECT_104_TITLE} - RustWarp`,
+            `${PROJECT_104_TITLE} - FastWarp`,
             {timeout: 90_000}
         ), 91_000);
         Object.assign(measured, await measure(page));
         expect('player mode', measured.playerOnly === true, String(measured.playerOnly));
         expect('pathname /104', measured.pathname === '/104', measured.pathname);
-        expect('project title', measured.title === `${PROJECT_104_TITLE} - RustWarp`);
+        expect('project title', measured.title === `${PROJECT_104_TITLE} - FastWarp`);
         expect('targets >= 2', measured.targets.length >= 2);
     });
 
@@ -365,7 +365,7 @@ add('Routes', 'route_wildcard_editor', '`/104/editor` is the editor for project 
         const page = await session.openRoute('/104/editor');
         await softWait(() => page.waitForFunction(
             title => document.title === title,
-            `${PROJECT_104_TITLE} - RustWarp`,
+            `${PROJECT_104_TITLE} - FastWarp`,
             {timeout: 90_000}
         ), 91_000);
         Object.assign(measured, await measure(page));
@@ -399,11 +399,11 @@ add('Routes', 'route_deep_reload', 'Reloading `/104/editor` keeps every asset re
     });
 
 add('Routes', 'route_addons', '`/addons` opens Addon Settings (not the editor)',
-    'title "Addon Settings - RustWarp", no VM, stage hidden, egui canvas 1280x720', async (session, measured, expect) => {
+    'title "Addon Settings - FastWarp", no VM, stage hidden, egui canvas 1280x720', async (session, measured, expect) => {
         const page = await session.openAddonsRoute('/addons');
         Object.assign(measured, await measure(page));
         expect('pathname /addons', measured.pathname === '/addons', measured.pathname);
-        expect('settings title', measured.title === 'Addon Settings - RustWarp');
+        expect('settings title', measured.title === 'Addon Settings - FastWarp');
         expect('no VM booted', measured.hasVm === false);
         expect('stage hidden', measured.stageVisible === false);
         expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);
@@ -413,7 +413,7 @@ add('Routes', 'route_addons_html', '`/addons.html` shows Addon Settings',
     'same as /addons, redirected to the pretty URL', async (session, measured, expect) => {
         const page = await session.openAddonsRoute('/addons.html');
         Object.assign(measured, await measure(page));
-        expect('settings title', measured.title === 'Addon Settings - RustWarp');
+        expect('settings title', measured.title === 'Addon Settings - FastWarp');
         expect('no VM booted', measured.hasVm === false);
         expect('stage hidden', measured.stageVisible === false);
         expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);
@@ -655,7 +655,7 @@ add('Addons', 'addons_enable_persist', 'Enable an addon, reload the editor, see 
     `isEnabled(${ADDON_ID})=true, stage border radius 0px, store persisted`, async (session, measured, expect) => {
         const page = await session.openAddonsRoute('/addons');
         const addons = await measure(page);
-        expect('settings page', addons.title === 'Addon Settings - RustWarp' && addons.hasVm === false);
+        expect('settings page', addons.title === 'Addon Settings - FastWarp' && addons.hasVm === false);
         await writeAddonStore(page, {
             _: ADDONS_STORAGE_VERSION,
             [ADDON_ID]: {enabled: true},
@@ -889,7 +889,7 @@ async function runCheck(browser, spec) {
 /* ------------------------------------------------------------------ */
 
 async function main() {
-    console.log(`RustWarp production E2E against ${BASE_URL}`);
+    console.log(`FastWarp production E2E against ${BASE_URL}`);
     const browser = await chromium.launch({
         channel: 'chromium',
         executablePath: process.env.CHROMIUM_PATH,

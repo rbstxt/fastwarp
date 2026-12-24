@@ -1,0 +1,527 @@
+//! The wasmtime engine that every part of this crate shares, and the two modules that are the same for all
+//! projects: `rt.wasm` (the runtime) and `bwc.wasm` (the project compiler).
+//!
+//! Compiling those two takes far longer than everything else a start does, so a release embeds them as
+//! machine code. That takes two builds, so that no second copy of Cranelift has to be built for a build script:
+//!
+//! ```text
+//! cargo build …                                   # compiles them at each start
+//! fastwarp-run --engine engine/dist precompile    # writes engine/dist/native/<target>/
+//! cargo build …                                   # build.rs finds that directory and embeds it
+//! ```
+
+use crate::order::Order;
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+use wasmtime::{Config, Engine, Module, OptLevel};
+
+/// The triple this binary was built for, as build.rs names the directory of the precompiled modules.
+pub const TARGET: &str = env!("FASTWARP_TARGET");
+
+/// What a processor must have to run the embedded code (x86-64-v3, in practice any since 2013–2015). On an
+/// older one the modules are compiled at the start instead. Only what Cranelift makes use of is listed.
+#[cfg(target_arch = "x86_64")]
+const ISA_FLAGS: &[&str] = &[
+    "has_cmpxchg16b", "has_sse3", "has_ssse3", "has_sse41", "has_sse42", "has_popcnt", "has_avx", "has_avx2", "has_bmi1", "has_bmi2", "has_fma", "has_lzcnt",
+];
+#[cfg(not(target_arch = "x86_64"))]
+const ISA_FLAGS: &[&str] = &[];
+
+/// Settings that decide whether machine code fits an engine: the same for precompiled modules and projects.
+/// How deep compiled code may go. Browsers stop at about one megabyte, official Scratch only when memory runs out.
+pub const WASM_STACK: usize = 64 << 20;
+
+fn config() -> Config {
+    let mut config = Config::new();
+    config.async_stack_size(WASM_STACK + (1 << 20));
+    config.max_wasm_stack(WASM_STACK);
+    config.cranelift_opt_level(OptLevel::Speed);
+    // exnref.rs turns the project's `try` into these.
+    config.wasm_exceptions(true);
+    // The clock in memory (inject.rs) is read with atomic loads.
+    config.wasm_threads(true);
+    config.wasm_branch_hinting(true);
+    // Nothing here reads wasm backtraces; without them no table from machine code to wasm offsets is made.
+    config.generate_address_map(false);
+    config.wasm_backtrace_max_frames(None);
+    // Windows requires unwind information; elsewhere only outside debuggers and profilers would read it.
+    config.native_unwind_info(cfg!(windows));
+    config.concurrency_support(false);
+    // Room for all that a memory can have is reserved at the start, so it grows in place. text.rs relies on it.
+    config.memory_may_move(false);
+    config
+}
+
+/// The engine that all modules of this crate are made for.
+pub fn engine() -> Result<Engine> {
+    let mut config = config();
+    config.parallel_compilation(true);
+    // A small loop runs at half speed where it lies across two lines of the cache. With this, at least where functions
+    // happen to be in a module does not decide that.
+    // SAFETY: changes where functions begin and nothing else.
+    unsafe { config.cranelift_flag_set("log2_min_function_alignment", "6") };
+    #[cfg(in_place)]
+    config.with_custom_code_memory(Some(std::sync::Arc::new(in_place::Code)));
+    Ok(Engine::new(&config)?)
+}
+
+/// Compiles a module on as many threads as its size is worth: each one costs about a megabyte of memory
+/// while it lasts. They end here, and what the compiler freed goes back to the system soon after.
+pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> { compile_in(pool(wasm.len())?, engine, wasm) }
+
+fn pool(size: usize) -> Result<rayon::ThreadPool> { Ok(pool_builder(size).build()?) }
+
+/// Does something whose parts may go to other threads, where there is enough to do for them.
+pub fn spread<T: Send>(size: usize, work: impl FnOnce() -> Result<T> + Send) -> Result<T> { if size > 1 << 18 { pool(size)?.install(work) } else { work() } }
+
+fn pool_builder(size: usize) -> rayon::ThreadPoolBuilder {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = (1 + size / 0x1000).min(cores).min(8);
+    rayon::ThreadPoolBuilder::new().num_threads(threads)
+}
+
+fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    // Wasmtime spreads the functions over the pool that it is called from.
+    let module = pool.install(|| Module::new(engine, wasm));
+    drop(pool);
+    trim_later();
+    Ok(module?)
+}
+
+/// The code of a project as Cranelift shall get it.
+fn prepare(code: &Code) -> Result<(Vec<u8>, Order)> { crate::hints::add(&crate::exnref::translate(&code.wasm)?, Some(code.first_script)) }
+
+/// A module as lazy.rs makes it, and the number of its first function that comes from the project.
+pub struct Code {
+    pub wasm: Vec<u8>,
+    pub first_script: u32,
+}
+
+/// Compiles what a project waits for: `drafts` in half the time to code that is about half as fast, for what runs seldom until
+/// better code takes its place, and `rest` as well as possible.
+pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) -> Result<(Option<Module>, Option<Module>)> {
+    static DRAFTS: std::sync::OnceLock<Option<Engine>> = std::sync::OnceLock::new();
+    let quick = DRAFTS.get_or_init(|| {
+        let mut config = config();
+        config.parallel_compilation(true);
+        config.cranelift_opt_level(OptLevel::None);
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+        Engine::new(&config).ok()
+    });
+    let well = |code: Code| -> Result<Module> { Ok(Module::new(engine, prepare(&code)?.0)?) };
+    let draft = |code: Code| -> Result<Module> {
+        let Some(quick) = quick else { return well(code) };
+        let compiled = quick.precompile_module(&prepare(&code)?.0)?;
+        // SAFETY: just made, by an engine that differs in nothing but how hard it tries. Wasmtime checks everything else.
+        Ok(unsafe { Module::deserialize(engine, &compiled)? })
+    };
+    let size = [&drafts, &rest].into_iter().flatten().map(|code| code.wasm.len()).sum();
+    let (drafts, rest) = pool(size)?.install(|| rayon::join(|| drafts.map(draft).transpose(), || rest.map(well).transpose()));
+    Ok((drafts?, rest?))
+}
+
+/// Compiles all of a project, from the cache if there is one. `quietly`: while it runs already, which goes first where there are
+/// fewer processors than threads. Also tells where its functions are now. `make` and all else is done on the threads for it.
+pub fn compile_project(engine: &Engine, size: usize, quietly: bool, make: impl FnOnce() -> Result<Code> + Send) -> Result<(Module, Order)> {
+    let pool = pool_builder(size).start_handler(move |_| if quietly { step_back() }).build()?;
+    let (wasm, order) = pool.install(|| prepare(&make()?))?;
+    if std::env::var_os("FASTWARP_PERF_MAP").is_some() {
+        // The functions have other numbers here than in what the compiler made.
+        let _ = std::fs::write(format!("/tmp/perf-{}.wasm", std::process::id()), &wasm);
+    }
+    match CODE_CACHE.get() {
+        Some(dir) => compile_cached(pool, engine, &wasm, dir),
+        None => compile_in(pool, engine, &wasm),
+    }
+    .map(|module| (module, order))
+}
+
+/// Lets other threads have most of the processor's time where both want it.
+fn step_back() {
+    // SAFETY: this only concerns the thread that calls it; on Linux "process" 0 is that thread.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// Tells `perf` where a module's functions are, when FASTWARP_PERF_MAP is set: they have no symbols of their own.
+pub fn perf_map(label: &str, module: &Module) {
+    use std::fmt::Write;
+    if std::env::var_os("FASTWARP_PERF_MAP").is_none() {
+        return;
+    }
+    let (base, mut lines) = (module.text().as_ptr() as usize, String::new());
+    for f in module.functions() {
+        let _ = writeln!(lines, "{:x} {:x} {label}:{}", base + f.offset, f.len, f.name.unwrap_or_else(|| format!("f{}", f.index.as_u32())));
+    }
+    // The code itself too, for a disassembler: the process is gone when somebody looks at the samples.
+    let _ = std::fs::write(format!("/tmp/perf-{}.{label}.{base:x}", std::process::id()), module.text());
+    let path = format!("/tmp/perf-{}.map", std::process::id());
+    let _ = std::fs::File::options().create(true).append(true).open(path).and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
+}
+
+fn hash(f: &dyn Fn(&mut std::hash::DefaultHasher)) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    f(&mut h);
+    h.finish()
+}
+
+fn checksum(bytes: &[u8]) -> [u8; 8] { hash(&|h| std::hash::Hasher::write(h, bytes)).to_le_bytes() }
+
+/// Where the machine code of a project is kept. The name also covers the version of wasmtime, its settings and the processor's
+/// features.
+fn cache_file(engine: &Engine, wasm: &[u8], dir: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    dir.join(format!("{:016x}.fwcode", hash(&|h| { engine.precompile_compatibility_hash().hash(h); h.write(wasm); })))
+}
+
+/// A file holds a checksum, the length of the wasm, the wasm and its machine code. The wasm is compared as a whole,
+/// so two projects can never be mixed up; the checksum finds files cut short or damaged.
+fn read_cache(engine: &Engine, wasm: &[u8], dir: &Path) -> Option<Module> {
+    let path = cache_file(engine, wasm, dir);
+    let file = std::fs::read(&path).ok()?;
+    let (sum, rest) = file.split_first_chunk::<8>()?;
+    let (len, body) = rest.split_first_chunk::<8>()?;
+    let (stored, code) = body.split_at_checked(u64::from_le_bytes(*len) as usize)?;
+    if checksum(rest) != *sum || stored != wasm {
+        return None;
+    }
+    // SAFETY: `code` is what `compile_cached` got from `Module::serialize`, unchanged by the checksum. Whoever
+    // can write to the user's cache directory on purpose can run code as that user anyway.
+    let module = unsafe { Module::deserialize(engine, code) }.ok()?;
+    // The time of last use, by which `evict` chooses.
+    let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    Some(module)
+}
+
+/// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
+fn compile_cached(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module> {
+    if let Some(module) = read_cache(engine, wasm, dir) {
+        return Ok(module);
+    }
+    let path = cache_file(engine, wasm, dir);
+    let module = compile_in(pool, engine, wasm)?;
+    // A cache that cannot be written is no reason not to run.
+    let write = || -> Result<()> {
+        let code = module.serialize()?;
+        let rest = [&(wasm.len() as u64).to_le_bytes()[..], wasm, &code].concat();
+        std::fs::create_dir_all(dir)?;
+        let part = path.with_extension(format!("{}.part", std::process::id()));
+        std::fs::write(&part, [&checksum(&rest)[..], &rest].concat())?;
+        // Other processes see the whole file or none.
+        std::fs::rename(&part, &path)?;
+        evict(dir)
+    };
+    let _ = write();
+    Ok(module)
+}
+
+/// Keeps the files used last, 64 of them.
+fn evict(dir: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "fwcode") {
+            files.push((path.metadata()?.modified()?, path));
+        }
+    }
+    files.sort_by(|a, b| b.cmp(a));
+    for (_, path) in files.iter().skip(64) {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// From now on, keeps the machine code of projects in this directory. Off unless called.
+pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
+
+/// All of a project, if it is in the cache.
+pub fn cached_project(engine: &Engine, size: usize, make: impl FnOnce() -> Result<Code> + Send) -> Result<Option<Module>> {
+    let Some(dir) = CODE_CACHE.get() else { return Ok(None) };
+    Ok(read_cache(engine, &pool(size)?.install(|| prepare(&make()?))?.0, dir))
+}
+
+/// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            safe fn malloc_trim(pad: usize) -> i32;
+        }
+        malloc_trim(0);
+    }
+}
+
+/// `trim` takes about a millisecond and stops other threads that allocate, so it waits until the project runs.
+fn trim_later() {
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            trim();
+            forget_own_code();
+        });
+    }
+}
+
+/// Most of this program is Cranelift, which has done its work once the project runs. Its pages stay in the file
+/// cache; those that are needed again come back 16 at a time, in a microsecond or so.
+fn forget_own_code() {
+    #[cfg(target_os = "linux")]
+    {
+        // Every linker for Linux sets these around the headers, constants and code, none of which was written to.
+        unsafe extern "C" {
+            static __executable_start: u8;
+            static etext: u8;
+        }
+        let page = crate::gc::page_size();
+        let (from, to) = ((&raw const __executable_start) as usize, (&raw const etext) as usize / page * page);
+        // SAFETY: a private mapping of the program's file; dropped pages are read again where they are touched.
+        unsafe {
+            libc::madvise(from as *mut _, to - from, libc::MADV_DONTNEED);
+        }
+    }
+}
+
+pub struct Modules {
+    pub rt: Module,
+    pub bwc: Module,
+}
+
+/// `rt.wasm` and `bwc.wasm`, ready to instantiate: those built into this binary, or those in `dir` if it is
+/// given and holds other ones.
+pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
+    let load = |name: &str| -> Result<Module> {
+        let embedded = embedded::get(name);
+        let Some(dir) = dir else {
+            let (wasm, code) = embedded.context("this build has no engine built in: give its directory with --engine")?;
+            return Ok(match precompiled(engine, code) {
+                Some(m) => m,
+                None => compile(engine, wasm)?,
+            });
+        };
+        let path = dir.join(name);
+        let wasm = std::fs::read(&path).with_context(|| path.display().to_string())?;
+        if let Some((_, code)) = embedded.filter(|(w, _)| *w == wasm) {
+            if let Some(m) = precompiled(engine, code) {
+                return Ok(m);
+            }
+        }
+        compile(engine, &wasm)
+    };
+    Ok(Modules { rt: load("rt.wasm")?, bwc: load("bwc.wasm")? })
+}
+
+/// `None` when this processor lacks something the code was compiled for.
+fn precompiled(engine: &Engine, code: &'static [u8]) -> Option<Module> {
+    // SAFETY: wasmtime asks that the bytes are the unchanged output of `Engine::precompile_module`, because it
+    // runs the code in them unseen. They are: `precompile` below wrote them, the build put them into this
+    // executable's read-only pages, and whoever could change those could change any other code of the program.
+    // Wasmtime itself checks its version, the settings and the processor's features, and errs on a mismatch.
+    #[cfg(in_place)]
+    let module = unsafe {
+        // Used in place, which adds that the bytes live and stay unchanged as long as the module: they are
+        // 'static, and the pages are never made writable.
+        Module::deserialize_raw(engine, std::ptr::NonNull::from(code))
+    };
+    #[cfg(not(in_place))]
+    let module = unsafe { Module::deserialize(engine, code) };
+    module.ok()
+}
+
+/// Gives back the pages of the project compiler's code, once no module uses them.
+pub fn release_compiler() {
+    // SAFETY: the pages are a private mapping of the executable that was never written to; touched again, they
+    // are read from the file cache again.
+    #[cfg(all(in_place, target_os = "linux"))]
+    unsafe {
+        let code = embedded::code::bwc();
+        let _ = rustix::mm::madvise(code.as_ptr().cast_mut().cast(), code.len(), rustix::mm::Advice::LinuxDontNeed);
+    }
+}
+
+/// Compiles the modules in `dir` for this binary's target and writes what build.rs looks for.
+/// The wasm is written next to the code so that the two that get embedded always belong together.
+pub fn precompile(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
+    let out = out.map_or_else(|| dir.join("native").join(TARGET), Path::to_path_buf);
+    let mut config = config();
+    // A named target turns off the detection of this machine's features: the code has to run on others too.
+    config.target(TARGET)?;
+    for flag in ISA_FLAGS {
+        // SAFETY: the engine that loads the code checks each of these against the processor it runs on.
+        unsafe { config.cranelift_flag_enable(flag) };
+    }
+    let engine = Engine::new(&config)?;
+    std::fs::create_dir_all(&out)?;
+    for name in ["rt", "bwc"] {
+        let wasm = std::fs::read(dir.join(name).with_extension("wasm")).with_context(|| format!("{name}.wasm"))?;
+        std::fs::write(out.join(name).with_extension("cwasm"), engine.precompile_module(&wasm)?)?;
+        std::fs::write(out.join(name).with_extension("wasm"), wasm)?;
+    }
+    Ok(out)
+}
+
+/// Resident memory of this process in MB, now and at its peak; `None` where the system does not tell.
+pub fn rss_mb() -> (Option<f64>, Option<f64>) {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a plain question; bytes here, unlike on Linux.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        let known = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0;
+        return (None, known.then(|| usage.ru_maxrss as f64 / (1 << 20) as f64));
+    }
+    #[cfg(not(target_os = "macos"))]
+    rss_from_proc()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rss_from_proc() -> (Option<f64>, Option<f64>) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse::<f64>().ok()).map(|kb| kb / 1024.0);
+    (field("VmRSS:"), field("VmHWM:"))
+}
+
+#[cfg(not(precompiled))]
+mod embedded {
+    pub fn get(_name: &str) -> Option<(&'static [u8], &'static [u8])> { None }
+}
+
+#[cfg(precompiled)]
+mod embedded {
+    macro_rules! dir { ($f:literal) => { concat!(env!("FASTWARP_PRECOMPILED_DIR"), "/", $f) }; }
+
+    /// As a power of two, the largest that Linux has on the processor.
+    #[cfg(all(in_place, target_os = "linux", target_arch = "x86_64"))]
+    macro_rules! page { () => { "12" }; }
+    #[cfg(all(in_place, target_os = "linux", not(target_arch = "x86_64")))]
+    macro_rules! page { () => { "16" }; }
+
+    /// The wasm and its machine code.
+    pub fn get(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        Some(match name {
+            "rt.wasm" => (include_bytes!(dir!("rt.wasm")), code::rt()),
+            "bwc.wasm" => (include_bytes!(dir!("bwc.wasm")), code::bwc()),
+            _ => return None,
+        })
+    }
+
+    /// On Linux and macOS the code lies page-aligned in a section that the loader maps readable and executable, so it
+    /// runs where it is: no copy, and only pages that are used take memory, shared with the file cache.
+    #[cfg(in_place)]
+    pub mod code {
+        // Pages of 16 KiB. To the linker all of it is one piece, whose parts stay where they are.
+        #[cfg(target_os = "macos")]
+        std::arch::global_asm!(
+            concat!("/* ", env!("FASTWARP_PRECOMPILED_HASH"), " */"),
+            ".section __TEXT,__fastwarp,regular",
+            ".alt_entry _fastwarp_rt_start",
+            ".alt_entry _fastwarp_rt_end",
+            ".alt_entry _fastwarp_bwc_start",
+            ".alt_entry _fastwarp_bwc_end",
+            ".alt_entry _fastwarp_code_end",
+            // Other parts of the crate name them too.
+            ".private_extern _fastwarp_code_start",
+            ".private_extern _fastwarp_rt_start",
+            ".private_extern _fastwarp_rt_end",
+            ".private_extern _fastwarp_bwc_start",
+            ".private_extern _fastwarp_bwc_end",
+            ".private_extern _fastwarp_code_end",
+            ".p2align 14",
+            "_fastwarp_code_start:",
+            "_fastwarp_rt_start:",
+            concat!(".incbin \"", dir!("rt.cwasm"), "\""),
+            "_fastwarp_rt_end:",
+            ".p2align 14",
+            "_fastwarp_bwc_start:",
+            concat!(".incbin \"", dir!("bwc.cwasm"), "\""),
+            "_fastwarp_bwc_end:",
+            ".p2align 14",
+            "_fastwarp_code_end:",
+            ".byte 0",
+            ".section __TEXT,__text,regular,pure_instructions",
+        );
+        #[cfg(target_os = "linux")]
+        std::arch::global_asm!(
+            concat!("/* ", env!("FASTWARP_PRECOMPILED_HASH"), " */"),
+            ".pushsection .fastwarp_code,\"ax\",@progbits",
+            concat!(".p2align ", page!()),
+            "fastwarp_code_start:",
+            "fastwarp_rt_start:",
+            concat!(".incbin \"", dir!("rt.cwasm"), "\""),
+            "fastwarp_rt_end:",
+            concat!(".p2align ", page!()),
+            "fastwarp_bwc_start:",
+            concat!(".incbin \"", dir!("bwc.cwasm"), "\""),
+            "fastwarp_bwc_end:",
+            concat!(".p2align ", page!()),
+            "fastwarp_code_end:",
+            ".popsection",
+        );
+        unsafe extern "C" {
+            static fastwarp_code_start: u8;
+            static fastwarp_code_end: u8;
+            static fastwarp_rt_start: u8;
+            static fastwarp_rt_end: u8;
+            static fastwarp_bwc_start: u8;
+            static fastwarp_bwc_end: u8;
+        }
+        macro_rules! range { ($a:ident, $b:ident) => {{
+            let (a, b) = (&raw const $a, &raw const $b);
+            // SAFETY: both labels bound the same bytes of the section above, which nothing writes to.
+            unsafe { std::slice::from_raw_parts(a, b as usize - a as usize) }
+        }}; }
+        pub fn all() -> &'static [u8] { range!(fastwarp_code_start, fastwarp_code_end) }
+        pub fn rt() -> &'static [u8] { range!(fastwarp_rt_start, fastwarp_rt_end) }
+        pub fn bwc() -> &'static [u8] { range!(fastwarp_bwc_start, fastwarp_bwc_end) }
+    }
+
+    #[cfg(not(in_place))]
+    pub mod code {
+        pub fn rt() -> &'static [u8] { include_bytes!(dir!("rt.cwasm")) }
+        pub fn bwc() -> &'static [u8] { include_bytes!(dir!("bwc.cwasm")) }
+    }
+}
+
+#[cfg(in_place)]
+mod in_place {
+    use super::embedded::code;
+    use rustix::mm::{MprotectFlags, mprotect};
+    use wasmtime::CustomCodeMemory;
+    use wasmtime_internal_jit_icache_coherence::{clear_cache, pipeline_flush_mt};
+
+    /// Makes code executable as wasmtime does, except for the embedded code, which already is.
+    pub struct Code;
+
+    fn embedded(ptr: *const u8) -> bool { code::all().as_ptr_range().contains(&ptr) }
+
+    impl CustomCodeMemory for Code {
+        fn required_alignment(&self) -> usize { crate::gc::page_size() }
+        fn publish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
+            if !embedded(ptr) {
+                // SAFETY: wasmtime passes the text of a module in a mapping it owns. Processors but x86 have to be
+                // told that code was written there; both calls do nothing on that one.
+                unsafe {
+                    clear_cache(ptr.cast(), len)?;
+                    mprotect(ptr.cast_mut().cast(), len, MprotectFlags::READ | MprotectFlags::EXEC)?;
+                }
+                pipeline_flush_mt()?;
+            }
+            Ok(())
+        }
+        fn unpublish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
+            if !embedded(ptr) {
+                // SAFETY: as above; wasmtime no longer runs this code.
+                unsafe { mprotect(ptr.cast_mut().cast(), len, MprotectFlags::READ | MprotectFlags::WRITE)? };
+            }
+            Ok(())
+        }
+    }
+}

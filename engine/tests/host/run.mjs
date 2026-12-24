@@ -1,5 +1,6 @@
+import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles} from '../../web/render/cover.js';
+import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {makeRuntime} from './fakes.js';
@@ -39,6 +40,13 @@ function* hostProgram (thread, runtime, script, log) {
         case 'broadcastWait':
             yield* waitThreads(runtime.startHats('broadcast', action.message));
             break;
+        case 'volumeWait': {
+            // sound_setvolumeto with misc limits: Promise.resolve() in scratch-vm, settling in the
+            // microtasks before the next frame. The host shape is a one-tick frame promise.
+            const h = runtime.allocateHandle({sleepUntil: -Infinity});
+            while (runtime.handleBusy(h) !== 0) yield 'tick';
+            break;
+        }
         case 'stopOthers':
             runtime.stopForTarget(thread.target, thread);
             break;
@@ -48,6 +56,7 @@ function* hostProgram (thread, runtime, script, log) {
         case 'clone': {
             const source = action.name && action.name !== '_myself_' ? runtime.getSpriteTargetByName(action.name) : thread.target;
             if (source) source.makeClone();
+            runtime.requestRedraw();
             break;
         }
         case 'deleteClone':
@@ -83,8 +92,10 @@ function* hostProgram (thread, runtime, script, log) {
 function behaviorFor (script, log) {
     const generations = new Map();
     return context => {
-        let generator = generations.get(context.framePtr);
+        // Frames are used again by later threads, and come back cleared.
+        let generator = context.state && generations.get(context.framePtr);
         if (!generator) {
+            context.setState(1);
             generator = hostProgram(context.thread, context.runtime, script, log);
             generations.set(context.framePtr, generator);
         }
@@ -97,7 +108,7 @@ function behaviorFor (script, log) {
     };
 }
 
-function createHost (scenario, log) {
+function createHost (scenario, log, pass) {
     const names = scenario.targets.map(t => t.name);
     const layers = scenario.targets.map(t => t.layer ?? 0);
     const indexOf = new Map(names.map((name, index) => [name, index]));
@@ -119,15 +130,22 @@ function createHost (scenario, log) {
         targetCount: names.length,
         targetNames: names,
         layers,
-        env: scenario.env || {}
+        env: scenario.env || {},
+        pass
     });
     return harness;
 }
 
+// Both ways of running a pass: thread by thread from here, and all of it in generated code.
 function compareScenario (name, scenario, commands) {
+    for (const pass of [false, true]) compareWith(name, scenario, commands, pass);
+    console.log(`ok - ${name}`);
+}
+
+function compareWith (name, scenario, commands, pass) {
     const oracleLog = [], hostLog = [];
     const oracle = createOracle(scenario, oracleLog);
-    const host = createHost(scenario, hostLog);
+    const host = createHost(scenario, hostLog, pass);
     try {
         oracle.greenFlag();
         host.runtime.greenFlag();
@@ -142,13 +160,13 @@ function compareScenario (name, scenario, commands) {
             }
             oracle.step();
             host.runtime.step();
+            assert.deepEqual(host.runtime.errors, [], name);
             assert.deepEqual(hostLog, oracleLog, `${name}: divergence after ${JSON.stringify(command)}`);
             assert.equal(host.runtime.threads.length, oracle.runtime.threads.length, `${name}: thread count after ${JSON.stringify(command)}`);
         }
     } finally {
         oracle.finish();
     }
-    console.log(`ok - ${name}`);
 }
 
 const T = [
@@ -241,6 +259,130 @@ compareScenario('a redraw asked for by compiled code stops it too', {
     ]
 }, [{}, {}]);
 
+compareScenario('broadcast matches names regardless of case', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'send', actions: [{op: 'step'}, {op: 'broadcast', message: 'MiXeD'}, {op: 'log', text: 'sent'}]},
+        {target: 'B', hat: 'broadcast', arg: 'mixed', id: 'recv', actions: [{op: 'step'}, {op: 'log', text: 'received'}]}
+    ]
+}, [{}, {broadcast: 'MIXED'}, {}]);
+
+compareScenario('restart keeps every receiver in its place', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'r1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r1-end'}]},
+        {target: 'A', hat: 'broadcast', arg: 'go', id: 'r2', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r2-end'}]}
+    ]
+}, [{broadcast: 'go'}, {broadcast: 'go'}, {}, {}]);
+
+compareScenario('stop others leaves other sprites running', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'killer', actions: [{op: 'step'}, {op: 'yield'}, {op: 'stopOthers'}, {op: 'log', text: 'killer-end'}]},
+        {target: 'A', hat: 'flag', id: 'victim', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'victim-end'}]},
+        {target: 'B', hat: 'flag', id: 'other', actions: [{op: 'step'}, {op: 'yield'}, {op: 'yield'}, {op: 'log', text: 'other-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('a broadcast receiver that stops all ends the pass', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'sender', actions: [{op: 'step'}, {op: 'broadcast', message: 'stop'}, {op: 'log', text: 'sender-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'stop', id: 'stopper', actions: [{op: 'step'}, {op: 'stopAll'}]}
+    ]
+}, [{}, {}]);
+
+compareScenario('clone hats of one sprite start in script order', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'maker', actions: [{op: 'step'}, {op: 'clone'}, {op: 'clone'}, {op: 'yield'}, {op: 'log', text: 'maker-end'}]},
+        {target: 'A', hat: 'clone', id: 'c1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'c1-end'}]},
+        {target: 'A', hat: 'clone', id: 'c2', actions: [{op: 'step'}, {op: 'log', text: 'c2-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('broadcast and wait resumes after a receiver that ends at once', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'waiter', actions: [{op: 'step'}, {op: 'broadcastWait', message: 'go'}, {op: 'log', text: 'waiter-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'quick', actions: [{op: 'step'}, {op: 'log', text: 'quick-end'}]}
+    ]
+}, [{}]);
+
+compareScenario('repeated broadcasts reuse thread slots in step order', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'tick', id: 'tick', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'tick-end'}]},
+        {target: 'A', hat: 'flag', id: 'driver', actions: [{op: 'log', text: 'driver-start'}]}
+    ]
+}, Array.from({length: 12}, (_, i) => (i % 2 ? {broadcast: 'tick'} : {})));
+
+// Random programs of the same steps, against scratch-vm's own order.
+{
+    let seed = 20261224;
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const messages = ['m0', 'm1', 'm2', 'm3'];
+    const rounds = Number(process.env.SCHEDULER_ROUNDS || 4000);
+    for (let round = 0; round < rounds; round++) {
+        const scripts = [];
+        const count = 3 + random(6);
+        for (let index = 0; index < count; index++) {
+            // A message only sends later ones, so that no program sends forever within a pass.
+            const kind = random(8), level = kind < 3 ? -1 : kind === 3 ? 3 : random(messages.length);
+            const actions = [{op: 'step'}];
+            for (let k = 1 + random(4); k > 0; k--) {
+                const choice = random(16), later = level + 1 + random(Math.max(1, messages.length - level - 1));
+                if (choice < 4) actions.push({op: 'yield'});
+                else if (choice < 6) actions.push({op: 'yieldTick'});
+                else if (choice < 11 && later < messages.length) actions.push({op: choice < 8 ? 'broadcast' : 'broadcastWait', message: messages[later]});
+                else if (choice === 11) actions.push({op: 'stopOthers'});
+                else if (choice === 12 && kind !== 3) actions.push({op: 'clone'});
+                else if (choice === 13) actions.push({op: 'deleteClone'});
+                else if (choice === 14) actions.push({op: 'redraw'});
+                else if (choice === 15 && !random(4)) actions.push({op: 'stopAll'});
+                actions.push({op: 'step'});
+            }
+            const target = ['A', 'B'][random(2)];
+            scripts.push(kind < 3 ? {target, hat: 'flag', actions} : kind === 3 ? {target, hat: 'clone', actions} :
+                {target, hat: 'broadcast', arg: messages[level], actions});
+        }
+        const commands = Array.from({length: 8}, () => (random(3) ? {} : {broadcast: messages[random(messages.length)]}));
+        const program = {targets: T, scripts};
+        for (const pass of [false, true]) {
+            try {
+                compareWith(`random program ${round}`, program, commands, pass);
+            } catch (error) {
+                console.log(JSON.stringify({pass, scripts, commands}));
+                throw error;
+            }
+        }
+    }
+    console.log(`ok - ${rounds} random programs run in scratch-vm's order`);
+}
+
+// One script that fails does not take the others' turn, nor come back.
+{
+    const log = [];
+    const names = ['a', 'bad', 'c'];
+    const {runtime} = makeRuntime({
+        pass: true,
+        targetCount: 2,
+        scriptSpecs: names.map(name => ({target: 1, hat: 'flag', behavior: name})),
+        behaviors: Object.fromEntries(names.map(name => [name, ({runtime: host}) => {
+            log.push(name);
+            if (name === 'bad') throw new Error('bad');
+            host.requestRedraw();
+            return 1;
+        }]))
+    });
+    runtime.greenFlag();
+    runtime.step();
+    runtime.step();
+    assert.deepEqual(log, ['a', 'bad', 'c', 'a', 'c']);
+    assert.equal(runtime.errors.length, 1);
+    console.log('ok - a failing script ends alone');
+}
+
 // Cells near a see-through pixel hide nothing, also where a cell is smaller than a pixel's surroundings.
 for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
     for (const [x, y] of [[w >> 1, h >> 1], [0, 0], [w - 1, h - 1], [w >> 2, h >> 1]]) {
@@ -255,6 +397,135 @@ for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
     }
 }
 console.log('ok - holes in costumes');
+
+// The cell masks of cover.js must find exactly what the per-pixel loops did.
+{
+    const CELLS = 16, MARGIN = 2;
+    const cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
+    const referenceClear = (opaque, data, w, h) => {
+        const edge = MARGIN + 1;
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - edge, h) * CELLS, y1 = cell(y + 1 + edge, h) * CELLS;
+            for (let x = 0; x < w; x++) {
+                if (data[(y * w) + x] >>> 24 === 255) continue;
+                const x0 = cell(x - edge, w), x1 = cell(x + 1 + edge, w);
+                for (let row = y0; row <= y1; row += CELLS) for (let c = x0; c <= x1; c++) opaque[row + c] = 0;
+            }
+        }
+    };
+    const referencePixels = (data, w, h) => {
+        const filled = new Uint8Array(CELLS * CELLS);
+        let left = w, right = -1, top = h, bottom = -1, strongest = 0;
+        const cellLeft = new Uint8Array(w), cellRight = new Uint8Array(w);
+        for (let x = 0; x < w; x++) { cellLeft[x] = cell(x - MARGIN, w); cellRight[x] = cell(x + 1 + MARGIN, w); }
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - MARGIN, h) * CELLS, y1 = cell(y + 1 + MARGIN, h) * CELLS, row = y * w;
+            let some = false;
+            for (let x = 0; x < w; x++) {
+                const pixel = data[row + x];
+                if (pixel >>> 24 === 0) continue;
+                if (pixel >>> 24 > strongest >>> 24) strongest = pixel;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                some = true;
+                for (let r = y0; r <= y1; r += CELLS) for (let c = cellLeft[x]; c <= cellRight[x]; c++) filled[r + c] = 1;
+            }
+            if (some) { if (y < top) top = y; bottom = y; }
+        }
+        const opaque = new Uint8Array(CELLS * CELLS);
+        if (strongest >>> 24 === 255 && w >= CELLS && h >= CELLS) { opaque.fill(1); referenceClear(opaque, data, w, h); }
+        let color = null;
+        if (strongest >>> 24 >= 200) {
+            const r = strongest & 255, g = (strongest >>> 8) & 255, b = (strongest >>> 16) & 255;
+            color = [r / 255, g / 255, b / 255];
+            for (let i = 0; i < data.length; i++) {
+                const pixel = data[i];
+                if (pixel === strongest || pixel >>> 24 === 0) continue;
+                const off = Math.max(Math.abs((pixel & 255) - r), Math.abs(((pixel >>> 8) & 255) - g), Math.abs(((pixel >>> 16) & 255) - b));
+                if (off * (pixel >>> 24) > 510) { color = null; break; }
+            }
+        }
+        return {left, right, top, bottom, filled, color, opaque};
+    };
+    let seed = 0x12345678;
+    const random = () => (seed = ((seed * 1664525) + 1013904223) >>> 0) / 0x100000000;
+    for (const [w, h] of [[1, 1], [3, 7], [16, 16], [19, 31], [64, 48], [256, 19], [19, 256], [96, 64]]) {
+        for (let mode = 0; mode < 4; mode++) {
+            const data = new Uint32Array(w * h);
+            const base = 0x7f336699;
+            for (let i = 0; i < data.length; i++) {
+                const r = random();
+                if (mode === 0) data[i] = r < 0.7 ? 0 : (r < 0.85 ? base : 0xff120000 | ((i & 255) << 16));
+                else if (mode === 1) data[i] = r < 0.3 ? 0 : base;
+                else if (mode === 2) data[i] = r < 0.05 ? 0 : 0xff000000 | (i * 2654435761 >>> 8 & 0xffffff);
+                else data[i] = (r * 0x100000000) >>> 0;
+                if (mode === 0 && r < 0.4) data[i] = 0xffffffff;
+            }
+            const got = coverPixels(data, w, h), want = referencePixels(data, w, h);
+            assert.equal(got.left, want.left, `left ${w}x${h} mode ${mode}`);
+            assert.equal(got.right, want.right, `right ${w}x${h} mode ${mode}`);
+            assert.equal(got.top, want.top, `top ${w}x${h} mode ${mode}`);
+            assert.equal(got.bottom, want.bottom, `bottom ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.filled, want.filled, `filled ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.color, want.color, `color ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.opaque, want.opaque, `opaque ${w}x${h} mode ${mode}`);
+            const a = new Uint8Array(CELLS * CELLS).fill(1), b = new Uint8Array(CELLS * CELLS).fill(1);
+            referenceClear(a, data, w, h);
+            clearHoles(b, data, w, h);
+            assert.deepEqual(b, a, `clearHoles ${w}x${h} mode ${mode}`);
+        }
+    }
+    console.log('ok - cover cell masks');
+}
+
+// Fitting the visible box of a rotated or fisheye-distorted costume stays as close as before.
+{
+    const referenceMoveBox = (box, fisheye, whirled) => {
+        if (!box.length) return box;
+        const [left, top, right, bottom] = box;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, far = 0, gap = 0, lastX = 0, lastY = 0;
+        const steps = 24;
+        for (let i = 0; i <= steps * 4; i++) {
+            const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
+            let x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
+            let y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
+            x = (x * 2) - 1; y = (y * 2) - 1;
+            const length = Math.hypot(x, y);
+            if (fisheye !== 1 && length > 0 && length < 1) {
+                const k = Math.pow(length, (1 / fisheye) - 1);
+                x *= k; y *= k;
+            }
+            far = Math.max(far, Math.hypot(x, y));
+            if (i) gap = Math.max(gap, Math.hypot(x - lastX, y - lastY));
+            lastX = x; lastY = y;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        }
+        if (whirled) {
+            x0 = Math.min(x0, -far); x1 = Math.max(x1, far); y0 = Math.min(y0, -far); y1 = Math.max(y1, far);
+        }
+        const slack = 0.01 + (gap / 2);
+        const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
+        return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
+    };
+    for (const box of [[], [0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7]]) {
+        if (!box.length) {
+            for (const fisheye of [0.5, 1, 2]) for (const whirled of [false, true]) assert.deepEqual(moveBox(box, fisheye, whirled), []);
+            continue;
+        }
+        const path = boxPath(box);
+        for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2]) {
+            for (const whirled of [false, true]) {
+                const want = referenceMoveBox(box, fisheye, whirled);
+                const got = moveBox(box, fisheye, whirled), cached = moveBox(box, fisheye, whirled, path);
+                for (let i = 0; i < 4; i++) {
+                    assert.ok(Math.abs(got[i] - want[i]) < 1e-12, `moveBox ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                    assert.equal(cached[i], got[i], `moveBox cached ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                }
+            }
+        }
+    }
+    console.log('ok - moveBox');
+}
 
 // Interpolation: pictures on the way, nothing left behind in the project's numbers, no work at rest.
 {
@@ -378,21 +649,50 @@ console.log('ok - holes in costumes');
     ext.run(sprite.ptr, 7, 0n, runtime.values.jsToBits(0));
     assert.ok(Math.abs(ext.state(sprite).shade - (128 / 255 * 100 / 2)) < 1e-12);
     assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSet), 0, 'consuming clears the mark');
+
+    // The debugger's blocks: to the console, which a loop cannot flood, or to env.log.
+    const lines = [], real = {log: console.log, warn: console.warn, error: console.error};
+    for (const level of Object.keys(real)) console[level] = (...args) => lines.push([level, ...args]);
+    try {
+        ext.run(sprite.ptr, 48, runtime.values.allocateString('%c hi'), 0n);
+        ext.run(sprite.ptr, 49, runtime.values.jsToBits(1.5), 0n);
+        ext.run(sprite.ptr, 50, runtime.values.jsToBits(true), 0n);
+        runtime.step();
+        assert.deepEqual(lines, [['log', '%c hi'], ['warn', '1.5'], ['error', 'true']]);
+        for (let frame = 0; frame < 2; frame++) {
+            lines.length = 0;
+            for (let i = 0; i < 1000; i++) ext.run(sprite.ptr, 48, runtime.values.jsToBits(i), 0n);
+            runtime.step();
+            assert.equal(lines.length, 101, 'a frame prints 100 lines and a note');
+            assert.deepEqual(lines[99], ['log', '99']);
+            assert.deepEqual(lines[100], ['warn', '[FastWarp] 900 more lines in this frame']);
+        }
+        lines.length = 0;
+        const taken = [];
+        runtime.env.log = (level, value, target) => taken.push([level, value, target.name]);
+        for (let i = 0; i < 1000; i++) ext.run(sprite.ptr, 49, runtime.values.jsToBits(i), 0n);
+        runtime.step();
+        assert.equal(lines.length, 0);
+        assert.equal(taken.length, 1000);
+        assert.deepEqual(taken[999], ['warn', 999, 'Sprite1']);
+    } finally {
+        Object.assign(console, real);
+    }
 }
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
 const compiledWasm = name => readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url));
-async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null} = {}) {
+async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text} = {}) {
     const json = builder.json();
     if (edit) edit(json);
     let t = 1000000;
     return (await compileProject({
-        projectBytes: Buffer.from(JSON.stringify(json)),
+        projectBytes: Buffer.from(spell(JSON.stringify(json))),
         rtBytes: compiledWasm('rt'),
         bwcBytes: compiledWasm('bwc'),
         renderer,
         audio,
-        env: {now: clock || (() => ++t), random: () => 0.5}
+        env: {now: clock || (() => ++t), random: () => 0.5, ...env}
     })).runtime;
 }
 function readBuiltVar (runtime, name) {
@@ -403,6 +703,12 @@ function readBuiltVar (runtime, name) {
         }
     }
     throw new Error(`missing variable ${name}`);
+}
+function readBuiltList (runtime, name) {
+    const target = builtTarget(runtime);
+    const entry = (target.info.lists || []).find(list => list.name === name);
+    if (!entry) throw new Error(`missing list ${name}`);
+    return target.readListItems(entry);
 }
 function builtTarget (runtime, name = 'tester') {
     return runtime.targets.find(target => !target.isStage && target.name === name);
@@ -422,6 +728,142 @@ function attachBody (builder, hat, body) {
         builder.blocks[first].parent = hat;
     }
 }
+// Calls of the debugger's blocks print without a pause, unless the sprite defines them. The lines of each frame are TurboWarp's.
+function debuggerProject (own = false) {
+    const b = new ProjectBuilder('debugger');
+    const code = name => ({proccode: `\u200b\u200b${name}\u200b\u200b${name === 'breakpoint' ? '' : ' %s'}`, argumentids: name === 'breakpoint' ? [] : ['arg0'], warp: false});
+    const print = (name, value) => b.callProc(code(name), [value]);
+    const n = () => b.variableExpr('n'), text = (...parts) => parts.reduce((x, y) => b.expr('operator_join', {STRING1: x, STRING2: y}));
+    if (own) {
+        const mine = b.procedure('\u200b\u200blog\u200b\u200b', [['content', 's']], [b.setVar('mine', b.argExpr('content'))]);
+        b.flag([b.callProc(mine, [S('own')]), print('warn', S('w'))]);
+        return b;
+    }
+    // Variables are kept in locals here; what is printed and what is left afterwards must not depend on it.
+    const warp = b.procedure('count', [['by', 's']], [
+        b.setVar('n', 0),
+        b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.chain([b.changeVar('n', b.argExpr('by')), print('log', text(S('n '), n()))])}),
+        b.stmt('control_if', {CONDITION: b.expr('operator_gt', {OPERAND1: n(), OPERAND2: 5}), SUBSTACK: b.chain([print('error', n()), b.changeVar('n', 1)])}),
+        print('log', b.argExpr('by'))
+    ], {warp: true});
+    const bare = print('log', S('nothing'));
+    b.blocks[bare].inputs = {};
+    b.flag([print('log', S('a')), print('warn', b.expr('operator_add', {NUM1: 1, NUM2: 1})), print('breakpoint'), b.callProc(warp, [2]), b.setVar('after', n()),
+        bare, print('log', S('1.0')), print('error', b.expr('operator_equals', {OPERAND1: 1, OPERAND2: 1})), print('gone', S('x')), b.stmt('control_wait', {DURATION: 0}), print('log', S('next'))]);
+    b.flag([b.stmt('control_repeat', {TIMES: 2, SUBSTACK: print('log', S('turn'))}), print('log', S('done'))]);
+    return b;
+}
+await (async () => {
+    const spellings = [text => text, text => text.replace(/\u200b/g, '\\u200B')];
+    for (const spell of spellings) {
+        const seen = [], frames = [];
+        const runtime = await compileBuilt(debuggerProject(), {spell, env: {log: (level, value) => seen.push(`${level} ${value}`)}});
+        assert.equal(runtime.info.logs, true);
+        assert.deepEqual(runtime.info.unsupported, []);
+        runtime.greenFlag();
+        for (let i = 0; i < 2; i++) { runtime.step(); frames.push(seen.splice(0)); }
+        assert.deepEqual(frames, [
+            ['log a', 'warn 2', 'log n 2', 'log n 4', 'log n 6', 'error 6', 'log 2', 'log ', 'log 1.0', 'error true', 'log turn'],
+            ['log next', 'log turn', 'log done']
+        ]);
+        assert.equal(readBuiltVar(runtime, 'after'), 7);
+    }
+    const seen = [], runtime = await compileBuilt(debuggerProject(true), {env: {log: (level, value) => seen.push(`${level} ${value}`)}});
+    runtime.greenFlag();
+    runtime.step();
+    assert.equal(readBuiltVar(runtime, 'mine'), 'own');
+    assert.deepEqual(seen, ['warn w']);
+    const quiet = await compileBuilt((() => { const b = new ProjectBuilder('quiet'); b.flag([b.setVar('n', 1)]); return b; })());
+    assert.equal(quiet.info.logs, undefined);
+})();
+console.log('ok - the debugger\'s blocks print');
+
+// Threads that wait for variables are left alone until one is written. Random projects have to go the
+// same way as when every thread runs in every pass.
+await (async () => {
+    let seed = Number(process.env.WAIT_SEED || 991);
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const rounds = Number(process.env.WAIT_ROUNDS || 150);
+    let skipped = 0;
+    for (let round = 0; round < rounds; round++) {
+        const b = new ProjectBuilder(`waits${round}`);
+        const names = ['a', 'b', 'c', 'own'], messages = ['m0', 'm1', 'm2'];
+        const V = name => b.variableExpr(name);
+        const condition = depth => {
+            const kind = random(depth ? 7 : 5), name = names[random(4)];
+            if (kind < 3) return b.expr('operator_equals', {OPERAND1: V(name), OPERAND2: random(3)});
+            if (kind === 3) return b.expr('operator_lt', {OPERAND1: V(name), OPERAND2: V(names[random(4)])});
+            if (kind === 4) return b.expr('operator_gt', {OPERAND1: b.expr('operator_add', {NUM1: V(name), NUM2: 1}), OPERAND2: random(4)});
+            if (kind === 5) return b.expr('operator_not', {OPERAND: condition(0)});
+            return b.expr(random(2) ? 'operator_and' : 'operator_or', {OPERAND1: condition(0), OPERAND2: condition(0)});
+        };
+        let mark = 0;
+        const log = () => b.addList('log', b.expr('operator_join', {STRING1: S(`${mark++}:`), STRING2: b.expr('operator_join', {STRING1: V('a'), STRING2: V('own')})}));
+        const body = (depth, level) => {
+            const out = [];
+            for (let k = 1 + random(3); k > 0; k--) out.push(...statement(depth, level));
+            return b.chain(out);
+        };
+        const statement = (depth, level) => {
+            const kind = random(depth ? 18 : 10), name = names[random(4)];
+            if (kind < 2) return [log()];
+            if (kind < 4) return [b.setVar(name, random(3))];
+            if (kind === 4) return [b.setVar(name, b.expr('operator_mod', {NUM1: b.expr('operator_add', {NUM1: V(names[random(4)]), NUM2: 1}), NUM2: 3}))];
+            if (kind === 5) return [b.stmt('control_wait', {DURATION: random(2) ? 0 : 0.05})];
+            if (kind === 6 && level < 2) return [b.stmt(random(2) ? 'event_broadcast' : 'event_broadcastandwait', {BROADCAST_INPUT: b.broadcast(messages[level + 1 + random(2 - level)])})];
+            if (kind === 7) return [random(3) ? log() : b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})];
+            if (kind < 10) return [b.stmt('control_wait_until', {CONDITION: condition(1)}), log()];
+            if (kind < 13) return [b.stmt('control_repeat_until', {CONDITION: condition(1), SUBSTACK: body(depth - 1, level)}), log()];
+            if (kind < 16) return [b.stmt('control_if', {CONDITION: condition(1), SUBSTACK: body(depth - 1, level)})];
+            return [b.stmt('control_repeat', {TIMES: 3, SUBSTACK: body(depth - 1, level)})];
+        };
+        const start = (hat, level, forever) => {
+            const loop = forever ? [b.stmt('control_forever', {SUBSTACK: b.stmt('control_if', {CONDITION: condition(1), SUBSTACK: body(1, level)})})] : [];
+            attachBody(b, hat, [...Array.from({length: 1 + random(3)}, () => statement(2, level)).flat(), ...loop]);
+        };
+        for (let k = 2 + random(4); k > 0; k--) start(topHat(b, 'event_whenflagclicked'), -1, random(2));
+        messages.forEach((name, level) => {
+            const [, , id] = b.broadcast(name);
+            for (let k = 1 + random(2); k > 0; k--) start(topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [name, id]}}), level, !random(4));
+        });
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.setVar('own', random(3)), ...statement(1, 1), ...(random(2) ? [b.stmt('control_delete_this_clone')] : [])]);
+        for (const name of names) b.variable(name);
+        b.list('log');
+        // Everything but "own" is shared by the clones.
+        const edit = json => {
+            const [stage, sprite] = json.targets;
+            sprite.variables = structuredClone(sprite.variables);
+            for (const id of Object.keys(sprite.variables)) if (id !== 'v_own') { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+            stage.lists = sprite.lists;
+            sprite.lists = {};
+            for (const variable of [...Object.values(stage.variables), ...Object.values(sprite.variables)]) variable[1] = 0;
+        };
+        const runs = [];
+        for (const every of [true, false]) {
+            let now = 0;
+            const runtime = await compileBuilt(b, {edit, clock: () => (now += 2)});
+            runtime.config.maxClones = 12;
+            if (every) runtime.projectExports = {...runtime.projectExports, threads: undefined};
+            const shots = [];
+            runtime.greenFlag();
+            for (let frame = 0; frame < 12; frame++) {
+                if (frame === 4) runtime.targets[0].writeVariable(runtime.targets[0].info.variables.find(v => v.name === 'b'), 2);
+                if (frame === 7) runtime.startHats('broadcast', 'm0');
+                runtime.step();
+                const list = runtime.targets[0].info.lists[0];
+                shots.push(`${runtime.targets[0].readListItems(list, 0, runtime.targets[0].listLength(list)).join(' ')} | ${runtime.threads.length}`);
+                runtime.rt.rt_list_clear(runtime.targets[0].variableAddress(list));
+            }
+            assert.deepEqual(runtime.errors, []);
+            runs.push(shots);
+            if (!every) for (const thread of runtime.threads) if (runtime.values.readI32(thread.descPtr + 24)) skipped++;
+        }
+        assert.deepEqual(runs[1], runs[0], `random waits ${round}`);
+    }
+    assert.ok(skipped > rounds / 10, `only ${skipped} threads were left waiting`);
+    console.log(`ok - ${rounds} random projects with waiting threads (${skipped} left waiting)`);
+})();
+
 await (async () => {
     // tan(360) is +0 and loud? is loudness > 10 (false without a microphone).
     {
@@ -570,6 +1012,90 @@ await (async () => {
         assert.equal(target.y, 0);
     }
 
+    // A warp block that cannot end by its own work is left after 500 ms, once per step, and goes on in the next one.
+    {
+        const n = b => b.variableExpr('n');
+        const is = (b, name, value) => b.expr('operator_equals', {OPERAND1: b.variableExpr(name), OPERAND2: value});
+        const loops = {
+            forever: b => b.stmt('control_forever', {SUBSTACK: b.changeVar('n', 1)}),
+            'forever with a way out that nobody opens': b => b.stmt('control_forever', {SUBSTACK: b.chain([
+                b.stmt('control_if', {CONDITION: is(b, 'go', 2), SUBSTACK: b.stmt('control_stop', {}, {STOP_OPTION: ['this script', null]})}), b.changeVar('n', 1)])}),
+            'repeat until another script answers': b => b.stmt('control_repeat_until', {CONDITION: is(b, 'go', 1), SUBSTACK: b.changeVar('n', 1)}),
+            'while another script does not answer': b => b.stmt('control_while', {CONDITION: b.expr('operator_not', {OPERAND: is(b, 'go', 1)}), SUBSTACK: b.changeVar('n', 1)})
+        };
+        for (const [name, loop] of Object.entries(loops)) {
+            const b = new ProjectBuilder('warp_leaves');
+            for (const v of ['n', 'go', 'done', 'turns']) b.variable(v, 0);
+            const inner = b.procedure('inner', [], [loop(b)], {warp: true});
+            const outer = b.procedure('outer', [], [b.callProc(inner, []), b.setVar('done', n(b))], {warp: true, y: 300});
+            b.flag([b.callProc(outer, [])]);
+            b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([b.changeVar('turns', 1), b.stmt('motion_movesteps', {STEPS: 1})])})]);
+            let t = 1000000, asked = 0;
+            const runtime = await compileBuilt(b, {clock: () => { asked++; return ++t; }});
+            runtime.greenFlag();
+            stepBuilt(runtime);
+            const first = readBuiltVar(runtime, 'n'), took = t - 1000000;
+            assert.equal(readBuiltVar(runtime, 'turns'), 1, `${name}: the other script runs in the same pass`);
+            assert.equal(readBuiltVar(runtime, 'done'), 0, name);
+            assert.ok(took > 500 && took < 540, `${name}: left after ${took} ms`);
+            assert.ok(first > 128 * 400, `${name}: the clock is not read in every round (${first})`);
+            stepBuilt(runtime);
+            assert.equal(readBuiltVar(runtime, 'turns'), 2, name);
+            assert.ok(readBuiltVar(runtime, 'n') > first * 1.9, `${name}: goes on with a fresh 500 ms`);
+            if (/another/.test(name)) {
+                const go = builtTarget(runtime).info.variables.find(v => v.name === 'go');
+                const last = readBuiltVar(runtime, 'n');
+                runtime.values.refresh();
+                runtime.values.writeF64(builtTarget(runtime).variableAddress(go), 1);
+                stepBuilt(runtime);
+                assert.equal(readBuiltVar(runtime, 'done'), last, `${name}: goes on after the loop`);
+            }
+        }
+    }
+
+    // "broadcast and wait" in a warp block looks again and again without letting the receiver run, until 500 ms are over.
+    {
+        const b = new ProjectBuilder('warp_broadcast');
+        const go = b.broadcast('go');
+        for (const v of ['ran', 'after', 't0', 't1']) b.variable(v, 0);
+        attachBody(b, topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [go[1], go[2]]}}), [b.setVar('ran', 1)]);
+        const warp = b.procedure('ask', [], [
+            b.setVar('t0', b.expr('sensing_dayssince2000')),
+            b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go}),
+            b.setVar('t1', b.expr('sensing_dayssince2000')),
+            b.setVar('after', b.variableExpr('ran'))
+        ], {warp: true});
+        b.flag([b.callProc(warp, [])]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.deepEqual(['ran', 'after'].map(v => readBuiltVar(runtime, v)), [1, 0]);
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+        const ms = (readBuiltVar(runtime, 't1') - readBuiltVar(runtime, 't0')) * 86400000;
+        assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
+    }
+
+    // A script yields when a block calls itself, unless the call is more than five blocks deep.
+    for (const depth of [0, 5, 6]) {
+        const b = new ProjectBuilder('deep_recursion');
+        for (const v of ['turns', 'seen']) b.variable(v, 0);
+        const count = b.procedure('count', [['n', 's']], [], {warp: false});
+        let call = b.callProc(count, [b.expr('operator_subtract', {NUM1: b.argExpr('n'), NUM2: 1})]);
+        const more = () => b.expr('operator_gt', {OPERAND1: b.argExpr('n'), OPERAND2: 0});
+        if (!depth) call = b.stmt('control_if', {CONDITION: more(), SUBSTACK: call});
+        for (let i = 0; i < depth; i++) call = b.stmt('control_if', {CONDITION: more(), SUBSTACK: call});
+        const definition = Object.keys(b.blocks).find(id => b.blocks[id].opcode === 'procedures_definition');
+        b.blocks[definition].next = call;
+        b.blocks[call].parent = definition;
+        b.flag([b.callProc(count, [3]), b.setVar('seen', b.variableExpr('turns'))]);
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('turns', 1)})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'seen'), depth > 5 ? 0 : 3, `recursion inside ${depth} blocks`);
+    }
+
     // Unknown rotation styles, unknown sound effects and dynamic pen parameters.
     {
         const b = new ProjectBuilder('effects_and_params');
@@ -682,6 +1208,22 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'out:saw_pan'), 1);
     }
 
+    // step() returns the scripts that finished, even when their thread is reused at once.
+    {
+        const b = new ProjectBuilder('finished_scripts');
+        const tick = b.broadcast('tick');
+        const receiver = topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [tick[1], tick[2]]}
+        });
+        attachBody(b, receiver, [b.setVar('seen', 1)]);
+        b.flag([b.stmt('event_broadcast', {BROADCAST_INPUT: tick})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        const done = [...runtime.step(), ...runtime.step()];
+        assert.deepEqual(done.map(script => script.hat).sort(), ['broadcast', 'flag']);
+        assert.deepEqual(runtime.step(), []);
+    }
+
     // Compiled sound menu lookup receives the raw typed value (number 2 is not the name "2").
     {
         const b = new ProjectBuilder('sound_menu');
@@ -709,7 +1251,345 @@ await (async () => {
         assert.deepEqual(played, [1, 2]);
         assert.equal(runtime.errors.length, 0);
     }
+
+    // Only values that can reach a list whose contents are read keep their string type; the
+    // other lists and variables of the same project hold plain numbers.
+    {
+        const b = new ProjectBuilder('value_types');
+        b.list('observed', []);
+        b.list('plain', []);
+        b.variable('v', 0);
+        b.variable('w', 0);
+        b.variable('out:contents', '');
+        const pushArg = b.procedure('pushArg', [['x', 's']], [
+            b.addList('observed', b.argExpr('x'))
+        ]);
+        b.flag([
+            b.addList('observed', S('a')),
+            b.setVar('v', S('5')),
+            b.setVar('w', b.variableExpr('v')),
+            b.addList('observed', b.variableExpr('w')),
+            b.callProc(pushArg, [S('6')]),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('observed')})),
+            b.addList('plain', S('5'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:contents'), 'a56');
+        assert.deepEqual(readBuiltList(runtime, 'observed'), ['a', '5', '6']);
+        assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
+    }
+
+    // A project that never reads list contents has no type-visible path, so canonical strings are numbers as on main.
+    {
+        const b = new ProjectBuilder('value_types_plain');
+        b.list('plain', []);
+        b.flag([
+            b.setVar('v', S('5')),
+            b.addList('plain', S('5'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.strictEqual(readBuiltVar(runtime, 'v'), 5);
+        assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
+    }
+
+    // A say bubble and a sound name distinguish a canonical string from a number.
+    {
+        const b = new ProjectBuilder('value_type_say');
+        b.list('trigger', []);
+        b.variable('text', '');
+        b.variable('snd', '');
+        b.variable('out:contents', '');
+        b.flag([
+            b.setVar('text', S('1.5')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('text')}),
+            b.setVar('snd', S('2')),
+            b.stmt('sound_play', {SOUND_MENU: b.variableExpr('snd')}),
+            b.stmt('sound_play', {SOUND_MENU: b.expr('operator_add', {NUM1: 1, NUM2: 1})}),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+        ]);
+        const played = [];
+        const audio = {
+            play (target, spriteIndex, index) { played.push(index); return {finished: () => true}; },
+            updateTarget () {}, stopTarget () {}, stopAll () {}, clearEffects () {}
+        };
+        const renderer = createFallbackRenderer(null, {});
+        let bubble = null;
+        renderer.setBubble = (ptr, text) => { bubble = text; };
+        const runtime = await compileBuilt(b, {
+            renderer,
+            audio,
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                sprite.sounds = ['a', 'b', '2'].map(name => ({
+                    name, dataFormat: 'wav', rate: 8000, sampleCount: 800,
+                    assetId: '0'.repeat(32), md5ext: `${'0'.repeat(32)}.wav`
+                }));
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(bubble, '1.5');
+        assert.deepEqual(played, [2, 1]);
+    }
+
+    // sensing "of" returns the stored variable type; a variable on another target flows to list contents.
+    {
+        const b = new ProjectBuilder('value_type_of');
+        b.list('L', []);
+        b.list('trigger', []);
+        b.variable('out', '');
+        const menu = b.block('sensing_of_object_menu', {fields: {OBJECT: ['_stage_', null]}, shadow: true});
+        const sensed = b.expr('sensing_of', {OBJECT: menu}, {PROPERTY: ['stage_num', null]});
+        b.flag([
+            b.addList('L', S('a')),
+            b.addList('L', sensed),
+            b.setVar('out', b.expr('data_listcontents', {}, {LIST: b.list('L')})),
+            b.setVar('unused', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                json.targets[0].variables = { v_stage_num: ['stage_num', '7'] };
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out'), 'a7');
+        assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
+    }
+
+    // Real projects store a list dropped into an input as the short form [13, name, id], not as
+    // a data_listcontents block. Initial items, pushed items and joined text all keep their type.
+    {
+        const b = new ProjectBuilder('value_type_primitive');
+        const id = b.list('digits', ['1', '2']);
+        b.variable('out', '');
+        b.flag([
+            b.addList('digits', S('3')),
+            b.setVar('out', b.expr('operator_join', {STRING1: S('LIST'), STRING2: S('!')}))
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                const join = Object.values(sprite.blocks).find(block => block.opcode === 'operator_join');
+                join.inputs.STRING1 = [3, [13, 'digits', Array.isArray(id) ? id[1] : id], [10, '']];
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out'), '123!');
+    }
+
+    // A bubble rounds numbers to two decimals but shows text as it is, also in a project that
+    // never reads list contents. Whole numbers look the same either way and stay numbers.
+    {
+        const b = new ProjectBuilder('value_type_bubble');
+        b.variable('typed', '');
+        b.variable('whole', '');
+        b.variable('sum', 0);
+        const says = [];
+        b.flag([
+            b.setVar('typed', S('1.5')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('typed')}),
+            b.setVar('sum', b.expr('operator_add', {NUM1: b.variableExpr('typed'), NUM2: 1})),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('sum')}),
+            b.setVar('whole', S('7')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('whole')})
+        ]);
+        const renderer = createFallbackRenderer(null, {});
+        renderer.setBubble = (ptr, text) => { says.push(text); };
+        const runtime = await compileBuilt(b, {renderer});
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.deepEqual(says.filter(Boolean), ['1.5', '2.50', '7']);
+        assert.strictEqual(readBuiltVar(runtime, 'whole'), 7);
+    }
 })();
 console.log('ok - parity gap regressions');
 
+
+// A receiver waiting on a frame promise (volume/sound effect with misc limits) enters the next
+// frame RUNNING, like scratch-vm's settled Promise.resolve(): a broadcastAndWait polling before
+// its position in the pass sees active work and does not sink into a tick wait. Before the fix
+// the waiter stayed tick until its own position and 'init-done' slipped a whole frame.
+{
+    const log = [];
+    const host = createHost({
+        targets: T,
+        scripts: [
+            {target: 'A', hat: 'flag', id: 'main', actions: [
+                {op: 'broadcastWait', message: 'init'},
+                {op: 'log', text: 'init-done'}
+            ]},
+            {target: 'B', hat: 'broadcast', arg: 'init', id: 'vol', actions: [
+                {op: 'step'},
+                {op: 'volumeWait'},
+                {op: 'log', text: 'vol-done'}
+            ]}
+        ]
+    }, log);
+    host.runtime.greenFlag();
+    host.runtime.step();
+    host.runtime.step();
+    assert.deepEqual(log, ['B:vol', 'vol-done', 'init-done'],
+        `frame promise must settle before the next frame's pass: ${JSON.stringify(log)}`);
+    // The thread is stopped while it waits and its object starts another script, whose own wait
+    // must not end early.
+    const {runtime} = host, [thread] = runtime.startHats('broadcast', 'init');
+    const waitNow = () => {
+        runtime.scheduler.activeThread = thread;
+        assert.equal(runtime.handleBusy(runtime.allocateHandle({sleepUntil: -Infinity})), 2);
+        runtime.scheduler.activeThread = null;
+        thread.status = STATUS_YIELD_TICK;
+    };
+    const seen = [], stepThreads = runtime.scheduler.stepThreads, open = () => runtime.handles.filter(Boolean).length;
+    runtime.scheduler.stepThreads = () => { seen.push(thread.status); return []; };
+    waitNow();
+    thread.waitsFor = null;
+    const before = open();
+    runtime.step();
+    assert.equal(open(), before - 1, 'what a stopped thread waited for is let go');
+    waitNow();
+    runtime.step();
+    runtime.scheduler.stepThreads = stepThreads;
+    assert.deepEqual(seen, [STATUS_YIELD_TICK, STATUS_RUNNING]);
+    console.log('ok - frame promise settles before the next pass');
+}
+
 console.log('scheduler comparison tests passed');
+
+// What scratch-vm's interpreter does with these scripts, frame by frame. A frame lasts 34 ms and every pass 1 ms.
+await (async () => {
+    const play = async (scripts, frames, {act = {}, edit = null, turbo = false, messages = ['m', 'n']} = {}) => {
+        const traces = [];
+        for (const every of [true, false]) {
+            const b = new ProjectBuilder('order'), shown = [];
+            b.variable('a', 0);
+            b.list('log');
+            for (const name of messages) b.broadcast(name);
+            const receive = name => ['event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [name, b.broadcast(name)[2]]}}];
+            for (const [hat, ...body] of scripts(b, text => b.addList('log', typeof text === 'string' && !b.blocks[text] ? S(text) : text))) {
+                attachBody(b, topHat(b, ...(hat === 'flag' ? ['event_whenflagclicked'] : hat === 'backdrop' ? ['event_whenbackdropswitchesto', {fields: {BACKDROP: ['backdrop1', null]}}] : receive(hat))), body);
+            }
+            const renderer = createFallbackRenderer(null, {});
+            renderer.setBubble = (ptr, text) => shown.push(text);
+            let now = 1000000;
+            const runtime = await compileBuilt(b, {renderer, clock: () => now, edit: json => {
+                const [stage, sprite] = json.targets;
+                // Clones write to it too.
+                [stage.lists, sprite.lists] = [sprite.lists, {}];
+                if (edit) edit(json);
+            }});
+            if (every) runtime.projectExports = {...runtime.projectExports, threads: undefined};
+            const {timer} = runtime.scheduler;
+            timer.timeElapsed = () => ++now - timer.startTime;
+            runtime.turboMode = turbo;
+            const lengths = [], stage = runtime.getTargetForStage(), [list] = stage.info.lists;
+            const items = () => stage.readListItems(list, 0, stage.listLength(list));
+            runtime.greenFlag();
+            for (let frame = 0; frame < frames; frame++) {
+                now = 1000000 + (frame * 34);
+                if (act[frame]) act[frame](runtime);
+                runtime.step();
+                lengths.push(items().length);
+            }
+            assert.deepEqual(runtime.errors, []);
+            traces.push({lengths, log: items(), shown, runtime});
+        }
+        assert.deepEqual(traces[1].lengths, traces[0].lengths);
+        assert.deepEqual(traces[1].log, traces[0].log);
+        return traces[1];
+    };
+    const repeat = (b, times, ...body) => b.stmt('control_repeat', {TIMES: times, SUBSTACK: b.chain(body)});
+    const send = (b, name, wait) => b.stmt(wait ? 'event_broadcastandwait' : 'event_broadcast', {BROADCAST_INPUT: b.broadcast(name)});
+    const cloneSelf = b => b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')});
+    const wait = (b, seconds) => b.stmt('control_wait', {DURATION: seconds});
+    const say = (b, text) => b.stmt('looks_say', {MESSAGE: S(text)});
+    const ask = b => b.stmt('sensing_askandwait', {QUESTION: S('?')});
+    const stop = (b, which) => b.stmt('control_stop', {}, {STOP_OPTION: [which, null]});
+    const volume = b => b.stmt('sound_setvolumeto', {VOLUME: 50});
+    const less = (b, name, than) => b.expr('operator_lt', {OPERAND1: b.variableExpr(name), OPERAND2: S(than)});
+    const hide = json => { json.targets[1].visible = false; };
+
+    // What asks for a redraw.
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, cloneSelf(b), log('x'))]], 4)).lengths, [1, 2, 3, 3], 'a clone is seen');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, cloneSelf(b), log('x'))]], 1, {edit: hide})).lengths, [3], 'a hidden one is not');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, say(b, 'x'), log('x'))]], 4)).lengths, [1, 2, 3, 3], 'a bubble is seen');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, say(b, 'x'), log('x'))]], 1, {edit: hide})).lengths, [3], 'that of a hidden sprite is not');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, say(b, ''), log('x'))]], 1)).lengths, [3], 'nor is an empty one');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, log('x'))], ['flag', ask(b)]], 2)).lengths, [1, 3], 'a question is seen');
+    assert.deepEqual((await play((b, log) => [['flag', say(b, 'x'), wait(b, 0), b.stmt('looks_hide'), repeat(b, 3, log('x'))]], 3)).lengths, [0, 1, 3], 'a bubble goes with its sprite');
+
+    // "Say for" takes back what it said though its script was stopped, but not what was said since.
+    const sayFor = b => b.stmt('looks_sayforsecs', {MESSAGE: S('x'), SECS: 0.1});
+    let shown = async (...rest) => (await play(b => [['flag', sayFor(b)], ['flag', wait(b, 0.01), stop(b, 'other scripts in sprite'), ...rest.map(text => say(b, text))]], 6)).shown;
+    assert.deepEqual(await shown(), ['x', null]);
+    assert.deepEqual(await shown('y'), ['x', 'y']);
+    assert.deepEqual(await shown('x'), ['x', 'x']);
+
+    // A script that waits for its own message starts over in the same frame.
+    {
+        const {lengths, log} = await play((b, log) => [['flag', send(b, 'm')], ['m', b.changeVar('a', 1), log(b.variableExpr('a')),
+            b.stmt('control_if', {CONDITION: less(b, 'a', 5), SUBSTACK: send(b, 'm', true)}), log('done')]], 2);
+        assert.deepEqual(log, [1, 2, 3, 4, 5, 'done']);
+        assert.deepEqual(lengths, [6, 6]);
+    }
+
+    // Whoever waits for a script goes on in the frame in which that script's promise is kept.
+    assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', volume(b)]], 3)).lengths, [0, 1, 1]);
+    assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', ask(b)]], 4, {act: {2: runtime => runtime.submitAnswer('')}})).lengths, [0, 0, 1, 1]);
+    assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', sayFor(b)]], 5)).lengths, [0, 0, 0, 1, 1]);
+
+    // A script that begins anew is over for whoever waited for it, also when nobody waited for its first run.
+    for (const [opcode, hat] of [['event_broadcastandwait', 'm'], ['looks_switchbackdroptoandwait', 'backdrop']]) {
+        const start = (b, how = opcode) => b.stmt(how, hat === 'm' ? {BROADCAST_INPUT: b.broadcast('m')} : {BACKDROP: S('backdrop1')});
+        const {lengths} = await play((b, log) => [
+            ['flag', start(b, opcode.replace(/andwait$/, ''))], [hat, wait(b, 1)],
+            ['flag', wait(b, 0), start(b), log('x')], ['flag', wait(b, 0.05), start(b), log('y')]
+        ], 5);
+        assert.deepEqual(lengths, [0, 0, 0, 1, 1], opcode);
+    }
+
+    // "Stop all" ends questions, but whoever asked does not get to go on in what is left of the pass.
+    for (const turbo of [false, true]) {
+        const {log} = await play((b, log) => [['flag', wait(b, 0.05), log('stop'), stop(b, 'all')], ['flag', ask(b), log('no')]], 5, {turbo});
+        assert.deepEqual(log, ['stop']);
+    }
+
+    // A frame does not end while something is left to do: for a script that begins anew behind the pass, and
+    // where the last block before a wait was what another script waited for.
+    assert.deepEqual((await play((b, log) => [['m', wait(b, 0), send(b, 'n'), ask(b)], ['n', log('n'), b.stmt('control_forever')]], 3, {edit: hide, act: {
+        0: runtime => { runtime.startHats('broadcast', 'n'); runtime.startHats('broadcast', 'm'); }
+    }})).lengths, [1, 2, 2]);
+    assert.deepEqual((await play((b, log) => [
+        ['flag', b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('a'), OPERAND2: 1})}), log('x')],
+        ['flag', wait(b, 0), b.changeVar('a', 1), volume(b)]
+    ], 3)).lengths, [0, 1, 1]);
+
+    // The special names of costumes mean nothing to the stage, unlike those of backdrops.
+    {
+        const edit = json => { json.targets[0].costumes.push({...json.targets[0].costumes[0], name: 'backdrop2'}); };
+        const switchTo = (b, a, c) => b.stmt('looks_switchbackdropto', {BACKDROP: b.expr('operator_join', {STRING1: S(a), STRING2: S(c)})});
+        const costume = async (...name) => {
+            const {runtime, lengths} = await play((b, log) => [['flag', repeat(b, 3, switchTo(b, ...name), log('x'))]], 1, {edit});
+            return [runtime.getTargetForStage().costumeIndex, ...lengths];
+        };
+        assert.deepEqual(await costume('next ', 'costume'), [0, 3]);
+        assert.deepEqual(await costume('previous ', 'costume'), [0, 3]);
+        assert.deepEqual(await costume('no', 'body'), [0, 3]);
+        assert.deepEqual(await costume('next ', 'backdrop'), [1, 1]);
+    }
+
+    // A script that has begun anew goes on after it deleted its clone.
+    {
+        const goesOn = await play((b, log) => [['flag', cloneSelf(b), wait(b, 0), send(b, 'm')], ['m', b.changeVar('a', 1),
+            b.stmt('control_if', {CONDITION: less(b, 'a', 9), SUBSTACK: b.chain([send(b, 'm'), b.stmt('control_delete_this_clone'), log('x')])})]], 3);
+        assert.deepEqual(goesOn.lengths, [0, 2, 3]);
+        const ends = await play((b, log) => [['flag', cloneSelf(b), wait(b, 0), send(b, 'm')], ['m', b.stmt('control_delete_this_clone'), log('x')]], 3);
+        assert.deepEqual(ends.lengths, [0, 1, 1]);
+    }
+    console.log('ok - scripts take turns as in Scratch');
+})();

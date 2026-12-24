@@ -1,5 +1,8 @@
 Package {
     name: "bwrt"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["rt_*", "blood_alloc"] }
+    ffi: Ffi {
+        symbols: ["rt_*", "blood_alloc", "bwrt_memmove", "bwrt_ask", "bwrt_number_text", "bwrt_text_number"]
+        common: Link { c_sources: ["list_copy.c", "numbers.c"], c_flags: ["-O3"] }
+    }
 }

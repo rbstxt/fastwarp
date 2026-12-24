@@ -28,5 +28,5 @@ jobs:
         run: |
           set -o pipefail
           lscpu | grep 'Model name'
-          node tools/conform/parity.mjs --min 2682 | tee result.md
+          node tools/conform/parity.mjs --min 2729 | tee result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"

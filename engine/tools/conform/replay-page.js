@@ -243,7 +243,81 @@
     ctx.finishGpu = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
     ctx.stateText = () => stateText(twTargets(vm));
     setupTWInput(ctx, recording);
+    traceHats(ctx, runtime);
     return ctx;
+  };
+
+  // Every hat start of a kind a broadcast or input can cause, with the frame it happened in.
+  // Comparing the two engines' traces shows the first frame their thread scheduling parts ways,
+  // which a state hash only narrates from the outside.
+  const traceHats = (ctx, runtime) => {
+    const startHats = runtime.startHats;
+    const compact = {
+      event_whenflagclicked: 'flag', event_whenkeypressed: 'key',
+      event_whenbroadcastreceived: 'broadcast', event_whenthisspriteclicked: 'click',
+      event_whenstageclicked: 'click', event_whenbackdropswitchesto: 'backdrop',
+      event_whenclonecreated: 'clone', control_start_as_clone: 'clone',
+      event_whentouchingobject: 'touching', event_whengreaterthan: 'greater'
+    };
+    ctx.trace = [];
+    runtime.startHats = function (hat, opt, target) {
+      const name = compact[hat] || hat;
+      if (name !== 'touching' && name !== 'greater') {
+        const arg = typeof opt === 'string' ? opt : (opt && (opt.BROADCAST_OPTION ?? opt.KEY_OPTION)) || '';
+        ctx.trace.push(name === 'broadcast' ? `${ctx.frame}:b:${arg}` : `${ctx.frame}:${name}`);
+      }
+      return startHats.apply(this, arguments);
+    };
+    // Pass-level execution order over the first frames, where a divergence is born.
+    // Entries are frame.pass.target; the pass numbers are approximate but consistently so,
+    // and what matters is which targets run in which order inside each frame.
+    ctx.steps = [];
+    const sequencer = runtime.sequencer || runtime.scheduler;
+    if (sequencer && ctx.kind === 'tw') {
+      const stepThread = sequencer.stepThread;
+      sequencer.stepThread = function (thread) {
+        if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.getName()}`);
+        return stepThread.apply(this, arguments);
+      };
+    } else if (sequencer) {
+      const stepThread = sequencer.stepThread;
+      sequencer.stepThread = function (thread, until) {
+        if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name}`);
+        return stepThread.apply(this, arguments);
+      };
+      // Why a broadcast-and-wait keeps waiting is decided inside runtime.handleBusy:
+      // whether any started thread is still in the list, and whether all of them are
+      // "waiting" (tick-style) or one is runnable. Recording the verdicts of the first
+      // frames shows exactly which receiver state the two engines disagree about.
+      ctx.busy = [];
+      const handleBusy = runtime.handleBusy.bind(runtime);
+      runtime.handleBusy = id => {
+        const result = handleBusy(id);
+        if (ctx.frame < 4) {
+          const handle = runtime.handles.get ? runtime.handles.get(id | 0) : runtime.handles[id | 0];
+          let detail = 'other';
+          if (handle && handle.threads) {
+            detail = handle.threads.map(t => {
+              const inList = runtime.threads.indexOf(t) !== -1;
+              return `${t.target ? t.target.name : '?'}:${inList ? t.status : 'gone'}`;
+            }).join(',');
+          }
+          ctx.busy.push(`${ctx.frame}.${ctx.passesOf()} id${id}=${result} ${detail}`);
+        }
+        return result;
+      };
+      // The status each compiled thread returned, so a 1 (runnable) and a 2 (tick)
+      // suspension of the same script are told apart.
+      const stepStatuses = sequencer.stepThread;
+      sequencer.stepThread = function (thread, until) {
+        const before = thread.status;
+        const r = stepStatuses.apply(this, arguments);
+        if (ctx.frame < 4 && thread.target) {
+          (ctx.results || (ctx.results = [])).push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name} s${before}->${thread.status}`);
+        }
+        return r;
+      };
+    }
   };
 
   const setupTWInput = (ctx, recording) => {
@@ -382,6 +456,21 @@
       if (withDrawing && runtime.renderer && runtime.renderer.finish) runtime.renderer.finish();
     };
 
+    // The engine may end a frame once every thread only reports that another pass would repeat
+    // the same wait. That is invisible in normal play, but the replay protocol counts those
+    // passes as work, so make the bookkeeping status runnable here. WebAssembly exports are
+    // frozen; the prototype chain keeps every other export untouched.
+    if (runtime.projectExports && typeof runtime.projectExports.run === 'function') {
+      const exports = runtime.projectExports;
+      const run = exports.run;
+      const exact = Object.create(exports);
+      exact.run = function (...args) {
+        const status = run.apply(exports, args);
+        return status === 3 ? 1 : status;
+      };
+      runtime.projectExports = exact;
+    }
+
     // syncVisualRedraw() runs once after each pass of Scheduler.stepThreads. The reference patch
     // counts passes where every pass checks the clock and stops the frame at the recorded count;
     // before the first pass and while one runs, no time has passed.
@@ -406,6 +495,7 @@
     ctx.passesOf = () => passes;
     ctx.stateText = () => stateText(bwTargets(runtime));
     setupBWInput(ctx, recording);
+    traceHats(ctx, runtime);
     return ctx;
   };
 
@@ -470,7 +560,7 @@
               if (!target.disposed) {
                 const x = event.x - mouse.start.x + mouse.sprite.x;
                 const y = event.y - mouse.start.y + mouse.sprite.y;
-                runtime.rt.rt_goto(target.ptr, x, y);
+                runtime.rt.rt_goto_forced(target.ptr, x, y);
               }
             }
             return;
@@ -557,14 +647,15 @@
       window.__replayContext = ctx;
       return true;
     },
-    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false } = {}) {
+    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false, maxFrames = 0 } = {}) {
       const ctx = window.__replayContext;
       const kind = ctx.kind;
       ctx.frame = 0;
       ctx.drawInsideMs = 0;
       const checkpoints = {}, states = {}, stateTexts = {};
+      const driftFrames = [];
       let scriptMs = 0, drawMs = 0, frameMs = 0, checkMs = 0, drifted = 0, next = 0;
-      const total = Math.min(recording.frames, recording.passes.length);
+      const total = Math.min(recording.frames, recording.passes.length, maxFrames || Infinity);
       seed(1);
       if (kind === 'tw') virtualTimers(true);
       let frame = 0;
@@ -583,9 +674,16 @@
         }
         const t = performance.now();
         const drawBefore = ctx.drawInsideMs;
+        let appliedInputs = false;
         while (next < recording.inputs.length && recording.inputs[next].frame <= frame) {
           ctx.apply(recording.inputs[next++]);
+          appliedInputs = true;
         }
+        // In a real browser an input event lands between frames, so the microtasks it queues
+        // (for example the promise resolution that wakes an ask-and-wait thread after ANSWER)
+        // run before the next step. Applying inputs synchronously here needs the same flush or
+        // the thread wakes one frame late.
+        if (appliedInputs && kind === 'tw') await yieldToEventLoop();
         ctx.mouseHold();
         if (kind === 'tw') ctx.runtime._step();
         else ctx.runtime.step();
@@ -596,7 +694,11 @@
         const finishStart = performance.now();
         ctx.finishGpu();
         drawMs += (ctx.drawInsideMs - drawBefore) + (performance.now() - finishStart);
-        if (ctx.passesOf() !== (recording.passes[frame] ?? 1)) drifted++;
+        const wantedPasses = recording.passes[frame] ?? 1;
+        if (ctx.passesOf() !== wantedPasses) {
+          drifted++;
+          driftFrames.push([frame, ctx.passesOf(), wantedPasses]);
+        }
         frame++;
         await yieldToEventLoop();
         frameMs = realNow() - start - checkMs;
@@ -621,8 +723,9 @@
         stateTexts[frame] = text;
       }
       return {
-        id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted,
-        checkpoints, states, stateTexts,
+        id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
+        checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
+        busy: ctx.busy, results: ctx.results,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };
     },

@@ -87,25 +87,34 @@ class TextureAtlas {
         this.gl = gl;
         this.pageSize = pageSize;
         this.pages = [];
-        this.padCanvas = document.createElement('canvas');
+        // Padding canvases of the sizes recently uploaded keep their backing store; resizing a
+        // shared canvas for every costume made each upload allocate one again.
+        this.padCanvases = new Map();
     }
     _paddedSource (source, w, h) {
-        const cw = w + PAD * 2, ch = h + PAD * 2;
-        const canvas = this.padCanvas;
-        canvas.width = cw;
-        canvas.height = ch;
+        const cw = w + PAD * 2, ch = h + PAD * 2, key = cw * 65536 + ch;
+        let canvas = this.padCanvases.get(key);
+        if (canvas) {
+            this.padCanvases.delete(key);
+        } else {
+            if (this.padCanvases.size >= 8) {
+                this.padCanvases.delete(this.padCanvases.keys().next().value);
+            }
+            canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+        }
+        this.padCanvases.set(key, canvas);
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, cw, ch);
         ctx.drawImage(source, PAD, PAD, w, h);
         if (w > 0 && h > 0) {
-            ctx.drawImage(source, 0, 0, w, 1, PAD, 0, w, PAD);
-            ctx.drawImage(source, 0, h - 1, w, 1, PAD, PAD + h, w, PAD);
-            ctx.drawImage(source, 0, 0, 1, h, 0, PAD, PAD, h);
-            ctx.drawImage(source, w - 1, 0, 1, h, PAD + w, PAD, PAD, h);
-            ctx.drawImage(source, 0, 0, 1, 1, 0, 0, PAD, PAD);
-            ctx.drawImage(source, w - 1, 0, 1, 1, PAD + w, 0, PAD, PAD);
-            ctx.drawImage(source, 0, h - 1, 1, 1, 0, PAD + h, PAD, PAD);
-            ctx.drawImage(source, w - 1, h - 1, 1, 1, PAD + w, PAD + h, PAD, PAD);
+            // Copy the drawn picture's own edges outwards: top and bottom rows first, then the
+            // full-height side columns (which carry the corners too).
+            ctx.drawImage(canvas, PAD, PAD, w, 1, PAD, 0, w, PAD);
+            ctx.drawImage(canvas, PAD, PAD + h - 1, w, 1, PAD, PAD + h, w, PAD);
+            ctx.drawImage(canvas, PAD, 0, 1, ch, 0, 0, PAD, ch);
+            ctx.drawImage(canvas, PAD + w - 1, 0, 1, ch, PAD + w, 0, PAD, ch);
         }
         return canvas;
     }
@@ -363,6 +372,7 @@ export class CostumeStore {
             silhouetteScale: 0,
             largestMIPScale: 0,
             maxTextureScale,
+            sourceSize: svgText.length,
             // Not waited for: the size is already known.
             open: async () => {
                 let text = svgText;
@@ -407,6 +417,9 @@ export class CostumeStore {
     _visibleRegion (costume, mipScale) {
         const width = Math.floor(costume.width * mipScale), height = Math.floor(costume.height * mipScale);
         if (width * height < 200000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
+        // Finding the part that shows draws the drawing a second time. While there is room, a texture
+        // of at most a megapixel is cheaper to keep whole than to measure first.
+        if (!costume.cover && width * height <= 1048576 && this.bytes < TEXTURE_BUDGET / 2) return null;
         const {box} = costume.cover ||= findCover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
@@ -442,14 +455,14 @@ export class CostumeStore {
         return 0;
     }
 
+    _levelFor (costume, scaleX, scaleY) {
+        const requestedScale = Math.min(Math.max(Math.abs(scaleX), Math.abs(scaleY)) / 100, costume.maxTextureScale);
+        return Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
+    }
+
     variantFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume) return null;
-        let level = 0;
-        if (costume.type !== 'bitmap') {
-            const scaleMax = Math.max(Math.abs(scaleX), Math.abs(scaleY));
-            const requestedScale = Math.min(scaleMax / 100, costume.maxTextureScale);
-            level = Math.max(Math.ceil(Math.log2(requestedScale)) + INDEX_OFFSET, 0);
-        }
+        const level = costume.type === 'bitmap' ? 0 : this._levelFor(costume, scaleX, scaleY);
         const variant = costume.variants.get(level);
         if (variant) {
             variant.holder.lastUse = this.time;
@@ -474,16 +487,27 @@ export class CostumeStore {
         return this._store(costume, level, canvas, canvas.width, canvas.height, region || undefined);
     }
 
-    // As in SVGSkin, the outline comes from the largest picture made so far. It is read from the
-    // picture only when a project asks, because most costumes are only ever drawn.
+    // As in SVGSkin, the outline comes from the largest picture asked for so far. A question makes no
+    // texture: reading a canvas back waits for whatever the GPU was given before.
+    outlineScale (costume, scaleX = 100, scaleY = 100) {
+        if (costume.imageLoaded) {
+            const scale = Math.pow(2, this._levelFor(costume, scaleX, scaleY) - INDEX_OFFSET);
+            if (scale > costume.largestMIPScale && Math.floor(costume.width * scale) > 0 && Math.floor(costume.height * scale) > 0 &&
+                costume.source.naturalWidth > 0 && costume.source.naturalHeight > 0) {
+                costume.largestMIPScale = scale;
+                this._outlineChanged();
+            }
+        }
+        return costume.largestMIPScale;
+    }
+
+    // Read only when a project asks, because most costumes are only ever drawn.
     silhouetteFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;
-        this.variantFor(costume, scaleX, scaleY);
-        const scale = costume.largestMIPScale;
+        const scale = this.outlineScale(costume, scaleX, scaleY);
         if (scale && costume.silhouetteScale !== scale) {
-            const canvas = this._rasterizeSvgMIP(costume, scale);
             costume.silhouette = new Silhouette();
-            costume.silhouette.update(canvas);
+            costume.silhouette.update(this._rasterizeSvgMIP(costume, scale));
             costume.silhouette.unlazy();
             costume.silhouetteScale = scale;
         }
@@ -502,6 +526,7 @@ export class CostumeStore {
         for (const holder of this.holders) this.gl.deleteTexture(holder.texture);
         this.holders.clear();
         this.atlas.pages.length = 0;
+        this.atlas.padCanvases.clear();
         this.bytes = 0;
         this.costumes = [];
         this.closed.clear();

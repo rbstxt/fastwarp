@@ -2170,7 +2170,11 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
             // Wait for each card to become interactive and for the new field to appear and
             // receive focus before typing. The header can paint a frame ahead of card hit testing.
             const addInput = async (cardX, label) => {
-                const before = readPreview(await capturePng(page)).bbox;
+                let before = null;
+                for (let attempt = 0; attempt < 10 && !before; attempt++) {
+                    before = readPreview(await capturePng(page)).bbox;
+                    if (!before) await page.waitForTimeout(200);
+                }
                 if (!before) throw new Error(`Make a Block preview missing before adding ${label}`);
                 await page.mouse.move(cardX, 390);
                 await page.waitForFunction(() =>
@@ -2423,7 +2427,9 @@ async function runBatch5({ baseUrl, editorUrl }, browser) {
         let playerResult = {};
         try {
             const page = await ctxPlayer.newPage();
-            await page.goto(`${baseUrl}?player=1`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            // Use ?engine=vm: clicking the green-flag overlay starts the project, and this check reads
+            // scratch-vm target coordinates while dragging.
+            await page.goto(`${baseUrl}?player=1&engine=vm`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             // Dismiss green-flag overlay by clicking stage center once
             const box = await page.locator('#stage').boundingBox();
@@ -4814,9 +4820,10 @@ async function runBatch10({ baseUrl, editorUrl }, browser) {
             await page.clock.install({ time: clockStart });
             await page.clock.pauseAt(new Date(clockStart.getTime() + 5000));
             await page.mouse.click(30, 665);
-            await page.clock.runFor(150);
+            // Step past the modal's first egui frames so t0 shows the spinner, not the page before it.
+            await page.clock.runFor(450);
             const spinPng0 = await capturePng(page, shot('b10_spinner_t0'));
-            await page.clock.runFor(250);
+            await page.clock.runFor(200);
             const spinPng1 = await capturePng(page, shot('b10_spinner_t1'));
             gallery.resolve();
             await page.clock.resume();
@@ -5146,8 +5153,21 @@ async function runBatch11({ baseUrl, editorUrl }, browser) {
                 });
             }
             await injectBlocksViaVm(page, stack);
-            // Also zoom out with Ctrl+Wheel on workspace to guarantee reaching min_zoom even if startZoom > 1%
-            await page.mouse.move(500, 300);
+            // #47 routes Ctrl+wheel/pinch to workspace zoom only while the pointer is over the
+            // area published in window.__rustwarpPinchAreas, and to browser page zoom elsewhere.
+            const pinchPivot = await page.evaluate(() => {
+                const areas = window.__rustwarpPinchAreas;
+                const canvas = document.getElementById('rustwarp-canvas');
+                if (!areas || areas.length < 4 || !canvas) return null;
+                const rect = canvas.getBoundingClientRect();
+                return {
+                    x: Math.round(rect.left + (areas[0] + areas[2]) / 2),
+                    y: Math.round(rect.top + (areas[1] + areas[3]) / 2),
+                };
+            });
+            if (!pinchPivot) throw new Error('window.__rustwarpPinchAreas did not publish the workspace area');
+            await page.mouse.move(pinchPivot.x, pinchPivot.y);
+            await waitForFrames(page, 3);
             await page.keyboard.down('Control');
             for (let i = 0; i < 20; i++) {
                 await page.mouse.wheel(0, 240);

@@ -1,0 +1,65 @@
+[package]
+name = "rw-native-engine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "FastWarp Native: runs the engine's own WebAssembly as machine code, without a browser or V8"
+
+[dependencies]
+# raw_value: to read project.json without keeping it.
+serde_json = { version = "1", features = ["raw_value"] }
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+wasmtime = { version = "=52.0.1", default-features = false, features = ["runtime", "cranelift", "std", "anyhow", "gc", "gc-copying", "parallel-compilation", "threads"] }
+libc = "0.2"
+libm = "0.2"
+# Correctly rounded f64 math (BSD-3-Clause OR Apache-2.0), for jsmath.rs.
+pxfm = "0.2.3"
+wasmparser = "0.244"
+# Writes the loop that inject.rs adds to projects; the version that wasmtime brings along.
+wasm-encoder = { version = "0.264", default-features = false }
+# Wasmtime compiles functions in parallel with it; engine.rs decides on how many threads.
+rayon = "1"
+
+# For .sb3 files (MIT OR Zlib OR Apache-2.0).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+# Costume pictures for render_cpu: the versions that resvg brings along anyway.
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+png = "0.17"
+roxmltree = "0.20"
+svgtypes = "0.15"
+zune-jpeg = "0.4"
+gif = "0.13"
+
+# For engine.rs, which makes code executable itself; both come with wasmtime.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", default-features = false, features = ["mm"] }
+wasmtime-internal-jit-icache-coherence = "=52.0.1"
+
+[[bin]]
+name = "fastwarp-run"
+path = "src/bin/fastwarp-run.rs"
+
+# Checks jsmath.rs against cases from tools/native-bench/jsmath-check.mjs.
+[[bin]]
+name = "jsmath-check"
+path = "src/bin/jsmath-check.rs"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+# For development: quick to build, still optimized.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# Changed so that loops keep their variables in registers: see its Cargo.toml.
+[patch.crates-io]
+regalloc2 = { path = "vendor/regalloc2" }
