@@ -1,5 +1,5 @@
 # Replays the recordings of TurboWarp's pianola (about 145 real projects) in TurboWarp and FastWarp,
-# to find projects that are slow or go wrong. See replay.yml for how a replay works. The projects and
+# to find projects that are slow or that go wrong. See replay.yml for how a replay works. The projects and
 # recordings are fetched in the job at pinned versions and never committed, cached or uploaded.
 name: Replay wide
 on:
