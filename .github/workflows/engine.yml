@@ -74,6 +74,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
+      - name: Force toolchain install
+        run: echo force > rt/force-cache-miss
       - uses: ./.github/actions/engine-wasm
       - name: Save optimized runtime
         run: cp dist/rt.wasm /tmp/current.wasm
