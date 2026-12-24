@@ -567,9 +567,9 @@ fn direct_writes(c: C, body: u64) -> DirectWrites {
 }
 
 /// 整数ローカルへの移し替えを1つ出す。
-fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
+fn activate_integer(mut c: C, v: u64, r: Bounds, hull: Bounds, mut active: Vec<u64>) {
     remember_bounds(mut c, v, r)
-    c.hull[v] = unknown_bounds()
+    c.hull[v] = hull
     let l = local(mut c, TI)
     c.get_(c.loc[v])
     c.b(0xAA)
@@ -622,7 +622,7 @@ fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut activ
     }
     if !ok { return }
     for v in 0..c.vs.len() {
-        if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], mut active) }
+        if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], unknown_bounds(), mut active) }
     }
 }
 
@@ -700,7 +700,10 @@ pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, ea
         if tried > 8 { break }
         if env.len() == 0 {
             env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
-            for x in 0..c.vs.len() { if !c.vs[x].list && (m[x] & 6) == 0 { env[x] = var_bounds(c, x) } }
+            for x in 0..c.vs.len() {
+                if c.vs[x].list { continue }
+                if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
+            }
             if each != NONE && (m[each] & 84) == 0 { env[each] = Bounds { lo: 1, hi: count } }
         }
         let step = reach(mut c, body, v, m, mut env)
@@ -708,8 +711,7 @@ pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, ea
         let start = c.bounds[(before[v] >> 8) - 1]
         let all = bounded_range(start.lo + step.lo * count, start.hi + step.hi * count)
         if all.lo > all.hi { continue }
-        activate_integer(mut c, v, all, mut active)
-        c.hull[v] = all
+        activate_integer(mut c, v, all, all, mut active)
     }
 }
 
@@ -822,7 +824,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
                     advance_env(mut c, loop_stmt.b, at, mut env)
                     let input = env_bounds(c, n.a, env)
                     if input.lo >= 0 && input.lo <= input.hi {
-                        activate_integer(mut c, v, r, mut active)
+                        activate_integer(mut c, v, r, r, mut active)
                     }
                 }
             }
@@ -848,7 +850,12 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
             // ループの先頭には最後の条件判定も含まれる。
             if limit.hi + hi > r.hi { r.hi = limit.hi + hi }
         }
-        activate_integer(mut c, v, r, mut active)
+        let whole = r
+        if loop_stmt.op == Sp.Repeat {
+            if lo < 0 { whole.lo += lo }
+            if hi > 0 { whole.hi += hi }
+        }
+        activate_integer(mut c, v, r, whole, mut active)
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active)
     if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active) }
