@@ -48,6 +48,9 @@ const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const DEFAULT_OUT = join(DEFAULT_OUT_DIR, 'sound-editor/report.json');
 const SOUND_NAME = 'Meow';
 const RENAMED_SOUND = 'MeowVerified';
+// Longer than 2s so the SwiftShader screenshot path (a playing-state capture can take ~1.4s)
+// samples the playhead mid-playback in both builds instead of racing a 1.4s selection.
+const FIXTURE_SECONDS = 12;
 
 // The canonical 1280x720 window shows the sound editor detail pane at x=155..781,
 // y=91..686 (asset-panel split from web/default-project). Coordinates below are
@@ -225,11 +228,11 @@ async function openReference(browser, baseUrl) {
 // Fixture sound
 // ---------------------------------------------------------------------------
 
-// Adds a deterministic 2 second "Meow" WAV. The default project ships no sounds
+// Adds a deterministic "Meow" WAV (FIXTURE_SECONDS long). The default project ships no sounds
 // (reference/scratch-gui/src/lib/default-project/project-data.js: sounds: []), so
 // both builds start from exactly these samples.
 async function addFixtureSound(page) {
-    await page.evaluate(async name => {
+    await page.evaluate(async ({name, seconds}) => {
         // The default project ships no sounds (reference default-project/project-data.js),
         // but clear any that a future fixture project might add so index 0 is ours.
         while (window.vm.editingTarget.sprite.sounds.length > 0) {
@@ -237,7 +240,6 @@ async function addFixtureSound(page) {
         }
         window.vm.emitTargetsUpdate();
         const sampleRate = 44100;
-        const seconds = 2;
         const n = sampleRate * seconds;
         const samples = new Float32Array(n);
         for (let i = 0; i < n; i++) {
@@ -290,7 +292,7 @@ async function addFixtureSound(page) {
             asset,
         }, window.vm.editingTarget.id);
         window.vm.emitTargetsUpdate();
-    }, SOUND_NAME);
+    }, {name: SOUND_NAME, seconds: FIXTURE_SECONDS});
     await page.waitForFunction(
         () => window.vm.editingTarget.sprite.sounds.length === 1,
         null,
@@ -596,27 +598,16 @@ async function clickEffect(page, wave, name, pause = 120) {
 }
 
 async function clickPlay(page, wave, pause = 60) {
-    // Don't wait multiple rendered frames here: the 2s fixture plays from 0.2..0.9 (1.4s),
-    // and on SwiftShader a clickAt-style 7-frame settle exceeds the whole playback before
-    // the first capture. Send the press/release and park the pointer so the next frame
-    // paints the playing state, then let the caller's 180ms sleep capture it mid-play.
+    // Send the press/release and give egui one frame to turn it into a click before parking
+    // the pointer. FIXTURE_SECONDS leaves enough playback window for the slow SwiftShader
+    // playing-state captures after this.
     const point = uiPoint(wave, 22, wave.h + 77);
-    const t0 = Date.now();
-    const mark = label => console.log(`[sound-click ${label}] ${Date.now() - t0}ms`);
     await page.mouse.move(point.x, point.y);
-    mark('move');
     await page.mouse.down();
-    mark('down');
     await page.mouse.up();
-    mark('up');
-    // One frame lets egui turn the press/release into a click before the pointer parks;
-    // the caller's 180ms sleep then captures the playhead mid-playback.
     await waitForFrames(page, 1);
-    mark('frame1');
     await page.mouse.move(900, 300);
-    mark('park');
     await sleep(pause);
-    mark('pause');
 }
 
 async function selectAll(page) {
@@ -731,18 +722,15 @@ async function runSuite(page, wave, canonical, tag, shots) {
     const playTrace = {};
     const t0 = Date.now();
     await clickPlay(page, wave, 40);
-    console.log(`[sound-play after-click] ${Date.now() - t0}ms`);
     await sleep(180);
     const playMid1 = await capturePlayButton('playing');
-    console.log(`[sound-play after-playbtn] ${Date.now() - t0}ms`);
     const playWave1 = await captureWave('playing-1');
     const t1 = Date.now();
-    console.log(`[sound-play after-wave1] ${Date.now() - t0}ms`);
     await sleep(320);
     const playWave2 = await captureWave('playing-2');
     const t2 = Date.now();
-    // Selection ends at 0.9 of a 2 s sound: playback ends at ~1.4 s after Play.
-    await sleep(Math.max(300, 2000 - (Date.now() - t0)));
+    // Selection ends at 0.9 of the fixture; wait out the full sound duration so playback ends.
+    await sleep(Math.max(300, FIXTURE_SECONDS * 1000 - (Date.now() - t0)));
     const playWaveEnd = await captureWave('ended');
     const playEnd = await capturePlayButton('ended');
 
@@ -764,7 +752,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     playTrace.elapsed1 = t1 - t0;
     playTrace.elapsed2 = t2 - t0;
     playTrace.speed = head1 && head2 ? Number((((head2.x - head1.x) / canonical.w) / ((t2 - t1) / 1000)).toFixed(3)) : null;
-    playTrace.expectSpeed = Number((1 / 2).toFixed(3)); // fraction of the whole sound per second
+    playTrace.expectSpeed = Number((1 / FIXTURE_SECONDS).toFixed(3)); // fraction of the whole sound per second
     playTrace.endStopped = !endPlayhead;
     playTrace.buttonChanged = Number(diffRegion(playIdle, playMid1, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3));
     playTrace.buttonRestored = Number(diffRegion(playIdle, playEnd, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3));
@@ -783,20 +771,16 @@ async function runSuite(page, wave, canonical, tag, shots) {
     // in the Reference the focused Play <button> would also fire its default click.
     if (tag === 'rw') {
         const keyboard = {};
-        const k0 = Date.now();
         await page.mouse.move(900, 300);
         await page.keyboard.press('Space');
         await sleep(180);
         const spacePlaying = await capturePlayButton('space-playing');
-        console.log(`[sound-kbd after-first] ${Date.now() - k0}ms`);
         keyboard.spaceStarted = Number(
             diffRegion(playIdle, spacePlaying, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3)
         );
         await page.keyboard.press('Space');
-        console.log(`[sound-kbd after-second-press] ${Date.now() - k0}ms`);
         await sleep(220);
         const spaceStopped = await capturePlayButton('space-stopped');
-        console.log(`[sound-kbd after-second-capture] ${Date.now() - k0}ms`);
         keyboard.spaceStopped = Number(
             diffRegion(playIdle, spaceStopped, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3)
         );
@@ -1041,9 +1025,10 @@ async function main() {
         ));
 
         const play = rt.measurements.playhead ?? {};
+        const expectedSpeed = 1 / FIXTURE_SECONDS; // fraction of the full sound per second
         const speedOk =
             Number.isFinite(play.speed) &&
-            play.speed > 0.3 && play.speed < 0.75; // expected 1 / 2s = 0.5 fraction/s
+            play.speed > expectedSpeed * 0.6 && play.speed < expectedSpeed * 1.5;
         const positionOk =
             Number.isFinite(play.playhead1) && Number.isFinite(play.playhead2) &&
             play.playhead1 > 0.2 && play.playhead1 < 0.9 &&
