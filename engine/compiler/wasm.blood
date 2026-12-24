@@ -231,6 +231,7 @@ pub fn begin(mut c: C, np: u64) {
     c.have = Vec.filled<u64>(n, 0)
     c.loc = Vec.filled<u64>(n, NONE)
     c.locd = Vec.filled<u64>(n, NONE)
+    c.hull = Vec.filled<Bounds>(n, Bounds { lo: 1, hi: 0 })
     c.gly = Vec.filled<u64>(n, NONE)
 }
 

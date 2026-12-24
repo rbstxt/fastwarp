@@ -236,6 +236,41 @@ fn release(mut c: C) {
     while c.td.len() > 0 { c.fd.push(c.td.pop() ?? 0) }
 }
 
+/// 式がリストlを読まず、ほかの何も変えないと分かるか。知らない式はいいえとする。
+fn apart(c: C, i: u64, l: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Var | .Arg => true,
+        .Len => n.a != l,
+        .Get => n.a != l && apart(c, n.b, l),
+        .Add | .Sub | .Mul | .Div | .Mod | .Join | .Letter => apart(c, n.a, l) && apart(c, n.b, l),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .StrLen => apart(c, n.a, l),
+        _ => false
+    }
+}
+
+/// 同じリストへの挿入と削除が隣り合うなら1回の呼び出しにする。要素の移動や挿入ソートでは、
+/// 2つの位置の間だけをずらせば済む。後の文の式がそのリストを読むときは順番が変わるので使わない。
+fn edit_pair(mut c: C, i: u64) -> bool {
+    let s = c.ss[i]
+    if !(s.op is .Insert | .Del) || s.nx == 0 { return false }
+    let t = c.ss[s.nx]
+    if t.a != s.a || t.op != (if s.op == Sp.Insert { Sp.Del } else { Sp.Insert }) { return false }
+    let gone = if s.op == Sp.Del { s.b } else { t.b }
+    // allとlastはそれぞれ専用の速い形がある
+    if c.ns[gone].op == Op.Str { return false }
+    if !apart(c, t.b, s.a) || (t.op == Sp.Insert && !apart(c, t.c, s.a)) { return false }
+    laddr(mut c, s.a)
+    val(mut c, s.b)
+    if s.op == Sp.Insert { stored(mut c, s.c) }
+    val(mut c, t.b)
+    if t.op == Sp.Insert { stored(mut c, t.c) }
+    c.call_(if s.op == Sp.Insert { RT_LIST_INSERT_DELETE } else { RT_LIST_DELETE_INSERT })
+    forget(mut c, s.a)
+    drop_items(mut c, s.a)
+    true
+}
+
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     while i != 0 {
@@ -245,6 +280,11 @@ pub fn list_of(mut c: C, head: u64) {
             batch(mut c, i, e)
             release(mut c)
             i = e
+            continue
+        }
+        if edit_pair(mut c, i) {
+            release(mut c)
+            i = c.ss[c.ss[i].nx].nx
             continue
         }
         let again = c.again
@@ -1110,9 +1150,22 @@ fn each(mut c: C, s: S) {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         see(c, s.b, mut m)
         walk(c, s.c, mut m)
+        if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
         m[s.a] |= 2
+        let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
+        let active: Vec<u64> = []
+        // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
+        let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
+        if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active) }
+        if whole_var {
+            c.locd[s.a] = local(mut c, TI)
+            c.hull[s.a] = Bounds { lo: 1, hi: r.hi }
+            active.push(s.a)
+        }
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -1142,6 +1195,11 @@ fn each(mut c: C, s: S) {
         c.set_(n)
         let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
+        if whole_var {
+            c.set_(c.locd[s.a])
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+            remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
+        } else {
         if narrow { c.b(0xB7) }
         if c.sm && !c.deferred {
             note(mut c, s.a)
@@ -1151,12 +1209,15 @@ fn each(mut c: C, s: S) {
             keep_var(mut c, s.a)
             if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
+        }
         list_of(mut c, s.c)
         settle(mut c, top, m)
         c.b(0x0C)
         c.b(0)
         end(mut c)
         end(mut c)
+        c.solo = solo
+        end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
         free(mut c, ty, n)

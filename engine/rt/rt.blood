@@ -3089,6 +3089,80 @@ pub fn rt_list_delete(l: u32, idx: u64) {
     }
 }
 
+// A numeric 1-based index as a position in a list of `length` items, or -1 for anything else.
+@overflow(wrap)
+@inline(always)
+priv fn list_position(idx: u64, length: u64) -> i64 {
+    if !is_num(idx) { return -1 }
+    let n: f64 = std.f64.from_bits(idx).floor()
+    if !(n >= 1.0 && n <= length.to_f64()) { return -1 }
+    (n - 1.0).to_i64()
+}
+
+// Take the item at `from` out and leave v at `to`, moving only the items between them.
+// False when two separate edits would move fewer items, as at opposite ends of the list.
+@overflow(wrap)
+priv fn list_shift(l: u64, from: u64, to: u64, v: u64) -> bool needs { std.Unsafe, Heap, ListMem } {
+    let len: u64 = list_len(l).to_u64()
+    let data: u64 = list_data(l)
+    let words: u64 = if from < to { to - from } else { from - to }
+    let a: u64 = if from * 2u64 < len { from } else { len - from }
+    let b: u64 = if to * 2u64 < len { to } else { len - to }
+    if words > a + b { return false }
+    if from < to { list_copy_fwd(data + from * 8u64, data + (from + 1u64) * 8u64, words) }
+    if to < from { list_copy_bwd(data + (to + 1u64) * 8u64, data + to * 8u64, words) }
+    wr64(data + to * 8u64, v)
+    list_note_value(l, v)
+    true
+}
+
+// Insert v at idx, then delete at gone. The same as the two calls in turn.
+@overflow(wrap)
+@export("rt_list_insert_delete")
+pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
+    provide { std.Unsafe, Heap, ListMem } {
+        if l == 0u32 { return }
+        let a: u64 = l.to_u64()
+        let len: u32 = list_len(a)
+        if len < list_limit() {
+            let at: i64 = list_position(idx, len.to_u64() + 1u64)
+            let out: i64 = list_position(gone, len.to_u64() + 1u64)
+            if at >= 0 && out >= 0 {
+                // The new item itself goes away again.
+                if at == out { return }
+                let done: bool = if out > at {
+                    list_shift(a, (out - 1).to_u64(), at.to_u64(), v)
+                } else {
+                    list_shift(a, out.to_u64(), (at - 1).to_u64(), v)
+                }
+                if done { return }
+            }
+        }
+    }
+    rt_list_insert(l, idx, v)
+    rt_list_delete(l, gone)
+}
+
+// Delete at gone, then insert v at idx. The same as the two calls in turn.
+@overflow(wrap)
+@export("rt_list_delete_insert")
+pub fn rt_list_delete_insert(l: u32, gone: u64, idx: u64, v: u64) {
+    provide { std.Unsafe, Heap, ListMem } {
+        if l == 0u32 { return }
+        let a: u64 = l.to_u64()
+        let len: u32 = list_len(a)
+        if len <= list_limit() {
+            let out: i64 = list_position(gone, len.to_u64())
+            let at: i64 = list_position(idx, len.to_u64())
+            if at >= 0 && out >= 0 {
+                if list_shift(a, out.to_u64(), at.to_u64(), v) { return }
+            }
+        }
+    }
+    rt_list_delete(l, gone)
+    rt_list_insert(l, idx, v)
+}
+
 @overflow(wrap)
 @export("rt_list_clear")
 pub fn rt_list_clear(l: u32) {
