@@ -1,13 +1,13 @@
 //! Text functions of the runtime again, with the processor's vector instructions.
 //!
 //! WebAssembly has vectors of 16 bytes and no way to jump on one of them quickly; a search through a long text
-//! is several times faster with AVX2. What stands here answers the usual cases and leaves the others to the
+//! is several times faster with AVX2 or NEON. What stands here answers the usual cases and leaves the others to the
 //! runtime's own function, so it need not know all of JavaScript's rules for upper and lower case.
 //!
 //! Compiled code calls these directly (direct.rs). They read the runtime's memory, which never moves
 //! (`memory_may_move` in engine.rs).
 
-use crate::direct::{Context, FuncRef};
+use crate::direct::FuncRef;
 use crate::host::Host;
 use crate::values::{PAYLOAD_MASK, STRING_TAG, TAG_MASK};
 use wasmtime::{Func, Linker, Memory, Result, Store};
@@ -21,26 +21,30 @@ struct Over {
 
 /// What the runtime exports, where its place is taken by a function from here.
 pub fn define(linker: &mut Linker<Host>, store: &mut Store<Host>, memory: Memory, contains_func: Option<Func>) -> Result<()> {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(func) = contains_func.filter(|f| f.typed::<(i64, i64), i32>(&*store).is_ok() && std::is_x86_feature_detected!("avx2")) {
+    if let Some(func) = contains_func.filter(|f| f.typed::<(i64, i64), i32>(&*store).is_ok() && crate::direct::usable() && usable()) {
         let mut records = std::mem::take(&mut store.data_mut().leaves);
         let memory = memory.data_ptr(&*store).cast_const();
         // SAFETY: the type was checked. `contains` stays in registers, and neither traps nor panics. The original
         // may trap, which leaves this frame without returning; it holds nothing that has to be dropped.
-        let func = unsafe { records.replace(&mut *store, func, contains as extern "sysv64" fn(_, _, _, _) -> _ as *const (), |original| Over { memory, original }) };
+        let func = unsafe { records.replace(&mut *store, func, contains as *const (), |original| Over { memory, original }) };
         store.data_mut().leaves = records;
         linker.define(&mut *store, "rt", "rt_contains", func)?;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = (linker, store, memory, contains_func);
     Ok(())
+}
+
+/// Whether `contains` can run here.
+fn usable() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    cfg!(target_arch = "aarch64")
 }
 
 /// The text of a string value.
 ///
 /// # Safety
 /// `bits` is a value that the runtime made, and `memory` its memory.
-#[cfg(target_arch = "x86_64")]
 unsafe fn units<'a>(memory: *const u8, bits: i64) -> Option<&'a [u16]> {
     if bits as u64 & TAG_MASK != STRING_TAG {
         return None;
@@ -54,30 +58,76 @@ unsafe fn units<'a>(memory: *const u8, bits: i64) -> Option<&'a [u16]> {
     }
 }
 
-/// `rt_contains(text, part)`: whether the text contains the part, upper and lower case being the same.
-#[cfg(target_arch = "x86_64")]
-extern "sysv64" fn contains(over: *const Over, caller: Context, text: i64, part: i64) -> i32 {
-    // SAFETY: the context is the one made in `define`, for a processor with AVX2; the values come from
-    // compiled code. The original has the same type and gets what it would have got.
+/// # Safety
+/// The context is the one made in `define`, for a processor with the vectors that `search` needs; the values come
+/// from compiled code.
+#[inline]
+unsafe fn look(over: *const Over, text: i64, part: i64) -> Option<bool> {
+    // SAFETY: as above.
     unsafe {
-        let over = &*over;
-        if let (Some(text), Some(part)) = (units(over.memory, text), units(over.memory, part))
-            && let Some(found) = search(text, part)
-        {
-            return found as i32;
-        }
-        let original: extern "sysv64" fn(Context, Context, i64, i64) -> i32 = std::mem::transmute(over.original.wasm_call);
-        original(over.original.context, caller, text, part)
+        let memory = (*over).memory;
+        search(units(memory, text)?, units(memory, part)?)
     }
 }
 
-/// Longer parts are left to the runtime.
+/// `rt_contains(text, part)`: whether the text contains the part, upper and lower case being the same.
 #[cfg(target_arch = "x86_64")]
+extern "sysv64" fn contains(over: *const Over, caller: crate::direct::Context, text: i64, part: i64) -> i32 {
+    // SAFETY: called as `look` asks. The original has the same type and gets what it would have got.
+    unsafe {
+        if let Some(found) = look(over, text, part) {
+            return found as i32;
+        }
+        let original: extern "sysv64" fn(crate::direct::Context, crate::direct::Context, i64, i64) -> i32 = std::mem::transmute((*over).original.wasm_call);
+        original((*over).original.context, caller, text, part)
+    }
+}
+
+/// The same for ARM, where the arguments are in x2 to x5 and the answer belongs into w2 (direct.rs). The original is
+/// jumped to, as if it had been called itself.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn contains() {
+    /// 2: ask the original.
+    extern "C" fn look_here(over: *const Over, text: i64, part: i64) -> u32 {
+        // SAFETY: called as `look` asks.
+        unsafe { look(over, text, part) }.map_or(2, u32::from)
+    }
+    std::arch::naked_asm!(
+        "stp x29, x30, [sp, #-48]!",
+        "mov x29, sp",
+        "stp x2, x3, [sp, #16]",
+        "stp x4, x5, [sp, #32]",
+        "mov x0, x2",
+        "mov x1, x4",
+        "mov x2, x5",
+        "bl {look}",
+        "cmp w0, #2",
+        "b.eq 2f",
+        "mov w2, w0",
+        "ldp x29, x30, [sp], #48",
+        "ret",
+        "2:",
+        "ldp x9, x3, [sp, #16]",
+        "ldp x4, x5, [sp, #32]",
+        "ldp x29, x30, [sp], #48",
+        "ldr x16, [x9, #{code}]",
+        "ldr x2, [x9, #{context}]",
+        "br x16",
+        look = sym look_here,
+        code = const std::mem::offset_of!(Over, original) + std::mem::offset_of!(FuncRef, wasm_call),
+        context = const std::mem::offset_of!(Over, original) + std::mem::offset_of!(FuncRef, context),
+    )
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn contains() {}
+
+/// Longer parts are left to the runtime.
 const LONGEST: usize = 256;
 
 /// Lower case for a character whose lower case is known here to be one unit: ASCII, and from the CJK radicals
 /// to the Vai syllables, among them kana and Chinese characters, where there is no case.
-#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn fold(unit: u16) -> Option<u16> {
     match unit {
@@ -87,11 +137,106 @@ fn fold(unit: u16) -> Option<u16> {
     }
 }
 
-/// `None` when a character is there whose lower case is not known here and might matter.
+/// Sixteen units at a time.
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn search(text: &[u16], part: &[u16]) -> Option<bool> {
+mod vector {
     use std::arch::x86_64::*;
+
+    pub type Units = __m256i;
+    /// Each unit has so many bits in what `mask` gives.
+    pub const BITS: usize = 2;
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn splat(unit: u16) -> Units { _mm256_set1_epi16(unit as i16) }
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn load(from: &[u16; 16]) -> Units {
+        // SAFETY: as long as a vector; it need not be aligned.
+        unsafe { _mm256_loadu_si256(from.as_ptr().cast()) }
+    }
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn and(a: Units, b: Units) -> Units { _mm256_and_si256(a, b) }
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn equal(a: Units, b: Units) -> Units { _mm256_cmpeq_epi16(a, b) }
+    /// One bit for each unit that is all ones.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn mask(a: Units) -> u64 { (_mm256_movemask_epi8(a) as u32 & 0x5555_5555) as u64 }
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn all(a: Units) -> bool { _mm256_movemask_epi8(a) == -1 }
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn fold(x: Units) -> Units {
+        let upper = _mm256_and_si256(_mm256_cmpgt_epi16(x, _mm256_set1_epi16(0x40)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0x5B), x));
+        _mm256_or_si256(x, _mm256_and_si256(upper, _mm256_set1_epi16(0x20)))
+    }
+    /// All ones for each unit that the other `fold` knows.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    pub fn known(x: Units) -> Units {
+        let ascii = _mm256_cmpeq_epi16(_mm256_srli_epi16::<7>(x), _mm256_setzero_si256());
+        let over = _mm256_subs_epu16(_mm256_sub_epi16(x, _mm256_set1_epi16(0x2E80)), _mm256_set1_epi16((0xA63Fu16 - 0x2E80) as i16));
+        _mm256_or_si256(ascii, _mm256_cmpeq_epi16(over, _mm256_setzero_si256()))
+    }
+}
+
+/// The same for ARM, as two vectors of eight.
+#[cfg(target_arch = "aarch64")]
+mod vector {
+    use std::arch::aarch64::*;
+
+    pub type Units = [uint16x8_t; 2];
+    pub const BITS: usize = 4;
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn splat(unit: u16) -> Units { [vdupq_n_u16(unit); 2] }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn load(from: &[u16; 16]) -> Units {
+        // SAFETY: as long as two vectors.
+        unsafe { [vld1q_u16(from.as_ptr()), vld1q_u16(from.as_ptr().add(8))] }
+    }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn and(a: Units, b: Units) -> Units { [vandq_u16(a[0], b[0]), vandq_u16(a[1], b[1])] }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn equal(a: Units, b: Units) -> Units { [vceqq_u16(a[0], b[0]), vceqq_u16(a[1], b[1])] }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn mask(a: Units) -> u64 {
+        // A byte for each unit, then four bits of each of these.
+        let bytes = vreinterpretq_u16_u8(vuzp1q_u8(vreinterpretq_u8_u16(a[0]), vreinterpretq_u8_u16(a[1])));
+        vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(bytes))) & 0x1111_1111_1111_1111
+    }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn all(a: Units) -> bool { vminvq_u16(vandq_u16(a[0], a[1])) == u16::MAX }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn fold(x: Units) -> Units {
+        [0, 1].map(|i| {
+            let upper = vcltq_u16(vsubq_u16(x[i], vdupq_n_u16(0x41)), vdupq_n_u16(26));
+            vorrq_u16(x[i], vandq_u16(upper, vdupq_n_u16(0x20)))
+        })
+    }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub fn known(x: Units) -> Units {
+        [0, 1].map(|i| vorrq_u16(vcltq_u16(x[i], vdupq_n_u16(0x80)), vcleq_u16(vsubq_u16(x[i], vdupq_n_u16(0x2E80)), vdupq_n_u16(0xA63F - 0x2E80))))
+    }
+}
+
+/// `None` when a character is there whose lower case is not known here and might matter.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+fn search(text: &[u16], part: &[u16]) -> Option<bool> {
     let size = part.len();
     if size == 0 || size > LONGEST || size > text.len() {
         return None;
@@ -111,30 +256,21 @@ fn search(text: &[u16], part: &[u16]) -> Option<bool> {
         let found = (0..places).any(matches);
         return (found || text.iter().all(|&u| fold(u).is_some())).then_some(found);
     }
-    let [first, last] = [lower[0], lower[size - 1]].map(|u| _mm256_set1_epi16(u as i16));
-    let fold_all = |x: __m256i| {
-        let upper = _mm256_and_si256(_mm256_cmpgt_epi16(x, _mm256_set1_epi16(0x40)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0x5B), x));
-        _mm256_or_si256(x, _mm256_and_si256(upper, _mm256_set1_epi16(0x20)))
-    };
-    let known = |x: __m256i| {
-        let ascii = _mm256_cmpeq_epi16(_mm256_srli_epi16::<7>(x), _mm256_setzero_si256());
-        let over = _mm256_subs_epu16(_mm256_sub_epi16(x, _mm256_set1_epi16(0x2E80)), _mm256_set1_epi16((0xA63Fu16 - 0x2E80) as i16));
-        _mm256_or_si256(ascii, _mm256_cmpeq_epi16(over, _mm256_setzero_si256()))
-    };
+    let [first, last] = [vector::splat(lower[0]), vector::splat(lower[size - 1])];
     // SAFETY: called with places where 16 units follow.
-    let load = |at: usize| unsafe { _mm256_loadu_si256(text.as_ptr().add(at).cast()) };
-    let mut all_known = _mm256_set1_epi16(-1);
+    let load = |at: usize| vector::load(unsafe { &*text.as_ptr().add(at).cast() });
+    let mut all_known = vector::splat(u16::MAX);
     let mut at = 0;
     loop {
         // The last step goes back to end where the places end.
         at = at.min(places - WIDTH);
         let here = load(at);
-        all_known = _mm256_and_si256(all_known, known(here));
-        let begins = _mm256_cmpeq_epi16(fold_all(here), first);
-        let ends = _mm256_cmpeq_epi16(fold_all(load(at + size - 1)), last);
-        let mut hits = _mm256_movemask_epi8(_mm256_and_si256(begins, ends)) as u32 & 0x5555_5555;
+        all_known = vector::and(all_known, vector::known(here));
+        let begins = vector::equal(vector::fold(here), first);
+        let ends = vector::equal(vector::fold(load(at + size - 1)), last);
+        let mut hits = vector::mask(vector::and(begins, ends));
         while hits != 0 {
-            if matches(at + hits.trailing_zeros() as usize / 2) {
+            if matches(at + hits.trailing_zeros() as usize / vector::BITS) {
                 return Some(true);
             }
             hits &= hits - 1;
@@ -144,11 +280,15 @@ fn search(text: &[u16], part: &[u16]) -> Option<bool> {
             break;
         }
     }
-    let known = _mm256_movemask_epi8(all_known) == -1 && text[places..].iter().all(|&u| fold(u).is_some());
+    let known = vector::all(all_known) && text[places..].iter().all(|&u| fold(u).is_some());
     known.then_some(false)
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+/// Never called: `usable` says no.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+unsafe fn search(_: &[u16], _: &[u16]) -> Option<bool> { None }
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {
     use super::*;
 
@@ -163,7 +303,7 @@ mod tests {
 
     #[test]
     fn searches_as_a_plain_loop_does() {
-        if !std::is_x86_feature_detected!("avx2") {
+        if !usable() {
             return;
         }
         let mut state = 7u64;
@@ -177,7 +317,7 @@ mod tests {
             let kinds = if round % 2 == 0 { 2 } else { letters.len() - random(4) };
             let mut text = |n: usize| (0..n).map(|_| letters[random(kinds)]).collect::<Vec<_>>();
             let (a, b) = (text(round % 70), text(1 + round % 11));
-            // SAFETY: AVX2 is there.
+            // SAFETY: the vectors are there.
             let found = unsafe { search(&a, &b) };
             let folded = |v: &[u16]| v.iter().map(|&u| fold(u).unwrap_or(u)).collect::<Vec<_>>();
             let (x, y) = (folded(&a), folded(&b));

@@ -110,8 +110,37 @@ impl Raw {
                 }
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let (a, b) = ((from as usize).next_multiple_of(4096), to as usize / 4096 * 4096);
+            if a < b && b <= self.len {
+                // SAFETY: as above. What is committed anew reads as zero.
+                unsafe {
+                    let at = self.base.add(a).cast();
+                    // Fails where the range spans several allocations, and changes nothing then.
+                    if windows::VirtualFree(at, b - a, windows::MEM_DECOMMIT) != 0 {
+                        let again = windows::VirtualAlloc(at, b - a, windows::MEM_COMMIT, windows::PAGE_READWRITE);
+                        assert!(!again.is_null(), "out of memory");
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         let _ = (from, to);
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::ffi::c_void;
+    pub const MEM_COMMIT: u32 = 0x1000;
+    pub const MEM_DECOMMIT: u32 = 0x4000;
+    pub const PAGE_READWRITE: u32 = 4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+        pub fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
+        pub safe fn GetCurrentThreadStackLimits(low: &mut usize, high: &mut usize);
     }
 }
 
@@ -153,24 +182,33 @@ fn find_stack() -> Option<(usize, usize)> {
     Some((high - size, high))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+#[cfg(windows)]
+fn find_stack() -> Option<(usize, usize)> {
+    let (mut low, mut high) = (0, 0);
+    windows::GetCurrentThreadStackLimits(&mut low, &mut high);
+    (high != 0).then_some((low, high))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", windows)))]
 fn find_stack() -> Option<(usize, usize)> { None }
 
 /// Calls `f` with every aligned word of this thread's stack above here, and the registers that a function
 /// has to keep for its caller. Compiled code saves all others itself before it calls anything.
 #[inline(never)]
 fn stack_words(top: usize, f: &mut dyn FnMut(u64)) {
-    let mut saved = [0u64; 12];
+    let mut saved = [0u64; 20];
     #[cfg(target_arch = "x86_64")]
     // SAFETY: only stores registers into the array.
     unsafe {
-        std::arch::asm!("mov [{0}], rbx", "mov [{0} + 8], rbp", "mov [{0} + 16], r12", "mov [{0} + 24], r13", "mov [{0} + 32], r14", "mov [{0} + 40], r15",
+        std::arch::asm!("mov [{0}], rbx", "mov [{0} + 8], rbp", "mov [{0} + 16], r12", "mov [{0} + 24], r13", "mov [{0} + 32], r14", "mov [{0} + 40], r15", "mov [{0} + 48], rsi", "mov [{0} + 56], rdi",
             in(reg) saved.as_mut_ptr(), options(nostack, preserves_flags));
     }
     #[cfg(target_arch = "aarch64")]
     // SAFETY: only stores registers into the array.
     unsafe {
         std::arch::asm!("stp x19, x20, [{0}]", "stp x21, x22, [{0}, #16]", "stp x23, x24, [{0}, #32]", "stp x25, x26, [{0}, #48]", "stp x27, x28, [{0}, #64]", "str x29, [{0}, #80]",
+            // Numbers and texts alike may be kept as numbers.
+            "stp d8, d9, [{0}, #96]", "stp d10, d11, [{0}, #112]", "stp d12, d13, [{0}, #128]", "stp d14, d15, [{0}, #144]",
             in(reg) saved.as_mut_ptr(), options(nostack, preserves_flags));
     }
     let mut p = std::hint::black_box(saved.as_ptr());

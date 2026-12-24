@@ -6,6 +6,7 @@ use crate::engine::Modules;
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
+use crate::tick::Source;
 use crate::values::Mem;
 use anyhow::{Context, Result};
 use std::cell::Cell;
@@ -189,8 +190,18 @@ impl NativeProject {
         store.data_mut().attach(wasm, io, cmd, look);
         let ctl = alloc.call(&mut store, crate::inject::ctl::END as i32)? as u32;
         store.data_mut().threads.ctl = ctl;
+        // FASTWARP_CLOCK=counter or host: does without what comes before it, to test and to compare.
+        let mut clock = Source::Host;
         if let Clock::Real { origin_ms, start } = store.data().clock {
-            store.data_mut().ticker = crate::tick::Ticker::new(origin_ms, || start.elapsed());
+            let wanted = std::env::var("FASTWARP_CLOCK").unwrap_or_default();
+            if !["counter", "host"].contains(&&*wanted) {
+                store.data_mut().ticker = crate::tick::Ticker::new(origin_ms, || start.elapsed());
+            }
+            clock = match store.data().ticker {
+                Some(_) => Source::Memory,
+                None if crate::direct::usable() && wanted != "host" => Source::Counter,
+                None => Source::Host,
+            };
         }
         crate::imports::seed(&mut store.as_context_mut());
         let runtime_ms = ms(t0);
@@ -207,7 +218,7 @@ impl NativeProject {
         let compile_ms = ms(t1);
 
         let t2 = Instant::now();
-        let places = crate::inject::Places { ctl, io, cmd, clock: store.data().ticker.is_some() };
+        let places = crate::inject::Places { ctl, io, cmd, clock };
         let with_pass = crate::inject::inject(&wasm, places)?;
         store.data_mut().threads.watcher = crate::watch::Watcher::new(&with_pass.wasm, with_pass.functions)?;
         drop(wasm);
@@ -223,6 +234,9 @@ impl NativeProject {
         // ones leave the rounding of h.tan to the host.
         let unrounded = rt.get_func(&mut store, "rt_fix10").is_some();
         crate::direct::define_math(&mut linker, &mut store, unrounded)?;
+        if let (Source::Counter, &Clock::Real { origin_ms, start }) = (clock, &store.data().clock) {
+            crate::tick::define(&mut linker, &mut store, origin_ms, start)?;
+        }
         let (memory, contains) = (store.data().wasm().memory, rt.get_func(&mut store, "rt_contains"));
         crate::text::define(&mut linker, &mut store, memory, contains)?;
         // Anything that this host does not know records its calls and answers zero.

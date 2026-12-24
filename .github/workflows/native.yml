@@ -132,6 +132,11 @@ jobs:
         run: |
           echo "Numbers from hosted runners are noisy." | tee -a "$GITHUB_STEP_SUMMARY"
           node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners tw,native --reps 2 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: What the clock and the direct calls are worth here
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[portable]') }}
+        run: |
+          printf '#!/bin/sh\nFASTWARP_CLOCK=host FASTWARP_DIRECT=off exec "%s" "$@"\n' "$FASTWARP_RUN" > "$RUNNER_TEMP/without" && chmod +x "$RUNNER_TEMP/without"
+          node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners "without=$RUNNER_TEMP/without,native" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
 
   others:
     needs: engine
