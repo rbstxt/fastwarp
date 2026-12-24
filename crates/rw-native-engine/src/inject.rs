@@ -178,6 +178,8 @@ struct Numbers {
     days: Option<u32>,
     broadcast: Option<u32>,
     busy: Option<u32>,
+    /// The compiler's functions that ask the wasm scheduler first, which has no threads here, and then those two.
+    asks_first: [Option<u32>; 2],
     /// The imports that ask for colors, and whether one is called.
     colors: Vec<u32>,
     asks_colors: std::sync::atomic::AtomicBool,
@@ -249,13 +251,16 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let find = |id: u8| sections.iter().find(|s| s.0 == id).map(|s| s.1);
     let count = |id| find(id).map_or(Ok(0), |data| read_leb(data, &mut 0));
 
-    let (mut imports, mut known, mut colors) = (0u32, [None; 4], Vec::new());
+    let (mut imports, mut known, mut colors) = (0u32, [None; 6], Vec::new());
     if let Some(data) = find(2) {
         for import in ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports() {
             let import = import?;
             if let TypeRef::Func(_) = import.ty {
                 if let Some(i) = ["now", "days", "broadcast", "busy"].iter().position(|n| import.module == "h" && import.name == *n) {
                     known[i] = Some(imports);
+                }
+                if let Some(i) = ["rt_send", "rt_busy"].iter().position(|n| import.name == *n) {
+                    known[4 + i] = Some(imports);
                 }
                 if import.module == "h" && import.name == "touching_color" {
                     colors.push(imports);
@@ -264,7 +269,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
             }
         }
     }
-    let [now, days, broadcast, busy] = known;
+    let [now, days, broadcast, busy, rt_send, rt_busy] = known;
     let now = now.context("the project's module does not know the time")?;
     let mut scripts = Vec::new();
     if let Some(data) = find(9) {
@@ -285,7 +290,8 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     }
     let count_all = scripts.len() + blocks.len();
     let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
-    let numbers = Numbers { now, days, broadcast, busy, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let asks_first = [asks_first(find(10), imports, rt_send, broadcast)?, asks_first(find(10), imports, rt_busy, busy)?];
+    let numbers = Numbers { now, days, broadcast, busy, asks_first, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
     // The compiler's `run`, by its place among the functions with code.
     let mut old_run = None;
@@ -365,6 +371,30 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), lazy })
 }
 
+/// The function among the first ones that calls `own` and then `host`, and nothing else.
+fn asks_first(code: Option<&[u8]>, imports: u32, own: Option<u32>, host: Option<u32>) -> Result<Option<u32>> {
+    let (Some(code), Some(own), Some(host)) = (code, own, host) else { return Ok(None) };
+    let mut pos = 0;
+    for i in 0..read_leb(code, &mut pos)?.min(64) {
+        let size = read_leb(code, &mut pos)? as usize;
+        let body = &code[pos..pos + size];
+        pos += size;
+        if size > 64 {
+            continue;
+        }
+        let mut calls = Vec::new();
+        for operator in FunctionBody::new(BinaryReader::new(body, 0)).get_operators_reader()? {
+            if let Operator::Call { function_index } = operator? {
+                calls.push(function_index);
+            }
+        }
+        if calls == [own, host] {
+            return Ok(Some(imports + i));
+        }
+    }
+    Ok(None)
+}
+
 fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: MemArgTarget::Memory(0), ordering: None } }
 
 /// Loads one of the words of the clock. Atomic, because it changes behind the back of the compiled code: a plain load
@@ -373,7 +403,7 @@ fn clock(s: &mut InstructionSink, at: u32) { s.i32_const(at as i32).i64_atomic_l
 
 /// `None`: nothing to change.
 fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<Option<Vec<u8>>> {
-    let Numbers { now, days, broadcast, busy, .. } = *numbers;
+    let Numbers { now, days, broadcast, busy, asks_first, .. } = *numbers;
     if !body.contains(&0x10) && !(script && body.contains(&0x08)) {
         return Ok(None);
     }
@@ -395,8 +425,8 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
                 // Made-up time moves on with that question.
                 _ if f == now && matches!(at.clock, Source::Host | Source::Recorded) && std::mem::take(&mut counted) => _ = s.i32_const((at.ctl + ctl::LATE) as i32).i32_const(1).i32_store(arg(0, 2)).call(f),
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
-                f if f == broadcast => _ = s.call(numbers.send()),
-                f if f == busy => _ = s.call(numbers.wait()),
+                f if f == broadcast || f == asks_first[0] => _ = s.call(numbers.send()),
+                f if f == busy || f == asks_first[1] => _ = s.call(numbers.wait()),
                 Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.store(true, Relaxed),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
             },

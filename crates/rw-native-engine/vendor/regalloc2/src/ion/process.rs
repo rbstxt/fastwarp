@@ -435,6 +435,37 @@ impl<'a, F: Function> Env<'a, F> {
         }
     }
 
+    /// The end that keeps a range of `vreg`, last used by an instruction at `last_use`, up to where the value is passed
+    /// on to the parameter of a block, if that is before `end` and near.
+    ///
+    /// That is no use by an instruction, so without this the value would be stored after the instruction, and loaded
+    /// again for the parameter, though its register is often still free.
+    fn passed_on(&self, vreg: VRegIndex, last_use: ProgPoint, end: ProgPoint) -> Option<ProgPoint> {
+        const NEAR: usize = 4;
+        let cfg = &self.ctx.cfginfo;
+        let block = cfg.insn_block[last_use.inst().index()];
+        let first = self
+            .ctx
+            .blockparam_outs
+            .partition_point(|out| (out.from_vreg, out.from_block) < (vreg, block));
+        self.ctx.blockparam_outs[first..]
+            .iter()
+            .take_while(|out| out.from_vreg == vreg && out.from_block.index() < block.index() + NEAR)
+            .map(|out| cfg.block_exit[out.from_block.index()].next())
+            .take_while(|&to| to <= end)
+            .last()
+    }
+
+    /// Whether `vreg` is a parameter of the block that starts at `start`, first used within the same block. Its value
+    /// then may as well arrive in a register: as at a definition, nothing is won by storing it first.
+    fn arrives_near(&self, vreg: VRegIndex, start: ProgPoint, first_use: ProgPoint) -> bool {
+        let cfg = &self.ctx.cfginfo;
+        let block = cfg.insn_block[start.inst().index()];
+        self.ctx.vregs[vreg].blockparam == block
+            && cfg.block_entry[block.index()] == start
+            && cfg.insn_block[first_use.inst().index()] == block
+    }
+
     pub fn split_and_requeue_bundle(
         &mut self,
         bundle: LiveBundleIndex,
@@ -699,6 +730,7 @@ impl<'a, F: Function> Env<'a, F> {
                 }
                 let last_use = last_use.unwrap();
                 let split = ProgPoint::before(last_use.inst().next());
+                let split = self.passed_on(vreg, last_use, end).unwrap_or(split);
                 if split < end {
                     let spill = self
                         .get_or_create_spill_bundle(bundle, /* create_if_absent = */ true)
@@ -757,6 +789,9 @@ impl<'a, F: Function> Env<'a, F> {
                     continue;
                 }
                 let first_use = first_use.unwrap();
+                if self.arrives_near(vreg, start, first_use) {
+                    break;
+                }
                 let split = ProgPoint::before(first_use.inst());
                 if split > start {
                     let spill = self

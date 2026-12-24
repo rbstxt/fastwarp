@@ -312,7 +312,7 @@ pub struct SpillSet {
     pub range: CodeRange,
 }
 
-pub(crate) const MAX_SPLITS_PER_SPILLSET: u8 = 2;
+pub(crate) const MAX_SPLITS_PER_SPILLSET: u8 = 8;
 
 #[derive(Clone, Debug)]
 pub struct VRegData {
