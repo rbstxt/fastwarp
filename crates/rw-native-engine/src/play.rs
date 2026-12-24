@@ -97,7 +97,7 @@ fn yes() -> bool { true }
 pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) -> Result<Json> {
     let begun = Instant::now();
     let settings = Settings { turbo: spec.turbo, list_limit: spec.list_limit, ..Settings::default() };
-    let options = Options { seed: Some(spec.seed), virtual_clock: (!spec.still).then_some(START_MS), settings };
+    let options = Options { seed: Some(spec.seed), virtual_clock: (!spec.still).then_some(START_MS), settings, ..Options::default() };
     let files;
     let (json, assets): (&[u8], &dyn Assets) = match serde_json::from_str::<String>(spec.project.get()) {
         Ok(path) => {
