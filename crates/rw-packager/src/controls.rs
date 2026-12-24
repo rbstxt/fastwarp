@@ -160,8 +160,9 @@ pub fn text_row(
         .as_ref()
         .and_then(|layout| layout.lines.last())
         .map(|line| (line.width, line.height));
+    // LearnMore.svelte renders "(?)" and keeps the localized label as its title / ARIA name.
     let help_layout =
-        help.map(|(_, text)| text::layout(flow.ui.ctx(), text, style, Overflow::Visible));
+        help.map(|(_, _)| text::layout(flow.ui.ctx(), "(?)", style, Overflow::Visible));
     let help_w = help_layout.as_ref().map_or(0.0, |layout| layout.size.x);
     let same_line = match last {
         Some((w, _)) => w + space_w + input_width <= width,
@@ -725,9 +726,9 @@ pub fn choice_row(
     let style = colors.normal();
     let width = flow.width;
     let help_style = style;
-    let help_layout = help.map(|(_, help_label)| {
-        text::layout(flow.ui.ctx(), help_label, help_style, Overflow::Visible)
-    });
+    // LearnMore.svelte renders "(?)" and keeps the localized label as its title / ARIA name.
+    let help_layout =
+        help.map(|(_, _)| text::layout(flow.ui.ctx(), "(?)", help_style, Overflow::Visible));
     let help_w = help_layout.as_ref().map_or(0.0, |layout| layout.size.x);
     let line_h = text::measure(flow.ui.ctx(), "Mg", style).y;
     let space_w = text::measure_width(flow.ui.ctx(), " ", style);

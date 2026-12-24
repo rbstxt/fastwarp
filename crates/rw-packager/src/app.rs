@@ -1613,7 +1613,7 @@ impl PackagerPage {
         let width_total = flow.width;
         let line_h = text::measure(flow.ui.ctx(), "Mg", style).y;
         let space_w = text::measure_width(flow.ui.ctx(), " ", style);
-        let help_w = text::measure_width(flow.ui.ctx(), help_label, style);
+        let help_w = text::measure_width(flow.ui.ctx(), "(?)", style);
         let label_layout = text::layout(flow.ui.ctx(), &label, style, Overflow::Wrap(width_total));
         let row_h = line_h.max(INPUT_HEIGHT);
         let (rect, _) = flow.alloc(OPTION_MARGIN, OPTION_MARGIN, row_h, Sense::hover());
@@ -1710,7 +1710,7 @@ impl PackagerPage {
             } else {
                 colors.link
             };
-            text::paint(flow.ui.painter(), help_rect.min, help_label, style, color);
+            text::paint(flow.ui.painter(), help_rect.min, "(?)", style, color);
             if resp.hovered() {
                 flow.ui.painter().line_segment(
                     [
@@ -3729,7 +3729,7 @@ impl PackagerPage {
             &self.locale,
             "downloads.link",
             &[
-                ("{size}", &format!("{:.2}", result.size / 1000.0 / 1000.0)),
+                ("{size}", &format!("{:.2}MB", result.size / 1000.0 / 1000.0)),
                 ("{filename}", &result.filename),
             ],
         );
