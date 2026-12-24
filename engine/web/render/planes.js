@@ -26,7 +26,7 @@ const rowOf = ({i1, i5, i13, height}, x, y) => {
     const at = Math.fround((i1 * x) + (i5 * y) + i13 + 0.5);
     return Math.abs(at) < 1e-6 ? 0 : Math.max(-2, Math.min(height, Math.floor(at * (height - 1))));
 };
-export function makeRoom (plane, across, up) {
+function makeRoom (plane, across, up) {
     if (plane.columns.length <= across) plane.columns = new Int16Array(across + 64);
     if (plane.rows.length <= up) plane.rows = new Int16Array(up + 64);
 }

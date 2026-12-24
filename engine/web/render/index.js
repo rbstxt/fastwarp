@@ -7,7 +7,7 @@ import {CostumeStore} from './costumes.js';
 import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
-import {makeRoom, newPlane, outlinesMeet, planesMeet, straighten} from './planes.js';
+import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './planes.js';
 import {createProgram, spriteSources, uniformLocations, createTexture, setTextureFilter} from './gl.js';
 
 const FLOATS_PER_LINE = 10;
@@ -237,6 +237,7 @@ class Renderer {
         this._queryStates = new Map();
         this._position = [0, 0];
         this.penReads = 0;
+        this._penColumns = [];
         this._scene = {layers: [], same: false, target: 0, costumes: null, outlines: 0, penReads: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
         this._queryBox = new Bounds();
         this._ahead = {at: 0, target: 0};
@@ -1607,28 +1608,37 @@ class Renderer {
                 l = Math.max(l, box.left); r = Math.min(r, box.right); b = Math.max(b, box.bottom); t = Math.min(t, box.top);
                 if (l > r || b > t) continue;
                 this._plainOutline(state, planeB);
-            } else if (this.penEmpty) continue;
-            else this._penPlane(planeB, l, r, b, t);
+            } else {
+                if (!this.penEmpty && this._findInPen(wanted, l, r, b, t, (x, y) => planeCovers(planeA, x, y) && test(x, y))) return true;
+                continue;
+            }
             // The columns and rows are those of the last box.
             if (straight && (l !== last[0] || r !== last[1] || b !== last[2] || t !== last[3])) straighten(planeA, l, r, b, t);
             last[0] = l; last[1] = r; last[2] = b; last[3] = t;
-            const even = !state || straighten(planeB, l, r, b, t);
+            const even = straighten(planeB, l, r, b, t);
             if (!even && !straight) return null;
             // A color effect changes what the picture looks like, and ghost lets others show through.
-            const seen = !even ? null : state && state.mask ? planeB.silhouette.outline(false) : planeB.silhouette.colored(wanted, 0xf8f8f0);
+            const seen = !even ? null : state.mask ? planeB.silhouette.outline(false) : planeB.silhouette.colored(wanted, 0xf8f8f0);
             planeB.linear = false;
             if (straight ? outlinesMeet(planeA, own, planeB, seen, l, r, b, t, test) : outlinesMeet(planeB, seen, planeA, null, l, r, b, t, test)) return true;
         }
         return false;
     }
 
-    // The pen layer as _penScratchColor reads it.
-    _penPlane (plane, left, right, bottom, top) {
-        const silhouette = this.penSilhouette, {_width: width, _height: height} = silhouette;
-        makeRoom(plane, right - left, top - bottom);
-        plane.silhouette = silhouette; plane.width = width; plane.height = height; plane.data = silhouette._colorData;
-        for (let x = left; x <= right; x++) plane.columns[x - left] = Math.max(0, Math.min(width - 1, Math.floor((0.5 + (x / (this.stageWidth / 2) / 2)) * (width - 1)))) + 2;
-        for (let y = bottom; y <= top; y++) plane.rows[y - bottom] = Math.max(0, Math.min(height - 1, Math.floor((0.5 - (y / (this.stageHeight / 2) / 2)) * (height - 1))));
+    // Asks `test` about the points where the pen layer has the color or is half transparent. That picture changes too often
+    // for an outline. The places are those of _penScratchColor.
+    _findInPen (wanted, left, right, bottom, top, test) {
+        const {_width: width, _height: height, _colorData: data} = this.penSilhouette, columns = this._penColumns;
+        for (let x = left; x <= right; x++) columns[x - left] = Math.max(0, Math.min(width - 1, Math.floor((0.5 + (x / (this.stageWidth / 2) / 2)) * (width - 1))));
+        for (let y = bottom; y <= top; y++) {
+            const row = Math.max(0, Math.min(height - 1, Math.floor((0.5 - (y / (this.stageHeight / 2) / 2)) * (height - 1)))) * width;
+            for (let x = left; x <= right; x++) {
+                const at = (row + columns[x - left]) * 4, alpha = data[at + 3];
+                if (alpha === 0 || (alpha === 255 && ((((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]) ^ wanted) & 0xf8f8f0) !== 0)) continue;
+                if (test(x, y)) return true;
+            }
+        }
+        return false;
     }
 
     _covers (target, x, y, maskRgb, mask) {
