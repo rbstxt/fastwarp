@@ -597,9 +597,8 @@ pub fn nf(mut c: C, i: u64) {
             load_known(mut c, n, F64LD)
             return
         }
-        let t = local(mut c, TI)
-        index(mut c, n.b)
-        c.set_(t)
+        let got = index_local(mut c, n.a, n.b)
+        let t = got.0
         inside(mut c, n.a, t)
         c.b(0x04)
         c.b(TD)
@@ -608,7 +607,7 @@ pub fn nf(mut c: C, i: u64) {
         c.b(0x05)
         c.f64(FNAN)
         c.b(0x0B)
-        free(mut c, TI, t)
+        if got.1 { free(mut c, TI, t) }
         return
     }
     exact(mut c, i)
