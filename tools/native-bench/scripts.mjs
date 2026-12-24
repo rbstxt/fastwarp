@@ -9,6 +9,8 @@ const field = (name, value, id = null) => ({[name]: [value, id]});
 // name: [opcode, inputs in order, fields in order]. SUBSTACK and SUBSTACK2 take bodies.
 const BLOCKS = {
     log: ['data_addtolist', ['ITEM'], () => field('LIST', 'log', 'log')],
+    insertLog: ['data_insertatlist', ['INDEX', 'ITEM'], () => field('LIST', 'log', 'log')],
+    clearLog: ['data_deletealloflist', [], () => field('LIST', 'log', 'log')],
     wait: ['control_wait', ['DURATION']],
     waitUntil: ['control_wait_until', ['CONDITION']],
     repeat: ['control_repeat', ['TIMES', 'SUBSTACK']],
@@ -66,6 +68,7 @@ const BLOCKS = {
     volumeNow: ['sound_volume', []],
     backdropName: ['looks_backdropnumbername', [], () => field('NUMBER_NAME', 'name')],
     counter: ['control_get_counter', []],
+    itemOfLog: ['data_itemoflist', ['INDEX'], () => field('LIST', 'log', 'log')],
     logLength: ['data_lengthoflist', [], () => field('LIST', 'log', 'log')]
 };
 const HATS = {

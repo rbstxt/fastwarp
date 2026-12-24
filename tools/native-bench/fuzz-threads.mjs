@@ -23,7 +23,7 @@ function generate (k) {
     const int = n => Math.floor(random() * n), pick = list => list[int(list.length)], chance = p => random() < p;
     const messages = ['m1', 'm2', 'm3'], globals = ['a', 'b'], keys = ['space', 'a', 'any'], backdrops = ['one', 'two', 'three'];
     const names = ['S1', 'S2', 'S3'].slice(0, 1 + int(3));
-    let mark = 0, left = 0, sprite = null, procs = [];
+    let mark = 0, left = 0, sprite = null, procs = [], warped = [];
     const seconds = () => pick([0, 0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.1, 0.2, -1, 'x']);
     const number = () => pick([['var', 'a'], ['var', 'b'], ['var', 'v'], 1, 2, 3, ['+', ['var', 'v'], 1]]);
     const condition = () => pick([
@@ -49,7 +49,7 @@ function generate (k) {
         volume: [0.7, () => ['volume', int(100)], true], pitch: [0.5, () => ['pitch', 10], true],
         backdrop: [1, () => ['backdrop', pick(backdrops)]], backdropWait: [1, () => ['backdropWait', pick(backdrops)], true], nextBackdrop: [0.5, () => ['nextBackdrop']],
         front: [0.7, () => ['front']], back: [0.7, () => ['back']], forward: [0.7, () => ['forward', pick([1, 2, -1])]],
-        resetTimer: [0.5, () => ['resetTimer']], count: [0.5, () => ['count']], call: [3, () => (procs.length ? ['call', pick(procs), number()] : log())],
+        resetTimer: [0.5, () => ['resetTimer']], count: [0.5, () => ['count']], call: [3, (_, w) => { const some = w ? warped : procs; return some.length ? ['call', pick(some), number()] : log(); }],
         clearPen: [0.3, () => ['clearPen']]
     };
     const notOnStage = new Set(['clone', 'deleteClone', 'say', 'sayFor', 'thinkFor', 'show', 'hide', 'moveX', 'glide', 'front', 'back', 'forward']);
@@ -65,9 +65,9 @@ function generate (k) {
     const body = (depth, warp) => Array.from({length: left > 0 ? int(5) : int(2)}, () => block(depth, warp));
     const hat = () => pick([['flag'], ['flag'], ['flag'], ['receive', pick(messages)], ['receive', pick(messages)], ['receive', pick(messages)], ['cloned'], ['cloned'], ['key', pick(keys)], ['backdropIs', pick(backdrops)], ['timerOver', pick([0.02, 0.1, 0.3])]]);
     const sprites = ['Stage', ...names].map((name, i) => {
-        sprite = name; left = size; procs = [];
+        sprite = name; left = size; procs = []; warped = [];
         const defined = {};
-        for (let n = int(3); n--;) { const warp = chance(0.4), list = body(2, warp); procs.push(`p${n}`); defined[`p${n}`] = {warp, body: [...list, log()]}; }
+        for (let n = int(3); n--;) { const warp = chance(0.4), list = body(2, warp); procs.push(`p${n}`); if (warp) warped.push(`p${n}`); defined[`p${n}`] = {warp, body: [...list, log()]}; }
         const scripts = [];
         // The variable v tells clones apart.
         if (i) scripts.push([['cloned'], ['change', 'v', 1], ...(chance(0.7) ? [log()] : [])]);

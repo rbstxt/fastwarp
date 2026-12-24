@@ -71,6 +71,19 @@ function blindRenderer () {
     return new Proxy(known, {get: (o, name) => (name in o ? o[name] : typeof name === 'string' && /^create/.test(name) ? create : nothing)});
 }
 
+// TurboWarp took out the end of lists at 200,000 items: scratch-vm's src/blocks/scratch3_data.js.
+function officialLists (rt) {
+    const LIMIT = 200000, primitives = rt._primitives, {data_addtolist: add, data_insertatlist: insert} = primitives;
+    const items = (args, util) => util.target.lookupOrCreateList(args.LIST.id, args.LIST.name).value;
+    primitives.data_addtolist = (args, util) => { if (items(args, util).length < LIMIT) add(args, util); };
+    primitives.data_insertatlist = (args, util) => {
+        const list = items(args, util), full = list.length >= LIMIT;
+        if (full && (args.INDEX === 'last' || Number(args.INDEX) > LIMIT)) return;
+        insert(args, util);
+        if (list.length > LIMIT) list.pop();
+    };
+}
+
 // The interpreter's "switch backdrop and wait" lets the scripts that it starts take the place of its own in the shared
 // `util`, looks for the list of them in the wrong frame and throws, which ends that frame for all scripts. The next frame
 // goes on as if nothing had happened. Broadcasts put `util` back (BlockUtility.startHats); so does this.
@@ -91,7 +104,7 @@ async function scratchVm (spec, compiled) {
         const errors = [];
         vm.setCompilerOptions({enabled: compiled});
         vm.on('COMPILE_ERROR', (t, e) => errors.push(String(e)));
-        if (!compiled) { officialTrig(vm); mendBackdropWait(rt); }
+        if (!compiled) { officialTrig(vm); officialLists(rt); mendBackdropWait(rt); }
         vm.attachRenderer(blindRenderer());
         await vm.loadProject(jsonOf(spec.project));
         rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
@@ -146,7 +159,7 @@ export async function browserEngine (spec) {
     return inMadeUpTime(seed, async clock => {
         const {runtime} = await loadProjectData({
             projectBytes: new TextEncoder().encode(jsonOf(spec.project)), assetBytes: async () => null,
-            rtBytes: wasm.rt, bwcBytes: wasm.bwc, renderer: createFallbackRenderer(null),
+            rtBytes: wasm.rt, bwcBytes: wasm.bwc, renderer: {...createFallbackRenderer(null), pick: () => -1},
             audio: new HostAudio({headless: true, now: clock.now}), monitors: null,
             env: {now: clock.now, perfNow: clock.now, random: () => Math.random(), username: () => ''}
         });
@@ -164,7 +177,7 @@ export async function browserEngine (spec) {
                 if ((a.at ?? 0) !== frame) continue;
                 if ('key' in a) runtime.input.key(a.key, a.down !== false);
                 else if ('mouse' in a) runtime.input.mouseCanvas(a.mouse[0] + 240, 180 - a.mouse[1], a.down, 480, 360);
-                else if ('answer' in a) runtime.answer(a.answer);
+                else if ('answer' in a) runtime.submitAnswer(a.answer);
                 else if ('broadcast' in a) runtime.startHats('broadcast', a.broadcast);
                 else if (a.flag) runtime.greenFlag();
                 else if (a.stop) runtime.stopAll();
