@@ -14,8 +14,8 @@
 //! - `if A else B` where one arm is a plain value and the other tests it for NaN: lists that hold only numbers.
 //!
 //! A hint makes one basic block cold, and Cranelift does not conclude that those behind it are cold as well.
-//! So where a slow path has blocks of its own, each begins with `block; i32.const 1; br_if 0; end` and a hint
-//! that the branch is not taken, which makes what follows cold.
+//! So where a slow path has blocks of its own, each begins with `block; i32.const 1; br_if 0; unreachable; end`
+//! and a hint that the branch is not taken, which makes what follows cold.
 //!
 //! Some shapes of the fast paths themselves are written anew, because Cranelift makes much of them:
 //!
@@ -27,6 +27,8 @@
 //! - A comparison whose result goes through a local to an `if` or `br_if`, with the exact way for NaN between them, jumps
 //!   there itself, and so does the slow path. Cranelift does not see that the local is but a jump.
 //! - `x == c` compares the bits, which is one jump too.
+//! - The address of an item is made of its number as Scratch counts, from 1, and an address before the list: Cranelift
+//!   subtracts 1 anew each time the result is used, but does all of this in one instruction.
 //! - The remainder of an integer division by a constant takes the upper half of one wide multiplication where Cranelift
 //!   would need a magic number of 33 bits and four operations more.
 //!
@@ -407,8 +409,8 @@ fn nan_test<'a, 'b>(ops: &'a [Op<'b>], cold: &[Cold]) -> Option<(usize, Vec<&'a 
 /// then a jump that depends on it, with nothing else reading the local.
 struct Compare {
     local: u32,
-    /// How often the local is read from here on until the jump.
-    reads: u32,
+    /// Where the local is set again before the jump, to itself or its opposite.
+    copies: Vec<usize>,
     /// The `if` for NaN.
     slow: usize,
     /// The `if` or `br_if`, and whether it is taken when the local is 0.
@@ -429,22 +431,28 @@ fn compare(ops: &[Op], at: usize, cold: &[Cold], blocks: &Blocks) -> Option<Comp
     if !matches!(ops[slow].0, If { blockty: wasmparser::BlockType::Empty }) || blocks.other[slow].is_some() || !is(blocks.end[slow] - 1, true) {
         return None;
     }
-    let (mut i, mut reads) = (blocks.end[slow] + 1, 1);
-    if is(i, false) && is(i + 1, true) {
-        (i, reads) = (i + 2, 2);
-    }
-    if !is(i, false) {
-        return None;
-    }
-    let not = matches!(ops.get(i + 1)?.0, I32Eqz);
-    let jump = i + 1 + not as usize;
+    let (mut i, mut copies, mut not) = (blocks.end[slow] + 1, Vec::new(), false);
+    let jump = loop {
+        if !is(i, false) {
+            return None;
+        }
+        i += 1;
+        while matches!(ops.get(i), Some((I32Eqz, _))) {
+            (i, not) = (i + 1, !not);
+        }
+        if !is(i, true) {
+            break i;
+        }
+        copies.push(i);
+        i += 1;
+    };
     let fits = match ops.get(jump)?.0 {
         If { blockty: wasmparser::BlockType::FuncType(_) } => false,
         If { .. } => cold[jump] != Cold::Then,
         BrIf { .. } => cold[jump] == Cold::None,
         _ => false,
     };
-    fits.then_some(Compare { local, reads, slow, jump, not })
+    fits.then_some(Compare { local, copies, slow, jump, not })
 }
 
 /// Bytes of operators.
@@ -534,10 +542,12 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
     let mut open: Vec<New> = Vec::new();
     // Whether the code here is cold.
     let mut now = false;
+    // Locals that are one less than another, and in how many blocks that is known.
+    let (mut less, mut level): (Vec<(u32, u32, usize)>, usize) = (Vec::new(), 0);
     let mark = |out: &mut Vec<u8>, hints: &mut Vec<(u32, bool)>| {
         out.extend_from_slice(&[0x02, 0x40, 0x41, 0x01]);
         hints.push((out.len() as u32, false));
-        out.extend_from_slice(&[0x0D, 0x00, 0x0B]);
+        out.extend_from_slice(&[0x0D, 0x00, 0x00, 0x0B]);
     };
     let source = |range: &std::ops::Range<usize>| &bytes[range.start - start..range.end - start];
     // `br_if 0` that is likely taken.
@@ -565,6 +575,27 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
         out.push(0x66);
     };
     for (i, (op, range)) in ops.iter().enumerate() {
+        match op {
+            Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
+                less.retain(|(a, b, _)| a != local_index && b != local_index);
+                if let [(Operator::LocalGet { local_index: of }, _), (Operator::I32Const { value: 1 }, _), (Operator::I32Sub, _)] = ops[i.saturating_sub(3)..i] {
+                    if of != *local_index {
+                        less.push((*local_index, of, level));
+                    }
+                }
+            }
+            Operator::If { .. } | Operator::Block { .. } | Operator::TryTable { .. } => level += 1,
+            Operator::Loop { .. } => {
+                level += 1;
+                less.clear();
+            }
+            Operator::Else => less.retain(|(_, _, at)| *at < level),
+            Operator::End => {
+                level = level.saturating_sub(1);
+                less.retain(|(_, _, at)| *at <= level);
+            }
+            _ => {}
+        }
         if i < done {
             continue;
         }
@@ -573,9 +604,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             if let Some(c) = &compared {
                 let (from, to) = known_spans.entry(c.local).or_insert_with(|| spans(ops, &blocks, c.local));
                 let mut reads = |at: usize| from.partition_point(|&f| f <= at) - to.partition_point(|&t| t < at);
-                // The first span is the one read first; with a copy, the second begins there.
-                let copied = c.reads == 1 || reads(blocks.end[c.slow] + 2) == 1;
-                if reads(i + 1) != 1 || reads(blocks.end[c.slow] - 1) != 1 || !copied {
+                if ![i + 1, blocks.end[c.slow] - 1].iter().chain(&c.copies).all(|&at| reads(at) == 1) {
                     compared = None;
                 }
             }
@@ -725,6 +754,23 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
                     done = i + 2;
                     continue;
                 }
+                [(Operator::LocalGet { local_index: a } | Operator::LocalTee { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Eq, _), ..] if a == b => {
+                    out.extend_from_slice(source(range));
+                    local(&mut out, GET, *b);
+                    out.push(0x66);
+                    done = i + 3;
+                    continue;
+                }
+                [(Operator::LocalGet { local_index }, _), (Operator::I32Const { value }, _), (Operator::I32Shl, _), (Operator::I32Add, _), ..] if (0..8).contains(value) => {
+                    if let Some((_, of, _)) = less.iter().find(|(a, _, _)| a == local_index) {
+                        local(&mut out, GET, *of);
+                        out.extend_from_slice(&[0x41, *value as u8, 0x74, 0x6A, 0x41]);
+                        signed(&mut out, -1 << value);
+                        out.push(0x6A);
+                        done = i + 4;
+                        continue;
+                    }
+                }
                 [(Operator::I32Const { value }, _), (Operator::I32RemU, _), ..] => {
                     if let Some(inverse) = divides_wide(*value as u32) {
                         local(&mut out, TEE, whole);
@@ -793,6 +839,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
                     if c.not {
                         out.push(0x45);
                     }
+                    hints.push((out.len() as u32, true));
                     out.push(0x0D);
                     leb_u32(&mut out, to + 2);
                     out.extend_from_slice(&[0x0C, 0x01, 0x0B]);
@@ -811,6 +858,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
                         out.push(0x45);
                     }
                     // br_if to the other arm, br to this one, end
+                    hints.push((out.len() as u32, true));
                     out.extend_from_slice(&[0x0D, 0x02, 0x0C, 0x01, 0x0B]);
                     test(&mut out);
                     out.extend_from_slice(if c.not { &[0x0D, 0x01, 0x0B] } else { &[0x0D, 0x00, 0x0C, 0x01, 0x0B] });
