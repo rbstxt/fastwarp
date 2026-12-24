@@ -174,6 +174,10 @@ fn build_isle(
 
     let mut had_error = false;
     for compilation in &isle_compilations.items {
+        // FastWarp: the backends for other processors are left out of this copy.
+        if !compilation.tracked_inputs.iter().all(|file| file.exists()) {
+            continue;
+        }
         for file in &compilation.tracked_inputs {
             println!("cargo:rerun-if-changed={}", file.display());
         }

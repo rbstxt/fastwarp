@@ -730,6 +730,39 @@ impl<I: VCodeInst> VCode<I> {
         (clobbered_regs, function_calls)
     }
 
+    /// FastWarp: for the first block of each short innermost loop how many
+    /// instructions the loop has, moves of the register allocator included, and
+    /// 0 for all other blocks. Only what lies outside cold blocks counts.
+    fn short_loops(&self, edits_per_block: &[u32]) -> Vec<u32> {
+        let warm = |b: usize| !self.block_order.is_cold(BlockIndex::new(b));
+        let n = self.num_blocks();
+        let mut insts = vec![0; n];
+        // From the end of the function: the start of the loop seen last.
+        let mut next_loop = n;
+        let mut last = vec![0; n];
+        for b in (0..n).filter(|&b| warm(b)) {
+            for s in &self.block_succs[self.block_succ_range.get(b)] {
+                if s.index() <= b && warm(s.index()) {
+                    // Blocks are visited in order, so the largest one stays. 0 means none.
+                    last[s.index()] = b + 1;
+                }
+            }
+        }
+        for first in (0..n).rev().filter(|&b| last[b] > 0) {
+            if next_loop >= last[first] {
+                let count = (first..last[first])
+                    .filter(|&b| warm(b))
+                    .map(|b| self.block_ranges.get(b).len() as u32 + edits_per_block[b])
+                    .sum();
+                if count <= MAX_LOOP_INSTS {
+                    insts[first] = count;
+                }
+            }
+            next_loop = first;
+        }
+        insts
+    }
+
     /// Emit the instructions to a `MachBuffer`, containing fixed-up
     /// code and external reloc/trap/etc. records ready for use. Takes
     /// the regalloc results as well.
@@ -830,6 +863,8 @@ impl<I: VCodeInst> VCode<I> {
         };
         let mut total_bb_padding = 0;
 
+        let loop_insts = self.short_loops(&ra_edits_per_block);
+
         for &block in final_order.iter() {
             trace!("emitting block {:?}", block);
 
@@ -897,6 +932,21 @@ impl<I: VCodeInst> VCode<I> {
             // Now emit the regular block body.
 
             buffer.bind_label(MachLabel::from_block(block), state.ctrl_plane_mut());
+
+            // FastWarp: see `short_loops`. The label is bound first, so that a
+            // jump to it from right above is still left out, and then moved.
+            if loop_insts[block.index()] > 0 {
+                let at = buffer.cur_offset();
+                let end = at + loop_padding(at, loop_insts[block.index()]);
+                let lookahead = I::worst_case_size() + I::worst_case_island_growth();
+                if end > at && !buffer.island_needed(end - at + lookahead) {
+                    while buffer.cur_offset() < end {
+                        let nop = I::gen_nop((end - buffer.cur_offset()) as usize);
+                        nop.emit(&mut buffer, &self.emit_info, &mut Default::default());
+                    }
+                    buffer.rebind_label_after_padding(MachLabel::from_block(block));
+                }
+            }
 
             if want_disasm {
                 writeln!(&mut disasm, "block{}:", block.index()).unwrap();
@@ -2039,4 +2089,18 @@ mod test {
         // With certain versions of Rust, each `HashMap` in `VCodeConstants` occupied at
         // least 48 bytes, making an empty `VCodeConstants` cost 120 bytes.
     }
+}
+
+/// FastWarp: longer loops gain nothing from their place.
+const MAX_LOOP_INSTS: u32 = 24;
+
+/// FastWarp: how many bytes to leave out at `at` before a loop of `insts`
+/// instructions, so that it does not touch one line of the cache more than it
+/// has to: x64 runs small loops at about half speed otherwise. How long the
+/// loop becomes is not known yet; 5 bytes an instruction are rather too many.
+fn loop_padding(at: CodeOffset, insts: u32) -> CodeOffset {
+    const LINE: CodeOffset = 64;
+    let size = insts * 5;
+    let crosses = at % LINE + size > size.next_multiple_of(LINE);
+    if crosses { at.next_multiple_of(LINE) - at } else { 0 }
 }

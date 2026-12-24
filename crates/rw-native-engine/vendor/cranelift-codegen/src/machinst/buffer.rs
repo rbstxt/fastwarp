@@ -802,6 +802,15 @@ impl<I: VCodeInst> MachBuffer<I> {
         // Post-invariant: by `optimize_branches()` (see argument there).
     }
 
+    /// FastWarp: moves the label that was bound last behind the padding that was
+    /// emitted since. Other labels at the old place stay and run through it.
+    pub(crate) fn rebind_label_after_padding(&mut self, label: MachLabel) {
+        debug_assert_eq!(self.label_aliases[label.0 as usize], UNKNOWN_LABEL);
+        self.label_offsets[label.0 as usize] = self.cur_offset();
+        self.lazily_clear_labels_at_tail();
+        self.labels_at_tail.push(label);
+    }
+
     /// Lazily clear `labels_at_tail` if the tail offset has moved beyond the
     /// offset that it applies to.
     fn lazily_clear_labels_at_tail(&mut self) {
