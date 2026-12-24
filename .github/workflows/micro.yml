@@ -7,4 +7,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 24}
-      - run: lscpu | grep "Model name"; node scan.mjs; node scan.mjs
+      - run: lscpu | grep "Model name"; node conv.mjs; node conv.mjs
