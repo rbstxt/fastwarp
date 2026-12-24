@@ -209,7 +209,7 @@ jobs:
             $([ ! -f "$base" ] || echo "--baseline $base --max-regress 1.10") | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Parity
         if: ${{ !cancelled() }}
-        env: { MIN: "2733" } # raise it when more pass
+        env: { MIN: "2736" } # raise it when more pass
         run: |
           mkdir -p out; sh tools/native-bench/suite.sh "$RUNNER_TEMP/parity" parity
           node tools/native-bench/parity.mjs "$RUNNER_TEMP/parity" --min "$MIN" --limit 180 --json out/parity.json | tee -a "$GITHUB_STEP_SUMMARY"
