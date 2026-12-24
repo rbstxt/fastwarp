@@ -161,7 +161,27 @@ fn trim_later() {
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(100));
             trim();
+            forget_own_code();
         });
+    }
+}
+
+/// Most of this program is Cranelift, which has done its work once the project runs. Its pages stay in the file
+/// cache; those that are needed again come back 16 at a time, in a microsecond or so.
+fn forget_own_code() {
+    #[cfg(target_os = "linux")]
+    {
+        // Every linker for Linux sets these around the headers, constants and code, none of which was written to.
+        unsafe extern "C" {
+            static __executable_start: u8;
+            static etext: u8;
+        }
+        let page = crate::gc::page_size();
+        let (from, to) = ((&raw const __executable_start) as usize, (&raw const etext) as usize / page * page);
+        // SAFETY: a private mapping of the program's file; dropped pages are read again where they are touched.
+        unsafe {
+            libc::madvise(from as *mut _, to - from, libc::MADV_DONTNEED);
+        }
     }
 }
 
@@ -257,6 +277,8 @@ mod embedded {
 
 #[cfg(precompiled)]
 mod embedded {
+    /// Only there so that cargo builds this again when the files were made anew.
+    const _: &str = env!("FASTWARP_PRECOMPILED_TIME");
     macro_rules! dir { ($f:literal) => { concat!(env!("FASTWARP_PRECOMPILED_DIR"), "/", $f) }; }
 
     /// The wasm and its machine code.
