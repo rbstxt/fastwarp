@@ -1,5 +1,5 @@
 // Turns a checkout of TurboWarp's pianola (its corpus of real projects and the recorded inputs for
-// them) into the manifest that fetch-replay.mjs and replay.mjs read. Nothing of it is kept here.
+// them) into the manifest that fetch-replay.mjs and replay.mjs read. Nothing of it is kept.
 //
 // usage: node tools/conform/pianola.mjs PIANOLA_DIR OUT_MANIFEST [--frames 300] [--part I/N] [--ids a,b]
 //        node tools/conform/pianola.mjs --summary RESULT.json...
