@@ -632,6 +632,7 @@ fn one_stmt(mut c: C, i: u64) {
             } else if plain_number(c, s.b) {
                 numn(mut c, s.b)
             } else {
+                if c.own[s.a] && appends(c, s.b, s.a) { c.spine = s.b }
                 stored(mut c, s.b)
                 c.b(0xBF)
             }
@@ -1031,6 +1032,7 @@ fn repeat(mut c: C, s: S) {
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, r.hi)
+        let texts = own_texts(mut c, s, s.b, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x03)
@@ -1054,6 +1056,7 @@ fn repeat(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         c.solo = solo
+        for v in texts { c.own[v] = false }
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -1095,6 +1098,7 @@ fn while_(mut c: C, s: S) {
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, 0)
+        let texts = own_texts(mut c, s, s.b, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x02)
@@ -1117,6 +1121,7 @@ fn while_(mut c: C, s: S) {
         end(mut c)
         end(mut c)
         c.solo = solo
+        for v in texts { c.own[v] = false }
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -1156,6 +1161,7 @@ fn each(mut c: C, s: S) {
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
         let active: Vec<u64> = []
+        let texts = own_texts(mut c, s, s.c, m)
         // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
         let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
         if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active) }
@@ -1217,6 +1223,7 @@ fn each(mut c: C, s: S) {
         end(mut c)
         end(mut c)
         c.solo = solo
+        for v in texts { c.own[v] = false }
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
