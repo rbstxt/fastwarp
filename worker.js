@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const RETRY_PREFIX = '/fastwarp-asset-retry/';
-const RETRY_TARGET_RE = /^\/[0-9A-Za-z._-]+\.(?:js|css|wasm)$/i;
+const RETRY_TARGET_RE = /^\/[0-9A-Za-z._-]+\.(?:js|css|wasm(?:\.gz)?|png|svg|gif|mp3|wav|woff2?)$/i;
 
 function isAssetPath(pathname) {
     const name = pathname.split('/').pop() || '';
@@ -34,8 +34,11 @@ function looksLikeHtml(bytes) {
 
 function validAssetStart(pathname, bytes) {
     if (!bytes || bytes.byteLength === 0 || looksLikeHtml(bytes)) return false;
-    if (!/\.wasm$/i.test(pathname)) return true;
-    return bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d;
+    if (/\.wasm$/i.test(pathname)) {
+        return bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d;
+    }
+    if (/\.wasm\.gz$/i.test(pathname)) return bytes[0] === 0x1f && bytes[1] === 0x8b;
+    return true;
 }
 
 function streamWithInitialChunks(initialChunks, reader) {

@@ -502,6 +502,83 @@ test('asset retry proxy streams valid assets and rejects fallback documents', as
     ]);
 });
 
+test('asset retry proxy covers hashed media, fonts and gzipped Wasm', async () => {
+    const {default: worker} = await import('../../worker.js');
+    const requested = [];
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+    const gzipWasm = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x01]);
+    const env = {
+        ASSETS: {
+            async fetch(request) {
+                const url = new URL(request.url);
+                requested.push(url.pathname);
+                if (url.pathname === '/0123456789abcdef.png') {
+                    return new Response(png, {status: 200, headers: {'Content-Type': 'image/png'}});
+                }
+                if (url.pathname === '/0123456789abcdef.svg') {
+                    return new Response(svg, {status: 200, headers: {'Content-Type': 'image/svg+xml'}});
+                }
+                if (url.pathname === '/rw_app_bg.abcdef1234567890.wasm.gz') {
+                    return new Response(gzipWasm, {
+                        status: 200,
+                        headers: {'Content-Type': 'application/octet-stream'},
+                    });
+                }
+                if (url.pathname === '/fedcba9876543210.png') {
+                    // A fallback document must fail even under an image content type.
+                    return new Response('<!doctype html><html><body>shell</body></html>', {
+                        status: 200,
+                        headers: {'Content-Type': 'image/png'},
+                    });
+                }
+                if (url.pathname === '/aaaaaaaaaaaaaaaa.js') {
+                    return new Response('', {status: 200, headers: {'Content-Type': 'text/javascript'}});
+                }
+                return new Response('Not found', {status: 404, headers: {'Content-Type': 'text/plain'}});
+            },
+        },
+    };
+
+    const pngResponse = await worker.fetch(new Request(
+        'https://fastwarp.test/fastwarp-asset-retry/r-1/0123456789abcdef.png',
+    ), env);
+    assert.equal(pngResponse.status, 200);
+    assert.deepEqual([...new Uint8Array(await pngResponse.arrayBuffer())], [...png]);
+
+    const svgResponse = await worker.fetch(new Request(
+        'https://fastwarp.test/fastwarp-asset-retry/r-2/0123456789abcdef.svg',
+    ), env);
+    assert.equal(svgResponse.status, 200);
+    assert.equal(await svgResponse.text(), svg);
+
+    const gzipResponse = await worker.fetch(new Request(
+        'https://fastwarp.test/fastwarp-asset-retry/r-3/rw_app_bg.abcdef1234567890.wasm.gz',
+    ), env);
+    assert.equal(gzipResponse.status, 200);
+    assert.deepEqual([...new Uint8Array(await gzipResponse.arrayBuffer())], [...gzipWasm]);
+
+    const htmlAsImage = await worker.fetch(new Request(
+        'https://fastwarp.test/fastwarp-asset-retry/r-4/fedcba9876543210.png',
+    ), env);
+    assert.equal(htmlAsImage.status, 404);
+    assert.equal(htmlAsImage.headers.get('cache-control'), 'no-store');
+
+    const emptyScript = await worker.fetch(new Request(
+        'https://fastwarp.test/fastwarp-asset-retry/r-5/aaaaaaaaaaaaaaaa.js',
+    ), env);
+    assert.equal(emptyScript.status, 404);
+    assert.equal(emptyScript.headers.get('cache-control'), 'no-store');
+
+    assert.deepEqual(requested, [
+        '/0123456789abcdef.png',
+        '/0123456789abcdef.svg',
+        '/rw_app_bg.abcdef1234567890.wasm.gz',
+        '/fedcba9876543210.png',
+        '/aaaaaaaaaaaaaaaa.js',
+    ]);
+});
+
 async function loadServiceWorkerHarness(fetchImpl) {
     const listeners = new Map();
     const stores = new Map();
@@ -600,16 +677,47 @@ test('service worker recovers an SPA shell returned for a hashed asset', async (
 });
 
 test('service worker does not cache an SPA shell when the retry cannot recover it', async () => {
-    const harness = await loadServiceWorkerHarness(async () => new Response(
-        '<!doctype html><html><body>shell</body></html>',
-        {status: 200, headers: {'Content-Type': 'text/html'}},
-    ));
+    let calls = 0;
+    const harness = await loadServiceWorkerHarness(async () => {
+        calls++;
+        return new Response(
+            '<!doctype html><html><body>shell</body></html>',
+            {status: 200, headers: {'Content-Type': 'text/html'}},
+        );
+    });
     const response = await requestThroughServiceWorker(
         harness,
         'https://fastwarp.test/main.abcdef1234567890.js',
     );
     assert.match(await response.text(), /doctype html/);
+    assert.equal(calls, 2, 'one original request and one validated retry, never a loop');
     assert.equal(staticStore(harness).size, 0, 'the fallback document must not poison the static cache');
+});
+
+test('service worker returns an uncached 404 when the retry path cannot recover an asset', async () => {
+    let calls = 0;
+    const harness = await loadServiceWorkerHarness(async input => {
+        const url = new URL(typeof input === 'string' ? input : input.url);
+        calls++;
+        if (url.pathname.startsWith('/fastwarp-asset-retry/')) {
+            return new Response('Not found\n', {
+                status: 404,
+                headers: {'Content-Type': 'text/plain', 'Cache-Control': 'no-store'},
+            });
+        }
+        return new Response('<!doctype html><html><body>shell</body></html>', {
+            status: 200,
+            headers: {'Content-Type': 'text/html'},
+        });
+    });
+    const response = await requestThroughServiceWorker(
+        harness,
+        'https://fastwarp.test/main.abcdef1234567890.js',
+    );
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(calls, 2);
+    assert.equal(staticStore(harness).size, 0);
 });
 
 test('service worker replaces a poisoned cached shell instead of serving it', async () => {
@@ -658,6 +766,189 @@ test('service worker still caches a valid hashed script', async () => {
     );
     const keys = [...staticStore(harness).keys()];
     assert.deepEqual(keys, ['https://fastwarp.test/main.abcdef1234567890.js']);
+});
+
+test('service worker serves a valid cached hashed asset without another request', async () => {
+    const fetched = [];
+    const harness = await loadServiceWorkerHarness(async input => {
+        const url = new URL(typeof input === 'string' ? input : input.url);
+        fetched.push(url.pathname);
+        return new Response('console.log("valid bundle");', {
+            status: 200,
+            headers: {'Content-Type': 'text/javascript'},
+        });
+    });
+    const url = 'https://fastwarp.test/main.abcdef1234567890.js';
+    await requestThroughServiceWorker(harness, url);
+    assert.deepEqual(fetched, ['/main.abcdef1234567890.js']);
+    const cached = await requestThroughServiceWorker(harness, url);
+    assert.equal(await cached.text(), 'console.log("valid bundle");');
+    assert.deepEqual(fetched, ['/main.abcdef1234567890.js']);
+});
+
+test('service worker keeps a valid cache offline while a poisoned entry is discarded', async () => {
+    let offline = false;
+    const harness = await loadServiceWorkerHarness(async () => {
+        if (offline) throw new TypeError('offline');
+        return new Response('console.log("valid bundle");', {
+            status: 200,
+            headers: {'Content-Type': 'text/javascript'},
+        });
+    });
+    const url = 'https://fastwarp.test/main.abcdef1234567890.js';
+    await requestThroughServiceWorker(harness, url);
+
+    offline = true;
+    const cached = await requestThroughServiceWorker(harness, url);
+    assert.equal(await cached.text(), 'console.log("valid bundle");');
+
+    staticStore(harness).set(url, {
+        bytes: new TextEncoder().encode('<!doctype html><html><body>shell</body></html>'),
+        headers: {'content-type': 'text/html'},
+    });
+    await assert.rejects(requestThroughServiceWorker(harness, url), /offline/);
+    assert.equal(staticStore(harness).has(url), false, 'the poisoned entry must not stay in cache');
+});
+
+test('service worker caches and repairs every content-hashed script and media kind', async () => {
+    const html = '<!doctype html><html><body>shell</body></html>';
+    const cases = [
+        {
+            url: 'https://fastwarp.test/blood.a61f30d8f12591474787.js',
+            type: 'text/javascript',
+            valid: 'console.log("blood chunk");',
+        },
+        {
+            url: 'https://fastwarp.test/addons-prefetch.513d58ef55263c552003.js',
+            type: 'text/javascript',
+            valid: 'console.log("addons prefetch");',
+        },
+        {
+            url: 'https://fastwarp.test/iframe-extension-worker.c5ca00295af9808d95b5.js',
+            type: 'text/javascript',
+            valid: 'console.log("extension worker");',
+        },
+        {
+            url: 'https://fastwarp.test/0123456789abcdef.png',
+            type: 'image/png',
+            valid: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        },
+    ];
+    for (const {url, type, valid} of cases) {
+        let poisoned = false;
+        const fetched = [];
+        const harness = await loadServiceWorkerHarness(async input => {
+            const target = new URL(typeof input === 'string' ? input : input.url);
+            fetched.push(target.pathname);
+            if (target.pathname.startsWith('/fastwarp-asset-retry/')) {
+                return new Response(valid, {status: 200, headers: {'Content-Type': type}});
+            }
+            if (poisoned) return new Response(html, {status: 200, headers: {'Content-Type': 'text/html'}});
+            return new Response(valid, {status: 200, headers: {'Content-Type': type}});
+        });
+
+        const first = await requestThroughServiceWorker(harness, url);
+        assert.deepEqual(
+            new Uint8Array(await first.arrayBuffer()),
+            typeof valid === 'string' ? new TextEncoder().encode(valid) : valid,
+            url,
+        );
+        assert.ok(staticStore(harness).has(url), `${url} must be cached after a valid response`);
+
+        staticStore(harness).set(url, {
+            bytes: new TextEncoder().encode(html),
+            headers: {'content-type': 'text/html'},
+        });
+        poisoned = true;
+        fetched.length = 0;
+
+        const repaired = await requestThroughServiceWorker(harness, url);
+        assert.deepEqual(
+            new Uint8Array(await repaired.arrayBuffer()),
+            typeof valid === 'string' ? new TextEncoder().encode(valid) : valid,
+            url,
+        );
+        assert.equal(fetched.length, 2, url);
+        assert.match(
+            fetched[1],
+            new RegExp(`^/fastwarp-asset-retry/.+/${url.split('/').pop().replace(/\./g, '\\.')}$`),
+        );
+        const stored = staticStore(harness).get(url);
+        assert.deepEqual(
+            stored.bytes,
+            typeof valid === 'string' ? new TextEncoder().encode(valid) : valid,
+            `${url} must be repaired in the static cache`,
+        );
+    }
+});
+
+test('service worker recovers concurrent requests for the same poisoned asset', async () => {
+    const html = '<!doctype html><html><body>shell</body></html>';
+    const retried = [];
+    const harness = await loadServiceWorkerHarness(async input => {
+        const url = new URL(typeof input === 'string' ? input : input.url);
+        if (url.pathname.startsWith('/fastwarp-asset-retry/')) {
+            retried.push(url.pathname);
+            return new Response('console.log("replacement bundle");', {
+                status: 200,
+                headers: {'Content-Type': 'text/javascript'},
+            });
+        }
+        return new Response(html, {status: 200, headers: {'Content-Type': 'text/html'}});
+    });
+    const url = 'https://fastwarp.test/main.abcdef1234567890.js';
+    harness.stores.set('rustwarp-static-v4', new Map([[
+        url,
+        {
+            bytes: new TextEncoder().encode(html),
+            headers: {'content-type': 'text/html'},
+        },
+    ]]));
+
+    const [first, second] = await Promise.all([
+        requestThroughServiceWorker(harness, url),
+        requestThroughServiceWorker(harness, url),
+    ]);
+    assert.equal(await first.text(), 'console.log("replacement bundle");');
+    assert.equal(await second.text(), 'console.log("replacement bundle");');
+    assert.equal(retried.length, 2, 'each concurrent request retries at most once');
+    assert.equal(
+        new TextDecoder().decode(staticStore(harness).get(url).bytes),
+        'console.log("replacement bundle");',
+    );
+});
+
+test('service worker warm message ignores retry-path and cache-busted URLs', async () => {
+    const fetched = [];
+    const harness = await loadServiceWorkerHarness(async input => {
+        const url = new URL(typeof input === 'string' ? input : input.url);
+        fetched.push(`${url.pathname}${url.search}`);
+        return new Response('console.log("valid");', {
+            status: 200,
+            headers: {'Content-Type': 'text/javascript'},
+        });
+    });
+    let pending = null;
+    harness.listeners.get('message')({
+        data: {
+            type: 'rustwarp-warm',
+            urls: [
+                'https://fastwarp.test/fastwarp-asset-retry/run-1/main.abcdef1234567890.js',
+                'https://fastwarp.test/main.abcdef1234567890.js?fastwarp-entry-retry=run-1',
+                'https://fastwarp.test/list-import.abcdef1234567890.js',
+            ],
+        },
+        waitUntil(promise) {
+            pending = promise;
+        },
+    });
+    assert.ok(pending, 'the warm message must keep the worker alive');
+    await pending;
+    assert.deepEqual(fetched, ['/list-import.abcdef1234567890.js']);
+    assert.deepEqual(
+        [...staticStore(harness).keys()],
+        ['https://fastwarp.test/list-import.abcdef1234567890.js'],
+    );
 });
 
 test('wasm startup retries a failed stream with a fresh cache key and still passes a Response promise', async () => {
