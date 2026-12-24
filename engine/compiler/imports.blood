@@ -105,7 +105,11 @@ pub const RT_LIST_INSERT_DELETE: u64 = 101
 pub const RT_LIST_DELETE_INSERT: u64 = 102
 pub const RT_JOIN_OWN: u64 = 103
 pub const RT_FIX10: u64 = 104
-pub const IMPORTS: u64 = 105
+pub const RT_SEND: u64 = 105
+pub const RT_BUSY: u64 = 106
+pub const RT_PASS: u64 = 107
+pub const RT_TICK: u64 = 108
+pub const IMPORTS: u64 = 109
 
 pub fn import_table() -> Vec<str> {
     [
@@ -213,6 +217,10 @@ pub fn import_table() -> Vec<str> {
         "rt_list_insert_delete:iIII>",
         "rt_list_delete_insert:iIII>",
         "rt_join_own:II>I",
-        "rt_fix10:f>f"
+        "rt_fix10:f>f",
+        "rt_send:Ii>i",
+        "rt_busy:i>i",
+        "rt_pass:f>i",
+        "rt_tick:ff>i"
     ]
 }

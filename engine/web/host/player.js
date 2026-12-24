@@ -50,7 +50,6 @@ export class Player {
         this.drawId = 0;
         if (!headless && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitStage()).observe(this.stageBox);
         this.env = {
-            now: () => Date.now(),
             perfNow: () => performance.now(),
             random: () => Math.random(),
             username: () => ''
@@ -305,6 +304,7 @@ export class Player {
         };
         canvas.addEventListener('pointerup', up);
         canvas.addEventListener('pointercancel', up);
+        canvas.addEventListener('wheel', event => { if (this.runtime) this.runtime.input.wheel(event.deltaY); }, {passive: true});
         window.addEventListener('keydown', event => {
             if (!this.runtime || event.repeat) return;
             const tag = event.target && event.target.tagName;
