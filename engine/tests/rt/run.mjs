@@ -652,6 +652,29 @@ section('targets motion costumes', () => {
     check(closeish(rt.f64v[(T + 16) / 8], want.direction) && closeish(rt.f64v[T / 8], want.x) && closeish(rt.f64v[(T + 8) / 8], want.y), 'bounce', `case ${i} got dxy ${rt.f64v[(T + 16) / 8]},${rt.f64v[T / 8]},${rt.f64v[(T + 8) / 8]} want ${want.direction},${want.x},${want.y}`);
   }
 
+  // While a sprite is dragged, script motion is refused and forced drag writes go through,
+  // like scratch-vm setXY's `if (this.dragging && !force) return`. Bit 1 of the draggable word
+  // is the drag state shared with the host.
+  {
+    setRaw(3, 4, 90, 100, 0);
+    rt.e.rt_goto(T, 3, 4);
+    rt.u32[(T + 104) / 4] = 1 | 2;
+    rt.e.rt_goto(T, 50, 60);
+    check(rt.f64v[T / 8] === 3 && rt.f64v[(T + 8) / 8] === 4, 'drag blocks goto', `got ${rt.f64v[T / 8]},${rt.f64v[(T + 8) / 8]}`);
+    rt.e.rt_move(T, 10, 1, 0);
+    check(rt.f64v[T / 8] === 3 && rt.f64v[(T + 8) / 8] === 4, 'drag blocks move', `got ${rt.f64v[T / 8]},${rt.f64v[(T + 8) / 8]}`);
+    rt.e.rt_set_x(T, 90);
+    rt.e.rt_set_y(T, 80);
+    check(rt.f64v[T / 8] === 3 && rt.f64v[(T + 8) / 8] === 4, 'drag blocks set xy', `got ${rt.f64v[T / 8]},${rt.f64v[(T + 8) / 8]}`);
+    rt.e.rt_goto_forced(T, 50, 60);
+    check(rt.f64v[T / 8] === 50 && rt.f64v[(T + 8) / 8] === 60, 'forced drag write', `got ${rt.f64v[T / 8]},${rt.f64v[(T + 8) / 8]}`);
+    rt.u32[(T + 104) / 4] = 1;
+    rt.e.rt_goto(T, 7, 8);
+    check(rt.f64v[T / 8] === 7 && rt.f64v[(T + 8) / 8] === 8, 'motion resumes after drag', `got ${rt.f64v[T / 8]},${rt.f64v[(T + 8) / 8]}`);
+    setRaw(0, 0, 90);
+    rt.e.rt_goto(T, 0, 0);
+  }
+
   // Costume lookup: exact names first, then special strings, then numeric conversion.
   const names = [rt.enc('shirt'), rt.enc('2'), rt.enc('costume3')];
   const namebuf = rt.e.rt_alloc(24);

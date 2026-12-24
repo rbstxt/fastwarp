@@ -2817,8 +2817,9 @@ priv fn mark_dirty(t: u64) needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
-priv fn target_goto_inner(t: u64, x: f64, y: f64) needs { std.Unsafe, Heap } {
+priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe, Heap } {
     if rd32(t + 124u64) != 0u32 { return }
+    if force == 0u32 && (rd32(t + 104u64) & 2u32) != 0u32 { return }
     let ox: f64 = rdf64(t)
     let oy: f64 = rdf64(t + 8u64)
     let nx: f64 = x
@@ -2838,7 +2839,16 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64) needs { std.Unsafe, Heap } {
 @export("rt_goto")
 pub fn rt_goto(t32: u32, x: f64, y: f64) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y) }
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y, 0u32) }
+    }
+}
+
+/// ドラッグの書き込み用。scratch-vmのpostSpriteInfoはforceでdraggingのガードを越える。
+@overflow(wrap)
+@export("rt_goto_forced")
+pub fn rt_goto_forced(t32: u32, x: f64, y: f64) {
+    provide { std.Unsafe, Heap } {
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y, 1u32) }
     }
 }
 
@@ -2846,7 +2856,7 @@ pub fn rt_goto(t32: u32, x: f64, y: f64) {
 @export("rt_set_x")
 pub fn rt_set_x(t32: u32, x: f64) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, rdf64(t32.to_u64() + 8u64)) }
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, rdf64(t32.to_u64() + 8u64), 0u32) }
     }
 }
 
@@ -2854,7 +2864,7 @@ pub fn rt_set_x(t32: u32, x: f64) {
 @export("rt_set_y")
 pub fn rt_set_y(t32: u32, y: f64) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { target_goto_inner(t32.to_u64(), rdf64(t32.to_u64()), y) }
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), rdf64(t32.to_u64()), y, 0u32) }
     }
 }
 
@@ -2865,7 +2875,7 @@ pub fn rt_move(t32: u32, steps: f64, cos: f64, sin: f64) {
     provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
-        target_goto_inner(t, rdf64(t) + steps * cos, rdf64(t + 8u64) + steps * sin)
+        target_goto_inner(t, rdf64(t) + steps * cos, rdf64(t + 8u64) + steps * sin, 0u32)
     }
 }
 
@@ -3115,7 +3125,7 @@ pub fn rt_bounce(t32: u32) {
         if edge == 3u32 { dy = 0.0 - std.num.max(0.2, std.f64.abs(dy)) }
         dir_inner(t32, std.f64.atan2(dy, dx) * 180.0 / std.f64.PI + 90.0)
         fenced_position(t, rdf64(t), rdf64(t + 8u64))
-        target_goto_inner(t, rdf64(SCRATCH_NUM), rdf64(SCRATCH_NUM + 8u64))
+        target_goto_inner(t, rdf64(SCRATCH_NUM), rdf64(SCRATCH_NUM + 8u64), 0u32)
     }
 }
 

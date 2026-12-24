@@ -560,7 +560,7 @@
               if (!target.disposed) {
                 const x = event.x - mouse.start.x + mouse.sprite.x;
                 const y = event.y - mouse.start.y + mouse.sprite.y;
-                runtime.rt.rt_goto(target.ptr, x, y);
+                runtime.rt.rt_goto_forced(target.ptr, x, y);
               }
             }
             return;

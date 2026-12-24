@@ -25,7 +25,6 @@ export class HostTarget {
         this.isOriginal = original;
         this.edgeActivatedHatValues = Object.create(null);
         this.soundEffects = {pitch: 0, pan: 0};
-        this.dragging = false;
         this.disposed = false;
         this.sprite = this;
         this.clones = original ? [this] : [];
@@ -55,7 +54,16 @@ export class HostTarget {
     get varsPtr () { return this.dv.getUint32(this.ptr + TargetOffset.vars, true); }
 
     setVolume (value) { this.setF64(TargetOffset.volume, value); }
-    setDraggable (value) { this.setI32(TargetOffset.draggable, value ? 1 : 0); }
+    // Draggable is bit 0 and dragging bit 1 of one word: rt_goto reads it there to refuse
+    // script motion during a drag, like scratch-vm setXY's `if (this.dragging && !force) return`.
+    setDraggable (value) {
+        this.setI32(TargetOffset.draggable, (this.i32(TargetOffset.draggable) & 2) | (value ? 1 : 0));
+    }
+
+    get dragging () { return (this.i32(TargetOffset.draggable) & 2) !== 0; }
+    set dragging (value) {
+        this.setI32(TargetOffset.draggable, (this.i32(TargetOffset.draggable) & 1) | (value ? 2 : 0));
+    }
 
     getCostumes () { return this.original.info.costumes || []; }
     getSounds () { return this.original.info.sounds || []; }
@@ -146,6 +154,7 @@ export class HostTarget {
         if (this.extensionState) clone.extensionState = Object.assign({}, this.extensionState);
         clone.setI32(TargetOffset.cloneId, nextCloneId++);
         clone.setI32(TargetOffset.isStage, 0);
+        clone.dragging = false;
 
         const varsSize = this.info.varsSize >>> 0;
         if (varsSize) {
