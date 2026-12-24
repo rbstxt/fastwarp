@@ -2,10 +2,9 @@
 //!
 //! Compiling a project as well as Cranelift can takes most of the time that a start takes, and of large projects little
 //! runs in the first second. So the module is cut into parts (`Split`): the first has the loop over the scripts and
-//! what the green flag starts, and any other function is compiled when it is called for the first time. What those call that are there,
-//! and scripts that start, are compiled meanwhile on the other processors (`Ahead`), so that little has to be waited for. Once nothing
-//! more is asked for, all of the project is compiled in the background as one module, which takes over between two frames (`settle`),
-//! when no code of the project is on the stack: threads keep all their state in the runtime's memory. All loops of parts are compiled as well as the whole, so a
+//! what the green flag starts, and any other function is compiled when it is called for the first time. All of it is compiled in the
+//! background as well, as one module, which takes over between two frames (`settle`), when no code of the project is on
+//! the stack: threads keep all their state in the runtime's memory. All loops of parts are compiled as well as the whole, so a
 //! project that stays in one frame for long is not stuck with slow code; only what runs through once in a call is a draft at first
 //! (`engine::compile_parts`). Where a frame needs much that is not there, the whole module is waited for and takes over what is
 //! called from then on (`arrive`).
@@ -25,10 +24,9 @@ use crate::inject::{ctl, state, thread};
 use crate::order::Order;
 use crate::values::Mem;
 use anyhow::{Context, Result, bail};
-use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, mpsc};
 use wasmparser::{BinaryReader, FunctionBody, Operator};
 use wasmtime::{AsContextMut, Caller, Func, FuncType, Instance, Linker, Module, Ref, RefType, Store, Table, TableType, Tag, TagType, Val, ValType};
 
@@ -573,25 +571,18 @@ impl Split {
         if mode == Mode::Auto && size > all / 4 * 3 {
             return Ok(None);
         }
-        let codes = self.parts(&chosen, true, &there);
-        self.listed_of(&chosen).for_each(|i| there[i] = true);
-        Ok(Some(FirstParts { codes, there, size, next: self.next(&chosen) }))
+        let codes = self.parts(&chosen, true, &mut there);
+        Ok(Some(FirstParts { codes, there }))
     }
 
-    /// The modules for what was chosen. `there`: what others have already.
-    fn parts(&self, chosen: &[Chosen; 2], first: bool, there: &[bool]) -> [Option<Code>; 2] {
+    /// The modules for what was chosen, which is there from now on.
+    fn parts(&self, chosen: &[Chosen; 2], first: bool, there: &mut [bool]) -> [Option<Code>; 2] {
         let one = |i: usize, first| (!chosen[i].is_empty()).then(|| self.part(&chosen[i], first, there));
-        [one(0, first), one(1, false)]
-    }
-
-    /// Those of what was chosen that the table leads to.
-    fn listed_of<'a>(&'a self, chosen: &'a [Chosen; 2]) -> impl Iterator<Item = usize> + 'a { chosen.iter().flatten().filter(|(f, uses)| self.listed(**f, uses)).map(|(f, _)| (f - self.first) as usize) }
-
-    /// What the chosen ones call by way of the table, in the order of their code.
-    fn next(&self, chosen: &[Chosen; 2]) -> Vec<u32> {
-        let mut all: Vec<(&u32, &Uses)> = chosen.iter().flatten().collect();
-        all.sort_unstable_by_key(|(f, _)| **f);
-        all.iter().flat_map(|(_, uses)| &uses.calls).map(|call| self.enters.get(&call.function).map_or(call.function, |&leaf| self.leaves[leaf as usize])).collect()
+        let codes = [one(0, first), one(1, false)];
+        for (&f, _) in chosen.iter().flatten().filter(|(f, uses)| self.listed(**f, uses)) {
+            there[(f - self.first) as usize] = true;
+        }
+        codes
     }
 }
 
@@ -599,18 +590,6 @@ pub struct FirstParts {
     /// That with `run` and `pass`, and the other one.
     pub codes: [Option<Code>; 2],
     pub there: Vec<bool>,
-    /// Bytes of their functions.
-    pub size: usize,
-    /// What they may call soon.
-    pub next: Vec<u32>,
-}
-
-/// How long compiling takes here, to tell whether waiting for the whole module is quicker than compiling another part.
-pub struct Pace {
-    /// Milliseconds for each byte, as the first parts took them.
-    pub each: f64,
-    /// Milliseconds that went into parts since the whole module was begun.
-    pub spent: f64,
 }
 
 /// A number that is not negative, as `i32.const` takes it.
@@ -625,15 +604,15 @@ fn leb_i32(out: &mut Vec<u8>, mut v: u32) {
 /// A project that runs in parts.
 pub struct Parts {
     pub split: Arc<Split>,
-    /// By function: whether some part that is linked has it.
+    /// By function: whether some part has it.
     pub there: Vec<bool>,
-    pub ahead: Ahead,
     /// What parts and the whole module import.
     pub linker: Linker<Host>,
     pub whole: Option<Whole>,
     pub mode: Mode,
     pub frames: u32,
-    pub pace: Pace,
+    /// Bytes of functions that were compiled when they were needed.
+    pub extra: usize,
     /// The whole module, once it was needed in the middle of a frame.
     pub arrived: Option<Instance>,
 }
@@ -641,175 +620,14 @@ pub struct Parts {
 /// The whole module when it is compiled, and where its functions are.
 pub type Whole = mpsc::Receiver<Result<(Module, Order)>>;
 
-/// Gets a thread ready that compiles the whole module, once the sender is told to, and leaves the processor to the project.
-fn compile_whole(engine: &wasmtime::Engine, split: &Arc<Split>) -> Result<(mpsc::Sender<()>, Whole)> {
-    let ((start, started), (send, receive)) = (mpsc::channel(), mpsc::channel());
+/// Compiles the whole module in the background, on threads that leave the processor to the project.
+pub fn compile_whole(engine: &wasmtime::Engine, split: &Arc<Split>) -> Result<Whole> {
+    let (send, receive) = mpsc::channel();
     let (engine, split) = (engine.clone(), split.clone());
     std::thread::Builder::new().name("compile".into()).spawn(move || {
-        if started.recv().is_ok() {
-            // What compiling the parts took is not to add to the peak.
-            crate::engine::trim();
-            let _ = send.send(crate::engine::compile_project(&engine, split.wasm.len(), true, || split.whole()));
-        }
+        let _ = send.send(crate::engine::compile_project(&engine, split.wasm.len(), true, || split.whole()));
     })?;
-    Ok((start, receive))
-}
-
-/// Compiles parts before they are needed, on the processors that the project leaves idle: what those that are there call, then what
-/// these call and so on. The whole module, most of which does not run at first, begins only when nothing is left to do.
-/// Otherwise the project would wait for its own parts at half the speed.
-pub struct Ahead(Arc<Shared>);
-
-#[derive(Default)]
-struct Shared {
-    plan: Mutex<Plan>,
-    news: Condvar,
-}
-
-#[derive(Default)]
-struct Plan {
-    /// Functions that are about to be needed: scripts that were started, and what a part calls that was waited for.
-    asked: VecDeque<u32>,
-    /// Those that may be, as something calls them.
-    guessed: VecDeque<u32>,
-    /// By function: the job that has it, 0 for none.
-    taken: Vec<u32>,
-    jobs: u32,
-    /// With whether it was only guessed that they are needed.
-    done: HashMap<u32, (Result<[Option<Module>; 2]>, bool)>,
-    /// How many jobs run here.
-    running: usize,
-    /// Begins the whole module.
-    whole: Option<mpsc::Sender<()>>,
-    began: Option<Instant>,
-    /// Whether the project waits for a part now, and since when it does not.
-    waits: bool,
-    since: Option<Instant>,
-    /// The first frames are over: what is called by what is called is no longer worth it.
-    later: bool,
-    closed: bool,
-}
-
-/// The job of the parts that the project begins with, and of all that it compiles itself.
-const OWN: u32 = u32::MAX;
-/// A project that needs nothing for this long gets the whole module next, even in its first frame.
-const QUIET: Duration = Duration::from_millis(4);
-/// From this frame on, only what the project starts or waits for is compiled before the whole module.
-const GUESSES: u32 = 5;
-/// The whole module begins in this frame at the latest.
-const LATEST: u32 = 30;
-/// The whole module of a smaller project (bytes) is there so soon that nothing is guessed.
-const SOON: usize = 128 << 10;
-/// Bytes of functions that a job is made of, if there are that many: each module costs some time of its own.
-const JOB: usize = 6 << 10;
-
-impl Plan {
-    /// Claims what was chosen for a job; what others had before.
-    fn take(&mut self, split: &Split, chosen: &[Chosen; 2], job: u32) -> Vec<bool> {
-        let before = self.taken.iter().map(|&j| j != 0).collect();
-        for i in split.listed_of(chosen) {
-            if self.taken[i] == 0 {
-                self.taken[i] = job;
-            }
-        }
-        before
-    }
-
-    /// Whether that was still to do.
-    fn begin_whole(&mut self) -> bool {
-        let Some(start) = self.whole.take() else { return false };
-        self.began = Some(Instant::now());
-        start.send(()).is_ok()
-    }
-
-    fn free(&self, split: &Split, f: u32) -> bool { self.taken[(f - split.first) as usize] == 0 }
-}
-
-impl Ahead {
-    /// `whole`: whether to compile the whole module at all.
-    pub fn begin(engine: &wasmtime::Engine, split: &Arc<Split>, first: &FirstParts, whole: bool) -> Result<(Ahead, Option<Whole>)> {
-        let (start, whole) = if whole { Some(compile_whole(engine, split)?) } else { None }.unzip();
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        // With a single processor, compiling what may not be needed would only take time from what is.
-        // Neither is it worth it where the whole module takes hardly longer than its parts: each thread keeps memory of its own.
-        let small = split.size() < SOON;
-        let guessed = if cores > 1 && !small { first.next.iter().copied().collect() } else { VecDeque::new() };
-        let plan = Plan { guessed, taken: first.there.iter().map(|&there| if there { OWN } else { 0 }).collect(), whole: start, since: Some(Instant::now()), ..Plan::default() };
-        let ahead = Ahead(Arc::new(Shared { plan: Mutex::new(plan), news: Condvar::new() }));
-        for _ in 0..if small { 1 } else { (cores - 1).clamp(1, 3) } {
-            let (shared, engine, split) = (ahead.0.clone(), engine.clone(), split.clone());
-            std::thread::Builder::new().name("ahead".into()).spawn(move || shared.work(&engine, &split))?;
-        }
-        Ok((ahead, whole))
-    }
-
-    fn plan(&self) -> MutexGuard<'_, Plan> { self.0.plan.lock().unwrap() }
-
-    /// The project goes on; `next` may be needed before what was planned.
-    fn go_on(&self, next: impl DoubleEndedIterator<Item = u32>) {
-        let mut plan = self.plan();
-        if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
-            next.rev().for_each(|f| plan.asked.push_front(f));
-        }
-        (plan.waits, plan.since) = (false, Some(Instant::now()));
-        self.0.news.notify_all();
-    }
-}
-
-impl Drop for Ahead {
-    fn drop(&mut self) {
-        self.plan().closed = true;
-        self.0.news.notify_all();
-    }
-}
-
-impl Shared {
-    fn work(&self, engine: &wasmtime::Engine, split: &Split) {
-        let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(1).build() else { return };
-        let mut plan = self.plan.lock().unwrap();
-        while !plan.closed {
-            let (mut roots, mut size) = (Vec::new(), 0);
-            let guessed = plan.asked.is_empty();
-            while size < JOB && let Some(f) = if guessed { plan.guessed.pop_front() } else { plan.asked.pop_front() } {
-                if plan.free(split, f) && !roots.contains(&f) {
-                    size += split.body(f).len();
-                    roots.push(f);
-                }
-            }
-            if roots.is_empty() {
-                if !guessed {
-                    continue;
-                }
-                let quiet = plan.since.map_or(Duration::ZERO, |since| since.elapsed());
-                if plan.whole.is_none() || plan.waits || plan.running > 0 {
-                    plan = self.news.wait(plan).unwrap();
-                } else if quiet < QUIET {
-                    plan = self.news.wait_timeout(plan, QUIET - quiet).unwrap().0;
-                } else {
-                    plan.begin_whole();
-                }
-                continue;
-            }
-            // Choosing takes a while for large functions, but not as long as doing the same twice.
-            let Ok(chosen) = split.choose(roots.into_iter()) else { continue };
-            plan.jobs += 1;
-            let job = plan.jobs;
-            let before = plan.take(split, &chosen, job);
-            if !plan.later {
-                plan.guessed.extend(split.next(&chosen));
-            }
-            plan.running += 1;
-            drop(plan);
-            let [once, busy] = split.parts(&chosen, false, &before);
-            // The project may wait for this one, so it has to end in any case.
-            let compile = std::panic::AssertUnwindSafe(|| crate::engine::compile_parts(engine, once, busy, Some(&pool)));
-            let compiled = std::panic::catch_unwind(compile).unwrap_or_else(|_| Err(anyhow::anyhow!("the compiler failed")));
-            plan = self.plan.lock().unwrap();
-            plan.done.insert(job, (compiled.map(|(once, busy)| [once, busy]), guessed));
-            plan.running -= 1;
-            self.news.notify_all();
-        }
-    }
+    Ok(receive)
 }
 
 /// Compiles the function with this entry in the table, and what else is about to be needed.
@@ -823,80 +641,45 @@ pub fn need(cx: &mut Cx, entry: u32) -> Result<()> {
 fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     let split = &parts.split;
     let wanted = split.function(entry).context("no such function")?;
-    if matches!(parts.mode, Mode::Wait | Mode::Auto) {
-        // Once parts would have taken as long as the rest of the whole module does, that is waited for. It is compiled better than most
-        // of a part, which takes twice as long.
-        let size = split.body(wanted).len();
-        let began = parts.ahead.plan().began;
-        let rest = split.size() as f64 * parts.pace.each * 2.0 - began.map_or(0.0, ms);
-        let wait = parts.mode == Mode::Wait || began.is_some() && parts.pace.spent + size as f64 * parts.pace.each > rest;
-        if crate::direct::usable() && arrive(cx, parts, wait)? {
-            return Ok(());
+    let mut roots = vec![wanted];
+    // Threads that have their turn soon.
+    let c = cx.data().threads.ctl;
+    let m = Mem(cx.data().wasm().memory.data(&*cx));
+    let list = m.u32(c + ctl::LIST);
+    for i in 0..m.u32(c + ctl::LEN) {
+        let p = m.u32(list + i * 4);
+        if p != 0 && m.u32(p + thread::STATE) == state::RUNNING {
+            roots.extend(split.leaves.get(m.u32(p + thread::LEAF_FUNC) as usize));
         }
     }
-    let begun = Instant::now();
-    let split = parts.split.clone();
-    let wanted = (wanted - split.first) as usize;
-    let mut plan = parts.ahead.plan();
-    plan.waits = true;
-    let (modules, next) = match plan.taken[wanted] {
-        0 => {
-            let chosen = split.choose([wanted as u32 + split.first].into_iter())?;
-            let before = plan.take(&split, &chosen, OWN);
-            drop(plan);
-            let [once, busy] = split.parts(&chosen, false, &before);
-            let (once, busy) = crate::engine::compile_parts(cx.engine(), once, busy, None)?;
-            split.listed_of(&chosen).for_each(|i| parts.there[i] |= !before[i]);
-            ([once, busy], split.next(&chosen))
-        }
-        OWN => bail!("function {entry} has no entry"),
-        job => {
-            let modules = loop {
-                match plan.done.remove(&job) {
-                    Some((modules, _)) => break modules?,
-                    None => plan = parts.ahead.0.news.wait(plan).unwrap(),
-                }
-            };
-            plan.taken.iter_mut().zip(&mut parts.there).filter(|(taken, _)| **taken == job).for_each(|(taken, there)| (*taken, *there) = (OWN, true));
-            drop(plan);
-            (modules, Vec::new())
-        }
-    };
-    for module in modules.iter().flatten() {
+    roots.retain(|&f| !parts.there[(f - split.first) as usize]);
+    roots.sort_unstable();
+    roots.dedup();
+    let chosen = split.choose(roots.into_iter())?;
+    // What would take about as long as the rest of the whole module comes from there.
+    parts.extra += chosen.iter().flat_map(|part| part.keys()).map(|&f| split.body(f).len()).sum::<usize>();
+    let wait = parts.mode == Mode::Wait || parts.extra > split.size() / 8;
+    if matches!(parts.mode, Mode::Auto | Mode::Wait) && crate::direct::usable() && arrive(cx, parts, wait)? {
+        return Ok(());
+    }
+    let split = &parts.split;
+    let engine = cx.engine().clone();
+    let [once, busy] = split.parts(&chosen, false, &mut parts.there);
+    let (once, busy) = crate::engine::compile_parts(&engine, once, busy)?;
+    for module in [once, busy].iter().flatten() {
         crate::engine::perf_map("part", module);
         link(cx, &mut parts.linker, module)?;
     }
-    parts.pace.spent = if parts.ahead.plan().began.is_some() { parts.pace.spent + ms(begun) } else { 0.0 };
-    if !parts.there[wanted] {
+    if !parts.there[(wanted - parts.split.first) as usize] {
         bail!("function {entry} has no entry");
     }
-    let threads = running(cx, &split);
-    parts.ahead.go_on(next.into_iter().chain(threads));
     Ok(())
-}
-
-fn ms(since: Instant) -> f64 { since.elapsed().as_secs_f64() * 1e3 }
-
-/// The functions of threads that have their turn soon.
-fn running(cx: &Cx, split: &Split) -> Vec<u32> {
-    let c = cx.data().threads.ctl;
-    let m = Mem(cx.data().wasm().memory.data(cx));
-    let list = m.u32(c + ctl::LIST);
-    let threads = (0..m.u32(c + ctl::LEN)).map(|i| m.u32(list + i * 4)).filter(|&p| p != 0 && m.u32(p + thread::STATE) == state::RUNNING);
-    let mut functions: Vec<u32> = threads.filter_map(|p| split.leaves.get(m.u32(p + thread::LEAF_FUNC) as usize).copied()).collect();
-    // Each once, in the order of the threads: clones run the same.
-    let mut seen = HashSet::new();
-    functions.retain(|&f| seen.insert(f));
-    functions
 }
 
 /// Takes the whole module, if it is compiled or `wait` is set, while code of some part is on the stack: that goes on, but all
 /// calls by way of the table lead to the whole module from now on.
 fn arrive(cx: &mut Cx, parts: &mut Parts, wait: bool) -> Result<bool> {
     let Some(whole) = &parts.whole else { return Ok(false) };
-    if wait {
-        parts.ahead.plan().begin_whole();
-    }
     let received = if wait { whole.recv().ok() } else { whole.try_recv().ok() };
     let Some(received) = received else { return Ok(false) };
     parts.whole = None;
@@ -946,17 +729,6 @@ fn arrive(cx: &mut Cx, parts: &mut Parts, wait: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// A script starts for the first time on some target. It has its turn after others, so there is time to compile it meanwhile.
-pub fn soon(cx: &Cx, script: u32) {
-    let Some(parts) = &cx.data().parts else { return };
-    let Some(&f) = parts.split.leaves.get(script as usize).filter(|&&f| !parts.there[(f - parts.split.first) as usize]) else { return };
-    let mut plan = parts.ahead.plan();
-    if plan.free(&parts.split, f) && !plan.asked.contains(&f) {
-        plan.asked.push_back(f);
-        parts.ahead.0.news.notify_one();
-    }
-}
-
 /// Before the host calls `run` for a script itself.
 pub fn ensure(cx: &mut Cx, script: i32) -> Result<()> {
     let missing = cx.data().parts.as_ref().is_some_and(|p| p.split.leaves.get(script as usize).is_some_and(|&f| !p.there[(f - p.split.first) as usize]));
@@ -970,20 +742,8 @@ pub fn settle(cx: &mut Cx) -> Result<()> {
         cx.data_mut().parts = None;
         return attach(cx, &instance);
     }
-    parts.frames += 1;
-    if parts.frames == GUESSES {
-        let mut plan = parts.ahead.plan();
-        plan.later = true;
-        plan.guessed.clear();
-        let unused: Vec<u32> = plan.done.iter().filter(|(_, (_, guessed))| *guessed).map(|(job, _)| *job).collect();
-        plan.done.retain(|_, (_, guessed)| !*guessed);
-        plan.taken.iter_mut().filter(|job| unused.contains(job)).for_each(|job| *job = 0);
-        parts.ahead.0.news.notify_all();
-    }
-    if matches!(parts.mode, Mode::Frame(n) if parts.frames > n) || parts.frames > LATEST {
-        parts.ahead.plan().begin_whole();
-    }
     let Some(whole) = &parts.whole else { return Ok(()) };
+    parts.frames += 1;
     let module = match parts.mode {
         Mode::Frame(n) if parts.frames <= n => return Ok(()),
         Mode::Frame(_) => whole.recv().map_err(|_| mpsc::TryRecvError::Disconnected),
@@ -1123,10 +883,9 @@ mod tests {
         let mut there = vec![false; 6];
         for (roots, first) in [(vec![2, 3], true), (vec![4], false), (vec![5], false), (vec![6], false)] {
             let chosen = split.choose(roots.into_iter()).unwrap();
-            for code in split.parts(&chosen, first, &there).iter().flatten() {
+            for code in split.parts(&chosen, first, &mut there).iter().flatten() {
                 wasmparser::Validator::new_with_features(features).validate_all(&code.wasm).unwrap();
             }
-            split.listed_of(&chosen).for_each(|i| there[i] = true);
         }
         assert_eq!(there, [false, false, true, true, true, true]);
         let whole = split.whole().unwrap().wasm;
