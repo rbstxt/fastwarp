@@ -4,7 +4,7 @@ import HostAudio from './audio.js';
 import {readSB3} from './zip.js';
 import {engine, openSource} from './net.js';
 import {customFontSet} from '../render/fonts.js';
-import {foldProjectBytes} from './fold.mjs';
+import {foldProjectBytes} from './fold.js';
 
 const utf8 = new TextEncoder();
 const utf8decode = new TextDecoder();

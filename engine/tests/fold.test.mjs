@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ProjectBuilder, N, S } from './projects/builder.mjs';
-import { foldProjectData } from '../web/host/fold.mjs';
+import { foldProjectData } from '../web/host/fold.js';
 
 function make(bodyFor, { warp = true, cloudX = false } = {}) {
   const P = new ProjectBuilder('foldtest');

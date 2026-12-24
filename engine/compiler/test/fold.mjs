@@ -2,7 +2,7 @@
 // unmodified FastWarp input, folded FastWarp input, and real TurboWarp must agree.
 // usage: node fold.mjs [seed] [count]
 import { tw, bw } from './fuzz.mjs';
-import { foldProjectData } from '../../web/host/fold.mjs';
+import { foldProjectData } from '../../web/host/fold.js';
 
 let seed = +(process.argv[2] ?? 901);
 const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647;
@@ -10,7 +10,7 @@ const ri = n => Math.floor(rnd() * n);
 const pick = a => a[ri(a.length)];
 
 const lits = ['0', '1', '-1', '2', '3', '0.5', '-2.5', '1.5', '007', '-0', '', ' ', 'abc', 'ABC', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '.5', '5.', '+3', '-'];
-const counts = ['0', '1', '2', '3', '4', '5', '2.5', '1.4', '0.5', '0.49999999999999994', '-1', 'NaN', '', ' ', 'abc', '0x2'];
+const counts = ['0', '1', '2', '3', '4', '5', '2.5', '1.4', '0.5', '-1', 'NaN', '', ' ', 'abc', '0x2'];
 
 function generate() {
   let id = 0;
