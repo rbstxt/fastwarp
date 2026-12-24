@@ -1,10 +1,12 @@
-// Constants the compiler reads itself: the bounds of "pick random" and the count of "repeat". What Scratch answers
-// is worked out here with JavaScript's own Number and Math.round, as scratch-vm's Cast and its blocks do.
+// Constants the compiler reads itself: the bounds of "pick random", the count of "repeat" and Infinity with
+// whitespace beside "=". What Scratch answers is worked out here with JavaScript's own Number and Math.round, as
+// scratch-vm's Cast and its blocks do.
 // usage: imported by fuzz.mjs; `run` is its bw().
 import assert from 'node:assert/strict';
 
 const texts = ['0', '1', '3', '0.5', '5e-1', '0x10', '0x1.8', '0X1f', '0b11', '0B1\f', '0o17', '0x2c25d28cbeff7180', '\u00a00x10', ' 5 ', '\u30007', '+3', '+0.5', '+ 3', '5.', '5.0', '.5e1', '-2', '-0x10', 'abc', '', 'a.b', 'true', 'NaN', 'Infinity', '1.5e400', '1e21'];
 const counts = ['0.49999999999999994', '0.5', '0.4', '1.4999999999999998', '1.5', '2.4999999999999996', '2.5', '-0.5', '-3', 'x', '2', '0x2', '\u00a02'];
+const infinite = ['Infinity', 'Infinity ', 'Infinity\t', ' Infinity\n', 'Infinity\u2003', '1e400'], others = ['Infinity x', 'infinity ', '-Infinity ', 'Infinityx', 'Information'];
 const DRAW = 0.3;
 
 const number = x => { const n = Number(x); return n !== n ? 0 : n; }, isInt = x => !x.includes('.');
@@ -26,6 +28,10 @@ export function checkValues (run) {
   for (const a of texts) for (const b of texts) for (const [x, y, end] of [[lit(a), lit(b)], [lit(a), joined(b), true], [joined(a), lit(b)]]) {
     out([3, add({ opcode: 'operator_random', inputs: { FROM: x, TO: y } }), [10, '']], true);
     want.push(pickRandom(a, b, end)); of.push(`pick random ${JSON.stringify(a)} to ${JSON.stringify(b)}`);
+  }
+  for (const a of infinite) for (const b of [...infinite, ...others]) for (const [x, y] of [[lit(a), lit(b)], [lit(b), lit(a)], [lit(a), joined(b)], [lit(b), joined(a)]]) {
+    out([2, add({ opcode: 'operator_equals', inputs: { OPERAND1: x, OPERAND2: y } })], true);
+    want.push(infinite.includes(b)); of.push(`${JSON.stringify(a)} = ${JSON.stringify(b)}`);
   }
   for (const n of counts) for (const x of [lit(n), joined(n)]) {
     out(lit('start'), true); add({ opcode: 'control_repeat', inputs: { TIMES: x, SUBSTACK: [2, out(lit('once'))] } }, true);
