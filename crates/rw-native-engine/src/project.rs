@@ -258,6 +258,9 @@ impl NativeProject {
                 None => Source::Host,
             };
         }
+        if let Clock::Replay { .. } = store.data().clock {
+            clock = Source::Recorded;
+        }
         crate::imports::seed(&mut store.as_context_mut());
         let runtime_ms = ms(t0);
 

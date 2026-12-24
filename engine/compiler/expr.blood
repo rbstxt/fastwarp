@@ -48,8 +48,8 @@ fn leaf_f(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
-        if c.inline_arg != NONE {
-            c.get_(c.inline_arg)
+        if c.inlined.len() != 0 {
+            c.get_(c.inlined[n.a - c.inline_base])
             return
         }
         let k = n.a - c.ps[c.p].a0
@@ -72,8 +72,8 @@ fn leaf_v(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
-        if c.inline_arg != NONE {
-            c.get_(c.inline_arg)
+        if c.inlined.len() != 0 {
+            c.get_(c.inlined[n.a - c.inline_base])
             c.b(0xBD)
             return
         }
@@ -545,6 +545,7 @@ pub fn same_expr(c: C, a: u64, b: u64) -> bool {
     match x.op {
         .Num => x.f.to_bits() == y.f.to_bits(),
         .Str | .Var | .Arg => x.a == y.a,
+        .Spot => x.a == y.a && x.b == y.b,
         .True => true,
         .Get | .Has | .Find => x.a == y.a && same_expr(c, x.b, y.b),
         .Len | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Loud | .Volume => same_expr(c, x.a, y.a),
@@ -646,8 +647,8 @@ pub fn nx(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
-        if c.inline_arg != NONE {
-            c.get_(c.inline_arg)
+        if c.inlined.len() != 0 {
+            c.get_(c.inlined[n.a - c.inline_base])
             cast(mut c, n.m)
             return
         }
@@ -915,6 +916,10 @@ fn exact(mut c: C, i: u64) {
         .Y => precise(mut c, 8),
         .Dir => self_f(mut c, 16),
         .Volume => self_f(mut c, 32),
+        .Spot => {
+            c.addr(c.ts[n.a].at)
+            c.mem(F64LD, n.b)
+        }
         .Size => {
             self_f(mut c, 24)
             round(mut c)
@@ -1227,7 +1232,7 @@ fn numn(mut c: C, i: u64) {
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
+    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume | .Spot)
 }
 
 /// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く
@@ -1409,9 +1414,9 @@ pub fn call_plain(mut c: C, k: u64) {
     }
     if tail {
         // 全引数を先に評価してから同時に入れ替える。変更した変数は既に引数ローカルにある。
-        for i in 0..p.an { c.set_(p.an - i) }
+        for i in 0..p.an { c.set_(if c.inlined.len() != 0 { c.inlined[p.an - 1 - i] } else { p.an - i }) }
         c.b(0x0C)
-        c.u(c.nest - 1)
+        c.u(c.nest - c.again_at)
         return
     }
     for i in 0..extra { read(mut c, c.carried[q][i]) }
@@ -1448,7 +1453,7 @@ pub fn cost(c: C, i: u64) -> u64 {
 
 /// 覚えておける条件(remember_tests)なら、memosの中の番号
 fn memo_of(c: C, i: u64) -> u64 {
-    if c.inline_arg != NONE { return NONE }
+    if c.inlined.len() != 0 { return NONE }
     for k in 0..c.memos.len() { if c.memos[k].node == i { return k } }
     NONE
 }
@@ -1510,9 +1515,11 @@ pub fn cond(mut c: C, i: u64) {
             c.call_(RT_LIST_HAS)
         }
         .Contains => {
-            val(mut c, n.a)
-            val(mut c, n.b)
-            c.call_(RT_CONTAINS)
+            if !has_letter(mut c, n) {
+                val(mut c, n.a)
+                val(mut c, n.b)
+                c.call_(RT_CONTAINS)
+            }
         }
         .MouseDown => {
             io(mut c)
@@ -1968,6 +1975,48 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
     true
 }
 
+/// 1文字が含まれるか。区切り文字かどうかを1文字ずつ調べる処理に多い。1文字の文字列は作らず、文字のまま探す
+fn has_letter(mut c: C, n: N) -> bool {
+    let part = c.ns[n.b]
+    if part.op == Op.Str {
+        let r = c.strs[part.a].r
+        if r.e - r.s != 1 || c.src[r.s] >= 127 { return false }
+        val(mut c, n.a)
+        c.i32(c.src[r.s].to_i64())
+        c.call_(RT_HAS_LETTER)
+        return true
+    }
+    if part.op != Op.Letter || c.cold { return false }
+    let text = local(mut c, TL)
+    val(mut c, n.a)
+    c.set_(text)
+    let at = letter_operands(mut c, part)
+    c.b(0x02)
+    c.b(TI)
+    c.b(0x02)
+    c.b(0x40)
+    letter_unit(mut c, at)
+    c.tee_(at.unit)
+    c.i32(127)
+    c.b(0x4B)
+    c.b(0x0D)
+    c.b(0)
+    c.get_(text)
+    c.get_(at.unit)
+    c.call_(RT_HAS_LETTER)
+    c.b(0x0C)
+    c.b(1)
+    c.b(0x0B)
+    c.get_(text)
+    letter_again(mut c, at)
+    c.call_(RT_LETTER)
+    c.call_(RT_CONTAINS)
+    c.b(0x0B)
+    letter_free(mut c, at)
+    free(mut c, TL, text)
+    true
+}
+
 /// letterの番号と文字列を入れたローカル。narrowなら番号はi32
 @derive(Copy)
 struct LetterAt { index: u64, text: u64, unit: u64, narrow: bool }
@@ -2351,10 +2400,21 @@ fn pre(mut c: C, i: u64) {
     if !c.imp[i] { return }
     let n = c.ns[i]
     let calls = has_call(c, i)
+    jot(mut c, i)
     c.imp[i] = false
     if n.op is .And | .Or | .Call { return }
     if n.op is .Get | .Has | .Find {
         lift(mut c, n.b)
+        return
+    }
+    if !calls && n.op == Op.Contains && c.ns[n.b].op == Op.Letter {
+        // has_letterが文字のまま探す形。中身だけを先に出す
+        let j = c.ns[n.b]
+        jot(mut c, n.b)
+        c.imp[n.b] = false
+        lift(mut c, n.a)
+        lift(mut c, j.a)
+        lift_text(mut c, j.b)
         return
     }
     if !calls && (n.op is .Lt | .Gt | .Eq) {
@@ -2365,6 +2425,7 @@ fn pre(mut c: C, i: u64) {
         if joined || la || lb {
             let which = if joined || la { n.a } else { n.b }
             let j = c.ns[which]
+            jot(mut c, which)
             c.imp[which] = false
             lift(mut c, j.a)
             if j.op == Op.Letter { lift_text(mut c, j.b) } else { lift(mut c, j.b) }
@@ -2405,6 +2466,7 @@ fn lift_text(mut c: C, i: u64) {
         lift(mut c, i)
         return
     }
+    jot(mut c, i)
     c.imp[i] = false
     lift_text(mut c, c.ns[i].a)
     lift_text(mut c, c.ns[i].b)
@@ -2425,6 +2487,7 @@ fn spill_num(mut c: C, i: u64) {
     number_of(mut c, i)
     c.set_(t)
     c.td.push(t)
+    jot(mut c, i)
     c.ns[i] = N { op: .Tmp, m: 3, a: t, b: 0, c: 0, f: 0.0 }
     c.imp[i] = false
     c.bail[i] = false
@@ -2445,8 +2508,25 @@ fn number_of(mut c: C, i: u64) {
     to_num(mut c)
 }
 
+/// 退避などで置き換わる前の式iを控える。同じ本体をもう一度書き出すときだけ要る
+pub fn jot(mut c: C, i: u64) {
+    if c.twice { c.spilled.push((i, c.ns[i], c.bail[i], c.imp[i])) }
+}
+
+/// 控えた式を元に戻す
+pub fn unspill(mut c: C) {
+    c.twice = false
+    while c.spilled.len() > 0 {
+        let x = c.spilled.pop() ?? (0, c.ns[0], c.bail[0], c.imp[0])
+        c.ns[x.0] = x.1
+        c.bail[x.0] = x.2
+        c.imp[x.0] = x.3
+    }
+}
+
 fn spill(mut c: C, i: u64) {
     let n = c.ns[i]
+    jot(mut c, i)
     if plain_number(c, i) {
         let t = local(mut c, TD)
         numn(mut c, i)

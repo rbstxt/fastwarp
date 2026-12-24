@@ -225,13 +225,15 @@ fn pen_is_painted_in_parts() {
         (seed >> 8) as usize % range
     };
     let ((mut world, mut parts), (_, mut whole)) = (squares("#00f"), squares("#00f"));
-    for round in 0..60 {
-        let lines: Vec<[f32; 10]> = (0..random(6)).map(|_| {
+    for round in 0..120 {
+        // Many commands are looked up by square.
+        let many = if round < 60 { 6 } else { 90 };
+        let lines: Vec<[f32; 10]> = (0..random(many)).map(|_| {
             let (dx, dy) = (random(200) as f32 - 100.0, random(200) as f32 - 100.0);
             let a = if random(2) == 0 { 1.0 } else { 0.5 };
             [a * random(256) as f32 / 255.0, a, 0.0, a, 1.0 + random(40) as f32, (dx * dx + dy * dy).sqrt(), random(480) as f32 - 240.0, random(360) as f32 - 180.0, dx, dy]
         }).collect();
-        let stamps: Vec<[f32; 16]> = (0..random(4)).map(|_| {
+        let stamps: Vec<[f32; 16]> = (0..random(many / 6 + 3)).map(|_| {
             let mut s = stamp(random(500) as f32 - 250.0, [random(200) as f32, 0.0, 0.0, 0.0, 0.0, 0.0, random(100) as f32]);
             (s[2], s[3], s[4]) = (random(360) as f32 - 180.0, random(360) as f32, 100.0 + random(300) as f32);
             s
@@ -241,7 +243,7 @@ fn pen_is_painted_in_parts() {
         for renderer in [&mut parts, &mut whole] {
             renderer.flush_pen(&world.mem, CMD);
         }
-        for _ in 0..random(4) {
+        for _ in 0..random(many / 3 + 2) {
             let (left, top) = (random(480), random(360));
             parts.paint_pen(super::pen::Rect { left, right: (left + random(150)).min(480), top, bottom: (top + random(150)).min(360) });
         }

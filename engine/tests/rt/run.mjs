@@ -584,6 +584,7 @@ section('string compare, contains and letter edges', () => {
     const got = rt.e.rt_contains(enc(a), enc(b));
     const want = String(a).toLowerCase().includes(String(b).toLowerCase()) ? 1 : 0;
     check(got === want, label, `${JSON.stringify(a)} contains ${JSON.stringify(b)} got ${got} want ${want}`);
+    if (b.length === 1 && b < '\x80') check(rt.e.rt_has_letter(enc(a), b.charCodeAt(0)) === want, `${label}, one letter`, `${JSON.stringify(a)} has ${JSON.stringify(b)} want ${want}`);
   };
   const base = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
   for (const len of [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200]) {
@@ -740,6 +741,12 @@ section('math operators', () => {
   const rt = sharedRT;
   const vals = [0, -0, 1, -1, 30, 45, 90, 180, 270, 360, -90, -270, 0.5, -0.5, 1e10, NaN, Infinity, -Infinity];
   for (let i = 0; i < 15000; i++) vals.push((rnd() - 0.5) * Math.pow(10, ri(10) - 3));
+  // Whole numbers of every size, as emulators have them, and some with fractions.
+  for (let i = 0; i < 40000; i++) {
+    const size = () => { const v = Math.floor(rnd() * 2 ** ri(70)) * choice([1, 1, -1]); return ri(8) ? v : v + choice([0.5, 0.1, 2 ** -30]); };
+    const x = ri(4) ? size() : choice([1, -1]) * 2 ** ri(80), m = ri(2) ? size() : choice([1, -1]) * 2 ** ri(66);
+    check(sameNum(rt.e.rt_mod(x, m), oracleMod(x, m)), 'mod of whole numbers', `${x},${m} got ${rt.e.rt_mod(x, m)} want ${oracleMod(x, m)}`);
+  }
   for (const x of vals) {
     const m = choice([0, -0, 1, -1, 3, -3, 10, NaN, Infinity]);
     check(sameNum(rt.e.rt_mod(x, m), oracleMod(x, m)), 'mod', `${x},${m} got ${rt.e.rt_mod(x, m)} want ${oracleMod(x, m)}`);
