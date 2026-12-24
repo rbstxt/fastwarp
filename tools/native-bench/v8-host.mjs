@@ -69,7 +69,7 @@ const result = await loadProjectData({
     audio: new HostAudio({headless: true, now: () => Date.now()}),
     monitors: null, // monitors draw into the DOM
     // Real clocks and Math.random, as in the browser run.
-    env: {now: () => Date.now(), perfNow: () => performance.now(), random: () => Math.random(), username: () => ''}
+    env: {now: () => Date.now(), perfNow: () => performance.now(), random: () => Math.random(), username: () => '', ...(stream && {log: (level, value) => { fs.writeSync(1, `[PROJECT] ${value}\n`); }})}
 });
 const {runtime, timing} = result, loadMs = performance.now() - t0;
 if (result.missing.length) console.error('missing assets:', result.missing.join(', '));
@@ -81,6 +81,7 @@ const findList = () => {
 };
 let printed = 0;
 const flush = () => {
+    if (result.info.logs) return; // printed at once by env.log
     const list = findList();
     if (list.length < printed) printed = 0; // the project cleared it
     if (list.length === printed) return;

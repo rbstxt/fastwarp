@@ -46,8 +46,19 @@ const findList = () => {
     for (const t of rt.targets) for (const v of Object.values(t.variables)) if (v.type === 'list' && v.name === listName) return v.value;
     return [];
 };
+// Blocks that print, as TurboWarp has them with its debugger add-on: at once, and then the list says nothing new.
+const text = fs.readFileSync(path.join(dir, 'project.json'), 'utf8');
+let logs = false;
+for (const level of ['log', 'warn', 'error']) {
+    const procedureCode = `\u200B\u200B${level}\u200B\u200B %s`;
+    if (stream && (text.includes(procedureCode) || text.includes(`\\u200b\\u200b${level}\\u200b\\u200b %s`) || text.includes(`\\u200B\\u200B${level}\\u200B\\u200B %s`))) {
+        logs = true;
+        vm.addAddonBlock({procedureCode, arguments: ['content'], callback: ({content}) => { fs.writeSync(1, `[PROJECT] ${content}\n`); }});
+    }
+}
 let printed = 0;
 const flush = () => {
+    if (logs) return;
     const list = findList();
     let text = '';
     if (list.length < printed) printed = 0; // the project cleared it

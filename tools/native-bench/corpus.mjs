@@ -4,12 +4,13 @@
 // The projects are other people's work: engine/tools/corpus/fetch.mjs and engine/tools/conform/fetch-replay.mjs put them
 // into engine/corpus, which has to be a link to a temporary directory outside the repository that is deleted afterwards.
 // Nothing but numbers and the names of blocks, sprites and variables is printed.
-// usage: node tools/native-bench/corpus.mjs [--reps 3] [--frames 120] [--engines tw,bw,native] [--recordings DIR] [--memory] [--perf] [--json OUT.json] ID...
+// usage: node tools/native-bench/corpus.mjs [--reps 3] [--frames 120] [--engines tw,bw,native] [--recordings DIR] [--memory] [--perf] [--code] [--items] [--json OUT.json] ID...
 //   --frames      so many after the project has loaded (scenarios.json knows when that is)
 //   --recordings  scratch-bench's projects/recordings: whose keys and clicks to use where scenarios.json has none
 //   --memory      also load time and memory of whole processes, without a renderer for the two in Node
 //   --perf        also where FastWarp Native spends its time (Linux's perf)
-//   --items       also the first items that differ in a list
+//   --code        with --perf, the machine code around the busiest places. It is made from somebody's project: not in Actions
+//   --items       also the values that differ and the first items of a list that do: not in Actions either
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,7 @@ import {median, parseArgs, round, runOnce, timingOf} from './measure.mjs';
 import {binary} from './virtual.mjs';
 import {stateDiff} from '../../engine/tools/conform/state.mjs';
 
-const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf', 'items']);
+const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf', 'code', 'items']);
 const reps = +(opt.reps ?? 3), engines = (opt.engines ?? 'tw,bw,native').split(','), LIMIT = 15000;
 const root = new URL('../../engine/', import.meta.url).pathname, here = path.dirname(new URL(import.meta.url).pathname);
 const browsers = engines.some(e => e !== 'native') ? await import('../../engine/tools/conform/common.mjs') : null;
@@ -140,7 +141,7 @@ function profile (id, what) {
         const out = [`${all} samples`, ...sorted.slice(0, 25).filter(([, n]) => n / all > 0.01).map(([name, n]) => `${share(n)} ${name.slice(0, 110)}`)];
         // Three samples or so make a place.
         const file = fs.readdirSync('/tmp').find(f => f.startsWith(`perf-${pid}.project.`)), base = parseInt(file?.split('.')[2], 16);
-        for (const [ip, [name, n]] of [...places].sort((a, b) => b[1][1] - a[1][1]).slice(0, 6).filter(([, [, n]]) => n / all > 0.02)) {
+        if (opt.code) for (const [ip, [name, n]] of [...places].sort((a, b) => b[1][1] - a[1][1]).slice(0, 6).filter(([, [, n]]) => n / all > 0.02)) {
             const code = execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '--no-show-raw-insn', '-M', 'intel', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${map.find(f => f[2] === name && ip >= f[0] && ip < f[0] + f[1])[0]}`, `--stop-address=${ip + 24}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().trim().split('\n');
             out.push(`${share(n)} at ${ip.toString(16)} in ${name}: ${code.slice(-22).map(l => l.replace(/\s+/g, ' ').trim()).join(' ; ')}`);
         }
@@ -194,7 +195,7 @@ for (const [k, id] of ids.entries()) {
                 if (!d) { out[e].same_until = f; continue; }
                 // The names in the path say more than their numbers.
                 const [, t, kind, n] = /^\$\[(\d+)\](?:\.(\w+)\[(\d+)\])?/.exec(d.path) ?? [], state = first.states[f];
-                out[e].differs = {frame: f, path: d.path, sprite: state[t]?.name, what: kind, name: n && [...state[t][kind]].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))[n]?.[0], tw: d.a, got: d.b, };
+                out[e].differs = {frame: f, path: d.path, sprite: state[t]?.name, what: kind, name: n && [...state[t][kind]].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))[n]?.[0], ...(opt.items && {tw: d.a, got: d.b})};
                 if (!t) {
                     const count = (all, name) => all.filter(s => s.name === name).length;
                     out[e].differs.sprites = [...new Set([...want[f], ...state].map(s => s.name))].map(name => [name, count(want[f], name), count(state, name)]).filter(([, a, b]) => a !== b).slice(0, 8);
