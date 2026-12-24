@@ -3,6 +3,8 @@ namespace bwrt
 extern service Heap {
     fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
     fn ask() -> u32 = "bwrt_ask";
+    fn number_text(bits: u64, to: u64) -> u64 = "bwrt_number_text";
+    fn text_number(from: u64, units: u64) -> u64 = "bwrt_text_number";
 }
 
 extern service ListMem {
@@ -19,7 +21,6 @@ pub const DRAWN: u64 = 2624
 pub const ANY_DIRTY: u64 = 2604
 // The word after it is the host's: a thread was started or stopped.
 pub const SCRATCH_TEXT: u64 = 4096
-pub const SCRATCH_DIGITS: u64 = 4352
 
 pub const TAG_BOOL: u64 = 0xfff9_0000_0000_0000
 pub const TAG_STR: u64 = 0xfffa_0000_0000_0000
@@ -457,242 +458,55 @@ priv fn make_ascii_string(text: str) -> u64 needs { std.Unsafe, Heap } {
     box_str_ptr(p)
 }
 
-// JavaScript Number-to-string conversion. Blood's shortest formatter supplies the
-// correctly rounded shortest digits; this routine re-lays them out using the
-// ECMAScript decimal/scientific exponent rules and spellings.
+// String(x) at `to`, which has room for 32 units; returns the length. Finite numbers: numbers.c.
 @overflow(wrap)
-priv fn write_decimal_digits(x: u64) needs { std.Unsafe, Heap } {
-    wr16(SCRATCH_TEXT + x * 2u64, 48u16)
+priv fn number_units(x: f64, to: u64) -> u32 needs { std.Unsafe, Heap } {
+    if x == 0.0 {
+        wr16(to, 48u16)
+        return 1u32
+    }
+    if x - x == 0.0 { return Heap.number_text(x.to_bits(), to).to_u32() }
+    let word: str = if x != x { "NaN" } else if x < 0.0 { "-Infinity" } else { "Infinity" }
+    for i in 0..word.len() { wr16(to + i * 2u64, word.byte(i).to_u16()) }
+    word.len().to_u32()
 }
 
 @overflow(wrap)
-priv fn js_number_units(x: f64) -> u32 needs { std.Unsafe, Heap } {
-    if x != x {
-        wr16(SCRATCH_TEXT, 78u16)
-        wr16(SCRATCH_TEXT + 2u64, 97u16)
-        wr16(SCRATCH_TEXT + 4u64, 78u16)
-        return 3u32
-    }
-    if x == std.f64.INFINITY || x == std.f64.NEG_INFINITY {
-        let neg: bool = x < 0.0
-        let word: str = "Infinity"
-        let pos: u64 = 0u64
-        if neg {
-            wr16(SCRATCH_TEXT, 45u16)
-            pos = 1u64
-        }
-        for i in 0..word.len() {
-            wr16(SCRATCH_TEXT + (pos + i) * 2u64, word.byte(i).to_u16())
-        }
-        return (pos + word.len()).to_u32()
-    }
-    if x == 0.0 {
-        wr16(SCRATCH_TEXT, 48u16)
-        return 1u32
-    }
+priv fn js_number_units(x: f64) -> u32 needs { std.Unsafe, Heap } { number_units(x, SCRATCH_TEXT) }
 
-    // Whole numbers and short decimals. Text of at most 15 digits that reads back as x
-    // is the shortest one once its trailing zeros are dropped.
-    let ax: f64 = x.abs()
-    if ax < 1000000000000000.0 && ax >= 0.000001 {
-        let m: f64 = ax
-        let places: u64 = 0u64
-        if ax != ax.floor() {
-            m = (ax * 1000.0 + 0.5).floor()
-            places = 3u64
-            if m >= 1000000000000000.0 || m / 1000.0 != ax {
-                m = (ax * 1000000.0 + 0.5).floor()
-                places = 6u64
-                if m >= 1000000000000000.0 || m / 1000000.0 != ax { places = 99u64 }
-            }
-        }
-        if places != 99u64 {
-            let u: u64 = m.to_u64()
-            while places > 0u64 && u % 10u64 == 0u64 {
-                u = u / 10u64
-                places -= 1u64
-            }
-            let tmp: u64 = SCRATCH_DIGITS
-            let neg: bool = x < 0.0
-            let ln: u64 = 0u64
-            let lp: u64 = 0u64
-            let lu: u64 = u
-            if places == 0u64 {
-                while lu != 0u64 {
-                    wr16(tmp + ln * 2u64, (48u64 + lu % 10u64).to_u16())
-                    ln += 1u64
-                    lu = lu / 10u64
-                }
-            } else {
-                let min_digits: u64 = places + 1u64
-                while lu != 0u64 || lp < min_digits {
-                    if lp == places {
-                        wr16(tmp + ln * 2u64, 46u16)
-                        ln += 1u64
-                    }
-                    wr16(tmp + ln * 2u64, (48u64 + lu % 10u64).to_u16())
-                    ln += 1u64
-                    lu = lu / 10u64
-                    lp += 1u64
-                }
-            }
-            if neg {
-                wr16(tmp + ln * 2u64, 45u16)
-                ln += 1u64
-            }
-            let li: u64 = 0u64
-            while li < ln {
-                wr16(SCRATCH_TEXT + li * 2u64, rd16(tmp + (ln - 1u64 - li) * 2u64))
-                li += 1u64
-            }
-            return ln.to_u32()
-        }
-    }
+// Free memory for a string of up to `units` units that is written before it is taken, or 0.
+@overflow(wrap)
+@inline(always)
+priv fn spare(units: u64) -> u64 needs { std.Unsafe, Heap } {
+    let p: u64 = rd32(ctrl(C_STR_BUMP)).to_u64()
+    if p + 32u64 + units * 2u64 <= rd32(ctrl(C_STR_END)).to_u64() { p } else { 0u64 }
+}
 
-    let raw: str = ""
-    raw.push_f64_shortest_compact(x)
-    let nraw: u64 = raw.len()
-    let i: u64 = 0u64
-    let neg: bool = false
-    if i < nraw && raw.byte(i) == 45u8 {
-        neg = true
-        i += 1u64
-    }
-    let kraw: u64 = 0u64
-    let intdigits: i64 = 0
-    let before_dot: bool = true
-    let expval: i64 = 0
-    while i < nraw {
-        let c: u8 = raw.byte(i)
-        if c >= 48u8 && c <= 57u8 {
-            wr8(SCRATCH_DIGITS + kraw, c)
-            kraw += 1u64
-            if before_dot { intdigits += 1 }
-        } else if c == 46u8 {
-            before_dot = false
-        } else if c == 101u8 || c == 69u8 {
-            i += 1u64
-            let esign: i64 = 1
-            if i < nraw && raw.byte(i) == 45u8 {
-                esign = -1
-                i += 1u64
-            } else if i < nraw && raw.byte(i) == 43u8 {
-                i += 1u64
-            }
-            while i < nraw {
-                let d: u8 = raw.byte(i)
-                if d >= 48u8 && d <= 57u8 { expval = expval * 10 + (d - 48u8).to_i64() }
-                i += 1u64
-            }
-            expval *= esign
-        }
-        i += 1u64
-    }
-    let z: u64 = 0u64
-    while z < kraw && rd8(SCRATCH_DIGITS + z) == 48u8 { z += 1u64 }
-    if z == kraw {
-        wr16(SCRATCH_TEXT, 48u16)
-        return 1u32
-    }
-    let k: i64 = (kraw - z).to_i64()
-    let n: i64 = intdigits + expval - z.to_i64()
-    let out: u64 = 0u64
-    if neg {
-        wr16(SCRATCH_TEXT, 45u16)
-        out = 1u64
-    }
+// Takes the string of `units` units that was written at p + 16 (p from `spare`).
+@overflow(wrap)
+@inline(always)
+priv fn take_spare(p: u64, units: u64, flags: u32, value: f64) -> u64 needs { std.Unsafe, Heap } {
+    let end: u64 = p + 16u64 + units * 2u64
+    let total: u64 = align16(16u64 + units * 2u64)
+    // As in alloc_string, nothing but zeros after the text.
+    wr64(end, 0u64)
+    wr64(end + 8u64, 0u64)
+    wr64(p, units | (flags.to_u64() << 32u64))
+    wrf64(p + 8u64, value)
+    wr32(ctrl(C_STR_BUMP), (p + total).to_u32())
+    wr64(ctrl(C_ALLOCATED), rd64(ctrl(C_ALLOCATED)) + total)
+    box_str_ptr(p.to_u32())
+}
 
-    if n <= 0 && n > -6 {
-        wr16(SCRATCH_TEXT + out * 2u64, 48u16)
-        out += 1u64
-        wr16(SCRATCH_TEXT + out * 2u64, 46u16)
-        out += 1u64
-        let zeros: i64 = -n
-        let q: i64 = 0
-        while q < zeros {
-            wr16(SCRATCH_TEXT + out * 2u64, 48u16)
-            out += 1u64
-            q += 1
-        }
-        let j: u64 = z
-        while j < kraw {
-            wr16(SCRATCH_TEXT + out * 2u64, rd8(SCRATCH_DIGITS + j).to_u16())
-            out += 1u64
-            j += 1u64
-        }
-    } else if n > 0 && n <= 21 {
-        if k <= n {
-            let j: u64 = z
-            while j < kraw {
-                wr16(SCRATCH_TEXT + out * 2u64, rd8(SCRATCH_DIGITS + j).to_u16())
-                out += 1u64
-                j += 1u64
-            }
-            let q: i64 = k
-            while q < n {
-                wr16(SCRATCH_TEXT + out * 2u64, 48u16)
-                out += 1u64
-                q += 1
-            }
-        } else {
-            let j: i64 = 0
-            while j < n {
-                wr16(SCRATCH_TEXT + out * 2u64, rd8(SCRATCH_DIGITS + z + j.to_u64()).to_u16())
-                out += 1u64
-                j += 1
-            }
-            wr16(SCRATCH_TEXT + out * 2u64, 46u16)
-            out += 1u64
-            while j < k {
-                wr16(SCRATCH_TEXT + out * 2u64, rd8(SCRATCH_DIGITS + z + j.to_u64()).to_u16())
-                out += 1u64
-                j += 1
-            }
-        }
-    } else {
-        wr16(SCRATCH_TEXT + out * 2u64, rd8(SCRATCH_DIGITS + z).to_u16())
-        out += 1u64
-        if k > 1 {
-            wr16(SCRATCH_TEXT + out * 2u64, 46u16)
-            out += 1u64
-            let j: u64 = z + 1u64
-            while j < kraw {
-                wr16(SCRATCH_TEXT + out * 2u64, rd8(SCRATCH_DIGITS + j).to_u16())
-                out += 1u64
-                j += 1u64
-            }
-        }
-        wr16(SCRATCH_TEXT + out * 2u64, 101u16)
-        out += 1u64
-        let e: i64 = n - 1
-        if e >= 0 {
-            wr16(SCRATCH_TEXT + out * 2u64, 43u16)
-            out += 1u64
-        } else {
-            wr16(SCRATCH_TEXT + out * 2u64, 45u16)
-            out += 1u64
-        }
-        let ae: i64 = if e < 0 { -e } else { e }
-        let digits: u64 = 0u64
-        let tmp: i64 = ae
-        while tmp > 0 {
-            tmp /= 10
-            digits += 1u64
-        }
-        if digits == 0u64 { digits = 1u64 }
-        let div: i64 = 1
-        for _ in 1..digits {
-            div *= 10
-        }
-        while div > 0 {
-            let d: i64 = ae / div
-            wr16(SCRATCH_TEXT + out * 2u64, (48 + d).to_u16())
-            out += 1u64
-            ae -= d * div
-            div /= 10
-        }
-    }
-    out.to_u32()
+// String(x) as a new string. The text of a finite number reads back as that number (-0 as 0),
+// so its header knows it from the start.
+@overflow(wrap)
+priv fn number_string(x: f64) -> u64 needs { std.Unsafe, Heap } {
+    let p: u64 = spare(32u64)
+    if p == 0u64 { return string_from_scratch(js_number_units(x)) }
+    let units: u64 = number_units(x, p + 16u64).to_u64()
+    if x - x != 0.0 { return take_spare(p, units, 0u32, 0.0) }
+    take_spare(p, units, STR_CMP | STR_LOWER | STR_ASCII | 3u32, if x == 0.0 { 0.0 } else { x })
 }
 
 // JS whitespace and line terminator code units.
@@ -724,6 +538,8 @@ priv fn parse_js_string_num(p: u64) -> f64 needs { std.Unsafe, Heap } {
     while lo < hi && is_js_space(rd16(data + lo * 2u64)) { lo += 1u64 }
     while hi > lo && is_js_space(rd16(data + (hi - 1u64) * 2u64)) { hi -= 1u64 }
     if lo == hi { return 0.0 }
+    let plain: f64 = std.f64.from_bits(Heap.text_number(data + lo * 2u64, hi - lo))
+    if plain == plain { return plain }
 
     let first: u16 = rd16(data + lo * 2u64)
     let start: u64 = lo
@@ -889,8 +705,13 @@ pub fn rt_num(v: u64) -> f64 {
     provide { std.Unsafe, Heap } {
         if is_num(v) {
             let x: f64 = std.f64.from_bits(v)
-            if x == x { x } else { 0.0 }
-        } else { value_num(v) }
+            return if x == x { x } else { 0.0 }
+        }
+        if is_str(v) {
+            let state: u32 = rd32(str_ptr(v) + 4u64) & 255u32
+            if state > 2u32 || state == 1u32 { return rdf64(str_ptr(v) + 8u64) }
+        }
+        value_num(v)
     }
 }
 
@@ -959,8 +780,7 @@ priv fn string_value_inner(v: u64) -> u64 needs { std.Unsafe, Heap } {
     // Recently spelled numbers; emptied by every collection.
     let slot: u64 = rd32(ctrl(C_SPELLED)).to_u64() + ((v ^ (v >> 21u64) ^ (v >> 43u64)) & 2047u64) * 16u64
     if rd64(slot) == v && rd64(slot + 8u64) != 0u64 { return rd64(slot + 8u64) }
-    let n: u32 = js_number_units(std.f64.from_bits(v))
-    let text: u64 = string_from_scratch(n)
+    let text: u64 = number_string(std.f64.from_bits(v))
     wr64(slot, v)
     wr64(slot + 8u64, text)
     text
@@ -1818,32 +1638,36 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
     // instead of allocating and copying the number's text first.
     if is_num(a) && is_str(b) {
         let bp: u64 = str_ptr(b)
-        let blen: u32 = rd32(bp)
-        if blen != 0u32 {
-            let nlen: u32 = js_number_units(std.f64.from_bits(a))
-            let total: u64 = nlen.to_u64() + blen.to_u64()
-            if total < 48u64 {
-                let p: u32 = alloc_string(total.to_u32())
-                if p == rd32(ctrl(C_EMPTY)) { return empty_value() }
-                let to: u64 = str_data(p.to_u64())
-                copy_units(to, SCRATCH_TEXT, nlen.to_u64())
-                copy_units(to + nlen.to_u64() * 2u64, str_data(bp), blen.to_u64())
-                return box_str_ptr(p)
+        let blen: u64 = rd32(bp).to_u64()
+        let p: u64 = if blen - 1u64 < 47u64 { spare(32u64 + blen) } else { 0u64 }
+        if p != 0u64 {
+            let nlen: u64 = number_units(std.f64.from_bits(a), p + 16u64).to_u64()
+            if nlen + blen < 48u64 {
+                copy_units(p + 16u64 + nlen * 2u64, str_data(bp), blen)
+                return take_spare(p, nlen + blen, 0u32, 0.0)
             }
         }
     } else if is_str(a) && is_num(b) {
         let ap: u64 = str_ptr(a)
-        let alen: u32 = rd32(ap)
-        if alen != 0u32 {
-            let nlen: u32 = js_number_units(std.f64.from_bits(b))
-            let total: u64 = alen.to_u64() + nlen.to_u64()
-            if total < 48u64 {
-                let p: u32 = alloc_string(total.to_u32())
-                if p == rd32(ctrl(C_EMPTY)) { return empty_value() }
-                let to: u64 = str_data(p.to_u64())
-                copy_units(to, str_data(ap), alen.to_u64())
-                copy_units(to + alen.to_u64() * 2u64, SCRATCH_TEXT, nlen.to_u64())
-                return box_str_ptr(p)
+        let alen: u64 = rd32(ap).to_u64()
+        if (rd32(ap + 4u64) & STR_EXT) != 0u32 {
+            // A growing text with room behind it: the digits go there.
+            let data: u64 = rd32(ap + 16u64).to_u64()
+            let buf: u64 = rd32(ap + 20u64).to_u64()
+            let used: u64 = rd32(buf + 4u64).to_u64()
+            let end: u64 = data + alen * 2u64
+            if end == buf + 16u64 + used * 2u64 && used + 32u64 <= rd32(buf).to_u64() {
+                let nlen: u64 = number_units(std.f64.from_bits(b), end).to_u64()
+                wr32(buf + 4u64, (used + nlen).to_u32())
+                return box_str_ptr(alloc_view((alen + nlen).to_u32(), data, buf))
+            }
+        }
+        let p: u64 = if alen - 1u64 < 47u64 { spare(32u64 + alen) } else { 0u64 }
+        if p != 0u64 {
+            let nlen: u64 = number_units(std.f64.from_bits(b), p + 16u64 + alen * 2u64).to_u64()
+            if alen + nlen < 48u64 {
+                copy_units(p + 16u64, str_data(ap), alen)
+                return take_spare(p, alen + nlen, 0u32, 0.0)
             }
         }
     }
@@ -1962,6 +1786,8 @@ pub fn rt_join(a: u64, b: u64) -> u64 {
                 }
             }
         }
+        // Joining nothing is how a project makes a text of a number.
+        if is_str(b) && rd32(str_ptr(b)) == 0u32 { return as_text(a) }
         join_inner(a, b)
     }
 }
@@ -1974,10 +1800,6 @@ pub fn rt_join_own(a: u64, b: u64) -> u64 {
     provide { std.Unsafe, Heap } {
         if is_str(a) && str_ptr(a).to_u32() == rd32(ctrl(C_OWN)) {
             let ap: u64 = str_ptr(a)
-            let bv: u64 = as_text(b)
-            let bp: u64 = str_ptr(bv)
-            let blen: u64 = rd32(bp).to_u64()
-            if blen == 0u64 { return a }
             let alen: u64 = rd32(ap).to_u64()
             let place: u64 = rd64(ap + 16u64)
             let buf: u64 = place >> 32u64
@@ -1985,6 +1807,17 @@ pub fn rt_join_own(a: u64, b: u64) -> u64 {
             let room: u64 = rd32(buf).to_u64()
             let used: u64 = rd32(buf + 4u64).to_u64()
             let end: u64 = (place & 0xffff_ffffu64) + alen * 2u64
+            if is_num(b) && used + 32u64 <= room && end == buf + 16u64 + used * 2u64 {
+                let nlen: u64 = number_units(std.f64.from_bits(b), end).to_u64()
+                wr32(buf + 4u64, (used + nlen).to_u32())
+                wr64(ap, (alen + nlen) | (STR_EXT.to_u64() << 32u64))
+                wrf64(ap + 8u64, 0.0)
+                return a
+            }
+            let bv: u64 = as_text(b)
+            let bp: u64 = str_ptr(bv)
+            let blen: u64 = rd32(bp).to_u64()
+            if blen == 0u64 { return a }
             // Whole words are written, which may reach three units past the new text.
             if used + blen + 3u64 <= room && end == buf + 16u64 + used * 2u64 {
                 let from: u64 = str_data(bp)
@@ -4881,6 +4714,8 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     zero_bytes(rd32(ctrl(C_JOINS)).to_u64(), 65536u64)
     zero_bytes(rd32(ctrl(C_NAMED)).to_u64(), 16384u64)
     wr32(ctrl(168), 0u32)
+    // 文字列は動くので、その場で伸ばしてよい相手の番地も古くなる
+    wr32(ctrl(C_OWN), 0u32)
     let old: u32 = rd32(ctrl(C_CHUNKS))
     wr32(ctrl(C_STR_SPACE), 1u32 - space)
     wr32(ctrl(C_CHUNKS), 0u32)

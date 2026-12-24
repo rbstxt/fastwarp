@@ -36,4 +36,4 @@ node tools/serve.mjs     # 検査用のプレイヤー http://127.0.0.1:8620/
 
 ## ライセンス
 
-TurboWarpとScratchから移植したファイルはMPL-2.0です。該当するファイルの先頭に書いてあります。`web/render/matrix/`はMIT、フォントはSIL OFLなどです。全文は[LICENSES](LICENSES)と`web/render/matrix/LICENSE`にあります。
+TurboWarpとScratchから移植したファイルはMPL-2.0です。該当するファイルの先頭に書いてあります。`web/render/matrix/`はMIT、`rt/numbers.c`の2つの計算の手順はBSL-1.0、フォントはSIL OFLなどです。全文は[LICENSES](LICENSES)と`web/render/matrix/LICENSE`にあります。

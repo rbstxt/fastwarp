@@ -825,7 +825,7 @@ fn steady_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
         steady_tests(c, n.a, m, mut found)
         return
     }
-    if !(n.op is .Lt | .Gt | .Eq | .Contains) || c.imp[i] || found.len() >= 8 { return }
+    if !(n.op is .Lt | .Gt | .Eq | .Contains) || found.len() >= 8 { return }
     if !steady(c, n.a, m) || !steady(c, n.b, m) { return }
     if n.op != Op.Contains && ((c.ns[n.a].m & c.ns[n.b].m & 16) == 0 || (n.op == Op.Eq && (glyph(c, n.a) != 0 || glyph(c, n.b) != 0))) { return }
     for x in found { if x == i { return } }
