@@ -5,7 +5,7 @@ use crate::compile::{Compiled, Compiler};
 use crate::engine::{Code, Modules};
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
-use crate::lazy::{Mode, Parts, Split};
+use crate::lazy::{Pace, Mode, Parts, Split};
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::tick::Source;
 use crate::values::Mem;
@@ -244,9 +244,10 @@ impl NativeProject {
             _ => None,
         };
         let (mut there, mut whole) = (None, None);
+        let mut pace = Pace { began: Instant::now(), each: 0.0, spent: 0.0 };
         // Pictures are read and measured meanwhile.
         let (module, busy) = std::thread::scope(|scope| {
-            let (split, there, whole) = (&split, &mut there, &mut whole);
+            let (split, there, whole, pace) = (&split, &mut there, &mut whole, &mut pace);
             let compiled = scope.spawn(move || match (cached, first, split) {
                 (Some(module), ..) => Ok((module, None)),
                 (_, Some(first), Some(split)) => {
@@ -256,6 +257,7 @@ impl NativeProject {
                     *there = Some(first.there);
                     let [once, busy] = first.codes;
                     let (once, busy) = crate::engine::compile_parts(engine, once, busy)?;
+                    pace.each = ms(pace.began) / first.size.max(1) as f64;
                     Ok((once.context("no first part")?, busy))
                 }
                 (_, _, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?.0, None)),
@@ -292,7 +294,7 @@ impl NativeProject {
             crate::lazy::link(&mut store.as_context_mut(), &mut linker, &busy)?;
         }
         if let (Some(there), Some(split)) = (there, split) {
-            store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0, extra: 0, arrived: None }));
+            store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0, pace, arrived: None }));
         }
         // The one that holds the address of the IO block never changes.
         for i in 0..with_pass.globals {
