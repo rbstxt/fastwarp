@@ -413,11 +413,18 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
     let mut caught = false;
     // The compiler's function that looks now and then whether 500 ms are over has just counted down.
     let mut counted = false;
+    let mut io = false;
     while !reader.eof() {
         let start = reader.original_position();
         let mut new = Vec::new();
         let mut s = InstructionSink::new(&mut new);
         let operator = reader.read()?;
+        // The turns that the wasm scheduler lets a lone script take without coming back: none here, and without the
+        // question the script calls nothing for it.
+        if matches!(operator, Operator::I32Load { memarg } if io && memarg.offset == crate::host::io::TURNS as u64) {
+            s.drop().i32_const(0);
+        }
+        io = matches!(operator, Operator::GlobalGet { global_index: 0 });
         counted |= !script && matches!(operator, Operator::I32Store { memarg } if memarg.offset == crate::host::io::WARP_COUNT as u64);
         match operator {
             Operator::Call { function_index: f } => match Some(f) {
