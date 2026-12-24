@@ -676,11 +676,12 @@ fn mark_endless(mut c: C, head: u64) {
     }
 }
 
-/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない
+/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない。
+/// 時刻は進むが、それを待つループも自分の働きで終わるのではない
 fn unmoved(c: C, i: u64, body: u64) -> bool {
     let n = c.ns[i]
     match n.op {
-        .Num | .Str | .True | .Arg | .Timer | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online => true,
+        .Num | .Str | .True | .Arg | .Timer | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online | .Days | .Current => true,
         .Var | .Len | .Contents => !touched(c, body, n.a),
         .Get | .Has | .Find => !touched(c, body, n.a) && unmoved(c, n.b, body),
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => unmoved(c, n.a, body) && unmoved(c, n.b, body),
