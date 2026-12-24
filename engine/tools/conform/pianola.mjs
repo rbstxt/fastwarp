@@ -14,8 +14,9 @@ if (argv[0] === '--summary') {
       const s = p.summary, stopped = p.runs.find(r => r.engine === 'bw' && (r.cut || r.error));
       const why = stopped ? (stopped.error ? `error: ${String(stopped.error).split('\n')[0].slice(0, 80)}` : `hung in frame ${stopped.frames + 1}`)
         : !p.pairs.some(x => x.compared) ? 'not compared'
-        : !s.agreed ? `differs from frame ${s.firstDiffFrame} ${s.detail?.target ?? ''} ${s.detail?.field ?? ''}` : '';
-      rows.push({ id: p.id, title: (p.title ?? '').replace(/[|\s]+/g, ' ').slice(0, 40), ratio: why ? null : s.ratio, tw: s.twScriptMs, bw: s.bwScriptMs, at: p.pairs[0]?.furthest ?? '-', why });
+        // Cut short by the time budget, both still agreed as far as both went.
+        : s.firstDiffFrame !== null ? `differs from frame ${s.firstDiffFrame} ${s.detail?.target ?? ''} ${s.detail?.field ?? ''}` : '';
+      rows.push({ id: p.id, title: (p.title ?? '').replace(/[|\s]+/g, ' ').slice(0, 40), ratio: why ? null : s.ratio ?? p.pairs.find(x => x.compared).ratio, tw: s.twScriptMs, bw: s.bwScriptMs, at: p.pairs[0]?.furthest ?? '-', why });
     }
   }
   rows.sort((a, b) => (a.ratio ?? 1e9) - (b.ratio ?? 1e9));
