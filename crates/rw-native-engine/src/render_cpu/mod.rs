@@ -56,6 +56,20 @@ struct Look {
     visible: bool,
 }
 
+/// How a sprite looked when it left a stamp.
+fn stamp_look(s: &[f32]) -> Look {
+    Look {
+        x: s[1] as f64,
+        y: s[2] as f64,
+        direction: s[3] as f64,
+        size: s[4] as f64,
+        effects: std::array::from_fn(|k| s[6 + k] as f64),
+        costume: s[0].round() as u32,
+        style: s[5] as i32,
+        visible: true,
+    }
+}
+
 impl Look {
     #[inline]
     fn read(mem: &[u8], target: u32) -> Look {
@@ -625,31 +639,76 @@ impl CpuRenderer {
     /// Makes a part of the pen layer show all commands.
     fn paint_pen(&mut self, asked: pen::Rect) {
         for (first, part) in self.pen.begin(asked) {
-            for i in first..self.pen.log.runs.len() {
-                let run = self.pen.log.runs[i];
-                if !run.stamps {
-                    let pen = &mut self.pen;
-                    for line in pen.log.lines[run.first * pen::LINE..][..run.count * pen::LINE].chunks_exact(pen::LINE) {
-                        pen::line(&mut pen.layer, pen.width, pen.height, part, line);
+            if self.pen.by_square(first, part) {
+                let (width, height, costumes, exact) = (self.width, self.height, &mut self.costumes, self.exact);
+                let (columns, rows) = (self.pen.width, self.pen.height);
+                self.pen.fill_bins(|stamp| {
+                    let look = stamp_look(stamp);
+                    let costume = costumes.get(look.costume)?;
+                    let b = snap(clamp(State::new(look, costume, exact).aabb, width / 2.0, height / 2.0));
+                    // The clip is in Scratch units from the middle; one more pixel on each side for the rounding.
+                    let (left, right) = (b.left + width / 2.0 - 1.0, b.right + width / 2.0 + 1.0);
+                    let (top, bottom) = (height / 2.0 - b.top - 1.0, height / 2.0 - b.bottom + 1.0);
+                    (b.right > b.left && b.top > b.bottom).then(|| pen::Rect {
+                        left: left.max(0.0) as usize,
+                        right: (right as usize).min(columns),
+                        top: top.max(0.0) as usize,
+                        bottom: (bottom as usize).min(rows),
+                    })
+                });
+                for (square, at, from) in self.pen.squares(first, part) {
+                    let mut i = from;
+                    while let Some(command) = self.pen.command(at, i) {
+                        self.paint(command, square);
+                        i += 1;
                     }
+                }
+                continue;
+            }
+            let commands: usize = self.pen.log.runs[first..].iter().map(|run| run.count).sum();
+            let (width, height) = (self.pen.width, self.pen.height);
+            if part.large() && commands >= 256 && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
+                if self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
+                    let pen = &mut self.pen;
+                    pen::lines(&mut pen.layer, &pen.log, first, part, Some(&cover), width, height);
                     continue;
                 }
-                for at in run.first..run.first + run.count {
-                    let s: [f32; pen::STAMP] = self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP].try_into().unwrap();
-                    let look = Look {
-                        x: s[1] as f64,
-                        y: s[2] as f64,
-                        direction: s[3] as f64,
-                        size: s[4] as f64,
-                        effects: std::array::from_fn(|k| s[6 + k] as f64),
-                        costume: s[0].round() as u32,
-                        style: s[5] as i32,
-                        visible: true,
-                    };
-                    let mut layer = std::mem::take(&mut self.pen.layer);
-                    self.draw(&mut layer, look, part);
-                    self.pen.layer = layer;
+                let mut number = 0;
+                for i in first..self.pen.log.runs.len() {
+                    let run = self.pen.log.runs[i];
+                    for k in cover.first.saturating_sub(number).min(run.count)..run.count {
+                        let at = run.first + k;
+                        if run.stamps {
+                            self.paint(pen::Command::Stamp(at), part);
+                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], (0, height), width, height) {
+                            self.paint(pen::Command::Line(at), open);
+                        }
+                    }
+                    number += run.count;
                 }
+                continue;
+            }
+            for i in first..self.pen.log.runs.len() {
+                let run = self.pen.log.runs[i];
+                for at in run.first..run.first + run.count {
+                    self.paint(if run.stamps { pen::Command::Stamp(at) } else { pen::Command::Line(at) }, part);
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn paint(&mut self, command: pen::Command, part: pen::Rect) {
+        match command {
+            pen::Command::Line(at) => {
+                let pen = &mut self.pen;
+                pen::line(&mut pen.layer, 0, pen.width, pen.height, part, &pen.log.lines[at * pen::LINE..][..pen::LINE]);
+            }
+            pen::Command::Stamp(at) => {
+                let look = stamp_look(&self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP]);
+                let mut layer = std::mem::take(&mut self.pen.layer);
+                self.draw(&mut layer, look, part);
+                self.pen.layer = layer;
             }
         }
     }

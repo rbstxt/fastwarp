@@ -30,6 +30,11 @@ pub struct Rect {
     pub bottom: usize,
 }
 
+impl Rect {
+    /// Has room for most commands, so that each is painted in one go.
+    pub fn large(&self) -> bool { (self.right - self.left) * (self.bottom - self.top) > 16 * TILE * TILE }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Run {
     pub stamps: bool,
@@ -47,6 +52,26 @@ pub struct Log {
     wiped: bool,
 }
 
+/// Which commands reach which square. A frame of many thousand lines that is asked about at many places would else
+/// have all its lines looked through for every square.
+#[derive(Default)]
+struct Bins {
+    /// Row by row; each command by its place in the order of all commands, and what it is: `line * 2` or `stamp * 2 + 1`.
+    lists: Vec<Vec<(u32, u32)>>,
+    /// So many runs are in, with so many commands.
+    runs: usize,
+    commands: u32,
+    /// Where each run begins in the order of all commands.
+    starts: Vec<u32>,
+}
+
+/// A command of the log.
+#[derive(Clone, Copy)]
+pub enum Command {
+    Line(usize),
+    Stamp(usize),
+}
+
 pub struct Pen {
     pub width: usize,
     pub height: usize,
@@ -55,6 +80,9 @@ pub struct Pen {
     /// How many runs of the log each square shows, row by row, or `UNWIPED`.
     tiles: Vec<u32>,
     pub log: Log,
+    bins: Bins,
+    /// How many commands were looked through since the last wipe.
+    looked: usize,
     /// Nothing has been drawn since the last wipe.
     pub empty: bool,
     /// Counts the changes of the picture.
@@ -104,7 +132,7 @@ fn same(a: &[f32], b: &[u8]) -> bool {
 
 impl Pen {
     pub fn new(width: f64, height: f64) -> Pen {
-        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), empty: true, revision: 0 }
+        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), bins: Bins::default(), looked: 0, empty: true, revision: 0 }
     }
 
     /// Takes the waiting commands. True when the kept ones should be painted now.
@@ -124,6 +152,7 @@ impl Pen {
             log.stamps.clear();
             log.wiped = true;
             self.tiles.fill(UNWIPED);
+            self.forget_bins();
             self.empty = true;
         }
         if new.runs.is_empty() {
@@ -194,8 +223,250 @@ impl Pen {
         if self.log.lines.len() + self.log.stamps.len() > MOST_KEPT {
             self.log = Log::default();
             self.tiles.fill(0);
+            self.forget_bins();
         }
     }
+
+    fn forget_bins(&mut self) {
+        if self.bins.runs != 0 {
+            self.bins.lists.iter_mut().for_each(Vec::clear);
+            self.bins.starts.clear();
+            (self.bins.runs, self.bins.commands) = (0, 0);
+        }
+        self.looked = 0;
+    }
+
+    /// Whether commands should be looked up by square from now on: after they were looked through a few times.
+    /// `part` is about to be painted from the run `first` on.
+    pub fn by_square(&mut self, first: usize, part: Rect) -> bool {
+        // Putting a command into its squares takes about as long as finding a few times that it is somewhere else.
+        const TIMES: usize = 3;
+        let all = self.log.lines.len() / LINE + self.log.stamps.len() / STAMP;
+        if part.large() || all < 64 {
+            return false;
+        }
+        if self.bins.runs != 0 || self.looked > TIMES * all {
+            return true;
+        }
+        self.looked += self.log.runs[first..].iter().map(|run| run.count).sum::<usize>();
+        false
+    }
+
+    /// Puts the commands since the last time into the squares that they reach. `stamp` tells the box of one.
+    pub fn fill_bins(&mut self, mut stamp: impl FnMut(&[f32]) -> Option<Rect>) {
+        let columns = self.width.div_ceil(TILE);
+        let bins = &mut self.bins;
+        bins.lists.resize(columns * self.height.div_ceil(TILE), Vec::new());
+        for run in &self.log.runs[bins.runs..] {
+            bins.starts.push(bins.commands);
+            for i in run.first..run.first + run.count {
+                let reached = if run.stamps { stamp(&self.log.stamps[i * STAMP..][..STAMP]) } else { reached(&self.log.lines[i * LINE..][..LINE], self.width, self.height) };
+                if let Some(r) = reached {
+                    for y in r.top / TILE..=(r.bottom - 1) / TILE {
+                        for x in r.left / TILE..=(r.right - 1) / TILE {
+                            bins.lists[y * columns + x].push((bins.commands, (i * 2) as u32 | run.stamps as u32));
+                        }
+                    }
+                }
+                bins.commands += 1;
+            }
+        }
+        bins.runs = self.log.runs.len();
+    }
+
+    /// The squares of `part` with what has to be painted there, from the run `first` on.
+    pub fn squares(&self, first: usize, part: Rect) -> impl Iterator<Item = (Rect, usize, usize)> + use<> {
+        let columns = self.width.div_ceil(TILE);
+        let start = self.bins.starts.get(first).copied().unwrap_or(self.bins.commands);
+        let mut out = Vec::new();
+        for y in part.top / TILE..part.bottom.div_ceil(TILE) {
+            for x in part.left / TILE..part.right.div_ceil(TILE) {
+                let at = y * columns + x;
+                let from = self.bins.lists[at].partition_point(|c| c.0 < start);
+                out.push((Rect { left: x * TILE, right: ((x + 1) * TILE).min(self.width), top: y * TILE, bottom: ((y + 1) * TILE).min(self.height) }, at, from));
+            }
+        }
+        out.into_iter()
+    }
+
+    /// The command number `i` of the square `at`.
+    pub fn command(&self, at: usize, i: usize) -> Option<Command> {
+        self.bins.lists[at].get(i).map(|&(_, what)| if what & 1 == 0 { Command::Line(what as usize / 2) } else { Command::Stamp(what as usize / 2) })
+    }
+}
+
+/// Where older commands cannot be seen any more, in blocks of 8 by 8 pixels of a part of the layer.
+///
+/// Projects that never wipe may draw hundreds of thousands of thick lines over each other. Two different pictures under
+/// a line of opacity `a` come out nearer to each other: a difference `d` becomes at most `ceil((1 - a) * d)`. When it
+/// has come down from 255 to 1, what was there before does not count: blending in 8 bits is only defined that far.
+pub struct Cover {
+    part: Rect,
+    columns: usize,
+    /// The first command, counted from the first of the scan, that a block has to be painted from.
+    from: Vec<u32>,
+    /// The least of these in squares of 4 by 4 blocks.
+    least: Vec<u32>,
+    pub first: usize,
+}
+
+const BLOCK: usize = 8;
+
+impl Cover {
+    /// Looks through the lines of the runs from `first` on. Nothing, where they do not lie over each other often.
+    pub fn new(log: &Log, first: usize, part: Rect, width: usize, height: usize) -> Option<Cover> {
+        const DEEP: usize = 12;
+        let runs = &log.runs[first..];
+        let lines = |run: &Run| if run.stamps { &[] } else { &log.lines[run.first * LINE..(run.first + run.count) * LINE] };
+        let area = (part.right - part.left) * (part.bottom - part.top);
+        let mut painted = 0;
+        let deep = runs.iter().flat_map(|run| lines(run).chunks_exact(LINE)).any(|l| {
+            if let Some(r) = reached(l, width, height) {
+                painted += r.right.min(part.right).saturating_sub(r.left.max(part.left)) * r.bottom.min(part.bottom).saturating_sub(r.top.max(part.top));
+            }
+            painted > DEEP * area
+        });
+        if !deep {
+            return None;
+        }
+        let (columns, rows) = ((part.right - part.left).div_ceil(BLOCK), (part.bottom - part.top).div_ceil(BLOCK));
+        let mut from = vec![0; columns * rows];
+        let mut apart = vec![255.0f32; columns * rows];
+        let mut open = columns * rows;
+        let mut number = runs.iter().map(|run| run.count).sum::<usize>();
+        // Long slanted lines have many blocks in their box and cover few.
+        let mut looks = 64 * number;
+        'all: for run in runs.iter().rev() {
+            let end = number;
+            number -= run.count;
+            for (i, l) in lines(run).chunks_exact(LINE).enumerate().rev() {
+                let at = number + i;
+                debug_assert!(at < end);
+                let keep = 1.0 - l[3].clamp(0.0, 1.0);
+                // Whole pixels up to here, with a little less for the rounding.
+                let inner = (l[4] - 1.0) * 0.5 - 0.01;
+                if !(inner > 0.0 && keep < 1.0) {
+                    continue;
+                }
+                // As in `line`: the middle of the first pixel lies at 0. Here from the corner of the part.
+                let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5 - part.left as f32, l[7] + height as f32 / 2.0 - 0.5 - part.top as f32);
+                let (dx, dy, square) = (l[8], l[9], l[8] * l[8] + l[9] * l[9]);
+                let range = |a: f32, d: f32, count: usize| {
+                    let (low, high) = ((a.min(a + d) - inner) / BLOCK as f32, (a.max(a + d) + inner + 1.0) / BLOCK as f32);
+                    (low.ceil().max(0.0) as usize, (high.floor().max(0.0) as usize).min(count))
+                };
+                let ((left, right), (top, bottom)) = (range(x0, dx, columns), range(y0, dy, rows));
+                if left >= right || top >= bottom {
+                    continue;
+                }
+                let blocks = (right - left) * (bottom - top);
+                if blocks > looks {
+                    break 'all;
+                }
+                looks -= blocks;
+                let inside = |x: f32, y: f32| {
+                    let (px, py) = (x - x0, y - y0);
+                    let along = if square < 1e-6 { 0.0 } else { ((px * dx + py * dy) / square).clamp(0.0, 1.0) };
+                    let (ox, oy) = (px - along * dx, py - along * dy);
+                    ox * ox + oy * oy <= inner * inner
+                };
+                for y in top..bottom {
+                    for x in left..right {
+                        let block = y * columns + x;
+                        if apart[block] <= 1.0 {
+                            continue;
+                        }
+                        // A line is convex: it covers what is between the corners.
+                        let (a, b) = ((x * BLOCK) as f32, (y * BLOCK) as f32);
+                        let (c, d) = (a + (BLOCK - 1) as f32, b + (BLOCK - 1) as f32);
+                        if inside(a, b) && inside(c, b) && inside(a, d) && inside(c, d) {
+                            apart[block] = (apart[block] * keep).ceil();
+                            if apart[block] <= 1.0 {
+                                from[block] = at as u32;
+                                open -= 1;
+                            }
+                        }
+                    }
+                }
+                if open == 0 {
+                    break 'all;
+                }
+            }
+        }
+        let first = from.iter().copied().min().unwrap_or(0) as usize;
+        let mut least = vec![u32::MAX; columns.div_ceil(4) * rows.div_ceil(4)];
+        for (i, from) in from.iter().enumerate() {
+            let square = &mut least[i / columns / 4 * columns.div_ceil(4) + i % columns / 4];
+            *square = (*square).min(*from);
+        }
+        Some(Cover { part, columns, from, least, first })
+    }
+
+    /// The part of the layer where the line with this number still has to be painted: around all such blocks.
+    /// Nothing, too, where it reaches none of the rows.
+    pub fn open(&self, number: usize, l: &[f32], rows: (usize, usize), width: usize, height: usize) -> Option<Rect> {
+        let r = reached(l, width, height)?;
+        if r.top >= rows.1 || r.bottom <= rows.0 {
+            return None;
+        }
+        let part = self.part;
+        let (left, right, top, bottom) = (r.left.max(part.left), r.right.min(part.right), r.top.max(part.top), r.bottom.min(part.bottom));
+        if left >= right || top >= bottom {
+            return None;
+        }
+        let (mut low, mut high, mut above, mut below) = (usize::MAX, 0, usize::MAX, 0);
+        let (first, last) = ((left - part.left) / BLOCK, (right - part.left).div_ceil(BLOCK));
+        let mut y = (top - part.top) / BLOCK;
+        let end = (bottom - part.top).div_ceil(BLOCK);
+        while y < end {
+            let next = (y / 4 * 4 + 4).min(end);
+            let squares = &self.least[y / 4 * self.columns.div_ceil(4)..][first / 4..last.div_ceil(4)];
+            if squares.iter().any(|from| *from as usize <= number) {
+                for y in y..next {
+                    for x in first..last {
+                        if self.from[y * self.columns + x] as usize <= number {
+                            (low, high, above, below) = (low.min(x), high.max(x + 1), above.min(y), below.max(y + 1));
+                        }
+                    }
+                }
+            }
+            y = next;
+        }
+        (low < high).then(|| Rect {
+            left: left.max(part.left + low * BLOCK),
+            right: right.min(part.left + high * BLOCK),
+            top: top.max(part.top + above * BLOCK),
+            bottom: bottom.min(part.top + below * BLOCK),
+        })
+    }
+}
+
+/// Draws the lines of runs without stamps, all below the row where another thread begins: each has rows of its own.
+/// `cover` says which parts of them count. What comes out does not depend on the number of threads.
+pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, cover: Option<&Cover>, width: usize, height: usize) {
+    use rayon::prelude::*;
+    let rows = (part.bottom - part.top).div_ceil(rayon::current_num_threads().max(1) * 2).next_multiple_of(BLOCK);
+    let skipped = cover.map_or(0, |cover| cover.first);
+    layer[part.top * width * 4..part.bottom * width * 4].par_chunks_mut(rows * width * 4).enumerate().for_each(|(i, band)| {
+        let top = part.top + i * rows;
+        let band_part = Rect { top, bottom: (top + rows).min(part.bottom), ..part };
+        let mut number = 0;
+        for run in &log.runs[first..] {
+            for k in skipped.saturating_sub(number).min(run.count)..run.count {
+                let l = &log.lines[(run.first + k) * LINE..][..LINE];
+                let open = match cover {
+                    Some(cover) => cover.open(number + k, l, (top, band_part.bottom), width, height)
+                        .map(|open| Rect { top: open.top.max(top), bottom: open.bottom.min(band_part.bottom), ..open })
+                        .filter(|open| open.top < open.bottom),
+                    None => Some(band_part),
+                };
+                if let Some(open) = open {
+                    line(band, top, width, height, open, l);
+                }
+            }
+            number += run.count;
+        }
+    });
 }
 
 /// One colored pixel over another (`blendFunc(ONE, ONE_MINUS_SRC_ALPHA)`), rounded as 8 bit targets round.
@@ -210,8 +481,26 @@ fn blend(px: &mut [u8], c: [f32; 4]) {
     });
 }
 
+/// The box of the pixels that a line may touch, a little too large; `line` looks closer.
+fn reached(l: &[f32], width: usize, height: usize) -> Option<Rect> {
+    let (x, y, reach) = (l[6] + width as f32 / 2.0, l[7] + height as f32 / 2.0, l[4] * 0.5 + 2.5);
+    let (left, right) = (x.min(x + l[8]) - reach, x.max(x + l[8]) + reach);
+    let (top, bottom) = (y.min(y + l[9]) - reach, y.max(y + l[9]) + reach);
+    // Not a number makes these false.
+    if !(right > 0.0 && bottom > 0.0 && left < width as f32 && top < height as f32) {
+        return None;
+    }
+    Some(Rect { left: left.max(0.0) as usize, right: (right as usize + 1).min(width), top: top.max(0.0) as usize, bottom: (bottom as usize + 1).min(height) })
+}
+
 /// Draws the part of one line that lies in `part`: r, g, b, a premultiplied, thickness, length, x0, -y0, dx, -dy.
-pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]) {
+/// `layer` begins with the row `base`.
+pub fn line(layer: &mut [u8], base: usize, width: usize, height: usize, part: Rect, l: &[f32]) {
+    // Most lines are somewhere else, which a rough look shows.
+    let (rough, x, y) = (l[4] * 0.5 + 2.5, l[6] + width as f32 / 2.0, l[7] + height as f32 / 2.0);
+    if x.max(x + l[8]) + rough < part.left as f32 || x.min(x + l[8]) - rough > part.right as f32 || y.max(y + l[9]) + rough < part.top as f32 || y.min(y + l[9]) - rough > part.bottom as f32 {
+        return;
+    }
     let color = [l[0], l[1], l[2], l[3]].map(|v| v.clamp(0.0, 1.0));
     let (length, thickness) = (l[5], l[4]);
     // The middle of the first pixel lies at 0.
@@ -234,6 +523,8 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]
     let inner = if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 };
     let solid = color.map(|v| (v * 255.0 + 0.5) as u8);
     let (side, ahead) = (1.0 / -ny, 1.0 / nx);
+    #[cfg(target_arch = "x86_64")]
+    let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
     for y in first as usize..=last as usize {
         // The part of the row in the rectangle around the line: not too far to the side, nor past the ends.
         let py = y as f32 - y0;
@@ -250,25 +541,216 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]
         if from > to {
             continue;
         }
-        let row = &mut layer[y * width * 4..][..width * 4];
-        for x in from as usize..=to as usize {
-            let px = x as f32 - x0;
-            let along = px * nx + py * ny;
-            let off = along - along.clamp(0.0, length);
-            let across = py * nx - px * ny;
+        let row = &mut layer[(y - base) * width * 4..][..width * 4];
+        let (from, to) = (from as usize, to as usize + 1);
+        let first = Row { x0, py, nx, ny, length, reach, inner, color, solid };
+        #[cfg(target_arch = "x86_64")]
+        if wide {
+            // SAFETY: the processor has it.
+            unsafe { first.paint_avx2(row, from, to) };
+            continue;
+        }
+        first.paint(row, from, to);
+    }
+}
+
+/// A row of pixels across a line.
+struct Row {
+    x0: f32,
+    py: f32,
+    nx: f32,
+    ny: f32,
+    length: f32,
+    reach: f32,
+    inner: f32,
+    color: [f32; 4],
+    solid: [u8; 4],
+}
+
+impl Row {
+    /// Pixels between two of the row that the line covers as a whole. Close to its edge some may be left out.
+    #[inline(always)]
+    fn covered(&self, from: usize, to: usize) -> (usize, usize) {
+        if self.inner <= 0.0 {
+            return (to, to);
+        }
+        // The circles around both ends and the rectangle between them: each has an interval in the row, and the line,
+        // which is convex, has all that is between the leftmost and the rightmost.
+        let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+        for along in [0.0, self.length] {
+            let (cx, cy) = (along * self.nx, along * self.ny);
+            let rest = self.inner - (self.py - cy) * (self.py - cy);
+            if rest > 0.0 {
+                let half = rest.sqrt();
+                (left, right) = (left.min(cx - half), right.max(cx + half));
+            }
+        }
+        if self.length > 0.0 {
+            let radius = self.inner.sqrt();
+            let (mut low, mut high) = (f32::NEG_INFINITY, f32::INFINITY);
+            for (slope, near, far) in [(-self.ny, -radius - self.py * self.nx, radius - self.py * self.nx), (self.nx, -self.py * self.ny, self.length - self.py * self.ny)] {
+                if slope.abs() > 1e-3 {
+                    let (a, b) = (near / slope, far / slope);
+                    (low, high) = (low.max(a.min(b)), high.min(a.max(b)));
+                } else if !(near <= 0.0 && far >= 0.0) {
+                    return if left < right { self.within(left, right, from, to) } else { (to, to) };
+                }
+            }
+            if low < high {
+                (left, right) = (left.min(low), right.max(high));
+            }
+        }
+        if left < right { self.within(left, right, from, to) } else { (to, to) }
+    }
+
+    #[inline(always)]
+    fn within(&self, left: f32, right: f32, from: usize, to: usize) -> (usize, usize) {
+        let first = (left + self.x0 + 0.01).ceil().max(from as f32) as usize;
+        let end = ((right + self.x0 - 0.01).floor() + 1.0).clamp(0.0, to as f32) as usize;
+        if first < end { (first, end) } else { (to, to) }
+    }
+
+    fn paint(&self, row: &mut [u8], from: usize, to: usize) {
+        for (x, to) in row.chunks_exact_mut(4).enumerate().take(to).skip(from) {
+            let px = x as f32 - self.x0;
+            let along = px * self.nx + self.py * self.ny;
+            let off = along - along.clamp(0.0, self.length);
+            let across = self.py * self.nx - px * self.ny;
             let distance = off * off + across * across;
-            if distance >= reach * reach {
+            if distance >= self.reach * self.reach {
                 continue;
             }
-            let to = &mut row[x * 4..x * 4 + 4];
-            if distance <= inner {
-                if color[3] == 1.0 { to.copy_from_slice(&solid) } else { blend(to, color) }
+            if distance <= self.inner {
+                if self.color[3] == 1.0 { to.copy_from_slice(&self.solid) } else { blend(to, self.color) }
             } else {
-                let cover = (reach - distance.sqrt()).clamp(0.0, 1.0);
-                blend(to, color.map(|v| v * cover));
+                let cover = (self.reach - distance.sqrt()).clamp(0.0, 1.0);
+                blend(to, self.color.map(|v| v * cover));
             }
         }
     }
+
+    /// The same, eight pixels at a time. The row is at least that long.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn paint_avx2(&self, row: &mut [u8], from: usize, to: usize) {
+        let (first, end) = self.covered(from, to);
+        // Below that, going to and fro takes longer.
+        if end - first < 8 {
+            return self.edge(row, from, to);
+        }
+        self.edge(row, from, first);
+        self.whole(row, first, end);
+        self.edge(row, end, to);
+    }
+
+    /// Calls `eight` for all pixels between two, with the eight in memory and which of them are meant. They are
+    /// loaded and stored as a whole: copying single ones to and fro would wait for the memory each time.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn eights(row: &mut [u8], from: usize, to: usize, eight: impl Fn(i32, &mut [u8; 32], std::arch::x86_64::__m256i)) {
+        use std::arch::x86_64::*;
+        let last = row.len() / 4 - 8;
+        let numbers = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        let mut x = from;
+        while x < to {
+            let at = x.min(last);
+            let (low, high) = ((x - at) as i32 - 1, (to - at) as i32);
+            let meant = _mm256_and_si256(_mm256_cmpgt_epi32(numbers, _mm256_set1_epi32(low)), _mm256_cmpgt_epi32(_mm256_set1_epi32(high), numbers));
+            eight(at as i32, (&mut row[at * 4..at * 4 + 32]).try_into().unwrap(), meant);
+            x = at + 8;
+        }
+    }
+
+    /// Pixels that the line covers as a whole.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn whole(&self, row: &mut [u8], from: usize, to: usize) {
+        use std::arch::x86_64::*;
+        if self.color[3] == 1.0 {
+            return row[from * 4..to * 4].chunks_exact_mut(4).for_each(|to| to.copy_from_slice(&self.solid));
+        }
+        let [r, g, b, a] = self.color;
+        let over = _mm256_mul_ps(_mm256_setr_ps(r, g, b, a, r, g, b, a), _mm256_set1_ps(255.0));
+        let (keep, half) = (_mm256_set1_ps(1.0 - a), _mm256_set1_ps(0.5));
+        let two = |was: __m128i| _mm256_cvttps_epi32(_mm256_add_ps(_mm256_add_ps(over, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(was)), keep)), half));
+        Self::eights(row, from, to, |_, to, meant| {
+            // SAFETY: 32 bytes are read and written.
+            unsafe {
+                let was = _mm256_loadu_si256(to.as_ptr().cast());
+                let (low, high) = (_mm256_castsi256_si128(was), _mm256_extracti128_si256::<1>(was));
+                let words = _mm256_packus_epi16(
+                    _mm256_packs_epi32(two(low), two(_mm_unpackhi_epi64(low, low))),
+                    _mm256_packs_epi32(two(high), two(_mm_unpackhi_epi64(high, high))),
+                );
+                let made = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+                _mm256_storeu_si256(to.as_mut_ptr().cast(), _mm256_blendv_epi8(was, made, meant));
+            }
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn edge(&self, row: &mut [u8], from: usize, to: usize) {
+        Self::eights(row, from, to, |x, to, meant| {
+            // SAFETY: the processor has AVX2 here.
+            self.eight(x, to, meant)
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn eight(&self, x: i32, to: &mut [u8; 32], meant: std::arch::x86_64::__m256i) {
+        use std::arch::x86_64::*;
+        let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
+        let px = _mm256_sub_ps(_mm256_cvtepi32_ps(_mm256_add_epi32(_mm256_set1_epi32(x), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7))), all(self.x0));
+        let along = _mm256_add_ps(_mm256_mul_ps(px, all(self.nx)), all(self.py * self.ny));
+        let off = _mm256_sub_ps(along, _mm256_min_ps(_mm256_max_ps(along, zero), all(self.length)));
+        let across = _mm256_sub_ps(all(self.py * self.nx), _mm256_mul_ps(px, all(self.ny)));
+        let distance = _mm256_add_ps(_mm256_mul_ps(off, off), _mm256_mul_ps(across, across));
+        let near = _mm256_and_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(self.reach * self.reach)), _mm256_castsi256_ps(meant));
+        if _mm256_movemask_ps(near) == 0 {
+            return;
+        }
+        let whole = _mm256_cmp_ps::<_CMP_LE_OQ>(distance, all(self.inner));
+        if _mm256_movemask_ps(_mm256_and_ps(whole, near)) == 0xFF && self.color[3] == 1.0 {
+            let solid = _mm256_set1_epi32(i32::from_le_bytes(self.solid));
+            // SAFETY: 32 bytes.
+            return unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), solid) };
+        }
+        let edge = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(all(self.reach), _mm256_sqrt_ps(distance)), zero), one);
+        let cover = _mm256_and_ps(_mm256_blendv_ps(edge, one, whole), near);
+        blend_eight(to, cover, self.color);
+    }
+}
+
+/// Eight pixels covered so much by a color.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn blend_eight(to: &mut [u8; 32], cover: std::arch::x86_64::__m256, color: [f32; 4]) {
+    use std::arch::x86_64::*;
+    let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
+    // Two pixels at a time, a number for each channel; nothing changes where the line does not cover anything.
+    let [r, g, b, a] = color;
+    let (color, alpha) = (_mm256_setr_ps(r, g, b, a, r, g, b, a), all(a));
+    let mut made = [_mm256_setzero_si256(); 4];
+    for (i, made) in made.iter_mut().enumerate() {
+        let i = i as i32 * 2;
+        let cover = _mm256_permutevar8x32_ps(cover, _mm256_setr_epi32(i, i, i, i, i + 1, i + 1, i + 1, i + 1));
+        // SAFETY: i is at most 6: 8 bytes from 24 on are the last ones.
+        let was = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(unsafe { _mm_loadl_epi64(to.as_ptr().add(i as usize * 4).cast()) }));
+        let over = _mm256_mul_ps(_mm256_mul_ps(color, cover), all(255.0));
+        let under = _mm256_mul_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(alpha, cover)));
+        let sum = _mm256_add_ps(_mm256_add_ps(over, under), all(0.5));
+        *made = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(sum, zero), all(255.0)));
+    }
+    let words = _mm256_packus_epi16(_mm256_packs_epi32(made[0], made[1]), _mm256_packs_epi32(made[2], made[3]));
+    // Packing goes by halves of the vectors.
+    let bytes = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+    // SAFETY: 32 bytes.
+    unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), bytes) };
 }
 
 /// How a sprite is drawn, for stamps and snapshots.
@@ -333,7 +815,7 @@ mod tests {
 
     fn dot(thickness: f32, x: f32, y: f32) -> Vec<u8> {
         let mut layer = vec![0; 16 * 16 * 4];
-        line(&mut layer, 16, 16, Rect { left: 0, right: 16, top: 0, bottom: 16 }, &[1.0, 0.0, 0.0, 1.0, thickness, 0.0, x, -y, 0.0, 0.0]);
+        line(&mut layer, 0, 16, 16, Rect { left: 0, right: 16, top: 0, bottom: 16 }, &[1.0, 0.0, 0.0, 1.0, thickness, 0.0, x, -y, 0.0, 0.0]);
         layer
     }
 
@@ -380,13 +862,104 @@ mod tests {
             let (x, y) = ((random(59.0) + 30.0) as usize, (random(39.0) + 20.0) as usize);
             for (left, right) in [(0, x), (x, 60)] {
                 for (top, bottom) in [(y, 40), (0, y)] {
-                    line(&mut fast, 60, 40, Rect { left, right, top, bottom }, &l);
+                    line(&mut fast, 0, 60, 40, Rect { left, right, top, bottom }, &l);
                 }
             }
             slow(&mut want, 60, 40, &l);
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                let (mut a, mut b): (Vec<u8>, Vec<u8>) = ((0..60 * 4).map(|i| i as u8).collect(), (0..60 * 4).map(|i| i as u8).collect());
+                let (nx, ny) = (dx / l[5], dy / l[5]);
+                let reach = (l[4] + 1.0) * 0.5;
+                let color = [l[0], l[1], l[2], if random(1.0) < 0.0 { 1.0 } else { l[3] }].map(|v: f32| v.clamp(0.0, 1.0));
+                let row = Row { x0: l[6] + 30.0, py: random(30.0), nx, ny, length: l[5], reach, inner: if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 }, color, solid: color.map(|v| (v * 255.0 + 0.5) as u8) };
+                row.paint(&mut a, 3, 57);
+                // SAFETY: looked for above.
+                unsafe { row.paint_avx2(&mut b, 3, 57) };
+                assert_eq!(a, b);
+            }
             for (i, (a, b)) in fast.iter().zip(&want).enumerate() {
                 assert!(a.abs_diff(*b) <= 1, "{l:?} at {i}: {a} {b}");
             }
         }
+    }
+
+    #[test]
+    fn covered_lines_do_not_count() {
+        let mut seed = 11u32;
+        let mut random = |range: f32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0 * range
+        };
+        let (width, height) = (203, 150);
+        let (mut skipped, mut all) = (0, 0);
+        for round in 0..24 {
+            let mut log = Log::default();
+            for run in 0..3 {
+                let (first, count) = (run * 700, 700);
+                for _ in 0..count {
+                    let a = [1.0, 0.5, 0.5, 0.75, 0.1, 0.0][random(6.0) as usize];
+                    let (dx, dy) = if random(1.0) < 0.7 { (0.0, 0.0) } else { (random(90.0) - 45.0, random(60.0) - 30.0) };
+                    let near = if round % 4 == 3 { 0.6 } else { 1.2 };
+                    let (x, y) = ((random(203.0) - 101.0) * near, (random(150.0) - 75.0) * near);
+                    log.lines.extend([a * random(1.0), a * random(1.0), 0.0, a, 1.0 + random(60.0), (dx * dx + dy * dy).sqrt(), x, y, dx, dy]);
+                }
+                log.runs.push(Run { stamps: false, first, count });
+            }
+            let part = if round % 2 == 0 { Rect { left: 0, right: width, top: 0, bottom: height } } else { Rect { left: 32, right: 160, top: 64, bottom: height } };
+            let first = round % 3;
+            let was: Vec<u8> = (0..width * height * 4).map(|_| random(255.9) as u8).collect();
+            let (mut want, mut got) = (was.clone(), was.clone());
+            let Some(cover) = Cover::new(&log, first, part, width, height) else { continue };
+            for (number, l) in log.lines[first * 700 * LINE..].chunks_exact(LINE).enumerate() {
+                line(&mut want, 0, width, height, part, l);
+                all += 1;
+                if number < cover.first {
+                    skipped += 1;
+                } else if let Some(open) = cover.open(number, l, (0, height), width, height) {
+                    line(&mut got, 0, width, height, open, l);
+                } else {
+                    skipped += 1;
+                }
+            }
+            let mut threads = was;
+            lines(&mut threads, &log, first, part, Some(&cover), width, height);
+            assert!(threads == got);
+            for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+                assert!(a.abs_diff(*b) <= 1, "round {round} at {i}: {a} {b}");
+            }
+        }
+        assert!(skipped * 2 > all, "{skipped} of {all}");
+    }
+
+    #[test]
+    #[ignore = "measures"]
+    fn time_of_covered_lines() {
+        let (width, height) = (640, 480);
+        let mut log = Log::default();
+        for n in 0..430_000 {
+            let (x, y) = ((n % 256) as f32 * 2.0 - 256.0, (n / 256 % 240) as f32 * 2.0 - 240.0);
+            log.lines.extend([0.5, 0.25, 0.0, 0.5, 33.333332, 0.0, x, y, 0.0, 0.0]);
+        }
+        log.runs.push(Run { stamps: false, first: 0, count: 430_000 });
+        let part = Rect { left: 0, right: width, top: 0, bottom: height };
+        let mut layer = vec![0; width * height * 4];
+        let start = std::time::Instant::now();
+        let cover = Cover::new(&log, 0, part, width, height).unwrap();
+        println!("looked in {:?}, from {}", start.elapsed(), cover.first);
+        for (number, l) in log.lines.chunks_exact(LINE).enumerate().skip(cover.first) {
+            if let Some(open) = cover.open(number, l, (0, height), width, height) {
+                line(&mut layer, 0, width, height, open, l);
+            }
+        }
+        println!("painted by {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let mut other = vec![0; width * height * 4];
+        lines(&mut other, &log, 0, part, Some(&cover), width, height);
+        println!("by all threads in {:?}", start.elapsed());
+        assert!(layer == other);
+        let start = std::time::Instant::now();
+        log.lines.chunks_exact(LINE).for_each(|l| line(&mut layer, 0, width, height, part, l));
+        println!("without: {:?}", start.elapsed());
     }
 }
