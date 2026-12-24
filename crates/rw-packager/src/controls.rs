@@ -74,9 +74,12 @@ pub fn draw_box_input(
         );
     }
     let number_extra = if kind == BoxKind::Number { 14.0 } else { 0.0 };
+    // A single line is centred in the whole height: a line box taller than its content box would
+    // hang out of the bottom, and lose the lower part of its letters.
+    let pad_y = if kind == BoxKind::Multiline { 3.0 } else { 0.0 };
     let content = Rect::from_min_max(
-        rect.min + vec2(3.0, 3.0),
-        pos2(rect.right() - 3.0 - number_extra, rect.bottom() - 3.0),
+        rect.min + vec2(3.0, pad_y),
+        pos2(rect.right() - 3.0 - number_extra, rect.bottom() - pad_y),
     );
     if kind == BoxKind::Number {
         // Blink's spin buttons: 13px wide, 2px from the inner edge, two small chevrons.
