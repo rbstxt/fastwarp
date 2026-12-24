@@ -1,0 +1,55 @@
+# Replays the recordings of TurboWarp's pianola (about 145 real projects) in TurboWarp and FastWarp,
+# to find projects that are slow or go wrong. See replay.yml for how a replay works. The projects and
+# recordings are fetched in the job at pinned versions and never committed, cached or uploaded.
+name: Replay wide
+on:
+  workflow_dispatch:
+    inputs:
+      ids: { description: "Scratch project IDs (empty: all)", default: "" }
+      reps: { description: "Replays of each project per engine", default: "1" }
+  push:
+    paths: [.github/workflows/replay-wide.yml, engine/tools/conform/pianola.mjs]
+permissions: { contents: read }
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - name: Build TurboWarp reference and install Chromium
+        working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the pinned recordings
+        run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - name: Replay in both engines
+        working-directory: engine
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps || 1 }}", PART: "${{ matrix.part }}" }
+        run: |
+          node tools/conform/pianola.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" --part 0/1 > ids.txt
+          mkdir -p out
+          for id in $(awk -v p="$PART" 'NR % 16 == p' ids.txt); do
+            node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" &&
+            timeout 300 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --reps "$REPS" --engine both --corpus-root replay --out "out/$id.json" ||
+            echo "::warning::$id did not finish"
+            rm -rf "corpus/replay/$id"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: "replay-wide-${{ matrix.part }}", path: engine/out/*.json, if-no-files-found: ignore, retention-days: 7 }
+  summary:
+    needs: replay
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: results, merge-multiple: true }
+      - run: node engine/tools/conform/pianola.mjs --summary results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
