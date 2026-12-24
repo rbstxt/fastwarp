@@ -41,10 +41,8 @@ struct Queue {
 
 pub(super) struct Driver {
     queue: Rc<RefCell<Queue>>,
-    pending_zoom: Rc<RefCell<Option<(f32, f32, f32)>>>,
     _goto: Closure<dyn FnMut(JsValue, JsValue) -> Promise>,
     _pending: Closure<dyn FnMut() -> f64>,
-    _set_zoom: Closure<dyn FnMut(JsValue, JsValue, JsValue) -> JsValue>,
     active: Option<Request>,
     reloading: bool,
     project_loaded: bool,
@@ -173,39 +171,13 @@ impl Driver {
                 .unwrap_or(JsValue::NULL)
         });
         Reflect::set(&hook, &JsString::from("crashGeometry"), crash_geometry.as_ref()).ok()?;
-        let pending_zoom: Rc<RefCell<Option<(f32, f32, f32)>>> =
-            Rc::new(RefCell::new(None));
-        let set_zoom = {
-            let pending_zoom = Rc::clone(&pending_zoom);
-            let ctx = ctx.clone();
-            Closure::<dyn FnMut(JsValue, JsValue, JsValue) -> JsValue>::new(
-                move |scale: JsValue, pan_x: JsValue, pan_y: JsValue| {
-                    let Some(scale) = scale.as_f64() else {
-                        return JsValue::FALSE;
-                    };
-                    let pan_x = pan_x.as_f64().unwrap_or(0.0);
-                    let pan_y = pan_y.as_f64().unwrap_or(0.0);
-                    if !scale.is_finite() || !pan_x.is_finite() || !pan_y.is_finite() {
-                        return JsValue::FALSE;
-                    }
-                    *pending_zoom.borrow_mut() =
-                        Some((scale as f32, pan_x as f32, pan_y as f32));
-                    ctx.request_repaint();
-                    JsValue::TRUE
-                },
-            )
-        };
-        Reflect::set(&hook, &JsString::from("setZoom"), set_zoom.as_ref()).ok()?;
         Reflect::set(window.as_ref(), &JsString::from("rustwarpTest"), &hook).ok()?;
-        Reflect::set(window.as_ref(), &JsString::from("rustwarpPixelTest"), &hook).ok()?;
         // Leak the closure: it lives for the page, exactly like `goto` (which `_goto` keeps alive).
         crash_geometry.forget();
         Some(Self {
             queue,
-            pending_zoom,
             _goto: goto,
             _pending: pending,
-            _set_zoom: set_zoom,
             active: None,
             reloading: false,
             project_loaded: false,
@@ -256,14 +228,6 @@ async fn next_frame() -> Result<(), JsValue> {
 }
 
 pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
-    let pending_zoom = match app.pixel_test.as_ref() {
-        Some(driver) => driver.pending_zoom.borrow_mut().take(),
-        None => None,
-    };
-    if let Some((scale, pan_x, pan_y)) = pending_zoom {
-        app.blocks.set_view_zoom(scale, egui::vec2(pan_x, pan_y));
-        ctx.request_repaint();
-    }
     let driver = app.pixel_test.as_mut()?;
     if driver.active.is_some() && !driver.reloading && driver.queue.borrow().request.is_some() {
         driver.project_loaded = false;

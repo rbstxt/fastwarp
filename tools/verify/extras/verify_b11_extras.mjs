@@ -2043,11 +2043,11 @@ async function checkEditorDevtools({ editorUrl }, browser) {
 }
 
 // ============================================================================
-// CHECK 13: custom-zoom (startZoom initial application + autohide + zoom-control zoomSpeed scaling)
+// CHECK 13: custom-zoom (startZoom initial application + autohide + Ctrl+wheel zoomSpeed scaling)
 // ============================================================================
 
 async function checkCustomZoom({ editorUrl }, browser) {
-    // Helper: load with given zoomSpeed, startZoom=150, click the zoom-out control twice, return block height
+    // Helper: load with given zoomSpeed, startZoom=150, zoom out with one Ctrl+wheel tick over the workspace, return block height
     async function measureZoomHeight(zoomSpeed) {
         const ctx = await createCtx(browser, {
             localStorageInit: {
@@ -2108,19 +2108,30 @@ async function checkCustomZoom({ editorUrl }, browser) {
                 zoomBtnsDiff = diffRegion(pngInit, pngHover, { x: 710, y: 520, w: 72, h: 170 }).changed;
             }
 
-            // The product routes pinch/Ctrl+Wheel through its page/content input guards (#17/#47).
-            // The zoom-out control uses the same `custom-zoom` scaleSpeed multiplier
-            // (`zoom_step = 1 + 0.2 * zoomSpeed/100`):
-            // two clicks from 0.675 land near 0.559 (speed=50) vs 0.344 (speed=200), far above the
-            // 10% minZoom floor for both.
-            const ZOOM_OUT_BUTTON = { x: 742, y: 602 };
-            for (let i = 0; i < 2; i++) {
-                await page.mouse.click(ZOOM_OUT_BUTTON.x, ZOOM_OUT_BUTTON.y);
-                await waitForFrames(page, 3);
-            }
-            await waitForFrames(page, 6);
+            // #47 lets Ctrl+wheel zoom the workspace only when the pointer is inside the area
+            // published in window.__rustwarpPinchAreas. One gentle tick (deltaY=40) applies
+            // custom-zoom's scaleSpeed multiplier (`1 + 0.2 * zoomSpeed/100`), so neither
+            // speed=50 nor speed=200 hits the 10% minZoom floor.
+            const pinchPivot = await page.evaluate(() => {
+                const areas = window.__rustwarpPinchAreas;
+                const canvas = document.getElementById('rustwarp-canvas');
+                if (!areas || areas.length < 4 || !canvas) return null;
+                const rect = canvas.getBoundingClientRect();
+                return {
+                    x: Math.round(rect.left + (areas[0] + areas[2]) / 2),
+                    y: Math.round(rect.top + (areas[1] + areas[3]) / 2),
+                };
+            });
+            if (!pinchPivot) throw new Error('window.__rustwarpPinchAreas did not publish the workspace area');
+            await page.mouse.move(pinchPivot.x, pinchPivot.y);
+            await waitForFrames(page, 4);
+            await page.keyboard.down('Control');
+            await page.mouse.wheel(0, 40);
+            await waitForFrames(page, 4);
+            await page.keyboard.up('Control');
+            await waitForFrames(page, 8);
             await page.waitForTimeout(180);
-            const pngAfterZoom = await capturePng(page, shot(`custom_zoom_controls_${zoomSpeed}`));
+            const pngAfterZoom = await capturePng(page, shot(`custom_zoom_wheel_${zoomSpeed}`));
             const afterZoomHeight = scanRegion(pngAfterZoom, { x: 315, y: 95, w: 440, h: 360 }, isMotionBlue).bbox?.h ?? 0;
 
             return {
@@ -2145,8 +2156,8 @@ async function checkCustomZoom({ editorUrl }, browser) {
     const startZoomIgnoredInitially = fast.initHeight >= 30 && fast.initHeight <= 48 &&
         slow.initHeight >= 30 && slow.initHeight <= 48;
     const autohideRevealed = (fast.zoomBtnsDiff ?? 0) >= 150;
-    // With zoomSpeed=200 vs zoomSpeed=50, two identical zoom-out control clicks MUST shrink the
-    // block noticeably more at speed=200 (step 1.4 vs 1.1).
+    // With zoomSpeed=200 vs zoomSpeed=50, one identical Ctrl+wheel tick MUST shrink the
+    // block noticeably more at speed=200 (scaleSpeed 1.4 vs 1.1).
     const zoomSpeedScaled =
         slow.afterZoomHeight > 0 &&
         fast.afterZoomHeight > 0 &&
@@ -2159,13 +2170,13 @@ async function checkCustomZoom({ editorUrl }, browser) {
     if (!autohideRevealed) reasons.push(`autohide zoom controls did not appear on hover (diff=${fast.zoomBtnsDiff})`);
     if (!zoomSpeedScaled) {
         reasons.push(
-            `zoom control ignored zoomSpeed setting (height after 2 clicks: speed50=${slow.afterZoomHeight}px vs speed200=${fast.afterZoomHeight}px)`
+            `Ctrl+wheel zoom ignored zoomSpeed setting (height after 1 tick: speed50=${slow.afterZoomHeight}px vs speed200=${fast.afterZoomHeight}px)`
         );
     }
 
     return checkResult(
         'b11x_custom_zoom',
-        'custom-zoom: initial scale stays at inject default, autohide hover controls, and zoom-control zoomSpeed scaling',
+        'custom-zoom: initial scale stays at inject default, autohide hover controls, and Ctrl+wheel zoomSpeed scaling',
         pass,
         {
             slow,
