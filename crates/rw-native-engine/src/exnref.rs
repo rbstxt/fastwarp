@@ -17,6 +17,7 @@
 //! Branches in `B` that leave the `try` cross two more labels; everything else stays byte for byte.
 
 use anyhow::{Result, bail};
+use rayon::prelude::*;
 use wasmparser::{BinaryReader, FunctionBody, Operator, OperatorsReader};
 
 pub(crate) fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
@@ -72,14 +73,15 @@ pub fn translate(module: &[u8]) -> Result<Vec<u8>> {
 fn code_section(data: &[u8]) -> Result<Vec<u8>> {
     let mut pos = 0;
     let count = read_leb(data, &mut pos)?;
-    let mut out = Vec::with_capacity(data.len() + 64);
-    leb_u32(&mut out, count);
+    let mut bodies = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let size = read_leb(data, &mut pos)? as usize;
-        let body = &data[pos..pos + size];
-        let offset = pos;
+        bodies.push((&data[pos..pos + size], pos));
         pos += size;
-        let new = function(body, offset)?;
+    }
+    let mut out = Vec::with_capacity(data.len() + 64);
+    leb_u32(&mut out, count);
+    for new in bodies.into_par_iter().map(|(body, offset)| function(body, offset)).collect::<Result<Vec<_>>>()? {
         leb_u32(&mut out, new.len() as u32);
         out.extend_from_slice(&new);
     }

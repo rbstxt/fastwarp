@@ -22,22 +22,32 @@
 //! - `x == x ? x : 0` becomes an `if` that is seldom taken instead of a `select`, which takes three jumps.
 //! - Whether any of several numbers is NaN is asked once, of their sum, in front of a slow path. The sum is
 //!   also NaN for ∞ and -∞; then the slow path runs, which is right for every value.
+//!
+//! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
 use crate::exnref::{leb_u32, read_leb};
+use crate::order::Order;
 use anyhow::Result;
+use rayon::prelude::*;
 use wasmparser::{FunctionBody, Operator, Parser, Payload};
 
-/// Returns the module with the hints in front of its code.
+/// Returns the module with the hints in front of its code, and without the names of its functions.
 pub fn add(module: &[u8]) -> Result<Vec<u8>> {
     // Functions that the compiler itself puts first, before the first one that a table holds, are the exact
     // versions of its operators; calling one is as good as calling the runtime.
-    let (mut first_script, mut index) = (u32::MAX, 0u32);
+    let mut first_script = u32::MAX;
     // The number of parameters by type, and the types of the functions with code.
     let (mut params, mut types) = (Vec::new(), Vec::new());
     let mut runtime = Vec::new();
-    let (mut section, mut hinted, mut code, mut functions) = (Vec::new(), 0u32, Vec::with_capacity(module.len()), 0u32);
+    // The sections in front of the code, and the functions, by their old places.
+    let (mut sections, mut before, mut bodies) = (Vec::new(), Vec::new(), Vec::new());
+    let mut order = Order::unchanged(0, 0);
     for payload in Parser::new(0).parse_all(module) {
-        match payload? {
+        let payload = payload?;
+        if let Some((id @ 1.., range)) = payload.as_section() {
+            sections.push((id, range));
+        }
+        match payload {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {
                     let import = import?;
@@ -45,7 +55,6 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
                         runtime.push(import.module == "rt");
                     }
                 }
-                index = runtime.len() as u32;
             }
             Payload::TypeSection(section) => {
                 for group in section {
@@ -64,52 +73,66 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
                     }
                 }
             }
-            Payload::CodeSectionStart { count, .. } => functions = count,
-            Payload::CodeSectionEntry(body) => {
-                let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script);
-                let ops = crate::exnref::ops(&body)?;
-                let (new, hints) = rewrite(&body, params[types[index as usize - runtime.len()] as usize], &ops, &cold_arms(&ops, &is_slow))?;
-                leb_u32(&mut code, new.len() as u32);
-                code.extend_from_slice(&new);
-                if !hints.is_empty() {
-                    hinted += 1;
-                    leb_u32(&mut section, index);
-                    leb_u32(&mut section, hints.len() as u32);
-                    for (offset, taken) in hints {
-                        leb_u32(&mut section, offset);
-                        section.extend_from_slice(&[1, taken as u8]);
-                    }
+            Payload::CodeSectionStart { count, range, .. } => {
+                let (mut sizes, mut pos) = (Vec::with_capacity(count as usize), range.start);
+                read_leb(module, &mut pos)?;
+                for _ in 0..count {
+                    sizes.push(read_leb(module, &mut pos)? as usize);
+                    pos += sizes[sizes.len() - 1];
                 }
-                index += 1;
+                sections.pop();
+                let imports = runtime.len() as u32;
+                order = Order::new(imports, &sizes);
+                let all = sections.drain(..);
+                let ordered = all.as_slice().iter().map(|(id, range)| Ok(order.section(*id, &module[range.clone()])?.map(|new| (*id, new)))).collect::<Result<Option<Vec<_>>>>()?;
+                before = ordered.unwrap_or_else(|| {
+                    order = Order::unchanged(imports, sizes.len());
+                    all.map(|(id, range)| (id, module[range].to_vec())).collect()
+                });
             }
+            Payload::CodeSectionEntry(body) => bodies.push(body),
             _ => {}
         }
     }
-    let mut out = Vec::with_capacity(module.len() + section.len() + code.len() / 8);
+    if bodies.is_empty() {
+        return Ok(module.to_vec());
+    }
+    let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script);
+    let one = |(body, ty): (&FunctionBody, &u32)| {
+        let ops = crate::exnref::ops(body)?;
+        rewrite(body, params[*ty as usize], &ops, &cold_arms(&ops, &is_slow), &order)
+    };
+    let functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
+    let (mut hints, mut hinted, mut code) = (Vec::new(), 0u32, Vec::with_capacity(module.len()));
+    leb_u32(&mut code, functions.len() as u32);
+    for (place, &f) in order.old.iter().enumerate() {
+        let (body, own) = &functions[f as usize];
+        leb_u32(&mut code, body.len() as u32);
+        code.extend_from_slice(body);
+        if !own.is_empty() {
+            hinted += 1;
+            leb_u32(&mut hints, (runtime.len() + place) as u32);
+            leb_u32(&mut hints, own.len() as u32);
+            for &(offset, taken) in own {
+                leb_u32(&mut hints, offset);
+                hints.extend_from_slice(&[1, taken as u8]);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(module.len() + hints.len() + code.len() / 8);
     out.extend_from_slice(&module[..8]);
     let mut put = |id: u8, parts: &[&[u8]]| {
         out.push(id);
         leb_u32(&mut out, parts.iter().map(|p| p.len() as u32).sum());
         parts.iter().for_each(|p| out.extend_from_slice(p));
     };
-    let number = |n: u32| {
-        let mut v = Vec::new();
-        leb_u32(&mut v, n);
-        v
-    };
-    let mut pos = 8;
-    while pos < module.len() {
-        let id = module[pos];
-        pos += 1;
-        let size = read_leb(module, &mut pos)? as usize;
-        if id == 10 {
-            put(0, &[b"\x19metadata.code.branch_hint", &number(hinted), &section]);
-            put(10, &[&number(functions), &code]);
-        } else {
-            put(id, &[&module[pos..pos + size]]);
-        }
-        pos += size;
-    }
+    before.iter().for_each(|(id, bytes)| put(*id, &[bytes]));
+    let mut count = Vec::new();
+    leb_u32(&mut count, hinted);
+    put(0, &[b"\x19metadata.code.branch_hint", &count, &hints]);
+    put(10, &[&code]);
+    // What follows the code.
+    sections.into_iter().for_each(|(id, range)| put(id, &[&module[range]]));
     Ok(out)
 }
 
@@ -152,7 +175,7 @@ struct Open {
 type Op<'a> = (Operator<'a>, std::ops::Range<usize>);
 
 /// By the index of the operator.
-fn cold_arms(ops: &[Op], is_slow: &dyn Fn(u32) -> bool) -> Vec<Cold> {
+fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
     let mut cold = vec![Cold::None; ops.len()];
     let mut open: Vec<Open> = Vec::new();
     for (i, (op, _)) in ops.iter().enumerate() {
@@ -256,7 +279,7 @@ fn nan_to_zero(ops: &[Op]) -> Option<u32> {
 }
 
 /// The function's new body, and its hints: offsets from the start of the body, and whether the branch is likely.
-fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold]) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
+fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold], order: &Order) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
     let (start, bytes) = (body.range().start, body.as_bytes());
     let first = ops.first().map_or(bytes.len(), |(_, r)| r.start - start);
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
@@ -321,7 +344,13 @@ fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold]) -> Resul
         if cold[i] != Cold::None {
             hints.push((out.len() as u32, cold[i] == Cold::Else));
         }
-        out.extend_from_slice(&bytes[range.start - start..range.end - start]);
+        match op {
+            Operator::Call { function_index } | Operator::ReturnCall { function_index } | Operator::RefFunc { function_index } => {
+                out.push(bytes[range.start - start]);
+                leb_u32(&mut out, order.index(*function_index));
+            }
+            _ => out.extend_from_slice(&bytes[range.start - start..range.end - start]),
+        }
         // Where a new basic block begins that would count as warm: whether it is cold.
         let marked = match op {
             Operator::If { .. } => {
@@ -372,4 +401,37 @@ fn cold_else_is_unhinted(ops: &[Op], cold: &[Cold], at: usize) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    /// The module still does the same, whether its functions can be put in another order or not.
+    #[test]
+    fn calls_reach_the_same_functions() {
+        // f1 calls f2 directly and f3 through the table; the element section has the form that order.rs knows, or not.
+        for (elements, reordered) in [(&[1, 0, 0x41, 0, 0x0B, 1, 2][..], true), (&[1, 2, 0, 0x41, 0, 0x0B, 0, 1, 2][..], false)] {
+            let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+            let mut put = |id: u8, bytes: &[u8]| {
+                wasm.extend_from_slice(&[id, bytes.len() as u8]);
+                wasm.extend_from_slice(bytes);
+            };
+            put(1, &[1, 0x60, 0, 1, 0x7F]);
+            put(3, &[3, 0, 0, 0]);
+            put(4, &[1, 0x70, 0, 1]);
+            put(7, &[1, 1, b'f', 0, 0]);
+            put(9, elements);
+            let (first, second, third) = ([0, 0x10, 1, 0x41, 0, 0x11, 0, 0, 0x6A, 0x0B], [0, 0x41, 5, 0x0B], [0, 0x41, 0x20, 0x41, 1, 0x6C, 0x41, 2, 0x6A, 0x41, 1, 0x6A, 0x0B]);
+            let bodies: Vec<u8> = [&[3, first.len() as u8][..], &first, &[second.len() as u8], &second, &[third.len() as u8], &third].concat();
+            put(10, &bodies);
+            let new = super::add(&wasm).unwrap();
+            let engine = crate::engine::engine().unwrap();
+            let run = |wasm: &[u8]| {
+                let mut store = wasmtime::Store::new(&engine, ());
+                let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
+                instance.get_typed_func::<(), i32>(&mut store, "f").unwrap().call(&mut store, ()).unwrap()
+            };
+            assert_eq!((run(&wasm), run(&new)), (40, 40));
+            assert_eq!(new.windows(3).any(|w| w == [b'f', 0, 2]), reordered);
+        }
+    }
 }

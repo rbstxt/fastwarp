@@ -12,6 +12,7 @@ pub mod engine;
 pub mod exnref;
 pub mod extensions;
 pub mod hints;
+pub mod order;
 pub mod host;
 pub mod image_size;
 pub mod imports;

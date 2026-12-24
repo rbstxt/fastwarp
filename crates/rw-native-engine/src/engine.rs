@@ -60,10 +60,15 @@ pub fn engine() -> Result<Engine> {
 
 /// Compiles a module on as many threads as its size is worth: each one costs about a megabyte of memory
 /// while it lasts. They end here, and what the compiler freed goes back to the system soon after.
-pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> { compile_in(pool(wasm.len())?, engine, wasm) }
+
+fn pool(size: usize) -> Result<rayon::ThreadPool> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let threads = (1 + wasm.len() / 0x1000).min(cores).min(8);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
+    let threads = (1 + size / 0x1000).min(cores).min(8);
+    Ok(rayon::ThreadPoolBuilder::new().num_threads(threads).build()?)
+}
+
+fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<Module> {
     // Wasmtime spreads the functions over the pool that it is called from.
     let module = pool.install(|| Module::new(engine, wasm));
     drop(pool);
@@ -75,7 +80,7 @@ pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> {
 ///
 /// A file holds a checksum, the length of the wasm, the wasm and its machine code. The wasm is compared as a whole,
 /// so two projects can never be mixed up; the checksum finds files cut short or damaged.
-pub fn compile_cached(engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module> {
+fn compile_cached(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module> {
     use std::hash::{Hash, Hasher};
     let hash = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
         let mut h = std::hash::DefaultHasher::new();
@@ -102,7 +107,7 @@ pub fn compile_cached(engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module
         let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         return Ok(module);
     }
-    let module = compile(engine, wasm)?;
+    let module = compile_in(pool, engine, wasm)?;
     // A cache that cannot be written is no reason not to run.
     let write = || -> Result<()> {
         let code = module.serialize()?;
@@ -139,11 +144,13 @@ static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// From now on, keeps the machine code of projects in this directory. Off unless called.
 pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
 
-/// The module of a project, from the cache if there is one.
-pub fn compile_project(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+/// The module of a project as the compiler wrote it, from the cache if there is one.
+pub fn compile_project(engine: &Engine, wasm: Vec<u8>) -> Result<Module> {
+    let pool = pool(wasm.len())?;
+    let wasm = pool.install(move || crate::hints::add(&crate::exnref::translate(&wasm)?))?;
     match CODE_CACHE.get() {
-        Some(dir) => compile_cached(engine, wasm, dir),
-        None => compile(engine, wasm),
+        Some(dir) => compile_cached(pool, engine, &wasm, dir),
+        None => compile_in(pool, engine, &wasm),
     }
 }
 

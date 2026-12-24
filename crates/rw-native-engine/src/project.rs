@@ -161,11 +161,7 @@ impl NativeProject {
         let compile_ms = ms(t1);
 
         let t2 = Instant::now();
-        let translated = crate::exnref::translate(&wasm)?;
-        drop(wasm);
-        let translated = crate::hints::add(&translated)?;
-        let module = crate::engine::compile_project(engine, &translated)?;
-        drop(translated);
+        let module = crate::engine::compile_project(engine, wasm)?;
         let codegen_ms = ms(t2);
 
         let t3 = Instant::now();
