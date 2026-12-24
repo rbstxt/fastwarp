@@ -520,21 +520,21 @@ fn advance_env(mut c: C, body: u64, stop: u64, mut env: Vec<Bounds>) {
     }
 }
 
-/// 本体直下の代入だけを数える。戻り値は、本体が代入だけの列か。
-fn direct_writes(c: C, body: u64, mut writes: Vec<u64>, mut last: Vec<u64>) -> bool {
-    let plain = true
+/// 本体直下の代入の回数と最後の位置。plainは、本体が代入だけの列か。
+fn direct_writes(c: C, body: u64) -> DirectWrites {
+    let r = DirectWrites { plain: true, writes: Vec.filled<u64>(c.vs.len(), 0), last: Vec.filled<u64>(c.vs.len(), 0) }
     let i = body
     while i != 0 {
         let s = c.ss[i]
         if s.op == Sp.Set {
-            writes[s.a] += 1
-            last[s.a] = i
+            r.writes[s.a] += 1
+            r.last[s.a] = i
         } else {
-            plain = false
+            r.plain = false
         }
         i = s.nx
     }
-    plain
+    r
 }
 
 /// 整数ローカルへの移し替えを1つ出す。
@@ -551,19 +551,18 @@ fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
 /// 加算などのあとに剰余で丸める代入列。剰余で終わる変数どうしが互いを読んでいても、
 /// 周回先頭の上限を先に仮定し、1周を順に写して不変条件になることを確かめる。
 fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut active: Vec<u64>) {
-    let writes = Vec.filled<u64>(c.vs.len(), 0)
-    let last = Vec.filled<u64>(c.vs.len(), 0)
-    if !direct_writes(c, body, mut writes, mut last) { return }
+    let scan = direct_writes(c, body)
+    if !scan.plain { return }
     let top = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
     let cand = Vec.filled<bool>(c.vs.len(), false)
     let any = false
     for v in 0..c.vs.len() {
-        if writes[v] == 0 || c.locd[v] != NONE {
+        if scan.writes[v] == 0 || c.locd[v] != NONE {
             top[v] = var_bounds(c, v)
             continue
         }
-        if writes[v] < 2 || (m[v] & 20) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
-        let n = c.ns[c.ss[last[v]].b]
+        if scan.writes[v] < 2 || (m[v] & 20) != 0 || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        let n = c.ns[c.ss[scan.last[v]].b]
         if n.op != Op.Mod || c.ns[n.b].op != Op.Num { continue }
         let kf = c.ns[n.b].f
         if !(kf > 0.0 && kf <= 2147483647.0 && kf == kf.floor()) { continue }
