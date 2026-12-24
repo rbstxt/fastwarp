@@ -1865,7 +1865,39 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
 @overflow(wrap)
 @export("rt_join")
 pub fn rt_join(a: u64, b: u64) -> u64 {
-    provide { std.Unsafe, Heap } { join_inner(a, b) }
+    provide { std.Unsafe, Heap } {
+        // Text growing at its end by a few characters, with room left behind it: the whole
+        // step is one word written there and a new 32-byte header (see join_inner).
+        if is_str(a) && is_str(b) {
+            let ap: u64 = str_ptr(a)
+            if (rd32(ap + 4u64) & STR_EXT) != 0u32 {
+                let bp: u64 = str_ptr(b)
+                let blen: u32 = rd32(bp)
+                let alen: u32 = rd32(ap)
+                let place: u64 = rd64(ap + 16u64)
+                let data: u64 = place & 0xffff_ffffu64
+                let buf: u64 = place >> 32u64
+                let room: u64 = rd64(buf)
+                let used: u64 = room >> 32u64
+                let end: u64 = data + alen.to_u64() * 2u64
+                // The word may reach three units past the new text, so it must fit whole.
+                if blen - 1u32 < 4u32 && used + 4u64 <= (room & 0xffff_ffffu64) && end == buf + 16u64 + used * 2u64 {
+                    let bump: u64 = rd32(ctrl(C_STR_BUMP)).to_u64()
+                    if bump + 32u64 <= rd32(ctrl(C_STR_END)).to_u64() {
+                        wr64(end, rd64(str_data(bp)))
+                        wr32(buf + 4u64, used.to_u32() + blen)
+                        wr32(ctrl(C_STR_BUMP), (bump + 32u64).to_u32())
+                        wr64(ctrl(C_ALLOCATED), rd64(ctrl(C_ALLOCATED)) + 32u64)
+                        wr64(bump, (alen + blen).to_u64() | (STR_EXT.to_u64() << 32u64))
+                        wrf64(bump + 8u64, 0.0)
+                        wr64(bump + 16u64, place)
+                        return box_str_ptr(bump.to_u32())
+                    }
+                }
+            }
+        }
+        join_inner(a, b)
+    }
 }
 
 // A text that can be grown in place, or is long enough to start a growing buffer.
