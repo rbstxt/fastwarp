@@ -64,7 +64,7 @@ function generateLooks (k) {
 /** A tree for scripts.mjs, with the frames to play and the input. */
 function generateThreads (k) {
     const {random, int, pick, chance} = dice(k);
-    const messages = ['m1', 'm2', 'm3'], globals = ['a', 'b'], keys = ['space', 'a', 'any'], backdrops = ['one', 'two', 'three'];
+    const messages = ['m1', 'm2', 'm3'], globals = ['a', 'b'], keys = ['space', 'a', 'any'], backdrops = ['one', 'two', 'three'], sounds = ['pop', 'meow', 'long', 2, 'none'];
     const names = ['S1', 'S2', 'S3'].slice(0, 1 + int(3));
     let mark = 0, left = 0, sprite = null, procs = [], warped = [];
     const seconds = () => pick([0, 0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.1, 0.2, -1, 'x']);
@@ -90,6 +90,7 @@ function generateThreads (k) {
         ask: [1, () => ['ask', 'q'], true], say: [0.5, () => ['say', 'hi']], sayFor: [1, () => ['sayFor', 'hi', seconds()], true], thinkFor: [0.5, () => ['thinkFor', 'hm', seconds()], true],
         show: [1, () => ['show']], hide: [1, () => ['hide']], moveX: [2, () => ['moveX', 1 + int(3)]], glide: [1, () => ['glide', seconds(), int(50), int(50)], true], ghost: [1, () => ['ghost', 5]],
         volume: [0.7, () => ['volume', int(100)], true], pitch: [0.5, () => ['pitch', 10], true],
+        play: [0.5, () => ['play', pick(sounds)]], playUntilDone: [1.5, () => ['playUntilDone', pick(sounds)], true], stopSounds: [0.3, () => ['stopSounds']], clearSoundEffects: [0.3, () => ['clearSoundEffects']], setPitch: [0.5, () => ['setPitch', pick([0, 120, -120, 60])], true],
         backdrop: [1, () => ['backdrop', pick(backdrops)]], backdropWait: [1, () => ['backdropWait', pick(backdrops)], true], nextBackdrop: [0.5, () => ['nextBackdrop']],
         front: [0.7, () => ['front']], back: [0.7, () => ['back']], forward: [0.7, () => ['forward', pick([1, 2, -1])]],
         resetTimer: [0.5, () => ['resetTimer']], count: [0.5, () => ['count']], call: [3, (_, w) => { const some = w ? warped : procs; return some.length ? ['call', pick(some), number()] : log(); }],
@@ -115,7 +116,7 @@ function generateThreads (k) {
         // The variable v tells clones apart.
         if (i) scripts.push([['cloned'], ['change', 'v', 1], ...(chance(0.7) ? [log()] : [])]);
         while (left > 0 && (i || scripts.length < 3)) scripts.push([i === 1 && scripts.length === 1 ? ['flag'] : hat(), ...body(3, false)]);
-        return {name, hidden: i > 0 && chance(0.4), vars: i ? {v: 0} : {a: 0, b: 0, v: 0}, scripts, procs: defined};
+        return {name, hidden: i > 0 && chance(0.4), sounds: {pop: 0.02, meow: 0.08, long: 0.3}, vars: i ? {v: 0} : {a: 0, b: 0, v: 0}, scripts, procs: defined};
     });
     const frames = 8 + int(16);
     const actions = Array.from({length: int(6)}, () => ({at: int(frames), ...pick([

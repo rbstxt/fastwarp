@@ -27,11 +27,12 @@ async function inMadeUpTime (seed, body) {
     clock.now = () => Math.floor(1.7e12 + (++clock.looks > 100000 ? (clock.t += 1 / 128) : clock.t));
     // Engines end a frame early where nothing more can happen in it; what comes between two frames sees the same time.
     clock.endFrame = () => { clock.t = Math.max(clock.t, clock.start + 26); };
-    clock.nextFrame = async () => {
+    clock.nextFrame = async (more = () => {}) => {
         clock.start = clock.t = Math.floor(clock.t / 1000 * 29.7 + 1.0001) * 1000 / 29.7;
         const now = clock.now(), over = clock.timers.filter(timer => timer.end <= now);
         clock.timers = clock.timers.filter(timer => timer.end > now);
         for (const {f} of over) f();
+        more();
         await settle();
     };
     // Another sequence while loading: scratch-vm makes the ids of sprites and clones from it, and two could be the same.
@@ -99,6 +100,32 @@ function mendBackdropWait (rt) {
     };
 }
 
+/** scratch-audio's SoundBank without its sound: when what is played ends. */
+class SilentBank {
+    constructor (sounds, clock) {
+        this.sounds = sounds;
+        this.clock = clock;
+        this.playing = new Map();
+        sounds.forEach((sound, i) => { sound.soundId = i; });
+    }
+    rate (target) { return 2 ** ((target.soundEffects?.pitch ?? 0) / 120); }
+    playSound (target, id) {
+        this.end(id);
+        const {sampleCount, rate} = this.sounds[id], player = {target, rate: this.rate(target), done: null};
+        player.until = this.clock.now() + sampleCount / rate * 1000 / player.rate;
+        this.playing.set(id, player);
+        return new Promise(done => { player.done = done; });
+    }
+    end (id) { this.playing.get(id)?.done(); this.playing.delete(id); }
+    stop (target, id) { if (this.playing.get(id)?.target === target) this.end(id); }
+    stopAllSounds (target) { for (const [id, player] of this.playing) if (player.target === target) this.end(id); }
+    setEffects (target) {
+        const now = this.clock.now(), rate = this.rate(target);
+        for (const player of this.playing.values()) if (player.target === target) { player.until = now + (player.until - now) * player.rate / rate; player.rate = rate; }
+    }
+    ring () { for (const [id, player] of this.playing) if (player.until <= this.clock.now()) this.end(id); }
+}
+
 async function scratchVm (spec, compiled) {
     globalThis.document ??= {hidden: false};
     const {seed = 1, actions = [], trace = null} = spec;
@@ -111,6 +138,7 @@ async function scratchVm (spec, compiled) {
         vm.attachRenderer(blindRenderer());
         await vm.loadProject(jsonOf(spec.project));
         rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
+        const banks = rt.targets.map(t => (t.sprite.soundBank = new SilentBank(t.sprite.sounds, clock)));
         if (spec.turbo) vm.setTurboMode(true);
         const {timer} = rt.sequencer, elapsed = timer.timeElapsed.bind(timer);
         timer.timeElapsed = () => { clock.pass(); return elapsed(); };
@@ -133,7 +161,7 @@ async function scratchVm (spec, compiled) {
                 else if (a.flag) vm.greenFlag();
                 else if (a.stop) vm.stopAll();
             }
-            await clock.nextFrame();
+            await clock.nextFrame(() => banks.forEach(bank => bank.ring()));
             clock.stepping = true;
             rt._step();
             clock.stepping = false;
@@ -161,7 +189,8 @@ export async function browserEngine (spec) {
     const {seed = 1, actions = [], trace = null} = spec;
     return inMadeUpTime(seed, async clock => {
         const {runtime} = await loadProjectData({
-            projectBytes: new TextEncoder().encode(jsonOf(spec.project)), assetBytes: async () => null,
+            projectBytes: new TextEncoder().encode(jsonOf(spec.project)), 
+            assetBytes: async name => (/\.wav$/.test(name) ? new Uint8Array(8) : null),
             rtBytes: wasm.rt, bwcBytes: wasm.bwc, renderer: {...createFallbackRenderer(null), pick: () => -1},
             audio: new HostAudio({headless: true, now: clock.now}), monitors: null,
             env: {now: clock.now, perfNow: clock.now, random: () => Math.random(), username: () => ''}

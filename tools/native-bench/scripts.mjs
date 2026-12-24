@@ -1,6 +1,6 @@
 // Projects about scripts and their order, written as short trees, for fuzz-threads.mjs and thread-cases.mjs.
 //
-// {sprites: [{name, hidden?, vars?, costumes?, scripts: [[hat, ...blocks]], procs?: {name: {warp?, body}}}], backdrops?: [names], fenced?}
+// {sprites: [{name, hidden?, vars?, costumes?, sounds?: {name: seconds}, scripts: [[hat, ...blocks]], procs?: {name: {warp?, body}}}], backdrops?: [names], fenced?}
 // The first sprite is the stage. A block is an array: its name, then its arguments; a body is an array of blocks.
 // An argument is a number, a text or a reporter, which is an array too. All sprites share the list "log" and the
 // variables of the stage; those of a sprite belong to each of its clones.
@@ -36,6 +36,11 @@ const BLOCKS = {
     moveX: ['motion_changexby', ['DX']],
     glide: ['motion_glidesecstoxy', ['SECS', 'X', 'Y']],
     ghost: ['looks_changeeffectby', ['CHANGE'], () => field('EFFECT', 'GHOST')],
+    play: ['sound_play', ['SOUND_MENU']],
+    playUntilDone: ['sound_playuntildone', ['SOUND_MENU']],
+    stopSounds: ['sound_stopallsounds', []],
+    clearSoundEffects: ['sound_cleareffects', []],
+    setPitch: ['sound_seteffectto', ['VALUE'], () => field('EFFECT', 'PITCH')],
     volume: ['sound_setvolumeto', ['VOLUME']],
     pitch: ['sound_changeeffectby', ['VALUE'], () => field('EFFECT', 'PITCH')],
     backdrop: ['looks_switchbackdropto', ['BACKDROP']],
@@ -196,9 +201,10 @@ export function project ({sprites, backdrops = ['one'], fenced = true}) {
             blocks[id].inputs.custom_block = [1, proto];
             blocks[id].next = body(list, id);
         }
+        const sound = ([name, seconds], i) => ({name, dataFormat: 'wav', format: '', assetId: String(i).repeat(32), md5ext: String(i).repeat(32) + '.wav', rate: 1000, sampleCount: seconds * 1000});
         const costume = name => ({name, dataFormat: 'svg', assetId: '0'.repeat(32), md5ext: '0'.repeat(32) + '.svg', rotationCenterX: 10, rotationCenterY: 10, bitmapResolution: 1});
         return {
-            isStage, name: isStage ? 'Stage' : sprite.name, blocks, comments: isStage && !fenced ? {c: {text: '{"runtimeOptions":{"fencing":false}} // _twconfig_', x: 0, y: 0, width: 1, height: 1, blockId: null, minimized: false}} : {}, currentCostume: 0, sounds: [], volume: 100, layerOrder: index,
+            isStage, name: isStage ? 'Stage' : sprite.name, blocks, comments: isStage && !fenced ? {c: {text: '{"runtimeOptions":{"fencing":false}} // _twconfig_', x: 0, y: 0, width: 1, height: 1, blockId: null, minimized: false}} : {}, currentCostume: 0, sounds: Object.entries(sprite.sounds ?? {}).map(sound), volume: 100, layerOrder: index,
             variables: Object.fromEntries(Object.entries(sprite.vars ?? {}).map(([name, value]) => [`v${index}_${name}`, [name, value]])),
             lists: isStage ? {log: ['log', []]} : {}, broadcasts: {},
             costumes: (isStage ? backdrops : sprite.costumes ?? ['box']).map(costume),
