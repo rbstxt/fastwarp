@@ -23,6 +23,9 @@ on:
 permissions: { contents: read }
 concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival') || contains(github.event.head_commit.message, '[duel')) && github.sha || '' }}", cancel-in-progress: true }
 
+# A mistake that the compiler finds in its own work is an error here, instead of slower code.
+env: { FASTWARP_STRICT: "1" }
+
 jobs:
   check:
     # A pull request from a native/ branch of this repository has been checked by its push already.

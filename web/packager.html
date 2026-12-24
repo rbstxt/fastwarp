@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Converts Scratch 3, 2, or 1 projects into HTML files, zip archives, or executable programs for Windows, macOS, and Linux.">
+    <title><%= title %></title>
+    <link rel="icon" href="/favicon.ico">
+    <style>
+        html, body {
+            margin: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #ffffff;
+            color: #000000;
+            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+        }
+        html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; color: #eeeeee; }
+        #rustwarp-canvas {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            z-index: 1;
+            outline: none;
+            touch-action: pinch-zoom;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        #rustwarp-packager-skeleton {
+            position: fixed;
+            inset: 0;
+            z-index: 0;
+            overflow: hidden;
+            pointer-events: none;
+            padding-top: 16px;
+            box-sizing: border-box;
+            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+        }
+        .rw-pk-card {
+            width: 625px;
+            max-width: calc(100% - 32px);
+            margin: 0 auto 16px;
+            box-sizing: content-box;
+            padding: 16px;
+            border-radius: 5px;
+            background: #ffffff;
+            border-top: 6px solid #ff4c4c;
+            box-shadow: 0 2px 8px 2px rgba(0, 0, 0, 0.2);
+            color: #000000;
+        }
+        .rw-pk-card.second { border-top-color: #4c97ff; }
+        html[data-theme="dark"] .rw-pk-card { background: #222222; color: #eeeeee; }
+        .rw-pk-line { height: 14px; border-radius: 4px; background: rgba(0, 0, 0, 0.13); margin: 12px 0; }
+        .rw-pk-line.title { height: 30px; width: 300px; }
+        .rw-pk-line.short { width: 55%; }
+        html[data-theme="dark"] .rw-pk-line { background: rgba(255, 255, 255, 0.16); }
+        .rw-pk-hint {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 12px;
+            z-index: 2;
+            text-align: center;
+            font-size: 13px;
+            color: #777777;
+        }
+    </style>
+    <script>
+        (function () {
+            try {
+                var pref = localStorage.getItem('P4.theme') || 'system';
+                var dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+                document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+                document.documentElement.style.background = dark ? '#111111' : '#ffffff';
+            } catch (e) { /* ignore */ }
+        })();
+    </script>
+</head>
+<body>
+    <canvas id="rustwarp-canvas" aria-label="FastWarp Packager"></canvas>
+    <div id="rustwarp-packager-skeleton" aria-hidden="true">
+        <div class="rw-pk-card">
+            <div class="rw-pk-line title"></div>
+            <div class="rw-pk-line"></div>
+            <div class="rw-pk-line short"></div>
+            <div class="rw-pk-line short"></div>
+        </div>
+        <div class="rw-pk-card second">
+            <div class="rw-pk-line title" style="width: 180px; height: 24px;"></div>
+            <div class="rw-pk-line"></div>
+            <div class="rw-pk-line short"></div>
+            <div class="rw-pk-line short"></div>
+        </div>
+    </div>
+    <noscript>FastWarp Packager requires JavaScript.</noscript>
+</body>
+</html>

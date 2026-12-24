@@ -2,7 +2,7 @@ import RestorePoints from './restore-points.js';
 import CloudProvider from './cloud-provider.js';
 import {download, withExtension} from './download.js';
 
-const PACKAGER = 'https://packager.turbowarp.org';
+const PACKAGER = location.origin;
 const USERNAME_KEY = 'tw:username';
 const CLOUD_KEY = 'tw:cloud';
 
@@ -267,7 +267,7 @@ export function editorActions(
             openURL,
             'tw.openPackager': () => {
                 const params = new URLSearchParams({import_from: location.origin});
-                packager = window.open(`${PACKAGER}/?${params}`);
+                packager = window.open(`${PACKAGER}/packager?${params}`);
             },
             'tw.openProjectPage': () => {
                 const id = projectId();

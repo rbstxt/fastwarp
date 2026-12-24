@@ -131,8 +131,10 @@ export class Input {
         const rt = this.runtime;
         this.pointerX = Math.floor(rt.stageWidth * ((x / canvasWidth) - 0.5));
         this.pointerY = Math.ceil(rt.stageHeight * (0.5 - (y / canvasHeight)));
-        this.scratchXRaw = clamp(rt.stageWidth * ((x / canvasWidth) - 0.5), -rt.stageWidth / 2, rt.stageWidth / 2);
-        this.scratchYRaw = clamp(-rt.stageHeight * ((y / canvasHeight) - 0.5), -rt.stageHeight / 2, rt.stageHeight / 2);
+        const scratchX = rt.stageWidth * ((x / canvasWidth) - 0.5);
+        const scratchY = -rt.stageHeight * ((y / canvasHeight) - 0.5);
+        this.scratchXRaw = extra.unbounded ? scratchX : clamp(scratchX, -rt.stageWidth / 2, rt.stageWidth / 2);
+        this.scratchYRaw = extra.unbounded ? scratchY : clamp(scratchY, -rt.stageHeight / 2, rt.stageHeight / 2);
         this.writeMouse();
         if (typeof isDown === 'undefined') {
             this.updateDrag();
@@ -164,9 +166,9 @@ export class Input {
         this.updateDrag();
     }
 
-    mouseScratch (x, y, isDown) {
+    mouseScratch (x, y, isDown, extra = {}) {
         const w = this.runtime.stageWidth, h = this.runtime.stageHeight;
-        this.mouseCanvas((x / w + 0.5) * w, (-y / h + 0.5) * h, isDown, w, h);
+        this.mouseCanvas((x / w + 0.5) * w, (-y / h + 0.5) * h, isDown, w, h, extra);
     }
 
     updateDrag () {

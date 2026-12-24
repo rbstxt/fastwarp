@@ -267,6 +267,25 @@ impl SolidBatch {
         }
     }
 
+    /// Continue the numbering of the batch that this one replaces under the same lineage.
+    ///
+    /// The renderer tells from the revision alone what its buffers hold. A replacement that counts
+    /// from zero again looks uploaded already, and is drawn from the old vertices and indices.
+    fn continue_from(&mut self, replaced: &SolidBatch) {
+        if replaced.revision == 0 && replaced.indices.is_empty() {
+            return; // Nothing was ever uploaded.
+        }
+        self.revision = replaced.revision.wrapping_add(1);
+        self.full_revision = self.revision;
+        self.chunk_revision
+            .iter_mut()
+            .flatten()
+            .for_each(|revision| *revision = self.revision);
+        self.changes = vec![SolidChange::Rewritten {
+            revision: self.revision,
+        }];
+    }
+
     fn ensure_scripts(&mut self, scripts: &[Script]) {
         if self.chunk_geometry.len() != scripts.len() {
             self.chunk_geometry = scripts
@@ -1299,7 +1318,10 @@ impl Layout {
         } else {
             // A paint callback can still hold the previous snapshot for the rest of a frame.
             // Never copy its large buffers just to invalidate them; start empty instead.
-            *solid_guard = Arc::new(SolidBatch::new(self.solid_lineage.clone()));
+            let mut empty = SolidBatch::new(self.solid_lineage.clone());
+            empty.ensure_scripts(&self.scripts);
+            empty.continue_from(&solid_guard);
+            *solid_guard = Arc::new(empty);
         }
         drop(solid_guard);
         if self.block_index.len() <= WHOLE_GEOMETRY_BLOCKS {
@@ -1330,8 +1352,11 @@ impl Layout {
             if self.window.get() == Some(Rect::EVERYTHING) {
                 return;
             }
-            let batch = self.bake(Rect::EVERYTHING);
-            *self.solid.borrow_mut() = Arc::new(batch);
+            let mut batch = self.bake(Rect::EVERYTHING);
+            let mut solid = self.solid.borrow_mut();
+            batch.continue_from(&solid);
+            *solid = Arc::new(batch);
+            drop(solid);
             self.window.set(Some(Rect::EVERYTHING));
             self.cover_pending.set(false);
             self.cover_dirty.set(false);
@@ -3715,6 +3740,102 @@ mod tests {
             layout.prefetch(widened, 48);
         }
         assert!(!assert_matches_fresh(&layout, widened, true));
+    }
+
+    /// What the renderer keeps of one lineage, updated by the same rules as `prepare` in render.rs.
+    #[derive(Default)]
+    struct Uploaded {
+        revision: u64,
+        vertices: Vec<SolidVertex>,
+        indices: Vec<u32>,
+    }
+
+    impl Uploaded {
+        fn update(&mut self, solid: &SolidBatch) {
+            if solid.indices.is_empty() {
+                return;
+            }
+            let grown = self.vertices.len() < solid.vertices.len()
+                || self.indices.len() < solid.indices.len();
+            if !grown && self.revision == solid.revision {
+                return;
+            }
+            let incremental = !grown
+                && solid.full_revision <= self.revision
+                && solid
+                    .changes
+                    .first()
+                    .is_some_and(|first| self.revision + 1 >= first.revision());
+            if !incremental {
+                // Buffers never shrink; what lies past the end of the batch stays stale.
+                let blank = SolidVertex::solid([f32::NAN; 2], [0; 4]);
+                self.vertices
+                    .resize(self.vertices.len().max(solid.vertices.len()), blank);
+                self.indices
+                    .resize(self.indices.len().max(solid.indices.len()), u32::MAX);
+                self.vertices[..solid.vertices.len()].copy_from_slice(&solid.vertices);
+                self.indices[..solid.indices.len()].copy_from_slice(&solid.indices);
+            } else {
+                for change in &solid.changes {
+                    if let SolidChange::Appended {
+                        revision,
+                        vertices,
+                        indices,
+                    } = change
+                        && *revision > self.revision
+                    {
+                        self.vertices[vertices.clone()]
+                            .copy_from_slice(&solid.vertices[vertices.clone()]);
+                        let indices = indices.start as usize..indices.end as usize;
+                        self.indices[indices.clone()].copy_from_slice(&solid.indices[indices]);
+                    }
+                }
+            }
+            self.revision = solid.revision;
+        }
+    }
+
+    #[test]
+    fn the_renderer_draws_the_new_geometry_after_a_zoom() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let world = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        for xml in [linear_chain_xml(80), large_workspace_xml(8, 200)] {
+            let mut layout =
+                build_layout_in_current_locale(&xml, Mode::Light, BlockTheme::Three);
+            let mut uploaded = Uploaded::default();
+            for (step, zoom) in [0.675, 2.0, 0.4, 1.0, 4.0, 0.675].into_iter().enumerate() {
+                // A paint callback of the last frame may still hold the batch.
+                let held = (step % 2 == 0).then(|| layout.solid());
+                layout.set_flatten(Flatten::new(zoom, 1.0));
+                loop {
+                    layout.cover(world);
+                    let solid = layout.solid();
+                    uploaded.update(&solid);
+                    for (si, script) in layout.scripts.iter().enumerate() {
+                        for ci in 0..script.chunks.len() {
+                            for index in solid.chunk_indices(si, ci) {
+                                let index = index as usize;
+                                assert_eq!(uploaded.indices[index], solid.indices[index]);
+                                let vertex = solid.indices[index] as usize;
+                                assert!(
+                                    vertex_matches(
+                                        &uploaded.vertices[vertex],
+                                        &solid.vertices[vertex]
+                                    ),
+                                    "stale vertex at zoom {zoom}"
+                                );
+                            }
+                        }
+                    }
+                    drop(solid);
+                    if !layout.cover_pending() {
+                        break;
+                    }
+                    layout.prefetch(world, COVER_PREFETCH_BLOCKS);
+                }
+                drop(held);
+            }
+        }
     }
 
     #[test]

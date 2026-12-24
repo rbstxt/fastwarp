@@ -1585,7 +1585,7 @@
       (x64_andps x (xmm_new (imm $F32 0x7fffffff))))
 
 (rule (lower (fabs $F64 x))
-      (x64_andpd x (xmm_new (imm $F64 0x7fffffffffffffff))))
+      (x64_andpd x (const_to_xmm_mem_128 (emit_u128_le_const 0x7fffffffffffffff_7fffffffffffffff))))
 
 ;; Special case for `f32x4.abs`.
 (rule (lower (fabs $F32X4 x))
@@ -1604,13 +1604,13 @@
       (x64_orps x (xmm_new (imm $F32 0x80000000))))
 
 (rule 1 (lower (fneg $F64 (fabs $F64 x)))
-      (x64_orpd x (xmm_new (imm $F64 0x8000000000000000))))
+      (x64_orpd x (const_to_xmm_mem_128 (emit_u128_le_const 0x8000000000000000_8000000000000000))))
 
 (rule (lower (fneg $F32 x))
       (x64_xorps x (xmm_new (imm $F32 0x80000000))))
 
 (rule (lower (fneg $F64 x))
-      (x64_xorpd x (xmm_new (imm $F64 0x8000000000000000))))
+      (x64_xorpd x (const_to_xmm_mem_128 (emit_u128_le_const 0x8000000000000000_8000000000000000))))
 
 (rule (lower (fneg $F32X4 x))
       (x64_xorps x

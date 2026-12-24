@@ -21,6 +21,11 @@ name = "rw_addons_page"
 path = "web/addons_page.rs"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "rw_packager_page"
+path = "web/packager_page.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 egui.workspace = true
 eframe.workspace = true
@@ -36,6 +41,9 @@ rw-sound.workspace = true
 rw-gui.workspace = true
 rw-i18n.workspace = true
 rw-addons.workspace = true
+
+[dev-dependencies]
+rw-packager.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 base64 = "0.23"
