@@ -9,7 +9,12 @@
 //
 // usage: node tools/conform/replay.mjs --manifest jobs.json --recordings DIR [--ids a,b] [--reps 3]
 //          [--engine both|tw|bw] [--corpus-root replay] [--out out/replay.json] [--draw]
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+//          [--native fastwarp-run]
+//   --native  FastWarp Native too, by the command line that REPLAY.md asks of native runtimes. Its state is compared
+//             with TurboWarp's, or with that of the first engine
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -208,6 +213,38 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
   return result;
 }
 
+/** The same by a native runtime, which reports in one line. */
+async function runNative(binary, entry, recording, { budget, corpusId, maxFrames }) {
+  const dir = mkdtempSync(`${tmpdir()}/replay-`), result = { engine: 'native', id: entry.id, corpusId, cut: false, errors: [] };
+  try {
+    const file = `${dir}/recording.json`;
+    // As short as the others play it.
+    writeFileSync(file, JSON.stringify({ ...recording, frames: Math.min(recording.frames, maxFrames || Infinity) }));
+    const project = resolve(new URL('../../corpus/', import.meta.url).pathname, corpusId);
+    const args = [project, '--replay', file, '--replay-id', String(entry.id), '--replay-budget', String(budget), '--replay-states', dir];
+    const { error, stdout, stderr } = await new Promise(done => execFile(binary, args, { timeout: 180_000, maxBuffer: 1 << 26 },
+      (error, stdout, stderr) => done({ error, stdout, stderr })));
+    result.log = stderr.trim().slice(-600);
+    const line = stdout.split('\n').find(l => l.startsWith('[PROJECT] '))?.slice(10);
+    if (!line) throw new Error(String(error?.message ?? 'no result').split('\n')[0].slice(0, 200) + ' ' + result.log);
+    const [, scriptMs, drawMs, frameMs, frames, drifted, hash, marks] = line.split(' | ');
+    if (scriptMs === 'error') throw new Error(drawMs);
+    const checkpoints = {}, states = {}, stateTexts = {};
+    for (const [frame, ms, state] of (marks ?? '').split(',').filter(Boolean).map(m => m.split(':'))) {
+      checkpoints[frame] = +ms;
+      if (state) states[frame] = state;
+    }
+    for (const name of readdirSync(dir).filter(n => n.endsWith('.txt'))) stateTexts[name.slice(0, -4)] = readFileSync(`${dir}/${name}`, 'utf8');
+    const [reached, recorded] = frames.split('/').map(Number);
+    Object.assign(result, { cut: hash === 'unfinished', line, scriptMs: +scriptMs, drawMs: +drawMs, frameMs: +frameMs, frames: reached, recorded, drifted: +drifted, checkpoints, states, stateTexts });
+  } catch (e) {
+    result.error = String(e?.message ?? e).slice(0, 800);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return result;
+}
+
 function runProblem(engine, run) {
   const name = engine === 'tw' ? 'TurboWarp' : 'FastWarp';
   if (!run) return `${name} did not run`;
@@ -349,6 +386,7 @@ function projectFailed(project) {
 async function main() {
   const { opt, pos } = parse();
   const engines = opt.engine === 'both' || !opt.engine ? ['tw', 'bw'] : [opt.engine];
+  if (opt.native) engines.push('native');
   const reps = +(opt.reps ?? 1);
   let entries;
   if (opt.manifest) {
@@ -376,14 +414,15 @@ async function main() {
     const corpusId = `${corpusRoot}/${entry.project ?? entry.id}`;
     const project = out.projects[String(entry.id)] = {
       id: String(entry.id), title: entry.title ?? null, corpusId, recording: recPath,
-      recordingMs, budgetMs: budget, runs: [], pairs: [],
+      recordingMs, budgetMs: budget, runs: [], pairs: [], native: opt.native ? [] : undefined,
     };
     for (let rep = 0; rep < reps; rep++) {
       // Alternate which engine goes first. Fresh browser and page for every replay.
       const order = rep % 2 ? [...engines].reverse() : [...engines];
       const byEngine = {};
       for (const engine of order) {
-        const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) });
+        const how = { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) };
+        const r = engine === 'native' ? await runNative(resolve(opt.native), entry, recording, how) : await runOnce(engine, entry, recording, how);
         byEngine[engine] = r;
         // Keep state texts out of the saved results; only the pair comparison needs them.
         // Frame-capped diagnostic runs keep them: their whole point is reading the difference.
@@ -391,11 +430,21 @@ async function main() {
         project.runs.push(opt.frames ? r : slim);
         console.error(`${entry.id} rep${rep + 1} ${engine}: ${r.error ? 'ERROR ' + r.error : (r.cut ? 'CUT ' : '') + `frames ${r.frames}/${r.recorded} script ${ms(r.scriptMs)} draw ${ms(r.drawMs)} frame ${ms(r.frameMs)} drift ${r.drifted} hash ${r.states?.[r.frames] ?? '?'}`}`);
       }
+      if (byEngine.native) project.native.push(comparePair(byEngine[engines[0]], byEngine.native));
       if (byEngine.tw && byEngine.bw) {
         const pair = { rep: rep + 1, ...comparePair(byEngine.tw, byEngine.bw) };
         project.pairs.push(pair);
         console.error(`  pair rep${rep + 1}: compare@${pair.furthest} tw=${pair.twMs} bw=${pair.bwMs} x${pair.ratio} agreed=${pair.agreed}${pair.firstDiffFrame != null ? ' firstDiff=' + pair.firstDiffFrame + ' ' + JSON.stringify(pair.detail) : ''}`);
       }
+    }
+    if (opt.native) {
+      const runs = project.runs.filter(r => r.engine === 'native');
+      project.native = {
+        engine: engines[0], ratio: medianOf(project.native.map(p => p.ratio)),
+        scoreFrame: project.native[0]?.scoreFrame ?? null, theirMs: medianOf(project.native.map(p => p.twMs)), ms: medianOf(project.native.map(p => p.bwMs)),
+        firstDiffFrame: project.native.find(p => p.firstDiffFrame != null)?.firstDiffFrame ?? null, detail: project.native.find(p => p.firstDiffFrame != null)?.detail ?? null,
+        frames: runs.map(r => r.frames ?? null), recorded: recording.frames, drifted: medianOf(runs.map(r => r.drifted)), error: runs.find(r => r.error)?.error ?? null, cut: runs.some(r => r.cut), log: runs[0]?.log,
+      };
     }
     project.summary = summarizeProject(project);
   }
@@ -412,7 +461,17 @@ async function main() {
       s.firstDiffFrame != null ? `${s.firstDiffFrame} ${s.detail?.target ?? ''} ${s.detail?.field ?? ''}` : '-',
       `${s.frames.tw.join('/')} | ${s.frames.bw.join('/')}`].join('\t'));
   }
-  const failed = Object.values(out.projects).filter(projectFailed);
+  if (opt.native) {
+    console.log(`\n| project | ${engines[0]} / native | ${engines[0]} ms | native ms | at frame | reached | first other state | drifted |\n| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |`);
+    for (const { id, title, native: n } of Object.values(out.projects)) {
+      // The two values as well where they are numbers: a text may be the author's.
+      const number = v => /(?:^|[=:])(-?[\d.]+(?:e[+-]?\d+)?|true|false|-?Infinity|NaN)$/.exec(v ?? '')?.[1], values = [number(n.detail?.tw), number(n.detail?.bw)];
+      const other = n.error ? `ERROR ${n.error}` : n.firstDiffFrame === null ? '' : `${n.firstDiffFrame}: ${n.detail?.target ?? ''} ${n.detail?.field ?? ''}${values.every(v => v !== undefined) ? ` ${values.join(' / ')}` : ''}`;
+      console.log(`| ${id} ${(title ?? '').replaceAll('|', '/')} | ${n.ratio ?? '-'} | ${n.theirMs ?? '-'} | ${n.ms ?? '-'} | ${n.scoreFrame ?? '-'} | ${n.frames.join(' ')} of ${n.recorded}${n.cut ? ' cut' : ''} | ${other.replaceAll('|', '/').slice(0, 160)} | ${n.drifted ?? '-'} |`);
+    }
+  }
+  // With --native the table above is the result.
+  const failed = opt.native ? [] : Object.values(out.projects).filter(projectFailed);
   if (failed.length) {
     console.error(`replay failed: ${failed.map(p => `${p.id} (${p.summary.reason})`).join('; ')}`);
     process.exitCode = 1;

@@ -405,7 +405,9 @@ test('startup recovery uses DOMContentLoaded as a fallback without retrying a st
     assert.equal(missing.inserted.length, 1);
 });
 
-test('asset router returns an uncached 404 for missing asset paths and delegates SPA routes', async () => {
+test('asset router returns an uncached 404 for missing asset paths and delegates SPA routes', async t => {
+    // Scratch says nothing about the project, so its page keeps the usual card (project-card.test.mjs).
+    t.mock.method(globalThis, 'fetch', async () => new Response('{}', {status: 404}));
     const {default: worker} = await import('../../worker.js');
     const delegated = [];
     const env = {

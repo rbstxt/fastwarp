@@ -27,6 +27,7 @@ pub mod play;
 pub mod project;
 pub mod render;
 pub mod render_cpu;
+pub mod replay;
 pub mod sb3;
 pub mod scheduler;
 pub mod slab;

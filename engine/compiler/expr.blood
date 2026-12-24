@@ -545,6 +545,7 @@ pub fn same_expr(c: C, a: u64, b: u64) -> bool {
     match x.op {
         .Num => x.f.to_bits() == y.f.to_bits(),
         .Str | .Var | .Arg => x.a == y.a,
+        .Spot => x.a == y.a && x.b == y.b,
         .True => true,
         .Get | .Has | .Find => x.a == y.a && same_expr(c, x.b, y.b),
         .Len | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Loud | .Volume => same_expr(c, x.a, y.a),
@@ -919,6 +920,10 @@ fn exact(mut c: C, i: u64) {
         .Y => precise(mut c, 8),
         .Dir => self_f(mut c, 16),
         .Volume => self_f(mut c, 32),
+        .Spot => {
+            c.addr(c.ts[n.a].at)
+            c.mem(F64LD, n.b)
+        }
         .Size => {
             self_f(mut c, 24)
             round(mut c)
@@ -1231,7 +1236,7 @@ fn numn(mut c: C, i: u64) {
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m) && !c.ps[c.args[n.a]].y) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
+    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m) && !c.ps[c.args[n.a]].y) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume | .Spot)
 }
 
 /// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く
@@ -2366,6 +2371,7 @@ fn pre(mut c: C, i: u64) {
     if !c.imp[i] { return }
     let n = c.ns[i]
     let calls = has_call(c, i)
+    jot(mut c, i)
     c.imp[i] = false
     if n.op is .And | .Or | .Call { return }
     if n.op is .Get | .Has | .Find {
@@ -2380,6 +2386,7 @@ fn pre(mut c: C, i: u64) {
         if joined || la || lb {
             let which = if joined || la { n.a } else { n.b }
             let j = c.ns[which]
+            jot(mut c, which)
             c.imp[which] = false
             lift(mut c, j.a)
             if j.op == Op.Letter { lift_text(mut c, j.b) } else { lift(mut c, j.b) }
@@ -2440,6 +2447,7 @@ fn spill_num(mut c: C, i: u64) {
     number_of(mut c, i)
     c.set_(t)
     c.td.push(t)
+    jot(mut c, i)
     c.ns[i] = N { op: .Tmp, m: 3, a: t, b: 0, c: 0, f: 0.0 }
     c.imp[i] = false
     c.bail[i] = false
@@ -2460,8 +2468,25 @@ fn number_of(mut c: C, i: u64) {
     to_num(mut c)
 }
 
+/// 退避などで置き換わる前の式iを控える。同じ本体をもう一度書き出すときだけ要る
+pub fn jot(mut c: C, i: u64) {
+    if c.twice { c.spilled.push((i, c.ns[i], c.bail[i], c.imp[i])) }
+}
+
+/// 控えた式を元に戻す
+pub fn unspill(mut c: C) {
+    c.twice = false
+    while c.spilled.len() > 0 {
+        let x = c.spilled.pop() ?? (0, c.ns[0], c.bail[0], c.imp[0])
+        c.ns[x.0] = x.1
+        c.bail[x.0] = x.2
+        c.imp[x.0] = x.3
+    }
+}
+
 fn spill(mut c: C, i: u64) {
     let n = c.ns[i]
+    jot(mut c, i)
     if plain_number(c, i) {
         let t = local(mut c, TD)
         numn(mut c, i)

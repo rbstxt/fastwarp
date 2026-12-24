@@ -95,6 +95,7 @@ jobs:
           web/tests/default-project-names.test.mjs
           web/tests/tw-config.test.mjs
           web/tests/startup-loading.test.mjs
+          web/tests/project-card.test.mjs
           web/tests/addons-prefetch.test.mjs
           web/tests/render-fonts.test.mjs
           web/tests/retry-import.test.mjs

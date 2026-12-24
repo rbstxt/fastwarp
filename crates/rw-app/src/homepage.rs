@@ -413,11 +413,11 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
             ),
             (
                 rw_i18n::t("tw.footer.embed", "Embedding"),
-                "https://docs.turbowarp.org/embedding",
+                "https://github.com/rbstxt/fastwarp/blob/main/docs/embedding.md#embedding",
             ),
             (
                 rw_i18n::t("tw.footer.parameters", "URL Parameters"),
-                "https://docs.turbowarp.org/url-parameters",
+                "https://github.com/rbstxt/fastwarp/blob/main/docs/embedding.md#url-parameters",
             ),
             (
                 rw_i18n::t("tw.footer.documentation", "Documentation"),

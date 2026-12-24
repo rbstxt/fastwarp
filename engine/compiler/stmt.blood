@@ -1114,6 +1114,40 @@ fn branch(mut c: C, s: S) {
     place(mut c, done)
 }
 
+/// repeatの周回。入口のhaveはtop、残りの回数はnにある。guessesは、整数だと確かめた変数
+fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, r: Bounds, n: u64, narrow: bool) {
+    let active = counters(mut c, s, m, before, r.hi, r.lo)
+    steady_integers(mut c, guesses, m, mut active)
+    let texts = own_texts(mut c, s, s.b, m)
+    let tests = remember_tests(mut c, s, m)
+    let solo = c.solo
+    if active.len() != 0 { c.solo = true }
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    list_of(mut c, s.b)
+    settle(mut c, top, m)
+    c.get_(n)
+    if narrow {
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(n)
+    } else {
+        c.i64(1)
+        c.b(0x7D)
+        c.tee_(n)
+        c.i64(0)
+        c.b(0x55)
+    }
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    c.solo = solo
+    for v in texts { c.own[v] = false }
+    forget_tests(mut c, tests)
+    end_counters(mut c, active)
+}
+
 fn repeat(mut c: C, s: S) {
     let r = int_bounds(c, s.a)
     let narrow = !s.y && r.lo <= r.hi
@@ -1139,35 +1173,33 @@ fn repeat(mut c: C, s: S) {
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
-        let active = counters(mut c, s, m, outside, r.hi, r.lo)
-        let texts = own_texts(mut c, s, s.b, m)
-        let tests = remember_tests(mut c, s, m)
-        let solo = c.solo
-        if active.len() != 0 { c.solo = true }
-        c.b(0x03)
-        c.b(0x40)
-        c.nest += 1
-        list_of(mut c, s.b)
-        settle(mut c, top, m)
-        c.get_(n)
-        if narrow {
-            c.i32(1)
-            c.b(0x6B)
-            c.tee_(n)
-        } else {
-            c.i64(1)
-            c.b(0x7D)
-            c.tee_(n)
-            c.i64(0)
-            c.b(0x55)
+        let guesses = guess_integers(mut c, s, m, outside, r.lo > r.hi || r.hi > MANY)
+        if guesses.len() != 0 {
+            c.get_(n)
+            if narrow {
+                c.i32(FEW)
+                c.b(0x6B)
+                c.i32(MANY - FEW + 1)
+                c.b(0x49)
+            } else {
+                c.i64(FEW.to_u64())
+                c.b(0x7D)
+                c.i64((MANY - FEW + 1).to_u64())
+                c.b(0x54)
+            }
+            check_integers(mut c, guesses, outside)
+            if_(mut c)
+            let known = believe(mut c, guesses, outside)
+            c.twice = true
+            rounds(mut c, s, m, known, top, guesses, Bounds { lo: FEW, hi: MANY }, n, narrow)
+            c.sure = []
+            unspill(mut c)
+            else_(mut c)
+            c.have = top.clone()
         }
-        c.b(0x0D)
-        c.b(0)
-        end(mut c)
-        c.solo = solo
-        for v in texts { c.own[v] = false }
-        forget_tests(mut c, tests)
-        end_counters(mut c, active)
+        let none: Vec<u64> = []
+        rounds(mut c, s, m, outside, top, none, r, n, narrow)
+        if guesses.len() != 0 { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
