@@ -274,6 +274,7 @@ mod embedded {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub mod code {
         std::arch::global_asm!(
+            concat!("/* ", env!("FASTWARP_PRECOMPILED_HASH"), " */"),
             ".pushsection .fastwarp_code,\"ax\",@progbits",
             ".p2align 12",
             "fastwarp_code_start:",

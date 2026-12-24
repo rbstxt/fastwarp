@@ -1,6 +1,7 @@
 //! Finds the machine code that `fastwarp-run precompile` made for this target and has engine.rs embed it.
 //! Without it the crate builds all the same and compiles `rt.wasm` and `bwc.wasm` when it starts.
 
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -20,5 +21,9 @@ fn main() {
         let dir = dir.canonicalize().unwrap();
         println!("cargo::rustc-cfg=precompiled");
         println!("cargo::rustc-env=FASTWARP_PRECOMPILED_DIR={}", dir.display());
+        // An incremental build does not look into files that assembly includes; engine.rs names this there.
+        let mut hash = std::hash::DefaultHasher::new();
+        files.iter().for_each(|f| hash.write(&std::fs::read(f).unwrap()));
+        println!("cargo::rustc-env=FASTWARP_PRECOMPILED_HASH={:x}", hash.finish());
     }
 }
