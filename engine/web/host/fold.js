@@ -44,17 +44,9 @@ function scalarEntries(target) {
 function findStage(project, target) {
   return target?.isStage ? target : (project?.targets || []).find(t => t && t.isStage) || target;
 }
-const variableResolutionCache = new WeakMap();
 function resolveVariable(project, target, field) {
   const name = String(fieldValue(field));
   const wantedId = fieldId(field);
-  let byTarget = variableResolutionCache.get(target);
-  if (!byTarget) {
-    byTarget = new Map();
-    variableResolutionCache.set(target, byTarget);
-  }
-  const cacheKey = `${name}\u0000${wantedId}`;
-  if (byTarget.has(cacheKey)) return byTarget.get(cacheKey);
   const stage = findStage(project, target);
   const hit = (scope, id, entry) => ({ scope, id, name: String(entry?.[0] ?? name), entry, key: `${scope === stage ? 's' : 't'}:${id}` });
   const byIdIn = scope => {
@@ -68,10 +60,8 @@ function resolveVariable(project, target, field) {
     return null;
   };
   const local = target === stage ? null : byIdIn(target);
-  const resolved = local || byIdIn(stage) || (target === stage ? null : byNameIn(target)) || byNameIn(stage) ||
+  return local || byIdIn(stage) || (target === stage ? null : byNameIn(target)) || byNameIn(stage) ||
     { scope: target, id: wantedId || `name:${name}`, name, entry: null, key: `${target === stage ? 's' : 't'}:${wantedId || 'name:' + name}`, missing: true };
-  byTarget.set(cacheKey, resolved);
-  return resolved;
 }
 
 function cloneEnv(env) {
@@ -700,22 +690,12 @@ function materializeWrites(ctx, result) {
   return ids[0];
 }
 
-function initialVariableEnv(project, target) {
-  const env = new Map();
-  const stage = findStage(project, target);
-  for (const scope of target === stage ? [stage] : [target, stage]) {
-    for (const [id, entry] of scalarEntries(scope)) {
-      if (!Array.isArray(entry) || isCloudVariable(entry)) continue;
-      env.set(`${scope === stage ? 's' : 't'}:${id}`, entry[1]);
-    }
-  }
-  return env;
-}
-
 function warpDefinitions(target) {
   const out = [];
   const seen = new Set();
-  for (const [id, block] of Object.entries(target?.blocks || {})) {
+  const blocks = target?.blocks || {};
+  for (const id in blocks) {
+    const block = blocks[id];
     if (block?.opcode !== 'procedures_definition') continue;
     const protoId = inputBlockId(blockInput(block, 'custom_block'));
     const proto = target.blocks?.[protoId];
