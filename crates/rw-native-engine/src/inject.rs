@@ -1,0 +1,850 @@
+//! What the native host adds to a project's module before it is compiled, so that running its scripts seldom leaves
+//! compiled code: the loop over the scripts, sending messages, waiting for the scripts that got one, and the clock.
+//!
+//! `pass` is `Sequencer.stepThreads` over the table of threads that `scheduler.rs` keeps in the runtime's memory;
+//! that file has the rules and does everything that is not needed at each step. The scripts themselves are not
+//! changed, but for what they call:
+//!
+//! - Reading the clock is a load of the word that `tick.rs` keeps right, where there is one.
+//! - `throw` in a script itself, which ends the script by way of `run`, is a plain return.
+//! - `broadcast` and `busy` try to do without the host (`send`, `wait`).
+//! - A custom block that can stop in the middle is called through `enter`, which notes in its frame which one it is
+//!   (at +12, which the compiler leaves alone). `pass` then goes on right in the innermost one, and not from the
+//!   script down through all of them. When that one is over it says so with a state of -1, and the script goes on
+//!   from the top once: `enter` returns at once for a frame with that state.
+
+use crate::tick::Source;
+use anyhow::{Context, Result, bail};
+use std::collections::HashSet;
+use wasm_encoder::{BlockType, Catch, Encode, Function, InstructionSink, MemArg, MemArgTarget, ValType};
+use wasmparser::{BinaryReader, ElementItems, ElementSectionReader, FunctionBody, ImportSectionReader, Operator, TypeRef};
+
+/// The words that `pass` and the host share.
+pub mod ctl {
+    /// `Date.now()`, and the same as days since 2000.
+    pub const NOW: u32 = 0;
+    pub const DAYS: u32 = 8;
+    /// The threads in order, as addresses; 0 where one was taken out. How many there are.
+    pub const LIST: u32 = 16;
+    pub const LEN: u32 = 20;
+    /// Place after the thread that runs.
+    pub const NEXT: u32 = 24;
+    /// The thread that runs, or 0.
+    pub const ACTIVE: u32 = 28;
+    /// Goes up when a parked thread is no longer one, or a new one is.
+    pub const EPOCH: u32 = 32;
+    /// Passes since the start.
+    pub const PASSES: u32 = 36;
+    /// "stop all" ran: the pass goes through a list that is no longer in use.
+    pub const DETACHED: u32 = 40;
+    /// The thread that the host has to look after.
+    pub const SUBJECT: u32 = 44;
+    /// What a pass has counted when it stops in the middle.
+    pub const RUNNING: u32 = 48;
+    pub const IDLE: u32 = 52;
+    pub const OVER: u32 = 56;
+    /// This is the first pass of the frame.
+    pub const FIRST: u32 = 60;
+    /// Room for this many threads is in the list.
+    pub const ROOM: u32 = 64;
+    /// Goes up when sprites come, go or change their order, or a script gets another record.
+    pub const LAYOUT: u32 = 68;
+    /// Where `broadcast` goes on after `send` has started the first receivers.
+    pub const FROM: u32 = 72;
+    /// A thread began anew in its place, which the pass may have left behind already: another one must follow.
+    pub const AGAIN: u32 = 76;
+    /// Who receives a message, by its text: `KNOWN` entries of the text, 8 bytes, and the address of its receivers.
+    pub const MESSAGES: u32 = 80;
+    pub const KNOWN: u32 = 64;
+    pub const END: u32 = MESSAGES + KNOWN * 16;
+}
+
+/// The scripts that a message starts, in order.
+pub mod receivers {
+    /// `ctl::LAYOUT` when they were put together.
+    pub const LAYOUT: u32 = 0;
+    pub const LEN: u32 = 4;
+    /// Addresses of their threads.
+    pub const LIST: u32 = 8;
+}
+
+/// The threads that a thread waits for.
+pub mod waited {
+    pub const LEN: u32 = 0;
+    pub const ROOM: u32 = 4;
+    /// 8 bytes each: address and generation.
+    pub const LIST: u32 = 8;
+}
+
+/// The words that a parked thread has read, and what was in them.
+pub mod watch {
+    pub const LEN: u32 = 0;
+    /// Holds only until the next frame.
+    pub const BRIEF: u32 = 4;
+    /// 16 bytes each: address, 0, 8 bytes that were there.
+    pub const LIST: u32 = 8;
+}
+
+/// Offsets in a thread, `scheduler::Record`.
+pub mod thread {
+    pub const FUNC: u32 = 0;
+    pub const TARGET: u32 = 4;
+    pub const FRAME: u32 = 8;
+    pub const STATE: u32 = 12;
+    pub const GENERATION: u32 = 16;
+    pub const PLACE: u32 = 20;
+    /// The innermost frame and the function that it belongs to.
+    pub const LEAF: u32 = 24;
+    pub const LEAF_FUNC: u32 = 28;
+    pub const STREAK: u32 = 32;
+    pub const PATIENCE: u32 = 36;
+    pub const HANDLE: u32 = 40;
+    pub const WORDS: u32 = 44;
+    pub const WATCH: u32 = 48;
+    pub const RUN: u32 = 52;
+    pub const RUN_EPOCH: u32 = 56;
+    pub const WAITED: u32 = 60;
+    /// `PLACE` of one that is not in the list.
+    pub const NOWHERE: u32 = u32::MAX;
+    /// Not in the list, but a pass that goes through an older list may still run it.
+    pub const LEFT_BEHIND: u32 = u32::MAX - 1;
+}
+
+/// Thread states.
+pub mod state {
+    pub const RUNNING: u32 = 0;
+    pub const DONE: u32 = 1;
+    /// Waits for something that does not come within this frame (`STATUS_YIELD_TICK`).
+    pub const WAITING: u32 = 2;
+    /// Would stop where it stopped before, as long as the words of its watch stay as they are.
+    pub const PARKED: u32 = 3;
+}
+
+/// What `pass` answers.
+pub mod exit {
+    /// A pass is over; the host sees whether another one follows.
+    pub const LOOK: i32 = 0;
+    /// A pass is over, and nothing more happens in this frame.
+    pub const REST: i32 = 1;
+    /// The subject is over and holds something that only the host can give back.
+    pub const CLEAN: i32 = 2;
+    /// The subject has stopped at the same place for a while.
+    pub const PARK: i32 = 3;
+}
+
+/// Where the shared words are.
+#[derive(Clone, Copy)]
+pub struct Places {
+    pub ctl: u32,
+    pub io: u32,
+    pub cmd: u32,
+    /// `Memory`: `ctl::NOW` and `ctl::DAYS` are kept right while scripts run.
+    pub clock: Source,
+}
+
+fn read_leb(bytes: &[u8], pos: &mut usize) -> Result<u32> {
+    let mut reader = BinaryReader::new(&bytes[*pos..], 0);
+    let v = reader.read_var_u32()?;
+    *pos += reader.original_position();
+    Ok(v)
+}
+
+fn section(out: &mut Vec<u8>, id: u8, data: &[u8]) {
+    out.push(id);
+    data.len().encode(out);
+    out.extend_from_slice(data);
+}
+
+/// More items at the end of a section that is a list.
+fn append(data: &[u8], more: u32, items: impl FnOnce(&mut Vec<u8>)) -> Result<Vec<u8>> {
+    let mut pos = 0;
+    let count = read_leb(data, &mut pos)?;
+    let mut out = Vec::with_capacity(data.len() + 64);
+    (count + more).encode(&mut out);
+    out.extend_from_slice(&data[pos..]);
+    items(&mut out);
+    Ok(out)
+}
+
+/// The functions of a module by number, before and after what is added.
+struct Numbers {
+    now: u32,
+    days: Option<u32>,
+    broadcast: Option<u32>,
+    busy: Option<u32>,
+    /// The imports that ask for colors, and whether one is called.
+    colors: Vec<u32>,
+    asks_colors: std::cell::Cell<bool>,
+    /// By their numbers in the table.
+    scripts: Vec<u32>,
+    /// Custom blocks that can stop in the middle: their functions take and return what those of scripts do.
+    blocks: Vec<u32>,
+    /// The first function that is added.
+    added: u32,
+    /// How many functions `part` makes; none where one place is enough.
+    parts: u32,
+}
+
+impl Numbers {
+    /// One function for each of `blocks` comes first.
+    fn enter(&self, function: u32) -> Option<u32> { self.blocks.binary_search(&function).ok().map(|i| self.added + i as u32) }
+    fn send(&self) -> u32 { self.added + self.blocks.len() as u32 }
+    fn wait(&self) -> u32 { self.send() + 1 }
+    fn pass(&self) -> u32 { self.send() + 2 }
+    fn part(&self, i: u32) -> u32 { self.pass() + 1 + i }
+    /// All that `pass` calls, by `thread::LEAF_FUNC`.
+    fn all(&self) -> Vec<u32> { self.scripts.iter().chain(&self.blocks).copied().collect() }
+}
+
+pub struct Injected {
+    pub wasm: Vec<u8>,
+    /// The function of each script, then of each custom block that can stop, by `LEAF_FUNC`.
+    pub functions: Vec<u32>,
+    pub globals: u32,
+    /// Some block asks what color is somewhere.
+    pub asks_colors: bool,
+}
+
+/// The module with `pass(end: f64, resume: i32) -> i32` in it, and its globals exported as `g0`, `g1`, …
+pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
+    if module.len() < 8 {
+        bail!("not a wasm module");
+    }
+    let mut sections = Vec::new();
+    let mut pos = 8;
+    while pos < module.len() {
+        let id = module[pos];
+        pos += 1;
+        let size = read_leb(module, &mut pos)? as usize;
+        sections.push((id, module.get(pos..pos + size).context("truncated module")?));
+        pos += size;
+    }
+    let find = |id: u8| sections.iter().find(|s| s.0 == id).map(|s| s.1);
+    let count = |id| find(id).map_or(Ok(0), |data| read_leb(data, &mut 0));
+
+    let (mut imports, mut known, mut colors) = (0u32, [None; 4], Vec::new());
+    if let Some(data) = find(2) {
+        for import in ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports() {
+            let import = import?;
+            if let TypeRef::Func(_) = import.ty {
+                if let Some(i) = ["now", "days", "broadcast", "busy"].iter().position(|n| import.module == "h" && import.name == *n) {
+                    known[i] = Some(imports);
+                }
+                if import.module == "h" && import.name == "touching_color" {
+                    colors.push(imports);
+                }
+                imports += 1;
+            }
+        }
+    }
+    let [now, days, broadcast, busy] = known;
+    let now = now.context("the project's module does not know the time")?;
+    let mut scripts = Vec::new();
+    if let Some(data) = find(9) {
+        for element in ElementSectionReader::new(BinaryReader::new(data, 0))? {
+            if let ElementItems::Functions(list) = element?.items {
+                for f in list {
+                    scripts.push(f?);
+                }
+            }
+        }
+    }
+    // Which functions could be a script's by their type.
+    let types: Vec<u32> = wasmparser::FunctionSectionReader::new(BinaryReader::new(find(3).unwrap_or(&[0]), 0))?.into_iter().collect::<Result<_, _>>()?;
+    let mut blocks = Vec::new();
+    if let Some(ty) = scripts.first().and_then(|s| types.get((s - imports) as usize)) {
+        let known: HashSet<u32> = scripts.iter().copied().collect();
+        blocks.extend((0..types.len()).filter(|i| types[*i] == *ty).map(|i| imports + i as u32).filter(|f| !known.contains(f)));
+    }
+    let count_all = scripts.len() + blocks.len();
+    let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
+    let numbers = Numbers { now, days, broadcast, busy, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let globals = count(6)?;
+
+    let first_type = count(1)?;
+    let mut code: Vec<(u32, Function)> = numbers.blocks.iter().enumerate().map(|(i, f)| (0, enter((numbers.scripts.len() + i) as u32, *f))).collect();
+    code.push((1, send(at, &numbers)));
+    code.push((2, wait(&numbers)));
+    code.push((3, pass(at, &numbers)));
+    let functions = numbers.all();
+    if numbers.parts > 0 {
+        code.extend(functions.chunks(GROUP).enumerate().map(|(i, part_)| (4, part(i * GROUP, part_))));
+    }
+
+    let mut out = module[..8].to_vec();
+    for &(id, data) in &sections {
+        let new = match id {
+            1 => append(data, 5, |out| {
+                out.extend_from_slice(&[0x60, 2, 0x7F, 0x7F, 1, 0x7F]); // enter: (i32, i32) -> i32
+                out.extend_from_slice(&[0x60, 3, 0x7F, 0x7E, 0x7F, 1, 0x7F]); // send: (i32, i64, i32) -> i32
+                out.extend_from_slice(&[0x60, 1, 0x7F, 1, 0x7F]); // wait: i32 -> i32
+                out.extend_from_slice(&[0x60, 2, 0x7C, 0x7F, 1, 0x7F]); // pass: (f64, i32) -> i32
+                out.extend_from_slice(&[0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7F]); // part: (i32, i32, i32) -> i32
+            })?,
+            3 => append(data, code.len() as u32, |out| code.iter().for_each(|(ty, _)| (first_type + ty).encode(out)))?,
+            7 => append(data, 1 + globals, |out| {
+                "pass".encode(out);
+                out.push(0);
+                numbers.pass().encode(out);
+                for i in 0..globals {
+                    format!("g{i}").as_str().encode(out);
+                    out.push(3);
+                    i.encode(out);
+                }
+            })?,
+            10 => {
+                let mut pos = 0;
+                let count = read_leb(data, &mut pos)?;
+                let mut out = Vec::with_capacity(data.len() + data.len() / 8 + 1024);
+                (count + code.len() as u32).encode(&mut out);
+                let known: HashSet<u32> = numbers.scripts.iter().copied().collect();
+                for i in 0..count {
+                    let size = read_leb(data, &mut pos)? as usize;
+                    let body = &data[pos..pos + size];
+                    pos += size;
+                    match rewrite(body, known.contains(&(imports + i)), at, &numbers)? {
+                        Some(new) => new.as_slice().encode(&mut out),
+                        None => body.encode(&mut out),
+                    }
+                }
+                for (_, f) in &code {
+                    f.encode(&mut out);
+                }
+                out
+            }
+            _ => data.to_vec(),
+        };
+        section(&mut out, id, &new);
+    }
+    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.get() })
+}
+
+fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: MemArgTarget::Memory(0), ordering: None } }
+
+/// Loads one of the words of the clock. Atomic, because it changes behind the back of the compiled code: a plain load
+/// could be taken out of a loop that waits for it to change.
+fn clock(s: &mut InstructionSink, at: u32) { s.i32_const(at as i32).i64_atomic_load(arg(0, 3)).f64_reinterpret_i64(); }
+
+/// `None`: nothing to change.
+fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<Option<Vec<u8>>> {
+    let Numbers { now, days, broadcast, busy, .. } = *numbers;
+    if !body.contains(&0x10) && !(script && body.contains(&0x08)) {
+        return Ok(None);
+    }
+    let mut reader = FunctionBody::new(BinaryReader::new(body, 0)).get_operators_reader()?;
+    let (mut out, mut copied) = (Vec::new(), 0);
+    // `run` catches what no `try` in the script itself does.
+    let mut caught = false;
+    while !reader.eof() {
+        let start = reader.original_position();
+        let mut new = Vec::new();
+        let mut s = InstructionSink::new(&mut new);
+        match reader.read()? {
+            Operator::Call { function_index: f } => match Some(f) {
+                _ if f == now && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::NOW),
+                f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
+                f if f == broadcast => _ = s.call(numbers.send()),
+                f if f == busy => _ = s.call(numbers.wait()),
+                Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.set(true),
+                _ => _ = numbers.enter(f).map(|f| s.call(f)),
+            },
+            Operator::Try { .. } | Operator::TryTable { .. } => caught = true,
+            Operator::Throw { tag_index: 0 } if script && !caught => _ = s.i32_const(0).return_(),
+            _ => {}
+        }
+        if !new.is_empty() {
+            out.extend_from_slice(&body[copied..start]);
+            out.extend_from_slice(&new);
+            copied = reader.original_position();
+        }
+    }
+    if copied == 0 {
+        return Ok(None);
+    }
+    out.extend_from_slice(&body[copied..]);
+    Ok(Some(out))
+}
+
+const EMPTY: BlockType = BlockType::Empty;
+
+/// Calls a custom block that can stop in the middle, or knows that it is over already.
+fn enter(id: u32, function: u32) -> Function {
+    let mut f = Function::new([]);
+    let mut c = f.instructions();
+    c.local_get(1).i32_load(arg(0, 2)).i32_const(-1).i32_eq().if_(EMPTY);
+    c.i32_const(0).return_();
+    c.end();
+    c.local_get(1).i32_const(id as i32).i32_store(arg(12, 2));
+    c.local_get(0).local_get(1).call(function);
+    c.end();
+    f
+}
+
+/// Makes a thread start from the top the next time, with an empty frame. `q` and `e` are locals to use.
+fn rewind(c: &mut InstructionSink, p: u32, q: u32, e: u32) {
+    c.local_get(p).local_get(p).i32_load(arg(thread::FUNC, 2)).i32_store(arg(thread::LEAF_FUNC, 2));
+    c.local_get(p).local_get(p).i32_load(arg(thread::FRAME, 2)).local_tee(q).i32_store(arg(thread::LEAF, 2));
+    c.local_get(q).if_(EMPTY);
+    c.local_get(q).local_get(p).i32_load(arg(thread::WORDS, 2)).i32_const(3).i32_shl().i32_add().local_set(e);
+    c.loop_(EMPTY);
+    c.local_get(q).i64_const(0).i64_store(arg(0, 3));
+    c.local_get(q).i32_const(8).i32_add().local_tee(q).local_get(e).i32_ne().br_if(0);
+    c.end();
+    c.end();
+}
+
+/// `broadcast(target, message, wait)` for messages that are known, as long as each receiver is not running or needs
+/// nothing but to begin anew (`scheduler::start_all`). From the first that needs more the host goes on.
+fn send(at: Places, numbers: &Numbers) -> Function {
+    let [target, message, waits] = [0, 1, 2];
+    let [list, len, p, q, e, i, n, to] = std::array::from_fn(|n| n as u32 + 3);
+    let mut f = Function::new([(8, ValType::I32)]);
+    let mut c = f.instructions();
+    let Some(host) = numbers.broadcast else {
+        c.unreachable().end();
+        return f;
+    };
+    let base = at.ctl as i32;
+    macro_rules! ctl { ($word:ident) => { c.i32_const(base).i32_load(arg(ctl::$word, 2)) }; }
+    macro_rules! get { ($of:ident, $word:ident) => { c.local_get($of).i32_load(arg(thread::$word, 2)) }; }
+    c.block(EMPTY); // host
+    // Texts of the project itself have places of their own.
+    c.local_get(message).i32_wrap_i64().i32_const(1).i32_shl().i32_const(((ctl::KNOWN - 1) * 16) as i32).i32_and();
+    c.i32_const((at.ctl + ctl::MESSAGES) as i32).i32_add().local_tee(q).i64_load(arg(0, 3)).local_get(message).i64_ne().br_if(0);
+    c.local_get(q).i32_load(arg(8, 2)).local_tee(q).i32_load(arg(receivers::LAYOUT, 2));
+    ctl!(LAYOUT).i32_ne().br_if(0);
+    ctl!(DETACHED).br_if(0);
+    c.local_get(q).i32_load(arg(receivers::LEN, 2)).local_set(n);
+    c.local_get(q).i32_const(receivers::LIST as i32).i32_add().local_set(list);
+    ctl!(LEN).local_tee(len).local_get(n).i32_add();
+    ctl!(ROOM).i32_gt_u().br_if(0);
+    c.local_get(waits).if_(EMPTY);
+    {
+        ctl!(ACTIVE).i32_load(arg(thread::WAITED, 2)).local_tee(to).i32_eqz().br_if(1);
+        c.local_get(to).i32_load(arg(waited::ROOM, 2)).local_get(n).i32_lt_u().br_if(1);
+    }
+    c.end();
+    c.block(EMPTY); // some
+    c.loop_(EMPTY); // next
+    c.local_get(i).local_get(n).i32_ge_u().if_(EMPTY);
+    {
+        c.i32_const(base).local_get(len).i32_store(arg(ctl::LEN, 2));
+        c.local_get(waits).i32_eqz().local_get(n).i32_eqz().i32_or().if_(EMPTY);
+        c.i32_const(0).return_();
+        c.end();
+        c.local_get(to).local_get(n).i32_store(arg(waited::LEN, 2));
+        c.local_get(to).return_();
+    }
+    c.end();
+    c.local_get(list).local_get(i).i32_const(2).i32_shl().i32_add().i32_load(arg(0, 2)).local_set(p);
+    get!(p, PLACE).i32_const(thread::NOWHERE as i32).i32_eq().if_(EMPTY);
+    {
+        ctl!(LIST).local_get(len).i32_const(2).i32_shl().i32_add().local_get(p).i32_store(arg(0, 2));
+        c.local_get(p).local_get(len).i32_store(arg(thread::PLACE, 2));
+        c.local_get(len).i32_const(1).i32_add().local_set(len);
+    }
+    c.else_();
+    {
+        get!(p, PLACE).i32_const(thread::LEFT_BEHIND as i32).i32_eq().br_if(2); // some
+        c.local_get(p);
+        ctl!(ACTIVE).i32_eq().br_if(2);
+        get!(p, HANDLE).br_if(2);
+        get!(p, FRAME).local_tee(q).if_(EMPTY);
+        c.local_get(q).i32_load(arg(4, 2)).br_if(3);
+        rewind(&mut c, p, q, e);
+        c.end();
+        get!(p, STATE).i32_const(state::PARKED as i32).i32_eq().if_(EMPTY);
+        c.i32_const(base);
+        ctl!(EPOCH).i32_const(1).i32_add().i32_store(arg(ctl::EPOCH, 2));
+        c.end();
+        c.local_get(p);
+        get!(p, GENERATION).i32_const(1).i32_add().i32_store(arg(thread::GENERATION, 2));
+        c.i32_const(base).i32_const(1).i32_store(arg(ctl::AGAIN, 2));
+    }
+    c.end();
+    c.local_get(p).i32_const(state::RUNNING as i32).i32_store(arg(thread::STATE, 2));
+    c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
+    c.local_get(waits).if_(EMPTY);
+    c.local_get(to).local_get(i).i32_const(3).i32_shl().i32_add().local_tee(q).local_get(p).i32_store(arg(waited::LIST, 2));
+    c.local_get(q);
+    get!(p, GENERATION).i32_store(arg(waited::LIST + 4, 2));
+    c.end();
+    c.local_get(i).i32_const(1).i32_add().local_set(i);
+    c.br(0); // next
+    c.end();
+    c.end(); // some
+    c.i32_const(base).local_get(len).i32_store(arg(ctl::LEN, 2));
+    c.i32_const(base).local_get(i).i32_store(arg(ctl::FROM, 2));
+    c.end(); // host
+    c.local_get(target).local_get(message).local_get(waits).call(host);
+    c.end();
+    f
+}
+
+/// `busy(handle)`: threads that are waited for are looked at here (`scheduler::look`). Other handles are odd numbers.
+fn wait(numbers: &Numbers) -> Function {
+    let [handle, q, e, p, any] = [0, 1, 2, 3, 4];
+    let mut f = Function::new([(4, ValType::I32)]);
+    let mut c = f.instructions();
+    let Some(host) = numbers.busy else {
+        c.unreachable().end();
+        return f;
+    };
+    c.local_get(handle).i32_const(1).i32_and().if_(EMPTY);
+    c.local_get(handle).call(host).return_();
+    c.end();
+    c.local_get(handle).i32_eqz().if_(EMPTY);
+    c.i32_const(0).return_();
+    c.end();
+    c.local_get(handle).i32_const(waited::LIST as i32).i32_add().local_tee(q);
+    c.local_get(handle).i32_load(arg(waited::LEN, 2)).i32_const(3).i32_shl().i32_add().local_set(e);
+    c.block(EMPTY); // all
+    c.loop_(EMPTY); // next
+    c.local_get(q).local_get(e).i32_eq().br_if(1); // all
+    c.local_get(q).i32_load(arg(0, 2)).local_set(p);
+    c.local_get(q).i32_const(8).i32_add().local_tee(q).i32_const(4).i32_sub().i32_load(arg(0, 2));
+    c.local_get(p).i32_load(arg(thread::GENERATION, 2)).i32_ne().br_if(0); // next
+    c.local_get(p).i32_load(arg(thread::PLACE, 2)).i32_const(thread::LEFT_BEHIND as i32).i32_ge_u().br_if(0); // next
+    c.i32_const(2).local_set(any);
+    // Running or parked.
+    c.local_get(p).i32_load(arg(thread::STATE, 2)).local_tee(p).i32_eqz();
+    c.local_get(p).i32_const(state::PARKED as i32).i32_eq().i32_or().i32_eqz().br_if(0); // next
+    c.i32_const(1).return_();
+    c.end();
+    c.end();
+    c.local_get(any);
+    c.end();
+    f
+}
+
+/// So many functions are called from one place at the most: the compiler's memory grows faster than such a function.
+const GROUP: usize = 64;
+
+/// Calls one of `functions`, all of a script's type, with the values of `args`: that of number `which`, a value that
+/// `which` leaves. Then puts what it returns into `r` and leaves `out` blocks more.
+fn choose(c: &mut InstructionSink, functions: &[u32], which: impl Fn(&mut InstructionSink), args: impl Fn(&mut InstructionSink), r: u32, out: u32) {
+    let last = functions.len().saturating_sub(1) as u32;
+    for _ in functions {
+        c.block(EMPTY);
+    }
+    which(c);
+    c.br_table((0..last).collect::<Vec<_>>(), last);
+    for (i, function) in functions.iter().enumerate() {
+        c.end();
+        args(c);
+        c.call(*function).local_set(r);
+        c.br(last - i as u32 + out);
+    }
+}
+
+/// `(leaf_func, target, frame)`: calls one of a part of the functions, which begins at `first`.
+fn part(first: usize, functions: &[u32]) -> Function {
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut c = f.instructions();
+    c.block(EMPTY);
+    choose(&mut c, functions, |c| _ = c.local_get(0).i32_const(first as i32).i32_sub(), |c| _ = c.local_get(1).local_get(2), 3, 0);
+    c.end();
+    c.local_get(3);
+    c.end();
+    f
+}
+
+/// Calls function `leaf_func` of all that can stop with the target and frame, and puts what it returns into `r`.
+/// A script that ends itself from inside a custom block leaves `leaf` as `frame`, as if it had come to its end.
+fn call_any(c: &mut InstructionSink, numbers: &Numbers, [p, leaf, leaf_func, r]: [u32; 4]) {
+    c.block(EMPTY); // out
+    c.block(EMPTY); // caught
+    c.try_table(EMPTY, [Catch::One { tag: 0, label: 0 }]);
+    let args = |c: &mut InstructionSink| _ = c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf);
+    if numbers.parts == 0 {
+        choose(c, &numbers.all(), |c| _ = c.local_get(leaf_func), args, r, 2);
+    } else {
+        let parts: Vec<u32> = (0..numbers.parts).map(|i| numbers.part(i)).collect();
+        let which = |c: &mut InstructionSink| _ = c.local_get(leaf_func).i32_const(GROUP.ilog2() as i32).i32_shr_u();
+        choose(c, &parts, which, |c| { c.local_get(leaf_func); args(c); }, r, 2);
+    }
+    c.end();
+    c.end(); // caught
+    c.i32_const(0).local_set(r);
+    c.local_get(p).i32_load(arg(thread::FRAME, 2)).local_set(leaf);
+    c.end(); // out
+}
+
+/// Leaves 0 unless the picture has changed, or may have.
+fn picture(c: &mut InstructionSink, at: Places) {
+    use crate::host::{cmd, io};
+    c.i32_const(at.io as i32).i32_load(arg(io::REDRAW, 2));
+    for word in [cmd::LINES, cmd::STAMPS, cmd::RUNS, cmd::CLEARED, cmd::ANY_DIRTY] {
+        c.i32_const(at.cmd as i32).i32_load(arg(word, 2)).i32_or();
+    }
+}
+
+/// The passes over all threads. Goes on by itself while nothing needs the host: no picture to draw, no thread
+/// that leaves something behind, and `end` not reached. `resume`: goes on in the middle of a pass, after `ctl::NEXT`.
+fn pass(at: Places, numbers: &Numbers) -> Function {
+    let [end, resume] = [0, 1];
+    let [i, p, s, r, active, idle, over, clean, w, q, k, e, list, turn, same] = std::array::from_fn(|n| n as u32 + 2);
+    let [leaf, leaf_func, time, last] = [17, 18, 19, 20];
+    let mut f = Function::new([(17, ValType::I32), (2, ValType::F64)]);
+    let mut c = f.instructions();
+    let base = at.ctl as i32;
+    macro_rules! ctl { ($word:ident) => { c.i32_const(base).i32_load(arg(ctl::$word, 2)) }; }
+    macro_rules! get { ($of:ident, $word:ident) => { c.local_get($of).i32_load(arg(thread::$word, 2)) }; }
+    let time_now = |c: &mut InstructionSink| match at.clock {
+        Source::Memory => clock(c, at.ctl + ctl::NOW),
+        _ => _ = c.call(numbers.now),
+    };
+    // Labels are counted from the inside; the comments name them.
+
+    c.local_get(resume).if_(EMPTY);
+    for (local, word) in [(i, ctl::NEXT), (active, ctl::RUNNING), (idle, ctl::IDLE), (over, ctl::OVER)] {
+        c.i32_const(base).i32_load(arg(word, 2)).local_set(local);
+    }
+    c.end();
+    c.loop_(EMPTY); // passes
+    c.block(EMPTY); // pass
+    c.loop_(EMPTY); // next
+    c.local_get(i);
+    ctl!(LEN).i32_ge_u().br_if(1); // pass
+    ctl!(LIST).local_get(i).i32_const(2).i32_shl().i32_add().i32_load(arg(0, 2)).local_set(p);
+    c.local_get(i).i32_const(1).i32_add().local_set(i);
+    c.local_get(p).i32_eqz().if_(EMPTY);
+    c.i32_const(1).local_set(over).br(1); // next
+    c.end();
+    get!(p, STATE).local_set(s);
+    c.block(EMPTY); // run
+    c.local_get(s).i32_eqz().br_if(0); // run
+    c.local_get(s).i32_const(state::PARKED as i32).i32_eq().if_(EMPTY);
+    {
+        get!(p, WATCH).local_set(w);
+        c.local_get(w).local_get(clean).i32_ne().if_(EMPTY);
+        {
+            // Are its words as they were?
+            c.local_get(w).i32_const(watch::LIST as i32).i32_add().local_set(q);
+            c.local_get(q).local_get(w).i32_load(arg(watch::LEN, 2)).i32_const(4).i32_shl().i32_add().local_set(e);
+            c.block(EMPTY); // same
+            c.block(EMPTY); // not
+            ctl!(FIRST).local_get(w).i32_load(arg(watch::BRIEF, 2)).i32_and().br_if(0); // not
+            c.loop_(EMPTY);
+            c.local_get(q).local_get(e).i32_eq().br_if(2); // same
+            c.local_get(q).i32_load(arg(0, 2)).i64_load(arg(0, 3)).local_get(q).i64_load(arg(8, 3)).i64_eq().if_(EMPTY);
+            c.local_get(q).i32_const(16).i32_add().local_set(q).br(1);
+            c.end();
+            c.end();
+            c.end(); // not
+            c.local_get(p).i32_const(state::RUNNING as i32).i32_store(arg(thread::STATE, 2));
+            c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
+            c.i32_const(base);
+            ctl!(EPOCH).i32_const(1).i32_add().i32_store(arg(ctl::EPOCH, 2));
+            c.br(3); // run
+            c.end();
+            c.local_get(w).local_set(clean);
+        }
+        c.end();
+        // All that follow and wait for the same go the same way.
+        get!(p, RUN_EPOCH);
+        ctl!(EPOCH).i32_ne().if_(EMPTY);
+        {
+            c.i32_const(1).local_set(k);
+            ctl!(LIST).local_get(i).i32_const(2).i32_shl().i32_add().local_set(q);
+            ctl!(LIST);
+            ctl!(LEN).i32_const(2).i32_shl().i32_add().local_set(e);
+            c.block(EMPTY); // different
+            c.loop_(EMPTY);
+            c.local_get(q).local_get(e).i32_ge_u().br_if(1);
+            c.local_get(q).i32_load(arg(0, 2)).local_tee(s).i32_eqz().br_if(1);
+            get!(s, STATE).i32_const(state::PARKED as i32).i32_ne().br_if(1);
+            get!(s, WATCH).local_get(w).i32_ne().br_if(1);
+            c.local_get(q).i32_const(4).i32_add().local_set(q);
+            c.local_get(k).i32_const(1).i32_add().local_set(k);
+            c.br(0);
+            c.end();
+            c.end();
+            c.local_get(p).local_get(k).i32_store(arg(thread::RUN, 2));
+            c.local_get(p);
+            ctl!(EPOCH).i32_store(arg(thread::RUN_EPOCH, 2));
+        }
+        c.end();
+        get!(p, RUN).local_set(k);
+        c.local_get(i).local_get(k).i32_add().i32_const(1).i32_sub().local_set(i);
+        c.local_get(active).local_get(k).i32_add().local_set(active);
+        c.local_get(idle).local_get(k).i32_add().local_set(idle);
+        c.br(2); // next
+    }
+    c.end();
+    c.local_get(s).i32_const(state::WAITING as i32).i32_eq().if_(EMPTY);
+    ctl!(FIRST).i32_eqz().br_if(2); // next
+    c.local_get(p).i32_const(state::RUNNING as i32).i32_store(arg(thread::STATE, 2));
+    c.br(1); // run
+    c.end();
+    c.i32_const(1).local_set(over).br(1); // next
+    c.end(); // run
+
+    c.i32_const(base).local_get(i).i32_store(arg(ctl::NEXT, 2));
+    c.i32_const(base).local_get(p).i32_store(arg(ctl::ACTIVE, 2));
+    c.loop_(EMPTY); // alone
+    get!(p, LEAF).local_set(leaf);
+    get!(p, LEAF_FUNC).local_set(leaf_func);
+    c.loop_(EMPTY); // whole
+    call_any(&mut c, numbers, [p, leaf, leaf_func, r]);
+    c.local_get(r).if_(EMPTY);
+    {
+        // It stopped: go on where it did.
+        c.local_get(leaf).i32_load(arg(4, 2)).local_tee(q).if_(EMPTY);
+        c.loop_(EMPTY);
+        c.local_get(q).local_tee(leaf).i32_load(arg(4, 2)).local_tee(q).br_if(0);
+        c.end();
+        c.local_get(p).local_get(leaf).i32_store(arg(thread::LEAF, 2));
+        c.local_get(p).local_get(leaf).i32_load(arg(12, 2)).i32_store(arg(thread::LEAF_FUNC, 2));
+        c.end();
+    }
+    c.else_();
+    get!(p, FRAME).local_tee(q).local_get(leaf).i32_ne().if_(EMPTY);
+    {
+        // A custom block is over, and the script goes on after it at once.
+        c.local_get(leaf).i32_const(-1).i32_store(arg(0, 2));
+        c.local_get(q).local_set(leaf);
+        get!(p, FUNC).local_set(leaf_func);
+        c.local_get(p).local_get(leaf).i32_store(arg(thread::LEAF, 2));
+        c.local_get(p).local_get(leaf_func).i32_store(arg(thread::LEAF_FUNC, 2));
+        c.br(2); // whole
+    }
+    c.end();
+    c.end();
+    c.end();
+    c.i32_const(0).local_set(clean);
+    get!(p, STATE).local_tee(s).local_get(r).i32_const(1).i32_xor().i32_or().i32_eqz().if_(EMPTY);
+    c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
+    if at.clock != Source::Host {
+        // The only one there is: no need to look for the next, as long as another pass follows. One that has restarted
+        // itself is no longer in the list.
+        ctl!(LEN).i32_const(1).i32_xor();
+        get!(p, PLACE).i32_or().i32_eqz().if_(EMPTY);
+        picture(&mut c, at);
+        ctl!(DETACHED).i32_or().i32_eqz();
+        time_now(&mut c);
+        c.local_get(end).f64_lt().i32_and().if_(EMPTY);
+        c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
+        c.i32_const(base);
+        ctl!(PASSES).i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
+        c.br(3); // alone
+        c.end();
+        c.end();
+    }
+    c.local_get(active).i32_const(1).i32_add().local_set(active);
+    c.br(2); // next
+    c.end();
+    c.end(); // alone
+    let leave = |c: &mut InstructionSink, code: i32| {
+        for (local, word) in [(active, ctl::RUNNING), (idle, ctl::IDLE), (over, ctl::OVER), (p, ctl::SUBJECT)] {
+            c.i32_const(base).local_get(local).i32_store(arg(word, 2));
+        }
+        c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
+        c.i32_const(code).return_();
+    };
+    c.local_get(s).i32_eqz().if_(EMPTY); // nobody stopped it meanwhile
+    {
+        // 3, or 4 when the compiler knows which variables the thread waits for; `watch.rs` finds that out itself.
+        c.local_get(r).i32_const(3).i32_ge_s().if_(EMPTY);
+        c.local_get(active).i32_const(1).i32_add().local_set(active);
+        c.local_get(idle).i32_const(1).i32_add().local_set(idle);
+        c.local_get(p);
+        get!(p, STREAK).i32_const(1).i32_add().local_tee(k).i32_store(arg(thread::STREAK, 2));
+        c.local_get(k);
+        get!(p, PATIENCE).i32_lt_u().br_if(2); // next
+        leave(&mut c, exit::PARK);
+        c.end();
+        c.local_get(r).i32_const(2).i32_eq().if_(EMPTY);
+        c.local_get(p).i32_const(state::WAITING as i32).i32_store(arg(thread::STATE, 2));
+        // It may have changed something on its way there, so one that stood still before may not do so again.
+        c.i32_const(1).local_set(over);
+        c.br(2); // next
+        c.end();
+        c.local_get(p).i32_const(state::DONE as i32).i32_store(arg(thread::STATE, 2));
+    }
+    c.end();
+    c.i32_const(1).local_set(over);
+    get!(p, HANDLE).if_(EMPTY);
+    leave(&mut c, exit::CLEAN);
+    c.end();
+    get!(p, FRAME).local_tee(q).i32_eqz().br_if(0); // next
+    c.local_get(q).i32_load(arg(4, 2)).if_(EMPTY);
+    leave(&mut c, exit::CLEAN);
+    c.end();
+    rewind(&mut c, p, q, e);
+    c.br(0); // next
+    c.end();
+    c.end(); // pass
+
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
+    c.i32_const(base);
+    ctl!(PASSES).i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
+    // Where every thread that is not waiting stopped where it had stopped before, neither the time, the input nor any
+    // variable is different in the next pass, so it would go the same way. scratch-vm repeats it until the time for
+    // this frame has run out.
+    c.local_get(active).i32_eqz();
+    c.local_get(over);
+    ctl!(AGAIN).i32_or().i32_eqz().local_get(active).local_get(idle).i32_eq().i32_and().i32_or().local_set(r);
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::AGAIN, 2));
+    ctl!(DETACHED).if_(EMPTY);
+    c.local_get(r).return_();
+    c.end();
+    c.local_get(over).if_(EMPTY);
+    {
+        // Takes out those that are over.
+        ctl!(LIST).local_tee(list).local_set(q);
+        c.local_get(q);
+        ctl!(LEN).i32_const(2).i32_shl().i32_add().local_set(e);
+        c.i32_const(0).local_set(k);
+        c.block(EMPTY); // all
+        c.loop_(EMPTY); // one
+        c.local_get(q).local_get(e).i32_eq().br_if(1); // all
+        c.local_get(q).i32_load(arg(0, 2)).local_set(p);
+        c.local_get(q).i32_const(4).i32_add().local_set(q);
+        c.local_get(p).i32_eqz().br_if(0); // one
+        get!(p, STATE).i32_const(state::DONE as i32).i32_eq().if_(EMPTY);
+        c.local_get(p).i32_const(-1).i32_store(arg(thread::PLACE, 2));
+        c.local_get(p);
+        get!(p, GENERATION).i32_const(1).i32_add().i32_store(arg(thread::GENERATION, 2));
+        c.br(1); // one
+        c.end();
+        c.local_get(p).local_get(k).i32_store(arg(thread::PLACE, 2));
+        c.local_get(list).local_get(k).i32_const(2).i32_shl().i32_add().local_get(p).i32_store(arg(0, 2));
+        c.local_get(k).i32_const(1).i32_add().local_set(k);
+        c.br(0); // one
+        c.end();
+        c.end();
+        c.i32_const(base).local_get(k).i32_store(arg(ctl::LEN, 2));
+    }
+    c.end();
+    c.local_get(r).if_(EMPTY);
+    c.i32_const(exit::REST).return_();
+    c.end();
+    picture(&mut c, at);
+    ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);
+    c.i32_const(exit::LOOK).return_();
+    c.end();
+    for local in [i, active, idle, over, clean] {
+        c.i32_const(0).local_set(local);
+    }
+    if at.clock != Source::Host {
+        time_now(&mut c);
+        c.local_get(end).f64_lt().br_if(0); // passes
+    } else {
+        // Asking the host for the time takes longer than a short pass. Once eight in a row ended in the same
+        // millisecond, only every eighth looks, and all do again when eight took two milliseconds or more.
+        c.local_get(turn).i32_const(1).i32_add().local_tee(turn).i32_const(7).i32_and().i32_const(0).i32_ne();
+        c.local_get(same).i32_const(8).i32_ge_s().i32_and().br_if(0); // passes
+        c.call(numbers.now).local_set(time);
+        c.local_get(same).i32_const(1).i32_add();
+        c.local_get(same).i32_const(0);
+        c.local_get(same).i32_const(8).i32_ge_s().local_get(time).local_get(last).f64_sub().f64_const(2.0.into()).f64_lt().i32_and().select();
+        c.local_get(time).local_get(last).f64_eq().select().local_set(same);
+        c.local_get(time).local_tee(last).local_get(end).f64_lt().br_if(0); // passes
+    }
+    c.end(); // passes
+    c.i32_const(exit::LOOK);
+    c.end();
+    f
+}
