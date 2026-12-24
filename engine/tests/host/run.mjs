@@ -1309,7 +1309,7 @@ await (async () => {
             for (const name of messages) b.broadcast(name);
             const receive = name => ['event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [name, b.broadcast(name)[2]]}}];
             for (const [hat, ...body] of scripts(b, text => b.addList('log', typeof text === 'string' && !b.blocks[text] ? S(text) : text))) {
-                attachBody(b, topHat(b, ...(hat === 'flag' ? ['event_whenflagclicked'] : hat === 'clone' ? ['control_start_as_clone'] : receive(hat))), body);
+                attachBody(b, topHat(b, ...(hat === 'flag' ? ['event_whenflagclicked'] : hat === 'backdrop' ? ['event_whenbackdropswitchesto', {fields: {BACKDROP: ['backdrop1', null]}}] : receive(hat))), body);
             }
             const renderer = createFallbackRenderer(null, {});
             renderer.setBubble = (ptr, text) => shown.push(text);
@@ -1379,6 +1379,16 @@ await (async () => {
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', volume(b)]], 3)).lengths, [0, 1, 1]);
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', ask(b)]], 4, {act: {2: runtime => runtime.submitAnswer('')}})).lengths, [0, 0, 1, 1]);
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', sayFor(b)]], 5)).lengths, [0, 0, 0, 1, 1]);
+
+    // A script that begins anew is over for whoever waited for it, also when nobody waited for its first run.
+    for (const [opcode, hat] of [['event_broadcastandwait', 'm'], ['looks_switchbackdroptoandwait', 'backdrop']]) {
+        const start = (b, how = opcode) => b.stmt(how, hat === 'm' ? {BROADCAST_INPUT: b.broadcast('m')} : {BACKDROP: S('backdrop1')});
+        const {lengths} = await play((b, log) => [
+            ['flag', start(b, opcode.replace(/andwait$/, ''))], [hat, wait(b, 1)],
+            ['flag', wait(b, 0), start(b), log('x')], ['flag', wait(b, 0.05), start(b), log('y')]
+        ], 5);
+        assert.deepEqual(lengths, [0, 0, 0, 1, 1], opcode);
+    }
 
     // "Stop all" ends questions, but whoever asked does not get to go on in what is left of the pass.
     for (const turbo of [false, true]) {

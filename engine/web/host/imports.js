@@ -51,7 +51,12 @@ export function createHostImports (runtime) {
         runtime.requestRedraw();
         return 0;
     };
-    const threadHandle = threads => threads.length ? runtime.allocateHandle({threads}) : 0;
+    // It holds the threads until all are over: none may begin anew as the same object.
+    const threadHandle = threads => {
+        if (!threads.length) return 0;
+        for (const thread of threads) thread.recyclable = thread.held = true;
+        return runtime.allocateHandle({threads});
+    };
 
     const findSoundIndex = (targetObject, name) => {
         const sounds = targetObject.getSounds();
@@ -87,15 +92,7 @@ export function createHostImports (runtime) {
             // Without a wait nothing keeps the started threads after this call;
             // with a wait the handle holds them until it is finished.
             const started = runtime.startHats('broadcast', name, null, !wait);
-            if (!wait) return 0;
-            const handle = threadHandle(started);
-            if (handle) {
-                for (let i = 0; i < started.length; i++) {
-                    started[i].recyclable = true;
-                    started[i].held = true;
-                }
-            }
-            return handle;
+            return wait ? threadHandle(started) : 0;
         },
         busy: handle => runtime.handleBusy(handle | 0),
 
