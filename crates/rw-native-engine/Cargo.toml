@@ -55,3 +55,7 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# Changed so that loops keep their variables in registers: see its Cargo.toml.
+[patch.crates-io]
+regalloc2 = { path = "vendor/regalloc2" }
