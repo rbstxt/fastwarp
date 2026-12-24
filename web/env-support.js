@@ -307,10 +307,10 @@ export function checkInvalidEmbed() {
     const p1 = document.createElement('p');
     p1.append('See ');
     const docsLink = document.createElement('a');
-    docsLink.href = 'https://docs.turbowarp.org/embedding';
+    docsLink.href = 'https://github.com/rbstxt/fastwarp/blob/main/docs/embedding.md#embedding';
     docsLink.target = '_blank';
     docsLink.rel = 'noreferrer';
-    docsLink.textContent = 'docs.turbowarp.org/embedding';
+    docsLink.textContent = 'Embedding';
     p1.append(docsLink, ' for more information. You need to replace the iframe src with the embed page:');
 
     const code1 = document.createElement('p');

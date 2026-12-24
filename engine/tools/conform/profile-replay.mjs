@@ -14,7 +14,7 @@ const HAT_OPS = new Set([
   'control_start_as_clone', 'event_whenthisspriteclicked', 'event_whenstageclicked',
   'event_whenbackdropswitchesto', 'event_whengreaterthan', 'videoSensing_whenMotionGreaterThan',
 ]);
-const FIXED_GENERATED = new Set(['start', 'run', 'mod', 'stuck', 'spin', 'num', 'eq', 'canon', 'digit', 'lt', 'gt']);
+const FIXED_GENERATED = new Set(['start', 'run', 'mod', 'stuck', 'more', 'send', 'busy', 'threads', 'num', 'eq', 'canon', 'digit', 'lt', 'gt']);
 const IGNORE = new Set(['(idle)', '(program)', '(root)']);
 
 function parse(argv = process.argv.slice(2)) {
