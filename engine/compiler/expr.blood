@@ -1440,6 +1440,8 @@ fn wordy(c: C, i: u64) -> bool {
     if js_space_at(c, r) { return false }
     let x = c.src[r.s]
     if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x == '_') { return false }
+    // "Infinity "は後ろの空白を除いて数値になる
+    if x == 'I' && eqs(c, trim_js(c, r), "Infinity") { return false }
     let y = x | 32
     !(y == 'n' || y == 'i' || y == 't' || y == 'f') || r.e - r.s > 8
 }
