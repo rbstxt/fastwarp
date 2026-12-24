@@ -19,7 +19,7 @@ const words = ['', 'abc', 'ABC', 'aBc', 'apple', 'true', 'True', 'TRUE', 'false'
 const kin = [
   ['0', '-0', '0.0', ' 0', '\t', '', ' ', '\u00a00', '0\ufeff', '\ufeff', 'false', '0x0', '1e-400', '-1e-400', '.0', '0.', '+0'],
   ['5', ' 5', '5.0', '0x5', '05', '5\u00a0', '\u20285', '\u30005', '\t5\n', '5e0', '0b101', '.5e1', '\u200b5', '+5', '\u180e5'],
-  ['Infinity', 'infinity', 'INFINITY', '1e400', ' Infinity', 'Infinity\u2003', '+Infinity', '1e309', '-Infinity', '1.8e308'],
+  ['Infinity', 'infinity', 'INFINITY', '1e400', ' Infinity', 'Infinity\u2003', 'Infinity ', 'Infinity\t', '+Infinity', '1e309', '-Infinity', '1.8e308'],
   ['NaN', 'nan', ' NaN', 'NaN ', 'NAN'], ['true', 'TRUE', 'True', '1', ' true', 'true ', '01'], ['false', 'FALSE', 'False', '0', 'false\t', ''],
   ['\u0130', 'i\u0307', 'I\u0307', 'i', 'I', '\u0131', 'x'], ['\u0130\u0130x', 'i\u0307i\u0307X', 'ii', '\u0307i'],
   ['\u03a3', '\u03c3', '\u03c2'], ['A\u03a3', 'a\u03c2', 'a\u03c3', 'A\u03c2'], ['A\u03a3B', 'a\u03c3b', 'a\u03c2b'], ['A\u03a3 b', 'a\u03c2 B', 'a\u03c3 B'], ["A\u03a3'B", "a\u03c3'b", "a\u03c2'b"], ['1\u03a3', '1\u03c3', '1\u03c2'], ['A\u0301\u03a3', 'a\u0301\u03c2', 'a\u0301\u03c3'],
