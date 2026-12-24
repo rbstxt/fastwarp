@@ -115,6 +115,9 @@ impl Watcher {
         Ok(w)
     }
 
+    /// By `thread::LEAF_FUNC`, with the numbers they had in that module.
+    pub fn functions(&self) -> &[u32] { &self.functions }
+
     fn code(&mut self, function: u32) -> Option<Rc<Code>> {
         let Watcher { bodies, decoded, .. } = self;
         decoded.entry(function).or_insert_with(|| bodies.get(&function).and_then(|b| decode(b)).map(Rc::new)).clone()
