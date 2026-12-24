@@ -1236,7 +1236,84 @@ function foldCollatz() {
   };
 }
 
-export const problems = [chip8(), fluid(), astar(), nbody(), raster(), raytrace(), lexer(), textRun(), heap(), ring(), sort(), bignum(), matmul(), foldArith(), foldCollatz()];
+
+// ---- 16. Runtime-count linear addition ------------------------------------------------------------
+function closedSum() {
+  const OUTER = 650, MODH = 1000003;
+  function solve() {
+    let acc = 0;
+    for (let i = 0; i < OUTER; i++) {
+      const x0 = i % 17;
+      const n = 2200 + (i % 761);
+      const step = 3 + (i % 7);
+      acc = smod(acc + x0 + n * step, MODH);
+    }
+    return [acc];
+  }
+  return {
+    id: 'closedsum', title: 'Runtime-count linear sum',
+    build(P) {
+      const d = dsl(P);
+      const { set, V, plus, mod, repeat, addL } = d;
+      P.variable('reps', OUTER);
+      const body = [
+        set('i', N(0)), set('acc', N(0)),
+        repeat(V('reps'), [
+          set('x', mod(V('i'), N(17))),
+          set('n', plus(N(2200), mod(V('i'), N(761)))),
+          set('step', plus(N(3), mod(V('i'), N(7)))),
+          repeat(V('n'), [d.chg('x', V('step'))]),
+          set('acc', mod(plus(V('acc'), V('x')), N(MODH))),
+          d.inc('i'),
+        ]),
+        addL('answers', V('acc')),
+      ];
+      const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
+      P.flag([P.callProc(proc, [])]);
+    },
+    solve,
+  };
+}
+
+// ---- 17. Runtime-count linear subtraction ----------------------------------------------------------
+function closedDiff() {
+  const OUTER = 420, MODH = 1000003;
+  function solve() {
+    let acc = 0;
+    for (let i = 0; i < OUTER; i++) {
+      const x0 = 5000 + (i % 31);
+      const n = 1400 + (i % 613);
+      const step = 1 + (i % 11);
+      acc = smod(acc + (x0 - n * step) + n, MODH);
+    }
+    return [acc];
+  }
+  return {
+    id: 'closeddiff', title: 'Runtime-count linear difference',
+    build(P) {
+      const d = dsl(P);
+      const { set, V, plus, mod, repeat, addL } = d;
+      P.variable('reps', OUTER);
+      const body = [
+        set('i', N(0)), set('acc', N(0)),
+        repeat(V('reps'), [
+          set('x', plus(N(5000), mod(V('i'), N(31)))),
+          set('n', plus(N(1400), mod(V('i'), N(613)))),
+          set('step', plus(N(1), mod(V('i'), N(11)))),
+          repeat(V('n'), [set('x', d.minus(V('x'), V('step')))]),
+          set('acc', mod(plus(plus(V('acc'), V('x')), V('n')), N(MODH))),
+          d.inc('i'),
+        ]),
+        addL('answers', V('acc')),
+      ];
+      const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
+      P.flag([P.callProc(proc, [])]);
+    },
+    solve,
+  };
+}
+
+export const problems = [chip8(), fluid(), astar(), nbody(), raster(), raytrace(), lexer(), textRun(), heap(), ring(), sort(), bignum(), matmul(), foldArith(), foldCollatz(), closedSum(), closedDiff()];
 
 if (process.argv[1] && import.meta.url === new URL('file://' + resolve(process.argv[1])).href) {
   const opt = {}, names = [];
