@@ -14,8 +14,10 @@
 //! while its old thread still has something to do, such as when it restarts itself, does it get another record.
 
 use crate::host::{Cx, Host, TargetId, io, mem, split, sync_redraw, update_msecs};
-use crate::inject::{ctl, exit, state};
+use crate::inject::{self, ctl, exit, receivers, state, thread::{LEFT_BEHIND, NOWHERE}, waited};
 use crate::values::{Mem, MemMut};
+use crate::watch::{self, Watcher};
+use std::collections::HashSet;
 use wasmtime::{AsContextMut, Result};
 
 /// One start of a script: the address of its record, and the generation that it was.
@@ -32,31 +34,46 @@ impl ThreadId {
 
 /// A thread in the runtime's memory. `inject::thread` has the offsets.
 #[repr(C)]
-pub struct Record {
+struct Record {
     func: i32,
     target: u32,
     frame: u32,
     state: u32,
     generation: u32,
-    /// In the list, or `NOWHERE`.
+    /// In the list, or `NOWHERE` or `LEFT_BEHIND`.
     place: u32,
+    /// The innermost frame of the custom blocks that it is in, or its own, and the function to go on with.
+    leaf: u32,
+    leaf_func: i32,
+    /// How often in a row it stopped where it had stopped before.
+    streak: u32,
+    /// How long such a streak has to be for the host to look into it.
+    patience: u32,
+    /// What it waited for last, if that is one of the host's things.
+    handle: i32,
     /// Size of the frame in 8 bytes.
     words: u32,
     watch: u32,
-    streak: u32,
     run: u32,
     run_epoch: u32,
-    /// What it waited for last.
-    handle: i32,
-    patience: u32,
+    /// Memory for the threads that it waits for.
+    waited: u32,
     script: u32,
+    /// In which pass it was parked last.
+    parked: u32,
     spare: [u32; 2],
 }
 
 const SIZE: u32 = size_of::<Record>() as u32;
-const NOWHERE: u32 = u32::MAX;
-/// Not in the list, but a pass that goes through an older list may still run it. Its script gets a new record.
-const LEFT_BEHIND: u32 = u32::MAX - 1;
+/// Passes that a thread has to have waited in vain before it is looked into; the least and the most.
+const PATIENCE: u32 = 8;
+const MOST_PATIENCE: u32 = 1024;
+
+impl Record {
+    /// A new thread of the same script, that begins with an empty frame.
+    #[inline]
+    fn begin(&mut self, place: u32) { (self.state, self.place, self.streak) = (state::RUNNING, place, 0); }
+}
 
 #[inline]
 fn record(m: &mut [u8], at: u32) -> &mut Record {
@@ -70,30 +87,42 @@ fn record(m: &mut [u8], at: u32) -> &mut Record {
 #[derive(Default)]
 pub struct Table {
     pub ctl: u32,
-    room: u32,
     /// After "stop all" within a pass: the list that is used from now on.
     fresh: Option<Vec<u32>>,
     /// Records that belong to no sprite any more, but that a pass may still touch.
     left: Vec<u32>,
     /// By script: records that belong to no sprite.
     spare: Vec<Vec<u32>>,
-    /// Goes up when sprites come, go or change their order, or a script gets another record.
-    pub layout: u32,
+    pub watcher: Watcher,
 }
 
-/// The scripts that a hat starts, in order, as long as the layout is the same.
+/// The scripts that a hat starts, in order, as long as the layout is the same: `inject::receivers` in the runtime's
+/// memory.
 #[derive(Default)]
 pub struct Receivers {
-    layout: u32,
-    records: Vec<u32>,
+    at: u32,
+    room: u32,
     of: Vec<(TargetId, u32)>,
 }
 
 pub fn install(cx: &mut Cx, scripts: usize) -> Result<()> {
-    let threads = &mut cx.data_mut().threads;
-    threads.spare = vec![Vec::new(); scripts];
-    threads.layout = 1;
+    let (m, h) = split(cx);
+    h.threads.spare = vec![Vec::new(); scripts];
+    let (c, mut m) = (h.threads.ctl, MemMut(m));
+    m.set_u32(c + ctl::LAYOUT, 1);
+    for i in 0..ctl::KNOWN {
+        // No value is this.
+        m.set_u64(c + ctl::MESSAGES + i * 16, u64::MAX);
+    }
     grow(cx, 64)
+}
+
+/// Sprites came, went or changed their order, or a script got another record.
+pub fn layout_changed(cx: &mut Cx) {
+    let (m, h) = split(cx);
+    let at = h.threads.ctl + ctl::LAYOUT;
+    let layout = Mem(m).u32(at);
+    MemMut(m).set_u32(at, layout.wrapping_add(1));
 }
 
 fn grow(cx: &mut Cx, room: u32) -> Result<()> {
@@ -102,7 +131,7 @@ fn grow(cx: &mut Cx, room: u32) -> Result<()> {
     let new = alloc.call(cx.as_context_mut(), room as i32 * 4)? as u32;
     let (m, h) = split(cx);
     let at = h.threads.ctl;
-    h.threads.room = room;
+    MemMut(m).set_u32(at + ctl::ROOM, room);
     let (old, len) = (Mem(m).u32(at + ctl::LIST), Mem(m).u32(at + ctl::LEN));
     m.copy_within(old as usize..(old + len * 4) as usize, new as usize);
     MemMut(m).set_u32(at + ctl::LIST, new);
@@ -124,7 +153,27 @@ fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
     if words > 0 {
         root_add.call(cx.as_context_mut(), (frame as i32, words as i32 * 8))?;
     }
-    *record(split(cx).0, at) = Record { func, target, frame, state: state::DONE, generation: 0, place: NOWHERE, words, watch: 0, streak: 0, run: 0, run_epoch: 0, handle: 0, patience: u32::MAX, script, spare: [0; 2] };
+    *record(split(cx).0, at) = Record {
+        func,
+        target,
+        frame,
+        state: state::DONE,
+        generation: 0,
+        place: NOWHERE,
+        leaf: frame,
+        leaf_func: func,
+        streak: 0,
+        patience: PATIENCE,
+        handle: 0,
+        words,
+        watch: 0,
+        run: 0,
+        run_epoch: 0,
+        waited: 0,
+        script,
+        parked: 0,
+        spare: [0; 2],
+    };
     Ok(at)
 }
 
@@ -176,19 +225,57 @@ pub fn set_handle(cx: &mut Cx, handle: i32) {
 /// How many threads there are.
 pub fn count(m: &[u8], h: &Host) -> usize { Mem(m).u32(h.threads.ctl + ctl::LEN) as usize }
 
-/// Whether any of these is still there, and whether all of those are only waiting.
-pub fn look(m: &mut [u8], threads: &[ThreadId]) -> (bool, bool) {
-    let mut any = false;
-    for id in threads {
-        let r = record(m, id.record);
-        if r.generation == id.generation && r.place < LEFT_BEHIND {
-            any = true;
-            if r.state == state::RUNNING || r.state == state::PARKED {
-                return (true, false);
-            }
+/// Notes the threads that the running one waits for. Compiled code looks at them itself (`inject::wait`).
+pub fn wait_for(cx: &mut Cx, threads: &[ThreadId]) -> Result<i32> {
+    let Some(id) = active(cx) else { return Ok(0) };
+    let mut at = record(split(cx).0, id.record).waited;
+    if at == 0 || mem(cx).u32(at + waited::ROOM) < threads.len() as u32 {
+        let wasm = cx.data().wasm();
+        let (alloc, free) = (wasm.alloc.clone(), wasm.free.clone());
+        if at != 0 {
+            free.call(cx.as_context_mut(), at as i32)?;
         }
+        let room = threads.len().max(3) as u32;
+        at = alloc.call(cx.as_context_mut(), (waited::LIST + room * 8) as i32)? as u32;
+        let m = split(cx).0;
+        record(m, id.record).waited = at;
+        MemMut(m).set_u32(at + waited::ROOM, room);
     }
-    (any, true)
+    let mut m = MemMut(split(cx).0);
+    m.set_u32(at + waited::LEN, threads.len() as u32);
+    for (i, thread) in threads.iter().enumerate() {
+        m.set_u32(at + waited::LIST + i as u32 * 8, thread.record);
+        m.set_u32(at + waited::LIST + i as u32 * 8 + 4, thread.generation);
+    }
+    Ok(at as i32)
+}
+
+/// Where `inject::send` left off.
+pub fn take_from(cx: &mut Cx) -> u32 {
+    let (m, h) = split(cx);
+    let at = h.threads.ctl + ctl::FROM;
+    let from = Mem(m).u32(at);
+    MemMut(m).set_u32(at, 0);
+    from
+}
+
+/// The threads that it has started so far.
+pub fn started_before(cx: &mut Cx, from: u32) -> Vec<ThreadId> {
+    let Some(id) = active(cx) else { return Vec::new() };
+    let at = record(split(cx).0, id.record).waited;
+    let m = mem(cx);
+    (0..from).map(|i| at + waited::LIST + i * 8).map(|at| ThreadId { record: m.u32(at), generation: m.u32(at + 4) }).collect()
+}
+
+/// Lets `inject::send` start the receivers of this message from now on. `text`: one of the project's own.
+pub fn know(cx: &mut Cx, text: i64, starts: u32) {
+    let receivers = cx.data().starts(starts).receivers.at;
+    if receivers != 0 {
+        let (m, h) = split(cx);
+        let at = h.threads.ctl + ctl::MESSAGES + ((text as u32 >> 3) & (ctl::KNOWN - 1)) * 16;
+        MemMut(m).set_u64(at, text as u64);
+        MemMut(m).set_u32(at + 8, receivers);
+    }
 }
 
 /// Gives back what a thread that is over holds: the frames of custom blocks that it was in go to the runtime, its
@@ -196,6 +283,7 @@ pub fn look(m: &mut [u8], threads: &[ThreadId]) -> (bool, bool) {
 fn clean(cx: &mut Cx, at: u32) -> Result<()> {
     let r = record(split(cx).0, at);
     let (frame, words, handle) = (r.frame, r.words, std::mem::take(&mut r.handle));
+    (r.leaf, r.leaf_func) = (frame, r.func);
     if handle != 0 {
         cx.data_mut().forget_handle(handle);
     }
@@ -253,7 +341,7 @@ fn push(cx: &mut Cx, at: u32) -> Result<()> {
         }
         None => {
             let len = Mem(m).u32(h.threads.ctl + ctl::LEN);
-            if len == h.threads.room {
+            if len == Mem(m).u32(h.threads.ctl + ctl::ROOM) {
                 grow(cx, len * 2)?;
             }
             let (m, h) = split(cx);
@@ -264,8 +352,7 @@ fn push(cx: &mut Cx, at: u32) -> Result<()> {
             len
         }
     };
-    let r = record(split(cx).0, at);
-    (r.state, r.place, r.streak) = (state::RUNNING, place, 0);
+    record(split(cx).0, at).begin(place);
     Ok(())
 }
 
@@ -285,8 +372,8 @@ fn replace(cx: &mut Cx, at: u32, target: TargetId, script: u32) -> Result<u32> {
     let new = new_record(cx, script, ptr)?;
     let h = cx.data_mut();
     h.threads.left.push(at);
-    h.threads.layout = h.threads.layout.wrapping_add(1);
     set_record(h, target, script, new);
+    layout_changed(cx);
     Ok(new)
 }
 
@@ -314,8 +401,7 @@ fn start_again(cx: &mut Cx, at: u32, restarts: bool, target: TargetId, script: u
         let old = record(m, at);
         old.generation = old.generation.wrapping_add(1);
         old.place = NOWHERE;
-        let r = record(m, new);
-        (r.state, r.place, r.streak) = (state::RUNNING, place, 0);
+        record(m, new).begin(place);
         put(m, h, place, new);
         return Ok(Some(new));
     }
@@ -336,7 +422,10 @@ fn start_again(cx: &mut Cx, at: u32, restarts: bool, target: TargetId, script: u
 
 /// `startHats` for hats without an edge: starts the scripts of every sprite and clone, or of one, from front
 /// to back. A script that is running already begins anew, but for keys and clones, where it goes on.
-pub fn start(cx: &mut Cx, starts: u32, only: Option<TargetId>, mut started: Option<&mut Vec<ThreadId>>) -> Result<()> {
+pub fn start(cx: &mut Cx, starts: u32, only: Option<TargetId>, started: Option<&mut Vec<ThreadId>>) -> Result<()> { start_from(cx, starts, only, 0, started) }
+
+/// `from`: how many of all receivers have been started already.
+pub fn start_from(cx: &mut Cx, starts: u32, only: Option<TargetId>, from: u32, mut started: Option<&mut Vec<ThreadId>>) -> Result<()> {
     let restarts = cx.data().starts(starts).restarts;
     if let Some(target) = only {
         let Some(sprite) = cx.data().targets.get(target).filter(|t| !t.disposed).map(|t| t.sprite as usize) else { return Ok(()) };
@@ -348,57 +437,57 @@ pub fn start(cx: &mut Cx, starts: u32, only: Option<TargetId>, mut started: Opti
         return Ok(());
     }
     let mut to = std::mem::take(&mut cx.data_mut().starts_mut(starts).receivers);
-    let done = start_all(cx, starts, &mut to, restarts, &mut started);
+    let done = start_all(cx, starts, &mut to, restarts, from, &mut started);
     cx.data_mut().starts_mut(starts).receivers = to;
     done
 }
 
-fn start_all(cx: &mut Cx, starts: u32, to: &mut Receivers, restarts: bool, started: &mut Option<&mut Vec<ThreadId>>) -> Result<()> {
-    if to.layout != cx.data().threads.layout {
-        to.layout = cx.data().threads.layout;
-        to.records.clear();
-        to.of.clear();
-        for i in (0..cx.data().layers.len()).rev() {
-            let h = cx.data();
-            let id = h.layers[i];
-            let Some(sprite) = h.targets.get(id).filter(|t| !t.disposed).map(|t| t.sprite as usize) else { continue };
-            for s in 0..h.starts(starts).scripts[sprite].len() {
-                let script = cx.data().starts(starts).scripts[sprite][s];
-                to.of.push((id, script));
-                let at = record_of(cx, id, script)?;
-                to.records.push(at);
-            }
-        }
+/// Puts the receivers together anew if the layout has changed.
+fn refresh(cx: &mut Cx, starts: u32, to: &mut Receivers) -> Result<()> {
+    let layout = mem(cx).u32(cx.data().threads.ctl + ctl::LAYOUT);
+    if to.at != 0 && mem(cx).u32(to.at + receivers::LAYOUT) == layout {
+        return Ok(());
     }
-    let mut i = 0;
-    while i < to.records.len() {
-        let (m, h) = split(cx);
-        if h.threads.fresh.is_none() {
-            // Those that are not running yet, which is most of them.
-            let c = h.threads.ctl;
-            let (list, first) = (Mem(m).u32(c + ctl::LIST), Mem(m).u32(c + ctl::LEN));
-            let mut len = first;
-            for &at in to.records[i..].iter().take((h.threads.room - len) as usize) {
-                let r = record(m, at);
-                if r.place != NOWHERE {
-                    break;
+    to.of.clear();
+    let h = cx.data();
+    for id in h.layers.iter().rev() {
+        let Some(target) = h.targets.get(*id).filter(|t| !t.disposed) else { continue };
+        to.of.extend(h.starts(starts).scripts[target.sprite as usize].iter().map(|script| (*id, *script)));
+    }
+    let len = to.of.len() as u32;
+    if to.at == 0 || to.room < len {
+        let wasm = cx.data().wasm();
+        let (alloc, free) = (wasm.alloc.clone(), wasm.free.clone());
+        if to.at != 0 {
+            let (m, h) = split(cx);
+            for at in (0..ctl::KNOWN).map(|i| h.threads.ctl + ctl::MESSAGES + i * 16) {
+                if Mem(m).u32(at + 8) == to.at {
+                    MemMut(m).set_u64(at, u64::MAX);
                 }
-                (r.state, r.place, r.streak) = (state::RUNNING, len, 0);
-                let generation = r.generation;
-                if let Some(started) = started {
-                    started.push(ThreadId { record: at, generation });
-                }
-                MemMut(m).set_u32(list + len * 4, at);
-                len += 1;
             }
-            MemMut(m).set_u32(c + ctl::LEN, len);
-            i += (len - first) as usize;
+            free.call(cx.as_context_mut(), to.at as i32)?;
         }
-        if let Some(&at) = to.records.get(i) {
-            let (target, script) = to.of[i];
-            start_one(cx, at, restarts, target, script, started)?;
-            i += 1;
-        }
+        to.room = len.max(2).next_power_of_two();
+        to.at = alloc.call(cx.as_context_mut(), (receivers::LIST + to.room * 4) as i32)? as u32;
+    }
+    for (i, (id, script)) in to.of.iter().enumerate() {
+        let at = record_of(cx, *id, *script)?;
+        MemMut(split(cx).0).set_u32(to.at + receivers::LIST + i as u32 * 4, at);
+    }
+    let mut m = MemMut(split(cx).0);
+    m.set_u32(to.at + receivers::LAYOUT, layout);
+    m.set_u32(to.at + receivers::LEN, len);
+    Ok(())
+}
+
+fn start_all(cx: &mut Cx, starts: u32, to: &mut Receivers, restarts: bool, from: u32, started: &mut Option<&mut Vec<ThreadId>>) -> Result<()> {
+    if from == 0 {
+        refresh(cx, starts, to)?;
+    }
+    for i in from..to.of.len() as u32 {
+        let at = mem(cx).u32(to.at + receivers::LIST + i * 4);
+        let (target, script) = to.of[i as usize];
+        start_one(cx, at, restarts, target, script, started)?;
     }
     Ok(())
 }
@@ -535,7 +624,7 @@ fn settle(cx: &mut Cx) -> Result<()> {
         let old = take_list(m, c);
         drop_all(cx, old)?;
         let len = fresh.len() as u32;
-        if len > cx.data().threads.room {
+        if len > mem(cx).u32(c + ctl::ROOM) {
             grow(cx, len.next_power_of_two())?;
         }
         let (m, _) = split(cx);
@@ -554,6 +643,66 @@ fn settle(cx: &mut Cx) -> Result<()> {
         h.threads.spare[r.script as usize].push(at);
     }
     Ok(())
+}
+
+/// Lets a thread that keeps stopping at the same place rest until something that it looks at changes, if that is all it does.
+fn park(cx: &mut Cx, at: u32) -> Result<()> {
+    let (m, h) = split(cx);
+    let pass = Mem(m).u32(h.threads.ctl + ctl::PASSES);
+    let r = record(m, at);
+    r.streak = 0;
+    let (leaf_func, target, leaf, frame, words) = (r.leaf_func, r.target, r.leaf, r.frame, r.words);
+    // Its own frame, or as much as is known of a custom block's.
+    let own = if leaf == frame { frame..frame + words * 8 } else { leaf..leaf + 16 };
+    let listed = r.place < LEFT_BEHIND && r.state == state::RUNNING;
+    let Some(seen) = listed.then(|| h.threads.watcher.trace(m, leaf_func as u32, target, leaf, own)).flatten() else {
+        let r = record(m, at);
+        r.patience = (r.patience * 4).min(MOST_PATIENCE * 16);
+        return Ok(());
+    };
+    // One that was woken soon after the last time costs more this way than it saves.
+    let r = record(m, at);
+    let soon = pass.wrapping_sub(r.parked) < r.patience * 8;
+    let watcher = &mut h.threads.watcher;
+    let known = match watcher.known(&seen) {
+        Some(known) => known,
+        None => {
+            if watcher.count() >= 512 {
+                let used = used_watches(m, h.threads.ctl);
+                h.threads.watcher.sweep(&used);
+            }
+            let new = match h.threads.watcher.take_spare() {
+                Some(new) => new,
+                None => {
+                    let alloc = h.wasm().alloc.clone();
+                    alloc.call(cx.as_context_mut(), watch::SIZE as i32)? as u32
+                }
+            };
+            let (m, h) = split(cx);
+            let mut m = MemMut(m);
+            m.set_u32(new + inject::watch::LEN, seen.len() as u32);
+            m.set_u32(new + inject::watch::BRIEF, watch::is_brief(&seen) as u32);
+            for (i, (word, bits)) in seen.iter().enumerate() {
+                m.set_u32(new + inject::watch::LIST + i as u32 * 16, *word);
+                m.set_u64(new + inject::watch::LIST + i as u32 * 16 + 8, *bits);
+            }
+            h.threads.watcher.learn(seen, new);
+            new
+        }
+    };
+    let (m, h) = split(cx);
+    let epoch = Mem(m).u32(h.threads.ctl + ctl::EPOCH);
+    MemMut(m).set_u32(h.threads.ctl + ctl::EPOCH, epoch.wrapping_add(1));
+    let r = record(m, at);
+    r.patience = if soon { r.patience * 2 } else { r.patience / 2 }.clamp(PATIENCE, MOST_PATIENCE);
+    (r.state, r.watch, r.parked) = (state::PARKED, known, pass);
+    Ok(())
+}
+
+fn used_watches(m: &mut [u8], c: u32) -> HashSet<u32> {
+    let (list, len) = (Mem(m).u32(c + ctl::LIST), Mem(m).u32(c + ctl::LEN));
+    let threads: Vec<u32> = (0..len).map(|i| Mem(m).u32(list + i * 4)).filter(|at| *at != 0).collect();
+    threads.into_iter().filter_map(|at| (record(m, at).state == state::PARKED).then(|| record(m, at).watch)).collect()
 }
 
 /// `Sequencer.stepThreads`: passes over all threads until the time for this frame is used up, the picture
@@ -582,7 +731,10 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
                     let subject = mem(cx).u32(c + ctl::SUBJECT);
                     clean(cx, subject)?;
                 }
-                Ok(exit::PARK) => {}
+                Ok(exit::PARK) => {
+                    let subject = mem(cx).u32(c + ctl::SUBJECT);
+                    park(cx, subject)?;
+                }
                 Ok(code) => break code,
                 // A script that fails ends, the others go on.
                 Err(error) => {

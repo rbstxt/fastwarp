@@ -27,6 +27,7 @@ pub mod scheduler;
 pub mod slab;
 pub mod tick;
 pub mod values;
+pub mod watch;
 
 pub use compile::{Compiled, Compiler};
 pub use project::{NativeProject, Options};

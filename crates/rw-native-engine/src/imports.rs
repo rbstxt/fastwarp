@@ -42,18 +42,23 @@ fn sound_index(h: &Host, id: TargetId, name: Option<&str>, number: Option<f64>) 
 }
 
 fn broadcast(cx: &mut Cx, message: i64, wait: i32) -> Result<i32> {
+    let from = scheduler::take_from(cx);
     let Some(starts) = host::message(cx, message)? else { return Ok(0) };
-    start_and_wait(cx, starts, wait)
+    let done = start_and_wait(cx, starts, wait, from)?;
+    if host::own_text(cx, message).is_some() {
+        scheduler::know(cx, message, starts);
+    }
+    Ok(done)
 }
 
-fn start_and_wait(cx: &mut Cx, starts: u32, wait: i32) -> Result<i32> {
+fn start_and_wait(cx: &mut Cx, starts: u32, wait: i32, from: u32) -> Result<i32> {
     if wait == 0 {
-        scheduler::start(cx, starts, None, None)?;
+        scheduler::start_from(cx, starts, None, from, None)?;
         return Ok(0);
     }
-    let mut threads = cx.data_mut().new_list();
-    scheduler::start(cx, starts, None, Some(&mut threads))?;
-    Ok(if threads.is_empty() { 0 } else { host::new_handle(cx, Handle::Threads(threads)) })
+    let mut threads = scheduler::started_before(cx, from);
+    scheduler::start_from(cx, starts, None, from, Some(&mut threads))?;
+    if threads.is_empty() { Ok(0) } else { scheduler::wait_for(cx, &threads) }
 }
 
 fn clone(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
@@ -137,7 +142,7 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
     }
     let name = host::costume_name(cx, stage);
     let starts = cx.data().hat_named(Hat::Backdrop, &name);
-    let handle = starts.map_or(Ok(0), |starts| start_and_wait(cx, starts, wait))?;
+    let handle = starts.map_or(Ok(0), |starts| start_and_wait(cx, starts, wait, 0))?;
     host::request_redraw(cx);
     Ok(handle)
 }
@@ -313,7 +318,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("of", |cx, object: i64, property: i64, _t: i32| -> i64 { of(&mut cx, object, property) });
     h!("layer", |cx, t: i32, mode: i32, amount: f64| -> () {
         if let Some(target) = cx.data().target_at(t) {
-            cx.data_mut().layer(target, mode, amount);
+            host::layer(&mut cx, target, mode, amount);
         }
         Ok(())
     });
