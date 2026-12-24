@@ -15,7 +15,7 @@ export function genCounting(rnd) {
   const step = n => B('data_changevariableby', { VALUE: rnd() < 0.9 ? num(steps[n]) : num(pick([1, 700, 'x', 0.25])) }, f('VARIABLE', n));
   const S = d => pick([() => B('data_setvariableto', { VALUE: E(1) }, f('VARIABLE', 'a')), () => B('data_changevariableby', { VALUE: E(1) }, f('VARIABLE', 'a')), () => B('data_addtolist', { ITEM: E(1) }, f('LIST', 'out')),
     () => B('data_replaceitemoflist', { INDEX: place(), ITEM: E(1) }, f('LIST', pick(['L', 'M']))), () => step(pick(index)),
-    ...(d > 0 ? [() => B('control_if', { CONDITION: cond(), SUBSTACK: [2, body(d - 1)] }), () => B('control_if_else', { CONDITION: cond(), SUBSTACK: [2, body(d - 1)], SUBSTACK2: [2, body(d - 1)] }), () => B('control_repeat', { TIMES: pick([() => arg('T'), () => num(ri(6)), () => v('j')])(), SUBSTACK: [2, body(d - 1)] })] : []),
+    ...(d > 0 ? [() => B('control_if', { CONDITION: cond(), SUBSTACK: [2, body(d - 1)] }), () => B('control_if_else', { CONDITION: cond(), SUBSTACK: [2, body(d - 1)], SUBSTACK2: [2, body(d - 1)] }), () => B('control_repeat', { TIMES: pick([() => arg('T'), () => num(ri(6))])(), SUBSTACK: [2, body(d - 1)] })] : []),
     ...(rnd() < 0.05 ? [() => B('control_stop', {}, { STOP_OPTION: ['this script', null] }, { mutation: { tagName: 'mutation', children: [], hasnext: 'false' } })] : [])])();
   const body = d => chain([...Array.from({ length: 1 + ri(3) }, () => S(d)), ...(rnd() < 0.8 ? [step('i')] : []), ...(rnd() < 0.4 ? [step('j')] : [])]);
   const args = ['A', 'T'], shown = args.map(a => B('argument_reporter_string_number', {}, { VALUE: [a, null] }, { shadow: true }));
