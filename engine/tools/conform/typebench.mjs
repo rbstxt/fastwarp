@@ -36,6 +36,18 @@ function project(kind, count) {
     mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
   const definition = block('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true });
   blocks[proto].parent = definition;
+  let helperCall = null;
+  if (kind === 'returnmix') {
+    const hm = { tagName: 'mutation', children: [], proccode: 'calc %s', argumentids: '["a"]', warp: 'true' };
+    const hp = block('procedures_prototype', {}, {}, { shadow: true,
+      mutation: { ...hm, argumentnames: '["n"]', argumentdefaults: '[""]' } });
+    const hd = block('procedures_definition', { custom_block: [1, hp] }, {}, { topLevel: true });
+    blocks[hp].parent = hd;
+    const arg = [3, block('argument_reporter_string_number', {}, { VALUE: ['n', null] }), [10, '']];
+    const value = expr('divide', expr('multiply', expr('add', arg, num(3)), expr('add', arg, num(4))), num(5));
+    chain(hd, block('procedures_return', { VALUE: value }));
+    helperCall = x => [3, block('procedures_call', { a: x }, {}, { mutation: hm }), [10, '']];
+  }
   let body;
   if (kind === 'rootmix') {
     const x = variable('level');
@@ -44,6 +56,12 @@ function project(kind, count) {
     body = chain(set('level', num(1)), set('total', num(0)), block('control_repeat', {
       TIMES: num(count),
       SUBSTACK: [2, chain(change('level', num(1)), change('total', sum))],
+    }));
+  } else if (kind === 'returnmix') {
+    const x = variable('level');
+    body = chain(set('level', num(1)), set('total', num(0)), block('control_repeat', {
+      TIMES: num(count),
+      SUBSTACK: [2, chain(change('level', num(1)), change('total', helperCall(x)))],
     }));
   } else {
     const x = variable('climb');
@@ -110,6 +128,7 @@ const round = x => Math.round(x * 1000) / 1000;
 const shapes = [
   ['rootmix', 60000],
   ['reciprocalmix', 60000],
+  ['returnmix', 60000],
 ];
 console.log('| shape | main ms median | branch ms median | branch / main time | generated wasm bytes main→branch |');
 console.log('| --- | ---: | ---: | ---: | ---: |');
