@@ -77,6 +77,15 @@ jobs:
         run: |
           for args in "2024 300 30" "5 300 40 num"; do node tools/native-bench/fuzz.mjs $args --allow turbowarp; done
 
+      # A collection every few hundred bytes of text, and a look afterwards for what leads to nothing.
+      - name: The garbage collector under stress
+        if: ${{ !cancelled() }}
+        env: { FASTWARP_GC: stress, FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
+        run: |
+          node tools/native-bench/thread-cases.mjs
+          for args in "6 100 24 looks" "7 100 24 still" "8 100 24"; do node tools/native-bench/fuzz-threads.mjs $args --allow engine,turbowarp; done
+          node tools/native-bench/fuzz.mjs 9 100 30 --allow turbowarp
+
   # The wasm is built on Linux; the jobs for other systems take it from here.
   engine:
     if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository

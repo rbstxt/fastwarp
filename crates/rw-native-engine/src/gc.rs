@@ -12,6 +12,9 @@
 //! together (this is Bartlett's "mostly copying" collection).
 //! What this relies on is the layout in `engine/rt/rt.blood`, which `attach` checks against the live runtime:
 //! where it differs, the collector stays off and all is as before.
+//!
+//! `FASTWARP_GC=stress` collects every few hundred bytes and looks whether variables and lists lead to nothing that
+//! was thrown away: a text that is missed then shows in the smallest project. (`Gc::ladder` says how.)
 
 use crate::host::Host;
 use anyhow::Result;
@@ -35,6 +38,8 @@ mod rt {
     pub const PAGES: u32 = CTRL + 84;
     pub const ONES: u32 = CTRL + 88;
     pub const COLORS: u32 = CTRL + 92;
+    /// How long the chunks are that it asks for. Texts of more than a quarter get one of their own.
+    pub const CHUNK_SIZE: u32 = CTRL + 172;
     pub const ALLOCATED: u32 = CTRL + 96;
     pub const THRESHOLD: u32 = CTRL + 104;
     pub const SPELLED: u32 = CTRL + 120;
@@ -60,6 +65,14 @@ mod rt {
 }
 
 const PAGE: usize = 1 << 16;
+/// How long the runtime takes its chunks to be under stress. They have a page of 64 KiB each all the same.
+const SMALL: u32 = 128;
+
+/// `FASTWARP_GC=stress`.
+pub fn stress() -> bool {
+    static STRESS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("FASTWARP_GC").is_some_and(|v| v == "stress"));
+    *STRESS
+}
 
 /// The runtime's memory while no code that uses it runs.
 #[derive(Clone, Copy)]
@@ -89,6 +102,15 @@ impl Raw {
         self.set(p, v as u32);
         self.set(p + 4, (v >> 32) as u32);
     }
+    fn mark_page(self, p: u32, space: u8) {
+        let at = self.u32(rt::PAGES) as usize + (p >> 16) as usize;
+        if at < self.len {
+            // SAFETY: as above.
+            unsafe { self.base.add(at).write(space) }
+        }
+    }
+    /// How much memory a chunk has, whatever it says of itself.
+    fn chunk_size(self, c: u32) -> u32 { self.u32(c + 4).max(PAGE as u32) }
     fn zero(self, p: u32, bytes: u32) {
         if p as usize + bytes as usize <= self.len {
             // SAFETY: as above.
@@ -403,6 +425,7 @@ pub struct Gc {
     /// An address on the stack above all that a frame of the project calls; 0 between two frames. What lies beyond
     /// belongs to the program that plays the project, and can hold no text: they move at the end of each frame.
     pub bottom: usize,
+    stress: bool,
     /// Bytes of the runtime's memory. Growth of any other one, like that of exceptions, starts elsewhere.
     len: usize,
     /// How often this ran, and how long.
@@ -471,6 +494,18 @@ impl Gc {
             gc.least = m.u64(rt::THRESHOLD).min(size as u64 * 4);
             m.set_u64(rt::THRESHOLD, gc.least);
             store.limiter(|host| &mut host.gc);
+            if stress() {
+                // Something to begin with. Each of these texts has a chunk of its own.
+                for _ in 0..512 {
+                    text.call(&mut *store, size as i32 / 4)?;
+                }
+                let m = raw(store);
+                store.data_mut().gc.stress = true;
+                store.data_mut().gc.least = 0;
+                m.set(rt::CHUNK_SIZE, SMALL);
+                m.set(rt::STR_BUMP, 0);
+                m.set(rt::STR_END, 0);
+            }
         }
         Ok(())
     }
@@ -507,13 +542,86 @@ impl Gc {
             return;
         }
         self.space = m.u32(rt::STR_SPACE);
+        if self.stress {
+            self.mark_chunks(m);
+        }
         // The runtime forgets this only when a loop begins.
         m.set(rt::OWN, 0);
         self.live = m.u64(rt::ALLOCATED);
-        m.set_u64(rt::THRESHOLD, self.live + self.least.max(self.live * 2));
+        m.set_u64(rt::THRESHOLD, self.live + if self.stress { 0 } else { self.least.max(self.live * 2) });
         self.pinned.clear();
         self.parts.clear();
         self.hand_out(m, Vec::new(), 3);
+        self.check(m);
+    }
+
+    /// Instead of whole chunks the runtime gets one of each size from 128 bytes to 32 KiB under stress, so that it
+    /// asks again after one or two texts whatever their length. Each is a page of its own with nothing behind.
+    fn ladder(&mut self, m: Raw, warm: Vec<u32>) {
+        for &c in &warm {
+            m.zero(c, self.chunk);
+        }
+        self.reserve.extend(warm);
+        let mut sizes: Vec<u32> = (0..9).rev().map(|i| SMALL << i).collect();
+        let (first, mut c) = (m.u32(rt::FREE_CHUNKS), m.u32(rt::FREE_CHUNKS));
+        while c != 0 {
+            sizes.retain(|&size| size != m.u32(c + 4));
+            c = m.u32(c);
+        }
+        let mut head = first;
+        for size in sizes {
+            let Some(c) = self.reserve.pop() else { break };
+            m.set(c, head);
+            m.set(c + 4, size);
+            // The runtime does so only for whole pages.
+            m.mark_page(c, m.u32(rt::STR_SPACE) as u8 + 1);
+            head = c;
+        }
+        m.set(rt::FREE_CHUNKS, head);
+        // It must never make a small one itself, which would share its page with other things: before none are
+        // left it takes whole ones.
+        m.set(rt::CHUNK_SIZE, if self.reserve.len() < 64 { self.chunk } else { SMALL });
+    }
+
+    /// Under stress: the pages of the chunks in use, of which the runtime only knows whole ones.
+    fn mark_chunks(&self, m: Raw) {
+        let mut c = m.u32(rt::CHUNKS);
+        while c != 0 {
+            m.mark_page(c, m.u32(rt::STR_SPACE) as u8 + 1);
+            c = m.u32(c);
+        }
+    }
+
+    /// Under stress: stops if a variable or list leads to memory that holds nothing any more.
+    fn check(&self, m: Raw) {
+        if !self.stress {
+            return;
+        }
+        let mut free: HashSet<u32> = self.reserve.iter().copied().chain(self.long.iter().flat_map(|&(c, size)| (c..c + size).step_by(PAGE))).collect();
+        let mut c = m.u32(rt::FREE_CHUNKS);
+        while c != 0 {
+            free.extend((c..c + m.chunk_size(c)).step_by(PAGE));
+            c = m.u32(c);
+        }
+        let look = |what: &str, from: u32, words: u32| {
+            for i in 0..words {
+                let v = m.u64(from + i * 8);
+                assert!(v < rt::TAG_STR || !free.contains(&(v as u32 & !0xFFFF)), "after collection {}: word {i} of the {what} at {from:#x} leads to {:#x}, where no text is any more", self.count, v as u32);
+            }
+        };
+        let mut node = m.u32(rt::ROOTS);
+        while node != 0 {
+            look("variables", m.u32(node + 4), m.u32(node + 8) / 8);
+            node = m.u32(node);
+        }
+        let mut node = m.u32(rt::LIST_ROOTS);
+        while node != 0 {
+            let l = m.u32(node + 4);
+            if m.u32(l + 12) & rt::ALL_NUMBERS == 0 {
+                look("list", m.u32(l), m.u32(l + 4));
+            }
+            node = m.u32(node);
+        }
     }
 
     /// Makes the runtime's list of free chunks out of `warm`, what is on it now and the reserve.
@@ -521,7 +629,7 @@ impl Gc {
     /// Of those for long texts it gets one of each size: it asks only when it finds none that fits, and with all of
     /// them it could make many times the texts that a collection is due after.
     fn hand_out(&mut self, m: Raw, mut warm: Vec<u32>, count: usize) {
-        let count = count.saturating_add(self.extra(m));
+        let count = if self.stress { 0 } else { count.saturating_add(self.extra(m)) };
         let (mut head, mut c) = (0, m.u32(rt::FREE_CHUNKS));
         let mut link = |c: u32, size: u32| {
             m.set(c, head);
@@ -529,7 +637,7 @@ impl Gc {
             head = c;
         };
         while c != 0 {
-            let (next, size) = (m.u32(c), m.u32(c + 4));
+            let (next, size) = (m.u32(c), m.chunk_size(c));
             if size == self.chunk {
                 warm.push(c);
             } else {
@@ -548,6 +656,10 @@ impl Gc {
             last = size;
             again
         });
+        if self.stress {
+            m.set(rt::FREE_CHUNKS, head);
+            return self.ladder(m, warm);
+        }
         for &c in warm.iter().skip(count) {
             m.give_back(c, c + self.chunk);
         }
@@ -572,7 +684,7 @@ impl Gc {
         let mut marks = Marks { page: vec![0; m.len >> 16], ..Marks::default() };
         let mut c = m.u32(rt::CHUNKS);
         while c != 0 {
-            let size = m.u32(c + 4);
+            let size = m.chunk_size(c);
             marks.chunks.push(Chunk { addr: c, size, hits: Vec::new(), pinned: false, live: 0, starts: Vec::new() });
             marks.page[c as usize >> 16..(c + size) as usize >> 16].fill(marks.chunks.len() as u16);
             c = m.u32(c);
@@ -619,6 +731,8 @@ impl Gc {
         stack_words(from, top, &mut |word| {
             marks.scanned += 8;
             marks.maybe(m, word as u32);
+            // The host's code may keep two addresses in one word.
+            marks.maybe(m, (word >> 32) as u32);
             // Compiled code may keep a real address instead.
             if word.wrapping_sub(base) < m.len as u64 {
                 marks.maybe(m, (word - base) as u32);
@@ -637,6 +751,8 @@ impl Gc {
         }
         marks.views.sort_unstable();
         let moved = self.move_together(m, &mut marks, &parts, &roots, &lists);
+        // Under stress the end lies within the chunk.
+        let filling = |c: &Chunk| bump_end > c.addr && bump_end <= c.addr + c.size;
         for c in &mut marks.chunks {
             let old = parts.remove(&c.addr);
             if let Some((_, end)) = moved.iter().find(|r| r.0 == c.addr) {
@@ -652,7 +768,7 @@ impl Gc {
                 let ranges = match old {
                     Some(ranges) => Some(ranges),
                     // What is still being filled has no end to walk to.
-                    None if c.live >= c.size / 2 || bump_end == c.addr + c.size => None,
+                    None if c.live >= c.size / 2 || filling(c) => None,
                     None if !c.pinned => Some(trim(m, c, &marks.views, Vec::new())),
                     None if before.contains(&c.addr) => c.walk(m).map(|found| trim(m, c, &marks.views, found)),
                     None => None,
@@ -670,7 +786,7 @@ impl Gc {
                 m.give_back(c.addr, c.addr + c.size);
                 self.long.push((c.addr, c.size));
             }
-            if bump_end == c.addr + c.size {
+            if filling(c) {
                 m.set(rt::STR_BUMP, 0);
                 m.set(rt::STR_END, 0);
             }
@@ -683,10 +799,12 @@ impl Gc {
         m.set(rt::OWN, 0);
         m.set(rt::LETTER_KNOWN, 0);
         // As in the runtime, but what had to be looked at counts too, so that this never takes most of the time.
-        let budget = self.least.max(live * 2).max(marks.scanned);
+        // Under stress it collects between almost any two frames as well.
+        let budget = if self.stress { 0 } else { self.least.max(live * 2).max(marks.scanned) };
         m.set_u64(rt::ALLOCATED, live);
         m.set_u64(rt::THRESHOLD, live + budget);
         self.hand_out(m, warm, (budget / self.chunk as u64).saturating_sub(growing as u64) as usize);
+        self.check(m);
         self.count += 1;
         self.nanos += start.elapsed().as_nanos() as u64;
     }
@@ -831,8 +949,11 @@ impl Gc {
     #[inline(never)]
     fn asked(&mut self, len: usize, growing: bool) {
         let m = Raw { base: self.base as *mut u8, len };
+        // While the runtime itself collects, between two frames, texts that it moved are known by their new address
+        // to those it has not come to yet: they must stay where they are, and there is nothing to find.
+        let moving = m.u32(rt::STR_SPACE) != self.space;
         // Not worth it for lists that grow while few texts are made. A chunk is never filled to the last byte.
-        if m.u64(rt::ALLOCATED) + (self.chunk / 4) as u64 > m.u64(rt::THRESHOLD) {
+        if !moving && (self.stress || m.u64(rt::ALLOCATED) + (self.chunk / 4) as u64 > m.u64(rt::THRESHOLD)) {
             // Whatever of the caller's is in no register any more has been put on the stack above this.
             let saved = registers();
             self.collect(m, growing, std::hint::black_box(saved.as_ptr()));
@@ -841,6 +962,13 @@ impl Gc {
             for (c, size) in self.long.drain(..) {
                 m.set(c, m.u32(rt::FREE_CHUNKS));
                 m.set(c + 4, size);
+                m.set(rt::FREE_CHUNKS, c);
+            }
+            if moving && self.stress {
+                self.ladder(m, Vec::new());
+            } else if moving && let Some(c) = self.reserve.pop() {
+                m.set(c, m.u32(rt::FREE_CHUNKS));
+                m.set(c + 4, self.chunk);
                 m.set(rt::FREE_CHUNKS, c);
             }
         }
