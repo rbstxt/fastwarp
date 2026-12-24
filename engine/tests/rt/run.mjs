@@ -461,6 +461,35 @@ section('casts and comparisons', () => {
   console.log(`  ${cases + pairs} randomized cast/compare cases`);
 });
 
+section('texts in base 2, 8 and 16', () => {
+  const rt = sharedRT;
+  // A generator of its own, so that later sections keep their sequence.
+  let state = 7654321;
+  const next = n => { state = state * 16807 % 2147483647; return state % n; };
+  const texts = ['0x2c25d28cbeff7180', '0x20000000000001', '0x20000000000003', '0x200000000000011', '0x20000000000002fffffffffff', '0x2000000000000100000000000', '0x2000000000000100000000001',
+    '0X' + 'f'.repeat(256), '0x' + 'f'.repeat(255), '0x' + '0'.repeat(300) + '7', '0b1' + '0'.repeat(1023), '0b1' + '0'.repeat(1024), '0o' + '7'.repeat(400), '0x' + 'f'.repeat(70000), '\u00a00x1f\u3000', '0B1\f', '0x1g', '0b' + '1'.repeat(70) + '2'];
+  for (let i = 0; i < 6000; i++) {
+    const [prefix, digits] = [['0x', '0123456789abcdefABCDEF'], ['0b', '01'], ['0o', '01234567']][i % 3];
+    let s = prefix;
+    for (let k = 1 + next(prefix === '0b' ? 120 : 40); k > 0; k--) s += next(3) ? digits[next(digits.length)] : '0';
+    texts.push(s);
+  }
+  for (const s of texts) {
+    const got = rt.e.rt_num(rt.enc(s)), want = oracleToNumber(s);
+    check(sameNum(got, want), 'rt_num radix', `${s.slice(0, 60)} got ${got} want ${want}`);
+    if (!Number.isFinite(want)) continue;
+    // The value itself and its neighbours, as numbers and as texts.
+    for (const x of [want, bitsf64(f64bits(want) + 1n)]) for (const y of [x, String(x)]) {
+      const of = `${s} / ${JSON.stringify(y)}`, l = newList(rt);
+      check(rt.e.rt_eq(rt.enc(s), rt.enc(y)) === (oracleEq(s, y) ? 1 : 0), 'rt_eq radix', of);
+      check(rt.e.rt_lt(rt.enc(s), rt.enc(y)) === (oracleLt(s, y) ? 1 : 0), 'rt_lt radix', of);
+      rt.e.rt_list_push(l, rt.enc(s));
+      check(rt.e.rt_list_find(l, rt.enc(y)) === oracleListFind([s], y) + 1, 'rt_list_find radix', of);
+    }
+  }
+  console.log(`  ${texts.length} texts`);
+});
+
 section('text operators', () => {
   const rt = sharedRT;
   for (let i = 0; i < 2000; i++) {
@@ -955,6 +984,19 @@ section('targets motion costumes', () => {
     rt.f64v[T / 8] = x; rt.f64v[(T + 8) / 8] = y; rt.f64v[(T + 16) / 8] = dir; rt.f64v[(T + 24) / 8] = size; rt.u32[(T + 108) / 4] = style;
     rt.u32[(T + 200) / 4] = 0;
   }
+
+  // A visible sprite that changed asks for a redraw even if it hides before the host looks.
+  for (const [visible, moves, wanted] of [[1, true, 1], [1, false, 0], [0, true, 0]]) {
+    setRaw(0, 0);
+    rt.u32[(T + 100) / 4] = visible;
+    rt.u32[(T + 196) / 4] = 0;
+    rt.u32[(IO + 20) / 4] = 0;
+    if (moves) rt.e.rt_goto(T, 5, 5);
+    rt.e.rt_show(T, 0);
+    check(rt.u32[(IO + 20) / 4] === wanted, 'hide after a change asks for a redraw', `visible ${visible} moves ${moves}`);
+  }
+  rt.e.rt_show(T, 1);
+  rt.u32[(IO + 20) / 4] = 0;
 
   for (const d of [-720, -541, -540, -539, -181, -180, -179, -90, 0, 90, 179, 180, 181, 359, 360, 540, 541, 720, NaN, Infinity]) {
     setRaw(0, 0, 90);

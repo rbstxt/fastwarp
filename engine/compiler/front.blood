@@ -187,7 +187,7 @@ fn param(mut c: C, name: R) -> u64 {
     NONE
 }
 
-/// 拡張機能のブロック。番号はweb/host/extensions.jsと合わせる。16以上の文は終わるまで待つ
+/// 拡張機能のブロック。番号はweb/host/extensions.jsと合わせる。待つかどうかはext_waits
 fn ext_stmt(mut c: C, b: u64, o: R) -> u64 {
     let names: Vec<str> = ["music_setTempo", "music_changeTempo", "music_setInstrument", "music_midiSetInstrument",
         "pen_setPenHueToNumber", "pen_changePenHueBy", "pen_setPenShadeToNumber", "pen_changePenShadeBy",
@@ -202,6 +202,36 @@ fn ext_stmt(mut c: C, b: u64, o: R) -> u64 {
         }
     }
     NONE
+}
+
+/// A call of a block that the sprite does not define does nothing, unless it is one that TurboWarp's debugger
+/// brings along: "log", "warn" and "error", with their names between zero-width spaces. The debugger names its
+/// input arg0, whatever the project says. Its "breakpoint" does nothing here.
+fn log_stmt(mut c: C, b: u64) -> u64 {
+    let n = c.get(c.get(b, "mutation"), "proccode")
+    if n == 0 { return 0 }
+    let code = text(mut c, c.r(n))
+    let names: Vec<str> = ["log", "warn", "error"]
+    for i in 0..names.len() {
+        let o: Vec<u8> = []
+        utf8(mut o, 0x200B)
+        utf8(mut o, 0x200B)
+        o.push_str(names[i])
+        utf8(mut o, 0x200B)
+        utf8(mut o, 0x200B)
+        o.push_str(" %s")
+        let name = add(mut c, o)
+        if eqr(c, code, name) {
+            c.logs = true
+            let a = c.get(c.get(b, "inputs"), "arg0")
+            let v = c.at(a, 1)
+            let empty = lit(mut c, "")
+            let x = if v == 0 || c.js[v].k == 0 { strn(mut c, empty) } else { input(mut c, a, true) }
+            let z = num(mut c, 0.0)
+            return stmt(mut c, .Ext, EXT_LOG + i, x, z)
+        }
+    }
+    0
 }
 
 fn ext(mut c: C, kind: u64, a: u64, b: u64) -> u64 {
@@ -443,7 +473,7 @@ fn proc(mut c: C, pr: u64, df: u64, code: R, warp: bool) -> u64 {
     }
     let ids = parsed(mut c, c.get(pr, "argumentids"))
     let defs = parsed(mut c, c.get(pr, "argumentdefaults"))
-    c.ps.push(P { t: c.t, def: df, ids: ids, defs: defs, code: code, warp: warp, a0: a0, an: n, body: 0, y: false, ret: false, fidx: 0, frame: 0 })
+    c.ps.push(P { t: c.t, def: df, ids: ids, defs: defs, code: code, warp: warp, a0: a0, an: n, body: 0, y: false, logs: false, ret: false, fidx: 0, frame: 0 })
     c.insert(key, code, c.ps.len() - 1)
     c.ps.len() - 1
 }
@@ -725,7 +755,7 @@ fn statement(mut c: C, b: u64) -> u64 {
     if q == 'p' {
         if eqs(c, o, "procedures_call") {
             let k = call(mut c, b)
-            if k == NONE { return 0 }
+            if k == NONE { return log_stmt(mut c, b) }
             return stmt(mut c, .Call, k, 0, 0)
         }
         if eqs(c, o, "procedures_return") {

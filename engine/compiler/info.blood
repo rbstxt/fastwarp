@@ -261,6 +261,7 @@ pub fn write_info(mut c: C) {
     }
     c.w("]")
     if c.video { c.w(",\"videoSensing\":true") }
+    if c.logs { c.w(",\"logs\":true") }
     c.w(",\"monitors\":[")
     let ms = c.get(0, "monitors")
     let i = ms + 1

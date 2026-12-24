@@ -532,16 +532,17 @@ fn clear(mut c: C, l: u64) {
     set_length(mut c, l, 0)
 }
 
-/// 反復回数をi64で積む: i=x; i>=0.5; i-- の回数
+/// 反復回数をi64で積む: Math.round(x)。足すのは0.5の1つ手前の数で、0.5だと0.49999999999999994が
+/// 1回になり、2^52以上の奇数が1つずれる。ちょうど半分は、足した結果の丸めで次の整数に届く
 fn times(mut c: C, x: u64) {
     let n = c.ns[x]
     if n.op == Op.Num && n.f.abs() < 1.0e15 {
-        let k = (n.f + 0.5).floor()
+        let k = (n.f + 0.49999999999999994).floor()
         c.i64(if k > 0.0 { k.to_u64() } else { 0 })
         return
     }
     numx(mut c, x)
-    c.f64(0.5)
+    c.f64(0.49999999999999994)
     c.b(0xA0)
     c.b(0x9C)
     c.b(0xFC)
@@ -607,7 +608,7 @@ fn axis(mut c: C, off: u64, x: u64, add: u64) {
 
 fn one_stmt(mut c: C, i: u64) {
     let s = c.ss[i]
-    if !quiet(s.op) { flush(mut c) }
+    if !quiet(s) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
     let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
@@ -900,7 +901,7 @@ fn one_stmt(mut c: C, i: u64) {
             val(mut c, s.b)
             val(mut c, s.c)
             c.call_(H_EXT_DO)
-            if s.a < 16 { c.b(0x1A) } else if s.a == 20 { wait_promise(mut c) } else { wait_handle(mut c) }
+            if !ext_waits(s.a) { c.b(0x1A) } else if s.a == 20 { wait_promise(mut c) } else { wait_handle(mut c) }
         }
         .Sound | .SoundWait => {
             c.get_(0)
