@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use rw_theme::a11y::{Frame, Item};
+use rw_theme::a11y::{Frame, Item, Role};
 use serde_json::{Value, json};
 
 struct HostState {
@@ -15,7 +15,8 @@ struct HostState {
     order: Vec<String>,
     modal: Option<String>,
     modal_depth: usize,
-    defer_since: Option<f64>,
+    text_focus: bool,
+    tree_label: Option<String>,
 }
 
 impl HostState {
@@ -25,30 +26,27 @@ impl HostState {
             order: Vec::new(),
             modal: None,
             modal_depth: 0,
-            defer_since: None,
+            text_focus: false,
+            tree_label: None,
         }
     }
 }
 
 thread_local! {
-    static REPAINT_CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
     static HOST: RefCell<HostState> = RefCell::new(HostState::new());
     static PENDING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static PENDING_ESCAPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Remember the egui context so mirror callbacks (activation, keys, Escape, sliders) can wake
-/// the UI from JavaScript. Called by both the editor app and the add-on settings page.
+/// the UI from JavaScript. Called by both the editor app and the add-on settings page. Shares
+/// `web_assets`' single repaint context.
 pub fn set_repaint_ctx(ctx: egui::Context) {
-    REPAINT_CTX.with(|slot| *slot.borrow_mut() = Some(ctx));
+    crate::repaint::set_repaint_ctx(ctx);
 }
 
 fn request_repaint() {
-    REPAINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow().as_ref() {
-            ctx.request_repaint();
-        }
-    });
+    crate::repaint::request_repaint();
 }
 
 /// Drop all diff state (a fresh `RustWarpApp` after a UI restart resends everything).
@@ -56,6 +54,7 @@ pub fn reset() {
     HOST.with(|host| *host.borrow_mut() = HostState::new());
     PENDING.with(|pending| pending.borrow_mut().clear());
     PENDING_ESCAPE.with(|escape| escape.set(false));
+    let _ = rw_theme::a11y::take_focus_request();
     rw_theme::a11y::drain_keys();
     rw_theme::a11y::clear_slider_values();
 }
@@ -112,16 +111,22 @@ pub fn inject_pending(input: &mut egui::RawInput) {
         return;
     }
     for id in ids {
-        let rect = HOST.with(|host| {
+        let found = HOST.with(|host| {
             host.borrow()
                 .sent
                 .get(&id)
                 .filter(|item| !item.disabled && !item.inert && item.role.is_interactive())
-                .map(|item| item.rect)
+                .map(|item| (item.rect, item.role))
         });
-        let Some(rect) = rect else {
+        let Some((rect, role)) = found else {
             continue;
         };
+        if role == Role::TreeItem {
+            // Blocks activate through the editor's own click handler, not by clicking the middle
+            // of the block (which may be an input field).
+            rw_theme::a11y::push_key(&id, "activate", false, false);
+            continue;
+        }
         let pos = rect.center();
         if !pos.x.is_finite() || !pos.y.is_finite() {
             continue;
@@ -177,27 +182,28 @@ pub fn sync_frame(ctx: &egui::Context) {
         return;
     }
     let frame = rw_theme::a11y::take_frame();
-    let now = ctx.input(|input| input.time);
     // A dialog that autofocuses an egui text field (prompt, username, ...) needs DOM focus on
     // eframe's text agent even when the dialog was opened from a mirrored button, where eframe
     // otherwise thinks the app has no focus and never hands the keyboard to the text agent.
     let text_focus = ctx.text_edit_focused();
+    let focus = rw_theme::a11y::take_focus_request();
     let motion = ctx.input(|input| {
         input.is_scrolling()
             || input.pointer.any_down()
             || input.smooth_scroll_delta != egui::Vec2::ZERO
+            || input.zoom_delta() != 1.0
     });
     HOST.with(|host| {
         let mut host = host.borrow_mut();
-        if motion && host.has_changes(&frame) {
-            let since = *host.defer_since.get_or_insert(now);
-            if now - since < 0.25 {
-                ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                return;
-            }
+        // Modal open/close, text focus, focus requests, alerts and the tree label are sent at
+        // once even during a gesture. Everything else waits until scroll / drag / zoom stops and
+        // is then sent once (no intermediate 250 ms patches).
+        let immediate = focus.is_some() || host.has_immediate_changes(&frame, text_focus);
+        if motion && !immediate && host.has_changes(&frame) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            return;
         }
-        host.defer_since = None;
-        host.apply(frame, text_focus);
+        host.apply(frame, text_focus, focus);
     });
     // Inputs nobody consumed this frame must not apply to a later modal.
     rw_theme::a11y::drain_keys();
@@ -263,6 +269,12 @@ fn wire_item(item: &Item) -> Value {
     if item.vertical {
         map.insert("vertical".to_owned(), Value::Bool(true));
     }
+    if let Some(posinset) = item.posinset {
+        map.insert("posinset".to_owned(), Value::from(posinset));
+    }
+    if let Some(setsize) = item.setsize {
+        map.insert("setsize".to_owned(), Value::from(setsize));
+    }
     if item.focused {
         map.insert("focused".to_owned(), Value::Bool(true));
     }
@@ -291,9 +303,37 @@ fn js_sync(json: &str) {
 fn js_sync(_json: &str) {}
 
 impl HostState {
+    fn has_immediate_changes(&self, frame: &Frame, text_focus: bool) -> bool {
+        if self.modal != frame.modal_title
+            || self.modal_depth != frame.modal_depth
+            || self.text_focus != text_focus
+            || self.tree_label != frame.tree_label
+        {
+            return true;
+        }
+        let current_alerts = frame
+            .items
+            .iter()
+            .filter(|item| item.role == Role::Alert)
+            .count();
+        let sent_alerts = self
+            .sent
+            .values()
+            .filter(|item| item.role == Role::Alert)
+            .count();
+        if current_alerts != sent_alerts {
+            return true;
+        }
+        frame
+            .items
+            .iter()
+            .any(|item| item.role == Role::Alert && self.sent.get(&item.id) != Some(item))
+    }
+
     fn has_changes(&self, frame: &Frame) -> bool {
         if self.modal != frame.modal_title
             || self.modal_depth != frame.modal_depth
+            || self.tree_label != frame.tree_label
             || self.order.len() != frame.items.len()
             || self.sent.len() != frame.items.len()
         {
@@ -311,7 +351,7 @@ impl HostState {
         false
     }
 
-    fn apply(&mut self, frame: Frame, text_focus: bool) {
+    fn apply(&mut self, frame: Frame, text_focus: bool, focus: Option<String>) {
         let items = frame.items;
         let mut upsert: Vec<Item> = Vec::new();
         let mut missing = false;
@@ -342,12 +382,15 @@ impl HostState {
                 .any(|(id, item)| id != &item.id);
         let modal_changed = self.modal != frame.modal_title;
         let depth_changed = self.modal_depth != frame.modal_depth;
-        let focus = rw_theme::a11y::take_focus_request();
+        let focus_changed = self.text_focus != text_focus;
+        let tree_changed = self.tree_label != frame.tree_label;
         if upsert.is_empty()
             && remove.is_empty()
             && !order_changed
             && !modal_changed
             && !depth_changed
+            && !focus_changed
+            && !tree_changed
             && focus.is_none()
         {
             return;
@@ -382,6 +425,13 @@ impl HostState {
         );
         patch.insert("modalDepth".to_owned(), Value::from(frame.modal_depth as u64));
         patch.insert("textFocus".to_owned(), Value::Bool(text_focus));
+        patch.insert(
+            "tree".to_owned(),
+            match &frame.tree_label {
+                Some(label) => Value::String(label.clone()),
+                None => Value::Null,
+            },
+        );
         if let Some(focus) = focus {
             patch.insert("focus".to_owned(), Value::String(focus));
         }
@@ -399,6 +449,8 @@ impl HostState {
         }
         self.modal = frame.modal_title;
         self.modal_depth = frame.modal_depth;
+        self.text_focus = text_focus;
+        self.tree_label = frame.tree_label;
     }
 }
 
@@ -445,5 +497,33 @@ pub fn a11y_dismiss() {
         return;
     }
     PENDING_ESCAPE.with(|escape| escape.set(true));
+    request_repaint();
+}
+
+/// Navigation, edit, delete, shortcut, focus and activation actions from a block tree item.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_tree_key(id: String, key: String) {
+    let action: &'static str = match key.as_str() {
+        "next" => "next",
+        "prev" => "prev",
+        "parent" => "parent",
+        "child" => "child",
+        "first" => "first",
+        "last" => "last",
+        "edit" => "edit",
+        "delete" => "delete",
+        "shortcut" => "shortcut",
+        _ => return,
+    };
+    rw_theme::a11y::push_key(&id, action, false, false);
+    request_repaint();
+}
+
+/// The DOM mirror moved keyboard focus onto a block tree item.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn a11y_tree_focus(id: String) {
+    rw_theme::a11y::push_key(&id, "focus", false, false);
     request_repaint();
 }

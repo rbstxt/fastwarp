@@ -1,6 +1,7 @@
 //! TurboWarp's vertical block editor. See the crate README for runtime and addon integration.
 
 mod addon_hooks;
+mod block_a11y;
 #[cfg(any(target_arch = "wasm32", test))]
 mod browser_text;
 mod connect;
@@ -389,6 +390,8 @@ pub struct Editor {
     category_row_heights: Vec<f32>,
     last_added_category: Option<String>,
     selected_block: Option<Id>,
+    /// Script → block tree state for the DOM accessibility mirror (`block_a11y`).
+    a11y: block_a11y::State,
     context_at: Pos2,
     context_block: Option<Id>,
     context_from_flyout: bool,
@@ -559,6 +562,7 @@ impl Editor {
             category_row_heights: Vec::new(),
             last_added_category: None,
             selected_block: None,
+            a11y: block_a11y::State::default(),
             context_at: Pos2::ZERO,
             context_block: None,
             context_from_flyout: false,
@@ -770,6 +774,7 @@ impl Editor {
                 self.ingest_notice_generation = None;
                 self.monitor_specs.clear();
                 self.monitors.clear();
+                self.a11y.reset();
             }
             Event::WorkspaceUpdate { target, xml } => {
                 if let Ok((workspace, report)) = Workspace::parse_reported(xml) {
@@ -1027,6 +1032,7 @@ impl Editor {
 
     fn highlight_reset(&mut self) {
         self.selected_block = None;
+        self.a11y.reset();
         self.context_block = None;
         self.context_from_flyout = false;
         self.field = None;
@@ -1594,6 +1600,9 @@ impl Editor {
         self.apply_pending_select_category(state, flyout, categories);
         self.apply_capture_state(workspace, flyout, rt);
         state.block_drop_feedback = None;
+        if rw_theme::a11y::enabled() {
+            self.handle_a11y_events(ui, workspace, state, rt);
+        }
         if !self.block_gesture(ui, &response, workspace) {
             self.input(
                 ui, &response, workspace, flyout, categories, state, rt, palette,
@@ -1601,6 +1610,9 @@ impl Editor {
         }
         state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
+        if rw_theme::a11y::enabled() {
+            self.register_workspace_a11y(ui, workspace);
+        }
         #[cfg(target_arch = "wasm32")]
         let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
