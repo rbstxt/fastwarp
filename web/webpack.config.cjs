@@ -5,6 +5,7 @@ const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const addons = path.join(__dirname, 'addons', 'index.js');
 const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
+const PACKAGER_LOCALES_DIR = path.join(__dirname, '..', 'crates', 'rw-packager', 'locales');
 
 const STATIC_ASSETS = [
     ['favicon.ico', path.join(__dirname, 'favicon.ico')],
