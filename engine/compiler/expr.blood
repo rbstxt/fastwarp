@@ -2277,7 +2277,7 @@ fn pre(mut c: C, i: u64) {
     if !c.imp[i] { return }
     let n = c.ns[i]
     let calls = has_call(c, i)
-    note(mut c, i)
+    jot(mut c, i)
     c.imp[i] = false
     if n.op is .And | .Or | .Call { return }
     if n.op is .Get | .Has | .Find {
@@ -2292,7 +2292,7 @@ fn pre(mut c: C, i: u64) {
         if joined || la || lb {
             let which = if joined || la { n.a } else { n.b }
             let j = c.ns[which]
-            note(mut c, which)
+            jot(mut c, which)
             c.imp[which] = false
             lift(mut c, j.a)
             lift(mut c, j.b)
@@ -2338,7 +2338,7 @@ fn spill_num(mut c: C, i: u64) {
     number_of(mut c, i)
     c.set_(t)
     c.td.push(t)
-    note(mut c, i)
+    jot(mut c, i)
     c.ns[i] = N { op: .Tmp, m: 3, a: t, b: 0, c: 0, f: 0.0 }
     c.imp[i] = false
     c.bail[i] = false
@@ -2360,7 +2360,7 @@ fn number_of(mut c: C, i: u64) {
 }
 
 /// 退避などで置き換わる前の式iを控える。同じ本体をもう一度書き出すときだけ要る
-pub fn note(mut c: C, i: u64) {
+pub fn jot(mut c: C, i: u64) {
     if c.twice { c.spilled.push((i, c.ns[i], c.bail[i], c.imp[i])) }
 }
 
@@ -2377,7 +2377,7 @@ pub fn unspill(mut c: C) {
 
 fn spill(mut c: C, i: u64) {
     let n = c.ns[i]
-    note(mut c, i)
+    jot(mut c, i)
     if plain_number(c, i) {
         let t = local(mut c, TD)
         numn(mut c, i)
