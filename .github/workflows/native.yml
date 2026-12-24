@@ -37,11 +37,18 @@ jobs:
       # The crate has a Cargo.lock of its own, and rust-cache makes the key from it.
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: crates/rw-native-engine, shared-key: native, cache-workspace-crates: false, cache-on-failure: true }
-      - run: cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml
+      # The engine's machine code goes into the binary, as in a release: made by a first build, taken in by a second one.
+      - name: Build
+        run: |
+          build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml; }
+          build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
       - id: upload
         uses: actions/upload-artifact@v4
         with: { name: fastwarp-run, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 7 }
-      - run: cargo test --locked --manifest-path crates/rw-native-engine/Cargo.toml
+      # Tests play whole projects, which takes minutes when Cranelift itself is not optimized.
+      - name: Test
+        env: { CARGO_PROFILE_FAST_DEBUG_ASSERTIONS: "true", CARGO_PROFILE_FAST_OVERFLOW_CHECKS: "true" }
+        run: cargo test --locked --profile fast --manifest-path crates/rw-native-engine/Cargo.toml
       - name: Math against V8, to the last bit
         run: |
           node tools/native-bench/jsmath-check.mjs "$RUNNER_TEMP/cases.bin" 300000
@@ -52,11 +59,18 @@ jobs:
         if: ${{ !cancelled() }}
         env: { FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
         run: node tools/native-bench/own-projects.mjs
+      # Whose fault a difference is, its first word says. TurboWarp's own differences are let through: engine/ has them too.
+      - name: The order of scripts, frame by frame
+        if: ${{ !cancelled() }}
+        env: { FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
+        run: |
+          node tools/native-bench/thread-cases.mjs
+          for args in "1 400 24" "2 1000 10" "3 100 45"; do node tools/native-bench/fuzz-threads.mjs $args --avoid hide --allow turbowarp; done
       - name: Random projects against TurboWarp
         if: ${{ !cancelled() }}
         env: { FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
         run: |
-          for args in "2024 300 30" "5 300 40 num"; do node tools/native-bench/fuzz.mjs $args; done
+          for args in "2024 300 30" "5 300 40 num"; do node tools/native-bench/fuzz.mjs $args --allow turbowarp; done
 
   measure:
     needs: check

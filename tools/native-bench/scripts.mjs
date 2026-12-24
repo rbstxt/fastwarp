@@ -1,6 +1,6 @@
 // Projects about scripts and their order, written as short trees, for fuzz-threads.mjs and thread-cases.mjs.
 //
-// {sprites: [{name, hidden?, vars?, scripts: [[hat, ...blocks]], procs?: {name: {warp?, body}}}], backdrops?: [names]}
+// {sprites: [{name, hidden?, vars?, costumes?, sounds?: {name: seconds}, scripts: [[hat, ...blocks]], procs?: {name: {warp?, body}}}], backdrops?: [names], fenced?}
 // The first sprite is the stage. A block is an array: its name, then its arguments; a body is an array of blocks.
 // An argument is a number, a text or a reporter, which is an array too. All sprites share the list "log" and the
 // variables of the stage; those of a sprite belong to each of its clones.
@@ -9,6 +9,8 @@ const field = (name, value, id = null) => ({[name]: [value, id]});
 // name: [opcode, inputs in order, fields in order]. SUBSTACK and SUBSTACK2 take bodies.
 const BLOCKS = {
     log: ['data_addtolist', ['ITEM'], () => field('LIST', 'log', 'log')],
+    insertLog: ['data_insertatlist', ['INDEX', 'ITEM'], () => field('LIST', 'log', 'log')],
+    clearLog: ['data_deletealloflist', [], () => field('LIST', 'log', 'log')],
     wait: ['control_wait', ['DURATION']],
     waitUntil: ['control_wait_until', ['CONDITION']],
     repeat: ['control_repeat', ['TIMES', 'SUBSTACK']],
@@ -34,6 +36,11 @@ const BLOCKS = {
     moveX: ['motion_changexby', ['DX']],
     glide: ['motion_glidesecstoxy', ['SECS', 'X', 'Y']],
     ghost: ['looks_changeeffectby', ['CHANGE'], () => field('EFFECT', 'GHOST')],
+    play: ['sound_play', ['SOUND_MENU']],
+    playUntilDone: ['sound_playuntildone', ['SOUND_MENU']],
+    stopSounds: ['sound_stopallsounds', []],
+    clearSoundEffects: ['sound_cleareffects', []],
+    setPitch: ['sound_seteffectto', ['VALUE'], () => field('EFFECT', 'PITCH')],
     volume: ['sound_setvolumeto', ['VOLUME']],
     pitch: ['sound_changeeffectby', ['VALUE'], () => field('EFFECT', 'PITCH')],
     backdrop: ['looks_switchbackdropto', ['BACKDROP']],
@@ -46,6 +53,26 @@ const BLOCKS = {
     count: ['control_incr_counter', []],
     penDown: ['pen_penDown', []],
     clearPen: ['pen_clear', []],
+    gotoxy: ['motion_gotoxy', ['X', 'Y']],
+    setX: ['motion_setx', ['X']],
+    setY: ['motion_sety', ['Y']],
+    moveY: ['motion_changeyby', ['DY']],
+    steps: ['motion_movesteps', ['STEPS']],
+    right: ['motion_turnright', ['DEGREES']],
+    left: ['motion_turnleft', ['DEGREES']],
+    point: ['motion_pointindirection', ['DIRECTION']],
+    towards: ['motion_pointtowards', ['TOWARDS']],
+    goTo: ['motion_goto', ['TO']],
+    glideTo: ['motion_glideto', ['SECS', 'TO']],
+    turns: ['motion_setrotationstyle', [], name => field('STYLE', name)],
+    size: ['looks_setsizeto', ['SIZE']],
+    grow: ['looks_changesizeby', ['CHANGE']],
+    effect: ['looks_seteffectto', ['VALUE'], name => field('EFFECT', name)],
+    changeEffect: ['looks_changeeffectby', ['CHANGE'], name => field('EFFECT', name)],
+    clearEffects: ['looks_cleargraphiceffects', []],
+    costume: ['looks_switchcostumeto', ['COSTUME']],
+    nextCostume: ['looks_nextcostume', []],
+    changeVolume: ['sound_changevolumeby', ['VOLUME']],
     // Reporters
     '+': ['operator_add', ['NUM1', 'NUM2']],
     '*': ['operator_multiply', ['NUM1', 'NUM2']],
@@ -65,7 +92,20 @@ const BLOCKS = {
     x: ['motion_xposition', []],
     volumeNow: ['sound_volume', []],
     backdropName: ['looks_backdropnumbername', [], () => field('NUMBER_NAME', 'name')],
+    direction: ['motion_direction', []],
+    y: ['motion_yposition', []],
+    sizeNow: ['looks_size', []],
+    costumeNow: ['looks_costumenumbername', [], name => field('NUMBER_NAME', name)],
+    backdropNumber: ['looks_backdropnumbername', [], () => field('NUMBER_NAME', 'number')],
+    of: ['sensing_of', ['OBJECT'], name => field('PROPERTY', name)],
+    distance: ['sensing_distanceto', ['DISTANCETOMENU']],
+    mouseX: ['sensing_mousex', []],
+    mouseY: ['sensing_mousey', []],
+    username: ['sensing_username', []],
+    days: ['sensing_dayssince2000', []],
+    current: ['sensing_current', [], name => field('CURRENTMENU', name)],
     counter: ['control_get_counter', []],
+    itemOfLog: ['data_itemoflist', ['INDEX'], () => field('LIST', 'log', 'log')],
     logLength: ['data_lengthoflist', [], () => field('LIST', 'log', 'log')]
 };
 const HATS = {
@@ -80,7 +120,7 @@ const HATS = {
 const BODIES = new Set(['SUBSTACK', 'SUBSTACK2']);
 
 /** The project.json of such a tree. */
-export function project ({sprites, backdrops = ['one'], turbo}) {
+export function project ({sprites, backdrops = ['one'], fenced = true}) {
     const messages = new Set();
     const targets = sprites.map((sprite, index) => {
         const blocks = {}, isStage = index === 0;
@@ -128,7 +168,8 @@ export function project ({sprites, backdrops = ['one'], turbo}) {
                 return id;
             }
             const [opcode, names, fields] = BLOCKS[name] ?? (() => { throw new Error(`unknown block ${name}`); })();
-            const id = put(opcode, fields ? {fields: fields()} : {});
+            // A field that is not always the same comes first.
+            const id = put(opcode, fields ? {fields: fields.length ? fields(values.shift()) : fields()} : {});
             args(id, names, values);
             return id;
         }
@@ -160,12 +201,13 @@ export function project ({sprites, backdrops = ['one'], turbo}) {
             blocks[id].inputs.custom_block = [1, proto];
             blocks[id].next = body(list, id);
         }
+        const sound = ([name, seconds], i) => ({name, dataFormat: 'wav', format: '', assetId: String(i).repeat(32), md5ext: String(i).repeat(32) + '.wav', rate: 1000, sampleCount: seconds * 1000});
         const costume = name => ({name, dataFormat: 'svg', assetId: '0'.repeat(32), md5ext: '0'.repeat(32) + '.svg', rotationCenterX: 10, rotationCenterY: 10, bitmapResolution: 1});
         return {
-            isStage, name: isStage ? 'Stage' : sprite.name, blocks, comments: {}, currentCostume: 0, sounds: [], volume: 100, layerOrder: index,
+            isStage, name: isStage ? 'Stage' : sprite.name, blocks, comments: isStage && !fenced ? {c: {text: '{"runtimeOptions":{"fencing":false}} // _twconfig_', x: 0, y: 0, width: 1, height: 1, blockId: null, minimized: false}} : {}, currentCostume: 0, sounds: Object.entries(sprite.sounds ?? {}).map(sound), volume: 100, layerOrder: index,
             variables: Object.fromEntries(Object.entries(sprite.vars ?? {}).map(([name, value]) => [`v${index}_${name}`, [name, value]])),
             lists: isStage ? {log: ['log', []]} : {}, broadcasts: {},
-            costumes: isStage ? backdrops.map(costume) : [costume('box')],
+            costumes: (isStage ? backdrops : sprite.costumes ?? ['box']).map(costume),
             ...(isStage ? {tempo: 60, videoTransparency: 50, videoState: 'off', textToSpeechLanguage: null} : {visible: !sprite.hidden, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'})
         };
     });

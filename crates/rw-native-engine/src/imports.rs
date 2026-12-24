@@ -1,6 +1,6 @@
 //! Every `h.*` function that compiled projects import (`engine/web/host/imports.js`).
 
-use crate::host::{self, Cx, Handle, Hat, Host, TargetId, at, mem_mut, new_string, split, text, units};
+use crate::host::{self, Cx, Handle, Hat, Host, Promise, TargetId, at, mem_mut, new_string, split, text, units};
 use crate::input::{KeyArg, key_arg_to_scratch};
 use crate::jsmath::{self, js_round};
 use crate::values::{MemMut, STRING_TAG, TAG_MASK, Value, number_bits};
@@ -132,6 +132,8 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
                     let i = (cx.data_mut().random.next() * (count - 1.0)).floor();
                     Some(if i >= now { i + 1.0 } else { i })
                 }
+                // Those are for sprites: here they are names that the stage does not have.
+                "next costume" | "previous costume" => Some(now),
                 _ => None,
             };
         }
@@ -163,15 +165,18 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     }
     let now = h.clock.now();
     let player = h.audio.play(id, (target.sprite, index as u32), sound.seconds, target.pitch, wait != 0, now);
-    Ok(if wait != 0 { host::new_handle(cx, Handle::Sound(player)) } else { 0 })
+    Ok(if wait != 0 { host::new_handle(cx, Handle::Promise(Promise::Sound(player))) } else { 0 })
 }
 
 fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i32 {
     let limit = if cx.data_mut().has_misc_limits() { 360.0 } else { 1000.0 };
     let h = cx.data_mut();
-    let Some(target) = h.target_at(ptr).and_then(|t| h.targets.get_mut(t)) else { return 0 };
+    let Some(id) = h.target_at(ptr) else { return 0 };
+    let Some(target) = h.targets.get_mut(id) else { return 0 };
     let (effect, limit) = if which == 0 { (&mut target.pitch, limit) } else { (&mut target.pan, 100.0) };
     *effect = clamp(value + if change != 0 { *effect } else { 0.0 }, -limit, limit);
+    let pitch = target.pitch;
+    h.audio.set_pitch(id, pitch, h.clock.now());
     host::next_frame(cx)
 }
 
@@ -270,7 +275,13 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("h", "exp", jsmath::exp)?;
     linker.func_wrap("h", "pow", jsmath::pow)?;
     linker.func_wrap("h", "random", |mut c: Caller<'_, Host>| c.data_mut().random.next())?;
-    linker.func_wrap("h", "now", |c: Caller<'_, Host>| c.data().now())?;
+    linker.func_wrap("h", "now", |mut c: Caller<'_, Host>| {
+        // Not asked by a script but between two passes, for which a made-up clock moves on.
+        if !c.data().clock.is_real() && scheduler::active(&c.as_context_mut()).is_none() {
+            c.data().clock.pass();
+        }
+        c.data().now()
+    })?;
     linker.func_wrap("h", "days", |c: Caller<'_, Host>| crate::tick::days(c.data().now()))?;
     linker.func_wrap("h", "current", |c: Caller<'_, Host>, which: i32| current(c.data().now(), which))?;
     linker.func_wrap("h", "loudness", || -1.0f64)?;
@@ -309,8 +320,11 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("sound_effect", |cx, t: i32, which: i32, value: f64, change: i32| -> i32 { Ok(sound_effect(&mut cx, t, which, value, change)) });
     h!("sound_effects_clear", |cx, t: i32| -> () {
         let h = cx.data_mut();
-        if let Some(target) = h.target_at(t).and_then(|t| h.targets.get_mut(t)) {
+        if let Some(id) = h.target_at(t)
+            && let Some(target) = h.targets.get_mut(id)
+        {
             (target.pitch, target.pan) = (0.0, 0.0);
+            h.audio.set_pitch(id, 0.0, h.clock.now());
         }
         Ok(())
     });
@@ -341,7 +355,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         if let Some(target) = scheduler::active_target(&cx) {
             host::say_until(cx.data_mut(), target, until);
         }
-        Ok(host::new_handle(&mut cx, Handle::Sleep { until, first: true, rest: false }))
+        Ok(host::new_handle(&mut cx, Handle::Promise(Promise::Time(until))))
     });
     h!("last_key", |cx| -> i64 {
         let name = cx.data().input.last.map(|k| k.to_string()).unwrap_or_default();

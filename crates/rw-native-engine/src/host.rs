@@ -211,9 +211,17 @@ pub struct Bubble {
 
 /// What a waiting block looks at again and again.
 pub enum Handle {
+    Promise(Promise),
+    /// A promise that was kept between two frames, the only time when scratch-vm's scripts hear of it.
+    Kept,
+    /// A rest is looked at in each pass, and again within the frame that it began in: one of no length ends there.
+    Rest { until: f64, first: bool },
+}
+
+pub enum Promise {
     Sound(u32),
     Ask(u32),
-    Sleep { until: f64, first: bool, rest: bool },
+    Time(f64),
 }
 
 pub struct Host {
@@ -435,7 +443,7 @@ pub fn new_handle(cx: &mut Cx, handle: Handle) -> i32 {
 /// Without the misc limits they only ask for a redraw.
 pub fn next_frame(cx: &mut Cx) -> i32 {
     if cx.data().misc_limits {
-        return new_handle(cx, Handle::Sleep { until: f64::NEG_INFINITY, first: true, rest: false });
+        return new_handle(cx, Handle::Promise(Promise::Time(f64::NEG_INFINITY)));
     }
     request_redraw(cx);
     0
@@ -998,7 +1006,7 @@ fn start_clock(cx: &mut Cx) -> Result<()> {
 }
 
 fn run_scripts(cx: &mut Cx) -> Result<()> {
-    crate::scheduler::remove_killed(cx)?;
+    crate::scheduler::sweep(cx, true)?;
     for hat in [Hat::Touching, Hat::Greater] {
         if let Some(starts) = cx.data().hat(hat) {
             crate::scheduler::start_edge(cx, starts)?;
@@ -1069,23 +1077,39 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
 
 // Waiting
 
+impl Host {
+    /// Between two frames: whether a waiting script can go on.
+    pub fn wake(&mut self, handle: i32) -> bool {
+        let Some(handle) = self.handles.get_mut(handle_key(handle)) else { return false };
+        let kept = match handle {
+            Handle::Promise(Promise::Time(until)) => self.frame_start >= *until,
+            Handle::Promise(Promise::Sound(player)) => self.audio.finished(*player, self.frame_start),
+            Handle::Promise(Promise::Ask(ask)) => !self.asks.iter().any(|a| a.id == *ask),
+            Handle::Kept | Handle::Rest { .. } => return true,
+        };
+        if kept {
+            *handle = Handle::Kept;
+        }
+        kept
+    }
+}
+
 /// The status that a waiting script returns: 0 over, 1 go on in this frame, 2 a wait like a promise.
 pub fn busy(cx: &mut Cx, id: i32) -> i32 {
     let active = crate::scheduler::active(cx);
     let h = cx.data_mut();
     let Some(handle) = h.handles.get_mut(handle_key(id)) else { return 0 };
     let status = match handle {
-        Handle::Sound(player) => if h.audio.finished(*player, h.frame_start) { 0 } else { 2 },
-        Handle::Ask(ask) => if h.asks.iter().any(|a| a.id == *ask) { 2 } else { 0 },
-        Handle::Sleep { until, first, rest } => {
+        Handle::Promise(_) => 2,
+        Handle::Kept => 0,
+        Handle::Rest { until, first } => {
             if std::mem::take(first) {
-                // A rest is looked at again within the frame: one of no length ends there.
-                return if *rest { 1 } else { 2 };
+                return 1;
             }
-            if (if *rest { h.clock.now() } else { h.frame_start }) < *until {
+            if h.clock.now() < *until {
                 2
             } else {
-                if *rest && let Some(thread) = active {
+                if let Some(thread) = active {
                     h.rests.retain(|r| !r.0.same_record(thread));
                     h.rests.push((thread, *until, h.msecs));
                 }
@@ -1109,7 +1133,7 @@ pub fn ask(cx: &mut Cx, target: TargetId, question: String) -> i32 {
     if h.asks.len() == 1 {
         say_question(cx);
     }
-    new_handle(cx, Handle::Ask(id))
+    new_handle(cx, Handle::Promise(Promise::Ask(id)))
 }
 
 fn say_question(cx: &mut Cx) {

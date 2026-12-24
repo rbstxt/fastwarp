@@ -430,6 +430,7 @@ fn start_again(cx: &mut Cx, at: u32, restarts: bool, target: TargetId, script: u
         old.place = NOWHERE;
         record(m, new).begin(place);
         put(m, h, place, new);
+        MemMut(m).set_u32(h.threads.ctl + ctl::AGAIN, 1);
         return Ok(Some(new));
     }
     if r.state != state::DONE {
@@ -610,8 +611,9 @@ fn drop_all(cx: &mut Cx, list: Vec<u32>) -> Result<()> {
     Ok(())
 }
 
-/// Forgets threads that were stopped between two frames, or by a thread behind them in the last pass.
-pub fn remove_killed(cx: &mut Cx) -> Result<()> {
+/// Forgets threads that were stopped since the last pass, or in it by a thread behind them. Between two frames those
+/// whose promise was kept run again, which "broadcast and wait" can tell before they get their turn.
+pub fn sweep(cx: &mut Cx, between_frames: bool) -> Result<()> {
     let (m, h) = split(cx);
     let c = h.threads.ctl;
     let (list, len) = (Mem(m).u32(c + ctl::LIST), Mem(m).u32(c + ctl::LEN));
@@ -626,6 +628,9 @@ pub fn remove_killed(cx: &mut Cx) -> Result<()> {
             r.place = NOWHERE;
             r.generation = r.generation.wrapping_add(1);
             continue;
+        }
+        if between_frames && r.state == state::WAITING && h.wake(r.handle) {
+            r.state = state::RUNNING;
         }
         if kept != i {
             r.place = kept;
@@ -656,7 +661,7 @@ fn settle(cx: &mut Cx) -> Result<()> {
             MemMut(m).set_u32(list + i as u32 * 4, at);
         }
         MemMut(m).set_u32(c + ctl::LEN, len);
-        remove_killed(cx)?;
+        sweep(cx, false)?;
     }
     for at in std::mem::take(&mut cx.data_mut().threads.left) {
         clean(cx, at)?;
@@ -738,8 +743,8 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     let (end, turbo, redraw) = (start + 0.75 * h.step_ms, h.turbo, h.io + io::REDRAW);
     MemMut(m).set_f64(h.io + io::FRAME_START, start);
     MemMut(m).set_i32(c + ctl::FIRST, 1);
-    // A made-up clock moves with the passes, so each of them has to come back here.
-    let many = h.clock.is_real() as i32;
+    // A made-up clock moves on when `pass` asks for the time between two passes (`h.now`).
+    let many = 1;
     let pass = h.wasm().pass.clone().expect("the project is there before it runs");
     loop {
         let (m, h) = split(cx);

@@ -21,28 +21,35 @@ const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness'
 
 /** Runs `body` with the clock, the random numbers and setTimeout of page.js in place of the real ones. */
 async function inMadeUpTime (seed, body) {
-    const real = {now: Date.now, perf: performance.now, random: Math.random, setTimeout: globalThis.setTimeout};
+    const real = {Date, perf: performance.now, random: Math.random, setTimeout: globalThis.setTimeout};
     const clock = {t: 1e6, looks: 0, stepping: false, timers: []};
     clock.pass = () => { clock.t += 1; clock.looks = 0; };
     clock.now = () => Math.floor(1.7e12 + (++clock.looks > 100000 ? (clock.t += 1 / 128) : clock.t));
-    clock.nextFrame = async () => {
-        clock.t = Math.floor(clock.t / 1000 * 29.7 + 1.0001) * 1000 / 29.7;
-        const over = clock.timers.filter(timer => timer.end <= clock.t);
-        clock.timers = clock.timers.filter(timer => timer.end > clock.t);
+    // Engines end a frame early where nothing more can happen in it; what comes between two frames sees the same time.
+    clock.endFrame = () => { clock.t = Math.max(clock.t, clock.start + 26); };
+    clock.nextFrame = async (more = () => {}) => {
+        clock.start = clock.t = Math.floor(clock.t / 1000 * 29.7 + 1.0001) * 1000 / 29.7;
+        const now = clock.now(), over = clock.timers.filter(timer => timer.end <= now);
+        clock.timers = clock.timers.filter(timer => timer.end > now);
         for (const {f} of over) f();
+        more();
         await settle();
     };
-    let s = seed;
+    // Another sequence while loading: scratch-vm makes the ids of sprites and clones from it, and two could be the same.
+    let s = seed + 1e9;
     clock.reseed = () => { s = seed; };
     Math.random = () => (s = s * 16807 % 2147483647) / 2147483647;
-    Date.now = clock.now;
+    globalThis.Date = class extends real.Date {
+        constructor (...parts) { super(...(parts.length ? parts : [clock.now()])); }
+        static now () { return clock.now(); }
+    };
     performance.now = () => clock.now() - 1.7e12;
-    // Blocks such as "say for 2 seconds" wait with it.
-    globalThis.setTimeout = (f, ms, ...rest) => (clock.stepping ? -clock.timers.push({f: () => f(...rest), end: clock.t + (ms || 0)}) : real.setTimeout(f, ms, ...rest));
+    // Blocks such as "say for 2 seconds" wait with it. In whole milliseconds, as Date.now counts, which the engines use.
+    globalThis.setTimeout = (f, ms, ...rest) => (clock.stepping ? -clock.timers.push({f: () => f(...rest), end: clock.now() + (ms || 0)}) : real.setTimeout(f, ms, ...rest));
     try {
         return await body(clock);
     } finally {
-        Date.now = real.now; performance.now = real.perf; Math.random = real.random; globalThis.setTimeout = real.setTimeout;
+        globalThis.Date = real.Date; performance.now = real.perf; Math.random = real.random; globalThis.setTimeout = real.setTimeout;
     }
 }
 /** Lets promises go on, as they do between two frames. */
@@ -68,6 +75,19 @@ function blindRenderer () {
     return new Proxy(known, {get: (o, name) => (name in o ? o[name] : typeof name === 'string' && /^create/.test(name) ? create : nothing)});
 }
 
+// TurboWarp took out the end of lists at 200,000 items: scratch-vm's src/blocks/scratch3_data.js.
+function officialLists (rt) {
+    const LIMIT = 200000, primitives = rt._primitives, {data_addtolist: add, data_insertatlist: insert} = primitives;
+    const items = (args, util) => util.target.lookupOrCreateList(args.LIST.id, args.LIST.name).value;
+    primitives.data_addtolist = (args, util) => { if (items(args, util).length < LIMIT) add(args, util); };
+    primitives.data_insertatlist = (args, util) => {
+        const list = items(args, util), full = list.length >= LIMIT;
+        if (full && (args.INDEX === 'last' || Number(args.INDEX) > LIMIT)) return;
+        insert(args, util);
+        if (list.length > LIMIT) list.pop();
+    };
+}
+
 // The interpreter's "switch backdrop and wait" lets the scripts that it starts take the place of its own in the shared
 // `util`, looks for the list of them in the wrong frame and throws, which ends that frame for all scripts. The next frame
 // goes on as if nothing had happened. Broadcasts put `util` back (BlockUtility.startHats); so does this.
@@ -80,6 +100,32 @@ function mendBackdropWait (rt) {
     };
 }
 
+/** scratch-audio's SoundBank without its sound: when what is played ends. */
+class SilentBank {
+    constructor (sounds, clock) {
+        this.sounds = sounds;
+        this.clock = clock;
+        this.playing = new Map();
+        sounds.forEach((sound, i) => { sound.soundId = i; });
+    }
+    rate (target) { return 2 ** ((target.soundEffects?.pitch ?? 0) / 120); }
+    playSound (target, id) {
+        this.end(id);
+        const {sampleCount, rate} = this.sounds[id], player = {target, rate: this.rate(target), done: null};
+        player.until = this.clock.now() + sampleCount / rate * 1000 / player.rate;
+        this.playing.set(id, player);
+        return new Promise(done => { player.done = done; });
+    }
+    end (id) { this.playing.get(id)?.done(); this.playing.delete(id); }
+    stop (target, id) { if (this.playing.get(id)?.target === target) this.end(id); }
+    stopAllSounds (target) { for (const [id, player] of this.playing) if (player.target === target) this.end(id); }
+    setEffects (target) {
+        const now = this.clock.now(), rate = this.rate(target);
+        for (const player of this.playing.values()) if (player.target === target) { player.until = now + (player.until - now) * player.rate / rate; player.rate = rate; }
+    }
+    ring () { for (const [id, player] of this.playing) if (player.until <= this.clock.now()) this.end(id); }
+}
+
 async function scratchVm (spec, compiled) {
     globalThis.document ??= {hidden: false};
     const {seed = 1, actions = [], trace = null} = spec;
@@ -88,10 +134,11 @@ async function scratchVm (spec, compiled) {
         const errors = [];
         vm.setCompilerOptions({enabled: compiled});
         vm.on('COMPILE_ERROR', (t, e) => errors.push(String(e)));
-        if (!compiled) { officialTrig(vm); mendBackdropWait(rt); }
+        if (!compiled) { officialTrig(vm); officialLists(rt); mendBackdropWait(rt); }
         vm.attachRenderer(blindRenderer());
         await vm.loadProject(jsonOf(spec.project));
         rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
+        const banks = rt.targets.map(t => (t.sprite.soundBank = new SilentBank(t.sprite.sounds, clock)));
         if (spec.turbo) vm.setTurboMode(true);
         const {timer} = rt.sequencer, elapsed = timer.timeElapsed.bind(timer);
         timer.timeElapsed = () => { clock.pass(); return elapsed(); };
@@ -114,10 +161,11 @@ async function scratchVm (spec, compiled) {
                 else if (a.flag) vm.greenFlag();
                 else if (a.stop) vm.stopAll();
             }
-            await clock.nextFrame();
+            await clock.nextFrame(() => banks.forEach(bank => bank.ring()));
             clock.stepping = true;
             rt._step();
             clock.stepping = false;
+            clock.endFrame();
             await settle();
             if (trace) lengths.push(list().value.length);
         }
@@ -141,8 +189,9 @@ export async function browserEngine (spec) {
     const {seed = 1, actions = [], trace = null} = spec;
     return inMadeUpTime(seed, async clock => {
         const {runtime} = await loadProjectData({
-            projectBytes: new TextEncoder().encode(jsonOf(spec.project)), assetBytes: async () => null,
-            rtBytes: wasm.rt, bwcBytes: wasm.bwc, renderer: createFallbackRenderer(null),
+            projectBytes: new TextEncoder().encode(jsonOf(spec.project)), 
+            assetBytes: async name => (/\.wav$/.test(name) ? new Uint8Array(8) : null),
+            rtBytes: wasm.rt, bwcBytes: wasm.bwc, renderer: {...createFallbackRenderer(null), pick: () => -1},
             audio: new HostAudio({headless: true, now: clock.now}), monitors: null,
             env: {now: clock.now, perfNow: clock.now, random: () => Math.random(), username: () => ''}
         });
@@ -160,13 +209,14 @@ export async function browserEngine (spec) {
                 if ((a.at ?? 0) !== frame) continue;
                 if ('key' in a) runtime.input.key(a.key, a.down !== false);
                 else if ('mouse' in a) runtime.input.mouseCanvas(a.mouse[0] + 240, 180 - a.mouse[1], a.down, 480, 360);
-                else if ('answer' in a) runtime.answer(a.answer);
+                else if ('answer' in a) runtime.submitAnswer(a.answer);
                 else if ('broadcast' in a) runtime.startHats('broadcast', a.broadcast);
                 else if (a.flag) runtime.greenFlag();
                 else if (a.stop) runtime.stopAll();
             }
             await clock.nextFrame();
             runtime.step();
+            clock.endFrame();
             await settle();
             if (stage) lengths.push(stage.listLength(stage.info.lists.find(l => l.name === trace)));
         }
@@ -197,7 +247,7 @@ let runner = null;
 function startRunner () {
     const bin = binary();
     if (!bin) throw new Error('no fastwarp-run: build crates/rw-native-engine or set FASTWARP_RUN');
-    const child = spawn(bin, ['--engine', root + 'engine/dist', 'play'], {stdio: ['pipe', 'pipe', 'pipe']});
+    const child = spawn(bin, ['--math', math, '--engine', root + 'engine/dist', 'play'], {stdio: ['pipe', 'pipe', 'pipe']});
     const waiting = [];
     let errors = '';
     child.stderr.setEncoding('utf8').on('data', text => { errors = (errors + text).slice(-2000); });
@@ -211,6 +261,8 @@ function startRunner () {
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream.unref();
     return {child, waiting};
 }
+// Each version of V8 has a Math of its own.
+const v8 = parseFloat(process.versions.v8), math = process.env.FASTWARP_MATH ?? (v8 >= 15.2 ? 'chrome' : v8 >= 13 ? 'node24' : 'legacy');
 /** Throws when the project cannot be played or the runner dies of it. */
 export async function native (spec) {
     runner ??= startRunner();
