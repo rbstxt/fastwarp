@@ -665,6 +665,24 @@ impl CpuRenderer {
                 }
                 continue;
             }
+            let commands: usize = self.pen.log.runs[first..].iter().map(|run| run.count).sum();
+            let (width, height) = (self.pen.width, self.pen.height);
+            if part.large() && commands >= 256 && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
+                let mut number = 0;
+                for i in first..self.pen.log.runs.len() {
+                    let run = self.pen.log.runs[i];
+                    for k in cover.first.saturating_sub(number).min(run.count)..run.count {
+                        let at = run.first + k;
+                        if run.stamps {
+                            self.paint(pen::Command::Stamp(at), part);
+                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], width, height) {
+                            self.paint(pen::Command::Line(at), open);
+                        }
+                    }
+                    number += run.count;
+                }
+                continue;
+            }
             for i in first..self.pen.log.runs.len() {
                 let run = self.pen.log.runs[i];
                 for at in run.first..run.first + run.count {
