@@ -2384,9 +2384,10 @@ pub fn rt_fix10(x: f64) -> f64 {
 @overflow(wrap)
 @export("rt_mod")
 pub fn rt_mod(n: f64, modulus: f64) -> f64 {
-    // For a small whole modulus the quotient times the modulus is exact, so this is the
-    // correctly rounded answer; r < 0 means the division rounded up to a whole number.
-    if modulus > 0.0 && modulus <= 2097152.0 && n.abs() < 2147483648.0 && modulus == modulus.floor() {
+    // For a whole modulus the quotient times the modulus is a whole number of at most n plus the
+    // modulus. Below 2^53 it is exact, so this is the correctly rounded answer; r < 0 means the
+    // division rounded up to a whole number.
+    if modulus > 0.0 && modulus <= 4503599627370496.0 && n.abs() < 4503599627370496.0 && modulus == modulus.floor() {
         let r: f64 = n - (n / modulus).floor() * modulus
         if r > 0.0 { return r }
         if r == 0.0 { return (if n.to_bits() >= 0x8000_0000_0000_0000u64 { -0.0 } else { 0.0 }) }
