@@ -4,7 +4,7 @@ on:
   push: { branches: [main], paths: ["engine/**", .github/workflows/engine.yml] }
   pull_request: { paths: ["engine/**", .github/workflows/engine.yml] }
   workflow_dispatch:
-permissions: { contents: read, actions: read }
+permissions: { contents: read }
 concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: true }
 defaults: { run: { working-directory: engine } }
 
@@ -64,30 +64,3 @@ jobs:
         with: { name: font-conformance-pictures, path: engine/out/fonts/*.png, if-no-files-found: ignore }
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs
-
-  # Temporary one-runner before/after comparison for the list shift work.
-  shift_compare:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 24 }
-      - name: Force toolchain install
-        run: echo force > rt/force-cache-miss
-      - uses: ./.github/actions/engine-wasm
-      - name: Save optimized runtime
-        run: cp dist/rt.wasm /tmp/current.wasm
-      - name: Download baseline runtime
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          rm -rf /tmp/basewasm && mkdir -p /tmp/basewasm
-          gh run download 51463319002 -R rbstxt/fastwarp -n wasm -D /tmp/basewasm
-          cp /tmp/basewasm/rt.wasm /tmp/baseline.wasm
-      - name: Run both on the same runner
-        run: |
-          echo "===== BASELINE (main 1955360b) ====="
-          INSDEL_WASM=/tmp/baseline.wasm node tests/rt/insdel.mjs
-          echo "===== OPTIMIZED ====="
-          INSDEL_WASM=/tmp/current.wasm node tests/rt/insdel.mjs
