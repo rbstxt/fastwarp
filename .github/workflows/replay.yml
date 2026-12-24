@@ -8,6 +8,7 @@ on:
     inputs:
       ids: { description: "Scratch project IDs to replay (empty: all 12)", default: "" }
       reps: { description: "Replays of each project per engine", default: "3" }
+      frames: { description: "Stop after this many frames (0: whole recording)", default: "0" }
   push:
     branches: [main]
     paths:
@@ -62,8 +63,8 @@ jobs:
         run: node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus corpus --root replay --ids "$ID"
       - name: Replay in both engines, alternating
         working-directory: engine
-        env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps || 3 }}" }
-        run: node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --reps "$REPS" --engine both --corpus-root replay --out "out/replay-$ID.json"
+        env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps || 3 }}", FRAMES: "${{ inputs.frames || 0 }}" }
+        run: node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --reps "$REPS" --frames "$FRAMES" --engine both --corpus-root replay --out "out/replay-$ID.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "replay-${{ matrix.id }}", path: "engine/out/replay-${{ matrix.id }}.json", if-no-files-found: error }

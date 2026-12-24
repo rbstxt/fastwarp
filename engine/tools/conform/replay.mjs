@@ -129,7 +129,7 @@ function diffState(a, b) {
   return { target: 'state', field: 'hash', tw: a.slice(0, 80), bw: b.slice(0, 80) };
 }
 
-async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
+async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFrames }) {
   const s = await serve(), br = await launch();
   const page = await br.newPage({ viewport: { width: 480, height: 360 } });
   page.setDefaultTimeout(120_000);
@@ -182,8 +182,8 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
       }
     });
 
-    const evaluated = page.evaluate(([rec, id, budgetMs, withDrawing]) =>
-      Replay.run(rec, { id, budgetMs, withDrawing }), [recording, entry.id, budget, !!draw])
+    const evaluated = page.evaluate(([rec, id, budgetMs, withDrawing, maxFrames]) =>
+      Replay.run(rec, { id, budgetMs, withDrawing, maxFrames }), [recording, entry.id, budget, !!draw, maxFrames || 0])
       .then(r => ({ ...r, cut: false }))
       .catch(e => ({ error: String(e && e.message || e).slice(0, 800) }));
     const outcome = await Promise.race([evaluated, cutPromise]);
@@ -315,7 +315,7 @@ async function main() {
       const order = rep % 2 ? [...engines].reverse() : [...engines];
       const byEngine = {};
       for (const engine of order) {
-        const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId });
+        const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) });
         byEngine[engine] = r;
         // Keep state texts out of the saved results; only the pair comparison needs them.
         const { stateTexts, ...slim } = r;

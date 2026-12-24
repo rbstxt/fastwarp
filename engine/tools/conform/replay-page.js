@@ -647,7 +647,7 @@
       window.__replayContext = ctx;
       return true;
     },
-    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false } = {}) {
+    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false, maxFrames = 0 } = {}) {
       const ctx = window.__replayContext;
       const kind = ctx.kind;
       ctx.frame = 0;
@@ -655,7 +655,7 @@
       const checkpoints = {}, states = {}, stateTexts = {};
       const driftFrames = [];
       let scriptMs = 0, drawMs = 0, frameMs = 0, checkMs = 0, drifted = 0, next = 0;
-      const total = Math.min(recording.frames, recording.passes.length);
+      const total = Math.min(recording.frames, recording.passes.length, maxFrames || Infinity);
       seed(1);
       if (kind === 'tw') virtualTimers(true);
       let frame = 0;
