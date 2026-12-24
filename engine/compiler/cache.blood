@@ -576,8 +576,12 @@ fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
     c.hull[v] = unknown_bounds()
     let l = local(mut c, TI)
     c.get_(c.loc[v])
-    c.b(0xBD)
-    to_num(mut c)
+    let sure = false
+    for x in c.sure { if x == v { sure = true } }
+    if !sure {
+        c.b(0xBD)
+        to_num(mut c)
+    }
     c.b(0xAA)
     c.set_(l)
     c.locd[v] = l
@@ -880,6 +884,142 @@ pub fn forget_tests(mut c: C, n: u64) {
     while c.memos.len() > n {
         let x = c.memos.pop() ?? Memo { node: NONE, loc: NONE }
         free(mut c, TI, x.loc)
+    }
+}
+
+/// 始まりの値が分からない数え上げを、i32で数える版も出すときの回数。FEWより少ない周回は、確かめる手間のほうが大きい
+pub const FEW: i64 = 4
+pub const MANY: i64 = 1048576
+/// 入口の値と、MANY周で動く幅の上限
+const NEAR: i64 = 536870912
+
+/// 小さな内側のループの本体か。文の数を返す。ループや呼び出しを含めば100以上
+fn plain_size(c: C, head: u64) -> u64 {
+    let size: u64 = 0
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        size += 1
+        if s.op == Sp.If { size += plain_size(c, s.b) + plain_size(c, s.c) }
+        if !(s.op is .Set | .If | .Push | .Replace | .StopThis | .Return) { size += 100 }
+        i = s.nx
+    }
+    size
+}
+
+/// 番号の式iが、vに足し引きしただけの値か
+fn offset_of(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Var { return n.a == v }
+    (n.op is .Add | .Sub) && (offset_of(c, n.a, v) || offset_of(c, n.b, v))
+}
+
+/// 式iの中で、vがリストの番号になっているか
+fn places(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Get => offset_of(c, n.b, v) || places(c, n.b, v),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => places(c, n.a, v) || places(c, n.b, v),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => places(c, n.a, v),
+        _ => false
+    }
+}
+
+fn places_in(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        let found = match s.op {
+            .Set | .Push => places(c, s.b, v),
+            .Replace => offset_of(c, s.b, v) || places(c, s.b, v) || places(c, s.c, v),
+            .If => places(c, s.a, v) || places_in(c, s.b, v) || places_in(c, s.c, v),
+            _ => false
+        }
+        if found { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// 始まりの値か回数が分からないだけで、整数の数え上げに見える番号の変数。小さな内側のループに限る。
+/// 入口で値を確かめ、合っていればi32で数える版を、合わなければ今までの版を走らせる
+pub fn guess_integers(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, many: bool) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if c.sm || !c.warp || m[c.vs.len()] != 0 || plain_size(c, loop_stmt.b) > 24 { return found }
+    let env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    for x in 0..c.vs.len() {
+        if c.vs[x].list { continue }
+        if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
+    }
+    let counts = false
+    for v in 0..c.vs.len() {
+        if c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 || (m[v] & 21) != 1 { continue }
+        let moves = (m[v] & 2) != 0
+        if (!many || !moves) && (before[v] >> 8) != 0 { continue }
+        if !places_in(c, loop_stmt.b, v) { continue }
+        if moves {
+            let step = reach(mut c, loop_stmt.b, v, m, mut env)
+            if step.lo > step.hi || step.lo < -512 || step.hi > 512 || (step.lo == 0 && step.hi == 0) { continue }
+            counts = true
+        }
+        found.push(v)
+        if found.len() == 4 { break }
+    }
+    if !counts { found = [] }
+    found
+}
+
+/// 積んであるi32の答えに、どの候補も大きすぎない整数であることを掛け合わせる。-0と文字列は整数としない
+pub fn check_integers(mut c: C, guesses: Vec<u64>, before: Vec<u64>) {
+    for v in guesses {
+        if (before[v] >> 8) != 0 {
+            let r = c.bounds[(before[v] >> 8) - 1]
+            if r.lo >= -NEAR && r.hi <= NEAR { continue }
+        }
+        let t = local(mut c, TI)
+        c.get_(c.loc[v])
+        c.b(0xFC)
+        c.b(2)
+        c.tee_(t)
+        c.b(0xB7)
+        c.b(0xBD)
+        c.get_(c.loc[v])
+        c.b(0xBD)
+        c.b(0x51)
+        c.b(0x71)
+        c.get_(t)
+        c.i32(NEAR)
+        c.b(0x6A)
+        c.i32(NEAR * 2 + 1)
+        c.b(0x49)
+        c.b(0x71)
+        free(mut c, TI, t)
+    }
+}
+
+/// 確かめた後の、ループの前の状態
+pub fn believe(mut c: C, guesses: Vec<u64>, before: Vec<u64>) -> Vec<u64> {
+    let known = before.clone()
+    for v in guesses {
+        let r = Bounds { lo: -NEAR, hi: NEAR }
+        if (before[v] >> 8) != 0 {
+            let was = c.bounds[(before[v] >> 8) - 1]
+            if was.lo >= -NEAR && was.hi <= NEAR { continue }
+        }
+        c.bounds.push(r)
+        known[v] = (known[v] & 255) | (c.bounds.len() << 8)
+        c.sure.push(v)
+    }
+    known
+}
+
+/// 確かめた候補のうち、ループが書き換えないもの
+pub fn steady_integers(mut c: C, guesses: Vec<u64>, m: Vec<u64>, mut active: Vec<u64>) {
+    let r = Bounds { lo: -NEAR, hi: NEAR }
+    for v in guesses {
+        if (m[v] & 2) != 0 || c.locd[v] != NONE { continue }
+        activate_integer(mut c, v, r, mut active)
+        c.hull[v] = r
     }
 }
 
