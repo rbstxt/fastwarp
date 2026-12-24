@@ -278,6 +278,10 @@ impl Marks {
             return;
         }
         if let Some(i) = self.chunk_at(p) {
+            // The first text starts behind the header, whose address many things have reason to know.
+            if p == self.chunks[i].addr {
+                return;
+            }
             self.chunks[i].hits.push(p);
             // If it is a view, or lies in one, its buffer stays too.
             for view in [p & !15, (p & !15) - 16] {
@@ -386,6 +390,8 @@ pub struct Gc {
     live: u64,
     /// Free chunks that the runtime does not know of. Their pages are given back.
     reserve: Vec<u32>,
+    /// The same for those of a single long text, with their sizes.
+    long: Vec<(u32, u32)>,
     /// Chunks that the last collection found something on the stack to lead to.
     pinned: Vec<u32>,
     /// What is left in chunks of which parts were given back.
@@ -504,7 +510,10 @@ impl Gc {
         self.hand_out(m, Vec::new(), 3);
     }
 
-    /// Makes the runtime's list of free chunks out of `fresh`, what is on it now and the reserve.
+    /// Makes the runtime's list of free chunks out of `warm`, what is on it now and the reserve.
+    ///
+    /// Of those for long texts it gets one of each size: it asks only when it finds none that fits, and with all of
+    /// them it could make many times the texts that a collection is due after.
     fn hand_out(&mut self, m: Raw, mut warm: Vec<u32>, count: usize) {
         let count = count.saturating_add(self.extra(m));
         let (mut head, mut c) = (0, m.u32(rt::FREE_CHUNKS));
@@ -515,9 +524,24 @@ impl Gc {
         };
         while c != 0 {
             let (next, size) = (m.u32(c), m.u32(c + 4));
-            if size == self.chunk { warm.push(c) } else { link(c, size) }
+            if size == self.chunk {
+                warm.push(c);
+            } else {
+                m.give_back(c, c + size);
+                self.long.push((c, size));
+            }
             c = next;
         }
+        self.long.sort_unstable_by_key(|&(c, size)| (size, c));
+        let mut last = 0;
+        self.long.retain(|&(c, size)| {
+            let again = size == last;
+            if !again {
+                link(c, size);
+            }
+            last = size;
+            again
+        });
         for &c in warm.iter().skip(count) {
             m.give_back(c, c + self.chunk);
         }
@@ -637,11 +661,8 @@ impl Gc {
             } else if c.size == self.chunk {
                 warm.push(c.addr);
             } else {
-                // The runtime looks for these by their size.
                 m.give_back(c.addr, c.addr + c.size);
-                m.set(c.addr, m.u32(rt::FREE_CHUNKS));
-                m.set(c.addr + 4, c.size);
-                m.set(rt::FREE_CHUNKS, c.addr);
+                self.long.push((c.addr, c.size));
             }
             if bump_end == c.addr + c.size {
                 m.set(rt::STR_BUMP, 0);
@@ -807,6 +828,12 @@ impl Gc {
             let saved = registers();
             self.collect(m, growing, std::hint::black_box(saved.as_ptr()));
             wipe_stack();
+        } else {
+            for (c, size) in self.long.drain(..) {
+                m.set(c, m.u32(rt::FREE_CHUNKS));
+                m.set(c + 4, size);
+                m.set(rt::FREE_CHUNKS, c);
+            }
         }
     }
 }
