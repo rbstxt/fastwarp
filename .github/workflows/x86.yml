@@ -4,28 +4,28 @@ permissions: { contents: read, actions: read }
 jobs:
   measure:
     runs-on: ubuntu-24.04
+    strategy: { matrix: { order: ["old new old new", "new old new old"] } }
     timeout-minutes: 40
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - run: gh run download 51609957511 -n wasm -D old && gh run download 51609344918 -n wasm -D new && lscpu | grep Model && ls old new
+      - run: gh run download 51609957511 -n wasm -D old && gh run download 51615706613 -n wasm -D new && lscpu | grep Model && ls old new
       - run: sh tools/native-bench/suite.sh "$RUNNER_TEMP/suite" && mkdir -p engine/corpus && cp -r "$RUNNER_TEMP/suite" engine/corpus/scratchbench
       - run: cd engine && sh tools/ref/setup.sh
       - run: cd engine && node tools/ref/build.mjs
       - run: cd engine/tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - run: |
-          for v in old new old new; do
+          for v in ${{ matrix.order }}; do
             rm -rf engine/dist; cp -r $v engine/dist
             timeout 150 node engine/headless/node.mjs "$RUNNER_TEMP/suite/suite.sb3" --limit 100 >> node-$v.txt 2>/dev/null || echo "node $v failed"
-            for f in plain --no-liftoff; do JSFLAGS=$f timeout 150 node engine/tools/conform/sbweb.mjs "$PWD/engine" >> web$f-$v.txt || echo "web $v failed"; done
+            for f in plain; do JSFLAGS=$f timeout 150 node engine/tools/conform/sbweb.mjs "$PWD/engine" >> web$f-$v.txt || echo "web $v failed"; done
           done
       - if: always()
         run: |
           wc -l *.txt
-          for h in node webplain web--no-liftoff; do echo "== $h new/old"; python3 tools/cmp.py $h-old.txt $h-new.txt | grep -v sched_ || true; done
-          for v in old new; do echo "== $v no-liftoff/plain"; python3 tools/cmp.py webplain-$v.txt web--no-liftoff-$v.txt | grep -v sched_ || true; echo "== $v node/web"; python3 tools/cmp.py webplain-$v.txt node-$v.txt | grep -v sched_ || true; done
+          for h in node webplain; do echo "== $h new/old"; python3 tools/cmp.py $h-old.txt $h-new.txt | grep -v sched_ || true; done
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: numbers, path: "*.txt" }
+        with: { name: "numbers-${{ strategy.job-index }}", path: "*.txt" }
