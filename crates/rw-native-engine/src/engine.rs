@@ -82,10 +82,45 @@ fn pool_builder(size: usize) -> rayon::ThreadPoolBuilder {
 
 fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<Module> {
     // Wasmtime spreads the functions over the pool that it is called from.
-    let module = pool.install(|| Module::new(engine, wasm));
+    let module = pool.install(|| thorough(engine, wasm));
     drop(pool);
     trim_later();
-    Ok(module?)
+    module
+}
+
+/// An engine that takes less time to compile. What it makes is about half as fast.
+fn quick() -> Option<&'static Engine> {
+    static QUICK: std::sync::OnceLock<Option<Engine>> = std::sync::OnceLock::new();
+    QUICK
+        .get_or_init(|| {
+            let mut config = config();
+            config.parallel_compilation(true);
+            config.cranelift_opt_level(OptLevel::None);
+            config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+            Engine::new(&config).ok()
+        })
+        .as_ref()
+}
+
+/// Compiles a module in less time, to be used with `engine`.
+fn draft(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    let Some(quick) = quick() else { return Ok(Module::new(engine, wasm)?) };
+    let compiled = quick.precompile_module(wasm)?;
+    // SAFETY: just made, by an engine that differs in nothing but how hard it tries. Wasmtime checks everything else.
+    Ok(unsafe { Module::deserialize(engine, &compiled)? })
+}
+
+/// Compiles a module as well as possible. The compiler stops where one of its own checks finds a mistake in what it has
+/// made of a function. A project shall rather run slower than not at all; with FASTWARP_STRICT, as in tests, it does not.
+fn thorough(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Module::new(engine, wasm))) {
+        Ok(module) => Ok(module?),
+        Err(panic) if std::env::var_os("FASTWARP_STRICT").is_some() => std::panic::resume_unwind(panic),
+        Err(_) => {
+            eprintln!("FastWarp: the optimizing compiler failed as shown above. The project runs with slower code.");
+            draft(engine, wasm)
+        }
+    }
 }
 
 /// The code of a project as Cranelift shall get it.
@@ -100,23 +135,8 @@ pub struct Code {
 /// Compiles what a project waits for: `drafts` in half the time to code that is about half as fast, for what runs seldom until
 /// better code takes its place, and `rest` as well as possible.
 pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) -> Result<(Option<Module>, Option<Module>)> {
-    static DRAFTS: std::sync::OnceLock<Option<Engine>> = std::sync::OnceLock::new();
-    let quick = DRAFTS.get_or_init(|| {
-        let mut config = config();
-        config.parallel_compilation(true);
-        config.cranelift_opt_level(OptLevel::None);
-        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
-        Engine::new(&config).ok()
-    });
-    let well = |code: Code| -> Result<Module> { Ok(Module::new(engine, prepare(&code)?.0)?) };
-    let draft = |code: Code| -> Result<Module> {
-        let Some(quick) = quick else { return well(code) };
-        let compiled = quick.precompile_module(&prepare(&code)?.0)?;
-        // SAFETY: just made, by an engine that differs in nothing but how hard it tries. Wasmtime checks everything else.
-        Ok(unsafe { Module::deserialize(engine, &compiled)? })
-    };
     let size = [&drafts, &rest].into_iter().flatten().map(|code| code.wasm.len()).sum();
-    let (drafts, rest) = pool(size)?.install(|| rayon::join(|| drafts.map(draft).transpose(), || rest.map(well).transpose()));
+    let (drafts, rest) = pool(size)?.install(|| rayon::join(|| drafts.map(|code| draft(engine, &prepare(&code)?.0)).transpose(), || rest.map(|code| thorough(engine, &prepare(&code)?.0)).transpose()));
     Ok((drafts?, rest?))
 }
 
