@@ -105,6 +105,9 @@ jobs:
           web/tests/a11y-nav.test.mjs
           web/tests/project-load.test.mjs
           web/tests/page-zoom.test.mjs
+          web/tests/packager-options.test.mjs
+          web/tests/packager-escape.test.mjs
+          web/tests/packager.test.mjs
           deploy/old-domains/test.mjs
       - name: Check wasm size
         run: |
@@ -127,6 +130,11 @@ jobs:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/tests/blood.mjs
+      - name: Packaged project runs offline
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5175 editor.html /tmp/http-packager.log web/tests/packager-browser.mjs
       - name: Editor smoke test
         env:
           SMOKE_TIMEOUT_MS: "120000"

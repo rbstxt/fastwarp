@@ -9,7 +9,9 @@
     "wasm:watch": "sh ./build.sh --watch"
   },
   "dependencies": {
+    "@turbowarp/json": "0.1.2",
     "@turbowarp/jszip": "4.0.0",
+    "@turbowarp/sbdl": "7.0.0",
     "@turbowarp/scratch-storage": "^2.2.0",
     "@turbowarp/scratch-svg-renderer": "^1.1.0",
     "papaparse": "5.3.0",
