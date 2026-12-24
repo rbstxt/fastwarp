@@ -927,14 +927,41 @@ impl<'a, F: Function> Env<'a, F> {
         let found = self.mark_outside_deepest_loops(bundle, &mut marks);
         if found {
             let outer = self.split_off_blocks(bundle, &marks);
-            for b in [bundle, outer] {
-                self.recompute_bundle_properties(b);
-                let prio = self.ctx.bundles[b].prio;
-                self.ctx.allocation_queue.insert(b, prio as usize, hint);
+            // Each loop for itself: what is in the way in one of them says nothing about the others.
+            let (mut next, mut rest) = (outer, Some(bundle));
+            loop {
+                self.recompute_bundle_properties(next);
+                let prio = self.ctx.bundles[next].prio;
+                self.ctx.allocation_queue.insert(next, prio as usize, hint);
+                let Some(inner) = rest else { break };
+                next = inner;
+                rest = self.split_after_gap(inner, &marks);
             }
         }
         self.ctx.scratch_block_marks = marks;
         found
+    }
+
+    /// Moves the ranges after the first gap that holds one of the `marked` blocks into a new bundle.
+    fn split_after_gap(&mut self, bundle: LiveBundleIndex, marked: &[bool]) -> Option<LiveBundleIndex> {
+        let cfg = &self.ctx.cfginfo;
+        let ranges = &self.ctx.bundles[bundle].ranges;
+        let at = 1 + ranges.windows(2).position(|pair| {
+            let from = cfg.insn_block[pair[0].range.to.prev().inst().index()].index() + 1;
+            let to = cfg.insn_block[pair[1].range.from.inst().index()].index();
+            from < to && marked[from..to].contains(&true)
+        })?;
+        let mut rest = LiveRangeList::new_in(self.ctx.bump());
+        rest.extend(ranges[at..].iter().copied());
+        self.ctx.bundles[bundle].ranges.truncate(at);
+        let new = self.ctx.bundles.add(self.ctx.scratch_bump.clone());
+        self.ctx.bundles[new].spillset = self.ctx.bundles[bundle].spillset;
+        self.ctx.bundles[new].split_at_conflict = self.ctx.bundles[bundle].split_at_conflict;
+        for entry in &rest {
+            self.ctx.ranges[entry.index].bundle = new;
+        }
+        self.ctx.bundles[new].ranges = rest;
+        Some(new)
     }
 
     /// Marks the blocks of a bundle that are nested less deeply than its deepest ones. `false` if none is, or if
