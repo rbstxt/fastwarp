@@ -347,6 +347,7 @@ fn fields(
         theme,
         pal,
         "mediarecorder/record-duration",
+        "stageRecording.duration",
         Rect::from_min_size(
             pos2(content.left(), y),
             vec2(content.width(), layout.number_row_height),
@@ -359,6 +360,7 @@ fn fields(
         theme,
         pal,
         "mediarecorder/start-delay",
+        "stageRecording.delay",
         Rect::from_min_size(
             pos2(content.left(), y),
             vec2(content.width(), layout.number_row_height),
@@ -373,6 +375,7 @@ fn fields(
         theme,
         pal,
         "mediarecorder/record-audio",
+        "stageRecording.audio",
         Rect::from_min_size(pos2(content.left(), y), row),
         &mut options.audio,
         true,
@@ -384,6 +387,7 @@ fn fields(
         theme,
         pal,
         "mediarecorder/record-mic",
+        "stageRecording.microphone",
         Rect::from_min_size(pos2(content.left(), y), row),
         &mut options.microphone,
         true,
@@ -394,6 +398,7 @@ fn fields(
         theme,
         pal,
         "mediarecorder/record-after-flag",
+        "stageRecording.afterFlag",
         Rect::from_min_size(pos2(content.left(), y), row),
         &mut options.after_flag,
         true,
@@ -404,6 +409,7 @@ fn fields(
         theme,
         pal,
         "mediarecorder/record-until-stop",
+        "stageRecording.untilStop",
         Rect::from_min_size(pos2(content.left(), y), row),
         &mut options.until_stop,
         options.after_flag,
@@ -431,6 +437,7 @@ fn number_row(
     theme: &Theme,
     pal: &Palette,
     label: &str,
+    a11y_id: &str,
     row: Rect,
     value: &mut String,
 ) {
@@ -481,6 +488,14 @@ fn number_row(
     if response.changed() {
         value.retain(|c| c.is_ascii_digit());
     }
+    rw_theme::a11y::textbox(
+        ui.ctx(),
+        a11y_id,
+        &addon_msg(label),
+        value.as_str(),
+        rect,
+        response.has_focus(),
+    );
 }
 
 fn option_row(
@@ -488,6 +503,7 @@ fn option_row(
     theme: &Theme,
     pal: &Palette,
     label: &str,
+    a11y_id: &str,
     row: Rect,
     checked: &mut bool,
     enabled: bool,
@@ -506,6 +522,14 @@ fn option_row(
     if response.clicked() {
         *checked = !*checked;
     }
+    rw_theme::a11y::checkbox_disabled(
+        ui.ctx(),
+        a11y_id,
+        &addon_msg(label),
+        row,
+        *checked,
+        !enabled,
+    );
     let rtl = rw_i18n::is_rtl();
     let face_x = if rtl {
         row.right() - CHECKBOX_FACE
@@ -623,6 +647,8 @@ fn buttons(ui: &mut Ui, pal: &Palette, row: Rect) -> (bool, bool) {
     let start_click = ui
         .interact(start_rect, ui.scope_id().with("start"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    rw_theme::a11y::button(ui.ctx(), "stageRecording.cancel", cancel_label, cancel_rect);
+    rw_theme::a11y::button(ui.ctx(), "stageRecording.start", start_label, start_rect);
     ui.painter().rect(
         cancel_rect,
         BUTTON_RADIUS,

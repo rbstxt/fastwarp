@@ -223,6 +223,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
     let mut action: Option<ModalAction> = None;
 
+    rw_theme::a11y::begin_modal(&info.name);
     let response = egui::Modal::new(Id::unique("connection-modal"))
         .area(
             egui::Modal::default_area(Id::unique("connection-modal"))
@@ -269,6 +270,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let help_resp = ui
                 .interact(help_rect, ui.scope_id().with("conn-help"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
+            rw_theme::a11y::button(
+                ui.ctx(),
+                "connection.help",
+                &rw_i18n::t("gui.modal.help", "Help"),
+                help_rect,
+            );
             if rtl {
                 frame::image_fit(
                     ui,
@@ -315,6 +322,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let gap = 8.0;
             let total_w = icon_size + gap + title_w;
             let start_x = header.center().x - total_w * 0.5;
+            rw_theme::a11y::heading(
+                ui.ctx(),
+                "connection.heading",
+                &info.name,
+                2,
+                Rect::from_center_size(header.center(), vec2(total_w.max(80.0), 24.0)),
+            );
             if rtl {
                 let icon_rect = Rect::from_center_size(
                     pos2(start_x + total_w - icon_size * 0.5, header.center().y),
@@ -706,6 +720,8 @@ fn paint_peripheral_tile(
             btn_rect,
             ("conn-connect", idx),
             &connect_label,
+            &format!("conn.connect.{idx}"),
+            &format!("{connect_label}: {}", peripheral.name),
             pal.looks_secondary,
             PERIPHERAL_BTN_RADIUS,
             true,
@@ -764,6 +780,8 @@ fn paint_peripheral_tile(
             btn_rect,
             ("conn-connect", idx),
             &connect_label,
+            &format!("conn.connect.{idx}"),
+            &format!("{connect_label}: {}", peripheral.name),
             pal.looks_secondary,
             PERIPHERAL_BTN_RADIUS,
             true,
@@ -1036,6 +1054,8 @@ fn paint_bottom_area(
                 rect,
                 "conn-start-search",
                 &label,
+                "conn.startSearch",
+                &label,
                 pal.looks_secondary,
                 CONNECTION_BTN_RADIUS,
                 true,
@@ -1096,6 +1116,8 @@ fn paint_bottom_area(
                 disc_rect,
                 "conn-disconnect",
                 &disc_label,
+                "conn.disconnect",
+                &disc_label,
                 theme.red_primary,
                 CONNECTION_BTN_RADIUS,
                 true,
@@ -1105,6 +1127,8 @@ fn paint_bottom_area(
                 ui,
                 editor_rect,
                 "conn-go-editor",
+                &editor_label,
+                "conn.goToEditor",
                 &editor_label,
                 pal.looks_secondary,
                 CONNECTION_BTN_RADIUS,
@@ -1226,6 +1250,8 @@ fn paint_action_button(
     rect: Rect,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
+    a11y_id: &str,
+    a11y_name: &str,
     fill: Color32,
     radius: u8,
     enabled: bool,
@@ -1236,6 +1262,7 @@ fn paint_action_button(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    rw_theme::a11y::button_with_disabled(ui.ctx(), a11y_id, a11y_name, rect, !enabled);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(radius), fill);
     text::paint_aligned(
@@ -1265,6 +1292,12 @@ fn paint_icon_button(
     let resp = ui
         .interact(rect, ui.scope_id().with(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(
+        ui.ctx(),
+        &format!("connection.{id_salt}"),
+        label,
+        rect,
+    );
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CONNECTION_BTN_RADIUS), fill);
     // scratch-gui components/connection-modal/connection-modal.css:307-308 (font-weight: 600; font-size: 0.85rem)
@@ -1369,6 +1402,12 @@ fn paint_segmented_abort_button(
     let resp = ui
         .interact(abort_rect, ui.scope_id().with(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(
+        ui.ctx(),
+        &format!("connection.{id_salt}"),
+        &format!("{label} {}", rw_i18n::t("gui.prompt.cancel", "Cancel")),
+        abort_rect,
+    );
     ui.painter()
         .rect_filled(abort_rect, abort_radius, pal.looks_secondary);
     let c = abort_rect.center();

@@ -6,6 +6,8 @@
 // numbers are given out in engine/compiler/front.blood.
 /* global BW_MUSIC */
 
+import {TargetOffset, LEGACY_PEN_MARK} from './targets.js';
+
 const PACK = typeof BW_MUSIC === 'string' ? BW_MUSIC : '/web/host/music.pack';
 const MOST_SOUNDS = 30;
 const SPEECH = 'https://synthesis-service.scratch.mit.edu/synth';
@@ -45,6 +47,7 @@ export class Extensions {
         this.pack = null;
         this.decoded = new Map();
         this.sounding = 0;
+        this.counter = 0;
     }
 
     get audio () {
@@ -62,6 +65,8 @@ export class Extensions {
     value (ptr, kind, a, b) {
         const {runtime} = this, V = runtime.values, target = runtime.targetFromPtr(ptr >>> 0);
         switch (kind) {
+        case 40: return V.jsToBits(this.counter);
+        case 41: return runtime.rt.rt_undefined ? runtime.rt.rt_undefined() : V.allocateString('undefined');
         case 32: return V.jsToBits(this.tempo);
         case 33: {
             const code = typeof navigator === 'object' && navigator.language || 'en';
@@ -82,7 +87,7 @@ export class Extensions {
 
     /** Carries out a block; the answer is a handle to wait for, or 0. */
     run (ptr, kind, a, b) {
-        const {runtime} = this, V = runtime.values, num = runtime.rt.rt_num, target = runtime.targetFromPtr(ptr >>> 0);
+        const {runtime} = this, rt = runtime.rt, V = runtime.values, num = rt.rt_num, target = runtime.targetFromPtr(ptr >>> 0);
         if (!target) return 0;
         const number = num(a);
         const state = this.state(target);
@@ -93,10 +98,10 @@ export class Extensions {
         case 1: this.setTempo(this.tempo + number); return 0;
         case 2: this.setInstrument(state, Math.round(number) - 1); return 0;
         case 3: this.music().then(info => this.setInstrument(state, (info.midiInstruments[Math.round(number) - 1] || 0) - 1), () => {}); return 0;
-        case 4: this.legacyPen(target, state, number / 2, false); return 0;
-        case 5: this.legacyPen(target, state, number / 2, true); return 0;
-        case 6: state.shade = wrap(number % 200, 200); this.legacyPen(target, state, 0, true); return 0;
-        case 7: state.shade = wrap((state.shade + number) % 200, 200); this.legacyPen(target, state, 0, true); return 0;
+        case 4: this.consumeLegacyPen(target, state); this.legacyPen(target, state, number / 2, false); return 0;
+        case 5: this.consumeLegacyPen(target, state); this.legacyPen(target, state, number / 2, true); return 0;
+        case 6: this.consumeLegacyPen(target, state); state.shade = wrap(number % 200, 200); this.legacyPen(target, state, 0, true); return 0;
+        case 7: this.consumeLegacyPen(target, state); state.shade = wrap((state.shade + number) % 200, 200); this.legacyPen(target, state, 0, true); return 0;
         case 8: this.setVoice(state, V.bitsToJS(a)); return 0;
         case 9: this.setLanguage(String(V.bitsToJS(a)).toLowerCase()); return 0;
         case 16: case 17: {
@@ -112,8 +117,35 @@ export class Extensions {
         }
         case 19: return this.rest(this.seconds(number));
         case 20: return this.speak(target, state, String(V.bitsToJS(a)));
+        case 12: this.counter++; return 0;
+        case 13: this.counter = 0; return 0;
+        case 14: case 15: {
+            const name = V.bitsToJS(a);
+            let which = -1;
+            if (name === 'color') which = 0;
+            else if (name === 'saturation') which = 1;
+            else if (name === 'brightness') which = 2;
+            else if (name === 'transparency') which = 3;
+            if (which >= 0) {
+                const value = num(b);
+                if (kind === 14) rt.rt_pen_param(ptr, which, value);
+                else rt.rt_pen_param_change(ptr, which, value);
+            }
+            return 0;
+        }
         }
         return 0;
+    }
+
+    // Scratch-vm stores legacy _shade = brightness / 2 when "set pen color to" runs. rt_pen_color
+    // leaves that colour and a mark on the target; take it before a Scratch 2 shade block uses it.
+    consumeLegacyPen (target, state) {
+        const values = this.runtime.values, {ptr} = target;
+        const word = values.readU32(ptr + TargetOffset.penSet);
+        if ((word >>> 24) !== LEGACY_PEN_MARK) return;
+        const rgb = word & 0xffffff;
+        state.shade = Math.max((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255) / 255 * 100 / 2;
+        values.writeU32(ptr + TargetOffset.penSet, 0);
     }
 
     // Scratch 2's pen hue and shade, which set saturation and brightness as well.
