@@ -171,6 +171,9 @@ struct Numbers {
     days: Option<u32>,
     broadcast: Option<u32>,
     busy: Option<u32>,
+    /// The imports that ask for colors, and whether one is called.
+    colors: Vec<u32>,
+    asks_colors: std::cell::Cell<bool>,
     /// By their numbers in the table.
     scripts: Vec<u32>,
     /// Custom blocks that can stop in the middle: their functions take and return what those of scripts do.
@@ -197,6 +200,8 @@ pub struct Injected {
     /// The function of each script, then of each custom block that can stop, by `LEAF_FUNC`.
     pub functions: Vec<u32>,
     pub globals: u32,
+    /// Some block asks what color is somewhere.
+    pub asks_colors: bool,
 }
 
 /// The module with `pass(end: f64, resume: i32) -> i32` in it, and its globals exported as `g0`, `g1`, …
@@ -216,13 +221,16 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let find = |id: u8| sections.iter().find(|s| s.0 == id).map(|s| s.1);
     let count = |id| find(id).map_or(Ok(0), |data| read_leb(data, &mut 0));
 
-    let (mut imports, mut known) = (0u32, [None; 4]);
+    let (mut imports, mut known, mut colors) = (0u32, [None; 4], Vec::new());
     if let Some(data) = find(2) {
         for import in ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports() {
             let import = import?;
             if let TypeRef::Func(_) = import.ty {
                 if let Some(i) = ["now", "days", "broadcast", "busy"].iter().position(|n| import.module == "h" && import.name == *n) {
                     known[i] = Some(imports);
+                }
+                if import.module == "h" && import.name == "touching_color" {
+                    colors.push(imports);
                 }
                 imports += 1;
             }
@@ -249,7 +257,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     }
     let count_all = scripts.len() + blocks.len();
     let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
-    let numbers = Numbers { now, days, broadcast, busy, scripts, blocks, added: imports + types.len() as u32, parts };
+    let numbers = Numbers { now, days, broadcast, busy, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
 
     let first_type = count(1)?;
@@ -307,7 +315,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         };
         section(&mut out, id, &new);
     }
-    Ok(Injected { wasm: out, functions, globals })
+    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.get() })
 }
 
 fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: MemArgTarget::Memory(0), ordering: None } }
@@ -336,6 +344,7 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
                 f if f == days && at.clock => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast => _ = s.call(numbers.send()),
                 f if f == busy => _ = s.call(numbers.wait()),
+                Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.set(true),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
             },
             Operator::Try { .. } | Operator::TryTable { .. } => caught = true,

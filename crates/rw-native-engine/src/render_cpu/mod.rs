@@ -750,6 +750,8 @@ impl Renderer for CpuRenderer {
         metrics
     }
 
+    fn colors_are_never_asked(&mut self) { self.never_reads_pen(); }
+
     /// `getBounds`: the hull is measured at the first question and kept until the shape changes.
     fn touch_bounds(&mut self, mem: &[u8], target: u32) -> Option<Bounds> {
         let place = self.prepare(mem, target)?;
