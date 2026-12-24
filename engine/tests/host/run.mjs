@@ -1,4 +1,5 @@
 import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
+import {Input} from '../../web/host/input.js';
 import Interpolator from '../../web/host/interpolate.js';
 import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
@@ -1700,4 +1701,16 @@ await (async () => {
         assert.deepEqual(ends.lengths, [0, 1, 1]);
     }
     console.log('ok - scripts take turns as in Scratch');
+
+    // The pictures are looked at only where something could answer the click.
+    for (const [hats, draggable, looks] of [[[], false, 0], [['click'], false, 1], [[], true, 1]]) {
+        let looked = 0;
+        const stage = {ptr: 1}, sprite = {ptr: 2, draggable}, picked = Input.prototype.pick.call({pointerX: 0, pointerY: 0, runtime: {
+            renderer: {pick: () => { looked++; return 1; }}, targetPointersBackToFront: () => [1, 2], targets: [stage, sprite],
+            targetByPtr: new Map([[1, stage], [2, sprite]]), scriptsByHat: new Map(hats.map(hat => [hat, []])), getTargetForStage: () => stage
+        }}, 0, 0);
+        assert.equal(looked, looks);
+        assert.equal(picked, looks ? sprite : stage);
+    }
+    console.log('ok - clicks');
 })();

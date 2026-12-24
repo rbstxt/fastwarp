@@ -584,6 +584,7 @@ section('string compare, contains and letter edges', () => {
     const got = rt.e.rt_contains(enc(a), enc(b));
     const want = String(a).toLowerCase().includes(String(b).toLowerCase()) ? 1 : 0;
     check(got === want, label, `${JSON.stringify(a)} contains ${JSON.stringify(b)} got ${got} want ${want}`);
+    if (b.length === 1 && b < '\x80') check(rt.e.rt_has_letter(enc(a), b.charCodeAt(0)) === want, `${label}, one letter`, `${JSON.stringify(a)} has ${JSON.stringify(b)} want ${want}`);
   };
   const base = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
   for (const len of [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200]) {

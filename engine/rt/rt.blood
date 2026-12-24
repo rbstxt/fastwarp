@@ -2161,6 +2161,42 @@ priv fn contains_ascii(ad: u64, total: u64, nd: u64, blen: u64) -> u32 needs { s
     0u32
 }
 
+/// Whether the text has the character `unit`, upper and lower case being the same. Parsers ask this for every
+/// letter they read, mostly of a handful of separators. `unit` is ASCII.
+@overflow(wrap)
+@export("rt_has_letter")
+pub fn rt_has_letter(a: u64, unit: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let av: u64 = if is_str(a) { a } else { string_value_inner(a) }
+        let ap: u64 = str_ptr(av)
+        let len: u64 = rd32(ap).to_u64()
+        let ad: u64 = str_data(ap)
+        let low: u32 = unit | 32u32
+        let letter: bool = low >= 97u32 && low <= 122u32
+        // Setting this bit makes small letters of capital ones, and no letter of anything else.
+        let fold: simd<i16, 8> = std.simd.i16x8.splat(if letter { 32i16 } else { 0i16 })
+        let want: simd<i16, 8> = std.simd.i16x8.splat(if letter { low.to_u16().to_i16() } else { unit.to_u16().to_i16() })
+        // The last eight characters. What a shorter text has in front of it is shifted out.
+        let last: u32 = std.simd.boolx8.bitmask((units8(ad + len * 2u64 - 16u64) | fold) == want)
+        if len <= 8u64 {
+            if len == 0u64 { return 0u32 }
+            if (last >> (8u64 - len).to_u32()) != 0u32 { return 1u32 }
+        } else {
+            if last != 0u32 { return 1u32 }
+            let i: u64 = 0u64
+            while i + 8u64 < len {
+                if std.simd.boolx8.bitmask((units8(ad + i * 2u64) | fold) == want) != 0u32 { return 1u32 }
+                i += 8u64
+            }
+        }
+        // Two characters beyond ASCII become ASCII letters, the dotted I and the sign for kelvin.
+        if (low != 105u32 && low != 107u32) || !letter || lower_kind(ap) == 0u32 { return 0u32 }
+        let x: u64 = SCRATCH_TEXT
+        wr16(x, low.to_u16())
+        contains_full(ad, len, x, 1u64)
+    }
+}
+
 @overflow(wrap)
 @export("rt_contains")
 pub fn rt_contains(a: u64, b: u64) -> u32 {
@@ -5161,6 +5197,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_letter_cmp(1.0, sv, 0u32, 0u32)
         let _ = rt_length(sv)
         let _ = rt_contains(sv, sv)
+        let _ = rt_has_letter(sv, 0u32)
         let _ = rt_mod(1.0, 1.0)
         let _ = rt_round(1.0)
         let _ = rt_sin(1.0)
