@@ -211,7 +211,6 @@ pub struct Bubble {
 
 /// What a waiting block looks at again and again.
 pub enum Handle {
-    Threads(Vec<ThreadId>),
     Sound(u32),
     Ask(u32),
     Sleep { until: f64, first: bool, rest: bool },
@@ -257,8 +256,6 @@ pub struct Host {
     clone_ids: i32,
     pub threads: Table,
     handles: Slab<Handle>,
-    /// Memory for lists of threads that are waited for.
-    lists: Vec<Vec<ThreadId>>,
     /// The last rest of a tune by thread: when it should have ended, and in which step it did.
     pub rests: Vec<(ThreadId, f64, f64)>,
     /// Keeps the clock in memory right while scripts run.
@@ -381,7 +378,6 @@ impl Host {
             clone_ids: 0,
             threads: Table::default(),
             handles: Slab::numbered(),
-            lists: Vec::new(),
             rests: Vec::new(),
             ticker: None,
             asks: Vec::new(),
@@ -421,22 +417,16 @@ impl Host {
     pub fn hat(&self, hat: Hat) -> Option<u32> { self.by_hat.get(&hat).copied() }
     pub fn hat_named(&self, hat: Hat, argument: &str) -> Option<u32> { self.by_name.get(&(hat, argument.to_uppercase())).copied() }
 
-    pub fn forget_handle(&mut self, id: i32) {
-        if let Some(Handle::Threads(mut list)) = self.handles.remove(Key::from_number(id)) {
-            list.clear();
-            self.lists.push(list);
-        }
-    }
-
-    /// An empty list, with the memory of an earlier one.
-    pub fn new_list(&mut self) -> Vec<ThreadId> { self.lists.pop().unwrap_or_default() }
+    pub fn forget_handle(&mut self, id: i32) { self.handles.remove(handle_key(id)); }
 
     pub fn has_misc_limits(&self) -> bool { self.misc_limits }
 }
 
-/// For compiled code, which knows it by a number that is not 0.
+fn handle_key(id: i32) -> Key<Handle> { Key::from_number((id as u32 >> 1) as i32) }
+
+/// For compiled code, which knows it by an odd number. Even ones stand for threads (`scheduler::wait_for`).
 pub fn new_handle(cx: &mut Cx, handle: Handle) -> i32 {
-    let id = cx.data_mut().handles.insert(handle).number();
+    let id = cx.data_mut().handles.insert(handle).number() << 1 | 1;
     crate::scheduler::set_handle(cx, id);
     id
 }
@@ -585,7 +575,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
 }
 
 /// The address of a text of the project itself.
-fn own_text(cx: &Cx, bits: i64) -> Option<u32> {
+pub fn own_text(cx: &Cx, bits: i64) -> Option<u32> {
     match Value::from_bits(bits as u64) {
         Value::Str(ptr) if (cx.data().image.0..cx.data().image.1).contains(&ptr) => Some(ptr),
         _ => None,
@@ -704,7 +694,7 @@ pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
     // Just behind the one it was made from.
     let place = h.layers.iter().rposition(|t| *t == id).unwrap_or(h.layers.len());
     h.layers.insert(place.max(1).min(h.layers.len()), clone);
-    h.layers_changed();
+    layers_changed(cx);
     // As updateAllDrawableProperties does: a loop that makes clones goes round once in a frame.
     if mem(cx).i32(ptr + at::VISIBLE) != 0 {
         request_redraw(cx);
@@ -764,10 +754,10 @@ pub fn dispose(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()
     if let Some(original) = h.targets.get_mut(original) {
         remove_last(&mut original.family, id);
     }
-    h.layers_changed();
     h.clones -= 1;
     h.gone.push_back((id, pass));
     h.picture_changed = true;
+    layers_changed(cx);
     if visible {
         request_redraw(cx);
     }
@@ -825,36 +815,16 @@ pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> R
 }
 
 impl Host {
-    fn layers_changed(&mut self) {
-        self.pointers_old = true;
-        self.threads.layout = self.threads.layout.wrapping_add(1);
-    }
-
     /// Moves a sprite so many layers up, or down.
     fn move_layer(&mut self, id: TargetId, delta: f64) {
         let Some(old) = self.layers.iter().position(|t| *t == id) else { return };
         self.layers.remove(old);
-        self.layers_changed();
         let place = old as f64 + delta;
         let mut new = if place > self.layers.len() as f64 { self.layers.len() } else if place > 0.0 { place as usize } else { 0 };
         if new == 0 {
             new = self.layers.first().and_then(|t| self.targets.get(*t)).is_some_and(|t| t.is_stage) as usize;
         }
         self.layers.insert(new, id);
-    }
-
-    /// `mode` 0: to the front, 1: to the back, else `amount` layers.
-    pub fn layer(&mut self, id: TargetId, mode: i32, amount: f64) {
-        if self.targets.get(id).is_none_or(|t| t.is_stage) {
-            return;
-        }
-        self.move_layer(id, match mode {
-            0 => f64::INFINITY,
-            1 => f64::NEG_INFINITY,
-            _ => if amount.is_nan() { 0.0 } else { amount.trunc() },
-        });
-        // Drawn at the end of the frame, but like in scratch-vm it does not end the pass.
-        self.picture_changed = true;
     }
 
     /// Addresses of all targets from back to front.
@@ -865,6 +835,27 @@ impl Host {
             self.pointers_old = false;
         }
     }
+}
+
+/// `mode` 0: to the front, 1: to the back, else `amount` layers.
+pub fn layer(cx: &mut Cx, id: TargetId, mode: i32, amount: f64) {
+    let h = cx.data_mut();
+    if h.targets.get(id).is_none_or(|t| t.is_stage) {
+        return;
+    }
+    h.move_layer(id, match mode {
+        0 => f64::INFINITY,
+        1 => f64::NEG_INFINITY,
+        _ => if amount.is_nan() { 0.0 } else { amount.trunc() },
+    });
+    // Drawn at the end of the frame, but like in scratch-vm it does not end the pass.
+    h.picture_changed = true;
+    layers_changed(cx);
+}
+
+fn layers_changed(cx: &mut Cx) {
+    cx.data_mut().pointers_old = true;
+    crate::scheduler::layout_changed(cx);
 }
 
 // The picture
@@ -1078,14 +1069,9 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
 /// The status that a waiting script returns: 0 over, 1 go on in this frame, 2 a wait like a promise.
 pub fn busy(cx: &mut Cx, id: i32) -> i32 {
     let active = crate::scheduler::active(cx);
-    let (m, h) = split(cx);
-    let Some(handle) = h.handles.get_mut(Key::from_number(id)) else { return 0 };
+    let h = cx.data_mut();
+    let Some(handle) = h.handles.get_mut(handle_key(id)) else { return 0 };
     let status = match handle {
-        Handle::Threads(threads) => match crate::scheduler::look(m, threads) {
-            (false, _) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-        },
         Handle::Sound(player) => if h.audio.finished(*player, h.frame_start) { 0 } else { 2 },
         Handle::Ask(ask) => if h.asks.iter().any(|a| a.id == *ask) { 2 } else { 0 },
         Handle::Sleep { until, first, rest } => {

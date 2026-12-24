@@ -203,7 +203,7 @@ impl NativeProject {
         let places = crate::inject::Places { ctl, io, cmd, clock: store.data().ticker.is_some() };
         let with_pass = crate::inject::inject(&wasm, places)?;
         drop(wasm);
-        let translated = crate::exnref::translate(&with_pass)?;
+        let translated = crate::exnref::translate(&with_pass.wasm)?;
         drop(with_pass);
         let module = crate::engine::compile_project(engine, &translated)?;
         drop(translated);
