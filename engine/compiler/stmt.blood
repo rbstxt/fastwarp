@@ -556,11 +556,15 @@ fn push(mut c: C, l: u64, x: u64) {
     let h = hold(mut c, x, c.sens[l])
     let n = length(c, l)
     need_data(mut c, l)
-    read(mut c, l)
-    let off = vaddr(mut c, l)
-    c.mem(I32LD, off + 8)
-    c.b(0x49)
-    if_(mut c)
+    let room = has_room(c, l, x)
+    let off: u64 = 0
+    if !room {
+        read(mut c, l)
+        off = vaddr(mut c, l)
+        c.mem(I32LD, off + 8)
+        c.b(0x49)
+        if_(mut c)
+    }
     read_data(mut c, l)
     read(mut c, l)
     c.i32(3)
@@ -574,16 +578,18 @@ fn push(mut c: C, l: u64, x: u64) {
     note(mut c, l)
     c.mem(I32ST, off + 4)
     unmark(mut c, l, h, m)
-    else_(mut c)
-    laddr(mut c, l)
-    held(mut c, h)
-    c.call_(RT_LIST_PUSH)
-    // 置き場所が変わったので読み直す
-    forget(mut c, l)
-    need_data(mut c, l)
-    read(mut c, l)
-    c.b(0x1A)
-    end(mut c)
+    if !room {
+        else_(mut c)
+        laddr(mut c, l)
+        held(mut c, h)
+        c.call_(RT_LIST_PUSH)
+        // 置き場所が変わったので読み直す
+        forget(mut c, l)
+        need_data(mut c, l)
+        read(mut c, l)
+        c.b(0x1A)
+        end(mut c)
+    }
     // The fast path stores n+1 through note(); the slow path reloads the real length.
     if n == NONE { drop_items(mut c, l) } else {
         if n < 200000 { learn(mut c, l, n, h) }
@@ -633,7 +639,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let t = local(mut c, TI)
     pre(mut c, i)
     let direct = in_bounds(c, l, i)
-    let numeric = fits(c, i)
+    let numeric = plain_index(c, i)
     index(mut c, i)
     c.set_(t)
     // The value expression often reads the same element it replaces; while it is pure,

@@ -126,7 +126,7 @@ export function bw(p) {
   new Uint8Array(m.memory.buffer).set(b(2), base); const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
   paused += +info.scripts.some(x => x.hat === 'flag' && x.frame);
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
-  const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); return o;
+  const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); if (!m.intact()) throw Error('wrote outside a list'); return o;
 }
 // 整数化されやすい剰余漸化式を狙う小さなwarp作品。最後に変数と逆数を出し、±0まで比べる。
 // nestedなら、入れ子のrepeatとfor eachの中で足し込む作品にする(整数の範囲の証明を外側のループ全体で試す)。
@@ -317,6 +317,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const readBad = +(await (await import('./shared.mjs')).checkShared(bw, tw, rnd, 400));
   const steadyBad = +(await (await import('./steady.mjs')).checkSteady(bw, tw, rnd, 600));
   const aheadBad = +(await (await import('./ahead.mjs')).checkAhead(bw, tw, rnd, 600));
+  const reachBad = +(await (await import('./reach.mjs')).checkReach(bw, tw, rnd, 400));
   const countBad = +(await (await import('./counting.mjs')).checkCounting(bw, tw, rnd, 600));
   const helpersBad = +(await (await import('./helpers.mjs')).checkHelpers(bw, tw, rnd, 1000));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
@@ -325,5 +326,5 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
   console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); if (process.env.PAUSES) console.log(`${paused} projects compiled to pause`);
-  process.exit(bad || (process.env.PAUSES && !paused) || !items || modBad || typeBad || readBad || steadyBad || aheadBad || countBad || helpersBad ? 1 : 0);
+  process.exit(bad || (process.env.PAUSES && !paused) || !items || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad ? 1 : 0);
 }
