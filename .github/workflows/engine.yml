@@ -83,7 +83,7 @@ jobs:
         run: |
           git fetch --depth=20 origin perf/list-shift
           rm -rf /tmp/base && mkdir -p /tmp/base
-          git archive 1955360b engine | tar -x -C /tmp/base
+          git -C "$GITHUB_WORKSPACE" archive 1955360b engine | tar -x -C /tmp/base
           cd /tmp/base/engine && sh build.sh rt && cp dist/rt.wasm /tmp/baseline.wasm
       - name: Run both on the same runner
         run: |
