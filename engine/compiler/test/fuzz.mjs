@@ -81,7 +81,7 @@ export function genModulo() {
   const atom = d => {
     const k = rnd();
     if (d <= 0 || k < .48) return variable(pick(vars));
-    if (k < .72) return value(pick([smallInt(), 2147483647, -2147483648, 1000003]));
+    if (k < .72) return expr('add', value(0), value(pick([smallInt(), 2147483647, -2147483648, 1000003])));
     return expr(pick(['add', 'subtract', 'multiply']), atom(d - 1), atom(d - 1));
   };
   const divisor = () => rnd() < .68 ? pick([1, 2, 7, 13, 97, 1000003, 2097153]) : pick([1, 2, 7, 0, -2, -7, 2.5, -0.5, 1000003]);
