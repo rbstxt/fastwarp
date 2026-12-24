@@ -363,15 +363,15 @@ jobs:
           done
         env: { MESSAGE: "${{ github.event.head_commit.message }}" }
       - run: |
-          chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
+          set +e; chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
           sudo apt-get -q update >/dev/null; sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" binutils >/dev/null || echo 'no perf'
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           for one in "$RUNNER_TEMP"/one/*; do
             n=$(basename $one); echo "##[group]$n"
             for i in 1 2; do bin/fastwarp-run --engine engine/dist run $one --exit-when-idle 2>&1 | grep "$n" | head -1; done
-            for i in 1 2; do timeout 60 "$RUNNER_TEMP/one-$n" 2>&1 | grep -a "$n" | head -1; done
+            for i in 1 2; do timeout 60 "$RUNNER_TEMP/one-$n" --headless --print-say --exit-when-done 2>&1 | grep -a "$n" | head -1 || true; done
             bash tools/native-bench/hot.sh bin/fastwarp-run $one 260 0.3
-            timeout 60 perf record -q -o /tmp/r.data -F 4000 "$RUNNER_TEMP/one-$n" >/dev/null 2>&1
+            timeout 60 perf record -q -o /tmp/r.data -F 4000 "$RUNNER_TEMP/one-$n" --headless --print-say --exit-when-done >/dev/null 2>&1 || true
             perf report -i /tmp/r.data --stdio 2>/dev/null | grep -v '^#' | grep % | head -8
             f=$(perf report -i /tmp/r.data --stdio -F overhead,sym 2>/dev/null | grep -v '^#' | grep % | head -1 | sed 's/.*\] //')
             perf annotate -i /tmp/r.data --stdio -s "$f" 2>/dev/null | grep -aE '^ +[0-9]+\.[0-9]+|:' | cut -c1-120 | head -220
