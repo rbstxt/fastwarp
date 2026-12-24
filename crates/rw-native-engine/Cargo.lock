@@ -968,6 +968,7 @@ dependencies = [
  "serde",
  "serde_json",
  "svgtypes",
+ "wasm-encoder",
  "wasmparser 0.244.0",
  "wasmtime",
  "zune-jpeg",

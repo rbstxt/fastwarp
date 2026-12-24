@@ -11,8 +11,9 @@ use crate::info::Info;
 use crate::input::Input;
 use crate::project::{Clock, Random};
 use crate::render::{Bounds, Renderer};
-use crate::scheduler::{Thread, ThreadId};
+use crate::scheduler::{Receivers, Table, ThreadId};
 use crate::slab::{Key, Slab};
+use crate::tick::Ticker;
 use crate::values::{Mem, MemMut, STRING_TAG, TAG_MASK, Value};
 use std::collections::HashMap;
 use wasmtime::{AsContextMut, Memory, Result, StoreContextMut, TypedFunc};
@@ -68,9 +69,6 @@ pub mod cmd {
     pub const RUNS: u32 = 28;
     pub const CLEARED: u32 = 36;
     pub const ANY_DIRTY: u32 = 44;
-    /// A thread was started or stopped: `spin` returns to the host.
-    pub const THREADS: u32 = 48;
-    pub const UNCLOCKED: u32 = 52;
 }
 
 /// The list limit of official Scratch.
@@ -102,7 +100,8 @@ pub struct Wasm {
     /// JavaScript's `undefined` as text, in engines that have it.
     pub undefined: Option<TypedFunc<(), i64>>,
     pub run: Option<TypedFunc<(i32, i32, i32), i32>>,
-    pub spin: Option<TypedFunc<(i32, i32, i32, i32, f64), i32>>,
+    /// The passes over all threads (`inject.rs`).
+    pub pass: Option<TypedFunc<(f64, i32, i32), i32>>,
 }
 
 /// What does not change while a project runs, but for the memory kept for later.
@@ -119,8 +118,8 @@ pub struct Sprite {
     vars_size: u32,
     /// Global numbers of its scripts, in order.
     pub scripts: Vec<u32>,
-    /// Target structs with their variables, of clones that are gone.
-    spare: Vec<(u32, u32)>,
+    /// Clones that are gone, with their memory and their threads' records.
+    spare: Vec<Target>,
 }
 
 pub struct Sound {
@@ -135,8 +134,6 @@ pub struct Script {
     pub local: u32,
     pub func: i32,
     pub frame: u32,
-    /// Frames of threads that are gone: empty, and still known to the garbage collector.
-    pub spare: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -171,6 +168,7 @@ pub struct Starts {
     pub restarts: bool,
     /// By sprite; empty for those without such a script.
     pub scripts: Vec<Vec<u32>>,
+    pub receivers: Receivers,
 }
 
 pub struct Target {
@@ -188,8 +186,8 @@ pub struct Target {
     pub pan: f64,
     pub extension: SpriteState,
     pub bubble: Bubble,
-    /// The last thread of each script of the sprite.
-    pub running: Vec<ThreadId>,
+    /// Where the thread of each script of the sprite is, or 0 before its first start.
+    pub records: Vec<u32>,
 }
 
 pub struct Ask {
@@ -238,7 +236,9 @@ pub struct Host {
     /// By hat and argument, whose case does not count.
     by_name: HashMap<(Hat, String), u32>,
     /// What texts of the project itself, which never move, stand for as messages.
-    messages: HashMap<u32, Option<u32>>,
+    messages: Addresses<Option<u32>>,
+    /// The same for texts that name sprites.
+    named: Addresses<Option<TargetId>>,
     /// The project's own data, which stays where it is.
     pub image: (u32, u32),
     names: HashMap<String, TargetId>,
@@ -249,21 +249,20 @@ pub struct Host {
     pub layers: Vec<TargetId>,
     pointers: Vec<u32>,
     pointers_old: bool,
-    by_ptr: HashMap<u32, TargetId, std::hash::BuildHasherDefault<AddressHasher>>,
+    by_ptr: Addresses<TargetId>,
     pub stage: TargetId,
-    gone: Vec<TargetId>,
+    /// Clones that are gone, and the pass in which they went.
+    gone: std::collections::VecDeque<(TargetId, u32)>,
     clones: u32,
     clone_ids: i32,
-    pub threads: Slab<Thread>,
-    /// The threads that run, in order.
-    pub list: Vec<ThreadId>,
-    /// While a pass runs: the list it goes through, after "stop all" has begun a new one.
-    pub detached: Option<Vec<ThreadId>>,
-    pub in_pass: bool,
-    pub active: Option<ThreadId>,
-    /// Threads of this pass that are only waiting.
-    pub idle: u32,
+    pub threads: Table,
     handles: Slab<Handle>,
+    /// Memory for lists of threads that are waited for.
+    lists: Vec<Vec<ThreadId>>,
+    /// The last rest of a tune by thread: when it should have ended, and in which step it did.
+    pub rests: Vec<(ThreadId, f64, f64)>,
+    /// Keeps the clock in memory right while scripts run.
+    pub ticker: Option<Ticker>,
     asks: Vec<Ask>,
     ask_ids: u32,
     /// How often anything was said.
@@ -285,6 +284,8 @@ pub struct Host {
     pub msecs: f64,
     picture_changed: bool,
 }
+
+type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// Addresses are well spread once their low bits are gone.
 #[derive(Default)]
@@ -364,7 +365,8 @@ impl Host {
             starts: Vec::new(),
             by_hat: HashMap::new(),
             by_name: HashMap::new(),
-            messages: HashMap::new(),
+            messages: Addresses::default(),
+            named: Addresses::default(),
             image: (0, 0),
             names: HashMap::new(),
             targets: Slab::default(),
@@ -374,16 +376,14 @@ impl Host {
             pointers_old: true,
             by_ptr: HashMap::default(),
             stage: TargetId::NONE,
-            gone: Vec::new(),
+            gone: Default::default(),
             clones: 0,
             clone_ids: 0,
-            threads: Slab::default(),
-            list: Vec::new(),
-            detached: None,
-            in_pass: false,
-            active: None,
-            idle: 0,
+            threads: Table::default(),
             handles: Slab::numbered(),
+            lists: Vec::new(),
+            rests: Vec::new(),
+            ticker: None,
             asks: Vec::new(),
             ask_ids: 0,
             said: 0,
@@ -417,25 +417,38 @@ impl Host {
     pub fn target_named(&self, name: &str) -> Option<TargetId> { self.names.get(name).copied() }
 
     pub fn starts(&self, index: u32) -> &Starts { &self.starts[index as usize] }
+    pub fn starts_mut(&mut self, index: u32) -> &mut Starts { &mut self.starts[index as usize] }
     pub fn hat(&self, hat: Hat) -> Option<u32> { self.by_hat.get(&hat).copied() }
     pub fn hat_named(&self, hat: Hat, argument: &str) -> Option<u32> { self.by_name.get(&(hat, argument.to_uppercase())).copied() }
 
-    /// For compiled code, which knows it by a number that is not 0.
-    pub fn new_handle(&mut self, handle: Handle) -> i32 {
-        let id = self.handles.insert(handle).number();
-        if let Some(thread) = self.active.and_then(|t| self.threads.get_mut(t)) {
-            thread.handle = id;
+    pub fn forget_handle(&mut self, id: i32) {
+        if let Some(Handle::Threads(mut list)) = self.handles.remove(Key::from_number(id)) {
+            list.clear();
+            self.lists.push(list);
         }
-        id
     }
 
-    pub fn forget_handle(&mut self, id: i32) { self.handles.remove(Key::from_number(id)); }
+    /// An empty list, with the memory of an earlier one.
+    pub fn new_list(&mut self) -> Vec<ThreadId> { self.lists.pop().unwrap_or_default() }
 
     pub fn has_misc_limits(&self) -> bool { self.misc_limits }
+}
 
-    /// Volume and sound effect blocks return `Promise.resolve()` in scratch-vm, which costs one frame.
-    /// Without the misc limits they only ask for a redraw.
-    pub fn next_frame(&mut self) -> Option<i32> { self.misc_limits.then(|| self.new_handle(Handle::Sleep { until: f64::NEG_INFINITY, first: true, rest: false })) }
+/// For compiled code, which knows it by a number that is not 0.
+pub fn new_handle(cx: &mut Cx, handle: Handle) -> i32 {
+    let id = cx.data_mut().handles.insert(handle).number();
+    crate::scheduler::set_handle(cx, id);
+    id
+}
+
+/// Volume and sound effect blocks return `Promise.resolve()` in scratch-vm, which costs one frame.
+/// Without the misc limits they only ask for a redraw.
+pub fn next_frame(cx: &mut Cx) -> i32 {
+    if cx.data().misc_limits {
+        return new_handle(cx, Handle::Sleep { until: f64::NEG_INFINITY, first: true, rest: false });
+    }
+    request_redraw(cx);
+    0
 }
 
 /// Takes over what the compiler says about the project. The image is in place, no script has run.
@@ -521,7 +534,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
             pan: 0.0,
             extension: SpriteState::default(),
             bubble: Bubble::default(),
-            running: Vec::new(),
+            records: Vec::new(),
         });
         let target = h.targets.get_mut(id).unwrap();
         target.original = id;
@@ -549,11 +562,11 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
         let Some(sprite) = h.sprites.get_mut(s.target as usize) else { continue };
         let local = sprite.scripts.len() as u32;
         sprite.scripts.push(index);
-        h.scripts.push(Script { sprite: s.target, local, func: s.func, frame: s.frame, spare: Vec::new() });
+        h.scripts.push(Script { sprite: s.target, local, func: s.func, frame: s.frame });
         let Some(hat) = Hat::NAMES.iter().find(|n| n.0 == s.hat).map(|n| n.1) else { continue };
         let starts = &mut h.starts;
         let mut fresh = || {
-            starts.push(Starts { restarts: matches!(hat, Hat::Flag | Hat::Broadcast | Hat::Click | Hat::Backdrop), scripts: vec![Vec::new(); count] });
+            starts.push(Starts { restarts: matches!(hat, Hat::Flag | Hat::Broadcast | Hat::Click | Hat::Backdrop), scripts: vec![Vec::new(); count], receivers: Receivers::default() });
             starts.len() as u32 - 1
         };
         let all = *h.by_hat.entry(hat).or_insert_with(&mut fresh);
@@ -564,18 +577,24 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
     }
     for id in h.order.clone() {
         let target = h.targets.get_mut(id).unwrap();
-        target.running = vec![ThreadId::NONE; h.sprites[target.sprite as usize].scripts.len()];
+        target.records = vec![0; h.sprites[target.sprite as usize].scripts.len()];
     }
     h.extensions.edges = info.edges;
-    Ok(())
+    let scripts = h.scripts.len();
+    crate::scheduler::install(cx, scripts)
+}
+
+/// The address of a text of the project itself.
+fn own_text(cx: &Cx, bits: i64) -> Option<u32> {
+    match Value::from_bits(bits as u64) {
+        Value::Str(ptr) if (cx.data().image.0..cx.data().image.1).contains(&ptr) => Some(ptr),
+        _ => None,
+    }
 }
 
 /// What a message stands for, whatever its case.
 pub fn message(cx: &mut Cx, bits: i64) -> Result<Option<u32>> {
-    let own = match Value::from_bits(bits as u64) {
-        Value::Str(ptr) if (cx.data().image.0..cx.data().image.1).contains(&ptr) => Some(ptr),
-        _ => None,
-    };
+    let own = own_text(cx, bits);
     if let Some(known) = own.and_then(|ptr| cx.data().messages.get(&ptr)) {
         return Ok(*known);
     }
@@ -583,6 +602,24 @@ pub fn message(cx: &mut Cx, bits: i64) -> Result<Option<u32>> {
     let found = cx.data().hat_named(Hat::Broadcast, &name);
     if let Some(ptr) = own {
         cx.data_mut().messages.insert(ptr, found);
+    }
+    Ok(found)
+}
+
+/// The sprite that "create clone of" means, asked for by `this`.
+pub fn to_clone(cx: &mut Cx, this: TargetId, bits: i64) -> Result<Option<TargetId>> {
+    let own = own_text(cx, bits);
+    if let Some(known) = own.and_then(|ptr| cx.data().named.get(&ptr)) {
+        return Ok(*known);
+    }
+    let name = text(cx, bits)?;
+    if name == "_myself_" {
+        return Ok(Some(this));
+    }
+    // Sprites come and go only with the project.
+    let found = cx.data().target_named(&name);
+    if let Some(ptr) = own {
+        cx.data_mut().named.insert(ptr, found);
     }
     Ok(found)
 }
@@ -609,39 +646,36 @@ pub fn variable(h: &Host, id: TargetId, name: &str) -> Option<u32> {
 }
 
 pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
-    let h = cx.data_mut();
+    let h = cx.data();
     let Some(source) = h.targets.get(id) else { return Ok(()) };
     if source.is_stage || h.clones >= h.max_clones {
         return Ok(());
     }
-    let wasm = h.wasm().clone();
+    if !h.gone.is_empty() {
+        free_disposed(cx, false)?;
+    }
+    let h = cx.data_mut();
+    let source = h.targets.get(id).unwrap();
     let (sprite, from, from_vars, original) = (source.sprite, source.ptr, source.vars, source.original);
     let (pitch, pan, extension) = (source.pitch, source.pan, source.extension.clone());
-    let (size, has_lists) = (h.sprites[sprite as usize].vars_size, !h.sprites[sprite as usize].lists.is_empty());
-    let (ptr, vars) = match h.sprites[sprite as usize].spare.pop() {
+    let kind = &mut h.sprites[sprite as usize];
+    let (size, has_lists) = (kind.vars_size, !kind.lists.is_empty());
+    let mut clone = match kind.spare.pop() {
         Some(spare) => spare,
-        None => {
-            let ptr = wasm.alloc.call(cx.as_context_mut(), at::END as i32)? as u32;
-            let vars = if size > 0 { wasm.alloc.call(cx.as_context_mut(), size as i32)? as u32 } else { from_vars };
-            // Known to the collector before anything is copied: copying a list can allocate.
-            if size > 0 {
-                wasm.root_add.call(cx.as_context_mut(), (vars as i32, size as i32))?;
-            }
-            (ptr, vars)
-        }
+        None => new_clone(cx, sprite, from_vars)?,
     };
-    let h = cx.data_mut();
+    let (ptr, vars) = (clone.ptr, clone.vars);
+    let (m, h) = split(cx);
     h.clone_ids += 1;
     let clone_id = h.clone_ids;
-    {
-        let (m, h) = split(cx);
-        m.copy_within(from as usize..(from + at::END) as usize, ptr as usize);
-        if size > 0 {
-            m.copy_within(from_vars as usize..(from_vars + size) as usize, vars as usize);
-            for &list in &h.sprites[sprite as usize].lists {
-                m[(vars + list) as usize..(vars + list) as usize + 16].fill(0);
-            }
+    m.copy_within(from as usize..(from + at::END) as usize, ptr as usize);
+    if size > 0 {
+        m.copy_within(from_vars as usize..(from_vars + size) as usize, vars as usize);
+        for &list in &h.sprites[sprite as usize].lists {
+            m[(vars + list) as usize..(vars + list) as usize + 16].fill(0);
         }
+    }
+    {
         let mut m = MemMut(m);
         m.set_i32(ptr + at::CLONE_ID, clone_id);
         m.set_i32(ptr + at::IS_STAGE, 0);
@@ -650,31 +684,18 @@ pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
         m.set_u32(ptr + at::VARS, vars);
     }
     if has_lists {
+        let (list_root, list_copy) = (h.wasm().list_root.clone(), h.wasm().list_copy.clone());
         for i in 0..cx.data().sprites[sprite as usize].lists.len() {
             let list = cx.data().sprites[sprite as usize].lists[i];
-            wasm.list_root.call(cx.as_context_mut(), (vars + list) as i32)?;
-            wasm.list_copy.call(cx.as_context_mut(), ((vars + list) as i32, (from_vars + list) as i32))?;
+            list_root.call(cx.as_context_mut(), (vars + list) as i32)?;
+            list_copy.call(cx.as_context_mut(), ((vars + list) as i32, (from_vars + list) as i32))?;
         }
     }
     let h = cx.data_mut();
     h.clones += 1;
-    let running = vec![ThreadId::NONE; h.sprites[sprite as usize].scripts.len()];
-    let clone = h.targets.insert(Target {
-        sprite,
-        ptr,
-        vars,
-        original,
-        is_original: false,
-        is_stage: false,
-        disposed: false,
-        dragging: false,
-        family: Vec::new(),
-        pitch,
-        pan,
-        extension,
-        bubble: Bubble::default(),
-        running,
-    });
+    (clone.original, clone.disposed, clone.dragging) = (original, false, false);
+    (clone.pitch, clone.pan, clone.extension) = (pitch, pan, extension);
+    let clone = h.targets.insert(clone);
     if let Some(original) = h.targets.get_mut(original) {
         original.family.push(clone);
     }
@@ -694,7 +715,37 @@ pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
     Ok(())
 }
 
-/// Takes a clone away. Its memory goes at the end of the frame, since a script of it may still be running.
+/// Memory for a clone. One that has no variables shares the block of the sprite, which it never looks into.
+fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<Target> {
+    let h = cx.data();
+    let (alloc, root_add) = (h.wasm().alloc.clone(), h.wasm().root_add.clone());
+    let (size, scripts) = (h.sprites[sprite as usize].vars_size, h.sprites[sprite as usize].scripts.len());
+    let ptr = alloc.call(cx.as_context_mut(), at::END as i32)? as u32;
+    let mut vars = sprite_vars;
+    if size > 0 {
+        vars = alloc.call(cx.as_context_mut(), size as i32)? as u32;
+        // Known to the collector before anything is copied: copying a list can allocate.
+        root_add.call(cx.as_context_mut(), (vars as i32, size as i32))?;
+    }
+    Ok(Target {
+        sprite,
+        ptr,
+        vars,
+        original: TargetId::NONE,
+        is_original: false,
+        is_stage: false,
+        disposed: false,
+        dragging: false,
+        family: Vec::new(),
+        pitch: 0.0,
+        pan: 0.0,
+        extension: SpriteState::default(),
+        bubble: Bubble::default(),
+        records: vec![0; scripts],
+    })
+}
+
+/// Takes a clone away. Its memory goes to the next clone after this pass, since a script of it may still be running.
 pub fn dispose(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()> {
     let Some(target) = cx.data_mut().targets.get_mut(id) else { return Ok(()) };
     if target.disposed || target.is_original {
@@ -705,6 +756,7 @@ pub fn dispose(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()
     stop_scripts_of(cx, id, except)?;
     let visible = mem(cx).i32(ptr + at::VISIBLE) != 0;
     say(cx, id, "", false);
+    let pass = crate::scheduler::passes(cx);
     let h = cx.data_mut();
     remove_last(&mut h.layers, id);
     remove_last(&mut h.order, id);
@@ -714,7 +766,7 @@ pub fn dispose(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()
     }
     h.layers_changed();
     h.clones -= 1;
-    h.gone.push(id);
+    h.gone.push_back((id, pass));
     h.picture_changed = true;
     if visible {
         request_redraw(cx);
@@ -728,35 +780,38 @@ fn remove_last<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
-fn free_disposed(cx: &mut Cx) -> Result<()> {
-    if cx.data().gone.is_empty() {
-        return Ok(());
-    }
-    let drop = cx.data().wasm().list_drop.clone();
-    for id in std::mem::take(&mut cx.data_mut().gone) {
-        let Some(target) = cx.data_mut().targets.remove(id) else { continue };
-        for i in 0..cx.data().sprites[target.sprite as usize].lists.len() {
-            let list = cx.data().sprites[target.sprite as usize].lists[i];
-            drop.call(cx.as_context_mut(), (target.vars + list) as i32)?;
+/// Clones that went before this pass, or, between two frames, `all` of them make room for new ones.
+fn free_disposed(cx: &mut Cx, all: bool) -> Result<()> {
+    let pass = crate::scheduler::passes(cx);
+    while let Some(&(id, gone)) = cx.data().gone.front()
+        && (all || gone != pass)
+    {
+        let h = cx.data_mut();
+        h.gone.pop_front();
+        let Some(target) = h.targets.remove(id) else { continue };
+        let kind = &h.sprites[target.sprite as usize];
+        if !kind.lists.is_empty() {
+            let drop = h.wasm().list_drop.clone();
+            for i in 0..kind.lists.len() {
+                let list = cx.data().sprites[target.sprite as usize].lists[i];
+                drop.call(cx.as_context_mut(), (target.vars + list) as i32)?;
+            }
         }
         let (m, h) = split(cx);
-        let sprite = &mut h.sprites[target.sprite as usize];
-        if sprite.vars_size > 0 {
+        let kind = &mut h.sprites[target.sprite as usize];
+        if kind.vars_size > 0 {
             // Still known to the collector, and empty to it.
-            m[target.vars as usize..(target.vars + sprite.vars_size) as usize].fill(0);
+            m[target.vars as usize..(target.vars + kind.vars_size) as usize].fill(0);
         }
-        sprite.spare.push((target.ptr, target.vars));
+        kind.spare.push(target);
     }
     Ok(())
 }
 
 pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()> {
-    for i in 0..cx.data().targets.get(id).map_or(0, |t| t.running.len()) {
-        let h = cx.data();
-        let Some(&thread) = h.targets.get(id).and_then(|t| t.running.get(i)) else { break };
-        if Some(thread) != except && h.threads.get(thread).is_some_and(|t| t.listed) {
-            crate::scheduler::stop(cx, thread)?;
-        }
+    for i in 0..cx.data().targets.get(id).map_or(0, |t| t.records.len()) {
+        let record = cx.data().targets.get(id).map_or(0, |t| t.records[i]);
+        crate::scheduler::stop_record(cx, record, except)?;
     }
     let h = cx.data_mut();
     h.audio.stop_target(id);
@@ -770,7 +825,10 @@ pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> R
 }
 
 impl Host {
-    fn layers_changed(&mut self) { self.pointers_old = true; }
+    fn layers_changed(&mut self) {
+        self.pointers_old = true;
+        self.threads.layout = self.threads.layout.wrapping_add(1);
+    }
 
     /// Moves a sprite so many layers up, or down.
     fn move_layer(&mut self, id: TargetId, delta: f64) {
@@ -922,6 +980,23 @@ fn draw(cx: &mut Cx) -> Result<()> {
 pub fn step(cx: &mut Cx) -> Result<()> {
     cx.data_mut().frame_start = cx.data().now();
     unsay(cx);
+    if cx.data().ticker.is_none() {
+        return step_with(cx);
+    }
+    let (m, h) = split(cx);
+    let words = &mut m[h.threads.ctl as usize..][..crate::inject::ctl::END as usize];
+    // SAFETY: the memory has all of its address space from the start, so it grows where it is, and the scheduler
+    // does not touch the words of the clock.
+    let runs = unsafe { h.ticker.as_mut().unwrap().start(words.as_mut_ptr()) };
+    if !runs {
+        return Err(wasmtime::Error::msg("the system has no timer for this thread"));
+    }
+    let done = step_with(cx);
+    cx.data().ticker.as_ref().unwrap().stop();
+    done
+}
+
+fn step_with(cx: &mut Cx) -> Result<()> {
     crate::scheduler::remove_killed(cx)?;
     for hat in [Hat::Touching, Hat::Greater] {
         if let Some(starts) = cx.data().hat(hat) {
@@ -937,7 +1012,7 @@ pub fn step(cx: &mut Cx) -> Result<()> {
     let (m, h) = split(cx);
     MemMut(m).set_i32(h.io + io::REDRAW, 0);
     crate::scheduler::step_threads(cx)?;
-    free_disposed(cx)?;
+    free_disposed(cx, true)?;
     if needs_draw(cx) {
         draw(cx)?;
     }
@@ -1002,33 +1077,28 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
 
 /// The status that a waiting script returns: 0 over, 1 go on in this frame, 2 a wait like a promise.
 pub fn busy(cx: &mut Cx, id: i32) -> i32 {
-    let h = cx.data_mut();
-    let now = h.frame_start;
+    let active = crate::scheduler::active(cx);
+    let (m, h) = split(cx);
     let Some(handle) = h.handles.get_mut(Key::from_number(id)) else { return 0 };
     let status = match handle {
-        Handle::Threads(threads) => {
-            let mut any = false;
-            let mut all_wait = true;
-            for thread in threads.iter() {
-                if let Some(t) = h.threads.get(*thread).filter(|t| t.listed) {
-                    any = true;
-                    all_wait &= !t.alive() || t.status == crate::scheduler::Status::Waiting;
-                }
-            }
-            if !any { 0 } else if all_wait { 2 } else { 1 }
-        }
-        Handle::Sound(player) => if h.audio.finished(*player, now) { 0 } else { 2 },
+        Handle::Threads(threads) => match crate::scheduler::look(m, threads) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        },
+        Handle::Sound(player) => if h.audio.finished(*player, h.frame_start) { 0 } else { 2 },
         Handle::Ask(ask) => if h.asks.iter().any(|a| a.id == *ask) { 2 } else { 0 },
         Handle::Sleep { until, first, rest } => {
             if std::mem::take(first) {
                 // A rest is looked at again within the frame: one of no length ends there.
                 return if *rest { 1 } else { 2 };
             }
-            if (if *rest { h.clock.now() } else { now }) < *until {
+            if (if *rest { h.clock.now() } else { h.frame_start }) < *until {
                 2
             } else {
-                if *rest && let Some(thread) = h.active.and_then(|t| h.threads.get_mut(t)) {
-                    thread.rest = Some((*until, h.msecs));
+                if *rest && let Some(thread) = active {
+                    h.rests.retain(|r| !r.0.same_record(thread));
+                    h.rests.push((thread, *until, h.msecs));
                 }
                 0
             }
@@ -1036,6 +1106,7 @@ pub fn busy(cx: &mut Cx, id: i32) -> i32 {
     };
     if status == 0 {
         h.forget_handle(id);
+        crate::scheduler::set_handle(cx, 0);
     }
     status
 }
@@ -1049,7 +1120,7 @@ pub fn ask(cx: &mut Cx, target: TargetId, question: String) -> i32 {
     if h.asks.len() == 1 {
         say_question(cx);
     }
-    cx.data_mut().new_handle(Handle::Ask(id))
+    new_handle(cx, Handle::Ask(id))
 }
 
 fn say_question(cx: &mut Cx) {

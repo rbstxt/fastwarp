@@ -14,6 +14,7 @@ pub mod host;
 pub mod image_size;
 pub mod imports;
 pub mod info;
+pub mod inject;
 pub mod input;
 pub mod jsmath;
 pub mod local_time;
@@ -24,6 +25,7 @@ pub mod render_cpu;
 pub mod sb3;
 pub mod scheduler;
 pub mod slab;
+pub mod tick;
 pub mod values;
 
 pub use compile::{Compiled, Compiler};
