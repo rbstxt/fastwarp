@@ -44,9 +44,17 @@ function scalarEntries(target) {
 function findStage(project, target) {
   return target?.isStage ? target : (project?.targets || []).find(t => t && t.isStage) || target;
 }
+const variableResolutionCache = new WeakMap();
 function resolveVariable(project, target, field) {
   const name = String(fieldValue(field));
   const wantedId = fieldId(field);
+  let byTarget = variableResolutionCache.get(target);
+  if (!byTarget) {
+    byTarget = new Map();
+    variableResolutionCache.set(target, byTarget);
+  }
+  const cacheKey = `${name}\u0000${wantedId}`;
+  if (byTarget.has(cacheKey)) return byTarget.get(cacheKey);
   const stage = findStage(project, target);
   const hit = (scope, id, entry) => ({ scope, id, name: String(entry?.[0] ?? name), entry, key: `${scope === stage ? 's' : 't'}:${id}` });
   const byIdIn = scope => {
@@ -60,8 +68,10 @@ function resolveVariable(project, target, field) {
     return null;
   };
   const local = target === stage ? null : byIdIn(target);
-  return local || byIdIn(stage) || (target === stage ? null : byNameIn(target)) || byNameIn(stage) ||
+  const resolved = local || byIdIn(stage) || (target === stage ? null : byNameIn(target)) || byNameIn(stage) ||
     { scope: target, id: wantedId || `name:${name}`, name, entry: null, key: `${target === stage ? 's' : 't'}:${wantedId || 'name:' + name}`, missing: true };
+  byTarget.set(cacheKey, resolved);
+  return resolved;
 }
 
 function cloneEnv(env) {
@@ -856,10 +866,9 @@ function processWarpDefinition(ctx, defId) {
   const def = ctx.target.blocks?.[defId];
   const first = def?.next;
   if (!first) return;
-  const env = initialVariableEnv(ctx.project, ctx.target);
   // Variables can be changed before the warp procedure is called. Treat initial
   // project values as unknown rather than compile-time state.
-  clearEnv(env);
+  const env = new Map();
   def.next = processStack(ctx, first, env);
   const firstAfter = def.next;
   if (firstAfter) ctx.target.blocks[firstAfter].parent = defId;
@@ -882,148 +891,152 @@ export function foldProjectData(project, options = {}) {
 }
 
 
-// JSON text scanner used to avoid constructing every large initial list when only
-// the much smaller block graph needs to be inspected. Regular expressions do the
-// long spans in native code; only strings and nesting punctuation are seen here.
-const JSON_STRING_RE = /["\\]/g;
-const JSON_STRUCTURE_RE = /["{}\[\]]/g;
-const JSON_PRIMITIVE_END_RE = /[\s,\]}]/g;
-function skipSpaceText(text, i) {
-  for (;;) {
-    while (i < text.length && text.charCodeAt(i) <= 32) i++;
-    return i;
-  }
+// Byte-level JSON scanner used to avoid constructing every large initial list when
+// only the much smaller block graph needs to be inspected. JSON's structural
+// characters are ASCII and never occur inside UTF-8 continuation bytes, so the raw
+// input can be scanned without decoding the whole project first.
+const jsonUtf8 = new TextDecoder();
+function decodeBytes(bytes, start, end) {
+  return jsonUtf8.decode(bytes.subarray(start, end));
 }
-function skipStringText(text, i) {
-  if (text[i] !== '"') throw new Error('expected JSON string');
-  JSON_STRING_RE.lastIndex = i + 1;
-  for (;;) {
-    const match = JSON_STRING_RE.exec(text);
-    if (!match) throw new Error('unterminated JSON string');
-    if (text[match.index] === '"') return match.index + 1;
-    JSON_STRING_RE.lastIndex = match.index + 2;
-  }
+function skipSpaceBytes(bytes, i) {
+  while (i < bytes.length && bytes[i] <= 32) i++;
+  return i;
 }
-function skipCompositeText(text, i) {
+function skipStringBytes(bytes, i) {
+  if (bytes[i] !== 34) throw new Error('expected JSON string');
+  i++;
+  while (i < bytes.length) {
+    const code = bytes[i];
+    if (code === 34) return i + 1;
+    if (code === 92) i += 2;
+    else i++;
+  }
+  throw new Error('unterminated JSON string');
+}
+function skipCompositeBytes(bytes, i) {
   let depth = 0;
-  JSON_STRUCTURE_RE.lastIndex = i;
-  for (;;) {
-    const match = JSON_STRUCTURE_RE.exec(text);
-    if (!match) throw new Error('unterminated JSON value');
-    const ch = text[match.index];
-    if (ch === '"') {
-      JSON_STRUCTURE_RE.lastIndex = skipStringText(text, match.index);
+  while (i < bytes.length) {
+    const code = bytes[i];
+    if (code === 34) {
+      i = skipStringBytes(bytes, i);
       continue;
     }
-    if (ch === '{' || ch === '[') depth++;
-    else {
+    if (code === 123 || code === 91) depth++;
+    else if (code === 125 || code === 93) {
       depth--;
-      if (depth === 0) return match.index + 1;
+      if (depth === 0) return i + 1;
       if (depth < 0) throw new Error('unbalanced JSON value');
     }
+    i++;
   }
+  throw new Error('unterminated JSON value');
 }
-function skipValueText(text, i) {
-  i = skipSpaceText(text, i);
-  const first = text[i];
-  if (first === '"') return skipStringText(text, i);
-  if (first === '{' || first === '[') return skipCompositeText(text, i);
-  JSON_PRIMITIVE_END_RE.lastIndex = i;
-  const match = JSON_PRIMITIVE_END_RE.exec(text);
-  if (!match || match.index === i) throw new Error('expected JSON value');
-  return match.index;
+function skipValueBytes(bytes, i) {
+  i = skipSpaceBytes(bytes, i);
+  const first = bytes[i];
+  if (first === 34) return skipStringBytes(bytes, i);
+  if (first === 123 || first === 91) return skipCompositeBytes(bytes, i);
+  const start = i;
+  while (i < bytes.length) {
+    const code = bytes[i];
+    if (code <= 32 || code === 44 || code === 93 || code === 125) break;
+    i++;
+  }
+  if (i === start) throw new Error('expected JSON value');
+  return i;
 }
-function objectFieldsText(text, start) {
+function objectFieldsBytes(bytes, start) {
   const fields = new Map();
-  let i = skipSpaceText(text, start);
-  if (text[i] !== '{') throw new Error('expected JSON object');
+  let i = skipSpaceBytes(bytes, start);
+  if (bytes[i] !== 123) throw new Error('expected JSON object');
   i++;
   for (;;) {
-    i = skipSpaceText(text, i);
-    if (text[i] === '}') return [fields, i + 1];
-    const keyEnd = skipStringText(text, i);
-    const key = JSON.parse(text.slice(i, keyEnd));
-    i = skipSpaceText(text, keyEnd);
-    if (text[i] !== ':') throw new Error('expected object colon');
-    const valueStart = skipSpaceText(text, i + 1);
-    const valueEnd = skipValueText(text, valueStart);
+    i = skipSpaceBytes(bytes, i);
+    if (bytes[i] === 125) return [fields, i + 1];
+    const keyEnd = skipStringBytes(bytes, i);
+    const key = JSON.parse(decodeBytes(bytes, i, keyEnd));
+    i = skipSpaceBytes(bytes, keyEnd);
+    if (bytes[i] !== 58) throw new Error('expected object colon');
+    const valueStart = skipSpaceBytes(bytes, i + 1);
+    const valueEnd = skipValueBytes(bytes, valueStart);
     fields.set(key, [valueStart, valueEnd]);
-    i = skipSpaceText(text, valueEnd);
-    if (text[i] === ',') {
+    i = skipSpaceBytes(bytes, valueEnd);
+    if (bytes[i] === 44) {
       i++;
       continue;
     }
-    if (text[i] === '}') return [fields, i + 1];
+    if (bytes[i] === 125) return [fields, i + 1];
     throw new Error('expected object separator');
   }
 }
-function findObjectFieldText(text, start, wanted) {
-  let i = skipSpaceText(text, start);
-  if (text[i] !== '{') throw new Error('expected JSON object');
+function findObjectFieldBytes(bytes, start, wanted) {
+  let i = skipSpaceBytes(bytes, start);
+  if (bytes[i] !== 123) throw new Error('expected JSON object');
   i++;
   for (;;) {
-    i = skipSpaceText(text, i);
-    if (text[i] === '}') return null;
-    const keyEnd = skipStringText(text, i);
-    const key = JSON.parse(text.slice(i, keyEnd));
-    i = skipSpaceText(text, keyEnd);
-    if (text[i] !== ':') throw new Error('expected object colon');
-    const valueStart = skipSpaceText(text, i + 1);
-    if (key === wanted) return [valueStart, skipValueText(text, valueStart)];
-    i = skipSpaceText(text, skipValueText(text, valueStart));
-    if (text[i] === ',') {
+    i = skipSpaceBytes(bytes, i);
+    if (bytes[i] === 125) return null;
+    const keyEnd = skipStringBytes(bytes, i);
+    const key = JSON.parse(decodeBytes(bytes, i, keyEnd));
+    i = skipSpaceBytes(bytes, keyEnd);
+    if (bytes[i] !== 58) throw new Error('expected object colon');
+    const valueStart = skipSpaceBytes(bytes, i + 1);
+    if (key === wanted) return [valueStart, valueStart];
+    i = skipSpaceBytes(bytes, skipValueBytes(bytes, valueStart));
+    if (bytes[i] === 44) {
       i++;
       continue;
     }
-    if (text[i] === '}') return null;
+    if (bytes[i] === 125) return null;
     throw new Error('expected object separator');
   }
 }
-function targetObjectsText(text, start) {
+function targetObjectsBytes(bytes, start) {
   const values = [];
-  let i = skipSpaceText(text, start);
-  if (text[i] !== '[') throw new Error('expected JSON array');
+  let i = skipSpaceBytes(bytes, start);
+  if (bytes[i] !== 91) throw new Error('expected JSON array');
   i++;
   for (;;) {
-    i = skipSpaceText(text, i);
-    if (text[i] === ']') return values;
-    const [fields, end] = objectFieldsText(text, i);
+    i = skipSpaceBytes(bytes, i);
+    if (bytes[i] === 93) return values;
+    const [fields, end] = objectFieldsBytes(bytes, i);
     values.push({ start: i, end, fields });
-    i = skipSpaceText(text, end);
-    if (text[i] === ',') {
+    i = skipSpaceBytes(bytes, end);
+    if (bytes[i] === 44) {
       i++;
       continue;
     }
-    if (text[i] === ']') return values;
+    if (bytes[i] === 93) return values;
     throw new Error('expected array separator');
   }
 }
-function parseTextSlice(text, range, fallback) {
+function parseByteSlice(bytes, range, fallback) {
   if (!range) return fallback;
-  return JSON.parse(text.slice(range[0], range[1]));
+  return JSON.parse(decodeBytes(bytes, range[0], range[1]));
 }
 
 // Fast path for large projects: scan the target shells, parse only variables,
 // assets metadata and block graphs, and splice rewritten block objects back into
-// the original text. Large initial list values are scanned but never materialized.
-function foldProjectBytesScanned(input, text, options) {
-  const rootStart = skipSpaceText(text, 0);
-  const targetsRange = findObjectFieldText(text, rootStart, 'targets');
+// the original bytes. Large initial list values are scanned but never materialized.
+function foldProjectBytesScanned(input, options) {
+  const rootStart = skipSpaceBytes(input, 0);
+  const targetsRange = findObjectFieldBytes(input, rootStart, 'targets');
   if (!targetsRange) throw new Error('project has no targets');
-  const targetObjects = targetObjectsText(text, targetsRange[0]);
+  const targetObjects = targetObjectsBytes(input, targetsRange[0]);
   const targets = [];
   const blocksRanges = [];
   for (const { fields } of targetObjects) {
     const blocksRange = fields.get('blocks');
     const target = {
-      isStage: parseTextSlice(text, fields.get('isStage'), false),
-      name: parseTextSlice(text, fields.get('name'), ''),
-      variables: parseTextSlice(text, fields.get('variables'), {}),
+      isStage: parseByteSlice(input, fields.get('isStage'), false),
+      name: parseByteSlice(input, fields.get('name'), ''),
+      variables: parseByteSlice(input, fields.get('variables'), {}),
       lists: {},
       broadcasts: {},
-      blocks: blocksRange ? JSON.parse(text.slice(blocksRange[0], blocksRange[1])) : {},
-      costumes: parseTextSlice(text, fields.get('costumes'), []),
-      sounds: parseTextSlice(text, fields.get('sounds'), []),
+      blocks: blocksRange ? JSON.parse(decodeBytes(input, blocksRange[0], blocksRange[1])) : {},
+      costumes: parseByteSlice(input, fields.get('costumes'), []),
+      sounds: parseByteSlice(input, fields.get('sounds'), []),
     };
     blocksRanges[targets.length] = blocksRange;
     targets.push(target);
@@ -1035,24 +1048,33 @@ function foldProjectBytesScanned(input, text, options) {
   for (let i = 0; i < targets.length; i++) {
     const range = blocksRanges[i];
     if (!range) continue;
-    replacements.push([range[0], range[1], JSON.stringify(targets[i].blocks)]);
+    replacements.push([range[0], range[1], new TextEncoder().encode(JSON.stringify(targets[i].blocks))]);
   }
-  let rewritten = text;
-  for (const [start, end, replacement] of replacements.reverse()) {
-    rewritten = rewritten.slice(0, start) + replacement + rewritten.slice(end);
+  replacements.sort((a, b) => a[0] - b[0]);
+  let length = input.length;
+  for (const [start, end, replacement] of replacements) length += replacement.length - (end - start);
+  const output = new Uint8Array(length);
+  let sourceAt = 0, outputAt = 0;
+  for (const [start, end, replacement] of replacements) {
+    output.set(input.subarray(sourceAt, start), outputAt);
+    outputAt += start - sourceAt;
+    output.set(replacement, outputAt);
+    outputAt += replacement.length;
+    sourceAt = end;
   }
-  return { bytes: new TextEncoder().encode(rewritten), project, changed: true, stats: result.stats };
+  output.set(input.subarray(sourceAt), outputAt);
+  return { bytes: output, project, changed: true, stats: result.stats };
 }
 
 export function foldProjectBytes(bytes, options = {}) {
   const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   try {
-    const text = new TextDecoder().decode(input);
     try {
-      return foldProjectBytesScanned(input, text, options);
+      return foldProjectBytesScanned(input, options);
     } catch (scanError) {
       // Hand-written or damaged JSON can differ from the shape the scanner expects.
       // The ordinary parser path is both a correctness fallback and the strict error path.
+      const text = new TextDecoder().decode(input);
       const project = JSON.parse(text);
       const result = foldProjectData(project, options);
       if (!result.changed) return { bytes: input, project, changed: false, stats: result.stats };
