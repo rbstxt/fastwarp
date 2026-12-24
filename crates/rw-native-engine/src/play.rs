@@ -12,6 +12,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
+use std::time::Instant;
 use wasmtime::{Engine, Module};
 
 /// What `page.js` says the time is when a project has been loaded.
@@ -46,6 +47,13 @@ pub struct Spec<'a> {
     /// Without it lists do not end at 200,000 items, as they do in Scratch.
     #[serde(default = "yes")]
     list_limit: bool,
+    /// Numbers of frames after which the state is wanted too.
+    #[serde(default)]
+    checkpoints: Vec<u64>,
+    /// Real projects have lists of millions: with it a list is told as its length and its first items.
+    list_items: Option<u32>,
+    /// Stops after the frame in which this much real time has passed.
+    limit_ms: Option<f64>,
 }
 
 /// `at` is the number of frames that ran before it.
@@ -78,6 +86,7 @@ fn one() -> u64 { 1 }
 fn yes() -> bool { true }
 
 pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) -> Result<Json> {
+    let begun = Instant::now();
     let settings = Settings { turbo: spec.turbo, list_limit: spec.list_limit, ..Settings::default() };
     let options = Options { seed: Some(spec.seed), virtual_clock: (!spec.still).then_some(START_MS), settings };
     let files;
@@ -96,21 +105,33 @@ pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) 
     // `page.js` begins its random numbers anew with the flag.
     p.store.data_mut().random = crate::project::Random::made_up(spec.seed);
     p.green_flag()?;
-    let mut lengths = Vec::new();
+    let (load_ms, started) = (begun.elapsed().as_secs_f64() * 1000.0, Instant::now());
+    let (mut lengths, mut took, mut states) = (Vec::new(), Vec::new(), serde_json::Map::new());
     for frame in 0..spec.frames {
         for action in spec.actions.iter().filter(|a| a.at == frame) {
             act(&mut p, action)?;
         }
         p.store.data().clock.next_frame();
+        let step = Instant::now();
         p.step()?;
+        took.push((step.elapsed().as_secs_f64() * 1e6).round() / 1e3);
         p.store.data().clock.end_frame();
+        if spec.checkpoints.contains(&(frame + 1)) {
+            states.insert((frame + 1).to_string(), state(&mut p, spec.list_items)?);
+        }
         if let Some(list) = trace {
             lengths.push(p.mem().list(list).1);
+        }
+        if spec.limit_ms.is_some_and(|limit| started.elapsed().as_secs_f64() * 1000.0 > limit) {
+            break;
         }
     }
     let host = p.store.data();
     let (errors, missing) = (host.errors.clone(), host.missing.clone());
-    Ok(json!({ "state": state(&mut p)?, "trace": lengths, "threads": p.threads(), "errors": errors, "missing": missing, "unsupported": p.unsupported }))
+    let gc = &host.gc;
+    let memory = json!({ "peak_rss_mb": crate::engine::rss_mb().1, "collections": gc.count, "collections_ms": gc.nanos as f64 / 1e6 });
+    Ok(json!({ "state": state(&mut p, spec.list_items)?, "states": states, "trace": lengths, "threads": p.threads(), "errors": errors, "missing": missing,
+        "unsupported": p.unsupported, "ms": took, "load_ms": load_ms, "memory": memory }))
 }
 
 fn act(p: &mut NativeProject, action: &Action) -> Result<()> {
@@ -131,7 +152,7 @@ fn act(p: &mut NativeProject, action: &Action) -> Result<()> {
 }
 
 /// Every sprite and clone in the order they came in, with its variables and lists.
-fn state(p: &mut NativeProject) -> Result<Json> {
+fn state(p: &mut NativeProject, list_items: Option<u32>) -> Result<Json> {
     let mut out = Vec::new();
     for id in p.store.data().in_order().to_vec() {
         let host = p.store.data();
@@ -155,8 +176,8 @@ fn state(p: &mut NativeProject) -> Result<Json> {
         let mut pairs = Vec::new();
         for (name, addr) in lists {
             let (data, len, _, _) = p.mem().list(addr);
-            let items: Vec<Json> = (0..len).map(|i| encode(p, p.mem().u64(data + i * 8))).collect();
-            pairs.push(json!([name, items]));
+            let items: Vec<Json> = (0..len.min(list_items.unwrap_or(len))).map(|i| encode(p, p.mem().u64(data + i * 8))).collect();
+            pairs.push(if list_items.is_some() { json!([name, len, items]) } else { json!([name, items]) });
         }
         t["lists"] = pairs.into();
         out.push(t);

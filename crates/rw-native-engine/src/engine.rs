@@ -78,6 +78,22 @@ fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<M
     Ok(module?)
 }
 
+/// Tells `perf` where a module's functions are, when FASTWARP_PERF_MAP is set: they have no symbols of their own.
+pub fn perf_map(label: &str, module: &Module) {
+    use std::fmt::Write;
+    if std::env::var_os("FASTWARP_PERF_MAP").is_none() {
+        return;
+    }
+    let (base, mut lines) = (module.text().as_ptr() as usize, String::new());
+    for f in module.functions() {
+        let _ = writeln!(lines, "{:x} {:x} {label}:{}", base + f.offset, f.len, f.name.unwrap_or_else(|| format!("f{}", f.index.as_u32())));
+    }
+    // The code itself too, for a disassembler: the process is gone when somebody looks at the samples.
+    let _ = std::fs::write(format!("/tmp/perf-{}.{label}.{base:x}", std::process::id()), module.text());
+    let path = format!("/tmp/perf-{}.map", std::process::id());
+    let _ = std::fs::File::options().create(true).append(true).open(path).and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
+}
+
 /// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
 ///
 /// A file holds a checksum, the length of the wasm, the wasm and its machine code. The wasm is compared as a whole,

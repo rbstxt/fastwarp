@@ -56,6 +56,8 @@ pub trait Renderer: Send {
     fn flush_pen(&mut self, mem: &[u8], cmd: u32);
     fn draw_frame(&mut self, mem: &[u8], cmd: u32, targets: &[u32]);
     fn set_bubble(&mut self, _target: u32, _text: Option<&str>, _think: bool) {}
+    /// The project has no block that looks at colors: nobody but the screen will want the pen layer.
+    fn colors_are_never_asked(&mut self) {}
     /// False when nothing but the targets and the pen can have changed the picture.
     fn stale(&self) -> bool { false }
 }

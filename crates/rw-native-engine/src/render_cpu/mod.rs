@@ -260,6 +260,8 @@ fn sample(state: &State, picture: &Picture, size: [f64; 2], mask: u32, x: f64, y
 #[derive(Default)]
 struct Pictures {
     kept: Vec<Kept>,
+    /// Where in `kept` a costume was found last.
+    hints: Vec<u32>,
     bytes: usize,
     time: u64,
 }
@@ -274,7 +276,16 @@ struct Kept {
 impl Pictures {
     fn get(&mut self, costume: u32, scale: f64) -> Option<Option<Arc<Picture>>> {
         self.time += 1;
-        let kept = self.kept.iter_mut().find(|k| k.costume == costume && k.scale == scale)?;
+        let is_it = |k: &Kept| k.costume == costume && k.scale == scale;
+        let hint = self.hints.get(costume as usize).map_or(usize::MAX, |i| *i as usize);
+        let at = if self.kept.get(hint).is_some_and(is_it) { hint } else { self.kept.iter().position(is_it)? };
+        if at != hint {
+            if self.hints.len() <= costume as usize {
+                self.hints.resize(costume as usize + 1, u32::MAX);
+            }
+            self.hints[costume as usize] = at as u32;
+        }
+        let kept = &mut self.kept[at];
         kept.used = self.time;
         Some(kept.picture.clone())
     }
@@ -351,6 +362,44 @@ impl Costumes {
     }
 }
 
+/// The words of a target struct that `Look` reads, with what else is in them.
+type RawLook = [u64; 14];
+
+#[inline(always)]
+fn raw_word(t: &[u8; 192], i: usize) -> u64 {
+    // Position to size, effects to rotation style, and the first costume of the sprite.
+    let at = if i < 4 { i * 8 } else if i < 13 { i * 8 + 8 } else { 184 };
+    u64::from_le_bytes(t[at..at + 8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn raw_look(mem: &[u8], target: u32) -> RawLook {
+    let t: &[u8; 192] = mem[target as usize..][..192].try_into().unwrap();
+    std::array::from_fn(|i| raw_word(t, i))
+}
+
+/// Without a branch for each word.
+#[inline(always)]
+fn same_look(mem: &[u8], target: u32, raw: &RawLook) -> bool {
+    let t: &[u8; 192] = mem[target as usize..][..192].try_into().unwrap();
+    let mut odd = 0;
+    for (i, word) in raw.iter().enumerate() {
+        odd |= raw_word(t, i) ^ word;
+    }
+    odd == 0
+}
+
+/// A sprite as the last color question found it: the next one, a pixel further, mostly finds it unchanged.
+struct Seen {
+    target: u32,
+    place: u32,
+    version: u32,
+    /// Belongs to a snapped box that is smaller than the costume's.
+    hull: bool,
+    raw: RawLook,
+    snapped: Bounds,
+}
+
 /// Colors behind one sprite, kept as long as nothing else on the stage changes.
 #[derive(Default)]
 struct Scene {
@@ -409,6 +458,8 @@ pub struct CpuRenderer {
     other_row: Vec<u64>,
     /// (state, its box within the asker's)
     near: Vec<(usize, Bounds)>,
+    /// By their place among the targets.
+    seen: Vec<Option<Seen>>,
 }
 
 impl Default for CpuRenderer {
@@ -440,6 +491,7 @@ impl CpuRenderer {
             rows_done: Vec::new(),
             other_row: Vec::new(),
             near: Vec::new(),
+            seen: Vec::new(),
         }
     }
 
@@ -458,6 +510,7 @@ impl CpuRenderer {
         if self.exact != on {
             self.exact = on;
             self.states.clear();
+            self.seen.clear();
             self.places.clear();
             self.scene.others.clear();
             self.scene.asker = 0;
@@ -524,6 +577,10 @@ impl CpuRenderer {
     fn show(&mut self, place: usize) {
         let state = &self.states[place];
         if let Some(costume) = self.costumes.get_mut(state.look.costume) {
+            // Nearly always, and to be told without a logarithm.
+            if state.mask & PIXELATE == 0 && costume.is_shown(state.look.size.abs() / 100.0) {
+                return;
+            }
             let mut changed = costume.show(state.look.size);
             if state.mask & PIXELATE != 0 {
                 // EffectTransform.transformPoint asks for the skin's uniforms, and so for a picture at 100%.
@@ -554,8 +611,10 @@ impl CpuRenderer {
         let state = &self.states[place];
         let costume = self.costumes.get_mut(state.look.costume)?;
         // It makes sure of a picture at 100% first, which small drawings are then judged by.
-        costume.scale_for(100.0)?;
-        let changed = costume.show(100.0);
+        if !costume.has_texels() {
+            return None;
+        }
+        let changed = !costume.is_shown(1.0) && costume.show(100.0);
         self.costumes.changes += changed as u32;
         let b = snap(clamp(state.fast, self.width / 2.0, self.height / 2.0));
         // A NaN in here means that nothing can be looked at.
@@ -683,12 +742,15 @@ impl Renderer for CpuRenderer {
             costumes.outlines.remove(&global_id);
             costumes.pictures = Pictures::default();
             self.states.clear();
+            self.seen.clear();
             self.places.clear();
             self.scene.asker = 0;
             self.asker.done.clear();
         }
         metrics
     }
+
+    fn colors_are_never_asked(&mut self) { self.never_reads_pen(); }
 
     /// `getBounds`: the hull is measured at the first question and kept until the shape changes.
     fn touch_bounds(&mut self, mem: &[u8], target: u32) -> Option<Bounds> {
@@ -799,6 +861,7 @@ impl Renderer for CpuRenderer {
         self.near.clear();
         let mut same = self.scene.asker == query.target && self.scene.pen == self.pen.revision;
         let (mut seen, mut whole_scene) = (0, true);
+        self.seen.resize_with(query.targets.len(), || None);
         for (i, &other) in query.targets.iter().enumerate().rev() {
             if i == 0 && !self.pen.empty {
                 self.near.push((PEN, asked));
@@ -806,19 +869,25 @@ impl Renderer for CpuRenderer {
             if other == query.target || !is_visible(mem, other) {
                 continue;
             }
-            let Some(place) = self.prepare(mem, other) else { continue };
-            self.show(place);
-            let state = &self.states[place];
-            let entry = (place as u32, state.version);
+            let known = self.seen[i].as_ref().filter(|s| s.target == other && same_look(mem, other, &s.raw) && self.states.get(s.place as usize).is_some_and(|state| state.version == s.version));
+            if known.is_none() {
+                self.seen[i] = None;
+                let Some(place) = self.prepare(mem, other) else { continue };
+                self.show(place);
+                let state = &self.states[place];
+                self.seen[i] = Some(Seen { target: other, place: place as u32, version: state.version, hull: state.hull.is_some(), raw: raw_look(mem, other), snapped: state.snapped });
+            }
+            let Some(now) = &self.seen[i] else { continue };
+            let (place, entry) = (now.place as usize, (now.place, now.version));
             if self.scene.others.get(seen) != Some(&entry) {
                 same = false;
                 self.scene.others.truncate(seen);
                 self.scene.others.push(entry);
             }
             seen += 1;
-            if meets(&asked, &state.snapped) {
-                self.near.push((place, intersection(&asked, &state.snapped)));
-            } else if state.hull.is_some() && meets(&asked, &snap(state.aabb)) {
+            if meets(&asked, &now.snapped) {
+                self.near.push((place, intersection(&asked, &now.snapped)));
+            } else if now.hull && meets(&asked, &snap(self.states[place].aabb)) {
                 // Left out because its hull is smaller than its box: that holds for this asker's place only.
                 whole_scene = false;
             }

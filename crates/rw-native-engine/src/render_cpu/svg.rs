@@ -87,6 +87,29 @@ pub fn decode_text(bytes: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
 }
 
+/// A number that `f64::from_str` takes, as Chrome reads those of SVG: digit by digit in single precision, which is not
+/// always the nearest one ("0.13503" ends a step lower). Projects see it in how large a sprite can get.
+fn dom_number(text: &str) -> f32 {
+    let (text, exponent) = text.split_once(['e', 'E']).map_or((text, 0), |(text, e)| (text, e.parse::<i32>().unwrap_or(0)));
+    let (negative, digits) = (text.starts_with('-'), text.trim_start_matches(['+', '-']));
+    let (whole, decimals) = digits.split_once('.').unwrap_or((digits, ""));
+    let (mut value, mut place) = (0f32, 1f32);
+    for digit in whole.bytes().rev() {
+        value += place * (digit - b'0') as f32;
+        place *= 10.0;
+    }
+    let (mut part, mut place) = (0f32, 1f32);
+    for digit in decimals.bytes() {
+        place *= 0.1;
+        part += (digit - b'0') as f32 * place;
+    }
+    value += part;
+    if exponent != 0 {
+        value *= 10f64.powi(exponent) as f32;
+    }
+    if negative { -value } else { value }
+}
+
 /// The four numbers of a viewBox as the DOM keeps them.
 fn numbers(value: &str) -> Option<[f64; 4]> {
     let mut out = [0.0; 4];
@@ -97,7 +120,8 @@ fn numbers(value: &str) -> Option<[f64; 4]> {
         if !part.bytes().all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) {
             return None;
         }
-        *slot = part.parse::<f64>().ok()? as f32 as f64;
+        part.parse::<f64>().ok()?;
+        *slot = dom_number(part) as f64;
     }
     (parts.next().is_none() && out.iter().all(|v| v.is_finite())).then_some(out)
 }
@@ -440,5 +464,12 @@ mod tests {
         let svg = format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 4 4'><image width='4' height='4' xlink:href='data:img/png;base64,{png}'/></svg>");
         let p = draw(&svg, [0.0; 2], [4.0, 4.0], 1.0, &mut Fonts::default()).unwrap();
         assert!(p.rgba.chunks(4).all(|px| px == [255, 0, 0, 255]), "{:?}", &p.rgba[..8]);
+    }
+
+    #[test]
+    fn numbers_are_read_as_chrome_reads_them() {
+        assert_eq!(numbers("0 0 0.18004 0.13503"), Some([0.0, 0.0, 0.18004000186920166, 0.13502998650074005]));
+        assert_eq!(numbers("-1.5,+2 480 3e2"), Some([-1.5, 2.0, 480.0, 300.0]));
+        assert_eq!(numbers("0 0 1 e"), None);
     }
 }
