@@ -103,10 +103,9 @@ fn chk(mut c: C) {
     free(mut c, TD, t)
 }
 
-/// 2の累乗の定数か。逆数も誤差なしなので、割っても逆数を掛けても同じ値になる
-fn halves(n: N) -> bool {
-    if n.op != Op.Num { return false }
-    let x = n.f.to_bits()
+/// 2の累乗か。逆数も誤差なしなので、割っても逆数を掛けても同じ値になる
+fn halves(k: f64) -> bool {
+    let x = k.to_bits()
     let e = (x >> 52) & 2047
     (x & 0x000F_FFFF_FFFF_FFFF) == 0 && e > 1 && e < 2045
 }
@@ -122,11 +121,18 @@ fn small_modulus(c: C, n: N) -> f64 {
 ///
 /// 1/k以上で最小の数iを使うと、x * iの床qはx / kの床より小さくならず、大きくても1だけ。q * kは誤差なしなので、
 /// 行き過ぎたときだけx - q * kが負になる。0以上なら正しい余りを1回だけ丸めた値で、割り算で求めたものと同じ。
-/// 0も、xが0以上(-0を除く)ならそのまま正しい。ほかはrt_modの近道をその場で行い、負の端数だけ関数へ回す
+/// 0も、xが0以上(-0を除く)ならそのまま正しい。ほかはrt_modの近道をその場で行い、負の端数だけ関数へ回す。
+/// kが2の累乗なら、逆数を掛けても割るのと同じなので、近道だけで足りる
 fn modulo(mut c: C, k: f64) {
     let t = local(mut c, TD)
     let r = local(mut c, TD)
     c.tee_(t)
+    if halves(k) {
+        divided(mut c, k, t, r)
+        free(mut c, TD, t)
+        free(mut c, TD, r)
+        return
+    }
     c.get_(t)
     c.f64(inverse(k))
     c.b(0xA2)
@@ -165,8 +171,8 @@ fn inverse(k: f64) -> f64 {
 /// 割り算で求める余り。割られる数は、積んであり、tにもある
 fn divided(mut c: C, k: f64, t: u64, r: u64) {
     c.get_(t)
-    c.f64(k)
-    c.b(0xA3)
+    c.f64(if halves(k) { 1.0 / k } else { k })
+    c.b(if halves(k) { 0xA2 } else { 0xA3 })
     c.b(0x9C)
     c.f64(k)
     c.b(0xA2)
@@ -814,7 +820,7 @@ pub fn nf(mut c: C, i: u64) {
             modulo(mut c, k)
             return
         }
-        if n.op == Op.Div && halves(c.ns[n.b]) {
+        if n.op == Op.Div && c.ns[n.b].op == Op.Num && halves(c.ns[n.b].f) {
             c.f64(1.0 / c.ns[n.b].f)
             c.b(0xA2)
             return
