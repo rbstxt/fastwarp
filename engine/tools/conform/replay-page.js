@@ -240,7 +240,7 @@
     }
     ctx.drawTarget = () => { if (withDrawing) renderer.draw(); };
     const gl = renderer.gl, pixel = new Uint8Array(4);
-    ctx.finishGpu = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    ctx.finishGpu = () => { if (withDrawing) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); };
     ctx.stateText = () => stateText(twTargets(vm));
     setupTWInput(ctx, recording);
     return ctx;
