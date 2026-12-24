@@ -814,20 +814,22 @@ pub(crate) fn draw(
 
     // Rare non-dropdown-arrow SVG icons (green-flag.svg, repeat.svg, rotate-*, extension icons).
     // Typically 0-30 items even in a 15,936-block sprite!
-    let skip_images: Vec<_> = skip_scripts
-        .iter()
-        .filter_map(|&script| layout.scripts.get(script).map(|sc| &sc.image_range))
-        .collect();
-    for (idx, img) in layout.fallback_images.iter().enumerate() {
-        if skip_images.iter().any(|range| range.contains(&idx)) || !img.rect.intersects(world) {
+    for &script_idx in &layout.draw_order {
+        if skip_scripts.contains(&script_idx) {
             continue;
         }
-        if format.is_none() && img.opacity < 1.0 {
-            let mut faded = painter.clone();
-            faded.multiply_opacity(img.opacity);
-            paint_media_flipped(&faded, &img.source, view.rect(img.rect), img.flip_x, true);
-        } else {
-            paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
+        for idx in layout.scripts[script_idx].image_range.clone() {
+            let img = &layout.fallback_images[idx];
+            if !img.rect.intersects(world) {
+                continue;
+            }
+            if format.is_none() && img.opacity < 1.0 {
+                let mut faded = painter.clone();
+                faded.multiply_opacity(img.opacity);
+                paint_media_flipped(&faded, &img.source, view.rect(img.rect), img.flip_x, true);
+            } else {
+                paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
+            }
         }
     }
 
