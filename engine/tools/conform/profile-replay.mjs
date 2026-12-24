@@ -357,7 +357,7 @@ async function profileOne(entry, recording, corpusId, opt) {
         if (partial) steadyProfile = partial;
       }
     }
-    result.pixelStats = await page.evaluate(() => window.__fwPixelStats).catch(() => null);
+    result.pixelStats = await withTimeout(page.evaluate(() => window.__fwPixelStats), 3_000, 'pixel statistics').catch(() => null);
     console.error(`${entry.id}: replay finished ${run.frames ?? 0}/${total} frames${runError ? ` (${runError})` : ''}`);
 
     const procedures = {};
@@ -386,7 +386,7 @@ async function profileOne(entry, recording, corpusId, opt) {
   } catch (error) {
     result.error = String(error && error.message || error).slice(0, 1000);
   } finally {
-    await browser.close().catch(() => {});
+    await Promise.race([browser.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5_000))]);
     server.close();
   }
   return result;
