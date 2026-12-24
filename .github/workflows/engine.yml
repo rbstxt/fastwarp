@@ -4,7 +4,7 @@ on:
   push: { branches: [main], paths: ["engine/**", .github/workflows/engine.yml] }
   pull_request: { paths: ["engine/**", .github/workflows/engine.yml] }
   workflow_dispatch:
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: true }
 defaults: { run: { working-directory: engine } }
 
@@ -79,12 +79,12 @@ jobs:
       - uses: ./.github/actions/engine-wasm
       - name: Save optimized runtime
         run: cp dist/rt.wasm /tmp/current.wasm
-      - name: Build baseline runtime
+      - name: Download baseline runtime
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          git fetch --depth=20 origin perf/list-shift
-          rm -rf /tmp/base && mkdir -p /tmp/base
-          git -C "$GITHUB_WORKSPACE" archive 1955360b engine | tar -x -C /tmp/base
-          cd /tmp/base/engine && sh build.sh rt && cp dist/rt.wasm /tmp/baseline.wasm
+          rm -rf /tmp/basewasm && mkdir -p /tmp/basewasm
+          gh run download 51463319002 -R rbstxt/fastwarp -n wasm -D /tmp/basewasm
+          cp /tmp/basewasm/rt.wasm /tmp/baseline.wasm
       - name: Run both on the same runner
         run: |
           echo "===== BASELINE (main 1955360b) ====="
