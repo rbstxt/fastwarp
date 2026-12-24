@@ -1254,6 +1254,11 @@ pub fn stored_at(mut c: C, i: u64, preserve: bool) {
         return
     }
     val(mut c, i)
+    tidy(mut c, i, preserve)
+}
+
+/// 式iの値として積んである文字列を、変数に入れる形にする
+pub fn tidy(mut c: C, i: u64, preserve: bool) {
     if preserve || !strung(c, i) { return }
     let t = local(mut c, TL)
     c.tee_(t)
