@@ -196,16 +196,22 @@ function profile (id, what) {
         // Three samples or so make a place.
         const file = fs.readdirSync('/tmp').find(f => f.startsWith(`perf-${pid}.project.`)), base = parseInt(file?.split('.')[2], 16);
         for (const name of hot) {
-            const [start, size] = map.find(f => f[2] === name) ?? [], kinds = new Map();
+            const [start, size] = map.find(f => f[2] === name) ?? [], kinds = new Map(), windows = new Map();
             let of = 0;
             if (file) for (const line of execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '--no-show-raw-insn', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${start}`, `--stop-address=${start + size}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().split('\n')) {
                 const m = /^\s*([0-9a-f]+):\s+(\S+)(.*)$/.exec(line), n = m && places.get(parseInt(m[1], 16));
+                if (!m) continue;
+                const place = /%r[sb]p\)$/.test(m[3].trim()) ? '=stack' : /\),/.test(m[3]) || !/\(/.test(m[3]) ? '' : '=memory', kind = m[2] + (/%r[sb]p\),/.test(m[3]) ? '/stack' : /\),/.test(m[3]) ? '/memory' : place);
+                // What stands in each 512 bytes, for the busiest of them.
+                const at = Math.floor((parseInt(m[1], 16) - start) / 512), w = windows.get(at) ?? {samples: 0, kinds: new Map()};
+                windows.set(at, w);
+                w.kinds.set(kind, (w.kinds.get(kind) ?? 0) + 1);
                 if (!n || n[0] !== name) continue;
-                const kind = m[2] + (/\(/.test(m[3]) ? '/memory' : '');
+                w.samples += n[1];
                 kinds.set(kind, (kinds.get(kind) ?? 0) + n[1]);
                 of += n[1];
             }
-            out.push(`${name} ${size} bytes: samples at ${[...kinds].sort((a, b) => b[1] - a[1]).slice(0, 16).map(([k, n]) => `${k} ${(n / of * 100).toFixed(0)}%`).join(', ')}`, `${name} from wasm: ${made[name] ?? made.error}`);
+            out.push(`${name} ${size} bytes: samples at ${[...kinds].sort((a, b) => b[1] - a[1]).slice(0, 16).map(([k, n]) => `${k} ${(n / of * 100).toFixed(0)}%`).join(', ')}`, ...[...windows].sort((a, b) => b[1].samples - a[1].samples).slice(0, 4).map(([at, w]) => `  ${(w.samples / of * 100).toFixed(0)}% in 512 bytes at ${at * 512}: ${[...w.kinds].sort((a, b) => b[1] - a[1]).slice(0, 18).map(([k, n]) => `${k} ${n}`).join(', ')}`), `${name} from wasm: ${made[name] ?? made.error}`);
         }
         if (opt.code) for (const [ip, [name, n]] of [...places].sort((a, b) => b[1][1] - a[1][1]).slice(0, 6).filter(([, [, n]]) => n / all > 0.02)) {
             const code = execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '--no-show-raw-insn', '-M', 'intel', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${map.find(f => f[2] === name && ip >= f[0] && ip < f[0] + f[1])[0]}`, `--stop-address=${ip + 24}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().trim().split('\n');
