@@ -99,7 +99,7 @@ use crate::{
         inst_addr_offset_type, inst_store_data, is_volatile_access, visit_block_succs,
     },
     ir::{
-        AliasRegion, Block, Endianness, Function, Inst, MemFlagsData, Opcode, Type, Value,
+        AliasRegion, Block, Endianness, Function, Inst, MemFlagsData, Opcode, Type, Value, types,
         immediates::Offset32,
     },
     post_dominator_tree::PostDominatorTree,
@@ -826,6 +826,9 @@ pub enum OptResult {
     None,
     /// A redundant load; alias its result to this value.
     AliasedLoad(Value),
+    /// FastWarp: a redundant load; its result has the bits of this value, which
+    /// is of another type of the same size.
+    AliasedBits(Value),
     /// An idempotent store; remove it.
     IdempotentStore,
     /// We determined that an instruction is a dead store and its memory write
@@ -1653,6 +1656,21 @@ impl<'a> AliasAnalysis<'a> {
                 // Otherwise, we can keep *this* load around
                 // as a new equivalent value.
                 if aliased.is_none() {
+                    // FastWarp: a list's item is often compared as a float and
+                    // then moved as an integer.
+                    let other = match ty {
+                        types::I64 => Some(types::F64),
+                        types::F64 => Some(types::I64),
+                        _ => None,
+                    };
+                    if let Some(ty) = other
+                        && mem_loc.extending_opcode.is_none()
+                        && mem_loc.endianness != Some(Endianness::Big)
+                        && let Some(known) = self.mem_values.get(&MemoryLoc { ty, ..mem_loc })
+                        && self.domtree.dominates(known.def_inst, inst, &func.layout)
+                    {
+                        return OptResult::AliasedBits(known.value);
+                    }
                     trace!("  --> inserting load result {load_result} at loc {mem_loc:?}");
                     self.mem_values.insert(
                         mem_loc,
@@ -1743,6 +1761,7 @@ impl<'a> AliasAnalysis<'a> {
             while let Some(inst) = pos.next_inst() {
                 match self.process_inst(pos.func, cfg, &mut state, inst) {
                     OptResult::None => {}
+                    OptResult::AliasedBits(_) => {}
                     OptResult::AliasedLoad(replaced_result) => {
                         let result = pos.func.dfg.inst_results(inst)[0];
                         pos.func.dfg.clear_results(inst);

@@ -20,6 +20,7 @@ use crate::loop_analysis::LoopAnalysis;
 use crate::machinst::{CompiledCode, CompiledCodeStencil};
 use crate::nan_canonicalization::do_nan_canonicalization;
 use crate::remove_constant_phis::do_remove_constant_phis;
+use crate::superblock::{known_branches, split_loops};
 use crate::result::{CodegenResult, CompileResult};
 use crate::settings::{FlagsOrIsa, OptLevel};
 use crate::trace;
@@ -188,12 +189,34 @@ impl Context {
         self.compute_cfg();
         self.compute_domtree();
         self.eliminate_unreachable_code(isa)?;
+
+        // FastWarp: see superblock.rs.
+        if opt_level != OptLevel::None {
+            self.func.dfg.resolve_all_aliases();
+            self.compute_loop_analysis();
+            if split_loops(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis) {
+                self.compute_cfg();
+                self.compute_domtree();
+                self.verify_if(isa)?;
+            }
+        }
         self.remove_constant_phis(isa)?;
 
         self.func.dfg.resolve_all_aliases();
 
         if opt_level != OptLevel::None {
             self.egraph_pass(isa, ctrl_plane)?;
+            // FastWarp: what comes to nothing by this is left out with the blocks that nothing leads to any more.
+            if known_branches(&mut self.func, &self.cfg, &self.domtree) {
+                self.compute_cfg();
+                self.compute_domtree();
+                self.eliminate_unreachable_code(isa)?;
+                self.remove_constant_phis(isa)?;
+                self.func.dfg.resolve_all_aliases();
+                self.compute_cfg();
+                self.compute_domtree();
+                self.compute_loop_analysis();
+            }
         }
 
         Ok(())

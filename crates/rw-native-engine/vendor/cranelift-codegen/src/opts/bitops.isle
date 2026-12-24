@@ -942,3 +942,6 @@
 ;; ~umin(~x, y) --> umax(x, ~y)
 (rule (simplify (bnot ty (umin ty (bnot ty x) y))) (umax ty x (bnot ty y)))
 (rule (simplify (bnot ty (umin ty x (bnot ty y)))) (umax ty y (bnot ty x)))
+
+;; FastWarp: the bits of the bits are the value itself.
+(rule (simplify (bitcast ty _ (bitcast _ _ x @ (value_type ty)))) (subsume x))

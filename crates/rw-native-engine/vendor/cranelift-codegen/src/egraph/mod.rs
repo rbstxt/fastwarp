@@ -10,7 +10,8 @@ use crate::egraph::elaborate::Elaborator;
 use crate::flowgraph::ControlFlowGraph;
 use crate::inst_predicates::{is_mergeable_for_egraph, is_pure_for_egraph};
 use crate::ir::{
-    Block, DataFlowGraph, Function, Inst, InstructionData, Type, Value, ValueDef, ValueListPool,
+    Block, DataFlowGraph, Function, Inst, InstructionData, MemFlagsData, Opcode, Type, Value, ValueDef,
+    ValueListPool,
 };
 use crate::loop_analysis::LoopAnalysis;
 use crate::opts::IsleContext;
@@ -587,10 +588,20 @@ where
         // Otherwise, if a load or store, process it with the alias analysis to
         // see if we can optimize it (rewrite in terms of an earlier load or
         // stored value, or remove an idempotent store).
-        match self
+        let found = self
             .alias_analysis
-            .process_inst(self.func, self.cfg, self.alias_analysis_state, inst)
-        {
+            .process_inst(self.func, self.cfg, self.alias_analysis_state, inst);
+        // FastWarp: make the bits another type.
+        let found = if let OptResult::AliasedBits(value) = found {
+            let ty = self.func.dfg.value_type(self.func.dfg.first_result(inst));
+            let flags = self.func.dfg.mem_flags.insert(MemFlagsData::new()).expect("the usual flags are few");
+            let bits = InstructionData::LoadNoOffset { opcode: Opcode::Bitcast, flags, arg: value };
+            OptResult::AliasedLoad(self.insert_pure_enode(NewOrExistingInst::New(bits, ty)))
+        } else {
+            found
+        };
+        match found {
+            OptResult::AliasedBits(_) => unreachable!(),
             OptResult::AliasedLoad(new_result) => {
                 self.stats.alias_analysis_removed_load += 1;
                 let result = self.func.dfg.first_result(inst);
