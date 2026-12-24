@@ -658,7 +658,7 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     let chosen = split.choose(roots.into_iter())?;
     // What would take about as long as the rest of the whole module comes from there.
     parts.extra += chosen.iter().flat_map(|part| part.keys()).map(|&f| split.body(f).len()).sum::<usize>();
-    let wait = parts.mode == Mode::Wait || parts.extra > split.size() / 8;
+    let wait = parts.mode == Mode::Wait || parts.extra as f64 > split.size() as f64 * std::env::var("FW_WAIT").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.125);
     if matches!(parts.mode, Mode::Auto | Mode::Wait) && crate::direct::usable() && arrive(cx, parts, wait)? {
         return Ok(());
     }
