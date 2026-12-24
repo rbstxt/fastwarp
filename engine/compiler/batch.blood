@@ -193,7 +193,7 @@ fn quick_if(mut c: C, s: S, acc: u64, mut seen: Vec<bool>) {
 
 /// headから始まる、まとめて計算できる文の列の終わり(その次の文)。まとめる値打ちがなければheadを返す
 pub fn batch_end(c: C, head: u64) -> u64 {
-    if c.sm || c.cold || c.solo { return head }
+    if breaks(c) || c.cold || c.solo { return head }
     let i = head
     let sum: u64 = 0
     let gain: u64 = 0

@@ -104,10 +104,27 @@ export async function tw(p, frames = 40) {
   vm.runtime.currentStepTime = 1000 / 30; let err; vm.on('COMPILE_ERROR', (t, e) => { err = e; }); await vm.loadProject(JSON.stringify(p)); vm.greenFlag(); for (let i = 0; i < frames; i++) vm.runtime._step(); if (err) throw err;
   return Object.fromEntries(vm.runtime.targets.flatMap(t => Object.values(t.variables)).filter(v => v.type !== 'broadcast_msg').map(v => [v.name, v.value]));
 }
+// PAUSES=1: every custom block without screen refresh starts with a loop that never ends, behind a condition that never
+// holds. Scratch would leave such a loop after 500 ms, so the whole block is compiled as one that can pause, and the
+// loops in it that never pause must still answer the same.
+const pausing = p => {
+  p = structuredClone(p);
+  for (const { blocks } of p.targets) for (const [k, b] of Object.entries(blocks)) {
+    if (b.opcode !== 'procedures_definition' || String(blocks[b.inputs.custom_block[1]].mutation.warp) !== 'true') continue;
+    const block = (opcode, inputs, next = null) => ({ opcode, next, parent: null, inputs, fields: {}, shadow: false, topLevel: false });
+    blocks[k + '_if'] = block('control_if', { CONDITION: [2, k + '_down'], SUBSTACK: [2, k + '_ever'] }, b.next);
+    blocks[k + '_down'] = block('sensing_mousedown', {}); blocks[k + '_ever'] = block('control_forever', {});
+    b.next = k + '_if';
+  }
+  return p;
+};
+let paused = 0;
 export function bw(p) {
+  if (process.env.PAUSES) p = pausing(p);
   const e = new WebAssembly.Instance(bwc, {}).exports; e.__wasm_call_ctors?.(); const src = Buffer.from(JSON.stringify(p)), q = e.bwc_alloc(src.length) >>> 0; new Uint8Array(e.memory.buffer).set(src, q);
   const c = e.bwc_parse(q, src.length) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base); const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
   new Uint8Array(m.memory.buffer).set(b(2), base); const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
+  paused += +info.scripts.some(x => x.hat === 'flag' && x.frame);
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
   const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); return o;
 }
@@ -305,5 +322,6 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
-  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); process.exit(bad || !items || modBad || typeBad || readBad || countBad || helpersBad ? 1 : 0);
+  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); if (process.env.PAUSES) console.log(`${paused} projects compiled to pause`);
+  process.exit(bad || (process.env.PAUSES && !paused) || !items || modBad || typeBad || readBad || countBad || helpersBad ? 1 : 0);
 }

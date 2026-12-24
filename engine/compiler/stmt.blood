@@ -379,7 +379,7 @@ fn delete_loop(mut c: C, s: S) -> bool {
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     let kept = c.kept.len()
-    let share = c.warp && !c.sm && c.deep == 0
+    let share = c.warp && !breaks(c) && c.deep == 0
     while i != 0 {
         let e = batch_end(c, i)
         if e != i {
@@ -755,7 +755,7 @@ fn one_stmt(mut c: C, i: u64) {
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
+            let r = if c.warp && !breaks(c) { int_bounds(c, s.b) } else { unknown_bounds() }
             if c.locd[s.a] != NONE {
                 if r.lo <= r.hi { integer(mut c, s.b) } else {
                     numn(mut c, s.b)
@@ -766,7 +766,7 @@ fn one_stmt(mut c: C, i: u64) {
                 remember_bounds(mut c, s.a, r)
                 return
             }
-            let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
+            let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
             if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
                 integer(mut c, s.b)
                 c.b(0xB7)
@@ -777,7 +777,7 @@ fn one_stmt(mut c: C, i: u64) {
                 stored_at(mut c, s.b, c.sens[s.a])
                 c.b(0xBF)
             }
-            if c.sm && !c.deferred {
+            if breaks(c) {
                 if !c.warp {
                     let t = local(mut c, TD)
                     c.tee_(t)
@@ -1351,7 +1351,7 @@ fn each(mut c: C, s: S) {
         let active: Vec<u64> = []
         let texts = own_texts(mut c, s, s.c, m)
         // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
-        let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
+        let whole_var = narrow && c.warp && !breaks(c) && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
         if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active, r.lo > 0) }
         if whole_var {
             c.locd[s.a] = local(mut c, TI)
@@ -1387,7 +1387,7 @@ fn each(mut c: C, s: S) {
             c.b(0xA0)
         }
         c.set_(n)
-        let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
+        let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
         if whole_var {
             c.set_(c.locd[s.a])
@@ -1395,7 +1395,7 @@ fn each(mut c: C, s: S) {
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }
-        if c.sm && !c.deferred {
+        if breaks(c) {
             note(mut c, s.a)
             c.mem(F64ST, off)
             wrote(mut c, s.a)
