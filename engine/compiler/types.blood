@@ -88,7 +88,7 @@ pub struct C {
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
     info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool,
     exact: Vec<bool>, sens: Vec<bool>, psens: Vec<bool>, retsens: Vec<bool>,
-    watch: Vec<u64>, watches: u64, gly: Vec<u64>
+    watch: Vec<u64>, watches: u64, gly: Vec<u64>, folded: u64, closed: u64
 }
 
 pub const NONE: u64 = 0xFFFF_FFFF_FFFF
@@ -105,5 +105,5 @@ pub fn C.new(move src: Vec<u8>) -> C {
         allnum: [], inlineable: [], inline_arg: NONE, carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
         types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false,
         exact: [], sens: [], psens: [], retsens: [],
-        watch: [], watches: 0, gly: [] }
+        watch: [], watches: 0, gly: [], folded: 0, closed: 0 }
 }

@@ -1,8 +1,27 @@
-// Three-way randomized check for compile-time loop folding:
-// unmodified FastWarp input, folded FastWarp input, and real TurboWarp must agree.
+// Randomized check for compile-time loop folding inside the compiler:
+// compiled FastWarp (folding always on) and real TurboWarp must agree, and
+// loops that can be precomputed must actually be reported folded.
 // usage: node fold.mjs [seed] [count]
-import { tw, bw } from './fuzz.mjs';
-import { foldProjectData } from '../../web/host/fold.js';
+import fs from 'fs';
+import { tw } from './fuzz.mjs';
+import { mock, fill } from './mockrt.mjs';
+
+const bwcMod = new WebAssembly.Module(fs.readFileSync(new URL('../../dist/bwc.wasm', import.meta.url)));
+function bwStats(p) {
+  const e = new WebAssembly.Instance(bwcMod, {}).exports; e.__wasm_call_ctors?.();
+  const src = Buffer.from(JSON.stringify(p)), q = e.bwc_alloc(src.length) >>> 0; new Uint8Array(e.memory.buffer).set(src, q);
+  const c = e.bwc_parse(q, src.length) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base);
+  const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
+  new Uint8Array(m.memory.buffer).set(b(2), base);
+  const stats = { folded: r[6] & 0xffff, closed: r[6] >>> 16 };
+  const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
+  const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 }));
+  for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
+  const D = new DataView(m.memory.buffer), o = {};
+  for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true));
+  for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr);
+  return { out: o, stats };
+}
 
 let seed = +(process.argv[2] ?? 901);
 const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647;
@@ -12,7 +31,7 @@ const pick = a => a[ri(a.length)];
 const lits = ['0', '1', '-1', '2', '3', '0.5', '-2.5', '1.5', '007', '-0', '', ' ', 'abc', 'ABC', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '.5', '5.', '+3', '-'];
 const counts = ['0', '1', '2', '3', '4', '5', '2.5', '1.4', '0.5', '-1', 'NaN', '', ' ', 'abc', '0x2'];
 
-function generate() {
+export function generate() {
   let id = 0;
   const blocks = {};
   const B = (opcode, inputs = {}, fields = {}, extra = {}) => {
@@ -90,17 +109,15 @@ function compareValues(label, a, b) {
 }
 
 const count = +(process.argv[3] ?? 120);
-let foldedProjects = 0, foldedLoops = 0;
+let foldedProjects = 0, foldedLoops = 0, closedLoops = 0;
 for (let i = 0; i < count; i++) {
   const original = generate();
-  const foldedInput = structuredClone(original);
-  const folded = foldProjectData(foldedInput);
-  if (folded.stats.folded) foldedProjects++;
-  foldedLoops += folded.stats.folded;
-  const [reference, unoptimized, optimized] = [await tw(structuredClone(original)), bw(structuredClone(original)), bw(foldedInput)];
-  const bad = compareValues('unoptimized/TurboWarp', reference, unoptimized) ||
-    compareValues('folded/TurboWarp', reference, optimized) ||
-    compareValues('folded/unoptimized', unoptimized, optimized);
+  const reference = await tw(structuredClone(original));
+  const { out, stats } = bwStats(structuredClone(original));
+  if (stats.folded) foldedProjects++;
+  foldedLoops += stats.folded;
+  closedLoops += stats.closed;
+  const bad = compareValues('compiled/TurboWarp', reference, out);
   if (bad) {
     console.error(`seed ${seed} case ${i}: ${bad}`);
     console.error(JSON.stringify(original));
@@ -111,4 +128,4 @@ if (foldedProjects < count * 0.75) {
   console.error(`fold coverage too low: ${foldedProjects}/${count}`);
   process.exit(1);
 }
-console.log(`fold fuzz ok: ${count} projects, ${foldedLoops} folded loops in ${foldedProjects} projects`);
+console.log(`fold fuzz ok: ${count} projects, ${foldedLoops} folded loops + ${closedLoops} closed forms in ${foldedProjects} projects`);
