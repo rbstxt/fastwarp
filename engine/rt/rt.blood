@@ -3102,6 +3102,13 @@ priv fn list_index(idx: u64, length: u32) -> i64 needs { std.Unsafe, Heap } {
     }
     if is_str(idx) {
         let p: u64 = str_ptr(idx)
+        // A text already read as a number is none of the words. 0 means not read yet, 2 no number.
+        let kind: u32 = rd32(p + 4u64) & 255u32
+        if kind != 0u32 && kind != 2u32 {
+            let n: f64 = rdf64(p + 8u64).floor()
+            if !(n >= 1.0 && n <= length.to_f64()) { return -1 }
+            return (n - 1.0).to_i64()
+        }
         if exact_ascii_word(p, "last") {
             return if length > 0u32 { (length - 1u32).to_i64() } else { -1 }
         }
