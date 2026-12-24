@@ -35,7 +35,7 @@ const GUEST_LIST_ITEMS = 20000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -56,6 +56,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let size = null;
     let pausedAt = 0;
     let pausedFor = 0;
+    let mouseCanvasInput = false;
+    let lastMouseScratchX = 0;
+    let lastMouseScratchY = 0;
     let lastPane = 0;
     let glowing = [];
     const refused = {revision: -1, reason: null};
@@ -171,8 +174,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const result = await loadProjectData({
             projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
             assetBytes: async name => {
-                if (!assets.has(name)) throw new Error(`missing asset ${name}`);
-                return assets.get(name);
+                if (assets.has(name)) return assets.get(name);
+                if (packagedAssetBytes) {
+                    const bytes = await packagedAssetBytes(name);
+                    if (bytes) return bytes;
+                }
+                throw new Error(`missing asset ${name}`);
             },
             env: {
                 now,
@@ -305,9 +312,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         canvas.hidden = false;
         follow(next, true);
         const {mouse} = runtime.ioDevices;
-        if (size && Number.isFinite(mouse.getClientX())) {
-            twin.input.mouseCanvas(mouse.getClientX(), mouse.getClientY(), undefined, size[0], size[1]);
-        }
+        twin.input.mouseScratch(mouse._scratchX, mouse._scratchY, undefined, {unbounded: true});
+        lastMouseScratchX = mouse._scratchX;
+        lastMouseScratchY = mouse._scratchY;
+        mouseCanvasInput = false;
         api.running = true;
         perfMark('blood-attach-end');
     }
@@ -539,8 +547,18 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (first || last.hq !== next.hq) renderer.setHQ(next.hq);
         setInterpolation(current, next.interpolation && next.framerate !== 0);
         if (first && size) renderer.resize(size[0], size[1]);
-        // The stage was compiled at another size.
-        if (!first && (last.width !== next.width || last.height !== next.height)) detach();
+        // The stage size is input to the compiler, but the runtime keeps it in the IO block.
+        // Packaged projects using dynamic-resize can therefore keep running on the engine when
+        // their stage changes; only the pen layer is reset, as scratch-render does on resize.
+        if (!first && (last.width !== next.width || last.height !== next.height)) {
+            twin.stageWidth = next.width;
+            twin.stageHeight = next.height;
+            twin.values.writeF64(twin.ioPtr + 32, next.width);
+            twin.values.writeF64(twin.ioPtr + 40, next.height);
+            renderer.setStageSize(next.width, next.height);
+            twin.pictureChanged = true;
+            paint();
+        }
     }
 
     function setInterpolation(current, on) {
@@ -707,6 +725,20 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         runtime.emit('BEFORE_EXECUTE');
         const guestsDone = guests ? runGuests() : [];
         if (interpolator) interpolator.remember();
+        // Pointer lock deliberately moves scratch-vm's mouse object without posting canvas
+        // coordinates (it may also leave the stage rectangle). Mirror those direct mutations
+        // here; ordinary canvas input has already reached the engine through postIOData.
+        const mouse = runtime.ioDevices.mouse;
+        if (mouse) {
+            const mouseX = mouse._scratchX;
+            const mouseY = mouse._scratchY;
+            if (!mouseCanvasInput && (mouseX !== lastMouseScratchX || mouseY !== lastMouseScratchY)) {
+                twin.input.mouseScratch(mouseX, mouseY, undefined, {unbounded: true});
+            }
+            lastMouseScratchX = mouseX;
+            lastMouseScratchY = mouseY;
+            mouseCanvasInput = false;
+        }
         current.stepTime = performance.now();
         current.frame++;
         if (current.frame === 1) perfMark('blood-first-step-start');
@@ -839,6 +871,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (session && !pausedAt) {
             const {twin} = session;
             if (device === 'mouse' && typeof data.x === 'number' && data.canvasWidth > 0) {
+                mouseCanvasInput = true;
                 twin.input.mouseCanvas(data.x, data.y, undefined, data.canvasWidth, data.canvasHeight);
             }
             if (device === 'mouse' && typeof data.isDown !== 'undefined') {
@@ -848,6 +881,15 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             if (device === 'keyboard' && data.key) pressKey(session, data);
         }
         original.postIOData(device, data);
+        if (session && !pausedAt && device === 'mouse' && typeof data.x !== 'number') {
+            // Pointer lock and some input addons move scratch-vm's mouse object without sending
+            // canvas coordinates. Mirror the resulting Scratch coordinates into the engine too.
+            const mouse = runtime.ioDevices.mouse;
+            session.twin.input.mouseScratch(mouse._scratchX, mouse._scratchY, undefined, {unbounded: true});
+        }
+        if (session && !pausedAt && device === 'mouseWheel') {
+            session.twin.input.wheel(data.deltaY);
+        }
         if (session && device === 'cloud' && data.varUpdate) {
             for (const variable of session.cloud.keys()) {
                 if (variable.name !== data.varUpdate.name) continue;

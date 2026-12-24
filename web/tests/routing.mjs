@@ -496,6 +496,7 @@ async function main() {
                 'fullscreen.html': 'FastWarp - Run Scratch projects faster',
                 'embed.html': 'Embedded Project - FastWarp',
                 'addons.html': 'Addon Settings - FastWarp',
+                'packager.html': 'FastWarp Packager - Convert Scratch projects to HTML, EXE, and more',
             };
             const missing = Object.entries(expected)
                 .filter(([, title]) => !config.includes(`'${title}'`))
@@ -672,7 +673,7 @@ async function main() {
     await add('Pages', 'top_level_pages_200',
         '`/editor`, `/fullscreen`, `/embed`, `/addons` answer 200 at their own URL', async () => {
             const answered = [];
-            for (const pathname of ['/editor', '/fullscreen', '/embed', '/addons']) {
+            for (const pathname of ['/editor', '/fullscreen', '/embed', '/addons', '/packager']) {
                 const response = await request(pathname);
                 expect(`${pathname} status`, response.status === 200,
                     `${response.status} → ${response.location ?? ''}`.trim());
@@ -686,7 +687,7 @@ async function main() {
     await add('Pages', 'top_level_pages_own_document',
         'each top-level page serves its own `*.html` document', async () => {
             const documents = [];
-            for (const name of ['editor', 'fullscreen', 'embed', 'addons']) {
+            for (const name of ['editor', 'fullscreen', 'embed', 'addons', 'packager']) {
                 const response = await request(`/${name}`);
                 const expected = await readFile(join(BUILD, `${name}.html`), 'utf8');
                 expect(`${name} document`, response.body === expected,
@@ -699,7 +700,7 @@ async function main() {
     await add('Pages', 'html_extension_redirects',
         '`/X.html` 308-redirects to `/X`, which serves 200', async () => {
             const redirects = [];
-            for (const name of ['editor', 'fullscreen', 'embed', 'addons']) {
+            for (const name of ['editor', 'fullscreen', 'embed', 'addons', 'packager']) {
                 const response = await request(`/${name}.html`);
                 expect(`${name}.html status`, response.status === 308, String(response.status));
                 expect(`${name}.html location`, response.location === `/${name}`, String(response.location));

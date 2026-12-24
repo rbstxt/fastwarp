@@ -508,7 +508,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     &rw_i18n::t_args(
                                         "tw.cantUseCloud",
                                         "Although you can create cloud variables, they won't work unless this project is uploaded to Scratch or converted using a tool like the {packager}.",
-                                        &[("packager", "TurboWarp Packager")],
+                                        &[("packager", "FastWarp Packager")],
                                     ),
                                     &pal,
                                 );
