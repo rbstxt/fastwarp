@@ -175,6 +175,18 @@ function profile (id, what) {
         if (run.error) return [String(run.error)];
         console.log(`STDOUT ${String(run.stdout).replace(/[^\x20-\x7e\n]/g, '').split('\n').filter(l => l.startsWith('[PROJECT]')).join(' ').slice(0, 300)}`);
         const text = execFileSync('perf', ['script', '-i', data, '-F', 'pid,ip,sym,dso'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
+        if (process.env.CALLERS) {
+            const file = data + 'g';
+            spawnSync('perf', ['record', '-q', '--call-graph', 'fp', '-e', 'cpu-clock', '-F', '499', '-o', file, binary(), path.resolve(root, 'corpus', id), '--replay', path.join(opt.replays, path.basename(id) + '.json'), '--replay-id', path.basename(id), '--replay-budget', '10000'], {stdio: 'ignore', env: {...process.env, FASTWARP_PERF_MAP: '1', FASTWARP_LAZY: 'off'}});
+            const chains = new Map();
+            for (const part of execFileSync('perf', ['script', '-i', file, '-F', 'ip,sym,dso'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString().split('\n\n')) {
+                const names = part.trim().split('\n').map(l => l.trim().replace(/^[0-9a-f]+ /, '').replace(/::h[0-9a-f]{16}/, '').slice(0, 90));
+                if (!/libc/.test(names[0] ?? '')) continue;
+                const key = names.slice(0, 7).join(' < ');
+                chains.set(key, (chains.get(key) ?? 0) + 1);
+            }
+            for (const [key, n] of [...chains].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log('CHAIN', n, key);
+        }
         const count = new Map(), places = new Map(), names = runtimeNames();
         let all = 0, map = [];
         for (const line of text.split('\n')) {
