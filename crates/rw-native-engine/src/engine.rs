@@ -98,8 +98,8 @@ pub struct Code {
 }
 
 /// Compiles what a project waits for: `drafts` in half the time to code that is about half as fast, for what runs seldom until
-/// better code takes its place, and `rest` as well as possible.
-pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) -> Result<(Option<Module>, Option<Module>)> {
+/// better code takes its place, and `rest` as well as possible. `on`: the threads for it, if not as many as it is worth.
+pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>, on: Option<&rayon::ThreadPool>) -> Result<(Option<Module>, Option<Module>)> {
     static DRAFTS: std::sync::OnceLock<Option<Engine>> = std::sync::OnceLock::new();
     let quick = DRAFTS.get_or_init(|| {
         let mut config = config();
@@ -116,7 +116,11 @@ pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) 
         Ok(unsafe { Module::deserialize(engine, &compiled)? })
     };
     let size = [&drafts, &rest].into_iter().flatten().map(|code| code.wasm.len()).sum();
-    let (drafts, rest) = pool(size)?.install(|| rayon::join(|| drafts.map(draft).transpose(), || rest.map(well).transpose()));
+    let work = || rayon::join(|| drafts.map(draft).transpose(), || rest.map(well).transpose());
+    let (drafts, rest) = match on {
+        Some(pool) => pool.install(work),
+        None => pool(size)?.install(work),
+    };
     Ok((drafts?, rest?))
 }
 

@@ -178,6 +178,7 @@ fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
     }
     let s = &cx.data().scripts[script as usize];
     let (func, words) = (s.func, s.frame.div_ceil(8));
+    crate::lazy::soon(cx, func as u32);
     let at = take_room(cx, |t| &mut t.records, SIZE, false)?;
     let frame = if words > 0 { take_room(cx, |t| &mut t.frames, words * 8, true)? } else { 0 };
     *record(split(cx).0, at) = Record {
