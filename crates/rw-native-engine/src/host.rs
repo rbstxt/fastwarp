@@ -119,7 +119,7 @@ pub struct Sprite {
     /// Global numbers of its scripts, in order.
     pub scripts: Vec<u32>,
     /// Clones that are gone, with their memory and their threads' records.
-    spare: Vec<Target>,
+    spare: Vec<TargetId>,
 }
 
 pub struct Sound {
@@ -231,7 +231,7 @@ pub struct Host {
     pub scripts: Vec<Script>,
     starts: Vec<Starts>,
     /// Lists of scripts by hat alone.
-    by_hat: HashMap<Hat, u32>,
+    by_hat: [Option<u32>; Hat::NAMES.len()],
     /// By hat and argument, whose case does not count.
     by_name: HashMap<(Hat, String), u32>,
     /// What texts of the project itself, which never move, stand for as messages.
@@ -360,7 +360,7 @@ impl Host {
             sprites: Vec::new(),
             scripts: Vec::new(),
             starts: Vec::new(),
-            by_hat: HashMap::new(),
+            by_hat: Default::default(),
             by_name: HashMap::new(),
             messages: Addresses::default(),
             named: Addresses::default(),
@@ -414,7 +414,7 @@ impl Host {
 
     pub fn starts(&self, index: u32) -> &Starts { &self.starts[index as usize] }
     pub fn starts_mut(&mut self, index: u32) -> &mut Starts { &mut self.starts[index as usize] }
-    pub fn hat(&self, hat: Hat) -> Option<u32> { self.by_hat.get(&hat).copied() }
+    pub fn hat(&self, hat: Hat) -> Option<u32> { self.by_hat[hat as usize] }
     pub fn hat_named(&self, hat: Hat, argument: &str) -> Option<u32> { self.by_name.get(&(hat, argument.to_uppercase())).copied() }
 
     pub fn forget_handle(&mut self, id: i32) { self.handles.remove(handle_key(id)); }
@@ -559,7 +559,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
             starts.push(Starts { restarts: matches!(hat, Hat::Flag | Hat::Broadcast | Hat::Click | Hat::Backdrop), scripts: vec![Vec::new(); count], receivers: Receivers::default() });
             starts.len() as u32 - 1
         };
-        let all = *h.by_hat.entry(hat).or_insert_with(&mut fresh);
+        let all = *h.by_hat[hat as usize].get_or_insert_with(&mut fresh);
         let named = *h.by_name.entry((hat, s.arg.to_uppercase())).or_insert_with(&mut fresh);
         for list in [all, named] {
             h.starts[list as usize].scripts[s.target as usize].push(index);
@@ -635,29 +635,32 @@ pub fn variable(h: &Host, id: TargetId, name: &str) -> Option<u32> {
     Some(target.vars.wrapping_add(addr.wrapping_sub(sprite.vars)))
 }
 
-pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
+pub fn make_clone(cx: &mut Cx, source: TargetId) -> Result<()> {
     let h = cx.data();
-    let Some(source) = h.targets.get(id) else { return Ok(()) };
-    if source.is_stage || h.clones >= h.max_clones {
+    let Some(from) = h.targets.get(source) else { return Ok(()) };
+    if from.is_stage || h.clones >= h.max_clones {
         return Ok(());
     }
     if !h.gone.is_empty() {
         free_disposed(cx, false)?;
     }
     let h = cx.data_mut();
-    let source = h.targets.get(id).unwrap();
-    let (sprite, from, from_vars, original) = (source.sprite, source.ptr, source.vars, source.original);
-    let (pitch, pan, extension) = (source.pitch, source.pan, source.extension.clone());
+    let from = h.targets.get(source).unwrap();
+    let (pitch, pan, extension) = (from.pitch, from.pan, from.extension.clone());
+    let (sprite, from, from_vars, original) = (from.sprite, from.ptr, from.vars, from.original);
     let kind = &mut h.sprites[sprite as usize];
     let (size, has_lists) = (kind.vars_size, !kind.lists.is_empty());
-    let mut clone = match kind.spare.pop() {
+    let id = match kind.spare.pop() {
         Some(spare) => spare,
         None => new_clone(cx, sprite, from_vars)?,
     };
-    let (ptr, vars) = (clone.ptr, clone.vars);
     let (m, h) = split(cx);
     h.clone_ids += 1;
     let clone_id = h.clone_ids;
+    let clone = h.targets.get_mut(id).unwrap();
+    (clone.original, clone.disposed, clone.dragging) = (original, false, false);
+    (clone.pitch, clone.pan, clone.extension) = (pitch, pan, extension);
+    let (ptr, vars) = (clone.ptr, clone.vars);
     m.copy_within(from as usize..(from + at::END) as usize, ptr as usize);
     if size > 0 {
         m.copy_within(from_vars as usize..(from_vars + size) as usize, vars as usize);
@@ -683,30 +686,27 @@ pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
     }
     let h = cx.data_mut();
     h.clones += 1;
-    (clone.original, clone.disposed, clone.dragging) = (original, false, false);
-    (clone.pitch, clone.pan, clone.extension) = (pitch, pan, extension);
-    let clone = h.targets.insert(clone);
     if let Some(original) = h.targets.get_mut(original) {
-        original.family.push(clone);
+        original.family.push(id);
     }
-    h.order.push(clone);
-    h.by_ptr.insert(ptr, clone);
+    h.order.push(id);
+    h.by_ptr.insert(ptr, id);
     // Just behind the one it was made from.
-    let place = h.layers.iter().rposition(|t| *t == id).unwrap_or(h.layers.len());
-    h.layers.insert(place.max(1).min(h.layers.len()), clone);
+    let place = h.layers.iter().rposition(|t| *t == source).unwrap_or(h.layers.len());
+    h.layers.insert(place.max(1).min(h.layers.len()), id);
     layers_changed(cx);
     // As updateAllDrawableProperties does: a loop that makes clones goes round once in a frame.
     if mem(cx).i32(ptr + at::VISIBLE) != 0 {
         request_redraw(cx);
     }
     if let Some(starts) = cx.data().hat(Hat::Clone) {
-        crate::scheduler::start(cx, starts, Some(clone), None)?;
+        crate::scheduler::start(cx, starts, Some(id), None)?;
     }
     Ok(())
 }
 
 /// Memory for a clone. One that has no variables shares the block of the sprite, which it never looks into.
-fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<Target> {
+fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<TargetId> {
     let h = cx.data();
     let (alloc, root_add) = (h.wasm().alloc.clone(), h.wasm().root_add.clone());
     let (size, scripts) = (h.sprites[sprite as usize].vars_size, h.sprites[sprite as usize].scripts.len());
@@ -717,7 +717,7 @@ fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<Target> {
         // Known to the collector before anything is copied: copying a list can allocate.
         root_add.call(cx.as_context_mut(), (vars as i32, size as i32))?;
     }
-    Ok(Target {
+    Ok(cx.data_mut().targets.insert(Target {
         sprite,
         ptr,
         vars,
@@ -732,7 +732,7 @@ fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<Target> {
         extension: SpriteState::default(),
         bubble: Bubble::default(),
         records: vec![0; scripts],
-    })
+    }))
 }
 
 /// Takes a clone away. Its memory goes to the next clone after this pass, since a script of it may still be running.
@@ -778,22 +778,24 @@ fn free_disposed(cx: &mut Cx, all: bool) -> Result<()> {
     {
         let h = cx.data_mut();
         h.gone.pop_front();
-        let Some(target) = h.targets.remove(id) else { continue };
+        // Nothing finds it by its old name.
+        let Some(id) = h.targets.rename(id) else { continue };
+        let target = h.targets.get(id).unwrap();
+        let vars = target.vars;
         let kind = &h.sprites[target.sprite as usize];
         if !kind.lists.is_empty() {
             let drop = h.wasm().list_drop.clone();
-            for i in 0..kind.lists.len() {
-                let list = cx.data().sprites[target.sprite as usize].lists[i];
-                drop.call(cx.as_context_mut(), (target.vars + list) as i32)?;
+            for list in kind.lists.clone() {
+                drop.call(cx.as_context_mut(), (vars + list) as i32)?;
             }
         }
         let (m, h) = split(cx);
-        let kind = &mut h.sprites[target.sprite as usize];
+        let kind = &mut h.sprites[h.targets.get(id).unwrap().sprite as usize];
         if kind.vars_size > 0 {
             // Still known to the collector, and empty to it.
-            m[target.vars as usize..(target.vars + kind.vars_size) as usize].fill(0);
+            m[vars as usize..(vars + kind.vars_size) as usize].fill(0);
         }
-        kind.spare.push(target);
+        kind.spare.push(id);
     }
     Ok(())
 }

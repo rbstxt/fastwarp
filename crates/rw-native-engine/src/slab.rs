@@ -51,6 +51,12 @@ impl<T> Slab<T> {
         self.free.push(key.0);
         Some(value)
     }
+    /// Leaves the value where it is, but only the new key finds it.
+    pub fn rename(&mut self, key: Key<T>) -> Option<Key<T>> {
+        let slot = self.slots.get_mut(key.0 as usize).filter(|s| s.0 == key.1 && s.1.is_some())?;
+        slot.0 = (slot.0 + 1) & self.generations;
+        Some(Key(key.0, slot.0, std::marker::PhantomData))
+    }
     #[inline]
     pub fn get(&self, key: Key<T>) -> Option<&T> {
         match self.slots.get(key.0 as usize) {
