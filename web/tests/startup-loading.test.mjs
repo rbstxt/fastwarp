@@ -379,12 +379,16 @@ test('startup recovery reloads the page once when the page itself is out of date
 
 test('startup recovery uses DOMContentLoaded as a fallback without retrying a started app', () => {
     const started = runStartupRecovery();
+    let replaced = null;
+    started.context.location.href = 'https://fastwarp.test/editor?fastwarp-shell-refresh=run-1&lang=ja#60917032';
+    started.context.history = {replaceState: (_first, _second, url) => { replaced = String(url); }};
     started.context.rustwarpShowCrash = () => {};
     started.emitDocument('DOMContentLoaded');
     assert.equal(started.timers.length, 1);
     started.runTimer();
     assert.equal(started.timers.length, 0);
     assert.equal(started.inserted.length, 0);
+    assert.equal(replaced, 'https://fastwarp.test/editor?lang=ja#60917032', 'a successful start must not keep bypassing the shell cache');
 
     const missing = runStartupRecovery();
     missing.context.document.querySelectorAll = () => [

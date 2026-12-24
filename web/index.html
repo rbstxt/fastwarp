@@ -51,7 +51,17 @@
                 note.textContent = text;
             };
             window.__rustwarpStartupStatus = writeStatus;
-            const clearRetries = () => retryCounts.clear();
+            const clearRetries = () => {
+                retryCounts.clear();
+                try {
+                    const url = new URL(location.href);
+                    if (!url.searchParams.has('fastwarp-shell-refresh')) return;
+                    url.searchParams.delete('fastwarp-shell-refresh');
+                    history.replaceState(null, '', url.href);
+                } catch {
+                    // Keeping the parameter only costs one network-first shell load.
+                }
+            };
             const readCount = url => retryCounts.get(url) || 0;
             const writeCount = (url, count) => retryCounts.set(url, count);
             const insertRetry = (url, count) => {
