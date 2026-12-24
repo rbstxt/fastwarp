@@ -3280,6 +3280,42 @@ pub fn rt_list_delete(l: u32, idx: u64) {
     }
 }
 
+// Delete at idx n times. The same as n calls, but the items behind are moved once.
+@overflow(wrap)
+@export("rt_list_delete_run")
+pub fn rt_list_delete_run(l: u32, idx: u64, n: i64) {
+    if l == 0u32 || n <= 0 { return }
+    provide { std.Unsafe, Heap, ListMem } {
+        let a: u64 = l.to_u64()
+        if is_num(idx) {
+            let len: u64 = list_len(a).to_u64()
+            let at: i64 = list_position(idx, len)
+            if at < 0 { return }
+            let iu: u64 = at.to_u64()
+            let count: u64 = if n.to_u64() < len - iu { n.to_u64() } else { len - iu }
+            let rest: u64 = len - iu - count
+            let data: u64 = list_data(a)
+            let gap: u64 = list_gap(a).to_u64() + count
+            if iu < rest && gap < 0x0fff_ffffu64 && list_cap(a).to_u64() >= count {
+                if iu != 0u64 { list_copy_bwd(data + count * 8u64, data, iu) }
+                list_set_start(a, data + count * 8u64, list_cap(a) - count.to_u32(), gap.to_u32())
+            } else {
+                if rest != 0u64 { list_copy_fwd(data + iu * 8u64, data + (iu + count) * 8u64, rest) }
+            }
+            wr32(a + 4u64, (len - count).to_u32())
+            return
+        }
+        // "last" and "random" find another item each time. What deletes nothing once never does.
+        let left: i64 = n
+        while left > 0 {
+            let len: u32 = list_len(a)
+            rt_list_delete(l, idx)
+            if list_len(a) == len { return }
+            left -= 1
+        }
+    }
+}
+
 // A numeric 1-based index as a position in a list of `length` items, or -1 for anything else.
 @overflow(wrap)
 @inline(always)
@@ -5512,6 +5548,7 @@ pub fn root(flag: u32) -> u32 {
         rt_list_insert(0u32, sv, sv)
         rt_list_replace(0u32, sv, sv)
         rt_list_delete(0u32, sv)
+        rt_list_delete_run(0u32, sv, 0)
         rt_list_clear(0u32)
         let _ = rt_list_find(0u32, sv)
         let _ = rt_list_has(0u32, sv)
