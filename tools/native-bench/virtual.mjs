@@ -21,7 +21,7 @@ const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness'
 
 /** Runs `body` with the clock, the random numbers and setTimeout of page.js in place of the real ones. */
 async function inMadeUpTime (seed, body) {
-    const real = {now: Date.now, perf: performance.now, random: Math.random, setTimeout: globalThis.setTimeout};
+    const real = {Date, perf: performance.now, random: Math.random, setTimeout: globalThis.setTimeout};
     const clock = {t: 1e6, looks: 0, stepping: false, timers: []};
     clock.pass = () => { clock.t += 1; clock.looks = 0; };
     clock.now = () => Math.floor(1.7e12 + (++clock.looks > 100000 ? (clock.t += 1 / 128) : clock.t));
@@ -38,14 +38,17 @@ async function inMadeUpTime (seed, body) {
     let s = seed + 1e9;
     clock.reseed = () => { s = seed; };
     Math.random = () => (s = s * 16807 % 2147483647) / 2147483647;
-    Date.now = clock.now;
+    globalThis.Date = class extends real.Date {
+        constructor (...parts) { super(...(parts.length ? parts : [clock.now()])); }
+        static now () { return clock.now(); }
+    };
     performance.now = () => clock.now() - 1.7e12;
     // Blocks such as "say for 2 seconds" wait with it. In whole milliseconds, as Date.now counts, which the engines use.
     globalThis.setTimeout = (f, ms, ...rest) => (clock.stepping ? -clock.timers.push({f: () => f(...rest), end: clock.now() + (ms || 0)}) : real.setTimeout(f, ms, ...rest));
     try {
         return await body(clock);
     } finally {
-        Date.now = real.now; performance.now = real.perf; Math.random = real.random; globalThis.setTimeout = real.setTimeout;
+        globalThis.Date = real.Date; performance.now = real.perf; Math.random = real.random; globalThis.setTimeout = real.setTimeout;
     }
 }
 /** Lets promises go on, as they do between two frames. */

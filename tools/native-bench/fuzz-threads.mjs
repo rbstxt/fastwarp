@@ -4,8 +4,9 @@
 //   native  only FastWarp Native: a fault in crates/rw-native-engine
 //   engine  the engine in the browser too: a fault in engine/
 //   turbowarp  as `engine`, but TurboWarp's compiler differs from Scratch in the same way
-// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp]
-//   --avoid  blocks to leave out; --only  plays project K alone and prints it; --allow  kinds that do not fail the run
+// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp]
+//   looks    motion, looks and sensing with odd arguments, in a few scripts that hardly meet
+//   --avoid  blocks to leave out (hide: engine/rt does not ask for a redraw when a sprite shows and hides in one pass); --only  plays project K alone and prints it; --allow  kinds that do not fail the run
 import {browserEngine, difference, native, official, turbowarp} from './virtual.mjs';
 import {project, show} from './scripts.mjs';
 
@@ -13,14 +14,56 @@ const args = process.argv.slice(2), has = name => args.includes(name) && !!args.
 const option = (name, usual) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : usual);
 const shrinking = has('--shrink'), shown = +option('--show', 8), only = option('--only', null);
 const avoid = new Set(option('--avoid', '').split(',')), allowed = option('--allow', '').split(',');
+const mode = args.length > 3 ? args.pop() : 'threads';
 const [seed = 1, count = 200, size = 24] = args.map(Number);
 
-/** A tree for scripts.mjs, with the frames to play and the input. */
-function generate (k) {
+function dice (k) {
     let s = (seed * 7919 + k * 104729 + 1) % 2147483647;
     for (let i = 0; i < 5; i++) s = s * 48271 % 2147483647;
     const random = () => (s = s * 48271 % 2147483647) / 2147483647;
     const int = n => Math.floor(random() * n), pick = list => list[int(list.length)], chance = p => random() < p;
+    return {random, int, pick, chance};
+}
+
+/** Motion, looks and sensing with ordinary and odd arguments: what host.rs and imports.rs do. No sprite is fenced in. */
+function generateLooks (k) {
+    const {random, int, pick, chance} = dice(k);
+    const round = (n, digits) => Number(n.toFixed(digits));
+    const number = () => pick([() => int(400) - 200, () => int(400) - 200, () => round(random() * 100 - 50, 2), () => int(10), () => 0, () => -0.5, () => 90, () => 180, () => 1e6, () => 1 / 3])();
+    const odd = () => pick(['', ' ', 'abc', '12', ' 7 ', '-0', '0x10', '1e2', '.5', 'NaN', 'Infinity', '-Infinity', 'true', '1,5', '٣', '１', ['=', 1, 1], ['=', 1, 2], ['join', 'S', '2'], ['var', 'v'], ['var', 'a']]);
+    const value = () => (chance(0.8) ? number() : odd());
+    const place = () => pick(['_mouse_', 'S1', 'S2', 's1', 'Stage', '_stage_', 'nobody', odd()]);
+    const effects = ['COLOR', 'FISHEYE', 'WHIRL', 'PIXELATE', 'MOSAIC', 'BRIGHTNESS', 'GHOST'];
+    const costumes = ['box', '2', 'next costume', 'Ü', '01'], backdrops = ['one', 'two', '3'];
+    const costume = names => pick([() => pick(names), () => pick(names), () => int(8) - 2, () => value(), () => odd(), () => pick(['next costume', 'previous costume', 'next backdrop', 'previous backdrop'])])();
+    const properties = ['x position', 'y position', 'direction', 'costume #', 'costume name', 'size', 'volume', 'backdrop #', 'backdrop name', 'background #', 'v', 'a', 'b', 'nothing'];
+    const reporter = stage => pick([
+        ...(stage ? [] : [() => ['x'], () => ['y'], () => ['direction'], () => ['sizeNow'], () => ['costumeNow', pick(['number', 'name'])], () => ['distance', place()]]),
+        () => ['of', pick(properties), pick(['S1', 'S2', '_stage_', 'Stage', 'nobody', ['join', 'S', '1']])], () => ['of', pick(properties), pick(['S1', 'S2', '_stage_'])],
+        () => ['volumeNow'], () => ['backdropNumber'], () => ['backdropName'], () => ['mouseX'], () => ['mouseY'], () => ['mouseDown'], () => ['key', pick(['space', 'a', 'A', 'any', 'up arrow', 'enter', '5', 65, 32, odd()])],
+        () => ['timer'], () => ['days'], () => ['username'], () => ['answer'], () => ['current', pick(['YEAR', 'MONTH', 'DATE', 'DAYOFWEEK', 'HOUR', 'MINUTE', 'SECOND'])], () => ['counter']
+    ])();
+    const block = stage => pick([
+        ...(stage ? [] : [
+            () => ['gotoxy', value(), value()], () => ['setX', value()], () => ['setY', value()], () => ['moveX', value()], () => ['moveY', value()], () => ['steps', value()], () => ['right', value()], () => ['left', value()],
+            () => ['point', value()], () => ['towards', place()], () => ['goTo', place()], () => ['turns', pick(['all around', 'left-right', "don't rotate", 'other'])], () => ['size', value()], () => ['grow', value()],
+            () => ['costume', costume(costumes)], () => ['costume', costume(costumes)], () => ['nextCostume'], () => ['show'], () => ['hide'], () => ['glide', pick([0, 0.05]), value(), value()], () => ['glideTo', pick([0, 0.05]), place()],
+            () => ['say', value()], () => ['front'], () => ['forward', value()], () => ['clone', pick(['_myself_', 'S1', 's1'])]]),
+        () => ['effect', pick(effects), value()], () => ['changeEffect', pick(effects), value()], () => ['clearEffects'], () => ['volume', value()], () => ['changeVolume', value()], () => ['pitch', value()],
+        () => ['backdrop', costume(backdrops)], () => ['backdrop', costume(backdrops)], () => ['nextBackdrop'], () => ['resetTimer'], () => ['count'], () => ['wait', pick([0, 0.05, odd()])], () => ['set', pick(['a', 'b', 'v']), value()], () => ['change', pick(['a', 'b', 'v']), value()]
+    ])();
+    let mark = 0;
+    const script = (hat, stage) => [hat, ...Array.from({length: size}, () => (chance(0.5) ? block(stage) : ['log', ['join', `${stage ? 'stage' : ''}${mark++} `, reporter(stage)]]))];
+    const sprites = ['Stage', 'S1', 'S2'].map((name, i) => ({name, hidden: i > 0 && chance(0.2), costumes, vars: i ? {v: 0} : {a: 0, b: 0}, scripts: [script(['flag'], !i), ...(i && chance(0.4) ? [script(['cloned'], false)] : [])]}));
+    const actions = Array.from({length: int(8)}, () => ({at: int(12), ...pick([
+        () => ({key: pick([' ', 'a', 'A', 'ArrowUp', 'Enter', '5', 'é']), down: chance(0.7)}), () => ({mouse: [int(480) - 240, int(360) - 180]}), () => ({mouse: [int(700) - 350, int(500) - 250], down: chance(0.5)})
+    ])()})).sort((x, y) => x.at - y.at);
+    return {sprites, backdrops, frames: 14, actions, fenced: false};
+}
+
+/** A tree for scripts.mjs, with the frames to play and the input. */
+function generateThreads (k) {
+    const {random, int, pick, chance} = dice(k);
     const messages = ['m1', 'm2', 'm3'], globals = ['a', 'b'], keys = ['space', 'a', 'any'], backdrops = ['one', 'two', 'three'];
     const names = ['S1', 'S2', 'S3'].slice(0, 1 + int(3));
     let mark = 0, left = 0, sprite = null, procs = [], warped = [];
@@ -80,10 +123,11 @@ function generate (k) {
     ])()})).sort((x, y) => x.at - y.at);
     return {sprites, backdrops, frames, actions, turbo: chance(0.1)};
 }
+const generate = mode === 'looks' ? generateLooks : generateThreads;
 const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo, turns: 30000});
 const attempt = async (run, x) => { try { return await run(x); } catch (e) { return e instanceof Error ? e : new Error(String(e)); } };
-// The renderer that stands in for scratch-vm's knows no edge of the stage, so places do not count.
-const wordy = (want, got) => (want instanceof Error ? null : difference(want, got, {looks: false}));
+// The renderer that stands in for scratch-vm's knows no edge of the stage, so places count only where no sprite is fenced in.
+const wordy = (want, got) => (want instanceof Error ? null : difference(want, got, {looks: mode === 'looks'}));
 
 /** Who else differs from Scratch in the same way. */
 async function classify (one, want, got) {

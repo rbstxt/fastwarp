@@ -132,6 +132,8 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
                     let i = (cx.data_mut().random.next() * (count - 1.0)).floor();
                     Some(if i >= now { i + 1.0 } else { i })
                 }
+                // Those are for sprites: here they are names that the stage does not have.
+                "next costume" | "previous costume" => Some(now),
                 _ => None,
             };
         }
