@@ -2406,7 +2406,7 @@ fn side(mut c: C, i: u64, other: u64) {
     }
 }
 
-fn has_call(c: C, i: u64) -> bool {
+pub fn has_call(c: C, i: u64) -> bool {
     if !c.imp[i] { return false }
     let n = c.ns[i]
     if n.op == Op.Call { return true }
