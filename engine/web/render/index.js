@@ -1436,8 +1436,7 @@ class Renderer {
     _pointInPicture (state, x, y) {
         const costume = state.costume;
         if (costume.type !== 'bitmap' && !(state.settled && state.silhouetteScale === costume.largestMIPScale)) {
-            this.costumes.variantFor(costume, state.size, state.size);
-            const scale = costume.largestMIPScale;
+            const scale = this.costumes.outlineScale(costume, state.size, state.size);
             if (scale) {
                 const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
                 const local = this._localPosition(state, x, y);
