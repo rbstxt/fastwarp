@@ -2,7 +2,8 @@
 # check: builds the runner, tests it and compares random projects with TurboWarp. measure: ScratchBench's performance
 # suite (native, the same wasm in V8, TurboWarp), startup, memory and the parity test. The engine must never recognize a test.
 # By hand, or with a word in the last commit's message: [wasm] prints the engine's wasm, [projects] plays
-# ScratchBench's recorded projects (by hand: tick the box).
+# ScratchBench's recorded projects (by hand: tick the box), [corpus] the real projects of engine/tools/corpus in made-up
+# time against TurboWarp and the engine in Chromium; [corpus 318213127 1143869507] only those.
 name: Native
 on:
   push:
@@ -135,6 +136,75 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund @oven/bun-linux-x64@1.4.5
           echo "$PWD/node_modules/@oven/bun-linux-x64/bin" >> "$GITHUB_PATH"
       - run: node tools/native-bench/projects.mjs --runners tw,native | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Real projects: speed, state after the same frames, memory. Other people's work here too: it goes into a temporary
+  # directory, and only numbers and names are printed. It does not wait for the tests.
+  corpus-binary:
+    if: contains(github.event.head_commit.message, '[corpus')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs: { ids: "${{ steps.ids.outputs.ids }}", parts: "${{ steps.ids.outputs.parts }}" }
+    env: { CARGO_INCREMENTAL: "0" }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - id: ids
+        env: { MESSAGE: "${{ github.event.head_commit.message }}" }
+        run: |
+          node -e '
+            const fs = require("fs"), some = /\[corpus((?: \d+)*)\]/.exec(process.env.MESSAGE)?.[1].trim();
+            const recorded = "1274137785 650322979 1137819146 425324462 1146991627 318213127 324569477".split(" ");
+            const ids = some ? some.split(" ") : [...new Set([...recorded, ...Object.values(JSON.parse(fs.readFileSync("engine/tools/corpus/projects.json"))).flat()])];
+            const n = Math.min(16, ids.length);
+            console.log(`ids=${ids.join(" ")}\nparts=${JSON.stringify([...Array(n).keys()].map(k => ids.filter((_, i) => i % n === k).join(" ")))}`);' >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/engine-wasm
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: native, cache-workspace-crates: false, save-if: false }
+      - run: |
+          build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml; }
+          build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
+      - uses: actions/upload-artifact@v4
+        with: { name: fastwarp-run-corpus, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 2 }
+
+  corpus:
+    needs: corpus-binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: { ids: "${{ fromJSON(needs.corpus-binary.outputs.parts) }}" }
+    defaults: { run: { shell: bash } }
+    env: { FASTWARP_RUN: "${{ github.workspace }}/bin/fastwarp-run", IDS: "${{ matrix.ids }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/download-artifact@v4
+        with: { name: fastwarp-run-corpus, path: bin }
+      - name: Prepare TurboWarp, Chromium and perf
+        run: |
+          chmod +x bin/fastwarp-run
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium)
+          sudo apt-get -q install -y "linux-tools-$(uname -r)" || true
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: Fetch the projects into a temporary directory
+        run: |
+          mkdir "$RUNNER_TEMP/corpus" && ln -s "$RUNNER_TEMP/corpus" engine/corpus
+          git init -q "$RUNNER_TEMP/bench"
+          git -C "$RUNNER_TEMP/bench" fetch -q --depth 1 https://github.com/Mistium/scratch-bench 2e07c81779cbc4d4af0880df99f39cae0358e2cb
+          git -C "$RUNNER_TEMP/bench" checkout -q FETCH_HEAD
+          cd engine
+          node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus "$RUNNER_TEMP" --root corpus --ids "$(echo "$IDS" | tr ' ' ,)" || true
+          for id in $IDS; do [ -f "corpus/$id/project.json" ] || node tools/corpus/fetch.mjs "$id" || true; done
+      - run: |
+          node tools/native-bench/corpus.mjs --memory --perf --recordings "$RUNNER_TEMP/bench/projects/recordings" $IDS > corpus.md
+          cat corpus.md; sed -n '/^| project/,$p' corpus.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 
   wasm:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[wasm]')

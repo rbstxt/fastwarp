@@ -213,6 +213,8 @@ impl NativeProject {
         drop(wasm);
         let module = crate::engine::compile_project(engine, with_pass.wasm)?;
         let codegen_ms = ms(t2);
+        crate::engine::perf_map("rt", rt_module);
+        crate::engine::perf_map("project", &module);
 
         let t3 = Instant::now();
         let mut linker: Linker<Host> = Linker::new(engine);
