@@ -19,6 +19,14 @@ fn beyond(o: Vec<u8>, at: u64) -> u64 {
     if op == 0x11 { return past_leb(o, past_leb(o, at + 1)) }
     if op == 0xFC && o[at + 1] == 10 { return at + 4 }
     if op == 0xFC && o[at + 1] == 11 { return at + 3 }
+    // 128ビットの命令。定数は16バイト、1つの枠の出し入れは番号が1バイト続く。読み書きは使っていない
+    if op == 0xFD {
+        let k = read_leb(o, at + 1)
+        let to = past_leb(o, at + 1)
+        if k == 12 { return to + 16 }
+        if k < 14 { return NONE }
+        return if k >= 21 && k <= 34 { to + 1 } else { to }
+    }
     after(o, at)
 }
 
