@@ -141,8 +141,8 @@ fn reads(mut c: C, i: u64, mark: bool) -> u64 {
 
 fn watched(mut c: C, v: u64, mark: bool) -> u64 {
     if mark && c.watch[v] == NONE {
-        c.watch[v] = c.watchdoges % 31
-        c.watchdoges += 1
+        c.watch[v] = c.watches % 31
+        c.watches += 1
     }
     watch_bit(c, v)
 }
