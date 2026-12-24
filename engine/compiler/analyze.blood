@@ -92,40 +92,42 @@ fn mark(mut c: C, i: u64) {
 }
 
 /// 値の型を外から見える場所へ運ぶ経路を求め、その経路上の数値文字列だけを文字列のまま残す。
-/// 見える場所は data_listcontents で中身を文字列として読むリストと、そこへ値を流す変数・引数・戻り値。
+/// data_listcontents がなければ型は見えないので、main と同じく正規表記の文字列を数値にする。
+/// あれば、リストの中身・say/think・音・sensing of に加えて、保存したプロジェクトと
+/// エディタの変数・リスト(モニターもここを読む)から型が見えるので、全部を文字列のまま残す。
 fn observe(mut c: C) {
     c.sens = Vec.filled<bool>(c.vs.len(), false)
     c.psens = Vec.filled<bool>(c.params.len(), false)
     c.retsens = Vec.filled<bool>(c.ps.len(), false)
-    for i in 0..c.ns.len() {
-        if c.ns[i].op == Op.Contents { c.sens[c.ns[i].a] = true }
-    }
-    let owner = Vec.filled<u64>(c.ss.len(), NONE)
-    for p in 0..c.ps.len() { mark_owner(c, c.ps[p].body, p, mut owner) }
-    c.changed = true
-    while c.changed {
-        c.changed = false
-        for i in 1..c.ss.len() {
-            let s = c.ss[i]
-            if s.op is .Set | .Push {
-                if c.sens[s.a] && taint_expr(mut c, s.b) { c.changed = true }
+    if c.has_contents {
+        for i in 0..c.vs.len() { c.sens[i] = true }
+        let owner = Vec.filled<u64>(c.ss.len(), NONE)
+        for p in 0..c.ps.len() { mark_owner(c, c.ps[p].body, p, mut owner) }
+        c.changed = true
+        while c.changed {
+            c.changed = false
+            for i in 1..c.ss.len() {
+                let s = c.ss[i]
+                if s.op is .Set | .Push {
+                    if c.sens[s.a] && taint_expr(mut c, s.b) { c.changed = true }
+                }
+                if s.op is .Insert | .Replace {
+                    if c.sens[s.a] && taint_expr(mut c, s.c) { c.changed = true }
+                }
+                if s.op == Sp.Return && owner[i] != NONE && c.retsens[owner[i]] {
+                    if taint_expr(mut c, s.a) { c.changed = true }
+                }
+                if s.op is .Say | .SayFor | .Sound | .SoundWait {
+                    if taint_expr(mut c, s.a) { c.changed = true }
+                }
+                if s.op == Sp.Call {
+                    if taint_call(mut c, s.a) { c.changed = true }
+                }
             }
-            if s.op is .Insert | .Replace {
-                if c.sens[s.a] && taint_expr(mut c, s.c) { c.changed = true }
-            }
-            if s.op == Sp.Return && owner[i] != NONE && c.retsens[owner[i]] {
-                if taint_expr(mut c, s.a) { c.changed = true }
-            }
-            if s.op is .Say | .SayFor | .Sound | .SoundWait {
-                if taint_expr(mut c, s.a) { c.changed = true }
-            }
-            if s.op == Sp.Call {
-                if taint_call(mut c, s.a) { c.changed = true }
-            }
-        }
-        for i in 0..c.ns.len() {
-            if c.ns[i].op == Op.Call {
-                if taint_call(mut c, c.ns[i].a) { c.changed = true }
+            for i in 0..c.ns.len() {
+                if c.ns[i].op == Op.Call {
+                    if taint_call(mut c, c.ns[i].a) { c.changed = true }
+                }
             }
         }
     }

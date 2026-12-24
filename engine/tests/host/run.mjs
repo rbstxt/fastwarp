@@ -1005,20 +1005,39 @@ await (async () => {
         stepBuilt(runtime, 1);
         assert.equal(readBuiltVar(runtime, 'out:contents'), 'a56');
         assert.deepEqual(readBuiltList(runtime, 'observed'), ['a', '5', '6']);
+        // With list contents read anywhere, saved projects, the editor and monitors can see every type.
+        assert.deepEqual(readBuiltList(runtime, 'plain'), ['5']);
+    }
+
+    // A project that never reads list contents has no type-visible path, so canonical strings are numbers as on main.
+    {
+        const b = new ProjectBuilder('value_types_plain');
+        b.list('plain', []);
+        b.flag([
+            b.setVar('v', S('5')),
+            b.addList('plain', S('5'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.strictEqual(readBuiltVar(runtime, 'v'), 5);
         assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
     }
 
     // A say bubble and a sound name distinguish a canonical string from a number.
     {
         const b = new ProjectBuilder('value_type_say');
+        b.list('trigger', []);
         b.variable('text', '');
         b.variable('snd', '');
+        b.variable('out:contents', '');
         b.flag([
             b.setVar('text', S('1.5')),
             b.stmt('looks_say', {MESSAGE: b.variableExpr('text')}),
             b.setVar('snd', S('2')),
             b.stmt('sound_play', {SOUND_MENU: b.variableExpr('snd')}),
-            b.stmt('sound_play', {SOUND_MENU: b.expr('operator_add', {NUM1: 1, NUM2: 1})})
+            b.stmt('sound_play', {SOUND_MENU: b.expr('operator_add', {NUM1: 1, NUM2: 1})}),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
         ]);
         const played = [];
         const audio = {
@@ -1049,13 +1068,15 @@ await (async () => {
     {
         const b = new ProjectBuilder('value_type_of');
         b.list('L', []);
+        b.list('trigger', []);
         b.variable('out', '');
         const menu = b.block('sensing_of_object_menu', {fields: {OBJECT: ['_stage_', null]}, shadow: true});
         const sensed = b.expr('sensing_of', {OBJECT: menu}, {PROPERTY: ['stage_num', null]});
         b.flag([
             b.addList('L', S('a')),
             b.addList('L', sensed),
-            b.setVar('out', b.expr('data_listcontents', {}, {LIST: b.list('L')}))
+            b.setVar('out', b.expr('data_listcontents', {}, {LIST: b.list('L')})),
+            b.setVar('unused', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
         ]);
         const runtime = await compileBuilt(b, {
             edit: json => {
@@ -1066,6 +1087,47 @@ await (async () => {
         stepBuilt(runtime, 1);
         assert.equal(readBuiltVar(runtime, 'out'), 'a7');
         assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
+    }
+
+    // Monitors and the editor read the stored variable; a long decimal must stay a string.
+    {
+        const b = new ProjectBuilder('value_type_monitor');
+        b.list('trigger', []);
+        b.variable('m', 0);
+        b.variable('out:contents', '');
+        b.flag([
+            b.setVar('m', S('0.30000000000000004')),
+            b.stmt('data_showvariable', {}, {VARIABLE: b.variable('m')}),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.strictEqual(readBuiltVar(runtime, 'm'), '0.30000000000000004');
+    }
+
+    // Saving a project serializes every live variable and list item, including ones that no script displays.
+    {
+        const b = new ProjectBuilder('value_type_saved');
+        b.list('L', ['7']);
+        b.list('trigger', []);
+        b.variable('init', '0.30000000000000004');
+        b.variable('assigned', 0);
+        b.variable('out:contents', '');
+        b.flag([
+            b.setVar('assigned', S('12')),
+            b.addList('L', S('8')),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        const target = builtTarget(runtime);
+        const variable = name => target.info.variables.find(entry => entry.name === name);
+        assert.strictEqual(target.readVariable(variable('init')), '0.30000000000000004');
+        assert.strictEqual(target.readVariable(variable('assigned')), '12');
+        const list = target.info.lists.find(entry => entry.name === 'L');
+        assert.deepEqual(target.readListItems(list), ['7', '8']);
     }
 })();
 console.log('ok - parity gap regressions');
