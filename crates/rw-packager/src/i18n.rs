@@ -232,7 +232,7 @@ mod tests {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name == "locale-names.json" {
+            if !name.ends_with(".json") || name == "locale-names.json" {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();

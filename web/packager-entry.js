@@ -75,8 +75,12 @@ async function main() {
     mark('packager-ui-start');
     // The host side owns the export machinery; the entry hands it the event sink.
     const {connectPackager} = await import('./packager/host.js');
+    window.__packagerEvents = [];
     connectPackager({
-        event: json => packager_event(json),
+        event: json => {
+            window.__packagerEvents.push(json.slice(0, 160));
+            return packager_event(json);
+        },
     });
     // Kept for the locale packs the page requests on demand from /static/i18n/packager/.
     window.fastwarpInstallPackagerLocale = install_packager_locale;

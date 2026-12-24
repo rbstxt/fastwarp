@@ -109,7 +109,7 @@ try {
         loadCalls: window.__loadCalls,
         turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
         active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
-        body: document.body.innerText.slice(0, 200),
+        events: window.__packagerEvents,
     }));
     console.log('[debug after Enter]', JSON.stringify(afterEnter));
     if (afterEnter.loadCalls.length === 0) {

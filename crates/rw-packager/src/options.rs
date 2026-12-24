@@ -489,13 +489,13 @@ fn set_at_path(target: &mut Value, parts: &[&str], value: Value) {
     let Some(map) = target.as_object_mut() else {
         return;
     };
-    let Some((last, parents)) = parts.split_last() else {
+    let Some((first, rest)) = parts.split_first() else {
         return;
     };
-    if parents.is_empty() {
-        map.insert((*last).to_owned(), value);
-    } else if let Some(child) = map.get_mut(parents[0]) {
-        set_at_path(child, &parents[1..], value);
+    if rest.is_empty() {
+        map.insert((*first).to_owned(), value);
+    } else if let Some(child) = map.get_mut(*first) {
+        set_at_path(child, rest, value);
     }
 }
 
