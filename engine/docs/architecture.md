@@ -81,7 +81,7 @@ Costume metrics table (address `rt_metrics(count)`, written by the host once cos
 
 `v` = i64 value, `l` = list header address, `T` = target address, addresses are i32.
 
-- Memory: `memory`, `rt_init()`, `rt_alloc(bytes) -> ptr` (16-aligned, zeroed), `rt_free(ptr)`, `rt_io()`, `rt_cmd()`, `rt_cmd_reset()`, `rt_cmd_grow(kind)`, `rt_metrics(count) -> ptr`.
+- Memory: `memory`, `rt_init()`, `rt_alloc(bytes) -> ptr` (16-aligned, zeroed), `rt_free(ptr)`, `rt_io()`, `rt_cmd()`, `rt_cmd_reset()`, `rt_cmd_grow(kind)`, `rt_metrics(count) -> ptr`. `rt_chunks(size)`, called right after `rt_init` by a host that finds garbage while a script runs: strings go into chunks of `size` bytes, and when none is free the runtime asks memory for all 65536 pages. That always fails, but the host hears of it and may put chunks (`+0` next, `+4` size) on the free list at 1100. FastWarp Native does; without the call nothing changes.
 - Strings for JS: `rt_str(units) -> v` (allocates; JS fills the u16 data), then usable everywhere.
 - Casts (TurboWarp `cast.js`/`jsexecute.js` semantics): `rt_num(v)->f64` (NaN→0), `rt_num_nan(v)->f64` (plain JS Number), `rt_bool(v)->i32`, `rt_string(v)->v`.
 - Compare: `rt_eq(v,v)->i32`, `rt_lt(v,v)`, `rt_gt(v,v)`.
