@@ -1076,6 +1076,27 @@ await (async () => {
         assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
     }
 
+    // A host whose clock stands still during a step (replays) gets out of the same blocks as well.
+    {
+        const b = new ProjectBuilder('warp_frozen_clock');
+        const go = b.broadcast('go');
+        for (const v of ['ran', 'after', 'n']) b.variable(v, 0);
+        attachBody(b, topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [go[1], go[2]]}}), [b.setVar('ran', 1)]);
+        const ask = b.procedure('ask', [], [b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go}), b.setVar('after', 1),
+            b.stmt('control_forever', {SUBSTACK: b.changeVar('n', 1)})], {warp: true});
+        b.flag([b.callProc(ask, [])]);
+        let t = 1000000, looks = 0;
+        const runtime = await compileBuilt(b, {clock: () => t});
+        runtime.scheduler.timer = {start() { looks = 0; }, time: () => 0, timeElapsed: () => (looks++ ? Infinity : 0)}; // one pass per step
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.deepEqual(['ran', 'after'].map(v => readBuiltVar(runtime, v)), [1, 0]);
+        t += 33;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+        assert.ok(readBuiltVar(runtime, 'n') > 0);
+    }
+
     // A script yields when a block calls itself, unless the call is more than five blocks deep.
     for (const depth of [0, 5, 6]) {
         const b = new ProjectBuilder('deep_recursion');
