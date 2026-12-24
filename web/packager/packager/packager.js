@@ -1169,7 +1169,16 @@ cd "$(dirname "$0")"
           }
         });
         return () => (${getProjectDataFunction})().then(async (data) => {
+          const embeddedArchive = data;
+          let embeddedArchiveZip = null;
+          storage.loadEmbeddedAsset = async path => {
+            if (!embeddedArchiveZip) embeddedArchiveZip = Scaffolding.JSZip.loadAsync(embeddedArchive);
+            const archive = await embeddedArchiveZip;
+            const archiveFile = archive.file(path) || archive.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
+            return archiveFile ? archiveFile.async('uint8array') : null;
+          };
           zip = await Scaffolding.JSZip.loadAsync(data);
+          embeddedArchiveZip = Promise.resolve(zip);
           const file = findFileInZip('project.json');
           if (!file) {
             throw new Error('project.json is not in zip');
@@ -1185,6 +1194,10 @@ cd "$(dirname "$0")"
           ].filter(i => i),
           (asset) => new URL('./assets/' + asset.assetId + '.' + asset.dataFormat, location).href
         );
+        storage.loadEmbeddedAsset = async path => {
+          const response = await fetch(new URL('./assets/' + path, location));
+          return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+        };
         return ${getProjectDataFunction};`}
       })();
     </script>`);

@@ -35,7 +35,7 @@ const GUEST_LIST_ITEMS = 20000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -174,8 +174,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const result = await loadProjectData({
             projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
             assetBytes: async name => {
-                if (!assets.has(name)) throw new Error(`missing asset ${name}`);
-                return assets.get(name);
+                if (assets.has(name)) return assets.get(name);
+                if (packagedAssetBytes) {
+                    const bytes = await packagedAssetBytes(name);
+                    if (bytes) return bytes;
+                }
+                throw new Error(`missing asset ${name}`);
             },
             env: {
                 now,

@@ -386,7 +386,8 @@ class Scaffolding extends EventTarget {
     this._engineCanvas.style.background = 'white';
     this._layers.insertBefore(this._engineCanvas, this._overlaysOuter);
     this.blood = connectBlood(this.vm, this._engineCanvas, {
-      inEditor: () => false
+      inEditor: () => false,
+      assetBytes: name => this.storage?.loadEmbeddedAsset?.(name)
     });
     this.vm.blood = this.blood;
 

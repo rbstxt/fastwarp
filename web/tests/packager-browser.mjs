@@ -102,13 +102,25 @@ try {
     const exportedErrors = [];
     const httpRequests = [];
     exported.on('pageerror', error => exportedErrors.push(error.stack ?? error.message));
+    exported.on('console', message => console.log(`[exported:${message.type()}] ${message.text()}`));
     exported.on('request', request => {
         if (/^https?:/i.test(request.url())) httpRequests.push(request.url());
     });
     await exported.goto(pathToFileURL(exportedFile).href);
     await exported.waitForSelector('#launch:not([hidden])');
     await exported.click('#launch');
-    await exported.waitForFunction(() => window.vm?.blood?.running === true);
+    try {
+        await exported.waitForFunction(() => window.vm?.blood?.running === true);
+    } catch (error) {
+        console.error('exported engine state', await exported.evaluate(() => ({
+            status: window.vm?.blood?.status,
+            willRun: window.vm?.blood?.willRun,
+            errorVisible: !document.getElementById('error')?.hidden,
+            error: document.getElementById('error-message')?.textContent,
+            stack: document.getElementById('error-stack')?.textContent,
+        })).catch(evaluationError => String(evaluationError)));
+        throw error;
+    }
     const redPixels = await exported.evaluate(async () => {
         const url = await new Promise(resolve => window.vm.renderer.requestSnapshot(resolve));
         const image = new Image();

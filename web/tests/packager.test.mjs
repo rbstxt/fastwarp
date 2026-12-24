@@ -99,6 +99,7 @@ test('html packaging embeds scaffolding and escapes embedded source end tags', a
     assert.equal(html.includes('content: "<\\/style>"'), true);
     assert.equal(html.includes('window.customString = "<\\/script>";'), true);
     assert.equal(html.includes('decodeChunk'), true);
+    assert.equal(html.includes('storage.loadEmbeddedAsset'), true);
 });
 
 test('zip packaging contains project data, index and script', {skip: !hasJszip()}, async t => {
@@ -116,6 +117,7 @@ test('zip packaging contains project data, index and script', {skip: !hasJszip()
     const script = await zip.file('script.js').async('string');
     assert.equal(script.endsWith('window.Scaffolding = "<\\/script>";'), true);
     const index = await zip.file('index.html').async('string');
+    assert.equal(index.includes('storage.loadEmbeddedAsset'), true);
     assert.equal(index.includes('<script src="script.js"></script>'), true);
 });
 
