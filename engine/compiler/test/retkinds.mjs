@@ -142,6 +142,10 @@ check('implicit empty fallback', b => {
   ]);
 }, b => b.set('total', b.call('maybe', [b.num(0)])), 'total', '');
 
+check('no return statement falls back to empty text', b => {
+  b.def('silent', [], () => [b.set('x', b.num(1))]);
+}, b => b.set('total', b.call('silent')), 'total', '');
+
 check('string return', b => {
   b.def('pick', ['n'], () => [
     b.ifElse(b.eq(b.arg('n'), b.num(1)), [b.ret(b.text('abc'))], [b.ret(b.text('de'))]),
