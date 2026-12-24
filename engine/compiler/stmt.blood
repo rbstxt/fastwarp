@@ -1667,6 +1667,7 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
         end(mut c)
         for j in 0..c.carried[c.p].len() { c.get_(1 + c.ps[c.p].an + j) }
     } else { finish_script(mut c) }
+    if c.p != NONE { unroll(mut c, sig, np, c.ps[c.p].fidx) }
     finish(mut c, sig, np)
 }
 

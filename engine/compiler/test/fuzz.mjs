@@ -215,8 +215,8 @@ async function fuzzModulo(n, nested) {
 }
 
 // 正準な数字だけの文字列と数値は区別しない
-const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && String(Number(v)) === v && v !== 'NaN' ? Number(v) : v;
-const same = (a, b) => Object.is(a, b) || (a === 0 && b === 0);
+export const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && String(Number(v)) === v && v !== 'NaN' ? Number(v) : v;
+export const same = (a, b) => Object.is(a, b) || (a === 0 && b === 0);
 
 // A fixed project for constant folding, appending text in pieces, and reading the item a
 // replaceitemoflist overwrites, including string list indexes.
