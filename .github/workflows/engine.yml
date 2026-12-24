@@ -22,6 +22,7 @@ jobs:
       - run: node tests/rt/insdel.mjs
       - run: node tests/rt/search.mjs 1 && node tests/rt/search.mjs 2 && node tests/rt/search.mjs 3
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
+      - run: node tests/host/compare.mjs
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
       - uses: actions/upload-artifact@v4

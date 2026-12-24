@@ -2678,6 +2678,58 @@ fn numbers(mut c: C, op: u8) {
     free(mut c, TD, v[1])
 }
 
+/// 片方が数値(NaNでない)で、もう片方がすでに比べたことのある文字列なら、その場で比べて返す。
+/// 文字列の+4の0x200は、比べるときの読みが決まっている印。0x400もあれば数値としては比べない(空白だけの0も含む)。
+/// 有限の数値の表示は必ず数値に読めるので、数値として比べない文字列と等しくなることはない
+fn against(mut c: C, op: u8) {
+    let y = local(mut c, TD)
+    let g = local(mut c, TI)
+    for k in 0..2u64 {
+        c.get_(k)
+        c.i64(TAG_STR - 1)
+        c.b(0x56)
+        c.get_(1 - k)
+        c.b(0xBF)
+        c.tee_(y)
+        c.get_(y)
+        c.b(0x61)
+        c.b(0x71)
+        if_(mut c)
+        at_text(mut c, k)
+        c.mem(I32LD, 4)
+        c.tee_(g)
+        c.i32(0x601)
+        c.b(0x71)
+        c.i32(0x201)
+        c.b(0x46)
+        if_(mut c)
+        if k == 1 { c.get_(y) }
+        at_text(mut c, k)
+        c.mem(F64LD, 8)
+        if k == 0 { c.get_(y) }
+        c.b(op)
+        c.b(0x0F)
+        end(mut c)
+        if op == 0x61 {
+            c.get_(g)
+            c.i32(0x400)
+            c.b(0x71)
+            c.i32(0)
+            c.b(0x47)
+            c.get_(y)
+            c.get_(y)
+            c.b(0xA1)
+            c.f64(0.0)
+            c.b(0x61)
+            c.b(0x71)
+            leave(mut c, 0)
+        }
+        end(mut c)
+    }
+    free(mut c, TI, g)
+    free(mut c, TD, y)
+}
+
 /// 文字列をよく使う形だけその場で片付け、残りをrtへ回す3つの関数。
 /// 文字列の+4の下位8ビットは、数値としての読みの控えの状態: 0 まだ読んでいない 1 数値 2 数値でない 3 その数値の表示そのもの 4 数値だが表示とは違う。控えは+8
 fn texts(mut c: C) {
@@ -2716,6 +2768,7 @@ fn texts(mut c: C) {
     c.b(0x5A)
     c.b(0x71)
     leave(mut c, 1)
+    against(mut c, 0x61)
     let order = local(mut c, TI)
     both_text(mut c, order)
     if_decided(mut c, order, 0)
@@ -2884,6 +2937,7 @@ fn texts(mut c: C) {
     // lt, gt
     for k in 0..2u64 {
         begin(mut c, 2)
+        against(mut c, if k == 0 { 0x63 } else { 0x64 })
         let r = local(mut c, TI)
         both_text(mut c, r)
         if_decided(mut c, r, if k == 0 { -1 } else { 1 })
