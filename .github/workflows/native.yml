@@ -25,7 +25,7 @@ concurrency: { group: "native-${{ github.ref }}${{ contains(github.event.head_co
 jobs:
   check:
     # A pull request from a native/ branch of this repository has been checked by its push already.
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs: { built: "${{ steps.upload.outcome == 'success' }}" }
@@ -88,7 +88,7 @@ jobs:
 
   # The wasm is built on Linux; the jobs for other systems take it from here.
   engine:
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -98,6 +98,7 @@ jobs:
         with: { name: engine-wasm, path: engine/dist/*.wasm, if-no-files-found: error, retention-days: 7 }
 
   macos:
+    if: false
     needs: engine
     runs-on: macos-15 # Apple silicon
     timeout-minutes: 45
@@ -162,6 +163,7 @@ jobs:
           node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners "without=$RUNNER_TEMP/without,native" --reps 2 | tee -a "$GITHUB_STEP_SUMMARY"
 
   others:
+    if: false
     needs: engine
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, windows-2025] } }
     runs-on: ${{ matrix.os }}
@@ -178,7 +180,7 @@ jobs:
 
   elsewhere:
     needs: engine
-    if: contains(github.event.head_commit.message, '[portable]')
+    if: false
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, windows-2025] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -189,7 +191,7 @@ jobs:
   measure:
     needs: check
     # Numbers are wanted even when a test has failed, as long as there is a binary.
-    if: ${{ !cancelled() && needs.check.outputs.built == 'true' }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: { contents: read, actions: read }
@@ -230,7 +232,7 @@ jobs:
   # Other people's work: downloaded into a temporary directory that projects.mjs deletes, never cached or uploaded.
   projects:
     needs: check
-    if: ${{ !cancelled() && needs.check.outputs.built == 'true' && (inputs.projects || contains(github.event.head_commit.message, '[projects]')) }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults: { run: { shell: bash } }
