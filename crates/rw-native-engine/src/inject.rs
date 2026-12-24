@@ -646,7 +646,6 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.end();
     c.end();
     c.end();
-    c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
     c.i32_const(0).local_set(clean);
     get!(p, STATE).local_tee(s).local_get(r).i32_const(1).i32_xor().i32_or().i32_eqz().if_(EMPTY);
     c.local_get(active).i32_const(1).i32_add().local_set(active);
@@ -657,6 +656,7 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
         for (local, word) in [(active, ctl::RUNNING), (idle, ctl::IDLE), (over, ctl::OVER), (p, ctl::SUBJECT)] {
             c.i32_const(base).local_get(local).i32_store(arg(word, 2));
         }
+        c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
         c.i32_const(code).return_();
     };
     c.local_get(s).i32_eqz().if_(EMPTY); // nobody stopped it meanwhile
@@ -690,6 +690,7 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.end();
     c.end(); // pass
 
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
     c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
     c.i32_const(base);
     ctl!(PASSES).i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
