@@ -17,9 +17,10 @@
 //! Branches in `B` that leave the `try` cross two more labels; everything else stays byte for byte.
 
 use anyhow::{Result, bail};
+use rayon::prelude::*;
 use wasmparser::{BinaryReader, FunctionBody, Operator, OperatorsReader};
 
-fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
+pub(crate) fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
     loop {
         let b = (v & 0x7F) as u8;
         v >>= 7;
@@ -31,7 +32,7 @@ fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
     }
 }
 
-fn read_leb(bytes: &[u8], pos: &mut usize) -> Result<u32> {
+pub(crate) fn read_leb(bytes: &[u8], pos: &mut usize) -> Result<u32> {
     let mut v: u32 = 0;
     let mut shift = 0;
     loop {
@@ -72,14 +73,15 @@ pub fn translate(module: &[u8]) -> Result<Vec<u8>> {
 fn code_section(data: &[u8]) -> Result<Vec<u8>> {
     let mut pos = 0;
     let count = read_leb(data, &mut pos)?;
-    let mut out = Vec::with_capacity(data.len() + 64);
-    leb_u32(&mut out, count);
+    let mut bodies = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let size = read_leb(data, &mut pos)? as usize;
-        let body = &data[pos..pos + size];
-        let offset = pos;
+        bodies.push((&data[pos..pos + size], pos));
         pos += size;
-        let new = function(body, offset)?;
+    }
+    let mut out = Vec::with_capacity(data.len() + 64);
+    leb_u32(&mut out, count);
+    for new in bodies.into_par_iter().map(|(body, offset)| function(body, offset)).collect::<Result<Vec<_>>>()? {
         leb_u32(&mut out, new.len() as u32);
         out.extend_from_slice(&new);
     }
@@ -105,7 +107,10 @@ fn function(body: &[u8], offset: usize) -> Result<Vec<u8>> {
         locals.read()?;
     }
     let code_start = locals.original_position() - offset;
-    // A function with no `try` is copied as it is.
+    // A function with no `try` is copied as it is; most hold not even a byte that looks like one.
+    if !body[code_start..].contains(&0x06) {
+        return Ok(body.to_vec());
+    }
     let ops = ops(&fb)?;
     if !ops.iter().any(|(op, _)| matches!(op, Operator::Try { .. })) {
         return Ok(body.to_vec());
@@ -208,7 +213,7 @@ fn function(body: &[u8], offset: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn ops<'a>(fb: &FunctionBody<'a>) -> Result<Vec<(Operator<'a>, std::ops::Range<usize>)>> {
+pub(crate) fn ops<'a>(fb: &FunctionBody<'a>) -> Result<Vec<(Operator<'a>, std::ops::Range<usize>)>> {
     let mut reader: OperatorsReader<'a> = fb.get_operators_reader()?;
     let mut v = Vec::new();
     while !reader.eof() {

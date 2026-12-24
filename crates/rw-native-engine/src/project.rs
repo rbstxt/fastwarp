@@ -5,7 +5,6 @@ use crate::compile::{Compiled, Compiler};
 use crate::engine::Modules;
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
-use crate::jsmath;
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::values::Mem;
 use anyhow::{Context, Result};
@@ -212,10 +211,7 @@ impl NativeProject {
         let with_pass = crate::inject::inject(&wasm, places)?;
         store.data_mut().threads.watcher = crate::watch::Watcher::new(&with_pass.wasm, with_pass.functions)?;
         drop(wasm);
-        let translated = crate::exnref::translate(&with_pass.wasm)?;
-        drop(with_pass.wasm);
-        let module = crate::engine::compile_project(engine, &translated)?;
-        drop(translated);
+        let module = crate::engine::compile_project(engine, with_pass.wasm)?;
         let codegen_ms = ms(t2);
 
         let t3 = Instant::now();
@@ -225,9 +221,10 @@ impl NativeProject {
         crate::imports::define(&mut linker)?;
         // Engines with rt_fix10 round sin, cos and tan in compiled code (exactly, as toFixed(10) does); older
         // ones leave the rounding of h.tan to the host.
-        if rt.get_func(&mut store, "rt_fix10").is_some() {
-            linker.func_wrap("h", "tan", jsmath::scratch_tan_unrounded)?;
-        }
+        let unrounded = rt.get_func(&mut store, "rt_fix10").is_some();
+        crate::direct::define_math(&mut linker, &mut store, unrounded)?;
+        let (memory, contains) = (store.data().wasm().memory, rt.get_func(&mut store, "rt_contains"));
+        crate::text::define(&mut linker, &mut store, memory, contains)?;
         // Anything that this host does not know records its calls and answers zero.
         for import in module.imports() {
             if import.module() != "h" || linker.get(&mut store, "h", import.name()).is_ok() {

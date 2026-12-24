@@ -7,10 +7,13 @@
 
 pub mod audio;
 pub mod compile;
+pub mod direct;
 pub mod engine;
 pub mod exnref;
 pub mod extensions;
 pub mod gc;
+pub mod hints;
+pub mod order;
 pub mod host;
 pub mod image_size;
 pub mod imports;
@@ -27,6 +30,7 @@ pub mod sb3;
 pub mod scheduler;
 pub mod slab;
 pub mod tick;
+pub mod text;
 pub mod values;
 pub mod watch;
 
