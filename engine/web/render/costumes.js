@@ -401,16 +401,13 @@ export class CostumeStore {
 
     // Draws the whole costume, or only the texels of `region`. The canvas is shared: use the picture
     // before the next call.
-    _rasterizeSvgMIP (costume, mipScale, region = null) {
-        const canvas = this.canvas;
-        this.drawn = null;
+    _rasterizeSvgMIP (costume, mipScale, region = null, context = this.canvas.getContext('2d')) {
+        const canvas = context.canvas;
         canvas.width = region ? region[4] : costume.width * mipScale;
         canvas.height = region ? region[5] : costume.height * mipScale;
         if (canvas.width <= 0 || canvas.height <= 0 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
-        const context = canvas.getContext('2d');
         context.setTransform(mipScale, 0, 0, mipScale, region ? -region[0] : 0, region ? -region[1] : 0);
         context.drawImage(costume.source, 0, 0);
-        if (!region) { this.drawn = costume; this.drawnScale = mipScale; }
         return canvas;
     }
 
@@ -493,15 +490,15 @@ export class CostumeStore {
     // picture only when a project asks, because most costumes are only ever drawn.
     silhouetteFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;
-        this.drawn = null;
         this.variantFor(costume, scaleX, scaleY);
         const scale = costume.largestMIPScale;
         if (scale && costume.silhouetteScale !== scale) {
-            // The texture made just now may be the same picture.
-            const canvas = this.drawn === costume && this.drawnScale === scale ? this.canvas : this._rasterizeSvgMIP(costume, scale);
+            // Drawn again in main memory: reading the texture's canvas waits for everything the GPU has to do.
+            this.reader ||= document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+            const canvas = this._rasterizeSvgMIP(costume, scale, null, this.reader);
             costume.silhouette = new Silhouette();
-            costume.silhouette.update(canvas);
-            costume.silhouette.unlazy();
+            costume.silhouette.update(this.reader.getImageData(0, 0, canvas.width, canvas.height));
+            canvas.width = canvas.height = 0;
             costume.silhouetteScale = scale;
         }
         return costume.silhouette;
