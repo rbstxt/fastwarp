@@ -1629,6 +1629,18 @@ priv fn eq_inner(a: u64, b: u64) -> u32 needs { std.Unsafe, Heap } {
 @export("rt_eq")
 pub fn rt_eq(a: u64, b: u64) -> u32 {
     provide { std.Unsafe, Heap } {
+        // One-character equality is the hot case in interpreters and lexers; keep
+        // it in a small function body before the general comparison.
+        if is_str(a) && is_str(b) {
+            let p: u64 = str_ptr(a)
+            let q: u64 = str_ptr(b)
+            if rd32(p) == 1u32 && rd32(q) == 1u32 {
+                let c: u16 = rd16(str_data(p))
+                let d: u16 = rd16(str_data(q))
+                if c == d { return 1u32 }
+                if c != 9u16 && d != 9u16 { return (if lower_unit(c) == lower_unit(d) { 1u32 } else { 0u32 }) }
+            }
+        }
         eq_inner(a, b)
     }
 }
@@ -2093,26 +2105,16 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
             let bc: u16 = rd16(bd)
             if bc >= 128u16 && lower_special(bc) { return contains_full(ad, alen, bd, 1u64) }
             let one: u16 = lower_unit(bc)
-            if one < 128u16 {
-                let lower_one: u16 = if one >= 97u16 && one <= 122u16 { one - 32u16 } else { 0u16 }
-                let i: u64 = 0u64
-                while i < alen {
-                    let c: u16 = rd16(ad + i * 2u64)
-                    if c < 128u16 {
-                        if c == one || (lower_one != 0u16 && c == lower_one) { return 1u32 }
-                    } else {
-                        if lower_special(c) { return contains_full(ad, alen, bd, 1u64) }
-                        if lower_unit(c) == one { return 1u32 }
-                    }
-                    i += 1u64
-                }
-                return 0u32
-            }
             let i: u64 = 0u64
             while i < alen {
                 let c: u16 = rd16(ad + i * 2u64)
-                if c >= 128u16 && lower_special(c) { return contains_full(ad, alen, bd, 1u64) }
-                if lower_unit(c) == one { return 1u32 }
+                if c < 128u16 {
+                    let f: u16 = if c >= 65u16 && c <= 90u16 { c + 32u16 } else { c }
+                    if f == one { return 1u32 }
+                } else {
+                    if lower_special(c) { return contains_full(ad, alen, bd, 1u64) }
+                    if lower_unit(c) == one { return 1u32 }
+                }
                 i += 1u64
             }
             return 0u32
