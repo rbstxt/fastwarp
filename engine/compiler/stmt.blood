@@ -532,16 +532,17 @@ fn clear(mut c: C, l: u64) {
     set_length(mut c, l, 0)
 }
 
-/// 反復回数をi64で積む: i=x; i>=0.5; i-- の回数
+/// 反復回数をi64で積む: Math.round(x)。足すのは0.5の1つ手前の数で、0.5だと0.49999999999999994が
+/// 1回になり、2^52以上の奇数が1つずれる。ちょうど半分は、足した結果の丸めで次の整数に届く
 fn times(mut c: C, x: u64) {
     let n = c.ns[x]
     if n.op == Op.Num && n.f.abs() < 1.0e15 {
-        let k = (n.f + 0.5).floor()
+        let k = (n.f + 0.49999999999999994).floor()
         c.i64(if k > 0.0 { k.to_u64() } else { 0 })
         return
     }
     numx(mut c, x)
-    c.f64(0.5)
+    c.f64(0.49999999999999994)
     c.b(0xA0)
     c.b(0x9C)
     c.b(0xFC)
