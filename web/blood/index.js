@@ -966,6 +966,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         };
         render.requestSnapshot = callback => {
             if (!session) return methods.requestSnapshot(callback);
+            // Costumes open when they are first shown. The stage keeps its last picture until then,
+            // but a snapshot is taken once, so it waits for them.
+            const {twin} = session;
+            const missing = renderer.missingImages(twin.memory, twin.cmdPtr, twin.targetPointersBackToFront());
+            if (missing) return void missing.then(() => render.requestSnapshot(callback));
             paint();
             callback(canvas.toDataURL());
         };
