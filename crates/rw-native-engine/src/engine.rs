@@ -46,6 +46,10 @@ fn config() -> Config {
     // Windows requires unwind information; elsewhere only outside debuggers and profilers would read it.
     config.native_unwind_info(cfg!(windows));
     config.concurrency_support(false);
+    if let Ok(size) = std::env::var("FW_INLINE") {
+        config.compiler_inlining(wasmtime::Inlining::Yes);
+        unsafe { config.cranelift_flag_set("wasmtime_inlining_sum_size_threshold", &size) };
+    }
     // Room for all that a memory can have is reserved at the start, so it grows in place. text.rs relies on it.
     config.memory_may_move(false);
     config

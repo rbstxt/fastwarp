@@ -6,7 +6,8 @@
 // Nothing but numbers and the names of blocks, sprites and variables is printed.
 // usage: node tools/native-bench/corpus.mjs [--reps 3] [--frames 120] [--engines tw,int,bw,native] [--recordings DIR] [--memory] [--perf] [--code] [--items] [--json OUT.json] ID...
 //   --engines     int is scratch-vm's interpreter with Scratch's own arithmetic: who is right where TurboWarp's compiler
-//                 and FastWarp Native differ. It plays once and is not timed
+//                 and FastWarp Native differ. It plays once and is not timed.
+//                 native:NAME=VALUE is FastWarp Native with a variable of the environment set
 //   --frames      so many after the project has loaded (scenarios.json knows when that is)
 //   --recordings  scratch-bench's projects/recordings: whose keys and clicks to use where scenarios.json has none
 //   --memory      also load time and memory of whole processes, without a renderer for the two in Node
@@ -24,7 +25,7 @@ import {stateDiff} from '../../engine/tools/conform/state.mjs';
 const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf', 'code', 'items']);
 const reps = +(opt.reps ?? 3), engines = (opt.engines ?? 'tw,bw,native').split(','), LIMIT = 15000;
 const root = new URL('../../engine/', import.meta.url).pathname, here = path.dirname(new URL(import.meta.url).pathname);
-const browsers = engines.some(e => e !== 'native') ? await import('../../engine/tools/conform/common.mjs') : null;
+const browsers = engines.some(e => !e.startsWith('native')) ? await import('../../engine/tools/conform/common.mjs') : null;
 const server = browsers && await (await import('../../engine/tools/ref/server.mjs')).serve(), browser = browsers && await browsers.launch();
 const scenarios = JSON.parse(fs.readFileSync(root + 'tools/conform/scenarios.json', 'utf8')).projects;
 const NAME = {tw: 'TurboWarp', int: "scratch-vm's interpreter", bw: 'engine in V8', native: 'FastWarp Native'};
@@ -96,8 +97,8 @@ const spec = (id, {actions, frames, checkpoints}) => JSON.stringify({
     project: path.join(root, 'corpus', id), frames, checkpoints, seed: 1, listLimit: false, listItems: 2000, limitMs: LIMIT,
     actions: actions.map(a => ('key' in a ? {at: a.frame - 1, key: a.key, down: a.down} : {at: a.frame - 1, mouse: [a.x - 240, 180 - a.y], down: a.down}))
 }) + '\n';
-function native (id, what) {
-    const run = spawnSync(binary(), ['--math', math, 'play'], {input: spec(id, what), maxBuffer: 1 << 30, encoding: 'utf8', timeout: 4 * LIMIT});
+function native (id, what, env = {}) {
+    const run = spawnSync(binary(), ['--math', math, 'play'], {env: {...process.env, ...env}, input: spec(id, what), maxBuffer: 1 << 30, encoding: 'utf8', timeout: 4 * LIMIT});
     const line = run.stdout?.split('\n')[0];
     if (!line) throw new Error(`${run.error?.code ?? run.signal ?? `status ${run.status}`}: ${run.stderr?.trim().slice(-300)}`);
     const {failed, ...out} = JSON.parse(line);
@@ -284,7 +285,7 @@ for (const [k, id] of ids.entries()) {
     for (let i = 0; i < reps; i++) for (let j = 0; j < engines.length; j++) {
         const e = engines[(i + j + k) % engines.length];
         if (failed[e] || (e === 'int' && i)) continue;
-        try { runs[e].push(e === 'native' ? native(id, what) : await inBrowser(e, id, what)); } catch (error) { failed[e] = String(error.message ?? error).slice(0, 300); }
+        try { runs[e].push(e.startsWith('native') ? native(id, what, Object.fromEntries(e.split(':').slice(1).map(v => v.split('=')))) : await inBrowser(e, id, what)); } catch (error) { failed[e] = String(error.message ?? error).slice(0, 300); }
     }
     const done = Math.min(...engines.filter(e => e !== 'int').map(e => Math.min(Infinity, ...runs[e].map(r => r.ms.length)))), out = results[id] = {frames: done, wanted: what.frames, failed};
     const title = JSON.parse(fs.readFileSync(path.join(root, 'corpus', id, 'project.json'), 'utf8')).targets.length;
