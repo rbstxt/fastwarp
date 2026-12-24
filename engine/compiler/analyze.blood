@@ -519,15 +519,15 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
             }
             .Repeat | .Forever | .While => {
                 let a = yields(mut c, s.b, warp, me)
-                y = a || !warp || c.watch
+                y = a || !warp || c.watchdog
             }
             .Until => {
                 let a = yields(mut c, s.b, warp, me)
-                y = a || !warp || s.c == 1 || c.watch
+                y = a || !warp || s.c == 1 || c.watchdog
             }
             .For => {
                 let a = yields(mut c, s.c, warp, me)
-                y = a || !warp || c.watch
+                y = a || !warp || c.watchdog
             }
             .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { y = true }
             .Ext => { y = s.a >= 16 }
@@ -1009,8 +1009,8 @@ fn state_overwrite(mut a: Vec<u32>, b: Vec<u32>) -> bool {
 fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
     let s = c.ss[i]
     match s.op {
-        .Repeat | .Forever | .While | .For => { !warp || c.watch }
-        .Until => { !warp || s.c == 1u64 || c.watch }
+        .Repeat | .Forever | .While | .For => { !warp || c.watchdog }
+        .Until => { !warp || s.c == 1u64 || c.watchdog }
         .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { true }
         .Ext => { s.a >= 16 }
         .Call => {

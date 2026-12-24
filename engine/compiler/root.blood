@@ -46,7 +46,7 @@ fn parse_opts(ptr: u32, len: u32, watch: u32) -> u32 needs { std.Unsafe, Heap } 
         for i in (words * 8)..len.to_u64() { src.push(s.add(i).read()) }
         src.push(' ')
         let c = C.new(move src)
-        c.watch = watch != 0u32
+        c.watchdog = watch != 0u32
         // 空文字は必ず0番
         let e = lit(mut c, "")
         let _ = str_id(mut c, e)
