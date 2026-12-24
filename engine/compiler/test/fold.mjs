@@ -72,17 +72,22 @@ export function generate() {
     if (rnd() < 0.22) {
       return B('control_if', { CONDITION: C(1), SUBSTACK: [2, seq([assign(), rnd() < 0.5 ? assign() : null])] });
     }
-    if (rnd() < 0.12) {
+    if (rnd() < (calls ? 0.4 : 0.12)) {
       return B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: [2, seq([assign()])] });
     }
     return assign();
   };
+  // A loop that calls another custom block, which writes the same variables: what was known before the loop
+  // is not known in its second turn.
+  const mutation = (proccode, more = {}) => ({ mutation: { tagName: 'mutation', children: [], proccode, argumentids: '[]', warp: 'true', ...more } });
+  const calls = rnd() < 0.4;
 
   const body = [
     B('data_setvariableto', { VALUE: lit(pick(['0', '1', '2.5', '-0', 'abc', ' 5 '])) }, { VARIABLE: ['a', 'id_a'] }),
     B('data_setvariableto', { VALUE: lit(pick(['0', '1', '-2', '0.1', 'true', '0x10'])) }, { VARIABLE: ['b', 'id_b'] }),
     B('data_setvariableto', { VALUE: lit(pick(['0', '3', '4', '1e-7', 'false', '007'])) }, { VARIABLE: ['c', 'id_c'] }),
-    B('control_repeat', { TIMES: [1, [6, pick(counts)]], SUBSTACK: [2, seq(Array.from({ length: 1 + ri(4) }, statement))] }),
+    B('control_repeat', { TIMES: [1, [6, pick(counts)]], SUBSTACK: [2, seq([...Array.from({ length: 1 + ri(4) }, statement), calls ? B('procedures_call', {}, {}, mutation('g')) : null])] }),
+    calls ? B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: [2, seq([assign()])] }) : null,
   ];
 
   const proto = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: 'f', argumentids: '[]', argumentnames: '[]', argumentdefaults: '[]', warp: 'true' } });
@@ -90,6 +95,13 @@ export function generate() {
   blocks[proto].parent = def;
   def && (blocks[def].next = seq(body));
   if (blocks[def].next) blocks[blocks[def].next].parent = def;
+  if (calls) {
+    const inner = B('procedures_prototype', {}, {}, { shadow: true, ...mutation('g', { argumentnames: '[]', argumentdefaults: '[]' }) });
+    const head = B('procedures_definition', { custom_block: [1, inner] }, {}, { topLevel: true, x: 40, y: 400 });
+    blocks[inner].parent = head;
+    blocks[head].next = seq([assign(), assign()]);
+    blocks[blocks[head].next].parent = head;
+  }
   const call = B('procedures_call', {}, {}, { mutation: { tagName: 'mutation', children: [], proccode: 'f', argumentids: '[]', warp: 'true' } });
   const top = B('event_whenflagclicked', {}, {}, { topLevel: true, x: 40, y: 40 });
   blocks[top].next = call;

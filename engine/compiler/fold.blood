@@ -463,24 +463,6 @@ fn fstep(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, depth: u64) {
                 frun(mut c, mut e, mut env, s.b, depth + 1)
                 if e.fail { return }
             }
-        } else if s.op == Sp.Forever {
-            let inner = env.clone()
-            let wseen2 = Vec.filled<bool>(c.vs.len(), false)
-            let worder2: Vec<u64> = []
-            fcollect_writes(c, s.b, mut wseen2, mut worder2, 0)
-            for v in worder2 { inner[v] = FV_UNKNOWN }
-            c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
-            finvalidate(c, mut env, s.b)
-        } else if s.op == Sp.For {
-            let inner = env.clone()
-            inner[s.a] = FV_UNKNOWN
-            let wseen3 = Vec.filled<bool>(c.vs.len(), false)
-            let worder3: Vec<u64> = []
-            fcollect_writes(c, s.c, mut wseen3, mut worder3, 0)
-            for v in worder3 { inner[v] = FV_UNKNOWN }
-            c.ss[i].c = fprocess(mut c, mut e, mut inner, s.c)
-            env[s.a] = FV_UNKNOWN
-            finvalidate(c, mut env, s.c)
         } else if s.op == Sp.If {
             let x = fexpr(mut c, mut e, env, s.a)
             let t = ftruth(mut c, mut e, x)
@@ -563,32 +545,36 @@ fn fclear(c: C, mut env: Vec<FV>) {
     for i in 0..env.len() { env[i] = FV_UNKNOWN }
 }
 
-// 書き換える変数が分からない文の後は、値の知識を全部捨てる
-fn finvalidate(c: C, mut env: Vec<FV>, head: u64) {
-    let seen = Vec.filled<bool>(c.vs.len(), false)
-    let order: Vec<u64> = []
-    fcollect_writes(c, head, mut seen, mut order, 0)
-    for v in order { env[v] = FV_UNKNOWN }
-    // 手続き呼び出しはどの変数を書くか分からないので、全部捨てる
-    if fhas_call(c, head, 0) { fclear(c, mut env) }
-}
-
-fn fhas_call(c: C, head: u64, depth: u64) -> bool {
+// 文の列が、代入のほかにも変数を変えうるか。手続きの呼び出しは何を書くか分からない。待つ文や、500msたつと離れる
+// 終わらないループの間には、ほかのスクリプトが動く
+fn fopaque(c: C, head: u64, depth: u64) -> bool {
     if depth > 100u64 { return true }
     let i = head
     while i != 0 {
         let s = c.ss[i]
-        if s.op == Sp.Call { return true }
-        if s.op is .If | .Repeat | .Until | .While | .Forever {
-            if fhas_call(c, s.b, depth + 1) { return true }
-            if s.op == Sp.If && fhas_call(c, s.c, depth + 1) { return true }
+        match s.op {
+            .Set | .Push | .Del | .DelAll | .Insert | .Replace => {}
+            .If => { if fopaque(c, s.b, depth + 1) || fopaque(c, s.c, depth + 1) { return true } }
+            .Repeat => { if fopaque(c, s.b, depth + 1) { return true } }
+            .For => { if fopaque(c, s.c, depth + 1) { return true } }
+            _ => { return true }
         }
-        if s.op == Sp.For && fhas_call(c, s.c, depth + 1) { return true }
         i = s.nx
     }
     false
 }
 
+// 文の列headを何度か、または全部は動かさずに通った後の知識。書かれた変数は捨てる
+fn finvalidate(c: C, mut env: Vec<FV>, head: u64) {
+    if fopaque(c, head, 0) {
+        fclear(c, mut env)
+        return
+    }
+    let seen = Vec.filled<bool>(c.vs.len(), false)
+    let order: Vec<u64> = []
+    fcollect_writes(c, head, mut seen, mut order, 0)
+    for v in order { env[v] = FV_UNKNOWN }
+}
 
 // 閉形式の対象にできる式か: 変数xを読まず、入力・乱数・時計・リストを読まない。
 // 純粋な演算だけならループの何周目でも同じ値で、1回の評価と変わらない。
@@ -661,7 +647,8 @@ fn fstatic(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> (f64, bool) {
 // repeat n { x = x + d } の形を、検査つきの閉形式に書き換える。
 // 検査: n・d・x がすべて厳密な整数で小さければ、途中の値はすべて2^53以内の厳密な整数で、
 // 足し算は1回も丸められない。単調なので両端だけ見ればよい。検査を外したら元のループ。
-fn ftry_closed(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> bool {
+// known: 全部コンパイル時に分かるときだけ書き換える(何周もまねるより速い)
+fn ftry_closed(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, known: bool) -> bool {
     let s = c.ss[i]
     if s.op != Sp.Repeat { return false }
     let only = c.ss[s.b]
@@ -694,6 +681,14 @@ fn ftry_closed(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> bool {
     let xv0 = env[x]
     let xst = xv0.k == FN
     if xst && (xv0.f != xv0.f.floor() || xv0.f.abs() >= 2251799813685248.0) { return false }
+    if nst && dst && xst {
+        env[x] = fnumv(if neg { xv0.f - nv * dv } else { xv0.f + nv * dv })
+        let end = num(mut c, env[x].f)
+        c.ss[i] = S { op: Sp.Set, a: x, b: end, c: 0, d: 0, y: false, nx: s.nx }
+        e.folded += 1
+        return true
+    }
+    if known { return false }
     let guard: u64 = 0
     if !nst {
         let gn = fint_guard(mut c, s.a, 33554432.0)
@@ -717,12 +712,6 @@ fn ftry_closed(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> bool {
     let prod = fbin(mut c, .Mul, nn, dd)
     let xr = node(mut c, .Var, 0, x, 0)
     let sum = fbin(mut c, if neg { Op.Sub } else { Op.Add }, xr, prod)
-    if guard == 0u64 {
-        // 全部証明できた: 検査なしで代入1つに変える
-        c.ss[i] = S { op: Sp.Set, a: x, b: sum, c: 0, d: 0, y: s.y, nx: s.nx }
-        e.closed += 1
-        return true
-    }
     c.ss.push(S { op: Sp.Set, a: x, b: sum, c: 0, d: 0, y: false, nx: 0 })
     let seti = c.ss.len() - 1
     c.ss.push(S { op: Sp.Repeat, a: s.a, b: s.b, c: 0, d: 0, y: s.y, nx: 0 })
@@ -736,22 +725,18 @@ fn ftry_closed(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> bool {
 // 書いた変数を最初に書いた順で返す。失敗なら何も変えない
 fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>) -> bool {
     let s = c.ss[i]
-    if !fpure_stmts(c, s.b, 0) { return false }
+    if e.total == 0 || !fpure_stmts(c, s.b, 0) { return false }
     let trial = env.clone()
-    let before = e.work
+    e.work = 0
     e.fail = false
     fstep(mut c, mut e, mut trial, i, 0)
+    // 畳めなかった仕事にも時間はかかっている
+    e.total = if e.work < e.total { e.total - e.work } else { 0 }
+    e.work = 0
     if e.fail {
         e.fail = false
-        e.work = before
         return false
     }
-    let used = e.work - before
-    if used > e.total {
-        e.total = 0
-        return false
-    }
-    e.total -= used
     // 成功。書いた変数を集め、envへ反映する
     let seen = Vec.filled<bool>(c.vs.len(), false)
     fcollect_writes(c, s.b, mut seen, mut order, 0)
@@ -778,6 +763,11 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
                 env[s.a] = v
             }
         } else if s.op is .Repeat | .Until | .While {
+            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, mut env, i, true) {
+                prev = i
+                i = s.nx
+                continue
+            }
             let order: Vec<u64> = []
             let pre = env.clone()
             if ftry_fold(mut c, mut e, mut env, i, mut order) {
@@ -814,7 +804,7 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
                 continue
             }
             // 定数でなくても、1変数の累積なら検査つきの閉形式にする
-            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, env, i) {
+            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, mut env, i, false) {
                 finvalidate(c, mut env, s.b)
                 prev = i
                 i = s.nx
@@ -822,31 +812,18 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
             }
             // 畳めない: 中のループは試すが、この本体で書かれる変数は
             // 何周目かで変わるので不明として入る。出たあとの知識も捨てる
+            if s.op == Sp.Repeat { finvalidate(c, mut env, s.b) } else { fclear(c, mut env) }
             let inner = env.clone()
-            let wseen = Vec.filled<bool>(c.vs.len(), false)
-            let worder: Vec<u64> = []
-            fcollect_writes(c, s.b, mut wseen, mut worder, 0)
-            for v in worder { inner[v] = FV_UNKNOWN }
             c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
-            finvalidate(c, mut env, s.b)
         } else if s.op == Sp.Forever {
+            fclear(c, mut env)
             let inner = env.clone()
-            let wseen2 = Vec.filled<bool>(c.vs.len(), false)
-            let worder2: Vec<u64> = []
-            fcollect_writes(c, s.b, mut wseen2, mut worder2, 0)
-            for v in worder2 { inner[v] = FV_UNKNOWN }
             c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
-            finvalidate(c, mut env, s.b)
         } else if s.op == Sp.For {
-            let inner = env.clone()
-            inner[s.a] = FV_UNKNOWN
-            let wseen3 = Vec.filled<bool>(c.vs.len(), false)
-            let worder3: Vec<u64> = []
-            fcollect_writes(c, s.c, mut wseen3, mut worder3, 0)
-            for v in worder3 { inner[v] = FV_UNKNOWN }
-            c.ss[i].c = fprocess(mut c, mut e, mut inner, s.c)
-            env[s.a] = FV_UNKNOWN
             finvalidate(c, mut env, s.c)
+            env[s.a] = FV_UNKNOWN
+            let inner = env.clone()
+            c.ss[i].c = fprocess(mut c, mut e, mut inner, s.c)
         } else if s.op == Sp.If {
             let t1 = env.clone()
             let t2 = env.clone()

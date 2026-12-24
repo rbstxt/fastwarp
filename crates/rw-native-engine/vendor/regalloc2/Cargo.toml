@@ -1,0 +1,44 @@
+# regalloc2 0.15.4 from crates.io, the register allocator of Cranelift, with changes for FastWarp Native: values
+# that a loop keeps are not left in memory because of a call elsewhere in the function. Cranelift has no setting for it.
+#
+# Changed are src/cfg.rs and src/ion/{process,spill,liveranges,data_structures,mod}.rs; `diff` against the original shows all of it:
+# - `try_split_off_outer_loops`: a value that fits no register is first split where the loop depth changes, unless it
+#   was split at a conflict before (`split_at_conflict`) or a call in its deepest loop clobbers every register.
+# - `full_clobbers`: no register is tried for what lives past a call that clobbers them all. Only saves compile time.
+# - `propagate_cold`: blocks between cold ones count as cold, so that empty ones do not load and store everything again.
+# - `stay_aside`: values are not split off at cold blocks that code gets past without a call.
+#
+# src/fuzzing holds the original's fuzzer; to run it against the allocator's own checker for longer than a second,
+# raise `budget_ms` in src/fuzzing/ion.rs: cargo test --release --features fuzzing ion::smoke
+#
+# When Cranelift asks for another version, carry the changes over or remove [patch.crates-io] from ../../Cargo.toml.
+[package]
+name = "regalloc2"
+version = "0.15.4"
+edition = "2018"
+authors = ["Chris Fallin <chris@cfallin.org>", "Mozilla SpiderMonkey Developers"]
+description = "Backtracking register allocator inspired from IonMonkey"
+license = "Apache-2.0 WITH LLVM-exception"
+repository = "https://github.com/bytecodealliance/regalloc2"
+publish = false
+
+[features]
+default = ["std"]
+std = []
+checker = []
+trace-log = []
+enable-serde = ["dep:serde"]
+fuzzing = ["dep:arbitrary", "dep:arbtest", "checker", "trace-log"]
+
+[dependencies]
+allocator-api2 = { version = "0.2.18", default-features = false, features = ["alloc"] }
+arbitrary = { version = "1.4.2", optional = true }
+arbtest = { version = "0.3.2", optional = true }
+bumpalo = { version = "3.16.0", features = ["allocator-api2"] }
+hashbrown = { version = "0.17", default-features = false }
+log = { version = "0.4.8", default-features = false }
+rustc-hash = { version = "2.0.0", default-features = false }
+serde = { version = "1.0.136", default-features = false, features = ["derive", "alloc"], optional = true }
+smallvec = { version = "1.6.1", features = ["union"] }
+
+[workspace]

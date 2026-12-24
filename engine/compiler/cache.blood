@@ -28,7 +28,7 @@ fn data_of(mut c: C, v: u64) -> u64 {
 }
 
 /// rtのC_OWNの番地
-const OWN_TEXT: i64 = 1164
+pub const OWN_TEXT: i64 = 1164
 
 /// 中身の番地がずっと変わらないリストか(クローンごとの複製があるものを除く)
 fn still(c: C, v: u64) -> bool { c.vs[v].fixed && c.vs[v].data != 0 && !c.ts[c.vs[v].t].clonable }
@@ -803,6 +803,81 @@ pub fn own_texts(mut c: C, loop_stmt: S, body: u64, m: Vec<u64>) -> Vec<u64> {
         c.mem(I32ST, 0)
     }
     texts
+}
+
+/// ループの間に変わらない値か。定数、引数、本体が書かない変数
+fn steady(c: C, i: u64, m: Vec<u64>) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Var { return !c.vs[n.a].list && (m[n.a] & 102) == 0 }
+    n.op is .Num | .Str | .Arg
+}
+
+/// 式iの中の条件のうち、文字列を比べるもので、ループの間ずっと同じ答えになるものを集める。
+/// 数値どうしや1文字との等号は、その場で比べるほうが速い
+fn steady_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
+    let n = c.ns[i]
+    if n.op is .And | .Or {
+        steady_tests(c, n.a, m, mut found)
+        steady_tests(c, n.b, m, mut found)
+        return
+    }
+    if n.op == Op.Not {
+        steady_tests(c, n.a, m, mut found)
+        return
+    }
+    if !(n.op is .Lt | .Gt | .Eq | .Contains) || found.len() >= 8 { return }
+    if !steady(c, n.a, m) || !steady(c, n.b, m) { return }
+    if n.op != Op.Contains && ((c.ns[n.a].m & c.ns[n.b].m & 16) == 0 || (n.op == Op.Eq && (glyph(c, n.a) != 0 || glyph(c, n.b) != 0))) { return }
+    for x in found { if x == i { return } }
+    for x in c.memos { if x.node == i { return } }
+    found.push(i)
+}
+
+fn steady_walk(c: C, head: u64, m: Vec<u64>, mut found: Vec<u64>) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set => steady_tests(c, s.b, m, mut found),
+            .If => {
+                steady_tests(c, s.a, m, mut found)
+                steady_walk(c, s.b, m, mut found)
+                steady_walk(c, s.c, m, mut found)
+            }
+            .Until | .While => {
+                steady_tests(c, s.a, m, mut found)
+                steady_walk(c, s.b, m, mut found)
+            }
+            .Repeat | .Forever => steady_walk(c, s.b, m, mut found),
+            .For => steady_walk(c, s.c, m, mut found),
+            _ => {}
+        }
+        i = s.nx
+    }
+}
+
+/// 中断しないループの手前で呼ぶ。中で変わらない文字列どうしの比較は、最初に要るときに1回だけ計算し、
+/// 答えをローカルに覚える(condが見る)。本体で一度も要らなければ計算しない。戻り値はそれまでのmemosの数
+pub fn remember_tests(mut c: C, loop_stmt: S, m: Vec<u64>) -> u64 {
+    let n = c.memos.len()
+    let found: Vec<u64> = []
+    if loop_stmt.op is .Until | .While { steady_tests(c, loop_stmt.a, m, mut found) }
+    steady_walk(c, loop_stmt.b, m, mut found)
+    for i in found {
+        let l = local(mut c, TI)
+        c.i32(2)
+        c.set_(l)
+        c.memos.push(Memo { node: i, loc: l })
+    }
+    n
+}
+
+/// ループを出たら忘れる
+pub fn forget_tests(mut c: C, n: u64) {
+    while c.memos.len() > n {
+        let x = c.memos.pop() ?? Memo { node: NONE, loc: NONE }
+        free(mut c, TI, x.loc)
+    }
 }
 
 /// 本体直下の代入だけで進む整数の列を、i32のローカルで持つ。各周の先頭の範囲と

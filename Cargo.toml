@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# FastWarp Native pulls in wasmtime; it has its own lock file so that the editor's builds stay as they are.
+exclude = ["crates/rw-native-engine"]
 
 [workspace.package]
 version = "0.1.0"

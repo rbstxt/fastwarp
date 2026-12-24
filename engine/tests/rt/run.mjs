@@ -490,6 +490,40 @@ section('texts in base 2, 8 and 16', () => {
   console.log(`  ${texts.length} texts`);
 });
 
+section('numbers as texts and back', () => {
+  const rt = new RT();
+  const fixed = [0, -0, 5e-324, 1e-323, 2 ** -1022, 2 ** -1022 - 5e-324, 1.7976931348623157e308, 9007199254740991, 9007199254740992, 9007199254740994, 1e15, 1e15 - 1, 999999999999999.9, 1e21, 1e21 - 131072, 123456789012345680000,
+    1e-6, 9.999999999999999e-7, 1e-7, 0.000001234, 0.1 + 0.2, 1 / 3, 2 / 3, 1e23, 9.5e22, 4.35, 0.005, 1.005, 123456.789, 0.001, 0.0005, 1e12 - 0.001, 1e12 + 0.125, 2 ** 63, 2 ** 64, NaN, Infinity, -Infinity];
+  for (let e = -324; e <= 308; e++) fixed.push(Number(`1e${e}`), Number(`9.87654321e${e}`), Number(`1.7976931348623157e${e}`));
+  for (let e = -1074; e <= 1023; e++) fixed.push(2 ** e, 2 ** e * (1 + 2 ** -52), 2 ** e * (2 - 2 ** -52));
+  const text = (v, call) => rt.readstr(rt.e[call](f64bits(v)));
+  const read = s => rt.e.rt_num_nan(rt.str(s)), same = (s, want = Number(s)) => check(sameNum(read(s), want), 'text to number', `${s}: got ${read(s)} want ${want}`);
+  const both = x => {
+    const want = String(x), v = rt.e.rt_string(f64bits(x));
+    check(rt.readstr(v) === want, 'number to text', `got ${rt.readstr(v)} want ${want}`);
+    // Its own number, known from the start, and the same text without that knowledge.
+    check(sameNum(rt.e.rt_num_nan(v), Number(want)), 'number of its text', want);
+    same(want);
+    check(rt.readstr(rt.e.rt_join(f64bits(x), rt.str('px'))) === want + 'px' && rt.readstr(rt.e.rt_join(rt.str('n: '), f64bits(x))) === 'n: ' + want, 'number joined to text', want);
+  };
+  for (const x of fixed) { both(x); both(-x); }
+  for (let i = 0; i < 60000; i++) {
+    const k = i % 6, a = rnd(), b = rnd();
+    both(k === 0 ? bitsf64(BigInt(Math.floor(a * 2 ** 32)) << 32n | BigInt(Math.floor(b * 2 ** 32))) : k === 1 ? Math.floor(a * 1e9) / 1000 : k === 2 ? Math.floor(a * 1e6) / (1 + ri(1000)) : k === 3 ? Math.floor(a * 2 ** (1 + ri(70))) : k === 4 ? (a - 0.5) * 480 : Math.floor(a * 1e15) / 10 ** ri(24));
+  }
+  // Texts that no number prints as.
+  const digits = n => Array.from({ length: n }, () => ri(10)).join('');
+  for (const s of ['.5', '5.', '.', '-', '+', '-.', '+5', '-0', '-0.0', '+-5', '00012', '0000000000000000000000012.50', '1e5', '1E+5', '1e-5', '1e', '1e+', 'e5', '.e5', '1.2.3', '1e5.5', '12abc', '1 2', ' 12 ', '\t-1.5\n', '0x', '-0x10', '0x1p3',
+    '1e400', '-1e400', '1e-400', '0e999999', '1e00000000001', '2.2250738585072011e-308', '9007199254740993', '9007199254740992.5', '9007199254740993.0000000000000000000001', '100000000000000000000000000', '0.' + '0'.repeat(400) + '1', '1' + '0'.repeat(400), 'Infinity', '-Infinity', 'infinity', '1_000', '１']) same(s);
+  for (let i = 0; i < 40000; i++) same((ri(4) ? '' : '-') + digits(ri(22)) + (ri(3) ? '.' + digits(ri(22)) : '') + (ri(3) ? '' : `e${ri(80) - 40}`) || '0');
+  // Exactly half way between two numbers, and just beside it.
+  for (let i = 0; i < 2000; i++) { const x = BigInt(Math.floor(rnd() * 2 ** 52)) * 2n + 2n ** 53n + 1n; for (const s of [`${x}`, `${x}.0`, `${x}0e-1`, `${x}00001e-5`, `${x - 1n}.99999`]) same(s); }
+  // Digits behind a growing text.
+  let grown = rt.str('#'.repeat(60)), want = '#'.repeat(60);
+  for (let i = 0; i < 3000; i++) { const x = i % 3 ? i / 8 : 1 / (i + 1); grown = rt.e[i % 2 ? 'rt_join_own' : 'rt_join'](grown, f64bits(x)); want += x; if (i % 100 === 0) check(rt.readstr(grown) === want, 'numbers behind a growing text', String(i)); }
+  check(rt.readstr(grown) === want && text(0.25, 'rt_string') === '0.25', 'numbers behind a growing text', 'end');
+});
+
 section('text operators', () => {
   const rt = sharedRT;
   for (let i = 0; i < 2000; i++) {
@@ -1341,6 +1375,30 @@ section('allocator and GC', () => {
   rt.e.rt_gc_maybe();
   rt.e.rt_root_remove(root);
   rt.e.rt_list_unroot(lr);
+});
+
+section('chunks for a host that collects', () => {
+  const rt = new RT();
+  const keep = rt.str('before');
+  rt.e.rt_chunks(1 << 20);
+  const size = () => rt.e.memory.buffer.byteLength, start = size();
+  const texts = [];
+  for (let i = 0; i < 40; i++) texts.push([i, rt.str(String.fromCharCode(65 + i).repeat(60000))]);
+  check(texts.every(([i, v]) => rt.readstr(v) === String.fromCharCode(65 + i).repeat(60000)), 'texts over several chunks');
+  check(rt.readstr(keep) === 'before', 'a text from before');
+  const grown = size() - start;
+  check(grown > 4 << 20 && grown <= 8 << 20, 'memory grows by small chunks', grown);
+  const long = rt.str('x'.repeat(3 << 20));
+  check(rt.readstr(long).length === 3 << 20, 'a text longer than a chunk');
+  // What a collecting host does: chunks on the free list are used before memory grows.
+  const free = rt.e.rt_alloc((1 << 20) + (1 << 17)), chunk = Math.ceil(free / 65536) * 65536;
+  rt.u32[chunk / 4] = 0;
+  rt.u32[chunk / 4 + 1] = 1 << 20;
+  rt.u32[(CTRL + 76) / 4] = chunk;
+  const before = size();
+  let inside = false;
+  for (let i = 0; i < 20; i++) { const p = rt.ptr(rt.str('y'.repeat(60000))); inside ||= p > chunk && p < chunk + (1 << 20); }
+  check(inside && size() - before < 5 << 19, 'a free chunk is used first', `${chunk} ${size() - before}`);
 });
 
 section('allocation scale', () => {
