@@ -418,8 +418,10 @@ fn kinds(mut c: C) {
             }
             .Div => {
                 let a = numk(c.ns[n.a].m)
+                let x = c.ns[n.a].f
+                let ka = c.ns[n.a].op == Op.Num
                 let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
-                m = if kb { a | 2 } else { 7 }
+                m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
             }
             .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
             .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
