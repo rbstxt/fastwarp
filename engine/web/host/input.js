@@ -104,6 +104,11 @@ export class Input {
         }
     }
 
+    // Scrolling over the stage starts the scripts of an arrow key, though the key does not count as pressed.
+    wheel (deltaY) {
+        if (deltaY) this.runtime.startHats('key', deltaY < 0 ? 'up arrow' : 'down arrow');
+    }
+
     updateKeyByte (scratch) {
         const index = keyIndex(scratch);
         if (!index && scratch !== 'any') return;

@@ -30,6 +30,11 @@ pub struct Rect {
     pub bottom: usize,
 }
 
+impl Rect {
+    /// Has room for most commands, so that each is painted in one go.
+    pub fn large(&self) -> bool { (self.right - self.left) * (self.bottom - self.top) > 16 * TILE * TILE }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Run {
     pub stamps: bool,
@@ -237,8 +242,7 @@ impl Pen {
         // Putting a command into its squares takes about as long as finding a few times that it is somewhere else.
         const TIMES: usize = 3;
         let all = self.log.lines.len() / LINE + self.log.stamps.len() / STAMP;
-        // A large part has room for most of them, and paints each line in one go.
-        if (part.right - part.left) * (part.bottom - part.top) > 16 * TILE * TILE || all < 64 {
+        if part.large() || all < 64 {
             return false;
         }
         if self.bins.runs != 0 || self.looked > TIMES * all {
@@ -288,6 +292,148 @@ impl Pen {
     /// The command number `i` of the square `at`.
     pub fn command(&self, at: usize, i: usize) -> Option<Command> {
         self.bins.lists[at].get(i).map(|&(_, what)| if what & 1 == 0 { Command::Line(what as usize / 2) } else { Command::Stamp(what as usize / 2) })
+    }
+}
+
+/// Where older commands cannot be seen any more, in blocks of 8 by 8 pixels of a part of the layer.
+///
+/// Projects that never wipe may draw hundreds of thousands of thick lines over each other. Two different pictures under
+/// a line of opacity `a` come out nearer to each other: a difference `d` becomes at most `ceil((1 - a) * d)`. When it
+/// has come down from 255 to 1, what was there before does not count: blending in 8 bits is only defined that far.
+pub struct Cover {
+    part: Rect,
+    columns: usize,
+    /// The first command, counted from the first of the scan, that a block has to be painted from.
+    from: Vec<u32>,
+    /// The least of these in squares of 4 by 4 blocks.
+    least: Vec<u32>,
+    pub first: usize,
+}
+
+const BLOCK: usize = 8;
+
+impl Cover {
+    /// Looks through the lines of the runs from `first` on. Nothing, where they do not lie over each other often.
+    pub fn new(log: &Log, first: usize, part: Rect, width: usize, height: usize) -> Option<Cover> {
+        const DEEP: usize = 12;
+        let runs = &log.runs[first..];
+        let lines = |run: &Run| if run.stamps { &[] } else { &log.lines[run.first * LINE..(run.first + run.count) * LINE] };
+        let area = (part.right - part.left) * (part.bottom - part.top);
+        let mut painted = 0;
+        let deep = runs.iter().flat_map(|run| lines(run).chunks_exact(LINE)).any(|l| {
+            if let Some(r) = reached(l, width, height) {
+                painted += r.right.min(part.right).saturating_sub(r.left.max(part.left)) * r.bottom.min(part.bottom).saturating_sub(r.top.max(part.top));
+            }
+            painted > DEEP * area
+        });
+        if !deep {
+            return None;
+        }
+        let (columns, rows) = ((part.right - part.left).div_ceil(BLOCK), (part.bottom - part.top).div_ceil(BLOCK));
+        let mut from = vec![0; columns * rows];
+        let mut apart = vec![255.0f32; columns * rows];
+        let mut open = columns * rows;
+        let mut number = runs.iter().map(|run| run.count).sum::<usize>();
+        // Long slanted lines have many blocks in their box and cover few.
+        let mut looks = 64 * number;
+        'all: for run in runs.iter().rev() {
+            let end = number;
+            number -= run.count;
+            for (i, l) in lines(run).chunks_exact(LINE).enumerate().rev() {
+                let at = number + i;
+                debug_assert!(at < end);
+                let keep = 1.0 - l[3].clamp(0.0, 1.0);
+                // Whole pixels up to here, with a little less for the rounding.
+                let inner = (l[4] - 1.0) * 0.5 - 0.01;
+                if !(inner > 0.0 && keep < 1.0) {
+                    continue;
+                }
+                // As in `line`: the middle of the first pixel lies at 0. Here from the corner of the part.
+                let (x0, y0) = (l[6] + width as f32 / 2.0 - 0.5 - part.left as f32, l[7] + height as f32 / 2.0 - 0.5 - part.top as f32);
+                let (dx, dy, square) = (l[8], l[9], l[8] * l[8] + l[9] * l[9]);
+                let range = |a: f32, d: f32, count: usize| {
+                    let (low, high) = ((a.min(a + d) - inner) / BLOCK as f32, (a.max(a + d) + inner + 1.0) / BLOCK as f32);
+                    (low.ceil().max(0.0) as usize, (high.floor().max(0.0) as usize).min(count))
+                };
+                let ((left, right), (top, bottom)) = (range(x0, dx, columns), range(y0, dy, rows));
+                if left >= right || top >= bottom {
+                    continue;
+                }
+                let blocks = (right - left) * (bottom - top);
+                if blocks > looks {
+                    break 'all;
+                }
+                looks -= blocks;
+                let inside = |x: f32, y: f32| {
+                    let (px, py) = (x - x0, y - y0);
+                    let along = if square < 1e-6 { 0.0 } else { ((px * dx + py * dy) / square).clamp(0.0, 1.0) };
+                    let (ox, oy) = (px - along * dx, py - along * dy);
+                    ox * ox + oy * oy <= inner * inner
+                };
+                for y in top..bottom {
+                    for x in left..right {
+                        let block = y * columns + x;
+                        if apart[block] <= 1.0 {
+                            continue;
+                        }
+                        // A line is convex: it covers what is between the corners.
+                        let (a, b) = ((x * BLOCK) as f32, (y * BLOCK) as f32);
+                        let (c, d) = (a + (BLOCK - 1) as f32, b + (BLOCK - 1) as f32);
+                        if inside(a, b) && inside(c, b) && inside(a, d) && inside(c, d) {
+                            apart[block] = (apart[block] * keep).ceil();
+                            if apart[block] <= 1.0 {
+                                from[block] = at as u32;
+                                open -= 1;
+                            }
+                        }
+                    }
+                }
+                if open == 0 {
+                    break 'all;
+                }
+            }
+        }
+        let first = from.iter().copied().min().unwrap_or(0) as usize;
+        let mut least = vec![u32::MAX; columns.div_ceil(4) * rows.div_ceil(4)];
+        for (i, from) in from.iter().enumerate() {
+            let square = &mut least[i / columns / 4 * columns.div_ceil(4) + i % columns / 4];
+            *square = (*square).min(*from);
+        }
+        Some(Cover { part, columns, from, least, first })
+    }
+
+    /// The part of the layer where the line with this number still has to be painted: around all such blocks.
+    pub fn open(&self, number: usize, l: &[f32], width: usize, height: usize) -> Option<Rect> {
+        let r = reached(l, width, height)?;
+        let part = self.part;
+        let (left, right, top, bottom) = (r.left.max(part.left), r.right.min(part.right), r.top.max(part.top), r.bottom.min(part.bottom));
+        if left >= right || top >= bottom {
+            return None;
+        }
+        let (mut low, mut high, mut above, mut below) = (usize::MAX, 0, usize::MAX, 0);
+        let (first, last) = ((left - part.left) / BLOCK, (right - part.left).div_ceil(BLOCK));
+        let mut y = (top - part.top) / BLOCK;
+        let end = (bottom - part.top).div_ceil(BLOCK);
+        while y < end {
+            let next = (y / 4 * 4 + 4).min(end);
+            let squares = &self.least[y / 4 * self.columns.div_ceil(4)..][first / 4..last.div_ceil(4)];
+            if squares.iter().any(|from| *from as usize <= number) {
+                for y in y..next {
+                    for x in first..last {
+                        if self.from[y * self.columns + x] as usize <= number {
+                            (low, high, above, below) = (low.min(x), high.max(x + 1), above.min(y), below.max(y + 1));
+                        }
+                    }
+                }
+            }
+            y = next;
+        }
+        (low < high).then(|| Rect {
+            left: left.max(part.left + low * BLOCK),
+            right: right.min(part.left + high * BLOCK),
+            top: top.max(part.top + above * BLOCK),
+            bottom: bottom.min(part.top + below * BLOCK),
+        })
     }
 }
 
@@ -602,5 +748,76 @@ mod tests {
                 assert!(a.abs_diff(*b) <= 1, "{l:?} at {i}: {a} {b}");
             }
         }
+    }
+
+    #[test]
+    fn covered_lines_do_not_count() {
+        let mut seed = 11u32;
+        let mut random = |range: f32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0 * range
+        };
+        let (width, height) = (203, 150);
+        let (mut skipped, mut all) = (0, 0);
+        for round in 0..24 {
+            let mut log = Log::default();
+            for run in 0..3 {
+                let (first, count) = (run * 700, 700);
+                for _ in 0..count {
+                    let a = [1.0, 0.5, 0.5, 0.75, 0.1, 0.0][random(6.0) as usize];
+                    let (dx, dy) = if random(1.0) < 0.7 { (0.0, 0.0) } else { (random(90.0) - 45.0, random(60.0) - 30.0) };
+                    let near = if round % 4 == 3 { 0.6 } else { 1.2 };
+                    let (x, y) = ((random(203.0) - 101.0) * near, (random(150.0) - 75.0) * near);
+                    log.lines.extend([a * random(1.0), a * random(1.0), 0.0, a, 1.0 + random(60.0), (dx * dx + dy * dy).sqrt(), x, y, dx, dy]);
+                }
+                log.runs.push(Run { stamps: false, first, count });
+            }
+            let part = if round % 2 == 0 { Rect { left: 0, right: width, top: 0, bottom: height } } else { Rect { left: 32, right: 160, top: 64, bottom: height } };
+            let first = round % 3;
+            let was: Vec<u8> = (0..width * height * 4).map(|_| random(255.9) as u8).collect();
+            let (mut want, mut got) = (was.clone(), was);
+            let Some(cover) = Cover::new(&log, first, part, width, height) else { continue };
+            for (number, l) in log.lines[first * 700 * LINE..].chunks_exact(LINE).enumerate() {
+                line(&mut want, width, height, part, l);
+                all += 1;
+                if number < cover.first {
+                    skipped += 1;
+                } else if let Some(open) = cover.open(number, l, width, height) {
+                    line(&mut got, width, height, open, l);
+                } else {
+                    skipped += 1;
+                }
+            }
+            for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+                assert!(a.abs_diff(*b) <= 1, "round {round} at {i}: {a} {b}");
+            }
+        }
+        assert!(skipped * 2 > all, "{skipped} of {all}");
+    }
+
+    #[test]
+    #[ignore = "measures"]
+    fn time_of_covered_lines() {
+        let (width, height) = (640, 480);
+        let mut log = Log::default();
+        for n in 0..430_000 {
+            let (x, y) = ((n % 256) as f32 * 2.0 - 256.0, (n / 256 % 240) as f32 * 2.0 - 240.0);
+            log.lines.extend([0.5, 0.25, 0.0, 0.5, 33.333332, 0.0, x, y, 0.0, 0.0]);
+        }
+        log.runs.push(Run { stamps: false, first: 0, count: 430_000 });
+        let part = Rect { left: 0, right: width, top: 0, bottom: height };
+        let mut layer = vec![0; width * height * 4];
+        let start = std::time::Instant::now();
+        let cover = Cover::new(&log, 0, part, width, height).unwrap();
+        println!("looked in {:?}, from {}", start.elapsed(), cover.first);
+        for (number, l) in log.lines.chunks_exact(LINE).enumerate().skip(cover.first) {
+            if let Some(open) = cover.open(number, l, width, height) {
+                line(&mut layer, width, height, open, l);
+            }
+        }
+        println!("painted by {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        log.lines.chunks_exact(LINE).for_each(|l| line(&mut layer, width, height, part, l));
+        println!("without: {:?}", start.elapsed());
     }
 }
