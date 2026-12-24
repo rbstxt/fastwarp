@@ -310,6 +310,7 @@ function runStartupRecovery() {
 
 test('startup recovery retries only the critical entry script with a fresh cache key', () => {
     const harness = runStartupRecovery();
+    assert.equal(typeof harness.context.__rustwarpReloadForStartup, 'function', 'wasm recovery must be able to replace a stale shell');
     harness.emitWindow('error', {
         target: {tagName: 'SCRIPT', src: 'https://fastwarp.test/external-assets.abcdef1234567890.js'},
     });
@@ -1072,4 +1073,103 @@ test('wasm startup retries a failed stream with a fresh cache key and still pass
         if (hadWindow) globalThis.window = originalWindow;
         else delete globalThis.window;
     }
+});
+
+async function withWasmFailureHarness(fetchImpl, run) {
+    const originalFetch = globalThis.fetch;
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+    const originalWindow = globalThis.window;
+    const timers = [];
+    let nextTimer = 1;
+    globalThis.setTimeout = (fn, ms) => {
+        const timer = {fn, ms, id: nextTimer++};
+        timers.push(timer);
+        return timer.id;
+    };
+    globalThis.clearTimeout = id => {
+        const index = timers.findIndex(timer => timer.id === id);
+        if (index !== -1) timers.splice(index, 1);
+    };
+    const fetches = [];
+    globalThis.fetch = async (url, options) => {
+        fetches.push({url: String(url), options});
+        return fetchImpl(url, options);
+    };
+    let reloads = 0;
+    globalThis.window = {
+        __rustwarpReloadForStartup: () => {
+            reloads++;
+            return true;
+        },
+    };
+    const flush = async (turns = 20) => {
+        for (let i = 0; i < turns; i++) await Promise.resolve();
+    };
+    const runTimer = async ms => {
+        const index = timers.findIndex(timer => timer.ms === ms);
+        assert.notEqual(index, -1, `a ${ms} ms retry timer must be scheduled`);
+        timers.splice(index, 1)[0].fn();
+        await flush();
+    };
+    try {
+        await run({fetches, flush, runTimer, reloads: () => reloads});
+    } finally {
+        globalThis.fetch = originalFetch;
+        globalThis.setTimeout = originalSetTimeout;
+        globalThis.clearTimeout = originalClearTimeout;
+        if (hadWindow) globalThis.window = originalWindow;
+        else delete globalThis.window;
+    }
+}
+
+test('wasm startup reloads the shell once when its hash is gone from the deployment', async () => {
+    await withWasmFailureHarness(
+        () => new Response('Not found\n', {status: 404}),
+        async ({fetches, flush, runTimer, reloads}) => {
+            const init = async ({module_or_path}) => {
+                await module_or_path;
+            };
+            const loading = loadWasmStreaming(
+                init,
+                '/rw_app_bg.abcdef1234567890.wasm',
+                '/rw_app_bg.abcdef1234567890.wasm.gz',
+            );
+            const failure = assert.rejects(loading, /Wasm fetch failed \(404\)/);
+            await flush();
+            await runTimer(2000);
+            await runTimer(4000);
+            await failure;
+            assert.equal(reloads(), 1, 'a stale shell must be replaced instead of retrying a deleted hash forever');
+            assert.equal(fetches.length, 3);
+            assert.equal(new URL(fetches[0].url, 'https://fastwarp.test').pathname, '/rw_app_bg.abcdef1234567890.wasm');
+            assert.match(new URL(fetches[1].url, 'https://fastwarp.test').pathname, /^\/fastwarp-asset-retry\/.+-1\/rw_app_bg\.abcdef1234567890\.wasm$/);
+            assert.match(new URL(fetches[2].url, 'https://fastwarp.test').pathname, /^\/fastwarp-asset-retry\/.+-2\/rw_app_bg\.abcdef1234567890\.wasm$/);
+        },
+    );
+});
+
+test('wasm startup does not reload the shell for an offline failure', async () => {
+    await withWasmFailureHarness(
+        () => {
+            throw new TypeError('fetch failed');
+        },
+        async ({flush, runTimer, reloads}) => {
+            const init = async ({module_or_path}) => {
+                await module_or_path;
+            };
+            const loading = loadWasmStreaming(
+                init,
+                '/rw_app_bg.abcdef1234567890.wasm',
+                '/rw_app_bg.abcdef1234567890.wasm.gz',
+            );
+            const failure = assert.rejects(loading, /fetch failed/);
+            await flush();
+            await runTimer(2000);
+            await runTimer(4000);
+            await failure;
+            assert.equal(reloads(), 0, 'offline retries must stop with an error instead of reloading the page');
+        },
+    );
 });

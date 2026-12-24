@@ -43,7 +43,11 @@ function wait(ms) {
 
 async function requireOkWasmResponse(responsePromise) {
     const response = await responsePromise;
-    if (!response.ok) throw new Error(`Wasm fetch failed (${response.status})`);
+    if (!response.ok) {
+        const error = new Error(`Wasm fetch failed (${response.status})`);
+        error.status = response.status;
+        throw error;
+    }
     return response;
 }
 
@@ -70,6 +74,11 @@ async function initializeWasmWithRetries(init, firstResponse, wasmUrl) {
             startupStatus(`Retrying the editor download… (${attempt + 2}/3)`);
             await wait(attempt === 0 ? 2000 : 4000);
         }
+    }
+    if (lastError?.status === 404 &&
+        typeof window !== 'undefined' &&
+        typeof window.__rustwarpReloadForStartup === 'function') {
+        window.__rustwarpReloadForStartup();
     }
     throw lastError;
 }
