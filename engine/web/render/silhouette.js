@@ -30,8 +30,46 @@ const getPremultipliedColor4b = ({_width: width, _height: height, _colorData: da
     return dst;
 };
 
+/**
+ * Where a picture is not transparent, one bit for each pixel, with two columns and rows of nothing before it and one
+ * after. With `linear` a bit tells whether the pixel, the one to the right, or the two below them are not. The rows are
+ * worked out when they are first looked at.
+ */
+class Outline {
+    constructor (data, width, height, linear) {
+        this.data = data; this.width = width; this.height = height;
+        this.stride = (width + 34) >> 5;
+        this.words = new Int32Array(this.stride * (height + 3));
+        this.ready = new Uint8Array(height + 3);
+        this.exact = linear ? new Outline(data, width, height, false) : null;
+    }
+    /** Where the row begins in `words`. Row -1 is what lies above the picture. */
+    row (row) {
+        const {stride, words, exact} = this, at = row + 2, from = at * stride;
+        if (this.ready[at]) return from;
+        this.ready[at] = 1;
+        if (exact) {
+            const above = exact.row(row), below = exact.row(row + 1), w = exact.words;
+            let next = w[above] | w[below];
+            for (let i = 0; i < stride; i++) {
+                const here = next;
+                next = i + 1 < stride ? w[above + i + 1] | w[below + i + 1] : 0;
+                words[from + i] = here | (here >>> 1) | (next << 31);
+            }
+        } else if (row >= 0 && row < this.height) {
+            const {data, width} = this;
+            for (let x = 0, pixel = (row * width * 4) + 3; x < width; x++, pixel += 4) {
+                if (data[pixel] !== 0) words[from + ((x + 2) >> 5)] |= 1 << ((x + 2) & 31);
+            }
+        }
+        return from;
+    }
+}
+
 export class Silhouette {
     constructor () {
+        this._outlines = [null, null];
+        this.asked = 0;
         this._width = 0;
         this._height = 0;
         this._lazyData = null;
@@ -39,6 +77,7 @@ export class Silhouette {
         this._getColor = getColor4b;
     }
     update (bitmapData, isPremultiplied = false) {
+        this._outlines[0] = this._outlines[1] = null;
         if (bitmapData instanceof ImageData) {
             this._width = bitmapData.width;
             this._height = bitmapData.height;
@@ -54,11 +93,18 @@ export class Silhouette {
         this._getColor = isPremultiplied ? getPremultipliedColor4b : getColor4b;
     }
     updatePixels (width, height, pixels, isPremultiplied = false) {
+        this._outlines[0] = this._outlines[1] = null;
         this._width = width;
         this._height = height;
         this._lazyData = null;
         this._colorData = pixels;
         this._getColor = isPremultiplied ? getPremultipliedColor4b : getColor4b;
+    }
+    /** The Outline of the picture, kept until the picture changes. */
+    outline (linear) {
+        const which = linear ? 1 : 0, known = this._outlines[which];
+        if (known && known.data === this._colorData) return known;
+        return (this._outlines[which] = new Outline(this._colorData, this._width, this._height, linear));
     }
     unlazy () {
         if (!this._lazyData) return;
