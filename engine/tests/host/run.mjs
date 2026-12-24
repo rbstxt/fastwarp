@@ -1117,6 +1117,28 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'seen'), depth > 5 ? 0 : 3, `recursion inside ${depth} blocks`);
     }
 
+    // Two blocks that call each other are a recursion too, as long as the last call of the same block is at most six levels up.
+    for (const [depth, pauses] of [[1, 3], [2, 3], [3, 0]]) {
+        const b = new ProjectBuilder('mutual_recursion');
+        for (const v of ['turns', 'seen', 'calls']) b.variable(v, 0);
+        const blocks = ['ma', 'mb'].map((name, i) => b.procedure(name, [['n', 's'], ['m', 's']], [b.changeVar('calls', 1)], {warp: false, y: 200 + i * 200}));
+        const definitions = Object.keys(b.blocks).filter(id => b.blocks[id].opcode === 'procedures_definition');
+        for (const i of [0, 1]) {
+            let call = b.callProc(blocks[1 - i], [i ? b.expr('operator_subtract', {NUM1: b.argExpr('n'), NUM2: 1}) : b.argExpr('n'), 7]);
+            for (let k = 0; k < depth; k++) call = b.stmt('control_if', {CONDITION: b.expr('operator_gt', {OPERAND1: b.argExpr('n'), OPERAND2: 0}), SUBSTACK: call});
+            const first = b.blocks[definitions[i]].next;
+            b.blocks[first].next = call;
+            b.blocks[call].parent = first;
+        }
+        b.flag([b.callProc(blocks[0], [2, 7]), b.setVar('seen', b.variableExpr('turns'))]);
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('turns', 1)})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'calls'), 5); // ma 2, mb 2, ma 1, mb 1, ma 0
+        assert.equal(readBuiltVar(runtime, 'seen'), pauses, `calls inside ${depth} blocks`);
+    }
+
     // Unknown rotation styles, unknown sound effects and dynamic pen parameters.
     {
         const b = new ProjectBuilder('effects_and_params');

@@ -1457,6 +1457,9 @@ fn inline_set(mut c: C, k: u64, p: P) -> bool {
     true
 }
 
+/// この手続きの呼び出しから上の6段: 5ビットずつ、ringの番号か、手続きの呼び出しでなければ0。引数の次に入っている
+fn above(mut c: C) { load_slot(mut c, 16 + c.ps[c.p].an * 8, I32LD) }
+
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
@@ -1466,6 +1469,25 @@ fn call_stmt(mut c: C, s: S) {
     if !c.warp && q == c.p && c.depth <= 5 {
         let l = label(mut c)
         pause(mut c, l)
+        place(mut c, l)
+    }
+    let inside = !c.warp && c.p != NONE && c.ring[c.p] != 0
+    if inside && q != c.p && c.ring[q] != 0 && c.depth <= 5 {
+        let l = label(mut c)
+        c.i32(0)
+        for i in 0..(6 - c.depth) {
+            above(mut c)
+            c.i32((i * 5).to_i64())
+            c.b(0x76)
+            c.i32(31)
+            c.b(0x71)
+            c.i32(c.ring[q].to_i64())
+            c.b(0x46)
+            c.b(0x72)
+        }
+        if_(mut c)
+        pause(mut c, l)
+        end(mut c)
         place(mut c, l)
     }
     if !p.y {
@@ -1485,6 +1507,19 @@ fn call_stmt(mut c: C, s: S) {
         c.get_(f)
         stored_at(mut c, c.args[k + 1 + i], c.psens[p.a0 + i])
         c.mem(I64ST, 16 + i * 8)
+    }
+    if !p.warp && c.ring[q] != 0 {
+        c.get_(f)
+        c.i32(c.ring[q].to_i64())
+        if inside && c.depth < 5 {
+            above(mut c)
+            c.i32((c.depth * 5 + 5).to_i64())
+            c.b(0x74)
+            c.i32(0x3FFF_FFFF)
+            c.b(0x71)
+            c.b(0x72)
+        }
+        c.mem(I32ST, 16 + p.an * 8)
     }
     store_slot(mut c, 4, I32ST, f)
     let l = label(mut c)
@@ -1634,7 +1669,7 @@ fn proc_code(mut c: C, i: u64) {
     c.inproc = true
     c.retv = p.ret && !p.y
     if p.y {
-        body(mut c, p.t, p.warp, true, 2, p.an, p.body, "ii>i")
+        body(mut c, p.t, p.warp, true, 2, p.an + (if !p.warp && c.ring[i] != 0 { 1u64 } else { 0u64 }), p.body, "ii>i")
         c.ps[i].frame = 16 + c.slots * 8
     } else {
         let sig = "i"
