@@ -1321,7 +1321,7 @@ fn wordy(c: C, i: u64) -> bool {
     let r = c.strs[n.a].r
     if r.s == r.e { return true }
     let x = c.src[r.s]
-    if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x >= 128 || x == '_') { return false }
+    if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x == '_') { return false }
     let y = x | 32
     !(y == 'n' || y == 'i' || y == 't' || y == 'f') || r.e - r.s > 8
 }
