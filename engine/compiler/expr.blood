@@ -1482,7 +1482,7 @@ fn glyph(c: C, i: u64) -> u64 {
 fn same_glyph(mut c: C, x: u64, k: u64) {
     let unit = glyph(c, k)
     let n = c.ns[x]
-    let keep = n.op == Op.Var && !c.cold && !exposed(c)
+    let keep = n.op == Op.Var && !c.cold && !c.sm
     if keep && (c.have[n.a] & 16) != 0 { c.get_(c.gly[n.a]) } else {
         only_unit(mut c, x)
         if keep {
