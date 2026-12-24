@@ -698,6 +698,8 @@ const QUIET: Duration = Duration::from_millis(4);
 const GUESSES: u32 = 5;
 /// The whole module begins in this frame at the latest.
 const LATEST: u32 = 30;
+/// The whole module of a smaller project (bytes) is there so soon that nothing is guessed.
+const SOON: usize = 128 << 10;
 /// Bytes of functions that a job is made of, if there are that many: each module costs some time of its own.
 const JOB: usize = 6 << 10;
 
@@ -729,10 +731,12 @@ impl Ahead {
         let (start, whole) = if whole { Some(compile_whole(engine, split)?) } else { None }.unzip();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         // With a single processor, compiling what may not be needed would only take time from what is.
-        let guessed = if cores > 1 { first.next.iter().copied().collect() } else { VecDeque::new() };
+        // Neither is it worth it where the whole module takes hardly longer than its parts: each thread keeps memory of its own.
+        let small = split.size() < SOON;
+        let guessed = if cores > 1 && !small { first.next.iter().copied().collect() } else { VecDeque::new() };
         let plan = Plan { guessed, taken: first.there.iter().map(|&there| if there { OWN } else { 0 }).collect(), whole: start, since: Some(Instant::now()), ..Plan::default() };
         let ahead = Ahead(Arc::new(Shared { plan: Mutex::new(plan), news: Condvar::new() }));
-        for _ in 0..(cores - 1).clamp(1, 3) {
+        for _ in 0..if small { 1 } else { (cores - 1).clamp(1, 3) } {
             let (shared, engine, split) = (ahead.0.clone(), engine.clone(), split.clone());
             std::thread::Builder::new().name("ahead".into()).spawn(move || shared.work(&engine, &split))?;
         }

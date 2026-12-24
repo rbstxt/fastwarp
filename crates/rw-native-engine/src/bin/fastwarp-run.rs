@@ -31,6 +31,12 @@ use std::time::{Duration, Instant};
 const STACK: usize = engine::WASM_STACK + (4 << 20);
 
 fn main() -> Result<()> {
+    // Threads that compile would each keep memory of their own: a quarter more at the peak of a large project.
+    // SAFETY: only sets a limit, before there are other threads.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
     std::thread::Builder::new().stack_size(STACK).spawn(real_main)?.join().map_err(|_| anyhow::anyhow!("the runner failed"))?
 }
 
