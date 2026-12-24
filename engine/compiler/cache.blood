@@ -420,11 +420,11 @@ fn see(c: C, i: u64, mut m: Vec<u64>) {
     }
 }
 
-/// ループの手前で呼ぶ。ループ内で勝手に変わるものを忘れ、残りのうち使うものを先に読み込む。
-/// 戻り値はループの先頭(と出口)で成り立つ状態
 /// 今いる所の途中に、再開地点がありうるか。状態機械でも、中断しないループの中には無いので、値をローカルに持ち続けてよい
 pub fn breaks(c: C) -> bool { c.sm && !c.deferred }
 
+/// ループの手前で呼ぶ。ループ内で勝手に変わるものを忘れ、残りのうち使うものを先に読み込む。
+/// 戻り値はループの先頭(と出口)で成り立つ状態
 pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     let budget: u64 = 64
     split(mut c, m)
@@ -832,7 +832,7 @@ fn steady(c: C, i: u64, m: Vec<u64>) -> bool {
     n.op is .Num | .Str | .Arg
 }
 
-/// 式iの中の条件のうち、文字列を比べるもので、ループの間ずっと同じ答えになるものを集める。
+/// 式iの中の条件のうち、文字列を比べるものとリストを探すもので、ループの間ずっと同じ答えになるものを集める。
 /// 数値どうしや1文字との等号は、その場で比べるほうが速い
 fn steady_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
     let n = c.ns[i]
@@ -845,9 +845,10 @@ fn steady_tests(c: C, i: u64, m: Vec<u64>, mut found: Vec<u64>) {
         steady_tests(c, n.a, m, mut found)
         return
     }
-    if !(n.op is .Lt | .Gt | .Eq | .Contains) || found.len() >= 8 { return }
-    if !steady(c, n.a, m) || !steady(c, n.b, m) { return }
-    if n.op != Op.Contains && ((c.ns[n.a].m & c.ns[n.b].m & 16) == 0 || (n.op == Op.Eq && (glyph(c, n.a) != 0 || glyph(c, n.b) != 0))) { return }
+    if !(n.op is .Lt | .Gt | .Eq | .Contains | .Has) || found.len() >= 8 { return }
+    // 38: リストの中身か長さが変わる
+    if (if n.op == Op.Has { (m[n.a] & 38) != 0 } else { !steady(c, n.a, m) }) || !steady(c, n.b, m) { return }
+    if !(n.op is .Contains | .Has) && ((c.ns[n.a].m & c.ns[n.b].m & 16) == 0 || (n.op == Op.Eq && (glyph(c, n.a) != 0 || glyph(c, n.b) != 0))) { return }
     for x in found { if x == i { return } }
     for x in c.memos { if x.node == i { return } }
     found.push(i)
@@ -876,7 +877,7 @@ fn steady_walk(c: C, head: u64, m: Vec<u64>, mut found: Vec<u64>) {
     }
 }
 
-/// 中断しないループの手前で呼ぶ。中で変わらない文字列どうしの比較は、最初に要るときに1回だけ計算し、
+/// 中断しないループの手前で呼ぶ。中で変わらない文字列どうしの比較やリストの探索は、最初に要るときに1回だけ計算し、
 /// 答えをローカルに覚える(condが見る)。本体で一度も要らなければ計算しない。戻り値はそれまでのmemosの数
 pub fn remember_tests(mut c: C, loop_stmt: S, m: Vec<u64>) -> u64 {
     let n = c.memos.len()
