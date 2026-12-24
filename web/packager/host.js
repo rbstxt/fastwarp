@@ -88,7 +88,7 @@ const messageTables = {
 };
 
 const translate = id => {
-    const language = (typeof navigator === 'undefined' ? 'en' : navigator.language || 'en').toLowerCase();
+    const language = (globalThis.document?.documentElement?.lang || globalThis.navigator?.language || 'en').toLowerCase();
     const tables = [messageTables[language], messageTables[language.split('-')[0]], messageTables.en];
     const [section, key] = id.split('.');
     for (const table of tables) {
@@ -732,6 +732,30 @@ export const connectPackager = ({event}) => {
     document.addEventListener('dragleave', onDragLeave);
     document.addEventListener('drop', onDrop);
 
+    // `?import_from=<origin>`: the window that opened this page hands over its project. The messages
+    // are those of TurboWarp Packager (src/p4/import-external-project.js), so its integrations work.
+    const importFromOpener = () => {
+        const origin = new URLSearchParams(globalThis.location?.search).get('import_from');
+        const opener = window.opener || window.parent;
+        if (!origin || !isValidURL(origin) || !opener || opener === window) return;
+        let task = null;
+        const onMessage = message => {
+            if (message.origin !== origin || message.source !== opener) return;
+            const data = message.data?.p4;
+            if (data?.type === 'start-import' && !task) {
+                task = startTask();
+                task.setProgress(0, translate('progress.loadingProjectData'));
+            } else if (task && (data?.type === 'finish-import' || data?.type === 'cancel-import')) {
+                window.removeEventListener('message', onMessage);
+                if (task.aborted) return;
+                if (data.type === 'finish-import') loadFile(new File([data.data], data.name || 'Untitled'));
+                else abortTask();
+            }
+        };
+        window.addEventListener('message', onMessage);
+        opener.postMessage({p4: {type: 'ready-for-import'}}, origin);
+    };
+
     const api = {
         load(kind, value) { load(kind, value); },
         pickProject,
@@ -748,6 +772,7 @@ export const connectPackager = ({event}) => {
         confirm(message) { return window.confirm(message); },
     };
     window.fastwarpPackager = api;
+    importFromOpener();
     return api;
 };
 

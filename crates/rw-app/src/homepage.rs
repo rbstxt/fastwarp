@@ -405,11 +405,10 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
                 // TODO(release v0.1.0): switch to https://github.com/rbstxt/fastwarp/releases/latest
                 "https://github.com/rbstxt/fastwarp",
             ),
-            // Packager は TurboWarp のものなので、名前もリンクもそのまま
-            // （`{/* Do not translate */}`、render-interface.jsx:135-140）。
+            // 名前は訳さない（`{/* Do not translate */}`、render-interface.jsx:135-140）。
             (
-                "TurboWarp Packager".to_owned(),
-                "https://packager.turbowarp.org/",
+                "FastWarp Packager".to_owned(),
+                "https://fastwarp.1zworks.com/packager",
             ),
             (
                 rw_i18n::t("tw.footer.embed", "Embedding"),

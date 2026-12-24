@@ -50,11 +50,6 @@ import {
 import {perfMark} from './perf-marks.js';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
 
-// The packager bridge is a lazy chunk: editor and player pages do not download it, while the
-// packager page (and its browser test) can instantiate exactly the same host implementation.
-window.loadFastWarpPackager = () => import(/* webpackChunkName: "packager-host" */ './packager/host.js')
-    .then(module => module.connectPackager);
-
 const overlapStartup = profileStartup && startupParams.has('overlap')
     ? startupParams.get('overlap') === '1'
     : wasmMode === null;

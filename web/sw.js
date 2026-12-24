@@ -36,7 +36,7 @@ const HASHED_ASSET_RE = /\/(?:(?:packager\/)?[0-9A-Za-z_-]+\.[0-9a-f]{8,}\.(?:js
 // `SHELL_PATH_RE` also covers the router's page-type routes. Cloudflare Pages
 // answers `/10128407/editor` with `index.html`, so every route is the same app
 // shell and must be cached under its own URL.
-const SHELL_PATH_RE = /^\/(?:|index\.html|addons(?:\.html)?|embed(?:\.html)?|editor(?:\.html)?|fullscreen(?:\.html)?|player(?:\.html)?|favicon\.ico|\d+(?:\/(?:embed|editor|fullscreen|player))?)\/?$/i;
+const SHELL_PATH_RE = /^\/(?:|index\.html|addons(?:\.html)?|packager(?:\.html)?|embed(?:\.html)?|editor(?:\.html)?|fullscreen(?:\.html)?|player(?:\.html)?|favicon\.ico|\d+(?:\/(?:embed|editor|fullscreen|player))?)\/?$/i;
 const SCRATCH_MD5_ASSET_RE = /^https:\/\/assets\.scratch\.mit\.edu\/internalapi\/asset\/[0-9a-f]{32}\.[a-z0-9]+\/get\/$/i;
 const RETRY_PREFIX = '/fastwarp-asset-retry/';
 

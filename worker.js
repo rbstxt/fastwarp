@@ -158,6 +158,9 @@ export default {
             return info && page.status === 200 ? withProjectCard(page, info) : page;
         }
         if (!isAssetPath(pathname)) {
+            // Extensionless page routes (/addons, /packager, /editor, /<id>/editor, ...)
+            // go through the assets binding, whose html_handling maps /packager to
+            // packager.html and falls back to the SPA shell for project routes.
             return env.ASSETS.fetch(request);
         }
         return notFound();
