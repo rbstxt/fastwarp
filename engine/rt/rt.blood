@@ -4557,26 +4557,66 @@ priv fn pen_rgb(t: u64, packed: u32) needs { std.Unsafe, Heap } {
         return
     }
     wr32(t + T_PEN, packed + 1u32)
-    let slot: u64 = rd32(ctrl(C_COLORS)).to_u64() + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
+    let colors: u64 = rd32(ctrl(C_COLORS)).to_u64()
+    let shifts: u32 = rd32(colors + SHIFTS)
     let rg: u64 = 0u64
     let b: u32 = 0u32
-    if rd32(slot) == packed + 1u32 {
-        let gb: u64 = rd64(slot + 8u64)
-        rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
-        b = (gb >> 32u64).to_u32()
-    } else {
-        let there: u32 = round_trip(packed)
-        let tones: u64 = rd32(ctrl(C_COLORS)).to_u64() + TONES + 4096u64
-        let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
-        let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
+    if shifts != 0u32 {
+        let there: u32 = shifted(shifts.to_u64(), packed)
+        let tones: u64 = colors + TONES + 4096u64
+        rg = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64).to_u64() | (rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64).to_u64() << 32u64)
         b = rd32(tones + (there & 255u32).to_u64() * 4u64)
-        rg = r.to_u64() | (g.to_u64() << 32u64)
-        wr32(slot, packed + 1u32)
-        wr32(slot + 4u64, r)
-        wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
+    } else {
+        let slot: u64 = colors + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
+        if rd32(slot) == packed + 1u32 {
+            let gb: u64 = rd64(slot + 8u64)
+            rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
+            b = (gb >> 32u64).to_u32()
+        } else {
+            let there: u32 = round_trip(packed)
+            let tones: u64 = colors + TONES + 4096u64
+            let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
+            let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
+            b = rd32(tones + (there & 255u32).to_u64() * 4u64)
+            rg = r.to_u64() | (g.to_u64() << 32u64)
+            wr32(slot, packed + 1u32)
+            wr32(slot + 4u64, r)
+            wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
+            let missed: u32 = rd32(colors + SHIFTS + 4u64) + 1u32
+            wr32(colors + SHIFTS + 4u64, missed)
+            if missed == MANY_COLORS { room_for_all_colors(colors) }
+        }
     }
     pen_opaque(t, rg, b.to_u64())
     pen_shade(t, rg, b)
+}
+
+// A picture of more colours than are remembered above gets half a byte for each there is, 8 MB in all: the round trip
+// only ever lowers a channel by one or leaves it. Bits 0 to 2 are what blue, green and red lose, bit 3 says it is known.
+const SHIFTS: u64 = TONES + 5120
+const MANY_COLORS: u32 = 65536
+
+@overflow(wrap)
+priv fn room_for_all_colors(colors: u64) needs { std.Unsafe, Heap } {
+    let all: u64 = grab(8388608u64, 16u32)
+    if all == 0u64 { return }
+    zero_bytes(all, 8388608u64)
+    wr32(colors + SHIFTS, all.to_u32())
+}
+
+@overflow(wrap)
+priv fn shifted(shifts: u64, packed: u32) -> u32 needs { std.Unsafe, Heap } {
+    let at: u64 = shifts + (packed >> 1u32).to_u64()
+    let half: u32 = (packed & 1u32) * 4u32
+    let both: u32 = rd8(at).to_u32()
+    let known: u32 = both >> half
+    if (known & 8u32) != 0u32 {
+        return packed - ((known & 1u32) | ((known & 2u32) << 7u32) | ((known & 4u32) << 14u32))
+    }
+    let there: u32 = round_trip(packed)
+    let lost: u32 = packed - there
+    wr8(at, (both | ((8u32 | (lost & 1u32) | ((lost >> 7u32) & 2u32) | ((lost >> 14u32) & 4u32)) << half)).to_u8())
+    there
 }
 
 const TONES: u64 = 262144
@@ -6016,9 +6056,10 @@ pub fn rt_init() {
         let named: u64 = grab(16384u64, 16u32)
         zero_bytes(named, 16384u64)
         wr32(ctrl(C_NAMED), named.to_u32())
-        let colors: u64 = grab(TONES + 5120u64, 16u32)
+        let colors: u64 = grab(SHIFTS + 8u64, 16u32)
         zero_bytes(colors, TONES)
         fill_tones(colors + TONES)
+        wr64(colors + SHIFTS, 0u64)
         wr32(ctrl(C_COLORS), colors.to_u32())
         wr64(ctrl(C_RNG), 0x243f_6a88_85a3_08d3u64)
         let look: u64 = grab(320u64, 16u32)
