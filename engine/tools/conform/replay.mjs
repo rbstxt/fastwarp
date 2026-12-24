@@ -184,11 +184,15 @@ function comparePair(tw, bw) {
     .sort((a, b) => a - b);
   const furthest = common.at(-1);
   let firstDiff = null, detail = null;
+  const diffs = [];
   for (const f of common) {
     if (tw.states[f] !== bw.states[f]) {
-      firstDiff = f;
-      detail = (tw.stateTexts?.[f] && bw.stateTexts?.[f]) ? diffState(tw.stateTexts[f], bw.stateTexts[f]) : null;
-      break;
+      const one = (tw.stateTexts?.[f] && bw.stateTexts?.[f]) ? diffState(tw.stateTexts[f], bw.stateTexts[f]) : null;
+      if (firstDiff === null) {
+        firstDiff = f;
+        detail = one;
+      }
+      if (diffs.length < 5) diffs.push({ frame: f, ...one });
     }
   }
   const agreedThrough = firstDiff === null ? furthest : (common.filter(f => f < firstDiff).at(-1) ?? 0);
@@ -206,6 +210,7 @@ function comparePair(tw, bw) {
     agreedThrough,
     firstDiffFrame: firstDiff,
     detail,
+    diffs,
   };
 }
 
