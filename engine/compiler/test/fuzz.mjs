@@ -68,8 +68,38 @@ export function gen(n) {
   }
   return project;
 }
+// Official Scratch runs the interpreter, with parseFloat(x.toFixed(10)) trig. TurboWarp's
+// compiler folds numeric strings into numbers and rounds with Math.round, so use the
+// interpreter and replace its trig with Scratch's math.
+const castNum = v => { if (typeof v === 'number') return Number.isNaN(v) ? 0 : v; const n = Number(v); return Number.isNaN(n) ? 0 : n; };
+const officialTrig = vm => {
+  const prim = vm.runtime._primitives, orig = prim.operator_mathop;
+  // The engine reports "is compiled?" as true (TurboWarp compatibility block); keep that
+  // when the interpreter is used as the oracle with the compiler disabled.
+  const origBool = prim.argument_reporter_boolean;
+  if (origBool) prim.argument_reporter_boolean = (args, util) => {
+    if (String(args.VALUE).toLowerCase() === 'is compiled?') {
+      const old = vm.runtime.compilerOptions.enabled;
+      vm.runtime.compilerOptions.enabled = true;
+      try { return origBool(args, util); } finally { vm.runtime.compilerOptions.enabled = old; }
+    }
+    return origBool(args, util);
+  };
+  prim.operator_mathop = args => {
+    const op = String(args.OPERATOR).toLowerCase();
+    if (op !== 'sin' && op !== 'cos' && op !== 'tan') return orig(args);
+    const n = castNum(args.NUM);
+    if (op === 'sin') return parseFloat(Math.sin((Math.PI * n) / 180).toFixed(10));
+    if (op === 'cos') return parseFloat(Math.cos((Math.PI * n) / 180).toFixed(10));
+    let angle = n % 360;
+    if (angle === -270 || angle === 90) return Infinity;
+    if (angle === -90 || angle === 270) return -Infinity;
+    return parseFloat(Math.tan((Math.PI * angle) / 180).toFixed(10));
+  };
+};
 export async function tw(p, frames = 40) {
-  const vm = new VM(); vm.runtime.currentStepTime = 1000 / 30; let err; vm.on('COMPILE_ERROR', (t, e) => { err = e; }); await vm.loadProject(JSON.stringify(p)); vm.greenFlag(); for (let i = 0; i < frames; i++) vm.runtime._step(); if (err) throw err;
+  const vm = new VM(); vm.setCompilerOptions({enabled: false}); officialTrig(vm);
+  vm.runtime.currentStepTime = 1000 / 30; let err; vm.on('COMPILE_ERROR', (t, e) => { err = e; }); await vm.loadProject(JSON.stringify(p)); vm.greenFlag(); for (let i = 0; i < frames; i++) vm.runtime._step(); if (err) throw err;
   return Object.fromEntries(vm.runtime.targets.flatMap(t => Object.values(t.variables)).filter(v => v.type !== 'broadcast_msg').map(v => [v.name, v.value]));
 }
 export function bw(p) {
@@ -171,7 +201,7 @@ async function fuzzModulo(n, nested) {
     const x = a.out ?? [], y = b.out ?? [];
     values += x.length;
     let diff = x.length === y.length ? '' : `out length ${x.length} ${y.length}`;
-    if (!diff) for (let i = 0; i < x.length; i++) if (!Object.is(x[i], y[i])) { diff = `out[${i}] TW ${JSON.stringify(x[i])} / BW ${JSON.stringify(y[i])}`; break; }
+    if (!diff) for (let i = 0; i < x.length; i++) { const xa = norm(x[i]), ya = norm(y[i]); if (!Object.is(xa, ya)) { diff = `out[${i}] TW ${JSON.stringify(x[i])} / BW ${JSON.stringify(y[i])}`; break; } }
     if (diff) {
       bad++;
       if (bad < 6) console.log('MOD DIFF seed', at, diff);
@@ -262,10 +292,11 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
   const modBad = +(await fuzzModulo(600)) + +(await fuzzModulo(600, true));
+  const typeBad = +(await (await import('./types.mjs')).checkTypes(bw, tw, rnd, 400));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
-  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); process.exit(bad || !items || modBad ? 1 : 0);
+  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); process.exit(bad || !items || modBad || typeBad ? 1 : 0);
 }

@@ -104,7 +104,8 @@ pub const RT_LETTER_CMP: u64 = 100
 pub const RT_LIST_INSERT_DELETE: u64 = 101
 pub const RT_LIST_DELETE_INSERT: u64 = 102
 pub const RT_JOIN_OWN: u64 = 103
-pub const IMPORTS: u64 = 104
+pub const RT_FIX10: u64 = 104
+pub const IMPORTS: u64 = 105
 
 pub fn import_table() -> Vec<str> {
     [
@@ -211,6 +212,7 @@ pub fn import_table() -> Vec<str> {
         "rt_letter_cmp:fIii>i",
         "rt_list_insert_delete:iIII>",
         "rt_list_delete_insert:iIII>",
-        "rt_join_own:II>I"
+        "rt_join_own:II>I",
+        "rt_fix10:f>f"
     ]
 }
