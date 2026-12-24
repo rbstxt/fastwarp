@@ -188,9 +188,11 @@ function oracleListContents(list) {
   return list.join('');
 }
 function oracleListIndex(index, length) {
-  if (index === 'last') return length - 1;
-  index = (+index || 0) | 0;
-  return index < 1 || index > length ? -1 : index - 1;
+  if (index === 'last') return length > 0 ? length - 1 : -1;
+  let n = +index;
+  if (n !== n) n = 0; // Scratch Cast.toNumber treats NaN as 0
+  n = Math.floor(n);
+  return n < 1 || n > length ? -1 : n - 1;
 }
 function oracleMod(n, modulus) {
   let result = n % modulus;
@@ -458,6 +460,11 @@ section('casts and comparisons', () => {
 
 section('text operators', () => {
   const rt = sharedRT;
+  for (let i = 0; i < 2000; i++) {
+    const v = [randValue(), randValue(), randValue(), randValue(), randValue()];
+    const got = rt.readstr(rt.e.rt_join5(...v.map(x => rt.enc(x))));
+    check(got === v.map(String).join(''), 'join5', JSON.stringify(v));
+  }
   for (let i = 0; i < 8000; i++) {
     const a = randValue(), b = randValue();
     const ea = rt.enc(a), eb = rt.enc(b);
@@ -558,7 +565,7 @@ section('lists', () => {
       }
     } else if (op === 4) {
       const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
-      const ii = typeof idx === 'number' && idx >= 1 ? model[(idx | 0) - 1] : (oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)]);
+      const ii = oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)];
       const want = ii === undefined ? '' : ii;
       check(Object.is(got, want) || got === want, 'list get', `${step} idx ${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
     } else if (op === 5) {
@@ -590,6 +597,125 @@ section('lists', () => {
   rt.e.rt_list_push(zl, rt.enc(2.5));
   rt.e.rt_list_push(zl, rt.enc(-0));
   check(rt.e.rt_list_find(zl, rt.enc(0)) === 2, 'ALLNUM +/-0 find second', `got ${rt.e.rt_list_find(zl, rt.enc(0))}`);
+});
+
+section('list comparison details', () => {
+  const rt = sharedRT;
+  // Values where TurboWarp's compiled listFind differs from plain equality.
+  const pool = [0, -0, 1, -1, 1e21, Infinity, -Infinity, NaN, true, false, '', ' ', '\t', '0', '-0', '0.0', '00', '1', '1.0', '01', ' 1 ', '1e3', '0x10', 'NaN', 'nan', 'Infinity', 'infinity', 'INFINITY', '-Infinity', '-infinity', 'true', 'TRUE', 'false', 'FALSE', 'abc', 'ABC'];
+  const l = newList(rt), model = [];
+  for (const v of pool) { rt.e.rt_list_push(l, rt.enc(v)); model.push(v); }
+  for (const item of pool) {
+    const want = oracleListFind(model, item) + 1;
+    check(rt.e.rt_list_find(l, rt.enc(item)) === want, 'list find comparison', `${JSON.stringify(item)} want ${want} got ${rt.e.rt_list_find(l, rt.enc(item))}`);
+    check(rt.e.rt_list_has(l, rt.enc(item)) === (want !== 0 ? 1 : 0), 'list has comparison', `${JSON.stringify(item)} want ${want}`);
+  }
+  // ALLNUM SIMD widths and the lanes around them.
+  for (const n of [1, 2, 3, 7, 8, 9, 15, 16, 17, 63, 64, 65, 130]) {
+    const q = newList(rt);
+    for (let i = 0; i < n; i++) rt.e.rt_list_push(q, f64bits(n - i + 0.5));
+    check((rt.u32[(q + 12) / 4] & 1) === 1, 'ALLNUM stays set', `n ${n}`);
+    for (const k of [0, 1, 2, 3, 7, 8, 9, n >> 1, n - 1]) {
+      if (k < 0 || k >= n) continue;
+      check(rt.e.rt_list_find(q, f64bits(n - k + 0.5)) === k + 1, 'ALLNUM find lanes', `n ${n} k ${k}`);
+      check(rt.e.rt_list_has(q, f64bits(n - k + 0.5)) === 1, 'ALLNUM has lanes', `n ${n} k ${k}`);
+    }
+    check(rt.e.rt_list_find(q, f64bits(-0.25)) === 0, 'ALLNUM find absent', `n ${n}`);
+    // A NaN or a string drops ALLNUM and still uses the exact rules.
+    rt.e.rt_list_push(q, rt.enc('x'));
+    check((rt.u32[(q + 12) / 4] & 1) === 0, 'ALLNUM cleared by string', `n ${n}`);
+    rt.e.rt_list_replace(q, rt.enc(n + 1), rt.enc(NaN));
+    check(rt.e.rt_list_find(q, rt.enc(NaN)) === n + 1, 'find NaN added after ALLNUM', `n ${n}`);
+    rt.e.rt_list_clear(q);
+    check(rt.u32[(q + 4) / 4] === 0 && (rt.u32[(q + 12) / 4] & 1) === 1, 'clear resets length and ALLNUM', `n ${n}`);
+    rt.e.rt_list_push(q, f64bits(n + 0.25));
+    check(rt.e.rt_list_find(q, f64bits(n + 0.25)) === 1, 'find after clear', `n ${n}`);
+  }
+  // List contents: numbers count as one-unit text when they print one unit, like compiled TurboWarp.
+  const strCases = [
+    [1, 2, 3], [0, -0, 9], [-1, 10, 100, 1.5], [true, false, '', ' ', 'a', 'b'],
+    ['a', 'b', 1, 2], ['ab', '', 'x'], [Infinity, -Infinity, NaN],
+    Array.from({length: 300}, (_, i) => i % 5 === 0 ? 'long text ' + i : i * 1e-7),
+    Array.from({length: 5000}, (_, i) => i % 2 ? 'x' : i - 2500),
+  ];
+  for (const list of strCases) {
+    const q = newList(rt);
+    for (const v of list) rt.e.rt_list_push(q, rt.enc(v));
+    const got = rt.readstr(rt.e.rt_list_string(q));
+    const want = oracleListContents(list);
+    check(got === want, 'list contents cases', `len ${list.length} got ${got.slice(0, 40)} want ${want.slice(0, 40)}`);
+    rt.e.rt_list_drop(q);
+  }
+});
+
+section('list limits and wide indexes', () => {
+  const rt = sharedRT;
+  const IO_LIST_LIMIT = (IO + 104) >> 2;
+  const setLimit = n => { rt.u32[IO_LIST_LIMIT] = n; };
+  const values = l => listValues(rt, l);
+
+  // Scratch cast.toListIndex: Math.floor(Number(index)), never wrapped to 32 bits.
+  for (const limitWord of [0xffffffff]) {
+    setLimit(limitWord);
+    const l = newList(rt);
+    for (const v of ['a', 'b', 'c']) rt.e.rt_list_push(l, rt.enc(v));
+    const gets = [[0.9, ''], [1, 'a'], [1.9, 'a'], [3.9, 'c'], [4, ''], [4294967297, ''], [4294967298, ''], [-1, ''], [NaN, ''], [Infinity, ''], [' 2 ', 'b'], ['1.9', 'a'], ['last', 'c'], ['all', '']];
+    for (const [idx, want] of gets) {
+      const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
+      check(got === want, 'list wide get', `${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+    }
+    for (const idx of [4294967297, 4294967298, -1, 0, 0.9, NaN, Infinity, 4, 4.5, 'zz']) {
+      rt.e.rt_list_replace(l, rt.enc(idx), rt.enc('z'));
+      rt.e.rt_list_insert(l, rt.enc(idx), rt.enc('z'));
+      rt.e.rt_list_delete(l, rt.enc(idx));
+    }
+    check(JSON.stringify(values(l)) === JSON.stringify(['a', 'b', 'c']), 'list wide writes ignore invalid indexes', JSON.stringify(values(l)));
+    rt.e.rt_list_insert(l, rt.enc(4), rt.enc('d'));
+    check(JSON.stringify(values(l)) === JSON.stringify(['a', 'b', 'c', 'd']), 'insert at length + 1 appends', JSON.stringify(values(l)));
+    rt.e.rt_list_drop(l);
+  }
+
+  // The 200000-item limit matches scratch-vm addToList / insertAtList.
+  setLimit(200000);
+  const q = newList(rt);
+  const a = rt.enc('a');
+  for (let i = 0; i < 200000; i++) rt.e.rt_list_push(q, a);
+  check(rt.u32[(q + 4) / 4] === 200000, 'list limit fills to 200000', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_push(q, rt.enc('z'));
+  check(rt.u32[(q + 4) / 4] === 200000, 'add to a full list does nothing (length)', String(rt.u32[(q + 4) / 4]));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'a', 'add to a full list does nothing (last)', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  check(rt.e.rt_list_has(q, rt.enc('z')) === 0, 'add to a full list does nothing (has z)', '');
+  rt.e.rt_list_insert(q, rt.enc(1), rt.enc('b'));
+  check(rt.u32[(q + 4) / 4] === 200000, 'insert at 1 into a full list keeps length', String(rt.u32[(q + 4) / 4]));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(1))) === 'b', 'insert at 1 into a full list puts b first', rt.dec(rt.e.rt_list_get(q, rt.enc(1))));
+  rt.e.rt_list_insert(q, rt.enc('last'), rt.enc('z'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'a', 'insert at last (200001) into a full list does nothing', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  rt.e.rt_list_insert(q, rt.enc(200000), rt.enc('c'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'c', 'insert at 200000 into a full list replaces the last item', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  check(rt.u32[(q + 4) / 4] === 200000, 'insert at 200000 into a full list keeps length', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_replace(q, rt.enc(200000), rt.enc('y'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'y' && rt.e.rt_list_find(q, rt.enc('y')) === 200000, 'replace and find still work on a full list', '');
+  rt.e.rt_list_delete(q, rt.enc(1));
+  check(rt.u32[(q + 4) / 4] === 199999, 'delete frees a slot below the limit', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_push(q, rt.enc('z'));
+  check(rt.u32[(q + 4) / 4] === 200000 && rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'z', 'add works again after deleting one item', '');
+
+  // miscLimits: false removes the limit live and keeps the current contents.
+  setLimit(0xffffffff);
+  rt.e.rt_list_push(q, rt.enc('w'));
+  check(rt.u32[(q + 4) / 4] === 200001, 'removing the list limit lets add grow past 200000', String(rt.u32[(q + 4) / 4]));
+  setLimit(200000);
+  rt.e.rt_list_push(q, rt.enc('v'));
+  check(rt.u32[(q + 4) / 4] === 200001, 'an over-full loaded list is not truncated and add stops', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_insert(q, rt.enc(200001), rt.enc('n'));
+  check(rt.u32[(q + 4) / 4] === 200001 && rt.dec(rt.e.rt_list_get(q, rt.enc(200001))) === 'w', 'insert above the limit index does nothing even on an over-full list', rt.dec(rt.e.rt_list_get(q, rt.enc(200001))));
+  rt.e.rt_list_insert(q, rt.enc(200000), rt.enc('n'));
+  check(rt.u32[(q + 4) / 4] === 200001 && rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'n' && rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'z', 'insert at 200000 on an over-full list inserts and drops the old last item', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  rt.e.rt_list_clear(q);
+  rt.e.rt_list_push(q, rt.enc('ok'));
+  check(JSON.stringify(values(q)) === JSON.stringify(['ok']), 'clear then add works under the limit', JSON.stringify(values(q)));
+  rt.e.rt_list_drop(q);
+  setLimit(0xffffffff);
 });
 
 section('targets motion costumes', () => {
@@ -837,6 +963,7 @@ section('allocator and GC', () => {
   const fork1 = rt.e.rt_join(mid, rt.enc('one')), fork2 = rt.e.rt_join(mid, rt.enc('two')), twice = rt.e.rt_join(grown, grown);
   check(rt.readstr(fork1) === midText + 'one' && rt.readstr(fork2) === midText + 'two', 'append forks', '');
   check(rt.readstr(twice) === want + want && rt.readstr(grown) === want, 'append to itself', '');
+  check(rt.readstr(rt.e.rt_join5(grown, rt.enc(''), mid, rt.enc('!'), rt.enc('Ā'))) === want + midText + '!Ā', 'join5 of grown texts', '');
   check(rt.readstr(rt.e.rt_letter(207, grown)) === want[206] && rt.e.rt_length(grown) === want.length, 'letter/length of grown text', '');
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');

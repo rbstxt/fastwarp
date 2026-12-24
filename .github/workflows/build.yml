@@ -97,6 +97,7 @@ jobs:
           web/tests/startup-loading.test.mjs
           web/tests/addons-prefetch.test.mjs
           web/tests/render-fonts.test.mjs
+          web/tests/retry-import.test.mjs
           web/tests/events-host-cache.test.mjs
           web/tests/monitors-visible-rows.test.mjs
           web/tests/workspace-binary-format.test.mjs
