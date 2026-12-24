@@ -1,0 +1,147 @@
+# Temporary same-runner measurements for #70. Removed before the PR is ready.
+name: ModInlineMeasure
+on:
+  pull_request: { paths: ["engine/compiler/*.blood", .github/workflows/modinline-measure.yml] }
+permissions: { contents: read }
+concurrency: { group: "modinline-measure-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { rep: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - working-directory: engine
+        run: |
+          cp compiler/cache.blood "$RUNNER_TEMP/cache-fix.blood"
+          cp compiler/expr.blood "$RUNNER_TEMP/expr-fix.blood"
+          git show HEAD^:engine/compiler/cache.blood > compiler/cache.blood
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: mv dist "$RUNNER_TEMP/compiler-base"
+      - working-directory: engine
+        run: |
+          python3 - <<'PY'
+          p = 'compiler/expr.blood'
+          s = open(p).read()
+          start = s.index('fn modulo(mut c: C, k: f64) {')
+          end = s.index('\n}\n\n/// 積まれた値(f64)に演算をかける', start) + 3
+          old = '''fn modulo(mut c: C, k: f64) {
+            let t = local(mut c, TD)
+            let r = local(mut c, TD)
+            c.tee_(t)
+            c.get_(t)
+            c.f64(k)
+            c.b(0xA3)
+            c.b(0x9C)
+            c.f64(k)
+            c.b(0xA2)
+            c.b(0xA1)
+            c.tee_(r)
+            c.f64(0.0)
+            c.b(0x64)
+            c.get_(t)
+            c.b(0x99)
+            c.f64(2147483648.0)
+            c.b(0x63)
+            c.b(0x71)
+            c.b(0x04)
+            c.b(TD)
+            c.get_(r)
+            c.b(0x05)
+            c.get_(t)
+            c.f64(k)
+            c.call_(FMOD)
+            c.b(0x0B)
+            free(mut c, TD, t)
+            free(mut c, TD, r)
+          }
+          '''
+          open(p, 'w').write(s[:start] + old + s[end:])
+          PY
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: mv dist "$RUNNER_TEMP/compiler-nozero"
+      - working-directory: engine
+        run: |
+          cp "$RUNNER_TEMP/cache-fix.blood" compiler/cache.blood
+          cp "$RUNNER_TEMP/expr-fix.blood" compiler/expr.blood
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: mv dist "$RUNNER_TEMP/compiler-current"
+      - uses: actions/cache/restore@v4
+        with:
+          path: engine/dist
+          key: engine-7b96728c771665c71a0fd23a1314ef72b49892f6a14457bf9e51793abcb0f9e4
+          fail-on-cache-miss: true
+      - working-directory: engine
+        run: |
+          mv dist "$RUNNER_TEMP/compiler-pre43"
+          mkdir -p dist
+          cp -a "$RUNNER_TEMP/compiler-current/." dist/
+      - name: Build the suite
+        run: |
+          git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench "$(git ls-remote https://github.com/gradylink/scratch-bench main | cut -f1)"
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
+          dir="$GITHUB_WORKSPACE/engine/corpus/scratchbench"; mkdir -p "$dir/assets"
+          unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - working-directory: engine
+        run: |
+          node tools/ref/build-node.mjs
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const p = JSON.parse(fs.readFileSync('corpus/scratchbench/project.json'));
+          const sprites = p.targets.filter(t => !t.isStage);
+          for (let i = 0; i < 15; i++) for (const t of sprites) p.targets.push({ ...t, name: t.name + i });
+          fs.mkdirSync('corpus/large', { recursive: true });
+          fs.writeFileSync('corpus/large/project.json', JSON.stringify(p));
+          console.log('large blocks', p.targets.reduce((a, t) => a + Object.keys(t.blocks).length, 0));
+          JS
+          for compiler in pre43 base nozero current; do
+            cp -a "$RUNNER_TEMP/compiler-$compiler/." dist/
+            echo "== $compiler compile =="
+            node compiler/try.mjs scratchbench large large large large
+          done
+      - working-directory: engine
+        run: |
+          measure() {
+            for compiler in "$@"; do
+              cp -a "$RUNNER_TEMP/compiler-$compiler/." dist/
+              echo "== $compiler shapes =="
+              node compiler/test/ranges.mjs --time
+            done
+          }
+          measure pre43 base nozero current | tee shapes-forward.log
+          measure current nozero base pre43 | tee shapes-reverse.log
+          cp -a "$RUNNER_TEMP/compiler-current/." dist/
+      - working-directory: engine
+        run: |
+          set -o pipefail
+          lscpu | grep 'Model name' | tee cpu.txt
+          for compiler in base current; do
+            cp -a "$RUNNER_TEMP/compiler-$compiler/." dist/
+            echo "== $compiler scratchbench =="
+            node tools/conform/scratchbench.mjs --reps 3 | tee "result-$compiler.md"
+            cat "result-$compiler.md" >> "$GITHUB_STEP_SUMMARY"
+          done
+          cp -a "$RUNNER_TEMP/compiler-current/." dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modinline-measure-${{ matrix.rep }}
+          path: |
+            engine/shapes-forward.log
+            engine/shapes-reverse.log
+            engine/result-base.md
+            engine/result-current.md
+            engine/cpu.txt
+          if-no-files-found: error
