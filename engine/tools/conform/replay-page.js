@@ -591,6 +591,7 @@
         if (kind === 'tw') ctx.runtime._step();
         else ctx.runtime.step();
         if (kind === 'bw' && frame < 8) {
+          if (frame === 0) console.log(`[TRACE] scriptinfo ${ctx.runtime.info.scripts.filter(sc => sc.target === 8).map(sc => `s${ctx.runtime.info.scripts.indexOf(sc)}:n${sc.stmts}:op${sc.firstOp}:fr${sc.frame}`).join(',')}`);
           const seen = ctx.runtime.threads.filter(th => th.target && th.target.infoIndex === 8)
             .map(th => `s${th.script?.index}:st${th.status}:in${th.inThreads ? 1 : 0}:cl${th.cleanedUp ? 1 : 0}:ex${th.executing ? 1 : 0}`).join(',');
           console.log(`[TRACE] frame${frame} target8 ${seen}`);

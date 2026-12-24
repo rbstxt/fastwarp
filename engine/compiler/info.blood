@@ -5,6 +5,16 @@ fn C.w(mut c: C, s: str) { c.info.push_str(s) }
 fn C.raw(mut c: C, r: R) { for i in r.s..r.e { c.info.push(c.src[i]) } }
 fn C.n(mut c: C, v: u64) { c.info.push_u64(v) }
 
+fn stmt_count(c: C, head: u64) -> u64 {
+    let n: u64 = 0
+    let i = head
+    while i != 0 {
+        n += 1
+        i = c.ss[i].nx
+    }
+    n
+}
+
 fn C.ptr(mut c: C, v: u64) {
     c.inforel.push(c.info.len())
     pad(mut c.info, v)
@@ -241,6 +251,10 @@ pub fn write_info(mut c: C) {
         c.n(i)
         c.w(",\"frame\":")
         c.n(s.frame)
+        c.w(",\"stmts\":")
+        c.n(stmt_count(c, s.body))
+        c.w(",\"firstOp\":")
+        c.n(if s.body == 0 { 999 } else { if c.ss[s.body].op == Sp.Set { 0 } else { if c.ss[s.body].op == Sp.Call { 1 } else { if c.ss[s.body].op == Sp.BroadcastWait { 2 } else { 3 } } } })
         c.w("}")
     }
     // 変数・リストのブロック内のリストの位置(複製用)は lists の addr - vars で分かる
