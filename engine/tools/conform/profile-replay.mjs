@@ -344,9 +344,21 @@ async function profileOne(entry, recording, corpusId, opt) {
         steadyProfile = await stopProfiler(cdp);
       }
     }
-    const run = await withTimeout(done, budgetMs + 10_000, 'replay');
+    // A single long frame can keep Replay.run alive beyond its own frame budget. Keep the
+    // profiles already collected instead of throwing the whole measurement away.
+    let run, runError = null;
+    try {
+      run = await withTimeout(done, budgetMs + 10_000, 'replay');
+    } catch (error) {
+      runError = String(error && error.message || error).slice(0, 800);
+      run = { error: runError, frames: 0, recorded: total };
+      if (!steadyProfile) {
+        const partial = await withTimeout(stopProfiler(cdp), 10_000, 'replay profiler stop').catch(() => null);
+        if (partial) steadyProfile = partial;
+      }
+    }
     result.pixelStats = await page.evaluate(() => window.__fwPixelStats).catch(() => null);
-    console.error(`${entry.id}: replay finished ${run.frames ?? 0}/${total} frames`);
+    console.error(`${entry.id}: replay finished ${run.frames ?? 0}/${total} frames${runError ? ` (${runError})` : ''}`);
 
     const procedures = {};
     for (const proc of maps.procedures.values()) procedures[proc.label] = { target: proc.target, args: proc.args, ops: proc.ops };
