@@ -2,9 +2,11 @@
 namespace bwc
 
 pub fn analyze(mut c: C) {
+    known_of(mut c)
     clones(mut c)
     if c.conflict { taint(mut c) }
     observe(mut c)
+    plain_constants(mut c)
     fold_pass(mut c)
     layout(mut c)
     c.changed = true
@@ -124,6 +126,36 @@ fn observe(mut c: C) {
     for v in 0..c.params.len() { if said_args[v] { c.psens[v] = true } }
 }
 
+/// 数値としてしか使われない文字列の定数("0x800"、"1.0"、"abc"など)を、先に数値にする。
+/// 計算ではNaNが0になる。等号では、数値に読める文字列との比較はいつも数値の比較と同じ答えになる:
+/// 相手が数値に読めなければ、どちらの書き方とも文字列として等しくならない。"infinity"は数値に読めないのに
+/// "Infinity"と等しいので、無限大だけは文字列のまま残す
+fn plain_constants(mut c: C) {
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if is_arith(n.op) {
+            as_number(mut c, n.a, true)
+            if is_binary(n.op) { as_number(mut c, n.b, true) }
+        } else if n.op == Op.Eq {
+            as_number(mut c, n.a, false)
+            as_number(mut c, n.b, false)
+        }
+    }
+}
+
+fn as_number(mut c: C, i: u64, cast: bool) {
+    if c.ns[i].op != Op.Str { return }
+    let r = trim_js(c, c.strs[c.ns[i].a].r)
+    if r.s == r.e && !cast { return }
+    let v = js_text_num(c, r)
+    if v != v {
+        if !cast { return }
+        v = 0.0
+    }
+    if v.abs() == std.f64.INFINITY && !cast { return }
+    c.ns[i] = N { op: .Num, m: if v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v }
+}
+
 fn fraction(x: f64) -> bool { x.abs() != std.f64.INFINITY && x != x.floor() }
 
 /// 変数・リストの初期値を文字列のまま持つか
@@ -175,6 +207,35 @@ fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
         for i in 0..c.ns.len() {
             if c.ns[i].op == Op.Call {
                 if taint_call(mut c, c.ns[i].a) { c.changed = true }
+            }
+        }
+    }
+}
+
+/// 「〜の変数」のうち、名前がどちらも定数で、読む変数が決まるものを、変数を直接読む式にする。
+/// 読むのはいつも元のスプライトの変数。クローンされうるスプライトが自分を名指しするときは、クローンの変数と
+/// 区別できないので、そのまま残す
+fn known_of(mut c: C) {
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if n.op != Op.Of || c.ns[n.a].op != Op.Str || c.ns[n.b].op != Op.Str { continue }
+        let who = c.strs[c.ns[n.a].a].r
+        let what = c.strs[c.ns[n.b].a].r
+        let t = NONE
+        if eqs(c, who, "_stage_") {
+            if eqs(c, what, "background #") || eqs(c, what, "backdrop #") || eqs(c, what, "backdrop name") || eqs(c, what, "volume") { continue }
+            t = 0
+        } else {
+            if eqs(c, what, "x position") || eqs(c, what, "y position") || eqs(c, what, "direction") || eqs(c, what, "costume #") || eqs(c, what, "costume name") || eqs(c, what, "size") || eqs(c, what, "volume") { continue }
+            for k in 1..c.ts.len() {
+                if t == NONE && eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), who) { t = k }
+            }
+            if t == NONE || t == n.c { continue }
+        }
+        for v in 0..c.vs.len() {
+            if c.vs[v].t == t && !c.vs[v].list && !c.vs[v].nogen && eqr(c, c.vs[v].name, what) {
+                c.ns[i] = N { op: .Var, m: 0, a: v, b: 0, c: 0, f: 0.0 }
+                break
             }
         }
     }

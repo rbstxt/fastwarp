@@ -1,4 +1,5 @@
 import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
+import {Input} from '../../web/host/input.js';
 import Interpolator from '../../web/host/interpolate.js';
 import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
@@ -705,7 +706,9 @@ function readBuiltVar (runtime, name) {
     throw new Error(`missing variable ${name}`);
 }
 function readBuiltList (runtime, name) {
-    const target = builtTarget(runtime);
+    return builtList(builtTarget(runtime), name);
+}
+function builtList (target, name) {
     const entry = (target.info.lists || []).find(list => list.name === name);
     if (!entry) throw new Error(`missing list ${name}`);
     return target.readListItems(entry);
@@ -1076,6 +1079,79 @@ await (async () => {
         assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
     }
 
+    // "wait" reads the time the frame began at, as in Scratch, so inside a warp block it holds until the 500 ms guard.
+    {
+        const b = new ProjectBuilder('warp_wait');
+        b.variable('after', 0);
+        b.flag([b.callProc(b.procedure('nap', [], [b.stmt('control_wait', {DURATION: 0.05}), b.setVar('after', 1)], {warp: true}), [])]);
+        let t = 1000000;
+        const runtime = await compileBuilt(b, {clock: () => ++t});
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 0);
+        assert.ok(t > 1000500 && t < 1000540, `held ${t - 1000000} ms`);
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+    }
+
+    // Where the clock stands still, waiting inside a warp block gives way at once and does not keep asking.
+    {
+        const b = new ProjectBuilder('warp_wait_frozen');
+        b.variable('after', 0);
+        b.flag([b.callProc(b.procedure('nap', [], [b.stmt('control_wait', {DURATION: 0.1}), b.setVar('after', 1)], {warp: true}), [])]);
+        let t = 1000000, asked = 0;
+        const runtime = await compileBuilt(b, {clock: () => (asked++, t)});
+        runtime.scheduler.passLimit = 200;
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        asked = 0;
+        t += 33;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 0);
+        assert.ok(asked < 1000, `asked ${asked} times`);
+        t += 100;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+    }
+
+    // A host whose clock stands still during a step (replays) gets out of the same blocks as well.
+    {
+        const b = new ProjectBuilder('warp_frozen_clock');
+        const go = b.broadcast('go');
+        for (const v of ['ran', 'after', 'n']) b.variable(v, 0);
+        attachBody(b, topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [go[1], go[2]]}}), [b.setVar('ran', 1)]);
+        const ask = b.procedure('ask', [], [b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go}), b.setVar('after', 1),
+            b.stmt('control_forever', {SUBSTACK: b.changeVar('n', 1)})], {warp: true});
+        b.flag([b.callProc(ask, [])]);
+        let t = 1000000, looks = 0;
+        const runtime = await compileBuilt(b, {clock: () => t});
+        runtime.scheduler.timer = {start() { looks = 0; }, time: () => 0, timeElapsed: () => (looks++ ? Infinity : 0)}; // one pass per step
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.deepEqual(['ran', 'after'].map(v => readBuiltVar(runtime, v)), [1, 0]);
+        t += 33;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+        assert.ok(readBuiltVar(runtime, 'n') > 0);
+    }
+
+    // A replay says how many passes a frame takes, whether one script runs or two, and whether or not it draws.
+    for (const scripts of [1, 2]) for (const draws of [false, true]) {
+        const b = new ProjectBuilder('counted_passes');
+        const names = ['n', 'm'].slice(0, scripts);
+        for (const v of names) b.variable(v, 0);
+        for (const v of names) b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([b.changeVar(v, 1), ...(draws ? [b.stmt('motion_changexby', {DX: 1}), b.stmt('pen_clear')] : [])])})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        let want = 0;
+        for (const passes of [1, 2, 5, 1000]) {
+            runtime.scheduler.passLimit = passes;
+            stepBuilt(runtime);
+            assert.equal(runtime.scheduler.passes, passes);
+            for (const v of names) assert.equal(readBuiltVar(runtime, v), want += v === 'n' ? passes : 0, `${v} after ${passes} more passes`);
+        }
+    }
+
     // A script yields when a block calls itself, unless the call is more than five blocks deep.
     for (const depth of [0, 5, 6]) {
         const b = new ProjectBuilder('deep_recursion');
@@ -1361,6 +1437,39 @@ await (async () => {
         assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
     }
 
+    // "Of" with constant names reads the variable itself, always the one of the original sprite, unless a
+    // property has that name. A sprite with clones may name itself.
+    {
+        const b = new ProjectBuilder('of_constant_names');
+        b.list('seen', []);
+        b.variable('mine', 1);
+        const of = (object, property) => b.expr('sensing_of', {
+            OBJECT: b.block('sensing_of_object_menu', {fields: {OBJECT: [object, null]}, shadow: true})
+        }, {PROPERTY: [property, null]});
+        const see = () => [of('_stage_', 'score'), of('_stage_', 'volume'), of('_stage_', 'x position'), of('other', 'score'),
+            of('other', 'size'), of('other', 'volume'), of('other', 'none'), of('nobody', 'score'), of('tester', 'mine')].map(x => b.addList('seen', x));
+        b.flag([
+            ...see(),
+            b.setVar('mine', 2),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.setVar('mine', 3), ...see()]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                Object.assign(stage.variables, {s1: ['score', 'on stage'], s2: ['volume', 'no'], s3: ['x position', 'variable']});
+                Object.assign(stage, {lists: sprite.lists});
+                sprite.lists = {};
+                json.targets.push({...sprite, name: 'other', blocks: {}, lists: {}, volume: 40, size: 50,
+                    variables: {o1: ['score', '007'], o2: ['size', 'no'], o3: ['volume', 'no']}});
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 3);
+        const first = ['on stage', 100, 'variable', '007', 50, 40, 0, 0];
+        assert.deepEqual(builtList(runtime.getTargetForStage(), 'seen'), [...first, 1, ...first, 2]);
+    }
+
     // Real projects store a list dropped into an input as the short form [13, name, id], not as
     // a data_listcontents block. Initial items, pushed items and joined text all keep their type.
     {
@@ -1592,4 +1701,16 @@ await (async () => {
         assert.deepEqual(ends.lengths, [0, 1, 1]);
     }
     console.log('ok - scripts take turns as in Scratch');
+
+    // The pictures are looked at only where something could answer the click.
+    for (const [hats, draggable, looks] of [[[], false, 0], [['click'], false, 1], [[], true, 1]]) {
+        let looked = 0;
+        const stage = {ptr: 1}, sprite = {ptr: 2, draggable}, picked = Input.prototype.pick.call({pointerX: 0, pointerY: 0, runtime: {
+            renderer: {pick: () => { looked++; return 1; }}, targetPointersBackToFront: () => [1, 2], targets: [stage, sprite],
+            targetByPtr: new Map([[1, stage], [2, sprite]]), scriptsByHat: new Map(hats.map(hat => [hat, []])), getTargetForStage: () => stage
+        }}, 0, 0);
+        assert.equal(looked, looks);
+        assert.equal(picked, looks ? sprite : stage);
+    }
+    console.log('ok - clicks');
 })();

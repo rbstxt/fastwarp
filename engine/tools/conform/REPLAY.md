@@ -20,6 +20,12 @@ drift, the state hash at every checkpoint, and the first checkpoint where the st
 and field/variable). A frame still running 3 seconds past the recording's real-time budget is cut
 into a bound, as in scratch-bench's `replay-runner.mjs`.
 
+A cut (`CUT`), an error, a FastWarp run that stops at the time budget before the recording ends, or
+a missing comparison is shown as `NO` in the state-agreed column with its reason, and the command
+exits nonzero after writing the result JSON. TurboWarp alone stopping at the recording's real-time
+budget is normal: the row still agrees when every compared checkpoint matches, but the reason and
+the `compared through` column show the last checkpoint both engines actually compared.
+
 The workflow `.github/workflows/replay.yml` fetches scratch-bench at the pinned commit
 `2e07c81779cbc4d4af0880df99f39cae0358e2cb` (branch `project-speed`) and each project from
 `blobs.turbowarp.xyz/benchmarks/v1/<sha256>.sb3` at the SHA-256 in its manifest, into the
@@ -31,6 +37,16 @@ tree contains only `projects/state-check/recording.json` (no `project.json`, no 
 `statecheck.mjs` generates a stand-in with the same edge cases for this repository's own state
 hash check, and `tests/host/replay-state.mjs` pins `stateHash` to scratch-bench's synthetic
 snapshot `76e285c6`.
+
+## Replay CPU profiles
+
+`profile-replay.mjs` replays a scratch-bench recording in FastWarp's engine with Chromium's CPU
+profiler around the early and steady frame windows, and keeps script/procedure identities as
+numbers plus generic opcode histograms in its report. It needs the engine wasm built with symbols
+(`BLOOD_FLAGS=--symbols`); `.github/workflows/replay-profile.yml` runs it by hand (`ids`,
+`early_end`, `steady_start`, `steady_end`, `steady_trailing`, `profile_load`) with the wasm symbols
+input of the engine action. It reuses `replay-page.js` with `withStates: false` so checkpoint state
+capture stays out of the profile.
 
 ## Self-made problems
 
