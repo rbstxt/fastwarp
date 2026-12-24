@@ -172,3 +172,16 @@ test('small exponent notation is the compiler numeric constant it represents', (
   const set = defChain(target).find(b => b.fields.VARIABLE?.[0] === 's');
   assert.deepEqual(set.inputs.VALUE, [1, [4, '1e-7']]);
 });
+
+test('NaN values are preserved by assignment but cast to zero as numeric inputs', () => {
+  const { target, result } = make(P => {
+    const nan = P.expr('operator_divide', { NUM1: N(0), NUM2: N(0) });
+    return [P.setVar('x', N(0)), repeat(1, [
+      P.setVar('nan', nan), P.changeVar('x', P.variableExpr('nan')),
+    ], P)];
+  });
+  assert.equal(result.stats.folded, 1);
+  const byName = Object.fromEntries(defChain(target).filter(b => b.opcode === 'data_setvariableto').map(b => [b.fields.VARIABLE[0], b]));
+  assert.deepEqual(byName.x.inputs.VALUE, [1, [4, '0']]);
+  assert.equal(target.blocks[byName.nan.inputs.VALUE[1]].opcode, 'operator_divide');
+});

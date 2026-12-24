@@ -78,7 +78,7 @@ function clearEnv(env) {
 // coercion used by the runtime host as well, including hexadecimal strings and
 // leading/trailing white space.
 function toNumber(value) {
-  if (typeof value === 'number') return value;
+  if (typeof value === 'number') return Number.isNaN(value) ? 0 : value;
   if (typeof value === 'boolean') return value ? 1 : 0;
   if (typeof value === 'string') {
     const n = Number(value);
