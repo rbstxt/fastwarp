@@ -74,7 +74,8 @@ fn delete_clone(cx: &mut Cx, ptr: i32) -> Result<i32> {
     let Some(id) = h.target_at(ptr).filter(|t| h.targets.get(*t).is_some_and(|t| !t.is_original)) else { return Ok(0) };
     let active = scheduler::active(cx);
     host::dispose(cx, id, active)?;
-    Ok(1)
+    // A script that has restarted itself is no longer among those that end here: it goes on to where it stops next.
+    Ok(!scheduler::was_replaced(cx) as i32)
 }
 
 fn distance(cx: &mut Cx, ptr: i32, name: i64) -> Result<f64> {

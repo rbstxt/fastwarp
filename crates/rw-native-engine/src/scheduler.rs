@@ -239,6 +239,9 @@ pub fn active_target(cx: &Cx) -> Option<TargetId> {
     cx.data().target_at(target as i32)
 }
 
+/// Whether the running thread has been taken out of the list for a new one of the same script.
+pub fn was_replaced(cx: &mut Cx) -> bool { active(cx).is_some_and(|id| record(split(cx).0, id.record).place == NOWHERE) }
+
 /// Passes since the start.
 pub fn passes(cx: &Cx) -> u32 { mem(cx).u32(cx.data().threads.ctl + ctl::PASSES) }
 
