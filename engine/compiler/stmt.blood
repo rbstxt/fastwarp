@@ -210,6 +210,7 @@ const S_GAP: u64 = 388 // i32: 時計を見る間隔。0なら、このステッ
 const S_FROM: u64 = 392 // f64: ワープに入った時刻
 const S_LAST: u64 = 400 // f64: 前に時計を見た時刻
 const S_SAME: u64 = 408 // i32: 続けて同じ時刻だった回数
+const S_STILL: u64 = 412 // i32: 時計が止まっているホストだと分かっていれば1
 
 fn get_io(mut c: C, off: u64) {
     c.b(0x23)
@@ -1744,8 +1745,15 @@ fn helpers(mut c: C) {
     c.i32(0)
     c.b(0x0F)
     end(mut c)
-    // 時計がこのステップの間止まっているホスト(録画の再生など)では500msは来ない。約26万回見ても同じ時刻なら、
-    // 過ぎたとみなす。ブラウザの時計の刻みは粗くても約17msで、それよりは長く待つ
+    // 時計がこのステップの間止まっているホスト(録画の再生など)では500msは来ない。約3万回(10msほど)見ても同じ時刻なら、
+    // 過ぎたとみなす。ブラウザの時計の刻みは普通1ms以下。もっと粗くても、早く離れるだけで済む。一度そうと分かれば、次からは
+    // 64回で離れる。ステップの途中で時計が進んだら、また長く待つ
+    c.get_(clock)
+    now(mut c, S_LAST)
+    c.b(0x62)
+    if_(mut c)
+    set_io(mut c, S_STILL, 0)
+    end(mut c)
     c.b(0x23)
     c.b(0)
     get_io(mut c, S_SAME)
@@ -1762,11 +1770,21 @@ fn helpers(mut c: C) {
     c.b(0xA1)
     c.f64(500.0)
     c.b(0x64)
-    get_io(mut c, S_SAME)
-    c.i32(262144)
-    c.b(0x4A)
-    c.b(0x72)
     if_(mut c)
+    set_io(mut c, S_SAME, 0)
+    set_io(mut c, S_LEFT, 0)
+    set_io(mut c, S_GAP, 0)
+    c.i32(1)
+    c.b(0x0F)
+    end(mut c)
+    get_io(mut c, S_SAME)
+    c.i32(64)
+    c.i32(32768)
+    get_io(mut c, S_STILL)
+    c.b(0x1B)
+    c.b(0x4A)
+    if_(mut c)
+    set_io(mut c, S_STILL, 1)
     set_io(mut c, S_SAME, 0)
     set_io(mut c, S_LEFT, 0)
     set_io(mut c, S_GAP, 0)
