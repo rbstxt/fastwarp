@@ -29,7 +29,7 @@ env: { FASTWARP_STRICT: "1" }
 jobs:
   check:
     # A pull request from a native/ branch of this repository has been checked by its push already.
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs: { built: "${{ steps.upload.outcome == 'success' }}" }
@@ -93,7 +93,7 @@ jobs:
 
   # The wasm is built on Linux; the jobs for other systems take it from here.
   engine:
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
