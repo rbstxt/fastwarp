@@ -106,7 +106,7 @@ fn chk(mut c: C) {
 /// 割る数が小さな正の整数の定数なら、その値。ほかは0
 fn small_modulus(c: C, n: N) -> f64 {
     if n.op != Op.Mod { return 0.0 }
-    let v = const_num(c, n.b)
+    let v = const_number(c, n.b)
     if !v.ok { return 0.0 }
     let k = v.v
     if k > 0.0 && k <= 2097152.0 && k == k.floor() { k } else { 0.0 }
@@ -297,7 +297,7 @@ pub fn integer(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Str {
-        let v = const_num(c, i)
+        let v = const_number(c, i)
         if v.ok {
             c.i32(v.v.to_i64())
             return
@@ -546,13 +546,13 @@ fn nx(mut c: C, i: u64) {
 
 /// 定数の添字。範囲外なら必ず空文字
 pub fn fixed_index(c: C, i: u64) -> bool {
-    let v = const_num(c, i)
+    let v = const_number(c, i)
     v.ok && v.v >= 1.0 && v.v < 2000000000.0
 }
 
 /// 添字が小さな定数なら0始まりの番号、でなければNONE
 pub fn place_of(c: C, i: u64) -> u64 {
-    let v = const_num(c, i)
+    let v = const_number(c, i)
     if v.ok && v.v >= 1.0 && v.v < 1000000.0 { v.v.to_u64() - 1 } else { NONE }
 }
 
@@ -1460,7 +1460,7 @@ fn texty(o: Op) -> bool { o is .Str | .Join | .Letter | .Answer | .CosName | .Ba
 /// 比較で数値として扱える式か。数値の表示そのものの文字列定数は数値定数と同じ
 fn texty_at(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    if n.op == Op.Str { return !const_num(c, i).ok }
+    if n.op == Op.Str { return !const_number(c, i).ok }
     texty(n.op)
 }
 
