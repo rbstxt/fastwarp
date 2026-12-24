@@ -990,6 +990,10 @@ impl<'a, F: Function> Env<'a, F> {
         };
         let ranges = &self.ctx.bundles[bundle].ranges;
         let max = ranges.iter().flat_map(blocks).map(depth).max().unwrap_or(0);
+        // What another bundle has left behind in the gaps would tear a loop apart, with a load and a store at each tear.
+        if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+            marks[*blocks(first).start()..=*blocks(last).end()].fill(false);
+        }
         let mut found = false;
         for b in ranges.iter().flat_map(blocks) {
             marks[b] = depth(b) < max;
