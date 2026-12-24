@@ -58,10 +58,14 @@ try {
     await page.waitForFunction(() => window.rustwarpHost && window.vm?.runtime?.targets?.length > 0);
     // Twice: the second time finds everything here already.
     for (const added of [1, 0]) {
-        const [popup] = await Promise.all([
-            context.waitForEvent('page'),
-            page.evaluate(() => window.rustwarpHost.send(JSON.stringify({type: 'raw', method: 'restorePoints.bringOver', args_json: '[]'}))),
-        ]);
+        // Asked again if no window comes: one still closing has the same name, and takes the new address with it.
+        let popup;
+        for (let left = 5; !popup; left--) {
+            [popup] = await Promise.all([
+                context.waitForEvent('page', {timeout: 10000}).catch(error => { if (!left) throw error; }),
+                page.evaluate(() => window.rustwarpHost.send(JSON.stringify({type: 'raw', method: 'restorePoints.bringOver', args_json: '[]'}))),
+            ]);
+        }
         await popup.getByText(`Brought over ${added} restore points and 1 settings`).waitFor();
         await popup.close();
     }
