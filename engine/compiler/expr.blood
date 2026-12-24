@@ -174,7 +174,7 @@ fn oper(mut c: C, o: Op) {
         .Cos => turn(mut c, H_COS),
         .Tan => {
             c.call_(H_TAN)
-            fix10(mut c)
+            fix10(mut c, false)
         },
         .Asin => degrees(mut c, H_ASIN),
         .Acos => degrees(mut c, H_ACOS),
@@ -205,43 +205,40 @@ fn turn(mut c: C, f: u64) {
     c.f64(180.0)
     c.b(0xA3)
     c.call_(f)
-    fix10(mut c)
+    fix10(mut c, true)
 }
 
-/// ScratchのparseFloat(x.toFixed(10))。y = x * 1e10の乗算誤差は高々0.5 ulp(y) < |y|*2^-52で、
-/// 小数部と0.5の差が|y|*1e-15より大きければMath.round(y)/1e10は厳密な10桁丸めと一致する。
-/// 差がその範囲(またはNaN/無限大)のときだけrt_fix10で厳密に計算する。x=0はtoFixedが符号を落とす。
-fn fix10(mut c: C) {
+/// ScratchのparseFloat(x.toFixed(10))。y = x * 1e10の乗算誤差は高々0.5 ulp(y) < |y|*2^-52なので、
+/// yが最も近い整数wから0.5 - |y|*1e-15より近ければ、w / 1e10は厳密な10桁丸めと一致する。
+/// それ以外(境目の近く、NaN、無限大)だけrt_fix10で厳密に計算する。
+/// unit: |x| <= 1(sinとcos)なので、|y|*1e-15の代わりに定数1e-5を使う。
+/// 0.0を足すのは、toFixedが-0の符号を落とすため(0でない負の値の符号は残る)。
+fn fix10(mut c: C, unit: bool) {
     let x = local(mut c, TD)
     let y = local(mut c, TD)
     let w = local(mut c, TD)
+    c.f64(0.0)
+    c.b(0xA0)
     c.tee_(x)
-    c.f64(0.0)
-    c.b(0x61)
-    if_(mut c)
-    c.f64(0.0)
-    c.set_(w)
-    else_(mut c)
-    c.get_(x)
     c.f64(10000000000.0)
     c.b(0xA2)
     c.tee_(y)
-    c.b(0x9C)
-    c.set_(w)
     c.get_(y)
-    c.get_(w)
-    c.b(0xA1)
-    c.f64(0.5)
+    c.b(0x9E)
+    c.tee_(w)
     c.b(0xA1)
     c.b(0x99)
-    c.get_(y)
-    c.b(0x99)
-    c.f64(0.000000000000001)
-    c.b(0xA2)
-    c.b(0x64)
+    if unit { c.f64(0.49999) } else {
+        c.get_(y)
+        c.b(0x99)
+        c.f64(0.000000000000001)
+        c.b(0xA2)
+        c.b(0xA0)
+        c.f64(0.5)
+    }
+    c.b(0x63)
     if_(mut c)
-    c.get_(y)
-    round(mut c)
+    c.get_(w)
     c.f64(10000000000.0)
     c.b(0xA3)
     c.set_(w)
@@ -249,7 +246,6 @@ fn fix10(mut c: C) {
     c.get_(x)
     c.call_(RT_FIX10)
     c.set_(w)
-    end(mut c)
     end(mut c)
     c.get_(w)
     free(mut c, TD, w)
