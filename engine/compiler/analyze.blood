@@ -282,6 +282,7 @@ fn scan_returns(mut c: C, head: u64, p: u64) {
     while i != 0 {
         let s = c.ss[i]
         if s.op == Sp.Return { grow_ret(mut c, p, kept(c, s.a)) }
+        if s.op == Sp.StopThis { grow_ret(mut c, p, 8) }
         if s.op is .If | .Repeat | .Forever | .Until | .While { scan_returns(mut c, s.b, p) }
         if s.op is .If | .For { scan_returns(mut c, s.c, p) }
         i = s.nx

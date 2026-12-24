@@ -61,6 +61,7 @@ function project(define, main, variables = { total: ['total', 0], x: ['x', 0] })
     arg: name => [3, block('argument_reporter_string_number', {}, { VALUE: [name, null] }), [10, '']],
     set: (name, x) => block('data_setvariableto', { VALUE: x }, { VARIABLE: [name, name] }),
     ret: x => block('procedures_return', { VALUE: x }),
+    stopThis: () => block('control_stop', {}, { STOP_OPTION: ['this script', null] }),
     add: (a, b) => [3, block('operator_add', { NUM1: a, NUM2: b }), [10, '']],
     sub: (a, b) => [3, block('operator_subtract', { NUM1: a, NUM2: b }), [10, '']],
     mul: (a, b) => [3, block('operator_multiply', { NUM1: a, NUM2: b }), [10, '']],
@@ -145,6 +146,10 @@ check('implicit empty fallback', b => {
 check('no return statement falls back to empty text', b => {
   b.def('silent', [], () => [b.set('x', b.num(1))]);
 }, b => b.set('total', b.call('silent')), 'total', '');
+
+check('stop this script falls back to empty text', b => {
+  b.def('stopped', [], () => [b.stopThis(), b.ret(b.num(7))]);
+}, b => b.set('total', b.call('stopped')), 'total', '');
 
 check('string return', b => {
   b.def('pick', ['n'], () => [
