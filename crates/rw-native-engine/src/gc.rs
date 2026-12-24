@@ -41,6 +41,10 @@ mod rt {
     pub const JOINS: u32 = CTRL + 124;
     pub const NAMED: u32 = CTRL + 128;
     pub const LOOK: u32 = CTRL + 132;
+    /// The text that only the variable now being appended to holds, or 0.
+    pub const OWN: u32 = CTRL + 140;
+    /// Whether the words before this hold the last letter that was asked for, with its text by address.
+    pub const LETTER_KNOWN: u32 = CTRL + 168;
     /// Tables by the address of a text, which a collection empties, and their sizes.
     pub const CACHES: [(u32, u32); 3] = [(SPELLED, 32768), (JOINS, 65536), (NAMED, 16384)];
     /// In the header of a block from `rt_alloc` that is in use, 12 bytes before what it holds.
@@ -503,6 +507,8 @@ impl Gc {
             return;
         }
         self.space = m.u32(rt::STR_SPACE);
+        // The runtime forgets this only when a loop begins.
+        m.set(rt::OWN, 0);
         self.live = m.u64(rt::ALLOCATED);
         m.set_u64(rt::THRESHOLD, self.live + self.least.max(self.live * 2));
         self.pinned.clear();
@@ -673,6 +679,9 @@ impl Gc {
         for (table, size) in rt::CACHES {
             m.zero(m.u32(table), size);
         }
+        // They know texts by address too, and another text may come to lie there.
+        m.set(rt::OWN, 0);
+        m.set(rt::LETTER_KNOWN, 0);
         // As in the runtime, but what had to be looked at counts too, so that this never takes most of the time.
         let budget = self.least.max(live * 2).max(marks.scanned);
         m.set_u64(rt::ALLOCATED, live);
