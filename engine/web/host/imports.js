@@ -47,11 +47,16 @@ export function createHostImports (runtime) {
     // Volume and sound effect blocks return Promise.resolve() in scratch-vm, which costs one
     // frame. Without the misc limits they only ask for a redraw.
     const nextFrame = () => {
-        if (runtime.miscLimits) return runtime.allocateHandle({sleepUntil: -Infinity, first: true, framePromise: true});
+        if (runtime.miscLimits) return runtime.allocateHandle({sleepUntil: -Infinity});
         runtime.requestRedraw();
         return 0;
     };
-    const threadHandle = threads => threads.length ? runtime.allocateHandle({threads}) : 0;
+    // It holds the threads until all are over: none may begin anew as the same object.
+    const threadHandle = threads => {
+        if (!threads.length) return 0;
+        for (const thread of threads) thread.recyclable = thread.held = true;
+        return runtime.allocateHandle({threads, first: true});
+    };
 
     const findSoundIndex = (targetObject, name) => {
         const sounds = targetObject.getSounds();
@@ -87,15 +92,7 @@ export function createHostImports (runtime) {
             // Without a wait nothing keeps the started threads after this call;
             // with a wait the handle holds them until it is finished.
             const started = runtime.startHats('broadcast', name, null, !wait);
-            if (!wait) return 0;
-            const handle = threadHandle(started);
-            if (handle) {
-                for (let i = 0; i < started.length; i++) {
-                    started[i].recyclable = true;
-                    started[i].held = true;
-                }
-            }
-            return handle;
+            return wait ? threadHandle(started) : 0;
         },
         busy: handle => runtime.handleBusy(handle | 0),
 
@@ -116,8 +113,10 @@ export function createHostImports (runtime) {
         delete_clone: ptr => {
             const t = target(ptr);
             if (!t || t.isOriginal) return 0;
-            runtime.disposeTarget(t, runtime.scheduler.activeThread);
-            return 1;
+            const thread = runtime.scheduler.activeThread;
+            runtime.disposeTarget(t, thread);
+            // A script that has restarted itself is no longer among those that end here: it goes on until it waits.
+            return thread && !thread.inThreads ? 0 : 1;
         },
         stop_others: ptr => {
             const t = target(ptr);
@@ -195,7 +194,7 @@ export function createHostImports (runtime) {
                     let index = Math.floor(runtime.random() * (count - 1));
                     if (index >= stage.costumeIndex) index++;
                     rt.rt_costume_index(stage.ptr, index);
-                } else {
+                } else if (requested !== 'next costume' && requested !== 'previous costume') { // names for sprites only
                     rt.rt_costume(stage.ptr, value);
                 }
             } else {
@@ -203,7 +202,6 @@ export function createHostImports (runtime) {
             }
             const costume = stage.currentCostume || {};
             const started = runtime.startHats('backdrop', costume.name || '', null, !wait);
-            runtime.requestRedraw();
             return wait ? threadHandle(started) : 0;
         },
 
@@ -285,14 +283,11 @@ export function createHostImports (runtime) {
         },
         say: (ptr, value, think) => {
             const t = target(ptr);
-            if (!t || !runtime.renderer || !runtime.renderer.setBubble) return;
+            if (!t) return;
             const raw = js(value);
             let text = raw;
             if (typeof raw === 'number' && Math.abs(raw) >= 0.01 && raw % 1 !== 0) text = raw.toFixed(2);
-            text = String(text).substr(0, 330);
-            if (text === '') text = null;
-            runtime.renderer.setBubble(t.ptr, text, !!think);
-            runtime.bubbleState.set(t.ptr, {text, think: !!think});
+            runtime.say(t, String(text).substr(0, 330), !!think);
         },
         drag: (ptr, draggable) => {
             const t = target(ptr);
@@ -312,23 +307,13 @@ export function createHostImports (runtime) {
             return 0;
         },
         timer_reset: () => runtime.resetProjectTimer(),
+        // Only "say for 2 seconds" and its like sleep, right after they said it.
         sleep: seconds => {
-            const duration = Math.max(0, +seconds * 1000);
-            return runtime.allocateHandle({sleepUntil: runtime.dateNow() + duration, first: true});
+            const sleepUntil = runtime.dateNow() + Math.max(0, +seconds * 1000), thread = runtime.scheduler.activeThread;
+            if (thread) runtime.unsayAt(thread.target, sleepUntil);
+            return runtime.allocateHandle({sleepUntil});
         },
-        unsay: (ptr, value) => {
-            const t = target(ptr);
-            if (!t || !runtime.renderer || !runtime.renderer.setBubble) return;
-            // The compiler supplies the original message rather than a bubble usage id.
-            // Clearing unconditionally is wrong when another say/think replaced it; the
-            // closest implementable rule is to clear only when the current text matches.
-            const state = runtime.bubbleState && runtime.bubbleState.get(t.ptr);
-            const raw = js(value);
-            let expected = raw;
-            if (typeof raw === 'number' && Math.abs(raw) >= 0.01 && raw % 1 !== 0) expected = raw.toFixed(2);
-            expected = String(expected).substr(0, 330);
-            if (!state || state.text === expected) runtime.renderer.setBubble(t.ptr, null, false);
-        },
+        unsay: () => {}, // unsayAt has seen to it
         last_key: () => V.allocateString(runtime.input.lastKeyPressed || ''),
         loudness: () => runtime.audio ? runtime.audio.getLoudness() : -1,
         online: () => runtime.env.online() ? 1 : 0,

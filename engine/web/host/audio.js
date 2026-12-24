@@ -196,7 +196,13 @@ export class HostAudio {
         const target = player.target;
         const pitch = target.soundEffects ? target.soundEffects.pitch : 0;
         const pan = target.soundEffects ? target.soundEffects.pan : 0;
+        const before = player.rate;
         player.rate = Math.pow(2, ((pitch / 10) / 12));
+        // Without a source only the time tells when the sound is over: the rest of it now takes longer or shorter.
+        if (player.timerEnd && player.rate !== before) {
+            const now = this.now();
+            player.timerEnd = now + (Math.max(0, player.timerEnd - now) * before / player.rate);
+        }
         if (player.source) player.source.playbackRate.value = player.rate;
         if (player.gain) player.gain.gain.value = Math.max(0, Math.min(1, target.volume / 100));
         if (player.gain) this.routePan(player, pan !== 0);

@@ -50,8 +50,6 @@ const DESC_BYTES = 40;
 const FLAG_KILLED = 1;
 const FLAG_EXECUTING = 2;
 
-let nextThreadSerial = 1;
-
 export class CompiledThread {
     constructor (scheduler, script, target, opts = {}, recyclable = false) {
         this.scheduler = scheduler;
@@ -73,7 +71,7 @@ export class CompiledThread {
         this._status = STATUS_RUNNING;
         this._flags = 0;
         this.held = false;
-        this.serial = nextThreadSerial++;
+        this.waitsFor = null;
         this._id = undefined;
         this.descPtr = this.scheduler.acquireDesc();
         this.framePtr = this.frameSize ? this.scheduler.acquireFrame(this.frameSize) : 0;
@@ -168,7 +166,7 @@ export class Scheduler {
         this.timer = new StepTimer(runtime);
         this._activeThread = null;
         this.inThreads = false;
-        this.idle = 0; // threads of this pass that are only waiting
+        this.idle = 0; // threads of this pass that are only waiting, or far below 0: see mustPassAgain
         this.unclocked = 0; // passes after which spin did not look at the clock
         this.slotThreads = [undefined];
         this.nextSlot = 1;
@@ -397,6 +395,7 @@ export class Scheduler {
         values.refresh();
         if (thread.executing) return;
         thread.cleanedUp = true;
+        thread.waitsFor = null;
         if (thread.framePtr) {
             this._freeCalled(thread.framePtr);
             if (rt.rt_root_remove) rt.rt_root_remove(thread.framePtr);
@@ -541,6 +540,7 @@ export class Scheduler {
 
     _restartThread (thread) {
         const runtime = this.runtime;
+        this.mustPassAgain(); // it may be past its place
         if (thread.recyclable && !thread.held && thread.inThreads && !thread.cleanedUp && !thread.executing) {
             // Nobody holds the old run, so the new one can take its place with the same parts.
             const {values} = runtime;
@@ -553,18 +553,31 @@ export class Scheduler {
             i32[(thread.descPtr + DESC_STATUS) >> 2] = STATUS_RUNNING;
             i32[(thread.descPtr + DESC_FLAGS) >> 2] = 0;
             i32[(thread.descPtr + DESC_WATCH) >> 2] = 0;
+            if (thread.waitsFor) thread.waitsFor = null;
             this._changed();
             i32[(runtime.cmdPtr + 48) >> 2] = 1;
             return thread;
         }
+        return this._replaceThread(thread);
+    }
+
+    // The next pass will differ from this one, however many threads only wait.
+    mustPassAgain () { this.idle = -0x20000000; }
+
+    _replaceThread (thread) {
+        const runtime = this.runtime;
         const index = runtime.threads.indexOf(thread);
         const script = thread.script;
         const target = thread.target;
-        const serial = thread.serial;
         const id = thread.id;
         const recyclable = thread.recyclable;
         const opts = {stackClick: thread.stackClick, updateMonitor: thread.updateMonitor};
-        this._stopThread(thread);
+        // A script that restarts itself goes on until it waits or ends, and counts in this pass like any other,
+        // but it has left the list.
+        if (thread.executing && index !== -1) {
+            this.pendingCleanup.push(thread);
+            runtime.values.writeI32(runtime.cmdPtr + 48, 1);
+        } else this._stopThread(thread);
         const replacement = this._newThread(script, target, opts, recyclable);
         this.initDesc(replacement);
         {
@@ -572,7 +585,6 @@ export class Scheduler {
             values.refresh();
             this.slotThreads[values.i32[(replacement.descPtr >> 2) + 5] >>> 0] = replacement;
         }
-        replacement.serial = serial;
         replacement.id = id;
         this._mapAdd(replacement);
         if (index !== -1) {
@@ -840,6 +852,10 @@ export class Scheduler {
             ranFirstTick = true;
             this.activeThread = null;
             runtime.syncVisualRedraw();
+            if (this.idle < 0 && this.pendingCleanup.length) {
+                this._flushPendingCleanup();
+                stoppedThread = true;
+            }
 
             if (stoppedThread) {
                 let nextActiveThread = 0;
