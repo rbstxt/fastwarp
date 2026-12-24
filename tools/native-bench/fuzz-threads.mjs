@@ -34,13 +34,13 @@ function generateLooks (k) {
     const value = () => (chance(0.8) ? number() : odd());
     const place = () => pick(['_mouse_', 'S1', 'S2', 's1', 'Stage', '_stage_', 'nobody', odd()]);
     const effects = ['COLOR', 'FISHEYE', 'WHIRL', 'PIXELATE', 'MOSAIC', 'BRIGHTNESS', 'GHOST'];
-    const costumes = ['box', '2', 'next costume', 'Ü', '01'], backdrops = ['one', 'two', '3'];
+    const costumes = ['box', '3', 'next costume', 'Ü', '01'], backdrops = ['one', '1', 'three'];
     const costume = names => pick([() => pick(names), () => pick(names), () => int(8) - 2, () => value(), () => odd(), () => pick(['next costume', 'previous costume', 'next backdrop', 'previous backdrop'])])();
     const properties = ['x position', 'y position', 'direction', 'costume #', 'costume name', 'size', 'volume', 'backdrop #', 'backdrop name', 'background #', 'v', 'a', 'b', 'nothing'];
     const reporter = stage => pick([
         ...(stage ? [] : [() => ['x'], () => ['y'], () => ['direction'], () => ['sizeNow'], () => ['costumeNow', pick(['number', 'name'])], () => ['distance', place()]]),
         () => ['of', pick(properties), pick(['S1', 'S2', '_stage_', 'Stage', 'nobody', ['join', 'S', '1']])], () => ['of', pick(properties), pick(['S1', 'S2', '_stage_'])],
-        () => ['volumeNow'], () => ['backdropNumber'], () => ['backdropName'], () => ['mouseX'], () => ['mouseY'], () => ['mouseDown'], () => ['key', pick(['space', 'a', 'A', 'any', 'up arrow', 'enter', '5', 65, 32, odd()])],
+        () => ['volumeNow'], () => ['backdropNumber'], () => ['backdropName'], () => ['mouseX'], () => ['mouseY'], () => ['mouseDown'], () => ['key', pick(['space', 'a', 'A', 'any', 'up arrow', 'enter', '5', ['+', 60, 5], ['+', 32, 0], odd()])],
         () => ['timer'], () => ['days'], () => ['username'], () => ['answer'], () => ['current', pick(['YEAR', 'MONTH', 'DATE', 'DAYOFWEEK', 'HOUR', 'MINUTE', 'SECOND'])], () => ['counter']
     ])();
     const block = stage => pick([

@@ -45,7 +45,10 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@v4
         with: { name: fastwarp-run, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 7 }
-      - run: cargo test --locked --manifest-path crates/rw-native-engine/Cargo.toml
+      # Tests play whole projects, which takes minutes when Cranelift itself is not optimized.
+      - name: Test
+        env: { CARGO_PROFILE_FAST_DEBUG_ASSERTIONS: "true", CARGO_PROFILE_FAST_OVERFLOW_CHECKS: "true" }
+        run: cargo test --locked --profile fast --manifest-path crates/rw-native-engine/Cargo.toml
       - name: Math against V8, to the last bit
         run: |
           node tools/native-bench/jsmath-check.mjs "$RUNNER_TEMP/cases.bin" 300000

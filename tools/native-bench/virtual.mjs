@@ -218,7 +218,7 @@ let runner = null;
 function startRunner () {
     const bin = binary();
     if (!bin) throw new Error('no fastwarp-run: build crates/rw-native-engine or set FASTWARP_RUN');
-    const child = spawn(bin, ['--engine', root + 'engine/dist', 'play'], {stdio: ['pipe', 'pipe', 'pipe']});
+    const child = spawn(bin, ['--math', math, '--engine', root + 'engine/dist', 'play'], {stdio: ['pipe', 'pipe', 'pipe']});
     const waiting = [];
     let errors = '';
     child.stderr.setEncoding('utf8').on('data', text => { errors = (errors + text).slice(-2000); });
@@ -232,6 +232,8 @@ function startRunner () {
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream.unref();
     return {child, waiting};
 }
+// Each version of V8 has a Math of its own.
+const v8 = parseFloat(process.versions.v8), math = process.env.FASTWARP_MATH ?? (v8 >= 15.2 ? 'chrome' : v8 >= 13 ? 'node24' : 'legacy');
 /** Throws when the project cannot be played or the runner dies of it. */
 export async function native (spec) {
     runner ??= startRunner();
