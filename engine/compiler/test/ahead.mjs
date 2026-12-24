@@ -8,7 +8,7 @@ export function genAhead(rnd) {
   const chain = ids => { for (let i = 1; i < ids.length; i++) { blocks[ids[i - 1]].next = ids[i]; blocks[ids[i]].parent = ids[i - 1]; } return ids[0]; };
   const f = (k, n) => ({ [k]: [n, n] }), num = x => [1, [4, String(x)]], text = x => [1, [10, String(x)]], v = n => [3, [12, n, n], [10, '']], R = (...a) => [2, B(...a)];
   const set = (n, x) => B('data_setvariableto', { VALUE: x }, f('VARIABLE', n)), add = (n, x) => B('data_changevariableby', { VALUE: x }, f('VARIABLE', n));
-  const lists = ['L', 'M'], size = 6 + ri(7), odd = ['', 'a', 'NaN', '-0', 'Infinity', ' 3 ', '0x10', true, '1e3'];
+  const lists = ['L', 'M'], size = rnd() < .6 ? 6 + ri(7) : 16 + ri(8), odd = ['', 'a', 'NaN', '-0', 'Infinity', ' 3 ', '0x10', true, '1e3'];
   const bin = (op, a, b) => R('operator_' + op, { NUM1: a, NUM2: b });
   // 半分は、回数や範囲が動かしてみないと決まらない形にする
   // 長さや行き先が途中で変わる作品は終わらないことがあるので、全部の周を数えて途中で止める

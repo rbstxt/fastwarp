@@ -25,7 +25,7 @@ struct Plan {
     ids: Vec<u64>, slot: Vec<u64>,
     still: Vec<bool>, pure: Vec<bool>, low: Vec<u64>, top: Vec<u64>,
     sure: Vec<bool>, index: Vec<bool>, whole: Vec<bool>, asked: Vec<bool>, args: Vec<(u64, u64)>,
-    less: Vec<(u64, u64)>, gain: u64, weight: u64, dropped: bool, grew: bool
+    less: Vec<(u64, u64)>, gain: u64, weight: u64, trips: u64, dropped: bool, grew: bool
 }
 
 /// 今のところ書き出してよい文だけの列か。中断しうるなら大きな値、でなければ手間
@@ -174,6 +174,43 @@ fn trace_items(c: C, i: u64, mut p: Plan) {
     if is_arith(n.op) || (n.op is .Not | .StrLen) { trace_items(c, n.a, mut p) }
 }
 
+/// 文の列が、番号に使う変数を書き換えるか
+fn moves(c: C, head: u64, p: Plan) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set && p.index[p.slot[s.a]] { return true }
+        if s.op == Sp.If && (moves(c, s.b, p) || moves(c, s.c, p)) { return true }
+        if s.op is .Repeat | .Until | .While && moves(c, s.b, p) { return true }
+        if s.op == Sp.For && (p.index[p.slot[s.a]] || moves(c, s.c, p)) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// 式の中に、番号に使う変数があるか
+fn has_index(c: C, i: u64, p: Plan) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Var { return p.slot[n.a] != NONE && p.index[p.slot[n.a]] }
+    if is_binary(n.op) { return has_index(c, n.a, p) || has_index(c, n.b, p) }
+    is_arith(n.op) && has_index(c, n.a, p)
+}
+
+/// 番号に使う変数を何かと比べる条件なら、比べる相手の範囲も要る
+fn trace_test(c: C, i: u64, until: bool, mut p: Plan) {
+    let n = c.ns[i]
+    if n.op == Op.Not { trace_test(c, n.a, !until, mut p) }
+    if n.op is .And | .Or {
+        trace_test(c, n.a, until, mut p)
+        trace_test(c, n.b, until, mut p)
+    }
+    if !(n.op is .Lt | .Gt | .Eq) { return }
+    // ちょうど同じになるまで進むループは、行き先も整数でないと範囲を言えない
+    let whole = until && n.op == Op.Eq
+    if has_index(c, n.a, p) { follow(c, n.b, whole, mut p) }
+    if has_index(c, n.b, p) { follow(c, n.a, whole, mut p) }
+}
+
 fn trace_in(c: C, head: u64, mut p: Plan) {
     let i = head
     while i != 0 {
@@ -197,15 +234,18 @@ fn trace_in(c: C, head: u64, mut p: Plan) {
             }
             .If => {
                 trace_items(c, s.a, mut p)
+                trace_test(c, s.a, false, mut p)
                 trace_in(c, s.b, mut p)
                 trace_in(c, s.c, mut p)
             }
             .Repeat | .Until | .While => {
                 trace_items(c, s.a, mut p)
+                if s.op != Sp.Repeat { trace_test(c, s.a, s.op == Sp.Until, mut p) } else if moves(c, s.b, p) { follow(c, s.a, false, mut p) }
                 trace_in(c, s.b, mut p)
             }
             .For => {
                 trace_items(c, s.b, mut p)
+                if p.index[p.slot[s.a]] || moves(c, s.c, p) { follow(c, s.b, false, mut p) }
                 trace_in(c, s.c, mut p)
             }
             _ => {}
@@ -612,7 +652,8 @@ fn turns(mut c: C, hi: u64, each: bool) -> u64 {
     if hi == 0 { return 0 }
     let zero = fixed_line(mut c, 0.0)
     let half = fixed_line(mut c, 0.5)
-    let n = if each { floor_line(mut c, hi) } else { floor_line(mut c, blend(mut c, LN_ADD, hi, half)) }
+    // 「それぞれのiを」は、数えた数が行き先より小さい間回るので、半端なら切り上げた回数になる
+    let n = if each { ceil_line(mut c, hi) } else { floor_line(mut c, blend(mut c, LN_ADD, hi, half)) }
     blend(mut c, LN_MAX, n, zero)
 }
 
@@ -675,6 +716,9 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
     }
     let all = turns(mut c, count.hi, each)
     let rest = blend(mut c, LN_MAX, blend(mut c, LN_SUB, all, one), zero)
+    let outer = p.weight == 0
+    if outer { p.weight = 1 }
+    if outer { p.trips = all }
     let me = if each { p.slot[s.a] } else { NONE }
     // 周の先頭の範囲。まず、本体が変えるものは分からないとする
     let was = w.env.clone()
@@ -690,12 +734,13 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
     }
     let inside = top.clone()
     if each {
-        if (m[s.a] & 6) == 0 { inside[me] = Span { lo: one, hi: floor_line(mut c, count.hi), whole: true } }
+        if (m[s.a] & 6) == 0 { inside[me] = Span { lo: one, hi: ceil_line(mut c, count.hi), whole: true } }
         if known_span(inside[me]) { after[me] = cover(mut c, was[me], inside[me]) }
     }
     let weight = p.weight
     let fixed = (each || s.op == Sp.Repeat) && all != 0 && c.lines[all].op == LN_NUM
-    p.weight = weight * (if fixed { if c.lines[all].f < 4096.0 { c.lines[all].f.to_u64() } else { 4096 } } else { USUAL })
+    // 一番外側の重さは1のまま。1周で省ける手間がp.gainになる
+    if !outer { p.weight = weight * (if fixed { if c.lines[all].f < 4096.0 { c.lines[all].f.to_u64() } else { 4096 } } else { USUAL }) }
     if p.weight > 1048576 { p.weight = 1048576 }
     let mark = c.spilled.len()
     let low = p.low.clone()
@@ -704,6 +749,8 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
     let gain = p.gain
     let kind = w.kind.clone()
     if each { kind[me] = 1 }
+    let pure = p.pure.clone()
+    let dropped = p.dropped
     // 1段目は種類だけを落ち着かせ、それを使って範囲を求める。2段目はその範囲で種類からやり直す
     for stage in 0..2 {
         let rounds: u64 = 0
@@ -736,7 +783,7 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
         // ここでは式の種類が書き換わったままなので、条件や幅を数値として読める
         let flat = View { env: top.clone(), kind: kind.clone() }
         let better = false
-        less = less.clone()
+        let asked = p.less.clone()
         p.less = less.clone()
         for k in 0..p.ids.len() {
             let v = p.ids[k]
@@ -762,6 +809,7 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
                 // 条件の後の上限に1周の幅を足した所が、次の周の先頭で一番遠い
                 if r.hi == 0 { r.hi = blend(mut c, LN_MAX, start.hi, blend(mut c, LN_ADD, limit.hi, step.hi)) }
                 if r.lo == 0 { r.lo = blend(mut c, LN_MIN, start.lo, blend(mut c, LN_ADD, limit.lo, step.lo)) }
+                if outer && p.trips == 0 && is_line(c, step.lo, 0.0) { p.trips = blend(mut c, LN_SUB, limit.hi, start.lo) }
                 e = r
                 first = Span { lo: closer(mut c, LN_MAX, r.lo, limit.lo), hi: closer(mut c, LN_MIN, r.hi, limit.hi), whole: true }
             } else if step.whole {
@@ -785,7 +833,13 @@ fn learn_loop(mut c: C, s: S, mut w: View, mut p: Plan) {
             after[k] = top[k]
             better = true
         }
-        if !better { break }
+        if !better {
+            p.less = asked
+            break
+        }
+        // 範囲が分かる前の「数値でないかもしれない」は数えない
+        p.pure = pure.clone()
+        p.dropped = dropped
         less = p.less.clone()
         kind = w.kind.clone()
         if each { kind[me] = 1 }
@@ -806,7 +860,7 @@ pub fn proven(mut c: C, s: S) -> bool {
     let m = Vec.filled<u64>(n + 1, 0)
     walk_one(c, s, mut m)
     if m[n] != 0 { return false }
-    let p = Plan { ids: [], slot: Vec.filled<u64>(n, NONE), still: [], pure: [], low: [], top: [], sure: [], index: [], whole: [], asked: [], args: [], less: [], gain: 0, weight: 1, dropped: false, grew: false }
+    let p = Plan { ids: [], slot: Vec.filled<u64>(n, NONE), still: [], pure: [], low: [], top: [], sure: [], index: [], whole: [], asked: [], args: [], less: [], gain: 0, weight: 1, trips: 0, dropped: false, grew: false }
     let any = false
     for v in 0..n {
         if m[v] == 0 { continue }
@@ -832,6 +886,9 @@ pub fn proven(mut c: C, s: S) -> bool {
     while p.grew {
         p.grew = false
         trace_in(c, body, mut p)
+        if s.op is .Until | .While { trace_test(c, s.a, s.op == Sp.Until, mut p) }
+        if s.op == Sp.Repeat && moves(c, body, p) { follow(c, s.a, false, mut p) }
+        if s.op == Sp.For { follow(c, s.b, false, mut p) }
     }
     if c.cleared.len() != c.ns.len() { c.cleared = Vec.filled<u64>(c.ns.len(), 0) }
     let twice = c.twice
@@ -841,6 +898,8 @@ pub fn proven(mut c: C, s: S) -> bool {
         unspill(mut c, mark)
         c.lines = []
         p.gain = 0
+        p.weight = 0
+        p.trips = 0
         p.dropped = false
         p.less = []
         let w = View { env: Vec.filled<Span>(p.ids.len(), no_span()), kind: Vec.filled<u64>(p.ids.len(), 0) }
@@ -861,13 +920,34 @@ pub fn proven(mut c: C, s: S) -> bool {
         learn_loop(mut c, s, mut w, mut p)
         if !p.dropped { break }
     }
-    if !worth(mut c, m, mut p) {
+    let least = worth(mut c, m, mut p)
+    if least == 0 {
         unspill(mut c, mark)
         c.twice = twice
         forget_cleared(mut c)
         return false
     }
+    // 周が少なければ、確かめる手間のほうが高い
+    if least > 1 {
+        let used = Vec.filled<bool>(c.lines.len(), false)
+        use_line(c, p.trips, mut used)
+        let at = write_lines(mut c, used)
+        push_line(mut c, at, p.trips)
+        c.f64(least.to_f64())
+        c.b(0x66)
+        for l in at { if l != NONE { free(mut c, TD, l) } }
+        c.b(0x04)
+        c.b(0x7F)
+    }
+    // 確かめの途中でローカルへ読んだものは、通らなかった時には無い
+    let seen = c.have.clone()
     check(mut c, m, mut p)
+    if least > 1 {
+        c.b(0x05)
+        c.i32(0)
+        c.b(0x0B)
+        c.have = seen
+    }
     let t = local(mut c, TI)
     c.set_(t)
     split(mut c, m)
@@ -895,9 +975,9 @@ pub fn proven(mut c: C, s: S) -> bool {
     true
 }
 
-/// 要る条件をp.lessにまとめ、省ける手間に見合うかを答える
-fn worth(mut c: C, m: Vec<u64>, mut p: Plan) -> bool {
-    if p.gain == 0 { return false }
+/// 要る条件をp.lessにまとめ、入口の手間に見合う回数を答える。見合わないなら0
+fn worth(mut c: C, m: Vec<u64>, mut p: Plan) -> u64 {
+    if p.gain == 0 { return 0 }
     let one = fixed_line(mut c, 1.0)
     let cost: u64 = 0
     let useful = false
@@ -924,8 +1004,11 @@ fn worth(mut c: C, m: Vec<u64>, mut p: Plan) -> bool {
     for t in p.top { use_line(c, t, mut used) }
     for u in used { if u { cost += 1 } }
     // 長さが変わらず数値しか入らないと最初から分かっているリストを、決まった範囲で読むだけなら、いつもの版で足りる
-    if !useful || c.lines.len() > 200 || cost > 60 { return false }
-    p.gain * 2 >= cost
+    if !useful || c.lines.len() > 200 || cost > 60 { return 0 }
+    let most = (cost * 2 + p.gain - 1) / p.gain
+    if p.trips == 0 { return if most <= USUAL { 1 } else { 0 } }
+    if c.lines[p.trips].op != LN_NUM { return most }
+    if c.lines[p.trips].f >= most.to_f64() { 1 } else { 0 }
 }
 
 /// 入口の確かめ。書き換える前の状態で読み、答えを積む

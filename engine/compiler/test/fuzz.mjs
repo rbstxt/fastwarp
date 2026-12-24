@@ -317,6 +317,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const readBad = +(await (await import('./shared.mjs')).checkShared(bw, tw, rnd, 400));
   const steadyBad = +(await (await import('./steady.mjs')).checkSteady(bw, tw, rnd, 600));
   const aheadBad = +(await (await import('./ahead.mjs')).checkAhead(bw, tw, rnd, 600));
+  const reachBad = +(await (await import('./reach.mjs')).checkReach(bw, tw, rnd, 400));
   const countBad = +(await (await import('./counting.mjs')).checkCounting(bw, tw, rnd, 600));
   const helpersBad = +(await (await import('./helpers.mjs')).checkHelpers(bw, tw, rnd, 1000));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
@@ -325,5 +326,5 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
   console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); if (process.env.PAUSES) console.log(`${paused} projects compiled to pause`);
-  process.exit(bad || (process.env.PAUSES && !paused) || !items || modBad || typeBad || readBad || steadyBad || aheadBad || countBad || helpersBad ? 1 : 0);
+  process.exit(bad || (process.env.PAUSES && !paused) || !items || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad ? 1 : 0);
 }

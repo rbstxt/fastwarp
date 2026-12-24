@@ -145,6 +145,7 @@ pub fn round_span(mut c: C, o: Op, a: Span) -> Span {
 }
 
 pub fn floor_line(mut c: C, a: u64) -> u64 { trimmed(mut c, LN_FLOOR, a) }
+pub fn ceil_line(mut c: C, a: u64) -> u64 { trimmed(mut c, LN_CEIL, a) }
 
 /// 使う節だけを順に計算し、ローカルに置く。戻り値は節ごとのローカル
 pub fn write_lines(mut c: C, used: Vec<bool>) -> Vec<u64> {
