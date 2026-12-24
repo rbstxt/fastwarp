@@ -16,7 +16,10 @@ pub const FTHREADS: u64 = IMPORTS + 11
 pub const FSKIP: u64 = IMPORTS + 12
 pub const FSETTLE: u64 = IMPORTS + 13
 pub const FTEXT: u64 = IMPORTS + 14
-pub const FIRST: u64 = IMPORTS + 15
+pub const FSIN: u64 = IMPORTS + 15
+pub const FCOS: u64 = IMPORTS + 16
+pub const FAPPEND: u64 = IMPORTS + 17
+pub const FIRST: u64 = IMPORTS + 18
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -201,6 +204,39 @@ fn watch_all(mut c: C, head: u64) {
     }
 }
 
+// 500msの見張り(FSTUCK)の状態。IOブロックに置くので、モジュールを分けて作るホストでも1つで済む
+const S_LEFT: u64 = 384 // i32: 次に時計を見るまでの回数
+const S_GAP: u64 = 388 // i32: 時計を見る間隔。0なら、このステップではまだワープに入っていない
+const S_FROM: u64 = 392 // f64: ワープに入った時刻
+const S_LAST: u64 = 400 // f64: 前に時計を見た時刻
+
+fn get_io(mut c: C, off: u64) {
+    c.b(0x23)
+    c.b(0)
+    c.mem(I32LD, off)
+}
+fn set_io(mut c: C, off: u64, k: i64) {
+    c.b(0x23)
+    c.b(0)
+    c.i32(k)
+    c.mem(I32ST, off)
+}
+
+/// 見張りを始める。Scratchは、スレッドがこの1ステップで初めてワープの文に来た時から数える
+fn start_warp(mut c: C) {
+    get_io(mut c, S_GAP)
+    c.b(0x45)
+    now(mut c, S_FROM)
+    now(mut c, 96)
+    c.b(0x63)
+    c.b(0x72)
+    if_(mut c)
+    set_io(mut c, S_LEFT, 0)
+    c.call_(FSTUCK)
+    c.b(0x1A)
+    end(mut c)
+}
+
 /// ワープ中なら「詰まったときだけ」、そうでなければ必ず中断し、lから続ける
 fn spin(mut c: C, l: u64, still: bool, park: u64) {
     if c.warp {
@@ -300,15 +336,18 @@ pub fn list_of(mut c: C, head: u64) {
 fn in_loop(mut c: C, head: u64, top: u64) {
     let again = c.again
     c.again = top
+    c.depth += 1
     list_of(mut c, head)
+    c.depth -= 1
     c.again = again
 }
 
-fn wait_handle(mut c: C) { let _ = wait_slot(mut c) }
+/// Scratchのブロックが毎回自分で確かめる待ち。ワープ中は確かめ直すだけで、500msたつまでほかのスレッドを動かさない
+fn wait_handle(mut c: C) { let _ = wait_slot(mut c, c.warp) }
 
 /// 待つものがPromiseのブロック。ループの最後にあって実際に待ったなら、ループの終わりの中断は省いてすぐ次の周へ進む(TurboWarpのhasResumedFromPromise)
 fn wait_promise(mut c: C) {
-    let s = wait_slot(mut c)
+    let s = wait_slot(mut c, false)
     if c.again == NONE { return }
     load_slot(mut c, s, I32LD)
     if_(mut c)
@@ -316,7 +355,7 @@ fn wait_promise(mut c: C) {
     end(mut c)
 }
 
-fn wait_slot(mut c: C) -> u64 {
+fn wait_slot(mut c: C, burn: bool) -> u64 {
     // 積まれたhandleが終わるまで待つ
     let h = local(mut c, TI)
     let s = slot(mut c)
@@ -328,6 +367,22 @@ fn wait_slot(mut c: C) -> u64 {
     c.call_(H_BUSY)
     c.tee_(h)
     if_(mut c)
+    if burn {
+        // このスレッドが動いている間は何度聞いても同じ答えなので、時間がたつのだけを待つ。2ならすぐに離れる
+        c.get_(h)
+        c.i32(1)
+        c.b(0x46)
+        if_(mut c)
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+        c.call_(FSTUCK)
+        c.b(0x45)
+        c.b(0x0D)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+    }
     c.get_(1)
     c.i32(l.to_i64())
     c.mem(I32ST, 0)
@@ -1000,10 +1055,12 @@ fn branch(mut c: C, s: S) {
     if_(mut c)
     goto(mut c, other)
     end(mut c)
+    c.depth += 1
     list_of(mut c, s.b)
     if s.c != 0 { goto(mut c, done) }
     place(mut c, other)
     list_of(mut c, s.c)
+    c.depth -= 1
     place(mut c, done)
 }
 
@@ -1034,6 +1091,7 @@ fn repeat(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, r.hi, r.lo)
         let texts = own_texts(mut c, s, s.b, m)
+        let tests = remember_tests(mut c, s, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x03)
@@ -1058,6 +1116,7 @@ fn repeat(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
+        forget_tests(mut c, tests)
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -1100,6 +1159,7 @@ fn while_(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, 0, 0)
         let texts = own_texts(mut c, s, s.b, m)
+        let tests = remember_tests(mut c, s, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x02)
@@ -1123,6 +1183,7 @@ fn while_(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
+        forget_tests(mut c, tests)
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -1361,7 +1422,8 @@ fn call_stmt(mut c: C, s: S) {
     let q = c.args[k]
     let p = c.ps[q]
     if p.body == 0 || inline_set(mut c, k, p) { return }
-    if !c.warp && q == c.p {
+    // ScratchのisRecursiveCallが調べるのは手前の6段だけ。それより深いところからの呼び出しは再帰と気づかれず、中断しない
+    if !c.warp && q == c.p && c.depth <= 5 {
         let l = label(mut c)
         pause(mut c, l)
         place(mut c, l)
@@ -1387,6 +1449,7 @@ fn call_stmt(mut c: C, s: S) {
     store_slot(mut c, 4, I32ST, f)
     let l = label(mut c)
     place(mut c, l)
+    if p.warp && !c.warp { start_warp(mut c) }
     c.get_(0)
     load_slot(mut c, 4, I32LD)
     c.tee_(f)
@@ -1554,6 +1617,8 @@ fn helpers(mut c: C) {
     // run(func, T, frame): 途中の「スレッド終了」をここで受け止める
     begin(mut c, 3)
     let ty = sigtype(mut c, "ii>i")
+    set_io(mut c, S_LEFT, 0)
+    set_io(mut c, S_GAP, 0)
     c.b(0x06)
     c.b(TI)
     c.get_(1)
@@ -1636,31 +1701,85 @@ fn helpers(mut c: C) {
     c.get_(1)
     c.call_(RT_MOD)
     finish(mut c, "ff>f", 2)
-    // 100回に1回だけ時計を見て、500ms以上たっていれば1
+    // stuck: このステップでワープに入ってから500msを超えていれば1。時計はホストに聞くので、前に見てから2ms
+    // たっていないうちは、見る間隔を128回まで倍々に延ばす
     begin(mut c, 0)
+    let clock = local(mut c, TD)
+    let left = local(mut c, TI)
     c.b(0x23)
-    c.b(1)
+    c.b(0)
+    get_io(mut c, S_LEFT)
     c.i32(1)
-    c.b(0x6A)
-    c.b(0x24)
-    c.b(1)
-    c.b(0x23)
-    c.b(1)
-    c.i32(100)
-    c.b(0x46)
-    c.b(0x04)
-    c.b(TI)
+    c.b(0x6B)
+    c.tee_(left)
+    c.mem(I32ST, S_LEFT)
+    c.get_(left)
     c.i32(0)
-    c.b(0x24)
-    c.b(1)
+    c.b(0x4A)
+    if_(mut c)
+    c.i32(0)
+    c.b(0x0F)
+    end(mut c)
     c.call_(H_NOW)
+    c.set_(clock)
+    // 前のフレームの残り(runを通らないホストのため)なら、始まっていないのと同じ
+    get_io(mut c, S_GAP)
+    c.b(0x45)
+    now(mut c, S_FROM)
     now(mut c, 96)
+    c.b(0x63)
+    c.b(0x72)
+    if_(mut c)
+    c.b(0x23)
+    c.b(0)
+    c.get_(clock)
+    c.mem(F64ST, S_FROM)
+    c.b(0x23)
+    c.b(0)
+    c.get_(clock)
+    c.mem(F64ST, S_LAST)
+    set_io(mut c, S_GAP, 1)
+    set_io(mut c, S_LEFT, 1)
+    c.i32(0)
+    c.b(0x0F)
+    end(mut c)
+    c.get_(clock)
+    now(mut c, S_FROM)
     c.b(0xA1)
     c.f64(500.0)
     c.b(0x64)
-    c.b(0x05)
+    if_(mut c)
+    set_io(mut c, S_LEFT, 0)
+    set_io(mut c, S_GAP, 0)
+    c.i32(1)
+    c.b(0x0F)
+    end(mut c)
+    // 間隔 = 2msたっていれば1、いなければ2倍(128まで)
+    c.b(0x23)
+    c.b(0)
+    get_io(mut c, S_GAP)
+    get_io(mut c, S_GAP)
+    c.i32(128)
+    c.b(0x48)
+    c.b(0x74)
+    c.i32(1)
+    c.get_(clock)
+    now(mut c, S_LAST)
+    c.b(0xA1)
+    c.f64(2.0)
+    c.b(0x63)
+    c.b(0x1B)
+    c.tee_(left)
+    c.mem(I32ST, S_GAP)
+    c.b(0x23)
+    c.b(0)
+    c.get_(left)
+    c.mem(I32ST, S_LEFT)
+    c.b(0x23)
+    c.b(0)
+    c.get_(clock)
+    c.mem(F64ST, S_LAST)
     c.i32(0)
-    c.b(0x0B)
     finish(mut c, ">i", 0)
     // spin(func, T, frame, cmd, 期限): スレッドが1つだけの時の周回。中断したら、絵が変わるか、
     // スレッドが増えるか、期限が来るまで続ける。時計はホストに聞くので、1周が短いと分かったら
@@ -1764,6 +1883,9 @@ fn helpers(mut c: C) {
     skip(mut c)
     settle_wait(mut c)
     text_helper(mut c)
+    trig(mut c, H_SIN)
+    trig(mut c, H_COS)
+    append(mut c)
 }
 
 /// a = a + b
@@ -2623,6 +2745,119 @@ fn text_helper(mut c: C) {
     finish(mut c, "II>i", 2)
 }
 const NOT_ALL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// append: rt_join_ownのうち、前の周で作った見出しを使い回せて、足すのが1から4文字で、後ろに空きがある場合。
+/// 1語書いて、長さを直すだけで済む。ほかはrtに任せる
+fn append(mut c: C) {
+    begin(mut c, 2)
+    let p = local(mut c, TI)
+    let q = local(mut c, TI)
+    let buf = local(mut c, TI)
+    let used = local(mut c, TI)
+    let len = local(mut c, TI)
+    let n = local(mut c, TI)
+    let to = local(mut c, TI)
+    let place = local(mut c, TL)
+    c.get_(0)
+    c.i32(OWN_TEXT)
+    c.mem(I32LD, 0)
+    c.b(0xAD)
+    c.word(TAG_STR)
+    c.b(0x84)
+    c.b(0x51)
+    c.get_(1)
+    c.word(TAG_STR - 1)
+    c.b(0x56)
+    c.b(0x71)
+    if_(mut c)
+    // 中身の番地(+16)と、それを含む場所の番地(+20)。場所の先頭には、入る字数と使った字数がある
+    at_text(mut c, 0)
+    c.tee_(p)
+    c.mem(I64LD, 16)
+    c.tee_(place)
+    c.i64(32)
+    c.b(0x88)
+    c.b(0xA7)
+    c.tee_(buf)
+    c.mem(I32LD, 4)
+    c.set_(used)
+    at_text(mut c, 1)
+    c.tee_(q)
+    c.mem(I32LD, 0)
+    c.tee_(n)
+    c.i32(1)
+    c.b(0x6B)
+    c.i32(4)
+    c.b(0x49)
+    // 1語まるごと書くので、3文字ぶんはみ出しうる
+    c.get_(used)
+    c.get_(n)
+    c.b(0x6A)
+    c.i32(3)
+    c.b(0x6A)
+    c.get_(buf)
+    c.mem(I32LD, 0)
+    c.b(0x4D)
+    c.b(0x71)
+    // ほかの文字列が同じ場所をもう伸ばしていないか
+    c.get_(place)
+    c.b(0xA7)
+    c.get_(p)
+    c.mem(I32LD, 0)
+    c.tee_(len)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.tee_(to)
+    c.get_(buf)
+    c.get_(used)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.i32(16)
+    c.b(0x6A)
+    c.b(0x46)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(to)
+    c.get_(q)
+    c.mem(I32LD, 16)
+    c.get_(q)
+    c.i32(16)
+    c.b(0x6A)
+    c.get_(q)
+    c.mem(I32LD, 4)
+    c.i32(256)
+    c.b(0x71)
+    c.b(0x1B)
+    c.mem(I64LD, 0)
+    c.mem(I64ST, 0)
+    c.get_(buf)
+    c.get_(used)
+    c.get_(n)
+    c.b(0x6A)
+    c.mem(I32ST, 4)
+    // 新しい長さ。前の文字列の読みの控えは消す
+    c.get_(p)
+    c.get_(len)
+    c.get_(n)
+    c.b(0x6A)
+    c.b(0xAD)
+    c.word(0x100 << 32)
+    c.b(0x84)
+    c.mem(I64ST, 0)
+    c.get_(p)
+    c.i64(0)
+    c.mem(I64ST, 8)
+    c.get_(0)
+    c.b(0x0F)
+    end(mut c)
+    end(mut c)
+    c.get_(0)
+    c.get_(1)
+    c.call_(RT_JOIN_OWN)
+    finish(mut c, "II>I", 2)
+}
 
 pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
