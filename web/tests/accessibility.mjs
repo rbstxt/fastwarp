@@ -680,46 +680,11 @@ try {
     });
 
     await section('a modal makes the block tree inert and closing it returns focus to the block', async () => {
-        const immediate = await page.evaluate(() => {
+        await page.evaluate(() => {
             const el = document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.loop"]');
-            const before = document.activeElement;
             el.focus({preventScroll: true});
-            const chain = [];
-            for (let p = el; p; p = p.parentElement) {
-                if (p.inert || p.hasAttribute?.('inert')) chain.push(p.id || p.tagName);
-            }
-            return {
-                before: before?.dataset?.a11yId ?? before?.tagName ?? null,
-                after: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? null,
-                isFocus: document.activeElement === el,
-                connected: el.isConnected,
-                tabAttr: el.getAttribute('tabindex'),
-                inertChain: chain,
-                hasSize: Boolean(el.getBoundingClientRect().width && el.getBoundingClientRect().height),
-                display: getComputedStyle(el).display,
-                visibility: getComputedStyle(el).visibility,
-            };
         });
-        console.log('[focus-immediate]', JSON.stringify(immediate));
-        const focusDiag = await page.evaluate(() => {
-            const el = document.querySelector('#rustwarp-a11y-mirror [data-a11y-id="block.loop"]');
-            const active = document.activeElement;
-            return {
-                exists: Boolean(el),
-                activeId: active?.dataset?.a11yId ?? null,
-                activeTag: active?.tagName ?? null,
-                elInert: Boolean(el?.inert),
-                elTab: el?.tabIndex ?? null,
-                parentInert: Boolean(el?.parentElement?.inert),
-                parentHidden: el?.parentElement?.getAttribute('aria-hidden') ?? null,
-                rootRole: document.getElementById('rustwarp-a11y-mirror')?.getAttribute('role'),
-                rootInert: Boolean(document.getElementById('rustwarp-a11y-mirror')?.inert),
-                treeCount: document.querySelectorAll('#rustwarp-a11y-mirror [role="tree"]').length,
-                lastModalDepth: window.__rustwarpA11yDebug?.lastPatch?.modalDepth,
-            };
-        });
-        console.log('[modal-focus-diag]', JSON.stringify(focusDiag));
-        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.loop', null, {timeout: 5000});
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'block.loop');
         await page.evaluate(() => {
             document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="menubar.advanced"]').click();
         });

@@ -199,8 +199,10 @@ function applyItem(entry, item) {
 
     const interactive = role !== 'heading';
     const tabbable = interactive && item.tabbable !== false && !item.disabled && !item.inert;
-    const tabIndex = tabbable ? 0 : -1;
-    if (el.tabIndex !== tabIndex) el.tabIndex = tabIndex;
+    const tabIndex = String(tabbable ? 0 : -1);
+    // Write the attribute explicitly: a div's default tabIndex is already -1, so assigning the
+    // property would skip creating tabindex="-1" and programmatic focus (roving hints) would fail.
+    if (el.getAttribute('tabindex') !== tabIndex) el.setAttribute('tabindex', tabIndex);
 
     const disabled = Boolean(item.disabled);
     if (el.tagName === 'BUTTON' || el.tagName === 'INPUT') el.disabled = disabled;
