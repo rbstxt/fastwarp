@@ -1420,8 +1420,14 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         if (!runStarted) {
             throw new Error('green flag did not start the running/blinking fixture scripts');
         }
-        await waitFrames(page, 8);
-        const glowAfterRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
+        // The first glow can take a few frames to appear on big scripts (engine start + glow
+        // event); poll briefly instead of assuming a fixed 8-frame delay.
+        let glowAfterRun = 0;
+        for (let attempt = 0; attempt < 30; attempt++) {
+            await waitFrames(page, 2);
+            glowAfterRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
+            if (glowAfterRun > glowBeforeRun + 300) break;
+        }
         if (!(glowAfterRun > glowBeforeRun + 300)) {
             throw new Error(`running script glow was not painted (${glowBeforeRun} -> ${glowAfterRun} yellow px in the stack clip)`);
         }
