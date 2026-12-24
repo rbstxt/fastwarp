@@ -311,9 +311,12 @@ fn edit_pair(mut c: C, i: u64) -> bool {
 
 pub fn list_of(mut c: C, head: u64) {
     let i = head
+    let kept = c.kept.len()
+    let share = c.warp && !c.sm && c.inline_arg == NONE
     while i != 0 {
         let e = batch_end(c, i)
         if e != i {
+            drop_reads(mut c, kept)
             noise(mut c)
             batch(mut c, i, e)
             release(mut c)
@@ -321,17 +324,23 @@ pub fn list_of(mut c: C, head: u64) {
             continue
         }
         if edit_pair(mut c, i) {
+            drop_reads(mut c, kept)
             release(mut c)
             i = c.ss[c.ss[i].nx].nx
             continue
         }
         let again = c.again
         if c.ss[i].nx != 0 { c.again = NONE }
+        let undo: Vec<(u64, N, bool)> = []
+        let gone: Vec<u64> = []
+        if share { share_reads(mut c, i, mut undo, mut gone) }
         one_stmt(mut c, i)
+        end_reads(mut c, undo, gone)
         c.again = again
         release(mut c)
         i = c.ss[i].nx
     }
+    drop_reads(mut c, kept)
 }
 
 /// 中断しうるループの本体
@@ -767,6 +776,7 @@ fn one_stmt(mut c: C, i: u64) {
         .Repeat => repeat(mut c, s),
         .Forever | .Until | .While => while_(mut c, s),
         .For => each(mut c, s),
+        // 本家と同じくフレームの始まりの時刻を見る。ワープ中は進まないので、500msの見張りまで待つことになる
         .Wait => {
             let a = slot(mut c)
             let d = slot(mut c)
@@ -790,6 +800,13 @@ fn one_stmt(mut c: C, i: u64) {
             load_slot(mut c, d, F64LD)
             c.b(0x63)
             if_(mut c)
+            if c.warp {
+                // 時計が止まっているホストでは、ここで見続けても進まない
+                get_io(mut c, S_STILL)
+                if_(mut c)
+                pause(mut c, l)
+                end(mut c)
+            }
             spin(mut c, l, true, 0)
             end(mut c)
         }

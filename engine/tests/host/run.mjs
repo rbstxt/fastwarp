@@ -1078,6 +1078,41 @@ await (async () => {
         assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
     }
 
+    // "wait" reads the time the frame began at, as in Scratch, so inside a warp block it holds until the 500 ms guard.
+    {
+        const b = new ProjectBuilder('warp_wait');
+        b.variable('after', 0);
+        b.flag([b.callProc(b.procedure('nap', [], [b.stmt('control_wait', {DURATION: 0.05}), b.setVar('after', 1)], {warp: true}), [])]);
+        let t = 1000000;
+        const runtime = await compileBuilt(b, {clock: () => ++t});
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 0);
+        assert.ok(t > 1000500 && t < 1000540, `held ${t - 1000000} ms`);
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+    }
+
+    // Where the clock stands still, waiting inside a warp block gives way at once and does not keep asking.
+    {
+        const b = new ProjectBuilder('warp_wait_frozen');
+        b.variable('after', 0);
+        b.flag([b.callProc(b.procedure('nap', [], [b.stmt('control_wait', {DURATION: 0.1}), b.setVar('after', 1)], {warp: true}), [])]);
+        let t = 1000000, asked = 0;
+        const runtime = await compileBuilt(b, {clock: () => (asked++, t)});
+        runtime.scheduler.passLimit = 200;
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        asked = 0;
+        t += 33;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 0);
+        assert.ok(asked < 1000, `asked ${asked} times`);
+        t += 100;
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'after'), 1);
+    }
+
     // A host whose clock stands still during a step (replays) gets out of the same blocks as well.
     {
         const b = new ProjectBuilder('warp_frozen_clock');
