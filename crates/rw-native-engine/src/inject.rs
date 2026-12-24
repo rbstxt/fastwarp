@@ -60,7 +60,9 @@ pub mod ctl {
     pub const KNOWN: u32 = 64;
     /// Set when the next to ask the host for the time is a script that wants to know whether it took too long.
     pub const LATE: u32 = MESSAGES + KNOWN * 16;
-    pub const END: u32 = LATE + 8;
+    /// What `PASSES` is when a frame of a recording is over.
+    pub const LIMIT: u32 = LATE + 8;
+    pub const END: u32 = LIMIT + 8;
 }
 
 /// The scripts that a message starts, in order.
@@ -391,7 +393,7 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
             Operator::Call { function_index: f } => match Some(f) {
                 _ if f == now && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::NOW),
                 // Made-up time moves on with that question.
-                _ if f == now && at.clock == Source::Host && std::mem::take(&mut counted) => _ = s.i32_const((at.ctl + ctl::LATE) as i32).i32_const(1).i32_store(arg(0, 2)).call(f),
+                _ if f == now && matches!(at.clock, Source::Host | Source::Recorded) && std::mem::take(&mut counted) => _ = s.i32_const((at.ctl + ctl::LATE) as i32).i32_const(1).i32_store(arg(0, 2)).call(f),
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast => _ = s.call(numbers.send()),
                 f if f == busy => _ = s.call(numbers.wait()),
@@ -814,8 +816,14 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
         get!(p, PLACE).i32_or().i32_eqz().if_(EMPTY);
         picture(&mut c, at);
         ctl!(DETACHED).i32_or().i32_eqz();
-        time_now(&mut c);
-        c.local_get(end).f64_lt().i32_and().if_(EMPTY);
+        if at.clock == Source::Recorded {
+            ctl!(PASSES).i32_const(1).i32_add();
+            ctl!(LIMIT).i32_ne();
+        } else {
+            time_now(&mut c);
+            c.local_get(end).f64_lt();
+        }
+        c.i32_and().if_(EMPTY);
         c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
         c.i32_const(base);
         ctl!(PASSES).i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
@@ -910,9 +918,12 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
         c.i32_const(base).local_get(k).i32_store(arg(ctl::LEN, 2));
     }
     c.end();
-    c.local_get(r).if_(EMPTY);
-    c.i32_const(exit::REST).return_();
-    c.end();
+    // A recording counts the passes that would go the same way too.
+    if at.clock != Source::Recorded {
+        c.local_get(r).if_(EMPTY);
+        c.i32_const(exit::REST).return_();
+        c.end();
+    }
     picture(&mut c, at);
     ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);
     c.i32_const(exit::LOOK).return_();
@@ -920,7 +931,10 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     for local in [i, active, idle, over, clean] {
         c.i32_const(0).local_set(local);
     }
-    if at.clock != Source::Host {
+    if at.clock == Source::Recorded {
+        ctl!(PASSES);
+        ctl!(LIMIT).i32_ne().br_if(0); // passes
+    } else if at.clock != Source::Host {
         time_now(&mut c);
         c.local_get(end).f64_lt().br_if(0); // passes
     } else {
