@@ -1431,6 +1431,25 @@ class Renderer {
         state.settled = costume.imageLoaded;
     }
 
+    // For a question about one point: gets the outline ready, unless the point is outside the picture
+    // whatever the outline is. The size of the outline is known before it is read.
+    _pointInPicture (state, x, y) {
+        const costume = state.costume;
+        if (costume.type !== 'bitmap' && !(state.settled && state.silhouetteScale === costume.largestMIPScale)) {
+            this.costumes.variantFor(costume, state.size, state.size);
+            const scale = costume.largestMIPScale;
+            if (scale) {
+                const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+                const local = this._localPosition(state, x, y);
+                const u = Math.floor(local[0] * (width - 1)), v = Math.floor(local[1] * (height - 1));
+                // A linear test also looks one pixel further.
+                if (u < -1 || v < -1 || u >= width || v >= height) return false;
+            }
+        }
+        this._readyOutline(state);
+        return true;
+    }
+
     _queryBounds (state) {
         const b = this._queryBox.copy(state.bounds);
         b.clamp(-this.stageWidth / 2, this.stageWidth / 2, -this.stageHeight / 2, this.stageHeight / 2);
@@ -1483,8 +1502,7 @@ class Renderer {
         const v = this._memoryViews(memory);
         const target = this._prepareQueryTarget(v, targetPtr);
         if (!target.costume) return false;
-        this._readyOutline(target);
-        return this._touchingCostume(target, x, y);
+        return this._pointInPicture(target, x, y) && this._touchingCostume(target, x, y);
     }
 
     pick (memory, x, y, targetPtrs) {
@@ -1492,8 +1510,7 @@ class Renderer {
         for (let i = targetPtrs.length - 1; i >= 0; i--) {
             const state = this._prepareQueryTarget(v, targetPtrs[i]);
             if (!state.visible || !state.costume || state.fx[6] === 0) continue;
-            this._readyOutline(state);
-            if (this._touchingCostume(state, x, y)) return i;
+            if (this._pointInPicture(state, x, y) && this._touchingCostume(state, x, y)) return i;
         }
         return -1;
     }
