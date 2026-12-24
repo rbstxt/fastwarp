@@ -10,7 +10,6 @@ pub fn analyze(mut c: C) {
         c.changed = false
         kinds(mut c)
     }
-    flags(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -1218,7 +1217,7 @@ fn analyze_proc(mut c: C, p: u64) {
 }
 
 /// 型の流れでNaNにならないと分かった演算は、粗い種類でもNaNを落とす。
-/// flagsはこの結果を使うので、ここで組み直す。
+/// flagsはこの結果を使うので、ここで組む。
 fn refine_arith_kinds(mut c: C) {
     for i in 0..c.ns.len() {
         let n = c.ns[i]
