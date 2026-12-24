@@ -10,6 +10,8 @@ FastWarp changes in this branch:
 - serves scaffolding from this repository instead of packagerdata.turbowarp.org;
 - embeds the FastWarp engine runtime, compiler, fonts and instrument samples in the scaffolding bundle;
 - layers the FastWarp engine canvas over scratch-render and connects it with `connectBlood`;
+- lets the engine read costume, sound and font bytes back from the embedded project archive or
+  sibling assets because scratch-vm's packaged runtime drops those bytes after decoding them;
 - replaces the Svelte application shell with `web/packager/host.js`, implementing the
   `window.fastwarpPackager` bridge used by the Rust packager page;
 - marks desktop application targets whose official runtimes cannot be fetched cross-origin as
