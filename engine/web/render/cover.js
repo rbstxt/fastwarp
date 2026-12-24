@@ -1,12 +1,12 @@
 // Which parts of a costume have anything to see. Movies stack hundreds of large, mostly empty
 // costumes in one frame; painting only the parts that show saves most of the GPU's work.
 
-import {readPicture} from './silhouette.js';
-
 const SIZE = 256; // the costume is examined at this size
 const CELLS = 16;
 const MARGIN = 2; // pixels of that size: rounding and smoothing at the edges
 const MOST = 12; // rectangles per costume; past this the plain box is cheaper
+
+let canvas = null;
 
 const NOTHING = [];
 // The outermost pixels of a drawing with a fractional size are half transparent.
@@ -187,7 +187,13 @@ export const findCover = costume => {
     // Shrinking a bitmap could lose single dots, so bitmaps are read at full size.
     const w = Math.max(1, type === 'bitmap' ? costume.pixelWidth : Math.floor(width * scale));
     const h = Math.max(1, type === 'bitmap' ? costume.pixelHeight : Math.floor(height * scale));
-    const data = new Uint32Array(readPicture(source, w, h, type === 'bitmap' ? 1 : scale).buffer);
+    canvas ||= document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    if (type !== 'bitmap') context.setTransform(scale, 0, 0, scale, 0, 0);
+    context.drawImage(source, 0, 0);
+    const data = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
 
     const {left, right, top, bottom, filled, color, opaque} = coverPixels(data, w, h);
     if (right < 0) return {box: [], cells: [], filled, color: null, opaque: null, solid: NOTHING};
@@ -213,7 +219,12 @@ export const findCover = costume => {
 export const proveSolid = costume => {
     const {width, height, source, cover} = costume, scale = SIZE / Math.max(width, height);
     const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
-    clearHoles(cover.opaque, new Uint32Array(readPicture(source, w, h, scale, 0.5).buffer), w, h);
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    context.setTransform(scale, 0, 0, scale, 0.5, 0.5);
+    context.drawImage(source, 0, 0);
+    clearHoles(cover.opaque, new Uint32Array(context.getImageData(0, 0, w, h).data.buffer), w, h);
     cover.solid = solidRects(cover.opaque);
     cover.unproven = false;
 };
