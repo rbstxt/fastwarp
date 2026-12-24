@@ -38,7 +38,7 @@ use crate::exnref::{leb_u32, read_leb};
 use crate::order::Order;
 use anyhow::Result;
 use rayon::prelude::*;
-use wasmparser::{FunctionBody, Operator, Parser, Payload};
+use wasmparser::{BlockType, FunctionBody, Operator, Parser, Payload};
 
 /// Returns the module with the hints in front of its code, and without the names of its functions.
 /// Also tells where its functions are now. `first_script`: the number of the first function that comes from the project, where no table tells.
@@ -169,6 +169,8 @@ enum Cold {
 #[derive(Clone, Copy, Default)]
 struct Arm {
     calls: bool,
+    /// The same, less what hardly ever runs.
+    usually_calls: bool,
     loads: bool,
     tests_nan: bool,
     constants: u32,
@@ -186,6 +188,8 @@ impl Arm {
 
 /// A block that is open while the operators go by.
 struct Open {
+    /// Its operator, if it is an `if`.
+    at: Option<usize>,
     /// Its operator, if it is an `if` that nothing is known about so far.
     undecided: Option<usize>,
     arms: [Arm; 2],
@@ -210,10 +214,10 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                 if nan {
                     cold[i] = Cold::Then;
                 }
-                open.push(Open { undecided: (!nan).then_some(i), arms: Default::default(), has_else: false });
+                open.push(Open { at: Some(i), undecided: (!nan).then_some(i), arms: Default::default(), has_else: false });
             }
             Operator::BrIf { .. } if is_nan(&ops[..i]).is_some() => cold[i] = Cold::Then,
-            Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => open.push(Open { undecided: None, arms: Default::default(), has_else: false }),
+            Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => open.push(Open { at: None, undecided: None, arms: Default::default(), has_else: false }),
             Operator::Else => {
                 if let Some(o) = open.last_mut() {
                     o.has_else = true;
@@ -223,6 +227,9 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                 let Some(o) = open.pop() else { continue };
                 let [then, other] = o.arms;
                 if let (Some(at), true) = (o.undecided, o.has_else) {
+                    // An `if` without a value may be the project's own `if else`. A list in one of its arms does not make that slow.
+                    let own = matches!(ops[at].0, Operator::If { blockty: BlockType::Empty });
+                    let [then, other] = [then, other].map(|arm| Arm { calls: if own { arm.usually_calls } else { arm.calls }, ..arm });
                     cold[at] = if then.is_slow(&other) {
                         Cold::Then
                     } else if other.is_slow(&then) {
@@ -233,14 +240,16 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                 }
                 if let Some(outer) = open.last_mut() {
                     let to = &mut outer.arms[outer.has_else as usize];
-                    for arm in o.arms {
+                    let seldom = o.at.map(|at| cold[at]);
+                    for (arm, cold) in o.arms.into_iter().zip([Cold::Then, Cold::Else]) {
                         to.calls |= arm.calls;
+                        to.usually_calls |= arm.usually_calls && seldom != Some(cold);
                         to.loads |= arm.loads;
                         to.operators += arm.operators;
                     }
                 }
             }
-            Operator::Call { function_index } => arm.calls |= is_slow(*function_index),
+            Operator::Call { function_index } if is_slow(*function_index) => (arm.calls, arm.usually_calls) = (true, true),
             Operator::F64Load { .. } | Operator::I64Load { .. } => arm.loads = true,
             Operator::F64Const { .. } | Operator::I64Const { .. } | Operator::I32Const { .. } => arm.constants += 1,
             Operator::F64Eq => {
