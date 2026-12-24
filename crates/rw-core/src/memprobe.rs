@@ -3,28 +3,40 @@
 
 use std::cell::UnsafeCell;
 use std::fmt::Write as _;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicUsize, AtomicU64};
 
 const CAPACITY: usize = 8192;
 const FIELDS: usize = 4;
 
 struct Ring(UnsafeCell<[u64; CAPACITY * FIELDS]>);
+struct Counter(UnsafeCell<usize>);
 
 unsafe impl Sync for Ring {}
+unsafe impl Sync for Counter {}
+
+impl Counter {
+    const fn new(value: usize) -> Self {
+        Self(UnsafeCell::new(value))
+    }
+    fn load(&self) -> usize {
+        unsafe { *self.0.get() }
+    }
+    fn store(&self, value: usize) {
+        unsafe { *self.0.get() = value };
+    }
+}
 
 static RING: Ring = Ring(UnsafeCell::new([0; CAPACITY * FIELDS]));
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-static TAKEN: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-static NOTES: AtomicU64 = AtomicU64::new(0);
+static NEXT: Counter = Counter::new(0);
+static TAKEN: Counter = Counter::new(0);
+static LIVE: Counter = Counter::new(0);
+static PEAK: Counter = Counter::new(0);
+static NOTES: Counter = Counter::new(0);
 
 pub fn record(kind: u64, a: u64, b: u64, c: u64) {
-    // The editor wasm is single-threaded. Plain load/store avoids compare-exchange or
-    // read-modify-write atomics, which wasm32 without the atomics feature cannot lower.
-    let seq = NEXT.load(Relaxed);
-    NEXT.store(seq + 1, Relaxed);
+    // The editor wasm is single-threaded, and this temporary probe does not allocate while
+    // recording, so the counters cannot be re-entered.
+    let seq = NEXT.load();
+    NEXT.store(seq + 1);
     let slot = (seq % CAPACITY) * FIELDS;
     unsafe {
         let ring = &mut *RING.0.get();
@@ -36,20 +48,20 @@ pub fn record(kind: u64, a: u64, b: u64, c: u64) {
 }
 
 pub fn note(code: u64, a: u64, b: u64, c: u64) {
-    NOTES.store(NOTES.load(Relaxed) + 1, Relaxed);
+    NOTES.store(NOTES.load() + 1);
     record(10_000 + code, a, b, c);
 }
 
 pub fn account_alloc(size: usize) {
-    let live = LIVE.load(Relaxed) + size;
-    LIVE.store(live, Relaxed);
-    if live > PEAK.load(Relaxed) {
-        PEAK.store(live, Relaxed);
+    let live = LIVE.load() + size;
+    LIVE.store(live);
+    if live > PEAK.load() {
+        PEAK.store(live);
     }
 }
 
 pub fn account_dealloc(size: usize) {
-    LIVE.store(LIVE.load(Relaxed).saturating_sub(size), Relaxed);
+    LIVE.store(LIVE.load().saturating_sub(size));
 }
 
 pub fn account_realloc(old_size: usize, new_size: usize) {
@@ -61,14 +73,14 @@ pub fn account_realloc(old_size: usize, new_size: usize) {
 }
 
 pub fn take_json() -> String {
-    let end = NEXT.load(Relaxed);
+    let end = NEXT.load();
     let available_start = end.saturating_sub(CAPACITY);
-    let start = TAKEN.load(Relaxed).max(available_start);
+    let start = TAKEN.load().max(available_start);
     let mut out = format!(
         "{{\"live\":{},\"peak\":{},\"notes\":{},\"start\":{},\"end\":{},\"events\":[",
-        LIVE.load(Relaxed),
-        PEAK.load(Relaxed),
-        NOTES.load(Relaxed),
+        LIVE.load(),
+        PEAK.load(),
+        NOTES.load(),
         start,
         end
     );
@@ -86,6 +98,6 @@ pub fn take_json() -> String {
         let _ = write!(out, "[{seq},{kind},{a},{b},{c}]");
     }
     out.push_str("]}");
-    TAKEN.store(end, Relaxed);
+    TAKEN.store(end);
     out
 }
