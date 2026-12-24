@@ -99,7 +99,12 @@ export function genOdd (seed, size) {
     case 7: return B('data_addtolist', { ITEM: E(2) }, list());
     case 8: return B('data_insertatlist', { INDEX: safeIndex(1), ITEM: E(1) }, list());
     case 9: return B('data_replaceitemoflist', { INDEX: safeIndex(1), ITEM: E(1) }, list());
-    case 10: return B('data_deleteoflist', { INDEX: safeIndex(1) }, list());
+    case 10: { // often several at the same place, in a row or in a loop
+      if (rnd() < .4) return B('data_deleteoflist', { INDEX: safeIndex(1) }, list());
+      const v = pick(V), l = pick(Ls), k = String(ri(5)), at = pick([() => use(B('data_variable', {}, variable(v))), () => lit(k), () => use(B('operator_add', { NUM1: use(B('data_variable', {}, variable(v))), NUM2: lit(k) }))]);
+      const one = () => B('data_deleteoflist', { INDEX: at() }, list(l));
+      return rnd() < .4 ? B('control_repeat', { TIMES: rnd() < .5 ? lit(pick(times)) : use(B('data_variable', {}, variable('n'))), SUBSTACK: [2, one()] }) : seq(Array.from({ length: 2 + ri(3) }, one));
+    }
     case 11: { // a list of equal items: any random index gives the same list
       const x = lit(text()), at = () => lit(pick(['random', 'any'])), R = () => list('R');
       return seq([B('data_deletealloflist', {}, R()), ...Array.from({ length: ri(5) }, () => B('data_addtolist', { ITEM: x }, R())),
