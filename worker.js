@@ -106,11 +106,56 @@ async function fetchRetriedAsset(request, env, pathname) {
     });
 }
 
+// What a shared link to a project shows: its title, author and picture, as on TurboWarp. Only programs that make such
+// previews get here. Cloudflare answers people who open the page from the assets, without this Worker.
+const PROJECT_RE = /^\/(\d+)(?:\/(?:editor|fullscreen|embed|player))?\/?$/;
+
+async function projectInfo(id) {
+    try {
+        const response = await fetch(`https://api.scratch.mit.edu/projects/${id}`, {
+            signal: AbortSignal.timeout(4000),
+            cf: {cacheEverything: true, cacheTtlByStatus: {'200-299': 3600, 404: 300, '500-599': 0}},
+        });
+        if (!response.ok) return null;
+        const {title, author} = await response.json();
+        return typeof title === 'string' && title ? {id, title, author: author?.username} : null;
+    } catch {
+        return null; // the page's own card will do
+    }
+}
+
+function withProjectCard(page, {id, title, author}) {
+    const set = (name, value) => ['meta[property="og:' + name + '"]', {element: tag => { tag.setAttribute('content', value); }}];
+    const remove = name => [`meta[property="og:${name}"]`, {element: tag => { tag.remove(); }}];
+    const handlers = [
+        ['title', {element: tag => { tag.setInnerContent(title); }}],
+        set('title', title),
+        set('image', `https://uploads.scratch.mit.edu/get_image/project/${id}_480x360.png`),
+        set('image:width', '480'),
+        set('image:height', '360'),
+        set('image:alt', title),
+        remove('image:type'),
+        ['head', {element: head => {
+            const add = (name, value) => {
+                head.append(`<meta property="og:${name}" content="${value.replace(/[&"<>]/g, c => `&#${c.charCodeAt(0)};`)}">`, {html: true});
+            };
+            add('url', `https://fastwarp.1zworks.com/${id}`);
+            if (author) add('author', author);
+        }}],
+    ];
+    return handlers.reduce((rewriter, [selector, handler]) => rewriter.on(selector, handler), new HTMLRewriter()).transform(page);
+}
+
 export default {
     async fetch(request, env) {
         const {pathname} = new URL(request.url);
         if (pathname.startsWith(RETRY_PREFIX)) {
             return fetchRetriedAsset(request, env, pathname);
+        }
+        const project = PROJECT_RE.exec(pathname);
+        if (project) {
+            const [page, info] = await Promise.all([env.ASSETS.fetch(request), projectInfo(project[1])]);
+            return info && page.status === 200 ? withProjectCard(page, info) : page;
         }
         if (!isAssetPath(pathname)) {
             return env.ASSETS.fetch(request);
