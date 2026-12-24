@@ -225,11 +225,18 @@ fn known_of(mut c: C) {
             if eqs(c, what, "background #") || eqs(c, what, "backdrop #") || eqs(c, what, "backdrop name") || eqs(c, what, "volume") { continue }
             t = 0
         } else {
-            if eqs(c, what, "x position") || eqs(c, what, "y position") || eqs(c, what, "direction") || eqs(c, what, "costume #") || eqs(c, what, "costume name") || eqs(c, what, "size") || eqs(c, what, "volume") { continue }
+            if eqs(c, what, "costume #") || eqs(c, what, "costume name") || eqs(c, what, "volume") { continue }
             for k in 1..c.ts.len() {
                 if t == NONE && eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), who) { t = k }
             }
-            if t == NONE || t == n.c { continue }
+            if t == NONE { continue }
+            // 元のスプライトはメモリの中で動かないので、位置・向き・大きさはその場所から読める
+            let at: u64 = if eqs(c, what, "x position") { 0 } else { if eqs(c, what, "y position") { 8 } else { if eqs(c, what, "direction") { 16 } else { if eqs(c, what, "size") { 24 } else { NONE } } } }
+            if at != NONE {
+                c.ns[i] = N { op: .Spot, m: if at < 16 { 7 } else { 1 }, a: t, b: at, c: 0, f: 0.0 }
+                continue
+            }
+            if t == n.c { continue }
         }
         for v in 0..c.vs.len() {
             if c.vs[v].t == t && !c.vs[v].list && !c.vs[v].nogen && eqr(c, c.vs[v].name, what) {
@@ -1236,6 +1243,7 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
         .X | .Y | .MouseX | .MouseY | .Days | .Dist => { t = TY_NUMBER }
         .Dir => { t = TY_REAL }
         .Size => { t = TY_POS | TY_ZERO }
+        .Spot => { t = if n.b < 16 { TY_NUMBER } else { if n.b == 16 { TY_REAL } else { TY_POS | TY_ZERO } } }
         .Timer => { t = TY_POS_REAL | TY_ZERO }
         .CosNum | .BackNum => { t = TY_POS_INT }
         .CosName | .BackName | .Answer | .User | .LastKey | .UserId => { t = TY_STRING }
