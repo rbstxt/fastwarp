@@ -63,4 +63,4 @@ console.log('| compiler | project compile ms median (min–max) | generated wasm
 console.log('| --- | ---: | ---: |');
 console.log(`| main | ${row(main)} | ${main.wasmLen} |`);
 console.log(`| branch | ${row(branch)} | ${branch.wasmLen} |`);
-console.log(`| branch / main compile time | ${round(median(branch.times) / median(main.times))}x | wasm delta ${branch.wasmLen - main.wasmLen} bytes |`);
+console.log(`| branch / main compile time | median ${round(median(branch.times) / median(main.times))}x, fastest ${round(Math.min(...branch.times) / Math.min(...main.times))}x | wasm delta ${branch.wasmLen - main.wasmLen} bytes |`);
