@@ -69,7 +69,7 @@ jobs:
         env: { FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
         run: |
           node tools/native-bench/thread-cases.mjs
-          for args in "1 400 24" "2 1000 10" "3 100 45" "4 200 24 still" "5 500 12 looks"; do node tools/native-bench/fuzz-threads.mjs $args --avoid hide --allow turbowarp; done
+          for args in "1 400 24" "2 1000 10" "3 100 45" "4 200 24 still" "5 500 12 looks"; do node tools/native-bench/fuzz-threads.mjs $args --allow turbowarp; done
       - name: Random projects against TurboWarp
         if: ${{ !cancelled() }}
         env: { FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
@@ -131,7 +131,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           node tools/native-bench/thread-cases.mjs
-          for args in "1 100 24" "2 200 10"; do node tools/native-bench/fuzz-threads.mjs $args --avoid hide --allow turbowarp; done
+          for args in "1 100 24" "2 200 10"; do node tools/native-bench/fuzz-threads.mjs $args --allow turbowarp; done
       - name: Random projects against TurboWarp
         if: ${{ !cancelled() }}
         env: { FASTWARP_MATH: legacy }

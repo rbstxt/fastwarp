@@ -187,6 +187,10 @@ impl NativeProject {
         if let Ok(init) = rt.get_typed_func::<(), ()>(&mut store, "rt_init") {
             init.call(&mut store, ())?;
         }
+        // Texts lie in small chunks, and the runtime asks before it takes another one: gc.rs hears of it.
+        if let Ok(chunks) = rt.get_typed_func::<i32, ()>(&mut store, "rt_chunks") {
+            chunks.call(&mut store, 1 << 20)?;
+        }
         let (io, cmd) = (address(&mut store, "rt_io")?, address(&mut store, "rt_cmd")?);
         let look = address(&mut store, "rt_look")?;
         store.data_mut().attach(wasm, io, cmd, look);
