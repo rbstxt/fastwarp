@@ -10,6 +10,9 @@
 # - `stay_aside`: values are not split off at cold blocks that code gets past without a call.
 # - `passed_on`, `arrives_near`: a value stays in its register up to where it is given to a block's parameter, and
 #   arrives in one, where the original stores it at once and loads it again. Inlined recursion does little else.
+# - `within_loop`: the ends of a value's piece that have no uses do not go to memory where a loop would pass them in
+#   every turn.
+# - A conflict in fixed registers, as before calls, splits off cold blocks and outer loops first, too.
 # - `MAX_SPLITS_PER_SPILLSET` is 8 instead of 2.
 #
 # src/fuzzing holds the original's fuzzer; to run it against the allocator's own checker for longer than a second,
