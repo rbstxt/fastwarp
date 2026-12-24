@@ -379,7 +379,7 @@ fn delete_loop(mut c: C, s: S) -> bool {
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     let kept = c.kept.len()
-    let share = c.warp && !c.sm && c.deep == 0
+    let share = c.warp && !breaks(c) && c.deep == 0
     while i != 0 {
         let e = batch_end(c, i)
         if e != i {
@@ -755,7 +755,7 @@ fn one_stmt(mut c: C, i: u64) {
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
+            let r = if c.warp { int_bounds(c, s.b) } else { unknown_bounds() }
             if c.locd[s.a] != NONE {
                 if r.lo <= r.hi { integer(mut c, s.b) } else {
                     numn(mut c, s.b)
@@ -766,7 +766,7 @@ fn one_stmt(mut c: C, i: u64) {
                 remember_bounds(mut c, s.a, r)
                 return
             }
-            let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
+            let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
             if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
                 integer(mut c, s.b)
                 c.b(0xB7)
@@ -777,7 +777,7 @@ fn one_stmt(mut c: C, i: u64) {
                 stored_at(mut c, s.b, c.sens[s.a])
                 c.b(0xBF)
             }
-            if c.sm && !c.deferred {
+            if breaks(c) {
                 if !c.warp {
                     let t = local(mut c, TD)
                     c.tee_(t)
@@ -807,6 +807,8 @@ fn one_stmt(mut c: C, i: u64) {
                 } else { wrote(mut c, s.a) }
                 note(mut c, s.a)
                 c.mem(F64ST, off)
+                // 再開地点では忘れるので、そこまでは範囲も確かなまま
+                if c.warp { remember_bounds(mut c, s.a, r) }
             } else {
                 keep_var(mut c, s.a)
                 remember_bounds(mut c, s.a, r)
@@ -1351,7 +1353,7 @@ fn each(mut c: C, s: S) {
         let active: Vec<u64> = []
         let texts = own_texts(mut c, s, s.c, m)
         // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
-        let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
+        let whole_var = narrow && c.warp && !breaks(c) && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
         if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active, r.lo > 0) }
         if whole_var {
             c.locd[s.a] = local(mut c, TI)
@@ -1387,7 +1389,7 @@ fn each(mut c: C, s: S) {
             c.b(0xA0)
         }
         c.set_(n)
-        let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
+        let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
         if whole_var {
             c.set_(c.locd[s.a])
@@ -1395,14 +1397,12 @@ fn each(mut c: C, s: S) {
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }
-        if c.sm && !c.deferred {
+        if breaks(c) {
             note(mut c, s.a)
             c.mem(F64ST, off)
             wrote(mut c, s.a)
-        } else {
-            keep_var(mut c, s.a)
-            if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
-        }
+        } else { keep_var(mut c, s.a) }
+        if narrow && c.warp { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
         list_of(mut c, s.c)
         settle(mut c, top, m)
@@ -1441,6 +1441,7 @@ fn each(mut c: C, s: S) {
     c.get_(n)
     note(mut c, s.a)
     c.mem(F64ST, off)
+    remember_bounds(mut c, s.a, unknown_bounds())
     wrote(mut c, s.a)
     free(mut c, TD, n)
     in_loop(mut c, s.c, top)
@@ -1642,17 +1643,71 @@ fn nodes(c: C, i: u64) -> u64 {
     }
 }
 
+/// 手続きqのフレームfを、GCの根として登録する
+fn root_child(mut c: C, q: u64, f: u64) {
+    c.get_(f)
+    c.b(0x41)
+    c.rel.push(CHILD + c.o.len())
+    leb5(mut c.o, q, false)
+    c.call_(RT_ROOT_ADD)
+    c.get_(f)
+    c.i32(1)
+    c.mem(I32ST, 8)
+}
+
+// 互いに呼び合う手続き(traced)は、引数のすぐ後ろに、自分を囲む6段を1段8ビットで持つ。いちばん下が自分への呼び出しで、
+// ifやループと、輪の外の手続きは0。上の16ビットは空くので、GCには小さな数に見える。
+const STEPS: u64 = 0xFFFF_FFFF_FFFF
+fn step_of(q: u64) -> u64 { q % 255 + 1 }
+
+/// この場所を囲む6段を積む。上にはみ出した分は残る
+fn steps_here(mut c: C) {
+    c.get_(1)
+    c.mem(I64LD, 16 + c.ps[c.p].an * 8)
+    c.i64(c.depth * 8)
+    c.b(0x86)
+}
+
+/// 手続きqのフレームfに、qを囲むことになる6段を書く
+fn trace(mut c: C, q: u64, f: u64) {
+    c.get_(f)
+    if c.p != NONE && c.traced[c.p] && c.depth < 5 {
+        steps_here(mut c)
+        c.i64(8)
+        c.b(0x86)
+        c.i64(STEPS)
+        c.b(0x83)
+        c.i64(step_of(q))
+        c.b(0x84)
+    } else { c.i64(step_of(q)) }
+    c.mem(I64ST, 16 + c.ps[q].an * 8)
+}
+
+/// この場所を囲む6段に、手続きqの呼び出しがあるか
+fn called_before(mut c: C, q: u64) {
+    let t = local(mut c, TL)
+    steps_here(mut c)
+    c.i64(step_of(q) * 0x0101_0101_0101)
+    c.b(0x85)
+    c.tee_(t)
+    c.i64(0x0101_0101_0101)
+    c.b(0x7D)
+    c.get_(t)
+    c.i64(STEPS)
+    c.b(0x85)
+    c.b(0x83)
+    c.i64(0x8080_8080_8080)
+    c.b(0x83)
+    c.i64(0)
+    c.b(0x52)
+    free(mut c, TL, t)
+}
+
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
     let p = c.ps[q]
     if p.body == 0 || inline_small(mut c, k, p) { return }
-    // ScratchのisRecursiveCallが調べるのは手前の6段だけ。それより深いところからの呼び出しは再帰と気づかれず、中断しない
-    if !c.warp && q == c.p && c.depth <= 5 {
-        let l = label(mut c)
-        pause(mut c, l)
-        place(mut c, l)
-    }
     if !p.y {
         call_plain(mut c, k)
         if p.ret { c.b(0x1A) }
@@ -1673,6 +1728,19 @@ fn call_stmt(mut c: C, s: S) {
     }
     store_slot(mut c, 4, I32ST, f)
     let l = label(mut c)
+    if c.traced[q] { trace(mut c, q, f) }
+    // ScratchのisRecursiveCallが調べるのは手前の6段だけ。それより深いところからの呼び出しは再帰と気づかれず、中断しない。
+    // 引数は中断の前に決まる
+    if !c.warp && q == c.p && c.depth <= 5 {
+        root_child(mut c, q, f)
+        pause(mut c, l)
+    } else if s.c == 1 {
+        called_before(mut c, q)
+        if_(mut c)
+        root_child(mut c, q, f)
+        pause(mut c, l)
+        end(mut c)
+    }
     place(mut c, l)
     if p.warp && !c.warp { start_warp(mut c) }
     c.get_(0)
@@ -1686,14 +1754,7 @@ fn call_stmt(mut c: C, s: S) {
     c.mem(I32LD, 8)
     c.b(0x45)
     if_(mut c)
-    c.get_(f)
-    c.b(0x41)
-    c.rel.push(CHILD + c.o.len())
-    leb5(mut c.o, q, false)
-    c.call_(RT_ROOT_ADD)
-    c.get_(f)
-    c.i32(1)
-    c.mem(I32ST, 8)
+    root_child(mut c, q, f)
     end(mut c)
     // 子が同じ場所で待っているだけでも、ここへ来るまでに変えたものがあれば1にする
     c.i32(1)
@@ -1828,7 +1889,7 @@ fn proc_code(mut c: C, i: u64) {
     c.inproc = true
     c.retv = p.ret && !p.y
     if p.y {
-        body(mut c, p.t, p.warp, true, 2, p.an, p.body, "ii>i")
+        body(mut c, p.t, p.warp, true, 2, p.an + (if c.traced[i] { 1 } else { 0 }), p.body, "ii>i")
         c.ps[i].frame = 16 + c.slots * 8
     } else {
         let sig = "i"

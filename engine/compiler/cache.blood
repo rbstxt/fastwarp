@@ -326,7 +326,7 @@ pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
         }
         .DelAll => { m[s.a] |= 2 }
         .Del => {
-            m[s.a] |= if c.ns[s.b].op == Op.Str { 3 } else { 4 }
+            m[s.a] |= if is_text(c, s.b, "last") || is_text(c, s.b, "all") { 3 } else { 4 }
             see(c, s.b, mut m)
         }
         .Insert => {
@@ -422,6 +422,9 @@ fn see(c: C, i: u64, mut m: Vec<u64>) {
 
 /// ループの手前で呼ぶ。ループ内で勝手に変わるものを忘れ、残りのうち使うものを先に読み込む。
 /// 戻り値はループの先頭(と出口)で成り立つ状態
+/// 今いる所の途中に、再開地点がありうるか。状態機械でも、中断しないループの中には無いので、値をローカルに持ち続けてよい
+pub fn breaks(c: C) -> bool { c.sm && !c.deferred }
+
 pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     let budget: u64 = 64
     split(mut c, m)
@@ -434,7 +437,7 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
         }
         // 書くだけの変数も読み込んでおけば、ループの中では一度もメモリへ書かずに済む
         if c.vs[i].list && c.vs[i].fixed && still(c, i) { continue }
-        let held = (!c.sm || c.deferred) && !c.vs[i].list && (m[i] & 2) != 0
+        let held = !breaks(c) && !c.vs[i].list && (m[i] & 2) != 0
         if budget > 0 && ((m[i] & 1) != 0 || held) && (c.have[i] & 1) == 0 {
             read(mut c, i)
             c.b(0x1A)
@@ -713,7 +716,7 @@ fn reach(mut c: C, head: u64, v: u64, m: Vec<u64>, mut env: Vec<Bounds>) -> Boun
 /// 多くてもcount回まわるループを通して整数の範囲に収まる和を、i32のローカルで持つ。
 /// eachは、周ごとに1からcountまで進むfor eachの変数(なければNONE)
 pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, each: u64, mut active: Vec<u64>, must_run: bool) {
-    if count <= 0 || c.sm || !c.warp || m[c.vs.len()] != 0 { return }
+    if count <= 0 || breaks(c) || !c.warp || m[c.vs.len()] != 0 { return }
     let env: Vec<Bounds> = []
     let tried: u64 = 0
     for v in 0..c.vs.len() {
@@ -805,7 +808,7 @@ fn has_append(c: C, head: u64, v: u64) -> bool {
 /// 前の周で作った見出しを使い回せる。入口で消すので、ループの外で共有された文字列は変わらない。
 pub fn own_texts(mut c: C, loop_stmt: S, body: u64, m: Vec<u64>) -> Vec<u64> {
     let texts: Vec<u64> = []
-    if c.sm || !c.warp || m[c.vs.len()] != 0 { return texts }
+    if breaks(c) || !c.warp || m[c.vs.len()] != 0 { return texts }
     for v in 0..c.vs.len() {
         if c.vs[v].list || c.own[v] || (m[v] & 22) != 2 || !has_append(c, body, v) { continue }
         if (loop_stmt.op is .Until | .While) && leaks(c, loop_stmt.a, v, false) { continue }
@@ -955,7 +958,7 @@ fn places_in(c: C, head: u64, v: u64) -> bool {
 /// 入口で値を確かめ、合っていればi32で数える版を、合わなければ今までの版を走らせる
 pub fn guess_integers(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, many: bool) -> Vec<u64> {
     let found: Vec<u64> = []
-    if c.sm || !c.warp || m[c.vs.len()] != 0 || plain_size(c, loop_stmt.b) > 24 { return found }
+    if breaks(c) || !c.warp || m[c.vs.len()] != 0 || plain_size(c, loop_stmt.b) > 24 { return found }
     let env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
     for x in 0..c.vs.len() {
         if c.vs[x].list { continue }
@@ -1037,7 +1040,7 @@ pub fn steady_integers(mut c: C, guesses: Vec<u64>, m: Vec<u64>, mut active: Vec
 /// 最終値を別々に検査する。途中の観測・呼び出しや、中断後に他スクリプトからの変更がありうるときは使わない。
 pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i64, min_count: i64) -> Vec<u64> {
     let active: Vec<u64> = []
-    if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
+    if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || breaks(c) || !c.warp || m[c.vs.len()] != 0 { return active }
     let i = loop_stmt.b
     while i != 0 {
         let at = i
@@ -1115,7 +1118,7 @@ pub fn end_counters(mut c: C, active: Vec<u64>) {
 /// 外側で既に読んだものは再利用し、このループで確保した分だけ出口で返す。
 pub fn list_flags(mut c: C, m: Vec<u64>) -> Vec<u64> {
     let flags: Vec<u64> = []
-    if !c.warp || c.sm { return flags }
+    if !c.warp || breaks(c) { return flags }
     for v in 0..c.vs.len() {
         if (m[v] & 62) != 8 || !c.vs[v].list || (c.vs[v].m & 60) == 0 { continue }
         if c.allnum[v] != NONE || c.ts[c.vs[v].t].clonable { continue }

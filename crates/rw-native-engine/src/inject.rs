@@ -820,13 +820,17 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     call_any(&mut c, at, numbers, lazy, [p, leaf, leaf_func, r]);
     c.local_get(r).if_(EMPTY);
     {
-        // It stopped: go on where it did.
-        c.local_get(leaf).i32_load(arg(4, 2)).local_tee(q).if_(EMPTY);
+        // It stopped: go on where it did. A block that calls itself stops with the frame for the call ready, but `enter`
+        // has not been there yet and the function is missing: it is the caller that goes on.
         c.loop_(EMPTY);
-        c.local_get(q).local_tee(leaf).i32_load(arg(4, 2)).local_tee(q).br_if(0);
-        c.end();
+        c.local_get(leaf).i32_load(arg(4, 2)).local_tee(q).if_(EMPTY);
+        c.local_get(q).i32_load(arg(12, 2)).if_(EMPTY);
+        c.local_get(q).local_set(leaf);
         c.local_get(p).local_get(leaf).i32_store(arg(thread::LEAF, 2));
         c.local_get(p).local_get(leaf).i32_load(arg(12, 2)).i32_store(arg(thread::LEAF_FUNC, 2));
+        c.br(2);
+        c.end();
+        c.end();
         c.end();
     }
     c.else_();
