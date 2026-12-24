@@ -4,15 +4,17 @@
 //   native  only FastWarp Native: a fault in crates/rw-native-engine
 //   engine  the engine in the browser too: a fault in engine/
 //   turbowarp  as `engine`, but TurboWarp's compiler differs from Scratch in the same way
-// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks|still] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp]
+// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks|still] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp] [--browser]
 //   looks    motion, looks and sensing with odd arguments, in a few scripts that hardly meet
 //   still    as usual but without a look at the time, so that FastWarp Native can go by the real clock (virtual.mjs)
+//   --browser  plays them only in the engine of the browser, without FastWarp Native
 //   --avoid  blocks to leave out (hide: engine/rt does not ask for a redraw when a sprite shows and hides in one pass); --only  plays project K alone and prints it; --allow  kinds that do not fail the run
-import {browserEngine, difference, native, official, turbowarp} from './virtual.mjs';
+import {browserEngine, difference, native as nativeEngine, official, turbowarp} from './virtual.mjs';
 import {project, show} from './scripts.mjs';
 
 const args = process.argv.slice(2), has = name => args.includes(name) && !!args.splice(args.indexOf(name), 1);
 const option = (name, usual) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : usual);
+const native = has('--browser') ? browserEngine : nativeEngine;
 const shrinking = has('--shrink'), shown = +option('--show', 8), only = option('--only', null);
 const avoid = new Set(option('--avoid', '').split(',')), allowed = option('--allow', '').split(',');
 const mode = args.length > 3 ? args.pop() : 'threads';
@@ -76,7 +78,9 @@ function generateThreads (k) {
         () => ['=', ['var', 'v'], int(3)], () => (still ? ['=', ['var', 'a'], int(9)] : ['>', ['timer'], pick([0.03, 0.1, 0.2])]), () => ['key', pick(keys)], () => ['mouseDown'],
         () => ['not', ['>', ['logLength'], 10 + int(60)]], () => ['>', ['logLength'], int(40)]
     ])();
-    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => [still ? 'answer' : 'timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName']])();
+    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => [still ? 'answer' : 'timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName'],
+        // Letters the compiled code leaves to the runtime: of a number, and past U+00FF.
+        () => ['letter', 2, ['+', ['var', 'v'], 120]], () => ['letter', ['+', ['var', 'v'], 1], 'あいうえお']])();
     const log = () => { const tag = `${sprite}.${mark++}`; return ['log', chance(0.6) ? ['join', tag + ' ', ['join', ['var', 'v'], chance(0.4) ? ['join', ' ', value()] : '']] : tag]; };
     // What a block of each kind needs. In warp nothing may wait for time, which stands still there.
     const kinds = {

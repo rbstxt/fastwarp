@@ -305,7 +305,7 @@ function comparePair(tw, bw) {
   // target whose thread one engine ran and the other did not (yet).
   let stepsDiff = null;
   const ts = tw.steps ?? [], bs = bw.steps ?? [];
-  if (ts.length || bs.length) {
+  if (ts.length && bs.length) {
     // The pass counters of the two harnesses do not line up exactly; compare frame and target.
     const norm = s => s.replace(/^(\d+)\.\d+\./, '$1.');
     for (let i = 0; i < Math.max(ts.length, bs.length); i++) {
@@ -450,7 +450,8 @@ async function main() {
   }
   const outFile = opt.out ?? 'out/replay/replay.json';
   mkdirSync(dirname(resolve(outFile)), { recursive: true });
-  writeFileSync(resolve(outFile), JSON.stringify(out, null, 1));
+  // The whole states served the comparison. Written out, those of a project with long lists fill gigabytes.
+  writeFileSync(resolve(outFile), JSON.stringify(out, (key, value) => key === 'stateTexts' ? undefined : value, 1));
   console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\treason\tcompared through\tfirst differing frame / field\tframes TW / FW');
   for (const p of Object.values(out.projects)) {
     const s = p.summary;

@@ -1,6 +1,7 @@
 # cranelift-codegen 0.139.1 from crates.io, the compiler behind Wasmtime, with one change for FastWarp Native: short
 # innermost loops do not begin where they would touch one line of the cache more than they have to. On x64 such a loop runs
-# at half speed, and which loops it hit changed with every edit elsewhere in a function. Cranelift has no setting for it.
+# at half speed, and which loops it hit changed with every edit elsewhere in a function. Longer innermost loops begin at a
+# multiple of 32. Cranelift has no setting for it.
 #
 # Changed are, marked with "FastWarp"; `diff` against the original shows all of it:
 # - src/machinst/vcode.rs: `short_loops` finds the loops, `loop_padding` decides, `emit` puts the nops.
