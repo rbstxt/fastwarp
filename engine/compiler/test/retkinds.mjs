@@ -181,6 +181,16 @@ check('NaN return is exact in arithmetic', b => {
   b.def('nan', [], () => [b.ret(b.sqrt(b.num(-1)))]);
 }, b => b.set('total', b.add(b.call('nan'), b.num(1))), 'total', 1);
 
+for (const [name, variable, want] of [['side-effecting NaN return runs once', 'x', 1], ['side-effecting NaN arithmetic', 'total', 1]]) {
+  check(name, b => {
+    b.def('nan', [], () => [b.set('x', b.add(b.variable('x'), b.num(1))), b.ret(b.sqrt(b.num(-1)))]);
+  }, b => [b.set('x', b.num(0)), b.set('total', b.add(b.call('nan'), b.num(1)))], variable, want);
+}
+
+check('infinity return', b => {
+  b.def('inf', [], () => [b.ret(b.div(b.num(1), b.num(0)))]);
+}, b => b.set('total', b.call('inf')), 'total', Infinity);
+
 check('infinity multiplication keeps NaN in the return type', b => {
   b.def('infnan', [], () => [b.ret(b.mul(b.num(0), b.num(Infinity)))]);
 }, b => b.set('total', b.add(b.call('infnan'), b.num(1))), 'total', 1);
