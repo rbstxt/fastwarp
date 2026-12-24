@@ -8,6 +8,7 @@
 // FastWarp Native go by the real one: for projects that do not look at the time, in the code that they really run in.
 // A spec is {project, frames, seed, trace, actions, ...}, as crates/rw-native-engine/src/play.rs
 // explains; the answer is {state, trace}: what every sprite and clone holds, and how long the list `trace` was after each frame.
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -18,7 +19,7 @@ import HostAudio from '../../engine/web/host/audio.js';
 import createFallbackRenderer from '../../engine/web/host/fallback-renderer.js';
 import {TargetOffset} from '../../engine/web/host/targets.js';
 
-const root = new URL('../../', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../../', import.meta.url));
 const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'];
 
 /** Runs `body` with the clock, the random numbers and setTimeout of page.js in place of the real ones. */

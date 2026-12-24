@@ -27,7 +27,9 @@ esac
 mkdir "$tmp/fractch" && cd "$tmp/fractch" && npm install -s --ignore-scripts --no-audit --no-fund fractch@0.9 >/dev/null
 ./node_modules/.bin/fractch to "$tmp/suite.sb3" from "$project"
 rm -rf "$out/assets" "$out/project.json" "$out/suite.sb3"; mkdir -p "$out/assets"
-unzip -q "$tmp/suite.sb3" -d "$out/assets" && mv "$out/assets/project.json" "$out/" && mv "$tmp/suite.sb3" "$out/"
+if command -v unzip >/dev/null; then unzip -q "$tmp/suite.sb3" -d "$out/assets"
+else "$SYSTEMROOT/System32/tar.exe" -xf "$tmp/suite.sb3" -C "$out/assets"; fi # Git for Windows has no unzip
+mv "$out/assets/project.json" "$out/" && mv "$tmp/suite.sb3" "$out/"
 git -C "$src" rev-parse HEAD > "$out/COMMIT"
 echo "$suite $(git -C "$src" log -1 --format='%H %s')"
 echo "suite in $out ($(ls "$out/assets" | wc -l) assets, $(wc -c < "$out/suite.sb3") bytes as .sb3)"

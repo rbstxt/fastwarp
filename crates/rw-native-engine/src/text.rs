@@ -170,11 +170,8 @@ mod vector {
     pub fn all(a: Units) -> bool { _mm256_movemask_epi8(a) == -1 }
     #[inline]
     #[target_feature(enable = "avx2")]
-    pub fn fold(x: Units) -> Units {
-        let upper = _mm256_and_si256(_mm256_cmpgt_epi16(x, _mm256_set1_epi16(0x40)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0x5B), x));
-        _mm256_or_si256(x, _mm256_and_si256(upper, _mm256_set1_epi16(0x20)))
-    }
-    /// All ones for each unit that the other `fold` knows.
+    pub fn or(a: Units, b: Units) -> Units { _mm256_or_si256(a, b) }
+    /// All ones for each unit that `fold` knows.
     #[inline]
     #[target_feature(enable = "avx2")]
     pub fn known(x: Units) -> Units {
@@ -219,16 +216,12 @@ mod vector {
     pub fn all(a: Units) -> bool { vminvq_u16(vandq_u16(a[0], a[1])) == u16::MAX }
     #[inline]
     #[target_feature(enable = "neon")]
-    pub fn fold(x: Units) -> Units {
-        [0, 1].map(|i| {
-            let upper = vcltq_u16(vsubq_u16(x[i], vdupq_n_u16(0x41)), vdupq_n_u16(26));
-            vorrq_u16(x[i], vandq_u16(upper, vdupq_n_u16(0x20)))
-        })
-    }
+    pub fn or(a: Units, b: Units) -> Units { [vorrq_u16(a[0], b[0]), vorrq_u16(a[1], b[1])] }
     #[inline]
     #[target_feature(enable = "neon")]
     pub fn known(x: Units) -> Units {
-        [0, 1].map(|i| vorrq_u16(vcltq_u16(x[i], vdupq_n_u16(0x80)), vcleq_u16(vsubq_u16(x[i], vdupq_n_u16(0x2E80)), vdupq_n_u16(0xA63F - 0x2E80))))
+        let one = |x| vorrq_u16(vcltq_u16(x, vdupq_n_u16(0x80)), vcleq_u16(vsubq_u16(x, vdupq_n_u16(0x2E80)), vdupq_n_u16(0xA63F - 0x2E80)));
+        [one(x[0]), one(x[1])]
     }
 }
 
@@ -256,18 +249,20 @@ fn search(text: &[u16], part: &[u16]) -> Option<bool> {
         let found = (0..places).any(matches);
         return (found || text.iter().all(|&u| fold(u).is_some())).then_some(found);
     }
-    let [first, last] = [vector::splat(lower[0]), vector::splat(lower[size - 1])];
+    // Setting one bit makes small letters of capital ones, and other characters of some, which `matches` sorts out.
+    let bit = vector::splat(0x20);
+    let [first, last] = [vector::splat(lower[0] | 0x20), vector::splat(lower[size - 1] | 0x20)];
     // SAFETY: called with places where 16 units follow.
     let load = |at: usize| vector::load(unsafe { &*text.as_ptr().add(at).cast() });
-    let mut all_known = vector::splat(u16::MAX);
+    let mut seen = vector::splat(0);
     let mut at = 0;
     loop {
         // The last step goes back to end where the places end.
         at = at.min(places - WIDTH);
         let here = load(at);
-        all_known = vector::and(all_known, vector::known(here));
-        let begins = vector::equal(vector::fold(here), first);
-        let ends = vector::equal(vector::fold(load(at + size - 1)), last);
+        seen = vector::or(seen, here);
+        let begins = vector::equal(vector::or(here, bit), first);
+        let ends = vector::equal(vector::or(load(at + size - 1), bit), last);
         let mut hits = vector::mask(vector::and(begins, ends));
         while hits != 0 {
             if matches(at + hits.trailing_zeros() as usize / vector::BITS) {
@@ -280,7 +275,10 @@ fn search(text: &[u16], part: &[u16]) -> Option<bool> {
             break;
         }
     }
-    let known = vector::all(all_known) && text[places..].iter().all(|&u| fold(u).is_some());
+    // Mostly the text is ASCII, which has none of these bits.
+    let ascii = vector::all(vector::equal(vector::and(seen, vector::splat(0xFF80)), vector::splat(0)));
+    let known = ascii || (0..places.div_ceil(WIDTH)).all(|i| vector::all(vector::known(load((i * WIDTH).min(places - WIDTH)))));
+    let known = known && text[places..].iter().all(|&u| fold(u).is_some());
     known.then_some(false)
 }
 

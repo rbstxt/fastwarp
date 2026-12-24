@@ -1,10 +1,11 @@
 // Plays the engine's own test projects (engine/tests/projects) in FastWarp Native and compares what the sprites hold
 // with expected.json, captured from TurboWarp by engine/tools/conform/micro.mjs.
 // usage: node tools/native-bench/own-projects.mjs [case...]      needs engine/dist; FASTWARP_RUN names the binary
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import {difference, native} from './virtual.mjs';
 
-const root = new URL('../../engine/tests/projects/', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../../engine/tests/projects/', import.meta.url));
 const read = file => JSON.parse(fs.readFileSync(root + file, 'utf8'));
 const wanted = process.argv.slice(2);
 const cases = (wanted.length ? wanted : fs.readdirSync(root).sort()).filter(name => fs.existsSync(`${root}${name}/expected.json`));

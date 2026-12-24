@@ -233,7 +233,8 @@ impl Counter {
         if self.pace.get() == 0.0 {
             self.measure(elapsed, ticks_before);
         }
-        let left = 1_000_000 - elapsed.subsec_nanos() % 1_000_000;
+        // Systems round their clocks down, Windows to 100 nanoseconds.
+        let left = (1_000_000 - elapsed.subsec_nanos() % 1_000_000).saturating_sub(500);
         self.from.set(ticks_before);
         self.span.set((left as f64 * self.pace.get()) as u64);
     }

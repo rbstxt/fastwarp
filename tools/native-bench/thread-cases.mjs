@@ -3,6 +3,7 @@
 // `cargo test`, from crates/rw-native-engine/tests/threads.json, which --capture writes.
 // usage: node tools/native-bench/thread-cases.mjs [--capture] [--all] [name...]
 //   Without --capture FastWarp Native is compared; --all adds TurboWarp's compiler and the engine in the browser.
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import {browserEngine, difference, native, official, turbowarp} from './virtual.mjs';
 import {project, show} from './scripts.mjs';
@@ -75,7 +76,7 @@ const cases = {
 
 const args = process.argv.slice(2), has = name => args.includes(name) && !!args.splice(args.indexOf(name), 1);
 const capture = has('--capture'), all = has('--all');
-const fixture = new URL('../../crates/rw-native-engine/tests/threads.json', import.meta.url).pathname;
+const fixture = fileURLToPath(new URL('../../crates/rw-native-engine/tests/threads.json', import.meta.url));
 const out = [];
 let failures = 0;
 for (const [name, [sprites, {stage = [], frames = 3, actions = [], turbo = false} = {}]] of Object.entries(cases)) {

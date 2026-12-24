@@ -6,6 +6,7 @@
 //          [--native-args "..."] [--bench CLONE] [--download]   (needs bun)
 //   --bench     an existing clone of scratch-bench outside the repository, projects already fetched into it included; it is kept
 //   --download  allows the download outside CI
+import { fileURLToPath } from 'node:url';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,7 +26,7 @@ if (!clone) {
     clone = path.join(tmp, 'scratch-bench');
     execFileSync('git', ['clone', '-q', '--depth', '1', 'https://github.com/gradylink/scratch-bench', clone], {stdio: 'inherit'});
 }
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const {baked, missing} = JSON.parse(execFileSync('bun', [path.join(here, 'bake-projects.mjs'), clone, ...(opt.ids ?? '').split(',').filter(Boolean)], {maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'inherit']}).toString().trim().split('\n').at(-1));
 
 const results = {schema: 1, date: new Date().toISOString(), host: hostInfo(), projects: {}, missing};
