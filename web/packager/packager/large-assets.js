@@ -11,7 +11,7 @@
 // useBuildId is used for cache validation of files served by this site.
 
 const electron = (name) => `https://github.com/electron/electron/releases/download/v22.3.27/electron-v22.3.27-${name}.zip`;
-const nwjs = (name) => `https://dl.nwjs.io/v0.68.1/nwjs-v0.68.1-${name}.zip`;
+const nwjs = (name, extension = 'zip') => `https://dl.nwjs.io/v0.68.1/nwjs-v0.68.1-${name}.${extension}`;
 
 // curl -sI -H 'Origin: https://fastwarp.1zworks.com' (and the same command after following the
 // redirect) shows no Access-Control-Allow-Origin header from either GitHub's Electron releases
@@ -43,8 +43,11 @@ export default {
         ...desktopUnavailable,
     },
     'nwjs-linux-x64': {
-        src: nwjs('linux-x64'),
-        sha256: '5f597add1a2b6f13592117cc955111cea8211c13b21165e29c6616f385df5b94',
+        // NW.js publishes Linux as tar.gz rather than zip, so this target also needs archive
+        // extraction support before it can be enabled. The zip checksum in TurboWarp's table is
+        // for its repacked mirror, not the official tar.gz.
+        src: nwjs('linux-x64', 'tar.gz'),
+        sha256: null,
         estimatedSize: 135854818,
         ...desktopUnavailable,
     },
