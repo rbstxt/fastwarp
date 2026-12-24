@@ -1096,6 +1096,7 @@ pub fn call_plain(mut c: C, k: u64) {
             let off = vaddr(mut c, v)
             c.get_(t)
             c.mem(F64ST, off)
+            wrote(mut c, v)
             free(mut c, TD, t)
         } else {
             keep_var(mut c, v)
