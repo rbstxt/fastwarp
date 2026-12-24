@@ -75,8 +75,8 @@ export function genModulo() {
   const initial = () => {
     const k = rnd();
     if (k < .09) return expr('multiply', value(0), value(-1));
-    if (k < .18) return value(pick([0.5, -2.5, 1.25, -0.75]));
-    return value(pick([0, 1, 2, 7, 21, -1, -7, -21, 2147483646, 2147483647, -2147483647, -2147483648, smallInt()]));
+    if (k < .18) return expr('add', value(0), value(pick([0.5, -2.5, 1.25, -0.75])));
+    return expr('add', value(0), value(pick([0, 1, 2, 7, 21, -1, -7, -21, 2147483646, 2147483647, -2147483647, -2147483648, smallInt()])));
   };
   const atom = d => {
     const k = rnd();
