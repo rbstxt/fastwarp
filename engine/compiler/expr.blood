@@ -1520,9 +1520,11 @@ pub fn cond(mut c: C, i: u64) {
             c.call_(RT_LIST_HAS)
         }
         .Contains => {
-            val(mut c, n.a)
-            val(mut c, n.b)
-            c.call_(RT_CONTAINS)
+            if !has_letter(mut c, n) {
+                val(mut c, n.a)
+                val(mut c, n.b)
+                c.call_(RT_CONTAINS)
+            }
         }
         .MouseDown => {
             io(mut c)
@@ -1975,6 +1977,48 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
         c.i32(k.to_i64())
         c.call_(RT_LETTER_CMP)
     }
+    true
+}
+
+/// 1文字が含まれるか。区切り文字かどうかを1文字ずつ調べる処理に多い。1文字の文字列は作らず、文字のまま探す
+fn has_letter(mut c: C, n: N) -> bool {
+    let part = c.ns[n.b]
+    if part.op == Op.Str {
+        let r = c.strs[part.a].r
+        if r.e - r.s != 1 || c.src[r.s] >= 127 { return false }
+        val(mut c, n.a)
+        c.i32(c.src[r.s].to_i64())
+        c.call_(RT_HAS_LETTER)
+        return true
+    }
+    if part.op != Op.Letter || c.cold { return false }
+    let text = local(mut c, TL)
+    val(mut c, n.a)
+    c.set_(text)
+    let at = letter_operands(mut c, part)
+    c.b(0x02)
+    c.b(TI)
+    c.b(0x02)
+    c.b(0x40)
+    letter_unit(mut c, at)
+    c.tee_(at.unit)
+    c.i32(127)
+    c.b(0x4B)
+    c.b(0x0D)
+    c.b(0)
+    c.get_(text)
+    c.get_(at.unit)
+    c.call_(RT_HAS_LETTER)
+    c.b(0x0C)
+    c.b(1)
+    c.b(0x0B)
+    c.get_(text)
+    letter_again(mut c, at)
+    c.call_(RT_LETTER)
+    c.call_(RT_CONTAINS)
+    c.b(0x0B)
+    letter_free(mut c, at)
+    free(mut c, TL, text)
     true
 }
 
