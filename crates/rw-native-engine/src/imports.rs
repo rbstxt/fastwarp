@@ -171,9 +171,12 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
 fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i32 {
     let limit = if cx.data_mut().has_misc_limits() { 360.0 } else { 1000.0 };
     let h = cx.data_mut();
-    let Some(target) = h.target_at(ptr).and_then(|t| h.targets.get_mut(t)) else { return 0 };
+    let Some(id) = h.target_at(ptr) else { return 0 };
+    let Some(target) = h.targets.get_mut(id) else { return 0 };
     let (effect, limit) = if which == 0 { (&mut target.pitch, limit) } else { (&mut target.pan, 100.0) };
     *effect = clamp(value + if change != 0 { *effect } else { 0.0 }, -limit, limit);
+    let pitch = target.pitch;
+    h.audio.set_pitch(id, pitch, h.clock.now());
     host::next_frame(cx)
 }
 
@@ -317,8 +320,11 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("sound_effect", |cx, t: i32, which: i32, value: f64, change: i32| -> i32 { Ok(sound_effect(&mut cx, t, which, value, change)) });
     h!("sound_effects_clear", |cx, t: i32| -> () {
         let h = cx.data_mut();
-        if let Some(target) = h.target_at(t).and_then(|t| h.targets.get_mut(t)) {
+        if let Some(id) = h.target_at(t)
+            && let Some(target) = h.targets.get_mut(id)
+        {
             (target.pitch, target.pan) = (0.0, 0.0);
+            h.audio.set_pitch(id, 0.0, h.clock.now());
         }
         Ok(())
     });
