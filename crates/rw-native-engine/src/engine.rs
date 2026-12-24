@@ -10,6 +10,7 @@
 //! cargo build …                                   # build.rs finds that directory and embeds it
 //! ```
 
+use crate::order::Order;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use wasmtime::{Config, Engine, Module, OptLevel};
@@ -55,6 +56,10 @@ fn config() -> Config {
 pub fn engine() -> Result<Engine> {
     let mut config = config();
     config.parallel_compilation(true);
+    // A small loop runs at half speed where it lies across two lines of the cache. With this, at least where functions
+    // happen to be in a module does not decide that.
+    // SAFETY: changes where functions begin and nothing else.
+    unsafe { config.cranelift_flag_set("log2_min_function_alignment", "6") };
     #[cfg(in_place)]
     config.with_custom_code_memory(Some(std::sync::Arc::new(in_place::Code)));
     Ok(Engine::new(&config)?)
@@ -64,10 +69,15 @@ pub fn engine() -> Result<Engine> {
 /// while it lasts. They end here, and what the compiler freed goes back to the system soon after.
 pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> { compile_in(pool(wasm.len())?, engine, wasm) }
 
-fn pool(size: usize) -> Result<rayon::ThreadPool> {
+fn pool(size: usize) -> Result<rayon::ThreadPool> { Ok(pool_builder(size).build()?) }
+
+/// Does something whose parts may go to other threads, where there is enough to do for them.
+pub fn spread<T: Send>(size: usize, work: impl FnOnce() -> Result<T> + Send) -> Result<T> { if size > 1 << 18 { pool(size)?.install(work) } else { work() } }
+
+fn pool_builder(size: usize) -> rayon::ThreadPoolBuilder {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = (1 + size / 0x1000).min(cores).min(8);
-    Ok(rayon::ThreadPoolBuilder::new().num_threads(threads).build()?)
+    rayon::ThreadPoolBuilder::new().num_threads(threads)
 }
 
 fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<Module> {
@@ -76,6 +86,68 @@ fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<M
     drop(pool);
     trim_later();
     Ok(module?)
+}
+
+/// The code of a project as Cranelift shall get it.
+fn prepare(code: &Code) -> Result<(Vec<u8>, Order)> { crate::hints::add(&crate::exnref::translate(&code.wasm)?, Some(code.first_script)) }
+
+/// A module as lazy.rs makes it, and the number of its first function that comes from the project.
+pub struct Code {
+    pub wasm: Vec<u8>,
+    pub first_script: u32,
+}
+
+/// Compiles what a project waits for: `drafts` in half the time to code that is about half as fast, for what runs seldom until
+/// better code takes its place, and `rest` as well as possible.
+pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) -> Result<(Option<Module>, Option<Module>)> {
+    static DRAFTS: std::sync::OnceLock<Option<Engine>> = std::sync::OnceLock::new();
+    let quick = DRAFTS.get_or_init(|| {
+        let mut config = config();
+        config.parallel_compilation(true);
+        config.cranelift_opt_level(OptLevel::None);
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+        Engine::new(&config).ok()
+    });
+    let well = |code: Code| -> Result<Module> { Ok(Module::new(engine, prepare(&code)?.0)?) };
+    let draft = |code: Code| -> Result<Module> {
+        let Some(quick) = quick else { return well(code) };
+        let compiled = quick.precompile_module(&prepare(&code)?.0)?;
+        // SAFETY: just made, by an engine that differs in nothing but how hard it tries. Wasmtime checks everything else.
+        Ok(unsafe { Module::deserialize(engine, &compiled)? })
+    };
+    let size = [&drafts, &rest].into_iter().flatten().map(|code| code.wasm.len()).sum();
+    let (drafts, rest) = pool(size)?.install(|| rayon::join(|| drafts.map(draft).transpose(), || rest.map(well).transpose()));
+    Ok((drafts?, rest?))
+}
+
+/// Compiles all of a project, from the cache if there is one. `quietly`: while it runs already, which goes first where there are
+/// fewer processors than threads. Also tells where its functions are now. `make` and all else is done on the threads for it.
+pub fn compile_project(engine: &Engine, size: usize, quietly: bool, make: impl FnOnce() -> Result<Code> + Send) -> Result<(Module, Order)> {
+    let pool = pool_builder(size).start_handler(move |_| if quietly { step_back() }).build()?;
+    let (wasm, order) = pool.install(|| prepare(&make()?))?;
+    if std::env::var_os("FASTWARP_PERF_MAP").is_some() {
+        // The functions have other numbers here than in what the compiler made.
+        let _ = std::fs::write(format!("/tmp/perf-{}.wasm", std::process::id()), &wasm);
+    }
+    match CODE_CACHE.get() {
+        Some(dir) => compile_cached(pool, engine, &wasm, dir),
+        None => compile_in(pool, engine, &wasm),
+    }
+    .map(|module| (module, order))
+}
+
+/// Lets other threads have most of the processor's time where both want it.
+fn step_back() {
+    // SAFETY: this only concerns the thread that calls it; on Linux "process" 0 is that thread.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
 }
 
 /// Tells `perf` where a module's functions are, when FASTWARP_PERF_MAP is set: they have no symbols of their own.
@@ -94,37 +166,47 @@ pub fn perf_map(label: &str, module: &Module) {
     let _ = std::fs::File::options().create(true).append(true).open(path).and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
 }
 
-/// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
-///
+fn hash(f: &dyn Fn(&mut std::hash::DefaultHasher)) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    f(&mut h);
+    h.finish()
+}
+
+fn checksum(bytes: &[u8]) -> [u8; 8] { hash(&|h| std::hash::Hasher::write(h, bytes)).to_le_bytes() }
+
+/// Where the machine code of a project is kept. The name also covers the version of wasmtime, its settings and the processor's
+/// features.
+fn cache_file(engine: &Engine, wasm: &[u8], dir: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    dir.join(format!("{:016x}.fwcode", hash(&|h| { engine.precompile_compatibility_hash().hash(h); h.write(wasm); })))
+}
+
 /// A file holds a checksum, the length of the wasm, the wasm and its machine code. The wasm is compared as a whole,
 /// so two projects can never be mixed up; the checksum finds files cut short or damaged.
+fn read_cache(engine: &Engine, wasm: &[u8], dir: &Path) -> Option<Module> {
+    let path = cache_file(engine, wasm, dir);
+    let file = std::fs::read(&path).ok()?;
+    let (sum, rest) = file.split_first_chunk::<8>()?;
+    let (len, body) = rest.split_first_chunk::<8>()?;
+    let (stored, code) = body.split_at_checked(u64::from_le_bytes(*len) as usize)?;
+    if checksum(rest) != *sum || stored != wasm {
+        return None;
+    }
+    // SAFETY: `code` is what `compile_cached` got from `Module::serialize`, unchanged by the checksum. Whoever
+    // can write to the user's cache directory on purpose can run code as that user anyway.
+    let module = unsafe { Module::deserialize(engine, code) }.ok()?;
+    // The time of last use, by which `evict` chooses.
+    let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    Some(module)
+}
+
+/// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
 fn compile_cached(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module> {
-    use std::hash::{Hash, Hasher};
-    let hash = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
-        let mut h = std::hash::DefaultHasher::new();
-        f(&mut h);
-        h.finish()
-    };
-    // Also covers the version of wasmtime, its settings and the processor's features.
-    let path = dir.join(format!("{:016x}.fwcode", hash(&|h| { engine.precompile_compatibility_hash().hash(h); h.write(wasm); })));
-    let checksum = |rest: &[u8]| hash(&|h| h.write(rest)).to_le_bytes();
-    let read = || -> Option<Module> {
-        let file = std::fs::read(&path).ok()?;
-        let (sum, rest) = file.split_first_chunk::<8>()?;
-        let (len, body) = rest.split_first_chunk::<8>()?;
-        let (stored, code) = body.split_at_checked(u64::from_le_bytes(*len) as usize)?;
-        if checksum(rest) != *sum || stored != wasm {
-            return None;
-        }
-        // SAFETY: `code` is what the lines below got from `Module::serialize`, unchanged by the checksum. Whoever
-        // can write to the user's cache directory on purpose can run code as that user anyway.
-        unsafe { Module::deserialize(engine, code) }.ok()
-    };
-    if let Some(module) = read() {
-        // The time of last use, by which `evict` chooses.
-        let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if let Some(module) = read_cache(engine, wasm, dir) {
         return Ok(module);
     }
+    let path = cache_file(engine, wasm, dir);
     let module = compile_in(pool, engine, wasm)?;
     // A cache that cannot be written is no reason not to run.
     let write = || -> Result<()> {
@@ -162,14 +244,10 @@ static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// From now on, keeps the machine code of projects in this directory. Off unless called.
 pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
 
-/// The module of a project as the compiler wrote it, from the cache if there is one.
-pub fn compile_project(engine: &Engine, wasm: Vec<u8>) -> Result<Module> {
-    let pool = pool(wasm.len())?;
-    let wasm = pool.install(move || crate::hints::add(&crate::exnref::translate(&wasm)?))?;
-    match CODE_CACHE.get() {
-        Some(dir) => compile_cached(pool, engine, &wasm, dir),
-        None => compile_in(pool, engine, &wasm),
-    }
+/// All of a project, if it is in the cache.
+pub fn cached_project(engine: &Engine, size: usize, make: impl FnOnce() -> Result<Code> + Send) -> Result<Option<Module>> {
+    let Some(dir) = CODE_CACHE.get() else { return Ok(None) };
+    Ok(read_cache(engine, &pool(size)?.install(|| prepare(&make()?))?.0, dir))
 }
 
 /// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.

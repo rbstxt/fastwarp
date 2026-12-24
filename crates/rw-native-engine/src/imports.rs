@@ -36,7 +36,8 @@ fn sound_index(h: &Host, id: TargetId, name: Option<&str>, number: Option<f64>) 
     if let Some(i) = name.and_then(|name| sounds.iter().position(|s| s.name == name)) {
         return Some(i);
     }
-    // parseInt sees the text of a number; that only differs for ones that no list of sounds is as long as.
+    // parseInt sees the text of a number. `sound` gives that for tiny ones; otherwise it only differs for numbers that
+    // no list of sounds is as long as.
     let n = number.map(f64::trunc).filter(|n| n.is_finite()).or_else(|| name.and_then(parse_int))?;
     Some(wrap_clamp(n - 1.0, 0.0, sounds.len() as f64 - 1.0) as usize)
 }
@@ -153,6 +154,8 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
 fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     let Some(id) = cx.data().target_at(ptr) else { return Ok(0) };
     let (name, number) = match Value::from_bits(value as u64) {
+        // A sound's number is read from the text of the number: "2e-7" is 2.
+        Value::Number(n) if n != 0.0 && n.abs() < 1e-6 => (Some(text(cx, value)?), None),
         Value::Number(n) => (None, Some(n)),
         Value::Bool(_) => (None, None),
         Value::Str(_) => (Some(text(cx, value)?), None),
@@ -277,9 +280,16 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("h", "pow", jsmath::pow)?;
     linker.func_wrap("h", "random", |mut c: Caller<'_, Host>| c.data_mut().random.next())?;
     linker.func_wrap("h", "now", |mut c: Caller<'_, Host>| {
-        // Not asked by a script but between two passes, for which a made-up clock moves on.
-        if !c.data().clock.is_real() && scheduler::active(&c.as_context_mut()).is_none() {
-            c.data().clock.pass();
+        // Not asked by a script but between two passes or for a script without screen refresh that may have run for
+        // too long: a made-up clock moves on, as `Timer.timeElapsed` makes it do in page.js.
+        if !c.data().clock.is_real() {
+            let cx = &mut c.as_context_mut();
+            let (m, h) = split(cx);
+            let late = h.threads.ctl + crate::inject::ctl::LATE;
+            if MemMut(m).u32(late) != 0 || scheduler::active(cx).is_none() {
+                mem_mut(cx).set_u32(late, 0);
+                cx.data().clock.pass();
+            }
         }
         c.data().now()
     })?;

@@ -21,6 +21,7 @@ pub mod info;
 pub mod inject;
 pub mod input;
 pub mod jsmath;
+pub mod lazy;
 pub mod local_time;
 pub mod play;
 pub mod project;

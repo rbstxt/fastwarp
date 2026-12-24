@@ -46,6 +46,14 @@ fn as_in_scratch() {
             }
         }
         assert!(wrong.is_empty(), "{} of {} cases differ:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+
+        // Not Scratch but TurboWarp: a script without screen refresh that waits for the timer gives way when 500 ms are
+        // over. It looks at the clock again after 1, 2, 4 and at last always 128 turns, and made-up time moves by 1 ms with
+        // each look, which makes some 63,360 turns; every second frame is late by then. Here and not in a test of its own: the
+        // code of the engine is there once in a process.
+        let spec = format!(r#"{{"project":{},"frames":8}}"#, include_str!("late.json"));
+        let got = play::play(&engine, &modules.rt, &mut compiler, &serde_json::from_str(&spec).unwrap()).unwrap();
+        assert!(same(&253_439.into(), &got["state"][0]["vars"][0][1]), "{}", got["state"][0]["vars"]);
     };
     // Compiled code needs a stack of its own size.
     std::thread::Builder::new().stack_size(engine::WASM_STACK + (4 << 20)).spawn(run).unwrap().join().unwrap();

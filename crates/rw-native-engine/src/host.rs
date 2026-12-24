@@ -60,6 +60,10 @@ pub mod io {
     pub const FRAME_START: u32 = 96;
     pub const LIST_LIMIT: u32 = 104;
     pub const KEYS: u32 = 128;
+    /// How often a script still goes on before it looks at the clock again, for the limit below.
+    pub const WARP_COUNT: u32 = 384;
+    /// 0 when a turn of a thread starts, for the half-second limit on blocks without screen refresh.
+    pub const WARP_CLOCK: u32 = 388;
 }
 
 /// Offsets in the pen command buffer.
@@ -268,6 +272,8 @@ pub struct Host {
     clones: u32,
     clone_ids: i32,
     pub threads: Table,
+    /// While not all of the project's code is compiled.
+    pub parts: Option<Box<crate::lazy::Parts>>,
     handles: Slab<Handle>,
     /// The last rest of a tune by thread: when it should have ended, and in which step it did.
     pub rests: Vec<(ThreadId, f64, f64)>,
@@ -371,6 +377,7 @@ impl Host {
             audio: Audio::default(),
             input: Input::default(),
             extensions: Extensions::default(),
+            parts: None,
             leaves: Default::default(),
             sprites: Vec::new(),
             scripts: Vec::new(),
@@ -835,7 +842,8 @@ pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> R
 }
 
 impl Host {
-    /// Moves a sprite so many layers up, or down.
+    /// Moves a sprite so many layers up, or down. It is the new place that loses its fraction, so half a layer down
+    /// is one, and half a layer up none.
     fn move_layer(&mut self, id: TargetId, delta: f64) {
         let Some(old) = self.layers.iter().position(|t| *t == id) else { return };
         self.layers.remove(old);
@@ -866,7 +874,7 @@ pub fn layer(cx: &mut Cx, id: TargetId, mode: i32, amount: f64) {
     h.move_layer(id, match mode {
         0 => f64::INFINITY,
         1 => f64::NEG_INFINITY,
-        _ => if amount.is_nan() { 0.0 } else { amount.trunc() },
+        _ => if amount.is_nan() { 0.0 } else { amount },
     });
     // Drawn at the end of the frame, but like in scratch-vm it does not end the pass.
     h.picture_changed = true;
@@ -989,6 +997,15 @@ fn draw(cx: &mut Cx) -> Result<()> {
 
 /// One frame (`runtime._step`).
 pub fn step(cx: &mut Cx) -> Result<()> {
+    let here = 0usize;
+    cx.data_mut().gc.bottom = std::hint::black_box(&raw const here) as usize;
+    let done = frame(cx);
+    cx.data_mut().gc.bottom = 0;
+    done
+}
+
+#[inline(never)]
+fn frame(cx: &mut Cx) -> Result<()> {
     cx.data_mut().frame_start = cx.data().now();
     unsay(cx);
     start_clock(cx)?;

@@ -1313,8 +1313,7 @@ pub fn val(mut c: C, i: u64) {
                 c.spine = if c.ns[n.a].op == Op.Join { n.a } else { NONE }
                 val(mut c, n.a)
                 c.spine = NONE
-                val(mut c, n.b)
-                c.call_(FAPPEND)
+                append_to(mut c, n.b)
             } else if leaves >= 3u64 && effect_free(c, i) {
                 let xs: Vec<u64> = []
                 let x = i
@@ -1641,6 +1640,116 @@ fn ascii_units(c: C, i: u64) -> u64 {
     let r = c.strs[c.ns[i].a].r
     for q in r.s..r.e { if c.src[q] >= 128 { return NONE } }
     r.e - r.s
+}
+
+/// 積んである自分だけの文字列の後ろに、式bの文字列を足す(stmtのappend)。
+/// 1から4文字の定数なら、足す1語も長さも分かっているので、呼び出さずにその場で書く
+fn append_to(mut c: C, b: u64) {
+    let units: u64 = if c.ns[b].op == Op.Str { ascii_units(c, b) } else { NONE }
+    let text: u64 = 0
+    if units >= 1 && units <= 4 {
+        let r = c.strs[c.ns[b].a].r
+        for q in 0..units {
+            if c.src[r.s + q] == 92 { units = NONE; break }
+            text |= c.src[r.s + q].to_u64() << (q * 16)
+        }
+    }
+    if units == 0 || units > 4 {
+        val(mut c, b)
+        c.call_(FAPPEND)
+        return
+    }
+    let a = local(mut c, TL)
+    let place = local(mut c, TL)
+    let p = local(mut c, TI)
+    let buf = local(mut c, TI)
+    let used = local(mut c, TI)
+    let len = local(mut c, TI)
+    let to = local(mut c, TI)
+    c.set_(a)
+    c.b(0x02)
+    c.b(TL)
+    c.b(0x02)
+    c.b(0x40)
+    // 前の周で作った見出しか
+    c.i32(OWN_TEXT)
+    c.mem(I32LD, 0)
+    c.b(0xAD)
+    c.word(TAG_STR)
+    c.b(0x84)
+    c.get_(a)
+    c.b(0x52)
+    c.b(0x0D)
+    c.b(0)
+    // 後ろに1語ぶんの空きがあり、ほかの文字列が同じ場所をもう伸ばしていないか
+    c.get_(a)
+    c.b(0xA7)
+    c.tee_(p)
+    c.mem(I64LD, 16)
+    c.tee_(place)
+    c.i64(32)
+    c.b(0x88)
+    c.b(0xA7)
+    c.tee_(buf)
+    c.mem(I32LD, 4)
+    c.tee_(used)
+    c.i32((units + 3).to_i64())
+    c.b(0x6A)
+    c.get_(buf)
+    c.mem(I32LD, 0)
+    c.b(0x4B)
+    c.get_(place)
+    c.b(0xA7)
+    c.get_(p)
+    c.mem(I32LD, 0)
+    c.tee_(len)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.tee_(to)
+    c.get_(buf)
+    c.get_(used)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.i32(16)
+    c.b(0x6A)
+    c.b(0x47)
+    c.b(0x72)
+    c.b(0x0D)
+    c.b(0)
+    c.get_(to)
+    c.word(text)
+    c.mem(I64ST, 0)
+    c.get_(buf)
+    c.get_(used)
+    c.i32(units.to_i64())
+    c.b(0x6A)
+    c.mem(I32ST, 4)
+    // 新しい長さ。前の文字列の読みの控えは、印が消えるので使われない
+    c.get_(p)
+    c.get_(len)
+    c.i32(units.to_i64())
+    c.b(0x6A)
+    c.b(0xAD)
+    c.word(0x100 << 32)
+    c.b(0x84)
+    c.mem(I64ST, 0)
+    c.get_(a)
+    c.b(0x0C)
+    c.b(1)
+    c.b(0x0B)
+    c.get_(a)
+    val(mut c, b)
+    c.call_(FAPPEND)
+    c.b(0x0B)
+    free(mut c, TL, a)
+    free(mut c, TL, place)
+    free(mut c, TI, p)
+    free(mut c, TI, buf)
+    free(mut c, TI, used)
+    free(mut c, TI, len)
+    free(mut c, TI, to)
 }
 
 /// 数字でも特別な綴りでもない文字列定数か(数値や真偽値と等しくなりえない)

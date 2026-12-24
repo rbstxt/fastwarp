@@ -7,7 +7,7 @@
 
 use crate::alloc::vec::Vec;
 
-use crate::{postorder, Block, Function, Inst, ProgPoint, RegAllocError, VecExt};
+use crate::{postorder, Block, Function, Inst, PRegSet, ProgPoint, RegAllocError, VecExt};
 use smallvec::{smallvec, SmallVec};
 
 #[derive(Debug, Default)]
@@ -38,6 +38,8 @@ pub struct CFGInfo {
     pub cold: Vec<bool>,
     /// Is any block cold?
     pub any_cold: bool,
+    /// The cold blocks but for those where code gets past without a call: see `stay_aside`.
+    pub aside: Vec<bool>,
 }
 
 impl CFGInfo {
@@ -123,6 +125,10 @@ impl CFGInfo {
         }
 
         self.any_cold = any_cold;
+        if any_cold {
+            propagate_cold(f, cold);
+        }
+        stay_aside(f, cold, self.aside.repopulate(nb, false));
 
         let approx_loop_depth = self.approx_loop_depth.cleared();
         let mut backedge_stack: SmallVec<[u32; 4]> = smallvec![];
@@ -157,6 +163,61 @@ impl CFGInfo {
             0
         } else {
             self.approx_loop_depth[block.index()]
+        }
+    }
+}
+
+/// Marks blocks as cold that only lie between cold ones: those that are entered only from cold blocks (not counting
+/// the back edges of loops), and those that only lead to cold ones. The client marks single blocks, and an empty one
+/// in between that counts as hot would have every value that is in memory around it loaded and stored again.
+fn propagate_cold<F: Function>(f: &F, cold: &mut [bool]) {
+    let all = |blocks: &[Block], cold: &[bool]| !blocks.is_empty() && blocks.iter().all(|b| cold[b.index()]);
+    let entry = f.entry_block().index();
+    // Blocks come in reverse postorder, so one turn does nearly all; more only matter where one rule helps the other.
+    for _ in 0..3 {
+        let mut changed = false;
+        for b in 0..cold.len() {
+            if !cold[b] && b != entry {
+                let mut entered = false;
+                let from_cold = f.block_preds(Block::new(b)).iter().filter(|p| p.index() < b).all(|p| {
+                    entered = true;
+                    cold[p.index()]
+                });
+                if entered && from_cold {
+                    cold[b] = true;
+                    changed = true;
+                }
+            }
+        }
+        for b in (0..cold.len()).rev() {
+            if !cold[b] && b != entry && all(f.block_succs(Block::new(b)), cold) {
+                cold[b] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Finds the cold blocks where values are to be kept apart from hot code: those that lie on no way from hot code to
+/// hot code without a call. On such a way (a second test before a slow path, say) values best stay in the registers
+/// they have before and after it; they are saved and loaded again where the way to the call leaves it.
+fn stay_aside<F: Function>(f: &F, cold: &[bool], aside: &mut [bool]) {
+    aside.copy_from_slice(cold);
+    let none = PRegSet::empty();
+    let calls = |b: usize| f.block_insns(Block::new(b)).iter().any(|inst| f.inst_clobbers(inst) != none);
+    // First those that hot code gets to without a call, then those of them that lead back to it.
+    for b in 0..cold.len() {
+        if cold[b] && f.block_preds(Block::new(b)).iter().any(|p| !aside[p.index()]) && !calls(b) {
+            aside[b] = false;
+        }
+    }
+    for b in (0..cold.len()).rev() {
+        if cold[b] && !aside[b] {
+            // Through the back edge of a cold loop nothing is known yet; its other ways out decide.
+            aside[b] = !f.block_succs(Block::new(b)).iter().any(|s| !aside[s.index()] && s.index() > b);
         }
     }
 }
