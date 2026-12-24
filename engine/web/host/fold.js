@@ -132,8 +132,9 @@ function lowerCompareText(a, b) {
   }
   return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
 }
-function containsFolded(haystack, needle) {
+function containsFolded(ctx, haystack, needle) {
   if (hasNonAscii(haystack) || hasNonAscii(needle)) fail();
+  bump(ctx, haystack.length + needle.length);
   const n = needle.length;
   if (!n) return true;
   for (let at = 0; at + n <= haystack.length; at++) {
@@ -148,7 +149,7 @@ function containsFolded(haystack, needle) {
   }
   return false;
 }
-function compare(v1, v2) {
+function compare(ctx, v1, v2) {
   let n1 = Number(v1);
   let n2 = Number(v2);
   if (n1 === 0 && isNotActuallyZero(v1)) n1 = NaN;
@@ -156,6 +157,7 @@ function compare(v1, v2) {
   if (Number.isNaN(n1) || Number.isNaN(n2)) {
     const a = String(v1), b = String(v2);
     if (hasNonAscii(a) || hasNonAscii(b)) fail();
+    bump(ctx, a.length + b.length);
     return lowerCompareText(a, b);
   }
   if (n1 === Infinity && n2 === Infinity) return 0;
@@ -171,7 +173,7 @@ function scratchRound(x) {
   return r;
 }
 const modBits = new Float64Array(1);
-const modWords = new BigUint64Array(modBits.buffer);
+const modView = new DataView(modBits.buffer);
 function scratchMod(n, modulus) {
   if (modulus > 0 && modulus <= 2097152 && Math.abs(n) < 2147483648 && modulus === Math.floor(modulus)) {
     const r = n - Math.floor(n / modulus) * modulus;
@@ -185,7 +187,7 @@ function scratchMod(n, modulus) {
     if (size >= step) {
       const q = Math.floor(size / step);
       modBits[0] = step;
-      modWords[0] &= 0xfffffffff8000000n;
+      modView.setBigUint64(0, modView.getBigUint64(0, false) & 0xfffffffff8000000n, false);
       const h = modBits[0];
       rest = (size - q * h) - q * (step - h);
       if (rest < 0) rest += step;
@@ -305,13 +307,17 @@ function evalBlock(ctx, id) {
       return scratchRound(n);
     }
     case 'operator_mathop': return mathop(field('OPERATOR'), toNumber(input('NUM')));
-    case 'operator_lt': return compare(input('OPERAND1'), input('OPERAND2')) < 0;
-    case 'operator_gt': return compare(input('OPERAND1'), input('OPERAND2')) > 0;
-    case 'operator_equals': return compare(input('OPERAND1'), input('OPERAND2')) === 0;
+    case 'operator_lt': return compare(ctx, input('OPERAND1'), input('OPERAND2')) < 0;
+    case 'operator_gt': return compare(ctx, input('OPERAND1'), input('OPERAND2')) > 0;
+    case 'operator_equals': return compare(ctx, input('OPERAND1'), input('OPERAND2')) === 0;
     case 'operator_and': return toBoolean(input('OPERAND1')) && toBoolean(input('OPERAND2'));
     case 'operator_or': return toBoolean(input('OPERAND1')) || toBoolean(input('OPERAND2'));
     case 'operator_not': return !toBoolean(input('OPERAND'));
-    case 'operator_join': return toStringValue(input('STRING1')) + toStringValue(input('STRING2'));
+    case 'operator_join': {
+      const a = toStringValue(input('STRING1')), b = toStringValue(input('STRING2'));
+      bump(ctx, a.length + b.length);
+      return a + b;
+    }
     case 'operator_letter_of': {
       const str = toStringValue(input('STRING'));
       const letter = toNumber(input('LETTER'));
@@ -324,7 +330,7 @@ function evalBlock(ctx, id) {
       return str.charAt(index);
     }
     case 'operator_length': return toStringValue(input('STRING')).length;
-    case 'operator_contains': return containsFolded(toStringValue(input('STRING1')), toStringValue(input('STRING2')));
+    case 'operator_contains': return containsFolded(ctx, toStringValue(input('STRING1')), toStringValue(input('STRING2')));
     case 'data_variable': {
       const ref = resolveVariable(ctx.project, ctx.target, block.fields?.VARIABLE);
       if (!ctx.env.has(ref.key)) fail();

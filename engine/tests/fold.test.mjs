@@ -185,3 +185,13 @@ test('NaN values are preserved by assignment but cast to zero as numeric inputs'
   assert.deepEqual(byName.x.inputs.VALUE, [1, [4, '0']]);
   assert.equal(target.blocks[byName.nan.inputs.VALUE[1]].opcode, 'operator_divide');
 });
+
+test('exponentially growing strings exhaust the compile-time work budget', () => {
+  const { target, result } = make(P => {
+    const join = P.expr('operator_join', { STRING1: P.variableExpr('x'), STRING2: P.variableExpr('x') });
+    return [P.setVar('x', S('a')), repeat(30, [P.setVar('x', join)], P)];
+  });
+  assert.equal(result.stats.folded, 0);
+  assert.equal(result.stats.skipped, 1);
+  assert.equal(defChain(target).some(b => b.opcode === 'control_repeat'), true);
+});
