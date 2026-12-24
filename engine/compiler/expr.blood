@@ -1460,7 +1460,10 @@ fn texty(o: Op) -> bool { o is .Str | .Join | .Letter | .Answer | .CosName | .Ba
 /// 比較で数値として扱える式か。数値の表示そのものの文字列定数は数値定数と同じ
 fn texty_at(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    if n.op == Op.Str { return !const_number(c, i).ok }
+    if n.op == Op.Str {
+        let v = const_number(c, i)
+        return !(v.ok && v.canon)
+    }
     texty(n.op)
 }
 
