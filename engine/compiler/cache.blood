@@ -1008,7 +1008,13 @@ pub fn guess_integers(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, man
         if c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 || (m[v] & 21) != 1 { continue }
         let moves = (m[v] & 2) != 0
         if (!many || !moves) && (before[v] >> 8) != 0 { continue }
-        if !places_in(c, loop_stmt.b, v) { continue }
+        let asks = loop_stmt.op is .Until | .While
+        if !places_in(c, loop_stmt.b, v) && !(asks && places(c, loop_stmt.a, v)) { continue }
+        // 始まりも終わりも分かっているものは、countersが確かめずに整数で持つ
+        if asks && (before[v] >> 8) != 0 && c.bounds[(before[v] >> 8) - 1].lo >= 0 {
+            let limit = guard_limit(c, loop_stmt.a, v, loop_stmt.op == Sp.Until, m)
+            if limit.lo <= limit.hi { continue }
+        }
         if moves {
             let step = reach(mut c, loop_stmt.b, v, m, mut env)
             if step.lo > step.hi || step.lo < -512 || step.hi > 512 || (step.lo == 0 && step.hi == 0) { continue }
@@ -1144,10 +1150,40 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
     active
 }
 
-pub fn end_counters(mut c: C, active: Vec<u64>) {
+/// 回数の分からないループで動く候補を、i32のローカルで持つ。周の先頭ではいつもNEAR以内にあることをin_reachが確かめ、
+/// 1周で動く幅はguess_integersが見ている
+pub fn moving_integers(mut c: C, guesses: Vec<u64>, m: Vec<u64>, mut active: Vec<u64>) {
+    for v in guesses {
+        if (m[v] & 2) == 0 || c.locd[v] != NONE { continue }
+        activate_integer(mut c, v, Bounds { lo: -NEAR, hi: NEAR }, mut active)
+        c.hull[v] = Bounds { lo: -NEAR - 512, hi: NEAR + 512 }
+    }
+}
+
+/// 周の先頭で、activeのどれかがNEARを超えていたらdepth個外のブロックへ抜ける
+pub fn in_reach(mut c: C, active: Vec<u64>, depth: u64) {
+    for v in active {
+        c.get_(c.locd[v])
+        c.i32(NEAR)
+        c.b(0x6A)
+        c.i32(NEAR * 2)
+        c.b(0x4B)
+        c.b(0x0D)
+        leb(mut c.o, depth)
+    }
+}
+
+/// 整数で持っていた変数を、f64のローカルへ戻す
+pub fn give_back(mut c: C, active: Vec<u64>) {
     for v in active {
         cached(mut c, v)
         c.set_(c.loc[v])
+    }
+}
+
+pub fn end_counters(mut c: C, active: Vec<u64>) {
+    give_back(mut c, active)
+    for v in active {
         free(mut c, TI, c.locd[v])
         c.locd[v] = NONE
     }
