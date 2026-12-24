@@ -126,7 +126,8 @@ function spelled (run) {
     p += t + ',';
   }
   want.push(p, p + String(number(values.at(-1))).repeat(9), p);
-  got.forEach((g, i) => assert.ok(Object.is(g, want[i]) || String(g) === String(want[i]) && typeof g !== 'number', `spelled ${i}: Scratch ${inspect(want[i])} / FastWarp ${inspect(g)}`));
+  // A list may hold a number for a text that is spelled the same; -0 has no such text.
+  got.forEach((g, i) => assert.ok(String(g) === String(want[i]) && !(Object.is(g, -0) && typeof want[i] === 'string') && (typeof want[i] !== 'number' || Object.is(number(g), number(want[i]))), `spelled ${i}: Scratch ${inspect(want[i])} / FastWarp ${inspect(g)}`));
   assert.equal(got.length, want.length);
   return want.length;
 }
