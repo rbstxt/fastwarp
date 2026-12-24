@@ -3,6 +3,9 @@
 // Giulietti's Schubfach ("The Schubfach way to render doubles") for the rest; reading takes Daniel Lemire's method
 // ("Number Parsing at a Gigabyte per Second"). Both need powers of ten to 128 bits, made from the tables at the end.
 // No __int128 here: clang would call a library function for its products that wasm32 does not have.
+// `shortest` follows the steps of Drachennest's schubfach.cc (Copyright 2020 Alexander Bolz) and the last part of
+// `bwrt_text_number` those of fast_float (Copyright 2021 The fast_float authors), both under the Boost Software
+// License 1.0: engine/LICENSES/BSL-1.0.txt.
 #include <stdint.h>
 
 typedef struct { uint64_t hi, lo; } u128;
