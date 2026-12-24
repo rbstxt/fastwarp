@@ -48,6 +48,7 @@ function* hostProgram (thread, runtime, script, log) {
         case 'clone': {
             const source = action.name && action.name !== '_myself_' ? runtime.getSpriteTargetByName(action.name) : thread.target;
             if (source) source.makeClone();
+            runtime.requestRedraw();
             break;
         }
         case 'deleteClone':
@@ -83,8 +84,10 @@ function* hostProgram (thread, runtime, script, log) {
 function behaviorFor (script, log) {
     const generations = new Map();
     return context => {
-        let generator = generations.get(context.framePtr);
+        // Frames are used again by later threads, and come back cleared.
+        let generator = context.state && generations.get(context.framePtr);
         if (!generator) {
+            context.setState(1);
             generator = hostProgram(context.thread, context.runtime, script, log);
             generations.set(context.framePtr, generator);
         }
@@ -97,7 +100,7 @@ function behaviorFor (script, log) {
     };
 }
 
-function createHost (scenario, log) {
+function createHost (scenario, log, pass) {
     const names = scenario.targets.map(t => t.name);
     const layers = scenario.targets.map(t => t.layer ?? 0);
     const indexOf = new Map(names.map((name, index) => [name, index]));
@@ -119,15 +122,22 @@ function createHost (scenario, log) {
         targetCount: names.length,
         targetNames: names,
         layers,
-        env: scenario.env || {}
+        env: scenario.env || {},
+        pass
     });
     return harness;
 }
 
+// Both ways of running a pass: thread by thread from here, and all of it in generated code.
 function compareScenario (name, scenario, commands) {
+    for (const pass of [false, true]) compareWith(name, scenario, commands, pass);
+    console.log(`ok - ${name}`);
+}
+
+function compareWith (name, scenario, commands, pass) {
     const oracleLog = [], hostLog = [];
     const oracle = createOracle(scenario, oracleLog);
-    const host = createHost(scenario, hostLog);
+    const host = createHost(scenario, hostLog, pass);
     try {
         oracle.greenFlag();
         host.runtime.greenFlag();
@@ -142,13 +152,13 @@ function compareScenario (name, scenario, commands) {
             }
             oracle.step();
             host.runtime.step();
+            assert.deepEqual(host.runtime.errors, [], name);
             assert.deepEqual(hostLog, oracleLog, `${name}: divergence after ${JSON.stringify(command)}`);
             assert.equal(host.runtime.threads.length, oracle.runtime.threads.length, `${name}: thread count after ${JSON.stringify(command)}`);
         }
     } finally {
         oracle.finish();
     }
-    console.log(`ok - ${name}`);
 }
 
 const T = [
@@ -298,6 +308,72 @@ compareScenario('repeated broadcasts reuse thread slots in step order', {
         {target: 'A', hat: 'flag', id: 'driver', actions: [{op: 'log', text: 'driver-start'}]}
     ]
 }, Array.from({length: 12}, (_, i) => (i % 2 ? {broadcast: 'tick'} : {})));
+
+// Random programs of the same steps, against scratch-vm's own order.
+{
+    let seed = 20261224;
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const messages = ['m0', 'm1', 'm2', 'm3'];
+    const rounds = Number(process.env.SCHEDULER_ROUNDS || 4000);
+    for (let round = 0; round < rounds; round++) {
+        const scripts = [];
+        const count = 3 + random(6);
+        for (let index = 0; index < count; index++) {
+            // A message only sends later ones, so that no program sends forever within a pass.
+            const kind = random(8), level = kind < 3 ? -1 : kind === 3 ? 3 : random(messages.length);
+            const actions = [{op: 'step'}];
+            for (let k = 1 + random(4); k > 0; k--) {
+                const choice = random(16), later = level + 1 + random(Math.max(1, messages.length - level - 1));
+                if (choice < 4) actions.push({op: 'yield'});
+                else if (choice < 6) actions.push({op: 'yieldTick'});
+                else if (choice < 11 && later < messages.length) actions.push({op: choice < 8 ? 'broadcast' : 'broadcastWait', message: messages[later]});
+                else if (choice === 11) actions.push({op: 'stopOthers'});
+                else if (choice === 12 && kind !== 3) actions.push({op: 'clone'});
+                else if (choice === 13) actions.push({op: 'deleteClone'});
+                else if (choice === 14) actions.push({op: 'redraw'});
+                else if (choice === 15 && !random(4)) actions.push({op: 'stopAll'});
+                actions.push({op: 'step'});
+            }
+            const target = ['A', 'B'][random(2)];
+            scripts.push(kind < 3 ? {target, hat: 'flag', actions} : kind === 3 ? {target, hat: 'clone', actions} :
+                {target, hat: 'broadcast', arg: messages[level], actions});
+        }
+        const commands = Array.from({length: 8}, () => (random(3) ? {} : {broadcast: messages[random(messages.length)]}));
+        const program = {targets: T, scripts};
+        for (const pass of [false, true]) {
+            try {
+                compareWith(`random program ${round}`, program, commands, pass);
+            } catch (error) {
+                console.log(JSON.stringify({pass, scripts, commands}));
+                throw error;
+            }
+        }
+    }
+    console.log(`ok - ${rounds} random programs run in scratch-vm's order`);
+}
+
+// One script that fails does not take the others' turn, nor come back.
+{
+    const log = [];
+    const names = ['a', 'bad', 'c'];
+    const {runtime} = makeRuntime({
+        pass: true,
+        targetCount: 2,
+        scriptSpecs: names.map(name => ({target: 1, hat: 'flag', behavior: name})),
+        behaviors: Object.fromEntries(names.map(name => [name, ({runtime: host}) => {
+            log.push(name);
+            if (name === 'bad') throw new Error('bad');
+            host.requestRedraw();
+            return 1;
+        }]))
+    });
+    runtime.greenFlag();
+    runtime.step();
+    runtime.step();
+    assert.deepEqual(log, ['a', 'bad', 'c', 'a', 'c']);
+    assert.equal(runtime.errors.length, 1);
+    console.log('ok - a failing script ends alone');
+}
 
 // Cells near a see-through pixel hide nothing, also where a cell is smaller than a pixel's surroundings.
 for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {

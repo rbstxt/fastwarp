@@ -32,7 +32,8 @@ const S_ACTIVE = 16; // i32: threads still runnable
 const S_IDLE = 20; // i32: threads that returned status 3
 const S_STOPPED = 24; // i32: some thread finished or was stopped
 const S_CURRENT = 28; // i32: descriptor of the thread running right now
-const S_WORDS = 8;
+const S_NEXT = 32; // i32: where the pass goes on; past the running thread while it runs
+const S_WORDS = 9;
 const S_BYTES = S_WORDS * 4;
 
 const DESC_FUNC = 0;
@@ -206,6 +207,7 @@ export class Scheduler {
         values.i32[si + 5] = 0;
         values.i32[si + 6] = 0;
         values.i32[si + 7] = 0;
+        values.i32[si + 8] = 0;
     }
 
     acquireDesc () {
@@ -400,11 +402,9 @@ export class Scheduler {
             thread.descPtr = 0;
             const slot = values.i32[at + 5] >>> 0;
             if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
-            // A pass running in generated code may still reach the old descriptor
-            // through its thread table until the pass ends and JS compacts it.
-            if (this.inThreads) this.deferredDescs.push(desc);
-            else if (this.descPool.length < 4096) this.descPool.push(desc);
-            else rt.rt_free(desc);
+            // The table may still point here until it is written again; used for
+            // another thread before that, it would run that thread twice.
+            this.deferredDescs.push(desc);
         }
     }
 
@@ -695,6 +695,21 @@ export class Scheduler {
         }
     }
 
+    // Ends the thread the generated loop was running when it threw. False if there was none.
+    _failCurrent (error) {
+        const {runtime} = this, {values} = runtime;
+        if (values.memory.buffer !== values._buffer) values.refresh();
+        const at = (this.statePtr + S_CURRENT) >> 2;
+        const desc = values.i32[at] >>> 0;
+        const thread = this.activeThread;
+        runtime.errors.push(`${thread ? thread.target.name : 'threads'}: ${error && error.stack || error}`);
+        values.i32[at] = 0;
+        if (!desc) return false;
+        values.i32[(desc + DESC_FLAGS) >> 2] &= ~FLAG_EXECUTING;
+        values.i32[(desc + DESC_STATUS) >> 2] = STATUS_DONE;
+        return true;
+    }
+
     stepThreads () {
         const runtime = this.runtime;
         const WORK_TIME = 0.75 * runtime.currentStepTime;
@@ -727,12 +742,20 @@ export class Scheduler {
                 state[si + (S_IDLE >> 2)] = 0;
                 state[si + (S_STOPPED >> 2)] = 0;
                 state[si + (S_CURRENT >> 2)] = 0;
+                state[si + (S_NEXT >> 2)] = 0;
+                let failed = false;
                 this.inThreads = true;
                 try {
-                    runner(this.statePtr | 0);
-                } catch (error) {
-                    runtime.errors.push(`threads: ${error && error.stack || error}`);
-                    stoppedThread = true;
+                    for (;;) {
+                        try {
+                            runner(this.statePtr | 0);
+                            break;
+                        } catch (error) {
+                            // Only the thread that failed ends; the ones after it still get their turn.
+                            failed = true;
+                            if (!this._failCurrent(error)) break;
+                        }
+                    }
                 } finally {
                     this.inThreads = false;
                 }
@@ -740,7 +763,12 @@ export class Scheduler {
                 values.i32[si + (S_CURRENT >> 2)] = 0;
                 numActiveThreads = values.i32[si + (S_ACTIVE >> 2)] | 0;
                 this.idle = values.i32[si + (S_IDLE >> 2)] | 0;
-                stoppedThread = stoppedThread || values.i32[si + (S_STOPPED >> 2)] !== 0;
+                stoppedThread = values.i32[si + (S_STOPPED >> 2)] !== 0;
+                if (failed) {
+                    // The counts cover only the part of the pass after the failure.
+                    stoppedThread = true;
+                    numActiveThreads++;
+                }
             } else {
                 for (let i = 0; i < threads.length; i++) {
                     const activeThread = this.activeThread = threads[i];
@@ -807,9 +835,7 @@ export class Scheduler {
                             thread.descPtr = 0;
                             const slot = i32[at + 5] >>> 0;
                             if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
-                            if (this.inThreads) this.deferredDescs.push(desc);
-                            else if (this.descPool.length < 4096) this.descPool.push(desc);
-                            else runtime.rt.rt_free(desc);
+                            this.deferredDescs.push(desc);
                             this._poolThread(thread);
                         } else {
                             this.cleanupThread(thread);
@@ -822,7 +848,7 @@ export class Scheduler {
                 live.length = nextActiveThread;
                 values.u32[stateBase + (S_COUNT >> 2)] = nextActiveThread;
                 this.holdTable = false;
-                if (!this.inThreads) this._flushDeferred();
+                this._flushDeferred();
             } else if (numActiveThreads === this.idle) {
                 // Neither the time, the input nor any variable is different in the next pass, so it would
                 // go the same way. scratch-vm repeats it until the time for this frame has run out.

@@ -1586,7 +1586,9 @@ fn threads(mut c: C) {
     let idle = local(mut c, TI)
     let stopped = local(mut c, TI)
     let first = local(mut c, TI)
-    c.i32(0)
+    // i = state[8]。途中で例外が出たら、ホストはその次から続きを回す
+    c.get_(0)
+    c.mem(I32LD, 32)
     c.set_(i)
     c.i32(0)
     c.set_(active)
@@ -1621,16 +1623,22 @@ fn threads(mut c: C) {
     c.b(0x6A)
     c.mem(I32LD, 0)
     c.set_(desc)
-    // i += 1
+    // i += 1; state[8] = i
+    c.get_(0)
     c.get_(i)
     c.i32(1)
     c.b(0x6A)
-    c.set_(i)
-    // if desc == 0 continue
+    c.tee_(i)
+    c.mem(I32ST, 32)
+    // if desc == 0 { stopped = 1; continue }
     c.get_(desc)
     c.b(0x45)
-    c.b(0x0D)
-    c.b(0)
+    if_(mut c)
+    c.i32(1)
+    c.set_(stopped)
+    c.b(0x0C)
+    c.b(1)
+    end(mut c)
     // status = desc[3]; flags = desc[4]
     c.get_(desc)
     c.mem(I32LD, 12)
