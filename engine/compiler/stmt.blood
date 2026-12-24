@@ -651,9 +651,6 @@ fn now(mut c: C, off: u64) {
     c.mem(F64LD, off)
 }
 
-/// 待つブロックが見る時刻。ワープ中はこのステップの間にも進めないと、500msの見張りまで終わらない
-fn clock(mut c: C) { if c.warp { c.call_(H_NOW) } else { now(mut c, 88) } }
-
 fn redraw(mut c: C) {
     c.b(0x23)
     c.b(0)
@@ -779,6 +776,7 @@ fn one_stmt(mut c: C, i: u64) {
         .Repeat => repeat(mut c, s),
         .Forever | .Until | .While => while_(mut c, s),
         .For => each(mut c, s),
+        // 本家と同じくフレームの始まりの時刻を見る。ワープ中は進まないので、500msの見張りまで待つことになる
         .Wait => {
             let a = slot(mut c)
             let d = slot(mut c)
@@ -790,13 +788,13 @@ fn one_stmt(mut c: C, i: u64) {
             c.b(0xA5)
             c.mem(F64ST, d)
             c.get_(1)
-            clock(mut c)
+            now(mut c, 88)
             c.mem(F64ST, a)
             redraw(mut c)
             let l = label(mut c)
             if !c.warp { pause(mut c, l) }
             place(mut c, l)
-            clock(mut c)
+            now(mut c, 88)
             load_slot(mut c, a, F64LD)
             c.b(0xA1)
             load_slot(mut c, d, F64LD)
