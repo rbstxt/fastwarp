@@ -340,6 +340,7 @@ type MergedFontDb = (
 
 #[derive(Default)]
 pub(crate) struct ProjectFonts {
+    pub(crate) identity: Arc<()>,
     pub options: Vec<(String, String)>,
     system_families: Vec<String>,
     data: Arc<Vec<(String, usvg::fontdb::ID)>>,

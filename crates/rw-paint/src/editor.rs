@@ -17,7 +17,7 @@ use crate::{
     ARTBOARD,
     bitmap::{self, Bitmap},
     canvas, fonts, geometry, text_raster, toolbar,
-    vector::{self, Element, EndpointHit, Gradient, Item, NodePath, Paint, Scene, Vector},
+    vector::{self, Element, EndpointHit, Gradient, Item, NodePath, Paint, RenderScene, Scene, Vector},
     workspace,
 };
 
@@ -468,8 +468,10 @@ pub struct Editor {
     /// scene holds a picture in place of text the browser draws (Japanese, bold, system fonts).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) scene_has_text: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) viewport_cache: Option<vector::ViewportCache>,
     pub(crate) drag_scene: Option<DragScene>,
-    pub(crate) shape_preview: Option<Scene>,
+    pub(crate) shape_preview: Option<Arc<resvg::usvg::Tree>>,
     pub(crate) line_preview_endpoints: Option<[Point; 2]>,
     pub(crate) vector_damage: Option<ArtworkDamage>,
     pub(crate) can_patch_vector: bool,
@@ -554,6 +556,8 @@ impl Default for Editor {
             scene: None,
             scene_bounds: vector::SceneBounds::default(),
             scene_has_text: false,
+            #[cfg(target_arch = "wasm32")]
+            viewport_cache: None,
             drag_scene: None,
             shape_preview: None,
             line_preview_endpoints: None,
@@ -1115,8 +1119,9 @@ impl Editor {
             let result = bitmap::decode_data_url(&data_url).and_then(|bytes| {
                 if costume.data_format.eq_ignore_ascii_case("svg") {
                     let svg = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                    Vector::import_with_fonts(svg, center, self.board, &self.project_fonts)
-                        .map(|(vector, tree)| (Document::Vector(vector), Some(tree)))
+                    let mut vector = Vector::parse(svg, center, self.board)?;
+                    let scene = vector.render_scene(&self.project_fonts)?;
+                    Ok((Document::Vector(vector), Some(scene)))
                 } else {
                     Bitmap::import(&bytes, center, costume.bitmap_resolution, self.board)
                         .map(|bitmap| (Document::Bitmap(bitmap), None))
@@ -1272,11 +1277,11 @@ impl Editor {
         let (center, bitmap) = match &self.document {
             Document::Vector(vector) => {
                 let (svg, center) = vector.export(self.scene.as_deref());
-                raw(
-                    runtime,
-                    "updateSvg",
-                    json!([index, svg, center.x, center.y, target]),
-                );
+                // Serialize the tuple directly. Building a json! value first
+                // copies the entire costume into an intermediate String.
+                let args_json = serde_json::to_string(&(index, &svg, center.x, center.y, target))
+                    .expect("SVG update arguments contain only numbers and strings");
+                runtime.send(Command::Raw { method: "updateSvg".into(), args_json });
                 (center, false)
             }
             Document::Bitmap(bitmap) => match bitmap.export() {
@@ -1309,16 +1314,40 @@ impl Editor {
         self.rebuild_scene();
     }
 
+    fn restore_history_scene(&mut self) {
+        let from_generation = self.generation;
+        // A preview texture may also contain uncommitted pixels, which a
+        // comparison between the two committed scenes cannot account for.
+        let previous = if self.can_patch_vector && self.drag_scene.is_none()
+            && self.shape_preview.is_none() && self.vector_damage.is_none()
+        {
+            self.scene.take()
+        } else {
+            None
+        };
+        self.invalidate();
+        if self.can_patch_vector
+            && let (Some(old), Some(new)) = (previous, &self.scene)
+            && let Some(bounds) = new.changed_bounds(&old)
+        {
+            self.vector_damage = Some(ArtworkDamage { from_generation, bounds });
+        }
+    }
+
     fn install_scene(&mut self, scene: Option<Scene>) {
         self.scene = scene;
         self.scene_has_text =
             matches!(&self.document, Document::Vector(vector) if vector.contains_text());
+        #[cfg(target_arch = "wasm32")]
+        if !self.scene_has_text {
+            self.viewport_cache = None;
+        }
         match (&self.document, self.scene.as_deref()) {
             (Document::Vector(vector), Some(tree)) => {
-                self.scene_bounds = vector::compute_scene_bounds(tree, vector.items.len());
+                self.scene_bounds = tree.bounds(vector.items.len());
                 self.vector_artwork_bounds = self.scene_bounds.artwork;
                 self.can_patch_vector =
-                    vector.has_independent_items() && self.scene_bounds.supports_partial;
+                    matches!(tree, RenderScene::Items(_)) && self.scene_bounds.supports_partial;
             }
             _ => {
                 self.scene_bounds = vector::SceneBounds::default();
@@ -1329,8 +1358,8 @@ impl Editor {
     }
 
     fn rebuild_scene(&mut self) {
-        let scene = match &self.document {
-            Document::Vector(vector) => match vector.tree_with_fonts(&self.project_fonts) {
+        let scene = match &mut self.document {
+            Document::Vector(vector) => match vector.render_scene(&self.project_fonts) {
                 Ok(tree) => Some(Arc::new(tree)),
                 Err(error) => {
                     self.error = Some(error);
@@ -1363,6 +1392,21 @@ impl Editor {
     }
 
     fn invalidate_vector_items(&mut self, indices: &[usize]) {
+        self.refresh_vector_items(indices, false);
+    }
+
+    fn refresh_properties(&mut self, indices: &[usize]) {
+        if let Document::Vector(vector) = &mut self.document
+            && let Some(scene) = self.scene.as_mut().and_then(Arc::get_mut)
+            && vector.update_properties(scene, &mut self.scene_bounds, indices, &self.project_fonts)
+        {
+            self.vector_artwork_bounds = self.scene_bounds.artwork;
+        } else {
+            self.rebuild_scene();
+        }
+    }
+
+    fn refresh_vector_items(&mut self, indices: &[usize], properties_only: bool) {
         let before = vector::union_bounds(
             indices
                 .iter()
@@ -1370,7 +1414,11 @@ impl Editor {
         );
         let was_patchable = self.can_patch_vector;
         self.drag_scene = None;
-        self.rebuild_scene();
+        if properties_only {
+            self.refresh_properties(indices);
+        } else {
+            self.rebuild_scene();
+        }
         let after = vector::union_bounds(
             indices
                 .iter()
@@ -1464,54 +1512,33 @@ impl Editor {
         }
         sorted_active.sort_unstable();
 
-        // Partition items into minimal alternating static/active runs in exact z-order.
+        // Reuse the installed parts for both static and active runs.
+        let Some(scene) = self.scene.as_deref() else { return false };
         let mut layers = Vec::new();
         let mut active_layer_indices = Vec::new();
         let mut active_item_groups = Vec::new();
-        let mut run_indices = Vec::new();
-        let mut run_is_active = active_mask[0];
         let mut static_bounds = Vec::new();
-        for (i, &is_active) in active_mask.iter().enumerate() {
-            if is_active != run_is_active && !run_indices.is_empty() {
-                let Ok(tree) = original.tree_for_indices(&run_indices, &self.project_fonts, false)
-                else {
-                    return false;
-                };
-                if run_is_active {
-                    active_layer_indices.push(layers.len());
-                    active_item_groups.push(std::mem::take(&mut run_indices));
-                    layers.push(DragLayer::Active {
-                        tree: Arc::new(tree),
-                        delta: Vec2::ZERO,
-                    });
-                } else {
-                    layers.push(DragLayer::Static(Arc::new(tree)));
-                    run_indices.clear();
-                }
-                run_is_active = is_active;
+        let mut start = 0;
+        while start < active_mask.len() {
+            let active = active_mask[start];
+            let mut end = start + 1;
+            while end < active_mask.len() && active_mask[end] == active {
+                end += 1;
             }
-            if !is_active
-                && let Some(rect) = self.scene_bounds.visual.get(i).copied().flatten()
-            {
-                static_bounds.push(rect);
-            }
-            run_indices.push(i);
-        }
-        if !run_indices.is_empty() {
-            let Ok(tree) = original.tree_for_indices(&run_indices, &self.project_fonts, false)
-            else {
-                return false;
-            };
-            if run_is_active {
+            let indices: Vec<_> = (start..end).collect();
+            let Some(tree) = scene.subset(&indices) else { return false };
+            if active {
                 active_layer_indices.push(layers.len());
-                active_item_groups.push(run_indices);
+                active_item_groups.push(indices);
                 layers.push(DragLayer::Active {
                     tree: Arc::new(tree),
                     delta: Vec2::ZERO,
                 });
             } else {
                 layers.push(DragLayer::Static(Arc::new(tree)));
+                static_bounds.extend(self.scene_bounds.visual[start..end].iter().copied().flatten());
             }
+            start = end;
         }
 
         let orig_item_visual: Vec<(usize, Option<Rect>)> = sorted_active
@@ -1600,7 +1627,7 @@ impl Editor {
                 }
             }
             drag.layers[layer_idx] = DragLayer::Active {
-                tree: Arc::new(tree),
+                tree: Arc::new(RenderScene::Whole(tree)),
                 delta: Vec2::ZERO,
             };
         }
@@ -1771,7 +1798,7 @@ impl Editor {
                 vector.set_outline_width(self.selection.items(), w);
             }
             let selected = self.selection.items().to_vec();
-            self.invalidate_vector_items(&selected);
+            self.refresh_vector_items(&selected, true);
             document_changed = true;
         } else if self.document.is_bitmap() && field == ColorField::Fill {
             document_changed = self.sync_floating_style();
@@ -1846,7 +1873,7 @@ impl Editor {
             }
         }
         if before != self.document {
-            self.invalidate_vector_items(&selected);
+            self.refresh_vector_items(&selected, true);
             self.record_changed(before);
         }
     }
@@ -2205,7 +2232,7 @@ impl Editor {
         {
             vector.apply_property(self.selection.items(), "font-family", font);
             let selected = self.selection.items().to_vec();
-            self.invalidate_vector_items(&selected);
+            self.refresh_vector_items(&selected, true);
         } else if self.document.is_bitmap() {
             self.sync_floating_style();
         }
@@ -2404,7 +2431,7 @@ impl Editor {
                     if self.document.is_bitmap() && self.mode == Mode::Reshape {
                         self.mode = Mode::Select;
                     }
-                    self.invalidate();
+                    self.restore_history_scene();
                 }
                 return;
             }
@@ -3705,8 +3732,9 @@ impl Editor {
             }
             _ => {}
         }
-        if self.drag_scene.take().is_some() && gesture.changed != Some(false) {
-            self.rebuild_scene();
+        if let Some(drag) = self.drag_scene.take() && gesture.changed != Some(false) {
+            let indices: Vec<_> = drag.active_item_groups.into_iter().flatten().collect();
+            self.refresh_properties(&indices);
         }
         let tracked = gesture.changed;
         if tracked == Some(true) || (tracked.is_none() && known_changed) {
@@ -4352,7 +4380,7 @@ impl Editor {
         };
         match invalidation {
             TextInvalidation::Full => self.invalidate(),
-            TextInvalidation::VectorItem(index) => self.invalidate_vector_items(&[index]),
+            TextInvalidation::VectorItem(index) => self.refresh_vector_items(&[index], true),
             TextInvalidation::BitmapRect(rect) => self.invalidate_bitmap_rect(rect),
         }
         true
@@ -6457,3 +6485,6 @@ mod tests {
         assert!(single.undo.is_empty());
     }
 }
+
+#[cfg(test)]
+mod scene_tests;

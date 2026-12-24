@@ -92,6 +92,7 @@ export const motionDrawable = (renderer, memory, targetPtr) => {
     if (!renderer || !renderer._prepareQueryTarget) return null;
     const state = renderer._prepareQueryTarget(renderer._memoryViews(memory), targetPtr);
     if (!state.costume) return null;
+    renderer._readyOutline(state);
     const bounds = tightBounds(state, state.silhouette, new Bounds());
     return {
         updateCPURenderAttributes () {},
