@@ -302,9 +302,14 @@ fn start_again(cx: &mut Cx, at: u32, restarts: bool, target: TargetId, script: u
         return Ok(Some(new));
     }
     if restarts {
-        // Anew in the same place of the list.
-        stop(cx, at)?;
-        let new = if running { replace(cx, at, target, script)? } else { at };
+        // Anew in the same place of the list. A script that restarts itself goes on to where it stops next, and if
+        // that is not its end, another pass follows as after any other thread.
+        let new = if running {
+            replace(cx, at, target, script)?
+        } else {
+            stop(cx, at)?;
+            at
+        };
         let (m, h) = split(cx);
         let old = record(m, at);
         old.generation = old.generation.wrapping_add(1);
