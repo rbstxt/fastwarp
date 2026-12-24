@@ -15,7 +15,7 @@ pub enum Op {
     Add, Sub, Mul, Div, Mod, Round, Abs, Floor, Ceil, Sqrt, Sin, Cos, Tan, Asin, Acos, Atan, Ln, Log, Exp, Pow10,
     Lt, Gt, Eq, And, Or, Not, True, Join, Letter, StrLen, Contains, Random,
     X, Y, Dir, Size, CosNum, CosName, BackNum, BackName, Timer, MouseX, MouseY, MouseDown, Key, Answer, User, Days, Current,
-    Touching, TouchColor, ColorTouch, Dist, Of, Loud, Volume, LastKey, Online, UserId, Ext, Call, Tmp
+    Touching, TouchColor, ColorTouch, Dist, Of, Loud, Volume, LastKey, Online, UserId, Ext, Call, Tmp, Spot
 }
 
 /// 値の種類のビット: 1 有限 2 無限 4 NaN 8 空文字 16 その他の文字列 32 真偽値
