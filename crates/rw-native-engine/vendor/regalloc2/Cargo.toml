@@ -2,9 +2,9 @@
 # that a loop keeps are not left in memory because of a call elsewhere in the function. Cranelift has no setting for it.
 #
 # Changed are src/ion/{process,spill,liveranges,data_structures,mod}.rs; `diff` against the original shows all of it:
-# - `try_split_off_outer_loops`: a value that fits no register is first split where the loop depth changes.
-# - `split_spilled_bundle`: so is one that is only passed from block to block. It used to go to memory as a whole.
-# - `full_clobbers`: no register is tried for what lives past a call that clobbers them all.
+# - `try_split_off_outer_loops`: a value that fits no register is first split where the loop depth changes, unless it
+#   was split at a conflict before (`split_at_conflict`) or a call in its deepest loop clobbers every register.
+# - `full_clobbers`: no register is tried for what lives past a call that clobbers them all. Only saves compile time.
 #
 # src/fuzzing holds the original's fuzzer; to run it against the allocator's own checker for longer than a second,
 # raise `budget_ms` in src/fuzzing/ion.rs: cargo test --release --features fuzzing ion::smoke
