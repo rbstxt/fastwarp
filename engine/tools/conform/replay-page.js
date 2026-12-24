@@ -285,6 +285,38 @@
         if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name}`);
         return stepThread.apply(this, arguments);
       };
+      // Why a broadcast-and-wait keeps waiting is decided inside runtime.handleBusy:
+      // whether any started thread is still in the list, and whether all of them are
+      // "waiting" (tick-style) or one is runnable. Recording the verdicts of the first
+      // frames shows exactly which receiver state the two engines disagree about.
+      ctx.busy = [];
+      const handleBusy = runtime.handleBusy.bind(runtime);
+      runtime.handleBusy = id => {
+        const result = handleBusy(id);
+        if (ctx.frame < 4) {
+          const handle = runtime.handles.get(id | 0);
+          let detail = 'other';
+          if (handle && handle.threads) {
+            detail = handle.threads.map(t => {
+              const inList = runtime.threads.indexOf(t) !== -1;
+              return `${t.target ? t.target.name : '?'}:${inList ? t.status : 'gone'}`;
+            }).join(',');
+          }
+          ctx.busy.push(`${ctx.frame}.${ctx.passesOf()} id${id}=${result} ${detail}`);
+        }
+        return result;
+      };
+      // The status each compiled thread returned, so a 1 (runnable) and a 2 (tick)
+      // suspension of the same script are told apart.
+      const stepStatuses = sequencer.stepThread;
+      sequencer.stepThread = function (thread, until) {
+        const before = thread.status;
+        const r = stepStatuses.apply(this, arguments);
+        if (ctx.frame < 4 && thread.target) {
+          (ctx.results || (ctx.results = [])).push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name} s${before}->${thread.status}`);
+        }
+        return r;
+      };
     }
   };
 
@@ -693,6 +725,7 @@
       return {
         id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
         checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
+        busy: ctx.busy, results: ctx.results,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };
     },
