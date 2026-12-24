@@ -60,6 +60,8 @@ pub mod io {
     pub const FRAME_START: u32 = 96;
     pub const LIST_LIMIT: u32 = 104;
     pub const KEYS: u32 = 128;
+    /// How often a script still goes on before it looks at the clock again, for the limit below.
+    pub const WARP_COUNT: u32 = 384;
     /// 0 when a turn of a thread starts, for the half-second limit on blocks without screen refresh.
     pub const WARP_CLOCK: u32 = 388;
 }
@@ -995,6 +997,15 @@ fn draw(cx: &mut Cx) -> Result<()> {
 
 /// One frame (`runtime._step`).
 pub fn step(cx: &mut Cx) -> Result<()> {
+    let here = 0usize;
+    cx.data_mut().gc.bottom = std::hint::black_box(&raw const here) as usize;
+    let done = frame(cx);
+    cx.data_mut().gc.bottom = 0;
+    done
+}
+
+#[inline(never)]
+fn frame(cx: &mut Cx) -> Result<()> {
     cx.data_mut().frame_start = cx.data().now();
     unsay(cx);
     start_clock(cx)?;
