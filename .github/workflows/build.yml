@@ -105,6 +105,9 @@ jobs:
           web/tests/a11y-nav.test.mjs
           web/tests/project-load.test.mjs
           web/tests/page-zoom.test.mjs
+          web/tests/packager-options.test.mjs
+          web/tests/packager-escape.test.mjs
+          web/tests/packager.test.mjs
           deploy/old-domains/test.mjs
       - name: Check wasm size
         run: |
@@ -127,6 +130,11 @@ jobs:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/tests/blood.mjs
+      - name: Packaged project runs offline
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5175 packager.html /tmp/http-packager.log web/tests/packager-browser.mjs
       - name: Editor smoke test
         env:
           SMOKE_TIMEOUT_MS: "120000"
@@ -165,11 +173,22 @@ jobs:
           SMOKE_LOG_CONSOLE: "1"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5185 editor.html /tmp/http-boolean.log web/tests/paint-boolean.mjs
+      - name: Packager UI test and screenshots
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5188 packager.html /tmp/http-packager.log web/tests/packager-ui.mjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: paint-boolean-screenshots
           path: web/tests/out/paint-boolean*.png
+          if-no-files-found: ignore
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packager-ui-screenshots
+          path: web/tests/out/packager-*.png
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v4

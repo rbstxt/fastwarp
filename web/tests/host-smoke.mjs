@@ -225,7 +225,7 @@ try {
     await command('loadProjectId', {id: '123?token=smoke'});
     await raw('tw.openProjectPage');
     const urls = await page.evaluate(() => window.testOpenUrls);
-    assert.ok(urls.some(url => url.startsWith('https://packager.turbowarp.org/?import_from=')));
+    assert.ok(urls.some(url => url.includes('/packager?import_from=')));
     assert.ok(urls.includes('https://scratch.mit.edu/projects/123/'));
 
     await raw('loadDefaultProject');

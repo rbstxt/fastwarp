@@ -34,6 +34,7 @@ jobs:
           - { name: blocks, crates: -p rw-blocks }
           - { name: paint, crates: -p rw-paint }
           - { name: addons, crates: -p rw-addons }
+          - { name: packager, crates: -p rw-packager }
           - name: others
             crates: -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-sound -p rw-host-core -p rw-stage-render
     steps:
@@ -87,7 +88,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets \
             -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks \
-            -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render \
+            -p rw-paint -p rw-sound -p rw-addons -p rw-packager -p rw-host-core -p rw-stage-render \
             --message-format=json > "$RUNNER_TEMP/clippy.json" 2> "$RUNNER_TEMP/clippy.err" || true
           jq -r 'select(.reason == "compiler-message" and .message.level == "warning") | .message.message' \
             "$RUNNER_TEMP/clippy.json" > "$RUNNER_TEMP/clippy-warnings.txt"
@@ -116,5 +117,5 @@ jobs:
       - run: >-
           cargo check --locked --lib --target wasm32-unknown-unknown
           -p rw-core -p rw-bridge -p rw-theme -p rw-i18n -p rw-gui -p rw-blocks
-          -p rw-paint -p rw-sound -p rw-addons -p rw-host-core -p rw-stage-render
+          -p rw-paint -p rw-sound -p rw-addons -p rw-packager -p rw-host-core -p rw-stage-render
           -p rw-app

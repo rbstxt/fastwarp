@@ -1,0 +1,22 @@
+[package]
+name = "rw-packager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+rw-theme.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "CssStyleDeclaration", "Document", "Element", "HtmlElement", "MediaQueryList",
+    "Navigator", "Response", "Storage", "Window",
+] }
