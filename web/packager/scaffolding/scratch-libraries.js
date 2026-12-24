@@ -11,7 +11,9 @@ import Renderer from 'scratch-render';
 import ScratchStorage from '@turbowarp/scratch-storage';
 import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
-import {loadFonts} from '@turbowarp/scratch-render-fonts';
+import renderFonts from '../../render-fonts.js';
+
+const loadFonts = () => renderFonts.load();
 
 export {
     VM,

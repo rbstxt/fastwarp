@@ -180,12 +180,9 @@ class VariableMonitor extends Monitor {
   }
 
   setVariableValue (value) {
-    const variable = this.getVmVariable();
-    variable.value = value;
-    if (variable.isCloud) {
-      const runtime = this.parent.vm.runtime;
-      runtime.ioDevices.cloud.requestUpdateVariable(variable.name, variable.value);
-    }
+    // vm.setVariableValue is observable by FastWarp's engine bridge and also forwards cloud
+    // variable updates, so do not write target.variables directly here.
+    this.parent.vm.setVariableValue(this.getTarget().id, this.id, value);
     this._value = value;
     this.valueElement.textContent = value;
   }
@@ -542,8 +539,8 @@ class ListMonitor extends Monitor {
   }
 
   setValue (value) {
-    const variable = this.getVmVariable();
-    variable.value = value;
+    // As above, keep the engine copy of an editable list synchronized.
+    this.parent.vm.setVariableValue(this.getTarget().id, this.id, value);
     this.updateValue(value);
   }
 

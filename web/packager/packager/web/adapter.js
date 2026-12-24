@@ -10,6 +10,24 @@ import {readAsURL, readAsArrayBuffer} from '../../common/readers.js';
 import defaultIcon from '../images/default-icon.png';
 
 class WebAdapter {
+  async fetchLocalScaffolding (asset, type, progressCallback, abortTarget) {
+    const manifestURL = new URL('/packager/scaffolding-manifest.json', location.origin).href;
+    const manifest = await request({
+      url: manifestURL,
+      type: 'json',
+      abortTarget
+    });
+    const file = manifest[asset.localScaffolding];
+    if (!file) throw new Error(`Missing scaffolding asset in manifest: ${asset.localScaffolding}`);
+    return request({
+      url: new URL(`/${file}`, location.origin).href,
+      type,
+      estimatedSize: asset.estimatedSize,
+      progressCallback,
+      abortTarget
+    });
+  }
+
   getCachedAsset (asset) {
     return assetCache.get(asset)
   }

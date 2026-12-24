@@ -69,6 +69,16 @@
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
+/packager-host.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+# The packager's separately built scaffolding and addons are content-hashed.
+# packager/scaffolding-manifest.json deliberately keeps the origin-wide no-cache rule.
+/packager/*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
 # Content-hashed media emitted by webpack `asset/resource` at the site root
 # (`[contenthash].[ext]`): Scratch's bundled sounds, the question/loader icons
 # and other UI images. No unhashed file uses these extensions; the unhashed

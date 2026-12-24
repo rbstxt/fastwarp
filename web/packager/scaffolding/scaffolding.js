@@ -17,6 +17,7 @@ import ControlBar from './control-bar.js';
 import {isValidListValue, isValidVariableValue} from './verify-value.js';
 import defaultMessages from './messages.json';
 import styles from './style.css';
+import {connectBlood} from '../../blood/index.js';
 
 const getEventXY = (e) => {
   if (e.touches && e.touches[0]) {
@@ -374,6 +375,21 @@ class Scaffolding extends EventTarget {
       this._layers.insertBefore(this.renderer.overlayContainer, this._overlaysOuter);
     }
 
+    // FastWarp runs what it can on its own engine. The engine canvas is above
+    // scratch-render's canvas but transparent to pointer input, so the original
+    // canvas keeps receiving the events that scaffolding, pointer lock and the
+    // gamepad addon already listen to. HTML monitors and questions remain above both.
+    this._engineCanvas = document.createElement('canvas');
+    this._engineCanvas.className = styles.canvas;
+    this._engineCanvas.hidden = true;
+    this._engineCanvas.style.pointerEvents = 'none';
+    this._engineCanvas.style.background = 'white';
+    this._layers.insertBefore(this._engineCanvas, this._overlaysOuter);
+    this.blood = connectBlood(this.vm, this._engineCanvas, {
+      inEditor: () => false
+    });
+    this.vm.blood = this.blood;
+
     this.storage = new Storage();
     this.vm.attachStorage(this.storage);
 
@@ -558,7 +574,8 @@ class Scaffolding extends EventTarget {
     if (!isValidVariableValue(value)) {
       throw new Error('Invalid variable value');
     }
-    this._lookupVariable(name, '').value = value;
+    const variable = this._lookupVariable(name, '');
+    this.vm.setVariableValue(this.vm.runtime.getTargetForStage().id, variable.id, value);
   }
 
   getList(name) {
@@ -569,7 +586,8 @@ class Scaffolding extends EventTarget {
     if (!isValidListValue(value)) {
       throw new Error('Invalid list value');
     }
-    this._lookupVariable(name, 'list').value = value;
+    const variable = this._lookupVariable(name, 'list');
+    this.vm.setVariableValue(this.vm.runtime.getTargetForStage().id, variable.id, value);
   }
 }
 

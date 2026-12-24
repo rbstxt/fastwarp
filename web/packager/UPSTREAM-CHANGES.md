@@ -14,4 +14,7 @@ FastWarp changes in this branch:
   `window.fastwarpPackager` bridge used by the Rust packager page;
 - marks desktop application targets whose official runtimes cannot be fetched cross-origin as
   unavailable instead of downloading them from TurboWarp's server;
-- adapts webpack asset, CSS-module and extension-worker loading so exported single-file HTML works offline.
+- adapts webpack asset, CSS-module and extension-worker loading so exported single-file HTML works offline;
+- routes monitor and scaffolding variable edits through `vm.setVariableValue` so the engine copy stays synchronized;
+- fixes pointer-lock Y coordinates to use stage height and mirrors unbounded pointer-lock input into the engine;
+- keeps the engine running across dynamic stage-size changes by updating its IO block, renderer projection and pen layer.
