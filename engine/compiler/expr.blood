@@ -1074,7 +1074,14 @@ pub fn val(mut c: C, i: u64) {
         }
         .Join => {
             let leaves = join_leaves(c, i)
-            if leaves >= 3u64 && effect_free(c, i) {
+            if c.spine == i {
+                // 自分だけが持つ文字列の後ろに書き足す。左端の変数まで同じ形でたどる
+                c.spine = if c.ns[n.a].op == Op.Join { n.a } else { NONE }
+                val(mut c, n.a)
+                c.spine = NONE
+                val(mut c, n.b)
+                c.call_(RT_JOIN_OWN)
+            } else if leaves >= 3u64 && effect_free(c, i) {
                 let xs: Vec<u64> = []
                 let x = i
                 while c.ns[x].op == Op.Join {
