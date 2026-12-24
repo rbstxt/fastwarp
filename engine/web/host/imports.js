@@ -55,7 +55,7 @@ export function createHostImports (runtime) {
     const threadHandle = threads => {
         if (!threads.length) return 0;
         for (const thread of threads) thread.recyclable = thread.held = true;
-        return runtime.allocateHandle({threads});
+        return runtime.allocateHandle({threads, first: true});
     };
 
     const findSoundIndex = (targetObject, name) => {

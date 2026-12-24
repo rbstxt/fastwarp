@@ -491,7 +491,10 @@ export class HostRuntime {
         if (i32[cmd + 1] | i32[cmd + 4] | i32[cmd + 7] | i32[cmd + 9]) this._setRedraw(true, i32);
         // rt sets this word along with any target's. Only hidden targets being dirty stays so until
         // rt marks one again, which it also does when one is shown.
-        if (!i32[cmd + 11]) return;
+        if (i32[cmd + 11]) this._syncTargets(i32, cmd);
+    }
+
+    _syncTargets (i32, cmd) {
         i32[cmd + 11] = 0;
         // Hiding a sprite asks for no redraw, but its bubble goes with it and comes back with it.
         for (const target of this.speakers) {
@@ -673,7 +676,7 @@ export class HostRuntime {
         const first = handle.first !== false;
         if (first) {
             handle.first = false;
-            this.scheduler.again = true;
+            this.scheduler.mustPassAgain();
         }
         if (handle.threads) {
             const list = handle.threads;
