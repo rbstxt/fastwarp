@@ -984,7 +984,8 @@ pub fn rt_eq_join(a: u64, b: u64, c: u64) -> u32 {
 // 0x10000 means that there is no such letter (so its text is empty).
 @overflow(wrap)
 priv fn letter_code(index: f64, v: u64) -> u32 needs { std.Unsafe, Heap } {
-    let i: f64 = if index >= 0.0 && index < 2147483648.0 { index } else { js_int32_number(index).to_f64() }
+    let i: f64 = index
+    if i != i { return 0x10000u32 }
     if is_str(v) {
         let p: u64 = str_ptr(v)
         if i < 1.0 || i >= rd32(p).to_f64() + 1.0 { return 0x10000u32 }
@@ -2077,11 +2078,11 @@ pub fn rt_letter(index: f64, v: u64) -> u64 {
     provide { std.Unsafe, Heap } { letter_inner(index, v) }
 }
 
-// TurboWarp's NUMBER_INDEX cast for expressions that are not statically integers: |0.
+// Scratch does not wrap a letter index to 32 bits; it is simply out of range.
 @overflow(wrap)
 @export("rt_letter_32")
 pub fn rt_letter_32(index: f64, v: u64) -> u64 {
-    provide { std.Unsafe, Heap } { letter_inner(if index >= 0.0 && index < 2147483648.0 { index } else { js_int32_number(index).to_f64() }, v) }
+    provide { std.Unsafe, Heap } { letter_inner(index, v) }
 }
 
 @overflow(wrap)
@@ -2310,7 +2311,181 @@ pub fn rt_contains(a: u64, b: u64) -> u32 {
     }
 }
 
-// Math. sin/cos/tan intentionally use TurboWarp's rounding to ten decimal digits.
+// Scratch's trig blocks round with parseFloat(x.toFixed(10)): exact decimal rounding
+// to ten places, ties toward +infinity. Applied to the f64 returned by the browser's
+// Math functions, this matches V8, SpiderMonkey and JSC bit for bit.
+pub const FIX_LIMBS: u64 = 5632
+pub const FIX_DIGITS: u64 = 5664
+
+@overflow(wrap)
+priv fn fix_div10(addr: u64) -> u32 needs { std.Unsafe, Heap } {
+    let rem: u64 = 0u64
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let idx: u64 = 3u64 - j
+        let cur: u64 = (rem << 32u64) | rd32(addr + idx * 4u64).to_u64()
+        let q: u64 = cur / 10u64
+        rem = cur - q * 10u64
+        wr32(addr + idx * 4u64, q.to_u32())
+        j += 1u64
+    }
+    rem.to_u32()
+}
+
+@overflow(wrap)
+priv fn fix_getbit(addr: u64, pos: u64) -> bool needs { std.Unsafe, Heap } {
+    let limb: u64 = pos / 32u64
+    let bit: u64 = pos % 32u64
+    ((rd32(addr + limb * 4u64) >> bit.to_u32()) & 1u32) != 0u32
+}
+
+@overflow(wrap)
+priv fn fix_shl(addr: u64, k: u64) needs { std.Unsafe, Heap } {
+    let carry: u64 = 0u64
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let cur: u64 = (rd32(addr + j * 4u64).to_u64() << k) + carry
+        wr32(addr + j * 4u64, (cur & LOW32).to_u32())
+        carry = cur >> 32u64
+        j += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn fix_shr(addr: u64, s: u64) needs { std.Unsafe, Heap } {
+    let w: u64 = s / 32u64
+    let b: u64 = s % 32u64
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let lo: u32 = if j + w < 4u64 { rd32(addr + (j + w) * 4u64) } else { 0u32 }
+        let hi: u32 = if b != 0u64 && j + w + 1u64 < 4u64 { rd32(addr + (j + w + 1u64) * 4u64) } else { 0u32 }
+        let v: u32 = lo >> b.to_u32()
+        if b != 0u64 { v = v | (hi << (32u64 - b).to_u32()) }
+        wr32(addr + j * 4u64, v)
+        j += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn fix_add1(addr: u64) needs { std.Unsafe, Heap } {
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let cur: u64 = rd32(addr + j * 4u64).to_u64() + 1u64
+        wr32(addr + j * 4u64, (cur & LOW32).to_u32())
+        if cur <= LOW32 { return }
+        j += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn fix_limbs_zero(addr: u64) -> bool needs { std.Unsafe, Heap } {
+    (rd32(addr) | rd32(addr + 4u64) | rd32(addr + 8u64) | rd32(addr + 12u64)) == 0u32
+}
+
+// parseFloat(x.toFixed(10)). x must already be a number (NaN and infinities included).
+@overflow(wrap)
+@export("rt_fix10")
+pub fn rt_fix10(x: f64) -> f64 {
+    provide { std.Unsafe, Heap } {
+        if x != x { return x }
+        if x == std.f64.INFINITY || x == std.f64.NEG_INFINITY { return x }
+        if x == 0.0 { return 0.0 }
+        let neg: bool = x < 0.0
+        let ax: f64 = x.abs()
+        if ax >= 1000000000000000000000.0 { return x }
+
+        let bits: u64 = ax.to_bits()
+        let expfield: i64 = (((bits >> 52u64) & 0x7ffu64).to_i64())
+        let frac: u64 = bits & 0x000f_ffff_ffff_ffffu64
+        let m: u64 = 0u64
+        let e: i64 = 0
+        if expfield == 0 {
+            m = frac
+            e = -1074
+        } else {
+            m = frac | 0x0010_0000_0000_0000u64
+            e = expfield - 1075
+        }
+        // ax * 1e10 = (m * 5^10) * 2^(e + 10). m * 5^10 fits in 77 bits (three limbs).
+        let m0: u64 = m & LOW32
+        let m1: u64 = m >> 32u64
+        let t0: u64 = m0 * 9765625u64
+        let t1: u64 = m1 * 9765625u64 + (t0 >> 32u64)
+        wr32(FIX_LIMBS, (t0 & LOW32).to_u32())
+        wr32(FIX_LIMBS + 4u64, (t1 & LOW32).to_u32())
+        wr32(FIX_LIMBS + 8u64, (t1 >> 32u64).to_u32())
+        wr32(FIX_LIMBS + 12u64, 0u32)
+
+        let k: i64 = e + 10
+        if k >= 0 {
+            fix_shl(FIX_LIMBS, k.to_u64())
+        } else {
+            let s: u64 = (-k).to_u64()
+            let up: bool = false
+            if s <= 128u64 {
+                let half: u64 = s - 1u64
+                if half < 128u64 && fix_getbit(FIX_LIMBS, half) {
+                    let low: bool = false
+                    let j: u64 = 0u64
+                    while j < half {
+                        if fix_getbit(FIX_LIMBS, j) { low = true; break }
+                        j += 1u64
+                    }
+                    // Exact half: toFixed rounds toward +infinity, which for a negative
+                    // value means not increasing the magnitude.
+                    if low || !neg { up = true }
+                }
+            }
+            if s >= 128u64 {
+                wr32(FIX_LIMBS, 0u32)
+                wr32(FIX_LIMBS + 4u64, 0u32)
+                wr32(FIX_LIMBS + 8u64, 0u32)
+                wr32(FIX_LIMBS + 12u64, 0u32)
+            } else {
+                fix_shr(FIX_LIMBS, s)
+            }
+            if up { fix_add1(FIX_LIMBS) }
+        }
+
+        if fix_limbs_zero(FIX_LIMBS) {
+            return if neg { -0.0 } else { 0.0 }
+        }
+
+        // Decimal text of the rounded value with a decimal point ten digits from the right.
+        let dlen: u64 = 0u64
+        while !fix_limbs_zero(FIX_LIMBS) && dlen < 40u64 {
+            wr8(FIX_DIGITS + dlen, (48u32 + fix_div10(FIX_LIMBS)).to_u8())
+            dlen += 1u64
+        }
+        let out = std.bytes.Bytes.new()
+        if dlen <= 10u64 {
+            out.push_byte(48u8)
+            out.push_byte(46u8)
+            let zeros: u64 = 10u64 - dlen
+            for _ in 0..zeros { out.push_byte(48u8) }
+            let j: u64 = dlen
+            while j > 0u64 {
+                j -= 1u64
+                out.push_byte(rd8(FIX_DIGITS + j))
+            }
+        } else {
+            let j: u64 = dlen
+            while j > 10u64 {
+                j -= 1u64
+                out.push_byte(rd8(FIX_DIGITS + j))
+            }
+            out.push_byte(46u8)
+            while j > 0u64 {
+                j -= 1u64
+                out.push_byte(rd8(FIX_DIGITS + j))
+            }
+        }
+        let parsed: f64 = try { std.num.parse_f64_bytes(out.view_of())? } catch { std.Malformed { .. } => std.f64.NAN }
+        if neg { -parsed } else { parsed }
+    }
+}
+
+// Math. sin/cos/tan use Scratch's parseFloat(x.toFixed(10)) rounding.
 @overflow(wrap)
 @export("rt_mod")
 pub fn rt_mod(n: f64, modulus: f64) -> f64 {
@@ -2361,13 +2536,13 @@ pub fn rt_round(x: f64) -> f64 {
 @overflow(wrap)
 @export("rt_sin")
 pub fn rt_sin(x: f64) -> f64 {
-    round_js(std.f64.sin((std.f64.PI * x) / 180.0) * 10000000000.0) / 10000000000.0
+    rt_fix10(std.f64.sin((std.f64.PI * x) / 180.0))
 }
 
 @overflow(wrap)
 @export("rt_cos")
 pub fn rt_cos(x: f64) -> f64 {
-    round_js(std.f64.cos((std.f64.PI * x) / 180.0) * 10000000000.0) / 10000000000.0
+    rt_fix10(std.f64.cos((std.f64.PI * x) / 180.0))
 }
 
 @overflow(wrap)
@@ -2376,7 +2551,7 @@ pub fn rt_tan(x: f64) -> f64 {
     let angle: f64 = x % 360.0
     if angle == -270.0 || angle == 90.0 { return std.f64.INFINITY }
     if angle == -90.0 || angle == 270.0 { return std.f64.NEG_INFINITY }
-    round_js(std.f64.tan((std.f64.PI * angle) / 180.0) * 10000000000.0) / 10000000000.0
+    rt_fix10(std.f64.tan((std.f64.PI * angle) / 180.0))
 }
 
 
@@ -3484,8 +3659,7 @@ pub fn rt_list_string(l: u32) -> u64 {
                 known += if (v & 1u64) == 1u64 { 4u64 } else { 5u64 }
             } else {
                 has_num = true
-                let x: f64 = std.f64.from_bits(v)
-                if !(x == 0.0 || (x >= 1.0 && x <= 9.0 && x == x.floor())) { allsingle = false }
+                allsingle = false
             }
             i += 1u64
         }
@@ -5007,6 +5181,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_sin(1.0)
         let _ = rt_cos(1.0)
         let _ = rt_tan(1.0)
+        let _ = rt_fix10(1.0)
         let _ = rt_random(0.5, sv, sv)
         rt_list_grow(0u32, 0u32)
         let _ = rt_list_get(0u32, sv)

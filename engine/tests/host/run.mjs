@@ -675,6 +675,12 @@ function readBuiltVar (runtime, name) {
     }
     throw new Error(`missing variable ${name}`);
 }
+function readBuiltList (runtime, name) {
+    const target = builtTarget(runtime);
+    const entry = (target.info.lists || []).find(list => list.name === name);
+    if (!entry) throw new Error(`missing list ${name}`);
+    return target.readListItems(entry);
+}
 function builtTarget (runtime, name = 'tester') {
     return runtime.targets.find(target => !target.isStage && target.name === name);
 }
@@ -1081,6 +1087,162 @@ await (async () => {
         stepBuilt(runtime, 1);
         assert.deepEqual(played, [1, 2]);
         assert.equal(runtime.errors.length, 0);
+    }
+
+    // Only values that can reach a list whose contents are read keep their string type; the
+    // other lists and variables of the same project hold plain numbers.
+    {
+        const b = new ProjectBuilder('value_types');
+        b.list('observed', []);
+        b.list('plain', []);
+        b.variable('v', 0);
+        b.variable('w', 0);
+        b.variable('out:contents', '');
+        const pushArg = b.procedure('pushArg', [['x', 's']], [
+            b.addList('observed', b.argExpr('x'))
+        ]);
+        b.flag([
+            b.addList('observed', S('a')),
+            b.setVar('v', S('5')),
+            b.setVar('w', b.variableExpr('v')),
+            b.addList('observed', b.variableExpr('w')),
+            b.callProc(pushArg, [S('6')]),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('observed')})),
+            b.addList('plain', S('5'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:contents'), 'a56');
+        assert.deepEqual(readBuiltList(runtime, 'observed'), ['a', '5', '6']);
+        assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
+    }
+
+    // A project that never reads list contents has no type-visible path, so canonical strings are numbers as on main.
+    {
+        const b = new ProjectBuilder('value_types_plain');
+        b.list('plain', []);
+        b.flag([
+            b.setVar('v', S('5')),
+            b.addList('plain', S('5'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.strictEqual(readBuiltVar(runtime, 'v'), 5);
+        assert.deepEqual(readBuiltList(runtime, 'plain'), [5]);
+    }
+
+    // A say bubble and a sound name distinguish a canonical string from a number.
+    {
+        const b = new ProjectBuilder('value_type_say');
+        b.list('trigger', []);
+        b.variable('text', '');
+        b.variable('snd', '');
+        b.variable('out:contents', '');
+        b.flag([
+            b.setVar('text', S('1.5')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('text')}),
+            b.setVar('snd', S('2')),
+            b.stmt('sound_play', {SOUND_MENU: b.variableExpr('snd')}),
+            b.stmt('sound_play', {SOUND_MENU: b.expr('operator_add', {NUM1: 1, NUM2: 1})}),
+            b.setVar('out:contents', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+        ]);
+        const played = [];
+        const audio = {
+            play (target, spriteIndex, index) { played.push(index); return {finished: () => true}; },
+            updateTarget () {}, stopTarget () {}, stopAll () {}, clearEffects () {}
+        };
+        const renderer = createFallbackRenderer(null, {});
+        let bubble = null;
+        renderer.setBubble = (ptr, text) => { bubble = text; };
+        const runtime = await compileBuilt(b, {
+            renderer,
+            audio,
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                sprite.sounds = ['a', 'b', '2'].map(name => ({
+                    name, dataFormat: 'wav', rate: 8000, sampleCount: 800,
+                    assetId: '0'.repeat(32), md5ext: `${'0'.repeat(32)}.wav`
+                }));
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(bubble, '1.5');
+        assert.deepEqual(played, [2, 1]);
+    }
+
+    // sensing "of" returns the stored variable type; a variable on another target flows to list contents.
+    {
+        const b = new ProjectBuilder('value_type_of');
+        b.list('L', []);
+        b.list('trigger', []);
+        b.variable('out', '');
+        const menu = b.block('sensing_of_object_menu', {fields: {OBJECT: ['_stage_', null]}, shadow: true});
+        const sensed = b.expr('sensing_of', {OBJECT: menu}, {PROPERTY: ['stage_num', null]});
+        b.flag([
+            b.addList('L', S('a')),
+            b.addList('L', sensed),
+            b.setVar('out', b.expr('data_listcontents', {}, {LIST: b.list('L')})),
+            b.setVar('unused', b.expr('data_listcontents', {}, {LIST: b.list('trigger')}))
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                json.targets[0].variables = { v_stage_num: ['stage_num', '7'] };
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out'), 'a7');
+        assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
+    }
+
+    // Real projects store a list dropped into an input as the short form [13, name, id], not as
+    // a data_listcontents block. Initial items, pushed items and joined text all keep their type.
+    {
+        const b = new ProjectBuilder('value_type_primitive');
+        const id = b.list('digits', ['1', '2']);
+        b.variable('out', '');
+        b.flag([
+            b.addList('digits', S('3')),
+            b.setVar('out', b.expr('operator_join', {STRING1: S('LIST'), STRING2: S('!')}))
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                const join = Object.values(sprite.blocks).find(block => block.opcode === 'operator_join');
+                join.inputs.STRING1 = [3, [13, 'digits', Array.isArray(id) ? id[1] : id], [10, '']];
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out'), '123!');
+    }
+
+    // A bubble rounds numbers to two decimals but shows text as it is, also in a project that
+    // never reads list contents. Whole numbers look the same either way and stay numbers.
+    {
+        const b = new ProjectBuilder('value_type_bubble');
+        b.variable('typed', '');
+        b.variable('whole', '');
+        b.variable('sum', 0);
+        const says = [];
+        b.flag([
+            b.setVar('typed', S('1.5')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('typed')}),
+            b.setVar('sum', b.expr('operator_add', {NUM1: b.variableExpr('typed'), NUM2: 1})),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('sum')}),
+            b.setVar('whole', S('7')),
+            b.stmt('looks_say', {MESSAGE: b.variableExpr('whole')})
+        ]);
+        const renderer = createFallbackRenderer(null, {});
+        renderer.setBubble = (ptr, text) => { says.push(text); };
+        const runtime = await compileBuilt(b, {renderer});
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.deepEqual(says.filter(Boolean), ['1.5', '2.50', '7']);
+        assert.strictEqual(readBuiltVar(runtime, 'whole'), 7);
     }
 })();
 console.log('ok - parity gap regressions');
