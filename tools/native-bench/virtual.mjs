@@ -1,0 +1,243 @@
+// Plays a project in made-up time, with input at given frames, in the four ways that are compared here:
+//   official      scratch-vm's interpreter, which is what scratch.mit.edu runs
+//   turbowarp     the same VM with TurboWarp's compiler
+//   browserEngine the engine's wasm in V8 with its real JavaScript host: FastWarp in the browser, less the drawing
+//   native        FastWarp Native (`fastwarp-run play`)
+// The time is that of engine/tools/ref/page.js: it stands still within a pass over the scripts, moves 1 ms from pass to
+// pass, and a frame lasts 1/29.7 s. A spec is {project, frames, seed, trace, actions, ...}, as crates/rw-native-engine/src/play.rs
+// explains; the answer is {state, trace}: what every sprite and clone holds, and how long the list `trace` was after each frame.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {officialTrig, link, VM} from './fuzz-engines.mjs';
+import {loadProjectData} from '../../engine/web/host/loader.js';
+import HostAudio from '../../engine/web/host/audio.js';
+import createFallbackRenderer from '../../engine/web/host/fallback-renderer.js';
+import {TargetOffset} from '../../engine/web/host/targets.js';
+
+const root = new URL('../../', import.meta.url).pathname;
+const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'];
+
+/** Runs `body` with the clock, the random numbers and setTimeout of page.js in place of the real ones. */
+async function inMadeUpTime (seed, body) {
+    const real = {now: Date.now, perf: performance.now, random: Math.random, setTimeout: globalThis.setTimeout};
+    const clock = {t: 1e6, looks: 0, stepping: false, timers: []};
+    clock.pass = () => { clock.t += 1; clock.looks = 0; };
+    clock.now = () => Math.floor(1.7e12 + (++clock.looks > 100000 ? (clock.t += 1 / 128) : clock.t));
+    clock.nextFrame = async () => {
+        clock.t = Math.floor(clock.t / 1000 * 29.7 + 1.0001) * 1000 / 29.7;
+        const over = clock.timers.filter(timer => timer.end <= clock.t);
+        clock.timers = clock.timers.filter(timer => timer.end > clock.t);
+        for (const {f} of over) f();
+        await settle();
+    };
+    let s = seed;
+    clock.reseed = () => { s = seed; };
+    Math.random = () => (s = s * 16807 % 2147483647) / 2147483647;
+    Date.now = clock.now;
+    performance.now = () => clock.now() - 1.7e12;
+    // Blocks such as "say for 2 seconds" wait with it.
+    globalThis.setTimeout = (f, ms, ...rest) => (clock.stepping ? -clock.timers.push({f: () => f(...rest), end: clock.t + (ms || 0)}) : real.setTimeout(f, ms, ...rest));
+    try {
+        return await body(clock);
+    } finally {
+        Date.now = real.now; performance.now = real.perf; Math.random = real.random; globalThis.setTimeout = real.setTimeout;
+    }
+}
+/** Lets promises go on, as they do between two frames. */
+const settle = async () => { for (let i = 0; i < 12; i++) await null; };
+
+/** The same project for all: scratch-vm and the engines take a folder's project.json or the project itself. */
+const jsonOf = project => (typeof project === 'string' ? fs.readFileSync(fs.statSync(project).isDirectory() ? path.join(project, 'project.json') : project, 'utf8') : JSON.stringify(link(structuredClone(project))));
+
+// A renderer that draws nothing. Without one scratch-vm never asks for a redraw, which is what ends a frame.
+function blindRenderer () {
+    let ids = 0;
+    const box = {left: -10, right: 10, top: 10, bottom: -10, width: 20, height: 20};
+    const known = {
+        useHighQualityRender: false,
+        getNativeSize: () => [480, 360],
+        getFencedPositionOfDrawable: (id, position) => position,
+        getBounds: () => box, getBoundsForBubble: () => box,
+        getSkinSize: () => [20, 20], getCurrentSkinSize: () => [20, 20], getSkinRotationCenter: () => [10, 10],
+        drawableTouching: () => false, isTouchingDrawables: () => false, isTouchingColor: () => false,
+        pick: () => -1, getDrawableOrder: () => 0, setDrawableOrder: () => 0
+    };
+    const nothing = () => {}, create = () => ids++;
+    return new Proxy(known, {get: (o, name) => (name in o ? o[name] : typeof name === 'string' && /^create/.test(name) ? create : nothing)});
+}
+
+async function scratchVm (spec, compiled) {
+    globalThis.document ??= {hidden: false};
+    const {seed = 1, actions = [], trace = null} = spec;
+    return inMadeUpTime(seed, async clock => {
+        const vm = new VM(), rt = vm.runtime;
+        const errors = [];
+        vm.setCompilerOptions({enabled: compiled});
+        vm.on('COMPILE_ERROR', (t, e) => errors.push(String(e)));
+        if (!compiled) officialTrig(vm);
+        vm.attachRenderer(blindRenderer());
+        await vm.loadProject(jsonOf(spec.project));
+        rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
+        if (spec.turbo) vm.setTurboMode(true);
+        const {timer} = rt.sequencer, elapsed = timer.timeElapsed.bind(timer);
+        timer.timeElapsed = () => { clock.pass(); return elapsed(); };
+        clock.reseed();
+        vm.greenFlag();
+        const list = () => rt.targets.flatMap(t => Object.values(t.variables)).find(v => v.type === 'list' && v.name === trace);
+        const lengths = [];
+        for (let frame = 0; frame < spec.frames; frame++) {
+            for (const a of actions) {
+                if ((a.at ?? 0) !== frame) continue;
+                if ('key' in a) vm.postIOData('keyboard', {key: a.key, isDown: a.down !== false});
+                else if ('mouse' in a) vm.postIOData('mouse', {x: a.mouse[0] + 240, y: 180 - a.mouse[1], isDown: a.down, canvasWidth: 480, canvasHeight: 360});
+                else if ('answer' in a) rt.emit('ANSWER', a.answer);
+                else if ('broadcast' in a) rt.startHats('event_whenbroadcastreceived', {BROADCAST_OPTION: a.broadcast});
+                else if (a.flag) vm.greenFlag();
+                else if (a.stop) vm.stopAll();
+            }
+            await clock.nextFrame();
+            clock.stepping = true;
+            rt._step();
+            clock.stepping = false;
+            await settle();
+            if (trace) lengths.push(list().value.length);
+        }
+        const state = rt.targets.map(t => ({
+            name: t.getName(), clone: !t.isOriginal, x: t.x, y: t.y, direction: t.direction, size: t.size,
+            costume: t.currentCostume, visible: t.visible, effects: EFFECTS.map(k => t.effects[k]),
+            vars: Object.values(t.variables).filter(v => v.type === '').map(v => [v.name, v.value]),
+            lists: Object.values(t.variables).filter(v => v.type === 'list').map(v => [v.name, [...v.value]])
+        }));
+        vm.quit?.();
+        return {state, trace: lengths, errors};
+    });
+}
+
+export const official = spec => scratchVm(spec, false);
+export const turbowarp = spec => scratchVm(spec, true);
+
+let wasm = null;
+export async function browserEngine (spec) {
+    wasm ??= Object.fromEntries(['rt', 'bwc'].map(name => [name, new Uint8Array(fs.readFileSync(`${root}engine/dist/${name}.wasm`))]));
+    const {seed = 1, actions = [], trace = null} = spec;
+    return inMadeUpTime(seed, async clock => {
+        const {runtime} = await loadProjectData({
+            projectBytes: new TextEncoder().encode(jsonOf(spec.project)), assetBytes: async () => null,
+            rtBytes: wasm.rt, bwcBytes: wasm.bwc, renderer: createFallbackRenderer(null),
+            audio: new HostAudio({headless: true, now: clock.now}), monitors: null,
+            env: {now: clock.now, perfNow: clock.now, random: () => Math.random(), username: () => ''}
+        });
+        runtime.listLimit = spec.listLimit !== false; // as FastWarp Native and Scratch have it
+        runtime.updateFrameIO();
+        if (spec.turbo) runtime.turboMode = true;
+        const {timer} = runtime.scheduler;
+        const elapsed = timer.timeElapsed.bind(timer);
+        timer.timeElapsed = () => { clock.pass(); return elapsed(); };
+        clock.reseed();
+        runtime.greenFlag();
+        const lengths = [], stage = runtime.targets.find(t => (t.info.lists || []).some(l => l.name === trace));
+        for (let frame = 0; frame < spec.frames; frame++) {
+            for (const a of actions) {
+                if ((a.at ?? 0) !== frame) continue;
+                if ('key' in a) runtime.input.key(a.key, a.down !== false);
+                else if ('mouse' in a) runtime.input.mouseCanvas(a.mouse[0] + 240, 180 - a.mouse[1], a.down, 480, 360);
+                else if ('answer' in a) runtime.answer(a.answer);
+                else if ('broadcast' in a) runtime.startHats('broadcast', a.broadcast);
+                else if (a.flag) runtime.greenFlag();
+                else if (a.stop) runtime.stopAll();
+            }
+            await clock.nextFrame();
+            runtime.step();
+            await settle();
+            if (stage) lengths.push(stage.listLength(stage.info.lists.find(l => l.name === trace)));
+        }
+        const state = runtime.targets.map(t => ({
+            name: t.name, clone: !t.isOriginal, x: t.x, y: t.y, direction: t.direction, size: t.size,
+            costume: t.costumeIndex, visible: t.visible, effects: EFFECTS.map((_, i) => t.f64(TargetOffset.effects + (i * 8))),
+            vars: (t.info.variables || []).map(v => [v.name, t.readVariable(v)]),
+            lists: (t.info.lists || []).map(v => [v.name, t.readListItems(v, 0, t.listLength(v))])
+        }));
+        return {state, trace: lengths, errors: runtime.errors.map(String)};
+    });
+}
+
+const target = root + 'crates/rw-native-engine/target/';
+export const binary = () => process.env.FASTWARP_RUN ?? [target + 'release/fastwarp-run', target + 'fast/fastwarp-run'].filter(f => fs.existsSync(f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+
+const f64 = new Float64Array(1), bits = new BigUint64Array(f64.buffer);
+const decode = v => {
+    if (Array.isArray(v)) return v.map(decode);
+    if (v === null || typeof v !== 'object') return v;
+    if ('n' in v && Object.keys(v).length === 1) { bits[0] = BigInt('0x' + v.n); return f64[0]; }
+    if ('u' in v && Object.keys(v).length === 1) return String.fromCharCode(...v.u);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decode(x)]));
+};
+
+/** Plays many at once, because starting the binary takes longer than most of them. An Error stands for one that failed. */
+export function native (specs) {
+    const bin = binary();
+    if (!bin) throw new Error('no fastwarp-run: build crates/rw-native-engine or set FASTWARP_RUN');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-play-'));
+    try {
+        const files = specs.map((spec, i) => {
+            const file = path.join(dir, `${i}.json`);
+            fs.writeFileSync(file, JSON.stringify({...spec, project: typeof spec.project === 'string' ? path.resolve(spec.project) : link(structuredClone(spec.project))}));
+            return file;
+        });
+        const out = [];
+        while (out.length < specs.length) {
+            const r = spawnSync(bin, ['--engine', root + 'engine/dist', 'play', ...files.slice(out.length)], {maxBuffer: 1 << 30, encoding: 'utf8'});
+            const lines = (r.stdout ?? '').split('\n').filter(Boolean).slice(0, specs.length - out.length);
+            for (const line of lines) {
+                const answer = JSON.parse(line);
+                out.push('failed' in answer ? new Error(answer.failed) : {...decode({state: answer.state, trace: answer.trace}), errors: answer.errors, missing: answer.missing, unsupported: answer.unsupported});
+            }
+            // It died at the next one.
+            if (out.length < specs.length) out.push(new Error(String(r.stderr || r.error || r.signal).trim().split('\n').slice(0, 3).join(' | ')));
+        }
+        return out;
+    } finally {
+        fs.rmSync(dir, {recursive: true, force: true});
+    }
+}
+
+// A text that is exactly how a number prints is not told apart from the number, here as in stateDiff of
+// engine/tools/conform/state.mjs, nor is -0 from 0.
+const plain = v => (typeof v === 'string' && v !== 'NaN' && String(Number(v)) === v ? Number(v) : v);
+const same = (a, b) => { a = plain(a); b = plain(b); return Object.is(a, b) || (a === 0 && b === 0); };
+const brief = v => { const s = JSON.stringify(v, (k, x) => (typeof x === 'number' && !Number.isFinite(x) ? String(x) : x)) ?? 'nothing'; return s.length > 200 ? s.slice(0, 200) + '...' : s; };
+
+/** The first difference as text, or null. */
+export function difference (want, got, ignored = () => false) {
+    if (got instanceof Error) return `failed: ${got.message.slice(0, 300)}`;
+    const names = state => state.map(t => t.name + (t.clone ? '*' : ''));
+    const [a, b] = [names(want.state), names(got.state)];
+    for (const [i, t] of want.state.entries()) {
+        const u = got.state[i];
+        if (!u || a[i] !== b[i]) break;
+        for (const kind of ['lists', 'vars']) {
+            const others = new Map(u[kind]);
+            for (const [name, value] of t[kind]) {
+                if (ignored(name) || (kind === 'vars' && !others.has(name) && value === 0)) continue;
+                const other = others.get(name);
+                if (kind === 'vars') {
+                    if (!same(value, other)) return `${a[i]}.${name}: ${brief(value)}, not ${brief(other)}`;
+                    continue;
+                }
+                const n = Math.max(value.length, other?.length ?? 0);
+                for (let k = 0; k < n; k++) {
+                    if (k < value.length && k < (other?.length ?? 0) && same(value[k], other[k])) continue;
+                    return `${a[i]}.${name}[${k}]: ${brief(value.slice(Math.max(0, k - 2), k + 6))}, not ${brief(other?.slice(Math.max(0, k - 2), k + 6))}`;
+                }
+            }
+        }
+        for (const k of ['x', 'y', 'direction', 'size', 'costume', 'visible']) if (k in t && !same(t[k], u[k])) return `${a[i]} ${k}: ${brief(t[k])}, not ${brief(u[k])}`;
+        for (const k of t.effects ? EFFECTS.keys() : []) if (!same(t.effects[k], u.effects[k])) return `${a[i]} ${EFFECTS[k]}: ${t.effects[k]}, not ${u.effects[k]}`;
+    }
+    if (a.join() !== b.join()) return `sprites: ${brief(a)}, not ${brief(b)}`;
+    const frame = (want.trace ?? []).findIndex((n, i) => n !== got.trace[i]);
+    if (frame >= 0) return `trace after frame ${frame}: ${brief(want.trace)}, not ${brief(got.trace)}`;
+    return got.errors?.length ? `errors: ${got.errors.join(' | ').slice(0, 300)}` : null;
+}

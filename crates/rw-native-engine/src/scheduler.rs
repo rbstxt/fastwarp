@@ -322,12 +322,12 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     let h = cx.data();
     let (end, turbo, frame_start) = (start + 0.75 * h.step_ms, h.turbo, h.io + io::FRAME_START);
     crate::host::mem_mut(cx).set_f64(frame_start, start);
-    // Made-up clocks stand still while a script spins.
+    // A made-up clock moves with the passes, so each of them has to come back here.
     let until = if cx.data().clock.is_real() && !turbo { end } else { 0.0 };
     let mut first = true;
-    let mut passes = 0;
     loop {
         let h = cx.data();
+        h.clock.pass();
         if h.list.is_empty() || h.now() >= end || (!turbo && mem(cx).i32(h.io + io::REDRAW) != 0) {
             break;
         }
@@ -384,13 +384,6 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         // repeats it until the time for this frame has run out.
         if active == 0 || !any_over && active == cx.data().idle {
             break;
-        }
-        // A made-up clock does not move by itself.
-        if until == 0.0 && !cx.data().clock.is_real() {
-            passes += 1;
-            if passes >= cx.data().pass_budget {
-                break;
-            }
         }
     }
     Ok(())

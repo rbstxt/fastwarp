@@ -113,9 +113,9 @@ pub struct Sprite {
     pub sounds: Vec<Sound>,
     pub variables: Vec<(String, u32)>,
     /// Offsets of the list headers in the block of variables.
-    lists: Vec<u32>,
-    list_names: Vec<String>,
-    vars: u32,
+    pub lists: Vec<u32>,
+    pub list_names: Vec<String>,
+    pub vars: u32,
     vars_size: u32,
     /// Global numbers of its scripts, in order.
     pub scripts: Vec<u32>,
@@ -266,8 +266,6 @@ pub struct Host {
     pub timer_start: f64,
     pub msecs: f64,
     picture_changed: bool,
-    /// With a made-up clock: how many passes make a frame at the most.
-    pub pass_budget: u32,
 }
 
 /// Addresses are well spread once their low bits are gone.
@@ -382,7 +380,6 @@ impl Host {
             timer_start: 0.0,
             msecs: 0.0,
             picture_changed: true,
-            pass_budget: 1000,
         }
     }
 
@@ -395,6 +392,8 @@ impl Host {
     pub fn list_named(&self, name: &str) -> Option<u32> {
         self.sprites.iter().find_map(|s| s.list_names.iter().position(|n| n == name).map(|i| s.vars + s.lists[i]))
     }
+    /// Sprites and clones in the order they came in.
+    pub fn in_order(&self) -> &[TargetId] { &self.order }
     pub fn target_named(&self, name: &str) -> Option<TargetId> { self.names.get(name).copied() }
 
     pub fn starts(&self, index: u32) -> &Starts { &self.starts[index as usize] }

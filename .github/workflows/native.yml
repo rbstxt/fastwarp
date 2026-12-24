@@ -46,10 +46,16 @@ jobs:
         run: |
           node tools/native-bench/jsmath-check.mjs "$RUNNER_TEMP/cases.bin" 300000
           crates/rw-native-engine/target/release/jsmath-check "$RUNNER_TEMP/cases.bin" legacy
+      - name: Prepare scratch-vm
+        run: cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs
+      - name: The engine's own test projects
+        if: ${{ !cancelled() }}
+        env: { FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
+        run: node tools/native-bench/own-projects.mjs
       - name: Random projects against TurboWarp
+        if: ${{ !cancelled() }}
         env: { FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
         run: |
-          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs)
           for args in "2024 300 30" "5 300 40 num"; do node tools/native-bench/fuzz.mjs $args; done
 
   measure:

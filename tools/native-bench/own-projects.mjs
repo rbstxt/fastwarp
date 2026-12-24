@@ -1,0 +1,36 @@
+// Plays the engine's own test projects (engine/tests/projects) in FastWarp Native and compares what the sprites hold
+// with expected.json, captured from TurboWarp by engine/tools/conform/micro.mjs.
+// usage: node tools/native-bench/own-projects.mjs [case...]      needs engine/dist; FASTWARP_RUN names the binary
+import fs from 'node:fs';
+import {difference, native} from './virtual.mjs';
+
+const root = new URL('../../engine/tests/projects/', import.meta.url).pathname;
+const read = file => JSON.parse(fs.readFileSync(root + file, 'utf8'));
+const wanted = process.argv.slice(2);
+const cases = (wanted.length ? wanted : fs.readdirSync(root).sort()).filter(name => fs.existsSync(`${root}${name}/expected.json`));
+// "random" as a list position uses the engine's own random numbers.
+const ignored = name => /random/.test(name);
+const NUMBERS = {NaN, Infinity, '-Infinity': -Infinity, '-0': -0};
+const decode = v => (Array.isArray(v) ? v.map(decode) : v && typeof v === 'object' ? ('$number' in v ? NUMBERS[v.$number] : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decode(x)]))) : v);
+const digest = items => { let h = 0; for (const c of items.slice(0, 2000).map(String).join('\n')) h = (h * 31 + c.charCodeAt(0)) | 0; return h; };
+
+const answers = native(cases.map(name => {
+    const {frames, seed, keys = []} = read(name + '/test.json');
+    // TurboWarp has no list limit.
+    return {project: root + name, frames, seed, listLimit: false, actions: keys.map(key => ({at: 0, key}))};
+}));
+let failures = 0;
+for (const [i, name] of cases.entries()) {
+    const want = decode(read(name + '/expected.json').state), got = answers[i];
+    // Of lists expected.json tells the length and, with the looks, a digest.
+    for (const t of got.state ?? []) t.lists = t.lists.map(([n, items]) => [n, [items.length, digest(items)]]);
+    for (const [k, t] of want.entries()) {
+        t.lists = t.lists.map(([n, ...facts]) => [n, facts]);
+        for (const list of got.state?.[k]?.lists ?? []) list[1].length = t.lists.find(l => l[0] === list[0])?.[1].length ?? 0;
+    }
+    const wrong = difference({state: want}, got, ignored) ?? (Object.keys(got.missing).length ? `not implemented: ${JSON.stringify(got.missing)}` : null);
+    if (wrong) failures++;
+    console.log(`${name}\t${wrong ? 'FAIL\t' + wrong : 'PASS'}`);
+}
+console.log(`${cases.length - failures} of ${cases.length} projects`);
+process.exitCode = failures || !cases.length ? 1 : 0;
