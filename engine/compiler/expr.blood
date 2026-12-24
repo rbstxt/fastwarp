@@ -545,6 +545,7 @@ pub fn same_expr(c: C, a: u64, b: u64) -> bool {
     match x.op {
         .Num => x.f.to_bits() == y.f.to_bits(),
         .Str | .Var | .Arg => x.a == y.a,
+        .Spot => x.a == y.a && x.b == y.b,
         .True => true,
         .Get | .Has | .Find => x.a == y.a && same_expr(c, x.b, y.b),
         .Len | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Loud | .Volume => same_expr(c, x.a, y.a),
@@ -920,6 +921,10 @@ fn exact(mut c: C, i: u64) {
         .Y => precise(mut c, 8),
         .Dir => self_f(mut c, 16),
         .Volume => self_f(mut c, 32),
+        .Spot => {
+            c.addr(c.ts[n.a].at)
+            c.mem(F64LD, n.b)
+        }
         .Size => {
             self_f(mut c, 24)
             round(mut c)
@@ -1232,7 +1237,7 @@ fn numn(mut c: C, i: u64) {
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
+    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume | .Spot)
 }
 
 /// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く
