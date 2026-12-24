@@ -12,6 +12,8 @@
 # - src/superblock.rs: `split_loops` and `known_branches`, called by `optimize` in src/context.rs.
 # - src/alias_analysis.rs, src/egraph/mod.rs: `AliasedBits`, a load of what is known as a float of the same size, or the
 #   other way round. src/opts/bitops.isle: a `bitcast` there and back.
+# - src/isa/x64/inst.isle, lower.isle: float constants, and the masks of `fabs` and `fneg`, are read from memory instead of
+#   being made in an integer register first.
 # - build.rs: skips the backends that are not here.
 #
 # Left out are the backends for s390x, riscv64 and Pulley, the specifications for the verifier (src/spec,
