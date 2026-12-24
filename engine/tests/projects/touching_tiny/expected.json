@@ -1,0 +1,44 @@
+{
+  "frames": 8,
+  "state": [
+    {
+      "name": "Stage",
+      "clone": false,
+      "x": 0,
+      "y": 0,
+      "vars": [],
+      "lists": []
+    },
+    {
+      "name": "red",
+      "clone": false,
+      "x": -170,
+      "y": -120,
+      "vars": [],
+      "lists": []
+    },
+    {
+      "name": "tester",
+      "clone": false,
+      "x": 0,
+      "y": -120,
+      "vars": [
+        [
+          "out:edge",
+          true
+        ],
+        [
+          "out:gap",
+          false
+        ],
+        [
+          "out:sprite",
+          true
+        ]
+      ],
+      "lists": []
+    }
+  ],
+  "capturedWith": "TurboWarp interpreter with official Scratch math",
+  "seed": 1234567
+}
