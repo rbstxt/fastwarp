@@ -525,6 +525,12 @@ test('asset retry proxy covers hashed media, fonts and gzipped Wasm', async () =
                         headers: {'Content-Type': 'application/octet-stream'},
                     });
                 }
+                if (url.pathname === '/blood/sans-serif.0123456789abcdef.woff2') {
+                    return new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1]), {
+                        status: 200,
+                        headers: {'Content-Type': 'font/woff2'},
+                    });
+                }
                 if (url.pathname === '/fedcba9876543210.png') {
                     // A fallback document must fail even under an image content type.
                     return new Response('<!doctype html><html><body>shell</body></html>', {
@@ -558,6 +564,11 @@ test('asset retry proxy covers hashed media, fonts and gzipped Wasm', async () =
     assert.equal(gzipResponse.status, 200);
     assert.deepEqual([...new Uint8Array(await gzipResponse.arrayBuffer())], [...gzipWasm]);
 
+    const nestedFont = await worker.fetch(new Request(
+        'https://fastwarp.test/fastwarp-asset-retry/r-nested/blood/sans-serif.0123456789abcdef.woff2',
+    ), env);
+    assert.equal(nestedFont.status, 200, 'nested content-hashed engine fonts use the same retry path');
+
     const htmlAsImage = await worker.fetch(new Request(
         'https://fastwarp.test/fastwarp-asset-retry/r-4/fedcba9876543210.png',
     ), env);
@@ -574,6 +585,7 @@ test('asset retry proxy covers hashed media, fonts and gzipped Wasm', async () =
         '/0123456789abcdef.png',
         '/0123456789abcdef.svg',
         '/rw_app_bg.abcdef1234567890.wasm.gz',
+        '/blood/sans-serif.0123456789abcdef.woff2',
         '/fedcba9876543210.png',
         '/aaaaaaaaaaaaaaaa.js',
     ]);
