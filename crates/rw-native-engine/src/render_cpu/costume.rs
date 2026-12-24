@@ -324,20 +324,21 @@ fn decode_gif(b: &[u8]) -> Option<Raw> {
     Some((w, h, rgba))
 }
 
-fn decode_jpeg(b: &[u8]) -> Option<Raw> {
+pub(super) fn decode_jpeg(b: &[u8]) -> Option<Raw> {
     use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
     let orientation = Jpeg::read(b)?.orientation;
-    let options = DecoderOptions::default().set_strict_mode(false).jpeg_set_out_colorspace(ColorSpace::RGBA);
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(b, options);
-    let mut data = decoder.decode().ok()?;
-    let (w, h) = decoder.dimensions()?;
-    // Grey pictures stay grey whatever is asked for.
-    if data.len() == w * h {
-        data = data.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
-    }
-    if data.len() != w * h * 4 {
-        return None;
-    }
+    // As browsers show it; the other decoder knows the rare kinds.
+    let (w, h, data) = super::jpeg::decode(b).or_else(|| {
+        let options = DecoderOptions::default().set_strict_mode(false).jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(b, options);
+        let mut data = decoder.decode().ok()?;
+        let (w, h) = decoder.dimensions()?;
+        // Grey pictures stay grey whatever is asked for.
+        if data.len() == w * h {
+            data = data.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
+        }
+        (data.len() == w * h * 4).then_some((w, h, data))
+    })?;
     if orientation == 1 {
         return Some((w, h, data));
     }
