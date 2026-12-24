@@ -30,6 +30,7 @@ pub enum Role {
     Searchbox,
     Slider,
     Alert,
+    TreeItem,
 }
 
 impl Role {
@@ -48,6 +49,7 @@ impl Role {
             Self::Searchbox => "searchbox",
             Self::Slider => "slider",
             Self::Alert => "alert",
+            Self::TreeItem => "treeitem",
         }
     }
 
@@ -86,6 +88,13 @@ pub struct Item {
     pub step: Option<f64>,
     /// Slider orientation: vertical when true (default horizontal).
     pub vertical: bool,
+    /// `aria-posinset` for tree items.
+    pub posinset: Option<u32>,
+    /// `aria-setsize` for tree items.
+    pub setsize: Option<u32>,
+    /// Explicit DOM order for the block tree that follows the canvas controls; items without
+    /// one keep the visual reading order.
+    pub order: Option<u32>,
 }
 
 /// Items collected for one frame, in DOM (Tab) order.
@@ -94,6 +103,8 @@ pub struct Frame {
     pub modal_title: Option<String>,
     /// Number of modal layers drawn this frame (the topmost is `modal_title`).
     pub modal_depth: usize,
+    /// Accessible name for the tree container that owns the `TreeItem`s, when one is registered.
+    pub tree_label: Option<String>,
 }
 
 struct State {
@@ -101,6 +112,7 @@ struct State {
     modal_start: Option<usize>,
     modal_title: Option<String>,
     modal_depth: usize,
+    tree_label: Option<String>,
 }
 
 impl State {
@@ -110,6 +122,7 @@ impl State {
             modal_start: None,
             modal_title: None,
             modal_depth: 0,
+            tree_label: None,
         }
     }
 }
@@ -153,6 +166,7 @@ pub fn begin_frame() {
         state.modal_start = None;
         state.modal_title = None;
         state.modal_depth = 0;
+        state.tree_label = None;
     });
 }
 
@@ -174,6 +188,15 @@ pub fn begin_modal(title: &str) {
     });
 }
 
+/// Name the `role="tree"` container that owns this frame's `TreeItem`s. The mirror keeps that
+/// container only while at least one tree item is registered.
+pub fn tree_label(label: &str) {
+    if !enabled() {
+        return;
+    }
+    STATE.with(|state| state.borrow_mut().tree_label = Some(label.to_owned()));
+}
+
 /// Take the frame's items sorted into visual reading order.
 pub fn take_frame() -> Frame {
     if !enabled() {
@@ -181,6 +204,7 @@ pub fn take_frame() -> Frame {
             items: Vec::new(),
             modal_title: None,
             modal_depth: 0,
+            tree_label: None,
         };
     }
     STATE.with(|state| {
@@ -188,12 +212,14 @@ pub fn take_frame() -> Frame {
         let modal_start = state.modal_start.take();
         let modal_title = state.modal_title.take();
         let modal_depth = state.modal_depth;
+        let requested_tree_label = state.tree_label.take();
         let mut items = std::mem::take(&mut state.items);
         if items.is_empty() {
             return Frame {
                 items,
                 modal_title,
                 modal_depth,
+                tree_label: None,
             };
         }
         for (index, item) in items.iter_mut().enumerate() {
@@ -221,10 +247,13 @@ pub fn take_frame() -> Frame {
                 .unwrap_or(Ordering::Equal)
         });
         fix_radio_tab_stops(&mut items);
+        let tree_label = requested_tree_label
+            .filter(|_| items.iter().any(|item| item.role == Role::TreeItem));
         Frame {
             items,
             modal_title,
             modal_depth,
+            tree_label,
         }
     })
 }
@@ -261,10 +290,14 @@ fn round2(value: f32) -> f32 {
 }
 
 /// Group items into horizontal bands (so tabs and the stage header share a row) and order
-/// left-to-right inside each band, top-to-bottom across bands.
-fn order_key(item: &Item) -> (i32, f32, f32) {
+/// left-to-right inside each band, top-to-bottom across bands. Items registered with an explicit
+/// `order` (the block tree) form one sequence after those controls.
+fn order_key(item: &Item) -> (u8, u32, i32, f32, f32) {
+    if let Some(order) = item.order {
+        return (1, order, 0, 0.0, 0.0);
+    }
     let band = (item.rect.top() / 32.0).floor() as i32;
-    (band, item.rect.left(), item.rect.top())
+    (0, 0, band, item.rect.left(), item.rect.top())
 }
 
 fn active(ctx: &egui::Context, rect: Rect) -> bool {
@@ -297,6 +330,9 @@ fn base(role: Role, id: &str, name: &str, rect: Rect) -> Item {
         now: None,
         step: None,
         vertical: false,
+        posinset: None,
+        setsize: None,
+        order: None,
     }
 }
 
@@ -474,6 +510,38 @@ pub fn heading(ctx: &egui::Context, id: &str, name: &str, level: u8, rect: Rect)
     push(item);
 }
 
+/// Register a tree item. Unlike the controls above it is kept even when its rect is off-screen:
+/// the block workspace mirrors only the visible blocks plus a window around the current one, and
+/// a block in that window may sit just outside the viewport. `order` fixes its DOM position so the
+/// tree keeps its script → block order regardless of where the blocks sit on screen.
+#[allow(clippy::too_many_arguments)]
+pub fn treeitem(
+    _ctx: &egui::Context,
+    id: &str,
+    name: &str,
+    rect: Rect,
+    level: u8,
+    posinset: u32,
+    setsize: u32,
+    expanded: Option<bool>,
+    selected: bool,
+    tabbable: bool,
+    order: u32,
+) {
+    if !enabled() || !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let mut item = base(Role::TreeItem, id, name, rect);
+    item.level = Some(level.clamp(1, 6));
+    item.posinset = Some(posinset.max(1));
+    item.setsize = Some(setsize.max(1));
+    item.expanded = expanded;
+    item.selected = Some(selected);
+    item.tabbable = tabbable;
+    item.order = Some(order);
+    push(item);
+}
+
 /// Register a switch (`role=switch`, `aria-checked`).
 pub fn switch(ctx: &egui::Context, id: &str, name: &str, rect: Rect, checked: bool) {
     if !active(ctx, rect) {
@@ -562,6 +630,27 @@ pub fn drain_keys() -> Vec<KeyAction> {
         return Vec::new();
     }
     KEYS.with(|keys| std::mem::take(&mut *keys.borrow_mut()))
+}
+
+/// Take the queued key actions whose id starts with any of `prefixes`, leaving the rest for
+/// other consumers (the block tree takes its own `script.` / `block.` keys this way).
+pub fn take_keys_for(prefixes: &[&str]) -> Vec<KeyAction> {
+    if !enabled() {
+        return Vec::new();
+    }
+    KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        let mut taken = Vec::new();
+        keys.retain(|action| {
+            if prefixes.iter().any(|prefix| action.id.starts_with(prefix)) {
+                taken.push(action.clone());
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    })
 }
 
 /// Queue a slider value chosen with the keyboard on the mirrored slider.
@@ -813,6 +902,57 @@ mod tests {
         let frame = take_frame();
         assert!(frame.items.iter().find(|item| item.id == "q").unwrap().tabbable);
         assert!(!frame.items.iter().find(|item| item.id == "r").unwrap().tabbable);
+        set_enabled(false);
+    }
+
+    #[test]
+    fn tree_items_follow_explicit_order_tree_label_and_key_queue() {
+        let ctx = ctx();
+        let small = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(40.0, 30.0));
+        let far = Rect::from_min_size(egui::pos2(900.0, 900.0), egui::vec2(40.0, 30.0));
+        set_enabled(true);
+        begin_frame();
+        button(&ctx, "late", "Late", small);
+        treeitem(&ctx, "script.a", "A", small, 1, 1, 2, Some(true), false, true, 0);
+        treeitem(&ctx, "block.b", "B", far, 2, 1, 1, None, true, false, 1);
+        tree_label("Blocks");
+        request_focus("block.b");
+        push_key("block.b", "next", false, false);
+        push_key("library.cell.0", "ArrowDown", false, false);
+        let frame = take_frame();
+        assert_eq!(frame.tree_label.as_deref(), Some("Blocks"));
+        let ids: Vec<&str> = frame.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["late", "script.a", "block.b"]);
+        assert_eq!(take_focus_request().as_deref(), Some("block.b"));
+        assert_eq!(take_focus_request(), None);
+        let script = &frame.items[1];
+        assert_eq!(script.role, Role::TreeItem);
+        assert_eq!(script.level, Some(1));
+        assert_eq!(script.posinset, Some(1));
+        assert_eq!(script.setsize, Some(2));
+        assert_eq!(script.expanded, Some(true));
+        assert!(script.tabbable);
+        let block = &frame.items[2];
+        assert_eq!(block.role, Role::TreeItem);
+        assert_eq!(block.level, Some(2));
+        assert_eq!(block.expanded, None);
+        assert_eq!(block.selected, Some(true));
+        assert!(!block.tabbable);
+        assert_eq!(block.rect.min, egui::pos2(900.0, 900.0));
+        let tree_keys = take_keys_for(&["script.", "block."]);
+        assert_eq!(tree_keys.len(), 1);
+        assert_eq!(tree_keys[0].id, "block.b");
+        assert_eq!(tree_keys[0].key, "next");
+        let rest = drain_keys();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].id, "library.cell.0");
+
+        // A tree label without tree items is dropped.
+        begin_frame();
+        button(&ctx, "only", "Only", small);
+        tree_label("Blocks");
+        let frame = take_frame();
+        assert_eq!(frame.tree_label, None);
         set_enabled(false);
     }
 }
