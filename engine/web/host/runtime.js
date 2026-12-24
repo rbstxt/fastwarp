@@ -1,6 +1,6 @@
 import Values from './values.js';
 import HostTarget, {TargetOffset} from './targets.js';
-import Scheduler from './scheduler.js';
+import Scheduler, {STATUS_PROMISE_WAIT, STATUS_YIELD_TICK, STATUS_DONE} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
 
@@ -23,6 +23,7 @@ export class HostRuntime {
             username: () => '',
             online: () => typeof navigator !== 'object' || navigator.onLine !== false
         }, env);
+        this.dateNow = this.env.now;
 
         this.config = Object.assign({
             framerate: 30, turbo: false, hq: false, interpolation: false,
@@ -53,8 +54,10 @@ export class HostRuntime {
         this.executableTargets = [];
         this.targetByPtr = new Map();
         this.threads = [];
+        // target -> Map(script.index -> live thread), kept in step order only for lookup.
         this.threadMap = new Map();
-        this.handles = new Map();
+        this.handles = [];
+        this.freeHandles = [];
         this.nextHandle = 1;
         this.cloneCounter = 0;
         this.pendingMemoryFrees = [];
@@ -72,16 +75,21 @@ export class HostRuntime {
             index,
             id: script.id ?? index
         }));
-        // For each hat, and each hat with its argument: the scripts of every sprite that has some.
+        // For each hat, and each hat with its argument: the scripts of each sprite,
+        // indexed by the sprite's info target index so a clone shares its original's list.
         this.scriptsByHat = new Map();
         for (const script of this.scripts) {
             for (const key of [script.hat, this.hatKey(script.hat, script.arg)]) {
-                if (!this.scriptsByHat.has(key)) this.scriptsByHat.set(key, new Map());
-                const sprites = this.scriptsByHat.get(key);
-                if (!sprites.has(script.target)) sprites.set(script.target, []);
-                sprites.get(script.target).push(script);
+                let plan = this.scriptsByHat.get(key);
+                if (!plan) this.scriptsByHat.set(key, plan = []);
+                let list = plan[script.target];
+                if (!list) plan[script.target] = list = [];
+                list.push(script);
             }
         }
+        // Raw broadcast arguments repeat every time a loop sends one; avoid uppercasing and
+        // building the hat key on every send. The normalized spelling still decides the plan.
+        this.planCache = new Map();
 
         this.installTargets();
         if (this._ioListLimit !== 0xffffffff) this.clampListCaps(this._ioListLimit);
@@ -91,6 +99,18 @@ export class HostRuntime {
 
     // Names of messages, keys and backdrops match whatever their case.
     hatKey (hat, argument) { return `${hat}:${String(argument ?? '').toUpperCase()}`; }
+
+    planFor (hat, argument) {
+        if (argument === null) return this.scriptsByHat.get(hat);
+        let cache = this.planCache.get(hat);
+        if (!cache) this.planCache.set(hat, cache = new Map());
+        let plan = cache.get(argument);
+        if (plan !== undefined) return plan;
+        plan = this.scriptsByHat.get(`${hat}:${String(argument ?? '').toUpperCase()}`) || null;
+        if (cache.size >= 512) cache.clear();
+        cache.set(argument, plan);
+        return plan;
+    }
 
     initializeIO () {
         const io = this.ioPtr;
@@ -162,7 +182,7 @@ export class HostRuntime {
     // Lives in memory only: compiled code sets it too (a wait asks for a redraw).
     get redrawRequested () {
         const values = this.values;
-        values.refresh();
+        if (values.memory.buffer !== values._buffer) values.refresh();
         return values.i32[(this.ioPtr + 20) >> 2] !== 0;
     }
     set redrawRequested (value) {
@@ -300,8 +320,8 @@ export class HostRuntime {
         this.pictureChanged = true;
     }
 
-    startHats (hat, argument = null, target = null) {
-        return this.scheduler ? this.scheduler.startHats(hat, argument, target) : [];
+    startHats (hat, argument = null, target = null, recyclable = false) {
+        return this.scheduler ? this.scheduler.startHats(hat, argument, target, recyclable) : [];
     }
 
     stopForTarget (target, exception = null) {
@@ -386,8 +406,14 @@ export class HostRuntime {
         if (active) this.scheduler._stopThread(active);
         else for (const thread of this.threads) this.scheduler._stopThread(thread);
         this.scheduler.abandon(this.threads);
+        for (const thread of this.threads) thread.inThreads = false;
         this.threads = [];
         this.threadMap.clear();
+        this.scheduler.clearThreadMap();
+        // A pass already running in generated code finishes its old thread table
+        // this pass; threads started afterwards wait for the next pass.
+        if (!this.scheduler.inThreads) this.scheduler.clearThreads();
+        else this.scheduler.holdTable = true;
     }
 
     touchingObject (target, object) {
@@ -452,7 +478,7 @@ export class HostRuntime {
         // redrawRequested immediately; mirroring that here is what prevents a
         // non-warp loop from running more than one iteration in a frame.
         const values = this.values;
-        values.refresh();
+        if (values.memory.buffer !== values._buffer) values.refresh();
         const i32 = values.i32, cmd = this.cmdPtr >> 2;
         if (i32[cmd + 1] | i32[cmd + 4] | i32[cmd + 7] | i32[cmd + 9]) this._setRedraw(true, i32);
         // rt sets this word along with any target's. Only hidden targets being dirty stays so until
@@ -516,12 +542,16 @@ export class HostRuntime {
         if (killed) {
             const kept = [];
             for (const thread of this.threads) {
-                if (thread.isKilled) this.scheduler.cleanupThread(thread);
-                else kept.push(thread);
+                if (thread.isKilled) {
+                    thread.inThreads = false;
+                    this.scheduler.cleanupThread(thread);
+                } else kept.push(thread);
             }
             this.threads = kept;
             this.threadMap.clear();
-            for (const thread of this.threads) if (!thread.stackClick && !thread.updateMonitor) this.threadMap.set(thread.id, thread);
+            this.scheduler.clearThreadMap();
+            for (const thread of this.threads) this.scheduler._mapAdd(thread);
+            this.scheduler.syncThreads();
         }
 
         this.updateFrameIO();
@@ -556,33 +586,70 @@ export class HostRuntime {
     }
 
     allocateHandle (data) {
-        const id = this.nextHandle++;
-        this.handles.set(id, data);
+        const id = this.freeHandles.length ? this.freeHandles.pop() : this.nextHandle++;
+        this.handles[id] = data;
         return id;
+    }
+
+    _releaseHandle (id) {
+        if (this.handles[id] !== undefined) {
+            this.handles[id] = undefined;
+            this.freeHandles.push(id);
+        }
     }
 
     handleBusy (id) {
         // Generated wait_handle returns this value directly as the wasm thread status:
         // 0 finished, 1 runnable work remains, 2 a tick/promise-style wait.
-        const handle = this.handles.get(id | 0);
+        const handle = this.handles[id | 0];
         if (!handle) return 0;
         if (handle.threads) {
+            const list = handle.threads;
             let anyRunning = false;
-            for (const thread of handle.threads) {
-                if (this.threads.indexOf(thread) !== -1) {
+            for (let i = 0; i < list.length; i++) {
+                if (list[i].inThreads) {
                     anyRunning = true;
                     break;
                 }
             }
             if (!anyRunning) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
+                for (let i = 0; i < list.length; i++) {
+                    const thread = list[i];
+                    thread.held = false;
+                    if (thread.recyclable && thread.cleanedUp && !thread.inThreads && !thread.executing) {
+                        this.scheduler._poolThread(thread);
+                    }
+                }
                 return 0;
             }
-            return handle.threads.every(thread => this.scheduler.isWaitingThread(thread)) ? 2 : 1;
+            const values = this.values;
+            if (values.memory.buffer !== values._buffer) values.refresh();
+            const i32 = values.i32;
+            let allWaiting = true;
+            for (let i = 0; i < list.length; i++) {
+                const thread = list[i];
+                const desc = thread.descPtr;
+                let status, flags;
+                if (desc) {
+                    const at = desc >> 2;
+                    status = i32[at + 3];
+                    flags = i32[at + 4];
+                } else {
+                    status = thread._status;
+                    flags = thread._flags;
+                }
+                const active = status !== STATUS_DONE && (flags & 1) === 0 && thread.inThreads;
+                if (status !== STATUS_PROMISE_WAIT && status !== STATUS_YIELD_TICK && active) {
+                    allWaiting = false;
+                    break;
+                }
+            }
+            return allWaiting ? 2 : 1;
         }
         if (handle.player) {
             if (handle.player.finished()) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
                 return 0;
             }
             if (handle.first) handle.first = false;
@@ -590,7 +657,7 @@ export class HostRuntime {
         }
         if (handle.ask) {
             if (handle.ask.done) {
-                this.handles.delete(id | 0);
+                this._releaseHandle(id | 0);
                 return 0;
             }
             return 2;
@@ -602,7 +669,7 @@ export class HostRuntime {
             if (first && handle.rest) return 1;
             if (first || this.dateNow() < handle.sleepUntil) return 2;
             handle.endedAt = this.currentMSecs;
-            this.handles.delete(id | 0);
+            this._releaseHandle(id | 0);
             return 0;
         }
         return 0;

@@ -1,5 +1,5 @@
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles} from '../../web/render/cover.js';
+import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {makeRuntime} from './fakes.js';
@@ -48,6 +48,7 @@ function* hostProgram (thread, runtime, script, log) {
         case 'clone': {
             const source = action.name && action.name !== '_myself_' ? runtime.getSpriteTargetByName(action.name) : thread.target;
             if (source) source.makeClone();
+            runtime.requestRedraw();
             break;
         }
         case 'deleteClone':
@@ -83,8 +84,10 @@ function* hostProgram (thread, runtime, script, log) {
 function behaviorFor (script, log) {
     const generations = new Map();
     return context => {
-        let generator = generations.get(context.framePtr);
+        // Frames are used again by later threads, and come back cleared.
+        let generator = context.state && generations.get(context.framePtr);
         if (!generator) {
+            context.setState(1);
             generator = hostProgram(context.thread, context.runtime, script, log);
             generations.set(context.framePtr, generator);
         }
@@ -97,7 +100,7 @@ function behaviorFor (script, log) {
     };
 }
 
-function createHost (scenario, log) {
+function createHost (scenario, log, pass) {
     const names = scenario.targets.map(t => t.name);
     const layers = scenario.targets.map(t => t.layer ?? 0);
     const indexOf = new Map(names.map((name, index) => [name, index]));
@@ -119,15 +122,22 @@ function createHost (scenario, log) {
         targetCount: names.length,
         targetNames: names,
         layers,
-        env: scenario.env || {}
+        env: scenario.env || {},
+        pass
     });
     return harness;
 }
 
+// Both ways of running a pass: thread by thread from here, and all of it in generated code.
 function compareScenario (name, scenario, commands) {
+    for (const pass of [false, true]) compareWith(name, scenario, commands, pass);
+    console.log(`ok - ${name}`);
+}
+
+function compareWith (name, scenario, commands, pass) {
     const oracleLog = [], hostLog = [];
     const oracle = createOracle(scenario, oracleLog);
-    const host = createHost(scenario, hostLog);
+    const host = createHost(scenario, hostLog, pass);
     try {
         oracle.greenFlag();
         host.runtime.greenFlag();
@@ -142,13 +152,13 @@ function compareScenario (name, scenario, commands) {
             }
             oracle.step();
             host.runtime.step();
+            assert.deepEqual(host.runtime.errors, [], name);
             assert.deepEqual(hostLog, oracleLog, `${name}: divergence after ${JSON.stringify(command)}`);
             assert.equal(host.runtime.threads.length, oracle.runtime.threads.length, `${name}: thread count after ${JSON.stringify(command)}`);
         }
     } finally {
         oracle.finish();
     }
-    console.log(`ok - ${name}`);
 }
 
 const T = [
@@ -241,6 +251,130 @@ compareScenario('a redraw asked for by compiled code stops it too', {
     ]
 }, [{}, {}]);
 
+compareScenario('broadcast matches names regardless of case', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'send', actions: [{op: 'step'}, {op: 'broadcast', message: 'MiXeD'}, {op: 'log', text: 'sent'}]},
+        {target: 'B', hat: 'broadcast', arg: 'mixed', id: 'recv', actions: [{op: 'step'}, {op: 'log', text: 'received'}]}
+    ]
+}, [{}, {broadcast: 'MIXED'}, {}]);
+
+compareScenario('restart keeps every receiver in its place', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'r1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r1-end'}]},
+        {target: 'A', hat: 'broadcast', arg: 'go', id: 'r2', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r2-end'}]}
+    ]
+}, [{broadcast: 'go'}, {broadcast: 'go'}, {}, {}]);
+
+compareScenario('stop others leaves other sprites running', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'killer', actions: [{op: 'step'}, {op: 'yield'}, {op: 'stopOthers'}, {op: 'log', text: 'killer-end'}]},
+        {target: 'A', hat: 'flag', id: 'victim', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'victim-end'}]},
+        {target: 'B', hat: 'flag', id: 'other', actions: [{op: 'step'}, {op: 'yield'}, {op: 'yield'}, {op: 'log', text: 'other-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('a broadcast receiver that stops all ends the pass', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'sender', actions: [{op: 'step'}, {op: 'broadcast', message: 'stop'}, {op: 'log', text: 'sender-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'stop', id: 'stopper', actions: [{op: 'step'}, {op: 'stopAll'}]}
+    ]
+}, [{}, {}]);
+
+compareScenario('clone hats of one sprite start in script order', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'maker', actions: [{op: 'step'}, {op: 'clone'}, {op: 'clone'}, {op: 'yield'}, {op: 'log', text: 'maker-end'}]},
+        {target: 'A', hat: 'clone', id: 'c1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'c1-end'}]},
+        {target: 'A', hat: 'clone', id: 'c2', actions: [{op: 'step'}, {op: 'log', text: 'c2-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('broadcast and wait resumes after a receiver that ends at once', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'waiter', actions: [{op: 'step'}, {op: 'broadcastWait', message: 'go'}, {op: 'log', text: 'waiter-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'quick', actions: [{op: 'step'}, {op: 'log', text: 'quick-end'}]}
+    ]
+}, [{}]);
+
+compareScenario('repeated broadcasts reuse thread slots in step order', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'tick', id: 'tick', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'tick-end'}]},
+        {target: 'A', hat: 'flag', id: 'driver', actions: [{op: 'log', text: 'driver-start'}]}
+    ]
+}, Array.from({length: 12}, (_, i) => (i % 2 ? {broadcast: 'tick'} : {})));
+
+// Random programs of the same steps, against scratch-vm's own order.
+{
+    let seed = 20261224;
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const messages = ['m0', 'm1', 'm2', 'm3'];
+    const rounds = Number(process.env.SCHEDULER_ROUNDS || 4000);
+    for (let round = 0; round < rounds; round++) {
+        const scripts = [];
+        const count = 3 + random(6);
+        for (let index = 0; index < count; index++) {
+            // A message only sends later ones, so that no program sends forever within a pass.
+            const kind = random(8), level = kind < 3 ? -1 : kind === 3 ? 3 : random(messages.length);
+            const actions = [{op: 'step'}];
+            for (let k = 1 + random(4); k > 0; k--) {
+                const choice = random(16), later = level + 1 + random(Math.max(1, messages.length - level - 1));
+                if (choice < 4) actions.push({op: 'yield'});
+                else if (choice < 6) actions.push({op: 'yieldTick'});
+                else if (choice < 11 && later < messages.length) actions.push({op: choice < 8 ? 'broadcast' : 'broadcastWait', message: messages[later]});
+                else if (choice === 11) actions.push({op: 'stopOthers'});
+                else if (choice === 12 && kind !== 3) actions.push({op: 'clone'});
+                else if (choice === 13) actions.push({op: 'deleteClone'});
+                else if (choice === 14) actions.push({op: 'redraw'});
+                else if (choice === 15 && !random(4)) actions.push({op: 'stopAll'});
+                actions.push({op: 'step'});
+            }
+            const target = ['A', 'B'][random(2)];
+            scripts.push(kind < 3 ? {target, hat: 'flag', actions} : kind === 3 ? {target, hat: 'clone', actions} :
+                {target, hat: 'broadcast', arg: messages[level], actions});
+        }
+        const commands = Array.from({length: 8}, () => (random(3) ? {} : {broadcast: messages[random(messages.length)]}));
+        const program = {targets: T, scripts};
+        for (const pass of [false, true]) {
+            try {
+                compareWith(`random program ${round}`, program, commands, pass);
+            } catch (error) {
+                console.log(JSON.stringify({pass, scripts, commands}));
+                throw error;
+            }
+        }
+    }
+    console.log(`ok - ${rounds} random programs run in scratch-vm's order`);
+}
+
+// One script that fails does not take the others' turn, nor come back.
+{
+    const log = [];
+    const names = ['a', 'bad', 'c'];
+    const {runtime} = makeRuntime({
+        pass: true,
+        targetCount: 2,
+        scriptSpecs: names.map(name => ({target: 1, hat: 'flag', behavior: name})),
+        behaviors: Object.fromEntries(names.map(name => [name, ({runtime: host}) => {
+            log.push(name);
+            if (name === 'bad') throw new Error('bad');
+            host.requestRedraw();
+            return 1;
+        }]))
+    });
+    runtime.greenFlag();
+    runtime.step();
+    runtime.step();
+    assert.deepEqual(log, ['a', 'bad', 'c', 'a', 'c']);
+    assert.equal(runtime.errors.length, 1);
+    console.log('ok - a failing script ends alone');
+}
+
 // Cells near a see-through pixel hide nothing, also where a cell is smaller than a pixel's surroundings.
 for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
     for (const [x, y] of [[w >> 1, h >> 1], [0, 0], [w - 1, h - 1], [w >> 2, h >> 1]]) {
@@ -255,6 +389,135 @@ for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
     }
 }
 console.log('ok - holes in costumes');
+
+// The cell masks of cover.js must find exactly what the per-pixel loops did.
+{
+    const CELLS = 16, MARGIN = 2;
+    const cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
+    const referenceClear = (opaque, data, w, h) => {
+        const edge = MARGIN + 1;
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - edge, h) * CELLS, y1 = cell(y + 1 + edge, h) * CELLS;
+            for (let x = 0; x < w; x++) {
+                if (data[(y * w) + x] >>> 24 === 255) continue;
+                const x0 = cell(x - edge, w), x1 = cell(x + 1 + edge, w);
+                for (let row = y0; row <= y1; row += CELLS) for (let c = x0; c <= x1; c++) opaque[row + c] = 0;
+            }
+        }
+    };
+    const referencePixels = (data, w, h) => {
+        const filled = new Uint8Array(CELLS * CELLS);
+        let left = w, right = -1, top = h, bottom = -1, strongest = 0;
+        const cellLeft = new Uint8Array(w), cellRight = new Uint8Array(w);
+        for (let x = 0; x < w; x++) { cellLeft[x] = cell(x - MARGIN, w); cellRight[x] = cell(x + 1 + MARGIN, w); }
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - MARGIN, h) * CELLS, y1 = cell(y + 1 + MARGIN, h) * CELLS, row = y * w;
+            let some = false;
+            for (let x = 0; x < w; x++) {
+                const pixel = data[row + x];
+                if (pixel >>> 24 === 0) continue;
+                if (pixel >>> 24 > strongest >>> 24) strongest = pixel;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                some = true;
+                for (let r = y0; r <= y1; r += CELLS) for (let c = cellLeft[x]; c <= cellRight[x]; c++) filled[r + c] = 1;
+            }
+            if (some) { if (y < top) top = y; bottom = y; }
+        }
+        const opaque = new Uint8Array(CELLS * CELLS);
+        if (strongest >>> 24 === 255 && w >= CELLS && h >= CELLS) { opaque.fill(1); referenceClear(opaque, data, w, h); }
+        let color = null;
+        if (strongest >>> 24 >= 200) {
+            const r = strongest & 255, g = (strongest >>> 8) & 255, b = (strongest >>> 16) & 255;
+            color = [r / 255, g / 255, b / 255];
+            for (let i = 0; i < data.length; i++) {
+                const pixel = data[i];
+                if (pixel === strongest || pixel >>> 24 === 0) continue;
+                const off = Math.max(Math.abs((pixel & 255) - r), Math.abs(((pixel >>> 8) & 255) - g), Math.abs(((pixel >>> 16) & 255) - b));
+                if (off * (pixel >>> 24) > 510) { color = null; break; }
+            }
+        }
+        return {left, right, top, bottom, filled, color, opaque};
+    };
+    let seed = 0x12345678;
+    const random = () => (seed = ((seed * 1664525) + 1013904223) >>> 0) / 0x100000000;
+    for (const [w, h] of [[1, 1], [3, 7], [16, 16], [19, 31], [64, 48], [256, 19], [19, 256], [96, 64]]) {
+        for (let mode = 0; mode < 4; mode++) {
+            const data = new Uint32Array(w * h);
+            const base = 0x7f336699;
+            for (let i = 0; i < data.length; i++) {
+                const r = random();
+                if (mode === 0) data[i] = r < 0.7 ? 0 : (r < 0.85 ? base : 0xff120000 | ((i & 255) << 16));
+                else if (mode === 1) data[i] = r < 0.3 ? 0 : base;
+                else if (mode === 2) data[i] = r < 0.05 ? 0 : 0xff000000 | (i * 2654435761 >>> 8 & 0xffffff);
+                else data[i] = (r * 0x100000000) >>> 0;
+                if (mode === 0 && r < 0.4) data[i] = 0xffffffff;
+            }
+            const got = coverPixels(data, w, h), want = referencePixels(data, w, h);
+            assert.equal(got.left, want.left, `left ${w}x${h} mode ${mode}`);
+            assert.equal(got.right, want.right, `right ${w}x${h} mode ${mode}`);
+            assert.equal(got.top, want.top, `top ${w}x${h} mode ${mode}`);
+            assert.equal(got.bottom, want.bottom, `bottom ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.filled, want.filled, `filled ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.color, want.color, `color ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.opaque, want.opaque, `opaque ${w}x${h} mode ${mode}`);
+            const a = new Uint8Array(CELLS * CELLS).fill(1), b = new Uint8Array(CELLS * CELLS).fill(1);
+            referenceClear(a, data, w, h);
+            clearHoles(b, data, w, h);
+            assert.deepEqual(b, a, `clearHoles ${w}x${h} mode ${mode}`);
+        }
+    }
+    console.log('ok - cover cell masks');
+}
+
+// Fitting the visible box of a rotated or fisheye-distorted costume stays as close as before.
+{
+    const referenceMoveBox = (box, fisheye, whirled) => {
+        if (!box.length) return box;
+        const [left, top, right, bottom] = box;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, far = 0, gap = 0, lastX = 0, lastY = 0;
+        const steps = 24;
+        for (let i = 0; i <= steps * 4; i++) {
+            const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
+            let x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
+            let y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
+            x = (x * 2) - 1; y = (y * 2) - 1;
+            const length = Math.hypot(x, y);
+            if (fisheye !== 1 && length > 0 && length < 1) {
+                const k = Math.pow(length, (1 / fisheye) - 1);
+                x *= k; y *= k;
+            }
+            far = Math.max(far, Math.hypot(x, y));
+            if (i) gap = Math.max(gap, Math.hypot(x - lastX, y - lastY));
+            lastX = x; lastY = y;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        }
+        if (whirled) {
+            x0 = Math.min(x0, -far); x1 = Math.max(x1, far); y0 = Math.min(y0, -far); y1 = Math.max(y1, far);
+        }
+        const slack = 0.01 + (gap / 2);
+        const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
+        return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
+    };
+    for (const box of [[], [0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7]]) {
+        if (!box.length) {
+            for (const fisheye of [0.5, 1, 2]) for (const whirled of [false, true]) assert.deepEqual(moveBox(box, fisheye, whirled), []);
+            continue;
+        }
+        const path = boxPath(box);
+        for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2]) {
+            for (const whirled of [false, true]) {
+                const want = referenceMoveBox(box, fisheye, whirled);
+                const got = moveBox(box, fisheye, whirled), cached = moveBox(box, fisheye, whirled, path);
+                for (let i = 0; i < 4; i++) {
+                    assert.ok(Math.abs(got[i] - want[i]) < 1e-12, `moveBox ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                    assert.equal(cached[i], got[i], `moveBox cached ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                }
+            }
+        }
+    }
+    console.log('ok - moveBox');
+}
 
 // Interpolation: pictures on the way, nothing left behind in the project's numbers, no work at rest.
 {
