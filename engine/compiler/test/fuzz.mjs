@@ -5,7 +5,7 @@ const root = new URL('../../', import.meta.url).pathname, req = createRequire(im
 const quiet = console.warn; console.warn = console.info = () => {}; const VM = req(root + 'tools/ref/dist/vm.cjs');
 const bwc = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
 let s = +(process.argv[2] ?? 1), rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
-const lits = ['0', '1', '-1', '2', '3', '10', '0.5', '-2.5', '1.5', '100', '1e3', '1.0', '007', '-0', '', ' ', 'abc', 'ABC', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '123456789012345678', 'last', 'apple', '4294967297', '\t', 'é', 'É', '😀x', '5', '0.000001', '1e-6', '.5', '5.', '+3', '-', '1_0'];
+const lits = ['0', '1', '-1', '2', '3', '10', '0.5', '-2.5', '1.5', '100', '1e3', '1.0', '007', '-0', '', ' ', 'abc', 'ABC', 'Hello World', 'hello world', 'hellO wORLE', 'hello', 'HELLO wor\u00c9', 'hello wor\u00e9', '@bcdefgh', '`bcdefgh', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '123456789012345678', 'last', 'apple', '4296015872', '\t', 'é', 'É', '😀x', '5', '0.000001', '1e-6', '.5', '5.', '+3', '-', '1_0'];
 const numeric = process.argv[5] === 'num';
 export function gen(n) {
   let id = 0; const blocks = {}; const V = ['a', 'b', 'c', 'n'], Ls = ['L', 'M'], params = ['p', 'q'];
@@ -23,7 +23,14 @@ export function gen(n) {
   // 決まった番号に書いては読む、構造体のようなリストの使い方
   const R = pr => { const L = pick(['L', 'M', 'K', 'K']), get = () => [3, B('data_itemoflist', { INDEX: at() }, { LIST: [L, ''] }), [10, '']], put = x => L === 'K' ? B('data_replaceitemoflist', { INDEX: rnd() < .8 ? at() : E(1, pr), ITEM: x }, { LIST: [L, ''] }) : pick([() => B('data_replaceitemoflist', { INDEX: at(), ITEM: x }, { LIST: [L, ''] }), () => B('data_addtolist', { ITEM: x }, { LIST: [L, ''] })])(); const two = () => [3, B(pick(numop), { NUM1: rnd() < .7 ? get() : E(1, pr), NUM2: get() }), [10, '']];
     return seq([...(L !== 'K' && rnd() < .4 ? [B('data_deletealloflist', {}, { LIST: [L, ''] })] : []), ...Array.from({ length: 2 + ri(5) }, () => pick([() => put(word()), () => put(get()), () => put(two()), () => B('data_addtolist', { ITEM: pick([get, two])() }, { LIST: ['out', ''] }), () => B('data_setvariableto', { VALUE: pick([get, two])() }, { VARIABLE: [pick(V), ''] }), () => B('data_addtolist', { ITEM: [2, B(pick(['operator_equals', 'operator_lt']), { OPERAND1: pick([get, two])(), OPERAND2: pick([lit, get])() })] }, { LIST: ['out', ''] })])())]); };
-  const S = (d, pr) => { if (rnd() < .12) return R(pr); const k = numeric && rnd() < .8 ? pick(d > 0 ? [4, 5, 5, 10, 11, 11, 12] : [4, 4, 5]) : ri(d > 0 ? 14 : 10); const o = x => B('data_addtolist', { ITEM: x }, { LIST: ['out', ''] });
+  // One variable held against one character after another, as interpreters and parsers written in Scratch do.
+  const chars = ['+', '-', '.', 'a', 'A', 'z', 'Z', 'k', 'K', '[', '0', '5', '9', ' ', '\t', '\u00a0', '\u00e9', '\u00c9', '\u212a', '\u0131', '\u3042', '\ud83d', '', 'ab', '10'];
+  const G = (d, pr) => { const v = pick(['a', 'b', 'c']), get = () => [3, B('data_variable', {}, { VARIABLE: [v, ''] }), [10, '']], ch = () => [1, [10, pick(chars)]];
+    const put = () => B('data_setvariableto', { VALUE: pick([ch, ch, () => [3, B('operator_letter_of', { LETTER: rnd() < .7 ? [1, [7, String(ri(8))]] : E(1, pr), STRING: rnd() < .6 ? [1, [10, pick(['+-a.K', 'zZ09 \t', '\u00e9\u00c9\u3042\u212ak', 'x'])]] : E(1, pr) }), [10, '']], () => [3, B('operator_length', { STRING: rnd() < .5 ? get() : E(1, pr) }), [10, '']], () => E(1, pr)])() }, { VARIABLE: [v, ''] });
+    const test = () => { const [x, y] = rnd() < .8 ? [get(), ch()] : [ch(), get()]; return [2, B(pick(['operator_equals', 'operator_equals', 'operator_equals', 'operator_lt', 'operator_gt']), { OPERAND1: x, OPERAND2: y })]; };
+    const say = () => B('data_addtolist', { ITEM: test() }, { LIST: ['out', ''] }), some = () => [2, seq(Array.from({ length: 1 + ri(2) }, () => pick([say, say, put, () => S(0, pr)])()))];
+    return seq([put(), ...Array.from({ length: 3 + ri(5) }, () => pick([say, say, put, () => B('control_if', { CONDITION: test(), SUBSTACK: some() }), () => B('control_if_else', { CONDITION: test(), SUBSTACK: some(), SUBSTACK2: some() }), () => d > 0 ? B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: some() }) : say()])())]); };
+  const S = (d, pr) => { if (rnd() < .12) return R(pr); if (rnd() < .1) return G(d, pr); const k = numeric && rnd() < .8 ? pick(d > 0 ? [4, 5, 5, 10, 11, 11, 12] : [4, 4, 5]) : ri(d > 0 ? 14 : 10); const o = x => B('data_addtolist', { ITEM: x }, { LIST: ['out', ''] });
     if (k < 4) return o(E(3, pr)); if (k === 4) return B('data_setvariableto', { VALUE: E(3, pr) }, { VARIABLE: [pick(V), ''] }); if (k === 5) return B('data_changevariableby', { VALUE: E(2, pr) }, { VARIABLE: [pick(V), ''] });
     if (k === 6) return B('data_replaceitemoflist', { INDEX: E(1, pr), ITEM: E(2, pr) }, { LIST: [pick(Ls), ''] }); if (k === 7) return pick([() => B('data_addtolist', { ITEM: E(2, pr) }, { LIST: [pick(Ls), ''] }), () => B('data_insertatlist', { INDEX: E(1, pr), ITEM: E(1, pr) }, { LIST: [pick(Ls), ''] }), () => B('data_deleteoflist', { INDEX: rnd() < .3 ? [1, [10, 'last']] : E(1, pr) }, { LIST: [pick(Ls), ''] })])();
     if (k === 8) return o(C(3, pr)); if (k === 9) return pr ? o(E(2, pr)) : B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: pick(['f %s %b', 'g %s %b']), argumentids: '["A","Q"]', warp: 'false' } });
@@ -123,7 +130,20 @@ function targeted() {
   blocks[flag].next = seq([
     set('a', add(num(1), num(2))), set('b', div(num(7), num(2))), set('c', sub(num(0.5), num(0.25))),
     set('d', mul(num(-3), num(4))), set('e', add(num(1), num(0))),
-    call, set('idx', num(2)),
+    call,
+    set('lcmpeq', X('operator_equals', { OPERAND1: letter(num(1), v('s')), OPERAND2: str('a') })),
+    set('lcmplt', X('operator_lt', { OPERAND1: letter(num(2), v('s')), OPERAND2: str('a') })),
+    set('lcmpgt', X('operator_gt', { OPERAND1: letter(num(2), v('s')), OPERAND2: str('a') })),
+    set('lcmpabs', X('operator_lt', { OPERAND1: letter(num(30), v('s')), OPERAND2: str('a') })),
+    set('ltab', X('operator_equals', { OPERAND1: letter(num(1), str('\t')), OPERAND2: num(0) })),
+    set('ltablt', X('operator_lt', { OPERAND1: letter(num(1), str('\t')), OPERAND2: num(0) })),
+    set('nbsp_eq', X('operator_equals', { OPERAND1: str('\u00a05'), OPERAND2: num(5) })),
+    set('ideo_eq', X('operator_equals', { OPERAND1: str('\u30005'), OPERAND2: num(5) })),
+    set('bom_eq', X('operator_equals', { OPERAND1: str('\ufeff5'), OPERAND2: num(5) })),
+    set('sigma_eq', X('operator_equals', { OPERAND1: str('ΟΔΟΣ'), OPERAND2: str('οδος') })),
+    set('sigma_neq', X('operator_equals', { OPERAND1: str('ΟΔΟΣ'), OPERAND2: str('οδοσ') })),
+    set('idot_eq', X('operator_equals', { OPERAND1: str('İ'), OPERAND2: str('i\u0307') })),
+    set('idx', num(2)),
     replace('L', add(v('idx'), num(1)), add(item('L', add(v('idx'), num(1))), num(10))),
     replace('L', str('last'), add(item('L', str('last')), num(5))),
     replace('L', str('last'), item('L', str('last'))),
@@ -135,7 +155,7 @@ function targeted() {
     set('chain', join(str('a'), join(v('s'), join(num(12), join(letter(num(1), v('s')), str('!')))))),
     set('chain3', join(str('x'), join(v('t'), num(7))))
   ]);
-  const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '' };
+  const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '', lcmpeq: false, lcmplt: false, lcmpgt: false, lcmpabs: false, ltab: false, ltablt: false, nbsp_eq: false, ideo_eq: false, bom_eq: false, sigma_eq: false, sigma_neq: false, idot_eq: false };
   const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
   return project;
 }

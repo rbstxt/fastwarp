@@ -100,8 +100,9 @@ pub const RT_LETTER_32: u64 = 96
 pub const H_EXT: u64 = 97
 pub const H_EXT_DO: u64 = 98
 pub const RT_JOIN5: u64 = 99
-pub const RT_FIX10: u64 = 100
-pub const IMPORTS: u64 = 101
+pub const RT_LETTER_CMP: u64 = 100
+pub const RT_FIX10: u64 = 101
+pub const IMPORTS: u64 = 102
 
 pub fn import_table() -> Vec<str> {
     [
@@ -205,6 +206,7 @@ pub fn import_table() -> Vec<str> {
         "ext:iiII>I",
         "ext_do:iiII>i",
         "rt_join5:IIIII>I",
+        "rt_letter_cmp:fIii>i",
         "rt_fix10:f>f"
     ]
 }

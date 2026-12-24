@@ -33,7 +33,8 @@ const S_IDLE = 20; // i32: threads that returned status 3
 const S_STOPPED = 24; // i32: some thread finished or was stopped
 const S_CURRENT = 28; // i32: descriptor of the thread running right now
 const S_NEXT = 32; // i32: where the pass goes on; past the running thread while it runs
-const S_WORDS = 9;
+const S_GEN = 36; // i32: changes whenever a run of waiting threads may no longer be one
+const S_WORDS = 11; // the last: bits of the variables written in the pass before
 const S_BYTES = S_WORDS * 4;
 
 const DESC_FUNC = 0;
@@ -41,7 +42,11 @@ const DESC_TARGET = 4;
 const DESC_FRAME = 8;
 const DESC_STATUS = 12;
 const DESC_FLAGS = 16;
-const DESC_BYTES = 32;
+// Word 5 is the slot. A thread that only waits for variables to change has their bits here; the
+// generated loop leaves it alone until one is written. Words 7 to 9 describe the waiting threads
+// that follow it in the table, for S_GEN as it was then.
+const DESC_WATCH = 24;
+const DESC_BYTES = 40;
 const FLAG_KILLED = 1;
 const FLAG_EXECUTING = 2;
 
@@ -94,6 +99,7 @@ export class CompiledThread {
         const values = this.scheduler.runtime.values;
         values.refresh();
         values.i32[(this.descPtr >> 2) + (offset >> 2)] = value | 0;
+        this.scheduler._changed();
     }
 
     _detach () {
@@ -125,7 +131,9 @@ export class CompiledThread {
     }
 
     get executing () {
-        return ((this.detached ? this._flags : this._read(DESC_FLAGS)) & FLAG_EXECUTING) !== 0;
+        if (this.detached) return (this._flags & FLAG_EXECUTING) !== 0;
+        // The generated loop only notes which thread it is at.
+        return (this._read(DESC_FLAGS) & FLAG_EXECUTING) !== 0 || this.scheduler._isCurrent(this.descPtr);
     }
     set executing (value) {
         if (this.detached) {
@@ -208,6 +216,17 @@ export class Scheduler {
         values.i32[si + 6] = 0;
         values.i32[si + 7] = 0;
         values.i32[si + 8] = 0;
+        values.i32[si + 9] = 1;
+        values.i32[si + 10] = 0;
+    }
+
+    _isCurrent (desc) {
+        return this.inThreads && this.runtime.values.i32[(this.statePtr + S_CURRENT) >> 2] === (desc | 0);
+    }
+
+    // The table or a thread in it is not as the generated loop left it.
+    _changed () {
+        this.runtime.values.i32[(this.statePtr + S_GEN) >> 2]++;
     }
 
     acquireDesc () {
@@ -266,6 +285,7 @@ export class Scheduler {
         values.i32[at + (DESC_FRAME >> 2)] = thread.framePtr | 0;
         values.i32[at + (DESC_STATUS >> 2)] = STATUS_RUNNING;
         values.i32[at + (DESC_FLAGS >> 2)] = 0;
+        values.i32[at + (DESC_WATCH >> 2)] = 0;
     }
 
     _ensureTable (need) {
@@ -294,6 +314,7 @@ export class Scheduler {
         values.refresh();
         const base = this.tablePtr >> 2;
         values.u32[base + index] = desc >>> 0;
+        this._changed();
         const countAt = (this.statePtr >> 2) + (S_COUNT >> 2);
         if (index + 1 > values.u32[countAt]) values.u32[countAt] = index + 1;
     }
@@ -324,6 +345,7 @@ export class Scheduler {
         }
         const si = this.statePtr >> 2;
         values.u32[si + (S_COUNT >> 2)] = n;
+        this._changed();
         if (!this.inThreads) this._flushDeferred();
     }
 
@@ -373,9 +395,7 @@ export class Scheduler {
         const rt = this.runtime.rt;
         const values = this.runtime.values;
         values.refresh();
-        if (thread.descPtr) {
-            if ((values.i32[(thread.descPtr >> 2) + (DESC_FLAGS >> 2)] & FLAG_EXECUTING) !== 0) return;
-        } else if ((thread._flags & FLAG_EXECUTING) !== 0) return;
+        if (thread.executing) return;
         thread.cleanedUp = true;
         if (thread.framePtr) {
             this._freeCalled(thread.framePtr);
@@ -498,6 +518,7 @@ export class Scheduler {
             i32[at + (DESC_FRAME >> 2)] = thread.framePtr | 0;
             i32[at + (DESC_STATUS >> 2)] = STATUS_RUNNING;
             i32[at + (DESC_FLAGS >> 2)] = 0;
+            i32[at + (DESC_WATCH >> 2)] = 0;
             const slot = i32[at + 5] >>> 0;
             this.slotThreads[slot] = thread;
             threads.push(thread);
@@ -531,6 +552,8 @@ export class Scheduler {
             const {i32} = values;
             i32[(thread.descPtr + DESC_STATUS) >> 2] = STATUS_RUNNING;
             i32[(thread.descPtr + DESC_FLAGS) >> 2] = 0;
+            i32[(thread.descPtr + DESC_WATCH) >> 2] = 0;
+            this._changed();
             i32[(runtime.cmdPtr + 48) >> 2] = 1;
             return thread;
         }
@@ -670,7 +693,11 @@ export class Scheduler {
             this.retireThread(thread);
             return;
         }
-        if (desc) values.i32[at + (DESC_FLAGS >> 2)] = values.i32[at + (DESC_FLAGS >> 2)] | FLAG_EXECUTING;
+        if (desc) {
+            values.i32[at + (DESC_FLAGS >> 2)] |= FLAG_EXECUTING;
+            values.i32[at + (DESC_WATCH >> 2)] = 0;
+            this._changed();
+        }
         else thread.executing = true;
         let result = 0;
         try {
@@ -681,8 +708,8 @@ export class Scheduler {
                 result = projectExports.spin(thread.func | 0, thread.target.ptr | 0, thread.framePtr | 0, cmdPtr | 0, until) | 0;
                 this.unclocked += values.readI32(cmdPtr + 52);
             } else result = projectExports.run(thread.func | 0, thread.target.ptr | 0, thread.framePtr | 0) | 0;
-            // 3: it stopped where it had stopped before, and changed nothing on the way there.
-            if (result === 3) this.idle++;
+            // 3 and 4: it stopped where it had stopped before, and changed nothing on the way there.
+            if (result >= 3) this.idle++;
         } catch (error) {
             this.runtime.errors.push(`${thread.target.name}: ${error && error.stack || error}`);
             result = 0;
@@ -870,6 +897,7 @@ export class Scheduler {
                 }
                 live.length = nextActiveThread;
                 values.u32[stateBase + (S_COUNT >> 2)] = nextActiveThread;
+                this._changed();
                 this.holdTable = false;
                 this._flushDeferred();
             } else if (numActiveThreads === this.idle) {
