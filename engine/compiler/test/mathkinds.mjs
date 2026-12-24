@@ -72,7 +72,16 @@ function project(op, x, wrap) {
   const change = (name, x) => block('data_changevariableby', { VALUE: x }, { VARIABLE: [name, name] });
   const unary = x => [3, block('operator_mathop', { NUM: x }, { OPERATOR: [op, null] }), [10, '']];
   let body;
-  if (wrap === 'flow') {
+  if (wrap === 'callwrite') {
+    const mutation = { tagName: 'mutation', children: [], proccode: 'write', argumentids: '[]', warp: 'true' };
+    const proto = block('procedures_prototype', {}, {}, { shadow: true,
+      mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
+    const definition = block('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true });
+    blocks[proto].parent = definition;
+    chain(definition, set('x', numberInput(-1)), block('procedures_return', { VALUE: numberInput(0) }));
+    const call = [3, block('procedures_call', {}, {}, { mutation }), [10, '']];
+    body = chain(set('x', numberInput(1)), set('total', expr('add', call, unary(variable('x')))));
+  } else if (wrap === 'flow') {
     const mutation = { tagName: 'mutation', children: [], proccode: 'flow', argumentids: '[]', warp: 'true' };
     const proto = block('procedures_prototype', {}, {}, { shadow: true,
       mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
@@ -165,6 +174,12 @@ async function checkWaitWrite() {
   assert.ok(Object.is(actual, 1) || actual === 1, `sqrt write during yield: got ${actual}, want 1`);
 }
 await checkWaitWrite();
+
+{
+  const out = bw(project('sqrt', 1, 'callwrite'));
+  assert.ok(Object.is(out.total, 0) || out.total === 0, `reporter write: got ${out.total}, want 0`);
+  assert.ok(Object.is(out.x, -1) || out.x === -1, `reporter write x: got ${out.x}, want -1`);
+}
 
 let seed = 246813579;
 const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647;

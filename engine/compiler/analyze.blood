@@ -988,7 +988,7 @@ fn of_ty(mut c: C, n: N) -> u32 {
     TY_ANY
 }
 
-fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
+fn expr_ty(mut c: C, i: u64, mut state: Vec<u32>) -> u32 {
     let n = c.ns[i]
     let t: u32 = TY_ANY
     match n.op {
@@ -1001,22 +1001,22 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
             t = if v == 0u32 { TY_ANY } else { v }
         }
         .Get => {
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_ANY
         }
         .Len => { t = TY_POS_INT | TY_ZERO }
         .Has => {
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_BOOL
         }
         .Find => {
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_POS_INT | TY_ZERO
         }
         .Contents => { t = TY_STRING }
         .Add | .Sub | .Mul | .Div => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             let a = cast_number_ty(mut c, n.a)
             let b = cast_number_ty(mut c, n.b)
             if n.op == Op.Add { t = ty_add(a, b) }
@@ -1025,24 +1025,24 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
             else { t = ty_div(a, b) }
         }
         .Mod => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_NUMBER_OR_NAN
         }
         .Round => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_INT | TY_INF
         }
         .Abs => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_POS | TY_ZERO
         }
         .Floor | .Ceil => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_INT | TY_INF
         }
         .Sqrt => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             let a = cast_number_ty(mut c, n.a)
             t = 0u32
             if (a & (TY_POS | TY_ANY_ZERO)) != 0u32 {
@@ -1054,70 +1054,70 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
             if (a & TY_NEG) != 0u32 { t |= TY_NAN }
         }
         .Ln | .Log => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             let a = cast_number_ty(mut c, n.a)
             t = 0u32
             if (a & (TY_POS | TY_ANY_ZERO)) != 0u32 { t = TY_NUMBER }
             if (a & TY_NEG) != 0u32 { t |= TY_NAN }
         }
         .Sin | .Cos => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             let a = cast_number_ty(mut c, n.a)
             t = 0u32
             if (a & (TY_REAL | TY_ANY_ZERO)) != 0u32 { t = TY_REAL | TY_ANY_ZERO }
             if (a & TY_INF) != 0u32 { t |= TY_NAN }
         }
         .Tan => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             let a = cast_number_ty(mut c, n.a)
             t = 0u32
             if (a & (TY_REAL | TY_ANY_ZERO)) != 0u32 { t = TY_NUMBER }
             if (a & TY_INF) != 0u32 { t |= TY_NAN }
         }
         .Asin | .Acos => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_NUMBER_OR_NAN
         }
         .Atan | .Exp | .Pow10 => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_NUMBER
         }
         .Lt | .Gt | .Eq | .And | .Or => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_BOOL
         }
         .Not => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_BOOL
         }
         .Join => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_STRING
         }
         .Letter => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_STRING
         }
         .StrLen => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_POS_INT | TY_ZERO
         }
         .Contains | .ColorTouch => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = TY_BOOL
         }
         .Touching | .TouchColor | .Key => {
-            let _ = expr_ty(mut c, n.a, state)
+            let _ = expr_ty(mut c, n.a, mut state)
             t = TY_BOOL
         }
         .MouseDown | .Online => { t = TY_BOOL }
         .Random => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = random_ty(c, i)
         }
         .X | .Y | .MouseX | .MouseY | .Days | .Dist => { t = TY_NUMBER }
@@ -1128,19 +1128,29 @@ fn expr_ty(mut c: C, i: u64, state: Vec<u32>) -> u32 {
         .CosName | .BackName | .Answer | .User | .LastKey | .UserId => { t = TY_STRING }
         .Current => { t = TY_POS_INT | TY_ZERO }
         .Of => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
             t = of_ty(mut c, n)
         }
         .Ext => {
-            let _ = expr_ty(mut c, n.a, state)
-            let _ = expr_ty(mut c, n.b, state)
+            let _ = expr_ty(mut c, n.a, mut state)
+            let _ = expr_ty(mut c, n.b, mut state)
         }
         .Call => {
             let k = n.a
             let p = c.args[k]
             for j in 0..c.ps[p].an {
-                let _ = expr_ty(mut c, c.args[k + 1u64 + j], state)
+                let _ = expr_ty(mut c, c.args[k + 1u64 + j], mut state)
+            }
+            if c.pstat[p] != 2u8 || c.ps[p].y || c.ps[p].logs {
+                let _ = state_clear(mut state)
+            } else {
+                let end = c.endst[p]
+                for v in 0..state.len() {
+                    if end[v] == 0u32 { continue }
+                    let before = if state[v] == 0u32 { TY_ANY } else { state[v] }
+                    state[v] = before | end[v]
+                }
             }
             t = TY_ANY
         }
@@ -1231,7 +1241,7 @@ fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
 fn analyze_loop(mut c: C, body: u64, cond: u64, has_cond: bool, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>, loop_yields: bool, will_reeval: bool, warp: bool, cur: u64) {
     if loop_yields {
         let _ = state_clear(mut state)
-        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, state) }
+        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, mut state) }
         analyze_stack(mut c, body, mut state, mut exits, warp, cur)
         return
     }
@@ -1240,14 +1250,14 @@ fn analyze_loop(mut c: C, body: u64, cond: u64, has_cond: bool, mut state: Vec<u
         iterations += 1u64
         if iterations > 10000u64 {
             let _ = state_clear(mut state)
-            if will_reeval && has_cond { let _ = expr_ty(mut c, cond, state) }
+            if will_reeval && has_cond { let _ = expr_ty(mut c, cond, mut state) }
             analyze_stack(mut c, body, mut state, mut exits, warp, cur)
             return
         }
         let new_state = state.clone()
         analyze_stack(mut c, body, mut new_state, mut exits, warp, cur)
         let keep = state_or(mut state, new_state)
-        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, state) }
+        if will_reeval && has_cond { let _ = expr_ty(mut c, cond, mut state) }
         if !keep { break }
     }
 }
@@ -1256,71 +1266,71 @@ fn analyze_stmt(mut c: C, i: u64, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>,
     let s = c.ss[i]
     match s.op {
         .Set => {
-            let t = expr_ty(mut c, s.b, state)
+            let t = expr_ty(mut c, s.b, mut state)
             let _ = state_set(mut state, s.a, t)
         }
-        .Push => { let _ = expr_ty(mut c, s.b, state) }
+        .Push => { let _ = expr_ty(mut c, s.b, mut state) }
         .Replace | .Insert => {
-            let _ = expr_ty(mut c, s.b, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.b, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
-        .Del => { let _ = expr_ty(mut c, s.b, state) }
+        .Del => { let _ = expr_ty(mut c, s.b, mut state) }
         .DelAll => {}
         .If => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             let ts = state.clone()
             analyze_stack(mut c, s.b, mut ts, mut exits, warp, cur)
             analyze_stack(mut c, s.c, mut state, mut exits, warp, cur)
             let _ = state_or(mut state, ts)
         }
         .Repeat => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp, false, warp, cur)
         }
         .Forever => {
             analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp, true, warp, cur)
         }
         .While => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             analyze_loop(mut c, s.b, s.a, true, mut state, mut exits, !warp, true, warp, cur)
         }
         .Until => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             analyze_loop(mut c, s.b, s.a, true, mut state, mut exits, !warp || s.c == 1u64, true, warp, cur)
         }
         .For => {
-            let _ = expr_ty(mut c, s.b, state)
+            let _ = expr_ty(mut c, s.b, mut state)
             analyze_loop(mut c, s.c, s.b, true, mut state, mut exits, !warp, true, warp, cur)
         }
         .Glide => {
-            let _ = expr_ty(mut c, s.a, state)
-            let _ = expr_ty(mut c, s.b, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.a, mut state)
+            let _ = expr_ty(mut c, s.b, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
         .Ext => {
-            let _ = expr_ty(mut c, s.b, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.b, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
         .SayFor => {
-            let _ = expr_ty(mut c, s.a, state)
-            let _ = expr_ty(mut c, s.c, state)
+            let _ = expr_ty(mut c, s.a, mut state)
+            let _ = expr_ty(mut c, s.c, mut state)
         }
         .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => {
-            let _ = expr_ty(mut c, s.b, state)
+            let _ = expr_ty(mut c, s.b, mut state)
         }
         .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => {
-            let _ = expr_ty(mut c, s.a, state)
+            let _ = expr_ty(mut c, s.a, mut state)
             if s.op == Sp.Return || s.op == Sp.StopThis { exits.push(state.clone()) }
         }
         .Goto => {
-            if s.a != NONE { let _ = expr_ty(mut c, s.a, state) }
-            if s.b != NONE { let _ = expr_ty(mut c, s.b, state) }
+            if s.a != NONE { let _ = expr_ty(mut c, s.a, mut state) }
+            if s.b != NONE { let _ = expr_ty(mut c, s.b, mut state) }
         }
         .Call => {
             let k = s.a
             let p = c.args[k]
             for j in 0..c.ps[p].an {
-                let _ = expr_ty(mut c, c.args[k + 1u64 + j], state)
+                let _ = expr_ty(mut c, c.args[k + 1u64 + j], mut state)
             }
             if c.pstat[p] != 2u8 {
                 let _ = state_clear(mut state)
