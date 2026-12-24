@@ -35,8 +35,8 @@ fn io(mut c: C) {
 
 fn small(m: u64) -> bool { (m & 60) == 0 }
 pub fn is_leaf(o: Op) -> bool { o is .Var | .Arg | .Tmp }
-fn is_arith(o: Op) -> bool { o is .Add | .Sub | .Mul | .Div | .Mod | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 }
-fn is_binary(o: Op) -> bool { o is .Add | .Sub | .Mul | .Div | .Mod }
+pub fn is_arith(o: Op) -> bool { o is .Add | .Sub | .Mul | .Div | .Mod | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 }
+pub fn is_binary(o: Op) -> bool { o is .Add | .Sub | .Mul | .Div | .Mod }
 fn is_bool(o: Op) -> bool { o is .Lt | .Gt | .Eq | .And | .Or | .Not | .True | .Has | .Contains | .MouseDown | .Key | .Touching | .TouchColor | .ColorTouch | .Online }
 
 /// 葉をf64のビットとして積む
@@ -110,14 +110,14 @@ fn halves(k: f64) -> bool {
     (x & 0x000F_FFFF_FFFF_FFFF) == 0 && e > 1 && e < 2045
 }
 
-/// 割る数が小さな正の整数の定数なら、その値。ほかは0
+/// 割る数が小さな正の整数か、2の累乗(2^52まで)の定数なら、その値。ほかは0
 fn small_modulus(c: C, n: N) -> f64 {
     if n.op != Op.Mod || c.ns[n.b].op != Op.Num { return 0.0 }
     let k = c.ns[n.b].f
-    if k > 0.0 && k <= 2097152.0 && k == k.floor() { k } else { 0.0 }
+    if k >= 1.0 && k <= (if halves(k) { 4503599627370496.0 } else { 2097152.0 }) && k == k.floor() { k } else { 0.0 }
 }
 
-/// 積まれたf64をk(2^21以下の正の整数)で割った余り。0以上2^31未満なら、割り算の代わりに逆数を掛ける。
+/// 積まれたf64をk(small_modulusの値)で割った余り。0以上2^31未満なら、割り算の代わりに逆数を掛ける。
 ///
 /// 1/k以上で最小の数iを使うと、x * iの床qはx / kの床より小さくならず、大きくても1だけ。q * kは誤差なしなので、
 /// 行き過ぎたときだけx - q * kが負になる。0以上なら正しい余りを1回だけ丸めた値で、割り算で求めたものと同じ。
@@ -168,7 +168,7 @@ fn inverse(k: f64) -> f64 {
     if (high * k - 1.0) + (near - high) * k < 0.0 { std.f64.from_bits(near.to_bits() + 1) } else { near }
 }
 
-/// 割り算で求める余り。割られる数は、積んであり、tにもある
+/// 割り算で求める余り。割られる数は、積んであり、tにもある。|t| < 2^52なら商とkの積は2^53を超えず、誤差が出ない
 fn divided(mut c: C, k: f64, t: u64, r: u64) {
     c.get_(t)
     c.f64(if halves(k) { 1.0 / k } else { k })
@@ -182,7 +182,7 @@ fn divided(mut c: C, k: f64, t: u64, r: u64) {
     c.b(0x64)
     c.get_(t)
     c.b(0x99)
-    c.f64(2147483648.0)
+    c.f64(4503599627370496.0)
     c.b(0x63)
     c.b(0x71)
     c.b(0x04)
@@ -194,7 +194,7 @@ fn divided(mut c: C, k: f64, t: u64, r: u64) {
     c.b(0x61)
     c.get_(t)
     c.b(0x99)
-    c.f64(2147483648.0)
+    c.f64(4503599627370496.0)
     c.b(0x63)
     c.b(0x71)
     c.b(0x04)
@@ -537,7 +537,7 @@ fn inside(mut c: C, l: u64, t: u64) {
 }
 
 /// 2つの式が同じコードになるか(副作用のない式だけを比べる)
-fn same_expr(c: C, a: u64, b: u64) -> bool {
+pub fn same_expr(c: C, a: u64, b: u64) -> bool {
     if a == b { return true }
     let x = c.ns[a]
     let y = c.ns[b]
@@ -609,7 +609,10 @@ fn read_num(mut c: C) {
 pub fn cast(mut c: C, m: u64) { if (m & 48) != 0 { read_num(mut c) } else { if (m & 60) != 0 { chk(mut c) } } }
 
 /// その場で正確な数値にするもの。リストの要素と引数は、数値でないものが混じりやすいので、式全体をやり直さずに済ませる
-fn settled(c: C, i: u64) -> bool { c.ns[i].op is .Get | .Arg }
+fn settled(c: C, i: u64) -> bool { c.ns[i].op is .Get | .Arg || is_shared(c.ns[i]) }
+
+/// 使い回すために読んでおいたリストの要素(share.blood)。元の式と同じく、使う所で数値にする
+fn is_shared(n: N) -> bool { n.op == Op.Tmp && n.c == 1 }
 
 /// 演算の中の値としてNaNになりうるか
 pub fn shaky(c: C, i: u64) -> bool { !settled(c, i) && c.bail[i] }
@@ -635,8 +638,13 @@ fn cast_item(mut c: C, v: u64) {
 }
 
 /// 演算の中の値
-fn nx(mut c: C, i: u64) {
+pub fn nx(mut c: C, i: u64) {
     let n = c.ns[i]
+    if is_shared(n) {
+        c.get_(n.a)
+        cast(mut c, n.m)
+        return
+    }
     if n.op == Op.Arg {
         if c.inline_arg != NONE {
             c.get_(c.inline_arg)
@@ -875,16 +883,7 @@ fn exact(mut c: C, i: u64) {
     match n.op {
         .Num => c.f64(n.f),
         .Str => {
-            let v = number(c, c.strs[n.a].r)
-            if v.ok {
-                c.f64(v.v)
-            } else if zero_text(c, c.strs[n.a].r) {
-                c.f64(0.0)
-            } else {
-                let s = str_value(mut c, n.a)
-                c.i64(s)
-                to_num(mut c)
-            }
+            c.f64(cnum(c, i))
         }
         .Len => {
             read(mut c, n.a)
@@ -896,22 +895,17 @@ fn exact(mut c: C, i: u64) {
             c.call_(RT_LIST_FIND)
         }
         .StrLen => {
-            let t = local(mut c, TL)
-            val(mut c, n.a)
-            c.tee_(t)
-            c.i64(TAG_BOOL | 0xFFFF_FFFF)
-            c.b(0x56)
-            c.b(0x04)
-            c.b(TD)
-            c.get_(t)
-            c.b(0xA7)
-            c.mem(I32LD, 0)
-            c.b(0xB8)
-            c.b(0x05)
-            c.get_(t)
-            c.call_(RT_LENGTH)
-            c.b(0x0B)
-            free(mut c, TL, t)
+            // つなげた長さは、それぞれの長さの和
+            let parts = joined_parts(c, n.a)
+            if parts.len() == 0 { parts.push(n.a) }
+            for k in 0..parts.len() {
+                let t = local(mut c, TL)
+                val(mut c, parts[k])
+                c.set_(t)
+                text_length(mut c, t)
+                free(mut c, TL, t)
+                if k > 0 { c.b(0xA0) }
+            }
         }
         .Random => {
             noise(mut c)
@@ -1755,6 +1749,14 @@ fn wordy(c: C, i: u64) -> bool {
 /// いつも文字列の値。数値として読むとNaNでなく0になるので、数値だけの比較には回せない
 fn texty(o: Op) -> bool { o is .Str | .Join | .Letter | .Answer | .CosName | .BackName | .User }
 
+/// 数値に読める(空でない)定数の文字列か
+fn numeral(c: C, n: N) -> bool {
+    if n.op != Op.Str { return false }
+    let r = trim_js(c, c.strs[n.a].r)
+    let v = js_text_num(c, r)
+    r.s != r.e && v == v
+}
+
 fn slow_op(o: Op) -> u64 { if o == Op.Eq { FEQ } else { if o == Op.Lt { FLT } else { FGT } } }
 
 /// 空白・制御文字・符号・点でない1文字の文字列か1桁の数の定数なら、小文字にしたその文字。でなければ0
@@ -1971,6 +1973,8 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
 struct LetterAt { index: u64, text: u64, unit: u64, narrow: bool }
 
 fn letter_operands(mut c: C, n: N) -> LetterAt {
+    let parts = joined_parts(c, n.b)
+    if parts.len() > 0 { return letter_of_parts(mut c, n, parts) }
     let r = int_bounds(c, n.a)
     let narrow = r.lo <= r.hi
     if narrow { integer(mut c, n.a) } else {
@@ -1981,6 +1985,88 @@ fn letter_operands(mut c: C, n: N) -> LetterAt {
     let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
     c.set_(at.text)
     c.set_(at.index)
+    at
+}
+
+/// 文字列tの長さをf64で積む
+fn text_length(mut c: C, t: u64) {
+    c.get_(t)
+    c.i64(TAG_BOOL | 0xFFFF_FFFF)
+    c.b(0x56)
+    c.b(0x04)
+    c.b(TD)
+    c.get_(t)
+    c.b(0xA7)
+    c.mem(I32LD, 0)
+    c.b(0xB8)
+    c.b(0x05)
+    c.get_(t)
+    c.call_(RT_LENGTH)
+    c.b(0x0B)
+}
+
+/// 「つなげたもの」を、つなげずに別々に読めるなら、その部品を左から並べる。そうでなければ空。
+/// いつも数値の部品は、長さを知るだけで文字列を作ることになるので、つなげるのに任せる
+fn joined_parts(c: C, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if c.cold || c.ns[i].op != Op.Join || c.spine != NONE || !effect_free(c, i) { return out }
+    parts_of(c, i, mut out)
+    if out.len() > 4 { return [] }
+    for k in out { if plain_number(c, k) { return [] } }
+    out
+}
+
+fn parts_of(c: C, i: u64, mut out: Vec<u64>) {
+    if c.ns[i].op != Op.Join {
+        out.push(i)
+        return
+    }
+    parts_of(c, c.ns[i].a, mut out)
+    parts_of(c, c.ns[i].b, mut out)
+}
+
+/// letter i of (join a b): iがaの長さを超えていれば、その分を引いてbから読む
+fn letter_of_parts(mut c: C, n: N, parts: Vec<u64>) -> LetterAt {
+    let r = int_bounds(c, n.a)
+    let narrow = r.lo <= r.hi
+    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
+    if narrow { integer(mut c, n.a) } else {
+        numx(mut c, n.a)
+        if whole(c, n.a) { unwrapped(mut c) }
+    }
+    c.set_(at.index)
+    let texts: Vec<u64> = []
+    for k in parts {
+        let t = local(mut c, TL)
+        val(mut c, k)
+        c.set_(t)
+        texts.push(t)
+    }
+    c.get_(texts[0])
+    c.set_(at.text)
+    let long = local(mut c, TD)
+    for k in 1..texts.len() {
+        text_length(mut c, at.text)
+        c.set_(long)
+        c.get_(at.index)
+        if narrow { c.b(0xB7) }
+        c.get_(long)
+        c.f64(1.0)
+        c.b(0xA0)
+        c.b(0x66)
+        if_(mut c)
+        c.get_(at.index)
+        if narrow { c.b(0xB7) }
+        c.get_(long)
+        c.b(0xA1)
+        if narrow { c.b(0xAA) }
+        c.set_(at.index)
+        c.get_(texts[k])
+        c.set_(at.text)
+        end(mut c)
+    }
+    free(mut c, TD, long)
+    for t in texts { free(mut c, TL, t) }
     at
 }
 
@@ -2170,7 +2256,10 @@ fn compare(mut c: C, n: N) {
         free(mut c, TL, t)
         return
     }
-    let fast = !texty(a.op) && !texty(b.op)
+    // 数値に読める定数の文字列は、相手が数値なら数値として比べる。相手が数値に読めない(NaN)ときは、元の文字列で比べる
+    let na = numeral(c, a)
+    let nb = numeral(c, b)
+    let fast = (na || !texty(a.op)) && (nb || !texty(b.op))
     if !fast {
         val(mut c, n.a)
         val(mut c, n.b)
@@ -2190,8 +2279,8 @@ fn compare(mut c: C, n: N) {
     // NaNどうしや大小では文字列順が効くので、そのときは厳密な経路を残す。
     let ha = n.op == Op.Eq && const_num(b) && honest_nan(c, n.a)
     let hb = n.op == Op.Eq && const_num(a) && honest_nan(c, n.b)
-    let ba = c.bail[n.a] && !fits(c, n.a) && !ha
-    let bb = c.bail[n.b] && !fits(c, n.b) && !hb
+    let ba = c.bail[n.a] && !fits(c, n.a) && !ha && !na
+    let bb = c.bail[n.b] && !fits(c, n.b) && !hb && !nb
     // 等号で、片方が必ず数値、もう片方が変換の要らない葉なら、NaN(と空文字)は偽でよい
     let easy = n.op == Op.Eq && ((!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0))
     if easy || (!ba && !bb) {
@@ -2278,7 +2367,7 @@ fn pre(mut c: C, i: u64) {
             let j = c.ns[which]
             c.imp[which] = false
             lift(mut c, j.a)
-            lift(mut c, j.b)
+            if j.op == Op.Letter { lift_text(mut c, j.b) } else { lift(mut c, j.b) }
             lift(mut c, if which == n.a { n.b } else { n.a })
             return
         }
@@ -2295,15 +2384,30 @@ fn pre(mut c: C, i: u64) {
     if n.op == Op.Join && join_leaves(c, i) >= 3u64 && effect_free(c, i) { return }
     if n.op == Op.Random || (n.op is .Lt | .Gt | .Eq | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext) {
         if calls && has_call(c, n.b) && !(c.ns[n.a].op is .Num | .Str) { spill(mut c, n.a) } else { lift(mut c, n.a) }
-        lift(mut c, n.b)
+        if n.op == Op.Letter { lift_text(mut c, n.b) } else { lift(mut c, n.b) }
         return
     }
-    if (n.op is .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist) { lift(mut c, n.a) }
+    if n.op == Op.StrLen {
+        lift_text(mut c, n.a)
+        return
+    }
+    if (n.op is .Not | .Key | .Touching | .TouchColor | .Dist) { lift(mut c, n.a) }
 }
 
 fn lift(mut c: C, i: u64) {
     if !c.imp[i] { return }
     if is_arith(c.ns[i].op) || c.ns[i].op == Op.Get { pre(mut c, i) } else { spill(mut c, i) }
+}
+
+/// 文字か長さだけを読む文字列。つなげずに読めるなら(joined_parts)、つなげる前の部品だけを出す
+fn lift_text(mut c: C, i: u64) {
+    if c.ns[i].op != Op.Join || joined_parts(c, i).len() == 0 {
+        lift(mut c, i)
+        return
+    }
+    c.imp[i] = false
+    lift_text(mut c, c.ns[i].a)
+    lift_text(mut c, c.ns[i].b)
 }
 
 /// 演算の中の値。数値としてしか使わないので、数値にして出す

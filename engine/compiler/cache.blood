@@ -304,72 +304,75 @@ pub fn quiet(s: S) -> bool {
 pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     let i = head
     while i != 0 {
-        let s = c.ss[i]
-        if !quiet(s) { m[c.vs.len()] |= 1 }
-        match s.op {
-            .Set => {
-                if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
-                m[s.a] |= 2
-                see(c, s.b, mut m)
-            }
-            .Push => {
-                m[s.a] |= 11
-                see(c, s.b, mut m)
-            }
-            .DelAll => { m[s.a] |= 2 }
-            .Del => {
-                m[s.a] |= if c.ns[s.b].op == Op.Str { 3 } else { 4 }
-                see(c, s.b, mut m)
-            }
-            .Insert => {
-                m[s.a] |= 4
-                see(c, s.b, mut m)
-                see(c, s.c, mut m)
-            }
-            .Replace => {
-                m[s.a] |= 41
-                see(c, s.b, mut m)
-                see(c, s.c, mut m)
-            }
-            .If => {
-                see(c, s.a, mut m)
-                walk(c, s.b, mut m)
-                walk(c, s.c, mut m)
-            }
-            .Repeat | .Until | .While => {
-                see(c, s.a, mut m)
-                walk(c, s.b, mut m)
-            }
-            .Forever => walk(c, s.b, mut m),
-            .For => {
-                if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
-                m[s.a] |= 2
-                see(c, s.b, mut m)
-                walk(c, s.c, mut m)
-            }
-            .Goto => {
-                if s.a != NONE { see(c, s.a, mut m) }
-                if s.b != NONE { see(c, s.b, mut m) }
-            }
-            .Glide => {
-                see(c, s.a, mut m)
-                see(c, s.b, mut m)
-                see(c, s.c, mut m)
-            }
-            .Ext => {
-                see(c, s.b, mut m)
-                see(c, s.c, mut m)
-            }
-            .SayFor => {
-                see(c, s.a, mut m)
-                see(c, s.c, mut m)
-            }
-            .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => see(c, s.b, mut m),
-            .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => see(c, s.a, mut m),
-            .Call => see_call(c, s.a, mut m),
-            _ => {}
+        walk_one(c, c.ss[i], mut m)
+        i = c.ss[i].nx
+    }
+}
+
+pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
+    if !quiet(s) { m[c.vs.len()] |= 1 }
+    match s.op {
+        .Set => {
+            if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
+            m[s.a] |= 2
+            see(c, s.b, mut m)
         }
-        i = s.nx
+        .Push => {
+            m[s.a] |= 11
+            see(c, s.b, mut m)
+        }
+        .DelAll => { m[s.a] |= 2 }
+        .Del => {
+            m[s.a] |= if c.ns[s.b].op == Op.Str { 3 } else { 4 }
+            see(c, s.b, mut m)
+        }
+        .Insert => {
+            m[s.a] |= 4
+            see(c, s.b, mut m)
+            see(c, s.c, mut m)
+        }
+        .Replace => {
+            m[s.a] |= 41
+            see(c, s.b, mut m)
+            see(c, s.c, mut m)
+        }
+        .If => {
+            see(c, s.a, mut m)
+            walk(c, s.b, mut m)
+            walk(c, s.c, mut m)
+        }
+        .Repeat | .Until | .While => {
+            see(c, s.a, mut m)
+            walk(c, s.b, mut m)
+        }
+        .Forever => walk(c, s.b, mut m),
+        .For => {
+            if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
+            m[s.a] |= 2
+            see(c, s.b, mut m)
+            walk(c, s.c, mut m)
+        }
+        .Goto => {
+            if s.a != NONE { see(c, s.a, mut m) }
+            if s.b != NONE { see(c, s.b, mut m) }
+        }
+        .Glide => {
+            see(c, s.a, mut m)
+            see(c, s.b, mut m)
+            see(c, s.c, mut m)
+        }
+        .Ext => {
+            see(c, s.b, mut m)
+            see(c, s.c, mut m)
+        }
+        .SayFor => {
+            see(c, s.a, mut m)
+            see(c, s.c, mut m)
+        }
+        .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => see(c, s.b, mut m),
+        .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => see(c, s.a, mut m),
+        .Call => see_call(c, s.a, mut m),
+        _ => {}
     }
 }
 

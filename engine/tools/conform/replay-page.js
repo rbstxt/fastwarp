@@ -83,12 +83,13 @@
     return Array.from({ length: LIST_SAMPLES }, (_, i) => value(list[Math.floor(i * step)]));
   };
   const byCodePoint = (x, y) => {
-    const a = [...x], b = [...y];
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      const d = a[i].codePointAt(0) - b[i].codePointAt(0);
+    const xi = x[Symbol.iterator](), yi = y[Symbol.iterator]();
+    for (;;) {
+      const a = xi.next(), b = yi.next();
+      if (a.done || b.done) return a.done ? (b.done ? 0 : -1) : 1;
+      const d = a.value.codePointAt(0) - b.value.codePointAt(0);
       if (d) return d;
     }
-    return a.length - b.length;
   };
   const utf8 = new TextEncoder();
   const fnv1aBytes = text => {
@@ -240,7 +241,7 @@
     }
     ctx.drawTarget = () => { if (withDrawing) renderer.draw(); };
     const gl = renderer.gl, pixel = new Uint8Array(4);
-    ctx.finishGpu = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    ctx.finishGpu = () => { if (withDrawing) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); };
     ctx.stateText = () => stateText(twTargets(vm));
     setupTWInput(ctx, recording);
     traceHats(ctx, runtime);
@@ -471,28 +472,11 @@
       runtime.projectExports = exact;
     }
 
-    // syncVisualRedraw() runs once after each pass of Scheduler.stepThreads. The reference patch
-    // counts passes where every pass checks the clock and stops the frame at the recorded count;
-    // before the first pass and while one runs, no time has passed.
+    // The frame takes as many passes as the recording says; within it no time passes.
     const scheduler = runtime.scheduler;
-    let passes = 0, stop = false, target = 1, inNeedsDraw = false;
-    scheduler.timer = { start () {}, time: () => 0, timeElapsed: () => (stop ? Infinity : 0) };
-    const sync = runtime.syncVisualRedraw;
-    // needsDraw() also calls syncVisualRedraw() before the passes; only the scheduler's call marks a pass.
-    const needsDraw = runtime.needsDraw;
-    runtime.needsDraw = function () {
-      inNeedsDraw = true;
-      try { return needsDraw.call(runtime); } finally { inNeedsDraw = false; }
-    };
-    runtime.syncVisualRedraw = function () {
-      if (!inNeedsDraw) {
-        passes++;
-        if (passes >= target) stop = true;
-      }
-      return sync.call(runtime);
-    };
-    ctx.beginFrame = targetPasses => { passes = 0; stop = false; target = targetPasses; };
-    ctx.passesOf = () => passes;
+    scheduler.timer = { start () {}, time: () => 0, timeElapsed: () => 0 };
+    ctx.beginFrame = targetPasses => { scheduler.passLimit = targetPasses; };
+    ctx.passesOf = () => scheduler.passes;
     ctx.stateText = () => stateText(bwTargets(runtime));
     setupBWInput(ctx, recording);
     traceHats(ctx, runtime);
@@ -647,7 +631,7 @@
       window.__replayContext = ctx;
       return true;
     },
-    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false, maxFrames = 0 } = {}) {
+    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false, withStates = true, maxFrames = 0 } = {}) {
       const ctx = window.__replayContext;
       const kind = ctx.kind;
       ctx.frame = 0;
@@ -705,11 +689,13 @@
         if (CHECKPOINTS.includes(frame)) {
           const c = realNow();
           checkpoints[frame] = scriptMs;
-          const text = ctx.stateText();
-          states[frame] = fnv1aBytes(text);
-          stateTexts[frame] = text;
+          if (withStates) {
+            const text = ctx.stateText();
+            states[frame] = fnv1aBytes(text);
+            stateTexts[frame] = text;
+          }
           checkMs += realNow() - c;
-          console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame]}`);
+          console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame] ?? '-'}`);
           // The state text goes back with the result, not through the console: printing a large
           // state here would spend the replay's real-time budget on diagnostics.
         }
@@ -717,7 +703,7 @@
       console.log('[REPLAY] frames end');
       if (kind === 'tw') virtualTimers(false);
       checkpoints[frame] = scriptMs;
-      if (states[frame] === undefined) {
+      if (withStates && states[frame] === undefined) {
         const text = ctx.stateText();
         states[frame] = fnv1aBytes(text);
         stateTexts[frame] = text;

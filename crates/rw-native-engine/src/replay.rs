@@ -346,7 +346,15 @@ fn text_of(n: f64) -> String {
     }
     let shortest = format!("{:e}", n.abs());
     let (digits, exponent) = shortest.split_once('e').expect("an exponent");
-    let (digits, exponent) = (digits.replace('.', ""), exponent.parse::<i32>().expect("a number"));
+    let (mut digits, exponent) = (digits.replace('.', ""), exponent.parse::<i32>().expect("a number"));
+    // Where two shortest texts are as near, JavaScript takes the one with the even last digit.
+    if digits.len() >= 15 && digits.as_bytes()[digits.len() - 1] % 2 == 1 {
+        let exact = format!("{:.*e}", 800, n.abs()).replace('.', "");
+        let (kept, rest) = exact.split_once('e').expect("an exponent").0.split_at(digits.len());
+        if rest.starts_with('5') && rest[1..].bytes().all(|b| b == b'0') && kept != digits {
+            digits = kept.into();
+        }
+    }
     let (count, point) = (digits.len() as i32, exponent + 1);
     let mut out = String::from(if n < 0.0 { "-" } else { "" });
     if count <= point && point <= 21 {
@@ -376,7 +384,7 @@ mod tests {
 
     #[test]
     fn numbers_are_written_as_in_javascript() {
-        for (n, text) in [(0.0, "0"), (-0.0, "0"), (12.0, "12"), (-1.5, "-1.5"), (1e21, "1e+21"), (123456789012345680000.0, "123456789012345680000"), (1.5e300, "1.5e+300"), (0.000001, "0.000001"), (1.25e-7, "1.25e-7"), (f64::NAN, "NaN"), (f64::NEG_INFINITY, "-Infinity")] {
+        for (n, text) in [(0.0, "0"), (-0.0, "0"), (12.0, "12"), (-1.5, "-1.5"), (1e21, "1e+21"), (123456789012345680000.0, "123456789012345680000"), (1.5e300, "1.5e+300"), (0.000001, "0.000001"), (1.25e-7, "1.25e-7"), (f64::NAN, "NaN"), (f64::NEG_INFINITY, "-Infinity"), (-199999999904234.625, "-199999999904234.62"), (199999999904234.375, "199999999904234.38"), (0.3, "0.3")] {
             assert_eq!(text_of(n), text);
         }
         assert_eq!([number(0.12349), number(-0.0001), number(2.5e15)], ["0.123", "0", "2500000000000000"]);
