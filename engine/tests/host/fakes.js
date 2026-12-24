@@ -132,7 +132,7 @@ export function makeTarget (rt, runtimelessValues, index, name, isStage = false)
     };
 }
 
-// The compiler's `threads` export, word for word: it reads the table again for every thread, as hosts
+// One pass of the compiler's `threads` export: it reads the table again for every thread, as hosts
 // add, replace and stop threads while it runs.
 function runPass (dv, state, run) {
     const read = at => dv().getInt32(at, true), write = (at, value) => dv().setInt32(at, value, true);
@@ -141,25 +141,26 @@ function runPass (dv, state, run) {
         const desc = read(read(state) + i * 4);
         write(state + 32, ++i);
         if (!desc) { stopped = 1; continue; }
-        let status = read(desc + 12), flags = read(desc + 16);
-        if (status === 4 || flags & 1) { stopped = 1; continue; }
+        let status = read(desc + 12);
+        if (status === 4) { stopped = 1; continue; }
         if (status === 3 && !read(state + 12)) write(desc + 12, status = 0);
         if (status === 0 || status === 2) {
-            write(desc + 16, flags | 2);
             write(state + 28, desc);
             const result = run(read(desc), read(desc + 4), read(desc + 8));
-            write(state + 28, 0);
-            write(desc + 16, flags = read(desc + 16) & ~2);
             if (result === 3) idle++;
+            if (result === 2) write(state + 48, 1);
             status = read(desc + 12);
-            if (status !== 4 && !(flags & 1)) write(desc + 12, status = result === 0 ? 4 : result === 2 ? 3 : 0);
-            if (status === 4 || flags & 1) stopped = 1;
+            if (status !== 4) write(desc + 12, status = result === 0 ? 4 : result === 2 ? 3 : 0);
+            if (status === 4) stopped = 1;
         }
         if (status === 0) active++;
     }
     write(state + 16, active);
     write(state + 20, idle);
-    write(state + 24, stopped);
+    write(state + 24, stopped | read(state + 48) * 2);
+    write(state + 12, 1);
+    write(state + 48, 0);
+    write(state + 56, read(state + 56) + 1);
 }
 
 export function makeRuntime ({scriptSpecs, behaviors, targetCount = 2, targetNames = null, layers = null, env = {}, pass = false}) {
@@ -194,8 +195,6 @@ export function makeRuntime ({scriptSpecs, behaviors, targetCount = 2, targetNam
         const thread = runtime.scheduler.activeThread;
         return behavior({runtime, script, thread, target: runtime.targetFromPtr(targetPtr), framePtr, state: dv().getInt32(framePtr, true), setState: value => dv().setInt32(framePtr, value, true)}) | 0;
     };
-    // One pass at a time is allowed: spin only saves the way back to the host.
-    runtime.projectExports.spin = runtime.projectExports.run;
     if (pass) runtime.projectExports.threads = state => runPass(dv, state, runtime.projectExports.run);
     return {runtime, rt, renderer, scripts, targets: runtime.targets};
 }

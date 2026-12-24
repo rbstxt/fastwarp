@@ -50,7 +50,6 @@ export class Player {
         this.drawId = 0;
         if (!headless && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitStage()).observe(this.stageBox);
         this.env = {
-            now: () => Date.now(),
             perfNow: () => performance.now(),
             random: () => Math.random(),
             username: () => ''
