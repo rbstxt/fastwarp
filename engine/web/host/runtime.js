@@ -9,6 +9,21 @@ export const systemClock = () => Date.now();
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+// Array.splice for one element, which is most often near the end. It makes no array of what it took.
+function takeOut (list, index) {
+    const last = list.length - 1;
+    if (last - index > 100) return void list.splice(index, 1);
+    for (let i = index; i < last; i++) list[i] = list[i + 1];
+    list.pop();
+}
+function putIn (list, index, item) {
+    const end = list.length;
+    if (end - index > 100) return void list.splice(index, 0, item);
+    list.push(item);
+    for (let i = end; i > index; i--) list[i] = list[i - 1];
+    list[index] = item;
+}
+
 export class HostRuntime {
     constructor ({rt, projectExports, info, renderer, audio = null, monitors = null, env = {}}) {
         this.rt = rt;
@@ -55,14 +70,15 @@ export class HostRuntime {
 
         this.targets = [];
         this.executableTargets = [];
-        this.targetByPtr = new Map();
+        this.bodies = new Map(); // by their address
+        this.targetByPtr = {get: ptr => this.targetFromPtr(ptr)};
         this.handles = [];
         this.freeHandles = [];
         // What threads wait for, other than each other: scratch-vm has promises for these.
         this.waits = [];
         this.nextHandle = 1;
         this.cloneCounter = 0;
-        this.pendingMemoryFrees = [];
+        this.thinned = new Set(); // sprites whose clones were deleted in this frame
         this.askQueue = [];
         this.currentAsk = null;
         this.speakers = new Set(); // targets with a text in their bubble, seen or not
@@ -144,7 +160,7 @@ export class HostRuntime {
         for (const target of entries) {
             this.targets.push(target);
             this.executableTargets.push(target);
-            this.targetByPtr.set(target.ptr, target);
+            this.bodies.set(target.ptr, target.body);
         }
         this.executableTargets.sort((a, b) => (b.isStage - a.isStage) || (a.layerOrder - b.layerOrder));
     }
@@ -247,8 +263,20 @@ export class HostRuntime {
         this.targets.push(target);
         this.executableTargets.push(target);
         this.layersChanged();
-        this.targetByPtr.set(target.ptr, target);
+        this.bodies.set(target.ptr, target.body);
         target.infoIndex = target.info.spriteIndex ?? target.infoIndex ?? (target.info.spriteIndex || 0);
+    }
+
+    /** A new clone, behind the one it was made from. */
+    addClone (clone, other) {
+        const list = this.executableTargets, position = list.indexOf(other);
+        this.targets.push(clone);
+        if (position > 0) putIn(list, position, clone);
+        else {
+            list.push(clone);
+            this.setExecutablePosition(clone, position);
+        }
+        this.layersChanged();
     }
 
     getTargetForStage () {
@@ -265,7 +293,8 @@ export class HostRuntime {
     }
 
     targetFromPtr (ptr) {
-        return this.targetByPtr.get(ptr >>> 0) || null;
+        const body = this.bodies.get(ptr >>> 0);
+        return body === undefined || body.target === null || body.target.disposed ? null : body.target;
     }
 
     // A sprite came, went or moved in front of another.
@@ -289,7 +318,7 @@ export class HostRuntime {
 
     removeExecutable (target) {
         const index = this.executableTargets.indexOf(target);
-        if (index !== -1) this.executableTargets.splice(index, 1);
+        if (index !== -1) takeOut(this.executableTargets, index);
         this.layersChanged();
     }
 
@@ -311,16 +340,6 @@ export class HostRuntime {
         const oldIndex = this.executableTargets.indexOf(target);
         if (oldIndex === -1) return -1;
         return this.moveExecutable(target, position - oldIndex);
-    }
-
-    placeBehindOther (target, other) {
-        const list = this.executableTargets, position = list.indexOf(other);
-        // A new clone is last.
-        if (position > 0 && list[list.length - 1] === target) {
-            list.pop();
-            list.splice(position, 0, target);
-            this.layersChanged();
-        } else this.setExecutablePosition(target, position);
     }
 
     layer (target, mode, amount) {
@@ -345,28 +364,30 @@ export class HostRuntime {
     disposeTarget (target, exception = null) {
         if (!target || target.disposed || target.isOriginal) return;
         target.disposed = true;
-        this.layersChanged();
         this.stopForTarget(target, exception);
         this.say(target, '', false);
         this.removeExecutable(target);
         const place = this.targets.lastIndexOf(target);
-        if (place !== -1) this.targets.splice(place, 1);
-        this.targetByPtr.delete(target.ptr);
+        if (place !== -1) takeOut(this.targets, place);
+
         const siblings = target.original.clones;
-        const index = siblings.indexOf(target);
-        if (index !== -1) siblings.splice(index, 1);
+        const index = siblings.lastIndexOf(target);
+        if (index !== -1) takeOut(siblings, index);
         this.changeCloneCounter(-1);
-        this.pendingMemoryFrees.push(target);
+        const {gone} = target.original;
+        target.body.full = true;
+        gone.push(target.body);
+        this.thinned.add(target.original);
         if (this.monitors && this.monitors.targetDisposed) this.monitors.targetDisposed(target);
         this.pictureChanged = true;
         if (target.visible) this.requestRedraw();
     }
 
     flushPendingMemoryFrees () {
-        // Target structs are tiny and a script can still be unwinding after
-        // delete_this_clone, so defer the actual rt_free until frame end.
-        if (!this.pendingMemoryFrees.length) return;
-        for (const target of this.pendingMemoryFrees.splice(0)) target.disposeCloneMemory();
+        // A script can still be unwinding after delete_this_clone, so nothing is freed until frame end.
+        if (!this.thinned.size) return;
+        for (const original of this.thinned) original.emptyGone();
+        this.thinned.clear();
     }
 
     greenFlag () {
@@ -675,10 +696,10 @@ export class HostRuntime {
     }
 
     clearTargetQuestions (target) {
-        for (const ask of this.askQueue) {
-            if (ask.target === target) ask.done = true;
+        if (this.askQueue.length) {
+            for (const ask of this.askQueue) if (ask.target === target) ask.done = true;
+            this.askQueue = this.askQueue.filter(ask => ask.target !== target);
         }
-        this.askQueue = this.askQueue.filter(ask => ask.target !== target);
         if (!this.currentAsk || this.currentAsk.target !== target) return;
         const ask = this.currentAsk;
         ask.done = true;

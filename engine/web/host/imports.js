@@ -51,10 +51,15 @@ export function createHostImports (runtime) {
     const js = bits => V.bitsToJS(bits);
     // Texts written in the project stay where they are, unlike those made while it runs.
     const written = new Map();
+    let lastBits = 0n, lastText = '0';
     const str = bits => {
+        if (bits === lastBits) return lastText;
         if ((bits >> 48n) !== TEXT) return String(js(bits));
         const ptr = Number(bits & 0xffffffffn), known = written.get(ptr);
-        if (known !== undefined) return known;
+        if (known !== undefined) {
+            lastBits = bits;
+            return lastText = known;
+        }
         const text = V.readString(ptr);
         if (ptr >= runtime.image.from && ptr < runtime.image.to) written.set(ptr, text);
         return text;
@@ -126,14 +131,14 @@ export function createHostImports (runtime) {
         delete_clone: ptr => {
             const t = target(ptr);
             if (!t || t.isOriginal) return 0;
-            const thread = runtime.scheduler.activeThread;
-            runtime.disposeTarget(t, thread);
+            const place = runtime.scheduler.activePlace;
+            runtime.disposeTarget(t, place);
             // A script that has restarted itself is no longer among those that end here: it goes on until it waits.
-            return thread && !thread.inThreads ? 0 : 1;
+            return place && !place.inThreads ? 0 : 1;
         },
         stop_others: ptr => {
             const t = target(ptr);
-            if (t) runtime.stopForTarget(t, runtime.scheduler.activeThread);
+            if (t) runtime.stopForTarget(t, runtime.scheduler.activePlace);
         },
         stop_all: () => runtime.stopAll(true),
 

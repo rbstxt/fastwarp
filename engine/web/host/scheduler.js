@@ -70,16 +70,20 @@ const IO_BUDGET = 104, IO_GIVEN = 105;
 
 /** The place of a script in one sprite or clone. */
 class Place {
-    constructor (scheduler, ptr, slot, script, target) {
+    constructor (scheduler, ptr, slot, script, body) {
         this.scheduler = scheduler;
         this.ptr = ptr;
         this.at = ptr >> 2;
         this.slot = slot;
         this.script = script;
-        this.target = target;
+        this.body = body;
         this.loose = false; // started by hand: no hat finds it
         this.last = null;
     }
+
+    get target () { return this.body.target; }
+    get place () { return this; }
+    get inThreads () { return this.scheduler.i32[this.at + T_PLACE] >= 0; }
 
     /** The thread that is there now. */
     get thread () {
@@ -170,6 +174,11 @@ export class Scheduler {
         const ptr = this.i32[this.s + S_CURRENT];
         return ptr ? this._placeAt(ptr).thread : null;
     }
+    /** Its place, for those who need no more. */
+    get activePlace () {
+        const ptr = this.i32[this.s + S_CURRENT];
+        return ptr ? this._placeAt(ptr) : null;
+    }
     set activeThread (thread) { this.i32[this.s + S_CURRENT] = thread ? thread.place.ptr : 0; }
 
     _places () {
@@ -190,21 +199,24 @@ export class Scheduler {
 
     // The running thread has to come back here at the end of its turn.
     _noBudget (i32 = this.i32) {
-        i32[this.io + IO_GIVEN] -= i32[this.io + IO_BUDGET];
+        const rest = i32[this.io + IO_BUDGET];
+        if (!rest) return;
+        i32[this.io + IO_GIVEN] -= rest;
         i32[this.io + IO_BUDGET] = 0;
+        i32[this.s + S_LEFT] += rest; // as many passes may still go by without a look at the clock
     }
 
-    _newPlace (script, target) {
+    _newPlace (script, body) {
         const spare = this.spare[script.index];
         if (spare && spare.length) {
             const place = spare.pop();
-            place.target = target;
-            this.i32[place.at + T_TARGET] = target.ptr;
+            place.body = body;
+            this.i32[place.at + T_TARGET] = body.ptr;
             return place;
         }
         const {rt} = this.runtime, size = (script.frame + 7) & ~7;
         const ptr = rt.rt_alloc(T_BYTES) >>> 0, frame = size ? rt.rt_alloc(size) >>> 0 : 0;
-        const place = new Place(this, ptr, this.slots.length, script, target), {i32} = this;
+        const place = new Place(this, ptr, this.slots.length, script, body), {i32} = this;
         this.slots.push(place);
         i32.fill(0, place.at, place.at + (T_BYTES >> 2));
         if (frame) {
@@ -213,7 +225,7 @@ export class Scheduler {
             rt.rt_root_add(frame, size);
         }
         i32[place.at + T_FUNC] = script.func;
-        i32[place.at + T_TARGET] = target.ptr;
+        i32[place.at + T_TARGET] = body.ptr;
         i32[place.at + T_FRAME] = frame;
         i32[place.at + T_SIZE] = size;
         i32[place.at + T_STATUS] = STATUS_DONE;
@@ -223,15 +235,15 @@ export class Scheduler {
     }
 
     _placeOf (script, target) {
-        const places = target.places ||= new Map();
+        const {body} = target, places = body.places ||= new Map();
         let place = places.get(script);
-        if (!place) places.set(script, place = this._newPlace(script, target));
+        if (!place) places.set(script, place = this._newPlace(script, body));
         return place;
     }
 
     // Nothing runs there any more, and the sprite it was for is gone or has another one.
     _release (place) {
-        place.target = null;
+        place.body = null;
         place.last = null;
         place.loose = false;
         const {i32} = this;
@@ -240,15 +252,23 @@ export class Scheduler {
         (this.spare[place.script.index] ||= []).push(place);
     }
 
-    /** A clone is gone for good. */
-    releaseTarget (target) {
-        if (!target.places) return;
+    /** No pass will run any of the scripts there. Their frames are empty then. */
+    isIdle (body) {
+        const {i32} = this;
+        if (i32[this.s + S_CURRENT] && i32[(i32[this.s + S_CURRENT] >> 2) + T_TARGET] === body.ptr) return false;
+        if (body.places) for (const place of body.places.values()) if (i32[place.at + T_PLACE] !== NOWHERE) return false;
+        return true;
+    }
+
+    /** The memory of a clone is given back. */
+    releaseBody (body) {
+        if (!body.places) return;
         this.sweep();
-        for (const place of target.places.values()) {
+        for (const place of body.places.values()) {
             this._clean(place);
             this._release(place);
         }
-        target.places = null;
+        body.places = null;
     }
 
     // Empties the frame. Those of custom blocks still running are linked at +4; compiled code zeroes links it
@@ -304,9 +324,9 @@ export class Scheduler {
 
     // Leaves a place to the pass that may still run it. Its script gets another one.
     _replace (place) {
-        const {script, target} = place, next = this._newPlace(script, target);
+        const {script, body} = place, next = this._newPlace(script, body);
         this.left.push(place);
-        target.places.set(script, next);
+        body.places.set(script, next);
         this.layoutChanged();
         this.i32[this.s + S_DETACHED] = 1; // come back after this pass
         return next;
@@ -413,6 +433,12 @@ export class Scheduler {
         return started || NOTHING;
     }
 
+    /** "When I start as a clone" of a new one. */
+    startClone (clone) {
+        const plan = this.runtime.planFor('clone', null), scripts = plan && plan[clone.infoIndex];
+        if (scripts) for (let i = 0; i < scripts.length; i++) this._start(this._placeOf(scripts[i], clone), false);
+    }
+
     // Scratch evaluates edge-triggered hat predicates immediately after the hats have been collected, before the
     // ordinary sequencer pass. In the compiled representation the script itself knows the value before: when the
     // edge is inactive it ends here; when it fires it yields once and the body is then run by the normal pass.
@@ -428,7 +454,7 @@ export class Scheduler {
 
     /** Starts one script by hand. Hats neither start it over nor mind that it runs. */
     _pushThread (script, target) {
-        const place = this._newPlace(script, target);
+        const place = this._newPlace(script, target.body);
         place.loose = true;
         this.loose.push(place);
         return this._push(place).thread;
@@ -450,9 +476,9 @@ export class Scheduler {
 
     /** Ends the threads of a sprite or clone. `exception`: the running one. */
     stopTarget (target, exception = null) {
-        for (const place of [...(target.places ? target.places.values() : NOTHING), ...this.loose]) {
-            if (place.target === target && this.i32[place.at + T_PLACE] >= 0 && !(exception && exception.place === place)) this._stop(place);
-        }
+        const except = exception && exception.place, {body} = target;
+        if (body.places) for (const place of body.places.values()) if (place !== except && place.inThreads) this._stop(place);
+        for (const place of this.loose) if (place.body === body && place !== except && place.inThreads) this._stop(place);
     }
 
     stopAll () {

@@ -5097,8 +5097,13 @@ priv fn thread_clean(p: u64) needs { std.Unsafe, Heap } {
 @overflow(wrap)
 @inline(always)
 priv fn no_budget() needs { std.Unsafe, Heap } {
-    wr32(IO + IO_GIVEN, rd32(IO + IO_GIVEN) - rd32(IO + IO_BUDGET))
+    let rest: u32 = rd32(IO + IO_BUDGET)
+    if rest == 0u32 { return }
+    let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
+    wr32(IO + IO_GIVEN, rd32(IO + IO_GIVEN) - rest)
     wr32(IO + IO_BUDGET, 0u32)
+    // As many passes may still go by without a look at the clock.
+    wr32(s + S_LEFT, rd32(s + S_LEFT) + rest)
 }
 
 // Starts the receivers of a message: 0, or where the threads are that the sender waits for. All ones: the host has to
