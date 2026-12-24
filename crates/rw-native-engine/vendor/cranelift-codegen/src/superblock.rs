@@ -32,6 +32,9 @@ struct Splitter<'a> {
     preds: FxHashMap<Block, Vec<(Inst, usize)>>,
     /// Where values of blocks that get a copy are used outside their loop.
     outside: FxHashMap<Value, Vec<Inst>>,
+    /// The plan that copies a block, and the plan of the loop that a block is in.
+    copied: FxHashMap<Block, usize>,
+    in_loop: FxHashMap<Block, usize>,
 }
 
 /// Gives the cold arms in innermost loops their own copy of the rest of the loop. Whether anything was changed: then the
@@ -79,7 +82,7 @@ pub fn split_loops(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Domina
             }
         }
     }
-    let mut splitter = Splitter { func, preds, outside };
+    let mut splitter = Splitter { func, preds, outside, copied, in_loop };
     for plan in &plans {
         splitter.split(plan);
     }
@@ -314,14 +317,28 @@ impl Splitter<'_> {
             Some(Now::Joined(block)) => params[&block],
             None => unreachable!("a block without a way to it"),
         };
+        // A parameter may be in a loop that is split later, and be used behind it.
+        let (copied, in_loop, outside) = (&self.copied, &self.in_loop, &mut self.outside);
+        let mut note = |func: &Function, now: Option<Now>, inst: Inst| {
+            if let Some(Now::Joined(block)) = now
+                && let Some(plan) = copied.get(&block)
+                && in_loop.get(&func.layout.inst_block(inst).unwrap()) != Some(plan)
+            {
+                outside.entry(params[&block]).or_default().push(inst);
+            }
+        };
         for &inst in insts {
-            let new = read(at_start(func.layout.inst_block(inst).unwrap(), home, away, value, copy, &starts));
+            let now = at_start(func.layout.inst_block(inst).unwrap(), home, away, value, copy, &starts);
+            let new = read(now);
             func.dfg.map_inst_values(inst, |arg| if arg == value { new } else { arg });
+            note(func, now, inst);
         }
         for &block in &region {
             if params.contains_key(&block) {
                 for &(inst, i) in &self.preds[&block] {
-                    let arg = read(at_end(func.layout.inst_block(inst).unwrap(), &starts));
+                    let now = at_end(func.layout.inst_block(inst).unwrap(), &starts);
+                    let arg = read(now);
+                    note(func, now, inst);
                     let dfg = &mut func.dfg;
                     dfg.insts[inst].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)[i].append_argument(arg, &mut dfg.value_lists);
                 }
