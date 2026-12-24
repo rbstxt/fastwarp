@@ -91,6 +91,8 @@ pub struct Wasm {
     pub cmd_reset: TypedFunc<(), ()>,
     pub gc_maybe: TypedFunc<(), ()>,
     pub goto: TypedFunc<(i32, f64, f64), ()>,
+    /// Also moves a sprite that is being dragged.
+    pub goto_forced: TypedFunc<(i32, f64, f64), ()>,
     pub dir: TypedFunc<(i32, f64), ()>,
     pub costume: TypedFunc<(i32, i64), ()>,
     pub costume_index: TypedFunc<(i32, f64), ()>,
@@ -686,6 +688,7 @@ pub fn make_clone(cx: &mut Cx, source: TargetId) -> Result<()> {
     {
         let mut m = MemMut(m);
         m.set_i32(ptr + at::CLONE_ID, clone_id);
+        m.set_i32(ptr + at::DRAGGABLE, m.i32(ptr + at::DRAGGABLE) & 1);
         m.set_i32(ptr + at::IS_STAGE, 0);
         // As in RenderedTarget.makeClone the volume is not copied.
         m.set_f64(ptr + at::VOLUME, 100.0);

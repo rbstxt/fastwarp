@@ -386,7 +386,7 @@ pub fn mouse(cx: &mut Cx, x: f64, y: f64, down: Option<bool>) -> Result<()> {
         let before = std::mem::replace(&mut h.input.down, down);
         if before != down && cx_ > 0.0 && cx_ < width && cy > 0.0 && cy < height {
             let picked = host::pick(cx);
-            let draggable = host::i32_of(cx, picked, host::at::DRAGGABLE) != 0;
+            let draggable = host::i32_of(cx, picked, host::at::DRAGGABLE) & 1 != 0;
             let h = cx.data_mut();
             let mut clicked = None;
             if down {
@@ -401,8 +401,18 @@ pub fn mouse(cx: &mut Cx, x: f64, y: f64, down: Option<bool>) -> Result<()> {
             } else if let Some(dragged) = h.input.drag.take() {
                 if let Some(target) = h.targets.get_mut(dragged) {
                     target.dragging = false;
+                    let word = target.ptr + host::at::DRAGGABLE;
+                    let (m, _) = host::split(cx);
+                    let mut m = MemMut(m);
+                    m.set_i32(word, m.i32(word) & 1);
                 }
+                let h = cx.data_mut();
                 clicked = (!h.input.drag_moved && picked == dragged).then_some(dragged);
+            }
+            // The runtime reads it there: no block moves a sprite that is being dragged.
+            let (m, h) = host::split(cx);
+            if let Some(target) = h.targets.get(picked) {
+                MemMut(m).set_i32(target.ptr + host::at::DRAGGABLE, draggable as i32 | (target.dragging as i32) << 1);
             }
             if let (Some(target), Some(starts)) = (clicked, cx.data().hat(Hat::Click)) {
                 scheduler::start(cx, starts, Some(target), None)?;
@@ -417,6 +427,6 @@ pub fn mouse(cx: &mut Cx, x: f64, y: f64, down: Option<bool>) -> Result<()> {
     if (host::f64_of(cx, id, host::at::X), host::f64_of(cx, id, host::at::Y)) != mouse {
         cx.data_mut().input.drag_moved = true;
     }
-    let goto = cx.data().wasm().goto.clone();
+    let goto = cx.data().wasm().goto_forced.clone();
     goto.call(cx.as_context_mut(), (ptr as i32, mouse.0, mouse.1))
 }

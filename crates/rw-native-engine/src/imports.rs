@@ -342,7 +342,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     // The end of "say for 2 seconds": `sleep` has seen to it.
     linker.func_wrap("h", "unsay", |_t: i32, _value: i64| {})?;
     h!("drag", |cx, t: i32, draggable: i32| -> () {
-        mem_mut(&mut cx).set_i32(t as u32 + at::DRAGGABLE, (draggable != 0) as i32);
+        let mut m = mem_mut(&mut cx);
+        let word = t as u32 + at::DRAGGABLE;
+        m.set_i32(word, m.i32(word) & 2 | (draggable != 0) as i32);
         Ok(())
     });
     h!("timer_reset", |cx| -> () {

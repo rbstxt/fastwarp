@@ -730,7 +730,8 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     };
     c.local_get(s).i32_eqz().if_(EMPTY); // nobody stopped it meanwhile
     {
-        c.local_get(r).i32_const(3).i32_eq().if_(EMPTY);
+        // 3, or 4 when the compiler knows which variables the thread waits for; `watch.rs` finds that out itself.
+        c.local_get(r).i32_const(3).i32_ge_s().if_(EMPTY);
         c.local_get(active).i32_const(1).i32_add().local_set(active);
         c.local_get(idle).i32_const(1).i32_add().local_set(idle);
         c.local_get(p);

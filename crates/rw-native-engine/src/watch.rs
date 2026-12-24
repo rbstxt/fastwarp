@@ -102,8 +102,8 @@ impl Watcher {
                 }
                 Payload::CodeSectionEntry(body) => {
                     let bytes = body.as_bytes();
-                    // One that waits returns 3 somewhere; small ones may be asked for a value.
-                    if all + bytes.len() <= ALL && bytes.len() <= LONGEST && (bytes.len() < 1024 || bytes.windows(4).any(|b| b == [0x41, 1, 0x41, 3])) {
+                    // One that waits returns 3 or 4 somewhere; small ones may be asked for a value.
+                    if all + bytes.len() <= ALL && bytes.len() <= LONGEST && (bytes.len() < 1024 || bytes.windows(4).any(|b| matches!(b, [0x41, 1, 0x41, 3 | 4]))) {
                         w.bodies.insert(code, bytes.into());
                         all += bytes.len();
                     }
@@ -126,7 +126,7 @@ impl Watcher {
         let function = *self.functions.get(leaf_func as usize)?;
         let mut run = Run { m, seen: Vec::new(), fuel: FUEL, target, own };
         let result = self.call(&mut run, function, &[target as u64, leaf as u64], 0)?;
-        (result == Some(3)).then_some(run.seen)
+        matches!(result, Some(3 | 4)).then_some(run.seen)
     }
 
     fn call(&mut self, run: &mut Run, function: u32, args: &[u64], depth: u32) -> Option<Option<u64>> {

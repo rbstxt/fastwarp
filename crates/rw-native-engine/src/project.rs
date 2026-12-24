@@ -313,6 +313,7 @@ fn exports(store: &mut Store<Host>, rt: &Instance) -> Result<Wasm> {
         cmd_reset: f!("rt_cmd_reset"),
         gc_maybe: f!("rt_gc_maybe"),
         goto: f!("rt_goto"),
+        goto_forced: f!("rt_goto_forced"),
         dir: f!("rt_dir"),
         costume: f!("rt_costume"),
         costume_index: f!("rt_costume_index"),
