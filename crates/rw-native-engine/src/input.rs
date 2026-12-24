@@ -430,3 +430,41 @@ pub fn mouse(cx: &mut Cx, x: f64, y: f64, down: Option<bool>) -> Result<()> {
     let goto = cx.data().wasm().goto_forced.clone();
     goto.call(cx.as_context_mut(), (ptr as i32, mouse.0, mouse.1))
 }
+
+// What `mouse` does with a button, in single steps: a replay has rules of its own for when a sprite is dragged.
+
+/// A button went down or up. Answers whether that is new.
+pub fn button(cx: &mut Cx, down: bool) -> bool {
+    let (m, h) = host::split(cx);
+    MemMut(m).set_i32(h.io + host::io::MOUSE_DOWN, down as i32);
+    std::mem::replace(&mut h.input.down, down) != down
+}
+
+/// Starts what waits for a click on the sprite under the pointer: as the button goes down, or up for one that can be dragged.
+pub fn click(cx: &mut Cx, down: bool) -> Result<()> {
+    let picked = host::pick(cx);
+    let draggable = host::i32_of(cx, picked, host::at::DRAGGABLE) & 1 != 0;
+    match cx.data().hat(Hat::Click) {
+        Some(starts) if draggable != down => scheduler::start(cx, starts, Some(picked), None),
+        _ => Ok(()),
+    }
+}
+
+/// The sprite under the pointer, which comes to the front and is dragged from now on, if it can be.
+pub fn grab(cx: &mut Cx) -> Option<TargetId> {
+    let picked = host::pick(cx);
+    if host::i32_of(cx, picked, host::at::DRAGGABLE) & 1 == 0 || cx.data().targets.get(picked).is_none_or(|t| t.is_stage) {
+        return None;
+    }
+    host::layer(cx, picked, 0, 0.0);
+    set_dragging(cx, picked, true);
+    Some(picked)
+}
+
+pub fn set_dragging(cx: &mut Cx, id: TargetId, dragging: bool) {
+    let (m, h) = host::split(cx);
+    let Some(target) = h.targets.get_mut(id) else { return };
+    target.dragging = dragging;
+    let (word, mut m) = (target.ptr + host::at::DRAGGABLE, MemMut(m));
+    m.set_i32(word, m.i32(word) & 1 | (dragging as i32) << 1);
+}

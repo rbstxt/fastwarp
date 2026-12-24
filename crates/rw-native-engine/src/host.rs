@@ -31,6 +31,7 @@ pub mod at {
     pub const COSTUME: u32 = 96;
     pub const VISIBLE: u32 = 100;
     pub const DRAGGABLE: u32 = 104;
+    pub const ROTATION_STYLE: u32 = 108;
     pub const CLONE_ID: u32 = 116;
     pub const IS_STAGE: u32 = 124;
     pub const PEN_COLOR: u32 = 136;
@@ -293,6 +294,8 @@ pub struct Host {
     pub width: f64,
     pub height: f64,
     pub step_ms: f64,
+    /// In a replay, how many passes over the scripts the next frame makes, and how many the last one made.
+    pub passes: Option<(u32, u32)>,
     pub turbo: bool,
     misc_limits: bool,
     max_clones: u32,
@@ -436,6 +439,7 @@ impl Host {
             width: 480.0,
             height: 360.0,
             step_ms: 1000.0 / 30.0,
+            passes: None,
             turbo: false,
             misc_limits: true,
             max_clones: 300,

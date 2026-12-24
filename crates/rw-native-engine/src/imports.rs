@@ -288,7 +288,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
             let late = h.threads.ctl + crate::inject::ctl::LATE;
             if MemMut(m).u32(late) != 0 || scheduler::active(cx).is_none() {
                 mem_mut(cx).set_u32(late, 0);
-                cx.data().clock.pass();
+                return cx.data().clock.late();
             }
         }
         c.data().now()
