@@ -12,6 +12,7 @@ namespace bwc
 const MOST_WORK: u64 = 420
 /// 省ける確認が、式と文のこれだけにつき1つより少ないループは、2つに書き出すほうが高くつく
 const DENSE: u64 = 9
+const BUSY: f64 = 1000.0
 /// 足し込みがこれを超えなければ、f64の足し算は1回も丸められない
 const EXACT: f64 = 4503599627370496.0
 /// 回数の分からないループは、これだけ回るとみなす
@@ -1058,7 +1059,10 @@ fn worth(mut c: C, m: Vec<u64>, size: u64, mut p: Plan) -> u64 {
     // 長さが変わらず数値しか入らないと最初から分かっているリストを、決まった範囲で読むだけなら、いつもの版で足りる
     if !useful || c.lines.len() > 200 || cost > 60 { return 0 }
     let most = (cost * 2 + p.gain - 1) / p.gain
-    if p.hits * DENSE < size { return 0 }
+    // 回数が決まっていて、よく回ると分かっているなら、大きくなってもよい
+    let known = p.trips != 0 && c.lines[p.trips].op == LN_NUM
+    let busy = known && c.lines[p.trips].f * p.gain.to_f64() >= BUSY
+    if p.hits * DENSE < size && !busy { return 0 }
     if p.trips == 0 { return if most <= USUAL { 1 } else { 0 } }
     if c.lines[p.trips].op != LN_NUM { return most }
     if c.lines[p.trips].f >= most.to_f64() { 1 } else { 0 }
