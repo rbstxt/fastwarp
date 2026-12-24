@@ -37,6 +37,7 @@ fn config() -> Config {
     config.cranelift_opt_level(OptLevel::Speed);
     // exnref.rs turns the project's `try` into these.
     config.wasm_exceptions(true);
+    config.wasm_branch_hinting(true);
     // Nothing here reads wasm backtraces; without them no table from machine code to wasm offsets is made.
     config.generate_address_map(false);
     config.wasm_backtrace_max_frames(None);

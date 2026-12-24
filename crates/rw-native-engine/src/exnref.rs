@@ -19,7 +19,7 @@
 use anyhow::{Result, bail};
 use wasmparser::{BinaryReader, FunctionBody, Operator, OperatorsReader};
 
-fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
+pub(crate) fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
     loop {
         let b = (v & 0x7F) as u8;
         v >>= 7;
@@ -31,7 +31,7 @@ fn leb_u32(out: &mut Vec<u8>, mut v: u32) {
     }
 }
 
-fn read_leb(bytes: &[u8], pos: &mut usize) -> Result<u32> {
+pub(crate) fn read_leb(bytes: &[u8], pos: &mut usize) -> Result<u32> {
     let mut v: u32 = 0;
     let mut shift = 0;
     loop {
@@ -208,7 +208,7 @@ fn function(body: &[u8], offset: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn ops<'a>(fb: &FunctionBody<'a>) -> Result<Vec<(Operator<'a>, std::ops::Range<usize>)>> {
+pub(crate) fn ops<'a>(fb: &FunctionBody<'a>) -> Result<Vec<(Operator<'a>, std::ops::Range<usize>)>> {
     let mut reader: OperatorsReader<'a> = fb.get_operators_reader()?;
     let mut v = Vec::new();
     while !reader.eof() {
