@@ -7,7 +7,7 @@
 
 use crate::alloc::vec::Vec;
 
-use crate::{postorder, Block, Function, Inst, ProgPoint, RegAllocError, VecExt};
+use crate::{postorder, Block, Function, Inst, PRegSet, ProgPoint, RegAllocError, VecExt};
 use smallvec::{smallvec, SmallVec};
 
 #[derive(Debug, Default)]
@@ -38,6 +38,8 @@ pub struct CFGInfo {
     pub cold: Vec<bool>,
     /// Is any block cold?
     pub any_cold: bool,
+    /// The cold blocks but for those where code gets past without a call: see `stay_aside`.
+    pub aside: Vec<bool>,
 }
 
 impl CFGInfo {
@@ -126,6 +128,7 @@ impl CFGInfo {
         if any_cold {
             propagate_cold(f, cold);
         }
+        stay_aside(f, cold, self.aside.repopulate(nb, false));
 
         let approx_loop_depth = self.approx_loop_depth.cleared();
         let mut backedge_stack: SmallVec<[u32; 4]> = smallvec![];
@@ -194,6 +197,27 @@ fn propagate_cold<F: Function>(f: &F, cold: &mut [bool]) {
         }
         if !changed {
             break;
+        }
+    }
+}
+
+/// Finds the cold blocks where values are to be kept apart from hot code: those that lie on no way from hot code to
+/// hot code without a call. On such a way (a second test before a slow path, say) values best stay in the registers
+/// they have before and after it; they are saved and loaded again where the way to the call leaves it.
+fn stay_aside<F: Function>(f: &F, cold: &[bool], aside: &mut [bool]) {
+    aside.copy_from_slice(cold);
+    let none = PRegSet::empty();
+    let calls = |b: usize| f.block_insns(Block::new(b)).iter().any(|inst| f.inst_clobbers(inst) != none);
+    // First those that hot code gets to without a call, then those of them that lead back to it.
+    for b in 0..cold.len() {
+        if cold[b] && f.block_preds(Block::new(b)).iter().any(|p| !aside[p.index()]) && !calls(b) {
+            aside[b] = false;
+        }
+    }
+    for b in (0..cold.len()).rev() {
+        if cold[b] && !aside[b] {
+            // Through the back edge of a cold loop nothing is known yet; its other ways out decide.
+            aside[b] = !f.block_succs(Block::new(b)).iter().any(|s| !aside[s.index()] && s.index() > b);
         }
     }
 }

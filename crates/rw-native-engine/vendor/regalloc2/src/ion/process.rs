@@ -829,7 +829,7 @@ impl<'a, F: Function> Env<'a, F> {
             let first = cfg.insn_block[entry.range.from.inst().index()].index();
             let last = cfg.insn_block[entry.range.to.prev().inst().index()].index();
             for block in first..=last {
-                if cfg.cold[block] {
+                if cfg.aside[block] {
                     seen_cold = true;
                 } else {
                     seen_hot = true;
@@ -865,9 +865,9 @@ impl<'a, F: Function> Env<'a, F> {
         trace!("splitting cold portion off of bundle {bundle:?}");
         self.ctx.output.stats.splits_cold += 1;
 
-        let cold = core::mem::take(&mut self.ctx.cfginfo.cold);
-        let cold_bundle = self.split_off_blocks(bundle, &cold);
-        self.ctx.cfginfo.cold = cold;
+        let aside = core::mem::take(&mut self.ctx.cfginfo.aside);
+        let cold_bundle = self.split_off_blocks(bundle, &aside);
+        self.ctx.cfginfo.aside = aside;
 
         for b in [bundle, cold_bundle] {
             self.recompute_bundle_properties(b);
@@ -911,7 +911,7 @@ impl<'a, F: Function> Env<'a, F> {
             cfg.insn_block[from.inst().index()].index()..=cfg.insn_block[to.inst().index()].index()
         };
         let depth = |b: usize| {
-            if cfg.cold[b] {
+            if cfg.aside[b] {
                 0
             } else {
                 cfg.approx_loop_depth[b]
