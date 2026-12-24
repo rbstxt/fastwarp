@@ -14,6 +14,7 @@ const SHARED_SIZE = 340;
 // Video memory for costume images. Movies can need gigabytes in total but little at a time, so
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;
+const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
 
@@ -188,6 +189,10 @@ export class CostumeStore {
         this.bytes = 0;
         this.time = 0;
         this.prepared = 0;
+        // Costumes whose outlines may be asked for, the ones worn at the start first, and how many pixels
+        // may still be kept for them.
+        this.outlined = null;
+        this.outlineRoom = OUTLINE_ROOM;
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
         this.lazy = false;
@@ -253,7 +258,7 @@ export class CostumeStore {
         }
     }
 
-    async addCostume (globalId, {bytes, dataFormat, cx, cy, res = 1}) {
+    async addCostume (globalId, {bytes, dataFormat, cx, cy, res = 1, worn = false}) {
         const format = String(dataFormat || '').toLowerCase();
         const own = this.costumes;
         let costume;
@@ -267,6 +272,7 @@ export class CostumeStore {
         }
         if (own !== this.costumes) return costume;
         costume.id = globalId;
+        costume.worn = worn;
         this.costumes[globalId] = costume;
         if (costume.imageLoaded) return this._metrics(costume);
         this.unready.add(costume);
@@ -426,6 +432,21 @@ export class CostumeStore {
         return [left, top, width, height, Math.ceil(box[2] * width) - left, Math.ceil(box[3] * height) - top];
     }
 
+    // Reading an outline waits for everything the GPU was given before, which is least before the start.
+    // Makes one more in full size, the size most questions ask for. False when none is left.
+    prepareOutline () {
+        this.outlined ||= this.costumes.filter(costume => costume && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
+        while (this.outlined.length) {
+            const costume = this.outlined.pop(), size = Math.floor(costume.width) * Math.floor(costume.height);
+            if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
+                costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
+            this.outlineRoom -= size;
+            costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
+            return true;
+        }
+        return false;
+    }
+
     // Does one more piece of slow work ahead of its first use. False when none is left.
     prepareNext () {
         while (this.prepared < this.costumes.length) {
@@ -501,14 +522,23 @@ export class CostumeStore {
         return costume.largestMIPScale;
     }
 
+    // Drawing where the pixels are read would save the wait, but the browser then rounds edges differently, and
+    // what a sprite touches would change with them.
+    _outline (costume, scale) {
+        const silhouette = new Silhouette();
+        silhouette.update(this._rasterizeSvgMIP(costume, scale));
+        silhouette.unlazy();
+        return silhouette;
+    }
+
     // Read only when a project asks, because most costumes are only ever drawn.
     silhouetteFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;
         const scale = this.outlineScale(costume, scaleX, scaleY);
         if (scale && costume.silhouetteScale !== scale) {
-            costume.silhouette = new Silhouette();
-            costume.silhouette.update(this._rasterizeSvgMIP(costume, scale));
-            costume.silhouette.unlazy();
+            const {early} = costume;
+            costume.silhouette = early && early.scale === scale ? early.silhouette : this._outline(costume, scale);
+            if (scale >= 1) costume.early = null; // outlines only ever grow
             costume.silhouetteScale = scale;
         }
         return costume.silhouette;
@@ -532,5 +562,7 @@ export class CostumeStore {
         this.closed.clear();
         this.unready.clear();
         this.prepared = 0;
+        this.outlined = null;
+        this.outlineRoom = OUTLINE_ROOM;
     }
 }
