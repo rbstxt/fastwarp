@@ -1002,7 +1002,7 @@ impl Editor {
                 comment.at += delta;
             }
             let fast_translate_script = drag.snap.is_none().then_some(drag.hidden_script).flatten();
-            connect::drop(
+            let target_root = connect::drop(
                 &mut self.workspace,
                 moving,
                 &drag.root,
@@ -1011,17 +1011,11 @@ impl Editor {
                 &self.layout,
                 &self.definitions,
             );
-            let target_root = {
-                let mut cur = drag.root.clone();
-                while let Some(parent) = self.workspace.parent_of(&cur) {
-                    cur = parent.parent().clone();
-                }
-                cur
-            };
             if let Some(script_idx) = fast_translate_script
                 && self.layout.scripts.get(script_idx).is_some_and(|s| s.root == drag.root)
             {
                 self.layout.translate_script(script_idx, delta);
+                self.layout.bring_script_to_front(script_idx);
                 self.layout.rebuild_spatial_index();
                 if !no_bumping {
                     let bumps = connect::bump_neighbours(

@@ -460,7 +460,7 @@ pub(crate) fn drop(
     snap: Option<Snap>,
     layout: &Layout,
     definitions: &Definitions,
-) {
+) -> Id {
     let tail = floating.stack_tail(root).to_owned();
     let has_next = floating
         .blocks
@@ -472,49 +472,65 @@ pub(crate) fn drop(
         workspace.roots.push(root.to_owned());
     }
     let Some(root_blk) = workspace.blocks.get_mut(root) else {
-        return;
+        return root.to_owned();
     };
     root_blk.at = at;
-    let Some(snap) = snap else { return };
-    match snap.dock {
-        Dock::At(socket, statement) => {
-            if let Some(replaced) = workspace.connect(root, &socket, statement, snap.at) {
-                if statement && has_next {
-                    workspace.connect(&replaced, &Socket::Next(tail), true, snap.at);
-                } else if let (Some(port), Some(offset)) = (
-                    connection_point(layout, &socket),
-                    connection_offset(layout, &replaced),
-                ) {
-                    // `Connection.connect_` bumps a displaced orphan away from the parent
-                    // connection along both axes by `SNAP_RADIUS`
-                    // (`core/connection.js:200-219`, `core/rendered_connection.js:97-102`).
-                    if let Some(block) = workspace.blocks.get_mut(&replaced) {
-                        block.at = port - offset + Vec2::splat(SNAP_RADIUS);
+    if let Some(snap) = snap {
+        match snap.dock {
+            Dock::At(socket, statement) => {
+                if let Some(replaced) = workspace.connect(root, &socket, statement, snap.at) {
+                    if statement && has_next {
+                        workspace.connect(&replaced, &Socket::Next(tail), true, snap.at);
+                    } else if let (Some(port), Some(offset)) = (
+                        connection_point(layout, &socket),
+                        connection_offset(layout, &replaced),
+                    ) {
+                        // `Connection.connect_` bumps a displaced orphan away from the parent
+                        // connection along both axes by `SNAP_RADIUS`
+                        // (`core/connection.js:200-219`, `core/rendered_connection.js:97-102`).
+                        if let Some(block) = workspace.blocks.get_mut(&replaced) {
+                            block.at = port - offset + Vec2::splat(SNAP_RADIUS);
+                        }
                     }
                 }
             }
-        }
-        Dock::Before(block) => {
-            if let Some(root_blk) = workspace.blocks.get_mut(root) {
-                root_blk.at = snap.at;
+            Dock::Before(block) => {
+                if let Some(root_blk) = workspace.blocks.get_mut(root) {
+                    root_blk.at = snap.at;
+                }
+                workspace.connect(&block, &Socket::Next(tail), true, snap.at);
             }
-            workspace.connect(&block, &Socket::Next(tail), true, snap.at);
-        }
-        Dock::Surround { target, input } => {
-            let parent = workspace.parent_of(target.as_str());
-            workspace.connect(
-                &target,
-                &Socket::Input(root.to_owned(), input),
-                true,
-                snap.at,
-            );
-            if let Some(parent) = parent {
-                workspace.connect(root, &parent, true, snap.at);
-            } else if let Some(root_blk) = workspace.blocks.get_mut(root) {
-                root_blk.at = snap.at;
+            Dock::Surround { target, input } => {
+                let parent = workspace.parent_of(target.as_str());
+                workspace.connect(
+                    &target,
+                    &Socket::Input(root.to_owned(), input),
+                    true,
+                    snap.at,
+                );
+                if let Some(parent) = parent {
+                    workspace.connect(root, &parent, true, snap.at);
+                } else if let Some(root_blk) = workspace.blocks.get_mut(root) {
+                    root_blk.at = snap.at;
+                }
             }
         }
     }
+
+    // Ending a scratch-blocks drag moves the script off the drag surface by appending its `<g>`
+    // to the workspace canvas (`core/block_dragger.js:237`, `core/block_drag_surface.js:281-285`),
+    // so a free drop is front-most in SVG DOM order. When the drop connects,
+    // `applyConnections` also brings the edited root to the front
+    // (`core/block_dragger.js:252-254`, `core/insertion_marker_manager.js:213-223`).
+    let mut front = root.to_owned();
+    while let Some(parent) = workspace.parent_of(&front) {
+        front = parent.parent().clone();
+    }
+    if let Some(position) = workspace.roots.iter().position(|id| id == &front) {
+        let id = workspace.roots.remove(position);
+        workspace.roots.push(id);
+    }
+    front
 }
 
 /// Match `BlockSvg.prototype.bumpNeighbours_` and `RenderedConnection.prototype.bumpAwayFrom_`:

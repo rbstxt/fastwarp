@@ -93,10 +93,23 @@ impl Scene {
         for (idx, image) in filters {
             filters_by_script.entry(idx).or_default().push(image);
         }
-        for &idx in filters_by_script.keys() {
-            if let Err(insertion) = group_scripts.binary_search_by_key(&idx, |&(index, _)| index) {
-                group_scripts.insert(insertion, (idx, layout.scripts[idx].bounds));
+        let rank = |idx| {
+            layout
+                .draw_order
+                .iter()
+                .position(|&candidate| candidate == idx)
+                .unwrap_or(usize::MAX)
+        };
+        let filter_scripts: Vec<usize> = filters_by_script.keys().copied().collect();
+        for idx in filter_scripts {
+            if group_scripts.iter().any(|&(index, _)| index == idx) {
+                continue;
             }
+            let insertion = group_scripts
+                .iter()
+                .position(|&(index, _)| rank(index) > rank(idx))
+                .unwrap_or(group_scripts.len());
+            group_scripts.insert(insertion, (idx, layout.scripts[idx].bounds));
         }
         #[cfg(not(target_arch = "wasm32"))]
         let (font, mut text_shapes) = {

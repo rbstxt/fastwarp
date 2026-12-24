@@ -194,6 +194,10 @@ pub(crate) struct SolidBatch {
     /// Identifies the `Layout` that owns this batch, stable across `cover` rebuilds so the GPU
     /// buffers can be reused and updated in place.
     pub lineage: Arc<()>,
+    /// Identity of this batch allocation, shared by a copy-on-write clone but not by a fresh batch.
+    /// Tint caches weakly reference this token; weakly referencing the batch itself would make
+    /// every later `Arc::make_mut` copy all of its large geometry buffers.
+    identity: Arc<()>,
     pub vertices: Vec<SolidVertex>,
     pub indices: Vec<u32>,
     /// Geometry of each script's [`Chunk`]; `None` when the chunk is not currently held.
@@ -225,10 +229,27 @@ impl Default for SolidBatch {
     }
 }
 
+/// Grow geometry vectors by a bounded factor instead of `Vec`'s implicit doubling.
+///
+/// A wasm linear-memory high water mark never shrinks, so the spare half of a doubled large
+/// vector remains visible for the rest of the session even after the vector later compacts.
+fn reserve_controlled<T>(vec: &mut Vec<T>, required: usize) {
+    let capacity = vec.capacity();
+    if capacity >= required {
+        return;
+    }
+    let target = required
+        .max(capacity.saturating_add(capacity / 4).saturating_add(1))
+        .max(256);
+    vec.reserve_exact(target.saturating_sub(vec.len()));
+    debug_assert!(vec.capacity() >= required);
+}
+
 impl SolidBatch {
     fn new(lineage: Arc<()>) -> Self {
         Self {
             lineage,
+            identity: Arc::new(()),
             vertices: Vec::new(),
             indices: Vec::new(),
             chunk_geometry: Vec::new(),
@@ -269,6 +290,14 @@ impl SolidBatch {
                 .map(|script| vec![0..0; script.blocks.len()])
                 .collect();
         }
+    }
+
+    /// Stable identity of this batch allocation for render caches.
+    ///
+    /// This is deliberately outside the batch `Arc`: a weak reference to the batch itself makes
+    /// `Arc::get_mut`/`Arc::make_mut` fail and copy every vertex while the cache exists.
+    pub(crate) fn identity(&self) -> &Arc<()> {
+        &self.identity
     }
 
     pub fn has_chunk(&self, script: usize, chunk: usize) -> bool {
@@ -395,8 +424,10 @@ impl SolidBatch {
             range.start
         } else {
             let start = self.vertices.len();
+            let required = start + len;
+            reserve_controlled(&mut self.vertices, required);
             self.vertices
-                .resize(start + len, SolidVertex::solid([0.0, 0.0], [0, 0, 0, 0]));
+                .resize(required, SolidVertex::solid([0.0, 0.0], [0, 0, 0, 0]));
             start
         }
     }
@@ -426,9 +457,51 @@ impl SolidBatch {
             range.start as usize
         } else {
             let start = self.indices.len();
-            self.indices.resize(start + len, 0);
+            let required = start + len;
+            reserve_controlled(&mut self.indices, required);
+            self.indices.resize(required, 0);
             start
         }
+    }
+
+    /// Forget every baked chunk while keeping the vertex/index allocations themselves.
+    ///
+    /// Zoom-bucket changes only need denser or coarser curve tessellation; the measured block
+    /// layout is unchanged. Clearing the vectors in place lets the bake reuse their existing
+    /// capacity instead of overlapping a fresh large allocation with the old one.
+    fn clear_geometry(&mut self, scripts: &[Script]) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.free_vertices.clear();
+        self.free_indices.clear();
+        self.live_vertices = 0;
+        self.live_indices = 0;
+        self.ensure_scripts(scripts);
+        for chunks in &mut self.chunk_geometry {
+            for geometry in chunks {
+                *geometry = None;
+            }
+        }
+        for chunks in &mut self.chunk_complete {
+            chunks.fill(false);
+        }
+        for chunks in &mut self.chunk_revision {
+            chunks.fill(0);
+        }
+        for blocks in &mut self.baked_blocks {
+            blocks.fill(false);
+        }
+        for blocks in &mut self.path_vertices {
+            for path in blocks {
+                *path = 0..0;
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.full_revision = self.revision;
+        self.changes.clear();
+        self.changes.push(SolidChange::Rewritten {
+            revision: self.revision,
+        });
     }
 
     fn drop_chunk(&mut self, script: usize, chunk: usize, blocks: Range<usize>) {
@@ -612,11 +685,14 @@ impl SpatialGrid {
         (min_x, max_x, min_y, max_y)
     }
 
-    fn build(scripts: &[Script]) -> Self {
+    fn build(scripts: &[Script], draw_order: &[usize]) -> Self {
         let total_blocks: usize = scripts.iter().map(|s| s.blocks.len()).sum();
         let mut cells: FxHashMap<(i32, i32), Vec<(u32, u32)>> =
             FxHashMap::with_capacity_and_hasher((total_blocks / 4).max(16), Default::default());
-        for (si, script) in scripts.iter().enumerate() {
+        for &si in draw_order {
+            let Some(script) = scripts.get(si) else {
+                continue;
+            };
             let si = si as u32;
             for (bi, block) in script.blocks.iter().enumerate() {
                 let bi = bi as u32;
@@ -645,6 +721,8 @@ impl SpatialGrid {
 pub(crate) struct Layout {
     pub(crate) visibility: std::cell::RefCell<crate::render::VisibilityCache>,
     pub scripts: Vec<Script>,
+    /// Back-to-front paint and hit-test order as indices into `scripts`.
+    pub(crate) draw_order: Vec<usize>,
     pub bounds: Option<Rect>,
     pub(crate) block_index: FxHashMap<Id, (usize, usize)>,
     solid: std::cell::RefCell<Arc<SolidBatch>>,
@@ -664,11 +742,21 @@ pub(crate) struct Layout {
     spatial: SpatialGrid,
 }
 
+/// Spare vertex/index storage moved from one [`SolidBatch`] to the next.
+///
+/// The lengths are always zero; only the already-allocated capacity is valuable. Keeping the
+/// allocation live across a layout rebuild both avoids a fresh large allocation and keeps small
+/// layout structures from fragmenting the contiguous space the next bake needs.
+pub(crate) struct SolidAllocation {
+    vertices: Vec<SolidVertex>,
+    indices: Vec<u32>,
+}
+
 /// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
 pub(crate) type PathFills = Arc<[(Range<usize>, Color32)]>;
 
 pub(crate) struct TintedSolid {
-    source: Weak<SolidBatch>,
+    source: Weak<()>,
     revision: u64,
     running: BTreeSet<Id>,
     flash: Option<Id>,
@@ -687,7 +775,7 @@ impl TintedSolid {
             return None;
         }
         let solid = layout.solid();
-        let source = Arc::downgrade(&solid);
+        let source = Arc::downgrade(&solid.identity);
         if let Some(previous) = cached.as_ref()
             && Weak::ptr_eq(&previous.source, &source)
             && previous.revision == solid.revision
@@ -818,6 +906,7 @@ impl Layout {
         let mut result = Self {
             visibility: Default::default(),
             scripts: Vec::with_capacity(workspace.roots.len()),
+            draw_order: Vec::with_capacity(workspace.roots.len()),
             bounds: None,
             block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
             solid: std::cell::RefCell::new(Arc::new(SolidBatch::new(solid_lineage.clone()))),
@@ -1138,13 +1227,87 @@ impl Layout {
             .map(|script| script.chunks.iter().map(|chunk| chunk.blocks.clone()).collect())
             .collect();
         result.text = Arc::new(text_scene);
-        result.spatial = SpatialGrid::build(&result.scripts);
+        result.draw_order = (0..result.scripts.len()).collect();
+        result.spatial = SpatialGrid::build(&result.scripts, &result.draw_order);
         result
     }
 
     /// The geometry [`Layout::cover`] last built.
     pub(crate) fn solid(&self) -> Arc<SolidBatch> {
         Arc::clone(&self.solid.borrow())
+    }
+
+    /// Take the solid batch's spare storage for a successor layout, when no paint callback or
+    /// cache still shares the batch. Returns `None` while the batch is shared.
+    pub(crate) fn take_solid_allocation(&mut self) -> Option<SolidAllocation> {
+        let mut solid_guard = self.solid.borrow_mut();
+        let solid = Arc::get_mut(&mut solid_guard)?;
+        solid.vertices.clear();
+        solid.indices.clear();
+        Some(SolidAllocation {
+            vertices: std::mem::take(&mut solid.vertices),
+            indices: std::mem::take(&mut solid.indices),
+        })
+    }
+
+    /// Reuse spare storage taken from a previous layout. Empty lengths are part of the contract;
+    /// only capacity carries over, never stale triangles.
+    pub(crate) fn restore_solid_allocation(&mut self, allocation: SolidAllocation) {
+        debug_assert!(allocation.vertices.is_empty() && allocation.indices.is_empty());
+        let mut solid_guard = self.solid.borrow_mut();
+        let Some(solid) = Arc::get_mut(&mut solid_guard) else {
+            return;
+        };
+        if allocation.vertices.capacity() > solid.vertices.capacity() {
+            solid.vertices = allocation.vertices;
+        }
+        if allocation.indices.capacity() > solid.indices.capacity() {
+            solid.indices = allocation.indices;
+        }
+    }
+
+    /// Re-triangulate curves for a new on-screen scale without rebuilding the measured layout.
+    ///
+    /// `Flatten` only chooses how finely authored arcs are subdivided. Positions, sizes, text,
+    /// ports and chunk bounds are independent of it, so a zoom-bucket change can reuse all of
+    /// those structures and invalidate only the baked triangles.
+    pub(crate) fn set_flatten(&mut self, flatten: Flatten) {
+        if self.flatten == flatten {
+            return;
+        }
+        self.flatten = flatten;
+        for script in &mut self.scripts {
+            for block in &mut script.blocks {
+                let measure = Arc::make_mut(&mut block.measure);
+                measure.outline.flatten = flatten;
+                if let Some(flicks) = &mut measure.cat_flick_outlines {
+                    for outline in flicks {
+                        outline.flatten = flatten;
+                    }
+                }
+                for (outline, _) in &mut measure.empty {
+                    outline.flatten = flatten;
+                }
+            }
+        }
+
+        let mut solid_guard = self.solid.borrow_mut();
+        if Arc::strong_count(&solid_guard) == 1 {
+            Arc::get_mut(&mut solid_guard)
+                .expect("unique solid batch")
+                .clear_geometry(&self.scripts);
+        } else {
+            // A paint callback can still hold the previous snapshot for the rest of a frame.
+            // Never copy its large buffers just to invalidate them; start empty instead.
+            *solid_guard = Arc::new(SolidBatch::new(self.solid_lineage.clone()));
+        }
+        drop(solid_guard);
+        if self.block_index.len() <= WHOLE_GEOMETRY_BLOCKS {
+            self.window.set(None);
+        }
+        self.cover_pending.set(true);
+        self.cover_dirty.set(true);
+        *self.visibility.get_mut() = Default::default();
     }
 
     /// Whether the margin of the current window is still being prefetched.
@@ -1402,55 +1565,37 @@ impl Layout {
         if solid.has_chunk(script_idx, chunk_idx) {
             solid.drop_chunk(script_idx, chunk_idx, chunk.blocks.clone());
         }
-        let geometry = if solid.free_vertices.is_empty() && solid.free_indices.is_empty() {
-            // Fresh buffers grow by appending directly, without a per-chunk staging copy.
-            let v_start = solid.vertices.len();
-            let i_start = solid.indices.len() as u32;
-            for &index in blocks {
-                let path = self.bake_block(
-                    &self.scripts[script_idx].blocks[index],
-                    &mut solid.vertices,
-                    &mut solid.indices,
-                    scratch,
-                );
-                solid.path_vertices[script_idx][index] = path;
-                solid.baked_blocks[script_idx][index] = true;
-            }
-            ChunkGeometry {
-                vertices: v_start..solid.vertices.len(),
-                indices: i_start..solid.indices.len() as u32,
-            }
-        } else {
-            let mut vertices: Vec<SolidVertex> = Vec::new();
-            let mut indices: Vec<u32> = Vec::new();
-            let mut paths: Vec<(usize, Range<usize>)> = Vec::with_capacity(blocks.len());
-            for &index in blocks {
-                let path = self.bake_block(
-                    &self.scripts[script_idx].blocks[index],
-                    &mut vertices,
-                    &mut indices,
-                    scratch,
-                );
-                paths.push((index, path));
-            }
-            let v_start = solid.alloc_vertices(vertices.len());
-            let i_start = solid.alloc_indices(indices.len());
-            solid.vertices[v_start..v_start + vertices.len()].copy_from_slice(&vertices);
-            for (slot, &index) in solid.indices[i_start..i_start + indices.len()]
-                .iter_mut()
-                .zip(&indices)
-            {
-                *slot = index + v_start as u32;
-            }
-            for (block, path) in paths {
-                solid.path_vertices[script_idx][block] =
-                    path.start + v_start..path.end + v_start;
-                solid.baked_blocks[script_idx][block] = true;
-            }
-            ChunkGeometry {
-                vertices: v_start..v_start + vertices.len(),
-                indices: i_start as u32..(i_start + indices.len()) as u32,
-            }
+        // Bake into a small per-chunk staging buffer first. The exact chunk size is known only
+        // after tessellation; copying it into the batch once keeps the batch's own growth
+        // controlled instead of letting every `push` inside a block double the large vector.
+        let mut vertices: Vec<SolidVertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut paths: Vec<(usize, Range<usize>)> = Vec::with_capacity(blocks.len());
+        for &index in blocks {
+            let path = self.bake_block(
+                &self.scripts[script_idx].blocks[index],
+                &mut vertices,
+                &mut indices,
+                scratch,
+            );
+            paths.push((index, path));
+        }
+        let v_start = solid.alloc_vertices(vertices.len());
+        let i_start = solid.alloc_indices(indices.len());
+        solid.vertices[v_start..v_start + vertices.len()].copy_from_slice(&vertices);
+        for (slot, &index) in solid.indices[i_start..i_start + indices.len()]
+            .iter_mut()
+            .zip(&indices)
+        {
+            *slot = index + v_start as u32;
+        }
+        for (block, path) in paths {
+            solid.path_vertices[script_idx][block] = path.start + v_start..path.end + v_start;
+            solid.baked_blocks[script_idx][block] = true;
+        }
+        let geometry = ChunkGeometry {
+            vertices: v_start..v_start + vertices.len(),
+            indices: i_start as u32..(i_start + indices.len()) as u32,
         };
         solid.live_vertices += geometry.vertices.len();
         solid.live_indices += geometry.indices.len();
@@ -1715,7 +1860,21 @@ impl Layout {
             .scripts
             .iter()
             .fold(None, |acc, s| Some(acc.map_or(s.bounds, |b| b.union(s.bounds))));
-        self.spatial = SpatialGrid::build(&self.scripts);
+        self.spatial = SpatialGrid::build(&self.scripts, &self.draw_order);
+    }
+
+    /// Move a script to the front of the draw order without touching its baked geometry.
+    /// Callers rebuild the spatial index once after pairing this with any translations.
+    pub(crate) fn bring_script_to_front(&mut self, script_idx: usize) {
+        let Some(order_idx) = self.draw_order.iter().position(|&idx| idx == script_idx) else {
+            return;
+        };
+        if order_idx + 1 == self.draw_order.len() {
+            return;
+        }
+        let idx = self.draw_order.remove(order_idx);
+        self.draw_order.push(idx);
+        *self.visibility.get_mut() = Default::default();
     }
 
     pub fn block(&self, id: &str) -> Option<&PlacedBlock> {
@@ -1781,7 +1940,8 @@ impl Layout {
     /// a handful of entries per frame instead of 2,000.
     pub fn visible_chunks<'a>(&'a self, viewport: Rect) -> Vec<(&'a Script, &'a Chunk)> {
         let mut out = Vec::new();
-        for script in &self.scripts {
+        for &script_idx in &self.draw_order {
+            let script = &self.scripts[script_idx];
             if !script.bounds.intersects(viewport) {
                 continue;
             }
@@ -3190,6 +3350,20 @@ mod tests {
         layout.cover(viewport);
         let near = LIVE.load(Relaxed).saturating_sub(before);
         let window = layout.solid();
+        // Geometry vectors must not carry `Vec`'s doubling spare capacity: unlike a native heap,
+        // wasm linear memory never returns that temporary high-water mark to the browser.
+        assert!(
+            window.vertices.capacity() <= window.vertices.len() + window.vertices.len() / 2 + 512,
+            "vertex capacity {} vs len {}",
+            window.vertices.capacity(),
+            window.vertices.len()
+        );
+        assert!(
+            window.indices.capacity() <= window.indices.len() + window.indices.len() / 2 + 512,
+            "index capacity {} vs len {}",
+            window.indices.capacity(),
+            window.indices.len()
+        );
         let whole = layout.bake(Rect::EVERYTHING);
         let all = LIVE.load(Relaxed).saturating_sub(before + near);
         eprintln!("{blocks} blocks: near the viewport {near} bytes, all of them {all} bytes");
