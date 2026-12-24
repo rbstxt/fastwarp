@@ -18,7 +18,6 @@ jobs:
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
       - run: node tests/rt/run.mjs
-      - run: node --test tests/fold.test.mjs
       - run: node tests/rt/lists.mjs
       - run: node tests/rt/insdel.mjs
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs

@@ -4,7 +4,6 @@ import HostAudio from './audio.js';
 import {readSB3} from './zip.js';
 import {engine, openSource} from './net.js';
 import {customFontSet} from '../render/fonts.js';
-import {foldProjectBytes} from './fold.js';
 
 const utf8 = new TextEncoder();
 const utf8decode = new TextDecoder();
@@ -66,7 +65,7 @@ function makeAssetFetcherSB3 (assets) {
 }
 
 // `config` replaces what the project says about itself: frame rate, stage size, limits and so on.
-export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra = {}, foldLoops = true}) {
+export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra = {}}) {
     const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     let t0 = now();
@@ -79,10 +78,9 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     new Uint32Array(rt.memory.buffer).set([(random() * 0x100000000) | 1, random() * 0x100000000], (1024 + 40) >> 2);
     t0 = now();
     const bm = bwcMemory(bwc);
-    const compilerInput = foldLoops ? foldProjectBytes(projectBytes).bytes : projectBytes;
-    const inputPtr = bwc.bwc_alloc(compilerInput.length) >>> 0;
-    writeBytes(bm, inputPtr, compilerInput);
-    const ctx = bwc.bwc_parse(inputPtr, compilerInput.length) >>> 0;
+    const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
+    writeBytes(bm, inputPtr, projectBytes);
+    const ctx = bwc.bwc_parse(inputPtr, projectBytes.length) >>> 0;
     if (!ctx) throw new Error('bwc_parse failed');
     const staticSize = bwc.bwc_size(ctx) >>> 0;
     const base = rt.rt_alloc(staticSize) >>> 0;
