@@ -551,7 +551,7 @@ pub fn start_edge(cx: &mut Cx, starts: u32) -> Result<()> {
         let args = (r.func, r.target as i32, r.frame as i32);
         MemMut(m).set_u32(c + ctl::ACTIVE, id.record);
         let run = h.wasm().run.clone().expect("the project is there before it runs");
-        let result = run.call(cx.as_context_mut(), args);
+        let result = crate::lazy::ensure(cx, args.0).map_err(wasmtime::Error::from_anyhow).and_then(|()| run.call(cx.as_context_mut(), args));
         let (m, h) = split(cx);
         MemMut(m).set_u32(c + ctl::ACTIVE, 0);
         let result = result.unwrap_or_else(|error| h.failed(error));

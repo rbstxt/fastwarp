@@ -239,6 +239,7 @@ fn flag_dump(p: &mut NativeProject) -> Result<()> {
     let run = p.store.data().wasm().run.clone().unwrap();
     while k < 5000 && !threads.is_empty() {
         let (func, target, frame) = threads[0];
+        rw_native_engine::lazy::ensure(&mut p.cx(), func)?;
         if run.call(&mut p.store, (func, target, frame))? == 0 {
             threads.remove(0);
         }
