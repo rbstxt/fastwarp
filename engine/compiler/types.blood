@@ -45,7 +45,7 @@ pub struct Target { j: u64, stage: bool, vars: u64, size: u64, at: u64, clonable
 pub struct Param { name: R, m: u64, keep: bool }
 
 @derive(Copy)
-pub struct P { t: u64, def: u64, ids: u64, defs: u64, code: R, warp: bool, a0: u64, an: u64, body: u64, y: bool, ret: bool, fidx: u64, frame: u64 }
+pub struct P { t: u64, def: u64, ids: u64, defs: u64, code: R, warp: bool, a0: u64, an: u64, body: u64, y: bool, logs: bool, ret: bool, fidx: u64, frame: u64 }
 
 /// hat: 0 flag 1 key 2 broadcast 3 clone 4 click 5 backdrop 6 greater 7 touching
 @derive(Copy)
@@ -86,10 +86,15 @@ pub struct C {
     types: Vec<Vec<u8>>, ftypes: Vec<u64>,
     idx_src: u64, idx_loc: u64, idx_list: u64,
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
-    info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool,
+    info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool, logs: bool,
     exact: Vec<bool>, sens: Vec<bool>, psens: Vec<bool>, retsens: Vec<bool>,
     watch: Vec<u64>, watches: u64, gly: Vec<u64>
 }
+
+/// Statements that the host carries out (h.ext_do). Those from 16 on are waited for, up to the three from
+/// EXT_LOG on, which print: log, warn and error of TurboWarp's debugger.
+pub const EXT_LOG: u64 = 48
+pub fn ext_waits(kind: u64) -> bool { kind >= 16 && kind < EXT_LOG }
 
 pub const NONE: u64 = 0xFFFF_FFFF_FFFF
 pub const TAG_BOOL: u64 = 0xFFF9_0000_0000_0000
@@ -103,7 +108,7 @@ pub fn C.new(move src: Vec<u8>) -> C {
         lt: [], fi: [], fl: [], fd: [], np: 0, vl: 0, ti: [], tl: [], td: [],
         sm: false, deferred: false, st: 0, noisy: 0, slots: 0, nest: 0, labels: 0, places: [], starts: [], fixes: [], inproc: false, retv: false,
         allnum: [], inlineable: [], inline_arg: NONE, carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
-        types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false,
+        types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false, logs: false,
         exact: [], sens: [], psens: [], retsens: [],
         watch: [], watches: 0, gly: [] }
 }
