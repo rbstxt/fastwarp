@@ -671,6 +671,7 @@ fn target(mut c: C, t: u64) {
     // 既定のペン色 #4C97FF 相当ではなく、HSV(66.66,100,100)=(0,0,1)
     c.img.put_u32_le(at + 176, 0x3F80_0000)
     c.img.put_u32_le(at + 180, 0x3F80_0000)
+    c.img.put_u32_le(at + 268, 0x3F80_0000)
     putrel(mut c, at + 184, g.vars)
     put32(mut c, at + 188, g.cbase)
     put32(mut c, at + 192, g.ccount)

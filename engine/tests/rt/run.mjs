@@ -1183,7 +1183,7 @@ section('pen', () => {
     const drawn = () => { rt.e.rt_pen_down(T); rt.e.rt_pen_up(T); rt.e.rt_cmd_reset(); };
     drawn();
     const rgba = [0, 1, 2, 3].map(i => rt.f32v[(T + 168) / 4 + i]);
-    rt.e.rt_pen_param_change(T, 3, 0);
+    rt.e.rt_pen_param_change(T, 2, 0);
     drawn();
     check(rgba.every((x, i) => x === rt.f32v[(T + 168) / 4 + i]), 'pen colour same from RGB and HSV', JSON.stringify(c));
     const gotState = {

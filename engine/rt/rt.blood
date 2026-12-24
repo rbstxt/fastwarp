@@ -4247,7 +4247,8 @@ priv fn cmd_grow_inner(kind: u32) -> bool needs { std.Unsafe, Heap } {
     let newcap: u32 = if cap == 0u32 { cmd_initial_cap(kind) } else { cap * 2u32 }
     let bytes64: u64 = newcap.to_u64() * cmd_item_size(kind)
     if bytes64 > 0xffff_ffffu64 { return false }
-    let np: u32 = fixed_alloc_inner(bytes64.to_u32())
+    // Commands are written whole before they are counted, so the new block needs no clearing.
+    let np: u32 = block_alloc(bytes64)
     if np == 0u32 { return false }
     let count: u32 = rd32(h + 4u64)
     if ptr != 0u32 && count != 0u32 {
@@ -4405,10 +4406,8 @@ priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs 
     let idx: u32 = rd32(CMD + 4u64)
     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
     // Target RGBA is already premultiplied as required by the contract.
-    wrf32(q, rdf32(t + 168u64))
-    wrf32(q + 4u64, rdf32(t + 172u64))
-    wrf32(q + 8u64, rdf32(t + 176u64))
-    wrf32(q + 12u64, rdf32(t + 180u64))
+    wr64(q, rd64(t + 168u64))
+    wr64(q + 8u64, rd64(t + 176u64))
     wrf32(q + 16u64, diameter.to_f32())
     wrf32(q + 20u64, len.to_f32())
     wrf32(q + 24u64, x0.to_f32())
@@ -4451,25 +4450,60 @@ priv fn update_pen_color(t: u64) needs { std.Unsafe, Heap } {
     }
     let s: f64 = clamp_js(rdf64(t + 144u64) / 100.0, 0.0, 1.0)
     let v: f64 = clamp_js(rdf64(t + 152u64) / 100.0, 0.0, 1.0)
-    let a: f64 = 1.0 - rdf64(t + 160u64) / 100.0
     let ii: f64 = (h / 60.0).floor()
     let f: f64 = h / 60.0 - ii
-    let p: f64 = channel(v * (1.0 - s), a)
-    let q: f64 = channel(v * (1.0 - s * f), a)
-    let k: f64 = channel(v * (1.0 - s * (1.0 - f)), a)
-    let m: f64 = channel(v, a)
+    let p: f64 = channel(v * (1.0 - s))
+    let q: f64 = channel(v * (1.0 - s * f))
+    let k: f64 = channel(v * (1.0 - s * (1.0 - f)))
+    let m: f64 = channel(v)
     let r: f64 = if ii == 0.0 || ii == 5.0 { m } else if ii == 1.0 { q } else if ii == 4.0 { k } else { p }
     let g: f64 = if ii == 1.0 || ii == 2.0 { m } else if ii == 0.0 { k } else if ii == 3.0 { q } else { p }
     let b: f64 = if ii == 3.0 || ii == 4.0 { m } else if ii == 2.0 { k } else if ii == 5.0 { q } else { p }
-    wrf32(t + 168u64, r.to_f32())
-    wrf32(t + 172u64, g.to_f32())
-    wrf32(t + 176u64, b.to_f32())
-    wrf32(t + 180u64, a.to_f32())
+    let a: f64 = 1.0 - rdf64(t + 160u64) / 100.0
+    pen_opaque(t, pair(r, g), pair(b, 1.0))
+    pen_drawn(t, pair(r * a, g * a), pair(b * a, a))
 }
 
 @overflow(wrap)
 @inline(always)
-priv fn channel(x: f64, a: f64) -> f64 { (x * 255.0).floor() / 255.0 * a }
+priv fn pair(x: f64, y: f64) -> u64 { x.to_f32().to_bits().to_u64() | (y.to_f32().to_bits().to_u64() << 32u64) }
+
+// Both forms are kept as two pairs of f32, and always read and written so: a line that reads a
+// pair just after its halves were stored apart would wait for both stores.
+@overflow(wrap)
+@inline(always)
+priv fn pen_opaque(t: u64, rg: u64, b: u64) needs { std.Unsafe, Heap } {
+    wr64(t + T_PEN_OPAQUE, rg)
+    wr32(t + T_PEN_OPAQUE + 8u64, (b & LOW32).to_u32())
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn pen_drawn(t: u64, rg: u64, ba: u64) needs { std.Unsafe, Heap } {
+    wr64(t + 168u64, rg)
+    wr64(t + 176u64, ba)
+}
+
+/// The drawing colour is the opaque one times the opacity. Opaque channels are whole 255ths, so
+/// multiplying the whole number again loses nothing to the f32 they are kept in.
+@overflow(wrap)
+priv fn pen_shade(t: u64, rg: u64, b: u32) needs { std.Unsafe, Heap } {
+    let transparency: f64 = rdf64(t + 160u64)
+    if transparency == 0.0 {
+        pen_drawn(t, rg, b.to_u64() | 0x3f80_0000_0000_0000u64)
+        return
+    }
+    let a: f64 = 1.0 - transparency / 100.0
+    pen_drawn(t, pair(whole((rg & LOW32).to_u32()) * a, whole((rg >> 32u64).to_u32()) * a), pair(whole(b) * a, a))
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn whole(bits: u32) -> f64 { (std.f32.from_bits(bits).to_f64() * 255.0 + 0.5).floor() / 255.0 }
+
+@overflow(wrap)
+@inline(always)
+priv fn channel(x: f64) -> f64 { (x * 255.0).floor() / 255.0 }
 
 // Setting a colour goes RGB -> HSV -> RGB in TurboWarp, which can shift a channel by one.
 // The outcome per colour is remembered (packed input + 1, r, g, b), and the HSV
@@ -4481,26 +4515,23 @@ pub const PEN_STALE: u32 = 0xffff_ffff
 // Scratch 2 shade blocks. Targets are 272 bytes so this lies after the colour fields.
 pub const T_PEN_SET: u64 = 256
 pub const PEN_SET_MARK: u32 = 0xa100_0000u32
+// The drawing colour without its transparency: r, g, b as f32. Valid while T_PEN is 0.
+pub const T_PEN_OPAQUE: u64 = 260
 @overflow(wrap)
 priv fn pen_rgb(t: u64, packed: u32) needs { std.Unsafe, Heap } {
     wr32(t + T_PEN, packed + 1u32)
-    if rdf64(t + 160u64) != 0.0 {
-        pen_hsv(t)
-        wr32(t + T_PEN, PEN_STALE)
-        return
-    }
     let slot: u64 = rd32(ctrl(C_COLORS)).to_u64() + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
     if rd32(slot) == packed + 1u32 {
-        wr32(t + 168u64, rd32(slot + 4u64))
-        wr64(t + 172u64, rd64(slot + 8u64))
-        wrf32(t + 180u64, 1.0f32)
+        let gb: u64 = rd64(slot + 8u64)
+        let rg: u64 = rd32(slot + 4u64).to_u64() | (gb << 32u64)
+        pen_shade(t, rg, (gb >> 32u64).to_u32())
         return
     }
     pen_hsv(t)
     update_pen_color(t)
     wr32(slot, packed + 1u32)
-    wr32(slot + 4u64, rd32(t + 168u64))
-    wr64(slot + 8u64, rd64(t + 172u64))
+    wr32(slot + 4u64, rd32(t + T_PEN_OPAQUE))
+    wr64(slot + 8u64, rd64(t + T_PEN_OPAQUE + 4u64))
 }
 
 // Bring the HSV parameters up to date with the last colour set.
@@ -4614,6 +4645,17 @@ pub fn rt_pen_color(t32: u32, color: u64) {
 priv fn pen_param_inner(t32: u32, param: u32, value: f64) needs { std.Unsafe, Heap } {
     if t32 == 0u32 || param > 3u32 { return }
     let t: u64 = t32.to_u64()
+    if param == 3u32 {
+        // Transparency has no part in the hue, so whatever is known about the colour stays known.
+        wrf64(t + 160u64, clamp_js(value, 0.0, 100.0))
+        let known: u32 = rd32(t + T_PEN)
+        if known == 0u32 {
+            pen_shade(t, rd64(t + T_PEN_OPAQUE), rd32(t + T_PEN_OPAQUE + 8u64))
+        } else if known != PEN_STALE {
+            pen_rgb(t, known - 1u32)
+        }
+        return
+    }
     pen_hsv(t)
     // The drawing colour is worked out by the next line, not for every parameter set.
     wr32(t + T_PEN, PEN_STALE)
@@ -4636,7 +4678,7 @@ pub fn rt_pen_param_change(t32: u32, param: u32, value: f64) {
     provide { std.Unsafe, Heap } {
         if t32 == 0u32 || param > 3u32 { return }
         let t: u64 = t32.to_u64()
-        pen_hsv(t)
+        if param != 3u32 { pen_hsv(t) }
         let off: u64 = 136u64 + param.to_u64() * 8u64
         pen_param_inner(t32, param, rdf64(t + off) + value)
     }
@@ -4968,6 +5010,37 @@ priv fn costume_name_index(t: u64, sv: u64) -> i32 needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
+priv fn text_hash(p: u64) -> u64 needs { std.Unsafe, Heap } {
+    let len: u64 = rd32(p).to_u64()
+    let d: u64 = str_data(p)
+    let h: u64 = len
+    for i in 0..len { h = (h ^ rd16(d + i * 2u64).to_u64()) * 0x9e37_79b9_7f4a_7c15u64 }
+    h ^ (h >> 32u64)
+}
+
+/// The names of a target's costumes by their text, each as its number plus one, made at the first
+/// search. Of two with the same name the first comes first, as in a search from the start.
+@overflow(wrap)
+priv fn costume_name_table(node: u64, names: u64, count: u64) -> u64 needs { std.Unsafe, Heap } {
+    let table: u64 = rd32(node + 16u64).to_u64()
+    if table != 0u64 { return table }
+    let size: u64 = 16u64
+    while size < count * 2u64 { size = size * 2u64 }
+    table = fixed_alloc_inner((size * 4u64).to_u32()).to_u64()
+    if table == 0u64 { return 0u64 }
+    for i in 0..count {
+        let v: u64 = rd64(names + i * 8u64)
+        if !is_str(v) { continue }
+        let at: u64 = text_hash(str_ptr(v)) & (size - 1u64)
+        while rd32(table + at * 4u64) != 0u32 { at = (at + 1u64) & (size - 1u64) }
+        wr32(table + at * 4u64, (i + 1u64).to_u32())
+    }
+    wr32(node + 16u64, table.to_u32())
+    wr32(node + 20u64, size.to_u32())
+    table
+}
+
+@overflow(wrap)
 priv fn costume_name_search(t: u64, sv: u64) -> i32 needs { std.Unsafe, Heap } {
     let node: u64 = rd32(ctrl(C_COSTUMES)).to_u64()
     let base: u32 = rd32(t + 188u64)
@@ -4977,6 +5050,20 @@ priv fn costume_name_search(t: u64, sv: u64) -> i32 needs { std.Unsafe, Heap } {
     while node != 0u64 {
         if rd32(node + 4u64) == base && rd32(node + 8u64) == count {
             let names: u64 = rd32(node + 12u64).to_u64()
+            if count >= 8u32 {
+                let table: u64 = costume_name_table(node, names, count.to_u64())
+                if table != 0u64 {
+                    let mask: u64 = rd32(node + 20u64).to_u64() - 1u64
+                    let at: u64 = text_hash(sp) & mask
+                    while true {
+                        let i: u32 = rd32(table + at * 4u64)
+                        if i == 0u32 { return -1 }
+                        let np: u64 = str_ptr(rd64(names + (i - 1u32).to_u64() * 8u64))
+                        if utf16_equal_exact(str_data(np), rd32(np).to_u64(), str_data(sp), slen) { return i.to_i32() - 1 }
+                        at = (at + 1u64) & mask
+                    }
+                }
+            }
             for i in 0..count.to_u64() {
                 let nv: u64 = rd64(names + i * 8u64)
                 if is_str(nv) {
