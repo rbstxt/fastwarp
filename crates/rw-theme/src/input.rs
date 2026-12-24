@@ -314,6 +314,20 @@ impl<'a> TextInput<'a> {
         self
     }
 
+    /// Draw the unframed field inside a caller-computed rectangle.
+    ///
+    /// The packager page sizes its CSS-width inputs and 150px textareas this way.
+    pub fn rect(mut self, rect: Rect) -> Self {
+        self.rect = Some(rect);
+        self
+    }
+
+    /// Switch an unframed field to multi-line editing (Enter inserts a newline).
+    pub fn multiline_mode(mut self, multiline: bool) -> Self {
+        self.multiline = multiline;
+        self
+    }
+
     /// Set the text insets for an unframed input whose caller draws the border.
     pub fn margin(mut self, margin: Margin) -> Self {
         self.margin = margin;

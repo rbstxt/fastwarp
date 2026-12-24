@@ -3386,6 +3386,7 @@ dependencies = [
  "rw-native-audio",
  "rw-native-extensions",
  "rw-native-runtime",
+ "rw-packager",
  "rw-paint",
  "rw-sound",
  "rw-stage-render",
@@ -3525,6 +3526,22 @@ dependencies = [
  "serde_json",
  "ureq",
  "v8",
+]
+
+[[package]]
+name = "rw-packager"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "egui",
+ "image",
+ "js-sys",
+ "rw-theme",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -86,6 +86,17 @@ class EmitStaticAssetsPlugin {
                             );
                         }
                     }
+                    if (fs.existsSync(PACKAGER_LOCALES_DIR)) {
+                        // The packager page embeds English only; every other language is fetched
+                        // on demand from static/i18n/packager/<lang>.json (rw-packager/src/i18n.rs).
+                        for (const entry of fs.readdirSync(PACKAGER_LOCALES_DIR)) {
+                            if (!entry.endsWith('.json') || entry === 'locale-names.json') continue;
+                            compilation.emitAsset(
+                                `static/i18n/packager/${entry}`,
+                                new RawSource(fs.readFileSync(path.join(PACKAGER_LOCALES_DIR, entry))),
+                            );
+                        }
+                    }
                     if (fs.existsSync(PAINT_FONTS_DIR)) {
                         for (const entry of fs.readdirSync(PAINT_FONTS_DIR)) {
                             if (!entry.endsWith('.ttf')) continue;
@@ -107,6 +118,7 @@ const htmlPages = [
     'embed.html',
     'editor.html',
     'fullscreen.html',
+    'packager.html',
 ];
 
 /**
@@ -122,6 +134,7 @@ const PAGE_TITLES = {
     'fullscreen.html': 'FastWarp - Run Scratch projects faster',
     'embed.html': 'Embedded Project - FastWarp',
     'addons.html': 'Addon Settings - FastWarp',
+    'packager.html': 'FastWarp Packager - Convert Scratch projects to HTML, EXE, and more',
 };
 
 module.exports = (_env, argv = {}) => ({
@@ -131,6 +144,7 @@ module.exports = (_env, argv = {}) => ({
         'addons-prefetch': './addons-prefetch.js',
         main: './main.js',
         'addons-entry': './addons-entry.js',
+        'packager-entry': './packager-entry.js',
     },
     output: {
         path: path.join(__dirname, 'dist'),
@@ -161,7 +175,12 @@ module.exports = (_env, argv = {}) => ({
                 generator: {filename: 'rw_addons_page_bg.[contenthash].wasm.gz'},
             },
             {
-                test: /rw_(?:app|addons_page)_bg\.wasm$/,
+                test: /rw_packager_page_bg\.wasm\.gz$/,
+                type: 'asset/resource',
+                generator: {filename: 'rw_packager_page_bg.[contenthash].wasm.gz'},
+            },
+            {
+                test: /rw_(?:app|addons_page|packager_page)_bg\.wasm$/,
                 type: 'asset/resource',
                 generator: {filename: '[name].[contenthash][ext]'},
             },
@@ -195,20 +214,26 @@ module.exports = (_env, argv = {}) => ({
     plugins: [
         new BannerPlugin({
             banner: "if (new URLSearchParams(location.search).get('perf') === '1') performance.mark('rustwarp:bundle-start');",
-            include: /^(?:main|addons-entry)\./,
+            include: /^(?:main|addons-entry|packager-entry)\./,
             raw: true,
         }),
         // Scratch's archive parser and legacy importers use Webpack 4's Buffer global.
         new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
         ...htmlPages.map(filename => new HtmlWebpackPlugin({
-            template: 'index.html',
+            template: filename === 'packager.html' ? 'packager.html' : 'index.html',
             filename,
             chunks: filename === 'addons.html'
                 ? ['external-assets', 'addons-entry']
-                : ['early-preload', 'external-assets', 'addons-prefetch', 'main'],
+                : filename === 'packager.html'
+                    ? ['packager-entry']
+                    : ['early-preload', 'external-assets', 'addons-prefetch', 'main'],
             chunksSortMode: 'manual',
             templateParameters(compilation, assets) {
-                const prefix = filename === 'addons.html' ? 'rw_addons_page_bg' : 'rw_app_bg';
+                const prefix = filename === 'addons.html'
+                    ? 'rw_addons_page_bg'
+                    : filename === 'packager.html'
+                        ? 'rw_packager_page_bg'
+                        : 'rw_app_bg';
                 const pattern = new RegExp(`^${prefix}\\.[a-f0-9]+\\.wasm$`);
                 const wasm = compilation.getAssets().find(({name}) => pattern.test(name));
                 if (!wasm) throw new Error(`Missing Wasm asset for ${filename}`);

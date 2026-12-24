@@ -102,6 +102,7 @@ jobs:
           web/tests/monitors-visible-rows.test.mjs
           web/tests/workspace-binary-format.test.mjs
           web/tests/a11y-nav.test.mjs
+          web/tests/packager-host.test.mjs
           web/tests/project-load.test.mjs
           web/tests/page-zoom.test.mjs
           deploy/old-domains/test.mjs
@@ -164,11 +165,22 @@ jobs:
           SMOKE_LOG_CONSOLE: "1"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5185 editor.html /tmp/http-boolean.log web/tests/paint-boolean.mjs
+      - name: Packager UI test and screenshots
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5188 packager.html /tmp/http-packager.log web/tests/packager-ui.mjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: paint-boolean-screenshots
           path: web/tests/out/paint-boolean*.png
+          if-no-files-found: ignore
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packager-ui-screenshots
+          path: web/tests/out/packager-*.png
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v4

@@ -32,6 +32,7 @@ rw-sound = { path = "crates/rw-sound" }
 rw-gui = { path = "crates/rw-gui" }
 rw-i18n = { path = "crates/rw-i18n" }
 rw-addons = { path = "crates/rw-addons" }
+rw-packager = { path = "crates/rw-packager" }
 
 [profile.dev]
 opt-level = 1

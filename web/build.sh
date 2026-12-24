@@ -38,10 +38,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const i18nDir = path.resolve("..", "crates", "rw-i18n", "data");
 const fontsDir = path.resolve("..", "crates", "rw-paint", "assets", "fonts");
+const packagerLocalesDir = path.resolve("..", "crates", "rw-packager", "locales");
 const outI18n = path.join("dist", "static", "i18n");
 const outFonts = path.join("dist", "static", "fonts");
+const outPackager = path.join(outI18n, "packager");
 fs.mkdirSync(outI18n, {recursive: true});
 fs.mkdirSync(outFonts, {recursive: true});
+fs.mkdirSync(outPackager, {recursive: true});
 for (const entry of fs.readdirSync(path.join(i18nDir, "gui"))) {
     if (!entry.endsWith(".bin") || entry === "keys.bin" || entry === "en.bin") continue;
     const slug = entry.slice(0, -4);
@@ -58,6 +61,10 @@ for (const entry of fs.readdirSync(fontsDir)) {
     if (!entry.endsWith(".ttf")) continue;
     fs.copyFileSync(path.join(fontsDir, entry), path.join(outFonts, entry));
 }
+for (const entry of fs.readdirSync(packagerLocalesDir)) {
+    if (!entry.endsWith(".json") || entry === "locale-names.json") continue;
+    fs.copyFileSync(path.join(packagerLocalesDir, entry), path.join(outPackager, entry));
+}
 '
 }
 
@@ -67,16 +74,17 @@ build() {
         profile=release
         CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
             RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
-            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --example rw_addons_page --release $feature_args || return $?
+            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --example rw_addons_page --example rw_packager_page --release $feature_args || return $?
     else
         # Keep Cargo's debug dependencies, but remove DWARF from the final app
         # before wasm-bindgen reads it.
         cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --lib $feature_args -- -C strip=debuginfo || return $?
         cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --example rw_addons_page $feature_args -- -C strip=debuginfo || return $?
+        cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --example rw_packager_page $feature_args -- -C strip=debuginfo || return $?
     fi
     target_dir=$(cargo metadata --locked --no-deps --format-version 1 |
         node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')
-    for wasm_path in rw_app examples/rw_addons_page; do
+    for wasm_path in rw_app examples/rw_addons_page examples/rw_packager_page; do
         wasm_name=${wasm_path##*/}
         "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/$wasm_path.wasm"
         wasm_file="pkg/${wasm_name}_bg.wasm"
