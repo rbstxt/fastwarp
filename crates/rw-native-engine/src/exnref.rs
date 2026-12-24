@@ -105,7 +105,10 @@ fn function(body: &[u8], offset: usize) -> Result<Vec<u8>> {
         locals.read()?;
     }
     let code_start = locals.original_position() - offset;
-    // A function with no `try` is copied as it is.
+    // A function with no `try` is copied as it is; most hold not even a byte that looks like one.
+    if !body[code_start..].contains(&0x06) {
+        return Ok(body.to_vec());
+    }
     let ops = ops(&fb)?;
     if !ops.iter().any(|(op, _)| matches!(op, Operator::Try { .. })) {
         return Ok(body.to_vec());

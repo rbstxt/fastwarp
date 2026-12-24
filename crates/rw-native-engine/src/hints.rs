@@ -16,6 +16,12 @@
 //! A hint makes one basic block cold, and Cranelift does not conclude that those behind it are cold as well.
 //! So where a slow path has blocks of its own, each begins with `block; i32.const 1; br_if 0; end` and a hint
 //! that the branch is not taken, which makes what follows cold.
+//!
+//! Two shapes of the fast paths themselves are written anew, because Cranelift makes much of them:
+//!
+//! - `x == x ? x : 0` becomes an `if` that is seldom taken instead of a `select`, which takes three jumps.
+//! - Whether any of several numbers is NaN is asked once, of their sum, in front of a slow path. The sum is
+//!   also NaN for ∞ and -∞; then the slow path runs, which is right for every value.
 
 use crate::exnref::{leb_u32, read_leb};
 use anyhow::Result;
@@ -26,6 +32,8 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
     // Functions that the compiler itself puts first, before the first one that a table holds, are the exact
     // versions of its operators; calling one is as good as calling the runtime.
     let (mut first_script, mut index) = (u32::MAX, 0u32);
+    // The number of parameters by type, and the types of the functions with code.
+    let (mut params, mut types) = (Vec::new(), Vec::new());
     let mut runtime = Vec::new();
     let (mut section, mut hinted, mut code, mut functions) = (Vec::new(), 0u32, Vec::with_capacity(module.len()), 0u32);
     for payload in Parser::new(0).parse_all(module) {
@@ -39,6 +47,14 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
                 }
                 index = runtime.len() as u32;
             }
+            Payload::TypeSection(section) => {
+                for group in section {
+                    for ty in group?.into_types() {
+                        params.push(if let wasmparser::CompositeInnerType::Func(f) = ty.composite_type.inner { f.params().len() as u32 } else { 0 });
+                    }
+                }
+            }
+            Payload::FunctionSection(section) => types = section.into_iter().collect::<Result<Vec<u32>, _>>()?,
             Payload::ElementSection(elements) => {
                 for element in elements {
                     if let wasmparser::ElementItems::Functions(list) = element?.items {
@@ -52,7 +68,7 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
             Payload::CodeSectionEntry(body) => {
                 let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script);
                 let ops = crate::exnref::ops(&body)?;
-                let (new, hints) = rewrite(&body, &ops, &cold_arms(&ops, &is_slow));
+                let (new, hints) = rewrite(&body, params[types[index as usize - runtime.len()] as usize], &ops, &cold_arms(&ops, &is_slow))?;
                 leb_u32(&mut code, new.len() as u32);
                 code.extend_from_slice(&new);
                 if !hints.is_empty() {
@@ -200,17 +216,63 @@ fn cold_arms(ops: &[Op], is_slow: &dyn Fn(u32) -> bool) -> Vec<Cold> {
 fn is_nan<'a, 'b>(ops: &'a [Op<'b>]) -> Option<&'a [Op<'b>]> {
     match ops {
         [rest @ .., (Operator::LocalGet { local_index: a } | Operator::LocalTee { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Ne, _)] if a == b => Some(rest),
+        [rest @ .., (Operator::LocalGet { local_index: a }, _), (Operator::F64ReinterpretI64, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64ReinterpretI64, _), (Operator::F64Ne, _)]
+            if a == b =>
+        {
+            Some(rest)
+        }
         [rest @ .., (Operator::I32Or, _)] => is_nan(is_nan(rest)?),
         _ => None,
     }
 }
 
+/// How many operators from here on are the test whether any of several numbers is NaN, right before an `if`
+/// for that case: `a != a`, `b != b`, `or` and so on. The numbers are put into `locals`.
+fn any_nan(ops: &[Op], cold: &[Cold], locals: &mut Vec<u32>) -> Option<usize> {
+    let one = |i: usize| match ops.get(i..i + 3)? {
+        [(Operator::LocalGet { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Ne, _)] if a == b => Some(*a),
+        _ => None,
+    };
+    locals.clear();
+    locals.push(one(0)?);
+    let mut i = 3;
+    while let (Some(local), Some((Operator::I32Or, _))) = (one(i), ops.get(i + 3)) {
+        locals.push(local);
+        i += 4;
+    }
+    (locals.len() > 1 && matches!(ops.get(i), Some((Operator::If { .. }, _))) && cold[i] == Cold::Then).then_some(i)
+}
+
+/// The local `x` of `x == x ? x : 0`, when the operators from here on are that, `x` being set by the first.
+fn nan_to_zero(ops: &[Op]) -> Option<u32> {
+    match ops.get(..6)? {
+        [(Operator::LocalTee { local_index: x }, _), (Operator::F64Const { value }, _), (Operator::LocalGet { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Eq, _), (Operator::Select, _)]
+            if x == a && x == b && value.bits() == 0 =>
+        {
+            Some(*x)
+        }
+        _ => None,
+    }
+}
+
 /// The function's new body, and its hints: offsets from the start of the body, and whether the branch is likely.
-fn rewrite(body: &FunctionBody, ops: &[Op], cold: &[Cold]) -> (Vec<u8>, Vec<(u32, bool)>) {
+fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold]) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
     let (start, bytes) = (body.range().start, body.as_bytes());
     let first = ops.first().map_or(bytes.len(), |(_, r)| r.start - start);
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
-    out.extend_from_slice(&bytes[..first]);
+    // One more local, for sums.
+    let mut pos = 0;
+    let groups = read_leb(bytes, &mut pos)?;
+    leb_u32(&mut out, groups + 1);
+    out.extend_from_slice(&bytes[pos..first]);
+    out.extend_from_slice(&[1, 0x7C]);
+    let mut sum = params;
+    for group in body.get_locals_reader()? {
+        sum += group?.0;
+    }
+    let mut numbers = Vec::new();
+    // Up to where the operators are replaced already.
+    let mut done = 0;
     let mut hints = Vec::new();
     // For each open block: whether what is around it is cold, and whether its arms are.
     let mut open: Vec<(bool, [bool; 2])> = Vec::new();
@@ -222,6 +284,40 @@ fn rewrite(body: &FunctionBody, ops: &[Op], cold: &[Cold]) -> (Vec<u8>, Vec<(u32
         out.extend_from_slice(&[0x0D, 0x00, 0x0B]);
     };
     for (i, (op, range)) in ops.iter().enumerate() {
+        if i < done {
+            continue;
+        }
+        if !now {
+            if let Some(count) = any_nan(&ops[i..], &cold[i..], &mut numbers) {
+                for (n, local) in numbers.iter().enumerate() {
+                    out.push(0x20);
+                    leb_u32(&mut out, *local);
+                    if n > 0 {
+                        out.push(0xA0);
+                    }
+                }
+                out.push(0x22);
+                leb_u32(&mut out, sum);
+                out.push(0x20);
+                leb_u32(&mut out, sum);
+                out.push(0x62);
+                done = i + count;
+                continue;
+            }
+            if let Some(x) = nan_to_zero(&ops[i..]) {
+                for code in [0x21, 0x20, 0x20] {
+                    out.push(code);
+                    leb_u32(&mut out, x);
+                }
+                out.push(0x62);
+                hints.push((out.len() as u32, false));
+                out.extend_from_slice(&[0x04, 0x7C, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x05, 0x20]);
+                leb_u32(&mut out, x);
+                out.push(0x0B);
+                done = i + 6;
+                continue;
+            }
+        }
         if cold[i] != Cold::None {
             hints.push((out.len() as u32, cold[i] == Cold::Else));
         }
@@ -262,7 +358,7 @@ fn rewrite(body: &FunctionBody, ops: &[Op], cold: &[Cold]) -> (Vec<u8>, Vec<(u32
             mark(&mut out, &mut hints);
         }
     }
-    (out, hints)
+    Ok((out, hints))
 }
 
 fn cold_else_is_unhinted(ops: &[Op], cold: &[Cold], at: usize) -> bool {
