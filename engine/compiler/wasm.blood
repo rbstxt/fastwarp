@@ -286,12 +286,7 @@ pub fn module(mut c: C, scripts: u64, run: u64, spin: u64, threads: u64, start: 
     let g: Vec<u8> = [1, 0]
     leb(mut g, tag)
     section(mut m, 13, g)
-    let vars: Vec<u8> = [6]
-    let word: Vec<u8> = [TI, 1, 0x41, 0, 0x0B]
-    let float: Vec<u8> = [TD, 1, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B]
-    for _ in 0..4u64 { vars.append_copy(word) }
-    for _ in 0..2u64 { vars.append_copy(float) }
-    section(mut m, 6, vars)
+    section(mut m, 6, [3, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B])
     let e: Vec<u8> = [3]
     name(mut e, "run")
     e.push(0)

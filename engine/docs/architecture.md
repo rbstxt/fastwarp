@@ -62,6 +62,7 @@ Costume metrics table (address `rt_metrics(count)`, written by the host once cos
 +48 fencing i32  +52 miscLimits i32  +56 highQualityPen i32  +60 turbo i32
 +64 username value  +72 answer value  +80 loudness f64  +88 currentMSecs f64 (constant during a step)  +96 frameStart f64 (Date.now ms when stepThreads started)
 +128 keys u8[256]: index = char code of the upper-case letter/digit/symbol, 32 space, 128 left, 129 up, 130 right, 131 down, 132 enter, 133 backspace, 134 delete, 135 shift, 136 caps lock, 137 scroll lock, 138 control, 139 escape, 140 insert, 141 home, 142 end, 143 page up, 144 page down, 0 any
++388 i32 (0 when a turn of a thread starts: it has not come to a block without screen refresh; `run` sets it, or a host that calls scripts itself)  +384 i32, +392 f64, +400 f64 (the rest of what `stuck` keeps)
 ```
 
 ## Pen command buffer (address `rt_cmd()`)
