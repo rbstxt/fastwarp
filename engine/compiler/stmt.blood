@@ -236,6 +236,41 @@ fn release(mut c: C) {
     while c.td.len() > 0 { c.fd.push(c.td.pop() ?? 0) }
 }
 
+/// 式がリストlを読まず、ほかの何も変えないと分かるか。知らない式はいいえとする。
+fn apart(c: C, i: u64, l: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Var | .Arg => true,
+        .Len => n.a != l,
+        .Get => n.a != l && apart(c, n.b, l),
+        .Add | .Sub | .Mul | .Div | .Mod | .Join | .Letter => apart(c, n.a, l) && apart(c, n.b, l),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .StrLen => apart(c, n.a, l),
+        _ => false
+    }
+}
+
+/// 同じリストへの挿入と削除が隣り合うなら1回の呼び出しにする。要素の移動や挿入ソートでは、
+/// 2つの位置の間だけをずらせば済む。後の文の式がそのリストを読むときは順番が変わるので使わない。
+fn edit_pair(mut c: C, i: u64) -> bool {
+    let s = c.ss[i]
+    if !(s.op is .Insert | .Del) || s.nx == 0 { return false }
+    let t = c.ss[s.nx]
+    if t.a != s.a || t.op != (if s.op == Sp.Insert { Sp.Del } else { Sp.Insert }) { return false }
+    let gone = if s.op == Sp.Del { s.b } else { t.b }
+    // allとlastはそれぞれ専用の速い形がある
+    if c.ns[gone].op == Op.Str { return false }
+    if !apart(c, t.b, s.a) || (t.op == Sp.Insert && !apart(c, t.c, s.a)) { return false }
+    laddr(mut c, s.a)
+    val(mut c, s.b)
+    if s.op == Sp.Insert { stored(mut c, s.c) }
+    val(mut c, t.b)
+    if t.op == Sp.Insert { stored(mut c, t.c) }
+    c.call_(if s.op == Sp.Insert { RT_LIST_INSERT_DELETE } else { RT_LIST_DELETE_INSERT })
+    forget(mut c, s.a)
+    drop_items(mut c, s.a)
+    true
+}
+
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     while i != 0 {
@@ -245,6 +280,11 @@ pub fn list_of(mut c: C, head: u64) {
             batch(mut c, i, e)
             release(mut c)
             i = e
+            continue
+        }
+        if edit_pair(mut c, i) {
+            release(mut c)
+            i = c.ss[c.ss[i].nx].nx
             continue
         }
         let again = c.again
