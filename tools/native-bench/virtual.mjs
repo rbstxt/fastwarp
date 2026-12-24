@@ -4,7 +4,9 @@
 //   browserEngine the engine's wasm in V8 with its real JavaScript host: FastWarp in the browser, less the drawing
 //   native        FastWarp Native (`fastwarp-run play`)
 // The time is that of engine/tools/ref/page.js: it stands still within a pass over the scripts, moves 1 ms from pass to
-// pass, and a frame lasts 1/29.7 s. A spec is {project, frames, seed, trace, actions, ...}, as crates/rw-native-engine/src/play.rs
+// pass, and a frame lasts 1/29.7 s. `still` stops the made-up time and lets
+// FastWarp Native go by the real one: for projects that do not look at the time, in the code that they really run in.
+// A spec is {project, frames, seed, trace, actions, ...}, as crates/rw-native-engine/src/play.rs
 // explains; the answer is {state, trace}: what every sprite and clone holds, and how long the list `trace` was after each frame.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -140,8 +142,20 @@ async function scratchVm (spec, compiled) {
         rt.currentStepTime = 1000 / (rt.frameLoop.framerate || 30);
         const banks = rt.targets.map(t => (t.sprite.soundBank = new SilentBank(t.sprite.sounds, clock)));
         if (spec.turbo) vm.setTurboMode(true);
-        const {timer} = rt.sequencer, elapsed = timer.timeElapsed.bind(timer);
-        timer.timeElapsed = () => { clock.pass(); return elapsed(); };
+        const {timer} = rt.sequencer, elapsed = timer.timeElapsed.bind(timer), start = timer.start.bind(timer);
+        let passes = 0;
+        timer.start = () => { passes = 0; start(); };
+        // Where time stands still a frame goes on until nothing happens any more; those that do not get there
+        // in 300 passes are not for this.
+        const now = () => JSON.stringify([rt.targets.map(t => Object.values(t.variables).map(x => (x.type === 'list' ? x.value.length : x.value))), rt.threads.map(t => [t.stack, t.status, t.stackFrames.map(f => [f.executionContext?.loopCounter, f.executionContext?.index])])]);
+        timer.timeElapsed = () => {
+            if (!spec.still) { clock.pass(); return elapsed(); }
+            if (++passes < 300) return 0;
+            const before = now();
+            if (passes === 300) return void (timer.before = before) ?? 0;
+            if (timer.before !== before) throw new Error('too many turns');
+            return Infinity;
+        };
         if (spec.turns) { // more than anyone wants to wait for
             const {sequencer} = rt, step = sequencer.stepThread;
             let turns = 0;
@@ -200,7 +214,8 @@ export async function browserEngine (spec) {
         if (spec.turbo) runtime.turboMode = true;
         const {timer} = runtime.scheduler;
         const elapsed = timer.timeElapsed.bind(timer);
-        timer.timeElapsed = () => { clock.pass(); return elapsed(); };
+        let passes = 0;
+        timer.timeElapsed = () => { if (!spec.still) clock.pass(); return spec.still && ++passes % 300 === 0 ? Infinity : elapsed(); };
         clock.reseed();
         runtime.greenFlag();
         const lengths = [], stage = runtime.targets.find(t => (t.info.lists || []).some(l => l.name === trace));

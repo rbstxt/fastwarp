@@ -40,6 +40,9 @@ pub struct Spec<'a> {
     actions: Vec<Action>,
     #[serde(default)]
     turbo: bool,
+    /// By the real clock, as projects run, but frames have plenty of time: for projects that do not look at it.
+    #[serde(default)]
+    still: bool,
     /// Without it lists do not end at 200,000 items, as they do in Scratch.
     #[serde(default = "yes")]
     list_limit: bool,
@@ -76,7 +79,7 @@ fn yes() -> bool { true }
 
 pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) -> Result<Json> {
     let settings = Settings { turbo: spec.turbo, list_limit: spec.list_limit, ..Settings::default() };
-    let options = Options { seed: Some(spec.seed), virtual_clock: Some(START_MS), settings };
+    let options = Options { seed: Some(spec.seed), virtual_clock: (!spec.still).then_some(START_MS), settings };
     let files;
     let (json, assets): (&[u8], &dyn Assets) = match serde_json::from_str::<String>(spec.project.get()) {
         Ok(path) => {
@@ -87,6 +90,9 @@ pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) 
     };
     let mut p = NativeProject::load_with_assets(engine, rt, compiler, json, &options, assets, Box::new(CpuRenderer::default()))?;
     let trace = spec.trace.as_deref().and_then(|name| p.list_named(name));
+    if spec.still {
+        p.store.data_mut().step_ms = 120.0;
+    }
     // `page.js` begins its random numbers anew with the flag.
     p.store.data_mut().random = crate::project::Random::made_up(spec.seed);
     p.green_flag()?;

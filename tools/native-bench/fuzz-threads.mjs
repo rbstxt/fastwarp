@@ -4,8 +4,9 @@
 //   native  only FastWarp Native: a fault in crates/rw-native-engine
 //   engine  the engine in the browser too: a fault in engine/
 //   turbowarp  as `engine`, but TurboWarp's compiler differs from Scratch in the same way
-// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp]
+// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks|still] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp]
 //   looks    motion, looks and sensing with odd arguments, in a few scripts that hardly meet
+//   still    as usual but without a look at the time, so that FastWarp Native can go by the real clock (virtual.mjs)
 //   --avoid  blocks to leave out (hide: engine/rt does not ask for a redraw when a sprite shows and hides in one pass); --only  plays project K alone and prints it; --allow  kinds that do not fail the run
 import {browserEngine, difference, native, official, turbowarp} from './virtual.mjs';
 import {project, show} from './scripts.mjs';
@@ -67,14 +68,15 @@ function generateThreads (k) {
     const messages = ['m1', 'm2', 'm3'], globals = ['a', 'b'], keys = ['space', 'a', 'any'], backdrops = ['one', 'two', 'three'], sounds = ['pop', 'meow', 'long', 2, 'none'];
     const names = ['S1', 'S2', 'S3'].slice(0, 1 + int(3));
     let mark = 0, left = 0, sprite = null, procs = [], warped = [];
-    const seconds = () => pick([0, 0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.1, 0.2, -1, 'x']);
+    const still = mode === 'still'; // nothing may take any time, or tell it
+    const seconds = () => pick(still ? [0, 0, -1, 'x'] : [0, 0, 0.01, 0.02, 0.03, 0.05, 0.07, 0.1, 0.2, -1, 'x']);
     const number = () => pick([['var', 'a'], ['var', 'b'], ['var', 'v'], 1, 2, 3, ['+', ['var', 'v'], 1]]);
     const condition = () => pick([
         () => ['>', ['var', pick(globals)], int(8)], () => ['<', ['var', pick(globals)], int(8)], () => ['=', ['mod', ['var', pick(globals)], 2], 0],
-        () => ['=', ['var', 'v'], int(3)], () => ['>', ['timer'], pick([0.03, 0.1, 0.2])], () => ['key', pick(keys)], () => ['mouseDown'],
+        () => ['=', ['var', 'v'], int(3)], () => (still ? ['=', ['var', 'a'], int(9)] : ['>', ['timer'], pick([0.03, 0.1, 0.2])]), () => ['key', pick(keys)], () => ['mouseDown'],
         () => ['not', ['>', ['logLength'], 10 + int(60)]], () => ['>', ['logLength'], int(40)]
     ])();
-    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => ['timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName']])();
+    const value = () => pick([() => ['var', 'v'], () => ['var', 'a'], () => ['var', 'b'], () => [still ? 'answer' : 'timer'], () => ['answer'], () => ['volumeNow'], () => ['counter'], () => ['backdropName']])();
     const log = () => { const tag = `${sprite}.${mark++}`; return ['log', chance(0.6) ? ['join', tag + ' ', ['join', ['var', 'v'], chance(0.4) ? ['join', ' ', value()] : '']] : tag]; };
     // What a block of each kind needs. In warp nothing may wait for time, which stands still there.
     const kinds = {
@@ -102,12 +104,12 @@ function generateThreads (k) {
         for (;;) {
             let at = random() * Object.values(kinds).reduce((n, k) => n + k[0], 0);
             const [name, [, make, waits]] = Object.entries(kinds).find(([, k]) => (at -= k[0]) < 0) ?? ['log', kinds.log];
-            if (avoid.has(name) || (warp && waits) || (depth <= 0 && /body/.test(String(make))) || (sprite === 'Stage' && notOnStage.has(name))) continue;
+            if (avoid.has(name) || (still && name === 'playUntilDone') || (warp && waits) || (depth <= 0 && /body/.test(String(make))) || (sprite === 'Stage' && notOnStage.has(name))) continue;
             return make(depth - 1, warp);
         }
     }
     const body = (depth, warp) => Array.from({length: left > 0 ? int(5) : int(2)}, () => block(depth, warp));
-    const hat = () => pick([['flag'], ['flag'], ['flag'], ['receive', pick(messages)], ['receive', pick(messages)], ['receive', pick(messages)], ['cloned'], ['cloned'], ['key', pick(keys)], ['backdropIs', pick(backdrops)], ['timerOver', pick([0.02, 0.1, 0.3])]]);
+    const hat = () => pick([['flag'], ['flag'], ['flag'], ['receive', pick(messages)], ['receive', pick(messages)], ['receive', pick(messages)], ['cloned'], ['cloned'], ['key', pick(keys)], ['backdropIs', pick(backdrops)], still ? ['flag'] : ['timerOver', pick([0.02, 0.1, 0.3])]]);
     const sprites = ['Stage', ...names].map((name, i) => {
         sprite = name; left = size; procs = []; warped = [];
         const defined = {};
@@ -125,7 +127,7 @@ function generateThreads (k) {
     return {sprites, backdrops, frames, actions, turbo: chance(0.1)};
 }
 const generate = mode === 'looks' ? generateLooks : generateThreads;
-const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo, turns: 30000});
+const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo && mode !== 'still', turns: 30000, still: mode === 'still'});
 const attempt = async (run, x) => { try { return await run(x); } catch (e) { return e instanceof Error ? e : new Error(String(e)); } };
 // The renderer that stands in for scratch-vm's knows no edge of the stage, so places count only where no sprite is fenced in.
 const wordy = (want, got) => (want instanceof Error ? null : difference(want, got, {looks: mode === 'looks'}));
