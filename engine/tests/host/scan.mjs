@@ -30,7 +30,7 @@ function picture ([width, height, block, holes, dots = 1, plain = 0]) {
     silhouette.updatePixels(w, h, data);
     return {type: 'bitmap', width, height, centerX: width / 2, centerY: height / 2, pixelWidth: w, pixelHeight: h, source: null, imageLoaded: true, variants: new Map(), silhouette, maxTextureScale: 1};
 }
-function rendererFor (pictures, forgetful, count, pen = null) {
+function rendererFor (pictures, forgetful, count, pen = null, ghosts = []) {
     const renderer = createRenderer({getContext: () => gl, width: 480, height: 360}, {width: 480, height: 360});
     renderer.addCostume = async id => { const c = renderer.costumes.costumes[id] = pictures[id]; return {width: c.width, height: c.height, centerX: c.centerX, centerY: c.centerY}; };
     renderer.costumes.openAll = async () => {};
@@ -38,14 +38,17 @@ function rendererFor (pictures, forgetful, count, pen = null) {
     if (pen) { renderer.penPixels.set(pen); renderer.penEmpty = false; }
     const {touchingColor, _findColor} = renderer;
     renderer._findColor = function (...a) { const found = forgetful ? null : _findColor.apply(this, a); count.found += found !== null; return found; };
-    renderer.touchingColor = function (...a) { count.asked++; const seen = touchingColor.apply(this, a); if (forgetful) this.forgetLook(); return seen; };
+    renderer.touchingColor = function (...a) {
+        // The other sprites have no scripts here, so their ghost effect is written before the first question.
+        if (!count.asked++) a[3].filter(ptr => ptr !== a[2]).forEach((ptr, i) => { new Float64Array(a[0].buffer)[(ptr >> 3) + 11] = i ? ghosts[i - 1] ?? 0 : 0; });
+        const seen = touchingColor.apply(this, a); if (forgetful) this.forgetLook(); return seen; };
     return renderer;
 }
 async function play (names, script, sprites, sizes, warp, times = 2) {
-    const pictures = sizes.map(picture), pen = times === 2 && random() < 0.5 ? picture([480, 360, whole(1, 60), 0.9, 1, 3]).silhouette._colorData : null, result = [];
+    const pictures = sizes.map(picture), pen = times === 2 && random() < 0.5 ? picture([480, 360, whole(1, 60), 0.9, 1, 3]).silhouette._colorData : null, ghosts = times === 2 ? Array.from({length: 3}, () => one([0, 0, 50, 100])) : [], result = [];
     for (let k = 0; k < times; k++) {
         const count = {asked: 0, found: 0}, start = performance.now();
-        const out = await run(names, {out: []}, script, {sprites, warp, renderer: rendererFor(pictures, times === 2 && k === 1, count, pen)});
+        const out = await run(names, {out: []}, script, {sprites, warp, renderer: rendererFor(pictures, times === 2 && k === 1, count, pen, ghosts)});
         result.push({out, asked: count.asked, found: count.found, ms: performance.now() - start});
     }
     return result;

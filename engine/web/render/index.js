@@ -1562,7 +1562,8 @@ class Renderer {
                 const ptr = targetPtrs[i];
                 if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
                 const s = this._prepareQueryTarget(v, ptr);
-                if (s.costume) layers.push(s);
+                // Fully ghosted sprites, such as invisible buttons, do not change what is seen.
+                if (s.costume && s.fx[6] !== 0) layers.push(s);
             }
         }
         this._readyOutline(target);
@@ -1595,6 +1596,11 @@ class Renderer {
         const {layers} = scene, {left, right, bottom, top} = tb, last = [left, right, bottom, top], straight = straighten(planeA, left, right, bottom, top), {silhouette} = target;
         for (const state of layers) {
             if (!state || !state.snapped.intersects(tb)) continue;
+            // Everything under a sprite with an effect has to be looked at, so nothing is won if that is most of the box.
+            if (state.mask) {
+                const box = state.snapped, across = Math.min(right, box.right) - Math.max(left, box.left) + 1, up = Math.min(top, box.top) - Math.max(bottom, box.bottom) + 1;
+                if (across * up * 2 > (right - left + 1) * (top - bottom + 1)) return null;
+            }
             this._readyOutline(state);
             if (!this._plainOutline(state, planeB) || !(straight || (Math.abs(planeB.i4) < 1e-9 && Math.abs(planeB.i1) < 1e-9))) return null;
         }

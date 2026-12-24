@@ -33,6 +33,8 @@ const getPremultipliedColor4b = ({_width: width, _height: height, _colorData: da
 // Colors that a picture is asked for, before the first one is forgotten.
 const MOST_COLORS = 16;
 
+const turned = color => ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255);
+
 /**
  * Where a picture is not transparent, one bit for each pixel, with two columns and rows of nothing before it and one
  * after. With `linear` a bit tells whether the pixel, the one to the right, or the two below them are not. With `color`
@@ -41,8 +43,10 @@ const MOST_COLORS = 16;
  */
 class Outline {
     constructor (data, width, height, linear, color = 0, care = 0) {
-        this.color = color; this.care = care;
-        this.data = data; this.width = width; this.height = height;
+        // As the pixels are in memory, red comes last.
+        this.color = turned(color); this.care = turned(care);
+        this.data = data;
+        this.pixels = new Uint32Array(data.buffer, data.byteOffset, width * height); this.width = width; this.height = height;
         this.stride = (width + 34) >> 5;
         this.words = new Int32Array(this.stride * (height + 3));
         this.ready = new Uint8Array(height + 3);
@@ -67,14 +71,23 @@ class Outline {
                 any |= words[from + i] = here | (here >>> 1) | (next << 31);
             }
         } else if (row >= 0 && row < this.height) {
-            const {data, width, color, care} = this;
-            for (let x = 0, pixel = (row * width * 4) + 3; x < width; x++, pixel += 4) {
-                const alpha = data[pixel];
-                if (alpha !== 0 && (care === 0 || alpha !== 255 || ((((data[pixel - 3] << 16) | (data[pixel - 2] << 8) | data[pixel - 1]) ^ color) & care) === 0)) {
-                    words[from + ((x + 2) >> 5)] |= 1 << ((x + 2) & 31);
-                    any = 1;
+            const {pixels, width, color, care} = this;
+            let at = from, bit = 2, word = 0, last = 0, wanted = 0;
+            for (let x = row * width, end = x + width; x < end; x++) {
+                const pixel = pixels[x];
+                // Neighbors mostly look the same.
+                if (pixel !== last) {
+                    last = pixel;
+                    const alpha = pixel >>> 24;
+                    wanted = alpha !== 0 && (care === 0 || alpha !== 255 || ((pixel ^ color) & care) === 0) ? 1 : 0;
+                }
+                word |= wanted << bit;
+                if (++bit === 32) {
+                    any |= words[at++] = word;
+                    bit = word = 0;
                 }
             }
+            if (bit !== 0) any |= words[at] = word;
         }
         return any !== 0;
     }
@@ -125,11 +138,10 @@ export class Silhouette {
     }
     /** The Outline of what may look like a color. */
     colored (color, care) {
-        const known = this._colored;
-        color &= care;
-        for (let i = 0; i < known.length; i++) if (known[i].color === color && known[i].care === care && known[i].data === this._colorData) return known[i];
+        const known = this._colored, wanted = turned(color & care), bits = turned(care);
+        for (let i = 0; i < known.length; i++) if (known[i].color === wanted && known[i].care === bits && known[i].data === this._colorData) return known[i];
         if (known.length === MOST_COLORS) known.shift();
-        const made = new Outline(this._colorData, this._width, this._height, false, color, care);
+        const made = new Outline(this._colorData, this._width, this._height, false, color & care, care);
         known.push(made);
         return made;
     }
