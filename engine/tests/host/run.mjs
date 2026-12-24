@@ -1702,15 +1702,21 @@ await (async () => {
     }
     console.log('ok - scripts take turns as in Scratch');
 
-    // The pictures are looked at only where something could answer the click.
-    for (const [hats, draggable, looks] of [[[], false, 0], [['click'], false, 1], [[], true, 1]]) {
-        let looked = 0;
-        const stage = {ptr: 1}, sprite = {ptr: 2, draggable}, picked = Input.prototype.pick.call({pointerX: 0, pointerY: 0, runtime: {
-            renderer: {pick: () => { looked++; return 1; }}, targetPointersBackToFront: () => [1, 2], targets: [stage, sprite],
-            targetByPtr: new Map([[1, stage], [2, sprite]]), scriptsByHat: new Map(hats.map(hat => [hat, []])), getTargetForStage: () => stage
-        }}, 0, 0);
+    // The pictures are looked at only down to the lowest visible target that could answer the click.
+    for (const [hats, sprite, looks] of [
+        [[], {}, null], [[], {draggable: true}, 1], [[1], {}, 1], [[1], {visible: false}, null],
+        [[1], {visible: false, draggable: true}, null], [[0], {}, 0], [[0, 1], {}, 0]
+    ]) {
+        let looked = null;
+        const plan = [];
+        for (const target of hats) plan[target] = [];
+        const stage = {ptr: 1, isStage: true, infoIndex: 0}, top = {ptr: 2, visible: true, draggable: false, infoIndex: 1, ...sprite};
+        const input = Object.assign(Object.create(Input.prototype), {pointerX: 0, pointerY: 0, runtime: {
+            renderer: {pick: (memory, x, y, ptrs, lowest) => { looked = lowest; return 1; }}, targetPointersBackToFront: () => [1, 2],
+            targetByPtr: new Map([[1, stage], [2, top]]), scriptsByHat: new Map(hats.length ? [['click', plan]] : []), getTargetForStage: () => stage
+        }});
+        assert.equal(input.pick(0, 0), looks === null ? stage : top);
         assert.equal(looked, looks);
-        assert.equal(picked, looks ? sprite : stage);
     }
     console.log('ok - clicks');
 

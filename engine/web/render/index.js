@@ -1442,7 +1442,7 @@ class Renderer {
 
     // For a question about one point: gets the outline ready, unless the point is outside the picture
     // whatever the outline is. The size of the outline is known before it is read.
-    _pointInPicture (state, x, y) {
+    _pointInPicture (state, x, y, glimpse = false) {
         const costume = state.costume;
         if (costume.type !== 'bitmap' && !(state.settled && state.silhouetteScale === costume.largestMIPScale)) {
             const scale = costume.largestMIPScale;
@@ -1452,6 +1452,8 @@ class Renderer {
                 const u = Math.floor(local[0] * (width - 1)), v = Math.floor(local[1] * (height - 1));
                 // A linear test also looks one pixel further.
                 if (u < -1 || v < -1 || u >= width || v >= height) return false;
+                const seen = glimpse ? this.costumes.glimpse(costume, u, v) : null;
+                if (seen !== null) return seen ? 2 : false;
             }
         }
         this._readyOutline(state);
@@ -1517,12 +1519,15 @@ class Renderer {
         return this._pointInPicture(target, x, y) && this._touchingCostume(target, x, y);
     }
 
-    pick (memory, x, y, targetPtrs) {
+    // Only the sprites from `lowest` up are looked at: -1 when the point is on none of them.
+    // Most sprites are asked for one point only, so their outlines are not read for it.
+    pick (memory, x, y, targetPtrs, lowest = 0) {
         const v = this._memoryViews(memory);
-        for (let i = targetPtrs.length - 1; i >= 0; i--) {
+        for (let i = targetPtrs.length - 1; i >= lowest; i--) {
             const state = this._prepareQueryTarget(v, targetPtrs[i]);
             if (!state.visible || !state.costume || state.fx[6] === 0) continue;
-            if (this._pointInPicture(state, x, y) && this._touchingCostume(state, x, y)) return i;
+            const inside = this._pointInPicture(state, x, y, true);
+            if (inside === 2 || (inside && this._touchingCostume(state, x, y))) return i;
         }
         return -1;
     }

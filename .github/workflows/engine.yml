@@ -64,5 +64,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: font-conformance-pictures, path: engine/out/fonts/*.png, if-no-files-found: ignore }
+      - run: node tests/render/glimpse.mjs 1500 && node tests/render/glimpse.mjs 1500 99991
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs
