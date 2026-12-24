@@ -101,7 +101,10 @@ pub const H_EXT: u64 = 97
 pub const H_EXT_DO: u64 = 98
 pub const RT_JOIN5: u64 = 99
 pub const RT_LETTER_CMP: u64 = 100
-pub const IMPORTS: u64 = 101
+pub const RT_LIST_INSERT_DELETE: u64 = 101
+pub const RT_LIST_DELETE_INSERT: u64 = 102
+pub const RT_JOIN_OWN: u64 = 103
+pub const IMPORTS: u64 = 104
 
 pub fn import_table() -> Vec<str> {
     [
@@ -205,6 +208,9 @@ pub fn import_table() -> Vec<str> {
         "ext:iiII>I",
         "ext_do:iiII>i",
         "rt_join5:IIIII>I",
-        "rt_letter_cmp:fIii>i"
+        "rt_letter_cmp:fIii>i",
+        "rt_list_insert_delete:iIII>",
+        "rt_list_delete_insert:iIII>",
+        "rt_join_own:II>I"
     ]
 }

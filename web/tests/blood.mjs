@@ -38,6 +38,10 @@ function project({unsupported = false} = {}) {
         ask: block('sensing_askandwait', {parent: 'a', next: 'answered', inputs: {QUESTION: text('Name?')}}),
         answered: block('data_setvariableto', {parent: 'ask', inputs: {VALUE: [3, 'answer', [10, '']]}, fields: {VARIABLE: ['last', 'last']}}),
         answer: block('sensing_answer', {parent: 'answered'}),
+        b: block('event_whenkeypressed', {next: 'send', topLevel: true, x: 600, y: 400, ...key('b')}),
+        send: block('event_broadcast', {parent: 'b', inputs: {BROADCAST_INPUT: [1, [11, 'ping', 'ping']]}}),
+        receive: block('event_whenbroadcastreceived', {next: 'received', topLevel: true, x: 600, y: 600, fields: {BROADCAST_OPTION: ['ping', 'ping']}}),
+        received: block('data_setvariableto', {parent: 'receive', inputs: {VALUE: text('ping')}, fields: {VARIABLE: ['last', 'last']}}),
         click: block('event_whenthisspriteclicked', {next: 'clicked', topLevel: true, x: 0, y: 600}),
         clicked: block('data_setvariableto', {parent: 'click', inputs: {VALUE: text('click')}, fields: {VARIABLE: ['last', 'last']}}),
         loose: block('data_setvariableto', {topLevel: true, x: 300, y: 0, inputs: {VALUE: text('loose')}, fields: {VARIABLE: ['last', 'last']}}),
@@ -51,7 +55,7 @@ function project({unsupported = false} = {}) {
     }
     return {
         targets: [
-            {isStage: true, name: 'Stage', variables: {count: ['count', 0], last: ['last', '']}, lists: {items: ['items', []]}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 0, tempo: 60},
+            {isStage: true, name: 'Stage', variables: {count: ['count', 0], last: ['last', '']}, lists: {items: ['items', []]}, broadcasts: {ping: 'ping'}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 0, tempo: 60},
             {isStage: false, name: 'Red', variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
         ],
         monitors: [{id: 'count', mode: 'default', opcode: 'data_variable', params: {VARIABLE: 'count'}, spriteName: null, value: 0, width: 0, height: 0, x: 5, y: 5, visible: true, sliderMin: 0, sliderMax: 100, isDiscrete: true}],
@@ -215,6 +219,32 @@ try {
         });
         await wait(150);
         assert.equal((await state()).last, 'space');
+    });
+    await section('a receiver that ends at once leaves the editor running', async () => {
+        await vm(() => {
+            window.vm.postIOData('keyboard', {key: 'b', isDown: true});
+            window.vm.postIOData('keyboard', {key: 'b', isDown: false});
+        });
+        await wait(150);
+        const before = await state();
+        assert.equal(before.last, 'ping');
+        await wait(150);
+        assert.ok((await state()).count > before.count);
+        assert.deepEqual(errors, []);
+    });
+    await section('a sprite dragged on the stage follows the pointer while its script moves it', async () => {
+        const at = await vm(() => {
+            const {vm} = window, id = vm.runtime.targets[1].id;
+            vm.startDrag(id);
+            vm.postSpriteInfo({x: 77, y: -33, force: true});
+            return id;
+        });
+        await wait(150);
+        const dragged = await state();
+        await vm(id => window.vm.stopDrag(id), at);
+        assert.deepEqual([dragged.x, dragged.y], [77, -33]);
+        await wait(150);
+        assert.notEqual((await state()).x, 77);
     });
     await section('a loose block clicked meanwhile works on the running project', async () => {
         await vm(() => {

@@ -27,6 +27,9 @@ fn data_of(mut c: C, v: u64) -> u64 {
     c.locd[v]
 }
 
+/// rtのC_OWNの番地
+const OWN_TEXT: i64 = 1164
+
 /// 中身の番地がずっと変わらないリストか(クローンごとの複製があるものを除く)
 fn still(c: C, v: u64) -> bool { c.vs[v].fixed && c.vs[v].data != 0 && !c.ts[c.vs[v].t].clonable }
 
@@ -434,9 +437,13 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
 
 /// 変数のhave上位は範囲表の番号+1。リストの長さと同じく、合流と呼び出しで
 /// 保証が失われれば自動的に消える。変数とリストで領域を共有しない。
+/// リストのhaveの上位には別のものが入るので、範囲としては読まない。
 pub fn var_bounds(c: C, v: u64) -> Bounds {
+    if c.vs[v].list { return unknown_bounds() }
     let k = c.have[v] >> 8
-    if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
+    if k != 0 { return c.bounds[k - 1] }
+    // 合流などで今の範囲が分からなくても、ループを通しての範囲からは出ない
+    if !c.vs[v].list && c.locd[v] != NONE { c.hull[v] } else { unknown_bounds() }
 }
 
 pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
@@ -475,6 +482,7 @@ fn bounded_range(lo: i64, hi: i64) -> Bounds {
 
 /// ループへ入る前に保存したhaveから整数範囲を取り出す。
 fn saved_bounds(c: C, have: Vec<u64>, v: u64) -> Bounds {
+    if c.vs[v].list { return unknown_bounds() }
     let k = have[v] >> 8
     if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
 }
@@ -561,6 +569,7 @@ fn direct_writes(c: C, body: u64) -> DirectWrites {
 /// 整数ローカルへの移し替えを1つ出す。
 fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
     remember_bounds(mut c, v, r)
+    c.hull[v] = unknown_bounds()
     let l = local(mut c, TI)
     c.get_(c.loc[v])
     c.b(0xAA)
@@ -615,6 +624,175 @@ fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut activ
     for v in 0..c.vs.len() {
         if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], mut active) }
     }
+}
+
+/// 文の列を1度通るとき、vに足される量の範囲。途中のどの時点の和も [lo, hi] に入るよう、いつも0を含める。
+/// vへの代入が v = v ± 範囲の分かる整数 だけでないとき、回数の分からないループで変わるときは分からない。
+/// 入れ子のループと分岐も数える。envは、本体で変わらない変数と、外のfor eachの変数の範囲
+fn reach(mut c: C, head: u64, v: u64, m: Vec<u64>, mut env: Vec<Bounds>) -> Bounds {
+    let sum = Bounds { lo: 0, hi: 0 }
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        i = s.nx
+        let r = Bounds { lo: 0, hi: 0 }
+        if s.op == Sp.Set {
+            if s.a != v { continue }
+            let n = c.ns[s.b]
+            let left = c.ns[n.a].op == Op.Var && c.ns[n.a].a == v
+            if n.op == Op.Add {
+                let step = env_bounds(c, if left { n.b } else { n.a }, env)
+                if !left && !(c.ns[n.b].op == Op.Var && c.ns[n.b].a == v) { return unknown_bounds() }
+                r = step
+            } else if n.op == Op.Sub && left {
+                let step = env_bounds(c, n.b, env)
+                if step.lo > step.hi { return step }
+                r = Bounds { lo: -step.hi, hi: -step.lo }
+            } else {
+                return unknown_bounds()
+            }
+        } else if s.op == Sp.If {
+            let a = reach(mut c, s.b, v, m, mut env)
+            if a.lo > a.hi { return a }
+            let b = reach(mut c, s.c, v, m, mut env)
+            if b.lo > b.hi { return b }
+            r = Bounds { lo: if a.lo < b.lo { a.lo } else { b.lo }, hi: if a.hi > b.hi { a.hi } else { b.hi } }
+        } else if s.op is .Repeat | .For {
+            let each = s.op == Sp.For
+            if each && s.a == v { return unknown_bounds() }
+            let count = env_bounds(c, if each { s.b } else { s.a }, env)
+            let known = count.lo <= count.hi
+            let was = unknown_bounds()
+            if each {
+                was = env[s.a]
+                if known && count.hi > 0 && (m[s.a] & 84) == 0 { env[s.a] = Bounds { lo: 1, hi: count.hi } }
+            }
+            let a = reach(mut c, if each { s.c } else { s.b }, v, m, mut env)
+            if each { env[s.a] = was }
+            if a.lo > a.hi { return a }
+            if a.lo != 0 || a.hi != 0 {
+                if !known { return unknown_bounds() }
+                let k = if count.hi > 0 { count.hi } else { 0 }
+                r = Bounds { lo: a.lo * k, hi: a.hi * k }
+            }
+        } else if s.op is .Until | .While | .Forever {
+            let a = reach(mut c, s.b, v, m, mut env)
+            if a.lo != 0 || a.hi != 0 { return unknown_bounds() }
+        } else {
+            continue
+        }
+        if r.lo > r.hi { return r }
+        sum = bounded_range(sum.lo + (if r.lo < 0 { r.lo } else { 0 }), sum.hi + (if r.hi > 0 { r.hi } else { 0 }))
+        if sum.lo > sum.hi { return sum }
+    }
+    sum
+}
+
+/// 多くてもcount回まわるループを通して整数の範囲に収まる和を、i32のローカルで持つ。
+/// eachは、周ごとに1からcountまで進むfor eachの変数(なければNONE)
+pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, each: u64, mut active: Vec<u64>) {
+    if count <= 0 || c.sm || !c.warp || m[c.vs.len()] != 0 { return }
+    let env: Vec<Bounds> = []
+    let tried: u64 = 0
+    for v in 0..c.vs.len() {
+        if (m[v] & 22) != 2 || v == each || c.vs[v].list || c.locd[v] != NONE || (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        tried += 1
+        if tried > 8 { break }
+        if env.len() == 0 {
+            env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+            for x in 0..c.vs.len() { if !c.vs[x].list && (m[x] & 6) == 0 { env[x] = var_bounds(c, x) } }
+            if each != NONE && (m[each] & 84) == 0 { env[each] = Bounds { lo: 1, hi: count } }
+        }
+        let step = reach(mut c, body, v, m, mut env)
+        if step.lo > step.hi || (step.lo == 0 && step.hi == 0) { continue }
+        let start = c.bounds[(before[v] >> 8) - 1]
+        let all = bounded_range(start.lo + step.lo * count, start.hi + step.hi * count)
+        if all.lo > all.hi { continue }
+        activate_integer(mut c, v, all, mut active)
+        c.hull[v] = all
+    }
+}
+
+/// 式iが、変数vの文字列そのものを結果として残しうるか。keptは、iの結果が代入やリストに残る位置か。
+/// 空文字との連結は元の文字列をそのまま返すので、連結の中身も残る扱いにする。知らない式は残すとみなす。
+fn leaks(c: C, i: u64, v: u64, kept: bool) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Var => kept && n.a == v,
+        .Num | .Str | .Arg | .Len | .True => false,
+        .Get | .Has | .Find => leaks(c, n.b, v, false),
+        .Join => leaks(c, n.a, v, true) || leaks(c, n.b, v, true),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Letter | .Contains => leaks(c, n.a, v, false) || leaks(c, n.b, v, false),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => leaks(c, n.a, v, false),
+        _ => true
+    }
+}
+
+/// iが v ++ … の形か。左端から順に書き足すので、2つ目以降の足す側はvを読んではいけない。
+pub fn appends(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    if n.op != Op.Join { return false }
+    if c.ns[n.a].op == Op.Var && c.ns[n.a].a == v { return !leaks(c, n.b, v, true) }
+    if !appends(c, n.a, v) || leaks(c, n.b, v, true) { return false }
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    see(c, n.b, mut m)
+    m[v] == 0
+}
+
+/// 文の列のどこかで、vの文字列がv以外にも残りうるか
+fn text_leaks(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        let bad = match s.op {
+            .Set => !(s.a == v && appends(c, s.b, v)) && leaks(c, s.b, v, true),
+            .Push => leaks(c, s.b, v, true),
+            .Insert | .Replace => leaks(c, s.b, v, false) || leaks(c, s.c, v, true),
+            .Del => leaks(c, s.b, v, false),
+            .DelAll => false,
+            .If => leaks(c, s.a, v, false) || text_leaks(c, s.b, v) || text_leaks(c, s.c, v),
+            .Repeat | .Until | .While => leaks(c, s.a, v, false) || text_leaks(c, s.b, v),
+            .Forever => text_leaks(c, s.b, v),
+            .For => leaks(c, s.b, v, false) || text_leaks(c, s.c, v),
+            _ => true
+        }
+        if bad { return true }
+        i = s.nx
+    }
+    false
+}
+
+fn has_append(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set && s.a == v && appends(c, s.b, v) { return true }
+        if (s.op is .If | .Repeat | .Until | .While | .Forever) && has_append(c, s.b, v) { return true }
+        if (s.op is .If | .For) && has_append(c, s.c, v) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// ループの中で後ろに書き足すだけの文字列のうち、ほかの変数やリストに残らないもの。
+/// 前の周で作った見出しを使い回せる。入口で消すので、ループの外で共有された文字列は変わらない。
+pub fn own_texts(mut c: C, loop_stmt: S, body: u64, m: Vec<u64>) -> Vec<u64> {
+    let texts: Vec<u64> = []
+    if c.sm || !c.warp || m[c.vs.len()] != 0 { return texts }
+    for v in 0..c.vs.len() {
+        if c.vs[v].list || c.own[v] || (m[v] & 22) != 2 || !has_append(c, body, v) { continue }
+        if (loop_stmt.op is .Until | .While) && leaks(c, loop_stmt.a, v, false) { continue }
+        if loop_stmt.op == Sp.For && (loop_stmt.a == v || leaks(c, loop_stmt.b, v, false)) { continue }
+        if text_leaks(c, body, v) { continue }
+        c.own[v] = true
+        texts.push(v)
+    }
+    if texts.len() != 0 {
+        c.i32(OWN_TEXT)
+        c.i32(0)
+        c.mem(I32ST, 0)
+    }
+    texts
 }
 
 /// 本体直下の代入だけで進む整数の列を、i32のローカルで持つ。各周の先頭の範囲と
@@ -673,6 +851,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
         activate_integer(mut c, v, r, mut active)
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active)
+    if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active) }
     active
 }
 

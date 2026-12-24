@@ -27,18 +27,35 @@ export function gen(n) {
   const chars = ['+', '-', '.', 'a', 'A', 'z', 'Z', 'k', 'K', '[', '0', '5', '9', ' ', '\t', '\u00a0', '\u00e9', '\u00c9', '\u212a', '\u0131', '\u3042', '\ud83d', '', 'ab', '10'];
   const G = (d, pr) => { const v = pick(['a', 'b', 'c']), get = () => [3, B('data_variable', {}, { VARIABLE: [v, ''] }), [10, '']], ch = () => [1, [10, pick(chars)]];
     const put = () => B('data_setvariableto', { VALUE: pick([ch, ch, () => [3, B('operator_letter_of', { LETTER: rnd() < .7 ? [1, [7, String(ri(8))]] : E(1, pr), STRING: rnd() < .6 ? [1, [10, pick(['+-a.K', 'zZ09 \t', '\u00e9\u00c9\u3042\u212ak', 'x'])]] : E(1, pr) }), [10, '']], () => [3, B('operator_length', { STRING: rnd() < .5 ? get() : E(1, pr) }), [10, '']], () => E(1, pr)])() }, { VARIABLE: [v, ''] });
-    const test = () => { const [x, y] = rnd() < .8 ? [get(), ch()] : [ch(), get()]; return [2, B(pick(['operator_equals', 'operator_equals', 'operator_equals', 'operator_lt', 'operator_gt']), { OPERAND1: x, OPERAND2: y })]; };
+    const all = '+-a.Zz09 \t\u00e9K\u212a\u3042b', one = () => [3, B('operator_letter_of', { LETTER: rnd() < .8 ? [1, [7, String(ri(17))]] : E(1, pr), STRING: pick([() => [1, [10, all]], () => [3, B('operator_join', { STRING1: [1, [10, all]], STRING2: get() }), [10, '']], get])() }), [10, '']];
+    const test = () => { const side = rnd() < .5 ? one : get, [x, y] = rnd() < .8 ? [side(), ch()] : [ch(), side()]; return [2, B(pick(['operator_equals', 'operator_equals', 'operator_equals', 'operator_lt', 'operator_gt']), { OPERAND1: x, OPERAND2: y })]; };
     const say = () => B('data_addtolist', { ITEM: test() }, { LIST: ['out', ''] }), some = () => [2, seq(Array.from({ length: 1 + ri(2) }, () => pick([say, say, put, () => S(0, pr)])()))];
     return seq([put(), ...Array.from({ length: 3 + ri(5) }, () => pick([say, say, put, () => B('control_if', { CONDITION: test(), SUBSTACK: some() }), () => B('control_if_else', { CONDITION: test(), SUBSTACK: some(), SUBSTACK2: some() }), () => d > 0 ? B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: some() }) : say()])())]); };
-  const S = (d, pr) => { if (rnd() < .12) return R(pr); if (rnd() < .1) return G(d, pr); const k = numeric && rnd() < .8 ? pick(d > 0 ? [4, 5, 5, 10, 11, 11, 12] : [4, 4, 5]) : ri(d > 0 ? 14 : 10); const o = x => B('data_addtolist', { ITEM: x }, { LIST: ['out', ''] });
+  // An item moved inside a list: insert and delete side by side, whose positions may read the same list.
+  const P = pr => { const l = { LIST: [pick(['L', 'M', 'K']), ''] }, len = () => [3, B('data_lengthoflist', {}, { LIST: [...l.LIST] }), [10, '']], where = () => pick([at, at, len, () => E(1, pr), () => [1, [10, pick(['last', 'random_', 'all', '0', '2.7', '-1'])]]])();
+    const put = () => B('data_insertatlist', { INDEX: where(), ITEM: E(2, pr) }, { LIST: [...l.LIST] }), cut = () => B('data_deleteoflist', { INDEX: where() }, { LIST: [...l.LIST] });
+    return seq(rnd() < .5 ? [put(), cut()] : [cut(), put()]); };
+  // Text grown at its end inside a loop, with and without other places that may hold the same text.
+  const T = pr => { const v = pick(['a', 'b', 'c']), w = pick(['a', 'b', 'c', 'd']), get = x => [3, B('data_variable', {}, { VARIABLE: [x, ''] }), [10, '']];
+    const set = (x, y) => B('data_setvariableto', { VALUE: y }, { VARIABLE: [x, ''] }), join = (x, y) => [3, B('operator_join', { STRING1: x, STRING2: y }), [10, '']], letter = () => [3, B('operator_letter_of', { LETTER: at(), STRING: get(v) }), [10, '']];
+    // Whole variables only in the last, short loop: elsewhere the text could double at every step.
+    let whole = false; const piece = () => pick([() => [1, [10, pick(['x', 'ab', '', '7', 'long piece'])]], () => whole ? get(pick([v, w])) : letter(), letter, () => [1, [7, String(ri(200) / 4)]]])();
+    const add = () => set(v, pick([() => join(get(v), piece()), () => join(get(v), piece()), () => join(join(get(v), piece()), piece()), () => join(get(v), join(piece(), piece())), () => join(piece(), get(v))])());
+    const keep = () => pick([() => set(w, get(v)), () => set(w, join(get(v), [1, [10, '']])), () => set(v, get(w)), () => set(v, [1, [10, '']]), () => B('data_addtolist', { ITEM: get(v) }, { LIST: ['out', ''] }), () => B('data_addtolist', { ITEM: [3, B('operator_length', { STRING: get(v) }), [10, '']] }, { LIST: ['out', ''] }), () => B('control_if', { CONDITION: [2, B('operator_equals', { OPERAND1: get(v), OPERAND2: get(w) })], SUBSTACK: [2, add()] }), () => set(w, letter())])();
+    const loop = depth => B('control_repeat', { TIMES: [1, [6, String(1 + ri(4))]], SUBSTACK: [2, seq(Array.from({ length: 1 + ri(3) }, () => pick([add, add, add, () => rnd() < .5 ? keep() : add(), () => depth ? loop(0) : add()])()))] });
+    const say = x => B('data_addtolist', { ITEM: get(x) }, { LIST: ['out', ''] });
+    const first = [set(v, piece()), set(w, piece()), loop(1)]; whole = true;
+    return seq([...first, ...(rnd() < .5 ? [set(w, get(v)), loop(0)] : []), say(v), say(w)]); };
+  const S = (d, pr) => { if (d > 0 && rnd() < .08) return T(pr); if (rnd() < .06) return P(pr); if (rnd() < .12) return R(pr); if (rnd() < .1) return G(d, pr); const k = numeric && rnd() < .8 ? pick(d > 0 ? [4, 5, 5, 10, 11, 11, 12] : [4, 4, 5]) : ri(d > 0 ? 14 : 10); const o = x => B('data_addtolist', { ITEM: x }, { LIST: ['out', ''] });
     if (k < 4) return o(E(3, pr)); if (k === 4) return B('data_setvariableto', { VALUE: E(3, pr) }, { VARIABLE: [pick(V), ''] }); if (k === 5) return B('data_changevariableby', { VALUE: E(2, pr) }, { VARIABLE: [pick(V), ''] });
     if (k === 6) return B('data_replaceitemoflist', { INDEX: E(1, pr), ITEM: E(2, pr) }, { LIST: [pick(Ls), ''] }); if (k === 7) return pick([() => B('data_addtolist', { ITEM: E(2, pr) }, { LIST: [pick(Ls), ''] }), () => B('data_insertatlist', { INDEX: E(1, pr), ITEM: E(1, pr) }, { LIST: [pick(Ls), ''] }), () => B('data_deleteoflist', { INDEX: rnd() < .3 ? [1, [10, 'last']] : E(1, pr) }, { LIST: [pick(Ls), ''] })])();
     if (k === 8) return o(C(3, pr)); if (k === 9) return pr ? o(E(2, pr)) : B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: pick(['f %s %b', 'g %s %b']), argumentids: '["A","Q"]', warp: 'false' } });
     const sub = () => [2, seq(Array.from({ length: 1 + ri(3) }, () => S(d - 1, pr)))];
     if (k === 10) return B('control_if', { CONDITION: C(2, pr), SUBSTACK: sub() }); if (k === 11) return B('control_if_else', { CONDITION: C(2, pr), SUBSTACK: sub(), SUBSTACK2: sub() });
     if (k === 12) return B('control_repeat', { TIMES: [1, [6, pick(['0', '1', '2', '3', '2.5', '1.4', '-1'])]], SUBSTACK: sub() }); return B('control_for_each', { VALUE: [1, [6, String(ri(4))]], SUBSTACK: sub() }, { VARIABLE: ['n', ''] }); };
-  const top = B('event_whenflagclicked', {}, {}, { topLevel: true }); seq([top, ...Array.from({ length: n }, () => S(2, false))]);
-  for (const [code, warp] of [['f %s %b', 'true'], ['g %s %b', 'false']]) { const p = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: code, argumentids: '["A","Q"]', argumentnames: '["p","q"]', argumentdefaults: '["","false"]', warp } }); const df = B('procedures_definition', { custom_block: [1, p] }, {}, { topLevel: true }); seq([df, ...Array.from({ length: 4 }, () => S(1, true))]); }
+  const top = B('event_whenflagclicked', {}, {}, { topLevel: true }); const call = () => B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: 'f %s %b', argumentids: '["A","Q"]', warp: 'true' } });
+  seq([top, ...Array.from({ length: n }, () => S(2, false)), call()]);
+  for (const [code, warp] of [['f %s %b', 'true'], ['g %s %b', 'false']]) { const p = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: code, argumentids: '["A","Q"]', argumentnames: '["p","q"]', argumentdefaults: '["","false"]', warp } }); const df = B('procedures_definition', { custom_block: [1, p] }, {}, { topLevel: true }); seq([df, ...(warp === 'true' && rnd() < .5 ? [T(true)] : []), ...Array.from({ length: 4 }, () => S(1, true))]); }
   for (const b of Object.values(blocks)) for (const f of ['VARIABLE', 'LIST']) if (b.fields[f]) b.fields[f][1] = 'id_' + b.fields[f][0];
   const vals = k => Array.from({ length: k }, () => rnd() < .5 ? ri(20) - 5 : pick(lits));
   const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(V.map(v => ['id_' + v, [v, pick([0, 1.5, 'x', '7', ''])]])), lists: { id_L: ['L', vals(6)], id_M: ['M', Array.from({ length: 5 }, () => ri(100) / 4)], id_K: ['K', rnd() < .5 ? vals(ri(5)) : Array.from({ length: ri(6) }, () => ri(100) / 4)], id_out: ['out', []] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
@@ -63,7 +80,8 @@ export function bw(p) {
   const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); return o;
 }
 // 整数化されやすい剰余漸化式を狙う小さなwarp作品。最後に変数と逆数を出し、±0まで比べる。
-export function genModulo() {
+// nestedなら、入れ子のrepeatとfor eachの中で足し込む作品にする(整数の範囲の証明を外側のループ全体で試す)。
+export function genModulo(nested = false) {
   let id = 0; const blocks = {};
   const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const k = 'm' + id++; blocks[k] = { opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra }; return k; };
   const chain = (...ids) => { ids = ids.flat().filter(Boolean); for (let i = 1; i < ids.length; i++) { blocks[ids[i - 1]].next = ids[i]; blocks[ids[i]].parent = ids[i - 1]; } return ids[0]; };
@@ -77,9 +95,11 @@ export function genModulo() {
   const kind = pick(['repeat', 'until', 'while']);
   const wide = rnd() < .5;
   const vars = wide ? ['a', 'b', 'c', 'n'] : ['a', 'b', 'n'];
-  const written = kind === 'repeat' ? vars : vars.filter(v => v !== 'n');
+  const written = kind === 'repeat' ? [...vars] : vars.filter(v => v !== 'n');
+  if (nested) { vars.push('j', 'k'); if (rnd() < .1) written.push('j'); }
   const smallInt = () => pick([0, 1, 2, 3, 5, 7, 11, -1, -2, -5, -7, -11]);
   const initial = () => {
+    if (nested && rnd() < .5) return value(rnd() < .5 ? 2147483647 - ri(90) : ri(90) - 2147483648);
     const k = rnd();
     if (k < .09) return expr('multiply', value(0), value(-1));
     if (k < .18) return expr('add', value(0), value(pick([0.5, -2.5, 1.25, -0.75])));
@@ -94,6 +114,7 @@ export function genModulo() {
   const divisor = () => rnd() < .68 ? pick([1, 2, 7, 13, 97, 1000003, 2097153]) : pick([1, 2, 7, 0, -2, -7, 2.5, -0.5, 1000003]);
   const assignment = () => {
     const v = pick(written), k = rnd();
+    if (nested && k < .8) return rnd() < .7 ? change(v, rnd() < .5 ? value(smallInt()) : rnd() < .6 ? variable(pick(['j', 'k'])) : atom(1)) : set(v, rnd() < .5 ? expr('subtract', variable(v), atom(1)) : expr('add', atom(1), variable(v)));
     if (k < .46) {
       const inner = rnd() < .78 ? expr(pick(['add', 'subtract']), variable(v), atom(1)) : atom(2);
       return set(v, expr('mod', inner, value(divisor())));
@@ -103,6 +124,11 @@ export function genModulo() {
     return set(v, atom(2));
   };
   const statement = depth => {
+    if (nested && depth > 0 && rnd() < .5) {
+      const inside = [2, chain(Array.from({ length: 1 + ri(3) }, () => statement(depth - 1)))];
+      if (rnd() < .5) return B('control_repeat', { TIMES: rnd() < .8 || written.includes('j') ? value(pick([0, 1, 2, 3, 5, 9])) : variable('j'), SUBSTACK: inside });
+      return B('control_for_each', { VALUE: value(pick([1, 2, 3, 5, 8, 0, 2.5])), SUBSTACK: inside }, (v => ({ VARIABLE: [v, v] }))(pick(['j', 'k'])));
+    }
     if (depth > 0 && rnd() < .24) {
       const then = chain(Array.from({ length: 1 + ri(2) }, () => statement(depth - 1)));
       const input = { CONDITION: compare(pick(['lt', 'gt', 'equals']), atom(1), atom(1)), SUBSTACK: [2, then] };
@@ -112,14 +138,14 @@ export function genModulo() {
     }
     return assignment();
   };
-  const bodyIds = Array.from({ length: 3 + ri(4) }, () => statement(1));
+  const bodyIds = Array.from({ length: 3 + ri(4) }, () => statement(nested ? 3 : 1));
   if (kind !== 'repeat') bodyIds.push(change('n', value(1)));
   const body = chain(bodyIds);
   const times = 2 + ri(7);
   const loop = kind === 'repeat' ? B('control_repeat', { TIMES: value(times), SUBSTACK: [2, body] })
     : kind === 'until' ? B('control_repeat_until', { CONDITION: compare('gt', variable('n'), value(times - 1)), SUBSTACK: [2, body] })
       : B('control_while', { CONDITION: compare('lt', variable('n'), value(times)), SUBSTACK: [2, body] });
-  const setup = vars.map(v => set(v, v === 'n' && kind !== 'repeat' ? value(0) : initial()));
+  const setup = vars.map(v => set(v, v === 'n' && kind !== 'repeat' ? value(0) : v === 'j' || v === 'k' ? value(ri(5)) : initial()));
   const results = vars.flatMap(v => [out(variable(v)), out(expr('divide', value(1), variable(v)))]);
   const mutation = { tagName: 'mutation', children: [], proccode: 'mix', argumentids: '[]', warp: 'true' };
   const proto = B('procedures_prototype', {}, {}, { shadow: true, mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
@@ -135,10 +161,10 @@ export function genModulo() {
     meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
 }
 
-async function fuzzModulo(n) {
+async function fuzzModulo(n, nested) {
   let bad = 0, values = 0;
   for (let k = 0; k < n; k++) {
-    const at = s, p = genModulo();
+    const at = s, p = genModulo(nested);
     let a, b;
     try { a = await tw(p, 2); } catch (x) { bad++; if (bad < 4) console.log('MOD TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; }
     try { b = bw(p); } catch (x) { bad++; if (bad < 4) console.log('MOD CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-mod-${at}.json`, JSON.stringify(p)); continue; }
@@ -152,7 +178,7 @@ async function fuzzModulo(n) {
       fs.writeFileSync(root + `out/fuzz-mod-${at}.json`, JSON.stringify(p));
     }
   }
-  console.log(`modulo recurrence fuzz: ${n} projects, ${values} exact values, ${bad} bad`);
+  console.log(`${nested ? 'nested sum' : 'modulo recurrence'} fuzz: ${n} projects, ${values} exact values, ${bad} bad`);
   return bad || !values;
 }
 
@@ -182,6 +208,9 @@ function targeted() {
   const def = B('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true, x: 40, y: 300 });
   blocks[proto].parent = def;
   blocks[def].next = seq([
+    // 長さの分かるリストがあるときの、代入だけの繰り返し
+    B('data_deletealloflist', {}, l('N')),
+    B('control_repeat', { TIMES: num(3), SUBSTACK: [2, set('i', num(1))] }),
     set('s', str('')), set('t', str('')), set('i', num(1)),
     B('control_repeat', { TIMES: num(20), SUBSTACK: [2, seq([
       set('s', join(v('s'), letter(v('i'), str('abcdefghijklmnopqrst')))),
@@ -220,7 +249,7 @@ function targeted() {
     set('chain3', join(str('x'), join(v('t'), num(7))))
   ]);
   const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '', lcmpeq: false, lcmplt: false, lcmpgt: false, lcmpabs: false, ltab: false, ltablt: false, nbsp_eq: false, ideo_eq: false, bom_eq: false, sigma_eq: false, sigma_neq: false, idot_eq: false };
-  const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
+  const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]], id_N: ['N', [1]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
   return project;
 }
 const show = (B, id) => { const b = B[id]; if (!b) return '?'; const a = Object.entries(b.inputs).map(([k, v]) => k + '=' + (typeof v[1] === 'string' ? '(' + (/SUBSTACK/.test(k) ? list(B, v[1]) : show(B, v[1])) + ')' : JSON.stringify(v[1]?.[1]))); return b.opcode.replace(/^(operator|data|control|argument_reporter)_/, '') + '[' + Object.values(b.fields).map(f => f[0]).concat(b.mutation?.proccode ?? []).join() + ']' + ' ' + a.join(' '); };
@@ -232,7 +261,7 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
   return p; }
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
-  const modBad = await fuzzModulo(600);
+  const modBad = +(await fuzzModulo(600)) + +(await fuzzModulo(600, true));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }

@@ -1074,7 +1074,14 @@ pub fn val(mut c: C, i: u64) {
         }
         .Join => {
             let leaves = join_leaves(c, i)
-            if leaves >= 3u64 && effect_free(c, i) {
+            if c.spine == i {
+                // 自分だけが持つ文字列の後ろに書き足す。左端の変数まで同じ形でたどる
+                c.spine = if c.ns[n.a].op == Op.Join { n.a } else { NONE }
+                val(mut c, n.a)
+                c.spine = NONE
+                val(mut c, n.b)
+                c.call_(RT_JOIN_OWN)
+            } else if leaves >= 3u64 && effect_free(c, i) {
                 let xs: Vec<u64> = []
                 let x = i
                 while c.ns[x].op == Op.Join {
@@ -1531,6 +1538,53 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
     if !la && !lb { return false }
     let l = c.ns[if la { n.a } else { n.b }]
     let unit = one_char(c, if la { n.b } else { n.a })
+    let k = if op == 0u64 || la { op } else { if op == 1u64 { 2u64 } else { 1u64 } }
+    if !c.cold {
+        // 空白より後のASCII文字どうしは、小文字にした文字の順がそのまま答えになる
+        let at = letter_operands(mut c, l)
+        c.b(0x02)
+        c.b(TI)
+        c.b(0x02)
+        c.b(0x40)
+        letter_unit(mut c, at)
+        c.tee_(at.unit)
+        c.i32(33)
+        c.b(0x6B)
+        c.i32(94)
+        c.b(0x4F)
+        c.b(0x0D)
+        c.b(0)
+        c.get_(at.unit)
+        if op == 0u64 {
+            if unit >= 97 && unit <= 122 {
+                c.i32(32)
+                c.b(0x72)
+            }
+        } else {
+            c.get_(at.unit)
+            c.i32(65)
+            c.b(0x6B)
+            c.i32(26)
+            c.b(0x49)
+            c.i32(5)
+            c.b(0x74)
+            c.b(0x6A)
+        }
+        c.i32(unit.to_i64())
+        c.b(if k == 0u64 { 0x46 } else { if k == 1u64 { 0x49 } else { 0x4B } })
+        c.b(0x0C)
+        c.b(1)
+        c.b(0x0B)
+        letter_again(mut c, at)
+        c.i32(unit.to_i64())
+        if op == 0u64 { c.call_(RT_LETTER_IS) } else {
+            c.i32(k.to_i64())
+            c.call_(RT_LETTER_CMP)
+        }
+        c.b(0x0B)
+        letter_free(mut c, at)
+        return true
+    }
     numx(mut c, l.a)
     if whole(c, l.a) { unwrapped(mut c) }
     val(mut c, l.b)
@@ -1538,63 +1592,102 @@ fn letter_compare(mut c: C, n: N, op: u64) -> bool {
     if op == 0u64 {
         c.call_(RT_LETTER_IS)
     } else {
-        let k = if la { op } else { if op == 1u64 { 2u64 } else { 1u64 } }
         c.i32(k.to_i64())
         c.call_(RT_LETTER_CMP)
     }
     true
 }
 
-/// 1文字を取り出す。canonなら、数字は数値にする。文字列そのもので範囲内、U+00FFまでの文字なら、
-/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる
-fn letter(mut c: C, n: N, canon: bool) {
-    let w = whole(c, n.a)
-    numx(mut c, n.a)
-    if w { unwrapped(mut c) }
+/// letterの番号と文字列を入れたローカル。narrowなら番号はi32
+@derive(Copy)
+struct LetterAt { index: u64, text: u64, unit: u64, narrow: bool }
+
+fn letter_operands(mut c: C, n: N) -> LetterAt {
+    let r = int_bounds(c, n.a)
+    let narrow = r.lo <= r.hi
+    if narrow { integer(mut c, n.a) } else {
+        numx(mut c, n.a)
+        if whole(c, n.a) { unwrapped(mut c) }
+    }
     val(mut c, n.b)
-    let s = local(mut c, TL)
-    let x = local(mut c, TD)
+    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
+    c.set_(at.text)
+    c.set_(at.index)
+    at
+}
+
+/// 文字列そのもので範囲内なら、その文字(16bit)を積む。ほかはすぐ外のブロックを抜ける
+fn letter_unit(mut c: C, at: LetterAt) {
     let h = local(mut c, TL)
-    let k = local(mut c, TI)
-    c.set_(s)
-    c.set_(x)
-    c.b(0x02)
-    c.b(TL)
-    c.b(0x02)
-    c.b(0x40)
-    c.get_(s)
+    c.get_(at.text)
     c.i64(TAG_BOOL | 0xFFFF_FFFF)
     c.b(0x58)
     c.b(0x0D)
     c.b(0)
-    c.get_(s)
+    c.get_(at.index)
+    if !at.narrow {
+        c.b(0xFC)
+        c.b(2)
+    }
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(at.unit)
+    c.get_(at.text)
     c.b(0xA7)
     c.mem(I64LD, 0)
     c.tee_(h)
-    c.i64(0x100_0000_0000)
-    c.b(0x83)
-    c.i64(0)
-    c.b(0x52)
-    c.b(0x0D)
-    c.b(0)
-    c.get_(x)
-    c.b(0xFC)
-    c.b(2)
-    c.i32(1)
-    c.b(0x6B)
-    c.tee_(k)
-    c.get_(h)
     c.b(0xA7)
     c.b(0x4F)
     c.b(0x0D)
     c.b(0)
-    c.get_(s)
+    // 0x100の文字列(連結で伸ばしたもの)は、中身が+16の指す先にある
+    c.get_(h)
+    c.i64(0x100_0000_0000)
+    c.b(0x83)
+    c.b(0x50)
+    c.b(0x04)
+    c.b(TI)
+    c.get_(at.text)
     c.b(0xA7)
-    c.get_(k)
+    c.i32(16)
+    c.b(0x6A)
+    c.b(0x05)
+    c.get_(at.text)
+    c.b(0xA7)
+    c.mem(I32LD, 16)
+    c.b(0x0B)
+    c.get_(at.unit)
     c.i32(1)
     c.b(0x74)
     c.b(0x6A)
-    c.mem(I32LD16, 16)
+    c.mem(I32LD16, 0)
+    free(mut c, TL, h)
+}
+
+/// rtに任せるときの引数を積む
+fn letter_again(mut c: C, at: LetterAt) {
+    c.get_(at.index)
+    if at.narrow { c.b(0xB7) }
+    c.get_(at.text)
+}
+
+fn letter_free(mut c: C, at: LetterAt) {
+    free(mut c, TI, at.unit)
+    free(mut c, TL, at.text)
+    free(mut c, if at.narrow { TI } else { TD }, at.index)
+}
+
+/// 1文字を取り出す。canonなら、数字は数値にする。文字列そのもので範囲内、U+00FFまでの文字なら、
+/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる
+fn letter(mut c: C, n: N, canon: bool) {
+    let w = whole(c, n.a)
+    let at = letter_operands(mut c, n)
+    let k = at.unit
+    c.b(0x02)
+    c.b(TL)
+    c.b(0x02)
+    c.b(0x40)
+    letter_unit(mut c, at)
     c.tee_(k)
     c.i32(255)
     c.b(0x4B)
@@ -1629,15 +1722,11 @@ fn letter(mut c: C, n: N, canon: bool) {
     c.b(0x0C)
     c.b(1)
     c.b(0x0B)
-    c.get_(x)
-    c.get_(s)
-    c.call_(if w { RT_LETTER } else { RT_LETTER_32 })
+    letter_again(mut c, at)
+    c.call_(if w || at.narrow { RT_LETTER } else { RT_LETTER_32 })
     if canon { c.call_(FCANON) }
     c.b(0x0B)
-    free(mut c, TI, k)
-    free(mut c, TL, h)
-    free(mut c, TD, x)
-    free(mut c, TL, s)
+    letter_free(mut c, at)
 }
 
 /// rtの管理領域(1024)のC_ONES

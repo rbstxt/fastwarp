@@ -1,3 +1,4 @@
+import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
 import Interpolator from '../../web/host/interpolate.js';
 import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
@@ -39,6 +40,13 @@ function* hostProgram (thread, runtime, script, log) {
         case 'broadcastWait':
             yield* waitThreads(runtime.startHats('broadcast', action.message));
             break;
+        case 'volumeWait': {
+            // sound_setvolumeto with misc limits: Promise.resolve() in scratch-vm, settling in the
+            // microtasks before the next frame. The host shape is a one-tick frame promise.
+            const h = runtime.allocateHandle({sleepUntil: -Infinity, first: true, framePromise: true});
+            while (runtime.handleBusy(h) !== 0) yield 'tick';
+            break;
+        }
         case 'stopOthers':
             runtime.stopForTarget(thread.target, thread);
             break;
@@ -1031,6 +1039,22 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'out:saw_pan'), 1);
     }
 
+    // step() returns the scripts that finished, even when their thread is reused at once.
+    {
+        const b = new ProjectBuilder('finished_scripts');
+        const tick = b.broadcast('tick');
+        const receiver = topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [tick[1], tick[2]]}
+        });
+        attachBody(b, receiver, [b.setVar('seen', 1)]);
+        b.flag([b.stmt('event_broadcast', {BROADCAST_INPUT: tick})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        const done = [...runtime.step(), ...runtime.step()];
+        assert.deepEqual(done.map(script => script.hat).sort(), ['broadcast', 'flag']);
+        assert.deepEqual(runtime.step(), []);
+    }
+
     // Compiled sound menu lookup receives the raw typed value (number 2 is not the name "2").
     {
         const b = new ProjectBuilder('sound_menu');
@@ -1060,5 +1084,46 @@ await (async () => {
     }
 })();
 console.log('ok - parity gap regressions');
+
+
+// A receiver waiting on a frame promise (volume/sound effect with misc limits) enters the next
+// frame RUNNING, like scratch-vm's settled Promise.resolve(): a broadcastAndWait polling before
+// its position in the pass sees active work and does not sink into a tick wait. Before the fix
+// the waiter stayed tick until its own position and 'init-done' slipped a whole frame.
+{
+    const log = [];
+    const host = createHost({
+        targets: T,
+        scripts: [
+            {target: 'A', hat: 'flag', id: 'main', actions: [
+                {op: 'broadcastWait', message: 'init'},
+                {op: 'log', text: 'init-done'}
+            ]},
+            {target: 'B', hat: 'broadcast', arg: 'init', id: 'vol', actions: [
+                {op: 'step'},
+                {op: 'volumeWait'},
+                {op: 'log', text: 'vol-done'}
+            ]}
+        ]
+    }, log);
+    host.runtime.greenFlag();
+    host.runtime.step();
+    host.runtime.step();
+    assert.deepEqual(log, ['B:vol', 'vol-done', 'init-done'],
+        `frame promise must settle before the next frame's pass: ${JSON.stringify(log)}`);
+    // The thread is stopped while it waits and its object starts another script, whose own wait
+    // must not end early.
+    const {runtime} = host, [thread] = runtime.startHats('broadcast', 'init');
+    thread.status = STATUS_YIELD_TICK;
+    runtime.framePromises.push({thread, serial: thread.serial - 1});
+    const seen = [], stepThreads = runtime.scheduler.stepThreads;
+    runtime.scheduler.stepThreads = () => { seen.push(thread.status); return []; };
+    runtime.step();
+    runtime.framePromises.push({thread, serial: thread.serial});
+    runtime.step();
+    runtime.scheduler.stepThreads = stepThreads;
+    assert.deepEqual(seen, [STATUS_YIELD_TICK, STATUS_RUNNING]);
+    console.log('ok - frame promise settles before the next pass');
+}
 
 console.log('scheduler comparison tests passed');

@@ -70,6 +70,9 @@ pub const C_LOOK: u64 = 132
 pub const C_ALLOCATED: u64 = 96
 pub const C_THRESHOLD: u64 = 104
 pub const C_FIXED_LIMIT: u64 = 112
+// The text header that only the variable now being appended to holds, or 0. Compiled loops
+// clear it at their start (address 1164 in the compiler).
+pub const C_OWN: u64 = 140
 pub const CLASSES: u64 = 1280
 pub const CHUNK_SIZE: u64 = 4194304
 pub const GC_MIN: u64 = 8388608
@@ -1877,11 +1880,11 @@ pub fn rt_join(a: u64, b: u64) -> u64 {
                 let place: u64 = rd64(ap + 16u64)
                 let data: u64 = place & 0xffff_ffffu64
                 let buf: u64 = place >> 32u64
-                let room: u64 = rd64(buf)
-                let used: u64 = room >> 32u64
+                let room: u64 = rd32(buf).to_u64()
+                let used: u64 = rd32(buf + 4u64).to_u64()
                 let end: u64 = data + alen.to_u64() * 2u64
                 // The word may reach three units past the new text, so it must fit whole.
-                if blen - 1u32 < 4u32 && used + 4u64 <= (room & 0xffff_ffffu64) && end == buf + 16u64 + used * 2u64 {
+                if blen - 1u32 < 4u32 && used + 4u64 <= room && end == buf + 16u64 + used * 2u64 {
                     let bump: u64 = rd32(ctrl(C_STR_BUMP)).to_u64()
                     if bump + 32u64 <= rd32(ctrl(C_STR_END)).to_u64() {
                         wr64(end, rd64(str_data(bp)))
@@ -1897,6 +1900,49 @@ pub fn rt_join(a: u64, b: u64) -> u64 {
             }
         }
         join_inner(a, b)
+    }
+}
+
+// `v = join(v, b)` in a loop where the compiler knows that nothing else can hold v's text.
+// The header made by the previous step is then free to reuse: only its length changes.
+@overflow(wrap)
+@export("rt_join_own")
+pub fn rt_join_own(a: u64, b: u64) -> u64 {
+    provide { std.Unsafe, Heap } {
+        if is_str(a) && str_ptr(a).to_u32() == rd32(ctrl(C_OWN)) {
+            let ap: u64 = str_ptr(a)
+            let bv: u64 = as_text(b)
+            let bp: u64 = str_ptr(bv)
+            let blen: u64 = rd32(bp).to_u64()
+            if blen == 0u64 { return a }
+            let alen: u64 = rd32(ap).to_u64()
+            let place: u64 = rd64(ap + 16u64)
+            let buf: u64 = place >> 32u64
+            // Two loads: one wide load would wait for the narrow store of the previous append.
+            let room: u64 = rd32(buf).to_u64()
+            let used: u64 = rd32(buf + 4u64).to_u64()
+            let end: u64 = (place & 0xffff_ffffu64) + alen * 2u64
+            // Whole words are written, which may reach three units past the new text.
+            if used + blen + 3u64 <= room && end == buf + 16u64 + used * 2u64 {
+                let from: u64 = str_data(bp)
+                let i: u64 = 0u64
+                while i < blen {
+                    wr64(end + i * 2u64, rd64(from + i * 2u64))
+                    i += 4u64
+                }
+                wr32(buf + 4u64, (used + blen).to_u32())
+                // The new length, and no cached reading of the old text.
+                wr64(ap, (alen + blen) | (STR_EXT.to_u64() << 32u64))
+                wrf64(ap + 8u64, 0.0)
+                return a
+            }
+        }
+        let r: u64 = rt_join(a, b)
+        // A growing text that is neither input has a header made just now.
+        if is_str(r) && r != a && r != b && (rd32(str_ptr(r) + 4u64) & STR_EXT) != 0u32 {
+            wr32(ctrl(C_OWN), str_ptr(r).to_u32())
+        }
+        r
     }
 }
 
@@ -3089,6 +3135,80 @@ pub fn rt_list_delete(l: u32, idx: u64) {
     }
 }
 
+// A numeric 1-based index as a position in a list of `length` items, or -1 for anything else.
+@overflow(wrap)
+@inline(always)
+priv fn list_position(idx: u64, length: u64) -> i64 {
+    if !is_num(idx) { return -1 }
+    let n: f64 = std.f64.from_bits(idx).floor()
+    if !(n >= 1.0 && n <= length.to_f64()) { return -1 }
+    (n - 1.0).to_i64()
+}
+
+// Take the item at `from` out and leave v at `to`, moving only the items between them.
+// False when two separate edits would move fewer items, as at opposite ends of the list.
+@overflow(wrap)
+priv fn list_shift(l: u64, from: u64, to: u64, v: u64) -> bool needs { std.Unsafe, Heap, ListMem } {
+    let len: u64 = list_len(l).to_u64()
+    let data: u64 = list_data(l)
+    let words: u64 = if from < to { to - from } else { from - to }
+    let a: u64 = if from * 2u64 < len { from } else { len - from }
+    let b: u64 = if to * 2u64 < len { to } else { len - to }
+    if words > a + b { return false }
+    if from < to { list_copy_fwd(data + from * 8u64, data + (from + 1u64) * 8u64, words) }
+    if to < from { list_copy_bwd(data + (to + 1u64) * 8u64, data + to * 8u64, words) }
+    wr64(data + to * 8u64, v)
+    list_note_value(l, v)
+    true
+}
+
+// Insert v at idx, then delete at gone. The same as the two calls in turn.
+@overflow(wrap)
+@export("rt_list_insert_delete")
+pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
+    provide { std.Unsafe, Heap, ListMem } {
+        if l == 0u32 { return }
+        let a: u64 = l.to_u64()
+        let len: u32 = list_len(a)
+        if len < list_limit() {
+            let at: i64 = list_position(idx, len.to_u64() + 1u64)
+            let out: i64 = list_position(gone, len.to_u64() + 1u64)
+            if at >= 0 && out >= 0 {
+                // The new item itself goes away again.
+                if at == out { return }
+                let done: bool = if out > at {
+                    list_shift(a, (out - 1).to_u64(), at.to_u64(), v)
+                } else {
+                    list_shift(a, out.to_u64(), (at - 1).to_u64(), v)
+                }
+                if done { return }
+            }
+        }
+    }
+    rt_list_insert(l, idx, v)
+    rt_list_delete(l, gone)
+}
+
+// Delete at gone, then insert v at idx. The same as the two calls in turn.
+@overflow(wrap)
+@export("rt_list_delete_insert")
+pub fn rt_list_delete_insert(l: u32, gone: u64, idx: u64, v: u64) {
+    provide { std.Unsafe, Heap, ListMem } {
+        if l == 0u32 { return }
+        let a: u64 = l.to_u64()
+        let len: u32 = list_len(a)
+        if len <= list_limit() {
+            let out: i64 = list_position(gone, len.to_u64())
+            let at: i64 = list_position(idx, len.to_u64())
+            if at >= 0 && out >= 0 {
+                if list_shift(a, out.to_u64(), at.to_u64(), v) { return }
+            }
+        }
+    }
+    rt_list_delete(l, gone)
+    rt_list_insert(l, idx, v)
+}
+
 @overflow(wrap)
 @export("rt_list_clear")
 pub fn rt_list_clear(l: u32) {
@@ -4171,8 +4291,9 @@ priv fn mark_dirty(t: u64) needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
-priv fn target_goto_inner(t: u64, x: f64, y: f64) needs { std.Unsafe, Heap } {
+priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe, Heap } {
     if rd32(t + 124u64) != 0u32 { return }
+    if force == 0u32 && (rd32(t + 104u64) & 2u32) != 0u32 { return }
     let ox: f64 = rdf64(t)
     let oy: f64 = rdf64(t + 8u64)
     let nx: f64 = x
@@ -4192,7 +4313,16 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64) needs { std.Unsafe, Heap } {
 @export("rt_goto")
 pub fn rt_goto(t32: u32, x: f64, y: f64) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y) }
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y, 0u32) }
+    }
+}
+
+/// ドラッグの書き込み用。scratch-vmのpostSpriteInfoはforceでdraggingのガードを越える。
+@overflow(wrap)
+@export("rt_goto_forced")
+pub fn rt_goto_forced(t32: u32, x: f64, y: f64) {
+    provide { std.Unsafe, Heap } {
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y, 1u32) }
     }
 }
 
@@ -4200,7 +4330,7 @@ pub fn rt_goto(t32: u32, x: f64, y: f64) {
 @export("rt_set_x")
 pub fn rt_set_x(t32: u32, x: f64) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, rdf64(t32.to_u64() + 8u64)) }
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, rdf64(t32.to_u64() + 8u64), 0u32) }
     }
 }
 
@@ -4208,7 +4338,7 @@ pub fn rt_set_x(t32: u32, x: f64) {
 @export("rt_set_y")
 pub fn rt_set_y(t32: u32, y: f64) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { target_goto_inner(t32.to_u64(), rdf64(t32.to_u64()), y) }
+        if t32 != 0u32 { target_goto_inner(t32.to_u64(), rdf64(t32.to_u64()), y, 0u32) }
     }
 }
 
@@ -4219,7 +4349,7 @@ pub fn rt_move(t32: u32, steps: f64, cos: f64, sin: f64) {
     provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
-        target_goto_inner(t, rdf64(t) + steps * cos, rdf64(t + 8u64) + steps * sin)
+        target_goto_inner(t, rdf64(t) + steps * cos, rdf64(t + 8u64) + steps * sin, 0u32)
     }
 }
 
@@ -4469,7 +4599,7 @@ pub fn rt_bounce(t32: u32) {
         if edge == 3u32 { dy = 0.0 - std.num.max(0.2, std.f64.abs(dy)) }
         dir_inner(t32, std.f64.atan2(dy, dx) * 180.0 / std.f64.PI + 90.0)
         fenced_position(t, rdf64(t), rdf64(t + 8u64))
-        target_goto_inner(t, rdf64(SCRATCH_NUM), rdf64(SCRATCH_NUM + 8u64))
+        target_goto_inner(t, rdf64(SCRATCH_NUM), rdf64(SCRATCH_NUM + 8u64), 0u32)
     }
 }
 

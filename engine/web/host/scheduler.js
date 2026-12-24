@@ -14,8 +14,8 @@ export const STATUS_YIELD = 2;
 export const STATUS_YIELD_TICK = 3;
 export const STATUS_DONE = 4;
 
-// Returned when no hat starts; callers only read it.
-const NO_THREADS = Object.freeze([]);
+// Returned when no hat starts and when no script finishes; callers only read it.
+const NOTHING = Object.freeze([]);
 const HAT_RESTART = {restartExistingThreads: true};
 const HAT_ADD = {restartExistingThreads: false};
 const HAT_EDGE = {restartExistingThreads: false, edgeActivated: true};
@@ -604,9 +604,9 @@ export class Scheduler {
     startHats (requestedHat, argument = null, optTarget = null, recyclable = false) {
         const runtime = this.runtime;
         const sprites = runtime.planFor(requestedHat, argument);
-        if (!sprites) return NO_THREADS;
+        if (!sprites) return NOTHING;
         const hatMeta = Scheduler.hatMeta(requestedHat);
-        if (!hatMeta) return NO_THREADS;
+        if (!hatMeta) return NOTHING;
         const newThreads = [];
         const created = [];
         const startingThreadListLength = runtime.threads.length;
@@ -765,7 +765,7 @@ export class Scheduler {
         const until = this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
         let numActiveThreads = Infinity;
         let ranFirstTick = false;
-        let doneThreads = null;
+        let doneScripts = null;
 
         while (runtime.threads.length > 0 &&
                numActiveThreads > 0 &&
@@ -893,7 +893,8 @@ export class Scheduler {
                     } else if (thread.recyclable) {
                         this._poolThread(thread);
                     }
-                    (doneThreads || (doneThreads = [])).push(thread);
+                    // The thread object may already serve another script.
+                    if (script) (doneScripts || (doneScripts = [])).push(script);
                 }
                 live.length = nextActiveThread;
                 values.u32[stateBase + (S_COUNT >> 2)] = nextActiveThread;
@@ -910,7 +911,7 @@ export class Scheduler {
         this.activeThread = null;
         this.sweep();
         this._flushPendingCleanup();
-        return doneThreads || NO_THREADS;
+        return doneScripts || NOTHING;
     }
 }
 
