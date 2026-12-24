@@ -79,14 +79,32 @@ try {
         const tickVar = () => stage().info.variables.find(v => v.name === 'ctrl_tick');
         const readTick = () => { try { return stage().readVariable(tickVar()); } catch { return '?'; } };
         const orig = rt.projectExports.threads;
-        let frame = 0;
-        window.traceFrame = () => ++frame;
+        let frame = 0, pass = 0;
+        window.traceFrame = () => { ++frame; pass = 0; };
+        const tableInfo = () => {
+            const sc = rt.scheduler, si = sc.statePtr >> 2;
+            if (rt.values.memory.buffer !== rt.values._buffer) rt.values.refresh();
+            const i32 = rt.values.i32;
+            const count = i32[si + 1] >>> 0;
+            const base = (i32[si] >>> 0) >> 2;
+            const out = [];
+            for (let k = 0; k < count; k++) {
+                const d = i32[base + k] >>> 0;
+                if (!d) { out.push('-'); continue; }
+                const slot = i32[(d >> 2) + 5] >>> 0;
+                const th = sc.slotThreads[slot];
+                out.push(`${th?.target?.name || '?'}:${th?.script?.index ?? '?'}(${i32[(d >> 2) + 3]})`);
+            }
+            return count + '[' + out.join(',') + ']';
+        };
         rt.projectExports = Object.assign({}, rt.projectExports, {
             threads (st) {
                 const t0 = performance.now(), before = readTick();
+                const tb = tableInfo();
                 const r = orig(st);
                 const dt = performance.now() - t0;
-                if (dt > 20) window.traceLog.push(`f${frame} dt=${dt.toFixed(1)} tick ${before}->${readTick()} order=${rt.threads.map(t => (t.target?.name || '?') + ':' + (t.script?.index ?? '?')).join(',')} statuses=${rt.threads.map(t => t.status).join(',')}`);
+                ++pass;
+                if (dt > 20) window.traceLog.push(`f${frame}p${pass} dt=${dt.toFixed(1)} tick ${before}->${readTick()} tableBefore=${tb} tableAfter=${tableInfo()}`);
                 return r;
             }
         });
