@@ -4714,6 +4714,8 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     zero_bytes(rd32(ctrl(C_JOINS)).to_u64(), 65536u64)
     zero_bytes(rd32(ctrl(C_NAMED)).to_u64(), 16384u64)
     wr32(ctrl(168), 0u32)
+    // 文字列は動くので、その場で伸ばしてよい相手の番地も古くなる
+    wr32(ctrl(C_OWN), 0u32)
     let old: u32 = rd32(ctrl(C_CHUNKS))
     wr32(ctrl(C_STR_SPACE), 1u32 - space)
     wr32(ctrl(C_CHUNKS), 0u32)
