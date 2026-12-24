@@ -514,6 +514,7 @@ fn elem(mut c: C, l: u64, t: u64) {
 
 /// 固定長のリストで、どの周でも1始まりの添字が範囲内と分かる場合。
 pub fn in_bounds(c: C, l: u64, i: u64) -> bool {
+    if is_cleared(c, l, i) { return true }
     if !c.vs[l].fixed { return false }
     let r = int_bounds(c, i)
     r.lo >= 1 && r.lo <= r.hi && r.hi <= c.vs[l].n.to_i64()
@@ -680,7 +681,7 @@ pub fn nx(mut c: C, i: u64) {
     }
     if in_bounds(c, n.a, n.b) {
         load_known(mut c, n, F64LD)
-        cast_item(mut c, n.a)
+        if (n.m & 60) != 0 { cast_item(mut c, n.a) }
         return
     }
     if c.tight {
@@ -1774,7 +1775,7 @@ fn wordy(c: C, i: u64) -> bool {
 }
 
 /// いつも文字列の値。数値として読むとNaNでなく0になるので、数値だけの比較には回せない
-fn texty(o: Op) -> bool { o is .Str | .Join | .Letter | .Answer | .CosName | .BackName | .User }
+pub fn texty(o: Op) -> bool { o is .Str | .Join | .Letter | .Answer | .CosName | .BackName | .User }
 
 /// 数値に読める(空でない)定数の文字列か
 fn numeral(c: C, n: N) -> bool {

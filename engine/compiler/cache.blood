@@ -400,7 +400,7 @@ fn see_call(c: C, k: u64, placed: bool, mut m: Vec<u64>) {
     }
 }
 
-fn see(c: C, i: u64, mut m: Vec<u64>) {
+pub fn see(c: C, i: u64, mut m: Vec<u64>) {
     let n = c.ns[i]
     if n.op == Op.Of { m[c.vs.len()] |= 1 }
     match n.op {
@@ -473,7 +473,7 @@ pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
 
 /// 継続条件から得られる上限。x >= 0 なら x*x >= x なので、積の比較にも
 /// 同じ上限を使える。短絡評価で片側だけが真になればよい条件には使わない。
-fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
+pub fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     let n = c.ns[i]
     if n.op == Op.Not { return guard_limit(c, n.a, v, !until, m) }
     if (until && n.op == Op.Or) || (!until && n.op == Op.And) {
@@ -492,7 +492,7 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     unknown_bounds()
 }
 
-fn bounded_range(lo: i64, hi: i64) -> Bounds {
+pub fn bounded_range(lo: i64, hi: i64) -> Bounds {
     if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
     Bounds { lo: lo, hi: hi }
 }
@@ -505,7 +505,7 @@ fn saved_bounds(c: C, have: Vec<u64>, v: u64) -> Bounds {
 }
 
 /// envで表した周回先頭の値を使う整数式の範囲。
-fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
+pub fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
     let n = c.ns[i]
     if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
         return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
@@ -654,7 +654,7 @@ fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut activ
 /// 文の列を1度通るとき、vに足される量の範囲。途中のどの時点の和も [lo, hi] に入るよう、いつも0を含める。
 /// vへの代入が v = v ± 範囲の分かる整数 だけでないとき、回数の分からないループで変わるときは分からない。
 /// 入れ子のループと分岐も数える。envは、本体で変わらない変数と、外のfor eachの変数の範囲
-fn reach(mut c: C, head: u64, v: u64, m: Vec<u64>, mut env: Vec<Bounds>) -> Bounds {
+pub fn reach(mut c: C, head: u64, v: u64, m: Vec<u64>, mut env: Vec<Bounds>) -> Bounds {
     let sum = Bounds { lo: 0, hi: 0 }
     let i = head
     while i != 0 {
