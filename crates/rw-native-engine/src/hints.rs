@@ -23,6 +23,12 @@
 //! - Whether any of several numbers is NaN is asked once, of their sum, in front of a slow path. The sum is
 //!   also NaN for ∞ and -∞; then the slow path runs, which is right for every value.
 //! - The remainder of a division by a power of two is found with one test instead of two (`remainder`).
+//! - Whether a number is NaN is asked with `x >= x`: one jump, where `x != x` takes two (equal, and comparable at all).
+//! - A comparison whose result goes through a local to an `if` or `br_if`, with the exact way for NaN between them, jumps
+//!   there itself, and so does the slow path. Cranelift does not see that the local is but a jump.
+//! - `x == c` compares the bits, which is one jump too.
+//! - The remainder of an integer division by a constant takes the upper half of one wide multiplication where Cranelift
+//!   would need a magic number of 33 bits and four operations more.
 //!
 //! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
@@ -261,23 +267,6 @@ fn is_nan<'a, 'b>(ops: &'a [Op<'b>]) -> Option<&'a [Op<'b>]> {
     }
 }
 
-/// How many operators from here on are the test whether any of several numbers is NaN, right before an `if`
-/// for that case: `a != a`, `b != b`, `or` and so on. The numbers are put into `locals`.
-fn any_nan(ops: &[Op], cold: &[Cold], locals: &mut Vec<u32>) -> Option<usize> {
-    let one = |i: usize| match ops.get(i..i + 3)? {
-        [(Operator::LocalGet { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Ne, _)] if a == b => Some(*a),
-        _ => None,
-    };
-    locals.clear();
-    locals.push(one(0)?);
-    let mut i = 3;
-    while let (Some(local), Some((Operator::I32Or, _))) = (one(i), ops.get(i + 3)) {
-        locals.push(local);
-        i += 4;
-    }
-    (locals.len() > 1 && matches!(ops.get(i), Some((Operator::If { .. }, _))) && cold[i] == Cold::Then).then_some(i)
-}
-
 /// The dividend, divisor and result of `r = x - floor(x / k) * k; r > 0 and |x| < 2^31` in front of an `if`, when
 /// the operators from here on are that. The first x, which `-` takes, is already there. The compiler makes this of
 /// remainders by a power of two (with `x * (1 / k)`), where V8 is faster with two tests than with one; for others it
@@ -327,27 +316,222 @@ fn nan_to_zero(ops: &[Op]) -> Option<u32> {
     }
 }
 
+/// Where the `else` and the `end` of each block are, by the index of its first operator, and the other way around.
+struct Blocks {
+    other: Vec<Option<usize>>,
+    end: Vec<usize>,
+    /// Of an `else` or `end`.
+    start: Vec<usize>,
+    /// Whether branches may be renumbered: there are only those that `depths` knows.
+    plain: bool,
+}
+
+impl Blocks {
+    fn new(ops: &[Op]) -> Self {
+        let mut all = Blocks { other: vec![None; ops.len()], end: vec![0; ops.len()], start: vec![0; ops.len()], plain: true };
+        let mut open = Vec::new();
+        for (i, (op, _)) in ops.iter().enumerate() {
+            match op {
+                Operator::If { .. } | Operator::Block { .. } | Operator::Loop { .. } => open.push(i),
+                Operator::TryTable { .. } => {
+                    open.push(i);
+                    all.plain = false;
+                }
+                Operator::BrOnNull { .. } | Operator::BrOnNonNull { .. } | Operator::BrOnCast { .. } | Operator::BrOnCastFail { .. } => all.plain = false,
+                Operator::Else => {
+                    if let Some(&at) = open.last() {
+                        (all.other[at], all.start[i]) = (Some(i), at);
+                    }
+                }
+                Operator::End => {
+                    if let Some(at) = open.pop() {
+                        (all.end[at], all.start[i]) = (i, at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        all
+    }
+}
+
+/// From where to where a local is needed: for each `local.get`, from the last operator that surely sets it to the
+/// `local.get` or, where a loop begins between them, to the end of that loop. Both ends sorted.
+fn spans(ops: &[Op], blocks: &Blocks, local: u32) -> (Vec<usize>, Vec<usize>) {
+    let (mut from, mut to) = (Vec::new(), Vec::new());
+    for (get, (op, _)) in ops.iter().enumerate() {
+        if !matches!(op, Operator::LocalGet { local_index } if *local_index == local) {
+            continue;
+        }
+        let (mut i, mut last, mut steps) = (get, get, 0);
+        while i > 0 && steps < 1000 {
+            i -= 1;
+            steps += 1;
+            match ops[i].0 {
+                Operator::LocalSet { local_index } | Operator::LocalTee { local_index } if local_index == local => break,
+                Operator::End | Operator::Else => i = blocks.start[i],
+                Operator::Loop { .. } => last = blocks.end[i],
+                _ => {}
+            }
+        }
+        from.push(if steps < 1000 { i } else { 0 });
+        to.push(last);
+    }
+    from.sort_unstable();
+    to.sort_unstable();
+    (from, to)
+}
+
+/// The operators from here on up to a cold `if`, when they ask whether any of several numbers is NaN: how many they are
+/// and what each number is read with. The first may be a `local.tee`.
+fn nan_test<'a, 'b>(ops: &'a [Op<'b>], cold: &[Cold]) -> Option<(usize, Vec<&'a [Op<'b>]>)> {
+    let one = |i: usize| match ops.get(i..)? {
+        [(Operator::LocalGet { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Ne, _), ..] if a == b => Some(1),
+        [(Operator::LocalTee { local_index: a }, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64Ne, _), ..] if a == b && i == 0 => Some(1),
+        [(Operator::LocalGet { local_index: a }, _), (Operator::F64ReinterpretI64, _), (Operator::LocalGet { local_index: b }, _), (Operator::F64ReinterpretI64, _), (Operator::F64Ne, _), ..] if a == b => Some(2),
+        _ => None,
+    };
+    let mut numbers = vec![&ops[..one(0)?]];
+    let mut i = 2 * numbers[0].len() + 1;
+    while let Some(len) = one(i) {
+        if !matches!(ops.get(i + 2 * len + 1), Some((Operator::I32Or, _))) {
+            break;
+        }
+        numbers.push(&ops[i..i + len]);
+        i += 2 * len + 2;
+    }
+    (matches!(ops.get(i), Some((Operator::If { .. }, _))) && cold[i] == Cold::Then).then_some((i, numbers))
+}
+
+/// A comparison of floats whose result is put into a local, a cold `if` for NaN that sets the local as well, and
+/// then a jump that depends on it, with nothing else reading the local.
+struct Compare {
+    local: u32,
+    /// How often the local is read from here on until the jump.
+    reads: u32,
+    /// The `if` for NaN.
+    slow: usize,
+    /// The `if` or `br_if`, and whether it is taken when the local is 0.
+    jump: usize,
+    not: bool,
+}
+
+fn compare(ops: &[Op], at: usize, cold: &[Cold], blocks: &Blocks) -> Option<Compare> {
+    use Operator::*;
+    let [(F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge, _), (LocalSet { local_index: local }, _), rest @ ..] = &ops[at..] else { return None };
+    let local = *local;
+    let slow = at + 2 + nan_test(rest, &cold[at + 2..])?.0;
+    let is = |i: usize, set: bool| match ops.get(i) {
+        Some((LocalSet { local_index }, _)) => set && *local_index == local,
+        Some((LocalGet { local_index }, _)) => !set && *local_index == local,
+        _ => false,
+    };
+    if !matches!(ops[slow].0, If { blockty: wasmparser::BlockType::Empty }) || blocks.other[slow].is_some() || !is(blocks.end[slow] - 1, true) {
+        return None;
+    }
+    let (mut i, mut reads) = (blocks.end[slow] + 1, 1);
+    if is(i, false) && is(i + 1, true) {
+        (i, reads) = (i + 2, 2);
+    }
+    if !is(i, false) {
+        return None;
+    }
+    let not = matches!(ops.get(i + 1)?.0, I32Eqz);
+    let jump = i + 1 + not as usize;
+    let fits = match ops.get(jump)?.0 {
+        If { blockty: wasmparser::BlockType::FuncType(_) } => false,
+        If { .. } => cold[jump] != Cold::Then,
+        BrIf { .. } => cold[jump] == Cold::None,
+        _ => false,
+    };
+    fits.then_some(Compare { local, reads, slow, jump, not })
+}
+
+/// Bytes of operators.
+fn signed(out: &mut Vec<u8>, mut n: i64) {
+    while !(-64..64).contains(&n) {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8 & 0x7F);
+}
+fn local(out: &mut Vec<u8>, op: u8, local: u32) {
+    out.push(op);
+    leb_u32(out, local);
+}
+const GET: u8 = 0x20;
+const SET: u8 = 0x21;
+const TEE: u8 = 0x22;
+
+/// `== c` or `!= c` of the number on top, by its bits: only 0 has two forms, and NaN is none of them.
+fn equals(out: &mut Vec<u8>, c: f64, not: bool) {
+    out.push(0xBD);
+    if c == 0.0 {
+        out.extend_from_slice(&[0x42, 0x01, 0x86]);
+    }
+    out.push(0x42);
+    signed(out, if c == 0.0 { 0 } else { c.to_bits() as i64 });
+    out.push(0x51 + not as u8);
+}
+
+/// 2^64 / d, rounded up, when Cranelift has no short way for the remainder by d. The upper half of the product of this
+/// and any n below 2^32 is n / d rounded down: the product is too large by less than n * d / d < 2^64 / d.
+fn divides_wide(d: u32) -> Option<u64> {
+    if d < 3 || d.is_power_of_two() {
+        return None;
+    }
+    // Whether for some shift a number of 32 bits serves.
+    let short = (0..=d.ilog2()).any(|s| {
+        let power = 1u64 << (32 + s);
+        let magic = power.div_ceil(d as u64);
+        magic >> 32 == 0 && magic * d as u64 - power <= 1 << s
+    });
+    (!short && d % 2 == 1).then(|| u64::MAX / d as u64 + 1)
+}
+
+/// A block that is open in the new body.
+struct New<'a> {
+    /// Whether what is around it is cold, and whether its arms are.
+    around: bool,
+    arms: [bool; 2],
+    /// How many more blocks than before there are around what is in each arm.
+    deeper: [u32; 2],
+    in_else: bool,
+    /// What takes the place of `else`.
+    other: Option<&'a [u8]>,
+    /// At the end of the slow path of a comparison: the operator that compares with the number, if it is constant, and the jump.
+    then: Option<(Operator<'a>, Option<f64>, Compare)>,
+}
+
+impl New<'_> {
+    fn new(around: bool, arms: [bool; 2]) -> Self { New { around, arms, deeper: [0; 2], in_else: false, other: None, then: None } }
+}
+
+/// The new number of a branch's target.
+fn depth(open: &[New], old: u32) -> u32 { old + open.iter().rev().take(old as usize + 1).map(|o| o.deeper[o.in_else as usize]).sum::<u32>() }
+
 /// The function's new body, and its hints: offsets from the start of the body, and whether the branch is likely.
-fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold], order: &Order) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
+fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], order: &Order) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
     let (start, bytes) = (body.range().start, body.as_bytes());
     let first = ops.first().map_or(bytes.len(), |(_, r)| r.start - start);
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
-    // One more local, for sums.
+    // More locals: f64 for sums and for what is compared, i32 and i64 for remainders.
     let mut pos = 0;
     let groups = read_leb(bytes, &mut pos)?;
-    leb_u32(&mut out, groups + 1);
+    leb_u32(&mut out, groups + 3);
     out.extend_from_slice(&bytes[pos..first]);
-    out.extend_from_slice(&[1, 0x7C]);
+    out.extend_from_slice(&[3, 0x7C, 1, 0x7F, 1, 0x7E]);
     let mut sum = params;
     for group in body.get_locals_reader()? {
         sum += group?.0;
     }
-    let mut numbers = Vec::new();
+    let (left, right, whole, high) = (sum + 1, sum + 2, sum + 3, sum + 4);
+    let blocks = Blocks::new(ops);
+    let mut known_spans = std::collections::HashMap::new();
     // Up to where the operators are replaced already.
     let mut done = 0;
     let mut hints = Vec::new();
-    // For each open block: whether what is around it is cold, and whether its arms are.
-    let mut open: Vec<(bool, [bool; 2])> = Vec::new();
+    let mut open: Vec<New> = Vec::new();
     // Whether the code here is cold.
     let mut now = false;
     let mark = |out: &mut Vec<u8>, hints: &mut Vec<(u32, bool)>| {
@@ -355,82 +539,211 @@ fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold], order: &
         hints.push((out.len() as u32, false));
         out.extend_from_slice(&[0x0D, 0x00, 0x0B]);
     };
+    let source = |range: &std::ops::Range<usize>| &bytes[range.start - start..range.end - start];
+    // `br_if 0` that is likely taken.
+    let skip = |out: &mut Vec<u8>, hints: &mut Vec<(u32, bool)>| {
+        hints.push((out.len() as u32, true));
+        out.extend_from_slice(&[0x0D, 0x00]);
+    };
+    // Whether none of the numbers is NaN; also not for some that are infinite, if there are several.
+    let comparable = |out: &mut Vec<u8>, numbers: &[&[Op]]| {
+        let mut own = sum;
+        for (n, number) in numbers.iter().enumerate() {
+            match number {
+                [(Operator::LocalTee { local_index }, _)] => local(out, GET, *local_index),
+                _ => number.iter().for_each(|(_, range)| out.extend_from_slice(source(range))),
+            }
+            if n > 0 {
+                out.push(0xA0);
+            }
+        }
+        match numbers {
+            [[(Operator::LocalGet { local_index } | Operator::LocalTee { local_index }, _)]] => own = *local_index,
+            _ => local(out, TEE, sum),
+        }
+        local(out, GET, own);
+        out.push(0x66);
+    };
     for (i, (op, range)) in ops.iter().enumerate() {
         if i < done {
             continue;
         }
         if !now {
-            if let Some(count) = any_nan(&ops[i..], &cold[i..], &mut numbers) {
-                for (n, local) in numbers.iter().enumerate() {
-                    out.push(0x20);
-                    leb_u32(&mut out, *local);
-                    if n > 0 {
-                        out.push(0xA0);
-                    }
+            let mut compared = if blocks.plain { compare(ops, i, cold, &blocks) } else { None };
+            if let Some(c) = &compared {
+                let (from, to) = known_spans.entry(c.local).or_insert_with(|| spans(ops, &blocks, c.local));
+                let mut reads = |at: usize| from.partition_point(|&f| f <= at) - to.partition_point(|&t| t < at);
+                // The first span is the one read first; with a copy, the second begins there.
+                let copied = c.reads == 1 || reads(blocks.end[c.slow] + 2) == 1;
+                if reads(i + 1) != 1 || reads(blocks.end[c.slow] - 1) != 1 || !copied {
+                    compared = None;
                 }
-                out.push(0x22);
-                leb_u32(&mut out, sum);
-                out.push(0x20);
-                leb_u32(&mut out, sum);
-                out.push(0x62);
-                done = i + count;
+            }
+            if let Some(c) = compared {
+                let constant = match ops.get(i.wrapping_sub(1)) {
+                    Some((Operator::F64Const { value }, _)) => Some(f64::from_bits(value.bits())).filter(|v| !v.is_nan()),
+                    _ => None,
+                };
+                local(&mut out, SET, right);
+                local(&mut out, SET, left);
+                let outer = match ops[c.jump].0 {
+                    Operator::If { .. } => {
+                        let other = blocks.other[c.jump].is_some();
+                        if other {
+                            out.push(0x02);
+                            out.extend_from_slice(&source(&ops[c.jump].1)[1..]);
+                        }
+                        out.extend_from_slice(&[0x02, 0x40, 0x02, 0x40, 0x02, 0x40]);
+                        2 + other as u32
+                    }
+                    _ => {
+                        out.extend_from_slice(&[0x02, 0x40, 0x02, 0x40]);
+                        1
+                    }
+                };
+                let Some((_, numbers)) = nan_test(&ops[i + 2..], &cold[i + 2..]) else { unreachable!() };
+                comparable(&mut out, &numbers);
+                skip(&mut out, &mut hints);
+                done = c.slow + 1;
+                open.push(New { deeper: [outer; 2], then: Some((op.clone(), constant, c)), ..New::new(now, [true; 2]) });
+                now = true;
                 continue;
+            }
+            if let Some((count, numbers)) = nan_test(&ops[i..], &cold[i..]) {
+                let at = i + count;
+                let other = blocks.other[at].is_some();
+                // What was on the stack goes to its local before a block begins.
+                let put = |out: &mut Vec<u8>| {
+                    if let Operator::LocalTee { local_index } = op {
+                        local(out, SET, *local_index);
+                    }
+                };
+                if !other {
+                    put(&mut out);
+                    comparable(&mut out, &numbers);
+                    hints.push((out.len() as u32, true));
+                    // if, with nothing in it, else
+                    out.extend_from_slice(&[0x04, 0x40, 0x05]);
+                    open.push(New::new(now, [true; 2]));
+                    (now, done) = (true, at + 1);
+                    continue;
+                }
+                if blocks.plain && !matches!(ops[at].0, Operator::If { blockty: wasmparser::BlockType::FuncType(_) }) {
+                    put(&mut out);
+                    out.push(0x02);
+                    out.extend_from_slice(&source(&ops[at].1)[1..]);
+                    out.extend_from_slice(&[0x02, 0x40]);
+                    comparable(&mut out, &numbers);
+                    skip(&mut out, &mut hints);
+                    // br 1, end
+                    open.push(New { deeper: [1, 0], other: Some(&[0x0C, 0x01, 0x0B]), ..New::new(now, [true, false]) });
+                    (now, done) = (true, at + 1);
+                    continue;
+                }
             }
             if let Some((x, k, r)) = remainder(&ops[i..]) {
                 let number = |out: &mut Vec<u8>, n: f64| {
                     out.push(0x44);
                     out.extend_from_slice(&n.to_le_bytes());
                 };
-                // i64.const (signed LEB128) and i64.lt_u
+                // i64.const and i64.lt_u
                 let below = |out: &mut Vec<u8>, bits: u64| {
                     out.push(0x42);
-                    let mut rest = bits as i64;
-                    while !(-64..64).contains(&rest) {
-                        out.push(rest as u8 | 0x80);
-                        rest >>= 7;
-                    }
-                    out.extend_from_slice(&[rest as u8 & 0x7F, 0x54]);
+                    signed(out, bits as i64);
+                    out.push(0x54);
                 };
-                out.push(0x20);
-                leb_u32(&mut out, x);
+                let at = i + REMAINDER;
+                // The jump can go straight to the arms, if the blocks for it can begin here.
+                let jumps = blocks.plain
+                    && cold[at] != Cold::Then
+                    && !matches!(ops[at].0, Operator::If { blockty: wasmparser::BlockType::FuncType(_) })
+                    && matches!(ops[..i].last(), Some((Operator::LocalGet { local_index } | Operator::LocalTee { local_index }, _)) if *local_index == x);
+                let other = blocks.other[at].is_some();
+                if jumps {
+                    out.push(0x1A);
+                    if other {
+                        out.push(0x02);
+                        out.extend_from_slice(&source(&ops[at].1)[1..]);
+                    }
+                    out.extend_from_slice(&[0x02, 0x40, 0x02, 0x40]);
+                    local(&mut out, GET, x);
+                }
+                local(&mut out, GET, x);
                 number(&mut out, inverse(k));
                 out.extend_from_slice(&[0xA2, 0x9C]);
                 number(&mut out, k);
-                out.extend_from_slice(&[0xA2, 0xA1, 0x22]);
-                leb_u32(&mut out, r);
+                out.extend_from_slice(&[0xA2, 0xA1]);
+                local(&mut out, TEE, r);
                 number(&mut out, 0.0);
-                out.extend_from_slice(&[0x66, 0x20]);
-                leb_u32(&mut out, x);
+                out.push(0x66);
+                local(&mut out, GET, x);
                 // (its bits) < (those of LIMIT), and
                 out.push(0xBD);
                 below(&mut out, LIMIT.to_bits());
                 out.push(0x71);
-                // if (result i32) 1 else r > 0 and r < k and |x| < LIMIT end, asked of the bits as well
-                hints.push((out.len() as u32, true));
-                out.extend_from_slice(&[0x04, 0x7F, 0x41, 0x01, 0x05, 0x20]);
-                leb_u32(&mut out, r);
+                // or else r > 0 and r < k and |x| < LIMIT, asked of the bits as well
+                if jumps {
+                    skip(&mut out, &mut hints);
+                } else {
+                    hints.push((out.len() as u32, true));
+                    out.extend_from_slice(&[0x04, 0x7F, 0x41, 0x01, 0x05]);
+                }
+                local(&mut out, GET, r);
                 out.extend_from_slice(&[0xBD, 0x42, 0x01, 0x7D]);
                 below(&mut out, k.to_bits() - 1);
-                out.push(0x20);
-                leb_u32(&mut out, x);
+                local(&mut out, GET, x);
                 out.extend_from_slice(&[0xBD, 0x42, 0x01, 0x86]);
                 below(&mut out, LIMIT.to_bits() << 1);
-                out.extend_from_slice(&[0x71, 0x0B]);
-                done = i + REMAINDER;
+                out.push(0x71);
+                if jumps {
+                    // br_if 0, br 1, end
+                    out.extend_from_slice(&[0x0D, 0x00, 0x0C, 0x01, 0x0B]);
+                    open.push(New { deeper: [other as u32, 0], other: Some(&[0x0C, 0x01, 0x0B]), ..New::new(now, [false, cold[at] == Cold::Else]) });
+                    done = at + 1;
+                } else {
+                    out.push(0x0B);
+                    done = at;
+                }
                 continue;
             }
             if let Some(x) = nan_to_zero(&ops[i..]) {
-                for code in [0x21, 0x20, 0x20] {
-                    out.push(code);
-                    leb_u32(&mut out, x);
+                for code in [SET, GET, GET] {
+                    local(&mut out, code, x);
                 }
-                out.push(0x62);
-                hints.push((out.len() as u32, false));
-                out.extend_from_slice(&[0x04, 0x7C, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x05, 0x20]);
-                leb_u32(&mut out, x);
-                out.push(0x0B);
+                // if x >= x then x else 0
+                out.push(0x66);
+                hints.push((out.len() as u32, true));
+                out.extend_from_slice(&[0x04, 0x7C]);
+                local(&mut out, GET, x);
+                out.extend_from_slice(&[0x05, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B]);
                 done = i + 6;
                 continue;
+            }
+            match &ops[i..] {
+                [(Operator::F64Const { value }, _), (Operator::F64Eq | Operator::F64Ne, _), ..] if cfg!(target_arch = "x86_64") && !f64::from_bits(value.bits()).is_nan() => {
+                    equals(&mut out, f64::from_bits(value.bits()), matches!(ops[i + 1].0, Operator::F64Ne));
+                    done = i + 2;
+                    continue;
+                }
+                [(Operator::I32Const { value }, _), (Operator::I32RemU, _), ..] => {
+                    if let Some(inverse) = divides_wide(*value as u32) {
+                        local(&mut out, TEE, whole);
+                        // i64.extend_i32_u, i64.const, i64.mul_wide_u; the upper half is on top
+                        out.extend_from_slice(&[0xAD, 0x42]);
+                        signed(&mut out, inverse as i64);
+                        out.extend_from_slice(&[0xFC, 0x16]);
+                        local(&mut out, SET, high);
+                        out.push(0x1A);
+                        local(&mut out, GET, whole);
+                        local(&mut out, GET, high);
+                        out.extend_from_slice(&[0xA7, 0x41]);
+                        signed(&mut out, *value as i64);
+                        out.extend_from_slice(&[0x6C, 0x6B]);
+                        done = i + 2;
+                        continue;
+                    }
+                }
+                _ => {}
             }
         }
         if cold[i] != Cold::None {
@@ -441,34 +754,100 @@ fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold], order: &
                 out.push(bytes[range.start - start]);
                 leb_u32(&mut out, order.index(*function_index));
             }
-            _ => out.extend_from_slice(&bytes[range.start - start..range.end - start]),
+            Operator::Br { relative_depth } | Operator::BrIf { relative_depth } => {
+                out.push(bytes[range.start - start]);
+                leb_u32(&mut out, depth(&open, *relative_depth));
+            }
+            Operator::BrTable { targets } => {
+                out.push(0x0E);
+                leb_u32(&mut out, targets.len());
+                for target in targets.targets() {
+                    leb_u32(&mut out, depth(&open, target?));
+                }
+                leb_u32(&mut out, depth(&open, targets.default()));
+            }
+            Operator::Else => out.extend_from_slice(open.last().and_then(|o| o.other).unwrap_or(&[0x05])),
+            _ if matches!(op, Operator::End) && open.last().is_some_and(|o| o.then.is_some()) => {
+                let Some(New { around, then: Some((with, constant, c)), .. }) = open.pop() else { continue };
+                now = around;
+                let test = |out: &mut Vec<u8>| {
+                    local(out, GET, left);
+                    match (constant, &with) {
+                        (Some(k), Operator::F64Eq | Operator::F64Ne) if cfg!(target_arch = "x86_64") => equals(out, k, matches!(with, Operator::F64Ne)),
+                        _ => {
+                            local(out, GET, right);
+                            out.push(match with {
+                                Operator::F64Eq => 0x61,
+                                Operator::F64Ne => 0x62,
+                                Operator::F64Lt => 0x63,
+                                Operator::F64Gt => 0x64,
+                                Operator::F64Le => 0x65,
+                                _ => 0x66,
+                            });
+                        }
+                    }
+                };
+                local(&mut out, GET, c.local);
+                if let Operator::BrIf { relative_depth } = ops[c.jump].0 {
+                    let to = depth(&open, relative_depth);
+                    if c.not {
+                        out.push(0x45);
+                    }
+                    out.push(0x0D);
+                    leb_u32(&mut out, to + 2);
+                    out.extend_from_slice(&[0x0C, 0x01, 0x0B]);
+                    test(&mut out);
+                    if c.not {
+                        out.extend_from_slice(&[0x04, 0x40, 0x05, 0x0C]);
+                        leb_u32(&mut out, to + 2);
+                    } else {
+                        out.push(0x0D);
+                        leb_u32(&mut out, to + 1);
+                    }
+                    out.extend_from_slice(if c.not { &[0x0B, 0x0B] } else { &[0x0B] });
+                } else {
+                    let other = blocks.other[c.jump].is_some();
+                    if !c.not {
+                        out.push(0x45);
+                    }
+                    // br_if to the other arm, br to this one, end
+                    out.extend_from_slice(&[0x0D, 0x02, 0x0C, 0x01, 0x0B]);
+                    test(&mut out);
+                    out.extend_from_slice(if c.not { &[0x0D, 0x01, 0x0B] } else { &[0x0D, 0x00, 0x0C, 0x01, 0x0B] });
+                    open.push(New { deeper: [other as u32, 0], other: Some(&[0x0C, 0x01, 0x0B]), ..New::new(now, [false, cold[c.jump] == Cold::Else]) });
+                }
+                done = c.jump + 1;
+                continue;
+            }
+            _ => out.extend_from_slice(source(range)),
         }
         // Where a new basic block begins that would count as warm: whether it is cold.
         let marked = match op {
             Operator::If { .. } => {
                 let arms = [now || cold[i] == Cold::Then, now || cold[i] == Cold::Else];
-                open.push((now, arms));
+                open.push(New::new(now, arms));
                 let marked = now && cold[i] != Cold::Then;
                 now = arms[0];
                 marked
             }
             Operator::Else => {
-                let Some((around, arms)) = open.last() else { continue };
-                now = arms[1];
+                let Some(o) = open.last_mut() else { continue };
+                o.in_else = true;
+                now = o.arms[1];
                 // The `else` of an `if` that is hinted as likely is cold by that hint.
-                *around && cold_else_is_unhinted(ops, cold, i)
+                if o.other.is_some() { now } else { o.around && cold_else_is_unhinted(ops, cold, i) }
             }
             Operator::Block { .. } | Operator::TryTable { .. } => {
-                open.push((now, [now; 2]));
+                open.push(New::new(now, [now; 2]));
                 false
             }
             Operator::Loop { .. } => {
-                open.push((now, [now; 2]));
+                open.push(New::new(now, [now; 2]));
                 now
             }
             Operator::End => {
-                let Some((around, _)) = open.pop() else { continue };
-                now = around;
+                let Some(o) = open.pop() else { continue };
+                now = o.around;
                 now
             }
             Operator::BrIf { .. } => now,
