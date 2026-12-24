@@ -295,8 +295,9 @@ pub fn mod_sets(mut c: C) {
 }
 
 /// 変数の途中の値がほかから見えず、スレッドも終わらせない文
-pub fn quiet(o: Sp) -> bool {
-    o is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
+pub fn quiet(s: S) -> bool {
+    if s.op == Sp.Ext { return s.a >= EXT_LOG }
+    s.op is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
 }
 
 /// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える 64: 代入が複数ある
@@ -304,7 +305,7 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     let i = head
     while i != 0 {
         let s = c.ss[i]
-        if !quiet(s.op) { m[c.vs.len()] |= 1 }
+        if !quiet(s) { m[c.vs.len()] |= 1 }
         match s.op {
             .Set => {
                 if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
@@ -706,7 +707,10 @@ pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, ea
         if tried > 8 { break }
         if env.len() == 0 {
             env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
-            for x in 0..c.vs.len() { if !c.vs[x].list && (m[x] & 6) == 0 { env[x] = var_bounds(c, x) } }
+            for x in 0..c.vs.len() {
+                if c.vs[x].list { continue }
+                if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
+            }
             if each != NONE && (m[each] & 84) == 0 { env[each] = Bounds { lo: 1, hi: count } }
         }
         let step = reach(mut c, body, v, m, mut env)
@@ -831,6 +835,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
                     let input = env_bounds(c, n.a, env)
                     if input.lo >= 0 && input.lo <= input.hi {
                         activate_integer(mut c, v, r, mut active)
+                        c.hull[v] = r
                     }
                 }
             }
@@ -856,7 +861,13 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
             // ループの先頭には最後の条件判定も含まれる。
             if limit.hi + hi > r.hi { r.hi = limit.hi + hi }
         }
+        let whole = r
+        if loop_stmt.op == Sp.Repeat {
+            if lo < 0 { whole.lo += lo }
+            if hi > 0 { whole.hi += hi }
+        }
         activate_integer(mut c, v, r, mut active)
+        c.hull[v] = whole
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0) }
