@@ -853,7 +853,49 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
         prev = i
         i = s.nx
     }
-    newhead
+    fdrop_dead(mut c, newhead)
+}
+
+/// xを読まないと言い切れる、余計なことをしない式か
+fn funread(c: C, i: u64, x: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Arg => true,
+        .Var => n.a != x,
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => funread(c, n.a, x) && funread(c, n.b, x),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Not => funread(c, n.a, x),
+        _ => false
+    }
+}
+
+/// 読まれる前にすぐ上書きされる代入を消す。畳んだループの前の初期値などが残っている
+fn fdrop_dead(mut c: C, head: u64) -> u64 {
+    let first = head
+    let prev: u64 = 0
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        let dead = false
+        if s.op == Sp.Set && !s.y && funread(c, s.b, NONE) {
+            let j = s.nx
+            let far: u64 = 0
+            while j != 0 && far < 32 {
+                let t = c.ss[j]
+                if t.op != Sp.Set || t.y || !funread(c, t.b, s.a) { break }
+                if t.a == s.a {
+                    dead = true
+                    break
+                }
+                j = t.nx
+                far += 1
+            }
+        }
+        if dead {
+            if prev == 0 { first = s.nx } else { c.ss[prev].nx = s.nx }
+        } else { prev = i }
+        i = s.nx
+    }
+    first
 }
 
 // 手続きごとの入口

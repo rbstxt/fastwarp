@@ -517,6 +517,26 @@ fn unmark(mut c: C, l: u64, h: (u64, bool), m: u64) {
     end(mut c)
 }
 
+/// どこかで検索されるリストか。rtはよく検索されるリストに索引を作るので、中身を書き換えたら旗(INDEXED)を下ろす
+fn sought(mut c: C, l: u64) -> bool {
+    if c.sought.len() != c.vs.len() {
+        c.sought = Vec.filled<bool>(c.vs.len(), false)
+        for i in 0..c.ns.len() { if c.ns[i].op is .Find | .Has { c.sought[c.ns[i].a] = true } }
+    }
+    c.sought[l]
+}
+
+/// 要素の書き換えと末尾の削除のあとに呼ぶ。末尾への追加では要らない
+fn stir(mut c: C, l: u64) {
+    if !sought(mut c, l) { return }
+    laddr(mut c, l)
+    laddr(mut c, l)
+    c.mem(I32LD, 12)
+    c.i32(0x7FFF_FFFF)
+    c.b(0x71)
+    c.mem(I32ST, 12)
+}
+
 fn put(mut c: C, h: (u64, bool)) {
     c.get_(h.0)
     c.mem(if h.1 { F64ST } else { I64ST }, 0)
@@ -588,6 +608,7 @@ fn replace_at(mut c: C, l: u64, k: u64, x: u64) {
         c.get_(h.0)
         c.mem(if h.1 { F64ST } else { I64ST }, k * 8)
         unmark(mut c, l, h, m)
+        stir(mut c, l)
         learn(mut c, l, k, h)
         if n == NONE {
             let at = item_at(mut c, l, k)
@@ -640,6 +661,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     c.b(0x6A)
     put(mut c, h)
     unmark(mut c, l, h, m)
+    stir(mut c, l)
     if !numeric && !direct {
         else_(mut c)
         laddr(mut c, l)
@@ -665,6 +687,10 @@ fn clear(mut c: C, l: u64) {
     off = vaddr(mut c, l)
     let o2 = vaddr(mut c, l)
     c.mem(I32LD, o2 + 12)
+    if sought(mut c, l) {
+        c.i32(0x7FFF_FFFF)
+        c.b(0x71)
+    }
     c.i32(1)
     c.b(0x72)
     c.mem(I32ST, off + 12)
@@ -828,6 +854,7 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0x6B)
                     note(mut c, s.a)
                     c.mem(I32ST, off + 4)
+                    stir(mut c, s.a)
                     end(mut c)
                     drop_items(mut c, s.a)
                     set_length(mut c, s.a, NONE)
