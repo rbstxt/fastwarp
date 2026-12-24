@@ -997,7 +997,7 @@ pub fn step(cx: &mut Cx) -> Result<()> {
 }
 
 fn step_with(cx: &mut Cx) -> Result<()> {
-    crate::scheduler::remove_killed(cx)?;
+    crate::scheduler::sweep(cx, true)?;
     for hat in [Hat::Touching, Hat::Greater] {
         if let Some(starts) = cx.data().hat(hat) {
             crate::scheduler::start_edge(cx, starts)?;
@@ -1074,6 +1074,19 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
 }
 
 // Waiting
+
+impl Host {
+    /// Whether what a script waits for is over since the last frame. "Broadcast and wait" is no promise: it looks for
+    /// itself. Nor is a rest, which scratch-vm asks about in each pass.
+    pub fn promise_kept(&self, handle: i32) -> bool {
+        match self.handles.get(Key::from_number(handle)) {
+            Some(Handle::Sleep { until, rest, .. }) => *rest || self.frame_start >= *until,
+            Some(Handle::Sound(player)) => self.audio.finished(*player, self.frame_start),
+            Some(Handle::Ask(ask)) => !self.asks.iter().any(|a| a.id == *ask),
+            Some(Handle::Threads(_)) | None => false,
+        }
+    }
+}
 
 /// The status that a waiting script returns: 0 over, 1 go on in this frame, 2 a wait like a promise.
 pub fn busy(cx: &mut Cx, id: i32) -> i32 {

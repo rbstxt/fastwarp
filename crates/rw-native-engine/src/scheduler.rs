@@ -494,8 +494,9 @@ fn drop_all(cx: &mut Cx, list: Vec<u32>) -> Result<()> {
     Ok(())
 }
 
-/// Forgets threads that were stopped between two frames, or by a thread behind them in the last pass.
-pub fn remove_killed(cx: &mut Cx) -> Result<()> {
+/// Forgets threads that were stopped since the last pass, or in it by a thread behind them. Between two frames those
+/// whose promise was kept run again, which "broadcast and wait" can tell before they get their turn.
+pub fn sweep(cx: &mut Cx, between_frames: bool) -> Result<()> {
     let (m, h) = split(cx);
     let c = h.threads.ctl;
     let (list, len) = (Mem(m).u32(c + ctl::LIST), Mem(m).u32(c + ctl::LEN));
@@ -510,6 +511,9 @@ pub fn remove_killed(cx: &mut Cx) -> Result<()> {
             r.place = NOWHERE;
             r.generation = r.generation.wrapping_add(1);
             continue;
+        }
+        if between_frames && r.state == state::WAITING && h.promise_kept(r.handle) {
+            r.state = state::RUNNING;
         }
         if kept != i {
             r.place = kept;
@@ -540,7 +544,7 @@ fn settle(cx: &mut Cx) -> Result<()> {
             MemMut(m).set_u32(list + i as u32 * 4, at);
         }
         MemMut(m).set_u32(c + ctl::LEN, len);
-        remove_killed(cx)?;
+        sweep(cx, false)?;
     }
     for at in std::mem::take(&mut cx.data_mut().threads.left) {
         clean(cx, at)?;
