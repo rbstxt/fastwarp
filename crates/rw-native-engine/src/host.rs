@@ -101,7 +101,7 @@ pub struct Wasm {
     pub undefined: Option<TypedFunc<(), i64>>,
     pub run: Option<TypedFunc<(i32, i32, i32), i32>>,
     /// The passes over all threads (`inject.rs`).
-    pub pass: Option<TypedFunc<(f64, i32, i32), i32>>,
+    pub pass: Option<TypedFunc<(f64, i32), i32>>,
 }
 
 /// What does not change while a project runs, but for the memory kept for later.

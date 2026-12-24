@@ -199,7 +199,7 @@ pub struct Injected {
     pub globals: u32,
 }
 
-/// The module with `pass(end: f64, many: i32, resume: i32) -> i32` in it, and its globals exported as `g0`, `g1`, …
+/// The module with `pass(end: f64, resume: i32) -> i32` in it, and its globals exported as `g0`, `g1`, …
 pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     if module.len() < 8 {
         bail!("not a wasm module");
@@ -269,7 +269,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                 out.extend_from_slice(&[0x60, 2, 0x7F, 0x7F, 1, 0x7F]); // enter: (i32, i32) -> i32
                 out.extend_from_slice(&[0x60, 3, 0x7F, 0x7E, 0x7F, 1, 0x7F]); // send: (i32, i64, i32) -> i32
                 out.extend_from_slice(&[0x60, 1, 0x7F, 1, 0x7F]); // wait: i32 -> i32
-                out.extend_from_slice(&[0x60, 3, 0x7C, 0x7F, 0x7F, 1, 0x7F]); // pass: (f64, i32, i32) -> i32
+                out.extend_from_slice(&[0x60, 2, 0x7C, 0x7F, 1, 0x7F]); // pass: (f64, i32) -> i32
                 out.extend_from_slice(&[0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7F]); // part: (i32, i32, i32) -> i32
             })?,
             3 => append(data, code.len() as u32, |out| code.iter().for_each(|(ty, _)| (first_type + ty).encode(out)))?,
@@ -570,12 +570,11 @@ fn picture(c: &mut InstructionSink, at: Places) {
 }
 
 /// The passes over all threads. Goes on by itself while nothing needs the host: no picture to draw, no thread
-/// that leaves something behind, and `end` not reached. `many`: whether more than one pass may run.
-/// `resume`: goes on in the middle of a pass, after `ctl::NEXT`.
+/// that leaves something behind, and `end` not reached. `resume`: goes on in the middle of a pass, after `ctl::NEXT`.
 fn pass(at: Places, numbers: &Numbers) -> Function {
-    let [end, many, resume] = [0, 1, 2];
-    let [i, p, s, r, active, idle, over, clean, w, q, k, e, list, turn, same] = std::array::from_fn(|n| n as u32 + 3);
-    let [leaf, leaf_func, time, last] = [18, 19, 20, 21];
+    let [end, resume] = [0, 1];
+    let [i, p, s, r, active, idle, over, clean, w, q, k, e, list, turn, same] = std::array::from_fn(|n| n as u32 + 2);
+    let [leaf, leaf_func, time, last] = [17, 18, 19, 20];
     let mut f = Function::new([(17, ValType::I32), (2, ValType::F64)]);
     let mut c = f.instructions();
     let base = at.ctl as i32;
@@ -704,7 +703,7 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
     if at.clock {
         // The only one there is: no need to look for the next, as long as another pass follows.
-        ctl!(LEN).i32_const(1).i32_eq().local_get(many).i32_and().if_(EMPTY);
+        ctl!(LEN).i32_const(1).i32_eq().if_(EMPTY);
         picture(&mut c, at);
         ctl!(DETACHED).i32_or().i32_eqz();
         clock(&mut c, at.ctl + ctl::NOW);
@@ -740,6 +739,8 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
         c.end();
         c.local_get(r).i32_const(2).i32_eq().if_(EMPTY);
         c.local_get(p).i32_const(state::WAITING as i32).i32_store(arg(thread::STATE, 2));
+        // It may have changed something on its way there, so one that stood still before may not do so again.
+        c.i32_const(1).local_set(over);
         c.br(2); // next
         c.end();
         c.local_get(p).i32_const(state::DONE as i32).i32_store(arg(thread::STATE, 2));
@@ -802,9 +803,6 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.end();
     c.local_get(r).if_(EMPTY);
     c.i32_const(exit::REST).return_();
-    c.end();
-    c.local_get(many).i32_eqz().if_(EMPTY);
-    c.i32_const(exit::LOOK).return_();
     c.end();
     picture(&mut c, at);
     ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);

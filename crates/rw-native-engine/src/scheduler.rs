@@ -743,8 +743,6 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     let (end, turbo, redraw) = (start + 0.75 * h.step_ms, h.turbo, h.io + io::REDRAW);
     MemMut(m).set_f64(h.io + io::FRAME_START, start);
     MemMut(m).set_i32(c + ctl::FIRST, 1);
-    // A made-up clock moves on when `pass` asks for the time between two passes (`h.now`).
-    let many = 1;
     let pass = h.wasm().pass.clone().expect("the project is there before it runs");
     loop {
         let (m, h) = split(cx);
@@ -754,7 +752,7 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         }
         let mut resume = 0;
         let code = loop {
-            match pass.call(cx.as_context_mut(), (end, many, resume)) {
+            match pass.call(cx.as_context_mut(), (end, resume)) {
                 Ok(exit::CLEAN) => {
                     let subject = mem(cx).u32(c + ctl::SUBJECT);
                     clean(cx, subject)?;
