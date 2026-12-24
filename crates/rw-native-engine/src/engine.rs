@@ -125,6 +125,10 @@ pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) 
 pub fn compile_project(engine: &Engine, size: usize, quietly: bool, make: impl FnOnce() -> Result<Code> + Send) -> Result<(Module, Order)> {
     let pool = pool_builder(size).start_handler(move |_| if quietly { step_back() }).build()?;
     let (wasm, order) = pool.install(|| prepare(&make()?))?;
+    if std::env::var_os("FASTWARP_PERF_MAP").is_some() {
+        // The functions have other numbers here than in what the compiler made.
+        let _ = std::fs::write(format!("/tmp/perf-{}.wasm", std::process::id()), &wasm);
+    }
     match CODE_CACHE.get() {
         Some(dir) => compile_cached(pool, engine, &wasm, dir),
         None => compile_in(pool, engine, &wasm),

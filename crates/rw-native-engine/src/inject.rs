@@ -58,7 +58,9 @@ pub mod ctl {
     /// Who receives a message, by its text: `KNOWN` entries of the text, 8 bytes, and the address of its receivers.
     pub const MESSAGES: u32 = 80;
     pub const KNOWN: u32 = 64;
-    pub const END: u32 = MESSAGES + KNOWN * 16;
+    /// Set when the next to ask the host for the time is a script that wants to know whether it took too long.
+    pub const LATE: u32 = MESSAGES + KNOWN * 16;
+    pub const END: u32 = LATE + 8;
 }
 
 /// The scripts that a message starts, in order.
@@ -377,13 +379,19 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
     let (mut out, mut copied) = (Vec::new(), 0);
     // `run` catches what no `try` in the script itself does.
     let mut caught = false;
+    // The compiler's function that looks every 100 turns whether 500 ms are over has just set its count back.
+    let mut counted = false;
     while !reader.eof() {
         let start = reader.original_position();
         let mut new = Vec::new();
         let mut s = InstructionSink::new(&mut new);
-        match reader.read()? {
+        let operator = reader.read()?;
+        let late = std::mem::replace(&mut counted, matches!(operator, Operator::GlobalSet { global_index: 1 }));
+        match operator {
             Operator::Call { function_index: f } => match Some(f) {
                 _ if f == now && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::NOW),
+                // Made-up time moves on with that question.
+                _ if f == now && at.clock == Source::Host && late => _ = s.i32_const((at.ctl + ctl::LATE) as i32).i32_const(1).i32_store(arg(0, 2)).call(f),
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast => _ = s.call(numbers.send()),
                 f if f == busy => _ = s.call(numbers.wait()),
