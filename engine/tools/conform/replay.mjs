@@ -450,7 +450,8 @@ async function main() {
   }
   const outFile = opt.out ?? 'out/replay/replay.json';
   mkdirSync(dirname(resolve(outFile)), { recursive: true });
-  writeFileSync(resolve(outFile), JSON.stringify(out, null, 1));
+  // The whole states served the comparison. Written out, those of a project with long lists fill gigabytes.
+  writeFileSync(resolve(outFile), JSON.stringify(out, (key, value) => key === 'stateTexts' ? undefined : value, 1));
   console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\treason\tcompared through\tfirst differing frame / field\tframes TW / FW');
   for (const p of Object.values(out.projects)) {
     const s = p.summary;
