@@ -4,9 +4,13 @@
 # Changed are src/cfg.rs and src/ion/{process,spill,liveranges,data_structures,mod}.rs; `diff` against the original shows all of it:
 # - `try_split_off_outer_loops`: a value that fits no register is first split where the loop depth changes, unless it
 #   was split at a conflict before (`split_at_conflict`) or a call in its deepest loop clobbers every register.
+#   Each of the deepest loops gets a piece of its own (`split_after_gap`).
 # - `full_clobbers`: no register is tried for what lives past a call that clobbers them all. Only saves compile time.
 # - `propagate_cold`: blocks between cold ones count as cold, so that empty ones do not load and store everything again.
 # - `stay_aside`: values are not split off at cold blocks that code gets past without a call.
+# - `passed_on`, `arrives_near`: a value stays in its register up to where it is given to a block's parameter, and
+#   arrives in one, where the original stores it at once and loads it again. Inlined recursion does little else.
+# - `MAX_SPLITS_PER_SPILLSET` is 8 instead of 2.
 #
 # src/fuzzing holds the original's fuzzer; to run it against the allocator's own checker for longer than a second,
 # raise `budget_ms` in src/fuzzing/ion.rs: cargo test --release --features fuzzing ion::smoke

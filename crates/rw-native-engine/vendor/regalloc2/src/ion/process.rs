@@ -435,6 +435,37 @@ impl<'a, F: Function> Env<'a, F> {
         }
     }
 
+    /// The end that keeps a range of `vreg`, last used by an instruction at `last_use`, up to where the value is passed
+    /// on to the parameter of a block, if that is before `end` and near.
+    ///
+    /// That is no use by an instruction, so without this the value would be stored after the instruction, and loaded
+    /// again for the parameter, though its register is often still free.
+    fn passed_on(&self, vreg: VRegIndex, last_use: ProgPoint, end: ProgPoint) -> Option<ProgPoint> {
+        const NEAR: usize = 4;
+        let cfg = &self.ctx.cfginfo;
+        let block = cfg.insn_block[last_use.inst().index()];
+        let first = self
+            .ctx
+            .blockparam_outs
+            .partition_point(|out| (out.from_vreg, out.from_block) < (vreg, block));
+        self.ctx.blockparam_outs[first..]
+            .iter()
+            .take_while(|out| out.from_vreg == vreg && out.from_block.index() < block.index() + NEAR)
+            .map(|out| cfg.block_exit[out.from_block.index()].next())
+            .take_while(|&to| to <= end)
+            .last()
+    }
+
+    /// Whether `vreg` is a parameter of the block that starts at `start`, first used within the same block. Its value
+    /// then may as well arrive in a register: as at a definition, nothing is won by storing it first.
+    fn arrives_near(&self, vreg: VRegIndex, start: ProgPoint, first_use: ProgPoint) -> bool {
+        let cfg = &self.ctx.cfginfo;
+        let block = cfg.insn_block[start.inst().index()];
+        self.ctx.vregs[vreg].blockparam == block
+            && cfg.block_entry[block.index()] == start
+            && cfg.insn_block[first_use.inst().index()] == block
+    }
+
     pub fn split_and_requeue_bundle(
         &mut self,
         bundle: LiveBundleIndex,
@@ -699,6 +730,7 @@ impl<'a, F: Function> Env<'a, F> {
                 }
                 let last_use = last_use.unwrap();
                 let split = ProgPoint::before(last_use.inst().next());
+                let split = self.passed_on(vreg, last_use, end).unwrap_or(split);
                 if split < end {
                     let spill = self
                         .get_or_create_spill_bundle(bundle, /* create_if_absent = */ true)
@@ -757,6 +789,9 @@ impl<'a, F: Function> Env<'a, F> {
                     continue;
                 }
                 let first_use = first_use.unwrap();
+                if self.arrives_near(vreg, start, first_use) {
+                    break;
+                }
                 let split = ProgPoint::before(first_use.inst());
                 if split > start {
                     let spill = self
@@ -892,14 +927,41 @@ impl<'a, F: Function> Env<'a, F> {
         let found = self.mark_outside_deepest_loops(bundle, &mut marks);
         if found {
             let outer = self.split_off_blocks(bundle, &marks);
-            for b in [bundle, outer] {
-                self.recompute_bundle_properties(b);
-                let prio = self.ctx.bundles[b].prio;
-                self.ctx.allocation_queue.insert(b, prio as usize, hint);
+            // Each loop for itself: what is in the way in one of them says nothing about the others.
+            let (mut next, mut rest) = (outer, Some(bundle));
+            loop {
+                self.recompute_bundle_properties(next);
+                let prio = self.ctx.bundles[next].prio;
+                self.ctx.allocation_queue.insert(next, prio as usize, hint);
+                let Some(inner) = rest else { break };
+                next = inner;
+                rest = self.split_after_gap(inner, &marks);
             }
         }
         self.ctx.scratch_block_marks = marks;
         found
+    }
+
+    /// Moves the ranges after the first gap that holds one of the `marked` blocks into a new bundle.
+    fn split_after_gap(&mut self, bundle: LiveBundleIndex, marked: &[bool]) -> Option<LiveBundleIndex> {
+        let cfg = &self.ctx.cfginfo;
+        let ranges = &self.ctx.bundles[bundle].ranges;
+        let at = 1 + ranges.windows(2).position(|pair| {
+            let from = cfg.insn_block[pair[0].range.to.prev().inst().index()].index() + 1;
+            let to = cfg.insn_block[pair[1].range.from.inst().index()].index();
+            from < to && marked[from..to].contains(&true)
+        })?;
+        let mut rest = LiveRangeList::new_in(self.ctx.bump());
+        rest.extend(ranges[at..].iter().copied());
+        self.ctx.bundles[bundle].ranges.truncate(at);
+        let new = self.ctx.bundles.add(self.ctx.scratch_bump.clone());
+        self.ctx.bundles[new].spillset = self.ctx.bundles[bundle].spillset;
+        self.ctx.bundles[new].split_at_conflict = self.ctx.bundles[bundle].split_at_conflict;
+        for entry in &rest {
+            self.ctx.ranges[entry.index].bundle = new;
+        }
+        self.ctx.bundles[new].ranges = rest;
+        Some(new)
     }
 
     /// Marks the blocks of a bundle that are nested less deeply than its deepest ones. `false` if none is, or if
