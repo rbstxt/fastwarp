@@ -1713,4 +1713,9 @@ await (async () => {
         assert.equal(picked, looks ? sprite : stage);
     }
     console.log('ok - clicks');
+
+    const started = [], input = Object.assign(Object.create(Input.prototype), {runtime: {startHats: (...hat) => started.push(hat)}});
+    for (const deltaY of [-3, 0, 1]) input.wheel(deltaY);
+    assert.deepEqual(started, [['key', 'up arrow'], ['key', 'down arrow']]);
+    console.log('ok - the wheel');
 })();
