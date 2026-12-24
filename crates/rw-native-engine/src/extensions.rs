@@ -169,7 +169,7 @@ fn rest(cx: &mut Cx, seconds: f64) -> i32 {
         Some(&(_, until, ended)) if ended == h.msecs && h.clock.is_real() => until,
         _ => h.now(),
     };
-    host::new_handle(cx, Handle::Sleep { until: from + (seconds * 1000.0), first: true, rest: true })
+    host::new_handle(cx, Handle::Rest { until: from + (seconds * 1000.0), first: true })
 }
 
 /// scratch-vm stores brightness / 2 as the shade when "set pen color to" runs. `rt_pen_color` leaves that

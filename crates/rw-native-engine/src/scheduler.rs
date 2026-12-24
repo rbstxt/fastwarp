@@ -512,7 +512,7 @@ pub fn sweep(cx: &mut Cx, between_frames: bool) -> Result<()> {
             r.generation = r.generation.wrapping_add(1);
             continue;
         }
-        if between_frames && r.state == state::WAITING && h.promise_kept(r.handle) {
+        if between_frames && r.state == state::WAITING && h.wake(r.handle) {
             r.state = state::RUNNING;
         }
         if kept != i {

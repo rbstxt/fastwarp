@@ -1,6 +1,6 @@
 //! Every `h.*` function that compiled projects import (`engine/web/host/imports.js`).
 
-use crate::host::{self, Cx, Handle, Hat, Host, TargetId, at, mem_mut, new_string, split, text, units};
+use crate::host::{self, Cx, Handle, Hat, Host, Promise, TargetId, at, mem_mut, new_string, split, text, units};
 use crate::input::{KeyArg, key_arg_to_scratch};
 use crate::jsmath::{self, js_round};
 use crate::values::{MemMut, STRING_TAG, TAG_MASK, Value, number_bits};
@@ -158,7 +158,7 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     }
     let now = h.clock.now();
     let player = h.audio.play(id, (target.sprite, index as u32), sound.seconds, target.pitch, wait != 0, now);
-    Ok(if wait != 0 { host::new_handle(cx, Handle::Sound(player)) } else { 0 })
+    Ok(if wait != 0 { host::new_handle(cx, Handle::Promise(Promise::Sound(player))) } else { 0 })
 }
 
 fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i32 {
@@ -336,7 +336,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         if let Some(target) = scheduler::active_target(&cx) {
             host::say_until(cx.data_mut(), target, until);
         }
-        Ok(host::new_handle(&mut cx, Handle::Sleep { until, first: true, rest: false }))
+        Ok(host::new_handle(&mut cx, Handle::Promise(Promise::Time(until))))
     });
     h!("last_key", |cx| -> i64 {
         let name = cx.data().input.last.map(|k| k.to_string()).unwrap_or_default();
