@@ -164,7 +164,8 @@ impl Tree {
     /// as part of their parent block, not listed as separate items.
     pub(crate) fn from_layout(layout: &Layout, workspace: &Workspace) -> Self {
         let mut scripts = Vec::new();
-        for script in &layout.scripts {
+        for &script_idx in &layout.draw_order {
+            let script = &layout.scripts[script_idx];
             if !workspace
                 .blocks
                 .get(&script.root)

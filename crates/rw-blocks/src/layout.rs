@@ -1940,7 +1940,8 @@ impl Layout {
     /// a handful of entries per frame instead of 2,000.
     pub fn visible_chunks<'a>(&'a self, viewport: Rect) -> Vec<(&'a Script, &'a Chunk)> {
         let mut out = Vec::new();
-        for script in &self.scripts {
+        for &script_idx in &self.draw_order {
+            let script = &self.scripts[script_idx];
             if !script.bounds.intersects(viewport) {
                 continue;
             }
