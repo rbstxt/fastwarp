@@ -403,7 +403,9 @@ async function main() {
   if (opt.native) {
     console.log(`\n| project | ${engines[0]} / native | ${engines[0]} ms | native ms | at frame | reached | first other state | drifted |\n| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |`);
     for (const { id, title, native: n } of Object.values(out.projects)) {
-      const other = n.error ? `ERROR ${n.error}` : n.firstDiffFrame === null ? '' : `${n.firstDiffFrame}: ${n.detail?.target ?? ''} ${n.detail?.field ?? ''}`;
+      // The two values as well where they are numbers: a text may be the author's.
+      const number = v => /(?:^|[=:])(-?[\d.]+(?:e[+-]?\d+)?|true|false|-?Infinity|NaN)$/.exec(v ?? '')?.[1], values = [number(n.detail?.tw), number(n.detail?.bw)];
+      const other = n.error ? `ERROR ${n.error}` : n.firstDiffFrame === null ? '' : `${n.firstDiffFrame}: ${n.detail?.target ?? ''} ${n.detail?.field ?? ''}${values.every(v => v !== undefined) ? ` ${values.join(' / ')}` : ''}`;
       console.log(`| ${id} ${(title ?? '').replaceAll('|', '/')} | ${n.ratio ?? '-'} | ${n.theirMs ?? '-'} | ${n.ms ?? '-'} | ${n.scoreFrame ?? '-'} | ${n.frames.join(' ')} of ${n.recorded}${n.cut ? ' cut' : ''} | ${other.replaceAll('|', '/').slice(0, 160)} | ${n.drifted ?? '-'} |`);
     }
   }
