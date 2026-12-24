@@ -168,6 +168,9 @@ export class Scheduler {
         this.inThreads = false;
         this.idle = 0; // threads of this pass that are only waiting, or far below 0: see mustPassAgain
         this.unclocked = 0; // passes after which spin did not look at the clock
+        // Passes that a frame takes, for replays of a recording. 0: as many as there is time for.
+        this.passLimit = 0;
+        this.passes = 0; // of the last frame with a limit
         this.slotThreads = [undefined];
         this.nextSlot = 1;
         this.threadPool = [];
@@ -774,16 +777,20 @@ export class Scheduler {
         runtime.updateCurrentMSecs();
         this.timer.start();
         // Measurements that count the passes replace timeElapsed.
-        const until = this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
+        const limit = this.passLimit;
+        let until = this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
+        this.passes = 0;
         let numActiveThreads = Infinity;
         let ranFirstTick = false;
         let doneScripts = null;
 
         while (runtime.threads.length > 0 &&
                numActiveThreads > 0 &&
-               this.timer.timeElapsed() < WORK_TIME &&
-               (runtime.turboMode || !runtime.redrawRequested)) {
+               (limit ? this.passes < limit : this.timer.timeElapsed() < WORK_TIME &&
+               (runtime.turboMode || !runtime.redrawRequested))) {
             numActiveThreads = this.idle = 0;
+            if (limit) until = this.passes - limit;
+            const alone = this.unclocked;
             let stoppedThread = false;
             const threads = runtime.threads;
             const values = runtime.values;
@@ -851,6 +858,7 @@ export class Scheduler {
             }
             ranFirstTick = true;
             this.activeThread = null;
+            this.passes += 1 + this.unclocked - alone;
             runtime.syncVisualRedraw();
             if (this.idle < 0 && this.pendingCleanup.length) {
                 this._flushPendingCleanup();
@@ -920,6 +928,7 @@ export class Scheduler {
             } else if (numActiveThreads === this.idle) {
                 // Neither the time, the input nor any variable is different in the next pass, so it would
                 // go the same way. scratch-vm repeats it until the time for this frame has run out.
+                this.passes = Math.max(this.passes, limit);
                 break;
             }
         }
