@@ -1642,17 +1642,71 @@ fn nodes(c: C, i: u64) -> u64 {
     }
 }
 
+/// 手続きqのフレームfを、GCの根として登録する
+fn root_child(mut c: C, q: u64, f: u64) {
+    c.get_(f)
+    c.b(0x41)
+    c.rel.push(CHILD + c.o.len())
+    leb5(mut c.o, q, false)
+    c.call_(RT_ROOT_ADD)
+    c.get_(f)
+    c.i32(1)
+    c.mem(I32ST, 8)
+}
+
+// 互いに呼び合う手続き(traced)は、引数のすぐ後ろに、自分を囲む6段を1段8ビットで持つ。いちばん下が自分への呼び出しで、
+// ifやループと、輪の外の手続きは0。上の16ビットは空くので、GCには小さな数に見える。
+const STEPS: u64 = 0xFFFF_FFFF_FFFF
+fn step_of(q: u64) -> u64 { q % 255 + 1 }
+
+/// この場所を囲む6段を積む。上にはみ出した分は残る
+fn steps_here(mut c: C) {
+    c.get_(1)
+    c.mem(I64LD, 16 + c.ps[c.p].an * 8)
+    c.i64(c.depth * 8)
+    c.b(0x86)
+}
+
+/// 手続きqのフレームfに、qを囲むことになる6段を書く
+fn trace(mut c: C, q: u64, f: u64) {
+    c.get_(f)
+    if c.p != NONE && c.traced[c.p] && c.depth < 5 {
+        steps_here(mut c)
+        c.i64(8)
+        c.b(0x86)
+        c.i64(STEPS)
+        c.b(0x83)
+        c.i64(step_of(q))
+        c.b(0x84)
+    } else { c.i64(step_of(q)) }
+    c.mem(I64ST, 16 + c.ps[q].an * 8)
+}
+
+/// この場所を囲む6段に、手続きqの呼び出しがあるか
+fn called_before(mut c: C, q: u64) {
+    let t = local(mut c, TL)
+    steps_here(mut c)
+    c.i64(step_of(q) * 0x0101_0101_0101)
+    c.b(0x85)
+    c.tee_(t)
+    c.i64(0x0101_0101_0101)
+    c.b(0x7D)
+    c.get_(t)
+    c.i64(STEPS)
+    c.b(0x85)
+    c.b(0x83)
+    c.i64(0x8080_8080_8080)
+    c.b(0x83)
+    c.i64(0)
+    c.b(0x52)
+    free(mut c, TL, t)
+}
+
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
     let p = c.ps[q]
     if p.body == 0 || inline_small(mut c, k, p) { return }
-    // ScratchのisRecursiveCallが調べるのは手前の6段だけ。それより深いところからの呼び出しは再帰と気づかれず、中断しない
-    if !c.warp && q == c.p && c.depth <= 5 {
-        let l = label(mut c)
-        pause(mut c, l)
-        place(mut c, l)
-    }
     if !p.y {
         call_plain(mut c, k)
         if p.ret { c.b(0x1A) }
@@ -1673,6 +1727,19 @@ fn call_stmt(mut c: C, s: S) {
     }
     store_slot(mut c, 4, I32ST, f)
     let l = label(mut c)
+    if c.traced[q] { trace(mut c, q, f) }
+    // ScratchのisRecursiveCallが調べるのは手前の6段だけ。それより深いところからの呼び出しは再帰と気づかれず、中断しない。
+    // 引数は中断の前に決まる
+    if !c.warp && q == c.p && c.depth <= 5 {
+        root_child(mut c, q, f)
+        pause(mut c, l)
+    } else if s.c == 1 {
+        called_before(mut c, q)
+        if_(mut c)
+        root_child(mut c, q, f)
+        pause(mut c, l)
+        end(mut c)
+    }
     place(mut c, l)
     if p.warp && !c.warp { start_warp(mut c) }
     c.get_(0)
@@ -1686,14 +1753,7 @@ fn call_stmt(mut c: C, s: S) {
     c.mem(I32LD, 8)
     c.b(0x45)
     if_(mut c)
-    c.get_(f)
-    c.b(0x41)
-    c.rel.push(CHILD + c.o.len())
-    leb5(mut c.o, q, false)
-    c.call_(RT_ROOT_ADD)
-    c.get_(f)
-    c.i32(1)
-    c.mem(I32ST, 8)
+    root_child(mut c, q, f)
     end(mut c)
     // 子が同じ場所で待っているだけでも、ここへ来るまでに変えたものがあれば1にする
     c.i32(1)
@@ -1828,7 +1888,7 @@ fn proc_code(mut c: C, i: u64) {
     c.inproc = true
     c.retv = p.ret && !p.y
     if p.y {
-        body(mut c, p.t, p.warp, true, 2, p.an, p.body, "ii>i")
+        body(mut c, p.t, p.warp, true, 2, p.an + (if c.traced[i] { 1 } else { 0 }), p.body, "ii>i")
         c.ps[i].frame = 16 + c.slots * 8
     } else {
         let sig = "i"

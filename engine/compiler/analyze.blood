@@ -16,6 +16,7 @@ pub fn analyze(mut c: C) {
         kinds(mut c)
     }
     endless(mut c)
+    circles(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -828,11 +829,12 @@ fn mark_endless(mut c: C, head: u64) {
     }
 }
 
-/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない
+/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない。
+/// 今の日時は変わるが、進めるのは時間だけで、スレッドの働きではない
 fn unmoved(c: C, i: u64, body: u64) -> bool {
     let n = c.ns[i]
     match n.op {
-        .Num | .Str | .True | .Arg | .Timer | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online => true,
+        .Num | .Str | .True | .Arg | .Timer | .Days | .Current | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online => true,
         .Var | .Len | .Contents => !touched(c, body, n.a),
         .Get | .Has | .Find => !touched(c, body, n.a) && unmoved(c, n.b, body),
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => unmoved(c, n.a, body) && unmoved(c, n.b, body),
@@ -893,6 +895,75 @@ fn leaves(c: C, head: u64, body: u64, held: bool) -> bool {
     false
 }
 
+/// ScratchのisRecursiveCallが調べる段の数。呼び出しも、それを囲むifやループも1段と数える
+const WINDOW: u64 = 6
+
+struct Edge { from: u64, to: u64, cost: u64, at: u64 }
+
+/// 互いに呼び合う手続きのうち、調べる段の中に自分への呼び出しが入りうるものを探す。そういう呼び出しには印(c)を、
+/// その輪にいる手続きにはtracedを付ける。何に呼ばれてきたかは、実行中にフレームへ書いて伝える(stmt.bloodのtrace)。
+fn circles(mut c: C) {
+    c.traced = Vec.filled<bool>(c.ps.len(), false)
+    let all: Vec<Edge> = []
+    for i in 0..c.ps.len() { if !c.ps[i].warp { calls_from(c, c.ps[i].body, i, 1, mut all) } }
+    // 行き止まりの手続きへの呼び出しは輪にならない。たいていの作品では、これで何も残らない
+    let more = true
+    while more {
+        more = false
+        let goes = Vec.filled<bool>(c.ps.len(), false)
+        for e in all { goes[e.from] = true }
+        let left: Vec<Edge> = []
+        for e in all { if goes[e.to] { left.push(Edge { from: e.from, to: e.to, cost: e.cost, at: e.at }) } else { more = true } }
+        all = move left
+    }
+    for e in all {
+        if !within(c, all, e.to, e.from, e.cost) { continue }
+        c.ss[e.at].c = 1
+        c.traced[e.from] = true
+        c.traced[e.to] = true
+    }
+}
+
+/// fromからtoへ、costと合わせてWINDOW段以内で行けるか
+fn within(c: C, all: Vec<Edge>, from: u64, to: u64, cost: u64) -> bool {
+    let best = Vec.filled<u64>(c.ps.len(), WINDOW + 1)
+    best[from] = cost
+    let more = true
+    while more {
+        more = false
+        for e in all {
+            if best[e.from] + e.cost < best[e.to] {
+                best[e.to] = best[e.from] + e.cost
+                more = true
+            }
+        }
+    }
+    best[to] <= WINDOW
+}
+
+/// ワープでない、ほかの手続きへの呼び出しを集める。costは、呼び出しとそれを囲む段の数
+fn calls_from(c: C, head: u64, me: u64, cost: u64, mut all: Vec<Edge>) {
+    let i = head
+    while i != 0 && cost <= WINDOW {
+        let s = c.ss[i]
+        match s.op {
+            .If => {
+                calls_from(c, s.b, me, cost + 1, mut all)
+                calls_from(c, s.c, me, cost + 1, mut all)
+            }
+            .Repeat | .Forever | .Until | .While => calls_from(c, s.b, me, cost + 1, mut all),
+            .For => calls_from(c, s.c, me, cost + 1, mut all),
+            .Call => {
+                let q = c.args[s.a]
+                // 値を返す手続きは途中で止まれない
+                if q != me && !c.ps[q].warp && c.ps[q].body != 0 && !c.ps[q].ret && !c.ps[me].ret { all.push(Edge { from: me, to: q, cost: cost, at: i }) }
+            }
+            _ => {}
+        }
+        i = s.nx
+    }
+}
+
 /// 文の列が中断しうるか。各文のyも更新する
 fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
     let any = false
@@ -922,7 +993,7 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
             .Ext => { y = ext_waits(s.a) }
             .Call => {
                 let q = c.args[s.a]
-                y = c.ps[q].y || (!warp && q == me)
+                y = c.ps[q].y || (!warp && (q == me || s.c == 1))
             }
             _ => {}
         }

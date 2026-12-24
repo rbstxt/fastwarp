@@ -1056,6 +1056,40 @@ await (async () => {
         }
     }
 
+    // So is one that waits for the time of day. The 500 ms are those of the whole turn, not of each block.
+    for (const [name, holds, turns] of [['one of 700 ms', [700], 1], ['two of 300 ms', [300, 300], 1], ['one of 300 ms', [300], 0]]) {
+        const b = new ProjectBuilder('warp_clock');
+        for (const v of ['from', 'turns', 'saw']) b.variable(v, v === 'saw' ? -1 : 0);
+        const days = () => b.expr('sensing_dayssince2000');
+        const passed = () => b.expr('operator_multiply', {NUM1: b.expr('operator_subtract', {NUM1: days(), NUM2: b.variableExpr('from')}), NUM2: 86400000});
+        const hold = b.procedure('hold', [['ms', 's']], [
+            b.setVar('from', days()),
+            b.stmt('control_repeat_until', {CONDITION: b.expr('operator_gt', {OPERAND1: passed(), OPERAND2: b.argExpr('ms')})})
+        ], {warp: true});
+        b.flag([...holds.map(ms => b.callProc(hold, [ms])), b.setVar('saw', b.variableExpr('turns'))]);
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('turns', 1)})]);
+        let t = 1000000;
+        const runtime = await compileBuilt(b, {clock: () => ++t});
+        runtime.greenFlag();
+        stepBuilt(runtime, 3);
+        assert.equal(readBuiltVar(runtime, 'saw'), turns, `a warp block that waits by the clock, ${name}`);
+    }
+
+    // Deleting at "random" moves the items, unlike "last": what is added next goes behind what is left.
+    {
+        const b = new ProjectBuilder('delete_random');
+        b.list('seen');
+        const fill = b.procedure('fill', [], [b.stmt('control_repeat', {TIMES: 30, SUBSTACK: b.chain([
+            b.clearList('l'), ...['a', 'b', 'c'].map(x => b.addList('l', x)), b.deleteList('l', S('random')), b.addList('l', 'd'),
+            b.addList('seen', b.expr('data_listcontents', {}, {LIST: b.list('l')}))])})], {warp: true});
+        b.flag([b.callProc(fill, [])]);
+        let n = 0;
+        const runtime = await compileBuilt(b, {env: {random: () => (n += 0.37) % 1}});
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.deepEqual([...new Set(readBuiltList(runtime, 'seen'))].sort(), ['abd', 'acd', 'bcd']);
+    }
+
     // "broadcast and wait" in a warp block looks again and again without letting the receiver run, until 500 ms are over.
     {
         const b = new ProjectBuilder('warp_broadcast');

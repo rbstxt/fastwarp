@@ -1,4 +1,4 @@
-# Scratch Parity Test (git.rotur.dev/Mist/scratch-parity): 2740 checks of what official Scratch does, run in
+# Scratch Parity Test (git.rotur.dev/Mist/scratch-parity): 2782 checks of what official Scratch does, run in
 # TurboWarp and in FastWarp's engine. Raise --min when more pass. The engine must never recognize a check; fix the behaviour it describes.
 name: Parity
 on:
@@ -28,5 +28,5 @@ jobs:
         run: |
           set -o pipefail
           lscpu | grep 'Model name'
-          node tools/conform/parity.mjs --min 2729 | tee result.md
+          node tools/conform/parity.mjs --min 2774 | tee result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"

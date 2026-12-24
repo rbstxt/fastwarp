@@ -326,7 +326,7 @@ pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
         }
         .DelAll => { m[s.a] |= 2 }
         .Del => {
-            m[s.a] |= if c.ns[s.b].op == Op.Str { 3 } else { 4 }
+            m[s.a] |= if is_text(c, s.b, "last") || is_text(c, s.b, "all") { 3 } else { 4 }
             see(c, s.b, mut m)
         }
         .Insert => {
