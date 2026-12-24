@@ -567,9 +567,9 @@ fn direct_writes(c: C, body: u64) -> DirectWrites {
 }
 
 /// 整数ローカルへの移し替えを1つ出す。
-fn activate_integer(mut c: C, v: u64, r: Bounds, hull: Bounds, mut active: Vec<u64>) {
+fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
     remember_bounds(mut c, v, r)
-    c.hull[v] = hull
+    c.hull[v] = unknown_bounds()
     let l = local(mut c, TI)
     c.get_(c.loc[v])
     c.b(0xAA)
@@ -622,7 +622,7 @@ fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut activ
     }
     if !ok { return }
     for v in 0..c.vs.len() {
-        if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], unknown_bounds(), mut active) }
+        if cand[v] && (c.have[v] & 1) != 0 { activate_integer(mut c, v, top[v], mut active) }
     }
 }
 
@@ -711,7 +711,8 @@ pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, ea
         let start = c.bounds[(before[v] >> 8) - 1]
         let all = bounded_range(start.lo + step.lo * count, start.hi + step.hi * count)
         if all.lo > all.hi { continue }
-        activate_integer(mut c, v, all, all, mut active)
+        activate_integer(mut c, v, all, mut active)
+        c.hull[v] = all
     }
 }
 
@@ -824,7 +825,8 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
                     advance_env(mut c, loop_stmt.b, at, mut env)
                     let input = env_bounds(c, n.a, env)
                     if input.lo >= 0 && input.lo <= input.hi {
-                        activate_integer(mut c, v, r, r, mut active)
+                        activate_integer(mut c, v, r, mut active)
+                        c.hull[v] = r
                     }
                 }
             }
@@ -855,7 +857,8 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
             if lo < 0 { whole.lo += lo }
             if hi > 0 { whole.hi += hi }
         }
-        activate_integer(mut c, v, r, whole, mut active)
+        activate_integer(mut c, v, r, mut active)
+        c.hull[v] = whole
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active)
     if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active) }
