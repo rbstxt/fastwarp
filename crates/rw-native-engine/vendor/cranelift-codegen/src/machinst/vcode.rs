@@ -2091,8 +2091,10 @@ mod test {
     }
 }
 
+/// FastWarp: up to this many, a loop is short enough to be kept within as few lines of the cache as it needs.
+const MAX_SHORT_INSTS: u32 = 24;
 /// FastWarp: longer loops gain nothing from their place.
-const MAX_LOOP_INSTS: u32 = 24;
+const MAX_LOOP_INSTS: u32 = 256;
 
 /// FastWarp: how many bytes to leave out at `at` before a loop of `insts`
 /// instructions, so that it does not touch one line of the cache more than it
@@ -2100,6 +2102,11 @@ const MAX_LOOP_INSTS: u32 = 24;
 /// loop becomes is not known yet; 5 bytes an instruction are rather too many.
 fn loop_padding(at: CodeOffset, insts: u32) -> CodeOffset {
     const LINE: CodeOffset = 64;
+    // The processor keeps decoded instructions by windows of 32 bytes. A loop of 31 instructions took 1.4 times as
+    // long where it began in the middle of one.
+    if insts > MAX_SHORT_INSTS {
+        return at.next_multiple_of(32) - at;
+    }
     let size = insts * 5;
     let crosses = at % LINE + size > size.next_multiple_of(LINE);
     if crosses { at.next_multiple_of(LINE) - at } else { 0 }

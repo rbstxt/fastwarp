@@ -667,12 +667,13 @@ impl CpuRenderer {
             }
             let commands: usize = self.pen.log.runs[first..].iter().map(|run| run.count).sum();
             let (width, height) = (self.pen.width, self.pen.height);
-            if part.large() && commands >= 256 && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
-                if self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
-                    let pen = &mut self.pen;
-                    pen::lines(&mut pen.layer, &pen.log, first, part, Some(&cover), width, height);
+            let large = part.large() && commands >= 256;
+            if large && self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
+                let pen = &mut self.pen;
+                if pen::lines(&mut pen.layer, &pen.log, first, part, width, height) {
                     continue;
                 }
+            } else if large && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
                 let mut number = 0;
                 for i in first..self.pen.log.runs.len() {
                     let run = self.pen.log.runs[i];
