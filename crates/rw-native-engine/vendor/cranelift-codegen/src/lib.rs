@@ -93,6 +93,7 @@ mod nan_canonicalization;
 mod opts;
 mod ranges;
 mod remove_constant_phis;
+mod superblock;
 mod result;
 mod scoped_hash_map;
 mod take_and_replace;

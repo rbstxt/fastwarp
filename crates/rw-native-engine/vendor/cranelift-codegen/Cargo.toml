@@ -1,11 +1,17 @@
-# cranelift-codegen 0.139.1 from crates.io, the compiler behind Wasmtime, with one change for FastWarp Native: short
+# cranelift-codegen 0.139.1 from crates.io, the compiler behind Wasmtime, with changes for FastWarp Native. Short
 # innermost loops do not begin where they would touch one line of the cache more than they have to. On x64 such a loop runs
 # at half speed, and which loops it hit changed with every edit elsewhere in a function. Longer innermost loops begin at a
 # multiple of 32. Cranelift has no setting for it.
 #
+# In innermost loops the arms marked as cold get their own copy of the rest of the round, so that the usual way keeps what
+# it has tested and loaded; branches decided further up are removed.
+#
 # Changed are, marked with "FastWarp"; `diff` against the original shows all of it:
 # - src/machinst/vcode.rs: `short_loops` finds the loops, `loop_padding` decides, `emit` puts the nops.
 # - src/machinst/buffer.rs: `rebind_label_after_padding`.
+# - src/superblock.rs: `split_loops` and `known_branches`, called by `optimize` in src/context.rs.
+# - src/alias_analysis.rs, src/egraph/mod.rs: `AliasedBits`, a load of what is known as a float of the same size, or the
+#   other way round. src/opts/bitops.isle: a `bitcast` there and back.
 # - build.rs: skips the backends that are not here.
 #
 # Left out are the backends for s390x, riscv64 and Pulley, the specifications for the verifier (src/spec,
