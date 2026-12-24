@@ -90,5 +90,23 @@ function texts (run) {
   return count;
 }
 
-export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, comparisons in loops: ${texts(run)}`); }
+// Texts that grow at their end, some of them kept elsewhere while they do.
+function growing (run) {
+  const pieces = ['a', 'xy', 'é水!', 'four', 'fives', '', '7', '\t'], join = (a, b) => ['operator_join', { STRING1: a, STRING2: b }], letter = (i, t) => ['operator_letter_of', { LETTER: i, STRING: t }], length = x => ['operator_length', { STRING: x }];
+  let count = 0;
+  for (const a of pieces) for (const b of pieces) {
+    const got = run(project({ in: [a, b] }, ['p', 'q', 'r', 'i'], [set('p', ''), set('q', item('in', 1)), set('r', ''), set('i', 0), repeat(300, [
+      set('p', join(get('p'), a)), set('p', join(get('p'), get('q'))), set('p', join(get('p'), letter(two('mod', get('i'), 5), 'word'))), add('i', 1), when(same(length(get('p')), 40), [out('40')])
+    ]), out(get('p')), set('r', get('p')), repeat(9, [set('p', join(get('p'), b)), set('r', join(get('r'), 'z')), when(same(get('p'), get('r')), [out('same')])]), out(get('p')), out(get('r'))])).out;
+    let p = '', q = a, r; const want = [];
+    for (let i = 0; i < 300; i++) { p += a + q + 'word'.charAt(i % 5 - 1); if (p.length === 40) want.push('40'); }
+    want.push(p); r = p;
+    for (let i = 0; i < 9; i++) { p += b; r += 'z'; if (compare(p, r) === 0) want.push('same'); }
+    want.push(p, r);
+    assert.deepEqual(got.map(String), want, JSON.stringify([a, b])); count += want.length;
+  }
+  return count;
+}
+
+export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}`); }
 if (process.argv[1] === new URL(import.meta.url).pathname) checkExact((await import('./fuzz.mjs')).bw);

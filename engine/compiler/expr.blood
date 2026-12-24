@@ -1304,7 +1304,7 @@ pub fn val(mut c: C, i: u64) {
                 val(mut c, n.a)
                 c.spine = NONE
                 val(mut c, n.b)
-                c.call_(RT_JOIN_OWN)
+                c.call_(FAPPEND)
             } else if leaves >= 3u64 && effect_free(c, i) {
                 let xs: Vec<u64> = []
                 let x = i
