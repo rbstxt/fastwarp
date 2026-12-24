@@ -26,6 +26,7 @@ impl PackagerPageApp {
         prime_gpu_pipeline(cc);
         rw_theme::text::set_cull_to_clip(&cc.egui_ctx, true);
         a11y_host::set_repaint_ctx(cc.egui_ctx.clone());
+        rw_packager::set_repaint_hook(crate::repaint::request_repaint);
         a11y_host::reset();
         rw_theme::a11y::set_enabled(a11y_host::available());
         Self {

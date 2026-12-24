@@ -15,3 +15,23 @@ mod widgets;
 pub use app::PackagerPage;
 pub use bridge::enqueue_event;
 pub use options::Options;
+
+use std::cell::Cell;
+
+thread_local! {
+    static REPAINT_HOOK: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+/// Let the wasm entry install the host's repaint function so events and locale downloads
+/// arriving from JavaScript wake the egui frame loop.
+pub fn set_repaint_hook(hook: fn()) {
+    REPAINT_HOOK.with(|slot| slot.set(Some(hook)));
+}
+
+pub(crate) fn request_repaint() {
+    REPAINT_HOOK.with(|slot| {
+        if let Some(hook) = slot.get() {
+            hook();
+        }
+    });
+}

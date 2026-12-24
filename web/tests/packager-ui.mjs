@@ -112,6 +112,17 @@ try {
         events: window.__packagerEvents,
     }));
     console.log('[debug after Enter]', JSON.stringify(afterEnter));
+    let turboAfterMove = afterEnter.turbo;
+    if (afterEnter.loadCalls.length > 0 && !afterEnter.turbo) {
+        await page.mouse.move(640, 360);
+        await page.mouse.move(650, 370);
+        await page.waitForTimeout(700);
+        turboAfterMove = await mirror('packager.opt.turbo').count() > 0;
+        console.log('[debug after pointer move]', JSON.stringify(await page.evaluate(() => ({
+            turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
+            active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
+        }))));
+    }
     if (afterEnter.loadCalls.length === 0) {
         await mirror('packager.select.load').click();
         await page.waitForTimeout(900);
@@ -120,7 +131,7 @@ try {
             turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
         }))));
     }
-    if (!afterEnter.turbo) {
+    if (!turboAfterMove && !afterEnter.turbo) {
         const nowTurbo = await mirror('packager.opt.turbo').count();
         if (!nowTurbo) {
             console.log('[debug] falling back to direct host load for the rest of the run');

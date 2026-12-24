@@ -12,6 +12,7 @@ pub fn set_repaint_ctx(ctx: egui::Context) {
 }
 
 fn repaint() {
+    crate::request_repaint();
     REPAINT.with(|slot| {
         if let Some(ctx) = slot.borrow().as_ref() {
             ctx.request_repaint();
