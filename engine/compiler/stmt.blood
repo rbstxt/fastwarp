@@ -755,7 +755,7 @@ fn one_stmt(mut c: C, i: u64) {
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let r = if c.warp && !breaks(c) { int_bounds(c, s.b) } else { unknown_bounds() }
+            let r = if c.warp { int_bounds(c, s.b) } else { unknown_bounds() }
             if c.locd[s.a] != NONE {
                 if r.lo <= r.hi { integer(mut c, s.b) } else {
                     numn(mut c, s.b)
@@ -807,6 +807,8 @@ fn one_stmt(mut c: C, i: u64) {
                 } else { wrote(mut c, s.a) }
                 note(mut c, s.a)
                 c.mem(F64ST, off)
+                // 再開地点では忘れるので、そこまでは範囲も確かなまま
+                if c.warp { remember_bounds(mut c, s.a, r) }
             } else {
                 keep_var(mut c, s.a)
                 remember_bounds(mut c, s.a, r)
@@ -1399,10 +1401,8 @@ fn each(mut c: C, s: S) {
             note(mut c, s.a)
             c.mem(F64ST, off)
             wrote(mut c, s.a)
-        } else {
-            keep_var(mut c, s.a)
-            if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
-        }
+        } else { keep_var(mut c, s.a) }
+        if narrow && c.warp { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
         }
         list_of(mut c, s.c)
         settle(mut c, top, m)
@@ -1441,6 +1441,7 @@ fn each(mut c: C, s: S) {
     c.get_(n)
     note(mut c, s.a)
     c.mem(F64ST, off)
+    remember_bounds(mut c, s.a, unknown_bounds())
     wrote(mut c, s.a)
     free(mut c, TD, n)
     in_loop(mut c, s.c, top)
