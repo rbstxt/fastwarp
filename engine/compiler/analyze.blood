@@ -2,6 +2,7 @@
 namespace bwc
 
 pub fn analyze(mut c: C) {
+    known_of(mut c)
     clones(mut c)
     if c.conflict { taint(mut c) }
     observe(mut c)
@@ -205,6 +206,35 @@ fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
         for i in 0..c.ns.len() {
             if c.ns[i].op == Op.Call {
                 if taint_call(mut c, c.ns[i].a) { c.changed = true }
+            }
+        }
+    }
+}
+
+/// 「〜の変数」のうち、名前がどちらも定数で、読む変数が決まるものを、変数を直接読む式にする。
+/// 読むのはいつも元のスプライトの変数。クローンされうるスプライトが自分を名指しするときは、クローンの変数と
+/// 区別できないので、そのまま残す
+fn known_of(mut c: C) {
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if n.op != Op.Of || c.ns[n.a].op != Op.Str || c.ns[n.b].op != Op.Str { continue }
+        let who = c.strs[c.ns[n.a].a].r
+        let what = c.strs[c.ns[n.b].a].r
+        let t = NONE
+        if eqs(c, who, "_stage_") {
+            if eqs(c, what, "background #") || eqs(c, what, "backdrop #") || eqs(c, what, "backdrop name") || eqs(c, what, "volume") { continue }
+            t = 0
+        } else {
+            if eqs(c, what, "x position") || eqs(c, what, "y position") || eqs(c, what, "direction") || eqs(c, what, "costume #") || eqs(c, what, "costume name") || eqs(c, what, "size") || eqs(c, what, "volume") { continue }
+            for k in 1..c.ts.len() {
+                if t == NONE && eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), who) { t = k }
+            }
+            if t == NONE || t == n.c { continue }
+        }
+        for v in 0..c.vs.len() {
+            if c.vs[v].t == t && !c.vs[v].list && !c.vs[v].nogen && eqr(c, c.vs[v].name, what) {
+                c.ns[i] = N { op: .Var, m: 0, a: v, b: 0, c: 0, f: 0.0 }
+                break
             }
         }
     }

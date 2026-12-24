@@ -705,7 +705,9 @@ function readBuiltVar (runtime, name) {
     throw new Error(`missing variable ${name}`);
 }
 function readBuiltList (runtime, name) {
-    const target = builtTarget(runtime);
+    return builtList(builtTarget(runtime), name);
+}
+function builtList (target, name) {
     const entry = (target.info.lists || []).find(list => list.name === name);
     if (!entry) throw new Error(`missing list ${name}`);
     return target.readListItems(entry);
@@ -1380,6 +1382,39 @@ await (async () => {
         stepBuilt(runtime, 1);
         assert.equal(readBuiltVar(runtime, 'out'), 'a7');
         assert.deepEqual(readBuiltList(runtime, 'L'), ['a', '7']);
+    }
+
+    // "Of" with constant names reads the variable itself, always the one of the original sprite, unless a
+    // property has that name. A sprite with clones may name itself.
+    {
+        const b = new ProjectBuilder('of_constant_names');
+        b.list('seen', []);
+        b.variable('mine', 1);
+        const of = (object, property) => b.expr('sensing_of', {
+            OBJECT: b.block('sensing_of_object_menu', {fields: {OBJECT: [object, null]}, shadow: true})
+        }, {PROPERTY: [property, null]});
+        const see = () => [of('_stage_', 'score'), of('_stage_', 'volume'), of('_stage_', 'x position'), of('other', 'score'),
+            of('other', 'size'), of('other', 'volume'), of('other', 'none'), of('nobody', 'score'), of('tester', 'mine')].map(x => b.addList('seen', x));
+        b.flag([
+            ...see(),
+            b.setVar('mine', 2),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.setVar('mine', 3), ...see()]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                Object.assign(stage.variables, {s1: ['score', 'on stage'], s2: ['volume', 'no'], s3: ['x position', 'variable']});
+                Object.assign(stage, {lists: sprite.lists});
+                sprite.lists = {};
+                json.targets.push({...sprite, name: 'other', blocks: {}, lists: {}, volume: 40, size: 50,
+                    variables: {o1: ['score', '007'], o2: ['size', 'no'], o3: ['volume', 'no']}});
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 3);
+        const first = ['on stage', 100, 'variable', '007', 50, 40, 0, 0];
+        assert.deepEqual(builtList(runtime.getTargetForStage(), 'seen'), [...first, 1, ...first, 2]);
     }
 
     // Real projects store a list dropped into an input as the short form [13, name, id], not as
