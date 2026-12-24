@@ -191,7 +191,7 @@ impl NativeProject {
         }
         // Texts lie in small chunks, and the runtime asks before it takes another one: gc.rs hears of it.
         if let Ok(chunks) = rt.get_typed_func::<i32, ()>(&mut store, "rt_chunks") {
-            chunks.call(&mut store, 1 << 20)?;
+            chunks.call(&mut store, if crate::gc::stress() { 1 << 16 } else { 1 << 20 })?;
         }
         let (io, cmd) = (address(&mut store, "rt_io")?, address(&mut store, "rt_cmd")?);
         let look = address(&mut store, "rt_look")?;
