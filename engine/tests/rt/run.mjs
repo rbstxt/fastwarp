@@ -468,7 +468,7 @@ section('texts in base 2, 8 and 16', () => {
   const next = n => { state = state * 16807 % 2147483647; return state % n; };
   const texts = ['0x2c25d28cbeff7180', '0x20000000000001', '0x20000000000003', '0x200000000000011', '0x20000000000002fffffffffff', '0x2000000000000100000000000', '0x2000000000000100000000001',
     '0X' + 'f'.repeat(256), '0x' + 'f'.repeat(255), '0x' + '0'.repeat(300) + '7', '0b1' + '0'.repeat(1023), '0b1' + '0'.repeat(1024), '0o' + '7'.repeat(400), '0x' + 'f'.repeat(70000), '\u00a00x1f\u3000', '0B1\f', '0x1g', '0b' + '1'.repeat(70) + '2'];
-  for (let i = 0; i < 6000; i++) {
+  for (let i = 0; i < 14000; i++) {
     const [prefix, digits] = [['0x', '0123456789abcdefABCDEF'], ['0b', '01'], ['0o', '01234567']][i % 3];
     let s = prefix;
     for (let k = 1 + next(prefix === '0b' ? 120 : 40); k > 0; k--) s += next(3) ? digits[next(digits.length)] : '0';
@@ -1208,6 +1208,36 @@ section('fence after a new costume', () => {
     }
   }
   check(fenced > 5000, 'the fence was met', String(fenced));
+});
+
+// The way that does not look at where the sprite was gives exactly what the other one does.
+section('the fence from everywhere', () => {
+  let own = 777;
+  const rnd = () => (own = own * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = list => list[ri(list.length)];
+  const rt = sharedRT, T = rt.target();
+  rt.f64v[(IO + 32) / 8] = 480; rt.f64v[(IO + 40) / 8] = 360; rt.u32[(IO + 48) / 4] = 1;
+  rt.u32[(T + 188) / 4] = 0; rt.u32[(T + 192) / 4] = 1;
+  let steady = 0, stopped = 0;
+  for (let i = 0; i < 14000; i++) {
+    const w = pick([0, 1, 2, 3, 40, 1 + ri(600), ri(4000) / 4, rnd() * 100]), h = pick([w, 0, 1, 2, 1 + ri(500), ri(2000) / 2, rnd() * 100]);
+    rt.metrics([[w, h, pick([w / 2, 0, w, ri(400) / 2 - 50, rnd() * 50]), pick([h / 2, 0, h, ri(300) / 2 - 50, rnd() * 50])]]);
+    rt.f64v[(T + 16) / 8] = pick([90, 90, 90, 90, 0, 180, -90, 45]); rt.f64v[(T + 24) / 8] = pick([100, 100, 100, 50, 200, 5, 25, 37]); rt.u32[(T + 108) / 4] = ri(3);
+    rt.u32[(T + 200) / 4] = 0; rt.f64v[T / 8] = 0; rt.f64v[(T + 8) / 8] = 0;
+    for (let step = 0; step < 14; step++) {
+      const place = half => pick([(rnd() - 0.5) * half * 2, pick([-1, 1]) * (half + rnd() * 400), pick([-1, 1]) * (half + ri(60) - 30), pick([-1, 1]) * (half + (rnd() - 0.5) * 40), 1e9, -1e9]);
+      const tx = place(240), ty = place(180), x = rt.f64v[T / 8], y = rt.f64v[(T + 8) / 8], state = rt.u32[(T + 200) / 4];
+      rt.e.rt_goto(T, tx, ty);
+      if (state !== 3) continue;
+      const got = [rt.f64v[T / 8], rt.f64v[(T + 8) / 8]];
+      rt.f64v[T / 8] = x; rt.f64v[(T + 8) / 8] = y; rt.u32[(T + 200) / 4] = 5;
+      rt.e.rt_goto(T, tx, ty);
+      const want = [rt.f64v[T / 8], rt.f64v[(T + 8) / 8]];
+      rt.u32[(T + 200) / 4] = 3;
+      steady++; stopped += want[0] !== tx || want[1] !== ty;
+      check(Object.is(got[0], want[0]) && Object.is(got[1], want[1]), 'steady fence', `case ${i}.${step} ${w}x${h} from ${x},${y} to ${tx},${ty} got ${got} want ${want}`);
+    }
+  }
+  check(steady > 10000 && stopped > 8000, 'steady boxes were met', `${steady} ${stopped}`);
 });
 
 section('pen', () => {

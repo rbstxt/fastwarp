@@ -4868,7 +4868,8 @@ priv fn most(a: f64, b: f64) -> f64 { if b > a || a != a { b } else { a } }
 /// sin(pi) of doubles, in single precision.
 const SINE_OF_PI: f64 = 0.00000000000000012246468525851679
 
-// Targets. Private cache at +200: valid (2: not worked out, but far from the fence), center offset x/y, half extents x/y.
+// Targets. Private cache at +200: state (0: not worked out; 2: neither, but far from the fence; 1: worked out; 3: and the
+// places at the fence do not depend on where the sprite was; 5: they may), center offset x/y, half extents x/y.
 @overflow(wrap)
 priv fn target_invalidate(t: u64) needs { std.Unsafe, Heap } {
     wr32(t + 200u64, 0u32)
@@ -4889,7 +4890,7 @@ priv fn single(x: f64) -> f64 { x.to_f32().to_f64() }
 
 @overflow(wrap)
 priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
-    if rd32(t + 200u64) == 1u32 { return true }
+    if (rd32(t + 200u64) & 1u32) != 0u32 { return true }
     let m: u64 = target_metrics_entry(t)
     if m == 0u64 { return false }
     let width: f64 = rdf64(m)
@@ -4963,6 +4964,29 @@ priv fn fenced(at: f64, to: f64, center: f64, half: f64, fence: f64) -> f64 {
     to
 }
 
+/// Whether a number is a multiple of 1/1024, but for what the sine of 180 degrees adds to it.
+@overflow(wrap)
+priv fn on_grid(x: f64) -> bool {
+    std.f64.abs(x - (x * 1024.0 + 0.5).floor() * 0.0009765625) <= 0.0000000000000008 && std.f64.abs(x) < 4096.0
+}
+
+/// Whether `fenced` stops a sprite with this box at the same place wherever it comes from, as long as that is nearer than
+/// 4096. All sums in it are multiples of 1/1024 then, which even single precision holds, and either `high` or its
+/// sum with the fence is at least 32, where the little that is left over is rounded away.
+@overflow(wrap)
+priv fn steady(center: f64, half: f64, fence: f64) -> bool {
+    on_grid(center) && on_grid(half) && on_grid(fence) && fence >= 64.0 && fence + half + center >= 8.0 && fence + half - center >= 8.0
+}
+
+/// `fenced` for a steady box. `low` and `high` are where the places begin that are surely inside.
+@overflow(wrap)
+priv fn fenced_steady(at: f64, to: f64, center: f64, half: f64, fence: f64, low: f64, high: f64) -> f64 {
+    if to < low - 0.03 { return (-(fence + half + center)).ceil() }
+    if to > high + 0.03 { return (fence + half - center).floor() }
+    if to > low && to < high { return to }
+    fenced(at, to, center, half, fence)
+}
+
 @overflow(wrap)
 priv fn mark_dirty(t: u64) needs { std.Unsafe, Heap } {
     wr32(t + 196u64, 1u32)
@@ -4980,10 +5004,22 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
     if rd32(t + 200u64) == 0u32 && far_from_fence(t, x, y) {
         // Projects that stamp change the costume before every move. The box is worked out for the second one.
         wr32(t + 200u64, 2u32)
-    } else if rd32(t + 200u64) != 1u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
+    } else if (rd32(t + 200u64) & 1u32) == 0u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
         if rd32(IO + 48u64) != 0u32 && target_compute_cache(t) {
-            nx = fenced(ox, x, rdf64(t + 208u64), rdf64(t + 224u64), fence_at(t, rdf64(IO + 32u64) * 0.5))
-            ny = fenced(oy, y, rdf64(t + 216u64), rdf64(t + 232u64), fence_at(t, rdf64(IO + 40u64) * 0.5))
+            let across: f64 = fence_at(t, rdf64(IO + 32u64) * 0.5)
+            let up: f64 = fence_at(t, rdf64(IO + 40u64) * 0.5)
+            let cx: f64 = rdf64(t + 208u64)
+            let cy: f64 = rdf64(t + 216u64)
+            let hx: f64 = rdf64(t + 224u64)
+            let hy: f64 = rdf64(t + 232u64)
+            if rd32(t + 200u64) == 3u32 && std.f64.abs(ox) < 4096.0 && std.f64.abs(oy) < 4096.0 {
+                nx = fenced_steady(ox, x, cx, hx, across, rdf32(t + 204u64).to_f64(), rdf32(t + 244u64).to_f64())
+                ny = fenced_steady(oy, y, cy, hy, up, rdf32(t + 248u64).to_f64(), rdf32(t + 252u64).to_f64())
+            } else {
+                nx = fenced(ox, x, cx, hx, across)
+                ny = fenced(oy, y, cy, hy, up)
+                if rd32(t + 200u64) == 1u32 { wr32(t + 200u64, if steady(cx, hx, across) && steady(cy, hy, up) { 3u32 } else { 5u32 }) }
+            }
         }
     }
     wrf64(t, nx)
