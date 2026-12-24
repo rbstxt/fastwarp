@@ -835,7 +835,8 @@ pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> R
 }
 
 impl Host {
-    /// Moves a sprite so many layers up, or down.
+    /// Moves a sprite so many layers up, or down. It is the new place that loses its fraction, so half a layer down
+    /// is one, and half a layer up none.
     fn move_layer(&mut self, id: TargetId, delta: f64) {
         let Some(old) = self.layers.iter().position(|t| *t == id) else { return };
         self.layers.remove(old);
@@ -866,7 +867,7 @@ pub fn layer(cx: &mut Cx, id: TargetId, mode: i32, amount: f64) {
     h.move_layer(id, match mode {
         0 => f64::INFINITY,
         1 => f64::NEG_INFINITY,
-        _ => if amount.is_nan() { 0.0 } else { amount.trunc() },
+        _ => if amount.is_nan() { 0.0 } else { amount },
     });
     // Drawn at the end of the frame, but like in scratch-vm it does not end the pass.
     h.picture_changed = true;
