@@ -12,6 +12,7 @@ pub fn analyze(mut c: C) {
         kinds(mut c)
     }
     flags(mut c)
+    endless(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -656,6 +657,90 @@ fn flags(mut c: C) {
     }
 }
 
+/// ワープ中のループのうち、入ったら自分の働きでは終わらないものに印(c)を付ける。Scratchは500msたつとそこを離れ、
+/// 待たれているほかのスクリプトを動かす。いつか自分で終わるループは、時計を見ずに終わりまで回す。
+fn endless(mut c: C) {
+    // 値を返す呼び出しは途中で止まれない
+    for n in c.ns { if n.op == Op.Call { return } }
+    for i in 0..c.ps.len() { if c.ps[i].warp { mark_endless(mut c, c.ps[i].body) } }
+}
+
+fn mark_endless(mut c: C, head: u64) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op is .If | .Repeat | .Forever | .Until | .While { mark_endless(mut c, s.b) }
+        if s.op is .If | .For { mark_endless(mut c, s.c) }
+        if (s.op == Sp.Forever || ((s.op is .Until | .While) && unmoved(c, s.a, s.b))) && !leaves(c, s.b, s.b, false) { c.ss[i].c = 1 }
+        i = s.nx
+    }
+}
+
+/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない
+fn unmoved(c: C, i: u64, body: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .True | .Arg | .Timer | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online => true,
+        .Var | .Len | .Contents => !touched(c, body, n.a),
+        .Get | .Has | .Find => !touched(c, body, n.a) && unmoved(c, n.b, body),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => unmoved(c, n.a, body) && unmoved(c, n.b, body),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key => unmoved(c, n.a, body),
+        .Touching | .TouchColor | .Dist => unmoved(c, n.a, body) && !touched(c, body, NONE),
+        .X | .Y | .Dir | .Size | .CosNum | .CosName | .BackNum | .BackName | .Volume | .Answer => !touched(c, body, NONE),
+        _ => false,
+    }
+}
+
+/// 文の列か、そこから呼ぶ手続きが変数・リストvを書くか。vがNONEなら、変数と計算のほかに何かをするか
+fn touched(c: C, head: u64, v: u64) -> bool {
+    let seen: Vec<bool> = Vec.filled<bool>(c.ps.len(), false)
+    touches(c, head, v, mut seen)
+}
+
+fn touches(c: C, head: u64, v: u64, mut seen: Vec<bool>) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set | .Push | .Del | .DelAll | .Insert | .Replace => { if s.a == v { return true } }
+            .If => { if touches(c, s.b, v, mut seen) || touches(c, s.c, v, mut seen) { return true } }
+            .Repeat | .Forever | .Until | .While => { if touches(c, s.b, v, mut seen) { return true } }
+            .For => { if s.a == v || touches(c, s.c, v, mut seen) { return true } }
+            .Call => {
+                let q = c.args[s.a]
+                if !seen[q] {
+                    seen[q] = true
+                    if touches(c, c.ps[q].body, v, mut seen) { return true }
+                }
+            }
+            .StopThis | .Return => {}
+            _ => { if v == NONE { return true } }
+        }
+        i = s.nx
+    }
+    false
+}
+
+/// ループbodyを途中で出る文に、周を重ねるうちに届くことがあるか。heldは、1周目に届かなければずっと届かない場所
+fn leaves(c: C, head: u64, body: u64, held: bool) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .StopThis | .Return | .StopAll | .DeleteClone => { if !held { return true } }
+            .If => {
+                let h = unmoved(c, s.a, body)
+                if leaves(c, s.b, body, h) || leaves(c, s.c, body, h) { return true }
+            }
+            .Repeat | .Forever | .Until | .While => { if leaves(c, s.b, body, held) { return true } }
+            .For => { if leaves(c, s.c, body, held) { return true } }
+            _ => {}
+        }
+        i = s.nx
+    }
+    false
+}
+
 /// 文の列が中断しうるか。各文のyも更新する
 fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
     let any = false
@@ -669,11 +754,11 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
                 let b = yields(mut c, s.c, warp, me)
                 y = a || b
             }
-            .Repeat | .Forever | .While => {
+            .Repeat => {
                 let a = yields(mut c, s.b, warp, me)
                 y = a || !warp
             }
-            .Until => {
+            .Forever | .While | .Until => {
                 let a = yields(mut c, s.b, warp, me)
                 y = a || !warp || s.c == 1
             }
@@ -1182,8 +1267,8 @@ fn may_log(c: C, head: u64) -> bool {
 fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
     let s = c.ss[i]
     match s.op {
-        .Repeat | .Forever | .While | .For => { !warp }
-        .Until => { !warp || s.c == 1u64 }
+        .Repeat | .For => { !warp }
+        .Forever | .While | .Until => { !warp || s.c == 1u64 }
         .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { true }
         .Ext => { s.a >= 16u64 }
         .Call => {
@@ -1245,11 +1330,11 @@ fn analyze_stmt(mut c: C, i: u64, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>,
             analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp, false, warp, cur)
         }
         .Forever => {
-            analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp, true, warp, cur)
+            analyze_loop(mut c, s.b, 0u64, false, mut state, mut exits, !warp || s.c == 1u64, true, warp, cur)
         }
         .While => {
             let _ = expr_ty(mut c, s.a, state)
-            analyze_loop(mut c, s.b, s.a, true, mut state, mut exits, !warp, true, warp, cur)
+            analyze_loop(mut c, s.b, s.a, true, mut state, mut exits, !warp || s.c == 1u64, true, warp, cur)
         }
         .Until => {
             let _ = expr_ty(mut c, s.a, state)
