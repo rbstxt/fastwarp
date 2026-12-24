@@ -14,3 +14,4 @@ for(const t of p.targets){const B=t.blocks;if(sprite!=='*'&&t.name!==sprite)cont
   const around=[];let c=id,a=b.parent;while(a&&B[a]){const x=B[a];if(x.next!==c)around.push(show(a).slice(0,90));else if(!x.parent&&x.topLevel)around.push(x.opcode+(B[x.inputs?.custom_block?.[1]]?.mutation?.warp==='true'?' warp':''));c=a;a=x.parent;}
   const s=`${t.name}: ${show(id).slice(0,300)}  IN  ${around.join(' < ')}`;seen.set(s,(seen.get(s)??0)+1);}}
 for(const [s,n] of [...seen].slice(0,30))console.log('TOUCH',n,s);
+// two
