@@ -1,0 +1,73 @@
+# ScratchBench's performance suite in TurboWarp, xyo-cpp, oscratchl, FastWarp and FastWarp Native, in turns on one machine.
+# The rivals are installed and timed by ScratchBench's own harness. Three machines, so that one odd machine shows.
+name: Launch benchmark
+on: { push: { branches: [bench/launch] }, workflow_dispatch: {} }
+permissions: { contents: read }
+concurrency: { group: "launch-${{ github.ref }}", cancel-in-progress: true }
+defaults: { run: { shell: bash } }
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100.0" }
+      - run: |
+          build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml; }
+          build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
+      - uses: actions/upload-artifact@v4
+        with: { name: fastwarp-run, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 7 }
+  measure:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3] } }
+    env: { FASTWARP_RUN: "${{ github.workspace }}/bin/fastwarp-run", SCRATCH_BENCH: "${{ github.workspace }}/../scratch-bench", ROUNDS: "3", CHROME_NO_SANDBOX: "1", SDL_AUDIODRIVER: dummy }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 } # as in ScratchBench's Dockerfile
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/download-artifact@v4
+        with: { name: fastwarp-run, path: bin }
+      - name: What ScratchBench's Dockerfile installs
+        run: |
+          chmod +x bin/fastwarp-run
+          echo "CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          sudo apt-get -q update && sudo apt-get -q install -y --no-install-recommends xvfb xauth build-essential cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libdbus-1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libasound2-dev libsdl2-dev librsvg2-2 llvm-dev
+          mkdir "$RUNNER_TEMP/bun" && cd "$RUNNER_TEMP/bun" && npm install --ignore-scripts --no-audit --no-fund @oven/bun-linux-x64@1.4.5
+          echo "$PWD/node_modules/@oven/bun-linux-x64/bin" >> "$GITHUB_PATH"
+          git init -q "$RUNNER_TEMP/osl" && cd "$RUNNER_TEMP/osl"
+          git fetch -q --depth 1 https://git.rotur.dev/osl/.go b60485a8c78d30eb6c7f515452963c239f334b4e && git checkout -q FETCH_HEAD
+          mkdir -p "$HOME/.local/bin" && go build -o "$HOME/.local/bin/osl" . && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: ScratchBench and the rivals
+        run: |
+          git init -q "$SCRATCH_BENCH" && cd "$SCRATCH_BENCH"
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench 526b1a373a6cc668e1500643547f7b32037121ff && git checkout -q FETCH_HEAD
+          bun install --frozen-lockfile --ignore-scripts
+          bun src/cli.ts setup --suite performance --runtime turbowarp,xyo-cpp,oscratchl
+      - name: TurboWarp for Chrome, and the suite unpacked
+        run: |
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build.mjs)
+          sh tools/native-bench/suite.sh "$RUNNER_TEMP/suite"
+          mkdir -p engine/corpus && cp -r "$RUNNER_TEMP/suite" engine/corpus/scratchbench
+      - name: Measure
+        run: |
+          mkdir -p out && lscpu > out/cpu.txt && grep 'Model name' out/cpu.txt && google-chrome --version | tee out/chrome.txt
+          git rev-parse HEAD > out/commit.txt
+          rival() { (cd "$SCRATCH_BENCH" && bun src/cli.ts --offline --suite performance --runs 1 "${@:2}" --out "$GITHUB_WORKSPACE/out/$1") || echo "::warning::$* failed"; }
+          tw() { rival "tw-$1" --runtime turbowarp --no-variants; }
+          xyo() { rival "xyo-$1" --runtime xyo-cpp; } # every mode, so that its best one can be shown
+          osc() { rival "osc-$1" --runtime oscratchl --no-variants; }
+          web() { (cd engine && node tools/conform/scratchbench.mjs --reps 1) > "out/web-$1.md" || echo "::warning::web $1: checksums or an error"; }
+          native() { node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners native --reps 1 --startup-reps 0 --json "out/native-$1.json" > "out/native-$1.md" || echo "::warning::native $1 failed"; }
+          order=(tw xyo osc web native)
+          for ((i = 0; i < ROUNDS; i++)); do for ((k = 0; k < 5; k++)); do "${order[(i * 2 + k) % 5]}" "$i"; done; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "launch-${{ matrix.machine }}", path: out, retention-days: 90 }
