@@ -6,9 +6,10 @@
 //! runtime asks for more memory (wasmtime lets the host decide about that) and enough texts were made since
 //! the last time, this marks everything in use and hands the runtime back the chunks that hold nothing else.
 //!
-//! Nothing ever moves here, so a wrong guess can only keep too much. Words on the stack are taken for
-//! addresses if they could be one, and then the whole chunk stays, the second time only what they lead to;
-//! variables and lists are read exactly.
+//! Words on the stack are taken for addresses if they could be one. What they lead to never moves: a wrong
+//! guess only keeps too much, the whole chunk at first and the second time only what it leads to. Variables
+//! and lists are read exactly, so the few texts that only they lead to in a chunk full of garbage move
+//! together (this is Bartlett's "mostly copying" collection).
 //! What this relies on is the layout in `engine/rt/rt.blood`, which `attach` checks against the live runtime:
 //! where it differs, the collector stays off and all is as before.
 
@@ -48,6 +49,8 @@ mod rt {
     pub const VIEW: u32 = 0x100;
     /// What else such a text can have set: what it is known to be as a number, and "undefined".
     pub const VIEW_FLAGS: u32 = 0x40FF;
+    /// At +4 of an object that moved, whose new address is at +0.
+    pub const FORWARD: u32 = u32::MAX;
     pub const TAG_STR: u64 = 0xFFFA_0000_0000_0000;
     pub const ALL_NUMBERS: u32 = 1;
 }
@@ -119,14 +122,17 @@ pub(crate) fn page_size() -> usize {
     *SIZE.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize)
 }
 
-/// Where the stack of this thread starts (its highest address); `None` where nobody has looked that up yet.
+/// Where the stack of this thread starts (its highest address); `None` where nobody has looked that up yet, or
+/// when this runs on some other stack.
 fn stack_top() -> Option<usize> {
-    thread_local!(static TOP: Option<usize> = find_stack_top());
-    TOP.with(|top| *top)
+    thread_local!(static STACK: Option<(usize, usize)> = find_stack());
+    let local = 0u8;
+    let here = std::hint::black_box(&raw const local) as usize;
+    STACK.with(|stack| *stack).filter(|(low, high)| (*low..*high).contains(&here)).map(|(_, high)| high)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn find_stack_top() -> Option<usize> {
+fn find_stack() -> Option<(usize, usize)> {
     // SAFETY: the attributes are written before they are read, and released.
     unsafe {
         let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
@@ -136,18 +142,19 @@ fn find_stack_top() -> Option<usize> {
         let (mut low, mut size) = (std::ptr::null_mut(), 0);
         let found = libc::pthread_attr_getstack(attr.as_ptr(), &mut low, &mut size) == 0;
         libc::pthread_attr_destroy(attr.as_mut_ptr());
-        found.then(|| low as usize + size)
+        found.then(|| (low as usize, low as usize + size))
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn find_stack_top() -> Option<usize> {
-    // SAFETY: a plain question.
-    Some(unsafe { libc::pthread_get_stackaddr_np(libc::pthread_self()) } as usize)
+fn find_stack() -> Option<(usize, usize)> {
+    // SAFETY: plain questions.
+    let (high, size) = unsafe { (libc::pthread_get_stackaddr_np(libc::pthread_self()) as usize, libc::pthread_get_stacksize_np(libc::pthread_self())) };
+    Some((high - size, high))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
-fn find_stack_top() -> Option<usize> { None }
+fn find_stack() -> Option<(usize, usize)> { None }
 
 /// Calls `f` with every aligned word of this thread's stack above here, and the registers that a function
 /// has to keep for its caller. Compiled code saves all others itself before it calls anything.
@@ -175,6 +182,16 @@ fn stack_words(top: usize, f: &mut dyn FnMut(u64)) {
     }
 }
 
+/// Zeroes the stack that calls from here have used, so that the next collection does not take what they left
+/// there for texts in use.
+#[inline(never)]
+fn wipe_stack() {
+    let mut used = std::mem::MaybeUninit::<[u64; 4096]>::uninit();
+    // SAFETY: the array is this function's own.
+    unsafe { std::hint::black_box(&mut used).as_mut_ptr().write_bytes(0, 1) };
+    std::hint::black_box(&used);
+}
+
 /// A piece of memory that the runtime fills with texts from front to back.
 struct Chunk {
     addr: u32,
@@ -199,6 +216,8 @@ struct Marks {
     chunks: Vec<Chunk>,
     /// Blocks of `rt_alloc` that are read exactly or need not be read, in order.
     known: Vec<u32>,
+    /// Which of the marked objects are views.
+    views: Vec<u32>,
     /// Other blocks that something leads to: frames of custom blocks that have not waited yet.
     found: HashSet<u32>,
     todo: Vec<u32>,
@@ -270,18 +289,19 @@ impl Marks {
         }
         c.starts[at / 64] |= 1 << (at % 64);
         let view = !buffer && m.u32(p + 4) & rt::VIEW != 0;
-        c.live += extent(m, p);
+        c.live += if view { 32 } else { extent(m, p) };
         if view {
+            self.views.push(p);
             self.object(m, m.u32(p + 20), true);
         }
     }
 }
 
-/// How many bytes of an object count. Texts have their length at +0, buffers what fits in and at +4 what is
-/// used; both begin 16 bytes in. Counting all that fits also covers those views whose flag a buffer could have.
+/// How many bytes an object has that is no view. Texts have their length at +0, buffers what fits in and at +4
+/// what is used; both begin 16 bytes in.
 fn extent(m: Raw, p: u32) -> u32 { ((16 + m.u32(p) as u64 * 2).max(32).next_multiple_of(16)).min(1 << 31) as u32 }
 
-/// Whether this is a view and not a buffer that looks like one. The buffer of a dead one may be long gone.
+/// Whether something of which only the place is known is a view. The buffer of a dead one may be long gone.
 fn is_view(m: Raw, p: u32) -> bool {
     let buffer = m.u32(p + 20);
     m.u32(p + 4) & !rt::VIEW_FLAGS == rt::VIEW && buffer & 15 == 0 && m.u32(p + 16) == buffer.wrapping_add(16)
@@ -298,7 +318,7 @@ fn block_size(class: u32) -> u32 {
 
 #[derive(Default)]
 pub struct Gc {
-    /// Address of the runtime's memory, which never moves; 0 while the collector is off.
+    /// Address of the runtime's memory, which does not move while it grows (its whole range is reserved); 0 while the collector is off.
     base: usize,
     chunk: u32,
     /// The least that is made between two collections.
@@ -391,12 +411,12 @@ impl Gc {
 
     /// Between two frames. If the runtime has collected: keeps what the next frames are likely to need and
     /// gives the rest back.
-    pub fn settle(&mut self, len: usize) {
-        self.len = len;
-        let m = Raw { base: self.base as *mut u8, len };
+    pub fn settle(&mut self, memory: &mut [u8]) {
         if self.base == 0 {
             return;
         }
+        let m = Raw { base: memory.as_mut_ptr(), len: memory.len() };
+        (self.base, self.len) = (m.base as usize, m.len);
         if m.u32(rt::STR_SPACE) == self.space {
             let first = m.u32(rt::FREE_CHUNKS);
             if first != self.first {
@@ -516,12 +536,22 @@ impl Gc {
         let (mut kept, mut live, mut warm) = (0, 0, Vec::new());
         let (before, mut parts) = (std::mem::take(&mut self.pinned), std::mem::take(&mut self.parts));
         for c in &mut marks.chunks {
-            let old = parts.remove(&c.addr);
-            c.pinned = match &old {
+            c.pinned = match parts.get(&c.addr) {
                 Some(ranges) => c.hits.iter().any(|&p| ranges.iter().any(|r| (r.0..=r.1).contains(&p))),
                 None => !c.hits.is_empty(),
             };
-            if c.pinned || c.live != 0 {
+        }
+        marks.views.sort_unstable();
+        let moved = self.move_together(m, &mut marks, &parts, &roots, &lists);
+        for c in &mut marks.chunks {
+            let old = parts.remove(&c.addr);
+            if let Some((_, end)) = moved.iter().find(|r| r.0 == c.addr) {
+                live += c.live as u64;
+                m.set(c.addr, kept);
+                kept = c.addr;
+                m.give_back(*end, old.and_then(|ranges| ranges.last().map(|r| r.1)).unwrap_or(c.addr + c.size));
+                self.parts.insert(c.addr, vec![(c.addr, *end)]);
+            } else if c.pinned || c.live != 0 {
                 live += c.live as u64;
                 m.set(c.addr, kept);
                 kept = c.addr;
@@ -529,8 +559,8 @@ impl Gc {
                     Some(ranges) => Some(ranges),
                     // What is still being filled has no end to walk to.
                     None if c.live >= c.size / 2 || bump_end == c.addr + c.size => None,
-                    None if !c.pinned => Some(trim(m, c, Vec::new())),
-                    None if before.contains(&c.addr) => c.walk(m).map(|found| trim(m, c, found)),
+                    None if !c.pinned => Some(trim(m, c, &marks.views, Vec::new())),
+                    None if before.contains(&c.addr) => c.walk(m).map(|found| trim(m, c, &marks.views, found)),
                     None => None,
                 };
                 if c.pinned {
@@ -540,12 +570,7 @@ impl Gc {
                     self.parts.insert(c.addr, ranges);
                 }
                 continue;
-            }
-            if bump_end == c.addr + c.size {
-                m.set(rt::STR_BUMP, 0);
-                m.set(rt::STR_END, 0);
-            }
-            if c.size == self.chunk {
+            } else if c.size == self.chunk {
                 warm.push(c.addr);
             } else {
                 // The runtime looks for these by their size.
@@ -553,6 +578,10 @@ impl Gc {
                 m.set(c.addr, m.u32(rt::FREE_CHUNKS));
                 m.set(c.addr + 4, c.size);
                 m.set(rt::FREE_CHUNKS, c.addr);
+            }
+            if bump_end == c.addr + c.size {
+                m.set(rt::STR_BUMP, 0);
+                m.set(rt::STR_END, 0);
             }
         }
         m.set(rt::CHUNKS, kept);
@@ -564,8 +593,90 @@ impl Gc {
         m.set_u64(rt::ALLOCATED, live);
         m.set_u64(rt::THRESHOLD, live + budget);
         self.hand_out(m, warm, (budget / self.chunk as u64).saturating_sub(growing as u64) as usize);
+        wipe_stack();
         self.count += 1;
         self.nanos += start.elapsed().as_nanos() as u64;
+    }
+
+    /// Moves what is in use out of chunks that hold little of it, into one or more of these. Returns where those
+    /// start and where the texts in them end; the others are empty. Nothing happens if that frees none.
+    fn move_together(&self, m: Raw, marks: &mut Marks, parts: &HashMap<u32, Ranges>, roots: &[(u32, u32)], lists: &[(u32, u32)]) -> Ranges {
+        let mut from: Vec<bool> = marks.chunks.iter().map(|c| !c.pinned && c.size == self.chunk && c.live != 0 && c.live < c.size / 4).collect();
+        // A buffer cannot move while a view of it stays.
+        loop {
+            let mut again = false;
+            for &view in &marks.views {
+                if let (Some(v), Some(b)) = (marks.chunk_at(view), marks.chunk_at(m.u32(view + 20)))
+                    && from[b]
+                    && !from[v]
+                {
+                    (from[b], again) = (false, true);
+                }
+            }
+            if !again {
+                break;
+            }
+        }
+        let (mut count, mut bytes) = (0, 0u64);
+        for c in marks.chunks.iter().zip(&from).filter(|(_, from)| **from).map(|(c, _)| c) {
+            count += 1;
+            bytes += c.live as u64;
+        }
+        // No object is longer than a quarter of a chunk, so three quarters of each can be filled at least.
+        if count < 2 || bytes + 16 > (count - 1) * self.chunk as u64 / 4 * 3 {
+            return Vec::new();
+        }
+        // First those where the last ones went: most of their pages were given back already.
+        let places = || marks.chunks.iter().zip(&from).filter(|(_, from)| **from).map(|(c, _)| c.addr);
+        let mut places = places().filter(|c| parts.contains_key(c)).chain(places().filter(|c| !parts.contains_key(c)));
+        let mut full: Vec<(u32, Vec<u8>)> = vec![(places.next().unwrap(), Vec::with_capacity(bytes as usize))];
+        // Copies an object if that was not done yet, and says where it will be.
+        let mut place = |p: u32, bytes: u32| -> u32 {
+            if m.u32(p + 4) == rt::FORWARD {
+                return m.u32(p);
+            }
+            if full.last().unwrap().1.len() + 16 + bytes as usize > self.chunk as usize {
+                full.push((places.next().expect("there is room for all"), Vec::new()));
+            }
+            let (chunk, content) = full.last_mut().unwrap();
+            let to = *chunk + 16 + content.len() as u32;
+            // SAFETY: an object lies within its chunk, which lies within the memory.
+            content.extend_from_slice(unsafe { std::slice::from_raw_parts(m.base.add(p as usize), bytes as usize) });
+            m.set(p, to);
+            m.set(p + 4, rt::FORWARD);
+            to
+        };
+        let views = &marks.views;
+        let mut value = |at: u32| {
+            let v = m.u64(at);
+            let p = v as u32;
+            if v < rt::TAG_STR || !marks.chunk_at(p).is_some_and(|i| from[i]) {
+                return;
+            }
+            if m.u32(p + 4) != rt::FORWARD && views.binary_search(&p).is_ok() {
+                let buffer = m.u32(p + 20);
+                if marks.chunk_at(buffer).is_some_and(|i| from[i]) {
+                    let to = place(buffer, extent(m, buffer));
+                    m.set(p + 16, to + 16);
+                    m.set(p + 20, to);
+                }
+                m.set(at, place(p, 32));
+            } else {
+                m.set(at, place(p, extent(m, p)));
+            }
+        };
+        roots.iter().for_each(|&(p, bytes)| (0..bytes / 8).for_each(|i| value(p + i * 8)));
+        lists.iter().for_each(|&(p, len)| (0..len).for_each(|i| value(p + i * 8)));
+        for (chunk, content) in &full {
+            // SAFETY: the chunk is as long as what was gathered for it at least, and all of it was copied.
+            unsafe { m.base.add(*chunk as usize + 16).copy_from_nonoverlapping(content.as_ptr(), content.len()) };
+        }
+        for (c, from) in marks.chunks.iter_mut().zip(&from) {
+            if *from {
+                c.live = full.iter().find(|f| f.0 == c.addr).map_or(0, |f| f.1.len() as u32);
+            }
+        }
+        full.iter().map(|(chunk, content)| (*chunk, chunk + 16 + content.len() as u32)).collect()
     }
 }
 
@@ -597,7 +708,8 @@ impl Chunk {
                 hit = true;
             }
             if hit || hits.peek() == Some(&next) {
-                found.push((p, next));
+                // Should a short buffer look like a view, this keeps all of it too.
+                found.push((p, next.max(p + extent(m, p).min(4096)).min(end)));
             }
             p = next;
         }
@@ -606,8 +718,8 @@ impl Chunk {
 }
 
 /// Gives back the pages of a chunk between the texts that are in use and the ranges in `also`.
-fn trim(m: Raw, c: &Chunk, also: Ranges) -> Ranges {
-    let mut used: Ranges = c.starts().map(|p| (p, p + extent(m, p))).chain(also).collect();
+fn trim(m: Raw, c: &Chunk, views: &[u32], also: Ranges) -> Ranges {
+    let mut used: Ranges = c.starts().map(|p| (p, p + if views.binary_search(&p).is_ok() { 32 } else { extent(m, p) })).chain(also).collect();
     used.sort_unstable();
     // The first page holds the header. Small gaps are not worth a call.
     let mut ranges = vec![(c.addr, c.addr + 16)];
@@ -643,4 +755,68 @@ impl ResourceLimiter for Gc {
     }
 
     fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> { Ok(true) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{self, Cx};
+    use crate::project::{NoAssets, Options};
+    use crate::render::NullRenderer;
+    use crate::{NativeProject, engine};
+
+    /// Makes far more texts than are in use, as a script without screen refresh does, and looks at those that
+    /// a list, a variable and this function's stack hold. Needs the engine (engine/dist).
+    #[test]
+    fn keeps_what_is_in_use() -> anyhow::Result<()> {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/dist"));
+        if !dir.join("rt.wasm").is_file() {
+            return Ok(());
+        }
+        let numbers = vec!["1"; 1000].join(",");
+        let json = format!(
+            r#"{{"targets":[{{"isStage":true,"name":"Stage","variables":{{"v":["v",0]}},"lists":{{"l":["l",[{numbers}]]}},"broadcasts":{{}},"blocks":{{}},"comments":{{}},"currentCostume":0,"costumes":[],"sounds":[],"volume":100,"layerOrder":0}}],"monitors":[],"extensions":[],"meta":{{"semver":"3.0.0"}}}}"#
+        );
+        let engine = engine::engine()?;
+        let modules = engine::modules(&engine, Some(dir))?;
+        let mut project = NativeProject::load_once(&engine, modules, json.into_bytes(), &Options::default(), &NoAssets, Box::new(NullRenderer))?;
+        let cx = &mut project.cx();
+        assert!(cx.data().gc.base != 0, "engine/rt/rt.blood no longer has the layout that gc.rs expects");
+
+        let list = cx.data().list_named("l").unwrap();
+        let variable = host::variable(cx.data(), cx.data().stage, "v").unwrap();
+        let data = host::mem(cx).u32(list);
+        let flags = host::mem(cx).u32(list + 12);
+        host::mem_mut(cx).set_u32(list + 12, flags & !rt::ALL_NUMBERS);
+        let words = |i: usize| format!("text number {i} with some more words behind it");
+        let make = |cx: &mut Cx, i: usize| host::new_string(cx, &words(i));
+        let mut held = [0i64; 4];
+        for i in 0..600_000 {
+            let text = make(cx, i)?;
+            if i % 100 == 0 {
+                host::mem_mut(cx).set_u64(data + (i / 100 % 1000 * 8) as u32, text as u64);
+            }
+            if i % 150_000 == 7 {
+                held[i / 150_000] = text;
+            }
+            host::mem_mut(cx).set_u64(variable, text as u64);
+        }
+        for slot in 0..1000 {
+            let text = host::mem(cx).u64(data + slot as u32 * 8);
+            assert_eq!(host::text(cx, text as i64)?, words((5000 + slot) * 100));
+        }
+        let last = host::mem(cx).u64(variable);
+        assert_eq!(host::text(cx, last as i64)?, words(599_999));
+        for (n, text) in std::hint::black_box(held).into_iter().enumerate() {
+            assert_eq!(host::text(cx, text)?, words(n * 150_000 + 7));
+        }
+        assert!(cx.data().gc.count >= 4);
+        Ok(())
+    }
+
+    #[test]
+    fn block_sizes() {
+        // As block_alloc: four classes for each power of two.
+        assert_eq!([0, 1, 2, 3, 4, 5, 20].map(block_size), [32, 48, 48, 64, 64, 80, 1024]);
+    }
 }

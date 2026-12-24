@@ -862,7 +862,7 @@ pub fn step(cx: &mut Cx) -> Result<()> {
     let collect = cx.data().wasm().gc_maybe.clone();
     collect.call(cx.as_context_mut(), ())?;
     let (m, h) = split(cx);
-    h.gc.settle(m.len());
+    h.gc.settle(m);
     Ok(())
 }
 
