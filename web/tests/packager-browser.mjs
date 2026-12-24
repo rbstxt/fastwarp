@@ -40,6 +40,18 @@ const runExported = async (url, name, localOnly) => {
     page.on('request', request => {
         if (/^https?:/i.test(request.url())) requests.push(request.url());
     });
+    // Drawings take a while to open, so the snapshot below is asked for before the sprite's is there.
+    await page.addInitScript(() => {
+        const {get, set} = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        Object.defineProperty(HTMLImageElement.prototype, 'src', {
+            configurable: true,
+            get,
+            set(url) {
+                if (String(url).startsWith('data:image/svg+xml;utf8,')) setTimeout(() => set.call(this, url), 300);
+                else set.call(this, url);
+            },
+        });
+    });
     await page.goto(url);
     await page.waitForSelector('#launch:not([hidden])');
     await page.click('#launch');
