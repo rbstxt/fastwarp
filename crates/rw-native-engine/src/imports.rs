@@ -135,20 +135,25 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
                     Some(if i >= now { i + 1.0 } else { i })
                 }
                 // Those are for sprites: here they are names that the stage does not have.
-                "next costume" | "previous costume" => Some(now),
-                _ => None,
+                "next costume" | "previous costume" => None,
+                _ => {
+                    by_value.call(cx.as_context_mut(), (ptr, value))?;
+                    None
+                }
             };
+        } else {
+            by_value.call(cx.as_context_mut(), (ptr, value))?;
         }
+    } else {
+        by_value.call(cx.as_context_mut(), (ptr, value))?;
     }
-    match index {
-        Some(index) => by_index.call(cx.as_context_mut(), (ptr, index))?,
-        None => by_value.call(cx.as_context_mut(), (ptr, value))?,
+    // The runtime asks for a redraw where there is one: a name that nothing has changes nothing.
+    if let Some(index) = index {
+        by_index.call(cx.as_context_mut(), (ptr, index))?;
     }
     let name = host::costume_name(cx, stage);
     let starts = cx.data().hat_named(Hat::Backdrop, &name);
-    let handle = starts.map_or(Ok(0), |starts| start_and_wait(cx, starts, wait, 0))?;
-    host::request_redraw(cx);
-    Ok(handle)
+    starts.map_or(Ok(0), |starts| start_and_wait(cx, starts, wait, 0))
 }
 
 fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
