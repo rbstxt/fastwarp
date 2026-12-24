@@ -670,7 +670,17 @@ impl CpuRenderer {
             let large = part.large() && commands >= 256;
             if large && self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
                 let pen = &mut self.pen;
-                if pen::lines(&mut pen.layer, &pen.log, first, part, width, height) {
+                let start = std::time::Instant::now();
+                let done = pen::lines(&mut pen.layer, &pen.log, first, part, width, height);
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/pen-stats") {
+                    use std::io::Write;
+                    let mut h = std::collections::BTreeMap::new();
+                    for l in pen.log.runs[first..].iter().flat_map(|run| pen.log.lines[run.first * pen::LINE..(run.first + run.count) * pen::LINE].chunks_exact(pen::LINE)) {
+                        *h.entry(((l[4] * 2.0) as i32, l[5].max(1.0).log2() as i32, l[8] == 0.0 || l[9] == 0.0, l[3] == 1.0)).or_insert(0usize) += 1;
+                    }
+                    let _ = writeln!(f, "paint lines {done} {asked:?} part {part:?} of {width}x{height} commands {commands} runs {} took {:?} {} by (2 thickness, log2 length, straight, solid) {h:?}", pen.log.runs.len() - first, start.elapsed(), pen::STATS.lock().unwrap().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "));
+                }
+                if done {
                     continue;
                 }
             } else if large && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {

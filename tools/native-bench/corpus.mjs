@@ -173,6 +173,7 @@ function profile (id, what) {
     try {
         const run = spawnSync('perf', ['record', '-q', '-e', 'cpu-clock', '-F', '1999', '-o', data, binary(), ...(opt.replays ? [path.resolve(root, 'corpus', id), '--replay', path.join(opt.replays, path.basename(id) + '.json'), '--replay-id', path.basename(id), '--replay-budget', '10000'] : ['--math', math, 'play'])], {input: opt.replays ? '' : spec(id, what), maxBuffer: 1 << 30, env: {...process.env, FASTWARP_PERF_MAP: '1', FASTWARP_LAZY: 'off'}});
         if (run.error) return [String(run.error)];
+        console.log(`STDOUT ${String(run.stdout).replace(/[^\x20-\x7e\n]/g, '').split('\n').filter(l => l.startsWith('[PROJECT]')).join(' ').slice(0, 300)}`);
         const text = execFileSync('perf', ['script', '-i', data, '-F', 'pid,ip,sym'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
         const count = new Map(), places = new Map(), names = runtimeNames();
         let all = 0, map = [];
