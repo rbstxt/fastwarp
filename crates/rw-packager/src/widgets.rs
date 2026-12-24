@@ -355,7 +355,8 @@ pub fn paint_scrollbar_background(_painter: &Painter, _rect: Rect) {}
 
 pub fn paint_modal_backdrop(ctx: &egui::Context) {
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
+        // Under the modal, whose area is in the foreground.
+        egui::Order::Middle,
         Id::unique("packager-modal-backdrop"),
     ));
     // Modals.svelte:62-71 (rgba(0,0,0,0.75)).

@@ -20,7 +20,7 @@ const nwjs = (name, extension = 'zip') => `https://dl.nwjs.io/v0.68.1/nwjs-v0.68
 // but are marked unavailable until FastWarp hosts or proxies the runtime itself.
 const desktopUnavailable = {
     cors: false,
-    unavailable: 'This target is not available yet (準備中). Its official runtime cannot be downloaded cross-origin.',
+    unavailable: 'This target is not available yet. Its official runtime cannot be downloaded cross-origin.',
 };
 
 export default {
@@ -75,7 +75,7 @@ export default {
         src: null,
         sha256: null,
         estimatedSize: 160882083,
-        unavailable: 'This target is not available yet (準備中). Electron does not publish a universal macOS runtime zip.',
+        unavailable: 'This target is not available yet. Electron does not publish a universal macOS runtime zip.',
     },
     'electron-linux64': {
         src: electron('linux-x64'),
@@ -100,13 +100,13 @@ export default {
         src: null,
         sha256: 'fef0603a17df6dd976eb2aeb704aaec6d2666455089fbf3398becfaf5b29448b',
         estimatedSize: 3530149,
-        unavailable: 'This target is not available yet (準備中). FastWarp does not host a WKWebView runtime.',
+        unavailable: 'This target is not available yet. FastWarp does not host a WKWebView runtime.',
     },
     'steamworks.js': {
         src: null,
         sha256: 'fd8bc80a97cd880d71113dfc5f81b124b6e212335393db73e3df168c5c546fbc',
         estimatedSize: 3279554,
-        unavailable: 'Steamworks support is not available yet (準備中).',
+        unavailable: 'Steamworks support is not available yet.',
     },
     scaffolding: {
         src: 'local-scaffolding',

@@ -7,7 +7,7 @@ import * as ExtendedJSON from '@turbowarp/json';
 import Packager from './packager/web/export.js';
 import loadProject from './packager/load-project.js';
 import request from './common/request.js';
-import {AbortError, CannotAccessProjectError, UnknownNetworkError, UserError} from './common/errors.js';
+import {AbortError, CannotAccessProjectError, UnavailableTargetError, UnknownNetworkError, UserError} from './common/errors.js';
 import {readAsArrayBuffer, readAsText} from './common/readers.js';
 import Database from './common/idb.js';
 import escapeXML from './common/escape-xml.js';
@@ -270,7 +270,11 @@ export const connectPackager = ({event}) => {
         console.error(error);
         let message = error && error.message ? error.message : String(error);
         if (error instanceof CannotAccessProjectError) message = translate('p4.cannotAccessProject');
-        else if (error instanceof UnknownNetworkError) message = translate('p4.networkError').replace('{url}', error.url);
+        else if (error instanceof UnavailableTargetError) {
+            message = document.documentElement.lang.startsWith('ja') ?
+                'この形式はまだ準備中です。今はHTMLかZipを選んでください。' :
+                'This environment is not ready yet. For now, choose Plain HTML or Zip.';
+        } else if (error instanceof UnknownNetworkError) message = translate('p4.networkError').replace('{url}', error.url);
         emit('error', {message});
     };
 

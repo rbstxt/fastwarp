@@ -14,7 +14,7 @@ import {buildId, verifyBuildId} from './build-id.js';
 import {encode} from './base85.js';
 import {parsePlist, generatePlist} from './plist.js';
 import {APP_NAME, WEBSITE, COPYRIGHT_NOTICE, ACCENT_COLOR} from './brand.js';
-import {OutdatedPackagerError, UserError} from '../common/errors.js';
+import {OutdatedPackagerError, UnavailableTargetError} from '../common/errors.js';
 import {darken} from './colors.js';
 import {Adapter} from './adapter.js';
 import encodeBigString from './encode-big-string.js';
@@ -236,7 +236,7 @@ class Packager extends EventTarget {
       }
     }));
     if (asset.unavailable) {
-      throw new UserError(asset.unavailable);
+      throw new UnavailableTargetError(asset.unavailable);
     }
     dispatchProgress(0);
     let result;

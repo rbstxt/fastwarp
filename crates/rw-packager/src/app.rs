@@ -4369,6 +4369,8 @@ impl PackagerPage {
         let error_text = i18n::tr(&self.locale, "p4.errorMessage", &[("{error}", &message)]);
         let close_label = self.tr("p4.close");
         let report_label = self.tr("p4.reportBug");
+        // Section.svelte:28-32: at most 400px wide, 8px from the edges of a narrow screen.
+        let content_w = (ctx.content_rect().width() - 48.0).clamp(100.0, 400.0);
         egui::Area::new(Id::unique("packager-error-modal"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -4382,11 +4384,9 @@ impl PackagerPage {
                     .shadow(shadow)
                     .show(ui, |ui| {
                         ui.with_layout(Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(400.0);
-                            ui.set_min_width(400.0);
-                            ui.set_max_width(400.0);
+                            ui.set_width(content_w);
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            let mut flow = Flow::new(ui, 400.0);
+                            let mut flow = Flow::new(ui, content_w);
                             let heading_rect =
                                 widgets::heading(&mut flow, &title, 2, colors.text, 12.0, 12.0);
                             if rw_theme::a11y::enabled() {

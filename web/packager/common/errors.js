@@ -15,6 +15,11 @@ export class UserError extends Error {
 }
 
 /**
+ * Error indicating that FastWarp cannot make this kind of package yet.
+ */
+export class UnavailableTargetError extends UserError {}
+
+/**
  * Error indicating a process was aborted.
  */
 export class AbortError extends Error {
