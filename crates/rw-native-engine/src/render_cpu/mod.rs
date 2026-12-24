@@ -636,22 +636,8 @@ impl CpuRenderer {
         (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite())).then_some(b)
     }
 
-    fn pen_stats(&self, asked: pen::Rect) {
-        use std::io::Write;
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n > 200 && n % 1000 != 0 { return; }
-        let mut h = std::collections::BTreeMap::new();
-        for l in self.pen.log.lines.chunks_exact(pen::LINE) {
-            *h.entry((l[4].to_bits(), l[3].to_bits(), l[..3].iter().all(|v| *v == 0.0), l[9] == 0.0)).or_insert(0usize) += 1;
-        }
-        let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/pen-stats") else { return };
-        let _ = writeln!(f, "paint {n} {asked:?} {}x{} runs {} lines {} stamps {} kinds {} by (thickness, alpha, black, level) {:?}", self.pen.width, self.pen.height, self.pen.log.runs.len(), self.pen.log.lines.len() / pen::LINE, self.pen.log.stamps.len() / pen::STAMP, h.len(), { let mut v: Vec<_> = h.iter().map(|(k, n)| (*n, f32::from_bits(k.0), f32::from_bits(k.1), k.2, k.3)).collect(); v.sort_by_key(|x| std::cmp::Reverse(x.0)); v.truncate(12); v });
-    }
-
     /// Makes a part of the pen layer show all commands.
     fn paint_pen(&mut self, asked: pen::Rect) {
-        self.pen_stats(asked);
         for (first, part) in self.pen.begin(asked) {
             if self.pen.by_square(first, part) {
                 let (width, height, costumes, exact) = (self.width, self.height, &mut self.costumes, self.exact);
@@ -682,27 +668,23 @@ impl CpuRenderer {
             let commands: usize = self.pen.log.runs[first..].iter().map(|run| run.count).sum();
             let (width, height) = (self.pen.width, self.pen.height);
             if part.large() && commands >= 256 && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
+                if self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
+                    let pen = &mut self.pen;
+                    pen::lines(&mut pen.layer, &pen.log, first, part, Some(&cover), width, height);
+                    continue;
+                }
                 let mut number = 0;
-                let start = std::time::Instant::now();
-                let (mut skipped, mut painted) = (0usize, 0usize);
                 for i in first..self.pen.log.runs.len() {
                     let run = self.pen.log.runs[i];
                     for k in cover.first.saturating_sub(number).min(run.count)..run.count {
                         let at = run.first + k;
                         if run.stamps {
                             self.paint(pen::Command::Stamp(at), part);
-                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], width, height) {
-                            painted += (open.right - open.left) * (open.bottom - open.top);
+                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], (0, height), width, height) {
                             self.paint(pen::Command::Line(at), open);
-                        } else {
-                            skipped += 1;
                         }
                     }
                     number += run.count;
-                }
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/pen-stats") {
-                    use std::io::Write;
-                    let _ = writeln!(f, "paint cover commands {commands} first {} skipped {skipped} painted {painted} in {:?} {}", cover.first, start.elapsed(), cover.map());
                 }
                 continue;
             }
@@ -720,7 +702,7 @@ impl CpuRenderer {
         match command {
             pen::Command::Line(at) => {
                 let pen = &mut self.pen;
-                pen::line(&mut pen.layer, pen.width, pen.height, part, &pen.log.lines[at * pen::LINE..][..pen::LINE]);
+                pen::line(&mut pen.layer, 0, pen.width, pen.height, part, &pen.log.lines[at * pen::LINE..][..pen::LINE]);
             }
             pen::Command::Stamp(at) => {
                 let look = stamp_look(&self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP]);
@@ -814,20 +796,6 @@ impl Renderer for CpuRenderer {
         let costumes = &mut self.costumes;
         let costume = Costume::measure(spec, &mut costumes.fonts, costumes.source.is_none());
         let metrics = costume.metrics();
-        if let (Some(dir), Some(bytes)) = (std::env::var_os("FASTWARP_PICTURES"), spec.bytes) {
-            let picture = costume.scale_for(100.0).and_then(|scale| costume.decode(bytes, scale, &mut costumes.fonts));
-            let (w, h) = picture.as_ref().map_or((0, 0), |p| p.size());
-            let shift = picture.as_ref().map_or(0, |p| p.shift);
-            let head = format!("{} {} {} {} {w} {h}\n", metrics.width, metrics.height, metrics.center_x, metrics.center_y);
-            let mut out = head.into_bytes();
-            if let Some(picture) = &picture {
-                for y in 0..h {
-                    let row = picture.row(y >> shift);
-                    (0..w).for_each(|x| out.extend_from_slice(&row[(x >> shift) * 4..][..4]));
-                }
-            }
-            let _ = std::fs::write(std::path::Path::new(&dir).join(global_id.to_string()), out);
-        }
         if costumes.all.len() <= global_id as usize {
             costumes.all.resize_with(global_id as usize + 1, || None);
         }
