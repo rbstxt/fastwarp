@@ -466,6 +466,15 @@ impl<'a, F: Function> Env<'a, F> {
             && cfg.insn_block[first_use.inst().index()] == block
     }
 
+    /// FastWarp: whether both places are in the same loop, with nothing else between them. A value that is used in a loop
+    /// and lives around it would be stored and loaded in every turn if only the part without uses went to memory.
+    fn within_loop(&self, from: ProgPoint, to: ProgPoint) -> bool {
+        let cfg = &self.ctx.cfginfo;
+        let (from, to) = (cfg.insn_block[from.inst().index()].index(), cfg.insn_block[to.inst().index()].index());
+        let depth = cfg.approx_loop_depth[from];
+        depth > 0 && (from..=to).all(|block| cfg.approx_loop_depth[block] == depth && !cfg.aside[block])
+    }
+
     pub fn split_and_requeue_bundle(
         &mut self,
         bundle: LiveBundleIndex,
@@ -731,7 +740,7 @@ impl<'a, F: Function> Env<'a, F> {
                 let last_use = last_use.unwrap();
                 let split = ProgPoint::before(last_use.inst().next());
                 let split = self.passed_on(vreg, last_use, end).unwrap_or(split);
-                if split < end {
+                if split < end && !self.within_loop(last_use, end.prev()) {
                     let spill = self
                         .get_or_create_spill_bundle(bundle, /* create_if_absent = */ true)
                         .unwrap();
@@ -789,7 +798,7 @@ impl<'a, F: Function> Env<'a, F> {
                     continue;
                 }
                 let first_use = first_use.unwrap();
-                if self.arrives_near(vreg, start, first_use) {
+                if self.arrives_near(vreg, start, first_use) || self.within_loop(start, first_use) {
                     break;
                 }
                 let split = ProgPoint::before(first_use.inst());
@@ -1328,6 +1337,14 @@ impl<'a, F: Function> Env<'a, F> {
                     !self.minimal_bundle(bundle),
                     "Minimal bundle with conflict!"
                 );
+                // FastWarp: a value that goes to calls in fixed registers outside of a loop would be split at each of
+                // those until it has no splits left, and then be in memory in the loop as well. The same for cold code.
+                if self.try_split_off_cold(bundle, hint)
+                    || !self.ctx.bundles[bundle].split_at_conflict
+                        && self.try_split_off_outer_loops(bundle, hint)
+                {
+                    return Ok(());
+                }
                 self.split_and_requeue_bundle(
                     bundle,
                     /* split_at_point = */ conflict.suggested_split_point(),
