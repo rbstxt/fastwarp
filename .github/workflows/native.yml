@@ -314,7 +314,7 @@ jobs:
       - name: Prepare TurboWarp
         run: |
           chmod +x bin/fastwarp-run
-          (cd engine && sh tools/ref/setup.sh && node tools/ref/build.mjs)
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build.mjs && node tools/ref/build-node.mjs)
           echo "CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV" # the runner's own: nothing to download
       - name: Fetch projects and recordings into a temporary directory
         run: |
