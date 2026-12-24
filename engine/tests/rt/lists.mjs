@@ -262,7 +262,7 @@ const rt = new RT();
       rt.e.rt_list_drop(one); rt.e.rt_list_drop(two);
     }
   };
-  const odd = [0, -1, 1.9, 2.5, NaN, Infinity, 4294967297, '2', 'last', 'all', '', 'x', true];
+  const odd = [0, -1, 1.9, 3.9, 1.9999999999999998, 4, 2.5, NaN, Infinity, 4294967297, '2', 'last', 'all', '', 'x', true];
   for (const n of [0, 1, 2, 3, 7, 12]) {
     for (const gap of [0, 3]) {
       for (let i = 0; i <= n + 2; i++) for (let g = 0; g <= n + 2; g++) for (const v of [99, 'text']) check(n, gap, i, g, v);

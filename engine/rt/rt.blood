@@ -3447,6 +3447,22 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
         if len < list_limit() {
+            // Two neighbours trading places, as every step of a bubble sort does.
+            if is_num(idx) && is_num(gone) {
+                let first: f64 = std.f64.from_bits(idx)
+                let last: f64 = std.f64.from_bits(gone)
+                if first >= 1.0 && last >= 1.0 && first < last && last <= len.to_f64() + 1.0 {
+                    let at: u32 = first.to_u32()
+                    if last.to_u32() == at + 2u32 {
+                        let p: u64 = list_data(a) + at.to_u64() * 8u64
+                        wr64(p, rd64(p - 8u64))
+                        wr64(p - 8u64, v)
+                        list_stir(a)
+                        list_note_value(a, v)
+                        return
+                    }
+                }
+            }
             let at: i64 = list_position(idx, len.to_u64() + 1u64)
             let out: i64 = list_position(gone, len.to_u64() + 1u64)
             if at >= 0 && out >= 0 {
