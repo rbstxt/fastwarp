@@ -52,6 +52,12 @@ export function createHostImports (runtime) {
         return 0;
     };
     const threadHandle = threads => threads.length ? runtime.allocateHandle({threads}) : 0;
+    const traceHash = text => {
+        let h = 0;
+        text = String(text ?? '');
+        for (let i = 0; i < text.length; i++) h = (Math.imul(h, 33) + text.charCodeAt(i)) >>> 0;
+        return h.toString(36);
+    };
 
     const findSoundIndex = (targetObject, name) => {
         const sounds = targetObject.getSounds();
@@ -85,6 +91,7 @@ export function createHostImports (runtime) {
             // Without a wait nothing keeps the started threads after this call;
             // with a wait the handle holds them until it is finished.
             const started = runtime.startHats('broadcast', name, null, !wait);
+            console.log(`[TRACE] broadcast len${name.length} h${traceHash(name)} wait${wait} started${started.length}`);
             if (!wait) return 0;
             const handle = threadHandle(started);
             if (handle) {

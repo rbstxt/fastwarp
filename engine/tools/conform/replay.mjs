@@ -127,6 +127,7 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId }) {
     const cutPromise = new Promise(res => { resolveCut = res; });
     page.on('console', m => {
       const text = m.text();
+      if (text.startsWith('[TRACE] ')) console.error(`${entry.id} ${engine} ${text}`);
       if (!text.startsWith('[REPLAY] ')) return;
       const parts = text.slice(9).split(' ');
       if (parts[0] === 'frame') {

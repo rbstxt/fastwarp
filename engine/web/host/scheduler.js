@@ -604,6 +604,7 @@ export class Scheduler {
     startHats (requestedHat, argument = null, optTarget = null, recyclable = false) {
         const runtime = this.runtime;
         const sprites = runtime.planFor(requestedHat, argument);
+        if (requestedHat === 'broadcast') console.log(`[TRACE] hats plan${sprites ? 1 : 0} argc${String(argument ?? '').length}`);
         if (!sprites) return NOTHING;
         const hatMeta = Scheduler.hatMeta(requestedHat);
         if (!hatMeta) return NOTHING;
@@ -619,6 +620,7 @@ export class Scheduler {
             if (!scripts) continue;
             for (let si = 0; si < scripts.length; si++) {
                 const script = scripts[si];
+                if (requestedHat === 'broadcast') console.log(`[TRACE] hatscript t${target.infoIndex} s${script.index}`);
 
                 if (hatMeta.restartExistingThreads) {
                     const existing = this._mapGet(target, script.index);
