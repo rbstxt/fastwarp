@@ -3,6 +3,10 @@
 let nextCloneId = 1;
 let nextHostId = 1;
 
+const NO_VALUES = Object.freeze(Object.create(null));
+// Of each sprite, as many as there can be clones.
+const MOST_GONE = 300;
+
 export const TARGET_BYTES = 272;
 export const LEGACY_PEN_MARK = 0xa1;
 
@@ -43,15 +47,18 @@ export class HostTarget {
         this.name = info.name;
         this.isStage = !!info.isStage;
         this.isOriginal = original;
-        this.edgeActivatedHatValues = Object.create(null);
+        this.edgeActivatedHatValues = NO_VALUES;
         this.soundEffects = {pitch: 0, pan: 0};
         this.disposed = false;
         this.bubble = null;
         this.sprite = this;
-        this.clones = original ? [this] : [];
-        if (original) {
-            this.original = this;
-        }
+        this.original = this;
+        this.clones = original ? [this] : null;
+        this.gone = original ? [] : null; // the memory of clones that were deleted, the oldest first
+        this.extensionState = null;
+        this.infoIndex = 0;
+        // Where the sprite or clone is in memory, and the places of its scripts: a deleted clone's go to a later one.
+        this.body = original ? {ptr: this.ptr, vars: 0, target: this, places: null, full: true} : null;
     }
 
     get values () { return this.runtime.values; }
@@ -147,6 +154,7 @@ export class HostTarget {
 
     updateEdgeActivatedValue (key, value) {
         const old = this.edgeActivatedHatValues[key];
+        if (this.edgeActivatedHatValues === NO_VALUES) this.clearEdgeActivatedValues();
         this.edgeActivatedHatValues[key] = value;
         return old;
     }
@@ -160,61 +168,91 @@ export class HostTarget {
     }
 
     makeClone () {
-        const runtime = this.runtime;
+        const {runtime, info} = this;
         if (this.isStage || !runtime.clonesAvailable()) return null;
-        const rt = runtime.rt;
-        const ptr = rt.rt_alloc(TARGET_BYTES) >>> 0;
-        runtime.values.refresh();
-        runtime.values.u8.copyWithin(ptr, this.ptr, this.ptr + TARGET_BYTES);
-        const clone = new HostTarget(runtime, this.info, ptr, false);
-        clone.original = this.original;
-        clone.sprite = this.original;
+        const body = this.original._emptyBody(), {ptr, vars} = body, {values} = runtime;
+        values.refresh();
+        const clone = new HostTarget(runtime, info, ptr, false);
+        clone.original = clone.sprite = this.original;
         clone.infoIndex = this.infoIndex;
-        clone.edgeActivatedHatValues = Object.assign(Object.create(null), this.edgeActivatedHatValues);
-        clone.soundEffects = Object.assign({}, this.soundEffects);
+        clone.body = body;
+        body.target = clone;
+        if (this.edgeActivatedHatValues !== NO_VALUES) clone.edgeActivatedHatValues = Object.assign(Object.create(null), this.edgeActivatedHatValues);
+        clone.soundEffects.pitch = this.soundEffects.pitch;
+        clone.soundEffects.pan = this.soundEffects.pan;
         if (this.extensionState) clone.extensionState = Object.assign({}, this.extensionState);
-        clone.setI32(TargetOffset.cloneId, nextCloneId++);
-        clone.setI32(TargetOffset.isStage, 0);
-        clone.dragging = false;
-        // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
-        clone.setF64(TargetOffset.volume, 100);
 
-        const varsSize = this.info.varsSize >>> 0;
-        if (varsSize) {
-            const oldBase = this.varsPtr;
-            const newBase = rt.rt_alloc(varsSize) >>> 0;
-            clone.dv.setUint32(ptr + TargetOffset.vars, newBase, true);
-            const {lists, scalars} = variableLayout(this.info);
-            // Root before copying: rt_list_copy may allocate, and a moving GC during
-            // cloning must be able to update every string word already copied here.
-            rt.rt_root_add(newBase, varsSize);
-            for (let i = 0; i < lists.length; i++) rt.rt_list_root(newBase + lists[i]);
-            const {values} = runtime;
-            values.refresh();
+        const {i32} = values, at = ptr >> 2, from = this.ptr >> 2, oldBase = i32[from + (TargetOffset.vars >> 2)] >>> 0;
+        for (let i = 0; i < TARGET_BYTES >> 2; i++) i32[at + i] = i32[from + i];
+        i32[at + (TargetOffset.cloneId >> 2)] = nextCloneId++;
+        i32[at + (TargetOffset.isStage >> 2)] = 0;
+        i32[at + (TargetOffset.draggable >> 2)] &= 1; // not being dragged
+        // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
+        values.f64[(ptr + TargetOffset.volume) >> 3] = 100;
+        if (vars) {
+            i32[at + (TargetOffset.vars >> 2)] = vars;
+            const {lists, scalars} = variableLayout(info);
             for (let i = 0; i < scalars.length; i += 2) {
-                values.u8.copyWithin(newBase + scalars[i], oldBase + scalars[i], oldBase + scalars[i + 1]);
+                for (let to = (vars + scalars[i]) >> 2, src = (oldBase + scalars[i]) >> 2, end = (oldBase + scalars[i + 1]) >> 2; src < end; src++) i32[to++] = i32[src];
             }
-            for (let i = 0; i < lists.length; i++) rt.rt_list_copy(newBase + lists[i], oldBase + lists[i]);
+            const {rt} = runtime;
+            for (let i = 0; i < lists.length; i++) rt.rt_list_copy(vars + lists[i], oldBase + lists[i]);
         }
 
         runtime.changeCloneCounter(1);
         this.original.clones.push(clone);
-        runtime.addTarget(clone);
-        runtime.placeBehindOther(clone, this);
+        runtime.addClone(clone, this);
         if (clone.visible) runtime.requestRedraw();
-        runtime.startHats('clone', null, clone, true);
+        runtime.scheduler.startClone(clone);
         return clone;
     }
 
-    disposeCloneMemory () {
-        const rt = this.runtime.rt;
-        const varsSize = this.info.varsSize >>> 0;
-        if (varsSize && this.varsPtr) {
-            for (const off of variableLayout(this.info).lists) rt.rt_list_drop(this.varsPtr + off);
-            rt.rt_root_remove(this.varsPtr);
-            rt.rt_free(this.varsPtr);
+    // The memory for a clone of this sprite. That of the one that has been gone for longest is used again, once
+    // nothing runs there any more. Its variables stay GC roots, and hold valid values, all the time.
+    _emptyBody () {
+        const {gone, runtime} = this, {rt} = runtime;
+        if (gone.length && runtime.scheduler.isIdle(gone[0])) return gone.shift();
+        const ptr = rt.rt_alloc(TARGET_BYTES) >>> 0, size = this.info.varsSize >>> 0;
+        const vars = size ? rt.rt_alloc(size) >>> 0 : 0;
+        if (vars) {
+            const {lists} = variableLayout(this.info);
+            runtime.values.refresh();
+            runtime.values.u8.fill(0, vars, vars + size);
+            // Root before copying: rt_list_copy may allocate, and a moving GC during
+            // cloning must be able to update every string word already copied here.
+            rt.rt_root_add(vars, size);
+            for (let i = 0; i < lists.length; i++) rt.rt_list_root(vars + lists[i]);
         }
-        rt.rt_free(this.ptr);
+        const body = {ptr, vars, target: null, places: null, full: true};
+        runtime.bodies.set(ptr, body);
+        return body;
+    }
+
+    /** Between two frames: clones that are gone hold on to nothing but their own memory, and only so many of them. */
+    emptyGone () {
+        const {gone, runtime} = this, {rt, scheduler} = runtime, {lists} = variableLayout(this.info);
+        const size = this.info.varsSize >>> 0;
+        for (let i = 0; i < gone.length; i++) {
+            const body = gone[i];
+            if (!body.full) continue;
+            body.full = false;
+            if (!body.vars) continue;
+            for (let j = 0; j < lists.length; j++) rt.rt_list_drop(body.vars + lists[j]);
+            runtime.values.refresh();
+            runtime.values.u8.fill(0, body.vars, body.vars + size);
+            for (let j = 0; j < lists.length; j++) rt.rt_list_root(body.vars + lists[j]);
+        }
+        while (gone.length > MOST_GONE) {
+            const body = gone.shift();
+            scheduler.releaseBody(body);
+            if (body.vars) {
+                for (const off of lists) rt.rt_list_drop(body.vars + off);
+                rt.rt_root_remove(body.vars);
+                rt.rt_free(body.vars);
+            }
+            runtime.bodies.delete(body.ptr);
+            rt.rt_free(body.ptr);
+        }
     }
 
     // Conservative geometric bounds used only for edge collision. The renderer owns

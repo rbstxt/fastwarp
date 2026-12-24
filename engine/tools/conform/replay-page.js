@@ -251,7 +251,7 @@
   // Every hat start of a kind a broadcast or input can cause, with the frame it happened in.
   // Comparing the two engines' traces shows the first frame their thread scheduling parts ways,
   // which a state hash only narrates from the outside.
-  const traceHats = (ctx, runtime) => {
+  const traceHats = (ctx, runtime, steps = false) => {
     const startHats = runtime.startHats;
     const compact = {
       event_whenflagclicked: 'flag', event_whenkeypressed: 'key',
@@ -280,43 +280,20 @@
         if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.getName()}`);
         return stepThread.apply(this, arguments);
       };
-    } else if (sequencer) {
-      const stepThread = sequencer.stepThread;
-      sequencer.stepThread = function (thread, until) {
-        if (ctx.frame < 4 && thread.target) ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name}`);
-        return stepThread.apply(this, arguments);
-      };
-      // Why a broadcast-and-wait keeps waiting is decided inside runtime.handleBusy:
-      // whether any started thread is still in the list, and whether all of them are
-      // "waiting" (tick-style) or one is runnable. Recording the verdicts of the first
-      // frames shows exactly which receiver state the two engines disagree about.
-      ctx.busy = [];
-      const handleBusy = runtime.handleBusy.bind(runtime);
-      runtime.handleBusy = id => {
-        const result = handleBusy(id);
+    } else if (sequencer && steps) {
+      // Thread by thread in JavaScript, where the compiled loop is missing: slower, so only when asked for.
+      // With the status before and after.
+      const { run: turn } = runtime.projectExports;
+      runtime.projectExports = { run: turn, threads: null };
+      const run = sequencer._run;
+      sequencer._run = function (place) {
+        const { thread } = place, { name } = thread.target, before = thread.status;
+        const result = run.call(this, place);
         if (ctx.frame < 4) {
-          const handle = runtime.handles.get ? runtime.handles.get(id | 0) : runtime.handles[id | 0];
-          let detail = 'other';
-          if (handle && handle.threads) {
-            detail = handle.threads.map(t => {
-              const inList = runtime.threads.indexOf(t) !== -1;
-              return `${t.target ? t.target.name : '?'}:${inList ? t.status : 'gone'}`;
-            }).join(',');
-          }
-          ctx.busy.push(`${ctx.frame}.${ctx.passesOf()} id${id}=${result} ${detail}`);
+          ctx.steps.push(`${ctx.frame}.${ctx.passesOf()}.${name}`);
+          (ctx.results || (ctx.results = [])).push(`${ctx.frame}.${ctx.passesOf()}.${name} s${before}->${thread.status}`);
         }
         return result;
-      };
-      // The status each compiled thread returned, so a 1 (runnable) and a 2 (tick)
-      // suspension of the same script are told apart.
-      const stepStatuses = sequencer.stepThread;
-      sequencer.stepThread = function (thread, until) {
-        const before = thread.status;
-        const r = stepStatuses.apply(this, arguments);
-        if (ctx.frame < 4 && thread.target) {
-          (ctx.results || (ctx.results = [])).push(`${ctx.frame}.${ctx.passesOf()}.${thread.target.name} s${before}->${thread.status}`);
-        }
-        return r;
       };
     }
   };
@@ -425,7 +402,7 @@
     };
   });
 
-  const prepareBW = (recording, { withDrawing = false } = {}) => {
+  const prepareBW = (recording, { withDrawing = false, steps = false } = {}) => {
     const runtime = window.ref.player.runtime;
     document.querySelector('canvas').style.visibility = 'hidden';
     // Sound is off in a replay.
@@ -457,21 +434,6 @@
       if (withDrawing && runtime.renderer && runtime.renderer.finish) runtime.renderer.finish();
     };
 
-    // The engine may end a frame once every thread only reports that another pass would repeat
-    // the same wait. That is invisible in normal play, but the replay protocol counts those
-    // passes as work, so make the bookkeeping status runnable here. WebAssembly exports are
-    // frozen; the prototype chain keeps every other export untouched.
-    if (runtime.projectExports && typeof runtime.projectExports.run === 'function') {
-      const exports = runtime.projectExports;
-      const run = exports.run;
-      const exact = Object.create(exports);
-      exact.run = function (...args) {
-        const status = run.apply(exports, args);
-        return status === 3 ? 1 : status;
-      };
-      runtime.projectExports = exact;
-    }
-
     // The frame takes as many passes as the recording says; within it no time passes.
     const scheduler = runtime.scheduler;
     scheduler.timer = { start () {}, time: () => 0, timeElapsed: () => 0 };
@@ -479,7 +441,7 @@
     ctx.passesOf = () => scheduler.passes;
     ctx.stateText = () => stateText(bwTargets(runtime));
     setupBWInput(ctx, recording);
-    traceHats(ctx, runtime);
+    traceHats(ctx, runtime, steps);
     return ctx;
   };
 
