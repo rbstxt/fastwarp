@@ -87,6 +87,8 @@ try {
         };
     }));
     assert.deepEqual(kept, {titles: ['From before'], same: true, assetKeys: ['a.svg'], name: 'EarlierName', other: null});
+    // A page may still be fetching something nobody waits for.
+    await context.unrouteAll({behavior: 'ignoreErrors'});
     console.log('ok - restore points and settings come over from the earlier address');
 } finally {
     await browser.close();
