@@ -1,6 +1,9 @@
 // Independent warp workloads. Run with --time for a comparison of two compiler builds.
 import assert from 'node:assert/strict';
 
+// 正規表記の数字だけの文字列と数値は、データを外から見ない限り区別できない
+const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && v !== 'NaN' && String(Number(v)) === v ? Number(v) : v;
+
 function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) {
   const blocks = {};
   const block = (opcode, inputs = {}, fields = {}, extra = {}) => {
@@ -25,7 +28,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const residue = expr('mod', variable('phase'), value(divisor));
   const even = block('operator_equals', { OPERAND1: expr('mod', variable('phase'), value(2)), OPERAND2: value(0) });
   const evenadd = block('control_if', { CONDITION: [2, even], SUBSTACK: [2, add('total', value(1))] });
-  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'evenmod'
+  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'latetotal'
+    ? chain(add('phase', value(stride)), add('total', variable('phase'))) : kind === 'evenmod'
     ? chain(evenadd, add('phase', value(stride))) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : kind === 'modrec'
@@ -107,7 +111,7 @@ export async function checkRanges(bw, tw) {
     ['zeromod', 1, -4, 3, 2], ['zeromod', 1, '-0', 3, 2], ['zeromod', 1, 4, 3, 2], ['zeromod', 1, -5, 3, 2], ['evenmod', 20, 0, 0.5],
     ['infmod', 5], ['nanmod', 5], ['ringmod', 20, -5], ['ringmod', 20, 0.5], ['ringmod', 20, '-0'], ['ringmod', 20, 0, 3, -3], ['ringmod', 20, 0, 3, 2.5], ['ringmod', 20, 0, 3, 0],
     ['phase', 500], ['phase', 0], ['phase', -2], ['phase', 2.5], ['phase', 3, -6, 3, 3],
-    ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3],
+    ['phase', 4, 2147483646], ['phase', 3, 9007199254740991], ['phase', 2, 0, -1, -3], ['latetotal', 2, 1073740823, 1000], ['latetotal', 2, -1073740824, -1000],
     ['phase', 2, 0, 1, 0], ['phase', 3, 'Infinity'], ['phase', 3, '1.0'], ['phase', 3, ' '],
     ['phase', 3, 0, 1, 9, false], ['table', 3], ['table', 4], ['table', 1, -1], ['table', 2, 1],
   ]) {
@@ -115,8 +119,9 @@ export async function checkRanges(bw, tw) {
     if (args[0] === 'table' && args[1] === 4) p.targets[0].lists.samples[1].splice(3, 4, '1.0', ' ', '水', -2);
     const expected = await tw(p), actual = bw(p);
     for (const v of ['phase', 'total']) {
+      const a = norm(actual[v]), e = norm(expected[v]);
       const bit = args[0] === 'zeromod' && v === 'total';
-      const same = Object.is(actual[v], expected[v]) || (!bit && actual[v] === expected[v]);
+      const same = Object.is(a, e) || (!bit && a === e);
       assert.ok(same, args.join(' ') + ' ' + v + ': ' + actual[v] + '/' + expected[v]);
     }
   }

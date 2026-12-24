@@ -184,7 +184,7 @@ function oracleListFind(list, item) {
   return -1;
 }
 function oracleListContents(list) {
-  for (const x of list) if ((x + '').length !== 1) return list.join(' ');
+  for (const x of list) if (!(typeof x === 'string' && x.length === 1)) return list.join(' ');
   return list.join('');
 }
 function oracleListIndex(index, length) {
@@ -203,7 +203,10 @@ function oracleTan(angle) {
   angle %= 360;
   if (angle === -270 || angle === 90) return Infinity;
   if (angle === -90 || angle === 270) return -Infinity;
-  return Math.round(Math.tan((Math.PI * angle) / 180) * 1e10) / 1e10;
+  return parseFloat(Math.tan((Math.PI * angle) / 180).toFixed(10));
+}
+function oracleFix10(x) {
+  return parseFloat(x.toFixed(10));
 }
 function wrapClamp(x, lo, hi) {
   const range = hi - lo + 1;
@@ -479,6 +482,7 @@ section('text operators', () => {
       return s.charAt(x);
     })();
     check(rt.readstr(rt.e.rt_letter(idx, ea)) === expect, 'letter', `${JSON.stringify(a)} idx ${idx} got ${rt.readstr(rt.e.rt_letter(idx, ea))} want ${expect}`);
+    check(rt.readstr(rt.e.rt_letter_32(idx, ea)) === expect, 'letter_32', `${JSON.stringify(a)} idx ${idx} got ${rt.readstr(rt.e.rt_letter_32(idx, ea))} want ${expect}`);
   }
 });
 
@@ -677,9 +681,35 @@ section('math operators', () => {
     const m = choice([0, -0, 1, -1, 3, -3, 10, NaN, Infinity]);
     check(sameNum(rt.e.rt_mod(x, m), oracleMod(x, m)), 'mod', `${x},${m} got ${rt.e.rt_mod(x, m)} want ${oracleMod(x, m)}`);
     check(sameNum(rt.e.rt_round(x), Math.round(x)), 'round', `${x} got ${rt.e.rt_round(x)} want ${Math.round(x)}`);
-    check(sameNum(rt.e.rt_sin(x), Math.round(Math.sin(Math.PI * x / 180) * 1e10) / 1e10), 'sin', `${x} got ${rt.e.rt_sin(x)}`);
-    check(sameNum(rt.e.rt_cos(x), Math.round(Math.cos(Math.PI * x / 180) * 1e10) / 1e10), 'cos', `${x} got ${rt.e.rt_cos(x)}`);
+    check(sameNum(rt.e.rt_sin(x), parseFloat(Math.sin(Math.PI * x / 180).toFixed(10))), 'sin', `${x} got ${rt.e.rt_sin(x)}`);
+    check(sameNum(rt.e.rt_cos(x), parseFloat(Math.cos(Math.PI * x / 180).toFixed(10))), 'cos', `${x} got ${rt.e.rt_cos(x)}`);
     check(sameNum(rt.e.rt_tan(x), oracleTan(x)), 'tan', `${x} got ${rt.e.rt_tan(x)} want ${oracleTan(x)}`);
+  }
+  // parseFloat(x.toFixed(10)) directly: random doubles of every magnitude plus values
+  // sitting on and immediately beside a ten-decimal rounding boundary.
+  const fixVals = [0, -0, 1e-11, -1e-11, 0.5e-10, -0.5e-10, 1.5e-10, -1.5e-10, 0.89785858505, -0.89785858505, 1e21, -1e21, 1e-300, 5e-324, Number.MAX_VALUE, NaN, Infinity, -Infinity];
+  // Use a private generator so later sections keep the shared deterministic sequence.
+  let fs = 1234567;
+  const frnd = () => (fs = fs * 16807 % 2147483647) / 2147483647;
+  const fri = n => Math.floor(frnd() * n);
+  for (let i = 0; i < 60000; i++) {
+    const kind = i % 4;
+    if (kind === 0) {
+      const n = ((frnd() * 2 + 1) * 1e16) | 0;
+      const base = (n + 0.5) / 1e10;
+      fixVals.push(base, -base, base + 1e-16, base - 1e-16, -base + 1e-16, -base - 1e-16);
+    } else if (kind === 1) {
+      const x = (frnd() - 0.5) * Math.pow(10, fri(25) - 12);
+      fixVals.push(x);
+    } else if (kind === 2) {
+      fixVals.push((frnd() - 0.5) * 2);
+    } else {
+      fixVals.push((frnd() - 0.5) * Math.pow(10, fri(600) - 300));
+    }
+  }
+  for (const x of fixVals) {
+    const got = rt.e.rt_fix10(x), want = oracleFix10(x);
+    check(sameNum(got, want), 'rt_fix10', `${x} got ${got} want ${want}`);
   }
   for (let i = 0; i < 5000; i++) {
     const a = randValue(), b = randValue(), r = rnd();
@@ -1208,6 +1238,33 @@ section('allocator and GC', () => {
     rt.e.rt_join_own(rt.e.rt_join_own(same, rt.enc('')), rt.enc('more'));
     check(rt.readstr(grown2) === before, 'an input is not taken over', '');
     clear();
+  }
+  // Text growing at its front, at both ends, and from older versions, against plain JS strings.
+  {
+    new Uint32Array(rt.e.memory.buffer)[1164 / 4] = 0;
+    const versions = [];
+    let text = 'm'.repeat(200), value = rt.enc(text), ok = true;
+    for (let i = 0; i < 4000; i++) {
+      const piece = i % 41 === 0 ? 'é'.repeat(1 + ri(90)) : String.fromCharCode(97 + ri(26)).repeat(1 + ri(6));
+      const mode = i % 1000 < 400 ? 0 : i % 1000 < 700 ? i & 1 : i % 1000 < 900 ? ri(2) : 2;
+      const own = ri(4) === 0;
+      if (mode === 0) { value = rt.e.rt_join(rt.enc(piece), value); text = piece + text; }
+      else if (mode === 1) { value = rt.e[own ? 'rt_join_own' : 'rt_join'](value, rt.enc(piece)); text += piece; }
+      else {
+        const [v, t] = versions[ri(versions.length)];
+        if (ri(2)) { value = rt.e.rt_join(rt.enc(piece), v); text = piece + t; } else { value = rt.e.rt_join(v, rt.enc(piece)); text = t + piece; }
+      }
+      // Whatever is kept elsewhere is not the only holder any more.
+      new Uint32Array(rt.e.memory.buffer)[1164 / 4] = 0;
+      if (i % 9 === 0) versions.push([value, text]);
+      if (i % 50 === 0 && rt.readstr(value) !== text) ok = false;
+    }
+    check(ok && versions.every(([v, t]) => rt.readstr(v) === t && rt.e.rt_length(v) === t.length), 'text grown at both ends keeps older versions', '');
+    // 4000 rows put before a text: 8 MB of text, not 16 GB of copies.
+    const before = rt.e.memory.buffer.byteLength, row = rt.enc('0'.repeat(1000));
+    let tall = rt.enc('');
+    for (let i = 0; i < 4000; i++) tall = rt.e.rt_join(row, tall);
+    check(rt.e.rt_length(tall) === 4e6 && rt.e.memory.buffer.byteLength - before < 64 << 20, 'text growing at its front copies little', String(rt.e.memory.buffer.byteLength - before));
   }
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');

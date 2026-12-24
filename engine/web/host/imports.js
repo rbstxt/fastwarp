@@ -68,13 +68,15 @@ export function createHostImports (runtime) {
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
+        // scratch-vm MathUtil.tan: reduce the angle, special-case the asymptotes,
+        // and leave the exact parseFloat(...toFixed(10)) rounding to the caller.
         tan: angle => {
             angle %= 360;
             switch (angle) {
             case -270: case 90: return Infinity;
             case -90: case 270: return -Infinity;
             }
-            return Math.round(Math.tan((Math.PI * angle) / 180) * 1e10) / 1e10;
+            return Math.tan((Math.PI * angle) / 180);
         },
         random: () => runtime.random(),
 
