@@ -113,6 +113,8 @@ pub struct NativeProject {
     pub info: Vec<u8>,
     /// Blocks that the engine does not know.
     pub unsupported: Vec<String>,
+    /// Whether the project may log something (`log_to`).
+    pub logs: bool,
     pub image: (u32, u32),
     pub timing: Timing,
 }
@@ -255,14 +257,18 @@ impl NativeProject {
         (wasm.run, wasm.pass) = (Some(run), Some(pass));
         let mut info = Info::parse(&info_json)?;
         let unsupported = std::mem::take(&mut info.unsupported);
+        let logs = info.logs;
         load_costumes(&mut store, &rt, &info, assets)?;
         host::install(&mut store.as_context_mut(), info, &options.settings, &|name| assets.has(name))?;
         crate::gc::Gc::attach(&mut store, &rt)?;
-        Ok(NativeProject { store, info: info_json, unsupported, image, timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })
+        Ok(NativeProject { store, info: info_json, unsupported, logs, image, timing: Timing { runtime_ms, compile_ms, codegen_ms, instantiate_ms: ms(t3) } })
     }
 
     pub fn cx(&mut self) -> Cx<'_> { self.store.as_context_mut() }
     pub fn mem(&self) -> Mem<'_> { Mem(self.store.data().wasm().memory.data(&self.store)) }
+
+    /// Where the lines of the debugger's "log", "warn" and "error" blocks go.
+    pub fn log_to(&mut self, sink: crate::extensions::Sink) { self.store.data_mut().extensions.sink = Some(sink); }
 
     pub fn green_flag(&mut self) -> Result<()> { Ok(host::green_flag(&mut self.cx())?) }
     /// One frame.

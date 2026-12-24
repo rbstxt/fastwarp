@@ -589,6 +589,7 @@ export class HostRuntime {
         }
         this.redrawRequested = false;
         const doneScripts = this.scheduler.stepThreads();
+        if (this.extensions.lines) this.extensions.endFrame();
         this.flushPendingMemoryFrees();
         if (this.monitors && this.monitors.update) this.monitors.update();
         if (this.needsDraw()) this.drawFrame();

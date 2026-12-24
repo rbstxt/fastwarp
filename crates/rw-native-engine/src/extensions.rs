@@ -15,6 +15,19 @@ use wasmtime::{AsContextMut, Result};
 /// The mark that "set pen color to" leaves for the Scratch 2 shade blocks.
 const LEGACY_PEN_MARK: u32 = 0xA1;
 
+/// The first of the kinds of "log", "warn" and "error", the blocks of TurboWarp's debugger.
+const LOG: i32 = 48;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Log,
+    Warn,
+    Error,
+}
+
+/// Gets what a project logs, at once and in the order in which it does.
+pub type Sink = Box<dyn FnMut(Level, &str)>;
+
 /// Per sprite, and copied to its clones.
 #[derive(Clone, Debug)]
 pub struct SpriteState {
@@ -30,6 +43,8 @@ pub struct Extensions {
     tempo: f64,
     counter: f64,
     glide_to: Option<(f64, f64)>,
+    /// Without one, what a project logs is lost.
+    pub sink: Option<Sink>,
     /// Previous values of hats with an edge, which the green flag clears.
     pub edges: Vec<u32>,
 }
@@ -110,6 +125,15 @@ pub fn value(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i64> {
 /// A command block; the answer is a handle to wait for, or 0.
 pub fn run(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i32> {
     let Some(id) = cx.data().target_at(ptr) else { return Ok(0) };
+    if kind >= LOG {
+        if cx.data().extensions.sink.is_some() {
+            let text = host::text(cx, a)?;
+            if let Some(sink) = &mut cx.data_mut().extensions.sink {
+                sink([Level::Log, Level::Warn, Level::Error][(kind - LOG).min(2) as usize], &text);
+            }
+        }
+        return Ok(0);
+    }
     let n = number(cx, a)?;
     match kind {
         0 => cx.data_mut().extensions.tempo = clamp(n, 20.0, 500.0),

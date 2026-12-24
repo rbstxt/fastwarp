@@ -12,6 +12,8 @@ pub struct Info {
     /// Addresses of the previous values of edge-activated hats.
     pub edges: Vec<u32>,
     pub unsupported: Vec<String>,
+    /// Whether a script has one of the debugger's "log", "warn" and "error" blocks.
+    pub logs: bool,
 }
 
 #[derive(Debug, Deserialize)]
