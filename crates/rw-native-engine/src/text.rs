@@ -157,6 +157,9 @@ mod vector {
     }
     #[inline]
     #[target_feature(enable = "avx2")]
+    pub fn of([a, b, c, d]: [u64; 4]) -> Units { _mm256_set_epi64x(d as i64, c as i64, b as i64, a as i64) }
+    #[inline]
+    #[target_feature(enable = "avx2")]
     pub fn and(a: Units, b: Units) -> Units { _mm256_and_si256(a, b) }
     #[inline]
     #[target_feature(enable = "avx2")]
@@ -200,6 +203,11 @@ mod vector {
     }
     #[inline]
     #[target_feature(enable = "neon")]
+    pub fn of([a, b, c, d]: [u64; 4]) -> Units {
+        [vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(a), vcreate_u64(b))), vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(c), vcreate_u64(d)))]
+    }
+    #[inline]
+    #[target_feature(enable = "neon")]
     pub fn and(a: Units, b: Units) -> Units { [vandq_u16(a[0], b[0]), vandq_u16(a[1], b[1])] }
     #[inline]
     #[target_feature(enable = "neon")]
@@ -233,6 +241,17 @@ fn search(text: &[u16], part: &[u16]) -> Option<bool> {
     let size = part.len();
     if size == 0 || size > LONGEST || size > text.len() {
         return None;
+    }
+    // One character in a short text, as in "0123456789" contains it?: all of the text at once.
+    if size == 1 && (4..16).contains(&text.len()) {
+        let wanted = fold(part[0])?;
+        let end = text.len() - 4;
+        // SAFETY: four units begin at each of these places.
+        let four = |at: usize| unsafe { text.as_ptr().add(at).cast::<u64>().read_unaligned() };
+        let here = vector::of([four(0), four(end.min(4)), four(end.saturating_sub(4)), four(end)]);
+        let letters = if (0x61..=0x7A).contains(&wanted) { vector::or(here, vector::splat(0x20)) } else { here };
+        let found = vector::mask(vector::equal(letters, vector::splat(wanted))) != 0;
+        return (found || vector::all(vector::known(here))).then_some(found);
     }
     let mut lower = [0u16; LONGEST];
     for (to, &from) in lower.iter_mut().zip(part) {
