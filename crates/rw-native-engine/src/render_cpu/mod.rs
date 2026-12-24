@@ -636,8 +636,22 @@ impl CpuRenderer {
         (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite())).then_some(b)
     }
 
+    fn pen_stats(&self, asked: pen::Rect) {
+        use std::io::Write;
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n > 200 && n % 1000 != 0 { return; }
+        let mut h = std::collections::BTreeMap::new();
+        for l in self.pen.log.lines.chunks_exact(pen::LINE) {
+            *h.entry(((l[4].max(1.0).log2() * 2.0) as i32, (l[5].max(1.0).log2()) as i32, l[3] == 1.0)).or_insert(0usize) += 1;
+        }
+        let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/pen-stats") else { return };
+        let _ = writeln!(f, "paint {n} {asked:?} {}x{} runs {} lines {} stamps {} by (2log2 thickness, log2 length, solid) {h:?}", self.pen.width, self.pen.height, self.pen.log.runs.len(), self.pen.log.lines.len() / pen::LINE, self.pen.log.stamps.len() / pen::STAMP);
+    }
+
     /// Makes a part of the pen layer show all commands.
     fn paint_pen(&mut self, asked: pen::Rect) {
+        self.pen_stats(asked);
         for (first, part) in self.pen.begin(asked) {
             if self.pen.by_square(first, part) {
                 let (width, height, costumes, exact) = (self.width, self.height, &mut self.costumes, self.exact);
