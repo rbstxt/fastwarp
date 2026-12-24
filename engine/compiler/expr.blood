@@ -48,7 +48,7 @@ fn leaf_f(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
-        if c.inlined.len() != 0 {
+        if c.deep != 0 {
             c.get_(c.inlined[n.a - c.inline_base])
             return
         }
@@ -72,7 +72,7 @@ fn leaf_v(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
-        if c.inlined.len() != 0 {
+        if c.deep != 0 {
             c.get_(c.inlined[n.a - c.inline_base])
             c.b(0xBD)
             return
@@ -647,7 +647,7 @@ pub fn nx(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Arg {
-        if c.inlined.len() != 0 {
+        if c.deep != 0 {
             c.get_(c.inlined[n.a - c.inline_base])
             cast(mut c, n.m)
             return
@@ -1414,7 +1414,7 @@ pub fn call_plain(mut c: C, k: u64) {
     }
     if tail {
         // 全引数を先に評価してから同時に入れ替える。変更した変数は既に引数ローカルにある。
-        for i in 0..p.an { c.set_(if c.inlined.len() != 0 { c.inlined[p.an - 1 - i] } else { p.an - i }) }
+        for i in 0..p.an { c.set_(if c.deep != 0 { c.inlined[p.an - 1 - i] } else { p.an - i }) }
         c.b(0x0C)
         c.u(c.nest - c.again_at)
         return
@@ -1453,7 +1453,7 @@ pub fn cost(c: C, i: u64) -> u64 {
 
 /// 覚えておける条件(remember_tests)なら、memosの中の番号
 fn memo_of(c: C, i: u64) -> u64 {
-    if c.inlined.len() != 0 { return NONE }
+    if c.deep != 0 { return NONE }
     for k in 0..c.memos.len() { if c.memos[k].node == i { return k } }
     NONE
 }
@@ -2513,10 +2513,9 @@ pub fn jot(mut c: C, i: u64) {
     if c.twice { c.spilled.push((i, c.ns[i], c.bail[i], c.imp[i])) }
 }
 
-/// 控えた式を元に戻す
-pub fn unspill(mut c: C) {
-    c.twice = false
-    while c.spilled.len() > 0 {
+/// mark番目から後に控えた式を元に戻す
+pub fn unspill(mut c: C, mark: u64) {
+    while c.spilled.len() > mark {
         let x = c.spilled.pop() ?? (0, c.ns[0], c.bail[0], c.imp[0])
         c.ns[x.0] = x.1
         c.bail[x.0] = x.2
