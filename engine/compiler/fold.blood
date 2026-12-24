@@ -170,7 +170,12 @@ fn fparse_js(c: C, r: R) -> f64 {
         if kind == 111u8 || kind == 79u8 { radix = 8 }
         if radix != 0u32 {
             if lo + 2 == hi { return std.f64.NAN }
-            let value: f64 = 0.0
+            // rt.blood と同じ: 60ビットまではbitsへ、それより先はスケールだけ数え、
+            // 落ちた桁の情報はrestで残す(何度も丸めないため)
+            let width: u64 = if radix == 16u32 { 4 } else if radix == 8u32 { 3 } else { 1 }
+            let bits: u64 = 0
+            let more: u64 = 0
+            let rest = false
             let any = false
             let bad = false
             let j = lo + 2
@@ -179,11 +184,21 @@ fn fparse_js(c: C, r: R) -> f64 {
                 let d: u32 = if radix == 16u32 { fhex(ch) } else if ch >= 48u8 && ch < 48u8 + radix.to_u8() { (ch - 48u8).to_u32() } else { 255 }
                 if d >= radix { bad = true } else {
                     any = true
-                    value = value * radix.to_f64() + d.to_f64()
+                    if bits < 0x0800_0000_0000_0000u64 { bits = (bits << width) | d.to_u64() } else {
+                        more += width
+                        if d != 0u32 { rest = true }
+                    }
                 }
                 j += 1
             }
             if bad || !any { return std.f64.NAN }
+            if rest { bits = bits | 1u64 }
+            let value: f64 = bits.to_f64()
+            if more > 1024u64 { more = 1024 }
+            while more > 0u64 {
+                value = value * 2.0
+                more -= 1
+            }
             return value
         }
     }
@@ -428,12 +443,12 @@ fn fstep(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, depth: u64) {
             let v = fexpr(mut c, mut e, env, s.b)
             if !e.fail { env[s.a] = v }
         } else if s.op == Sp.Repeat {
-            // TurboWarpと同じ: 0.5以上の間1ずつ減らしながら回る
+            // コンパイラのtimesと同じ: floor(n + 0.49999999999999994) 回。NaNや負は0回
             let cv = fexpr(mut c, mut e, env, s.a)
             let count = fcoerce(mut c, mut e, cv)
             if e.fail { return }
-            let k = count
-            while k >= 0.5 && !e.fail {
+            let k = (count + 0.49999999999999994).floor()
+            while k >= 1.0 && !e.fail {
                 frun(mut c, mut e, mut env, s.b, depth + 1)
                 k = k - 1.0
             }
