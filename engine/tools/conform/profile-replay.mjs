@@ -325,6 +325,7 @@ async function profileOne(entry, recording, corpusId, opt) {
     const earlyEnd = Math.min(+(opt['early-end'] ?? 20), total);
     const steadyStart = Math.min(+(opt['steady-start'] ?? 40), total);
     const steadyEnd = Math.min(+(opt['steady-end'] ?? 100), total);
+    const steadyTrailingMs = +(opt['steady-trailing'] ?? 0);
     const budgetMs = +(opt.budget ?? Math.max(10_000, Math.round(total * 1000 / (recording.framerate || 30)) + 8_000));
     const tracker = frameTracker(page);
     console.error(`${entry.id}: replaying`);
@@ -348,6 +349,7 @@ async function profileOne(entry, recording, corpusId, opt) {
       if (began >= 0) {
         await startProfiler(cdp);
         await waitForFrame(steadyEnd);
+        if (steadyTrailingMs > 0) await new Promise(resolve => setTimeout(resolve, steadyTrailingMs));
         steadyProfile = await stopProfiler(cdp);
       }
     }
