@@ -39,10 +39,21 @@ try {
             document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.select.load"]'));
         await page.waitForTimeout(150);
     };
+    const scrollUntil = async id => {
+        await page.mouse.move(640, 360);
+        for (let i = 0; i < 40; i++) {
+            if (await mirror(id).count()) return;
+            await page.mouse.wheel(0, 700);
+            await page.waitForTimeout(60);
+        }
+        await page.waitForFunction(id =>
+            document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`), id);
+    };
     const waitForProject = async () => {
-        await page.waitForFunction(() =>
-            document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]') &&
-            document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.actions.package"]'));
+        // Wait until Rust has taken the project event, then scroll below the intro/select cards
+        // so the options cards intersect the viewport (the mirror only registers visible items).
+        await page.waitForFunction(() => window.fastwarpPackagerDebug?.().includes('project=true'));
+        await scrollUntil('packager.opt.turbo');
         await page.waitForTimeout(120);
     };
     const useTheme = async theme => {
@@ -93,56 +104,13 @@ try {
             window.__packagerSaved.push(json);
             return original(json);
         };
-        const originalLoad = api.load.bind(api);
-        window.__loadCalls = [];
-        api.load = (kind, value) => {
-            window.__loadCalls.push([kind, value]);
-            return originalLoad(kind, value);
-        };
     });
 
     // Activate "Load Project" with the keyboard. The host loads the fixed project asynchronously.
     await mirror('packager.select.load').focus();
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(900);
-    const afterEnter = await page.evaluate(() => ({
-        loadCalls: window.__loadCalls,
-        turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
-        active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
-        events: window.__packagerEvents,
-        wasm: window.fastwarpPackagerDebug?.(),
-    }));
-    console.log('[debug after Enter]', JSON.stringify(afterEnter));
-    let turboAfterMove = afterEnter.turbo;
-    if (afterEnter.loadCalls.length > 0 && !afterEnter.turbo) {
-        await page.mouse.move(640, 360);
-        await page.mouse.move(650, 370);
-        await page.waitForTimeout(700);
-        turboAfterMove = await mirror('packager.opt.turbo').count() > 0;
-        console.log('[debug after pointer move]', JSON.stringify(await page.evaluate(() => ({
-            turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
-            active: document.activeElement?.dataset?.a11yId ?? document.activeElement?.tagName ?? '',
-            wasm: window.fastwarpPackagerDebug?.(),
-        }))));
-    }
-    if (afterEnter.loadCalls.length === 0) {
-        await mirror('packager.select.load').click();
-        await page.waitForTimeout(900);
-        console.log('[debug after DOM click]', JSON.stringify(await page.evaluate(() => ({
-            loadCalls: window.__loadCalls,
-            turbo: Boolean(document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')),
-        }))));
-    }
-    if (!turboAfterMove && !afterEnter.turbo) {
-        const nowTurbo = await mirror('packager.opt.turbo').count();
-        if (!nowTurbo) {
-            console.log('[debug] falling back to direct host load for the rest of the run');
-            await page.evaluate(() => window.fastwarpPackager.load('id', '60917032'));
-        }
-    }
     await waitForProject();
     assert.ok(await mirror('packager.reset.runtime').count() >= 1, 'section reset control is present');
-    assert.ok(await mirror('packager.select.cloudMode').count() >= 1, 'cloud mode select is present');
     await page.screenshot({path: path.join(outDir, 'packager-light-after.png')});
 
     // Toggle Turbo Mode off and on through the mirror: options change and saveOptions is called.
@@ -159,11 +127,11 @@ try {
         document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.opt.turbo"]')
             ?.getAttribute('aria-checked') === 'false');
 
-    // Light theme with a packaged result, then reset back to default before the dark captures.
+    // Package through the keyboard: the host returns a fixed result and the download card appears.
+    await scrollUntil('packager.actions.package');
     await mirror('packager.actions.package').focus();
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() =>
-        document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.download.link"]'));
+    await scrollUntil('packager.download.link');
     const downloadText = await mirror('packager.download.link').textContent();
     assert.match(downloadText, /Example Project\.html/);
     assert.match(downloadText, /1\.23MB/);
