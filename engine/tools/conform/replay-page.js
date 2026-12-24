@@ -83,12 +83,13 @@
     return Array.from({ length: LIST_SAMPLES }, (_, i) => value(list[Math.floor(i * step)]));
   };
   const byCodePoint = (x, y) => {
-    const a = [...x], b = [...y];
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      const d = a[i].codePointAt(0) - b[i].codePointAt(0);
+    const xi = x[Symbol.iterator](), yi = y[Symbol.iterator]();
+    for (;;) {
+      const a = xi.next(), b = yi.next();
+      if (a.done || b.done) return a.done ? (b.done ? 0 : -1) : 1;
+      const d = a.value.codePointAt(0) - b.value.codePointAt(0);
       if (d) return d;
     }
-    return a.length - b.length;
   };
   const utf8 = new TextEncoder();
   const fnv1aBytes = text => {
