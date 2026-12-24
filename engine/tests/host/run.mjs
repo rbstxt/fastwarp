@@ -1037,6 +1037,22 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'out:saw_pan'), 1);
     }
 
+    // step() returns the scripts that finished, even when their thread is reused at once.
+    {
+        const b = new ProjectBuilder('finished_scripts');
+        const tick = b.broadcast('tick');
+        const receiver = topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [tick[1], tick[2]]}
+        });
+        attachBody(b, receiver, [b.setVar('seen', 1)]);
+        b.flag([b.stmt('event_broadcast', {BROADCAST_INPUT: tick})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        const done = [...runtime.step(), ...runtime.step()];
+        assert.deepEqual(done.map(script => script.hat).sort(), ['broadcast', 'flag']);
+        assert.deepEqual(runtime.step(), []);
+    }
+
     // Compiled sound menu lookup receives the raw typed value (number 2 is not the name "2").
     {
         const b = new ProjectBuilder('sound_menu');

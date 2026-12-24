@@ -572,7 +572,7 @@ export class HostRuntime {
             this.clearTargetDirty();
         }
         this.redrawRequested = false;
-        const doneThreads = this.scheduler.stepThreads();
+        const doneScripts = this.scheduler.stepThreads();
         this.flushPendingMemoryFrees();
         if (this.monitors && this.monitors.update) this.monitors.update();
         if (this.needsDraw()) this.drawFrame();
@@ -580,7 +580,7 @@ export class HostRuntime {
             this.rt.rt_gc_maybe();
             this.values.refresh();
         }
-        return doneThreads;
+        return doneScripts;
     }
 
     step () { return this._step(); }
