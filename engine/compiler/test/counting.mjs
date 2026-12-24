@@ -39,7 +39,9 @@ export function genCounting(rnd) {
 export async function checkCounting(bw, tw, rnd, n) {
   let bad = 0, values = 0;
   for (let k = 0; k < n; k++) {
-    const p = genCounting(rnd), a = await tw(p, 10);
+    const p = genCounting(rnd);
+    // A text that is joined to itself in every round gets too long for JavaScript.
+    let a; try { a = await tw(p, 10); } catch (x) { if (x instanceof RangeError) continue; throw x; }
     let b; try { b = bw(p); } catch (x) { b = { out: [String(x)] }; }
     values += a.out.length;
     for (const name of ['out', 'L', 'M', 'a', 'i', 'j', 'n']) {
