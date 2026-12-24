@@ -1407,6 +1407,7 @@ class Renderer {
                 aabbFromAffine(state.affine, state.bounds);
                 state.snapped.copy(state.bounds).snapToInt();
             }
+            if (!state.sized) this._sizeOutline(state);
             return state;
         }
         this._targetState(v, ptr, state);
@@ -1417,7 +1418,15 @@ class Renderer {
         state.nearestCPU = this.costumes.useNearest(costume, state.size, state.size, state.renderDirection, state.mask);
         state.snapped.copy(state.bounds).snapToInt();
         state.settled = false;
+        this._sizeOutline(state);
         return state;
+    }
+
+    // Asking about a sprite sets how large its costume's outline is, even when the boxes do not meet.
+    _sizeOutline (state) {
+        const costume = state.costume;
+        state.sized = costume.imageLoaded || costume.type === 'bitmap';
+        if (costume.type !== 'bitmap') this.costumes.outlineScale(costume, state.size, state.size);
     }
 
     // Gets the outline ready for a question about pixels. As in scratch-render, only the sprites whose
@@ -1436,7 +1445,7 @@ class Renderer {
     _pointInPicture (state, x, y) {
         const costume = state.costume;
         if (costume.type !== 'bitmap' && !(state.settled && state.silhouetteScale === costume.largestMIPScale)) {
-            const scale = this.costumes.outlineScale(costume, state.size, state.size);
+            const scale = costume.largestMIPScale;
             if (scale) {
                 const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
                 const local = this._localPosition(state, x, y);
