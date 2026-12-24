@@ -15,6 +15,21 @@ pub const STAMP: usize = 16;
 /// Commands kept at most between two wipes, in floats. A project that never wipes gets them painted then.
 const MOST_KEPT: usize = 4 << 20;
 
+/// The layer is painted in squares this wide, and only those that somebody looks at: a question is mostly about
+/// a sprite's small box, and a frame can hold many thousand lines.
+const TILE: usize = 32;
+/// Stands for a square that still has to be wiped.
+const UNWIPED: u32 = u32::MAX;
+
+/// Columns and rows of the layer, from the top left, without the last ones.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rect {
+    pub left: usize,
+    pub right: usize,
+    pub top: usize,
+    pub bottom: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Run {
     pub stamps: bool,
@@ -30,8 +45,6 @@ pub struct Log {
     pub stamps: Vec<f32>,
     /// Begins with a wipe.
     wiped: bool,
-    /// Runs that the layer already shows.
-    painted: usize,
 }
 
 pub struct Pen {
@@ -39,6 +52,8 @@ pub struct Pen {
     pub height: usize,
     /// Premultiplied RGBA, rows from the top; nothing until something is painted.
     pub layer: Vec<u8>,
+    /// How many runs of the log each square shows, row by row, or `UNWIPED`.
+    tiles: Vec<u32>,
     pub log: Log,
     /// Nothing has been drawn since the last wipe.
     pub empty: bool,
@@ -89,7 +104,7 @@ fn same(a: &[f32], b: &[u8]) -> bool {
 
 impl Pen {
     pub fn new(width: f64, height: f64) -> Pen {
-        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), log: Log::default(), empty: true, revision: 0 }
+        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), empty: true, revision: 0 }
     }
 
     /// Takes the waiting commands. True when the kept ones should be painted now.
@@ -108,7 +123,7 @@ impl Pen {
             log.lines.clear();
             log.stamps.clear();
             log.wiped = true;
-            log.painted = 0;
+            self.tiles.fill(UNWIPED);
             self.empty = true;
         }
         if new.runs.is_empty() {
@@ -127,26 +142,58 @@ impl Pen {
         !new.wipe && log.lines.len() + log.stamps.len() > MOST_KEPT
     }
 
-    /// Readies the layer for the runs that `paint` returns.
-    pub fn begin(&mut self) -> std::ops::Range<usize> {
-        let todo = self.log.painted..self.log.runs.len();
-        if todo.is_empty() && !(self.log.wiped && self.log.painted == 0) {
-            return todo;
+    /// The whole layer.
+    pub fn all(&self) -> Rect { Rect { left: 0, right: self.width, top: 0, bottom: self.height } }
+
+    /// What has to be painted before `asked` can be read: parts of the layer, each with the first run that it lacks.
+    /// They count as painted from now on, up to the last run.
+    pub fn begin(&mut self, asked: Rect) -> Vec<(usize, Rect)> {
+        let (columns, end) = (self.width.div_ceil(TILE), self.log.runs.len() as u32);
+        if self.layer.is_empty() {
+            self.layer = vec![0; self.width * self.height * 4];
+            self.tiles = vec![0; columns * self.height.div_ceil(TILE)];
         }
-        let bytes = self.width * self.height * 4;
-        if self.layer.len() != bytes {
-            self.layer = vec![0; bytes];
-        } else if self.log.wiped && self.log.painted == 0 {
-            self.layer.fill(0);
+        let mut parts: Vec<(u32, Rect)> = Vec::new();
+        if asked.left >= asked.right || asked.top >= asked.bottom {
+            return Vec::new();
         }
-        self.log.painted = self.log.runs.len();
-        todo
+        for y in asked.top / TILE..asked.bottom.min(self.height).div_ceil(TILE) {
+            let row = parts.len();
+            for x in asked.left / TILE..asked.right.min(self.width).div_ceil(TILE) {
+                let shown = std::mem::replace(&mut self.tiles[y * columns + x], end);
+                if shown == end {
+                    continue;
+                }
+                let tile = Rect { left: x * TILE, right: ((x + 1) * TILE).min(self.width), top: y * TILE, bottom: ((y + 1) * TILE).min(self.height) };
+                match parts[row..].last_mut() {
+                    Some((other, part)) if *other == shown && part.right == tile.left => part.right = tile.right,
+                    _ => parts.push((shown, tile)),
+                }
+            }
+            // The row above often lacks the same.
+            for i in (row..parts.len()).rev() {
+                let (shown, part) = parts[i];
+                if let Some((_, above)) = parts[..row].iter_mut().find(|(s, a)| *s == shown && a.bottom == part.top && a.left == part.left && a.right == part.right) {
+                    above.bottom = part.bottom;
+                    parts.remove(i);
+                }
+            }
+        }
+        parts.into_iter().map(|(shown, part)| {
+            if shown == UNWIPED {
+                for y in part.top..part.bottom {
+                    self.layer[(y * self.width + part.left) * 4..(y * self.width + part.right) * 4].fill(0);
+                }
+            }
+            (if shown == UNWIPED { 0 } else { shown as usize }, part)
+        }).collect()
     }
 
-    /// Forgets what the layer shows already, so that the kept commands stay few.
+    /// Forgets the commands when there are many, so that they stay few. The whole layer has to show them.
     pub fn trim(&mut self) {
-        if self.log.painted == self.log.runs.len() && self.log.lines.len() + self.log.stamps.len() > MOST_KEPT {
+        if self.log.lines.len() + self.log.stamps.len() > MOST_KEPT {
             self.log = Log::default();
+            self.tiles.fill(0);
         }
     }
 }
@@ -163,8 +210,8 @@ fn blend(px: &mut [u8], c: [f32; 4]) {
     });
 }
 
-/// Draws one line: r, g, b, a premultiplied, thickness, length, x0, -y0, dx, -dy.
-pub fn line(layer: &mut [u8], width: usize, height: usize, l: &[f32]) {
+/// Draws the part of one line that lies in `part`: r, g, b, a premultiplied, thickness, length, x0, -y0, dx, -dy.
+pub fn line(layer: &mut [u8], width: usize, height: usize, part: Rect, l: &[f32]) {
     let color = [l[0], l[1], l[2], l[3]].map(|v| v.clamp(0.0, 1.0));
     let (length, thickness) = (l[5], l[4]);
     // The middle of the first pixel lies at 0.
@@ -177,16 +224,17 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, l: &[f32]) {
         return;
     }
     let y1 = y0 + ny * length;
-    let first = (y0.min(y1) - reach).ceil().max(0.0) as usize;
-    let last = (y0.max(y1) + reach).floor().min(height as f32 - 1.0);
-    if last < 0.0 {
+    let first = (y0.min(y1) - reach).ceil().max(part.top as f32);
+    let last = (y0.max(y1) + reach).floor().min(part.bottom as f32 - 1.0);
+    let (x1, far, near) = (x0 + nx * length, part.right as f32 - 1.0, part.left as f32);
+    if first > last || x0.min(x1) - reach > far || x0.max(x1) + reach < near {
         return;
     }
     // Up to here the line covers whole pixels.
     let inner = if reach >= 1.0 { (reach - 1.0) * (reach - 1.0) } else { -1.0 };
     let solid = color.map(|v| (v * 255.0 + 0.5) as u8);
     let (side, ahead) = (1.0 / -ny, 1.0 / nx);
-    for y in first..=last as usize {
+    for y in first as usize..=last as usize {
         // The part of the row in the rectangle around the line: not too far to the side, nor past the ends.
         let py = y as f32 - y0;
         let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
@@ -198,7 +246,7 @@ pub fn line(layer: &mut [u8], width: usize, height: usize, l: &[f32]) {
             }
         }
         let (left, right) = (left + x0, right + x0);
-        let (from, to) = ((left - 1.0).max(0.0), (right + 1.0).min(width as f32 - 1.0));
+        let (from, to) = ((left - 1.0).max(near), (right + 1.0).min(far));
         if from > to {
             continue;
         }
@@ -232,8 +280,9 @@ pub struct Paint<'a> {
     pub fx: &'a [f64; 7],
     pub mask: u32,
     pub nearest: bool,
-    /// The part of the stage to draw on.
+    /// The part of the stage to draw on, and the part of the layer.
     pub clip: Bounds,
+    pub part: Rect,
 }
 
 /// Draws a sprite as `ShaderManager.DRAW_MODE.default` does.
@@ -242,8 +291,8 @@ pub fn sprite(layer: &mut [u8], width: usize, height: usize, p: &Paint<'_>) {
         return;
     }
     let (half_w, half_h) = (width as f64 / 2.0, height as f64 / 2.0);
-    let columns = (p.clip.left + half_w).max(0.0) as usize..(p.clip.right + half_w).clamp(0.0, width as f64) as usize;
-    let rows = (half_h - p.clip.top).max(0.0) as usize..(half_h - p.clip.bottom).clamp(0.0, height as f64) as usize;
+    let columns = p.part.left.max((p.clip.left + half_w).max(0.0) as usize)..p.part.right.min((p.clip.right + half_w).clamp(0.0, width as f64) as usize);
+    let rows = p.part.top.max((half_h - p.clip.top).max(0.0) as usize)..p.part.bottom.min((half_h - p.clip.bottom).clamp(0.0, height as f64) as usize);
     let (tw, th) = p.picture.size();
     let (fw, fh) = (tw as f64, th as f64);
     let texel = |x: i64, y: i64| p.picture.at(x.clamp(0, tw as i64 - 1) as usize, y.clamp(0, th as i64 - 1) as usize);
@@ -284,7 +333,7 @@ mod tests {
 
     fn dot(thickness: f32, x: f32, y: f32) -> Vec<u8> {
         let mut layer = vec![0; 16 * 16 * 4];
-        line(&mut layer, 16, 16, &[1.0, 0.0, 0.0, 1.0, thickness, 0.0, x, -y, 0.0, 0.0]);
+        line(&mut layer, 16, 16, Rect { left: 0, right: 16, top: 0, bottom: 16 }, &[1.0, 0.0, 0.0, 1.0, thickness, 0.0, x, -y, 0.0, 0.0]);
         layer
     }
 
@@ -327,7 +376,13 @@ mod tests {
             let a = random(1.0) + 0.5;
             let l = [a, a * 0.5, 0.0, a, 1.0 + (random(1.0) + 0.5) * 20.0, (dx * dx + dy * dy).sqrt(), random(80.0), random(60.0), dx, dy];
             let (mut fast, mut want) = (vec![9; 60 * 40 * 4], vec![9; 60 * 40 * 4]);
-            line(&mut fast, 60, 40, &l);
+            // In parts, as somebody may look at them.
+            let (x, y) = ((random(59.0) + 30.0) as usize, (random(39.0) + 20.0) as usize);
+            for (left, right) in [(0, x), (x, 60)] {
+                for (top, bottom) in [(y, 40), (0, y)] {
+                    line(&mut fast, 60, 40, Rect { left, right, top, bottom }, &l);
+                }
+            }
             slow(&mut want, 60, 40, &l);
             for (i, (a, b)) in fast.iter().zip(&want).enumerate() {
                 assert!(a.abs_diff(*b) <= 1, "{l:?} at {i}: {a} {b}");

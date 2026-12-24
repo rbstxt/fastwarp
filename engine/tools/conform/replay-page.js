@@ -521,7 +521,7 @@
         case 'stop': return runtime.stopAll();
         case 'turbo': return;
         case 'key': return input.key(event.key, event.down);
-        case 'wheel': return;
+        case 'wheel': return input.wheel(event.dy);
         case 'answer': return runtime.submitAnswer(String(event.text));
         case 'variable': {
           const target = event.target === null

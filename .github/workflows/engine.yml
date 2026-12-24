@@ -42,6 +42,7 @@ jobs:
         with: { name: wasm, path: engine/dist }
       - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
       - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
+      - run: node compiler/test/fold.mjs 901 120
 
   # Small projects in a browser, against results saved from TurboWarp.
   browser:

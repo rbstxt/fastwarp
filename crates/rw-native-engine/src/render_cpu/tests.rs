@@ -216,6 +216,43 @@ fn pen_is_painted_when_somebody_looks() {
     assert!(sees(&world, &mut renderer, 0xFFFFFF));
 }
 
+/// Painting only where somebody looks, in any order and between any commands, ends in the same picture.
+#[test]
+fn pen_is_painted_in_parts() {
+    let mut seed = 99u32;
+    let mut random = |range: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % range
+    };
+    let ((mut world, mut parts), (_, mut whole)) = (squares("#00f"), squares("#00f"));
+    for round in 0..60 {
+        let lines: Vec<[f32; 10]> = (0..random(6)).map(|_| {
+            let (dx, dy) = (random(200) as f32 - 100.0, random(200) as f32 - 100.0);
+            let a = if random(2) == 0 { 1.0 } else { 0.5 };
+            [a * random(256) as f32 / 255.0, a, 0.0, a, 1.0 + random(40) as f32, (dx * dx + dy * dy).sqrt(), random(480) as f32 - 240.0, random(360) as f32 - 180.0, dx, dy]
+        }).collect();
+        let stamps: Vec<[f32; 16]> = (0..random(4)).map(|_| {
+            let mut s = stamp(random(500) as f32 - 250.0, [random(200) as f32, 0.0, 0.0, 0.0, 0.0, 0.0, random(100) as f32]);
+            (s[2], s[3], s[4]) = (random(360) as f32 - 180.0, random(360) as f32, 100.0 + random(300) as f32);
+            s
+        }).collect();
+        let runs = [(false, lines.iter().map(|l| &l[..]).collect::<Vec<_>>()), (true, stamps.iter().map(|s| &s[..]).collect())];
+        world.commands(round % 7 == 0, &[(runs[0].0, &runs[0].1), (runs[1].0, &runs[1].1)]);
+        for renderer in [&mut parts, &mut whole] {
+            renderer.flush_pen(&world.mem, CMD);
+        }
+        for _ in 0..random(4) {
+            let (left, top) = (random(480), random(360));
+            parts.paint_pen(super::pen::Rect { left, right: (left + random(150)).min(480), top, bottom: (top + random(150)).min(360) });
+        }
+        whole.paint_pen(whole.pen.all());
+        if round % 3 == 0 {
+            parts.paint_pen(parts.pen.all());
+            assert!(parts.pen.layer == whole.pen.layer, "round {round}");
+        }
+    }
+}
+
 #[test]
 fn stamps_show_effects() {
     let (mut world, mut renderer) = squares("#f00");
