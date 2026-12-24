@@ -15,6 +15,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: . ./pair.env; gh run download $OLD -n wasm -D old && gh run download $NEW -n wasm -D new && lscpu | grep Model
+      # The host's JavaScript of each build too, from the commit it was made of.
+      - run: |
+          . ./pair.env
+          for v in old:$OLD new:$NEW; do
+            sha=$(gh run view "${v#*:}" --json headSha -q .headSha)
+            git fetch -q --depth 1 origin "$sha"
+            mkdir -p "js/${v%%:*}"
+            git archive "$sha" engine/web | tar -x -C "js/${v%%:*}"
+            echo "$v $sha"
+          done
       - working-directory: engine
         run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - run: |
@@ -30,7 +40,7 @@ jobs:
           for id in $(awk -v p="$PART" 'NR % 16 == p' ids.txt); do
             node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" || continue
             for k in 1 2 3; do for v in old new; do
-              rm -rf dist; cp -r ../$v dist
+              rm -rf dist web; cp -r ../$v dist; cp -r ../js/$v/engine/web web
               timeout 100 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --reps 1 --engine bw --corpus-root replay --out "out/$id-$v-$k.json" 2>&1 | grep rep1 | sed "s/^/$v /" || echo "$id $v did not finish"
             done; done
             rm -rf "corpus/replay/$id"
