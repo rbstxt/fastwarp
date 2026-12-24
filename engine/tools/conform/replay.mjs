@@ -318,8 +318,9 @@ async function main() {
         const r = await runOnce(engine, entry, recording, { budget, draw: !!opt.draw, corpusId, maxFrames: +(opt.frames || 0) });
         byEngine[engine] = r;
         // Keep state texts out of the saved results; only the pair comparison needs them.
+        // Frame-capped diagnostic runs keep them: their whole point is reading the difference.
         const { stateTexts, ...slim } = r;
-        project.runs.push(slim);
+        project.runs.push(opt.frames ? r : slim);
         console.error(`${entry.id} rep${rep + 1} ${engine}: ${r.error ? 'ERROR ' + r.error : (r.cut ? 'CUT ' : '') + `frames ${r.frames}/${r.recorded} script ${ms(r.scriptMs)} draw ${ms(r.drawMs)} frame ${ms(r.frameMs)} drift ${r.drifted} hash ${r.states?.[r.frames] ?? '?'}`}`);
       }
       if (byEngine.tw && byEngine.bw) {
