@@ -9,6 +9,7 @@ use crate::jsmath;
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::values::Mem;
 use anyhow::{Context, Result};
+use std::cell::Cell;
 use std::time::Instant;
 use wasmtime::{AsContextMut, Engine, Extern, Func, Instance, Linker, Module, Store, Val, ValType};
 
@@ -17,34 +18,56 @@ use wasmtime::{AsContextMut, Engine, Extern, Func, Instance, Linker, Module, Sto
 pub struct Options {
     /// Fixed seed for `Math.random` (xorshift128+, as V8 uses). `None`: seeded from the system clock.
     pub seed: Option<u64>,
-    /// Virtual clock: starts at this many ms and only moves when the host moves it.
+    /// Virtual clock: starts at this many ms and moves 1 ms per pass over the scripts, and to the next frame
+    /// (`play.rs`), so that a run can be repeated.
     pub virtual_clock: Option<f64>,
     pub settings: Settings,
 }
 
 pub enum Clock {
     Real { origin_ms: f64, start: Instant },
-    /// Moves only when the host moves it.
-    Virtual(f64),
+    /// The clock of `engine/tools/ref/page.js`: it stands still inside a pass, because engines look at it a
+    /// different number of times. Only what looks at it without end sees it move.
+    Virtual { origin_ms: f64, ms: Cell<f64>, looks: Cell<u32> },
 }
 
 impl Clock {
+    /// Starts like `page.js`, whose own count is short enough to add fractions of a millisecond to.
+    pub fn made_up(start_ms: f64) -> Clock {
+        let ms = start_ms.min(1e6);
+        Clock::Virtual { origin_ms: start_ms - ms, ms: Cell::new(ms), looks: Cell::new(0) }
+    }
     /// `Date.now()`.
     pub fn now(&self) -> f64 {
         match self {
             Clock::Real { origin_ms, start } => (origin_ms + start.elapsed().as_secs_f64() * 1000.0).floor(),
-            Clock::Virtual(t) => *t,
+            Clock::Virtual { origin_ms, ms, looks } => {
+                looks.set(looks.get().saturating_add(1));
+                if looks.get() > 100_000 {
+                    ms.set(ms.get() + 1.0 / 128.0);
+                }
+                (origin_ms + ms.get()).floor()
+            }
         }
     }
     pub fn is_real(&self) -> bool { matches!(self, Clock::Real { .. }) }
-    pub fn advance(&mut self, ms: f64) {
-        if let Clock::Virtual(t) = self {
-            *t += ms;
+    /// A pass over the scripts begins.
+    pub fn pass(&self) {
+        if let Clock::Virtual { ms, looks, .. } = self {
+            ms.set(ms.get() + 1.0);
+            looks.set(0);
+        }
+    }
+    /// The next frame begins: a little fewer than 30 a second, so that none falls together with a wait.
+    pub fn next_frame(&self) {
+        if let Clock::Virtual { ms, .. } = self {
+            ms.set((ms.get() / 1000.0 * 29.7 + 1.0001).floor() * 1000.0 / 29.7);
         }
     }
 }
 
-/// V8's `Math.random`: xorshift128+ producing doubles in [0, 1) from the top 52 bits.
+/// V8's `Math.random`: xorshift128+ producing doubles in [0, 1) from the top 52 bits. Along with a made-up clock
+/// (second state 0, which the other never has) the one of `engine/tools/ref/page.js`.
 pub struct Random(u64, u64);
 
 impl Random {
@@ -60,7 +83,12 @@ impl Random {
         let a = mix(seed);
         Random(a, mix(!a).max(1))
     }
+    pub fn made_up(seed: u64) -> Self { Random(seed % 2147483647, 0) }
     pub fn next(&mut self) -> f64 {
+        if self.1 == 0 {
+            self.0 = self.0 * 16807 % 2147483647;
+            return self.0 as f64 / 2147483647.0;
+        }
         let (mut s1, s0) = (self.0, self.1);
         self.0 = s0;
         s1 ^= s1 << 23;
@@ -100,7 +128,11 @@ fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1000.0 }
 impl NativeProject {
     /// Loads project.json with an instantiated compiler and the runtime module.
     pub fn load(engine: &Engine, rt_module: &Module, compiler: &mut Compiler, project_json: &[u8], options: &Options) -> Result<NativeProject> {
-        Self::load_with(engine, rt_module, options, &NoAssets, Box::new(NullRenderer), |place| {
+        Self::load_with_assets(engine, rt_module, compiler, project_json, options, &NoAssets, Box::new(NullRenderer))
+    }
+
+    pub fn load_with_assets(engine: &Engine, rt_module: &Module, compiler: &mut Compiler, project_json: &[u8], options: &Options, assets: &dyn Assets, renderer: Box<dyn Renderer>) -> Result<NativeProject> {
+        Self::load_with(engine, rt_module, options, assets, renderer, |place| {
             let (ctx, size) = compiler.parse(project_json)?;
             compiler.emit(ctx, place(size)?)
         })
@@ -127,14 +159,15 @@ impl NativeProject {
     fn load_with(engine: &Engine, rt_module: &Module, options: &Options, assets: &dyn Assets, renderer: Box<dyn Renderer>, emit: impl FnOnce(&mut dyn FnMut(u32) -> Result<u32>) -> Result<Compiled>) -> Result<NativeProject> {
         let t0 = Instant::now();
         let clock = match options.virtual_clock {
-            Some(t) => Clock::Virtual(t),
+            Some(t) => Clock::made_up(t),
             None => Clock::Real {
                 origin_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as f64,
                 start: Instant::now(),
             },
         };
         let seed = options.seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
-        let host = Host::new(Random::new(seed), clock, renderer);
+        let random = if clock.is_real() { Random::new(seed) } else { Random::made_up(seed) };
+        let host = Host::new(random, clock, renderer);
         let mut store = Store::new(engine, host);
         let rt = Instance::new(&mut store, rt_module, &[])?;
         let wasm = exports(&mut store, &rt)?;

@@ -18,6 +18,7 @@ pub mod inject;
 pub mod input;
 pub mod jsmath;
 pub mod local_time;
+pub mod play;
 pub mod project;
 pub mod render;
 pub mod render_cpu;

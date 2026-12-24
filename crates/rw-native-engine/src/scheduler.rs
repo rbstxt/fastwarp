@@ -554,9 +554,9 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     // A made-up clock moves with the passes, so each of them has to come back here.
     let many = h.clock.is_real() as i32;
     let pass = h.wasm().pass.clone().expect("the project is there before it runs");
-    let mut passes = 0;
     loop {
         let (m, h) = split(cx);
+        h.clock.pass();
         if count(m, h) == 0 || h.now() >= end || (!turbo && Mem(m).i32(redraw) != 0) {
             break;
         }
@@ -593,13 +593,6 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         sync_redraw(cx);
         if code == exit::REST {
             break;
-        }
-        // A made-up clock does not move by itself.
-        if many == 0 {
-            passes += 1;
-            if passes >= cx.data().pass_budget {
-                break;
-            }
         }
     }
     Ok(())

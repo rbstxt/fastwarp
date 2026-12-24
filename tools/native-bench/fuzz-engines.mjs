@@ -8,10 +8,10 @@ import createFallbackRenderer from '../../engine/web/host/fallback-renderer.js';
 
 const root = new URL('../../', import.meta.url).pathname, req = createRequire(import.meta.url);
 console.warn = console.info = () => {}; // scratch-vm's log
-const VM = req(root + 'engine/tools/ref/dist/vm.cjs');
+export const VM = req(root + 'engine/tools/ref/dist/vm.cjs');
 
 // scratch-vm follows `parent`, which generators and the shrinker do not keep.
-function link (p) {
+export function link (p) {
   for (const { blocks } of p.targets) {
     for (const b of Object.values(blocks)) if (b.opcode) b.parent = null;
     for (const [k, b] of Object.entries(blocks)) for (const c of [b.next, ...Object.values(b.inputs ?? {}).flatMap(i => i.slice(1))]) if (typeof c === 'string' && blocks[c]) blocks[c].parent = k;
@@ -34,7 +34,7 @@ async function scratchVm (p, compiled) {
 
 // The one thing in which TurboWarp's interpreter is not Scratch's: scratch-vm rounds sin, cos and tan with
 // parseFloat(x.toFixed(10)) (src/blocks/scratch3_operators.js, src/util/math-util.js), TurboWarp with Math.round.
-function officialTrig (vm) {
+export function officialTrig (vm) {
   const primitives = vm.runtime._primitives, mathop = primitives.operator_mathop;
   const fix = x => parseFloat(x.toFixed(10)), rad = deg => (Math.PI * deg) / 180;
   primitives.operator_mathop = args => {

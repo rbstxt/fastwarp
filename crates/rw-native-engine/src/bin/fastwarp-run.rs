@@ -5,16 +5,19 @@
 //!
 //! `fastwarp-run --engine engine/dist flag-dump project.json` compiles the project, runs its green-flag
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
-//! and list as JSON. Numbers are printed as their IEEE bits so that -0 and NaN survive, and text that is not
+//! and list as JSON.
+//!
+//! `fastwarp-run play spec.json` plays a project in made-up time with given input and prints what its sprites hold
+//! afterwards (`play.rs`). Numbers are printed as their IEEE bits so that -0 and NaN survive, and text that is not
 //! valid UTF-16 as its units.
 
 use anyhow::{Result, bail};
 use rw_native_engine::host::Settings;
-use rw_native_engine::project::{Assets, NoAssets};
+use rw_native_engine::play::{self, encode};
+use rw_native_engine::project::NoAssets;
 use rw_native_engine::render::NullRenderer;
 use rw_native_engine::render_cpu::CpuRenderer;
 use rw_native_engine::sb3::ProjectFiles;
-use rw_native_engine::values::Value;
 use rw_native_engine::{Compiler, NativeProject, Options, engine};
 use std::io::Write;
 use std::sync::Arc;
@@ -85,6 +88,14 @@ fn real_main() -> Result<()> {
                 flag_dump(&mut p)?;
             }
         }
+        // Each file says what to play and how (play.rs); the answers come one per line.
+        Some("play") => {
+            for path in &args[1..] {
+                let spec = serde_json::from_slice(&std::fs::read(path)?)?;
+                let answer = play::play(&engine, &modules.rt, &mut compiler, &spec).unwrap_or_else(|e| serde_json::json!({ "failed": format!("{e:#}") }));
+                println!("{answer}");
+            }
+        }
         // Writes what bwc.wasm makes for a project: project.wasm (exceptions rewritten for wasmtime are not
         // applied), image.bin placed at the address in base.txt, and info.json.
         Some("compile") if args.len() == 3 => {
@@ -103,17 +114,10 @@ fn real_main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list output] [--seed N] [--timing] [--dump FILE] [--turbo] | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list output] [--seed N] [--timing] [--dump FILE] [--turbo] | play SPEC.json... | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())
-}
-
-struct Files(Arc<ProjectFiles>);
-
-impl Assets for Files {
-    fn read(&self, name: &str) -> Option<Vec<u8>> { self.0.asset(name).map(|bytes| bytes.into_owned()) }
-    fn has(&self, name: &str) -> bool { self.0.asset(name).is_some() }
 }
 
 fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String>, t0: Instant) -> Result<()> {
@@ -140,7 +144,7 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
         renderer.never_reads_pen();
     }
     let _ = source;
-    let mut p = NativeProject::load_once(engine, modules, json, &options, &Files(files), Box::new(renderer))?;
+    let mut p = NativeProject::load_once(engine, modules, json, &options, &*files, Box::new(renderer))?;
     for name in &p.unsupported {
         eprintln!("unknown block: {name}");
     }
@@ -243,32 +247,17 @@ fn values(p: &mut NativeProject, targets: &[serde_json::Value]) -> Result<serde_
     for t in targets {
         for v in t["variables"].as_array().into_iter().flatten() {
             let bits = p.mem().u64(v["addr"].as_u64().unwrap_or(0) as u32);
-            out.insert(v["name"].as_str().unwrap_or("").into(), encode(p, bits)?);
+            out.insert(v["name"].as_str().unwrap_or("").into(), encode(p, bits));
         }
         for l in t["lists"].as_array().into_iter().flatten() {
             let (data, len, _, _) = p.mem().list(l["addr"].as_u64().unwrap_or(0) as u32);
             let mut items = Vec::new();
             for i in 0..len {
                 let bits = p.mem().u64(data + i * 8);
-                items.push(encode(p, bits)?);
+                items.push(encode(p, bits));
             }
             out.insert(l["name"].as_str().unwrap_or("").into(), items.into());
         }
     }
     Ok(out)
-}
-
-fn encode(p: &mut NativeProject, bits: u64) -> Result<serde_json::Value> {
-    Ok(match Value::from_bits(bits) {
-        Value::Number(n) => serde_json::json!({ "n": format!("{:016x}", n.to_bits()) }),
-        Value::Bool(b) => b.into(),
-        // JSON made by serde cannot carry half a surrogate pair (letter 1 of an emoji), so such text goes as its units.
-        Value::Str(ptr) => {
-            let units = p.mem().units(ptr);
-            match String::from_utf16(&units) {
-                Ok(text) => text.into(),
-                Err(_) => serde_json::json!({ "u": units }),
-            }
-        }
-    })
 }
