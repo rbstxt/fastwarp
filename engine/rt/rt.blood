@@ -2434,6 +2434,12 @@ pub fn rt_mod(n: f64, modulus: f64) -> f64 {
         if rest != 0.0 && (rest < 0.0) != (modulus < 0.0) { return rest + modulus }
         return rest
     }
+    // Whole numbers of any other size, such as the products of an emulator.
+    if size < 9.0e18 && step < 9.0e18 && step >= 1.0 && size == size.floor() && step == step.floor() {
+        let whole: f64 = (size.to_u64() % step.to_u64()).to_f64()
+        let rest: f64 = if n.to_bits() >= 0x8000_0000_0000_0000u64 { -whole } else { whole }
+        return (if whole != 0.0 && (n < 0.0) != (modulus < 0.0) { rest + modulus } else { rest })
+    }
     let result: f64 = n % modulus
     if result / modulus < 0.0 { result + modulus } else { result }
 }

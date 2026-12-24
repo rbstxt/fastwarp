@@ -740,6 +740,12 @@ section('math operators', () => {
   const rt = sharedRT;
   const vals = [0, -0, 1, -1, 30, 45, 90, 180, 270, 360, -90, -270, 0.5, -0.5, 1e10, NaN, Infinity, -Infinity];
   for (let i = 0; i < 15000; i++) vals.push((rnd() - 0.5) * Math.pow(10, ri(10) - 3));
+  // Whole numbers of every size, as emulators have them, and some with fractions.
+  for (let i = 0; i < 40000; i++) {
+    const size = () => { const v = Math.floor(rnd() * 2 ** ri(70)) * choice([1, 1, -1]); return ri(8) ? v : v + choice([0.5, 0.1, 2 ** -30]); };
+    const x = ri(4) ? size() : choice([1, -1]) * 2 ** ri(80), m = ri(2) ? size() : choice([1, -1]) * 2 ** ri(66);
+    check(sameNum(rt.e.rt_mod(x, m), oracleMod(x, m)), 'mod of whole numbers', `${x},${m} got ${rt.e.rt_mod(x, m)} want ${oracleMod(x, m)}`);
+  }
   for (const x of vals) {
     const m = choice([0, -0, 1, -1, 3, -3, 10, NaN, Infinity]);
     check(sameNum(rt.e.rt_mod(x, m), oracleMod(x, m)), 'mod', `${x},${m} got ${rt.e.rt_mod(x, m)} want ${oracleMod(x, m)}`);
