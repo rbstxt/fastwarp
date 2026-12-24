@@ -427,7 +427,7 @@ fn proc(mut c: C, pr: u64, df: u64, code: R, warp: bool) -> u64 {
     }
     let ids = parsed(mut c, c.get(pr, "argumentids"))
     let defs = parsed(mut c, c.get(pr, "argumentdefaults"))
-    c.ps.push(P { t: c.t, def: df, ids: ids, defs: defs, code: code, warp: warp, a0: a0, an: n, body: 0, y: false, ret: false, fidx: 0, frame: 0 })
+    c.ps.push(P { t: c.t, def: df, ids: ids, defs: defs, code: code, warp: warp, a0: a0, an: n, body: 0, y: false, ret: false, fidx: 0, frame: 0, rec: false })
     c.insert(key, code, c.ps.len() - 1)
     c.ps.len() - 1
 }

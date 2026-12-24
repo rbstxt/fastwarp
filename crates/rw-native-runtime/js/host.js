@@ -81,7 +81,7 @@
     const vm = new VirtualMachine();
     vm.securityManager.canLoadExtensionFromProject = () => false;
     vm.setCompatibilityMode(true);
-    vm.setCompilerOptions({enabled: true, warpTimer: false});
+    vm.setCompilerOptions({enabled: true, warpTimer: true});
     vm.runtime.cloudOptions.limit = Infinity;
 
     const storage = new ScratchStorage();

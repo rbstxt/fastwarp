@@ -730,7 +730,7 @@ impl Default for SettingsState {
             framerate: 30.0,
             interpolation: false,
             high_quality_pen: false,
-            warp_timer: false,
+            warp_timer: true,
             infinite_clones: false,
             remove_fencing: false,
             remove_misc_limits: false,

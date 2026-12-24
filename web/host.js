@@ -621,7 +621,7 @@ export function createHost(editorCanvas) {
 
     vm.setFramerate(30);
     vm.setInterpolation(false);
-    vm.setCompilerOptions({enabled: true, warpTimer: !isPlayerOnly});
+    vm.setCompilerOptions({enabled: true, warpTimer: true});
     vm.setRuntimeOptions({maxClones: 300, miscLimits: true, fencing: true});
     renderer.setUseHighQualityRender(false);
     vm.setInEditor(!isPlayerOnly);
@@ -1188,7 +1188,7 @@ export function createHost(editorCanvas) {
             // depend on a VM/editor call succeeding.
             if (changedMode) syncHistoryUrl();
             vm.setInEditor(ed);
-            vm.setCompilerOptions({warpTimer: ed || forcedWarpTimer});
+            vm.setCompilerOptions({warpTimer: true});
             window.rustwarpHost?.addons?.setEditorMode?.(ed);
             if (ed) {
                 editor.markEnteredEditor();
@@ -1886,7 +1886,7 @@ export function createHost(editorCanvas) {
                 inEditor = !route.playerOnly;
                 isFullscreenState = route.fullscreen;
                 vm.setInEditor(inEditor);
-                vm.setCompilerOptions({warpTimer: inEditor || forcedWarpTimer});
+                vm.setCompilerOptions({warpTimer: true});
                 window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
                 if (inEditor) {
                     editor.markEnteredEditor();

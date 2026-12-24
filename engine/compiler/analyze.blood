@@ -11,6 +11,7 @@ pub fn analyze(mut c: C) {
         kinds(mut c)
     }
     flags(mut c)
+    mark_recursive(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -518,21 +519,21 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
             }
             .Repeat | .Forever | .While => {
                 let a = yields(mut c, s.b, warp, me)
-                y = a || !warp
+                y = a || !warp || c.watch
             }
             .Until => {
                 let a = yields(mut c, s.b, warp, me)
-                y = a || !warp || s.c == 1
+                y = a || !warp || s.c == 1 || c.watch
             }
             .For => {
                 let a = yields(mut c, s.c, warp, me)
-                y = a || !warp
+                y = a || !warp || c.watch
             }
             .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { y = true }
             .Ext => { y = s.a >= 16 }
             .Call => {
                 let q = c.args[s.a]
-                y = c.ps[q].y || (!warp && q == me)
+                y = c.ps[q].y || (!warp && c.ps[q].rec)
             }
             _ => {}
         }
@@ -1008,16 +1009,65 @@ fn state_overwrite(mut a: Vec<u32>, b: Vec<u32>) -> bool {
 fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
     let s = c.ss[i]
     match s.op {
-        .Repeat | .Forever | .While | .For => { !warp }
-        .Until => { !warp || s.c == 1u64 }
+        .Repeat | .Forever | .While | .For => { !warp || c.watch }
+        .Until => { !warp || s.c == 1u64 || c.watch }
         .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { true }
         .Ext => { s.a >= 16 }
         .Call => {
-            if warp || cur == NONE { return false }
             let callee = c.args[s.a]
+            if c.ps[callee].y { return true }
+            if warp || cur == NONE { return false }
             eqr(c, c.ps[cur].code, c.ps[callee].code)
         }
         _ => { false }
+    }
+}
+
+fn add_unique(mut v: Vec<u64>, x: u64) {
+    for y in v { if y == x { return } }
+    v.push(x)
+}
+
+fn calls_in(c: C, head: u64, mut out: Vec<u64>) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Call => add_unique(mut out, c.args[s.a])
+            .If => {
+                calls_in(c, s.b, mut out)
+                calls_in(c, s.c, mut out)
+            }
+            .Repeat | .Until | .While | .Forever => calls_in(c, s.b, mut out)
+            .For => calls_in(c, s.c, mut out)
+            _ => {}
+        }
+        i = s.nx
+    }
+}
+
+fn reaches(c: C, start: u64, target: u64) -> bool {
+    let seen: Vec<bool> = Vec.filled(c.ps.len(), false)
+    let work: Vec<u64> = [start]
+    while work.len() > 0 {
+        let p = work.pop() ?? 0
+        if seen[p] { continue }
+        seen[p] = true
+        let calls: Vec<u64> = []
+        calls_in(c, c.ps[p].body, mut calls)
+        for q in calls {
+            if q == target { return true }
+            if !seen[q] { work.push(q) }
+        }
+    }
+    false
+}
+
+/// 非warpの呼び出しグラフに閉路がある手続き。相互再帰も含む
+fn mark_recursive(mut c: C) {
+    for p in 0..c.ps.len() {
+        c.ps[p].rec = false
+        if !c.ps[p].warp && reaches(c, p, p) { c.ps[p].rec = true }
     }
 }
 
