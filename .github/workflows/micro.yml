@@ -6,10 +6,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: {node-version: 24}
+        with: {node-version: 26}
       - run: |
           lscpu | grep "Model name"; node -p process.versions.v8
           for k in 1 2 3; do
-            echo "## なし"; REPS=1 node --import ./hints.mjs bn.mjs d_op a_*.sb3 | grep 最速
-            echo "## 印"; HINT=1 REPS=1 node --import ./hints.mjs bn.mjs d_op a_*.sb3 | grep 最速
+            echo "## なし"; REPS=1 node --experimental-wasm-branch-hinting --import ./hints.mjs bn.mjs d_op a_*.sb3 | grep 最速
+            echo "## 印"; HINT=1 REPS=1 node --experimental-wasm-branch-hinting --import ./hints.mjs bn.mjs d_op a_*.sb3 | grep 最速
           done
