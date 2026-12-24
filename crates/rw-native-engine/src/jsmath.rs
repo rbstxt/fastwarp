@@ -836,7 +836,11 @@ mod aor_pow {
     /// Without the way for ten.
     #[cfg(test)]
     pub fn general(x: f64, y: f64) -> f64 {
-        if cfg!(target_arch = "aarch64") || super::has_fma() { pow_impl::<true>(x, y) } else { pow_impl::<false>(x, y) }
+        #[cfg(target_arch = "x86_64")]
+        if super::has_fma() {
+            return pow_impl::<true>(x, y);
+        }
+        pow_impl::<{ cfg!(target_arch = "aarch64") }>(x, y)
     }
 
     #[inline(always)]
