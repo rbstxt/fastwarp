@@ -853,10 +853,11 @@ fn is_int(c: C, i: u64) -> bool {
     true
 }
 
+/// 定数の数値。実行時に読むときと同じ規則("0x10"や"+3"も読む)で、NaNは0
 fn cnum(c: C, i: u64) -> f64 {
     let n = c.ns[i]
-    if n.op == Op.Num { return n.f }
-    number(c, c.strs[n.a].r).v
+    let v = if n.op == Op.Num { n.f } else { js_text_num(c, c.strs[n.a].r) }
+    if v == v { v } else { 0.0 }
 }
 
 fn random(mut c: C, n: N) {
@@ -887,7 +888,8 @@ fn random(mut c: C, n: N) {
         }
         return
     }
-    if ka && cnum(c, n.a) != cnum(c, n.a).floor() {
+    // "5e-1"のように小数点のない文字列は、Scratchでは整数の端として扱うので、rtに任せる
+    if ka && !is_int(c, n.a) && cnum(c, n.a) != cnum(c, n.a).floor() {
         let a = cnum(c, n.a)
         c.call_(H_RANDOM)
         numx(mut c, n.b)
@@ -1438,6 +1440,8 @@ fn wordy(c: C, i: u64) -> bool {
     if js_space_at(c, r) { return false }
     let x = c.src[r.s]
     if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x == '_') { return false }
+    // "Infinity "は後ろの空白を除いて数値になる
+    if x == 'I' && eqs(c, trim_js(c, r), "Infinity") { return false }
     let y = x | 32
     !(y == 'n' || y == 'i' || y == 't' || y == 'f') || r.e - r.s > 8
 }

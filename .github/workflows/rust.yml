@@ -56,6 +56,8 @@ jobs:
       # The memory measurement runs first on its own so its peak numbers stay readable.
       - if: matrix.name == 'blocks'
         run: cargo test --locked -p rw-blocks --lib a_large_workspace -- --nocapture --test-threads 1
+      - if: matrix.name == 'paint'
+        run: cargo test --locked -p rw-paint --lib paint_scene_phases -- --ignored --nocapture --test-threads 1
       - run: cargo test --locked ${{ matrix.crates }} --lib -- --test-threads 1
 
   clippy:
