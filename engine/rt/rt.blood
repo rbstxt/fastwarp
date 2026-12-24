@@ -5423,7 +5423,10 @@ pub fn rt_list_drop(l: u32) {
 // other, so the colors under the sprite are kept while nothing on the stage has changed.
 //   0 valid  4 target  8 mask  12 count of targets  16 their pointers  20 their looks, then the
 //   asking target's  24 count of colors  28 color asked for  32 mask asked for  40 colors
+//   296 places looked at in advance  300 their count  304 the next one
 const LOOK_SIZE: u64 = 112
+// A place looked at in advance: position, 16 count of colors, 24 the colors.
+const PLACE_SIZE: u64 = 280
 const NO_MASK: u32 = 0xffff_ffff
 
 @overflow(wrap)
@@ -5502,6 +5505,24 @@ pub fn rt_look_keep(t: u32, all: u32) {
     }
 }
 
+// Whether the target only moved, to the next place that the renderer has looked at in advance. What it saw there takes
+// the place of what was seen last.
+@overflow(wrap)
+priv fn one_ahead(look: u64, t: u64, own: u64) -> bool needs { std.Unsafe, Heap } {
+    let next: u32 = rd32(look + 304u64)
+    if next >= rd32(look + 300u64) { return false }
+    let place: u64 = rd32(look + 296u64).to_u64() + next.to_u64() * PLACE_SIZE
+    if rd64(t) != rd64(place) || rd64(t + 8u64) != rd64(place + 8u64) { return false }
+    wr64(own, rd64(place))
+    wr64(own + 8u64, rd64(place + 8u64))
+    if !same_look(t, own) { return false }
+    let n: u32 = rd32(place + 16u64)
+    wr32(look + 304u64, next + 1u32)
+    wr32(look + 24u64, n)
+    for i in 0u64..n.to_u64() { wr32(look + 40u64 + i * 4u64, rd32(place + 24u64 + i * 4u64)) }
+    true
+}
+
 /// "touching color?" and "color is touching?": 1 yes, 0 no, 2 the host has to look.
 @overflow(wrap)
 @export("rt_saw")
@@ -5514,7 +5535,8 @@ pub fn rt_saw(t: u32, color: u64, mask: u64, masked: u32) -> u32 {
         wr32(look + 32u64, part)
         if rd32(look) == 0u32 || rd32(look + 4u64) != t || rd32(look + 8u64) != part { return 2u32 }
         if (rd32(CMD + 4u64) | rd32(CMD + 16u64) | rd32(CMD + 28u64) | rd32(CMD + 36u64)) != 0u32 { return 2u32 }
-        if !same_look(t.to_u64(), rd32(look + 20u64).to_u64() + rd32(look + 12u64).to_u64() * LOOK_SIZE) { return 2u32 }
+        let own: u64 = rd32(look + 20u64).to_u64() + rd32(look + 12u64).to_u64() * LOOK_SIZE
+        if !same_look(t.to_u64(), own) && !one_ahead(look, t.to_u64(), own) { return 2u32 }
         if !others_same(look, t) { return 2u32 }
         for i in 0u64..rd32(look + 24u64).to_u64() {
             if ((rd32(look + 40u64 + i * 4u64) ^ rgb) & 0xf8_f8f0u32) == 0u32 { return 1u32 }
