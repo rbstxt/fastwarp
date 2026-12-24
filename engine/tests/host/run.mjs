@@ -1076,6 +1076,27 @@ await (async () => {
         assert.ok(ms > 499 && ms < 540, `took ${ms} ms`);
     }
 
+    // Work that goes on until a moment is left once when it takes 700 ms. Two blocks in one step share the 500 ms.
+    for (const parts of [[700], [300, 300], [200, 200]]) {
+        const b = new ProjectBuilder('warp_until');
+        for (const v of ['end', 'n', 'last', 'turns', 'seen']) b.variable(v, 0);
+        const work = b.procedure('work', [['ms', 's']], [
+            b.setVar('end', b.expr('operator_add', {NUM1: b.expr('operator_multiply', {NUM1: b.expr('sensing_dayssince2000'), NUM2: 86400000}), NUM2: b.argExpr('ms')})),
+            b.stmt('control_repeat_until', {
+                CONDITION: b.expr('operator_gt', {OPERAND1: b.expr('operator_multiply', {NUM1: b.expr('sensing_dayssince2000'), NUM2: 86400000}), OPERAND2: b.variableExpr('end')}),
+                SUBSTACK: b.chain([b.changeVar('n', 1), b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.setVar('last', b.expr('operator_add', {NUM1: b.variableExpr('n'), NUM2: 0.5}))})])
+            })
+        ], {warp: true});
+        b.flag([...parts.map(ms => b.callProc(work, [ms])), b.setVar('seen', b.variableExpr('turns'))]);
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('turns', 1)})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const total = parts.reduce((x, y) => x + y);
+        assert.equal(readBuiltVar(runtime, 'seen'), total > 500 ? 1 : 0, `${parts} ms`);
+        assert.equal(readBuiltVar(runtime, 'last'), readBuiltVar(runtime, 'n') + 0.5);
+    }
+
     // A script yields when a block calls itself, unless the call is more than five blocks deep.
     for (const depth of [0, 5, 6]) {
         const b = new ProjectBuilder('deep_recursion');
