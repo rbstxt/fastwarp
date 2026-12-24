@@ -295,8 +295,9 @@ pub fn mod_sets(mut c: C) {
 }
 
 /// 変数の途中の値がほかから見えず、スレッドも終わらせない文
-pub fn quiet(o: Sp) -> bool {
-    o is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
+pub fn quiet(s: S) -> bool {
+    if s.op == Sp.Ext { return s.a >= EXT_LOG }
+    s.op is .Set | .Push | .Del | .DelAll | .Insert | .Replace | .If | .Repeat | .Forever | .Until | .While | .For | .StopThis | .Return | .Call | .Goto | .Move | .Dir | .RotStyle | .Costume | .NextCostume | .Effect | .EffectAdd | .EffectsClear | .Size | .SizeAdd | .Show | .Hide | .PenClear | .PenDown | .PenUp | .PenStamp | .PenSize | .PenSizeAdd | .PenColor | .PenParam | .PenParamAdd
 }
 
 /// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える 64: 代入が複数ある
@@ -304,7 +305,7 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     let i = head
     while i != 0 {
         let s = c.ss[i]
-        if !quiet(s.op) { m[c.vs.len()] |= 1 }
+        if !quiet(s) { m[c.vs.len()] |= 1 }
         match s.op {
             .Set => {
                 if (m[s.a] & 2) != 0 { m[s.a] |= 64 }

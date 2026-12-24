@@ -649,21 +649,50 @@ console.log('ok - holes in costumes');
     ext.run(sprite.ptr, 7, 0n, runtime.values.jsToBits(0));
     assert.ok(Math.abs(ext.state(sprite).shade - (128 / 255 * 100 / 2)) < 1e-12);
     assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSet), 0, 'consuming clears the mark');
+
+    // The debugger's blocks: to the console, which a loop cannot flood, or to env.log.
+    const lines = [], real = {log: console.log, warn: console.warn, error: console.error};
+    for (const level of Object.keys(real)) console[level] = (...args) => lines.push([level, ...args]);
+    try {
+        ext.run(sprite.ptr, 48, runtime.values.allocateString('%c hi'), 0n);
+        ext.run(sprite.ptr, 49, runtime.values.jsToBits(1.5), 0n);
+        ext.run(sprite.ptr, 50, runtime.values.jsToBits(true), 0n);
+        runtime.step();
+        assert.deepEqual(lines, [['log', '%c hi'], ['warn', '1.5'], ['error', 'true']]);
+        for (let frame = 0; frame < 2; frame++) {
+            lines.length = 0;
+            for (let i = 0; i < 1000; i++) ext.run(sprite.ptr, 48, runtime.values.jsToBits(i), 0n);
+            runtime.step();
+            assert.equal(lines.length, 101, 'a frame prints 100 lines and a note');
+            assert.deepEqual(lines[99], ['log', '99']);
+            assert.deepEqual(lines[100], ['warn', '[FastWarp] 900 more lines in this frame']);
+        }
+        lines.length = 0;
+        const taken = [];
+        runtime.env.log = (level, value, target) => taken.push([level, value, target.name]);
+        for (let i = 0; i < 1000; i++) ext.run(sprite.ptr, 49, runtime.values.jsToBits(i), 0n);
+        runtime.step();
+        assert.equal(lines.length, 0);
+        assert.equal(taken.length, 1000);
+        assert.deepEqual(taken[999], ['warn', 999, 'Sprite1']);
+    } finally {
+        Object.assign(console, real);
+    }
 }
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
 const compiledWasm = name => readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url));
-async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null} = {}) {
+async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text} = {}) {
     const json = builder.json();
     if (edit) edit(json);
     let t = 1000000;
     return (await compileProject({
-        projectBytes: Buffer.from(JSON.stringify(json)),
+        projectBytes: Buffer.from(spell(JSON.stringify(json))),
         rtBytes: compiledWasm('rt'),
         bwcBytes: compiledWasm('bwc'),
         renderer,
         audio,
-        env: {now: clock || (() => ++t), random: () => 0.5}
+        env: {now: clock || (() => ++t), random: () => 0.5, ...env}
     })).runtime;
 }
 function readBuiltVar (runtime, name) {
@@ -699,6 +728,56 @@ function attachBody (builder, hat, body) {
         builder.blocks[first].parent = hat;
     }
 }
+// Calls of the debugger's blocks print without a pause, unless the sprite defines them. The lines of each frame are TurboWarp's.
+function debuggerProject (own = false) {
+    const b = new ProjectBuilder('debugger');
+    const code = name => ({proccode: `\u200b\u200b${name}\u200b\u200b${name === 'breakpoint' ? '' : ' %s'}`, argumentids: name === 'breakpoint' ? [] : ['arg0'], warp: false});
+    const print = (name, value) => b.callProc(code(name), [value]);
+    const n = () => b.variableExpr('n'), text = (...parts) => parts.reduce((x, y) => b.expr('operator_join', {STRING1: x, STRING2: y}));
+    if (own) {
+        const mine = b.procedure('\u200b\u200blog\u200b\u200b', [['content', 's']], [b.setVar('mine', b.argExpr('content'))]);
+        b.flag([b.callProc(mine, [S('own')]), print('warn', S('w'))]);
+        return b;
+    }
+    // Variables are kept in locals here; what is printed and what is left afterwards must not depend on it.
+    const warp = b.procedure('count', [['by', 's']], [
+        b.setVar('n', 0),
+        b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.chain([b.changeVar('n', b.argExpr('by')), print('log', text(S('n '), n()))])}),
+        b.stmt('control_if', {CONDITION: b.expr('operator_gt', {OPERAND1: n(), OPERAND2: 5}), SUBSTACK: b.chain([print('error', n()), b.changeVar('n', 1)])}),
+        print('log', b.argExpr('by'))
+    ], {warp: true});
+    const bare = print('log', S('nothing'));
+    b.blocks[bare].inputs = {};
+    b.flag([print('log', S('a')), print('warn', b.expr('operator_add', {NUM1: 1, NUM2: 1})), print('breakpoint'), b.callProc(warp, [2]), b.setVar('after', n()),
+        bare, print('log', S('1.0')), print('error', b.expr('operator_equals', {OPERAND1: 1, OPERAND2: 1})), print('gone', S('x')), b.stmt('control_wait', {DURATION: 0}), print('log', S('next'))]);
+    b.flag([b.stmt('control_repeat', {TIMES: 2, SUBSTACK: print('log', S('turn'))}), print('log', S('done'))]);
+    return b;
+}
+await (async () => {
+    const spellings = [text => text, text => text.replace(/\u200b/g, '\\u200B')];
+    for (const spell of spellings) {
+        const seen = [], frames = [];
+        const runtime = await compileBuilt(debuggerProject(), {spell, env: {log: (level, value) => seen.push(`${level} ${value}`)}});
+        assert.equal(runtime.info.logs, true);
+        assert.deepEqual(runtime.info.unsupported, []);
+        runtime.greenFlag();
+        for (let i = 0; i < 2; i++) { runtime.step(); frames.push(seen.splice(0)); }
+        assert.deepEqual(frames, [
+            ['log a', 'warn 2', 'log n 2', 'log n 4', 'log n 6', 'error 6', 'log 2', 'log ', 'log 1.0', 'error true', 'log turn'],
+            ['log next', 'log turn', 'log done']
+        ]);
+        assert.equal(readBuiltVar(runtime, 'after'), 7);
+    }
+    const seen = [], runtime = await compileBuilt(debuggerProject(true), {env: {log: (level, value) => seen.push(`${level} ${value}`)}});
+    runtime.greenFlag();
+    runtime.step();
+    assert.equal(readBuiltVar(runtime, 'mine'), 'own');
+    assert.deepEqual(seen, ['warn w']);
+    const quiet = await compileBuilt((() => { const b = new ProjectBuilder('quiet'); b.flag([b.setVar('n', 1)]); return b; })());
+    assert.equal(quiet.info.logs, undefined);
+})();
+console.log('ok - the debugger\'s blocks print');
+
 // Threads that wait for variables are left alone until one is written. Random projects have to go the
 // same way as when every thread runs in every pass.
 await (async () => {

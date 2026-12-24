@@ -22,6 +22,10 @@ pub fn analyze(mut c: C) {
                 c.ps[i].y = y
                 c.changed = true
             }
+            if !p.logs && may_log(c, p.body) {
+                c.ps[i].logs = true
+                c.changed = true
+            }
         }
     }
     for i in 0..c.scripts.len() {
@@ -678,7 +682,7 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
                 y = a || !warp
             }
             .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { y = true }
-            .Ext => { y = s.a >= 16 }
+            .Ext => { y = ext_waits(s.a) }
             .Call => {
                 let q = c.args[s.a]
                 y = c.ps[q].y || (!warp && q == me)
@@ -1160,13 +1164,28 @@ fn state_overwrite(mut a: Vec<u32>, b: Vec<u32>) -> bool {
     changed
 }
 
+/// Whether a list of statements may print. TurboWarp's compiler counts the debugger's blocks among those that may
+/// pause, though they never do, and forgets there what it knew about variables.
+fn may_log(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Ext && s.a >= EXT_LOG { return true }
+        if s.op == Sp.Call && c.ps[c.args[s.a]].logs { return true }
+        if (s.op is .If | .Repeat | .Until | .While | .Forever) && may_log(c, s.b) { return true }
+        if (s.op is .If | .For) && may_log(c, s.c) { return true }
+        i = s.nx
+    }
+    false
+}
+
 fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
     let s = c.ss[i]
     match s.op {
         .Repeat | .Forever | .While | .For => { !warp }
         .Until => { !warp || s.c == 1u64 }
         .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { true }
-        .Ext => { s.a >= 16 }
+        .Ext => { s.a >= 16u64 }
         .Call => {
             if warp || cur == NONE { return false }
             let callee = c.args[s.a]
@@ -1272,7 +1291,7 @@ fn analyze_stmt(mut c: C, i: u64, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>,
             }
             if c.pstat[p] != 2u8 {
                 let _ = state_clear(mut state)
-            } else if c.ps[p].y {
+            } else if c.ps[p].y || c.ps[p].logs {
                 let end = c.endst[p].clone()
                 let _ = state_overwrite(mut state, end)
             } else {
