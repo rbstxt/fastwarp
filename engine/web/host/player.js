@@ -305,6 +305,7 @@ export class Player {
         };
         canvas.addEventListener('pointerup', up);
         canvas.addEventListener('pointercancel', up);
+        canvas.addEventListener('wheel', event => { if (this.runtime) this.runtime.input.wheel(event.deltaY); }, {passive: true});
         window.addEventListener('keydown', event => {
             if (!this.runtime || event.repeat) return;
             const tag = event.target && event.target.tagName;
