@@ -43,7 +43,7 @@ function* hostProgram (thread, runtime, script, log) {
         case 'volumeWait': {
             // sound_setvolumeto with misc limits: Promise.resolve() in scratch-vm, settling in the
             // microtasks before the next frame. The host shape is a one-tick frame promise.
-            const h = runtime.allocateHandle({sleepUntil: -Infinity, first: true, framePromise: true});
+            const h = runtime.allocateHandle({sleepUntil: -Infinity});
             while (runtime.handleBusy(h) !== 0) yield 'tick';
             break;
         }
@@ -649,21 +649,50 @@ console.log('ok - holes in costumes');
     ext.run(sprite.ptr, 7, 0n, runtime.values.jsToBits(0));
     assert.ok(Math.abs(ext.state(sprite).shade - (128 / 255 * 100 / 2)) < 1e-12);
     assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSet), 0, 'consuming clears the mark');
+
+    // The debugger's blocks: to the console, which a loop cannot flood, or to env.log.
+    const lines = [], real = {log: console.log, warn: console.warn, error: console.error};
+    for (const level of Object.keys(real)) console[level] = (...args) => lines.push([level, ...args]);
+    try {
+        ext.run(sprite.ptr, 48, runtime.values.allocateString('%c hi'), 0n);
+        ext.run(sprite.ptr, 49, runtime.values.jsToBits(1.5), 0n);
+        ext.run(sprite.ptr, 50, runtime.values.jsToBits(true), 0n);
+        runtime.step();
+        assert.deepEqual(lines, [['log', '%c hi'], ['warn', '1.5'], ['error', 'true']]);
+        for (let frame = 0; frame < 2; frame++) {
+            lines.length = 0;
+            for (let i = 0; i < 1000; i++) ext.run(sprite.ptr, 48, runtime.values.jsToBits(i), 0n);
+            runtime.step();
+            assert.equal(lines.length, 101, 'a frame prints 100 lines and a note');
+            assert.deepEqual(lines[99], ['log', '99']);
+            assert.deepEqual(lines[100], ['warn', '[FastWarp] 900 more lines in this frame']);
+        }
+        lines.length = 0;
+        const taken = [];
+        runtime.env.log = (level, value, target) => taken.push([level, value, target.name]);
+        for (let i = 0; i < 1000; i++) ext.run(sprite.ptr, 49, runtime.values.jsToBits(i), 0n);
+        runtime.step();
+        assert.equal(lines.length, 0);
+        assert.equal(taken.length, 1000);
+        assert.deepEqual(taken[999], ['warn', 999, 'Sprite1']);
+    } finally {
+        Object.assign(console, real);
+    }
 }
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
 const compiledWasm = name => readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url));
-async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null} = {}) {
+async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text} = {}) {
     const json = builder.json();
     if (edit) edit(json);
     let t = 1000000;
     return (await compileProject({
-        projectBytes: Buffer.from(JSON.stringify(json)),
+        projectBytes: Buffer.from(spell(JSON.stringify(json))),
         rtBytes: compiledWasm('rt'),
         bwcBytes: compiledWasm('bwc'),
         renderer,
         audio,
-        env: {now: clock || (() => ++t), random: () => 0.5}
+        env: {now: clock || (() => ++t), random: () => 0.5, ...env}
     })).runtime;
 }
 function readBuiltVar (runtime, name) {
@@ -699,6 +728,56 @@ function attachBody (builder, hat, body) {
         builder.blocks[first].parent = hat;
     }
 }
+// Calls of the debugger's blocks print without a pause, unless the sprite defines them. The lines of each frame are TurboWarp's.
+function debuggerProject (own = false) {
+    const b = new ProjectBuilder('debugger');
+    const code = name => ({proccode: `\u200b\u200b${name}\u200b\u200b${name === 'breakpoint' ? '' : ' %s'}`, argumentids: name === 'breakpoint' ? [] : ['arg0'], warp: false});
+    const print = (name, value) => b.callProc(code(name), [value]);
+    const n = () => b.variableExpr('n'), text = (...parts) => parts.reduce((x, y) => b.expr('operator_join', {STRING1: x, STRING2: y}));
+    if (own) {
+        const mine = b.procedure('\u200b\u200blog\u200b\u200b', [['content', 's']], [b.setVar('mine', b.argExpr('content'))]);
+        b.flag([b.callProc(mine, [S('own')]), print('warn', S('w'))]);
+        return b;
+    }
+    // Variables are kept in locals here; what is printed and what is left afterwards must not depend on it.
+    const warp = b.procedure('count', [['by', 's']], [
+        b.setVar('n', 0),
+        b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.chain([b.changeVar('n', b.argExpr('by')), print('log', text(S('n '), n()))])}),
+        b.stmt('control_if', {CONDITION: b.expr('operator_gt', {OPERAND1: n(), OPERAND2: 5}), SUBSTACK: b.chain([print('error', n()), b.changeVar('n', 1)])}),
+        print('log', b.argExpr('by'))
+    ], {warp: true});
+    const bare = print('log', S('nothing'));
+    b.blocks[bare].inputs = {};
+    b.flag([print('log', S('a')), print('warn', b.expr('operator_add', {NUM1: 1, NUM2: 1})), print('breakpoint'), b.callProc(warp, [2]), b.setVar('after', n()),
+        bare, print('log', S('1.0')), print('error', b.expr('operator_equals', {OPERAND1: 1, OPERAND2: 1})), print('gone', S('x')), b.stmt('control_wait', {DURATION: 0}), print('log', S('next'))]);
+    b.flag([b.stmt('control_repeat', {TIMES: 2, SUBSTACK: print('log', S('turn'))}), print('log', S('done'))]);
+    return b;
+}
+await (async () => {
+    const spellings = [text => text, text => text.replace(/\u200b/g, '\\u200B')];
+    for (const spell of spellings) {
+        const seen = [], frames = [];
+        const runtime = await compileBuilt(debuggerProject(), {spell, env: {log: (level, value) => seen.push(`${level} ${value}`)}});
+        assert.equal(runtime.info.logs, true);
+        assert.deepEqual(runtime.info.unsupported, []);
+        runtime.greenFlag();
+        for (let i = 0; i < 2; i++) { runtime.step(); frames.push(seen.splice(0)); }
+        assert.deepEqual(frames, [
+            ['log a', 'warn 2', 'log n 2', 'log n 4', 'log n 6', 'error 6', 'log 2', 'log ', 'log 1.0', 'error true', 'log turn'],
+            ['log next', 'log turn', 'log done']
+        ]);
+        assert.equal(readBuiltVar(runtime, 'after'), 7);
+    }
+    const seen = [], runtime = await compileBuilt(debuggerProject(true), {env: {log: (level, value) => seen.push(`${level} ${value}`)}});
+    runtime.greenFlag();
+    runtime.step();
+    assert.equal(readBuiltVar(runtime, 'mine'), 'own');
+    assert.deepEqual(seen, ['warn w']);
+    const quiet = await compileBuilt((() => { const b = new ProjectBuilder('quiet'); b.flag([b.setVar('n', 1)]); return b; })());
+    assert.equal(quiet.info.logs, undefined);
+})();
+console.log('ok - the debugger\'s blocks print');
+
 // Threads that wait for variables are left alone until one is written. Random projects have to go the
 // same way as when every thread runs in every pass.
 await (async () => {
@@ -1276,12 +1355,20 @@ console.log('ok - parity gap regressions');
     // The thread is stopped while it waits and its object starts another script, whose own wait
     // must not end early.
     const {runtime} = host, [thread] = runtime.startHats('broadcast', 'init');
-    thread.status = STATUS_YIELD_TICK;
-    runtime.framePromises.push({thread, serial: thread.serial - 1});
-    const seen = [], stepThreads = runtime.scheduler.stepThreads;
+    const waitNow = () => {
+        runtime.scheduler.activeThread = thread;
+        assert.equal(runtime.handleBusy(runtime.allocateHandle({sleepUntil: -Infinity})), 2);
+        runtime.scheduler.activeThread = null;
+        thread.status = STATUS_YIELD_TICK;
+    };
+    const seen = [], stepThreads = runtime.scheduler.stepThreads, open = () => runtime.handles.filter(Boolean).length;
     runtime.scheduler.stepThreads = () => { seen.push(thread.status); return []; };
+    waitNow();
+    thread.waitsFor = null;
+    const before = open();
     runtime.step();
-    runtime.framePromises.push({thread, serial: thread.serial});
+    assert.equal(open(), before - 1, 'what a stopped thread waited for is let go');
+    waitNow();
     runtime.step();
     runtime.scheduler.stepThreads = stepThreads;
     assert.deepEqual(seen, [STATUS_YIELD_TICK, STATUS_RUNNING]);
@@ -1289,3 +1376,136 @@ console.log('ok - parity gap regressions');
 }
 
 console.log('scheduler comparison tests passed');
+
+// What scratch-vm's interpreter does with these scripts, frame by frame. A frame lasts 34 ms and every pass 1 ms.
+await (async () => {
+    const play = async (scripts, frames, {act = {}, edit = null, turbo = false, messages = ['m', 'n']} = {}) => {
+        const traces = [];
+        for (const every of [true, false]) {
+            const b = new ProjectBuilder('order'), shown = [];
+            b.variable('a', 0);
+            b.list('log');
+            for (const name of messages) b.broadcast(name);
+            const receive = name => ['event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [name, b.broadcast(name)[2]]}}];
+            for (const [hat, ...body] of scripts(b, text => b.addList('log', typeof text === 'string' && !b.blocks[text] ? S(text) : text))) {
+                attachBody(b, topHat(b, ...(hat === 'flag' ? ['event_whenflagclicked'] : hat === 'backdrop' ? ['event_whenbackdropswitchesto', {fields: {BACKDROP: ['backdrop1', null]}}] : receive(hat))), body);
+            }
+            const renderer = createFallbackRenderer(null, {});
+            renderer.setBubble = (ptr, text) => shown.push(text);
+            let now = 1000000;
+            const runtime = await compileBuilt(b, {renderer, clock: () => now, edit: json => {
+                const [stage, sprite] = json.targets;
+                // Clones write to it too.
+                [stage.lists, sprite.lists] = [sprite.lists, {}];
+                if (edit) edit(json);
+            }});
+            if (every) runtime.projectExports = {...runtime.projectExports, threads: undefined};
+            const {timer} = runtime.scheduler;
+            timer.timeElapsed = () => ++now - timer.startTime;
+            runtime.turboMode = turbo;
+            const lengths = [], stage = runtime.getTargetForStage(), [list] = stage.info.lists;
+            const items = () => stage.readListItems(list, 0, stage.listLength(list));
+            runtime.greenFlag();
+            for (let frame = 0; frame < frames; frame++) {
+                now = 1000000 + (frame * 34);
+                if (act[frame]) act[frame](runtime);
+                runtime.step();
+                lengths.push(items().length);
+            }
+            assert.deepEqual(runtime.errors, []);
+            traces.push({lengths, log: items(), shown, runtime});
+        }
+        assert.deepEqual(traces[1].lengths, traces[0].lengths);
+        assert.deepEqual(traces[1].log, traces[0].log);
+        return traces[1];
+    };
+    const repeat = (b, times, ...body) => b.stmt('control_repeat', {TIMES: times, SUBSTACK: b.chain(body)});
+    const send = (b, name, wait) => b.stmt(wait ? 'event_broadcastandwait' : 'event_broadcast', {BROADCAST_INPUT: b.broadcast(name)});
+    const cloneSelf = b => b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')});
+    const wait = (b, seconds) => b.stmt('control_wait', {DURATION: seconds});
+    const say = (b, text) => b.stmt('looks_say', {MESSAGE: S(text)});
+    const ask = b => b.stmt('sensing_askandwait', {QUESTION: S('?')});
+    const stop = (b, which) => b.stmt('control_stop', {}, {STOP_OPTION: [which, null]});
+    const volume = b => b.stmt('sound_setvolumeto', {VOLUME: 50});
+    const less = (b, name, than) => b.expr('operator_lt', {OPERAND1: b.variableExpr(name), OPERAND2: S(than)});
+    const hide = json => { json.targets[1].visible = false; };
+
+    // What asks for a redraw.
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, cloneSelf(b), log('x'))]], 4)).lengths, [1, 2, 3, 3], 'a clone is seen');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, cloneSelf(b), log('x'))]], 1, {edit: hide})).lengths, [3], 'a hidden one is not');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, say(b, 'x'), log('x'))]], 4)).lengths, [1, 2, 3, 3], 'a bubble is seen');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, say(b, 'x'), log('x'))]], 1, {edit: hide})).lengths, [3], 'that of a hidden sprite is not');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, say(b, ''), log('x'))]], 1)).lengths, [3], 'nor is an empty one');
+    assert.deepEqual((await play((b, log) => [['flag', repeat(b, 3, log('x'))], ['flag', ask(b)]], 2)).lengths, [1, 3], 'a question is seen');
+    assert.deepEqual((await play((b, log) => [['flag', say(b, 'x'), wait(b, 0), b.stmt('looks_hide'), repeat(b, 3, log('x'))]], 3)).lengths, [0, 1, 3], 'a bubble goes with its sprite');
+
+    // "Say for" takes back what it said though its script was stopped, but not what was said since.
+    const sayFor = b => b.stmt('looks_sayforsecs', {MESSAGE: S('x'), SECS: 0.1});
+    let shown = async (...rest) => (await play(b => [['flag', sayFor(b)], ['flag', wait(b, 0.01), stop(b, 'other scripts in sprite'), ...rest.map(text => say(b, text))]], 6)).shown;
+    assert.deepEqual(await shown(), ['x', null]);
+    assert.deepEqual(await shown('y'), ['x', 'y']);
+    assert.deepEqual(await shown('x'), ['x', 'x']);
+
+    // A script that waits for its own message starts over in the same frame.
+    {
+        const {lengths, log} = await play((b, log) => [['flag', send(b, 'm')], ['m', b.changeVar('a', 1), log(b.variableExpr('a')),
+            b.stmt('control_if', {CONDITION: less(b, 'a', 5), SUBSTACK: send(b, 'm', true)}), log('done')]], 2);
+        assert.deepEqual(log, [1, 2, 3, 4, 5, 'done']);
+        assert.deepEqual(lengths, [6, 6]);
+    }
+
+    // Whoever waits for a script goes on in the frame in which that script's promise is kept.
+    assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', volume(b)]], 3)).lengths, [0, 1, 1]);
+    assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', ask(b)]], 4, {act: {2: runtime => runtime.submitAnswer('')}})).lengths, [0, 0, 1, 1]);
+    assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', sayFor(b)]], 5)).lengths, [0, 0, 0, 1, 1]);
+
+    // A script that begins anew is over for whoever waited for it, also when nobody waited for its first run.
+    for (const [opcode, hat] of [['event_broadcastandwait', 'm'], ['looks_switchbackdroptoandwait', 'backdrop']]) {
+        const start = (b, how = opcode) => b.stmt(how, hat === 'm' ? {BROADCAST_INPUT: b.broadcast('m')} : {BACKDROP: S('backdrop1')});
+        const {lengths} = await play((b, log) => [
+            ['flag', start(b, opcode.replace(/andwait$/, ''))], [hat, wait(b, 1)],
+            ['flag', wait(b, 0), start(b), log('x')], ['flag', wait(b, 0.05), start(b), log('y')]
+        ], 5);
+        assert.deepEqual(lengths, [0, 0, 0, 1, 1], opcode);
+    }
+
+    // "Stop all" ends questions, but whoever asked does not get to go on in what is left of the pass.
+    for (const turbo of [false, true]) {
+        const {log} = await play((b, log) => [['flag', wait(b, 0.05), log('stop'), stop(b, 'all')], ['flag', ask(b), log('no')]], 5, {turbo});
+        assert.deepEqual(log, ['stop']);
+    }
+
+    // A frame does not end while something is left to do: for a script that begins anew behind the pass, and
+    // where the last block before a wait was what another script waited for.
+    assert.deepEqual((await play((b, log) => [['m', wait(b, 0), send(b, 'n'), ask(b)], ['n', log('n'), b.stmt('control_forever')]], 3, {edit: hide, act: {
+        0: runtime => { runtime.startHats('broadcast', 'n'); runtime.startHats('broadcast', 'm'); }
+    }})).lengths, [1, 2, 2]);
+    assert.deepEqual((await play((b, log) => [
+        ['flag', b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('a'), OPERAND2: 1})}), log('x')],
+        ['flag', wait(b, 0), b.changeVar('a', 1), volume(b)]
+    ], 3)).lengths, [0, 1, 1]);
+
+    // The special names of costumes mean nothing to the stage, unlike those of backdrops.
+    {
+        const edit = json => { json.targets[0].costumes.push({...json.targets[0].costumes[0], name: 'backdrop2'}); };
+        const switchTo = (b, a, c) => b.stmt('looks_switchbackdropto', {BACKDROP: b.expr('operator_join', {STRING1: S(a), STRING2: S(c)})});
+        const costume = async (...name) => {
+            const {runtime, lengths} = await play((b, log) => [['flag', repeat(b, 3, switchTo(b, ...name), log('x'))]], 1, {edit});
+            return [runtime.getTargetForStage().costumeIndex, ...lengths];
+        };
+        assert.deepEqual(await costume('next ', 'costume'), [0, 3]);
+        assert.deepEqual(await costume('previous ', 'costume'), [0, 3]);
+        assert.deepEqual(await costume('no', 'body'), [0, 3]);
+        assert.deepEqual(await costume('next ', 'backdrop'), [1, 1]);
+    }
+
+    // A script that has begun anew goes on after it deleted its clone.
+    {
+        const goesOn = await play((b, log) => [['flag', cloneSelf(b), wait(b, 0), send(b, 'm')], ['m', b.changeVar('a', 1),
+            b.stmt('control_if', {CONDITION: less(b, 'a', 9), SUBSTACK: b.chain([send(b, 'm'), b.stmt('control_delete_this_clone'), log('x')])})]], 3);
+        assert.deepEqual(goesOn.lengths, [0, 2, 3]);
+        const ends = await play((b, log) => [['flag', cloneSelf(b), wait(b, 0), send(b, 'm')], ['m', b.stmt('control_delete_this_clone'), log('x')]], 3);
+        assert.deepEqual(ends.lengths, [0, 1, 1]);
+    }
+    console.log('ok - scripts take turns as in Scratch');
+})();

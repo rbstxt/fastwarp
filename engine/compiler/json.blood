@@ -263,15 +263,14 @@ fn ws_len(c: C, i: u64, end: u64) -> u64 {
     0u64
 }
 
-pub fn number(c: C, r: R) -> Num {
+/// JSのtrimと同じく、前後の空白を除いた範囲
+pub fn trim_js(c: C, r: R) -> R {
     let rs = r.s
     let re = r.e
-    let trimmed = false
     while rs < re {
         let w = ws_len(c, rs, re)
         if w == 0u64 { break }
         rs += w
-        trimmed = true
     }
     while re > rs {
         let w: u64 = if re - rs >= 3u64 && ws_len(c, re - 3u64, re) == 3u64 { 3u64 }
@@ -279,8 +278,15 @@ pub fn number(c: C, r: R) -> Num {
             else { if ws_len(c, re - 1u64, re) == 1u64 { 1u64 } else { 0u64 } } }
         if w == 0u64 { break }
         re -= w
-        trimmed = true
     }
+    R { s: rs, e: re }
+}
+
+pub fn number(c: C, r: R) -> Num {
+    let inner = trim_js(c, r)
+    let rs = inner.s
+    let re = inner.e
+    let trimmed = rs != r.s || re != r.e
     let i = rs
     let n = re
     if i >= n { return if trimmed { Num { ok: true, canon: false, v: 0.0 } } else { BAD } }

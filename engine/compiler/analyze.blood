@@ -23,6 +23,10 @@ pub fn analyze(mut c: C) {
                 c.ps[i].y = y
                 c.changed = true
             }
+            if !p.logs && may_log(c, p.body) {
+                c.ps[i].logs = true
+                c.changed = true
+            }
         }
     }
     for i in 0..c.scripts.len() {
@@ -679,7 +683,7 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
                 y = a || !warp
             }
             .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { y = true }
-            .Ext => { y = s.a >= 16 }
+            .Ext => { y = ext_waits(s.a) }
             .Call => {
                 let q = c.args[s.a]
                 y = c.ps[q].y || (!warp && q == me)
@@ -754,10 +758,6 @@ fn ty_of_constant_number(x: f64) -> u32 {
     if x == 0.0 { TY_ZERO } else { ty_of_num(x) }
 }
 
-fn is_ws_byte(b: u8) -> bool {
-    b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
-}
-
 fn radix_digit(b: u8, radix: u32) -> i32 {
     let d: i32 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i32() }
         else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_i32() }
@@ -766,12 +766,11 @@ fn radix_digit(b: u8, radix: u32) -> i32 {
     if d >= 0 && d < radix.to_i32() { d } else { -1 }
 }
 
-// JavaScript Number(text) for a constant string, enough for type classification.
+// JavaScript Number(text) for a constant string; the same rules as parse_js_string_num in rt.blood.
 fn js_text_num(c: C, r: R) -> f64 {
-    let s = r.s
-    let e = r.e
-    while s < e && is_ws_byte(c.src[s]) { s += 1 }
-    while e > s && is_ws_byte(c.src[e - 1]) { e -= 1 }
+    let inner = trim_js(c, r)
+    let s = inner.s
+    let e = inner.e
     if s == e { return 0.0 }
     if c.src[s] == 48u8 && s + 1u64 < e {
         let k = c.src[s + 1u64]
@@ -781,24 +780,35 @@ fn js_text_num(c: C, r: R) -> f64 {
         if k == 111u8 || k == 79u8 { radix = 8u32 }
         if radix != 0u32 {
             if s + 2u64 == e { return std.f64.NAN }
-            let v: f64 = 0.0
-            let any = false
+            // 60 bits are kept and the rest only scales them, so that the value is rounded once.
+            let width: u64 = if radix == 16u32 { 4u64 } else if radix == 8u32 { 3u64 } else { 1u64 }
+            let bits: u64 = 0u64
+            let more: u64 = 0u64
+            let rest = false
             let j = s + 2u64
             while j < e {
                 let d = radix_digit(c.src[j], radix)
                 if d < 0 { return std.f64.NAN }
-                v = v * radix.to_f64() + d.to_f64()
-                any = true
+                if bits < 0x0800_0000_0000_0000u64 { bits = (bits << width) | d.to_u64() } else {
+                    more += width
+                    if d != 0 { rest = true }
+                }
                 j += 1
             }
-            if !any { return std.f64.NAN }
+            if rest { bits = bits | 1u64 }
+            let v: f64 = bits.to_f64()
+            if more > 1024u64 { more = 1024u64 }
+            while more > 0u64 {
+                v = v * 2.0
+                more -= 1u64
+            }
             return v
         }
     }
     let a = s
     if c.src[a] == 43u8 {
         a += 1
-        if a >= e { return std.f64.NAN }
+        if a >= e || ws_len(c, a, e) != 0u64 { return std.f64.NAN }
         if c.src[a] == 43u8 || c.src[a] == 45u8 { return std.f64.NAN }
     }
     if c.src[a] == 45u8 && a + 1u64 < e {
@@ -1155,13 +1165,28 @@ fn state_overwrite(mut a: Vec<u32>, b: Vec<u32>) -> bool {
     changed
 }
 
+/// Whether a list of statements may print. TurboWarp's compiler counts the debugger's blocks among those that may
+/// pause, though they never do, and forgets there what it knew about variables.
+fn may_log(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Ext && s.a >= EXT_LOG { return true }
+        if s.op == Sp.Call && c.ps[c.args[s.a]].logs { return true }
+        if (s.op is .If | .Repeat | .Until | .While | .Forever) && may_log(c, s.b) { return true }
+        if (s.op is .If | .For) && may_log(c, s.c) { return true }
+        i = s.nx
+    }
+    false
+}
+
 fn stmt_yields(c: C, i: u64, warp: bool, cur: u64) -> bool {
     let s = c.ss[i]
     match s.op {
         .Repeat | .Forever | .While | .For => { !warp }
         .Until => { !warp || s.c == 1u64 }
         .Wait | .WaitUntil | .BroadcastWait | .Ask | .SoundWait | .SayFor | .Glide | .BackdropWait | .Edge | .SoundEffect | .Vol => { true }
-        .Ext => { s.a >= 16 }
+        .Ext => { s.a >= 16u64 }
         .Call => {
             if warp || cur == NONE { return false }
             let callee = c.args[s.a]
@@ -1267,7 +1292,7 @@ fn analyze_stmt(mut c: C, i: u64, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>,
             }
             if c.pstat[p] != 2u8 {
                 let _ = state_clear(mut state)
-            } else if c.ps[p].y {
+            } else if c.ps[p].y || c.ps[p].logs {
                 let end = c.endst[p].clone()
                 let _ = state_overwrite(mut state, end)
             } else {
