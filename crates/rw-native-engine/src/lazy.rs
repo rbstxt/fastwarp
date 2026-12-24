@@ -4,8 +4,10 @@
 //! runs in the first second. So the module is cut into parts (`Split`): the first has the loop over the scripts and
 //! what the green flag starts, and any other function is compiled when it is called for the first time. All of it is compiled in the
 //! background as well, as one module, which takes over between two frames (`settle`), when no code of the project is on
-//! the stack: threads keep all their state in the runtime's memory. Every part is compiled as well as the whole, so a
-//! project that stays in one frame for long is not stuck with slow code.
+//! the stack: threads keep all their state in the runtime's memory. All loops of parts are compiled as well as the whole, so a
+//! project that stays in one frame for long is not stuck with slow code; only what runs through once in a call is a draft at first
+//! (`engine::compile_parts`). Where a frame needs much that is not there, the whole module is waited for and takes over what is
+//! called from then on (`arrive`).
 //!
 //! A part has the imports of the whole module, some of its functions, and for those that only its less busy code calls
 //! one in their place, which calls by way of a table that all parts share. An empty entry of it means that the
@@ -19,6 +21,7 @@ use crate::exnref::{leb_u32, read_leb};
 use crate::host::{Cx, Host};
 use crate::inject::{ctl, state, thread};
 use crate::engine::Code;
+use crate::order::Order;
 use crate::values::Mem;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
@@ -32,20 +35,22 @@ const LEAST: usize = 12 << 10;
 /// Functions up to this many bytes come along with what calls them.
 const SMALL: usize = 300;
 
-/// When the whole module takes over, for tests: FASTWARP_LAZY=off (it is compiled before the start), `never`, or the
-/// number of a frame that waits for it. With any but the first even small projects begin in parts.
+/// When the whole module takes over, for tests: FASTWARP_LAZY=off (it is compiled before the start), `never`, `wait`
+/// (whatever is missing waits for it), or the number of a frame that waits for it. With any but the first even small projects begin in parts.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Auto,
     Off,
     Never,
     Frame(u32),
+    Wait,
 }
 
 pub fn mode() -> Mode {
     match std::env::var("FASTWARP_LAZY").as_deref() {
         Ok("off") => Mode::Off,
         Ok("never") => Mode::Never,
+        Ok("wait") => Mode::Wait,
         Ok(n) => n.parse().map_or(Mode::Auto, Mode::Frame),
         Err(_) => Mode::Auto,
     }
@@ -601,13 +606,20 @@ pub struct Parts {
     pub there: Vec<bool>,
     /// What parts and the whole module import.
     pub linker: Linker<Host>,
-    pub whole: Option<mpsc::Receiver<Result<Module>>>,
+    pub whole: Option<Whole>,
     pub mode: Mode,
     pub frames: u32,
+    /// Bytes of functions that were compiled when they were needed.
+    pub extra: usize,
+    /// The whole module, once it was needed in the middle of a frame.
+    pub arrived: Option<Instance>,
 }
 
+/// The whole module when it is compiled, and where its functions are.
+pub type Whole = mpsc::Receiver<Result<(Module, Order)>>;
+
 /// Compiles the whole module in the background, on threads that leave the processor to the project.
-pub fn compile_whole(engine: &wasmtime::Engine, split: &Arc<Split>) -> Result<mpsc::Receiver<Result<Module>>> {
+pub fn compile_whole(engine: &wasmtime::Engine, split: &Arc<Split>) -> Result<Whole> {
     let (send, receive) = mpsc::channel();
     let (engine, split) = (engine.clone(), split.clone());
     std::thread::Builder::new().name("compile".into()).spawn(move || {
@@ -641,6 +653,13 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     roots.sort_unstable();
     roots.dedup();
     let chosen = split.choose(roots.into_iter())?;
+    // What would take about as long as the rest of the whole module comes from there.
+    parts.extra += chosen.iter().flat_map(|part| part.keys()).map(|&f| split.body(f).len()).sum::<usize>();
+    let wait = parts.mode == Mode::Wait || parts.extra > split.size() / 8;
+    if matches!(parts.mode, Mode::Auto | Mode::Wait) && crate::direct::usable() && arrive(cx, parts, wait)? {
+        return Ok(());
+    }
+    let split = &parts.split;
     let engine = cx.engine().clone();
     let [once, busy] = split.parts(&chosen, false, &mut parts.there);
     let (once, busy) = crate::engine::compile_parts(&engine, once, busy)?;
@@ -649,6 +668,59 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
         link(cx, &mut parts.linker, module)?;
     }
     Ok(())
+}
+
+/// Takes the whole module, if it is compiled or `wait` is set, while code of some part is on the stack: that goes on, but all
+/// calls by way of the table lead to the whole module from now on.
+fn arrive(cx: &mut Cx, parts: &mut Parts, wait: bool) -> Result<bool> {
+    let Some(whole) = &parts.whole else { return Ok(false) };
+    let received = if wait { whole.recv().ok() } else { whole.try_recv().ok() };
+    let Some(received) = received else { return Ok(false) };
+    parts.whole = None;
+    let Ok((module, order)) = received else { return Ok(false) };
+    crate::engine::perf_map("project", &module);
+    let instance = link(cx, &mut parts.linker, &module)?;
+    let wasmtime::Extern::Table(table) = parts.linker.get(&mut *cx, "lazy", "table")? else { bail!("no table") };
+    let run = instance.get_func(&mut *cx, "run").context("no run")?;
+    // SAFETY: a `Func` points to such a record as long as its store lives.
+    let context = unsafe { *run.to_raw(&*cx).cast::<crate::direct::FuncRef>() }.context;
+    let split = parts.split.clone();
+    // For the type of each, some function that has it.
+    let engine = cx.engine().clone();
+    let samples: Vec<Func> = split.types.iter().map(|ty| {
+        let bytes = &split.wasm[ty.clone()];
+        let mut pos = 1;
+        let mut values = || -> Result<Vec<ValType>> {
+            (0..read_leb(bytes, &mut pos)?).map(|_| {
+                pos += 1;
+                Ok(match bytes[pos - 1] { 0x7F => ValType::I32, 0x7E => ValType::I64, 0x7D => ValType::F32, _ => ValType::F64 })
+            }).collect()
+        };
+        let ty = FuncType::new(&engine, values()?, values()?);
+        Ok(Func::new(&mut *cx, ty, |_, _, _| Err(wasmtime::Error::msg("called from outside"))))
+    }).collect::<Result<_>>()?;
+    let base = module.text().as_ptr();
+    let mut places = vec![None; split.bodies.len()];
+    for f in module.functions() {
+        if let Some(place) = f.index.as_u32().checked_sub(split.first).and_then(|i| places.get_mut(i as usize)) {
+            *place = Some(f.offset);
+        }
+    }
+    let mut records = std::mem::take(&mut cx.data_mut().leaves);
+    for (i, &ty) in split.function_types.iter().enumerate() {
+        let f = split.first + i as u32;
+        let Some(offset) = places[(order.index(f) - split.first) as usize] else { continue };
+        // SAFETY: the machine code of a function of this type, with the instance that it belongs to. The store keeps both. It
+        // is only called by way of the table, by compiled code.
+        let func = unsafe { records.with_context(&mut *cx, samples[ty as usize], base.add(offset).cast(), (), context) };
+        for entry in split.leaf_of.get(&f).into_iter().flatten().copied().chain([split.entry(f)]) {
+            table.set(&mut *cx, entry as u64, Ref::Func(Some(func)))?;
+        }
+    }
+    cx.data_mut().leaves = records;
+    parts.there.fill(true);
+    parts.arrived = Some(instance);
+    Ok(true)
 }
 
 /// Before the host calls `run` for a script itself.
@@ -660,6 +732,10 @@ pub fn ensure(cx: &mut Cx, script: i32) -> Result<()> {
 /// Between two frames: goes on with the whole module once it is there.
 pub fn settle(cx: &mut Cx) -> Result<()> {
     let Some(parts) = &mut cx.data_mut().parts else { return Ok(()) };
+    if let Some(instance) = parts.arrived {
+        cx.data_mut().parts = None;
+        return attach(cx, &instance);
+    }
     let Some(whole) = &parts.whole else { return Ok(()) };
     parts.frames += 1;
     let module = match parts.mode {
@@ -669,7 +745,7 @@ pub fn settle(cx: &mut Cx) -> Result<()> {
     };
     let module = match module {
         Err(mpsc::TryRecvError::Empty) => return Ok(()),
-        Ok(Ok(module)) => module,
+        Ok(Ok((module, _))) => module,
         // The parts can do all that it could.
         _ => {
             parts.whole = None;

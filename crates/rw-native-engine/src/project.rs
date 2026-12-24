@@ -258,8 +258,8 @@ impl NativeProject {
                     let (once, busy) = crate::engine::compile_parts(engine, once, busy)?;
                     Ok((once.context("no first part")?, busy))
                 }
-                (_, _, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?, None)),
-                _ => Ok((crate::engine::compile_project(engine, wasm.len(), false, || Ok(Code { wasm, first_script: u32::MAX }))?, None)),
+                (_, _, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?.0, None)),
+                _ => Ok((crate::engine::compile_project(engine, wasm.len(), false, || Ok(Code { wasm, first_script: u32::MAX }))?.0, None)),
             });
             let costumes = load_costumes(&mut store, &rt, &info, assets);
             let compiled = compiled.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -292,7 +292,7 @@ impl NativeProject {
             crate::lazy::link(&mut store.as_context_mut(), &mut linker, &busy)?;
         }
         if let (Some(there), Some(split)) = (there, split) {
-            store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0 }));
+            store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0, extra: 0, arrived: None }));
         }
         // The one that holds the address of the IO block never changes.
         for i in 0..with_pass.globals {

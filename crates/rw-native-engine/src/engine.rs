@@ -10,6 +10,7 @@
 //! cargo build …                                   # build.rs finds that directory and embeds it
 //! ```
 
+use crate::order::Order;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use wasmtime::{Config, Engine, Module, OptLevel};
@@ -88,7 +89,7 @@ fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<M
 }
 
 /// The code of a project as Cranelift shall get it.
-fn prepare(code: &Code) -> Result<Vec<u8>> { crate::hints::add(&crate::exnref::translate(&code.wasm)?, Some(code.first_script)) }
+fn prepare(code: &Code) -> Result<(Vec<u8>, Order)> { crate::hints::add(&crate::exnref::translate(&code.wasm)?, Some(code.first_script)) }
 
 /// A module as lazy.rs makes it, and the number of its first function that comes from the project.
 pub struct Code {
@@ -107,10 +108,10 @@ pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) 
         config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
         Engine::new(&config).ok()
     });
-    let well = |code: Code| -> Result<Module> { Ok(Module::new(engine, prepare(&code)?)?) };
+    let well = |code: Code| -> Result<Module> { Ok(Module::new(engine, prepare(&code)?.0)?) };
     let draft = |code: Code| -> Result<Module> {
         let Some(quick) = quick else { return well(code) };
-        let compiled = quick.precompile_module(&prepare(&code)?)?;
+        let compiled = quick.precompile_module(&prepare(&code)?.0)?;
         // SAFETY: just made, by an engine that differs in nothing but how hard it tries. Wasmtime checks everything else.
         Ok(unsafe { Module::deserialize(engine, &compiled)? })
     };
@@ -120,14 +121,15 @@ pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) 
 }
 
 /// Compiles all of a project, from the cache if there is one. `quietly`: while it runs already, which goes first where there are
-/// fewer processors than threads. `make` and all else is done on the threads for it.
-pub fn compile_project(engine: &Engine, size: usize, quietly: bool, make: impl FnOnce() -> Result<Code> + Send) -> Result<Module> {
+/// fewer processors than threads. Also tells where its functions are now. `make` and all else is done on the threads for it.
+pub fn compile_project(engine: &Engine, size: usize, quietly: bool, make: impl FnOnce() -> Result<Code> + Send) -> Result<(Module, Order)> {
     let pool = pool_builder(size).start_handler(move |_| if quietly { step_back() }).build()?;
-    let wasm = pool.install(|| prepare(&make()?))?;
+    let (wasm, order) = pool.install(|| prepare(&make()?))?;
     match CODE_CACHE.get() {
         Some(dir) => compile_cached(pool, engine, &wasm, dir),
         None => compile_in(pool, engine, &wasm),
     }
+    .map(|module| (module, order))
 }
 
 /// Lets other threads have most of the processor's time where both want it.
@@ -241,7 +243,7 @@ pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
 /// All of a project, if it is in the cache.
 pub fn cached_project(engine: &Engine, size: usize, make: impl FnOnce() -> Result<Code> + Send) -> Result<Option<Module>> {
     let Some(dir) = CODE_CACHE.get() else { return Ok(None) };
-    Ok(read_cache(engine, &pool(size)?.install(|| prepare(&make()?))?, dir))
+    Ok(read_cache(engine, &pool(size)?.install(|| prepare(&make()?))?.0, dir))
 }
 
 /// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.
