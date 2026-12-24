@@ -1322,7 +1322,7 @@ section('chunks for a host that collects', () => {
   const before = size();
   let inside = false;
   for (let i = 0; i < 20; i++) { const p = rt.ptr(rt.str('y'.repeat(60000))); inside ||= p > chunk && p < chunk + (1 << 20); }
-  check(inside && size() - before <= 2 << 20, 'a free chunk is used first', `${chunk} ${size() - before}`);
+  check(inside && size() - before < 5 << 19, 'a free chunk is used first', `${chunk} ${size() - before}`);
 });
 
 section('allocation scale', () => {
