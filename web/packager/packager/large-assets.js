@@ -44,11 +44,11 @@ export default {
     },
     'nwjs-linux-x64': {
         // NW.js publishes Linux as tar.gz rather than zip, so this target also needs archive
-        // extraction support before it can be enabled. The zip checksum in TurboWarp's table is
-        // for its repacked mirror, not the official tar.gz.
+        // extraction support before it can be enabled. This checksum comes from the official
+        // SHASUMS256.txt next to the release.
         src: nwjs('linux-x64', 'tar.gz'),
-        sha256: null,
-        estimatedSize: 135854818,
+        sha256: '338164faa548e1f4d32c24d20cef2c6106ba17eb16825521953696e7fcf2b568',
+        estimatedSize: 134757548,
         ...desktopUnavailable,
     },
     'electron-win32': {
