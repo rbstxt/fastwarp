@@ -325,10 +325,10 @@ jobs:
           cd engine && node tools/conform/pianola.mjs "$RUNNER_TEMP/pianola" "$PART" "$RUNNER_TEMP/manifest.json"
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
       - run: |
-          timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
-          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" . 70; done
-          node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
+          touch() { d=engine/corpus/replay/$1; if [ -d $d ]; then echo "## $1"; node tools/native-bench/touches.mjs "$d" "$2" "$3"; fi; }
+          touch 290745095 '*' Script; touch 1128672364 '*' '/motion_|sensing_timer|sensing_current/'; touch 1274137785 '*' frames2; touch 1380923071 '*' animx
+          touch 393464757 Intro '/size|clone|costume|pictures/'; touch 621621130 unit '/motion_/'; touch 360865219 '*' '/data_/' | grep -i color; touch 1044907724 '*' input
+          for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" 'timer|current|dayssince|random|loudness|username|volume|wait|stop' 30; done
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 
