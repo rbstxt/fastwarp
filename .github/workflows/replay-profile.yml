@@ -1,0 +1,106 @@
+# CPU-profiles FastWarp while it replays scratch-bench recordings. Projects and recordings are
+# fetched only for the job and are never committed, cached or uploaded. The uploaded JSON contains
+# timings, wasm runtime names, script numbers and generic opcode histograms, not project data.
+name: Replay profile
+on:
+  workflow_dispatch:
+    inputs:
+      ids: { description: "Scratch project IDs to profile", default: "1143869507 318213127 1146991627" }
+      early_end: { description: "End of the first profiled frame window", default: "20" }
+      steady_start: { description: "Start of the steady frame window", default: "40" }
+      steady_end: { description: "End of the steady frame window", default: "100" }
+      steady_trailing: { description: "Milliseconds to keep profiling after the end frame starts", default: "0" }
+      profile_load: { description: "Also CPU-profile project compilation/loading", default: "false" }
+permissions: { contents: read, actions: read }
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { ids: "${{ steps.ids.outputs.ids }}" }
+    steps:
+      - id: ids
+        env: { IDS: "${{ inputs.ids || '' }}" }
+        run: |
+          node -e '
+            const all = ["1143869507","318213127","1146991627"];
+            const ids = process.env.IDS.split(/[\s,]+/).filter(Boolean);
+            if (ids.some(id => !/^\d+$/.test(id))) throw new Error("bad project id");
+            console.log("ids=" + JSON.stringify(ids.length ? ids : all));' >> "$GITHUB_OUTPUT"
+
+  profile:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: { id: "${{ fromJSON(needs.plan.outputs.ids) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+        with: { symbols: "true" }
+      - name: Install the browser harness
+        working-directory: engine
+        run: sh tools/ref/setup.sh && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the pinned scratch-bench recording
+        run: |
+          git init -q "$RUNNER_TEMP/bench"
+          git -C "$RUNNER_TEMP/bench" fetch -q --depth 1 https://github.com/Mistium/scratch-bench 2e07c81779cbc4d4af0880df99f39cae0358e2cb
+          git -C "$RUNNER_TEMP/bench" checkout -q FETCH_HEAD
+      - name: Fetch this project at its pinned SHA-256 into corpus/ (not kept)
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus corpus --root replay --ids "$ID"
+      - name: CPU-profile the replay
+        working-directory: engine
+        env:
+          ID: "${{ matrix.id }}"
+          EARLY_END: "${{ inputs.early_end || 20 }}"
+          STEADY_START: "${{ inputs.steady_start || 40 }}"
+          STEADY_END: "${{ inputs.steady_end || 100 }}"
+          STEADY_TRAILING: "${{ inputs.steady_trailing || 0 }}"
+          PROFILE_LOAD: "${{ inputs.profile_load || false }}"
+        run: node tools/conform/profile-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --corpus-root replay --early-end "$EARLY_END" --steady-start "$STEADY_START" --steady-end "$STEADY_END" --steady-trailing "$STEADY_TRAILING" --profile-load "$PROFILE_LOAD" --out "out/profile-$ID.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "replay-profile-${{ matrix.id }}", path: "engine/out/profile-${{ matrix.id }}.json", if-no-files-found: error }
+
+  summary:
+    needs: profile
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "replay-profile-*", path: engine/out, merge-multiple: true }
+      - name: Summarize the profiles
+        working-directory: engine
+        run: |
+          node <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          const fs = require('node:fs');
+          for (const file of fs.readdirSync('out').filter(x => /^profile-\d+\.json$/.test(x)).sort()) {
+            const data = JSON.parse(fs.readFileSync('out/' + file, 'utf8'));
+            for (const p of Object.values(data.projects ?? {})) {
+              console.log(`## ${p.id}`);
+              if (p.error) { console.log(`error: ${p.error}`); continue; }
+              console.log(`load: compile ${p.loadTiming.compileMs} ms, instantiate ${p.loadTiming.instantiateMs} ms, assets ${p.loadTiming.assetsMs} ms`);
+              console.log(`run: ${p.run.frames}/${p.run.recorded} frames, script ${p.run.scriptMs} ms`);
+              if (p.pixelStats) console.log(`pixels: getImageData ${p.pixelStats.getImageDataCalls}x/${p.pixelStats.getImageDataPixels}px/${p.pixelStats.getImageDataCanvases} canvases, readPixels ${p.pixelStats.readPixelsCalls}x/${p.pixelStats.readPixelsPixels}px`);
+              for (const [name, w] of Object.entries(p.windows)) {
+                if (!w) continue;
+                console.log(`\n${name}: sampled ${w.sampledMs} ms; categories ${JSON.stringify(w.categories)}`);
+                console.log('owners:');
+                for (const x of w.owners.slice(0, 10)) console.log(`- ${x.name}: ${x.ms} ms (${x.pct}%)`);
+                console.log('functions:');
+                for (const x of w.functions.slice(0, 10)) console.log(`- ${x.name}: ${x.ms} ms (${x.pct}%)`);
+                if (w.paths?.length) {
+                  console.log('browser/wasm paths:');
+                  for (const x of w.paths.slice(0, 8)) console.log(`- ${x.name}: ${x.ms} ms (${x.pct}%)`);
+                }
+              }
+            }
+          }
+          EOF
+      - uses: actions/upload-artifact@v4
+        with: { name: replay-profiles, path: "engine/out/profile-*.json" }
