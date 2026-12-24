@@ -121,14 +121,13 @@ fn small_modulus(c: C, n: N) -> f64 {
 ///
 /// 1/k以上で最小の数iを使うと、x * iの床qはx / kの床より小さくならず、大きくても1だけ。q * kは誤差なしなので、
 /// 行き過ぎたときだけx - q * kが負になる。0以上なら正しい余りを1回だけ丸めた値で、割り算で求めたものと同じ。
-/// 0も、xが0以上(-0を除く)ならそのまま正しい。ほかはrt_modの近道をその場で行い、負の端数だけ関数へ回す。
-/// kが2の累乗なら、逆数を掛けても割るのと同じなので、近道だけで足りる
+/// 0も、xが0以上(-0を除く)ならそのまま正しい。ほかはrt_modの近道をその場で行い、負の端数だけ関数へ回す
 fn modulo(mut c: C, k: f64) {
     let t = local(mut c, TD)
     let r = local(mut c, TD)
     c.tee_(t)
     if halves(k) {
-        divided(mut c, k, t, r)
+        halved(mut c, k, t, r)
         free(mut c, TD, t)
         free(mut c, TD, r)
         return
@@ -168,11 +167,36 @@ fn inverse(k: f64) -> f64 {
     if (high * k - 1.0) + (near - high) * k < 0.0 { std.f64.from_bits(near.to_bits() + 1) } else { near }
 }
 
+/// 2の累乗で割った余り。割られる数は、積んであり、tにもある。商も積も誤差なしで、引き算は正しい余りを1回だけ丸める。
+/// 本家も、負の余りにkを足すときに同じ丸めを1回する。割り切れたときの0は元の数の符号を持つ
+fn halved(mut c: C, k: f64, t: u64, r: u64) {
+    c.get_(t)
+    if k != 1.0 {
+        c.f64(1.0 / k)
+        c.b(0xA2)
+    }
+    c.b(0x9C)
+    if k != 1.0 {
+        c.f64(k)
+        c.b(0xA2)
+    }
+    c.b(0xA1)
+    c.set_(r)
+    c.f64(0.0)
+    c.get_(t)
+    c.b(0xA6)
+    c.get_(r)
+    c.get_(r)
+    c.f64(0.0)
+    c.b(0x61)
+    c.b(0x1B)
+}
+
 /// 割り算で求める余り。割られる数は、積んであり、tにもある。|t| < 2^52なら商とkの積は2^53を超えず、誤差が出ない
 fn divided(mut c: C, k: f64, t: u64, r: u64) {
     c.get_(t)
-    c.f64(if halves(k) { 1.0 / k } else { k })
-    c.b(if halves(k) { 0xA2 } else { 0xA3 })
+    c.f64(k)
+    c.b(0xA3)
     c.b(0x9C)
     c.f64(k)
     c.b(0xA2)
