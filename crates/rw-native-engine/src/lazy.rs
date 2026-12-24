@@ -572,7 +572,7 @@ impl Split {
             return Ok(None);
         }
         let codes = self.parts(&chosen, true, &mut there);
-        Ok(Some(FirstParts { codes, there }))
+        Ok(Some(FirstParts { codes, there, size }))
     }
 
     /// The modules for what was chosen, which is there from now on.
@@ -590,6 +590,18 @@ pub struct FirstParts {
     /// That with `run` and `pass`, and the other one.
     pub codes: [Option<Code>; 2],
     pub there: Vec<bool>,
+    /// Bytes of their functions.
+    pub size: usize,
+}
+
+/// How long compiling takes here, to tell whether waiting for the whole module is quicker than compiling another part.
+pub struct Pace {
+    /// When the whole module was begun.
+    pub began: std::time::Instant,
+    /// Milliseconds for each byte, as the first parts took them.
+    pub each: f64,
+    /// Milliseconds that went into parts since the start.
+    pub spent: f64,
 }
 
 /// A number that is not negative, as `i32.const` takes it.
@@ -611,8 +623,7 @@ pub struct Parts {
     pub whole: Option<Whole>,
     pub mode: Mode,
     pub frames: u32,
-    /// Bytes of functions that were compiled when they were needed.
-    pub extra: usize,
+    pub pace: Pace,
     /// The whole module, once it was needed in the middle of a frame.
     pub arrived: Option<Instance>,
 }
@@ -656,9 +667,12 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     roots.sort_unstable();
     roots.dedup();
     let chosen = split.choose(roots.into_iter())?;
-    // What would take about as long as the rest of the whole module comes from there.
-    parts.extra += chosen.iter().flat_map(|part| part.keys()).map(|&f| split.body(f).len()).sum::<usize>();
-    let wait = parts.mode == Mode::Wait || parts.extra > split.size() / 8;
+    // Once parts would have taken as long as the rest of the whole module does, that is waited for. So the project never
+    // waits twice as long as if it had known.
+    let begun = std::time::Instant::now();
+    let size: usize = chosen.iter().flat_map(|part| part.keys()).map(|&f| split.body(f).len()).sum();
+    let rest = split.size() as f64 * parts.pace.each - parts.pace.began.elapsed().as_secs_f64() * 1e3;
+    let wait = parts.mode == Mode::Wait || parts.pace.spent + size as f64 * parts.pace.each > rest;
     if matches!(parts.mode, Mode::Auto | Mode::Wait) && crate::direct::usable() && arrive(cx, parts, wait)? {
         return Ok(());
     }
@@ -670,6 +684,7 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
         crate::engine::perf_map("part", module);
         link(cx, &mut parts.linker, module)?;
     }
+    parts.pace.spent += begun.elapsed().as_secs_f64() * 1e3;
     if !parts.there[(wanted - parts.split.first) as usize] {
         bail!("function {entry} has no entry");
     }
