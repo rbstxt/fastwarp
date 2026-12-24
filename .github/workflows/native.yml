@@ -21,7 +21,7 @@ on:
       baseline: { description: "ID of an earlier run of this workflow to compare with (empty: none)", default: "" }
       projects: { description: "Play ScratchBench's recorded projects", type: boolean, default: false }
 permissions: { contents: read }
-concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival')) && github.sha || '' }}", cancel-in-progress: true }
+concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival') || contains(github.event.head_commit.message, '[duel')) && github.sha || '' }}", cancel-in-progress: true }
 
 jobs:
   check:
@@ -256,7 +256,7 @@ jobs:
   # Real projects: speed, state after the same frames, memory. Other people's work here too: it goes into a temporary
   # directory, and only numbers and names are printed. It does not wait for the tests.
   corpus-binary:
-    if: contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival')
+    if: contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival') || contains(github.event.head_commit.message, '[duel')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions: { contents: read, actions: read }
@@ -326,6 +326,56 @@ jobs:
       - run: |
           chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
           FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/suite-sb3c" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  duel:
+    needs: corpus-binary
+    if: contains(github.event.head_commit.message, '[duel')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/download-artifact@v4
+        with: { name: fastwarp-run-corpus, path: bin }
+      - run: |
+          git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench "$(git ls-remote https://github.com/gradylink/scratch-bench main | cut -f1)"
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
+          dir="$RUNNER_TEMP/scratchbench"; mkdir -p "$dir/assets"
+          unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      - run: |
+          git init -q "$RUNNER_TEMP/sb3c" && cd "$RUNNER_TEMP/sb3c"
+          git fetch -q --depth 1 https://github.com/LordCat0/sb3c 94b9d9a44ce3850e602d6edea4d8c12c07d913a6
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          npm ci --ignore-scripts --no-audit --no-fund && node scripts/build.mjs
+          names=$(node -p '/\[duel ([^\]]*)\]/.exec(process.env.MESSAGE)[1]')
+          for n in $names; do
+            node "$GITHUB_WORKSPACE/tools/native-bench/only.mjs" $n "$RUNNER_TEMP/one/$n" "$RUNNER_TEMP/scratchbench"
+            rm -rf "$RUNNER_TEMP/say" && mkdir "$RUNNER_TEMP/say" && cp "$RUNNER_TEMP/one/$n/project.json" "$RUNNER_TEMP/scratchbench/assets/"* "$RUNNER_TEMP/say/" && cd "$RUNNER_TEMP/say"
+            node "$GITHUB_WORKSPACE/engine/tools/conform/say-results.mjs" project.json project.json
+            rm -f "$RUNNER_TEMP/say.sb3" && zip -q "$RUNNER_TEMP/say.sb3" *
+            node "$RUNNER_TEMP/sb3c/dist/sb3c.js" "$RUNNER_TEMP/say.sb3" -o "$RUNNER_TEMP/one-$n"
+          done
+        env: { MESSAGE: "${{ github.event.head_commit.message }}" }
+      - run: |
+          chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
+          sudo apt-get -q update >/dev/null; sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" binutils >/dev/null || echo 'no perf'
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for one in "$RUNNER_TEMP"/one/*; do
+            n=$(basename $one); echo "##[group]$n"
+            for i in 1 2; do bin/fastwarp-run --engine engine/dist run $one --exit-when-idle 2>&1 | grep "$n" | head -1; done
+            for i in 1 2; do timeout 60 "$RUNNER_TEMP/one-$n" 2>&1 | grep -a "$n" | head -1; done
+            bash tools/native-bench/hot.sh bin/fastwarp-run $one 260 0.3
+            timeout 60 perf record -q -o /tmp/r.data -F 4000 "$RUNNER_TEMP/one-$n" >/dev/null 2>&1
+            perf report -i /tmp/r.data --stdio 2>/dev/null | grep -v '^#' | grep % | head -8
+            f=$(perf report -i /tmp/r.data --stdio -F overhead,sym 2>/dev/null | grep -v '^#' | grep % | head -1 | sed 's/.*\] //')
+            perf annotate -i /tmp/r.data --stdio -s "$f" 2>/dev/null | grep -aE '^ +[0-9]+\.[0-9]+|:' | cut -c1-120 | head -220
+          done
 
   replay:
     needs: corpus-binary
