@@ -101,7 +101,7 @@ impl<'a, F: Function> Env<'a, F> {
         let mut range_count = 0;
         while idx_from < ranges_from.len() && idx_to < ranges_to.len() {
             range_count += 1;
-            if range_count > *MERGE_TMP {
+            if range_count > 200 {
                 trace!(
                     "reached merge complexity (range_count = {}); exiting",
                     range_count
@@ -434,6 +434,3 @@ impl<'a, F: Function> Env<'a, F> {
         self.output.stats.merged_bundle_count = self.allocation_queue.heap.len();
     }
 }
-
-extern crate std;
-static MERGE_TMP: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("FW_MERGE").ok().and_then(|v| v.parse().ok()).unwrap_or(200));

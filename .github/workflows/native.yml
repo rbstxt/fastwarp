@@ -314,7 +314,7 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus "$RUNNER_TEMP" --root corpus --ids "$(echo "$IDS" | tr ' ' ,)" || true
           for id in $IDS; do [ -f "corpus/$id/project.json" ] || node tools/corpus/fetch.mjs "$id" || true; done
       - run: |
-          node tools/native-bench/corpus.mjs ${{ contains(github.event.head_commit.message, '[official]') && '--reps 1 --engines tw,int,bw,native' || '--reps 5 --engines bw,native,native:FW_MERGE=100000,native:FW_INLINE=2000,native:FW_INLINE=20000' }} --recordings "$RUNNER_TEMP/bench/projects/recordings" $IDS | tee corpus.md
+          node tools/native-bench/corpus.mjs ${{ contains(github.event.head_commit.message, '[official]') && '--reps 1 --engines tw,int,bw,native' || '--memory --perf' }} --recordings "$RUNNER_TEMP/bench/projects/recordings" $IDS | tee corpus.md
           sed -n '/^| project/,$p' corpus.md >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
