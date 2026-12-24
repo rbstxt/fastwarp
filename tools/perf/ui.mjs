@@ -466,6 +466,13 @@ function installProbe() {
         frames: [],
         sceneOpen: {scene: 'startup', index: 0, spanStart: {}, invokeStart: 0, pollStart: {workspaceUpdate: 0, targetsUpdate: 0}},
         memories: [],
+        memMeta: [],
+        memLast: [],
+        memByScene: {},
+        growth: [],
+        binStats: {},
+        sendStats: {},
+        sceneMarks: [],
         maxWasmTotal: 0,
         maxWasmByScene: {startup: 0},
         readyAt: null,
@@ -507,27 +514,79 @@ function installProbe() {
         }
     };
     const addMemory = memory => {
-        if (isMemory(memory) && !S.memories.includes(memory)) S.memories.push(memory);
+        if (isMemory(memory) && !S.memories.includes(memory)) {
+            S.memories.push(memory);
+            S.memMeta.push({
+                id: S.memories.length - 1,
+                createdAt: performance.now(),
+                initial: memory.buffer?.byteLength ?? 0,
+                exports: '',
+            });
+        }
         S.sampleMemory();
     };
     const trackExports = instance => {
         if (!instance || !instance.exports) return;
         for (const key of Object.keys(instance.exports)) {
             try {
-                addMemory(instance.exports[key]);
+                const value = instance.exports[key];
+                addMemory(value);
+                if (isMemory(value)) {
+                    const idx = S.memories.indexOf(value);
+                    if (idx >= 0) {
+                        const names = Object.keys(instance.exports);
+                        S.memMeta[idx].exports = `${key}:${names.slice(0, 24).join(',')}`;
+                    }
+                }
             } catch {
                 // ignore getters that throw
             }
         }
     };
+    S.binStats = {};
+    S.sendStats = {};
+    const binScene = () => {
+        const key = S.scene || 'none';
+        return (S.binStats[key] ??= {
+            pollCalls: 0, bytes: 0, thumbFrames: 0, thumbBytes: 0, maxW: 0, maxH: 0, maxPixels: 0,
+            workspaceFrames: 0, workspaceBytes: 0, soundFrames: 0, savedFrames: 0,
+        });
+    };
+    const sendScene = () => {
+        const key = S.scene || 'none';
+        return (S.sendStats[key] ??= {calls: 0, byType: {}, thumbRequests: 0, thumbSizes: [], assetRequests: 0});
+    };
     S.sampleMemory = () => {
         let max = 0;
-        for (const memory of S.memories) {
+        const sizes = [];
+        for (let i = 0; i < S.memories.length; i++) {
+            const memory = S.memories[i];
+            let len = 0;
             try {
-                if (memory.buffer.byteLength > max) max = memory.buffer.byteLength;
+                len = memory.buffer.byteLength;
             } catch {
                 // ignore detached buffers
             }
+            sizes.push(len);
+            if (len > max) max = len;
+            if (len !== (S.memLast[i] ?? 0)) {
+                if (S.growth.length < 4000) {
+                    S.growth.push({
+                        t: +performance.now().toFixed(1),
+                        scene: S.scene,
+                        id: i,
+                        from: S.memLast[i] ?? 0,
+                        to: len,
+                    });
+                }
+                S.memLast[i] = len;
+            }
+        }
+        const key = S.scene === 'between' ? 'between' : S.scene;
+        let byScene = S.memByScene[key];
+        if (!byScene) byScene = S.memByScene[key] = [];
+        for (let i = 0; i < sizes.length; i++) {
+            if (sizes[i] > (byScene[i] || 0)) byScene[i] = sizes[i];
         }
         if (max > S.maxWasmTotal) S.maxWasmTotal = max;
         if (S.scene !== 'between' && (!(S.scene in S.maxWasmByScene) || max > S.maxWasmByScene[S.scene])) {
@@ -599,8 +658,31 @@ function installProbe() {
                 if (typeof output === 'string') {
                     if (output.includes('"workspaceUpdate"')) S.pollCounts.workspaceUpdate += 1;
                     if (output.includes('"targetsUpdate"')) S.pollCounts.targetsUpdate += 1;
+                    const stats = binScene();
+                    stats.jsonBytes = (stats.jsonBytes || 0) + output.length;
+                    const targetUpdates = (output.match(/"type":"targetsUpdate"/g) || []).length;
+                    stats.targetsUpdates = (stats.targetsUpdates || 0) + targetUpdates;
                 }
                 return output;
+            };
+        }
+        if (typeof host.send === 'function') {
+            const originalSend = host.send.bind(host);
+            host.send = json => {
+                try {
+                    const stats = sendScene();
+                    stats.calls++;
+                    const type = JSON.parse(json)?.type || 'unknown';
+                    stats.byType[type] = (stats.byType[type] || 0) + 1;
+                    if (type === 'getCostumeThumbnail') {
+                        const size = JSON.parse(json).size ?? 0;
+                        stats.thumbRequests++;
+                        stats.thumbSizes.push(size);
+                    }
+                    if (type === 'getCostumeAsset') stats.assetRequests++;
+                    stats.lastType = type;
+                } catch {}
+                return originalSend(json);
             };
         }
         if (typeof host.pollBinary === 'function') {
@@ -620,23 +702,39 @@ function installProbe() {
                             const length = u32();
                             pos += length;
                         };
+                        const stats = binScene();
+                        stats.pollCalls++;
+                        stats.bytes += output.byteLength;
                         while (pos < output.byteLength) {
                             const tag = output[pos++];
                             if (tag === 1) {
                                 // TAG_WORKSPACE_BINARY: target string + binary payload bytes.
+                                const startPos = pos;
                                 S.pollCounts.workspaceUpdate += 1;
                                 skipBytes();
-                                skipBytes();
+                                const len = u32();
+                                pos += len;
+                                stats.workspaceFrames++;
+                                stats.workspaceBytes += pos - startPos;
                             } else if (tag === 2) {
                                 // thumbnail: target, index, assetId, width, height, rgba bytes
+                                const startPos = pos;
                                 skipBytes();
                                 u32();
                                 skipBytes();
-                                u32();
-                                u32();
-                                skipBytes();
+                                const w = u32();
+                                const h = u32();
+                                const len = u32();
+                                pos += len;
+                                stats.thumbFrames++;
+                                stats.thumbBytes += pos - startPos;
+                                stats.maxW = Math.max(stats.maxW, w);
+                                stats.maxH = Math.max(stats.maxH, h);
+                                stats.maxPixels = Math.max(stats.maxPixels, w * h);
+                                stats.rgbaBytes = (stats.rgbaBytes || 0) + len;
                             } else if (tag === 3) {
                                 // sound samples: target, index, assetId, rate, channels, f32 arrays
+                                const startPos = pos;
                                 skipBytes();
                                 u32();
                                 skipBytes();
@@ -646,6 +744,8 @@ function installProbe() {
                                     const samples = u32();
                                     pos += samples * 4;
                                 }
+                                stats.soundFrames++;
+                                stats.soundBytes = (stats.soundBytes || 0) + (pos - startPos);
                             } else if (tag === 4) {
                                 // sound data: target, index, name, rate, channels, size, f32 array
                                 skipBytes();
@@ -656,8 +756,10 @@ function installProbe() {
                                 u32();
                                 const samples = u32();
                                 pos += samples * 4;
+                                stats.soundFrames++;
                             } else if (tag === 5) {
                                 skipBytes();
+                                stats.savedFrames++;
                             } else {
                                 break;
                             }
@@ -790,6 +892,7 @@ function installProbe() {
     } catch {}
     S.begin = name => {
         S.scene = name;
+        S.sceneMarks.push({t: +performance.now().toFixed(1), kind: 'begin', scene: name});
         S.sceneOpen = {
             scene: name,
             index: S.frames.length,
@@ -803,6 +906,7 @@ function installProbe() {
     S.end = name => {
         const open = S.sceneOpen;
         S.scene = 'between';
+        S.sceneMarks.push({t: +performance.now().toFixed(1), kind: 'end', scene: name});
         S.sceneOpen = null;
         const frames = [];
         if (open && open.scene === name) {
@@ -1825,6 +1929,19 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
 
         }
         sample.maxWasmTotal = await page.evaluate(() => window.__uiSpeed.maxWasmTotal);
+        sample.memoryProbe = await page.evaluate(() => {
+            const S = window.__uiSpeed;
+            return {
+                meta: S.memMeta,
+                byScene: S.memByScene,
+                growth: S.growth,
+                binStats: S.binStats,
+                sendStats: S.sendStats,
+                marks: S.sceneMarks,
+            };
+        });
+        console.log(`MEMPROBE ${side} pair ${pair} iter ${iteration} ` +
+            JSON.stringify({meta: sample.memoryProbe.meta, growth: sample.memoryProbe.growth}));
         if (diagnostics.pageErrors.length) {
             throw new Error(`page errors: ${diagnostics.pageErrors.join(' | ')}`);
         }
