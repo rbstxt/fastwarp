@@ -661,11 +661,11 @@ fn one_stmt(mut c: C, i: u64) {
     if !quiet(s) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
-    let defer_stores = c.warp && exposed(c) && (!s.y || steady(c, s)) && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let r = if c.warp && !exposed(c) { int_bounds(c, s.b) } else { unknown_bounds() }
+            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
             if c.locd[s.a] != NONE {
                 if r.lo <= r.hi { integer(mut c, s.b) } else {
                     numn(mut c, s.b)
@@ -676,7 +676,7 @@ fn one_stmt(mut c: C, i: u64) {
                 remember_bounds(mut c, s.a, r)
                 return
             }
-            let off = if exposed(c) { vaddr(mut c, s.a) } else { 0 }
+            let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
             if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
                 integer(mut c, s.b)
                 c.b(0xB7)
@@ -687,7 +687,7 @@ fn one_stmt(mut c: C, i: u64) {
                 stored_at(mut c, s.b, c.sens[s.a])
                 c.b(0xBF)
             }
-            if exposed(c) {
+            if c.sm && !c.deferred {
                 if !c.warp {
                     let t = local(mut c, TD)
                     c.tee_(t)
@@ -1142,30 +1142,8 @@ fn repeat(mut c: C, s: S) {
     place(mut c, done)
 }
 
-/// ワープ中のendlessのループで、本体は途中で止まらないもの。ふつうの速いループにして、時計を見る時だけ外へ出る
-fn steady(c: C, s: S) -> bool {
-    if !(s.op is .Forever | .Until | .While) || s.c != 1 { return false }
-    let i = s.b
-    while i != 0 {
-        if c.ss[i].y { return false }
-        i = c.ss[i].nx
-    }
-    true
-}
-
 fn while_(mut c: C, s: S) {
-    // 途中で止まりうる文をdeferredで作るのは、steadyのときだけ
-    let timed = s.y && c.deferred
-    let turn: u64 = NONE
-    let left: u64 = NONE
-    if timed {
-        turn = label(mut c)
-        place(mut c, turn)
-        left = local(mut c, TI)
-        c.i32(0)
-        c.set_(left)
-    }
-    if !s.y || timed {
+    if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
@@ -1191,21 +1169,6 @@ fn while_(mut c: C, s: S) {
         }
         list_of(mut c, s.b)
         settle(mut c, top, m)
-        if timed {
-            get_global(mut c, G_LEFT)
-            c.i32(1)
-            c.b(0x6B)
-            set_global(mut c, G_LEFT)
-            get_global(mut c, G_LEFT)
-            c.i32(0)
-            c.b(0x4C)
-            if_(mut c)
-            c.i32(1)
-            c.set_(left)
-            c.b(0x0C)
-            c.b(2)
-            end(mut c)
-        }
         c.b(0x0C)
         c.b(0)
         end(mut c)
@@ -1215,18 +1178,6 @@ fn while_(mut c: C, s: S) {
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
-        if timed {
-            flush(mut c)
-            c.get_(left)
-            if_(mut c)
-            c.call_(FSTUCK)
-            if_(mut c)
-            pause(mut c, turn)
-            end(mut c)
-            goto(mut c, turn)
-            end(mut c)
-            free(mut c, TI, left)
-        }
         return
     }
     let top = label(mut c)
@@ -1265,7 +1216,7 @@ fn each(mut c: C, s: S) {
         let active: Vec<u64> = []
         let texts = own_texts(mut c, s, s.c, m)
         // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
-        let whole_var = narrow && c.warp && !exposed(c) && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
+        let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
         if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active, r.lo > 0) }
         if whole_var {
             c.locd[s.a] = local(mut c, TI)
@@ -1301,7 +1252,7 @@ fn each(mut c: C, s: S) {
             c.b(0xA0)
         }
         c.set_(n)
-        let off = if exposed(c) { vaddr(mut c, s.a) } else { 0 }
+        let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
         if whole_var {
             c.set_(c.locd[s.a])
@@ -1309,7 +1260,7 @@ fn each(mut c: C, s: S) {
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }
-        if exposed(c) {
+        if c.sm && !c.deferred {
             note(mut c, s.a)
             c.mem(F64ST, off)
             wrote(mut c, s.a)
@@ -1440,7 +1391,7 @@ fn glide(mut c: C, s: S) {
 /// 小さな代入だけの手続き。引数は本体が変数を書き換える前に一度だけ評価する。
 /// 純粋な式に限るので、別の呼び出しで使うIRをpreが書き換えることもない。
 fn inline_set(mut c: C, k: u64, p: P) -> bool {
-    if exposed(c) || !c.inlineable[c.args[k]] { return false }
+    if c.sm || !c.inlineable[c.args[k]] { return false }
     if p.an == 1 {
         let a = c.args[k + 1]
         if !plain_number(c, a) { return false }
