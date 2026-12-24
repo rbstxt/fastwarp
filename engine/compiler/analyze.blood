@@ -518,10 +518,7 @@ fn grow(mut c: C, v: u64, m: u64) {
 fn kept(c: C, i: u64) -> u64 { c.ns[i].m | (if strung(c, i) { 1 } else { 0 }) }
 
 /// 必ずある要素か: 長さの変わらないリストの、範囲内の定数の番号
-fn present(c: C, n: N) -> bool {
-    let v = const_number(c, n.b)
-    c.vs[n.a].fixed && v.ok && v.v >= 1.0 && v.v < (c.vs[n.a].n + 1).to_f64()
-}
+fn present(c: C, n: N) -> bool { c.vs[n.a].fixed && fixed_index(c, n.b) && c.ns[n.b].f < (c.vs[n.a].n + 1).to_f64() }
 
 fn kinds(mut c: C) {
     for i in 0..c.ns.len() {
@@ -1322,14 +1319,6 @@ fn index_types(mut c: C) {
 
 pub fn unknown_bounds() -> Bounds { Bounds { lo: 1, hi: 0 } }
 
-/// 数値として扱える定数。数値の表示そのものの文字列リテラルもここでは定数と同じ
-pub fn const_number(c: C, i: u64) -> Num {
-    let n = c.ns[i]
-    if n.op == Op.Num { return Num { ok: true, canon: true, v: n.f } }
-    if n.op == Op.Str { return number(c, c.strs[n.a].r) }
-    Num { ok: false, canon: false, v: 0.0 }
-}
-
 fn bounded(lo: i64, hi: i64) -> Bounds {
     if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
     Bounds { lo: lo, hi: hi }
@@ -1339,9 +1328,8 @@ fn bounded(lo: i64, hi: i64) -> Bounds {
 /// 乗算と剰余は -0 が生じない符号の組み合わせに限る。
 pub fn int_bounds(c: C, i: u64) -> Bounds {
     let n = c.ns[i]
-    let k = const_number(c, i)
-    if k.ok && k.v >= -2147483648.0 && k.v <= 2147483647.0 && k.v == k.v.floor() && k.v.to_bits() != 0x8000_0000_0000_0000 {
-        return Bounds { lo: k.v.to_i64(), hi: k.v.to_i64() }
+    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
+        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
     }
     if n.op == Op.Var { return var_bounds(c, n.a) }
     if n.op == Op.Len {

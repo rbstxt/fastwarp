@@ -116,7 +116,6 @@ export async function checkRanges(bw, tw) {
   ]) {
     const p = project(...args);
     if (args[0] === 'table' && args[1] === 4) p.targets[0].lists.samples[1].splice(3, 4, '1.0', ' ', '水', -2);
-    console.log('RANGE', args[0], args.slice(1).join(' '));
     const expected = await tw(p), actual = bw(p);
     for (const v of ['phase', 'total']) {
       const a = norm(actual[v]), e = norm(expected[v]);

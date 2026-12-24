@@ -1081,8 +1081,8 @@ await (async () => {
         assert.equal(runtime.errors.length, 0);
     }
 
-    // Canonical numeric strings stay numbers unless their type reaches a visible sink:
-    // list contents, say bubbles, sound-name lookup, and sensing "of" variables.
+    // With list contents read anywhere, saved projects, the editor, monitors, say bubbles,
+    // sound names and sensing "of" can see value types, so variables and lists keep strings.
     {
         const b = new ProjectBuilder('value_types');
         b.list('observed', []);
