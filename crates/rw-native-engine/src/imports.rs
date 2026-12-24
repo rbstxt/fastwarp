@@ -272,7 +272,13 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("h", "exp", jsmath::exp)?;
     linker.func_wrap("h", "pow", jsmath::pow)?;
     linker.func_wrap("h", "random", |mut c: Caller<'_, Host>| c.data_mut().random.next())?;
-    linker.func_wrap("h", "now", |c: Caller<'_, Host>| c.data().now())?;
+    linker.func_wrap("h", "now", |mut c: Caller<'_, Host>| {
+        // Not asked by a script but between two passes, for which a made-up clock moves on.
+        if !c.data().clock.is_real() && scheduler::active(&c.as_context_mut()).is_none() {
+            c.data().clock.pass();
+        }
+        c.data().now()
+    })?;
     linker.func_wrap("h", "days", |c: Caller<'_, Host>| crate::tick::days(c.data().now()))?;
     linker.func_wrap("h", "current", |c: Caller<'_, Host>, which: i32| current(c.data().now(), which))?;
     linker.func_wrap("h", "loudness", || -1.0f64)?;
