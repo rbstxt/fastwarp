@@ -101,15 +101,6 @@ fn fvar(mut c: C, b: u64, k: str, list: bool) -> u64 {
     variable(mut c, id, name, list)
 }
 
-/// 連結の長さは、つなぐ文字列の長さの和。「joinした文字列の終わりまで」のループは毎周これを聞く
-fn length_of(mut c: C, x: u64) -> u64 {
-    let n = c.ns[x]
-    if n.op != Op.Join { return node(mut c, .StrLen, 1, x, 0) }
-    let a = length_of(mut c, n.a)
-    let z = length_of(mut c, n.b)
-    node(mut c, .Add, 0, a, z)
-}
-
 fn op_is(c: C, b: u64, k: str) -> bool { eqs(c, c.r(c.get(b, "opcode")), k) }
 
 fn unsupported(mut c: C, b: u64) {
@@ -270,10 +261,7 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "operator_round") { return one(mut c, .Round, 0, b, "NUM") }
         if eqs(c, o, "operator_join") { return two(mut c, .Join, 24, b, "STRING1", "STRING2") }
         if eqs(c, o, "operator_letter_of") { return two(mut c, .Letter, 24, b, "LETTER", "STRING") }
-        if eqs(c, o, "operator_length") {
-            let x = ex(mut c, b, "STRING")
-            return length_of(mut c, x)
-        }
+        if eqs(c, o, "operator_length") { return one(mut c, .StrLen, 1, b, "STRING") }
         if eqs(c, o, "operator_contains") { return two(mut c, .Contains, 32, b, "STRING1", "STRING2") }
         if eqs(c, o, "operator_random") {
             let x = ex(mut c, b, "FROM")
