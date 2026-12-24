@@ -140,7 +140,9 @@ function shellAge(response) {
 /// A shell older than `SHELL_MAX_AGE_MS` is fetched first (cache as fallback).
 async function staleWhileRevalidateShell(request, cacheName) {
     const cache = await caches.open(cacheName);
-    const key = shellKey(new URL(request.url));
+    const url = new URL(request.url);
+    const key = shellKey(url);
+    const recoveryReload = url.searchParams.has('fastwarp-shell-refresh');
     const cached = await cache.match(key);
     const refresh = fetch(request).then(response => {
         if (response && response.ok && response.type === 'basic') {
@@ -148,7 +150,7 @@ async function staleWhileRevalidateShell(request, cacheName) {
         }
         return response;
     });
-    if (cached && shellAge(cached) <= SHELL_MAX_AGE_MS) {
+    if (cached && !recoveryReload && shellAge(cached) <= SHELL_MAX_AGE_MS) {
         // Revalidation is deliberately detached: the page must not wait for it.
         refresh.catch(() => {});
         return cached;

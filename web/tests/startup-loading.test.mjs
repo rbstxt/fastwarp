@@ -353,14 +353,14 @@ test('startup recovery keeps the retry count when a cache-busted retry fails', (
 
 test('startup recovery reloads the page once when the page itself is out of date', () => {
     const stored = new Map();
-    let reloads = 0;
+    const reloads = [];
     const fail = () => {
         const harness = runStartupRecovery();
         harness.context.sessionStorage = {
             getItem: key => stored.get(key) ?? null,
             setItem: (key, value) => stored.set(key, value),
         };
-        harness.context.location.reload = () => { reloads++; };
+        harness.context.location.replace = url => { reloads.push(String(url)); };
         harness.emitWindow('error', {
             target: {tagName: 'SCRIPT', src: 'https://fastwarp.test/main.abcdef1234567890.js'},
         });
@@ -371,9 +371,10 @@ test('startup recovery reloads the page once when the page itself is out of date
         return harness;
     };
     assert.equal(fail().timers.length, 0, 'nothing else is tried while the page reloads');
-    assert.equal(reloads, 1);
+    assert.equal(reloads.length, 1);
+    assert.match(new URL(reloads[0]).searchParams.get('fastwarp-shell-refresh') || '', /.+/, 'the recovery reload must bypass a fresh cached shell');
     assert.equal(fail().timers[0].ms, 4000, 'the reloaded page goes on retrying');
-    assert.equal(reloads, 1, 'a page must not reload over and over');
+    assert.equal(reloads.length, 1, 'a page must not reload over and over');
 });
 
 test('startup recovery uses DOMContentLoaded as a fallback without retrying a started app', () => {
@@ -662,6 +663,11 @@ function staticStore(harness) {
     return harness.stores.get(name) || new Map();
 }
 
+function shellStore(harness) {
+    const name = [...harness.stores.keys()].find(key => key.startsWith('rustwarp-shell-'));
+    return harness.stores.get(name) || new Map();
+}
+
 test('service worker recovers an SPA shell returned for a hashed asset', async () => {
     const fetched = [];
     const harness = await loadServiceWorkerHarness(async input => {
@@ -796,6 +802,35 @@ test('service worker serves a valid cached hashed asset without another request'
     const cached = await requestThroughServiceWorker(harness, url);
     assert.equal(await cached.text(), 'console.log("valid bundle");');
     assert.deepEqual(fetched, ['/main.abcdef1234567890.js']);
+});
+
+test('service worker fetches the current shell for a startup recovery reload', async () => {
+    let fetches = 0;
+    const harness = await loadServiceWorkerHarness(async () => {
+        fetches++;
+        return new Response('<!doctype html><html><body>current shell</body></html>', {
+            status: 200,
+            headers: {'Content-Type': 'text/html', 'Date': new Date().toUTCString()},
+        });
+    });
+    harness.stores.set('rustwarp-shell-v4', new Map([[
+        'https://fastwarp.test/editor',
+        {
+            bytes: new TextEncoder().encode('<!doctype html><html><body>outdated shell</body></html>'),
+            headers: {'content-type': 'text/html', 'date': new Date().toUTCString()},
+        },
+    ]]));
+
+    const response = await requestThroughServiceWorker(
+        harness,
+        'https://fastwarp.test/editor?fastwarp-shell-refresh=run-1',
+    );
+    assert.equal(await response.text(), '<!doctype html><html><body>current shell</body></html>');
+    assert.equal(fetches, 1, 'the recovery reload must not reuse the fresh but outdated cached shell');
+    assert.equal(
+        new TextDecoder().decode(shellStore(harness).get('https://fastwarp.test/editor').bytes),
+        '<!doctype html><html><body>current shell</body></html>',
+    );
 });
 
 test('service worker keeps a valid cache offline while a poisoned entry is discarded', async () => {
