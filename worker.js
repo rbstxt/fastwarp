@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const RETRY_PREFIX = '/fastwarp-asset-retry/';
-const RETRY_TARGET_RE = /^\/(?:[0-9A-Za-z_-][0-9A-Za-z._-]*\/)*[0-9A-Za-z_-][0-9A-Za-z._-]*\.(?:js|css|wasm(?:\.gz)?|png|svg|gif|mp3|wav|woff2?)$/i;
+const RETRY_TARGET_RE = /^\/(?:[0-9A-Za-z_-][0-9A-Za-z._-]*\/)*[0-9A-Za-z_-][0-9A-Za-z._-]*\.(?:js|css|wasm(?:\.gz)?|png|svg|gif|mp3|wav|woff2?|pack)$/i;
 
 function isAssetPath(pathname) {
     const name = pathname.split('/').pop() || '';

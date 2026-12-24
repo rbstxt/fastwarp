@@ -880,6 +880,21 @@ test('service worker caches and repairs every content-hashed script and media ki
             type: 'image/png',
             valid: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
         },
+        {
+            url: 'https://fastwarp.test/blood/sans-serif.0123456789abcdef.woff2',
+            type: 'font/woff2',
+            valid: new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1]),
+        },
+        {
+            url: 'https://fastwarp.test/blood/music.0123456789abcdef.pack',
+            type: 'application/octet-stream',
+            valid: new Uint8Array([4, 0, 0, 0, 0x7b, 0x7d, 1, 2]),
+        },
+        {
+            url: 'https://fastwarp.test/js/extension-worker/extension-worker.0123456789abcdef.js',
+            type: 'text/javascript',
+            valid: 'console.log("extension worker");',
+        },
     ];
     for (const {url, type, valid} of cases) {
         let poisoned = false;
