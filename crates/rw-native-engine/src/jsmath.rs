@@ -821,10 +821,22 @@ mod aor_pow {
         if super::has_fma() {
             #[target_feature(enable = "fma,avx2")]
             fn with_fma(x: f64, y: f64) -> f64 { pow_impl::<true>(x, y) }
+            // The "10 ^" block: the logarithm, which is half of the work, is worked out when this is compiled.
+            #[target_feature(enable = "fma,avx2")]
+            fn of_ten(y: f64) -> f64 { pow_impl::<true>(10.0, y) }
             // SAFETY: the processor has both.
-            return unsafe { with_fma(x, y) };
+            return unsafe { if x == 10.0 { of_ten(y) } else { with_fma(x, y) } };
+        }
+        if x == 10.0 {
+            return pow_impl::<{ cfg!(target_arch = "aarch64") }>(10.0, y);
         }
         pow_impl::<{ cfg!(target_arch = "aarch64") }>(x, y)
+    }
+
+    /// Without the way for ten.
+    #[cfg(test)]
+    pub fn general(x: f64, y: f64) -> f64 {
+        if cfg!(target_arch = "aarch64") || super::has_fma() { pow_impl::<true>(x, y) } else { pow_impl::<false>(x, y) }
     }
 
     #[inline(always)]
@@ -2233,6 +2245,22 @@ pub mod legacy {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn powers_of_ten_are_any_other_powers() {
+        let mut seed = 1u64;
+        for i in 0..400_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let y = match i % 4 {
+                0 => f64::from_bits(seed),
+                1 => (seed >> 40) as f64 / 65536.0 - 128.0,
+                2 => (seed >> 54) as f64 - 512.0,
+                _ => (seed >> 40) as f64 / 20.0,
+            };
+            let (ten, general) = (super::aor_pow::pow(10.0, y), super::aor_pow::general(std::hint::black_box(10.0), y));
+            assert!(ten.to_bits() == general.to_bits() || ten.is_nan() && general.is_nan(), "10^{y}: {ten} {general}");
+        }
+    }
+
     #[test]
     fn nearest_is_what_round_and_as_give() {
         for i in 0..=64u32 << 14 {
