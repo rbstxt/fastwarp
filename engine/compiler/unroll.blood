@@ -39,6 +39,12 @@ fn after(o: Vec<u8>, at: u64) -> u64 {
     if op >= 0x28 && op <= 0x3E { return past_leb(o, past_leb(o, at + 1)) }
     if op == 0x44 { return at + 9 }
     if op == 0xFC && o[at + 1] < 8 { return at + 2 }
+    // 番号をi32にする3つ(whole_index)
+    if op == 0xFD {
+        if o[at + 1] == 0x14 { return at + 2 }
+        if o[at + 1] == 0x83 && o[at + 2] == 0x02 { return at + 3 }
+        if o[at + 1] == 0x1B { return at + 3 }
+    }
     NONE
 }
 
