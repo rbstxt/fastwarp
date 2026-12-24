@@ -525,3 +525,168 @@ mod in_place {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use wasm_encoder::{BlockType, BranchHint, BranchHints, CodeSection, ExportKind, ExportSection, Function, FunctionSection, InstructionSink, MemArg, MemArgTarget, MemorySection, MemoryType, Module, TypeSection, ValType};
+
+    const LOCALS: u32 = 8;
+    /// The local that ends every loop at some time.
+    const LEFT: u32 = LOCALS;
+    const ITEM: MemArg = MemArg { offset: 0, align: 3, target: MemArgTarget::Memory(0), ordering: None };
+
+    struct Maker {
+        random: u64,
+        code: Function,
+        hints: Vec<BranchHint>,
+        /// What can be left by a jump: how many blocks and loops are around.
+        around: u32,
+        size: u32,
+    }
+
+    impl Maker {
+        fn below(&mut self, end: u32) -> u32 {
+            self.random = self.random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.random >> 33) as u32 % end
+        }
+
+        fn put(&mut self) -> InstructionSink<'_> { self.code.instructions() }
+
+        fn value(&mut self, depth: u32) {
+            let (local, number) = (self.below(LOCALS), self.below(40) as i64);
+            match self.below(if depth == 0 { 3 } else { 8 }) {
+                0 | 1 => _ = self.put().local_get(local),
+                2 => _ = self.put().i64_const(number),
+                3 => {
+                    self.value(depth - 1);
+                    self.put().i64_const(31).i64_and().i32_wrap_i64().i32_const(3).i32_shl().i64_load(ITEM);
+                }
+                kind => {
+                    self.value(depth - 1);
+                    self.value(depth - 1);
+                    match kind {
+                        4 | 5 => self.put().i64_add(),
+                        6 => self.put().i64_sub(),
+                        _ => self.put().i64_mul(),
+                    };
+                }
+            }
+        }
+
+        fn condition(&mut self) {
+            self.value(1);
+            self.value(1);
+            match self.below(3) {
+                0 => self.put().i64_lt_s(),
+                1 => self.put().i64_ne(),
+                _ => self.put().i64_eq(),
+            };
+            let hint = self.below(4);
+            if hint < 2 {
+                self.hints.push(BranchHint { branch_func_offset: self.code.byte_len() as u32, branch_hint_value: hint });
+            }
+        }
+
+        fn some(&mut self, depth: u32) {
+            for _ in 0..1 + self.below(4) {
+                self.one(depth);
+            }
+        }
+
+        fn one(&mut self, depth: u32) {
+            self.size += 1;
+            let kind = if depth == 0 || self.size > 120 { self.below(4) } else { self.below(11) };
+            match kind {
+                0 | 1 => {
+                    self.value(2);
+                    let local = self.below(LOCALS);
+                    self.put().local_set(local);
+                }
+                2 => {
+                    self.value(1);
+                    self.put().i64_const(31).i64_and().i32_wrap_i64().i32_const(3).i32_shl();
+                    self.value(1);
+                    self.put().i64_store(ITEM);
+                }
+                3 => {
+                    self.condition();
+                    let to = self.below(self.around);
+                    self.put().br_if(to);
+                }
+                4..=7 => {
+                    self.condition();
+                    self.put().if_(BlockType::Empty);
+                    self.around += 1;
+                    self.some(depth - 1);
+                    if self.below(2) == 0 {
+                        self.put().else_();
+                        self.some(depth - 1);
+                    }
+                    self.around -= 1;
+                    self.put().end();
+                }
+                _ => {
+                    self.put().block(BlockType::Empty).loop_(BlockType::Empty);
+                    self.around += 2;
+                    let all = self.around;
+                    self.put().local_get(LEFT).i64_const(1).i64_sub().local_tee(LEFT).i64_eqz().br_if(all - 1);
+                    self.some(depth - 1);
+                    self.condition();
+                    self.put().br_if(0);
+                    self.around -= 2;
+                    self.put().end().end();
+                }
+            }
+        }
+    }
+
+    /// A function of random loops, arms and jumps, some of them marked as cold.
+    fn random_loops(seed: u64) -> Vec<u8> {
+        let mut maker = Maker { random: seed, code: Function::new([(LOCALS + 1 - 2, ValType::I64)]), hints: Vec::new(), around: 1, size: 0 };
+        maker.put().i64_const(3000).local_set(LEFT).block(BlockType::Empty);
+        for _ in 0..3 {
+            maker.some(4);
+        }
+        maker.put().end().local_get(0);
+        for i in 1..=LEFT {
+            maker.put().i64_const(31).i64_mul().local_get(i).i64_add();
+        }
+        for i in 0..32 {
+            maker.put().i64_const(31).i64_mul().i32_const(i * 8).i64_load(ITEM).i64_add();
+        }
+        maker.put().end();
+        let (mut types, mut functions, mut memories, mut exports, mut hints, mut code) = (TypeSection::new(), FunctionSection::new(), MemorySection::new(), ExportSection::new(), BranchHints::new(), CodeSection::new());
+        types.ty().function([ValType::I64; 2], [ValType::I64]);
+        functions.function(0);
+        memories.memory(MemoryType { minimum: 1, maximum: None, memory64: false, shared: false, page_size_log2: None });
+        exports.export("f", ExportKind::Func, 0);
+        hints.function_hints(0, maker.hints);
+        code.function(&maker.code);
+        let mut module = Module::new();
+        module.section(&types).section(&functions).section(&memories).section(&exports).section(&hints).section(&code);
+        module.finish()
+    }
+
+    /// Loops whose cold arms get their own copy of the rest (superblock.rs in cranelift-codegen) come to the same.
+    #[test]
+    fn optimized_loops_come_to_the_same() {
+        let of = |level| {
+            let mut config = super::config();
+            config.cranelift_opt_level(level).cranelift_debug_verifier(true);
+            wasmtime::Engine::new(&config).unwrap()
+        };
+        let (plain, fast) = (of(wasmtime::OptLevel::None), of(wasmtime::OptLevel::Speed));
+        let seeds = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+        for seed in 0..seeds {
+            let wasm = random_loops(seed);
+            let run = |engine: &wasmtime::Engine| {
+                let module = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wasmtime::Module::new(engine, &wasm))).unwrap_or_else(|_| panic!("seed {seed} is not compiled"));
+                let mut store = wasmtime::Store::new(engine, ());
+                let instance = wasmtime::Instance::new(&mut store, &module.unwrap(), &[]).unwrap();
+                let function = instance.get_typed_func::<(i64, i64), i64>(&mut store, "f").unwrap();
+                [(0, 0), (1, 7), (-5, 12)].map(|args| function.call(&mut store, args).unwrap())
+            };
+            assert_eq!(run(&plain), run(&fast), "seed {seed}");
+        }
+    }
+}
