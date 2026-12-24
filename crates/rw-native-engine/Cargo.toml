@@ -63,3 +63,5 @@ incremental = true
 # Changed so that loops keep their variables in registers: see its Cargo.toml.
 [patch.crates-io]
 regalloc2 = { path = "vendor/regalloc2" }
+# Changed so that small loops lie well in the cache: see the end of its Cargo.toml.
+cranelift-codegen = { path = "vendor/cranelift-codegen" }
