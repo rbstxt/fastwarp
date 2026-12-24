@@ -3,6 +3,7 @@ import createHostImports from './imports.js';
 import HostAudio from './audio.js';
 import {readSB3} from './zip.js';
 import {engine, openSource} from './net.js';
+import {customFontSet} from '../render/fonts.js';
 
 const utf8 = new TextEncoder();
 const utf8decode = new TextDecoder();
@@ -132,7 +133,20 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     const t0 = now();
 
-    if (renderer.reset) renderer.reset(runtime.stageWidth, runtime.stageHeight);
+    const missing = result.missing = [];
+    // A project with a missing file still runs, as it does in Scratch.
+    const asset = async name => {
+        try { return await assetBytes(name); } catch (error) {
+            missing.push(name);
+            console.warn(String(error));
+            return null;
+        }
+    };
+    // Unlike a missing costume or sound, a missing font only makes the drawing use its fallback.
+    const fontAsset = async name => {
+        try { return await assetBytes(name); } catch (_) { return null; }
+    };
+    if (renderer.reset) renderer.reset(runtime.stageWidth, runtime.stageHeight, customFontSet(info.customFonts, fontAsset));
     if (renderer.bindRuntime) renderer.bindRuntime(rt);
     if (info.videoSensing && !(info.unsupported && info.unsupported.length)) {
         const {createVideoSensing} = await import('./video-sensing.js');
@@ -144,15 +158,6 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
 
     const jobs = [], sounds = [];
     let finished = 0;
-    const missing = result.missing = [];
-    // A project with a missing file still runs, as it does in Scratch.
-    const asset = async name => {
-        try { return await assetBytes(name); } catch (error) {
-            missing.push(name);
-            console.warn(String(error));
-            return null;
-        }
-    };
     const job = promise => jobs.push(promise.then(() => {
         finished++;
         if (onProgress) onProgress(finished, jobs.length);

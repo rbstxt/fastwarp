@@ -1,8 +1,14 @@
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles} from '../../web/render/cover.js';
+import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {makeRuntime} from './fakes.js';
 import {createOracle} from './oracle.js';
+import createHostImports from '../../web/host/imports.js';
+import createFallbackRenderer from '../../web/host/fallback-renderer.js';
+import {compileProject} from '../../web/host/loader.js';
+import {TargetOffset, LEGACY_PEN_MARK} from '../../web/host/targets.js';
+import {ProjectBuilder, S} from '../projects/builder.mjs';
 
 function* hostProgram (thread, runtime, script, log) {
     const waitThreads = function* (threads) {
@@ -308,6 +314,135 @@ for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
 }
 console.log('ok - holes in costumes');
 
+// The cell masks of cover.js must find exactly what the per-pixel loops did.
+{
+    const CELLS = 16, MARGIN = 2;
+    const cell = (value, size) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS / size)));
+    const referenceClear = (opaque, data, w, h) => {
+        const edge = MARGIN + 1;
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - edge, h) * CELLS, y1 = cell(y + 1 + edge, h) * CELLS;
+            for (let x = 0; x < w; x++) {
+                if (data[(y * w) + x] >>> 24 === 255) continue;
+                const x0 = cell(x - edge, w), x1 = cell(x + 1 + edge, w);
+                for (let row = y0; row <= y1; row += CELLS) for (let c = x0; c <= x1; c++) opaque[row + c] = 0;
+            }
+        }
+    };
+    const referencePixels = (data, w, h) => {
+        const filled = new Uint8Array(CELLS * CELLS);
+        let left = w, right = -1, top = h, bottom = -1, strongest = 0;
+        const cellLeft = new Uint8Array(w), cellRight = new Uint8Array(w);
+        for (let x = 0; x < w; x++) { cellLeft[x] = cell(x - MARGIN, w); cellRight[x] = cell(x + 1 + MARGIN, w); }
+        for (let y = 0; y < h; y++) {
+            const y0 = cell(y - MARGIN, h) * CELLS, y1 = cell(y + 1 + MARGIN, h) * CELLS, row = y * w;
+            let some = false;
+            for (let x = 0; x < w; x++) {
+                const pixel = data[row + x];
+                if (pixel >>> 24 === 0) continue;
+                if (pixel >>> 24 > strongest >>> 24) strongest = pixel;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                some = true;
+                for (let r = y0; r <= y1; r += CELLS) for (let c = cellLeft[x]; c <= cellRight[x]; c++) filled[r + c] = 1;
+            }
+            if (some) { if (y < top) top = y; bottom = y; }
+        }
+        const opaque = new Uint8Array(CELLS * CELLS);
+        if (strongest >>> 24 === 255 && w >= CELLS && h >= CELLS) { opaque.fill(1); referenceClear(opaque, data, w, h); }
+        let color = null;
+        if (strongest >>> 24 >= 200) {
+            const r = strongest & 255, g = (strongest >>> 8) & 255, b = (strongest >>> 16) & 255;
+            color = [r / 255, g / 255, b / 255];
+            for (let i = 0; i < data.length; i++) {
+                const pixel = data[i];
+                if (pixel === strongest || pixel >>> 24 === 0) continue;
+                const off = Math.max(Math.abs((pixel & 255) - r), Math.abs(((pixel >>> 8) & 255) - g), Math.abs(((pixel >>> 16) & 255) - b));
+                if (off * (pixel >>> 24) > 510) { color = null; break; }
+            }
+        }
+        return {left, right, top, bottom, filled, color, opaque};
+    };
+    let seed = 0x12345678;
+    const random = () => (seed = ((seed * 1664525) + 1013904223) >>> 0) / 0x100000000;
+    for (const [w, h] of [[1, 1], [3, 7], [16, 16], [19, 31], [64, 48], [256, 19], [19, 256], [96, 64]]) {
+        for (let mode = 0; mode < 4; mode++) {
+            const data = new Uint32Array(w * h);
+            const base = 0x7f336699;
+            for (let i = 0; i < data.length; i++) {
+                const r = random();
+                if (mode === 0) data[i] = r < 0.7 ? 0 : (r < 0.85 ? base : 0xff120000 | ((i & 255) << 16));
+                else if (mode === 1) data[i] = r < 0.3 ? 0 : base;
+                else if (mode === 2) data[i] = r < 0.05 ? 0 : 0xff000000 | (i * 2654435761 >>> 8 & 0xffffff);
+                else data[i] = (r * 0x100000000) >>> 0;
+                if (mode === 0 && r < 0.4) data[i] = 0xffffffff;
+            }
+            const got = coverPixels(data, w, h), want = referencePixels(data, w, h);
+            assert.equal(got.left, want.left, `left ${w}x${h} mode ${mode}`);
+            assert.equal(got.right, want.right, `right ${w}x${h} mode ${mode}`);
+            assert.equal(got.top, want.top, `top ${w}x${h} mode ${mode}`);
+            assert.equal(got.bottom, want.bottom, `bottom ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.filled, want.filled, `filled ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.color, want.color, `color ${w}x${h} mode ${mode}`);
+            assert.deepEqual(got.opaque, want.opaque, `opaque ${w}x${h} mode ${mode}`);
+            const a = new Uint8Array(CELLS * CELLS).fill(1), b = new Uint8Array(CELLS * CELLS).fill(1);
+            referenceClear(a, data, w, h);
+            clearHoles(b, data, w, h);
+            assert.deepEqual(b, a, `clearHoles ${w}x${h} mode ${mode}`);
+        }
+    }
+    console.log('ok - cover cell masks');
+}
+
+// Fitting the visible box of a rotated or fisheye-distorted costume stays as close as before.
+{
+    const referenceMoveBox = (box, fisheye, whirled) => {
+        if (!box.length) return box;
+        const [left, top, right, bottom] = box;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, far = 0, gap = 0, lastX = 0, lastY = 0;
+        const steps = 24;
+        for (let i = 0; i <= steps * 4; i++) {
+            const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
+            let x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
+            let y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
+            x = (x * 2) - 1; y = (y * 2) - 1;
+            const length = Math.hypot(x, y);
+            if (fisheye !== 1 && length > 0 && length < 1) {
+                const k = Math.pow(length, (1 / fisheye) - 1);
+                x *= k; y *= k;
+            }
+            far = Math.max(far, Math.hypot(x, y));
+            if (i) gap = Math.max(gap, Math.hypot(x - lastX, y - lastY));
+            lastX = x; lastY = y;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        }
+        if (whirled) {
+            x0 = Math.min(x0, -far); x1 = Math.max(x1, far); y0 = Math.min(y0, -far); y1 = Math.max(y1, far);
+        }
+        const slack = 0.01 + (gap / 2);
+        const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
+        return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
+    };
+    for (const box of [[], [0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7]]) {
+        if (!box.length) {
+            for (const fisheye of [0.5, 1, 2]) for (const whirled of [false, true]) assert.deepEqual(moveBox(box, fisheye, whirled), []);
+            continue;
+        }
+        const path = boxPath(box);
+        for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2]) {
+            for (const whirled of [false, true]) {
+                const want = referenceMoveBox(box, fisheye, whirled);
+                const got = moveBox(box, fisheye, whirled), cached = moveBox(box, fisheye, whirled, path);
+                for (let i = 0; i < 4; i++) {
+                    assert.ok(Math.abs(got[i] - want[i]) < 1e-12, `moveBox ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                    assert.equal(cached[i], got[i], `moveBox cached ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
+                }
+            }
+        }
+    }
+    console.log('ok - moveBox');
+}
+
 // Interpolation: pictures on the way, nothing left behind in the project's numbers, no work at rest.
 {
     const buffer = new ArrayBuffer(4096), f64 = new Float64Array(buffer), i32 = new Int32Array(buffer);
@@ -348,5 +483,420 @@ console.log('ok - holes in costumes');
     assert.equal(it.draw(1), true);
     console.log('ok - interpolation');
 }
+
+// The list limit option reaches the engine and follows live option changes.
+{
+    const {runtime} = makeRuntime({scriptSpecs: [], behaviors: {}});
+    const word = () => new Uint32Array(runtime.memory.buffer)[(runtime.ioPtr + 104) >> 2];
+    assert.equal(runtime.listLimit, false, 'web engine starts without the list limit');
+    assert.equal(word(), 0xffffffff, 'no limit by default');
+    runtime.listLimit = true;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'enabling the list limit reaches the engine');
+    runtime.miscLimits = false;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'miscLimits is independent of the list limit');
+    runtime.miscLimits = true;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'turning the other limits back on keeps it');
+    runtime.listLimit = false;
+    runtime.updateFrameIO();
+    assert.equal(word(), 0xffffffff, 'turning the list limit off removes it live');
+    runtime.listLimit = true;
+    runtime.updateFrameIO();
+    runtime.miscLimits = false;
+    runtime.updateFrameIO();
+    assert.equal(word(), 200000, 'the list limit stays on with miscLimits false');
+    console.log('ok - list limit option');
+}
+
+// Host import and clone regressions.
+{
+    const {runtime} = makeRuntime({scriptSpecs: [], behaviors: {}, targetCount: 2});
+    const h = createHostImports(runtime);
+    assert.equal(1 / h.tan(360), Infinity, 'tan reduces the angle modulo 360 before calling Math.tan');
+    assert.ok(Object.is(h.tan(-360), -0));
+    assert.equal(h.tan(90), Infinity);
+    assert.equal(h.tan(-90), -Infinity);
+    assert.ok(Number.isNaN(h.tan(-Infinity)));
+
+    const sprite = runtime.getSpriteTargetByName('Sprite1');
+    sprite.setVolume(37);
+    const clone = sprite.makeClone();
+    assert.equal(clone.volume, 100, 'clones start at volume 100');
+    clone.setVolume(90);
+    assert.equal(sprite.volume, 37, 'a clone volume change does not affect the parent');
+
+    // Sound names compare with === before parseInt, so the number 2 skips the name "2".
+    sprite.getSounds = () => [{name: 'a'}, {name: 'b'}, {name: '2'}];
+    const played = [];
+    runtime.audio = {
+        play (target, spriteIndex, index) { played.push(index); return {finished: () => true}; },
+        updateTarget () {}, stopTarget () {}, stopAll () {}, clearEffects () {}
+    };
+    const hSound = createHostImports(runtime);
+    hSound.sound(sprite.ptr, runtime.values.jsToBits(2), 0);
+    hSound.sound(sprite.ptr, runtime.values.allocateString('2'), 0);
+    hSound.sound(sprite.ptr, runtime.values.allocateString(' 2'), 0);
+    hSound.sound(sprite.ptr, runtime.values.allocateString('0x3'), 0);
+    assert.deepEqual(played, [1, 2, 1, 2], 'sound menu lookup keeps the value type for ===');
+
+    // Extensions: counter, undefined reporter, dynamic pen params, legacy pen shade.
+    const ext = runtime.extensions;
+    ext.run(sprite.ptr, 12, 0n, 0n);
+    ext.run(sprite.ptr, 12, 0n, 0n);
+    ext.run(sprite.ptr, 12, 0n, 0n);
+    assert.equal(runtime.values.bitsToJS(ext.value(sprite.ptr, 40, 0n, 0n)), 3);
+    ext.run(sprite.ptr, 13, 0n, 0n);
+    assert.equal(runtime.values.bitsToJS(ext.value(sprite.ptr, 40, 0n, 0n)), 0);
+
+    const paramCalls = [];
+    runtime.rt.rt_pen_param = (...args) => paramCalls.push(['set', ...args]);
+    runtime.rt.rt_pen_param_change = (...args) => paramCalls.push(['change', ...args]);
+    ext.run(sprite.ptr, 14, runtime.values.allocateString('brightness'), runtime.values.jsToBits(40));
+    ext.run(sprite.ptr, 15, runtime.values.allocateString('COLOR'), runtime.values.jsToBits(5));
+    ext.run(sprite.ptr, 15, runtime.values.allocateString('color'), runtime.values.jsToBits(5));
+    assert.deepEqual(paramCalls, [
+        ['set', sprite.ptr, 2, 40],
+        ['change', sprite.ptr, 0, 5]
+    ]);
+    // A pending "set pen color to" RGB is consumed as shade = max(r,g,b)/255*100/2.
+    runtime.values.writeU32(sprite.ptr + TargetOffset.penSet, (LEGACY_PEN_MARK << 24) | 0x800000);
+    ext.run(sprite.ptr, 7, 0n, runtime.values.jsToBits(0));
+    assert.ok(Math.abs(ext.state(sprite).shade - (128 / 255 * 100 / 2)) < 1e-12);
+    assert.equal(runtime.values.readU32(sprite.ptr + TargetOffset.penSet), 0, 'consuming clears the mark');
+}
+
+// Small compiled projects exercising the fixed compiler/runtime behaviours.
+const compiledWasm = name => readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url));
+async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null} = {}) {
+    const json = builder.json();
+    if (edit) edit(json);
+    let t = 1000000;
+    return (await compileProject({
+        projectBytes: Buffer.from(JSON.stringify(json)),
+        rtBytes: compiledWasm('rt'),
+        bwcBytes: compiledWasm('bwc'),
+        renderer,
+        audio,
+        env: {now: clock || (() => ++t), random: () => 0.5}
+    })).runtime;
+}
+function readBuiltVar (runtime, name) {
+    for (const target of runtime.targets) {
+        if (target.isStage || target.name !== 'tester') continue;
+        for (const entry of target.info.variables || []) {
+            if (entry.name === name) return runtime.values.readValue(target.variableAddress(entry));
+        }
+    }
+    throw new Error(`missing variable ${name}`);
+}
+function builtTarget (runtime, name = 'tester') {
+    return runtime.targets.find(target => !target.isStage && target.name === name);
+}
+function stepBuilt (runtime, count = 1) {
+    for (let i = 0; i < count; i++) runtime.step();
+}
+function topHat (builder, opcode, {inputs = {}, fields = {}, x = 300, y = 40} = {}) {
+    const id = builder.block(opcode, {topLevel: true, x, y, fields});
+    for (const [key, value] of Object.entries(inputs)) builder.blocks[id].inputs[key] = builder.input(value);
+    return id;
+}
+function attachBody (builder, hat, body) {
+    const first = builder.chain(body);
+    if (first) {
+        builder.blocks[hat].next = first;
+        builder.blocks[first].parent = hat;
+    }
+}
+await (async () => {
+    // tan(360) is +0 and loud? is loudness > 10 (false without a microphone).
+    {
+        const b = new ProjectBuilder('tan_loud');
+        const tan = b.expr('operator_mathop', {NUM: 360}, {OPERATOR: ['tan', null]});
+        b.flag([
+            b.setVar('out:tan_inverse', b.expr('operator_divide', {NUM1: 1, NUM2: tan})),
+            b.setVar('out:loud', b.expr('sensing_loud'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:tan_inverse'), Infinity);
+        assert.equal(readBuiltVar(runtime, 'out:loud'), false);
+    }
+
+    // Legacy no-op reporters report undefined: joins, compares and arithmetic as in scratch-vm.
+    {
+        const b = new ProjectBuilder('legacy_reports');
+        b.flag([
+            b.setVar('out:join_x', b.expr('operator_join', {STRING1: b.expr('motion_xscroll'), STRING2: S('')})),
+            b.setVar('out:join_y', b.expr('operator_join', {STRING1: b.expr('motion_yscroll'), STRING2: S('')})),
+            b.setVar('out:join_user', b.expr('operator_join', {STRING1: b.expr('sensing_userid'), STRING2: S('')})),
+            b.setVar('out:user_add', b.expr('operator_add', {NUM1: b.expr('sensing_userid'), NUM2: 1})),
+            b.setVar('out:xscroll_eq', b.expr('operator_equals', {OPERAND1: b.expr('motion_xscroll'), OPERAND2: S('UNDEFINED')})),
+            b.setVar('out:not_user', b.expr('operator_not', {OPERAND: b.expr('sensing_userid')})),
+            b.setVar('out:not_literal', b.expr('operator_not', {OPERAND: S('undefined')})),
+            b.setVar('out:literal_join', b.expr('operator_join', {STRING1: S('undefined'), STRING2: S('')}))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:join_x'), 'undefined');
+        assert.equal(readBuiltVar(runtime, 'out:join_y'), 'undefined');
+        assert.equal(readBuiltVar(runtime, 'out:join_user'), 'undefined');
+        assert.equal(readBuiltVar(runtime, 'out:user_add'), 1);
+        assert.equal(readBuiltVar(runtime, 'out:xscroll_eq'), true);
+        assert.equal(readBuiltVar(runtime, 'out:not_user'), true);
+        assert.equal(readBuiltVar(runtime, 'out:not_literal'), false, 'project text "undefined" is truthy');
+        assert.equal(readBuiltVar(runtime, 'out:literal_join'), 'undefined');
+    }
+
+    // Counter blocks share one global value.
+    {
+        const b = new ProjectBuilder('counter');
+        b.flag([
+            b.stmt('control_clear_counter'),
+            b.stmt('control_incr_counter'),
+            b.stmt('control_incr_counter'),
+            b.stmt('control_incr_counter'),
+            b.setVar('out:counter', b.expr('control_get_counter')),
+            b.stmt('control_clear_counter'),
+            b.setVar('out:counter_cleared', b.expr('control_get_counter'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:counter'), 3);
+        assert.equal(readBuiltVar(runtime, 'out:counter_cleared'), 0);
+    }
+
+    // Unknown "when greater than" menus never fire; timer hats still do.
+    {
+        const b = new ProjectBuilder('greater_hats');
+        const bogus = topHat(b, 'event_whengreaterthan', {
+            inputs: {VALUE: -1000000000},
+            fields: {WHENGREATERTHANMENU: ['evt_bogus', null]}
+        });
+        attachBody(b, bogus, [b.changeVar('out:bogus', 1)]);
+        const timer = topHat(b, 'event_whengreaterthan', {
+            inputs: {VALUE: -1},
+            fields: {WHENGREATERTHANMENU: ['TIMER', null]}
+        });
+        attachBody(b, timer, [b.changeVar('out:timer', 1)]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 3);
+        assert.equal(readBuiltVar(runtime, 'out:bogus'), 0);
+        assert.equal(readBuiltVar(runtime, 'out:timer'), 1);
+    }
+
+    // "when touching edge" is an edge-activated hat per target.
+    {
+        const b = new ProjectBuilder('touching_edge_hat');
+        const menu = b.block('sensing_touchingobjectmenu', {
+            fields: {TOUCHINGOBJECTMENU: ['_edge_', null]},
+            shadow: true
+        });
+        const hat = topHat(b, 'event_whentouchingobject', {inputs: {TOUCHINGOBJECTMENU: menu}});
+        attachBody(b, hat, [b.changeVar('out:edge', 1)]);
+        const renderer = createFallbackRenderer(null, {});
+        renderer.touchingEdge = (memory, ptr) => new DataView(memory.buffer).getFloat64(ptr, true) > 200;
+        const runtime = await compileBuilt(b, {renderer});
+        const target = builtTarget(runtime);
+        const setX = x => {
+            runtime.values.writeF64(target.ptr, x);
+            runtime.values.writeI32(target.ptr + 196, 1);
+        };
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:edge'), 0);
+        setX(230); stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:edge'), 1);
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:edge'), 1);
+        setX(0); stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:edge'), 1);
+        setX(230); stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:edge'), 2);
+    }
+
+    // A glide in a warp custom block busy-waits for real time without running other scripts.
+    {
+        const b = new ProjectBuilder('warp_glide');
+        const go = b.broadcast('go');
+        const receiver = topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [go[1], go[2]]}
+        });
+        attachBody(b, receiver, [b.setVar('ran', 1)]);
+        b.variable('out:t0', 0);
+        b.variable('out:t1', 0);
+        b.variable('out:saw', -1);
+        b.variable('out:elapsed', 0);
+        const warp = b.procedure('warpGlide', [], [
+            b.stmt('event_broadcast', {BROADCAST_INPUT: go}),
+            b.setVar('out:t0', b.expr('sensing_dayssince2000')),
+            b.stmt('motion_glidesecstoxy', {SECS: 0.1, X: 40, Y: 0}),
+            b.setVar('out:t1', b.expr('sensing_dayssince2000')),
+            b.setVar('out:saw', b.variableExpr('ran'))
+        ], {warp: true, y: 200});
+        b.flag([
+            b.setVar('ran', 0),
+            b.callProc(warp, []),
+            b.setVar('out:elapsed', b.expr('operator_multiply', {
+                NUM1: b.expr('operator_subtract', {NUM1: b.variableExpr('out:t1'), NUM2: b.variableExpr('out:t0')}),
+                NUM2: 86400
+            }))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:saw'), 0);
+        assert.ok(readBuiltVar(runtime, 'out:elapsed') >= 0.09, `elapsed ${readBuiltVar(runtime, 'out:elapsed')}`);
+        const target = builtTarget(runtime);
+        assert.equal(target.x, 40);
+        assert.equal(target.y, 0);
+    }
+
+    // Unknown rotation styles, unknown sound effects and dynamic pen parameters.
+    {
+        const b = new ProjectBuilder('effects_and_params');
+        b.flag([
+            b.stmt('motion_setrotationstyle', {}, {STYLE: ["don't rotate", null]}),
+            b.stmt('motion_setrotationstyle', {}, {STYLE: ['bogus', null]}),
+            b.stmt('looks_switchcostumeto', {COSTUME: 2}),
+            b.stmt('looks_switchcostumeto', {COSTUME: b.expr('operator_divide', {NUM1: 1, NUM2: 0})}),
+            b.stmt('pen_setPenColorToColor', {COLOR: S('#ff0000')}),
+            b.stmt('pen_setPenColorParamTo', {
+                COLOR_PARAM: b.expr('operator_join', {STRING1: S('bright'), STRING2: S('ness')}),
+                VALUE: 40
+            }),
+            b.stmt('pen_setPenColorParamTo', {COLOR_PARAM: S('COLOR'), VALUE: 66})
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        const target = builtTarget(runtime);
+        assert.equal(target.i32(108), 2, 'unknown rotation style is ignored');
+        assert.equal(target.costumeIndex, 0, 'costume number Infinity becomes index 0');
+        assert.equal(runtime.values.readF64(target.ptr + 152), 40, 'reporter pen color param');
+        assert.equal(runtime.values.readF64(target.ptr + 136), 0, 'unknown pen param is ignored');
+        assert.equal(runtime.values.readF64(target.ptr + 144), 100);
+    }
+
+    // Legacy pen shade after setting a colour and changing brightness.
+    {
+        const b = new ProjectBuilder('pen_shade_brightness');
+        b.flag([
+            b.stmt('pen_setPenShadeToNumber', {SHADE: 70}),
+            b.stmt('pen_changePenShadeBy', {SHADE: 100}),
+            b.stmt('pen_setPenColorToColor', {COLOR: S('#ff0000')}),
+            b.stmt('pen_setPenColorParamTo', {COLOR_PARAM: S('brightness'), VALUE: 40}),
+            b.stmt('pen_changePenShadeBy', {SHADE: 0})
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        const target = builtTarget(runtime);
+        assert.equal(runtime.values.readF64(target.ptr + 152), 100, 'change shade by 0 returns to the shade stored by set pen color');
+        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSet), 0, 'change shade consumes the colour mark');
+    }
+
+    // A clone copies the pending pen colour and consumes its own copy when changing shade.
+    {
+        const b = new ProjectBuilder('pen_shade_clone');
+        b.flag([
+            b.stmt('pen_setPenColorToColor', {COLOR: S('#800000')}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        const cloneHat = topHat(b, 'control_start_as_clone', {});
+        attachBody(b, cloneHat, [b.stmt('pen_changePenShadeBy', {SHADE: 0})]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const target = builtTarget(runtime);
+        const clone = runtime.targets.find(t => !t.isOriginal && !t.isStage);
+        assert.ok(clone, 'clone created');
+        const brightness = runtime.values.readF64(clone.ptr + 152);
+        assert.ok(brightness > 50 && brightness < 80, `clone uses copied shade mark: brightness ${brightness}`);
+        assert.equal(runtime.values.readU32(clone.ptr + TargetOffset.penSet), 0);
+        assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSet) >>> 24, LEGACY_PEN_MARK, 'parent mark stays pending');
+    }
+
+    // Clones start at volume 100 even when the parent has another volume.
+    {
+        const b = new ProjectBuilder('clone_volume');
+        b.flag([
+            b.stmt('sound_setvolumeto', {VOLUME: 37}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        // Setting the volume waits one frame before the clone is made.
+        stepBuilt(runtime, 2);
+        const target = builtTarget(runtime);
+        assert.equal(target.volume, 37);
+        const clone = runtime.targets.find(t => !t.isOriginal && !t.isStage);
+        assert.ok(clone, 'clone created');
+        assert.ok(Math.abs(clone.volume - 100) < 1e-9, `clone volume ${clone.volume}`);
+    }
+
+    // Unknown sound effects do not yield; known effects still wait a frame.
+    {
+        const b = new ProjectBuilder('sound_yields');
+        const tick = b.broadcast('tick');
+        const receiver = topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [tick[1], tick[2]]}
+        });
+        attachBody(b, receiver, [b.setVar('flag', 1)]);
+        b.variable('out:saw_unknown', -1);
+        b.variable('out:saw_pan', -1);
+        b.flag([
+            b.setVar('flag', 0),
+            b.stmt('event_broadcast', {BROADCAST_INPUT: tick}),
+            b.stmt('sound_seteffectto', {VALUE: 5}, {EFFECT: ['volume', null]}),
+            b.setVar('out:saw_unknown', b.variableExpr('flag')),
+            b.setVar('flag', 0),
+            b.stmt('event_broadcast', {BROADCAST_INPUT: tick}),
+            b.stmt('sound_changeeffectby', {VALUE: 5}, {EFFECT: ['pan', null]}),
+            b.setVar('out:saw_pan', b.variableExpr('flag'))
+        ]);
+        const runtime = await compileBuilt(b);
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:saw_unknown'), 0, 'unknown sound effect does not yield');
+        assert.equal(readBuiltVar(runtime, 'out:saw_pan'), -1, 'pan effect yields');
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:saw_pan'), 1);
+    }
+
+    // Compiled sound menu lookup receives the raw typed value (number 2 is not the name "2").
+    {
+        const b = new ProjectBuilder('sound_menu');
+        b.flag([
+            b.stmt('sound_play', {SOUND_MENU: b.expr('operator_add', {NUM1: 1, NUM2: 1})}),
+            b.stmt('sound_play', {SOUND_MENU: S('2')})
+        ]);
+        const played = [];
+        const audio = {
+            play (target, spriteIndex, index) { played.push(index); return {finished: () => true}; },
+            updateTarget () {}, stopTarget () {}, stopAll () {}, clearEffects () {}
+        };
+        const runtime = await compileBuilt(b, {
+            audio,
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                sprite.sounds = ['a', 'b', '2'].map(name => ({
+                    name, dataFormat: 'wav', rate: 8000, sampleCount: 800,
+                    assetId: '0'.repeat(32), md5ext: `${'0'.repeat(32)}.wav`
+                }));
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.deepEqual(played, [1, 2]);
+        assert.equal(runtime.errors.length, 0);
+    }
+})();
+console.log('ok - parity gap regressions');
 
 console.log('scheduler comparison tests passed');

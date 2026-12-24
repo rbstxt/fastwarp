@@ -1,7 +1,10 @@
-// Host-side view of the fixed 256-byte target structure used by rt.wasm.
+// Host-side view of the fixed 272-byte target structure used by rt.wasm.
 
 let nextCloneId = 1;
 let nextHostId = 1;
+
+export const TARGET_BYTES = 272;
+export const LEGACY_PEN_MARK = 0xa1;
 
 export const TargetOffset = {
     x: 0, y: 8, direction: 16, size: 24, volume: 32,
@@ -9,7 +12,8 @@ export const TargetOffset = {
     rotationStyle: 108, spriteIndex: 112, cloneId: 116, penDown: 120,
     isStage: 124, penSize: 128, penColor: 136, penSaturation: 144,
     penBrightness: 152, penTransparency: 160, penRGBA: 168,
-    vars: 184, costumeBase: 188, costumeCount: 192, dirty: 196
+    vars: 184, costumeBase: 188, costumeCount: 192, dirty: 196,
+    penSet: 256
 };
 
 export class HostTarget {
@@ -134,9 +138,9 @@ export class HostTarget {
         const runtime = this.runtime;
         if (this.isStage || !runtime.clonesAvailable()) return null;
         const rt = runtime.rt;
-        const ptr = rt.rt_alloc(256) >>> 0;
+        const ptr = rt.rt_alloc(TARGET_BYTES) >>> 0;
         runtime.values.refresh();
-        runtime.values.u8.copyWithin(ptr, this.ptr, this.ptr + 256);
+        runtime.values.u8.copyWithin(ptr, this.ptr, this.ptr + TARGET_BYTES);
         const clone = new HostTarget(runtime, this.info, ptr, false);
         clone.original = this.original;
         clone.sprite = this.original;
@@ -146,6 +150,8 @@ export class HostTarget {
         if (this.extensionState) clone.extensionState = Object.assign({}, this.extensionState);
         clone.setI32(TargetOffset.cloneId, nextCloneId++);
         clone.setI32(TargetOffset.isStage, 0);
+        // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
+        clone.setF64(TargetOffset.volume, 100);
 
         const varsSize = this.info.varsSize >>> 0;
         if (varsSize) {

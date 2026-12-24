@@ -546,6 +546,13 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
     let galley = text::layout(ui.ctx(), text, style, Overflow::Visible);
     ui.add_space(HEADER_MARGIN_TOP);
     let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size.y), Sense::hover());
+    rw_theme::a11y::heading(
+        ui.ctx(),
+        &format!("settings.heading.{text}"),
+        text,
+        3,
+        rect,
+    );
     let ink_x = if rtl {
         rect.right() - galley.size.x
     } else {
@@ -703,7 +710,9 @@ fn label_row(label_rect: Rect, label_size: egui::Vec2, rtl: bool) -> (Rect, Rect
 struct Detail {
     help: text::TextLayout,
     extra: Option<(text::TextLayout, egui::Pos2)>,
+    extra_text: Option<String>,
     learn: (text::TextLayout, egui::Pos2),
+    learn_text: String,
     /// `.detail` ブロックの高さ。
     height: f32,
 }
@@ -741,15 +750,16 @@ impl Detail {
             bottom = bottom.max(line_top + line_height);
             (galley, position)
         };
-        let extra = match extra {
-            Some(value) => Some(place(value)),
-            None => None,
-        };
+        let extra_text = extra.map(str::to_owned);
+        let extra = extra_text.as_deref().map(|value| place(value));
+        let learn_text = learn.to_owned();
         let learn = place(learn);
         Self {
             help,
             extra,
+            extra_text,
             learn,
+            learn_text,
             height: bottom,
         }
     }
@@ -764,6 +774,7 @@ impl Detail {
         background: Color32,
         extra_id: egui::Id,
         learn_id: egui::Id,
+        learn_href: &str,
     ) -> DetailPaint {
         let at = |offset: egui::Pos2| pos2(origin.x + offset.x, top + offset.y);
         paint_text(
@@ -774,8 +785,25 @@ impl Detail {
             background,
         );
         let extra_clicked = self.extra.as_ref().is_some_and(|(galley, offset)| {
+            let rect = Rect::from_min_size(at(*offset), galley.size);
+            if let Some(label) = self.extra_text.as_deref() {
+                rw_theme::a11y::button(
+                    ui.ctx(),
+                    &format!("settings.fpsLink.{:x}", extra_id.value()),
+                    label,
+                    rect,
+                );
+            }
             paint_link(ui, at(*offset), galley, pal, background, extra_id).clicked()
         });
+        let learn_rect = Rect::from_min_size(at(self.learn.1), self.learn.0.size);
+        rw_theme::a11y::link(
+            ui.ctx(),
+            &format!("settings.learnMore.{:x}", learn_id.value()),
+            &self.learn_text,
+            learn_href,
+            learn_rect,
+        );
         let learn_clicked = paint_link(
             ui,
             at(self.learn.1),
@@ -857,6 +885,13 @@ fn boolean_setting(
         .interact(hit, ui.scope_id().with(("setting", index)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
+    rw_theme::a11y::checkbox(
+        ui.ctx(),
+        &format!("settings.toggle.{index}"),
+        &text.label,
+        hit,
+        on,
+    );
     if frame::checkbox(ui, check, on, pal, &format!("setting-check-{index}")) {
         clicked = true;
     }
@@ -876,6 +911,19 @@ fn boolean_setting(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::disclosure(
+            ui.ctx(),
+            &format!("settings.help.{index}"),
+            &format!(
+                "{}: {}",
+                rw_i18n::t("tw.settingsModal.help", "Click for help"),
+                text.label
+            ),
+            help_rect,
+            settings.help_open[index],
+        );
+    }
     if help_resp.clicked() {
         settings.help_open[index] = !settings.help_open[index];
     }
@@ -890,6 +938,7 @@ fn boolean_setting(
             background,
             ui.scope_id().with(("custom-fps-link", index)),
             ui.scope_id().with(("learn-more", index)),
+            &format!("https://docs.turbowarp.org/{}", text.slug),
         );
         wants_framerate_prompt |= painted.extra_clicked;
         if painted.learn_clicked {
@@ -1026,6 +1075,8 @@ fn custom_stage_size(
         &mut settings.stage_width_text,
         pal,
         "stage-width-input",
+        &rw_i18n::t("tw.settingsModal.stageWidth", "Stage width"),
+        "settings.stage.width",
     );
     x += STAGE_INPUT_WIDTH + STAGE_CONTROL_GAP;
     text::paint_aligned(
@@ -1047,6 +1098,8 @@ fn custom_stage_size(
         &mut settings.stage_height_text,
         pal,
         "stage-height-input",
+        &rw_i18n::t("tw.settingsModal.stageHeight", "Stage height"),
+        "settings.stage.height",
     );
     x += STAGE_INPUT_WIDTH + STAGE_CONTROL_GAP + HELP_ICON_MARGIN;
 
@@ -1078,6 +1131,19 @@ fn custom_stage_size(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
+    if rw_theme::a11y::enabled() {
+        rw_theme::a11y::disclosure(
+            ui.ctx(),
+            "settings.help.7",
+            &format!(
+                "{}: {}",
+                rw_i18n::t("tw.settingsModal.help", "Click for help"),
+                text.label
+            ),
+            help_rect,
+            settings.help_open[7],
+        );
+    }
     if help_resp.clicked() {
         settings.help_open[7] = !settings.help_open[7];
     }
@@ -1092,6 +1158,7 @@ fn custom_stage_size(
             background,
             ui.scope_id().with("stage-fps-link"),
             ui.scope_id().with("stage-learn-more"),
+            &format!("https://docs.turbowarp.org/{}", text.slug),
         );
         if painted.learn_clicked {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
@@ -1133,7 +1200,16 @@ fn send_stage_size(settings: &SettingsState, rt: &mut dyn Runtime) {
 /// 直接足すと次の設定ボックスが入力の下端 + 4px から始まり、開いているヘルプ
 /// （`.detail` ブロック）の上に重なってしまう。カーソルを進めるのは
 /// [`setting_box`] の `allocate_exact_size` だけにする。
-fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, id: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn stage_size_input(
+    ui: &mut Ui,
+    rect: Rect,
+    text: &mut String,
+    pal: &Palette,
+    id: &str,
+    a11y_name: &str,
+    a11y_id: &str,
+) -> bool {
     ui.painter().rect(
         rect,
         CornerRadius::same(INPUT_RADIUS),
@@ -1157,6 +1233,14 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
         )
         .id(egui::Id::unique(id))
         .centered(true),
+    );
+    rw_theme::a11y::textbox(
+        ui.ctx(),
+        a11y_id,
+        a11y_name,
+        text.as_str(),
+        rect,
+        child.memory(|m| m.has_focus(egui::Id::unique(id))),
     );
     resp.lost_focus()
 }
@@ -1200,6 +1284,7 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    rw_theme::a11y::button(ui.ctx(), "settings.storeProjectOptions", &label, button);
     ui.painter().rect_filled(
         button,
         CornerRadius::same(SETTING_RADIUS),
@@ -1260,13 +1345,23 @@ mod tests {
                 let before = ui.cursor();
                 let width =
                     Rect::from_min_size(egui::Pos2::ZERO, vec2(STAGE_INPUT_WIDTH, INPUT_HEIGHT));
-                stage_size_input(ui, width, &mut width_text, &pal, "stage-width-input");
+                stage_size_input(
+                    ui,
+                    width,
+                    &mut width_text,
+                    &pal,
+                    "stage-width-input",
+                    "Stage width",
+                    "settings.stage.width",
+                );
                 stage_size_input(
                     ui,
                     width.translate(vec2(STAGE_INPUT_WIDTH + STAGE_CONTROL_GAP, 0.0)),
                     &mut height_text,
                     &pal,
                     "stage-height-input",
+                    "Stage height",
+                    "settings.stage.height",
                 );
                 cursors = Some((before, ui.cursor()));
             },
