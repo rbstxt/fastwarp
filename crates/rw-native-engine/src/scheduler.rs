@@ -14,8 +14,10 @@
 //! while its old thread still has something to do, such as when it restarts itself, does it get another record.
 
 use crate::host::{Cx, Host, TargetId, io, mem, split, sync_redraw, update_msecs};
-use crate::inject::{ctl, exit, receivers, state, thread::{LEFT_BEHIND, NOWHERE}, waited};
+use crate::inject::{self, ctl, exit, receivers, state, thread::{LEFT_BEHIND, NOWHERE}, waited};
 use crate::values::{Mem, MemMut};
+use crate::watch::{self, Watcher};
+use std::collections::HashSet;
 use wasmtime::{AsContextMut, Result};
 
 /// One start of a script: the address of its record, and the generation that it was.
@@ -57,10 +59,15 @@ struct Record {
     /// Memory for the threads that it waits for.
     waited: u32,
     script: u32,
-    spare: [u32; 3],
+    /// In which pass it was parked last.
+    parked: u32,
+    spare: [u32; 2],
 }
 
 const SIZE: u32 = size_of::<Record>() as u32;
+/// Passes that a thread has to have waited in vain before it is looked into; the least and the most.
+const PATIENCE: u32 = 8;
+const MOST_PATIENCE: u32 = 1024;
 
 impl Record {
     /// A new thread of the same script, that begins with an empty frame.
@@ -86,6 +93,7 @@ pub struct Table {
     left: Vec<u32>,
     /// By script: records that belong to no sprite.
     spare: Vec<Vec<u32>>,
+    pub watcher: Watcher,
 }
 
 /// The scripts that a hat starts, in order, as long as the layout is the same: `inject::receivers` in the runtime's
@@ -155,7 +163,7 @@ fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
         leaf: frame,
         leaf_func: func,
         streak: 0,
-        patience: u32::MAX,
+        patience: PATIENCE,
         handle: 0,
         words,
         watch: 0,
@@ -163,7 +171,8 @@ fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
         run_epoch: 0,
         waited: 0,
         script,
-        spare: [0; 3],
+        parked: 0,
+        spare: [0; 2],
     };
     Ok(at)
 }
@@ -632,6 +641,66 @@ fn settle(cx: &mut Cx) -> Result<()> {
     Ok(())
 }
 
+/// Lets a thread that keeps stopping at the same place rest until something that it looks at changes, if that is all it does.
+fn park(cx: &mut Cx, at: u32) -> Result<()> {
+    let (m, h) = split(cx);
+    let pass = Mem(m).u32(h.threads.ctl + ctl::PASSES);
+    let r = record(m, at);
+    r.streak = 0;
+    let (leaf_func, target, leaf, frame, words) = (r.leaf_func, r.target, r.leaf, r.frame, r.words);
+    // Its own frame, or as much as is known of a custom block's.
+    let own = if leaf == frame { frame..frame + words * 8 } else { leaf..leaf + 16 };
+    let listed = r.place < LEFT_BEHIND && r.state == state::RUNNING;
+    let Some(seen) = listed.then(|| h.threads.watcher.trace(m, leaf_func as u32, target, leaf, own)).flatten() else {
+        let r = record(m, at);
+        r.patience = (r.patience * 4).min(MOST_PATIENCE * 16);
+        return Ok(());
+    };
+    // One that was woken soon after the last time costs more this way than it saves.
+    let r = record(m, at);
+    let soon = pass.wrapping_sub(r.parked) < r.patience * 8;
+    let watcher = &mut h.threads.watcher;
+    let known = match watcher.known(&seen) {
+        Some(known) => known,
+        None => {
+            if watcher.count() >= 512 {
+                let used = used_watches(m, h.threads.ctl);
+                h.threads.watcher.sweep(&used);
+            }
+            let new = match h.threads.watcher.take_spare() {
+                Some(new) => new,
+                None => {
+                    let alloc = h.wasm().alloc.clone();
+                    alloc.call(cx.as_context_mut(), watch::SIZE as i32)? as u32
+                }
+            };
+            let (m, h) = split(cx);
+            let mut m = MemMut(m);
+            m.set_u32(new + inject::watch::LEN, seen.len() as u32);
+            m.set_u32(new + inject::watch::BRIEF, watch::is_brief(&seen) as u32);
+            for (i, (word, bits)) in seen.iter().enumerate() {
+                m.set_u32(new + inject::watch::LIST + i as u32 * 16, *word);
+                m.set_u64(new + inject::watch::LIST + i as u32 * 16 + 8, *bits);
+            }
+            h.threads.watcher.learn(seen, new);
+            new
+        }
+    };
+    let (m, h) = split(cx);
+    let epoch = Mem(m).u32(h.threads.ctl + ctl::EPOCH);
+    MemMut(m).set_u32(h.threads.ctl + ctl::EPOCH, epoch.wrapping_add(1));
+    let r = record(m, at);
+    r.patience = if soon { r.patience * 2 } else { r.patience / 2 }.clamp(PATIENCE, MOST_PATIENCE);
+    (r.state, r.watch, r.parked) = (state::PARKED, known, pass);
+    Ok(())
+}
+
+fn used_watches(m: &mut [u8], c: u32) -> HashSet<u32> {
+    let (list, len) = (Mem(m).u32(c + ctl::LIST), Mem(m).u32(c + ctl::LEN));
+    let threads: Vec<u32> = (0..len).map(|i| Mem(m).u32(list + i * 4)).filter(|at| *at != 0).collect();
+    threads.into_iter().filter_map(|at| (record(m, at).state == state::PARKED).then(|| record(m, at).watch)).collect()
+}
+
 /// `Sequencer.stepThreads`: passes over all threads until the time for this frame is used up, the picture
 /// changes, or nothing is left to do.
 pub fn step_threads(cx: &mut Cx) -> Result<()> {
@@ -658,7 +727,10 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
                     let subject = mem(cx).u32(c + ctl::SUBJECT);
                     clean(cx, subject)?;
                 }
-                Ok(exit::PARK) => {}
+                Ok(exit::PARK) => {
+                    let subject = mem(cx).u32(c + ctl::SUBJECT);
+                    park(cx, subject)?;
+                }
                 Ok(code) => break code,
                 // A script that fails ends, the others go on.
                 Err(error) => {

@@ -202,9 +202,10 @@ impl NativeProject {
         let t2 = Instant::now();
         let places = crate::inject::Places { ctl, io, cmd, clock: store.data().ticker.is_some() };
         let with_pass = crate::inject::inject(&wasm, places)?;
+        store.data_mut().threads.watcher = crate::watch::Watcher::new(&with_pass.wasm, with_pass.functions)?;
         drop(wasm);
         let translated = crate::exnref::translate(&with_pass.wasm)?;
-        drop(with_pass);
+        drop(with_pass.wasm);
         let module = crate::engine::compile_project(engine, &translated)?;
         drop(translated);
         let codegen_ms = ms(t2);
@@ -239,6 +240,11 @@ impl NativeProject {
         }
         let instance = linker.instantiate(&mut store, &module)?;
         let run = instance.get_typed_func(&mut store, "run")?;
+        // The one that holds the address of the IO block never changes.
+        for i in 0..with_pass.globals {
+            let value = instance.get_global(&mut store, &format!("g{i}")).and_then(|g| g.get(&mut store).i32());
+            store.data_mut().threads.watcher.globals.push(value.filter(|v| *v as u32 == io).map(|v| v as u32 as u64));
+        }
         let pass = instance.get_typed_func(&mut store, "pass")?;
         let wasm = store.data_mut().wasm.as_mut().unwrap();
         (wasm.run, wasm.pass) = (Some(run), Some(pass));

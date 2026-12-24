@@ -169,7 +169,6 @@ struct Numbers {
     days: Option<u32>,
     broadcast: Option<u32>,
     busy: Option<u32>,
-    imports: u32,
     /// By their numbers in the table.
     scripts: Vec<u32>,
     /// Custom blocks that can stop in the middle: their functions take and return what those of scripts do.
@@ -190,7 +189,6 @@ pub struct Injected {
     pub wasm: Vec<u8>,
     /// The function of each script, then of each custom block that can stop, by `LEAF_FUNC`.
     pub functions: Vec<u32>,
-    pub imports: u32,
     pub globals: u32,
 }
 
@@ -242,7 +240,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         let known: HashSet<u32> = scripts.iter().copied().collect();
         blocks.extend((0..types.len()).filter(|i| types[*i] == *ty).map(|i| imports + i as u32).filter(|f| !known.contains(f)));
     }
-    let numbers = Numbers { now, days, broadcast, busy, imports, scripts, blocks, added: imports + types.len() as u32 };
+    let numbers = Numbers { now, days, broadcast, busy, scripts, blocks, added: imports + types.len() as u32 };
     let globals = count(6)?;
 
     let first_type = count(1)?;
@@ -296,7 +294,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         section(&mut out, id, &new);
     }
     let functions = numbers.scripts.iter().chain(&numbers.blocks).copied().collect();
-    Ok(Injected { wasm: out, functions, imports, globals })
+    Ok(Injected { wasm: out, functions, globals })
 }
 
 fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: MemArgTarget::Memory(0), ordering: None } }
