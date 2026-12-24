@@ -5,7 +5,7 @@ use crate::compile::{Compiled, Compiler};
 use crate::engine::{Code, Modules};
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
-use crate::lazy::{Pace, Mode, Parts, Split};
+use crate::lazy::{Ahead, Mode, Pace, Parts, Split};
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::tick::Source;
 use crate::values::Mem;
@@ -243,21 +243,19 @@ impl NativeProject {
             Some(split) if mode != Mode::Off && cached.is_none() => split.first_parts(flags, mode)?,
             _ => None,
         };
-        let (mut there, mut whole) = (None, None);
-        let mut pace = Pace { began: Instant::now(), each: 0.0, spent: 0.0 };
+        let mut lazy = None;
         // Pictures are read and measured meanwhile.
         let (module, busy) = std::thread::scope(|scope| {
-            let (split, there, whole, pace) = (&split, &mut there, &mut whole, &mut pace);
+            let (split, lazy) = (&split, &mut lazy);
             let compiled = scope.spawn(move || match (cached, first, split) {
                 (Some(module), ..) => Ok((module, None)),
-                (_, Some(first), Some(split)) => {
-                    if mode != Mode::Never {
-                        *whole = Some(crate::lazy::compile_whole(engine, split)?);
-                    }
-                    *there = Some(first.there);
-                    let [once, busy] = first.codes;
-                    let (once, busy) = crate::engine::compile_parts(engine, once, busy)?;
-                    pace.each = ms(pace.began) / first.size.max(1) as f64;
+                (_, Some(mut first), Some(split)) => {
+                    let begun = Instant::now();
+                    let [once, busy] = std::mem::take(&mut first.codes);
+                    let (once, busy) = crate::engine::compile_parts(engine, once, busy, None)?;
+                    let pace = Pace { each: ms(begun) / first.size.max(1) as f64, spent: 0.0 };
+                    let (ahead, whole) = Ahead::begin(engine, split, &first, mode != Mode::Never)?;
+                    *lazy = Some((first.there, ahead, whole, pace));
                     Ok((once.context("no first part")?, busy))
                 }
                 (_, _, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?.0, None)),
@@ -293,8 +291,8 @@ impl NativeProject {
             crate::engine::perf_map("project", &busy);
             crate::lazy::link(&mut store.as_context_mut(), &mut linker, &busy)?;
         }
-        if let (Some(there), Some(split)) = (there, split) {
-            store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0, pace, arrived: None }));
+        if let (Some((there, ahead, whole, pace)), Some(split)) = (lazy, split) {
+            store.data_mut().parts = Some(Box::new(Parts { split, there, ahead, linker, whole, mode, frames: 0, pace, arrived: None }));
         }
         // The one that holds the address of the IO block never changes.
         for i in 0..with_pass.globals {
