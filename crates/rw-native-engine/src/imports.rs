@@ -277,9 +277,16 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("h", "pow", jsmath::pow)?;
     linker.func_wrap("h", "random", |mut c: Caller<'_, Host>| c.data_mut().random.next())?;
     linker.func_wrap("h", "now", |mut c: Caller<'_, Host>| {
-        // Not asked by a script but between two passes, for which a made-up clock moves on.
-        if !c.data().clock.is_real() && scheduler::active(&c.as_context_mut()).is_none() {
-            c.data().clock.pass();
+        // Not asked by a script but between two passes or for a script without screen refresh that may have run for
+        // too long: a made-up clock moves on, as `Timer.timeElapsed` makes it do in page.js.
+        if !c.data().clock.is_real() {
+            let cx = &mut c.as_context_mut();
+            let (m, h) = split(cx);
+            let late = h.threads.ctl + crate::inject::ctl::LATE;
+            if MemMut(m).u32(late) != 0 || scheduler::active(cx).is_none() {
+                mem_mut(cx).set_u32(late, 0);
+                cx.data().clock.pass();
+            }
         }
         c.data().now()
     })?;

@@ -123,11 +123,9 @@ function runtimeNames () {
     return names;
 }
 /** What the functions of the project's wasm are made of: instructions, loops and whom they call. By perf's names. */
-function wasmFunctions (id, wanted) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-'));
+function wasmFunctions (file, wanted) {
     try {
-        execFileSync(binary(), ['compile', path.join(root, 'corpus', id, 'project.json'), dir], {stdio: 'ignore'});
-        const wasm = fs.readFileSync(path.join(dir, 'project.wasm')), imports = [], out = {};
+        const wasm = fs.readFileSync(file), imports = [], out = {};
         let at = 8;
         const leb = () => { let n = 0, scale = 1, byte; do { byte = wasm[at++]; n += (byte & 127) * scale; scale *= 128; } while (byte & 128); return n; };
         const text = () => { const n = leb(); return wasm.toString('utf8', at, at += n); }, limits = () => { const flags = leb(); leb(); if (flags & 1) leb(); };
@@ -165,7 +163,7 @@ function wasmFunctions (id, wanted) {
             at = end;
         }
         return out;
-    } catch (error) { return {error: String(error.message ?? error).slice(0, 200)}; } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+    } catch (error) { return {error: String(error.message ?? error).slice(0, 200)}; }
 }
 /** Share of the samples by function, and the busiest places of the busiest function of the project. */
 function profile (id, what) {
@@ -194,7 +192,7 @@ function profile (id, what) {
         }
         const share = n => `${(n / all * 100).toFixed(1)}%`, sorted = [...count].sort((a, b) => b[1] - a[1]);
         const out = [`${all} samples`, ...sorted.slice(0, 25).filter(([, n]) => n / all > 0.01).map(([name, n]) => `${share(n)} ${name.slice(0, 110)}`)];
-        const hot = sorted.map(([name]) => name).filter(name => name.startsWith('project:')).slice(0, 4), made = wasmFunctions(id, hot);
+        const hot = sorted.map(([name]) => name).filter(name => name.startsWith('project:')).slice(0, 4), made = wasmFunctions(`/tmp/perf-${pid}.wasm`, hot);
         // Three samples or so make a place.
         const file = fs.readdirSync('/tmp').find(f => f.startsWith(`perf-${pid}.project.`)), base = parseInt(file?.split('.')[2], 16);
         for (const name of hot) {
@@ -238,8 +236,10 @@ function differences (want, got) {
         const o = got[i], said = (what, a, b) => { if (JSON.stringify([plain(a)]) !== JSON.stringify([plain(b)]) && String(a) !== String(b)) out.push([t.name + (t.clone ? ' (clone)' : ''), what, plain(a), plain(b)]); };
         for (const k of ['x', 'y', 'direction', 'size', 'costume', 'visible']) said(k, t[k], o[k]);
         t.effects.forEach((v, k) => said(`effect ${k}`, v, o.effects[k]));
-        const vars = new Map(o.vars), lists = new Map(o.lists.map(([name, ...rest]) => [name, rest]));
-        for (const [name, v] of t.vars) if (vars.has(name)) said(`variable ${name}`, v, vars.get(name));
+        // Two variables of a sprite may have the same name.
+        const numbered = all => { const seen = {}; return [...all].sort((x, y) => (String(x) < String(y) ? -1 : 1)).map(([name, ...rest]) => [seen[name] ? `${name} (${seen[name]++ + 1})` : (seen[name] = 1, name), ...rest]); };
+        const vars = new Map(numbered(o.vars)), lists = new Map(o.lists.map(([name, ...rest]) => [name, rest]));
+        for (const [name, v] of numbered(t.vars)) if (vars.has(name)) said(`variable ${name}`, v, vars.get(name));
         for (const [name, n, sum] of t.lists) if (lists.has(name)) { said(`length of ${name}`, n, lists.get(name)[0]); if (n === lists.get(name)[0]) said(`items of ${name}`, sum, lists.get(name)[1]); }
     }
     return [out.length, ...out.slice(0, 14)];

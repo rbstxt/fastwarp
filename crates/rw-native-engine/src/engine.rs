@@ -166,6 +166,10 @@ pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
 pub fn compile_project(engine: &Engine, wasm: Vec<u8>) -> Result<Module> {
     let pool = pool(wasm.len())?;
     let wasm = pool.install(move || crate::hints::add(&crate::exnref::translate(&wasm)?))?;
+    if std::env::var_os("FASTWARP_PERF_MAP").is_some() {
+        // The functions have other numbers here than in what the compiler made.
+        let _ = std::fs::write(format!("/tmp/perf-{}.wasm", std::process::id()), &wasm);
+    }
     match CODE_CACHE.get() {
         Some(dir) => compile_cached(pool, engine, &wasm, dir),
         None => compile_in(pool, engine, &wasm),
