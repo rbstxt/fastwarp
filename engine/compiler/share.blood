@@ -168,6 +168,7 @@ pub fn share_reads(mut c: C, i: u64, mut undo: Vec<(u64, N, bool)>, mut gone: Ve
             }
         }
         undo.push((u.i, n, c.bail[u.i]))
+        note(mut c, u.i)
         c.ns[u.i] = N { op: .Tmp, m: if num { 3 } else { n.m }, a: locs[k], b: 0, c: 1, f: 0.0 }
         if num { c.bail[u.i] = false }
     }
