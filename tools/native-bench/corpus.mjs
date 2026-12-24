@@ -4,7 +4,9 @@
 // The projects are other people's work: engine/tools/corpus/fetch.mjs and engine/tools/conform/fetch-replay.mjs put them
 // into engine/corpus, which has to be a link to a temporary directory outside the repository that is deleted afterwards.
 // Nothing but numbers and the names of blocks, sprites and variables is printed.
-// usage: node tools/native-bench/corpus.mjs [--reps 3] [--frames 120] [--engines tw,bw,native] [--recordings DIR] [--memory] [--perf] [--code] [--items] [--json OUT.json] ID...
+// usage: node tools/native-bench/corpus.mjs [--reps 3] [--frames 120] [--engines tw,int,bw,native] [--recordings DIR] [--memory] [--perf] [--code] [--items] [--json OUT.json] ID...
+//   --engines     int is scratch-vm's interpreter with Scratch's own arithmetic: who is right where TurboWarp's compiler
+//                 and FastWarp Native differ. It plays once and is not timed
 //   --frames      so many after the project has loaded (scenarios.json knows when that is)
 //   --recordings  scratch-bench's projects/recordings: whose keys and clicks to use where scenarios.json has none
 //   --memory      also load time and memory of whole processes, without a renderer for the two in Node
@@ -25,7 +27,7 @@ const root = new URL('../../engine/', import.meta.url).pathname, here = path.dir
 const browsers = engines.some(e => e !== 'native') ? await import('../../engine/tools/conform/common.mjs') : null;
 const server = browsers && await (await import('../../engine/tools/ref/server.mjs')).serve(), browser = browsers && await browsers.launch();
 const scenarios = JSON.parse(fs.readFileSync(root + 'tools/conform/scenarios.json', 'utf8')).projects;
-const NAME = {tw: 'TurboWarp', bw: 'engine in V8', native: 'FastWarp Native'};
+const NAME = {tw: 'TurboWarp', int: "scratch-vm's interpreter", bw: 'engine in V8', native: 'FastWarp Native'};
 
 /** What to do before which frame, counted from 1, and how long. */
 function plan (id) {
@@ -41,8 +43,16 @@ function plan (id) {
     return {actions, frames, checkpoints: [...new Set([1, 2, 10, start, start + 30, frames])].filter(f => f <= frames).sort((a, b) => a - b)};
 }
 
-async function inBrowser (engine, id, {actions, frames, checkpoints}) {
-    const {page, info, errors} = await browsers.openProject(browser, server, engine, id, {virtual: true, seed: 1});
+/** Pages in which `new Date()` tells the made-up time too: page.js only changes what `Date.now()` says. */
+const pages = browser && {newPage: async options => {
+    const page = await browser.newPage(options);
+    await page.addInitScript(() => { const Real = Date; globalThis.Date = class Date extends Real { constructor (...args) { super(...(args.length ? args : [globalThis.Date.now()])); } }; });
+    return page;
+}};
+
+async function inBrowser (name, id, {actions, frames, checkpoints}) {
+    const engine = name === 'int' ? 'tw' : name;
+    const {page, info, errors} = await browsers.openProject(pages, server, engine, id, {virtual: true, seed: 1, ...(name === 'int' && {compiler: false, scratch: true})});
     try {
         // Drawings load after the project; their sizes are wrong until then. The stage itself is not drawn: FastWarp Native does not either.
         await page.evaluate(async engine => {
@@ -112,6 +122,51 @@ function runtimeNames () {
     }
     return names;
 }
+/** What the functions of the project's wasm are made of: instructions, loops and whom they call. By perf's names. */
+function wasmFunctions (id, wanted) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-'));
+    try {
+        execFileSync(binary(), ['compile', path.join(root, 'corpus', id, 'project.json'), dir], {stdio: 'ignore'});
+        const wasm = fs.readFileSync(path.join(dir, 'project.wasm')), imports = [], out = {};
+        let at = 8;
+        const leb = () => { let n = 0, scale = 1, byte; do { byte = wasm[at++]; n += (byte & 127) * scale; scale *= 128; } while (byte & 128); return n; };
+        const text = () => { const n = leb(); return wasm.toString('utf8', at, at += n); }, limits = () => { const flags = leb(); leb(); if (flags & 1) leb(); };
+        const NAMES = {2: 'block', 3: 'loop', 4: 'if', 12: 'br', 13: 'br_if', 14: 'br_table', 15: 'return', 16: 'call', 17: 'call_indirect', 27: 'select', 32: 'local.get', 33: 'local.set', 34: 'local.tee', 35: 'global.get', 36: 'global.set', 40: 'i32.load', 41: 'i64.load', 43: 'f64.load', 45: 'i32.load8', 54: 'i32.store', 55: 'i64.store', 57: 'f64.store', 58: 'i32.store8', 65: 'i32.const', 66: 'i64.const', 68: 'f64.const',
+            153: 'f64.abs', 154: 'f64.neg', 155: 'f64.ceil', 156: 'f64.floor', 157: 'f64.trunc', 159: 'f64.sqrt', 160: 'f64.add', 161: 'f64.sub', 162: 'f64.mul', 163: 'f64.div', 170: 'i32.trunc_f64', 183: 'f64.convert_i32', 189: 'i64.reinterpret', 191: 'f64.reinterpret'};
+        while (at < wasm.length) {
+            const section = wasm[at++], size = leb(), end = at + size;
+            if (section === 2) for (let n = leb(); n > 0; n--) {
+                const name = `${text()}.${text()}`, kind = wasm[at++];
+                if (kind === 0) { leb(); imports.push(name); } else if (kind === 1) { leb(); limits(); } else if (kind === 2) limits(); else if (kind === 3) at += 2; else { at++; leb(); }
+            }
+            if (section === 10) for (let n = leb(), f = imports.length; n > 0; n--, f++) {
+                const length = leb(), over = at + length, ops = new Map(), calls = new Map();
+                if (!wanted.includes(`project:f${f}`)) { at = over; continue; }
+                for (let groups = leb(); groups > 0; groups--) { leb(); leb(); }
+                const memarg = () => { if (leb() & 64) leb(); leb(); };
+                while (at < over) {
+                    const op = wasm[at++];
+                    let name = NAMES[op] ?? (op >= 97 && op <= 102 ? 'f64.compare' : op >= 69 && op <= 90 ? 'int.compare' : op >= 103 && op <= 138 ? 'int.arithmetic' : `0x${op.toString(16)}`);
+                    if ((op >= 2 && op <= 4) || op === 6 || op === 31) leb();
+                    if (op === 31) for (let k = leb(); k > 0; k--) { const kind = wasm[at++]; if (kind < 2) leb(); leb(); }
+                    else if ([7, 8, 9, 24, 12, 13, 37, 38, 65, 66, 208, 210, 63, 64].includes(op) || (op >= 32 && op <= 36)) leb();
+                    else if (op === 14) for (let k = leb() + 1; k > 0; k--) leb();
+                    else if (op === 16 || op === 18) { const callee = leb(), who = imports[callee] ?? (callee === f ? 'itself' : `f${callee}`); calls.set(who, (calls.get(who) ?? 0) + 1); }
+                    else if (op === 17 || op === 19) { leb(); leb(); } else if (op === 28) for (let k = leb(); k > 0; k--) leb();
+                    else if (op >= 40 && op <= 62) memarg(); else if (op === 67) at += 4; else if (op === 68) at += 8;
+                    else if (op === 252) { const sub = leb(); name = sub < 8 ? 'trunc_sat' : `0xfc.${sub}`; if ([8, 10, 12, 14].includes(sub)) { leb(); leb(); } else if (sub > 8) leb(); }
+                    else if (op === 253) { const sub = leb(); name = 'simd'; if (sub < 12 || sub === 92 || sub === 93) memarg(); else if (sub < 14) at += 16; else if (sub > 20 && sub < 35) at++; else if (sub > 83 && sub < 92) { memarg(); at++; } }
+                    if (op !== 11 && op !== 5) ops.set(name, (ops.get(name) ?? 0) + 1);
+                }
+                at = over;
+                const top = (map, n) => [...map].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ${v}`).join(', ');
+                out[`project:f${f}`] = `${length} bytes; ${top(ops, 24)}; calls ${top(calls, 16)}`;
+            }
+            at = end;
+        }
+        return out;
+    } catch (error) { return {error: String(error.message ?? error).slice(0, 200)}; } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+}
 /** Share of the samples by function, and the busiest places of the busiest function of the project. */
 function profile (id, what) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf-')), data = path.join(dir, 'perf.data');
@@ -139,8 +194,21 @@ function profile (id, what) {
         }
         const share = n => `${(n / all * 100).toFixed(1)}%`, sorted = [...count].sort((a, b) => b[1] - a[1]);
         const out = [`${all} samples`, ...sorted.slice(0, 25).filter(([, n]) => n / all > 0.01).map(([name, n]) => `${share(n)} ${name.slice(0, 110)}`)];
+        const hot = sorted.map(([name]) => name).filter(name => name.startsWith('project:')).slice(0, 4), made = wasmFunctions(id, hot);
         // Three samples or so make a place.
         const file = fs.readdirSync('/tmp').find(f => f.startsWith(`perf-${pid}.project.`)), base = parseInt(file?.split('.')[2], 16);
+        for (const name of hot) {
+            const [start, size] = map.find(f => f[2] === name) ?? [], kinds = new Map();
+            let of = 0;
+            if (file) for (const line of execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '--no-show-raw-insn', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${start}`, `--stop-address=${start + size}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().split('\n')) {
+                const m = /^\s*([0-9a-f]+):\s+(\S+)(.*)$/.exec(line), n = m && places.get(parseInt(m[1], 16));
+                if (!n || n[0] !== name) continue;
+                const kind = m[2] + (/\(/.test(m[3]) ? '/memory' : '');
+                kinds.set(kind, (kinds.get(kind) ?? 0) + n[1]);
+                of += n[1];
+            }
+            out.push(`${name} ${size} bytes: samples at ${[...kinds].sort((a, b) => b[1] - a[1]).slice(0, 16).map(([k, n]) => `${k} ${(n / of * 100).toFixed(0)}%`).join(', ')}`, `${name} from wasm: ${made[name] ?? made.error}`);
+        }
         if (opt.code) for (const [ip, [name, n]] of [...places].sort((a, b) => b[1][1] - a[1][1]).slice(0, 6).filter(([, [, n]]) => n / all > 0.02)) {
             const code = execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '--no-show-raw-insn', '-M', 'intel', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${map.find(f => f[2] === name && ip >= f[0] && ip < f[0] + f[1])[0]}`, `--stop-address=${ip + 24}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().trim().split('\n');
             out.push(`${share(n)} at ${ip.toString(16)} in ${name}: ${code.slice(-22).map(l => l.replace(/\s+/g, ' ').trim()).join(' ; ')}`);
@@ -162,6 +230,37 @@ async function memory (id, what) {
     return out;
 }
 
+/** Every variable and property in which sprites differ, by name; numbers only. */
+function differences (want, got) {
+    const out = [], plain = v => (typeof v === 'number' || typeof v === 'boolean' ? v : typeof v === 'string' ? (v !== '' && Number.isFinite(+v) ? +v : `text of ${v.length}`) : v);
+    if (want.length !== got.length) return ['sprites', want.length, got.length];
+    for (const [i, t] of want.entries()) {
+        const o = got[i], said = (what, a, b) => { if (JSON.stringify([plain(a)]) !== JSON.stringify([plain(b)]) && String(a) !== String(b)) out.push([t.name + (t.clone ? ' (clone)' : ''), what, plain(a), plain(b)]); };
+        for (const k of ['x', 'y', 'direction', 'size', 'costume', 'visible']) said(k, t[k], o[k]);
+        t.effects.forEach((v, k) => said(`effect ${k}`, v, o.effects[k]));
+        const vars = new Map(o.vars), lists = new Map(o.lists.map(([name, ...rest]) => [name, rest]));
+        for (const [name, v] of t.vars) if (vars.has(name)) said(`variable ${name}`, v, vars.get(name));
+        for (const [name, n, sum] of t.lists) if (lists.has(name)) { said(`length of ${name}`, n, lists.get(name)[0]); if (n === lists.get(name)[0]) said(`items of ${name}`, sum, lists.get(name)[1]); }
+    }
+    return [out.length, ...out.slice(0, 14)];
+}
+/** Of the scripts that touch what differs, their hats and how often they use which blocks. */
+function scriptsOf (id, name) {
+    const blocks = JSON.parse(fs.readFileSync(path.join(root, 'corpus', id, 'project.json'), 'utf8')).targets.find(t => t.name === name)?.blocks ?? {}, out = [];
+    for (const [top, hat] of Object.entries(blocks)) if (hat.topLevel && !Array.isArray(hat) && /when|start_as_clone|definition/.test(hat.opcode)) {
+        const count = new Map(), todo = [top], seen = new Set();
+        while (todo.length) {
+            const at = todo.pop(), b = blocks[at];
+            if (!b || Array.isArray(b) || seen.has(at)) continue;
+            seen.add(at);
+            count.set(b.opcode, (count.get(b.opcode) ?? 0) + 1);
+            todo.push(b.next, ...Object.values(b.inputs).flat().filter(v => typeof v === 'string'));
+        }
+        out.push([...count].filter(([op]) => op !== 'argument_reporter_string_number').map(([op, n]) => (n > 1 ? `${op} ${n}` : op)).join(', ').slice(0, 700));
+    }
+    return out.slice(0, 12);
+}
+
 /** The first list in which a sprite's items differ: which of them, and how many. */
 function firstItems (want = [], got = []) {
     const others = new Map(got);
@@ -178,10 +277,10 @@ for (const [k, id] of ids.entries()) {
     const what = plan(id), runs = Object.fromEntries(engines.map(e => [e, []])), failed = {};
     for (let i = 0; i < reps; i++) for (let j = 0; j < engines.length; j++) {
         const e = engines[(i + j + k) % engines.length];
-        if (failed[e]) continue;
+        if (failed[e] || (e === 'int' && i)) continue;
         try { runs[e].push(e === 'native' ? native(id, what) : await inBrowser(e, id, what)); } catch (error) { failed[e] = String(error.message ?? error).slice(0, 300); }
     }
-    const done = Math.min(...engines.map(e => Math.min(Infinity, ...runs[e].map(r => r.ms.length)))), out = results[id] = {frames: done, wanted: what.frames, failed};
+    const done = Math.min(...engines.filter(e => e !== 'int').map(e => Math.min(Infinity, ...runs[e].map(r => r.ms.length)))), out = results[id] = {frames: done, wanted: what.frames, failed};
     const title = JSON.parse(fs.readFileSync(path.join(root, 'corpus', id, 'project.json'), 'utf8')).targets.length;
     for (const e of engines) if (runs[e].length) {
         const first = runs[e][0];
@@ -192,6 +291,8 @@ for (const [k, id] of ids.entries()) {
             const want = runs.tw[0].states;
             for (const f of what.checkpoints.filter(f => want[f] && first.states[f])) {
                 const d = stateDiff(JSON.parse(JSON.stringify(want[f], tag)), JSON.parse(JSON.stringify(first.states[f], tag)));
+                const official = e !== 'int' && runs.int?.[0]?.states[f];
+                if (official) (out[e].official ??= {})[f] = stateDiff(JSON.parse(JSON.stringify(official, tag)), JSON.parse(JSON.stringify(first.states[f], tag))) ? differences(official, first.states[f]) : 'same';
                 if (!d) { out[e].same_until = f; continue; }
                 // The names in the path say more than their numbers.
                 const [, t, kind, n] = /^\$\[(\d+)\](?:\.(\w+)\[(\d+)\])?/.exec(d.path) ?? [], state = first.states[f];
@@ -200,6 +301,8 @@ for (const [k, id] of ids.entries()) {
                     const count = (all, name) => all.filter(s => s.name === name).length;
                     out[e].differs.sprites = [...new Set([...want[f], ...state].map(s => s.name))].map(name => [name, count(want[f], name), count(state, name)]).filter(([, a, b]) => a !== b).slice(0, 8);
                 }
+                out[e].differs.all = differences(want[f], first.states[f]);
+                if (e === 'native' && engines.includes('int')) out[e].differs.scripts = scriptsOf(id, out[e].differs.sprites?.[0]?.[0] ?? state[t]?.name);
                 if (kind === 'lists' && opt.items && first.items) out[e].differs.items = firstItems(runs.tw[0].states.items?.[f]?.[t], first.items[f][t]);
                 break;
             }
