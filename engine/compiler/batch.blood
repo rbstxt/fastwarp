@@ -244,7 +244,7 @@ pub fn batch(mut c: C, head: u64, stop: u64) {
         if (m[i] & 2) != 0 {
             c.get_(new[i])
             c.set_(old[i])
-            c.have[i] |= 5
+            c.have[i] = (c.have[i] | 5) & (NONE - 16)
         }
     }
     c.b(0x0B)

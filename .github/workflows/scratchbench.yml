@@ -16,18 +16,6 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
-      - working-directory: engine
-        run: mv dist "$RUNNER_TEMP/compiler-current"
-      - uses: actions/cache/restore@v4
-        with:
-          path: engine/dist
-          key: engine-c08161bf7b12f4b1bbfc15fe1f0d5d1ab4f467e85df4c203feff2e7f0ab3a0fb
-          fail-on-cache-miss: true
-      - working-directory: engine
-        run: |
-          mv dist "$RUNNER_TEMP/compiler-main"
-          mkdir -p dist
-          cp -a "$RUNNER_TEMP/compiler-current/." dist/
       - name: Build the suite
         run: |
           git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
@@ -41,36 +29,7 @@ jobs:
         run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - working-directory: engine
         run: |
-          node tools/ref/build-node.mjs
-          sed -i 's/i < 11/i < 41/' compiler/test/ranges.mjs
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const p = JSON.parse(fs.readFileSync('corpus/scratchbench/project.json'));
-          const sprites = p.targets.filter(t => !t.isStage);
-          for (let i = 0; i < 15; i++) for (const t of sprites) p.targets.push({ ...t, name: t.name + i });
-          fs.mkdirSync('corpus/large', { recursive: true });
-          fs.writeFileSync('corpus/large/project.json', JSON.stringify(p));
-          console.log('large blocks', p.targets.reduce((a, t) => a + Object.keys(t.blocks).length, 0));
-          JS
-          for round in 1 2; do
-            order="main current"
-            if [ "$round" = 2 ]; then order="current main"; fi
-            for compiler in $order; do
-              cp -a "$RUNNER_TEMP/compiler-$compiler/." dist/
-              echo "== round $round $compiler compile and independent shapes =="
-              node compiler/try.mjs scratchbench large large large large
-              node compiler/test/ranges.mjs --time
-            done
-          done
-          cp -a "$RUNNER_TEMP/compiler-current/." dist/
-      - working-directory: engine
-        run: |
           set -o pipefail
           lscpu | grep 'Model name'
-          for compiler in main current; do
-            cp -a "$RUNNER_TEMP/compiler-$compiler/." dist/
-            echo "== $compiler scratchbench =="
-            node tools/conform/scratchbench.mjs --reps 3 | tee "result-$compiler.md"
-            cat "result-$compiler.md" >> "$GITHUB_STEP_SUMMARY"
-          done
-          cp -a "$RUNNER_TEMP/compiler-current/." dist/
+          node tools/conform/scratchbench.mjs --reps 3 | tee result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"
