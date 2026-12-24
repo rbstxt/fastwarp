@@ -11,7 +11,7 @@
 //   stuck, clones, limitless, size, username, autoplay, addons, project_url).
 //
 // Usage:
-//   E2E_BASE_URL=https://fastwarp.1zworks.com/ node tools/e2e/prod-e2e.mjs
+//   E2E_BASE_URL=https://fastwarp.org/ node tools/e2e/prod-e2e.mjs
 //
 // Writes tools/e2e/out/prod-e2e.json and tools/e2e/out/prod-e2e.md, and exits
 // non-zero when any check fails. Run it in GitHub Actions (see
@@ -29,7 +29,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, 'out');
-const BASE_URL = (process.env.E2E_BASE_URL ?? 'https://fastwarp.1zworks.com/').replace(/\/+$/, '') + '/';
+const BASE_URL = (process.env.E2E_BASE_URL ?? 'https://fastwarp.org/').replace(/\/+$/, '') + '/';
 const TIMEOUT = Number(process.env.E2E_TIMEOUT_MS ?? 120_000);
 const PROJECT_104_TITLE = 'Weekend';
 // docs/perf.md §3C uses this stable public .sb3 for `?project_url=`.

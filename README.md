@@ -4,7 +4,7 @@
 
 [TurboWarp](https://turbowarp.org/) に見た目が似た Scratch エディターです。作品の実行と描画には、専用のエンジン（[engine/](engine)）を使っています。
 
-<https://fastwarp.1zworks.com/>
+<https://fastwarp.org/>
 
 > [!WARNING]
 > FastWarp はまだプレリリースです。作品が正しく動かない、編集した内容が消える、ブラウザーが固まるなど、危険な動作をする可能性があります。大事な作品は、必ず元のファイルを別に残してから開いてください。

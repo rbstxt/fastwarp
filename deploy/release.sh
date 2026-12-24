@@ -7,7 +7,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 new=$(cd "$1" && pwd); live=$(cd "$2" && pwd); out=$root/web/dist
-site=${SITE:-https://fastwarp.1zworks.com}
+site=${SITE:-https://fastwarp.org}
 test -f "$new/index.html"; test -f "$live/index.html"
 case "$out" in "$new"|"$live") echo "keep both builds outside web/dist: it is rewritten" >&2; exit 1;; esac
 
