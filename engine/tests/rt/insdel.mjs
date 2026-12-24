@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import {performance} from 'node:perf_hooks';
 
-const WASM = new URL('../../dist/rt.wasm', import.meta.url);
+const WASM = process.env.INSDEL_WASM || new URL('../../dist/rt.wasm', import.meta.url);
 const bytes = fs.readFileSync(WASM);
 const IO = 2048;
 const ab = new ArrayBuffer(8), dv = new DataView(ab), fa = new Float64Array(ab);
