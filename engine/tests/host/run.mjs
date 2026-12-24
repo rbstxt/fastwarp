@@ -48,6 +48,7 @@ function* hostProgram (thread, runtime, script, log) {
         case 'clone': {
             const source = action.name && action.name !== '_myself_' ? runtime.getSpriteTargetByName(action.name) : thread.target;
             if (source) source.makeClone();
+            runtime.requestRedraw();
             break;
         }
         case 'deleteClone':
@@ -83,8 +84,10 @@ function* hostProgram (thread, runtime, script, log) {
 function behaviorFor (script, log) {
     const generations = new Map();
     return context => {
-        let generator = generations.get(context.framePtr);
+        // Frames are used again by later threads, and come back cleared.
+        let generator = context.state && generations.get(context.framePtr);
         if (!generator) {
+            context.setState(1);
             generator = hostProgram(context.thread, context.runtime, script, log);
             generations.set(context.framePtr, generator);
         }
@@ -97,7 +100,7 @@ function behaviorFor (script, log) {
     };
 }
 
-function createHost (scenario, log) {
+function createHost (scenario, log, pass) {
     const names = scenario.targets.map(t => t.name);
     const layers = scenario.targets.map(t => t.layer ?? 0);
     const indexOf = new Map(names.map((name, index) => [name, index]));
@@ -119,15 +122,22 @@ function createHost (scenario, log) {
         targetCount: names.length,
         targetNames: names,
         layers,
-        env: scenario.env || {}
+        env: scenario.env || {},
+        pass
     });
     return harness;
 }
 
+// Both ways of running a pass: thread by thread from here, and all of it in generated code.
 function compareScenario (name, scenario, commands) {
+    for (const pass of [false, true]) compareWith(name, scenario, commands, pass);
+    console.log(`ok - ${name}`);
+}
+
+function compareWith (name, scenario, commands, pass) {
     const oracleLog = [], hostLog = [];
     const oracle = createOracle(scenario, oracleLog);
-    const host = createHost(scenario, hostLog);
+    const host = createHost(scenario, hostLog, pass);
     try {
         oracle.greenFlag();
         host.runtime.greenFlag();
@@ -142,13 +152,13 @@ function compareScenario (name, scenario, commands) {
             }
             oracle.step();
             host.runtime.step();
+            assert.deepEqual(host.runtime.errors, [], name);
             assert.deepEqual(hostLog, oracleLog, `${name}: divergence after ${JSON.stringify(command)}`);
             assert.equal(host.runtime.threads.length, oracle.runtime.threads.length, `${name}: thread count after ${JSON.stringify(command)}`);
         }
     } finally {
         oracle.finish();
     }
-    console.log(`ok - ${name}`);
 }
 
 const T = [
@@ -240,6 +250,130 @@ compareScenario('a redraw asked for by compiled code stops it too', {
         {target: 'A', hat: 'flag', id: 'loop', actions: [{op: 'foreverRedrawWord'}]}
     ]
 }, [{}, {}]);
+
+compareScenario('broadcast matches names regardless of case', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'send', actions: [{op: 'step'}, {op: 'broadcast', message: 'MiXeD'}, {op: 'log', text: 'sent'}]},
+        {target: 'B', hat: 'broadcast', arg: 'mixed', id: 'recv', actions: [{op: 'step'}, {op: 'log', text: 'received'}]}
+    ]
+}, [{}, {broadcast: 'MIXED'}, {}]);
+
+compareScenario('restart keeps every receiver in its place', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'r1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r1-end'}]},
+        {target: 'A', hat: 'broadcast', arg: 'go', id: 'r2', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'r2-end'}]}
+    ]
+}, [{broadcast: 'go'}, {broadcast: 'go'}, {}, {}]);
+
+compareScenario('stop others leaves other sprites running', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'killer', actions: [{op: 'step'}, {op: 'yield'}, {op: 'stopOthers'}, {op: 'log', text: 'killer-end'}]},
+        {target: 'A', hat: 'flag', id: 'victim', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'victim-end'}]},
+        {target: 'B', hat: 'flag', id: 'other', actions: [{op: 'step'}, {op: 'yield'}, {op: 'yield'}, {op: 'log', text: 'other-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('a broadcast receiver that stops all ends the pass', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'sender', actions: [{op: 'step'}, {op: 'broadcast', message: 'stop'}, {op: 'log', text: 'sender-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'stop', id: 'stopper', actions: [{op: 'step'}, {op: 'stopAll'}]}
+    ]
+}, [{}, {}]);
+
+compareScenario('clone hats of one sprite start in script order', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'maker', actions: [{op: 'step'}, {op: 'clone'}, {op: 'clone'}, {op: 'yield'}, {op: 'log', text: 'maker-end'}]},
+        {target: 'A', hat: 'clone', id: 'c1', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'c1-end'}]},
+        {target: 'A', hat: 'clone', id: 'c2', actions: [{op: 'step'}, {op: 'log', text: 'c2-end'}]}
+    ]
+}, [{}, {}, {}]);
+
+compareScenario('broadcast and wait resumes after a receiver that ends at once', {
+    targets: T,
+    scripts: [
+        {target: 'A', hat: 'flag', id: 'waiter', actions: [{op: 'step'}, {op: 'broadcastWait', message: 'go'}, {op: 'log', text: 'waiter-after'}]},
+        {target: 'B', hat: 'broadcast', arg: 'go', id: 'quick', actions: [{op: 'step'}, {op: 'log', text: 'quick-end'}]}
+    ]
+}, [{}]);
+
+compareScenario('repeated broadcasts reuse thread slots in step order', {
+    targets: T,
+    scripts: [
+        {target: 'B', hat: 'broadcast', arg: 'tick', id: 'tick', actions: [{op: 'step'}, {op: 'yield'}, {op: 'log', text: 'tick-end'}]},
+        {target: 'A', hat: 'flag', id: 'driver', actions: [{op: 'log', text: 'driver-start'}]}
+    ]
+}, Array.from({length: 12}, (_, i) => (i % 2 ? {broadcast: 'tick'} : {})));
+
+// Random programs of the same steps, against scratch-vm's own order.
+{
+    let seed = 20261224;
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const messages = ['m0', 'm1', 'm2', 'm3'];
+    const rounds = Number(process.env.SCHEDULER_ROUNDS || 4000);
+    for (let round = 0; round < rounds; round++) {
+        const scripts = [];
+        const count = 3 + random(6);
+        for (let index = 0; index < count; index++) {
+            // A message only sends later ones, so that no program sends forever within a pass.
+            const kind = random(8), level = kind < 3 ? -1 : kind === 3 ? 3 : random(messages.length);
+            const actions = [{op: 'step'}];
+            for (let k = 1 + random(4); k > 0; k--) {
+                const choice = random(16), later = level + 1 + random(Math.max(1, messages.length - level - 1));
+                if (choice < 4) actions.push({op: 'yield'});
+                else if (choice < 6) actions.push({op: 'yieldTick'});
+                else if (choice < 11 && later < messages.length) actions.push({op: choice < 8 ? 'broadcast' : 'broadcastWait', message: messages[later]});
+                else if (choice === 11) actions.push({op: 'stopOthers'});
+                else if (choice === 12 && kind !== 3) actions.push({op: 'clone'});
+                else if (choice === 13) actions.push({op: 'deleteClone'});
+                else if (choice === 14) actions.push({op: 'redraw'});
+                else if (choice === 15 && !random(4)) actions.push({op: 'stopAll'});
+                actions.push({op: 'step'});
+            }
+            const target = ['A', 'B'][random(2)];
+            scripts.push(kind < 3 ? {target, hat: 'flag', actions} : kind === 3 ? {target, hat: 'clone', actions} :
+                {target, hat: 'broadcast', arg: messages[level], actions});
+        }
+        const commands = Array.from({length: 8}, () => (random(3) ? {} : {broadcast: messages[random(messages.length)]}));
+        const program = {targets: T, scripts};
+        for (const pass of [false, true]) {
+            try {
+                compareWith(`random program ${round}`, program, commands, pass);
+            } catch (error) {
+                console.log(JSON.stringify({pass, scripts, commands}));
+                throw error;
+            }
+        }
+    }
+    console.log(`ok - ${rounds} random programs run in scratch-vm's order`);
+}
+
+// One script that fails does not take the others' turn, nor come back.
+{
+    const log = [];
+    const names = ['a', 'bad', 'c'];
+    const {runtime} = makeRuntime({
+        pass: true,
+        targetCount: 2,
+        scriptSpecs: names.map(name => ({target: 1, hat: 'flag', behavior: name})),
+        behaviors: Object.fromEntries(names.map(name => [name, ({runtime: host}) => {
+            log.push(name);
+            if (name === 'bad') throw new Error('bad');
+            host.requestRedraw();
+            return 1;
+        }]))
+    });
+    runtime.greenFlag();
+    runtime.step();
+    runtime.step();
+    assert.deepEqual(log, ['a', 'bad', 'c', 'a', 'c']);
+    assert.equal(runtime.errors.length, 1);
+    console.log('ok - a failing script ends alone');
+}
 
 // Cells near a see-through pixel hide nothing, also where a cell is smaller than a pixel's surroundings.
 for (const [w, h] of [[256, 19], [19, 256], [256, 256], [16, 16]]) {
@@ -551,6 +685,92 @@ function attachBody (builder, hat, body) {
         builder.blocks[first].parent = hat;
     }
 }
+// Threads that wait for variables are left alone until one is written. Random projects have to go the
+// same way as when every thread runs in every pass.
+await (async () => {
+    let seed = Number(process.env.WAIT_SEED || 991);
+    const random = n => (seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0, ((seed ^ (seed >>> 13)) >>> 0) % n);
+    const rounds = Number(process.env.WAIT_ROUNDS || 150);
+    let skipped = 0;
+    for (let round = 0; round < rounds; round++) {
+        const b = new ProjectBuilder(`waits${round}`);
+        const names = ['a', 'b', 'c', 'own'], messages = ['m0', 'm1', 'm2'];
+        const V = name => b.variableExpr(name);
+        const condition = depth => {
+            const kind = random(depth ? 7 : 5), name = names[random(4)];
+            if (kind < 3) return b.expr('operator_equals', {OPERAND1: V(name), OPERAND2: random(3)});
+            if (kind === 3) return b.expr('operator_lt', {OPERAND1: V(name), OPERAND2: V(names[random(4)])});
+            if (kind === 4) return b.expr('operator_gt', {OPERAND1: b.expr('operator_add', {NUM1: V(name), NUM2: 1}), OPERAND2: random(4)});
+            if (kind === 5) return b.expr('operator_not', {OPERAND: condition(0)});
+            return b.expr(random(2) ? 'operator_and' : 'operator_or', {OPERAND1: condition(0), OPERAND2: condition(0)});
+        };
+        let mark = 0;
+        const log = () => b.addList('log', b.expr('operator_join', {STRING1: S(`${mark++}:`), STRING2: b.expr('operator_join', {STRING1: V('a'), STRING2: V('own')})}));
+        const body = (depth, level) => {
+            const out = [];
+            for (let k = 1 + random(3); k > 0; k--) out.push(...statement(depth, level));
+            return b.chain(out);
+        };
+        const statement = (depth, level) => {
+            const kind = random(depth ? 18 : 10), name = names[random(4)];
+            if (kind < 2) return [log()];
+            if (kind < 4) return [b.setVar(name, random(3))];
+            if (kind === 4) return [b.setVar(name, b.expr('operator_mod', {NUM1: b.expr('operator_add', {NUM1: V(names[random(4)]), NUM2: 1}), NUM2: 3}))];
+            if (kind === 5) return [b.stmt('control_wait', {DURATION: random(2) ? 0 : 0.05})];
+            if (kind === 6 && level < 2) return [b.stmt(random(2) ? 'event_broadcast' : 'event_broadcastandwait', {BROADCAST_INPUT: b.broadcast(messages[level + 1 + random(2 - level)])})];
+            if (kind === 7) return [random(3) ? log() : b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})];
+            if (kind < 10) return [b.stmt('control_wait_until', {CONDITION: condition(1)}), log()];
+            if (kind < 13) return [b.stmt('control_repeat_until', {CONDITION: condition(1), SUBSTACK: body(depth - 1, level)}), log()];
+            if (kind < 16) return [b.stmt('control_if', {CONDITION: condition(1), SUBSTACK: body(depth - 1, level)})];
+            return [b.stmt('control_repeat', {TIMES: 3, SUBSTACK: body(depth - 1, level)})];
+        };
+        const start = (hat, level, forever) => {
+            const loop = forever ? [b.stmt('control_forever', {SUBSTACK: b.stmt('control_if', {CONDITION: condition(1), SUBSTACK: body(1, level)})})] : [];
+            attachBody(b, hat, [...Array.from({length: 1 + random(3)}, () => statement(2, level)).flat(), ...loop]);
+        };
+        for (let k = 2 + random(4); k > 0; k--) start(topHat(b, 'event_whenflagclicked'), -1, random(2));
+        messages.forEach((name, level) => {
+            const [, , id] = b.broadcast(name);
+            for (let k = 1 + random(2); k > 0; k--) start(topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [name, id]}}), level, !random(4));
+        });
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.setVar('own', random(3)), ...statement(1, 1), ...(random(2) ? [b.stmt('control_delete_this_clone')] : [])]);
+        for (const name of names) b.variable(name);
+        b.list('log');
+        // Everything but "own" is shared by the clones.
+        const edit = json => {
+            const [stage, sprite] = json.targets;
+            sprite.variables = structuredClone(sprite.variables);
+            for (const id of Object.keys(sprite.variables)) if (id !== 'v_own') { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+            stage.lists = sprite.lists;
+            sprite.lists = {};
+            for (const variable of [...Object.values(stage.variables), ...Object.values(sprite.variables)]) variable[1] = 0;
+        };
+        const runs = [];
+        for (const every of [true, false]) {
+            let now = 0;
+            const runtime = await compileBuilt(b, {edit, clock: () => (now += 2)});
+            runtime.config.maxClones = 12;
+            if (every) runtime.projectExports = {...runtime.projectExports, threads: undefined};
+            const shots = [];
+            runtime.greenFlag();
+            for (let frame = 0; frame < 12; frame++) {
+                if (frame === 4) runtime.targets[0].writeVariable(runtime.targets[0].info.variables.find(v => v.name === 'b'), 2);
+                if (frame === 7) runtime.startHats('broadcast', 'm0');
+                runtime.step();
+                const list = runtime.targets[0].info.lists[0];
+                shots.push(`${runtime.targets[0].readListItems(list, 0, runtime.targets[0].listLength(list)).join(' ')} | ${runtime.threads.length}`);
+                runtime.rt.rt_list_clear(runtime.targets[0].variableAddress(list));
+            }
+            assert.deepEqual(runtime.errors, []);
+            runs.push(shots);
+            if (!every) for (const thread of runtime.threads) if (runtime.values.readI32(thread.descPtr + 24)) skipped++;
+        }
+        assert.deepEqual(runs[1], runs[0], `random waits ${round}`);
+    }
+    assert.ok(skipped > rounds / 10, `only ${skipped} threads were left waiting`);
+    console.log(`ok - ${rounds} random projects with waiting threads (${skipped} left waiting)`);
+})();
+
 await (async () => {
     // tan(360) is +0 and loud? is loudness > 10 (false without a microphone).
     {

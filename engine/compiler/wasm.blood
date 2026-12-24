@@ -216,6 +216,9 @@ pub fn begin(mut c: C, np: u64) {
     c.tight = false
     c.argn.clear()
     c.again = NONE
+    c.idx_src = NONE
+    c.idx_loc = NONE
+    c.idx_list = 0
     let n = c.vs.len()
     c.els.clear()
     c.have = Vec.filled<u64>(n, 0)
@@ -235,7 +238,7 @@ fn name(mut o: Vec<u8>, s: str) {
 }
 
 /// モジュール全体。coderelはモジュール内の位置に直す
-pub fn module(mut c: C, scripts: u64, run: u64, spin: u64, start: u64) -> Vec<u8> {
+pub fn module(mut c: C, scripts: u64, run: u64, spin: u64, threads: u64, start: u64) -> Vec<u8> {
     let m: Vec<u8> = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
     let tab = import_table()
     let im: Vec<u8> = []
@@ -271,14 +274,17 @@ pub fn module(mut c: C, scripts: u64, run: u64, spin: u64, start: u64) -> Vec<u8
     let g: Vec<u8> = [1, 0]
     leb(mut g, tag)
     section(mut m, 13, g)
-    section(mut m, 6, [2, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B])
-    let e: Vec<u8> = [2]
+    section(mut m, 6, [3, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B])
+    let e: Vec<u8> = [3]
     name(mut e, "run")
     e.push(0)
     leb(mut e, run)
     name(mut e, "spin")
     e.push(0)
     leb(mut e, spin)
+    name(mut e, "threads")
+    e.push(0)
+    leb(mut e, threads)
     section(mut m, 7, e)
     let s: Vec<u8> = []
     leb(mut s, start)
@@ -302,9 +308,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, spin: u64, start: u64) -> Vec<u8
 /// 関数名。プロファイラとスタックトレースのため
 fn names(c: C) -> Vec<u8> {
     let b: Vec<u8> = []
-    leb(mut b, 11 + c.scripts.len() + c.ps.len())
-    let fixed = ["start", "run", "mod", "stuck", "spin", "num", "eq", "canon", "digit", "lt", "gt"]
-    for i in 0..11u64 {
+    leb(mut b, 14 + c.scripts.len() + c.ps.len())
+    let fixed = ["start", "run", "mod", "stuck", "spin", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle"]
+    for i in 0..14u64 {
         leb(mut b, FSTART + i)
         name(mut b, fixed[i])
     }
