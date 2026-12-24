@@ -737,6 +737,20 @@ impl Renderer for CpuRenderer {
         let costumes = &mut self.costumes;
         let costume = Costume::measure(spec, &mut costumes.fonts, costumes.source.is_none());
         let metrics = costume.metrics();
+        if let (Some(dir), Some(bytes)) = (std::env::var_os("FASTWARP_PICTURES"), spec.bytes) {
+            let picture = costume.scale_for(100.0).and_then(|scale| costume.decode(bytes, scale, &mut costumes.fonts));
+            let (w, h) = picture.as_ref().map_or((0, 0), |p| p.size());
+            let shift = picture.as_ref().map_or(0, |p| p.shift);
+            let head = format!("{} {} {} {} {w} {h}\n", metrics.width, metrics.height, metrics.center_x, metrics.center_y);
+            let mut out = head.into_bytes();
+            if let Some(picture) = &picture {
+                for y in 0..h {
+                    let row = picture.row(y >> shift);
+                    (0..w).for_each(|x| out.extend_from_slice(&row[(x >> shift) * 4..][..4]));
+                }
+            }
+            let _ = std::fs::write(std::path::Path::new(&dir).join(global_id.to_string()), out);
+        }
         if costumes.all.len() <= global_id as usize {
             costumes.all.resize_with(global_id as usize + 1, || None);
         }

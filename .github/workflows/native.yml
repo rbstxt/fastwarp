@@ -322,10 +322,8 @@ jobs:
           git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
           cd engine && node tools/conform/pianola.mjs "$RUNNER_TEMP/pianola" "$PART" "$RUNNER_TEMP/manifest.json"
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
-      - run: |
-          cd engine && node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 2 \
-            --engine both --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
-          sed -n '/^| project/,/^wrote/p' replay.md | grep -v ^wrote >> "$GITHUB_STEP_SUMMARY"
+      - run: d=engine/corpus/replay/393464757; [ ! -d $d ] || node tools/native-bench/shapes.mjs $d 'size|clone|switchcostume|bounce' 60
+      - run: cd engine && timeout 1500 node tools/conform/pictures.mjs "$PWD/../bin/fastwarp-run" $(cd corpus && ls -d replay/*/ | sed 's,/$,,')
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 
