@@ -346,6 +346,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         canvas: rect,
         view: editor.view,
     };
+    // History used to restore the document after image(), so the input
+    // frame submitted the old texture and the new one waited a whole frame.
+    // Leave shortcuts to the text widget first while a label is being edited.
+    let history_key = editor.text.is_none() && ui.input(|i| {
+        i.key_pressed(egui::Key::Z) || i.key_pressed(egui::Key::Y)
+    });
+    if history_key {
+        editor.keys(ui, mapping.visible());
+    }
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping, view_moving);
     let crosshair_tex = crosshair_texture(ui.ctx());
@@ -428,7 +437,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         StrokeKind::Inside,
     );
     text(editor, ui, mapping);
-    editor.keys(ui, mapping.visible());
+    if !history_key {
+        editor.keys(ui, mapping.visible());
+    }
     if hovered
         && editor.eyedropper.is_some()
         && let Some(position) = position
@@ -1006,6 +1017,40 @@ mod tests {
         measure_costume_frames(true);
     }
     #[test]
+    fn keyboard_history_uploads_only_the_changed_region_in_the_input_frame() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>
+            <rect x='140' y='100' width='20' height='10'/><rect width='480' height='360'/>
+        </svg>";
+        editor.document = Document::Vector(
+            vector::Vector::import(svg, Point::new(240.0, 180.0), editor.board).unwrap(),
+        );
+        editor.invalidate();
+        editor.selection = Selection::Vector(vec![0]);
+        editor.action(Action::Delete);
+        let outer = egui::Rect::from_min_size(Pos2::ZERO, vec2(740.0, 540.0));
+        let theme = Theme::default();
+        let frame = |editor: &mut Editor, events| {
+            let input = egui::RawInput { screen_rect: Some(outer), events, ..Default::default() };
+            ctx.run_ui(input, |ui| show(editor, ui, outer, &theme))
+        };
+        frame(&mut editor, vec![]).drop_without_applying_deltas();
+        for (key, count) in [(egui::Key::Z, 2), (egui::Key::Y, 1)] {
+            let output = frame(&mut editor, vec![egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }]);
+            assert_eq!(editor.scene_bounds.visual.len(), count);
+            let tex = editor.texture.as_ref().unwrap();
+            assert_eq!(tex.generation, editor.generation);
+            let updates = &output.textures_delta.set[&tex.handle.id()];
+            assert!(updates.iter().any(|d| d.image.size() != tex.pixel_size));
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn vector_patch_matches_full_render_on_the_same_device_grid() {
         let board = Rect::new(0.0, 0.0, 160.0, 120.0);
         let import = |body: &str| {
@@ -1281,8 +1326,10 @@ mod tests {
             label: &str,
         ) {
             editor.action(Action::Undo);
+            assert_partial_vector(editor, grid, after, &format!("{label}: undo patch"));
             assert_bytes_equal(&grid.render(editor), before, grid.size, &format!("{label}: undo"));
             editor.action(Action::Redo);
+            assert_partial_vector(editor, grid, before, &format!("{label}: redo patch"));
             assert_bytes_equal(&grid.render(editor), after, grid.size, &format!("{label}: redo"));
         }
 
@@ -2432,7 +2479,9 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 let viewport_tree = if editor.drag_scene.is_none() && has_text {
-                    vector.viewport_tree(
+                    vector.viewport_scene(
+                        tree,
+                        &mut editor.viewport_cache,
                         &editor.project_fonts,
                         kurbo::Affine::scale(scale)
                             * kurbo::Affine::translate(-world_origin.to_vec2()),
@@ -2574,7 +2623,7 @@ fn artwork_crop(
 }
 
 fn render_vector_artwork(
-    tree: &resvg::usvg::Tree,
+    tree: &dyn vector::SceneSource,
     drag_scene: Option<&DragScene>,
     preview: Option<&resvg::usvg::Tree>,
     [width, height]: [u32; 2],
@@ -2593,7 +2642,7 @@ fn render_vector_artwork(
                     let transform =
                         resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32)
                             .post_translate(tx, ty);
-                    resvg::render(layer_tree, transform, &mut pixmap.as_mut());
+                    vector::SceneSource::draw(layer_tree.as_ref(), transform, &mut pixmap.as_mut());
                 }
                 DragLayer::Active {
                     tree: layer_tree,
@@ -2605,7 +2654,7 @@ fn render_vector_artwork(
                                 tx + (delta.x * scale) as f32,
                                 ty + (delta.y * scale) as f32,
                             );
-                    resvg::render(layer_tree, transform, &mut pixmap.as_mut());
+                    vector::SceneSource::draw(layer_tree.as_ref(), transform, &mut pixmap.as_mut());
                 }
             }
         }
@@ -2623,7 +2672,7 @@ fn render_vector_artwork(
 
 fn patch_vector_texture(
     texture: &mut CanvasTexture,
-    tree: &resvg::usvg::Tree,
+    tree: &dyn vector::SceneSource,
     drag_scene: Option<&DragScene>,
     preview: Option<&resvg::usvg::Tree>,
     bounds: Rect,
