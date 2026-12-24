@@ -1,20 +1,6 @@
 name: micro
 on: {push: {branches: [bench/micro]}}
 jobs:
-  run:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: 24}
-      - run: |
-          lscpu | grep "Model name"
-          for k in 1 2 3; do
-            echo "## 従来命令"; NORELAX=1 REPS=1 node bn.mjs d_op a_*.sb3 | grep 最速
-            echo "## d_rel #145"; REPS=1 node bn.mjs d_rel a_*.sb3 | grep 最速
-            echo "## d_wh #146"; REPS=1 node bn.mjs d_wh a_*.sb3 | grep 最速
-            echo "## d_op #147"; REPS=1 node bn.mjs d_op a_*.sb3 | grep 最速
-          done
   perf:
     runs-on: ubuntu-latest
     steps:
@@ -28,7 +14,7 @@ jobs:
             REPS=2 perf record -q -k mono -e cpu-clock -F 5000 -o $n.data node --perf-prof bn.mjs d_op a_$n.sb3 > /dev/null 2>&1
             perf inject -j -i $n.data -o $n.jit 2>/dev/null
             echo "## $n"; perf report -i $n.jit --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | head -6
-            S=$(perf report -i $n.jit --stdio -F symbol 2>/dev/null | grep -v "^#" | grep -v "^$" | head -1 | sed 's/^ *\[.\] //;s/ *$//')
+            S=$(perf report -i $n.jit --stdio 2>/dev/null | grep -o 'JS:k_.*turbofan' | head -1); echo "$S"
             perf annotate -i $n.jit --stdio -s "$S" 2>/dev/null > $n.txt; wc -l $n.txt
           done
       - uses: actions/upload-artifact@v4
