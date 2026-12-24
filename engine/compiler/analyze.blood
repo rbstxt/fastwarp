@@ -17,7 +17,7 @@ pub fn analyze(mut c: C) {
         c.changed = false
         for i in 0..c.ps.len() {
             let p = c.ps[i]
-            let y = yields(mut c, p.body, p.warp, i)
+            let y = yields(mut c, p.body, p.warp, i) || p.y
             if y != p.y {
                 c.ps[i].y = y
                 c.changed = true

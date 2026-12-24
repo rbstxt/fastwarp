@@ -1067,7 +1067,7 @@ fn numn(mut c: C, i: u64) {
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
-    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m)) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
+    is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m) && !c.ps[c.args[n.a]].y) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume)
 }
 
 /// 入れるときに数値へ直しうる値か。joinは続けて伸ばすことが多いので文字列のまま置く

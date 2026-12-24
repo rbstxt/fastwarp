@@ -62,6 +62,7 @@ function project(define, main, variables = { total: ['total', 0], x: ['x', 0] })
     set: (name, x) => block('data_setvariableto', { VALUE: x }, { VARIABLE: [name, name] }),
     ret: x => block('procedures_return', { VALUE: x }),
     stopThis: () => block('control_stop', {}, { STOP_OPTION: ['this script', null] }),
+    wait: x => block('control_wait', { DURATION: x }),
     add: (a, b) => [3, block('operator_add', { NUM1: a, NUM2: b }), [10, '']],
     sub: (a, b) => [3, block('operator_subtract', { NUM1: a, NUM2: b }), [10, '']],
     mul: (a, b) => [3, block('operator_multiply', { NUM1: a, NUM2: b }), [10, '']],
@@ -151,6 +152,21 @@ check('stop this script falls back to empty text', b => {
   b.def('stopped', [], () => [b.stopThis(), b.ret(b.num(7))]);
 }, b => b.set('total', b.call('stopped')), 'total', '');
 
+check('yielding numeric reporter stays unsupported', b => {
+  const p = b.declare('yieldnum', []);
+  p.mutation.warp = 'false';
+  b.fill(p, () => [b.wait(b.num(0)), b.ret(b.num(7))]);
+}, b => b.set('total', b.add(b.call('yieldnum'), b.num(1))), 'total', 1);
+
+check('non-warp recursive reporter stays unsupported', b => {
+  const p = b.declare('countdown', ['n']);
+  p.mutation.warp = 'false';
+  b.fill(p, () => [
+    b.if(b.eq(b.arg('n'), b.num(0)), [b.ret(b.num(7))]),
+    b.ret(b.call('countdown', [b.sub(b.arg('n'), b.num(1))])),
+  ]);
+}, b => b.set('total', b.call('countdown', [b.num(1)])), 'total', 0);
+
 check('string return', b => {
   b.def('pick', ['n'], () => [
     b.ifElse(b.eq(b.arg('n'), b.num(1)), [b.ret(b.text('abc'))], [b.ret(b.text('de'))]),
@@ -164,6 +180,10 @@ check('boolean return', b => {
 check('NaN return is exact in arithmetic', b => {
   b.def('nan', [], () => [b.ret(b.sqrt(b.num(-1)))]);
 }, b => b.set('total', b.add(b.call('nan'), b.num(1))), 'total', 1);
+
+check('infinity multiplication keeps NaN in the return type', b => {
+  b.def('infnan', [], () => [b.ret(b.mul(b.num(0), b.num(Infinity)))]);
+}, b => b.set('total', b.add(b.call('infnan'), b.num(1))), 'total', 1);
 
 check('NaN return stays NaN as a value', b => {
   b.def('nanvalue', [], () => [b.ret(b.sqrt(b.num(-1)))]);
