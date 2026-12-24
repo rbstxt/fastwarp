@@ -182,7 +182,7 @@ export class HostRuntime {
     // Lives in memory only: compiled code sets it too (a wait asks for a redraw).
     get redrawRequested () {
         const values = this.values;
-        if (values.memory.buffer !== values._buffer) values.refresh();
+        values.refresh();
         return values.i32[(this.ioPtr + 20) >> 2] !== 0;
     }
     set redrawRequested (value) {
@@ -307,8 +307,13 @@ export class HostRuntime {
     }
 
     placeBehindOther (target, other) {
-        const position = this.executableTargets.indexOf(other);
-        this.setExecutablePosition(target, position);
+        const list = this.executableTargets, position = list.indexOf(other);
+        // A new clone is last.
+        if (position > 0 && list[list.length - 1] === target) {
+            list.pop();
+            list.splice(position, 0, target);
+            this.layersChanged();
+        } else this.setExecutablePosition(target, position);
     }
 
     layer (target, mode, amount) {
@@ -339,7 +344,8 @@ export class HostRuntime {
         this.stopForTarget(target, exception);
         if (this.renderer && this.renderer.setBubble) this.renderer.setBubble(target.ptr, null, false);
         this.removeExecutable(target);
-        this.targets = this.targets.filter(other => other !== target);
+        const place = this.targets.lastIndexOf(target);
+        if (place !== -1) this.targets.splice(place, 1);
         this.targetByPtr.delete(target.ptr);
         const siblings = target.original.clones;
         const index = siblings.indexOf(target);
@@ -478,7 +484,7 @@ export class HostRuntime {
         // redrawRequested immediately; mirroring that here is what prevents a
         // non-warp loop from running more than one iteration in a frame.
         const values = this.values;
-        if (values.memory.buffer !== values._buffer) values.refresh();
+        values.refresh();
         const i32 = values.i32, cmd = this.cmdPtr >> 2;
         if (i32[cmd + 1] | i32[cmd + 4] | i32[cmd + 7] | i32[cmd + 9]) this._setRedraw(true, i32);
         // rt sets this word along with any target's. Only hidden targets being dirty stays so until
@@ -624,7 +630,7 @@ export class HostRuntime {
                 return 0;
             }
             const values = this.values;
-            if (values.memory.buffer !== values._buffer) values.refresh();
+            values.refresh();
             const i32 = values.i32;
             let allWaiting = true;
             for (let i = 0; i < list.length; i++) {
