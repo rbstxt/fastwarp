@@ -254,7 +254,7 @@ fn oper(mut c: C, o: Op) {
 }
 
 /// trigの表: 多項式の係数(1e10倍したsin、度のまま)、1/180、180、2^52*1.5、1e-7、0.499、1e10、0.5。
-/// 後ろの16バイトは、答えを覚えない呼び出しの書き捨て場所
+/// 後ろの24バイトは、答えを覚えない呼び出しの書き捨て場所
 pub const TURN_TABLE: u64 = 14
 pub fn turn_table() -> Vec<f64> {
     [174532925.19936746, -8860.961556710723, 0.13496016191276408, -0.0000009788382485116465, 0.0000000000041411955317889015, -0.000000000000000011456541354998056, 0.000000000000000000000021427171894772176,
@@ -270,7 +270,7 @@ pub fn turn_table() -> Vec<f64> {
 /// (V8は取り込みを見分けて組み込みの呼び出しにする)。
 /// 定数を表から読むのは、機械語では64ビットの定数を作るのに何命令もかかるため。
 ///
-/// 2つ目の引数の番地に、角度と答えを書いて覚えておく(turned)。
+/// 2つ目の引数の番地に、角度と答え(sinは+8、cosは+16)を書いて覚えておく(turned)。
 pub fn trig(mut c: C, f: u64) {
     begin(mut c, 2)
     let q = local(mut c, TI)
@@ -375,9 +375,149 @@ pub fn trig(mut c: C, f: u64) {
     c.mem(F64ST, 0)
     c.get_(1)
     c.get_(w)
-    c.mem(F64ST, 8)
+    c.mem(F64ST, if cosine { 16 } else { 8 })
     c.get_(w)
     finish(mut c, "fi>f", 2)
+}
+
+/// 同じ角度のsinとcosを、trigと同じ計算で同時に求めて覚える。上の半分がcos。どちらかがその計算では決まらなければ1つずつ求める
+pub fn trig_both(mut c: C) {
+    begin(mut c, 2)
+    let q = local(mut c, TI)
+    c.addr(c.turn_at)
+    c.set_(q)
+    let v: Vec<u64> = []
+    for _ in 0..7u64 {
+        c.lt.push(TV)
+        v.push(c.np + c.lt.len() - 1)
+    }
+    let x = v[0]
+    let t = v[1]
+    let r = v[2]
+    let z = v[3]
+    let zz = v[4]
+    let y = v[5]
+    let half = v[6]
+    c.get_(0)
+    wide(mut c, 0x14)
+    c.set_(x)
+    wide(mut c, 0x0C)
+    c.o.append_copy([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xE0, 0x3F])
+    c.set_(half)
+    c.get_(x)
+    twice(mut c, q, 7)
+    wide(mut c, VMUL)
+    c.get_(half)
+    wide(mut c, VADD)
+    twice(mut c, q, 9)
+    wide(mut c, VADD)
+    c.set_(t)
+    c.get_(x)
+    c.get_(t)
+    twice(mut c, q, 9)
+    wide(mut c, VSUB)
+    c.get_(half)
+    wide(mut c, VSUB)
+    twice(mut c, q, 8)
+    wide(mut c, VMUL)
+    wide(mut c, VSUB)
+    c.tee_(r)
+    c.get_(r)
+    wide(mut c, VMUL)
+    c.tee_(z)
+    c.get_(z)
+    wide(mut c, VMUL)
+    c.set_(zz)
+    c.get_(r)
+    pairs_of(mut c, q, z, 0)
+    c.get_(zz)
+    pairs_of(mut c, q, z, 2)
+    wide(mut c, VMUL)
+    wide(mut c, VADD)
+    c.get_(zz)
+    c.get_(zz)
+    wide(mut c, VMUL)
+    pairs_of(mut c, q, z, 4)
+    c.get_(zz)
+    twice(mut c, q, 6)
+    wide(mut c, VMUL)
+    wide(mut c, VADD)
+    wide(mut c, VMUL)
+    wide(mut c, VADD)
+    wide(mut c, VMUL)
+    c.tee_(y)
+    // rを整数に丸めた答えに使い回す
+    wide(mut c, 0x94)
+    c.set_(r)
+    c.get_(y)
+    c.get_(r)
+    wide(mut c, VSUB)
+    wide(mut c, 0xEC)
+    c.get_(x)
+    wide(mut c, 0xEC)
+    twice(mut c, q, 10)
+    wide(mut c, VMUL)
+    wide(mut c, VADD)
+    twice(mut c, q, 11)
+    wide(mut c, 0x49)
+    c.get_(r)
+    wide(mut c, 0x0C)
+    for _ in 0..16u64 { c.b(0) }
+    wide(mut c, 0x48)
+    wide(mut c, 0x4E)
+    wide(mut c, 0xC3)
+    if_(mut c)
+    c.get_(1)
+    c.get_(0)
+    c.mem(F64ST, 0)
+    c.get_(1)
+    c.get_(r)
+    c.get_(t)
+    c.i32(63)
+    wide(mut c, 0xCB)
+    wide(mut c, 0x51)
+    twice(mut c, q, 12)
+    wide(mut c, VDIV)
+    wide(mut c, 0x0B)
+    c.b(3)
+    c.u(8)
+    else_(mut c)
+    for f in [FSIN, FCOS] {
+        c.get_(0)
+        c.get_(1)
+        c.call_(f)
+        c.b(0x1A)
+    }
+    end(mut c)
+    finish(mut c, "fi>", 2)
+}
+
+const TV: u8 = 0x7B
+const VADD: u64 = 0xF0
+const VSUB: u64 = 0xF1
+const VMUL: u64 = 0xF2
+const VDIV: u64 = 0xF3
+
+/// 128ビットの命令
+fn wide(mut c: C, op: u64) {
+    c.b(0xFD)
+    c.u(op)
+}
+
+/// 表のk番目を2つ並べる
+fn twice(mut c: C, q: u64, k: u64) {
+    c.get_(q)
+    wide(mut c, 0x0A)
+    c.b(3)
+    c.u(k * 8)
+}
+
+fn pairs_of(mut c: C, q: u64, z: u64, k: u64) {
+    twice(mut c, q, k)
+    twice(mut c, q, k + 1)
+    c.get_(z)
+    wide(mut c, VMUL)
+    wide(mut c, VADD)
 }
 
 /// 表のk番目
@@ -395,23 +535,37 @@ fn pair_of(mut c: C, q: u64, z: u64, k: u64) {
     c.b(0xA0)
 }
 
-/// 積まれた角度のsinかcos。前と同じ角度なら、atに覚えた答えを使う。
-/// カメラの向きのように、点ごとに同じ角度の計算をくり返す作品が多い
-fn turned(mut c: C, f: u64, at: u64) {
+/// 積まれた角度のsinかcos。前と同じ角度なら、覚えた答えを使う。カメラの向きのように、点ごとに同じ角度の計算をくり返す作品が多い。
+/// turnは覚える場所。場所は8の倍数なので、最下位のビットを「同じ角度のsinとcosの両方を使う」印にする
+fn turned(mut c: C, cosine: bool, turn: u64) {
+    let at = turn & ~1u64
+    let off: u64 = if cosine { 16 } else { 8 }
     let x = local(mut c, TD)
     c.tee_(x)
     c.addr(at)
     c.mem(F64LD, 0)
-    c.b(0x61)
-    c.b(0x04)
-    c.b(TD)
-    c.addr(at)
-    c.mem(F64LD, 8)
-    c.b(0x05)
-    c.get_(x)
-    c.addr(at)
-    c.call_(f)
-    c.b(0x0B)
+    if (turn & 1) != 0 {
+        c.b(0x62)
+        c.b(0x04)
+        c.b(0x40)
+        c.get_(x)
+        c.addr(at)
+        c.call_(FBOTH)
+        c.b(0x0B)
+        c.addr(at)
+        c.mem(F64LD, off)
+    } else {
+        c.b(0x61)
+        c.b(0x04)
+        c.b(TD)
+        c.addr(at)
+        c.mem(F64LD, off)
+        c.b(0x05)
+        c.get_(x)
+        c.addr(at)
+        c.call_(if cosine { FCOS } else { FSIN })
+        c.b(0x0B)
+    }
     free(mut c, TD, x)
 }
 
@@ -881,8 +1035,8 @@ pub fn nf(mut c: C, i: u64) {
             return
         }
         if n.op is .Sin | .Cos && i < c.turns.len() && c.turns[i] != 0 && !c.cold {
-            let at = c.turns[i]
-            turned(mut c, if n.op == Op.Sin { FSIN } else { FCOS }, at)
+            let turn = c.turns[i]
+            turned(mut c, n.op == Op.Cos, turn)
             return
         }
         if is_binary(n.op) { nx(mut c, n.b) }

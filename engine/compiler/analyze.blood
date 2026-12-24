@@ -545,38 +545,54 @@ fn layout(mut c: C) {
     }
 }
 
-/// sinとcosの表と、最後の角度と答えを覚える場所を用意する(expr.bloodのtrigとturned)。
-/// 覚えるのは、変数や引数の角度と、同じ式が何度も出てくる角度。同じ式どうしは場所を共有する。
+/// sinとcosの表と、最後の角度と答えを覚える場所(角度、sin、cos)を用意する(expr.bloodのtrigとturned)。
+/// 覚えるのは、変数や引数の角度と、同じ式が何度も出てくる角度。同じ式の角度は場所を共有し、
+/// sinとcosの両方を使うなら、turnsの最下位のビットを立てる(一度に求める)。
 fn turn_places(mut c: C) {
     align(mut c)
     c.turn_at = c.img.len()
     for x in turn_table() { c.img.push_u64_le(x.to_bits()) }
-    c.img.resize_u8(c.img.len() + 16, 0)
+    c.img.resize_u8(c.img.len() + 24, 0)
     c.turns = Vec.filled<u64>(c.ns.len(), 0)
+    // 同じ角度の仲間。of: 仲間の番号+1、uses: 使い方(1 sin、2 cos)、count: 何か所か
+    let of = Vec.filled<u64>(c.ns.len(), 0)
     let firsts: Vec<u64> = []
+    let uses: Vec<u64> = []
+    let count: Vec<u64> = []
     for i in 1..c.ns.len() {
         let n = c.ns[i]
         if !(n.op is .Sin | .Cos) { continue }
         let k = firsts.len()
-        let first = i
+        let g = NONE
         for _ in 0..64u64 {
             if k == 0 { break }
             k -= 1
-            if same_expr(c, firsts[k], i) {
-                first = firsts[k]
+            if same_expr(c, c.ns[firsts[k]].a, n.a) {
+                g = k
                 break
             }
         }
-        if first == i { firsts.push(i) }
-        if first == i && !(c.ns[n.a].op is .Var | .Arg) { continue }
-        if c.turns[first] == 0 {
-            let at = c.img.len()
-            // 覚えていない時の中身は、角度0の答え
-            c.img.push_u64_le(0)
-            c.img.push_u64_le(if n.op == Op.Cos { 1.0f64.to_bits() } else { 0 })
-            c.turns[first] = at
+        if g == NONE {
+            g = firsts.len()
+            firsts.push(i)
+            uses.push(0)
+            count.push(0)
         }
-        c.turns[i] = c.turns[first]
+        uses[g] |= if n.op == Op.Sin { 1 } else { 2 }
+        count[g] += 1
+        of[i] = g + 1
+    }
+    let at = Vec.filled<u64>(firsts.len(), 0)
+    for i in 1..of.len() {
+        if of[i] == 0 { continue }
+        let g = of[i] - 1
+        if count[g] < 2 && !(c.ns[c.ns[i].a].op is .Var | .Arg) { continue }
+        if at[g] == 0 {
+            at[g] = c.img.len()
+            // 覚えていない時の中身は、角度0の答え
+            for x in [0.0f64, 0.0f64, 1.0f64] { c.img.push_u64_le(x.to_bits()) }
+        }
+        c.turns[i] = at[g] | (if uses[g] == 3 { 1 } else { 0 })
     }
 }
 

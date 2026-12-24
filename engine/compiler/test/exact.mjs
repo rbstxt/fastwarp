@@ -55,6 +55,8 @@ function numbers (run) {
     ...ks.slice(0, 9).map(k => [`mod ${k} = 0`, x => same(two('mod', x, k), 0), n => mod(n, k) === 0]),
     ...divisors.map(k => [`/ ${k}`, x => two('divide', x, k), n => n / k]),
     ['sin', x => math('sin', x), degrees(Math.sin)], ['cos', x => math('cos', x), degrees(Math.cos)],
+    // Of the same angle, both are worked out at once.
+    ['sin - cos', x => two('subtract', math('sin', x), math('cos', x)), n => number(degrees(Math.sin)(n)) - number(degrees(Math.cos)(n))],
     // By zero: the infinities, and NaN, which counts as 0 in the next block.
     ...[['mod 3', x => two('mod', x, 3), n => mod(n, 3)], ['/ 2', x => two('divide', x, 2), n => n / 2], ['cos', x => math('cos', x), degrees(Math.cos)]]
       .map(([name, block, answer]) => [`/ 0 ${name}`, x => block(two('divide', x, 0)), n => answer(number(n / 0))])

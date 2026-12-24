@@ -21,7 +21,8 @@ pub const FCOS: u64 = IMPORTS + 16
 pub const FAPPEND: u64 = IMPORTS + 17
 pub const FSEND: u64 = IMPORTS + 18
 pub const FBUSY: u64 = IMPORTS + 19
-pub const FIRST: u64 = IMPORTS + 20
+pub const FBOTH: u64 = IMPORTS + 20
+pub const FIRST: u64 = IMPORTS + 21
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -2203,6 +2204,7 @@ fn helpers(mut c: C) {
     append(mut c)
     host_or(mut c, RT_SEND, H_BROADCAST)
     host_or(mut c, RT_BUSY, H_BUSY)
+    trig_both(mut c)
 }
 
 /// send(T, 名前, 待つか)とbusy(handle): まずrtに頼み、rtにできなければ(-1)ホストに頼む
