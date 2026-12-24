@@ -17,14 +17,14 @@
 //! All parts and the whole module catch the same exceptions. Each has its own globals: the compiler keeps nothing in them but the
 //! address of the IO block, a counter that decides when to look at the clock, and marks for a loop that is not used here.
 
+use crate::engine::Code;
 use crate::exnref::{leb_u32, read_leb};
 use crate::host::{Cx, Host};
 use crate::inject::{ctl, state, thread};
-use crate::engine::Code;
 use crate::order::Order;
 use crate::values::Mem;
 use anyhow::{Context, Result, bail};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 use wasmparser::{BinaryReader, FunctionBody, Operator};
@@ -57,6 +57,7 @@ pub fn mode() -> Mode {
 }
 
 /// A `call` in a function: where its operand is, how long, what it calls, and whether inside a loop.
+#[derive(Clone)]
 struct Call {
     at: usize,
     len: usize,
@@ -65,7 +66,7 @@ struct Call {
 }
 
 /// What a function needs of its module.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Uses {
     calls: Vec<Call>,
     imports: Vec<u32>,
@@ -303,30 +304,31 @@ impl Split {
     /// The functions that have to come together with these, in two parts: the first runs through once when it is called; the second has
     /// loops, with all that is called in them. Calls between the two go by way of the table.
     fn choose(&self, roots: impl Iterator<Item = u32>) -> Result<[Chosen; 2]> {
-        let mut chosen: HashMap<u32, (bool, Uses)> = HashMap::new();
+        // In which of the two each is.
+        let mut chosen: HashMap<u32, ([bool; 2], Uses)> = HashMap::new();
         let mut todo: Vec<(u32, bool)> = roots.map(|f| (f, false)).collect();
         while let Some((f, busy)) = todo.pop() {
-            let (busy, uses) = match chosen.remove(&f) {
-                Some((was, uses)) if was || !busy => {
-                    chosen.insert(f, (was, uses));
-                    continue;
-                }
-                Some((_, uses)) => (busy, uses),
-                None => {
-                    let uses = self.uses(f, true)?;
-                    (busy || uses.loops && self.own(f).is_none(), uses)
-                }
+            let (places, uses) = match chosen.entry(f) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => new.insert(([false; 2], self.uses(f, true)?)),
             };
+            let busy = busy || uses.loops && self.own(f).is_none();
+            if std::mem::replace(&mut places[busy as usize], true) {
+                continue;
+            }
             for call in &uses.calls {
                 if busy || call.busy || self.body(call.function).len() <= SMALL && !self.enters.contains_key(&call.function) {
                     todo.push((call.function, busy || call.busy));
                 }
             }
-            chosen.insert(f, (busy, uses));
         }
         let (mut once, mut busy) = (Chosen::new(), Chosen::new());
-        for (f, (is_busy, uses)) in chosen {
-            if is_busy { &mut busy } else { &mut once }.insert(f, uses);
+        for (f, (places, uses)) in chosen {
+            // Small ones are in both, as the table has no entry for them.
+            if places == [true; 2] && !self.listed(f, &uses) {
+                once.insert(f, uses.clone());
+            }
+            if places[1] { &mut busy } else { &mut once }.insert(f, uses);
         }
         // Every module has to set its globals.
         for part in [&mut once, &mut busy] {
@@ -638,7 +640,8 @@ pub fn need(cx: &mut Cx, entry: u32) -> Result<()> {
 
 fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     let split = &parts.split;
-    let mut roots = vec![split.function(entry).context("no such function")?];
+    let wanted = split.function(entry).context("no such function")?;
+    let mut roots = vec![wanted];
     // Threads that have their turn soon.
     let c = cx.data().threads.ctl;
     let m = Mem(cx.data().wasm().memory.data(&*cx));
@@ -666,6 +669,9 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     for module in [once, busy].iter().flatten() {
         crate::engine::perf_map("part", module);
         link(cx, &mut parts.linker, module)?;
+    }
+    if !parts.there[(wanted - parts.split.first) as usize] {
+        bail!("function {entry} has no entry");
     }
     Ok(())
 }
@@ -850,6 +856,24 @@ mod tests {
         assert_eq!((split.function(0), split.function(1 + 3), split.function(7)), (Some(4), Some(5), None));
         let [once, busy] = split.choose([6].into_iter()).unwrap();
         assert_eq!((sorted(&once), sorted(&busy)), (vec![6], vec![]));
+    }
+
+    /// What is called both once and in a loop is in both parts if the table has no entry for it, else in that with the loops.
+    #[test]
+    fn the_table_has_all_that_is_called_by_way_of_it() {
+        let mut split = module();
+        let (small, large) = (7, 6);
+        // 6 calls 7: make 7 small.
+        let at = split.bodies[(small - split.first) as usize].start;
+        split.wasm[at + SMALL] = 0;
+        split.bodies[(small - split.first) as usize] = at + SMALL..at + SMALL + 2;
+        let [once, busy] = split.choose([4, large].into_iter()).unwrap();
+        assert_eq!((sorted(&once), sorted(&busy)), (vec![7], vec![4, 5, 6, 7]));
+        for part in [&once, &busy] {
+            for call in part.values().flat_map(|uses| &uses.calls) {
+                assert!(part.contains_key(&call.function) || split.listed(call.function, &split.uses(call.function, true).unwrap()));
+            }
+        }
     }
 
     #[test]
