@@ -50,8 +50,6 @@ mod tabs_bar;
 mod url_params;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
-#[cfg(target_arch = "wasm32")]
-mod memprobe_alloc;
 
 // Pure-native desktop host (embedded V8 + TurboWarp `scratch-vm`, `rw-stage-render`, remote
 // project loading, cloud variables, restore points). Exposed from the library so the CLI binary

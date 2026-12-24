@@ -2996,7 +2996,6 @@ fn pack_text_items(
         }
 
         let mut ok = false;
-        rw_core::memprobe::note(42, pending.len() as u64, u64::from(bw), u64::from(bh));
         if use_external_copy
             && let Some(canvas) = text::rasterize_atlas_canvas(bw, bh, &draws)
         {
@@ -3387,12 +3386,6 @@ fn build_text_batch(
         preserve_debounce.unwrap_or((build_scale, now));
     let packed_world = overflowed.then_some(world);
     let chunked = !full_scene;
-    rw_core::memprobe::note(
-        40,
-        verts.len() as u64,
-        verts.capacity() as u64,
-        idxs.len() as u64,
-    );
     Some(GpuTextBatch {
         source: Arc::downgrade(scene),
         zoom_state: BatchZoomState {
@@ -3535,12 +3528,6 @@ fn extend_text_batch_chunks(
     batch.index_count = batch.cpu_indices.len() as u32;
     batch.raster_origin_x = raster_origin_x;
     batch.uploaded_revision = scene.revision;
-    rw_core::memprobe::note(
-        41,
-        batch.cpu_verts.len() as u64,
-        batch.cpu_verts.capacity() as u64,
-        batch.cpu_indices.len() as u64,
-    );
     true
 }
 
