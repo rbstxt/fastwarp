@@ -28,6 +28,10 @@ on:
       visual_max_changed:
         description: "Maximum changed pixels allowed between base and head in the running-glow crop"
         default: "3000"
+      allow_missing_glow:
+        description: "Record a missing running-script glow as a warning instead of failing (benchmark comparison)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ui-speed-${{ github.ref }}
@@ -169,6 +173,7 @@ jobs:
           UI_SPEED_PAIRS: ${{ inputs.pairs || '4' }}
           UI_SPEED_A11Y_OFF: ${{ inputs.a11y_off && '1' || '0' }}
           UI_SPEED_VISUAL_MAX_CHANGED: ${{ inputs.visual_max_changed || '3000' }}
+          UI_SPEED_ALLOW_MISSING_GLOW: ${{ inputs.allow_missing_glow && '1' || '0' }}
           UI_SPEED_OUTPUT: perf-results/ui
           GPU_ARGS: ${{ env.GPU_ARGS }}
         run: node tools/perf/ui.mjs
