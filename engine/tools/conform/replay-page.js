@@ -83,12 +83,13 @@
     return Array.from({ length: LIST_SAMPLES }, (_, i) => value(list[Math.floor(i * step)]));
   };
   const byCodePoint = (x, y) => {
-    const a = [...x], b = [...y];
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      const d = a[i].codePointAt(0) - b[i].codePointAt(0);
+    const xi = x[Symbol.iterator](), yi = y[Symbol.iterator]();
+    for (;;) {
+      const a = xi.next(), b = yi.next();
+      if (a.done || b.done) return a.done ? (b.done ? 0 : -1) : 1;
+      const d = a.value.codePointAt(0) - b.value.codePointAt(0);
       if (d) return d;
     }
-    return a.length - b.length;
   };
   const utf8 = new TextEncoder();
   const fnv1aBytes = text => {
@@ -240,7 +241,7 @@
     }
     ctx.drawTarget = () => { if (withDrawing) renderer.draw(); };
     const gl = renderer.gl, pixel = new Uint8Array(4);
-    ctx.finishGpu = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    ctx.finishGpu = () => { if (withDrawing) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); };
     ctx.stateText = () => stateText(twTargets(vm));
     setupTWInput(ctx, recording);
     return ctx;
@@ -557,7 +558,7 @@
       window.__replayContext = ctx;
       return true;
     },
-    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false } = {}) {
+    async run (recording, { id = 'project', budgetMs = 6000, withDrawing = false, withStates = true } = {}) {
       const ctx = window.__replayContext;
       const kind = ctx.kind;
       ctx.frame = 0;
@@ -603,11 +604,13 @@
         if (CHECKPOINTS.includes(frame)) {
           const c = realNow();
           checkpoints[frame] = scriptMs;
-          const text = ctx.stateText();
-          states[frame] = fnv1aBytes(text);
-          stateTexts[frame] = text;
+          if (withStates) {
+            const text = ctx.stateText();
+            states[frame] = fnv1aBytes(text);
+            stateTexts[frame] = text;
+          }
           checkMs += realNow() - c;
-          console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame]}`);
+          console.log(`[REPLAY] checkpoint ${frame} ${frameMs} ${scriptMs} ${drawMs} ${drifted} ${states[frame] ?? '-'}`);
           // The state text goes back with the result, not through the console: printing a large
           // state here would spend the replay's real-time budget on diagnostics.
         }
@@ -615,7 +618,7 @@
       console.log('[REPLAY] frames end');
       if (kind === 'tw') virtualTimers(false);
       checkpoints[frame] = scriptMs;
-      if (states[frame] === undefined) {
+      if (withStates && states[frame] === undefined) {
         const text = ctx.stateText();
         states[frame] = fnv1aBytes(text);
         stateTexts[frame] = text;

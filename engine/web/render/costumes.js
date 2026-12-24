@@ -402,11 +402,12 @@ export class CostumeStore {
     // Draws the whole costume, or only the texels of `region`. The canvas is shared: use the picture
     // before the next call.
     _rasterizeSvgMIP (costume, mipScale, region = null) {
+        this._freshRaster = null;
         const canvas = this.canvas;
         canvas.width = region ? region[4] : costume.width * mipScale;
         canvas.height = region ? region[5] : costume.height * mipScale;
         if (canvas.width <= 0 || canvas.height <= 0 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
-        const context = canvas.getContext('2d');
+        const context = canvas.getContext('2d', {willReadFrequently: true});
         context.setTransform(mipScale, 0, 0, mipScale, region ? -region[0] : 0, region ? -region[1] : 0);
         context.drawImage(costume.source, 0, 0);
         return canvas;
@@ -484,6 +485,7 @@ export class CostumeStore {
             costume.largestMIPScale = mipScale;
             this._outlineChanged();
         }
+        if (!region) this._freshRaster = {costume, scale: mipScale, canvas};
         return this._store(costume, level, canvas, canvas.width, canvas.height, region || undefined);
     }
 
@@ -494,10 +496,24 @@ export class CostumeStore {
         this.variantFor(costume, scaleX, scaleY);
         const scale = costume.largestMIPScale;
         if (scale && costume.silhouetteScale !== scale) {
-            const canvas = this._rasterizeSvgMIP(costume, scale);
+            const fresh = this._freshRaster;
+            let canvas;
+            if (fresh && fresh.costume === costume && fresh.scale === scale) {
+                // The scratch canvas is shared by texture rasterising. Give it to the silhouette
+                // and make another scratch canvas, so later costumes cannot overwrite these pixels.
+                canvas = fresh.canvas;
+                this.canvas = document.createElement('canvas');
+                this._freshRaster = null;
+            } else {
+                canvas = document.createElement('canvas');
+                canvas.width = costume.width * scale;
+                canvas.height = costume.height * scale;
+                const context = canvas.getContext('2d', {willReadFrequently: true});
+                context.setTransform(scale, 0, 0, scale, 0, 0);
+                context.drawImage(costume.source, 0, 0);
+            }
             costume.silhouette = new Silhouette();
             costume.silhouette.update(canvas);
-            costume.silhouette.unlazy();
             costume.silhouetteScale = scale;
         }
         return costume.silhouette;

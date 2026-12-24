@@ -1,0 +1,32 @@
+{
+  "frames": 8,
+  "state": [
+    {
+      "name": "Stage",
+      "clone": false,
+      "x": 0,
+      "y": 0,
+      "vars": [],
+      "lists": []
+    },
+    {
+      "name": "tester",
+      "clone": false,
+      "x": 20,
+      "y": 0,
+      "vars": [
+        [
+          "out:before",
+          false
+        ],
+        [
+          "out:after",
+          true
+        ]
+      ],
+      "lists": []
+    }
+  ],
+  "capturedWith": "hand-computed pen update after an uncached empty-layer query",
+  "seed": 1234567
+}

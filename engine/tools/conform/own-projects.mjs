@@ -1160,7 +1160,92 @@ function matmul() {
   };
 }
 
-export const problems = [chip8(), fluid(), astar(), nbody(), raster(), raytrace(), lexer(), textRun(), heap(), ring(), sort(), bignum(), matmul()];
+
+// ---- 14. Touching-color scan --------------------------------------------------------------------
+function touchScan() {
+  const COLS = 8, ROWS = 10;
+  return {
+    id: 'touchscan', title: 'Touching-color scan over changing pen',
+    build(P) {
+      const d = dsl(P);
+      const { set, V, repeat, addL } = d;
+      const touchingBlue = d.E('sensing_touchingcolor', { COLOR: [9, '#0000ff'] });
+      const body = [
+        d.B('pen_clear'),
+        d.B('pen_setPenColorToColor', { COLOR: [9, '#ff0000'] }),
+        d.B('pen_setPenSizeTo', { SIZE: N(2) }),
+        d.B('pen_penDown'),
+        set('hits', N(0)), set('n', N(0)), set('sawPen', N(0)), set('y', N(-60)),
+        repeat(N(ROWS), [
+          set('x', N(-80)),
+          repeat(N(COLS), [
+            d.B('motion_gotoxy', { X: V('x'), Y: V('y') }),
+            d.inc('n'),
+            d.ifThen(touchingBlue, [d.inc('hits')]),
+            d.chg('x', N(20)),
+          ]),
+          d.chg('y', N(15)),
+        ]),
+        d.B('pen_penUp'),
+        d.ifThen(d.E('sensing_touchingcolor', { COLOR: [9, '#ff0000'] }), [set('sawPen', N(1))]),
+        addL('answers', V('hits')), addL('answers', V('n')), addL('answers', V('sawPen')),
+      ];
+      const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
+      P.flag([P.callProc(proc, [])]);
+    },
+    solve: () => [0, COLS * ROWS, 1],
+  };
+}
+
+// ---- 15. Distant collision candidates -----------------------------------------------------------
+function touchCandidates() {
+  const COUNT = 24;
+  const hash = 'dddddddddddddddddddddddddddddddd';
+  const place = i => {
+    const corner = i % 4;
+    const step = Math.floor(i / 4) * 5;
+    return [300 + step, 300 - step].map((v, axis) => (corner & (axis + 1) ? -v : v));
+  };
+  return {
+    id: 'touchcandidates', title: 'Touching objects beyond every candidate rectangle',
+    build(P) {
+      const d = dsl(P);
+      const { set, V, addL } = d;
+      const body = [set('hits', N(0))];
+      for (let i = 0; i < COUNT; i++) {
+        const menu = P.block('sensing_touchingobjectmenu', { fields: { TOUCHINGOBJECTMENU: [`far${i}`, null] }, shadow: true });
+        body.push(d.ifThen(d.E('sensing_touchingobject', { TOUCHINGOBJECTMENU: menu }), [d.inc('hits')]));
+      }
+      body.push(addL('answers', V('hits')), addL('answers', N(COUNT)));
+      const proc = P.procedure('main', [], body, { warp: true, x: 40, y: 200 });
+      P.flag([P.callProc(proc, [])]);
+
+      // The builder makes one sprite. This problem also needs many large, distant candidates;
+      // they have no scripts, so adding their targets when the project is written is enough.
+      const write = P.write.bind(P);
+      P.write = dir => {
+        write(dir);
+        const file = join(dir, 'project.json');
+        const project = JSON.parse(readFileSync(file, 'utf8'));
+        for (let i = 0; i < COUNT; i++) {
+          const [x, y] = place(i);
+          project.targets.push({
+            isStage: false, name: `far${i}`, variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {},
+            currentCostume: 0,
+            costumes: [{ name: 'large', dataFormat: 'svg', assetId: hash, md5ext: `${hash}.svg`, rotationCenterX: 240, rotationCenterY: 180, bitmapResolution: 1 }],
+            sounds: [], volume: 100, layerOrder: i + 2, visible: true, x, y, size: 100,
+            direction: 90, draggable: false, rotationStyle: 'all around',
+          });
+        }
+        writeFileSync(file, JSON.stringify(project));
+        writeFileSync(join(dir, 'assets', `${hash}.svg`), '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="#227722"/></svg>');
+      };
+    },
+    solve: () => [0, COUNT],
+  };
+}
+
+export const problems = [chip8(), fluid(), astar(), nbody(), raster(), raytrace(), lexer(), textRun(), heap(), ring(), sort(), bignum(), matmul(), touchScan(), touchCandidates()];
 
 if (process.argv[1] && import.meta.url === new URL('file://' + resolve(process.argv[1])).href) {
   const opt = {}, names = [];
