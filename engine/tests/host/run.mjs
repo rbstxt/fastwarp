@@ -1,3 +1,4 @@
+import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
 import Interpolator from '../../web/host/interpolate.js';
 import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
@@ -1110,6 +1111,18 @@ console.log('ok - parity gap regressions');
     host.runtime.step();
     assert.deepEqual(log, ['B:vol', 'vol-done', 'init-done'],
         `frame promise must settle before the next frame's pass: ${JSON.stringify(log)}`);
+    // The thread is stopped while it waits and its object starts another script, whose own wait
+    // must not end early.
+    const {runtime} = host, [thread] = runtime.startHats('broadcast', 'init');
+    thread.status = STATUS_YIELD_TICK;
+    runtime.framePromises.push({thread, serial: thread.serial - 1});
+    const seen = [], stepThreads = runtime.scheduler.stepThreads;
+    runtime.scheduler.stepThreads = () => { seen.push(thread.status); return []; };
+    runtime.step();
+    runtime.framePromises.push({thread, serial: thread.serial});
+    runtime.step();
+    runtime.scheduler.stepThreads = stepThreads;
+    assert.deepEqual(seen, [STATUS_YIELD_TICK, STATUS_RUNNING]);
     console.log('ok - frame promise settles before the next pass');
 }
 
