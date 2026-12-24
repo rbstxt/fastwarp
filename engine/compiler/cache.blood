@@ -28,7 +28,7 @@ fn data_of(mut c: C, v: u64) -> u64 {
 }
 
 /// rtのC_OWNの番地
-const OWN_TEXT: i64 = 1164
+pub const OWN_TEXT: i64 = 1164
 
 /// 中身の番地がずっと変わらないリストか(クローンごとの複製があるものを除く)
 fn still(c: C, v: u64) -> bool { c.vs[v].fixed && c.vs[v].data != 0 && !c.ts[c.vs[v].t].clonable }

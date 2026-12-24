@@ -18,7 +18,8 @@ pub const FSETTLE: u64 = IMPORTS + 13
 pub const FTEXT: u64 = IMPORTS + 14
 pub const FSIN: u64 = IMPORTS + 15
 pub const FCOS: u64 = IMPORTS + 16
-pub const FIRST: u64 = IMPORTS + 17
+pub const FAPPEND: u64 = IMPORTS + 17
+pub const FIRST: u64 = IMPORTS + 18
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -1772,6 +1773,7 @@ fn helpers(mut c: C) {
     text_helper(mut c)
     trig(mut c, H_SIN)
     trig(mut c, H_COS)
+    append(mut c)
 }
 
 /// a = a + b
@@ -2631,6 +2633,119 @@ fn text_helper(mut c: C) {
     finish(mut c, "II>i", 2)
 }
 const NOT_ALL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// append: rt_join_ownのうち、前の周で作った見出しを使い回せて、足すのが1から4文字で、後ろに空きがある場合。
+/// 1語書いて、長さを直すだけで済む。ほかはrtに任せる
+fn append(mut c: C) {
+    begin(mut c, 2)
+    let p = local(mut c, TI)
+    let q = local(mut c, TI)
+    let buf = local(mut c, TI)
+    let used = local(mut c, TI)
+    let len = local(mut c, TI)
+    let n = local(mut c, TI)
+    let to = local(mut c, TI)
+    let place = local(mut c, TL)
+    c.get_(0)
+    c.i32(OWN_TEXT)
+    c.mem(I32LD, 0)
+    c.b(0xAD)
+    c.word(TAG_STR)
+    c.b(0x84)
+    c.b(0x51)
+    c.get_(1)
+    c.word(TAG_STR - 1)
+    c.b(0x56)
+    c.b(0x71)
+    if_(mut c)
+    // 中身の番地(+16)と、それを含む場所の番地(+20)。場所の先頭には、入る字数と使った字数がある
+    at_text(mut c, 0)
+    c.tee_(p)
+    c.mem(I64LD, 16)
+    c.tee_(place)
+    c.i64(32)
+    c.b(0x88)
+    c.b(0xA7)
+    c.tee_(buf)
+    c.mem(I32LD, 4)
+    c.set_(used)
+    at_text(mut c, 1)
+    c.tee_(q)
+    c.mem(I32LD, 0)
+    c.tee_(n)
+    c.i32(1)
+    c.b(0x6B)
+    c.i32(4)
+    c.b(0x49)
+    // 1語まるごと書くので、3文字ぶんはみ出しうる
+    c.get_(used)
+    c.get_(n)
+    c.b(0x6A)
+    c.i32(3)
+    c.b(0x6A)
+    c.get_(buf)
+    c.mem(I32LD, 0)
+    c.b(0x4D)
+    c.b(0x71)
+    // ほかの文字列が同じ場所をもう伸ばしていないか
+    c.get_(place)
+    c.b(0xA7)
+    c.get_(p)
+    c.mem(I32LD, 0)
+    c.tee_(len)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.tee_(to)
+    c.get_(buf)
+    c.get_(used)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.i32(16)
+    c.b(0x6A)
+    c.b(0x46)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(to)
+    c.get_(q)
+    c.mem(I32LD, 16)
+    c.get_(q)
+    c.i32(16)
+    c.b(0x6A)
+    c.get_(q)
+    c.mem(I32LD, 4)
+    c.i32(256)
+    c.b(0x71)
+    c.b(0x1B)
+    c.mem(I64LD, 0)
+    c.mem(I64ST, 0)
+    c.get_(buf)
+    c.get_(used)
+    c.get_(n)
+    c.b(0x6A)
+    c.mem(I32ST, 4)
+    // 新しい長さ。前の文字列の読みの控えは消す
+    c.get_(p)
+    c.get_(len)
+    c.get_(n)
+    c.b(0x6A)
+    c.b(0xAD)
+    c.word(0x100 << 32)
+    c.b(0x84)
+    c.mem(I64ST, 0)
+    c.get_(p)
+    c.i64(0)
+    c.mem(I64ST, 8)
+    c.get_(0)
+    c.b(0x0F)
+    end(mut c)
+    end(mut c)
+    c.get_(0)
+    c.get_(1)
+    c.call_(RT_JOIN_OWN)
+    finish(mut c, "II>I", 2)
+}
 
 pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
