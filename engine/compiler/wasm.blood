@@ -64,10 +64,10 @@ pub fn C.i64(mut c: C, v: u64) {
     }
 }
 
-/// 文字列の印だけ。i64に渡すと、イメージ内の番地としてずらされてしまう
-pub fn C.str_tag(mut c: C) {
+/// 番地ではない64ビットの定数。i64は、文字列の印のある値をイメージ内の番地としてずらす
+pub fn C.word(mut c: C, v: u64) {
     c.o.push(0x42)
-    sleb(mut c.o, signed(TAG_STR))
+    sleb(mut c.o, signed(v))
 }
 
 @overflow(wrap)
@@ -316,9 +316,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, spin: u64, threads: u64, start: 
 /// 関数名。プロファイラとスタックトレースのため
 fn names(c: C) -> Vec<u8> {
     let b: Vec<u8> = []
-    leb(mut b, 14 + c.scripts.len() + c.ps.len())
-    let fixed = ["start", "run", "mod", "stuck", "spin", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle"]
-    for i in 0..14u64 {
+    leb(mut b, 15 + c.scripts.len() + c.ps.len())
+    let fixed = ["start", "run", "mod", "stuck", "spin", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text"]
+    for i in 0..15u64 {
         leb(mut b, FSTART + i)
         name(mut b, fixed[i])
     }

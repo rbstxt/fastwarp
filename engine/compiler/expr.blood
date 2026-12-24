@@ -1341,6 +1341,13 @@ fn js_space_at(c: C, r: R) -> bool {
     v == 0xa0 || v == 0x1680 || (v >= 0x2000 && v <= 0x200a) || v == 0x2028 || v == 0x2029 || v == 0x202f || v == 0x205f || v == 0x3000 || v == 0xfeff
 }
 
+/// 文字列の定数がASCIIだけなら、その長さ
+fn ascii_units(c: C, i: u64) -> u64 {
+    let r = c.strs[c.ns[i].a].r
+    for q in r.s..r.e { if c.src[q] >= 128 { return NONE } }
+    r.e - r.s
+}
+
 /// 数字でも特別な綴りでもない文字列定数か(数値や真偽値と等しくなりえない)
 fn wordy(c: C, i: u64) -> bool {
     let n = c.ns[i]
@@ -1591,7 +1598,7 @@ fn letter(mut c: C, n: N, canon: bool) {
     c.b(0x74)
     c.b(0x6A)
     c.b(0xAD)
-    c.str_tag()
+    c.word(TAG_STR)
     c.b(0x84)
     c.b(0x0C)
     c.b(1)
@@ -1655,9 +1662,25 @@ fn compare(mut c: C, n: N) {
         c.b(0x56)
         c.b(0x04)
         c.b(TI)
+        // ASCIIの文字列と同じになるのは、同じ長さの文字列だけ(小文字にして長さが変わる字はASCIIにならない)
+        let n = ascii_units(c, k)
+        if n != NONE {
+            c.get_(t)
+            c.b(0xA7)
+            c.mem(I32LD, 0)
+            c.i32(n.to_i64())
+            c.b(0x46)
+            c.b(0x04)
+            c.b(TI)
+        }
         c.get_(t)
         val(mut c, k)
         c.call_(FEQ)
+        if n != NONE {
+            c.b(0x05)
+            c.i32(0)
+            c.b(0x0B)
+        }
         c.b(0x05)
         c.i32(0)
         c.b(0x0B)

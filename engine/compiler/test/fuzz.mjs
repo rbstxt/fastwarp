@@ -5,7 +5,7 @@ const root = new URL('../../', import.meta.url).pathname, req = createRequire(im
 const quiet = console.warn; console.warn = console.info = () => {}; const VM = req(root + 'tools/ref/dist/vm.cjs');
 const bwc = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
 let s = +(process.argv[2] ?? 1), rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
-const lits = ['0', '1', '-1', '2', '3', '10', '0.5', '-2.5', '1.5', '100', '1e3', '1.0', '007', '-0', '', ' ', 'abc', 'ABC', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '123456789012345678', 'last', 'apple', '4296015872', '\t', 'é', 'É', '😀x', '5', '0.000001', '1e-6', '.5', '5.', '+3', '-', '1_0'];
+const lits = ['0', '1', '-1', '2', '3', '10', '0.5', '-2.5', '1.5', '100', '1e3', '1.0', '007', '-0', '', ' ', 'abc', 'ABC', 'Hello World', 'hello world', 'hellO wORLE', 'hello', 'HELLO wor\u00c9', 'hello wor\u00e9', '@bcdefgh', '`bcdefgh', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '123456789012345678', 'last', 'apple', '4296015872', '\t', 'é', 'É', '😀x', '5', '0.000001', '1e-6', '.5', '5.', '+3', '-', '1_0'];
 const numeric = process.argv[5] === 'num';
 export function gen(n) {
   let id = 0; const blocks = {}; const V = ['a', 'b', 'c', 'n'], Ls = ['L', 'M'], params = ['p', 'q'];

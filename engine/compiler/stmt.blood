@@ -15,7 +15,8 @@ pub const FGT: u64 = IMPORTS + 10
 pub const FTHREADS: u64 = IMPORTS + 11
 pub const FSKIP: u64 = IMPORTS + 12
 pub const FSETTLE: u64 = IMPORTS + 13
-pub const FIRST: u64 = IMPORTS + 14
+pub const FTEXT: u64 = IMPORTS + 14
+pub const FIRST: u64 = IMPORTS + 15
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -1693,6 +1694,7 @@ fn helpers(mut c: C) {
     threads(mut c)
     skip(mut c)
     settle_wait(mut c)
+    text_helper(mut c)
 }
 
 /// a = a + b
@@ -2154,6 +2156,9 @@ fn texts(mut c: C) {
     c.b(0x5A)
     c.b(0x71)
     leave(mut c, 1)
+    let order = local(mut c, TI)
+    both_text(mut c, order)
+    if_decided(mut c, order, 0)
     for k in 0..2u64 {
         c.get_(k)
         c.i64(TAG_STR - 1)
@@ -2319,6 +2324,9 @@ fn texts(mut c: C) {
     // lt, gt
     for k in 0..2u64 {
         begin(mut c, 2)
+        let r = local(mut c, TI)
+        both_text(mut c, r)
+        if_decided(mut c, r, if k == 0 { -1 } else { 1 })
         numbers(mut c, if k == 0 { 0x63 } else { 0x64 })
         // 空文字はどんな値より小さく、空文字どうしは等しい
         for j in 0..2u64 {
@@ -2356,6 +2364,196 @@ fn texts(mut c: C) {
         finish(mut c, "II>i", 2)
     }
 }
+
+/// 引数0と1がどちらも文字列なら、textで比べた結果(2は決まらない)をrに置く。ほかは2
+fn both_text(mut c: C, r: u64) {
+    c.i32(2)
+    c.set_(r)
+    c.get_(0)
+    c.i64(TAG_STR - 1)
+    c.b(0x56)
+    c.get_(1)
+    c.i64(TAG_STR - 1)
+    c.b(0x56)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(0)
+    c.get_(1)
+    c.call_(FTEXT)
+    c.set_(r)
+    end(mut c)
+}
+
+/// 真偽を返す: r == want
+fn if_decided(mut c: C, r: u64, want: i64) {
+    c.get_(r)
+    c.i32(2)
+    c.b(0x47)
+    if_(mut c)
+    c.get_(r)
+    c.i32(want)
+    c.b(0x46)
+    c.b(0x0F)
+    end(mut c)
+}
+
+/// text: 数値に読めないと分かっている文字列がある2つを、小文字にして比べる。-1, 0, 1。
+/// 印(0x400)がどちらにもないか、ASCIIでない字に当たったら2(rtに任せる)
+fn text_helper(mut c: C) {
+    begin(mut c, 2)
+    let hi: u64 = 0x8000_8000_8000_8000
+    let len = [local(mut c, TI), local(mut c, TI)]
+    let at = [local(mut c, TI), local(mut c, TI)]
+    let w = [local(mut c, TL), local(mut c, TL)]
+    let n = local(mut c, TI)
+    let x = local(mut c, TL)
+    at_text(mut c, 0)
+    c.mem(I32LD, 4)
+    at_text(mut c, 1)
+    c.mem(I32LD, 4)
+    c.b(0x72)
+    c.i32(0x400)
+    c.b(0x71)
+    c.b(0x45)
+    leave(mut c, 2)
+    for k in 0..2u64 {
+        at_text(mut c, k)
+        c.mem(I32LD, 0)
+        c.set_(len[k])
+        // +4の0x100は、中身が+16の指す共用の場所にある印
+        at_text(mut c, k)
+        c.mem(I32LD, 16)
+        at_text(mut c, k)
+        c.i32(16)
+        c.b(0x6A)
+        at_text(mut c, k)
+        c.mem(I32LD, 4)
+        c.i32(256)
+        c.b(0x71)
+        c.b(0x1B)
+        c.set_(at[k])
+    }
+    c.get_(len[0])
+    c.get_(len[1])
+    c.get_(len[0])
+    c.get_(len[1])
+    c.b(0x49)
+    c.b(0x1B)
+    c.tee_(n)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    for k in 0..2u64 {
+        c.get_(at[k])
+        c.mem(I64LD, 0)
+        c.set_(w[k])
+    }
+    // 4字に満たない残りは、後ろの字を押し出してそろえる
+    c.get_(n)
+    c.i32(4)
+    c.b(0x49)
+    if_(mut c)
+    for k in 0..2u64 {
+        c.get_(w[k])
+        c.i32(4)
+        c.get_(n)
+        c.b(0x6B)
+        c.i32(4)
+        c.b(0x74)
+        c.b(0xAD)
+        c.b(0x86)
+        c.set_(w[k])
+    }
+    end(mut c)
+    c.get_(w[0])
+    c.get_(w[1])
+    c.b(0x84)
+    c.word(0xFF80_FF80_FF80_FF80)
+    c.b(0x83)
+    c.i64(0)
+    c.b(0x52)
+    leave(mut c, 2)
+    c.get_(w[0])
+    c.get_(w[1])
+    c.b(0x52)
+    if_(mut c)
+    for k in 0..2u64 {
+        // 英字なら0x20を立てる。各字の最上位は桁借りを止める
+        c.get_(w[k])
+        c.get_(w[k])
+        c.word(0x0020_0020_0020_0020 | hi)
+        c.b(0x84)
+        c.tee_(x)
+        c.word(0x0061_0061_0061_0061)
+        c.b(0x7D)
+        c.get_(x)
+        c.word(0x007B_007B_007B_007B)
+        c.b(0x7D)
+        c.word(NOT_ALL)
+        c.b(0x85)
+        c.b(0x83)
+        c.word(hi)
+        c.b(0x83)
+        c.i64(10)
+        c.b(0x88)
+        c.b(0x84)
+        c.set_(w[k])
+    }
+    c.get_(w[0])
+    c.get_(w[1])
+    c.b(0x85)
+    c.tee_(x)
+    c.i64(0)
+    c.b(0x52)
+    if_(mut c)
+    // 違う最も低いビットのある字が、最初に違う字
+    c.get_(x)
+    c.b(0x7A)
+    c.i64(48)
+    c.b(0x83)
+    c.set_(x)
+    for k in 0..2u64 {
+        c.get_(w[k])
+        c.get_(x)
+        c.b(0x88)
+        c.i64(0xFFFF)
+        c.b(0x83)
+    }
+    c.b(0x56)
+    c.i32(1)
+    c.b(0x74)
+    c.i32(1)
+    c.b(0x6B)
+    c.b(0x0F)
+    end(mut c)
+    end(mut c)
+    for k in 0..2u64 {
+        c.get_(at[k])
+        c.i32(8)
+        c.b(0x6A)
+        c.set_(at[k])
+    }
+    c.get_(n)
+    c.i32(4)
+    c.b(0x4B)
+    c.get_(n)
+    c.i32(4)
+    c.b(0x6B)
+    c.set_(n)
+    c.b(0x0D)
+    c.b(0)
+    c.b(0x0B)
+    end(mut c)
+    c.get_(len[0])
+    c.get_(len[1])
+    c.b(0x4B)
+    c.get_(len[0])
+    c.get_(len[1])
+    c.b(0x49)
+    c.b(0x6B)
+    finish(mut c, "II>i", 2)
+}
+const NOT_ALL: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
 pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
