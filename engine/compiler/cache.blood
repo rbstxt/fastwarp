@@ -875,9 +875,8 @@ pub fn remember_tests(mut c: C, loop_stmt: S, m: Vec<u64>) -> u64 {
 /// ループを出たら忘れる
 pub fn forget_tests(mut c: C, n: u64) {
     while c.memos.len() > n {
-        let l = c.memos[c.memos.len() - 1].loc
-        free(mut c, TI, l)
-        let _ = c.memos.pop()
+        let x = c.memos.pop() ?? Memo { node: NONE, loc: NONE }
+        free(mut c, TI, x.loc)
     }
 }
 
