@@ -402,6 +402,12 @@ impl Cover {
         Some(Cover { part, columns, from, least, first })
     }
 
+    /// How open each square is, a digit each.
+    pub fn map(&self) -> String {
+        let most = self.from.iter().copied().max().unwrap_or(1).max(1);
+        self.from.chunks(self.columns).step_by(3).map(|row| row.iter().step_by(3).map(|f| char::from_digit((*f as u64 * 9 / most as u64) as u32, 10).unwrap()).collect::<String>()).collect::<Vec<_>>().join(" ")
+    }
+
     /// The part of the layer where the line with this number still has to be painted: around all such blocks.
     pub fn open(&self, number: usize, l: &[f32], width: usize, height: usize) -> Option<Rect> {
         let r = reached(l, width, height)?;

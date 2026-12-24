@@ -683,6 +683,8 @@ impl CpuRenderer {
             let (width, height) = (self.pen.width, self.pen.height);
             if part.large() && commands >= 256 && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
                 let mut number = 0;
+                let start = std::time::Instant::now();
+                let (mut skipped, mut painted) = (0usize, 0usize);
                 for i in first..self.pen.log.runs.len() {
                     let run = self.pen.log.runs[i];
                     for k in cover.first.saturating_sub(number).min(run.count)..run.count {
@@ -690,10 +692,17 @@ impl CpuRenderer {
                         if run.stamps {
                             self.paint(pen::Command::Stamp(at), part);
                         } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], width, height) {
+                            painted += (open.right - open.left) * (open.bottom - open.top);
                             self.paint(pen::Command::Line(at), open);
+                        } else {
+                            skipped += 1;
                         }
                     }
                     number += run.count;
+                }
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/pen-stats") {
+                    use std::io::Write;
+                    let _ = writeln!(f, "paint cover commands {commands} first {} skipped {skipped} painted {painted} in {:?} {}", cover.first, start.elapsed(), cover.map());
                 }
                 continue;
             }
