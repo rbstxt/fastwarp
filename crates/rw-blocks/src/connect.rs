@@ -460,7 +460,7 @@ pub(crate) fn drop(
     snap: Option<Snap>,
     layout: &Layout,
     definitions: &Definitions,
-) {
+) -> Id {
     let tail = floating.stack_tail(root).to_owned();
     let has_next = floating
         .blocks
@@ -472,7 +472,7 @@ pub(crate) fn drop(
         workspace.roots.push(root.to_owned());
     }
     let Some(root_blk) = workspace.blocks.get_mut(root) else {
-        return;
+        return root.to_owned();
     };
     root_blk.at = at;
     if let Some(snap) = snap {
@@ -517,10 +517,10 @@ pub(crate) fn drop(
         }
     }
 
-    // scratch-blocks brings the dropped script's top-level block to the front after a connect
-    // (`core/insertion_marker_manager.js:206-224`). A free drop also lands at the end of the
-    // workspace canvas because `moveOffDragSurface_` appends the dragged `<g>`
-    // (`core/block_svg.js:458-466`, `core/block_drag_surface.js:281-289`).
+    // Ending a scratch-blocks drag moves the script off the drag surface by appending its `<g>`
+    // to the workspace canvas (`core/block_dragger.js:237`, `core/block_drag_surface.js:281-285`).
+    // SVG paints sibling groups in DOM order, so the dropped script remains front-most whether or
+    // not `applyConnections` then attaches it (`core/block_dragger.js:252-254`).
     let mut front = root.to_owned();
     while let Some(parent) = workspace.parent_of(&front) {
         front = parent.parent().clone();
@@ -529,6 +529,7 @@ pub(crate) fn drop(
         let id = workspace.roots.remove(position);
         workspace.roots.push(id);
     }
+    front
 }
 
 /// Match `BlockSvg.prototype.bumpNeighbours_` and `RenderedConnection.prototype.bumpAwayFrom_`:
