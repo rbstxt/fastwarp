@@ -21,7 +21,10 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 static NOTES: AtomicU64 = AtomicU64::new(0);
 
 pub fn record(kind: u64, a: u64, b: u64, c: u64) {
-    let seq = NEXT.fetch_add(1, Relaxed);
+    // The editor wasm is single-threaded. Plain load/store avoids compare-exchange or
+    // read-modify-write atomics, which wasm32 without the atomics feature cannot lower.
+    let seq = NEXT.load(Relaxed);
+    NEXT.store(seq + 1, Relaxed);
     let slot = (seq % CAPACITY) * FIELDS;
     unsafe {
         let ring = &mut *RING.0.get();
@@ -33,17 +36,20 @@ pub fn record(kind: u64, a: u64, b: u64, c: u64) {
 }
 
 pub fn note(code: u64, a: u64, b: u64, c: u64) {
-    NOTES.fetch_add(1, Relaxed);
+    NOTES.store(NOTES.load(Relaxed) + 1, Relaxed);
     record(10_000 + code, a, b, c);
 }
 
 pub fn account_alloc(size: usize) {
-    let live = LIVE.fetch_add(size, Relaxed) + size;
-    PEAK.fetch_max(live, Relaxed);
+    let live = LIVE.load(Relaxed) + size;
+    LIVE.store(live, Relaxed);
+    if live > PEAK.load(Relaxed) {
+        PEAK.store(live, Relaxed);
+    }
 }
 
 pub fn account_dealloc(size: usize) {
-    LIVE.fetch_sub(size, Relaxed);
+    LIVE.store(LIVE.load(Relaxed).saturating_sub(size), Relaxed);
 }
 
 pub fn account_realloc(old_size: usize, new_size: usize) {
