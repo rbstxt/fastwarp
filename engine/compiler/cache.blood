@@ -27,6 +27,9 @@ fn data_of(mut c: C, v: u64) -> u64 {
     c.locd[v]
 }
 
+/// rtのC_OWNの番地
+const OWN_TEXT: i64 = 1164
+
 /// 中身の番地がずっと変わらないリストか(クローンごとの複製があるものを除く)
 fn still(c: C, v: u64) -> bool { c.vs[v].fixed && c.vs[v].data != 0 && !c.ts[c.vs[v].t].clonable }
 
@@ -714,6 +717,88 @@ pub fn totals(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, count: i64, ea
         activate_integer(mut c, v, all, mut active)
         c.hull[v] = all
     }
+}
+
+/// 式iが、変数vの文字列そのものを結果として残しうるか。keptは、iの結果が代入やリストに残る位置か。
+/// 空文字との連結は元の文字列をそのまま返すので、連結の中身も残る扱いにする。知らない式は残すとみなす。
+fn leaks(c: C, i: u64, v: u64, kept: bool) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Var => kept && n.a == v,
+        .Num | .Str | .Arg | .Len | .True => false,
+        .Get | .Has | .Find => leaks(c, n.b, v, false),
+        .Join => leaks(c, n.a, v, true) || leaks(c, n.b, v, true),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Letter | .Contains => leaks(c, n.a, v, false) || leaks(c, n.b, v, false),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => leaks(c, n.a, v, false),
+        _ => true
+    }
+}
+
+/// iが v ++ … の形か。左端から順に書き足すので、2つ目以降の足す側はvを読んではいけない。
+pub fn appends(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    if n.op != Op.Join { return false }
+    if c.ns[n.a].op == Op.Var && c.ns[n.a].a == v { return !leaks(c, n.b, v, true) }
+    if !appends(c, n.a, v) || leaks(c, n.b, v, true) { return false }
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    see(c, n.b, mut m)
+    m[v] == 0
+}
+
+/// 文の列のどこかで、vの文字列がv以外にも残りうるか
+fn text_leaks(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        let bad = match s.op {
+            .Set => !(s.a == v && appends(c, s.b, v)) && leaks(c, s.b, v, true),
+            .Push => leaks(c, s.b, v, true),
+            .Insert | .Replace => leaks(c, s.b, v, false) || leaks(c, s.c, v, true),
+            .Del => leaks(c, s.b, v, false),
+            .DelAll => false,
+            .If => leaks(c, s.a, v, false) || text_leaks(c, s.b, v) || text_leaks(c, s.c, v),
+            .Repeat | .Until | .While => leaks(c, s.a, v, false) || text_leaks(c, s.b, v),
+            .Forever => text_leaks(c, s.b, v),
+            .For => leaks(c, s.b, v, false) || text_leaks(c, s.c, v),
+            _ => true
+        }
+        if bad { return true }
+        i = s.nx
+    }
+    false
+}
+
+fn has_append(c: C, head: u64, v: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set && s.a == v && appends(c, s.b, v) { return true }
+        if (s.op is .If | .Repeat | .Until | .While | .Forever) && has_append(c, s.b, v) { return true }
+        if (s.op is .If | .For) && has_append(c, s.c, v) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// ループの中で後ろに書き足すだけの文字列のうち、ほかの変数やリストに残らないもの。
+/// 前の周で作った見出しを使い回せる。入口で消すので、ループの外で共有された文字列は変わらない。
+pub fn own_texts(mut c: C, loop_stmt: S, body: u64, m: Vec<u64>) -> Vec<u64> {
+    let texts: Vec<u64> = []
+    if c.sm || !c.warp || m[c.vs.len()] != 0 { return texts }
+    for v in 0..c.vs.len() {
+        if c.vs[v].list || c.own[v] || (m[v] & 22) != 2 || !has_append(c, body, v) { continue }
+        if (loop_stmt.op is .Until | .While) && leaks(c, loop_stmt.a, v, false) { continue }
+        if loop_stmt.op == Sp.For && (loop_stmt.a == v || leaks(c, loop_stmt.b, v, false)) { continue }
+        if text_leaks(c, body, v) { continue }
+        c.own[v] = true
+        texts.push(v)
+    }
+    if texts.len() != 0 {
+        c.i32(OWN_TEXT)
+        c.i32(0)
+        c.mem(I32ST, 0)
+    }
+    texts
 }
 
 /// 本体直下の代入だけで進む整数の列を、i32のローカルで持つ。各周の先頭の範囲と

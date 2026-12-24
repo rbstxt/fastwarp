@@ -1182,6 +1182,40 @@ section('allocator and GC', () => {
   check(rt.readstr(twice) === want + want && rt.readstr(grown) === want, 'append to itself', '');
   check(rt.readstr(rt.e.rt_join5(grown, rt.enc(''), mid, rt.enc('!'), rt.enc('Ā'))) === want + midText + '!Ā', 'join5 of grown texts', '');
   check(rt.readstr(rt.e.rt_letter(207, grown)) === want[206] && rt.e.rt_length(grown) === want.length, 'letter/length of grown text', '');
+  // Appending to a text that only one variable holds: the same text, and no other text changes.
+  {
+    const OWN = 1164 / 4, clear = () => { new Uint32Array(rt.e.memory.buffer)[OWN] = 0; };
+    clear();
+    let text = 'start', value = rt.enc(text), reused = 0;
+    for (let i = 0; i < 3000; i++) {
+      const piece = i % 97 === 0 ? 'p'.repeat(i % 60) : i % 5 === 0 ? i / 4 : i % 7 === 0 ? '' : i % 11 === 0 ? 'é' : 'abcdefg'.slice(0, 1 + i % 7);
+      // Now and then the text is kept somewhere else, as at the start of another loop.
+      const kept = i % 250 === 249 ? [value, text] : null;
+      if (kept) clear();
+      const next = rt.e.rt_join_own(value, rt.enc(piece));
+      if (next === value && piece !== '') reused++;
+      value = next; text += piece;
+      if (kept) check(rt.readstr(kept[0]) === kept[1], 'kept text is unchanged', String(i));
+      if (i % 40 === 0 || kept) {
+        check(rt.readstr(value) === text, 'text grown in place', String(i));
+        check(rt.e.rt_length(value) === text.length && rt.e.rt_eq(value, rt.enc(text)) === 1, 'length and comparison of text grown in place', String(i));
+      }
+    }
+    check(reused > 2000, 'headers are reused', String(reused));
+    // A number read from the text is read again after it grows.
+    clear();
+    let n = rt.enc('0.' + '1'.repeat(50));
+    for (const d of '23') { n = rt.e.rt_join_own(n, rt.enc(d)); check(rt.e.rt_num(n) === Number(rt.readstr(n)), 'number of text grown in place', d); }
+    n = rt.e.rt_join_own(n, rt.enc('x'));
+    check(rt.e.rt_num(n) === 0, 'grown text stops being a number', '');
+    // Results that are one of the inputs, or shared, are never taken over.
+    clear();
+    const long = rt.enc('y'.repeat(30)), grown2 = rt.e.rt_join(rt.e.rt_join(long, long), rt.enc('z')), before = rt.readstr(grown2);
+    const same = rt.e.rt_join_own(rt.enc(''), grown2);
+    rt.e.rt_join_own(rt.e.rt_join_own(same, rt.enc('')), rt.enc('more'));
+    check(rt.readstr(grown2) === before, 'an input is not taken over', '');
+    clear();
+  }
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');
   rt.e.rt_list_push(lr, grown);
