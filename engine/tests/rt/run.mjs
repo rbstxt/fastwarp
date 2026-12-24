@@ -985,6 +985,19 @@ section('targets motion costumes', () => {
     rt.u32[(T + 200) / 4] = 0;
   }
 
+  // A visible sprite that changed asks for a redraw even if it hides before the host looks.
+  for (const [visible, moves, wanted] of [[1, true, 1], [1, false, 0], [0, true, 0]]) {
+    setRaw(0, 0);
+    rt.u32[(T + 100) / 4] = visible;
+    rt.u32[(T + 196) / 4] = 0;
+    rt.u32[(IO + 20) / 4] = 0;
+    if (moves) rt.e.rt_goto(T, 5, 5);
+    rt.e.rt_show(T, 0);
+    check(rt.u32[(IO + 20) / 4] === wanted, 'hide after a change asks for a redraw', `visible ${visible} moves ${moves}`);
+  }
+  rt.e.rt_show(T, 1);
+  rt.u32[(IO + 20) / 4] = 0;
+
   for (const d of [-720, -541, -540, -539, -181, -180, -179, -90, 0, 90, 179, 180, 181, 359, 360, 540, 541, 720, NaN, Infinity]) {
     setRaw(0, 0, 90);
     const before = 90;

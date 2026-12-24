@@ -4761,6 +4761,9 @@ pub fn rt_effects_clear(t32: u32) {
 pub fn rt_show(t32: u32, visible: u32) {
     provide { std.Unsafe, Heap } {
         if t32 != 0u32 && rd32(t32.to_u64() + 124u64) == 0u32 {
+            // The host asks for a redraw when a visible sprite is dirty. One that changed while it was visible
+            // and hides before the host looks has asked for it all the same.
+            if visible == 0u32 && rd32(t32.to_u64() + 100u64) != 0u32 && rd32(t32.to_u64() + 196u64) != 0u32 { wr32(IO + 20u64, 1u32) }
             wr32(t32.to_u64() + 100u64, if visible == 0u32 { 0u32 } else { 1u32 })
             mark_dirty(t32.to_u64())
         }
