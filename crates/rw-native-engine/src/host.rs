@@ -971,23 +971,31 @@ fn draw(cx: &mut Cx) -> Result<()> {
 pub fn step(cx: &mut Cx) -> Result<()> {
     cx.data_mut().frame_start = cx.data().now();
     unsay(cx);
-    if cx.data().ticker.is_none() {
-        return step_with(cx);
+    start_clock(cx)?;
+    let done = run_scripts(cx);
+    if let Some(ticker) = &cx.data().ticker {
+        ticker.stop();
     }
+    done?;
+    free_disposed(cx, true)?;
+    if needs_draw(cx) {
+        draw(cx)?;
+    }
+    let collect = cx.data().wasm().gc_maybe.clone();
+    collect.call(cx.as_context_mut(), ())
+}
+
+/// Has the clock in memory follow the time.
+fn start_clock(cx: &mut Cx) -> Result<()> {
     let (m, h) = split(cx);
+    let Some(ticker) = &mut h.ticker else { return Ok(()) };
     let words = &mut m[h.threads.ctl as usize..][..crate::inject::ctl::END as usize];
     // SAFETY: the memory has all of its address space from the start, so it grows where it is, and the scheduler
     // does not touch the words of the clock.
-    let runs = unsafe { h.ticker.as_mut().unwrap().start(words.as_mut_ptr()) };
-    if !runs {
-        return Err(wasmtime::Error::msg("the system has no timer for this thread"));
-    }
-    let done = step_with(cx);
-    cx.data().ticker.as_ref().unwrap().stop();
-    done
+    if unsafe { ticker.start(words.as_mut_ptr()) } { Ok(()) } else { Err(wasmtime::Error::msg("the system has no timer for this thread")) }
 }
 
-fn step_with(cx: &mut Cx) -> Result<()> {
+fn run_scripts(cx: &mut Cx) -> Result<()> {
     crate::scheduler::remove_killed(cx)?;
     for hat in [Hat::Touching, Hat::Greater] {
         if let Some(starts) = cx.data().hat(hat) {
@@ -1002,14 +1010,7 @@ fn step_with(cx: &mut Cx) -> Result<()> {
     }
     let (m, h) = split(cx);
     MemMut(m).set_i32(h.io + io::REDRAW, 0);
-    crate::scheduler::step_threads(cx)?;
-    free_disposed(cx, true)?;
-    if needs_draw(cx) {
-        draw(cx)?;
-    }
-    let collect = cx.data().wasm().gc_maybe.clone();
-    collect.call(cx.as_context_mut(), ())?;
-    Ok(())
+    crate::scheduler::step_threads(cx)
 }
 
 pub fn update_msecs(cx: &mut Cx) {
