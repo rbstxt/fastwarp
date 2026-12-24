@@ -160,37 +160,47 @@ pub fn perf_map(label: &str, module: &Module) {
     let _ = std::fs::File::options().create(true).append(true).open(path).and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
 }
 
-/// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
-///
+fn hash(f: &dyn Fn(&mut std::hash::DefaultHasher)) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    f(&mut h);
+    h.finish()
+}
+
+fn checksum(bytes: &[u8]) -> [u8; 8] { hash(&|h| std::hash::Hasher::write(h, bytes)).to_le_bytes() }
+
+/// Where the machine code of a project is kept. The name also covers the version of wasmtime, its settings and the processor's
+/// features.
+fn cache_file(engine: &Engine, wasm: &[u8], dir: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    dir.join(format!("{:016x}.fwcode", hash(&|h| { engine.precompile_compatibility_hash().hash(h); h.write(wasm); })))
+}
+
 /// A file holds a checksum, the length of the wasm, the wasm and its machine code. The wasm is compared as a whole,
 /// so two projects can never be mixed up; the checksum finds files cut short or damaged.
+fn read_cache(engine: &Engine, wasm: &[u8], dir: &Path) -> Option<Module> {
+    let path = cache_file(engine, wasm, dir);
+    let file = std::fs::read(&path).ok()?;
+    let (sum, rest) = file.split_first_chunk::<8>()?;
+    let (len, body) = rest.split_first_chunk::<8>()?;
+    let (stored, code) = body.split_at_checked(u64::from_le_bytes(*len) as usize)?;
+    if checksum(rest) != *sum || stored != wasm {
+        return None;
+    }
+    // SAFETY: `code` is what `compile_cached` got from `Module::serialize`, unchanged by the checksum. Whoever
+    // can write to the user's cache directory on purpose can run code as that user anyway.
+    let module = unsafe { Module::deserialize(engine, code) }.ok()?;
+    // The time of last use, by which `evict` chooses.
+    let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    Some(module)
+}
+
+/// As `compile`, but keeps the machine code in `dir` and takes it from there the next time.
 fn compile_cached(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8], dir: &Path) -> Result<Module> {
-    use std::hash::{Hash, Hasher};
-    let hash = |f: &dyn Fn(&mut std::hash::DefaultHasher)| {
-        let mut h = std::hash::DefaultHasher::new();
-        f(&mut h);
-        h.finish()
-    };
-    // Also covers the version of wasmtime, its settings and the processor's features.
-    let path = dir.join(format!("{:016x}.fwcode", hash(&|h| { engine.precompile_compatibility_hash().hash(h); h.write(wasm); })));
-    let checksum = |rest: &[u8]| hash(&|h| h.write(rest)).to_le_bytes();
-    let read = || -> Option<Module> {
-        let file = std::fs::read(&path).ok()?;
-        let (sum, rest) = file.split_first_chunk::<8>()?;
-        let (len, body) = rest.split_first_chunk::<8>()?;
-        let (stored, code) = body.split_at_checked(u64::from_le_bytes(*len) as usize)?;
-        if checksum(rest) != *sum || stored != wasm {
-            return None;
-        }
-        // SAFETY: `code` is what the lines below got from `Module::serialize`, unchanged by the checksum. Whoever
-        // can write to the user's cache directory on purpose can run code as that user anyway.
-        unsafe { Module::deserialize(engine, code) }.ok()
-    };
-    if let Some(module) = read() {
-        // The time of last use, by which `evict` chooses.
-        let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if let Some(module) = read_cache(engine, wasm, dir) {
         return Ok(module);
     }
+    let path = cache_file(engine, wasm, dir);
     let module = compile_in(pool, engine, wasm)?;
     // A cache that cannot be written is no reason not to run.
     let write = || -> Result<()> {
@@ -228,8 +238,11 @@ static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// From now on, keeps the machine code of projects in this directory. Off unless called.
 pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
 
-/// Whether machine code of projects is kept. Then a project that ran before starts with all of its code.
-pub fn has_code_cache() -> bool { CODE_CACHE.get().is_some() }
+/// All of a project, if it is in the cache.
+pub fn cached_project(engine: &Engine, size: usize, make: impl FnOnce() -> Result<Code> + Send) -> Result<Option<Module>> {
+    let Some(dir) = CODE_CACHE.get() else { return Ok(None) };
+    Ok(read_cache(engine, &pool(size)?.install(|| prepare(&make()?))?, dir))
+}
 
 /// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.
 pub fn trim() {

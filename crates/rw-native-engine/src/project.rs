@@ -238,16 +238,18 @@ impl NativeProject {
         let (mode, mut wasm) = (crate::lazy::mode(), with_pass.wasm);
         let split = with_pass.lazy.and_then(|pass| Split::new(&mut wasm, pass, store.data().threads.watcher.functions()).ok()).map(Arc::new);
         let flags = info.scripts.iter().filter(|s| s.hat == "flag").map(|s| s.func as u32);
+        let cached = split.as_ref().map(|split| crate::engine::cached_project(engine, split.size(), || split.whole())).transpose()?.flatten();
         let first = match &split {
-            Some(split) if mode != Mode::Off && !crate::engine::has_code_cache() => split.first_parts(flags, mode)?,
+            Some(split) if mode != Mode::Off && cached.is_none() => split.first_parts(flags, mode)?,
             _ => None,
         };
         let (mut there, mut whole) = (None, None);
         // Pictures are read and measured meanwhile.
         let (module, busy) = std::thread::scope(|scope| {
             let (split, there, whole) = (&split, &mut there, &mut whole);
-            let compiled = scope.spawn(move || match (first, split) {
-                (Some(first), Some(split)) => {
+            let compiled = scope.spawn(move || match (cached, first, split) {
+                (Some(module), ..) => Ok((module, None)),
+                (_, Some(first), Some(split)) => {
                     if mode != Mode::Never {
                         *whole = Some(crate::lazy::compile_whole(engine, split)?);
                     }
@@ -256,7 +258,7 @@ impl NativeProject {
                     let (once, busy) = crate::engine::compile_parts(engine, once, busy)?;
                     Ok((once.context("no first part")?, busy))
                 }
-                (_, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?, None)),
+                (_, _, Some(split)) => Ok((crate::engine::compile_project(engine, split.size(), false, || split.whole())?, None)),
                 _ => Ok((crate::engine::compile_project(engine, wasm.len(), false, || Ok(Code { wasm, first_script: u32::MAX }))?, None)),
             });
             let costumes = load_costumes(&mut store, &rt, &info, assets);

@@ -20,6 +20,7 @@ Without the second and third step every start compiles the engine first, which t
 | file | what |
 |---|---|
 | `engine.rs`, `compile.rs`, `project.rs` | wasmtime's settings, the precompiled engine, loading a project |
+| `lazy.rs` | starts with the part of a project's code that the green flag needs; the rest follows (`FASTWARP_LAZY=off`: all at once) |
 | `inject.rs`, `scheduler.rs`, `watch.rs`, `tick.rs` | the passes over the scripts: mostly inside compiled code, waiting scripts at rest, the clock |
 | `hints.rs`, `direct.rs`, `text.rs`, `jsmath.rs`, `vendor/regalloc2` | better machine code; `Math` to the last bit as in V8 |
 | `gc.rs` | collects texts while a script runs |
