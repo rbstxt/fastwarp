@@ -3,7 +3,8 @@
 # suite (native, the same wasm in V8, TurboWarp), startup, memory and the parity test. The engine must never recognize a test.
 # By hand, or with a word in the last commit's message: [wasm] prints the engine's wasm, [projects] plays
 # ScratchBench's recorded projects (by hand: tick the box), [corpus] the real projects of engine/tools/corpus in made-up
-# time against TurboWarp and the engine in Chromium; [corpus 318213127 1143869507] only those.
+# time against TurboWarp and the engine in Chromium; [corpus 318213127 1143869507] only those. [binary RUN] with it takes
+# the binary that an earlier run built.
 name: Native
 on:
   push:
@@ -143,7 +144,8 @@ jobs:
     if: contains(github.event.head_commit.message, '[corpus')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    outputs: { ids: "${{ steps.ids.outputs.ids }}", parts: "${{ steps.ids.outputs.parts }}" }
+    permissions: { contents: read, actions: read }
+    outputs: { parts: "${{ steps.ids.outputs.parts }}" }
     env: { CARGO_INCREMENTAL: "0" }
     defaults: { run: { shell: bash } }
     steps:
@@ -156,13 +158,19 @@ jobs:
             const recorded = "1274137785 650322979 1137819146 425324462 1146991627 318213127 324569477".split(" ");
             const ids = some ? some.split(" ") : [...new Set([...recorded, ...Object.values(JSON.parse(fs.readFileSync("engine/tools/corpus/projects.json"))).flat()])];
             const n = Math.min(16, ids.length);
-            console.log(`ids=${ids.join(" ")}\nparts=${JSON.stringify([...Array(n).keys()].map(k => ids.filter((_, i) => i % n === k).join(" ")))}`);' >> "$GITHUB_OUTPUT"
+            console.log(`binary=${/\[binary (\d+)\]/.exec(process.env.MESSAGE)?.[1] ?? ""}\nparts=${JSON.stringify([...Array(n).keys()].map(k => ids.filter((_, i) => i % n === k).join(" ")))}`);' >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/engine-wasm
-      - uses: dtolnay/rust-toolchain@master
+      - if: steps.ids.outputs.binary != ''
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ steps.ids.outputs.binary }}" }
+        run: gh run download "$RUN" -n fastwarp-run-corpus -D crates/rw-native-engine/target/release
+      - if: steps.ids.outputs.binary == ''
+        uses: dtolnay/rust-toolchain@master
         with: { toolchain: "1.100.0" }
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: crates/rw-native-engine, shared-key: native, cache-workspace-crates: false, save-if: false }
-      - run: |
+      - if: steps.ids.outputs.binary == ''
+        uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: native-corpus, cache-workspace-crates: false }
+      - if: steps.ids.outputs.binary == ''
+        run: |
           build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml; }
           build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
       - uses: actions/upload-artifact@v4
@@ -188,8 +196,8 @@ jobs:
       - name: Prepare TurboWarp, Chromium and perf
         run: |
           chmod +x bin/fastwarp-run
-          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium)
-          sudo apt-get -q install -y "linux-tools-$(uname -r)" || true
+          (cd engine && sh tools/ref/setup.sh && node tools/ref/build-node.mjs && node tools/ref/build.mjs && cd tools/ref && timeout 180 npx playwright-core install --only-shell chromium)
+          timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
       - name: Fetch the projects into a temporary directory
         run: |
@@ -201,8 +209,8 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus "$RUNNER_TEMP" --root corpus --ids "$(echo "$IDS" | tr ' ' ,)" || true
           for id in $IDS; do [ -f "corpus/$id/project.json" ] || node tools/corpus/fetch.mjs "$id" || true; done
       - run: |
-          node tools/native-bench/corpus.mjs --memory --perf --recordings "$RUNNER_TEMP/bench/projects/recordings" $IDS > corpus.md
-          cat corpus.md; sed -n '/^| project/,$p' corpus.md >> "$GITHUB_STEP_SUMMARY"
+          node tools/native-bench/corpus.mjs --memory --perf --recordings "$RUNNER_TEMP/bench/projects/recordings" $IDS | tee corpus.md
+          sed -n '/^| project/,$p' corpus.md >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 

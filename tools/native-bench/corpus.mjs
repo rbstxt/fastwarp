@@ -18,7 +18,7 @@ import {binary} from './virtual.mjs';
 import {stateDiff} from '../../engine/tools/conform/state.mjs';
 
 const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf']);
-const reps = +(opt.reps ?? 3), engines = (opt.engines ?? 'tw,bw,native').split(','), LIMIT = 40000;
+const reps = +(opt.reps ?? 3), engines = (opt.engines ?? 'tw,bw,native').split(','), LIMIT = 15000;
 const root = new URL('../../engine/', import.meta.url).pathname, here = path.dirname(new URL(import.meta.url).pathname);
 const browsers = engines.some(e => e !== 'native') ? await import('../../engine/tools/conform/common.mjs') : null;
 const server = browsers && await (await import('../../engine/tools/ref/server.mjs')).serve(), browser = browsers && await browsers.launch();
