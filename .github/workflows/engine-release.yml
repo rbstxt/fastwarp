@@ -1,0 +1,61 @@
+# Publishes the engine without the editor, for programs that run projects by themselves, such as ScratchBench:
+#   fastwarp-native-linux-x86_64.tar.gz  FastWarp Native: one program (`fastwarp-run run PROJECT.sb3`)
+#   fastwarp-engine.tar.gz               the engine of the browser, with engine/headless to run it in Node or on a page
+# On a branch other than main it builds and tests them without publishing.
+name: Engine release
+on:
+  workflow_dispatch:
+  pull_request: { paths: ["engine/headless/**", .github/workflows/engine-release.yml] }
+permissions: { contents: write }
+concurrency: { group: "engine-release-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { CARGO_TERM_COLOR: always, CARGO_INCREMENTAL: "0", FASTWARP_STRICT: "1" }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: native, cache-workspace-crates: false, save-if: false }
+      - name: Build
+        run: |
+          build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml --bin fastwarp-run; }
+          build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
+      - name: Pack
+        run: |
+          native="$RUNNER_TEMP/fastwarp-native" web="$RUNNER_TEMP/fastwarp-engine"; mkdir -p "$native" "$web" out
+          cp crates/rw-native-engine/target/release/fastwarp-run LICENSE crates/rw-native-engine/README.md "$native/"
+          strip "$native/fastwarp-run"
+          cp -r engine/dist engine/web engine/headless engine/LICENSES LICENSE "$web/"
+          for dir in "$native" "$web"; do git rev-parse HEAD > "$dir/COMMIT"; done
+          tar -C "$RUNNER_TEMP" -czf out/fastwarp-native-linux-x86_64.tar.gz fastwarp-native
+          tar -C "$RUNNER_TEMP" -czf out/fastwarp-engine.tar.gz fastwarp-engine
+          (cd out && sha256sum *.tar.gz | tee SHA256SUMS.txt && ls -l)
+      # As they come out of the archives, away from this checkout.
+      - name: Run the Scratch Parity Test with both
+        run: |
+          sh tools/native-bench/suite.sh "$RUNNER_TEMP/parity" parity
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try" && for file in "$GITHUB_WORKSPACE"/out/*.tar.gz; do tar -xzf "$file"; done
+          fastwarp-native/fastwarp-run run "$RUNNER_TEMP/parity/suite.sb3" --limit 120 | tee native.txt | tail -1
+          node fastwarp-engine/headless/node.mjs "$RUNNER_TEMP/parity/suite.sb3" --limit 120 | tee node.txt | tail -1
+          grep -q 'Were.* Successful: 27[0-9][0-9]/' native.txt
+          grep -q 'Were.* Successful: 2[5-7][0-9][0-9]/' node.txt # it sees nothing, so touching and the pen fail there
+      - uses: actions/upload-artifact@v4
+        with: { name: engine-release, path: out, retention-days: 7 }
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          tag="engine-$(date -u +%Y.%m.%d)-$(git rev-parse --short=7 HEAD)"
+          gh release create "$tag" out/* --target "$GITHUB_SHA" --latest=false --title "FastWarp engine $(date -u +%Y-%m-%d)" --notes "The engine without the editor, for programs that run Scratch projects by themselves.
+
+          - \`fastwarp-native-linux-x86_64.tar.gz\`: FastWarp Native. \`fastwarp-run run PROJECT.sb3\` prints what the project logs or adds to its list \`output\`. Needs an x86-64 processor with AVX2.
+          - \`fastwarp-engine.tar.gz\`: the engine of the browser. \`node headless/node.mjs PROJECT.sb3\` does the same without a picture; \`headless/index.html\` does it on a page.
+
+          FastWarp is a prerelease. To use it, open <https://fastwarp.org/>."
