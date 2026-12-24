@@ -127,6 +127,23 @@ fn write_back(mut c: C, v: u64) {
     let off = vaddr(mut c, v)
     cached(mut c, v)
     c.mem(F64ST, off)
+    wrote(mut c, v)
+}
+
+/// 待っているスレッドが見ている変数を書いたという印(大域変数2)。印を見て、threads()が起こす
+pub fn wrote(mut c: C, v: u64) {
+    if c.watch[v] == NONE { return }
+    c.b(0x23)
+    c.b(2)
+    c.i32(watch_bit(c, v).to_i64())
+    c.b(0x72)
+    c.b(0x24)
+    c.b(2)
+}
+
+pub fn watch_bit(c: C, v: u64) -> u64 {
+    let one: u64 = 1
+    if c.watch[v] == NONE { 0 } else { one << c.watch[v] }
 }
 
 /// まだ書いていない変数をすべてメモリへ書く

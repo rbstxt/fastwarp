@@ -38,14 +38,15 @@ export class Values {
     constructor (rt) {
         this.rt = rt;
         this.memory = rt.memory;
-        this._buffer = null;
+        this.i32 = null;
         this._views();
     }
 
     _views () {
+        // A buffer the memory has grown out of leaves its views empty. Asking the memory itself is
+        // several times slower than looking at a view.
+        if (this.i32 !== null && this.i32.length !== 0) return;
         const buffer = this.memory.buffer;
-        if (buffer === this._buffer) return;
-        this._buffer = buffer;
         this.u8 = new Uint8Array(buffer);
         this.u16 = new Uint16Array(buffer);
         this.u32 = new Uint32Array(buffer);
