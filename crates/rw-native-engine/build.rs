@@ -33,3 +33,4 @@ fn main() {
         println!("cargo::rustc-env=FASTWARP_PRECOMPILED_HASH={:x}", hash.finish());
     }
 }
+// wasm
