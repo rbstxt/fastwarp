@@ -12,11 +12,14 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { serve } from '../ref/server.mjs';
-import { launch, pagePath, median, round } from './common.mjs';
 
 const LATE_MS = 3_000;
-const here = new URL('./', import.meta.url).pathname;
+const round = (x, n = 3) => x == null ? null : +x.toFixed(n);
+const median = xs => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[s.length >> 1];
+};
 const ms = x => Math.round(x * 10) / 10;
 
 function parse(argv = process.argv.slice(2)) {
@@ -130,6 +133,8 @@ function diffState(a, b) {
 }
 
 async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFrames }) {
+  const { serve } = await import('../ref/server.mjs');
+  const { launch, pagePath } = await import('./common.mjs');
   const s = await serve(), br = await launch();
   const page = await br.newPage({ viewport: { width: 480, height: 360 } });
   page.setDefaultTimeout(120_000);
@@ -203,8 +208,28 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
   return result;
 }
 
+function runProblem(engine, run) {
+  const name = engine === 'tw' ? 'TurboWarp' : 'FastWarp';
+  if (!run) return `${name} did not run`;
+  if (run.error) return `${name} error: ${run.error}`;
+  if (run.cut) return `${name} cut after ${run.frames}/${run.recorded} frames (frame ${run.frames} did not finish)`;
+  // TurboWarp regularly runs out of the recording's real-time budget; FastWarp stopping before the
+  // end is an incomplete replay, not a pass.
+  if (engine === 'bw' && run.frames < run.recorded) {
+    return `${name} stopped at the time budget after ${run.frames}/${run.recorded} frames`;
+  }
+  return null;
+}
+
 function comparePair(tw, bw) {
-  if (!tw || !bw || tw.error || bw.error) return { compared: false, reason: 'error' };
+  const problems = [runProblem('tw', tw), runProblem('bw', bw)].filter(Boolean);
+  if (!tw || !bw) {
+    return {
+      compared: false, agreed: false, comparedThrough: null, reason: problems.join('; ') || 'missing run',
+      furthest: undefined, scoreFrame: undefined, twMs: undefined, bwMs: undefined, ratio: null,
+      agreedThrough: undefined, firstDiffFrame: null, detail: null, diffs: [], traceDiff: null, stepsDiff: null,
+    };
+  }
   const common = [...new Set([...Object.keys(tw.checkpoints ?? {}), ...Object.keys(bw.checkpoints ?? {})].map(Number))]
     .filter(f => f <= tw.frames && f <= bw.frames &&
       tw.states?.[f] !== undefined && bw.states?.[f] !== undefined)
@@ -256,14 +281,24 @@ function comparePair(tw, bw) {
   // protocol: compare script time at the furthest checkpoint reached, only through the frames
   // whose states agreed (agreedThrough is the furthest when the whole state agreed).
   const scoreFrame = agreedThrough || furthest;
-  const twMs = tw.checkpoints[scoreFrame], bwMs = bw.checkpoints[scoreFrame];
+  const twMs = tw.checkpoints?.[scoreFrame], bwMs = bw.checkpoints?.[scoreFrame];
+  const compared = furthest !== undefined;
+  const agreed = problems.length === 0 && compared && firstDiff === null;
+  let reason = problems.join('; ');
+  if (!reason && firstDiff !== null) reason = `states differ at frame ${firstDiff}`;
+  if (!reason && tw.frames < tw.recorded) {
+    reason = `TurboWarp stopped at the time budget after ${tw.frames}/${tw.recorded} frames; compared through frame ${furthest ?? '-'}`;
+  }
+  if (!reason && !compared) reason = 'no common checkpoint compared';
   return {
-    compared: furthest !== undefined,
+    compared,
+    agreed,
+    comparedThrough: furthest ?? null,
+    reason: reason || '-',
     furthest,
     scoreFrame,
     twMs, bwMs,
     ratio: twMs && bwMs ? round(twMs / bwMs, 3) : null,
-    agreed: firstDiff === null,
     agreedThrough,
     firstDiffFrame: firstDiff,
     detail,
@@ -276,6 +311,38 @@ function comparePair(tw, bw) {
 function medianOf(xs) {
   const v = xs.filter(x => typeof x === 'number' && Number.isFinite(x));
   return v.length ? median(v) : null;
+}
+
+function summarizeProject(project) {
+  const pairs = project.pairs;
+  const comp = pairs.filter(p => p.compared && p.agreed);
+  const failedPairs = pairs.filter(p => !p.agreed);
+  const runs = project.runs;
+  const reasons = [];
+  for (const p of pairs) if (p.reason && p.reason !== '-' && !reasons.includes(p.reason)) reasons.push(p.reason);
+  for (const r of runs) {
+    const problem = runProblem(r.engine, r);
+    if (problem && !reasons.includes(problem)) reasons.push(problem);
+  }
+  if (!pairs.length) reasons.push('no pair was compared');
+  return {
+    twScriptMs: medianOf(pairs.map(p => p.twMs)),
+    bwScriptMs: medianOf(pairs.map(p => p.bwMs)),
+    ratio: medianOf(comp.map(p => p.ratio)),
+    frames: { tw: runs.filter(r => r.engine === 'tw').map(r => r.frames), bw: runs.filter(r => r.engine === 'bw').map(r => r.frames) },
+    comparedThrough: pairs.map(p => p.comparedThrough ?? null),
+    agreed: pairs.length > 0 && pairs.every(p => p.compared && p.agreed),
+    reason: reasons.length ? reasons.join(' | ') : '-',
+    firstDiffFrame: failedPairs.find(p => p.firstDiffFrame != null)?.firstDiffFrame ?? null,
+    detail: failedPairs.find(p => p.firstDiffFrame != null)?.detail ?? null,
+    drifted: { tw: medianOf(runs.filter(r => r.engine === 'tw').map(r => r.drifted)), bw: medianOf(runs.filter(r => r.engine === 'bw').map(r => r.drifted)) },
+  };
+}
+
+function projectFailed(project) {
+  const s = project.summary;
+  if (!s.agreed) return true;
+  return project.runs.some(r => r.cut || r.error || (r.engine === 'bw' && r.frames < r.recorded));
 }
 
 async function main() {
@@ -329,30 +396,27 @@ async function main() {
         console.error(`  pair rep${rep + 1}: compare@${pair.furthest} tw=${pair.twMs} bw=${pair.bwMs} x${pair.ratio} agreed=${pair.agreed}${pair.firstDiffFrame != null ? ' firstDiff=' + pair.firstDiffFrame + ' ' + JSON.stringify(pair.detail) : ''}`);
       }
     }
-    const comp = project.pairs.filter(p => p.compared && p.agreed);
-    project.summary = {
-      twScriptMs: medianOf(project.pairs.map(p => p.twMs)),
-      bwScriptMs: medianOf(project.pairs.map(p => p.bwMs)),
-      ratio: medianOf(project.pairs.filter(p => p.compared && p.agreed).map(p => p.ratio)),
-      frames: { tw: project.runs.filter(r => r.engine === 'tw').map(r => r.frames), bw: project.runs.filter(r => r.engine === 'bw').map(r => r.frames) },
-      agreed: project.pairs.length > 0 && project.pairs.every(p => p.compared && p.agreed),
-      firstDiffFrame: project.pairs.find(p => p.compared && !p.agreed)?.firstDiffFrame ?? null,
-      detail: project.pairs.find(p => p.compared && !p.agreed)?.detail ?? null,
-      drifted: { tw: medianOf(project.runs.filter(r => r.engine === 'tw').map(r => r.drifted)), bw: medianOf(project.runs.filter(r => r.engine === 'bw').map(r => r.drifted)) },
-    };
+    project.summary = summarizeProject(project);
   }
   const outFile = opt.out ?? 'out/replay/replay.json';
   mkdirSync(dirname(resolve(outFile)), { recursive: true });
   writeFileSync(resolve(outFile), JSON.stringify(out, null, 1));
-  console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\tfirst differing frame / field\tframes TW / FW');
+  console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\treason\tcompared through\tfirst differing frame / field\tframes TW / FW');
   for (const p of Object.values(out.projects)) {
     const s = p.summary;
+    const through = (s.comparedThrough ?? []).map(x => x ?? '-').join('/');
     console.log([p.id, s.twScriptMs ?? '-', s.bwScriptMs ?? '-', s.ratio ?? '-', s.agreed ? 'yes' : 'NO',
+      s.reason ?? '-', through || '-',
       s.firstDiffFrame != null ? `${s.firstDiffFrame} ${s.detail?.target ?? ''} ${s.detail?.field ?? ''}` : '-',
       `${s.frames.tw.join('/')} | ${s.frames.bw.join('/')}`].join('\t'));
+  }
+  const failed = Object.values(out.projects).filter(projectFailed);
+  if (failed.length) {
+    console.error(`replay failed: ${failed.map(p => `${p.id} (${p.summary.reason})`).join('; ')}`);
+    process.exitCode = 1;
   }
   console.log(`wrote ${outFile}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
-export { comparePair, diffState };
+export { comparePair, diffState, summarizeProject, projectFailed };
