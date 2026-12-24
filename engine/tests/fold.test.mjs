@@ -184,6 +184,15 @@ test('modulo keeps TurboWarp rounding instead of reconstructing a more exact rem
   assert.deepEqual(set.inputs.VALUE, [1, [4, '1.0000000004525188e-7']]);
 });
 
+test('opposite-sign modulo stays at runtime because its rounding is implementation-dependent', () => {
+  const { target, result } = make(P => {
+    const mod = P.expr('operator_mod', { NUM1: N(-1), NUM2: N(3e-7) });
+    return [repeat(1, [P.setVar('m', mod)], P)];
+  });
+  assert.equal(result.stats.folded, 0);
+  assert.equal(defChain(target).some(b => b.opcode === 'control_repeat'), true);
+});
+
 test('NaN values are preserved by assignment but cast to zero as numeric inputs', () => {
   const { target, result } = make(P => {
     const nan = P.expr('operator_divide', { NUM1: N(0), NUM2: N(0) });

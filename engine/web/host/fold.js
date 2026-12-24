@@ -173,10 +173,12 @@ function scratchRound(x) {
   return r;
 }
 function scratchMod(n, modulus) {
-  // TurboWarp's mod block: JavaScript's exact truncated remainder, then one
-  // addition when floored division needs the opposite sign. The final addition
-  // is intentionally not replaced by a more accurate reconstruction: its rounding
-  // is part of the observable result.
+  // TurboWarp uses JavaScript's exact truncated remainder followed by one possibly
+  // rounding addition for opposite signs. FastWarp's runtime instead reconstructs a
+  // more accurate floored remainder in that case. Until that pre-existing runtime
+  // difference is settled, fold only the positive/positive case, where the two
+  // evaluations agree bit-for-bit.
+  if (!(n >= 0 && modulus > 0)) fail();
   const result = n % modulus;
   return result / modulus < 0 ? result + modulus : result;
 }
