@@ -8,6 +8,9 @@ for(const t of p.targets){const B=t.blocks;
   const f=Object.entries(b.fields??{}).map(([k,v])=>k==='VARIABLE'?short('v',v[1]):k==='LIST'?short('l',v[1]):k==='VALUE'?short('a',v[0]):v[0]);
   const i=Object.entries(b.inputs??{}).filter(([k])=>!/SUBSTACK|custom_block/.test(k)).map(([,v])=>typeof v[1]==='string'?show(v[1],d+1):v[1]?prim(v[1]):'-');
   return b.opcode.replace(/^(operator|data|control|procedures|sensing|motion|looks)_/,'')+'('+[...f,...i].join(',')+')';};
+ // The scripts that delete from lists, whole.
+ const body=(k,i)=>{let o=[];for(;k;k=B[k].next){o.push(i+show(k));for(const q of ['SUBSTACK','SUBSTACK2'])if(B[k].inputs?.[q]?.[1])o.push(i+q.replace('SUBSTACK','{'),...body(B[k].inputs[q][1],i+' '));}return o;};
+ for(const [id,b] of Object.entries(B))if(!Array.isArray(b)&&b.topLevel){const o=body(id,'');if(o.some(x=>/^ *(deleteoflist|insertatlist)/.test(x))&&o.length<400){const at=new Set();o.forEach((x,i)=>{if(/^ *(deleteoflist|insertatlist)/.test(x))for(let j=i-6;j<=i+4;j++)at.add(j);});console.log('SCRIPT '+o.length);o.forEach((x,i)=>{if(at.has(i))console.log('S '+x.slice(0,170));});}}
  for(const [id,b] of Object.entries(B)){if(Array.isArray(b))continue;ops.set(b.opcode,(ops.get(b.opcode)??0)+1);
   const parent=b.parent&&B[b.parent],value=parent&&Object.entries(parent.inputs??{}).some(([k,v])=>v[1]===id&&!/SUBSTACK/.test(k));
   if(value)continue;const s=show(id);if(re.test(s)){const w=s.slice(0,420);count.set(w,(count.get(w)??0)+1);}}}
