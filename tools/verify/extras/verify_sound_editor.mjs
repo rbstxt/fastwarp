@@ -1250,14 +1250,22 @@ async function main() {
 
             const rp = rt.measurements.playhead;
             const fp = ft.measurements.playhead;
-            const playheadDelta = rp?.playhead1 !== null && fp?.playhead1 !== null
-                ? Math.abs(rp.playhead1 - fp.playhead1)
+            // The two suites capture their playing frames at different wall-clock latencies
+            // (SwiftShader capture can take seconds). Project the Reference playhead forward
+            // from its own elapsed1 to RustWarp's elapsed1 along the known playback rate
+            // (`1 / FIXTURE_SECONDS` fraction per second) before comparing positions.
+            const projectedReference = rp?.playhead1 !== null && fp?.playhead1 !== null &&
+                Number.isFinite(rp?.elapsed1) && Number.isFinite(fp?.elapsed1)
+                ? fp.playhead1 + (rp.elapsed1 - fp.elapsed1) / 1000 / FIXTURE_SECONDS
+                : null;
+            const playheadDelta = projectedReference !== null && projectedReference >= 0 && projectedReference <= 1
+                ? Math.abs(rp.playhead1 - projectedReference)
                 : null;
             checks.push(checkResult(
                 'se_28_playhead_position_reference',
                 'Playhead position at the same elapsed time matches Reference',
                 playheadDelta !== null && playheadDelta <= 0.2,
-                { rustwarp: rp, reference: fp, delta: playheadDelta },
+                { rustwarp: rp, reference: fp, projectedReference, delta: playheadDelta },
                 `playhead delta ${playheadDelta}`
             ));
 
