@@ -1,10 +1,12 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const {BannerPlugin, ProvidePlugin, sources: {RawSource}} = require('webpack');
+const crypto = require('node:crypto');
+const {BannerPlugin, DefinePlugin, ProvidePlugin, sources: {RawSource}} = require('webpack');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const addons = path.join(__dirname, 'addons', 'index.js');
 const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
+const PACKAGER_LOCALES_DIR = path.join(__dirname, '..', 'crates', 'rw-packager', 'locales');
 
 const STATIC_ASSETS = [
     ['favicon.ico', path.join(__dirname, 'favicon.ico')],
@@ -86,6 +88,17 @@ class EmitStaticAssetsPlugin {
                             );
                         }
                     }
+                    if (fs.existsSync(PACKAGER_LOCALES_DIR)) {
+                        // The packager page embeds English only; every other language is fetched
+                        // on demand from static/i18n/packager/<lang>.json (rw-packager/src/i18n.rs).
+                        for (const entry of fs.readdirSync(PACKAGER_LOCALES_DIR)) {
+                            if (!entry.endsWith('.json') || entry === 'locale-names.json') continue;
+                            compilation.emitAsset(
+                                `static/i18n/packager/${entry}`,
+                                new RawSource(fs.readFileSync(path.join(PACKAGER_LOCALES_DIR, entry))),
+                            );
+                        }
+                    }
                     if (fs.existsSync(PAINT_FONTS_DIR)) {
                         for (const entry of fs.readdirSync(PAINT_FONTS_DIR)) {
                             if (!entry.endsWith('.ttf')) continue;
@@ -107,6 +120,7 @@ const htmlPages = [
     'embed.html',
     'editor.html',
     'fullscreen.html',
+    'packager.html',
 ];
 
 /**
@@ -122,15 +136,18 @@ const PAGE_TITLES = {
     'fullscreen.html': 'FastWarp - Run Scratch projects faster',
     'embed.html': 'Embedded Project - FastWarp',
     'addons.html': 'Addon Settings - FastWarp',
+    'packager.html': 'FastWarp Packager - Convert Scratch projects to HTML, EXE, and more',
 };
 
-module.exports = (_env, argv = {}) => ({
+const makeMainConfig = (_env, argv = {}) => ({
+    name: 'main',
     entry: {
         'early-preload': './early-preload.js',
         'external-assets': './external-assets.js',
         'addons-prefetch': './addons-prefetch.js',
         main: './main.js',
         'addons-entry': './addons-entry.js',
+        'packager-entry': './packager-entry.js',
     },
     output: {
         path: path.join(__dirname, 'dist'),
@@ -144,7 +161,7 @@ module.exports = (_env, argv = {}) => ({
         // document's directory. `RUSTWARP_PUBLIC_PATH` allows a relative build for a static
         // export opened from the filesystem.
         publicPath: process.env.RUSTWARP_PUBLIC_PATH ?? '/',
-        clean: true,
+        clean: {keep: /^packager\//},
     },
     module: {
         rules: [
@@ -161,7 +178,12 @@ module.exports = (_env, argv = {}) => ({
                 generator: {filename: 'rw_addons_page_bg.[contenthash].wasm.gz'},
             },
             {
-                test: /rw_(?:app|addons_page)_bg\.wasm$/,
+                test: /rw_packager_page_bg\.wasm\.gz$/,
+                type: 'asset/resource',
+                generator: {filename: 'rw_packager_page_bg.[contenthash].wasm.gz'},
+            },
+            {
+                test: /rw_(?:app|addons_page|packager_page)_bg\.wasm$/,
                 type: 'asset/resource',
                 generator: {filename: '[name].[contenthash][ext]'},
             },
@@ -195,20 +217,30 @@ module.exports = (_env, argv = {}) => ({
     plugins: [
         new BannerPlugin({
             banner: "if (new URLSearchParams(location.search).get('perf') === '1') performance.mark('rustwarp:bundle-start');",
-            include: /^(?:main|addons-entry)\./,
+            include: /^(?:main|addons-entry|packager-entry)\./,
             raw: true,
+        }),
+        new DefinePlugin({
+            'process.env.SCAFFOLDING_BUILD_ID': JSON.stringify(scaffoldingBuildId),
+            'process.env.NODE_ENV': JSON.stringify(argv.mode === 'production' ? 'production' : 'development'),
         }),
         // Scratch's archive parser and legacy importers use Webpack 4's Buffer global.
         new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
         ...htmlPages.map(filename => new HtmlWebpackPlugin({
-            template: 'index.html',
+            template: filename === 'packager.html' ? 'packager.html' : 'index.html',
             filename,
             chunks: filename === 'addons.html'
                 ? ['external-assets', 'addons-entry']
-                : ['early-preload', 'external-assets', 'addons-prefetch', 'main'],
+                : filename === 'packager.html'
+                    ? ['packager-entry']
+                    : ['early-preload', 'external-assets', 'addons-prefetch', 'main'],
             chunksSortMode: 'manual',
             templateParameters(compilation, assets) {
-                const prefix = filename === 'addons.html' ? 'rw_addons_page_bg' : 'rw_app_bg';
+                const prefix = filename === 'addons.html'
+                    ? 'rw_addons_page_bg'
+                    : filename === 'packager.html'
+                        ? 'rw_packager_page_bg'
+                        : 'rw_app_bg';
                 const pattern = new RegExp(`^${prefix}\\.[a-f0-9]+\\.wasm$`);
                 const wasm = compilation.getAssets().find(({name}) => pattern.test(name));
                 if (!wasm) throw new Error(`Missing Wasm asset for ${filename}`);
@@ -230,3 +262,157 @@ module.exports = (_env, argv = {}) => ({
     devtool: argv.mode === 'production' ? false : 'cheap-module-source-map',
     performance: {hints: false},
 });
+
+
+// The packager scaffolding is intentionally built as its own webpack compilation. The editor's
+// main bundle only learns the hashed file names at runtime from packager/scaffolding-manifest.json,
+// so making packaged projects does not enlarge the editor itself.
+const walkFiles = directory => {
+    if (!fs.existsSync(directory)) return [];
+    const out = [];
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+        const file = path.join(directory, entry.name);
+        if (entry.isDirectory()) out.push(...walkFiles(file));
+        else if (entry.isFile()) out.push(file);
+    }
+    return out.sort();
+};
+
+function computeScaffoldingBuildId() {
+    const hash = crypto.createHash('sha256');
+    const inputs = [
+        path.join(__dirname, 'packager', 'scaffolding'),
+        path.join(__dirname, 'packager', 'addons'),
+        path.join(__dirname, 'packager', 'common'),
+        path.join(__dirname, 'packager', 'build'),
+        path.join(__dirname, 'blood'),
+        path.join(__dirname, '..', 'engine', 'web'),
+        path.join(__dirname, '..', 'engine', 'dist'),
+    ];
+    for (const file of [
+        path.join(__dirname, 'webpack.config.cjs'),
+        path.join(__dirname, 'package.json'),
+        path.join(__dirname, 'package-lock.json'),
+        path.join(__dirname, 'render-fonts.js'),
+        path.join(__dirname, 'render-fonts-data.js'),
+        ...inputs.flatMap(walkFiles),
+    ]) {
+        hash.update(path.relative(__dirname, file));
+        hash.update(fs.readFileSync(file));
+    }
+    return hash.digest('hex');
+}
+
+const scaffoldingBuildId = computeScaffoldingBuildId();
+
+class FastWarpScaffoldingOutputPlugin {
+    apply(compiler) {
+        compiler.hooks.thisCompilation.tap('FastWarpScaffoldingOutputPlugin', compilation => {
+            compilation.hooks.processAssets.tap(
+                {name: 'FastWarpScaffoldingOutputPlugin', stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL},
+                () => {
+                    const manifest = {};
+                    for (const assetName of Object.keys(compilation.assets)) {
+                        if (!/^packager\/.+\.js$/.test(assetName)) continue;
+                        const source = compilation.getAsset(assetName).source.source().toString();
+                        compilation.updateAsset(
+                            assetName,
+                            new RawSource(`${source}\n// ${scaffoldingBuildId} =^..^=`),
+                        );
+                        if (/^packager\/scaffolding\.[a-f0-9]+\.js$/.test(assetName)) manifest.scaffolding = assetName;
+                        if (/^packager\/addons\.[a-f0-9]+\.js$/.test(assetName)) manifest.addons = assetName;
+                    }
+                    if (!manifest.scaffolding) throw new Error('Missing packager scaffolding output');
+                    if (!manifest.addons) throw new Error('Missing packager addons output');
+                    compilation.emitAsset(
+                        'packager/scaffolding-manifest.json',
+                        new RawSource(JSON.stringify(manifest)),
+                    );
+                },
+            );
+        });
+    }
+}
+
+const scaffoldingAliases = {
+    'text-encoding$': path.join(__dirname, 'packager', 'scaffolding', 'text-encoding'),
+    'htmlparser2$': path.join(__dirname, 'packager', 'scaffolding', 'htmlparser2'),
+    'scratch-translate-extension-languages$': path.join(__dirname, 'packager', 'scaffolding', 'scratch-translate-extension-languages', 'languages.json'),
+    'scratch-parser$': path.join(__dirname, 'packager', 'scaffolding', 'scratch-parser'),
+    'scratch-render-fonts$': path.join(__dirname, 'render-fonts.js'),
+};
+
+const makePackagerScaffoldingConfig = (_env, argv = {}) => ({
+    name: 'packager-scaffolding',
+    dependencies: ['main'],
+    mode: argv.mode || 'development',
+    target: ['web', 'es2020'],
+    devtool: false,
+    entry: {
+        scaffolding: './packager/scaffolding/export.js',
+        addons: './packager/addons/index.js',
+    },
+    output: {
+        path: path.join(__dirname, 'dist'),
+        filename: 'packager/[name].[contenthash].js',
+        publicPath: '',
+        clean: false,
+    },
+    module: {
+        parser: {
+            javascript: {
+                // Exported projects are one self-contained script. Dynamic imports must therefore
+                // be part of the same bundle instead of becoming sibling chunk files.
+                dynamicImportMode: 'eager',
+            },
+        },
+        rules: [
+            {
+                oneOf: [
+                    {resourceQuery: /raw/, type: 'asset/source'},
+                    {
+                        test: /engine[\\/](?:dist|web)[\\/].*\.(?:wasm|pack|woff2)$/i,
+                        resourceQuery: {not: [/inline/]},
+                        use: [{loader: path.join(__dirname, 'packager', 'build', 'binary85-loader.cjs')}],
+                    },
+                    {
+                        test: /\.css$/i,
+                        use: [{loader: path.join(__dirname, 'packager', 'build', 'css-module-loader.cjs')}],
+                    },
+                    {
+                        test: /\.(svg|png|gif|mp3|wav|woff2|wasm|pack)$/i,
+                        type: 'asset/inline',
+                    },
+                ],
+            },
+        ],
+    },
+    resolveLoader: {
+        alias: {
+            './tw-load-script-as-plain-text': path.join(__dirname, 'packager', 'build', 'worker-inline-loader.cjs'),
+            'worker-loader': path.join(__dirname, 'packager', 'build', 'worker-inline-loader.cjs'),
+        },
+    },
+    resolve: {
+        alias: scaffoldingAliases,
+        fallback: {buffer: require.resolve('buffer/'), events: require.resolve('events/'), fs: false},
+    },
+    optimization: {
+        runtimeChunk: false,
+        splitChunks: false,
+    },
+    plugins: [
+        new DefinePlugin({
+            'process.env.SCAFFOLDING_BUILD_ID': JSON.stringify(scaffoldingBuildId),
+            'process.env.NODE_ENV': JSON.stringify(argv.mode === 'production' ? 'production' : 'development'),
+        }),
+        new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
+        new FastWarpScaffoldingOutputPlugin(),
+    ],
+    performance: {hints: false},
+});
+
+module.exports = (env, argv) => [
+    makeMainConfig(env, argv),
+    makePackagerScaffoldingConfig(env, argv),
+];

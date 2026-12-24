@@ -8,19 +8,21 @@
 #   paths (developers.cloudflare.com/pages/configuration/serving-pages/). The
 #   URL is kept as requested, so `location.pathname` still carries the project
 #   id that `web/routing.js` parses.
-# - `/editor`, `/fullscreen`, `/embed` and `/addons` are the `editor.html`,
-#   `fullscreen.html`, `embed.html` and `addons.html` documents
-#   `web/webpack.config.cjs` emits. Pages serves them for the extensionless URL
-#   and `308`-canonicalises `/editor.html` (etc.) back to `/editor`.
+# - `/editor`, `/fullscreen`, `/embed`, `/addons` and `/packager` are the
+#   `editor.html`, `fullscreen.html`, `embed.html`, `addons.html` and
+#   `packager.html` documents `web/webpack.config.cjs` emits. Pages serves them
+#   for the extensionless URL and `308`-canonicalises `/editor.html` (etc.)
+#   back to `/editor`.
 #
 # Do NOT add `200` proxy rules whose destination is `/index.html`
 # (`/editor /index.html 200`, `/fullscreen /index.html 200`, `/embed
-# /index.html 200`, `/addons /index.html 200`). On Pages a rewrite to a real
-# file still goes through URL normalisation, so `/index.html` answers
-# `308 Location: /` instead of the shell and all four routes land on the editor
-# root — `/addons` no longer opens Addon Settings, which broke the production
-# E2E. `web/tests/routing.mjs` models that Pages behaviour and fails the build
-# if such a rule comes back.
+# /index.html 200`, `/addons /index.html 200`, `/packager /index.html 200`). On
+# Pages a rewrite to a real file still goes through URL normalisation, so
+# `/index.html` answers `308 Location: /` instead of the shell and all those
+# routes land on the editor root — `/addons` no longer opens Addon Settings and
+# `/packager` no longer opens the Packager, which broke the production E2E.
+# `web/tests/routing.mjs` models that Pages behaviour and fails the build if
+# such a rule comes back.
 #
 # Two more things that are deliberately absent:
 #
