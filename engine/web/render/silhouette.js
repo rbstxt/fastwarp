@@ -1,16 +1,21 @@
 // MPL-2.0. Ported from scratch-render/src/Silhouette.js.
-let updateCanvas;
+let tileCanvas;
+const TILE = 32;
 const intMin = (i, j) => j ^ ((i ^ j) & ((i - j) >> 31));
 const intMax = (i, j) => i ^ ((i ^ j) & ((i - j) >> 31));
-const getPoint = ({_width: width, _height: height, _colorData: data}, x, y) => {
+const getPoint = (silhouette, x, y) => {
+    const {_width: width, _height: height, _colorData: data} = silhouette;
     if (x >= width || y >= height || x < 0 || y < 0) return 0;
+    silhouette._ensureTile(x, y);
     return data[(((y * width) + x) * 4) + 3];
 };
 const cornerWork = [new Uint8ClampedArray(4), new Uint8ClampedArray(4), new Uint8ClampedArray(4), new Uint8ClampedArray(4)];
-const getColor4b = ({_width: width, _height: height, _colorData: data}, x, y, dst) => {
+const getColor4b = (silhouette, x, y, dst) => {
+    const {_width: width, _height: height, _colorData: data} = silhouette;
     x = intMax(0, intMin(x, width - 1));
     y = intMax(0, intMin(y, height - 1));
     if (x >= width || y >= height || x < 0 || y < 0) return dst.fill(0);
+    silhouette._ensureTile(x, y);
     const offset = ((y * width) + x) * 4;
     const alpha = data[offset + 3] / 255;
     dst[0] = data[offset] * alpha;
@@ -19,9 +24,11 @@ const getColor4b = ({_width: width, _height: height, _colorData: data}, x, y, ds
     dst[3] = data[offset + 3];
     return dst;
 };
-const getPremultipliedColor4b = ({_width: width, _height: height, _colorData: data}, x, y, dst) => {
+const getPremultipliedColor4b = (silhouette, x, y, dst) => {
+    const {_width: width, _height: height, _colorData: data} = silhouette;
     x = intMax(0, intMin(x, width - 1));
     y = intMax(0, intMin(y, height - 1));
+    silhouette._ensureTile(x, y);
     const offset = ((y * width) + x) * 4;
     dst[0] = data[offset];
     dst[1] = data[offset + 1];
@@ -61,18 +68,40 @@ export class Silhouette {
         this._getColor = isPremultiplied ? getPremultipliedColor4b : getColor4b;
     }
     unlazy () {
-        if (!this._lazyData) return;
+        if (!this._lazyData || this._colorData) return;
         const width = this._width, height = this._height;
-        if (width && height) {
-            if (!updateCanvas) updateCanvas = document.createElement('canvas');
-            updateCanvas.width = width;
-            updateCanvas.height = height;
-            const ctx = updateCanvas.getContext('2d', {willReadFrequently: true});
-            ctx.clearRect(0, 0, width, height);
-            ctx.drawImage(this._lazyData, 0, 0, width, height);
-            this._colorData = ctx.getImageData(0, 0, width, height).data;
+        if (!width || !height) return;
+        this._colorData = new Uint8ClampedArray(width * height * 4);
+        this._tileAcross = Math.ceil(width / TILE);
+        this._tiles = new Uint8Array(this._tileAcross * Math.ceil(height / TILE));
+    }
+
+    // Reads one 32x32 tile of a lazy picture. Collision queries often touch a small part of a
+    // large costume; reading its whole canvas into CPU memory just for those pixels was the cost.
+    _ensureTile (x, y) {
+        const source = this._lazyData;
+        if (!source || !this._tiles) return;
+        if (x < 0 || y < 0 || x >= this._width || y >= this._height) return;
+        const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE), tile = ty * this._tileAcross + tx;
+        if (this._tiles[tile]) return;
+        const x0 = tx * TILE, y0 = ty * TILE;
+        const w = Math.min(TILE, this._width - x0), h = Math.min(TILE, this._height - y0);
+        let data;
+        if (typeof source.getContext === 'function') {
+            data = source.getContext('2d', {willReadFrequently: true}).getImageData(x0, y0, w, h).data;
+        } else {
+            if (!tileCanvas) tileCanvas = document.createElement('canvas');
+            tileCanvas.width = w; tileCanvas.height = h;
+            const ctx = tileCanvas.getContext('2d', {willReadFrequently: true});
+            ctx.clearRect(0, 0, w, h);
+            ctx.drawImage(source, x0, y0, w, h, 0, 0, w, h);
+            data = ctx.getImageData(0, 0, w, h).data;
         }
-        this._lazyData = null;
+        for (let row = 0; row < h; row++) {
+            const at = (((y0 + row) * this._width) + x0) * 4;
+            this._colorData.set(data.subarray(row * w * 4, (row + 1) * w * 4), at);
+        }
+        this._tiles[tile] = 1;
     }
     colorAtNearest (vec, dst) {
         this.unlazy();

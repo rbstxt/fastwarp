@@ -213,6 +213,7 @@ const maskMatches = (a, b) => (
 const packColor = color => ((color[0] & 255) << 16) | ((color[1] & 255) << 8) | (color[2] & 255);
 const unpackColor = packed => [(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255];
 const LOOK_BYTES = 112, LOOK_COLORS = 64; // as in rt.blood
+const PEN_TILE = 32;
 
 class Renderer {
     constructor (canvas, {width = 480, height = 360, hq = false} = {}) {
@@ -239,7 +240,8 @@ class Renderer {
         this._candidates = [];
         this._union = new Bounds();
         this.penReads = 0;
-        this._scene = {layers: [], target: 0, costumes: null, outlines: 0, penReads: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
+        this.penVersion = 0;
+        this._scene = {layers: [], target: 0, costumes: null, outlines: 0, penVersion: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
         this._queryBox = new Bounds();
         this._rawEffects = new Float64Array(7);
         this._fx = new Float64Array(7);
@@ -540,7 +542,11 @@ class Renderer {
         this._bindFramebuffer(null);
         this.penSilhouette = new Silhouette();
         this.penPixels = new Uint8ClampedArray(this.penWidth * this.penHeight * 4);
-        this.penSilDirty = this.penEmpty = true;
+        this.penSilhouette.updatePixels(this.penWidth, this.penHeight, this.penPixels, true);
+        this.penTileAcross = Math.ceil(this.penWidth / PEN_TILE);
+        this.penDirtyTiles = new Uint8Array(this.penTileAcross * Math.ceil(this.penHeight / PEN_TILE));
+        this.penDirtyCount = 0;
+        this.penEmpty = true;
         this.penLost = true; // whatever was drawn before
     }
 
@@ -584,6 +590,7 @@ class Renderer {
             const empty = this.penEmpty;
             this._createPenLayer(width, height);
             this._copyOldPenTexture(oldTexture);
+            if (!empty) this._markPenDirtyPixels(0, 0, this.penWidth, this.penHeight);
             this.penEmpty = empty;
             this.gl.deleteTexture(oldTexture);
             this.gl.deleteFramebuffer(oldFramebuffer);
@@ -669,6 +676,7 @@ class Renderer {
         const runsPtr = v.u32[(ci + 6)];
         const runCount = v.u32[(ci + 7)];
         this.penChanged = this.drew = true;
+        this.penVersion++;
         this.forgetLook();
         this.costumes.nextPass();
         const gl = this.gl;
@@ -677,7 +685,10 @@ class Renderer {
         if (v.i32[(ci + 9)]) {
             this._setClearColor(0, 0, 0, 0);
             gl.clear(gl.COLOR_BUFFER_BIT);
-            this.penSilDirty = this.penEmpty = true;
+            this.penPixels.fill(0);
+            this.penDirtyTiles.fill(0);
+            this.penDirtyCount = 0;
+            this.penEmpty = true;
         }
         let hasLines = false;
         for (let r = 0; r < runCount; r++) {
@@ -750,6 +761,18 @@ class Renderer {
             }
             gl.bufferData(gl.ARRAY_BUFFER, scaled, gl.STREAM_DRAW, 0, floats);
         }
+        const data = this.penQuality === 1 ? source : scaled;
+        for (let i = 0; i < floats; i += FLOATS_PER_LINE) {
+            const x0 = data[i + 6], y0 = data[i + 7];
+            const x1 = x0 + data[i + 8], y1 = y0 + data[i + 9];
+            const pad = (data[i + 4] * 0.5) + 1.5;
+            this._markPenDirtyPixels(
+                Math.min(x0, x1) + (this.penWidth / 2) - pad,
+                Math.min(y0, y1) + (this.penHeight / 2) - pad,
+                Math.max(x0, x1) + (this.penWidth / 2) + pad,
+                Math.max(y0, y1) + (this.penHeight / 2) + pad
+            );
+        }
     }
 
     _drawLines (first, count) {
@@ -765,7 +788,6 @@ class Renderer {
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         this.drawStats.drawCalls++;
         this.drawStats.lines += count;
-        this.penSilDirty = true;
     }
 
     _targetState (v, ptr, out = {}) {
@@ -1125,11 +1147,11 @@ class Renderer {
             const txv = ((2 * viewX + viewW) / this.penWidth) - 1;
             const vy = viewH / this.penHeight;
             const tyv = ((2 * viewY + viewH) / this.penHeight) - 1;
+            this._markPenDirtyPixels(viewX - 1, viewY - 1, viewX + viewW + 1, viewY + viewH + 1);
             this._addInstance(state, vx * sx, vy * sy, (vx * tx) + txv, (vy * ty) + tyv);
             this.drawStats.stamps++;
         }
         this._flushInstances();
-        if (count) this.penSilDirty = true;
     }
 
     _drawQuad (texture, width, height, centerX, centerY, x, y, scaleX, scaleY, nearest = true) {
@@ -1324,15 +1346,45 @@ class Renderer {
         return this.canvas.toDataURL('image/png');
     }
 
-    _updatePenSilhouette () {
-        if (!this.penSilDirty) return;
-        const gl = this.gl;
+    // Framebuffer coordinates, right/top exclusive. Only tiles that drawing can reach are dirty.
+    _markPenDirtyPixels (left, bottom, right, top) {
+        const x0 = Math.max(0, Math.floor(left)), y0 = Math.max(0, Math.floor(bottom));
+        const x1 = Math.min(this.penWidth, Math.ceil(right)), y1 = Math.min(this.penHeight, Math.ceil(top));
+        if (x1 <= x0 || y1 <= y0) return;
+        const tx0 = Math.floor(x0 / PEN_TILE), tx1 = Math.floor((x1 - 1) / PEN_TILE);
+        const ty0 = Math.floor(y0 / PEN_TILE), ty1 = Math.floor((y1 - 1) / PEN_TILE);
+        for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+            const tile = ty * this.penTileAcross + tx;
+            if (!this.penDirtyTiles[tile]) {
+                this.penDirtyTiles[tile] = 1;
+                this.penDirtyCount++;
+            }
+        }
+    }
+
+    _readPenTile (px, py) {
+        if (!this.penDirtyCount || px < 0 || py < 0 || px >= this.penWidth || py >= this.penHeight) return;
+        const tx = Math.floor(px / PEN_TILE), ty = Math.floor(py / PEN_TILE), tile = ty * this.penTileAcross + tx;
+        if (!this.penDirtyTiles[tile]) return;
+        let txEnd = tx;
+        while (txEnd + 1 < this.penTileAcross && this.penDirtyTiles[tile + (txEnd - tx) + 1]) txEnd++;
+        const x0 = tx * PEN_TILE, y0 = ty * PEN_TILE;
+        const w = Math.min((txEnd + 1) * PEN_TILE, this.penWidth) - x0, h = Math.min(PEN_TILE, this.penHeight - y0);
+        const room = w * h * 4;
+        if (!this._penTilePixels || this._penTilePixels.length < room) this._penTilePixels = new Uint8ClampedArray(PEN_TILE * PEN_TILE * 4);
+        const part = this._penTilePixels, gl = this.gl;
         this._bindFramebuffer(this.penFramebuffer);
-        gl.readPixels(0, 0, this.penWidth, this.penHeight, gl.RGBA, gl.UNSIGNED_BYTE, this.penPixels);
+        gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, part);
         this._bindFramebuffer(null);
-        this.penSilhouette.updatePixels(this.penWidth, this.penHeight, this.penPixels, true);
-        this.penSilDirty = false;
-        this.penReads++;
+        for (let row = 0; row < h; row++) {
+            const at = (((y0 + row) * this.penWidth) + x0) * 4;
+            this.penPixels.set(part.subarray(row * w * 4, (row + 1) * w * 4), at);
+        }
+        for (let x = tx; x <= txEnd; x++) {
+            this.penDirtyTiles[ty * this.penTileAcross + x] = 0;
+            this.penDirtyCount--;
+        }
+        this.penReads += txEnd - tx + 1;
     }
 
     // The result array is reused by the next call.
@@ -1517,7 +1569,7 @@ class Renderer {
         const {layers} = scene;
         if (!layers.length) {
             for (let i = targetPtrs.length - 1; i >= 0; i--) {
-                if (i === 0 && !this.penEmpty) layers.push(null);
+                if (i === 0) layers.push(null);
                 const ptr = targetPtrs[i];
                 if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
                 const s = this._prepareQueryTarget(v, ptr);
@@ -1599,7 +1651,7 @@ class Renderer {
     _sceneFor (targetPtr, targetPtrs) {
         const scene = this._scene, look = this._look, {costumes, rt} = this;
         let same = scene.target === targetPtr && scene.costumes === costumes &&
-            scene.outlines === costumes.outlines && scene.penReads === this.penReads && scene.hq === this.hq;
+            scene.outlines === costumes.outlines && scene.penVersion === this.penVersion && scene.hq === this.hq;
         if (look.pointers !== targetPtrs) {
             same = false;
             const count = targetPtrs.length;
@@ -1625,7 +1677,7 @@ class Renderer {
             scene.ages = new Uint32Array(cells);
             scene.colors = new Uint32Array(cells);
         }
-        Object.assign(scene, {target: targetPtr, costumes, outlines: costumes.outlines, penReads: this.penReads, hq: this.hq, across: (middleX * 2) + 1, middleX, middleY});
+        Object.assign(scene, {target: targetPtr, costumes, outlines: costumes.outlines, penVersion: this.penVersion, hq: this.hq, across: (middleX * 2) + 1, middleX, middleY});
         if (++scene.age === 0x100000000) {
             scene.ages.fill(0);
             scene.age = 1;
@@ -1634,13 +1686,14 @@ class Renderer {
     }
 
     _penScratchColor (x, y, dst) {
-        this._updatePenSilhouette();
+        if (this.penEmpty) return dst.fill(0);
         // Pen skin occupies the full stage. Its texture coordinate orientation follows the same
         // drawable transform as every other skin; high-quality pen only increases texel density.
         const lx = x / (this.stageWidth / 2);
         const ly = y / (this.stageHeight / 2);
         const u = 0.5 + (lx / 2);
         const v = 0.5 - (ly / 2);
+        this._readPenTile(Math.floor(u * (this.penWidth - 1)), Math.floor(v * (this.penHeight - 1)));
         this._position[0] = u; this._position[1] = v;
         this.penSilhouette.colorAtNearest(this._position, dst);
         return dst;
