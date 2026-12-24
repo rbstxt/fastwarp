@@ -63,6 +63,9 @@ jobs:
         if: inputs.mode == 'bench'
         run: node tools/conform/bench.mjs --engine both --reps 3 ${{ matrix.id }} | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Measure compile time and wasm size with and without loop folding
+        if: inputs.mode == 'bench'
+        run: node tools/conform/fold-compile.mjs --reps 3 "corpus/${{ matrix.id }}/project.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Measure against TurboWarp in real time
         if: inputs.mode == 'real'
         run: node tools/conform/real.mjs --frames 240 --skip 60 --limit 20000 --reps 3 ${{ matrix.id }}
