@@ -434,7 +434,9 @@ pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
 
 /// 変数のhave上位は範囲表の番号+1。リストの長さと同じく、合流と呼び出しで
 /// 保証が失われれば自動的に消える。変数とリストで領域を共有しない。
+/// リストのhaveの上位には別のものが入るので、範囲としては読まない。
 pub fn var_bounds(c: C, v: u64) -> Bounds {
+    if c.vs[v].list { return unknown_bounds() }
     let k = c.have[v] >> 8
     if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
 }
@@ -475,6 +477,7 @@ fn bounded_range(lo: i64, hi: i64) -> Bounds {
 
 /// ループへ入る前に保存したhaveから整数範囲を取り出す。
 fn saved_bounds(c: C, have: Vec<u64>, v: u64) -> Bounds {
+    if c.vs[v].list { return unknown_bounds() }
     let k = have[v] >> 8
     if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
 }

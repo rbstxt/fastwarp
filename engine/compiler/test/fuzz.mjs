@@ -182,6 +182,9 @@ function targeted() {
   const def = B('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true, x: 40, y: 300 });
   blocks[proto].parent = def;
   blocks[def].next = seq([
+    // 長さの分かるリストがあるときの、代入だけの繰り返し
+    B('data_deletealloflist', {}, l('N')),
+    B('control_repeat', { TIMES: num(3), SUBSTACK: [2, set('i', num(1))] }),
     set('s', str('')), set('t', str('')), set('i', num(1)),
     B('control_repeat', { TIMES: num(20), SUBSTACK: [2, seq([
       set('s', join(v('s'), letter(v('i'), str('abcdefghijklmnopqrst')))),
@@ -220,7 +223,7 @@ function targeted() {
     set('chain3', join(str('x'), join(v('t'), num(7))))
   ]);
   const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '', lcmpeq: false, lcmplt: false, lcmpgt: false, lcmpabs: false, ltab: false, ltablt: false, nbsp_eq: false, ideo_eq: false, bom_eq: false, sigma_eq: false, sigma_neq: false, idot_eq: false };
-  const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
+  const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]], id_N: ['N', [1]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
   return project;
 }
 const show = (B, id) => { const b = B[id]; if (!b) return '?'; const a = Object.entries(b.inputs).map(([k, v]) => k + '=' + (typeof v[1] === 'string' ? '(' + (/SUBSTACK/.test(k) ? list(B, v[1]) : show(B, v[1])) + ')' : JSON.stringify(v[1]?.[1]))); return b.opcode.replace(/^(operator|data|control|argument_reporter)_/, '') + '[' + Object.values(b.fields).map(f => f[0]).concat(b.mutation?.proccode ?? []).join() + ']' + ' ' + a.join(' '); };
