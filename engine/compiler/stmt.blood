@@ -639,7 +639,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let t = local(mut c, TI)
     pre(mut c, i)
     let direct = in_bounds(c, l, i)
-    let numeric = fits(c, i)
+    let numeric = plain_index(c, i)
     index(mut c, i)
     c.set_(t)
     // The value expression often reads the same element it replaces; while it is pure,

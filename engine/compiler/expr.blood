@@ -698,7 +698,7 @@ pub fn nx(mut c: C, i: u64) {
     c.mem(F64LD, 0)
     cast_item(mut c, n.a)
     c.b(0x05)
-    if fixed_index(c, n.b) || fits(c, n.b) { c.f64(0.0) } else {
+    if plain_index(c, n.b) { c.f64(0.0) } else {
         aside(mut c, n)
         to_num(mut c)
     }
@@ -708,6 +708,9 @@ pub fn nx(mut c: C, i: u64) {
 
 /// 定数の添字。範囲外なら必ず空文字
 pub fn fixed_index(c: C, i: u64) -> bool { c.ns[i].op == Op.Num && c.ns[i].f >= 1.0 && c.ns[i].f < 2000000000.0 }
+
+/// 必ず数値になる添字。整数へ直した値が範囲外なら、本当に範囲外で、rtに聞き直すことはない
+pub fn plain_index(c: C, i: u64) -> bool { fixed_index(c, i) || fits(c, i) || ((c.ns[i].m & 60) == 0 && !c.bail[i]) }
 
 /// 添字が小さな定数なら0始まりの番号、でなければNONE
 pub fn place_of(c: C, i: u64) -> u64 { if fixed_index(c, i) && c.ns[i].f < 1000000.0 { c.ns[i].f.to_u64() - 1 } else { NONE } }
@@ -801,7 +804,7 @@ fn get_value(mut c: C, n: N) {
     elem(mut c, n.a, t)
     c.mem(I64LD, 0)
     c.b(0x05)
-    if fixed_index(c, n.b) || fits(c, n.b) {
+    if plain_index(c, n.b) {
         let s = str_value(mut c, 0)
         c.i64(s)
     } else {
