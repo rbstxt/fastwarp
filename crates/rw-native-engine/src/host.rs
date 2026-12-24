@@ -995,6 +995,15 @@ fn draw(cx: &mut Cx) -> Result<()> {
 
 /// One frame (`runtime._step`).
 pub fn step(cx: &mut Cx) -> Result<()> {
+    let here = 0usize;
+    cx.data_mut().gc.bottom = std::hint::black_box(&raw const here) as usize;
+    let done = frame(cx);
+    cx.data_mut().gc.bottom = 0;
+    done
+}
+
+#[inline(never)]
+fn frame(cx: &mut Cx) -> Result<()> {
     cx.data_mut().frame_start = cx.data().now();
     unsay(cx);
     start_clock(cx)?;

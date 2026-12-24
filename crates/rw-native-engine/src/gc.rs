@@ -192,10 +192,10 @@ fn find_stack() -> Option<(usize, usize)> {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", windows)))]
 fn find_stack() -> Option<(usize, usize)> { None }
 
-/// Calls `f` with every aligned word of this thread's stack above here, and the registers that a function
-/// has to keep for its caller. Compiled code saves all others itself before it calls anything.
-#[inline(never)]
-fn stack_words(top: usize, f: &mut dyn FnMut(u64)) {
+/// The registers that a function has to keep for its caller. Compiled code saves all others itself before it calls
+/// anything.
+#[inline(always)]
+fn registers() -> [u64; 20] {
     let mut saved = [0u64; 20];
     #[cfg(target_arch = "x86_64")]
     // SAFETY: only stores registers into the array.
@@ -211,7 +211,12 @@ fn stack_words(top: usize, f: &mut dyn FnMut(u64)) {
             "stp d8, d9, [{0}, #96]", "stp d10, d11, [{0}, #112]", "stp d12, d13, [{0}, #128]", "stp d14, d15, [{0}, #144]",
             in(reg) saved.as_mut_ptr(), options(nostack, preserves_flags));
     }
-    let mut p = std::hint::black_box(saved.as_ptr());
+    saved
+}
+
+/// Calls `f` with every word of this thread's stack from `from`, which lies on it, to `top`.
+fn stack_words(from: *const u64, top: usize, f: &mut dyn FnMut(u64)) {
+    let mut p = from;
     while (p as usize) < top {
         // SAFETY: between here and the start of this thread's stack everything is mapped. The words may be
         // anything; they are only compared.
@@ -276,8 +281,11 @@ impl Marks {
             self.chunks[i].hits.push(p);
             // If it is a view, or lies in one, its buffer stays too.
             for view in [p & !15, (p & !15) - 16] {
-                let buffer = m.u32(view + 20);
+                let (data, buffer) = (m.u32(view + 16), m.u32(view + 20));
+                // Not so if it is the middle of a text whose letters look like that.
                 if m.u32(view + 4) & rt::VIEW != 0
+                    && looks_shared(data, buffer)
+                    && (data - buffer - 16) as u64 <= m.u32(buffer) as u64 * 2
                     && let Some(i) = self.chunk_at(buffer)
                 {
                     self.chunks[i].hits.push(buffer);
@@ -339,10 +347,18 @@ impl Marks {
 /// what is used; both begin 16 bytes in.
 fn extent(m: Raw, p: u32) -> u32 { ((16 + m.u32(p) as u64 * 2).max(32).next_multiple_of(16)).min(1 << 31) as u32 }
 
+/// Whether a text at `data` could lie in a buffer at `buffer`.
+fn looks_shared(data: u32, buffer: u32) -> bool { buffer & 15 == 0 && data & 1 == 0 && buffer as u64 + 16 <= data as u64 }
+
 /// Whether something of which only the place is known is a view. The buffer of a dead one may be long gone.
-fn is_view(m: Raw, p: u32) -> bool {
-    let buffer = m.u32(p + 20);
-    m.u32(p + 4) & !rt::VIEW_FLAGS == rt::VIEW && buffer & 15 == 0 && m.u32(p + 16) == buffer.wrapping_add(16)
+/// `None` where that cannot be told: a text that grew at its front starts anywhere in its buffer, and the letters
+/// in a buffer can look like that.
+fn is_view(m: Raw, p: u32) -> Option<bool> {
+    let (data, buffer) = (m.u32(p + 16), m.u32(p + 20));
+    match m.u32(p + 4) & !rt::VIEW_FLAGS == rt::VIEW && looks_shared(data, buffer) {
+        true => (data == buffer + 16).then_some(true),
+        false => Some(false),
+    }
 }
 
 /// Four sizes for each power of two, as `block_alloc` numbers them.
@@ -374,6 +390,9 @@ pub struct Gc {
     pinned: Vec<u32>,
     /// What is left in chunks of which parts were given back.
     parts: HashMap<u32, Ranges>,
+    /// An address on the stack above all that a frame of the project calls; 0 between two frames. What lies beyond
+    /// belongs to the program that plays the project, and can hold no text: they move at the end of each frame.
+    pub bottom: usize,
     /// Bytes of the runtime's memory. Growth of any other one, like that of exceptions, starts elsewhere.
     len: usize,
     /// How often this ran, and how long.
@@ -513,9 +532,12 @@ impl Gc {
         m.set(rt::FREE_CHUNKS, head);
     }
 
+    /// `from`: where the stack begins that belongs to whoever asked for memory. What the collector itself has below
+    /// is full of addresses that say nothing.
     #[inline(never)]
-    fn collect(&mut self, m: Raw, growing: bool) {
+    fn collect(&mut self, m: Raw, growing: bool, from: *const u64) {
         let Some(top) = stack_top() else { return };
+        let top = if (from as usize..top).contains(&self.bottom) { self.bottom } else { top };
         let start = Instant::now();
         let mut marks = Marks { page: vec![0; m.len >> 16], ..Marks::default() };
         let mut c = m.u32(rt::CHUNKS);
@@ -564,7 +586,7 @@ impl Gc {
         marks.maybe_range(m, after(rt::ONES, 8192), m.u32(rt::SPELLED));
         marks.maybe_range(m, after(rt::COLORS, 262_144), m.u32(rt::LOOK) + 320);
         let base = self.base as u64;
-        stack_words(top, &mut |word| {
+        stack_words(from, top, &mut |word| {
             marks.scanned += 8;
             marks.maybe(m, word as u32);
             // Compiled code may keep a real address instead.
@@ -635,7 +657,6 @@ impl Gc {
         m.set_u64(rt::ALLOCATED, live);
         m.set_u64(rt::THRESHOLD, live + budget);
         self.hand_out(m, warm, (budget / self.chunk as u64).saturating_sub(growing as u64) as usize);
-        wipe_stack();
         self.count += 1;
         self.nanos += start.elapsed().as_nanos() as u64;
     }
@@ -699,7 +720,8 @@ impl Gc {
                 let buffer = m.u32(p + 20);
                 if marks.chunk_at(buffer).is_some_and(|i| from[i]) {
                     let to = place(buffer, extent(m, buffer));
-                    m.set(p + 16, to + 16);
+                    // Not always at its start, where the text grew at its front.
+                    m.set(p + 16, to + (m.u32(p + 16) - buffer));
                     m.set(p + 20, to);
                 }
                 m.set(at, place(p, 32));
@@ -731,7 +753,7 @@ impl Chunk {
     }
 
     /// The objects that `hits` lead to, found by going from one to the next from the start. `None` when that
-    /// passes by one that is known to be there.
+    /// passes by one that is known to be there, or meets something that could be a view or not.
     fn walk(&mut self, m: Raw) -> Option<Ranges> {
         let end = self.addr + self.size;
         self.hits.sort_unstable();
@@ -740,7 +762,7 @@ impl Chunk {
         let mut p = self.addr + 16;
         while p < end && (hits.peek().is_some() || starts.peek().is_some()) {
             // Behind the last one lies whatever was there before.
-            let next = p.saturating_add(if is_view(m, p) { 32 } else { extent(m, p) }).min(end);
+            let next = p.saturating_add(if is_view(m, p)? { 32 } else { extent(m, p) }).min(end);
             if starts.next_if_eq(&p).is_none() && starts.peek().is_some_and(|s| *s < next) {
                 return None;
             }
@@ -776,11 +798,15 @@ fn trim(m: Raw, c: &Chunk, views: &[u32], also: Ranges) -> Ranges {
 
 impl Gc {
     /// `growing`: the runtime gets one chunk of new memory whatever happens here.
+    #[inline(never)]
     fn asked(&mut self, len: usize, growing: bool) {
         let m = Raw { base: self.base as *mut u8, len };
         // Not worth it for lists that grow while few texts are made. A chunk is never filled to the last byte.
         if m.u64(rt::ALLOCATED) + (self.chunk / 4) as u64 > m.u64(rt::THRESHOLD) {
-            self.collect(m, growing);
+            // Whatever of the caller's is in no register any more has been put on the stack above this.
+            let saved = registers();
+            self.collect(m, growing, std::hint::black_box(saved.as_ptr()));
+            wipe_stack();
         }
     }
 }
