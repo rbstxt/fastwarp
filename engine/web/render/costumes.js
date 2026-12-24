@@ -403,12 +403,14 @@ export class CostumeStore {
     // before the next call.
     _rasterizeSvgMIP (costume, mipScale, region = null) {
         const canvas = this.canvas;
+        this.drawn = null;
         canvas.width = region ? region[4] : costume.width * mipScale;
         canvas.height = region ? region[5] : costume.height * mipScale;
         if (canvas.width <= 0 || canvas.height <= 0 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
         const context = canvas.getContext('2d');
         context.setTransform(mipScale, 0, 0, mipScale, region ? -region[0] : 0, region ? -region[1] : 0);
         context.drawImage(costume.source, 0, 0);
+        if (!region) { this.drawn = costume; this.drawnScale = mipScale; }
         return canvas;
     }
 
@@ -491,10 +493,12 @@ export class CostumeStore {
     // picture only when a project asks, because most costumes are only ever drawn.
     silhouetteFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;
+        this.drawn = null;
         this.variantFor(costume, scaleX, scaleY);
         const scale = costume.largestMIPScale;
         if (scale && costume.silhouetteScale !== scale) {
-            const canvas = this._rasterizeSvgMIP(costume, scale);
+            // The texture made just now may be the same picture.
+            const canvas = this.drawn === costume && this.drawnScale === scale ? this.canvas : this._rasterizeSvgMIP(costume, scale);
             costume.silhouette = new Silhouette();
             costume.silhouette.update(canvas);
             costume.silhouette.unlazy();

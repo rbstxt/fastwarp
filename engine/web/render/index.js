@@ -822,7 +822,7 @@ class Renderer {
         return {rawEffects: new Float64Array(7), fx: new Float64Array(7), affine: new Affine(), bounds: new Bounds()};
     }
 
-    _prepareCostumeState (state, costume, fbScaleX = 1, fbScaleY = 1) {
+    _prepareCostumeState (state, costume, fbScaleX = 1, fbScaleY = 1, drawn = true) {
         let direction = state.direction;
         let sx = state.size, sy = state.size;
         if (state.rotationStyle === 2) direction = 90;
@@ -845,7 +845,7 @@ class Renderer {
             costume.width, costume.height, costume.centerX, costume.centerY, this.hq
         );
         aabbFromAffine(state.affine, state.bounds);
-        state.variant = this.costumes.variantFor(costume, state.drawableScaleX, state.drawableScaleY);
+        state.variant = drawn ? this.costumes.variantFor(costume, state.drawableScaleX, state.drawableScaleY) : null;
         state.nearest = this.costumes.useNearest(costume, state.drawableScaleX, state.drawableScaleY, direction, state.mask);
         return state;
     }
@@ -1297,8 +1297,10 @@ class Renderer {
             const state = this._prepareQueryTarget(v, ptr);
             if (!state.visible) continue;
             // A bubble sits beside the top 8 pixels of the sprite's outline.
-            if (state.costume) tightBounds(state, state.silhouette, bounds, 8);
-            else {
+            if (state.costume) {
+                this._readyOutline(state);
+                tightBounds(state, state.silhouette, bounds, 8);
+            } else {
                 bounds.left = bounds.right = state.x;
                 bounds.bottom = bounds.top = state.y;
             }
@@ -1405,22 +1407,25 @@ class Renderer {
                 aabbFromAffine(state.affine, state.bounds);
                 state.snapped.copy(state.bounds).snapToInt();
             }
-            // Once this scale has its own texture, only a larger one elsewhere can change the silhouette.
-            if (!state.settled || state.silhouetteScale !== costume.largestMIPScale) this._querySilhouette(state, costume);
             return state;
         }
         this._targetState(v, ptr, state);
         state.costume = costume;
         if (!costume) return state;
         state.stageHQ = this.hq;
-        this._prepareCostumeState(state, costume, 1, 1);
+        this._prepareCostumeState(state, costume, 1, 1, false);
         state.nearestCPU = this.costumes.useNearest(costume, state.size, state.size, state.renderDirection, state.mask);
         state.snapped.copy(state.bounds).snapToInt();
-        this._querySilhouette(state, costume);
+        state.settled = false;
         return state;
     }
 
-    _querySilhouette (state, costume) {
+    // Gets the outline ready for a question about pixels. As in scratch-render, only the sprites whose
+    // boxes meet need one: it takes drawing the costume and reading it back.
+    _readyOutline (state) {
+        const costume = state.costume;
+        // Once this scale has its own texture, only a larger one elsewhere can change the silhouette.
+        if (!costume || (state.settled && state.silhouetteScale === costume.largestMIPScale)) return;
         state.silhouette = this.costumes.silhouetteFor(costume, state.size, state.size);
         state.silhouetteScale = costume.largestMIPScale;
         state.settled = costume.imageLoaded;
@@ -1448,6 +1453,8 @@ class Renderer {
             if (tb.intersects(c.snapped)) candidates.push({state: c, bounds: c.snapped});
         }
         if (!candidates.length) return false;
+        this._readyOutline(target);
+        for (const c of candidates) this._readyOutline(c.state);
         for (let x = Math.floor(tb.left); x <= tb.right; x++) {
             for (let y = Math.floor(tb.bottom); y <= tb.top; y++) {
                 if (!this._touchingCostume(target, x, y)) continue;
@@ -1460,7 +1467,9 @@ class Renderer {
     // The box around the visible part of a sprite, or null without a costume.
     touchBounds (memory, targetPtr) {
         const target = this._prepareQueryTarget(this._memoryViews(memory), targetPtr);
-        return target.costume ? tightBounds(target, target.silhouette, new Bounds()) : null;
+        if (!target.costume) return null;
+        this._readyOutline(target);
+        return tightBounds(target, target.silhouette, new Bounds());
     }
 
     touchingEdge (memory, targetPtr) {
@@ -1474,6 +1483,7 @@ class Renderer {
         const v = this._memoryViews(memory);
         const target = this._prepareQueryTarget(v, targetPtr);
         if (!target.costume) return false;
+        this._readyOutline(target);
         return this._touchingCostume(target, x, y);
     }
 
@@ -1482,6 +1492,7 @@ class Renderer {
         for (let i = targetPtrs.length - 1; i >= 0; i--) {
             const state = this._prepareQueryTarget(v, targetPtrs[i]);
             if (!state.visible || !state.costume || state.fx[6] === 0) continue;
+            this._readyOutline(state);
             if (this._touchingCostume(state, x, y)) return i;
         }
         return -1;
@@ -1527,6 +1538,8 @@ class Renderer {
         const checkingBackground = colorMatches(rgb, [255, 255, 255], 0);
         if (!checkingBackground && !count) return false;
         const bounds = checkingBackground ? tb : union;
+        this._readyOutline(target);
+        for (let k = 0; k < count; k++) if (candidates[k].state) this._readyOutline(candidates[k].state);
         const color = this._color, blend = this._blend;
         const effectMaskNoGhost = target.mask & ~(1 << 6);
         const small = shared && (tb.width + 1) * (tb.height + 1) <= LOOK_COLORS;
