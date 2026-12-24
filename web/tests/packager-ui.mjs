@@ -39,21 +39,29 @@ try {
             document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="packager.select.load"]'));
         await page.waitForTimeout(150);
     };
-    const scrollUntil = async id => {
-        await page.mouse.move(640, 360);
-        for (let i = 0; i < 40; i++) {
+    // Keyboard scrolling goes through the same a11y mirror path as the addon page: ArrowDown
+    // scrolls 40px and End jumps to the bottom (the underlying page has no DOM scroll bar).
+    const scrollWithKeysUntil = async id => {
+        for (let i = 0; i < 120; i++) {
             if (await mirror(id).count()) return;
-            await page.mouse.wheel(0, 700);
-            await page.waitForTimeout(60);
+            await page.keyboard.press('ArrowDown');
+            await page.waitForTimeout(45);
+        }
+        await page.waitForFunction(id =>
+            document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`), id);
+    };
+    const scrollToBottomUntil = async id => {
+        for (let i = 0; i < 12; i++) {
+            if (await mirror(id).count()) return;
+            await page.keyboard.press('End');
+            await page.waitForTimeout(160);
         }
         await page.waitForFunction(id =>
             document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`), id);
     };
     const waitForProject = async () => {
-        // Wait until Rust has taken the project event, then scroll below the intro/select cards
-        // so the options cards intersect the viewport (the mirror only registers visible items).
         await page.waitForFunction(() => window.fastwarpPackagerDebug?.().includes('project=true'));
-        await scrollUntil('packager.opt.turbo');
+        await scrollWithKeysUntil('packager.opt.turbo');
         await page.waitForTimeout(120);
     };
     const useTheme = async theme => {
@@ -128,10 +136,10 @@ try {
             ?.getAttribute('aria-checked') === 'false');
 
     // Package through the keyboard: the host returns a fixed result and the download card appears.
-    await scrollUntil('packager.actions.package');
+    await scrollToBottomUntil('packager.actions.package');
     await mirror('packager.actions.package').focus();
     await page.keyboard.press('Enter');
-    await scrollUntil('packager.download.link');
+    await scrollToBottomUntil('packager.download.link');
     const downloadText = await mirror('packager.download.link').textContent();
     assert.match(downloadText, /Example Project\.html/);
     assert.match(downloadText, /1\.23MB/);
@@ -139,6 +147,7 @@ try {
     // Dark theme, before and after loading.
     await useTheme('dark');
     await page.screenshot({path: path.join(outDir, 'packager-dark-before.png')});
+    await mirror('packager.select.load').focus();
     await page.evaluate(() => window.fastwarpPackager.load('id', '60917032'));
     await waitForProject();
     await page.screenshot({path: path.join(outDir, 'packager-dark-after.png')});
