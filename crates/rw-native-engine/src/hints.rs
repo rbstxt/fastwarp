@@ -29,8 +29,8 @@
 //! - `x == c` compares the bits, which is one jump too.
 //! - The address of an item is made of its number as Scratch counts, from 1, and an address before the list: Cranelift
 //!   subtracts 1 anew each time the result is used, but does all of this in one instruction.
-//! - The remainder of an integer division by a constant takes the upper half of one wide multiplication where Cranelift
-//!   would need a magic number of 33 bits and four operations more.
+//! - The remainder of an integer division by a constant is found with 64 bits where Cranelift, with 32, has to work
+//!   around a magic number of 33 bits.
 //!
 //! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
@@ -482,19 +482,17 @@ fn equals(out: &mut Vec<u8>, c: f64, not: bool) {
     out.push(0x51 + not as u8);
 }
 
-/// 2^64 / d, rounded up, when Cranelift has no short way for the remainder by d. The upper half of the product of this
-/// and any n below 2^32 is n / d rounded down: the product is too large by less than n * d / d < 2^64 / d.
-fn divides_wide(d: u32) -> Option<u64> {
-    if d < 3 || d.is_power_of_two() {
+/// For the remainder by d where no number of 32 bits is exact enough as 2^(32 + s) / d: `m` and s, so that
+/// n / d = ((n * m >> 32) + n) >> s for every n below 2^32, computed with 64 bits. 2^32 + m is 2^(32 + s) / d rounded up,
+/// with d < 2^s, which makes the quotient too large by less than n / 2^32 / d < 1 / d.
+fn divides(d: u32) -> Option<(u32, u32)> {
+    if d < 3 || d % 2 == 0 {
         return None;
     }
-    // Whether for some shift a number of 32 bits serves.
-    let short = (0..=d.ilog2()).any(|s| {
-        let power = 1u64 << (32 + s);
-        let magic = power.div_ceil(d as u64);
-        magic >> 32 == 0 && magic * d as u64 - power <= 1 << s
-    });
-    (!short && d % 2 == 1).then(|| u64::MAX / d as u64 + 1)
+    let magic = |s: u32| (1u128 << (32 + s)).div_ceil(d as u128);
+    let short = (0..=d.ilog2()).any(|s| magic(s) * d as u128 - (1 << (32 + s)) <= 1 << s);
+    let s = d.ilog2() + 1;
+    (!short).then(|| ((magic(s) - (1 << 32)) as u32, s))
 }
 
 /// A block that is open in the new body.
@@ -603,7 +601,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             let mut compared = if blocks.plain { compare(ops, i, cold, &blocks) } else { None };
             if let Some(c) = &compared {
                 let (from, to) = known_spans.entry(c.local).or_insert_with(|| spans(ops, &blocks, c.local));
-                let mut reads = |at: usize| from.partition_point(|&f| f <= at) - to.partition_point(|&t| t < at);
+                let reads = |at: usize| from.partition_point(|&f| f <= at) - to.partition_point(|&t| t < at);
                 if ![i + 1, blocks.end[c.slow] - 1].iter().chain(&c.copies).all(|&at| reads(at) == 1) {
                     compared = None;
                 }
@@ -772,17 +770,18 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
                     }
                 }
                 [(Operator::I32Const { value }, _), (Operator::I32RemU, _), ..] => {
-                    if let Some(inverse) = divides_wide(*value as u32) {
+                    if let Some((magic, shift)) = divides(*value as u32) {
                         local(&mut out, TEE, whole);
-                        // i64.extend_i32_u, i64.const, i64.mul_wide_u; the upper half is on top
-                        out.extend_from_slice(&[0xAD, 0x42]);
-                        signed(&mut out, inverse as i64);
-                        out.extend_from_slice(&[0xFC, 0x16]);
-                        local(&mut out, SET, high);
-                        out.push(0x1A);
                         local(&mut out, GET, whole);
+                        // i64.extend_i32_u, tee, i64.const, i64.mul, 32, i64.shr_u
+                        out.push(0xAD);
+                        local(&mut out, TEE, high);
+                        out.push(0x42);
+                        signed(&mut out, magic as i64);
+                        out.extend_from_slice(&[0x7E, 0x42, 0x20, 0x88]);
+                        // i64.add, i64.shr_u, i32.wrap_i64, i32.const, i32.mul, i32.sub
                         local(&mut out, GET, high);
-                        out.extend_from_slice(&[0xA7, 0x41]);
+                        out.extend_from_slice(&[0x7C, 0x42, shift as u8, 0x88, 0xA7, 0x41]);
                         signed(&mut out, *value as i64);
                         out.extend_from_slice(&[0x6C, 0x6B]);
                         done = i + 2;
@@ -979,6 +978,20 @@ mod tests {
             assert!(asked[1] <= asked[0] + 20, "{k}: {asked:?}");
         }
         assert_eq!(rewritten, 15);
+    }
+
+    /// Remainders of integers, where 32 bits do not do.
+    #[test]
+    fn integer_remainders_are_the_same() {
+        let mut found = 0;
+        for d in (3..3000u32).chain([65535, 641 * 7, 1000003, 0x7FFFFFFF, 0x80000001, 0xFFFFFFFD, 0xFFFFFFFF]) {
+            let Some((m, s)) = super::divides(d) else { continue };
+            found += 1;
+            for n in (0..2000).flat_map(|i| [i, u32::MAX - i, d.wrapping_mul(i), d.wrapping_mul(i).wrapping_sub(1), u32::MAX / d * d - (i & 1), i.wrapping_mul(2654435761)]) {
+                assert_eq!((((n as u64 * m as u64) >> 32) + n as u64) >> s, (n / d) as u64, "{n} / {d}");
+            }
+        }
+        assert!(found > 300, "{found}");
     }
 
     /// The module still does the same, whether its functions can be put in another order or not.

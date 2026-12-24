@@ -41,8 +41,6 @@ fn config() -> Config {
     // The clock in memory (inject.rs) is read with atomic loads.
     config.wasm_threads(true);
     config.wasm_branch_hinting(true);
-    // hints.rs divides with it.
-    config.wasm_wide_arithmetic(true);
     // Nothing here reads wasm backtraces; without them no table from machine code to wasm offsets is made.
     config.generate_address_map(false);
     config.wasm_backtrace_max_frames(None);
