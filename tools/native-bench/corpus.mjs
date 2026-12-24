@@ -174,11 +174,11 @@ function profile (id, what) {
         const run = spawnSync('perf', ['record', '-q', '-e', 'cpu-clock', '-F', '1999', '-o', data, binary(), ...(opt.replays ? [path.resolve(root, 'corpus', id), '--replay', path.join(opt.replays, path.basename(id) + '.json'), '--replay-id', path.basename(id), '--replay-budget', '10000'] : ['--math', math, 'play'])], {input: opt.replays ? '' : spec(id, what), maxBuffer: 1 << 30, env: {...process.env, FASTWARP_PERF_MAP: '1', FASTWARP_LAZY: 'off'}});
         if (run.error) return [String(run.error)];
         console.log(`STDOUT ${String(run.stdout).replace(/[^\x20-\x7e\n]/g, '').split('\n').filter(l => l.startsWith('[PROJECT]')).join(' ').slice(0, 300)}`);
-        const text = execFileSync('perf', ['script', '-i', data, '-F', 'pid,ip,sym'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
+        const text = execFileSync('perf', ['script', '-i', data, '-F', 'pid,ip,sym,dso'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
         const count = new Map(), places = new Map(), names = runtimeNames();
         let all = 0, map = [];
         for (const line of text.split('\n')) {
-            const m = /^\s*(\d+)\s+([0-9a-f]+)\s+(.+)$/.exec(line);
+            const m = /^\s*(\d+)\s+([0-9a-f]+)\s+(.+?)\s+\(([^()]*)\)$/.exec(line);
             if (!m) continue;
             if (pid === null) {
                 pid = m[1];
@@ -187,7 +187,7 @@ function profile (id, what) {
             const ip = parseInt(m[2], 16);
             let low = 0, high = map.length;
             while (low < high) { const mid = low + high >> 1; if (map[mid][0] <= ip) low = mid + 1; else high = mid; }
-            const f = map[low - 1], known = f && ip < f[0] + f[1], name = known ? f[2] : m[3] === '[unknown]' ? `[unknown] ${m[2].padStart(16, '0').slice(0, 10)}` : m[3].replace(/::h[0-9a-f]{16}$/, '');
+            const f = map[low - 1], known = f && ip < f[0] + f[1], name = known ? f[2] : m[3] === '[unknown]' ? `[unknown] ${path.basename(m[4])} ..${m[2].slice(-5, -1)}` : m[3].replace(/::h[0-9a-f]{16}$/, '');
             if (opt.replays && !known && /regalloc|cranelift|wasmparser|serde|wasmtime|gimli|zlib|inflate|png|usvg|resvg|roxml|fontdb|page|fault|spin|tlb|kernel|clear_|mprotect|_fini|bwc/i.test(name)) continue;
             all++;
             count.set(name, (count.get(name) ?? 0) + 1);
