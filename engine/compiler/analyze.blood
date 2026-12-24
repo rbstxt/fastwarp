@@ -7,6 +7,7 @@ pub fn analyze(mut c: C) {
     if c.conflict { taint(mut c) }
     observe(mut c)
     plain_constants(mut c)
+    plain_arguments(mut c)
     fold_pass(mut c)
     layout(mut c)
     return_shapes(mut c)
@@ -142,6 +143,47 @@ fn plain_constants(mut c: C) {
             as_number(mut c, n.b, false)
         }
     }
+}
+
+/// 計算にしか使われない引数へ渡す文字列の定数も、先に数値にする。引数は手続きの外から見えない。
+/// 空欄のまま呼ぶ書き方が多く、そのままでは使うたびに空文字を数値へ直すことになる
+fn plain_arguments(mut c: C) {
+    if c.params.len() == 0 { return }
+    // 数値として読む場所にある式
+    let counts = Vec.filled<bool>(c.ns.len(), false)
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if is_arith(n.op) {
+            counts[n.a] = true
+            if is_binary(n.op) { counts[n.b] = true }
+        }
+    }
+    for i in 1..c.ss.len() {
+        let s = c.ss[i]
+        if s.op is .Goto | .Move | .Wait && s.a != NONE { counts[s.a] = true }
+        if s.op is .Goto | .PenParam | .PenParamAdd && s.b != NONE { counts[s.b] = true }
+    }
+    // 呼び出しの引数は、渡す先の引数が計算にしか使われなければ数値でよい
+    let calls: Vec<u64> = []
+    for i in 0..c.ns.len() { if c.ns[i].op == Op.Call { calls.push(c.ns[i].a) } }
+    for i in 1..c.ss.len() { if c.ss[i].op == Sp.Call { calls.push(c.ss[i].a) } }
+    let into = Vec.filled<u64>(c.ns.len(), NONE)
+    for k in calls {
+        let p = c.ps[c.args[k]]
+        for j in 0..p.an { into[c.args[k + 1 + j]] = p.a0 + j }
+    }
+    let plain = Vec.filled<bool>(c.params.len(), true)
+    let again = true
+    while again {
+        again = false
+        for i in 0..c.ns.len() {
+            let n = c.ns[i]
+            if n.op != Op.Arg || !plain[n.a] || counts[i] || (into[i] != NONE && plain[into[i]]) { continue }
+            plain[n.a] = false
+            again = true
+        }
+    }
+    for i in 0..c.ns.len() { if into[i] != NONE && plain[into[i]] { as_number(mut c, i, true) } }
 }
 
 fn as_number(mut c: C, i: u64, cast: bool) {
