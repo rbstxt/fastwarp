@@ -557,6 +557,15 @@ fn call_any(c: &mut InstructionSink, numbers: &Numbers, [p, leaf, leaf_func, r]:
     c.end(); // out
 }
 
+/// Leaves 0 unless the picture has changed, or may have.
+fn picture(c: &mut InstructionSink, at: Places) {
+    use crate::host::{cmd, io};
+    c.i32_const(at.io as i32).i32_load(arg(io::REDRAW, 2));
+    for word in [cmd::LINES, cmd::STAMPS, cmd::RUNS, cmd::CLEARED, cmd::ANY_DIRTY] {
+        c.i32_const(at.cmd as i32).i32_load(arg(word, 2)).i32_or();
+    }
+}
+
 /// The passes over all threads. Goes on by itself while nothing needs the host: no picture to draw, no thread
 /// that leaves something behind, and `end` not reached. `many`: whether more than one pass may run.
 /// `resume`: goes on in the middle of a pass, after `ctl::NEXT`.
@@ -657,6 +666,7 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
 
     c.i32_const(base).local_get(i).i32_store(arg(ctl::NEXT, 2));
     c.i32_const(base).local_get(p).i32_store(arg(ctl::ACTIVE, 2));
+    c.loop_(EMPTY); // alone
     get!(p, LEAF).local_set(leaf);
     get!(p, LEAF_FUNC).local_set(leaf_func);
     c.loop_(EMPTY); // whole
@@ -688,10 +698,25 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.end();
     c.i32_const(0).local_set(clean);
     get!(p, STATE).local_tee(s).local_get(r).i32_const(1).i32_xor().i32_or().i32_eqz().if_(EMPTY);
-    c.local_get(active).i32_const(1).i32_add().local_set(active);
     c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
-    c.br(1); // next
+    if at.clock {
+        // The only one there is: no need to look for the next, as long as another pass follows.
+        ctl!(LEN).i32_const(1).i32_eq().local_get(many).i32_and().if_(EMPTY);
+        picture(&mut c, at);
+        ctl!(DETACHED).i32_or().i32_eqz();
+        clock(&mut c, at.ctl + ctl::NOW);
+        c.local_get(end).f64_lt().i32_and().if_(EMPTY);
+        c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
+        c.i32_const(base);
+        ctl!(PASSES).i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
+        c.br(3); // alone
+        c.end();
+        c.end();
+    }
+    c.local_get(active).i32_const(1).i32_add().local_set(active);
+    c.br(2); // next
     c.end();
+    c.end(); // alone
     let leave = |c: &mut InstructionSink, code: i32| {
         for (local, word) in [(active, ctl::RUNNING), (idle, ctl::IDLE), (over, ctl::OVER), (p, ctl::SUBJECT)] {
             c.i32_const(base).local_get(local).i32_store(arg(word, 2));
@@ -776,12 +801,7 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     c.local_get(many).i32_eqz().if_(EMPTY);
     c.i32_const(exit::LOOK).return_();
     c.end();
-    // A picture that has changed, or may have.
-    use crate::host::{cmd, io};
-    c.i32_const(at.io as i32).i32_load(arg(io::REDRAW, 2));
-    for word in [cmd::LINES, cmd::STAMPS, cmd::RUNS, cmd::CLEARED, cmd::ANY_DIRTY] {
-        c.i32_const(at.cmd as i32).i32_load(arg(word, 2)).i32_or();
-    }
+    picture(&mut c, at);
     ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);
     c.i32_const(exit::LOOK).return_();
     c.end();
