@@ -37,6 +37,8 @@ export function gen(n) {
   const P = pr => { const l = { LIST: [pick(['L', 'M', 'K']), ''] }, len = () => [3, B('data_lengthoflist', {}, { LIST: [...l.LIST] }), [10, '']], where = () => pick([at, at, len, () => E(1, pr), () => [1, [10, pick(['last', 'random_', 'all', '0', '2.7', '-1'])]]])();
     const put = () => B('data_insertatlist', { INDEX: where(), ITEM: E(2, pr) }, { LIST: [...l.LIST] }), cut = () => B('data_deleteoflist', { INDEX: where() }, { LIST: [...l.LIST] });
     return seq(rnd() < .5 ? [put(), cut()] : [cut(), put()]); };
+  // A short count, written as a number (the loop is laid out turn by turn) or as the length of a text (it stays a loop).
+  const times = n => rnd() < .5 ? [1, [6, String(n)]] : [3, B('operator_length', { STRING: [1, [10, 'x'.repeat(n)]] }), [10, '']];
   // Text grown at its end inside a loop, with and without other places that may hold the same text.
   const T = pr => { const v = pick(['a', 'b', 'c']), w = pick(['a', 'b', 'c', 'd']), get = x => [3, B('data_variable', {}, { VARIABLE: [x, ''] }), [10, '']];
     const set = (x, y) => B('data_setvariableto', { VALUE: y }, { VARIABLE: [x, ''] }), join = (x, y) => [3, B('operator_join', { STRING1: x, STRING2: y }), [10, '']], letter = () => [3, B('operator_letter_of', { LETTER: at(), STRING: get(v) }), [10, '']];
@@ -44,7 +46,7 @@ export function gen(n) {
     let whole = false; const piece = () => pick([() => [1, [10, pick(['x', 'ab', '', '7', 'long piece'])]], () => whole ? get(pick([v, w])) : letter(), letter, () => [1, [7, String(ri(200) / 4)]]])();
     const add = () => set(v, pick([() => join(get(v), piece()), () => join(get(v), piece()), () => join(join(get(v), piece()), piece()), () => join(get(v), join(piece(), piece())), () => join(piece(), get(v))])());
     const keep = () => pick([() => set(w, get(v)), () => set(w, join(get(v), [1, [10, '']])), () => set(v, get(w)), () => set(v, [1, [10, '']]), () => B('data_addtolist', { ITEM: get(v) }, { LIST: ['out', ''] }), () => B('data_addtolist', { ITEM: [3, B('operator_length', { STRING: get(v) }), [10, '']] }, { LIST: ['out', ''] }), () => B('control_if', { CONDITION: [2, B('operator_equals', { OPERAND1: get(v), OPERAND2: get(w) })], SUBSTACK: [2, add()] }), () => set(w, letter())])();
-    const loop = depth => B('control_repeat', { TIMES: [1, [6, String(1 + ri(4))]], SUBSTACK: [2, seq(Array.from({ length: 1 + ri(3) }, () => pick([add, add, add, () => rnd() < .5 ? keep() : add(), () => depth ? loop(0) : add()])()))] });
+    const loop = depth => B('control_repeat', { TIMES: times(1 + ri(4)), SUBSTACK: [2, seq(Array.from({ length: 1 + ri(3) }, () => pick([add, add, add, () => rnd() < .5 ? keep() : add(), () => depth ? loop(0) : add()])()))] });
     const say = x => B('data_addtolist', { ITEM: get(x) }, { LIST: ['out', ''] });
     const first = [set(v, piece()), set(w, piece()), loop(1)]; whole = true;
     return seq([...first, ...(rnd() < .5 ? [set(w, get(v)), loop(0)] : []), say(v), say(w)]); };
@@ -54,7 +56,7 @@ export function gen(n) {
     if (k === 8) return o(C(3, pr)); if (k === 9) return pr ? o(E(2, pr)) : B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: pick(['f %s %b', 'g %s %b']), argumentids: '["A","Q"]', warp: 'false' } });
     const sub = () => [2, seq(Array.from({ length: 1 + ri(3) }, () => S(d - 1, pr)))];
     if (k === 10) return B('control_if', { CONDITION: C(2, pr), SUBSTACK: sub() }); if (k === 11) return B('control_if_else', { CONDITION: C(2, pr), SUBSTACK: sub(), SUBSTACK2: sub() });
-    if (k === 12) return B('control_repeat', { TIMES: [1, [6, pick(['0', '1', '2', '3', '2.5', '1.4', '-1'])]], SUBSTACK: sub() }); return B('control_for_each', { VALUE: [1, [6, String(ri(4))]], SUBSTACK: sub() }, { VARIABLE: ['n', ''] }); };
+    if (k === 12) return B('control_repeat', { TIMES: rnd() < .6 ? times(ri(4)) : [1, [6, pick(['0', '1', '2', '3', '2.5', '1.4', '-1'])]], SUBSTACK: sub() }); return B('control_for_each', { VALUE: [1, [6, String(ri(4))]], SUBSTACK: sub() }, { VARIABLE: ['n', ''] }); };
   const top = B('event_whenflagclicked', {}, {}, { topLevel: true }); const call = () => B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: 'f %s %b', argumentids: '["A","Q"]', warp: 'true' } });
   seq([top, ...Array.from({ length: n }, () => S(2, false)), call()]);
   for (const [code, warp] of [['f %s %b', 'true'], ['g %s %b', 'false']]) { const p = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: code, argumentids: '["A","Q"]', argumentnames: '["p","q"]', argumentdefaults: '["","false"]', warp } }); const df = B('procedures_definition', { custom_block: [1, p] }, {}, { topLevel: true }); seq([df, ...(warp === 'true' && rnd() < .5 ? [T(true)] : []), ...Array.from({ length: 4 }, () => S(1, true))]); }

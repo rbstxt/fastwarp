@@ -1257,8 +1257,68 @@ pub fn any_loop(mut c: C, s: S) {
     if s.op == Sp.Repeat { repeat(mut c, s) } else if s.op == Sp.For { each(mut c, s) } else { while_(mut c, s) }
 }
 
+/// 繰り返しを開いて並べる回数の上限と、並べた後の式と文の数の上限
+const MOST_COPIES: i64 = 8
+const MOST_OPENED: u64 = 600
+
+/// 並べて書くときの、式と文の数。開けないループを含むなど、並べても得をしない本体はLARGE以上
+fn opened_size(c: C, head: u64) -> u64 {
+    let size: u64 = 0
+    let i = head
+    while i != 0 && size <= MOST_OPENED {
+        let s = c.ss[i]
+        size += 1
+        match s.op {
+            .Set | .Push | .Del => { size += nodes(c, s.b) }
+            .DelAll => {}
+            .Insert | .Replace => { size += nodes(c, s.b) + nodes(c, s.c) }
+            .If => { size += nodes(c, s.a) + opened_size(c, s.b) + opened_size(c, s.c) }
+            .Repeat => {
+                let n = copies(c, s)
+                size += if n < 0 { LARGE } else { n.to_u64() * opened_size(c, s.b) }
+            }
+            .Call => {
+                let q = c.args[s.a]
+                size += if in_place(c, q) { c.fits[q] } else { 6 }
+                for j in 0..c.ps[q].an { size += nodes(c, c.args[s.a + 1 + j]) }
+            }
+            _ => { return LARGE }
+        }
+        i = s.nx
+    }
+    size
+}
+
+/// 回数が作品に書かれた小さな数ならその回数、そうでなければ-1
+fn copies(c: C, s: S) -> i64 {
+    if s.y || c.ns[s.a].op != Op.Num { return -1 }
+    let r = int_bounds(c, s.a)
+    if r.lo != r.hi || r.lo < 1 || r.lo > MOST_COPIES { return -1 }
+    r.lo
+}
+
+/// 回数の決まった短い繰り返しは、本体をその回数だけ並べて書く。数える手間が消え、
+/// 本体の中で毎回同じだけ変わる変数の値が書き出すときに決まり、周ごとの条件や番号の計算も消える
+fn opened(mut c: C, s: S) -> bool {
+    let n = copies(c, s)
+    if n < 0 || breaks(c) || n.to_u64() * opened_size(c, s.b) > MOST_OPENED { return false }
+    let again = c.again
+    let twice = c.twice
+    c.again = NONE
+    c.twice = true
+    release(mut c)
+    for _ in 0..n {
+        let mark = c.spilled.len()
+        list_of(mut c, s.b)
+        unspill(mut c, mark)
+    }
+    c.twice = twice
+    c.again = again
+    true
+}
+
 fn repeat(mut c: C, s: S) {
-    if join_run(mut c, s) { return }
+    if join_run(mut c, s) || opened(mut c, s) { return }
     let r = int_bounds(c, s.a)
     let narrow = !s.y && r.lo <= r.hi
     let ty = if narrow { TI } else { TL }
