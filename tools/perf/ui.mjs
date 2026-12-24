@@ -470,6 +470,11 @@ function installProbe() {
         memLast: [],
         memByScene: {},
         growth: [],
+        allocEvents: [],
+        allocSeries: [],
+        memProbeTake: null,
+        memProbeJson: null,
+        memProbeError: null,
         binStats: {},
         sendStats: {},
         sceneMarks: [],
@@ -504,6 +509,9 @@ function installProbe() {
         S.scrollSeen.add(name);
         S.spanCounts[name] = (S.spanCounts[name] || 0) + 1;
     };
+    window.__rustwarpMemProbe = json => {
+        S.memProbeJson = json;
+    };
 
     const isMemory = value => {
         try {
@@ -527,6 +535,9 @@ function installProbe() {
     };
     const trackExports = instance => {
         if (!instance || !instance.exports) return;
+        if (typeof instance.exports.memprobe_take === 'function') {
+            S.memProbeTake = instance.exports.memprobe_take;
+        }
         for (const key of Object.keys(instance.exports)) {
             try {
                 const value = instance.exports[key];
@@ -587,6 +598,26 @@ function installProbe() {
         if (!byScene) byScene = S.memByScene[key] = [];
         for (let i = 0; i < sizes.length; i++) {
             if (sizes[i] > (byScene[i] || 0)) byScene[i] = sizes[i];
+        }
+        if (typeof S.memProbeTake === 'function') {
+            try {
+                S.memProbeJson = null;
+                S.memProbeTake();
+                if (typeof S.memProbeJson !== 'string') throw new Error('memprobe returned no JSON');
+                const probe = JSON.parse(S.memProbeJson);
+                const now = +performance.now().toFixed(1);
+                if (S.allocSeries.length < 12000) {
+                    S.allocSeries.push({t: now, scene: S.scene, live: probe.live, peak: probe.peak});
+                }
+                for (const event of probe.events || []) {
+                    if (S.allocEvents.length < 12000) {
+                        S.allocEvents.push({t: now, scene: S.scene, event});
+                    }
+                }
+            } catch (error) {
+                S.memProbeError = String(error && error.message || error);
+                S.memProbeTake = null;
+            }
         }
         if (max > S.maxWasmTotal) S.maxWasmTotal = max;
         if (S.scene !== 'between' && (!(S.scene in S.maxWasmByScene) || max > S.maxWasmByScene[S.scene])) {
@@ -1938,6 +1969,9 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
                 binStats: S.binStats,
                 sendStats: S.sendStats,
                 marks: S.sceneMarks,
+                allocEvents: S.allocEvents,
+                allocSeries: S.allocSeries,
+                memProbeError: S.memProbeError,
             };
         });
         console.log(`MEMPROBE ${side} pair ${pair} iter ${iteration} ` +

@@ -724,6 +724,32 @@ impl TintedSolid {
     }
 }
 
+fn probe_note(code: u64, a: u64, b: u64, c: u64) {
+    #[cfg(target_arch = "wasm32")]
+    rw_core::memprobe::note(code, a, b, c);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (code, a, b, c);
+}
+
+fn probe_solid(code: u64, solid: &SolidBatch) {
+    probe_note(
+        code,
+        solid.vertices.len() as u64,
+        solid.vertices.capacity() as u64,
+        solid.live_vertices as u64,
+    );
+}
+
+fn solid_make_mut<'a>(arc: &'a mut Arc<SolidBatch>, code: u64) -> &'a mut SolidBatch {
+    probe_note(
+        code,
+        Arc::strong_count(arc) as u64,
+        arc.vertices.len() as u64,
+        arc.vertices.capacity() as u64,
+    );
+    Arc::make_mut(arc)
+}
+
 pub(crate) fn tint_vertices(vertices: &mut [SolidVertex], fill: Color32) {
     for vertex in vertices {
         if matches!(vertex.extrude[0], 0.0 | AA_FILL_INSET | AA_FILL_FRINGE) {
@@ -1139,6 +1165,12 @@ impl Layout {
             .collect();
         result.text = Arc::new(text_scene);
         result.spatial = SpatialGrid::build(&result.scripts);
+        probe_note(
+            50,
+            block_count as u64,
+            result.scripts.len() as u64,
+            result.text.runs.len() as u64,
+        );
         result
     }
 
@@ -1226,7 +1258,7 @@ impl Layout {
         let mut scratch = TriangulateScratch::default();
         {
             let mut solid_guard = self.solid.borrow_mut();
-            let solid = Arc::make_mut(&mut *solid_guard);
+            let solid = solid_make_mut(&mut *solid_guard, 1);
             solid.ensure_scripts(&self.scripts);
             if need_prune {
                 for (si, script) in self.scripts.iter().enumerate() {
@@ -1288,6 +1320,7 @@ impl Layout {
             self.maybe_compact(solid);
             self.cover_pending
                 .set(self.has_missing_chunk(solid, target));
+            probe_solid(10, solid);
         }
         self.window.set(Some(target));
         *self.visibility.borrow_mut() = Default::default();
@@ -1336,7 +1369,7 @@ impl Layout {
         }
         {
             let mut solid_guard = self.solid.borrow_mut();
-            let solid = Arc::make_mut(&mut *solid_guard);
+            let solid = solid_make_mut(&mut *solid_guard, 2);
             solid.ensure_scripts(&self.scripts);
             for (si, ci) in work {
                 let blocks: Vec<usize> = self.scripts[si].chunks[ci].blocks.clone().collect();
@@ -1344,6 +1377,7 @@ impl Layout {
             }
             self.maybe_compact(solid);
             self.cover_pending.set(self.has_missing_chunk(solid, target));
+            probe_solid(11, solid);
         }
         *self.visibility.borrow_mut() = Default::default();
     }
@@ -1465,6 +1499,7 @@ impl Layout {
                 solid.changes.drain(..128);
             }
         }
+        probe_solid(20, solid);
         solid.chunk_geometry[script_idx][chunk_idx] = Some(geometry);
         solid.chunk_complete[script_idx][chunk_idx] = complete;
         solid.chunk_revision[script_idx][chunk_idx] = solid.revision;
@@ -1484,6 +1519,12 @@ impl Layout {
         if solid.dead_vertices() == 0 && solid.dead_indices() == 0 {
             return;
         }
+        probe_note(
+            21,
+            solid.vertices.len() as u64,
+            solid.vertices.capacity() as u64,
+            solid.live_vertices as u64,
+        );
         // Chunks can sit at any offset order, so move vertices and indices forward in their own
         // old buffer order; that guarantees a destination never overwrites an unprocessed chunk.
         let mut live: Vec<(usize, usize, ChunkGeometry)> = Vec::new();
@@ -1557,6 +1598,7 @@ impl Layout {
         solid.changes.push(SolidChange::Rewritten {
             revision: solid.revision,
         });
+        probe_solid(22, solid);
     }
 
     /// Append one block's geometry to `vertices`/`indices` and return the vertex slice of its
@@ -1674,7 +1716,7 @@ impl Layout {
         for img in &mut self.fallback_images[img_range] {
             img.rect = img.rect.translate(delta);
         }
-        let solid = Arc::make_mut(self.solid.get_mut());
+        let solid = solid_make_mut(self.solid.get_mut(), 3);
         if !solid.vertices.is_empty() {
             for v_range in solid.script_vertex_runs(script_idx) {
                 for v in &mut solid.vertices[v_range] {
