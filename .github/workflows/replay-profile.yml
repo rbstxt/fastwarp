@@ -3,10 +3,6 @@
 # timings, wasm runtime names, script numbers and generic opcode histograms, not project data.
 name: Replay profile
 on:
-  pull_request:
-    paths:
-      - .github/workflows/replay-profile.yml
-      - engine/tools/conform/profile-replay.mjs
   workflow_dispatch:
     inputs:
       ids: { description: "Scratch project IDs to profile", default: "1143869507 318213127 1146991627" }

@@ -221,7 +221,7 @@ const withTimeout = (promise, ms, label) => new Promise((resolve, reject) => {
 
 async function startProfiler(cdp) {
   await cdp.send('Profiler.enable');
-  await cdp.send('Profiler.setSamplingInterval', { interval: 250 });
+  await cdp.send('Profiler.setSamplingInterval', { interval: 1000 });
   await cdp.send('Profiler.start');
 }
 async function stopProfiler(cdp) {
@@ -344,7 +344,7 @@ async function profileOne(entry, recording, corpusId, opt) {
         steadyProfile = await stopProfiler(cdp);
       }
     }
-    const run = await done;
+    const run = await withTimeout(done, budgetMs + 10_000, 'replay');
     result.pixelStats = await page.evaluate(() => window.__fwPixelStats).catch(() => null);
     console.error(`${entry.id}: replay finished ${run.frames ?? 0}/${total} frames`);
 
