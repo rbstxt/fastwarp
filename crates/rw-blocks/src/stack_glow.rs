@@ -100,7 +100,7 @@ pub(crate) struct SceneGlow {
 }
 
 struct SceneGlowKey {
-    source: std::sync::Weak<layout::SolidBatch>,
+    source: std::sync::Weak<()>,
     revision: u64,
     root: String,
     skipped: Vec<usize>,
@@ -134,7 +134,7 @@ impl SceneGlow {
         self.last_used = now;
         let solid = layout.map(|layout| layout.solid());
         let revision = solid.as_ref().map(|solid| solid.revision);
-        let source = solid.as_ref().map(Arc::downgrade);
+        let source = solid.as_ref().map(|solid| Arc::downgrade(solid.identity()));
         let key_matches = match (&self.key, &source, revision) {
             (Some(previous), Some(source), Some(revision)) => {
                 previous.source.ptr_eq(source)

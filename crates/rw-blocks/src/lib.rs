@@ -1048,7 +1048,8 @@ impl Editor {
     /// listing blocks that no longer exist (or missing new ones). Centralising it makes that
     /// impossible to forget.
     fn rebuild_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
-        self.layout = Layout::build_with_flatten(
+        let solid_allocation = self.layout.take_solid_allocation();
+        let mut layout = Layout::build_with_flatten(
             ctx,
             &self.workspace,
             &self.definitions,
@@ -1058,6 +1059,10 @@ impl Editor {
             None,
             self.flatten,
         );
+        if let Some(solid_allocation) = solid_allocation {
+            layout.restore_solid_allocation(solid_allocation);
+        }
+        self.layout = layout;
         self.layout_dirty = false;
         self.search_generation = self.search_generation.wrapping_add(1);
     }
@@ -1103,9 +1108,9 @@ impl Editor {
         // flyout always renders at `BLOCKS_DEFAULT_SCALE` and is rebuilt only when its content
         // changes, so it keeps its own flatten scale.
         let flatten = geometry::Flatten::new(self.zoom, ctx.pixels_per_point());
-        if flatten != self.flatten {
+        let flatten_changed = flatten != self.flatten;
+        if flatten_changed {
             self.flatten = flatten;
-            self.layout_dirty = true;
         }
         let flyout_flatten = geometry::Flatten::new(START_SCALE, ctx.pixels_per_point());
         if flyout_flatten != self.flyout_flatten {
@@ -1150,6 +1155,8 @@ impl Editor {
                     ctx.request_repaint();
                 }
             }
+        } else if flatten_changed {
+            self.layout.set_flatten(flatten);
         }
         if self.flyout_dirty {
             if let Some(defaults) = self.defaults.as_ref() {
@@ -2569,11 +2576,13 @@ mod tests {
         // 0.8 is a `Flatten` bucket edge (1.25⁻¹), so 0.675 → 0.81 crosses it and 0.85 does not.
         editor.zoom = 0.81;
         frame(&mut editor, &[]);
-        let (layouts, _, visibility, _) = take_counts();
+        let (layouts, outlines, visibility, _) = take_counts();
         // A zoom change that crosses a `Flatten` bucket re-triangulates the outlines so arcs keep
-        // their authored shape at the new on-screen radius (bug #1208). A sub-bucket change only
-        // invalidates culling.
-        assert!(layouts > 0, "crossing a flatten bucket re-triangulates the outlines");
+        // their authored shape at the new on-screen radius (bug #1208). It does not need to
+        // rebuild the measured layout: positions are zoom-independent and only the baked
+        // triangles change. A sub-bucket change only invalidates culling.
+        assert_eq!(layouts, 0, "crossing a flatten bucket reuses the measured layout");
+        assert!(outlines > 0, "crossing a flatten bucket re-triangulates the outlines");
         assert!(visibility > 0, "a zoom rebuild also invalidates culling");
 
         editor.zoom = 0.85;
