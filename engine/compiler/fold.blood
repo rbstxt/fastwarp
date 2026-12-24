@@ -582,6 +582,7 @@ fn fpure_expr_strict(c: C, i: u64, x: u64, depth: u64) -> bool {
     let n = c.ns[i]
     match n.op {
         .Num | .True => { return true }
+        .Arg => { return true }
         .Var => { return n.a != x }
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => {
             return fpure_expr_strict(c, n.a, x, depth + 1) && fpure_expr_strict(c, n.b, x, depth + 1)
@@ -601,6 +602,7 @@ fn fclone(mut c: C, i: u64) -> u64 {
         .Num => { return num(mut c, n.f) }
         .True => { return node(mut c, .True, 32, 0, 0) }
         .Var => { return node(mut c, .Var, 0, n.a, 0) }
+        .Arg => { return node(mut c, .Arg, 0, n.a, 0) }
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => {
             let a = fclone(mut c, n.a)
             let b = fclone(mut c, n.b)
@@ -629,10 +631,22 @@ fn fint_guard(mut c: C, v: u64, bits: f64) -> u64 {
     fbin(mut c, .And, isint, small)
 }
 
+// 式の値がコンパイル時に分かれば返す。分からなければ false。失敗状態は残さない
+fn fstatic(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> (f64, bool) {
+    let saved = e.work
+    let fl = e.fail
+    e.fail = false
+    let v = fexpr(mut c, mut e, env, i)
+    let bad = e.fail || v.k != FN
+    e.fail = fl
+    if bad { e.work = saved; return (0.0, false) }
+    (v.f, true)
+}
+
 // repeat n { x = x + d } の形を、検査つきの閉形式に書き換える。
 // 検査: n・d・x がすべて厳密な整数で小さければ、途中の値はすべて2^53以内の厳密な整数で、
 // 足し算は1回も丸められない。単調なので両端だけ見ればよい。検査を外したら元のループ。
-fn ftry_closed(mut c: C, mut e: FE, i: u64) -> bool {
+fn ftry_closed(mut c: C, mut e: FE, env: Vec<FV>, i: u64) -> bool {
     let s = c.ss[i]
     if s.op != Sp.Repeat { return false }
     let only = c.ss[s.b]
@@ -655,23 +669,45 @@ fn ftry_closed(mut c: C, mut e: FE, i: u64) -> bool {
     } else { return false }
     if !fpure_expr_strict(c, d, x, 0) { return false }
     if !fpure_expr_strict(c, s.a, x, 0) { return false }
-    // 検査: n は1以上の整数で 2^25 未満、d は整数で 2^25 未満、x は整数で 2^51 未満
-    let gn = fint_guard(mut c, s.a, 33554432.0)
-    let one = num(mut c, 1.0)
-    let nle = fclone(mut c, s.a)
-    let pos = fbin(mut c, .Lt, one, fbin(mut c, .Add, nle, num(mut c, 1.0)))
-    let gd = fint_guard(mut c, d, 33554432.0)
-    let xv = node(mut c, .Var, 0, x, 0)
-    let gx = fint_guard(mut c, xv, 2251799813685248.0)
-    let g1 = fbin(mut c, .And, gn, pos)
-    let g2 = fbin(mut c, .And, g1, gd)
-    let guard = fbin(mut c, .And, g2, gx)
+    // 検査: n は1以上の整数で 2^25 未満、d は整数で 2^25 未満、x は整数で 2^51 未満。
+    // コンパイル時に証明できる部分は検査を省く。証明できない定数(検査が必ず失敗する)なら
+    // 閉形式は死にコードなので元のループのままにする。
+    let (nv, nst) = fstatic(mut c, mut e, env, s.a)
+    if nst && (nv != nv.floor() || nv < 1.0 || nv >= 33554432.0) { return false }
+    let (dv, dst) = fstatic(mut c, mut e, env, d)
+    if dst && (dv != dv.floor() || dv.abs() >= 33554432.0) { return false }
+    let xv0 = env[x]
+    let xst = xv0.k == FN
+    if xst && (xv0.f != xv0.f.floor() || xv0.f.abs() >= 2251799813685248.0) { return false }
+    let guard: u64 = 0
+    if !nst {
+        let gn = fint_guard(mut c, s.a, 33554432.0)
+        let one = num(mut c, 1.0)
+        let nle = fclone(mut c, s.a)
+        let pos = fbin(mut c, .Lt, one, fbin(mut c, .Add, nle, num(mut c, 1.0)))
+        guard = fbin(mut c, .And, gn, pos)
+    }
+    if !dst {
+        let gd = fint_guard(mut c, d, 33554432.0)
+        guard = if guard == 0u64 { gd } else { fbin(mut c, .And, guard, gd) }
+    }
+    if !xst {
+        let xv = node(mut c, .Var, 0, x, 0)
+        let gx = fint_guard(mut c, xv, 2251799813685248.0)
+        guard = if guard == 0u64 { gx } else { fbin(mut c, .And, guard, gx) }
+    }
     // x + n*d(引くときは x - n*d)
     let nn = fclone(mut c, s.a)
     let dd = fclone(mut c, d)
     let prod = fbin(mut c, .Mul, nn, dd)
     let xr = node(mut c, .Var, 0, x, 0)
     let sum = fbin(mut c, if neg { Op.Sub } else { Op.Add }, xr, prod)
+    if guard == 0u64 {
+        // 全部証明できた: 検査なしで代入1つに変える
+        c.ss[i] = S { op: Sp.Set, a: x, b: sum, c: 0, d: 0, y: s.y, nx: s.nx }
+        e.closed += 1
+        return true
+    }
     c.ss.push(S { op: Sp.Set, a: x, b: sum, c: 0, d: 0, y: false, nx: 0 })
     let seti = c.ss.len() - 1
     c.ss.push(S { op: Sp.Repeat, a: s.a, b: s.b, c: 0, d: 0, y: s.y, nx: 0 })
@@ -763,7 +799,7 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
                 continue
             }
             // 定数でなくても、1変数の累積なら検査つきの閉形式にする
-            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, i) {
+            if s.op == Sp.Repeat && ftry_closed(mut c, mut e, env, i) {
                 finvalidate(c, mut env, s.b)
                 prev = i
                 i = s.nx
