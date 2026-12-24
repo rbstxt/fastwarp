@@ -399,7 +399,10 @@ impl Gc {
         if fits {
             let m = raw(store);
             let gc = &mut store.data_mut().gc;
-            (gc.base, gc.len, gc.chunk, gc.least, gc.space) = (m.base as usize, m.len, size, m.u64(rt::THRESHOLD), m.u32(rt::STR_SPACE));
+            (gc.base, gc.len, gc.chunk, gc.space) = (m.base as usize, m.len, size, m.u32(rt::STR_SPACE));
+            // With chunks of 1 MB less is enough than what the runtime waits for: 4 MB.
+            gc.least = m.u64(rt::THRESHOLD).min(size as u64 * 4);
+            m.set_u64(rt::THRESHOLD, gc.least);
             store.limiter(|host| &mut host.gc);
         }
         Ok(())
@@ -438,6 +441,7 @@ impl Gc {
         }
         self.space = m.u32(rt::STR_SPACE);
         self.live = m.u64(rt::ALLOCATED);
+        m.set_u64(rt::THRESHOLD, self.live + self.least.max(self.live * 2));
         self.pinned.clear();
         self.parts.clear();
         self.hand_out(m, Vec::new(), 3);
