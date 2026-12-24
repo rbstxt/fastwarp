@@ -572,7 +572,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     drop_held(mut c, h)
 }
 
-fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
+pub fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
 
 fn clear(mut c: C, l: u64) {
     let off = vaddr(mut c, l)
@@ -1845,10 +1845,24 @@ fn helpers(mut c: C) {
     c.get_(r)
     c.b(0x0F)
     c.b(0x0B)
+    // ペンの命令があれば絵が変わる。周の数が決まっているなら、絵が変わっても止まらない
+    c.i32(0)
+    let pen: Vec<u64> = [4, 16, 28, 36]
+    for off in pen {
+        c.get_(3)
+        c.mem(I32LD, off)
+        c.b(0x72)
+    }
+    c.i32(0)
+    c.get_(4)
+    c.f64(0.0)
+    c.b(0x66)
+    c.b(0x1B)
     c.b(0x23)
     c.b(0)
     c.mem(I32LD, 20)
-    let words: Vec<u64> = [4, 16, 28, 36, 44, 48]
+    c.b(0x72)
+    let words: Vec<u64> = [44, 48]
     for off in words {
         c.get_(3)
         c.mem(I32LD, off)
@@ -1857,6 +1871,28 @@ fn helpers(mut c: C) {
     c.b(0x45)
     c.b(0x04)
     c.b(0x40)
+    // 期限が負なら、時計ではなく残りの周の数。数えるのは2周目から: skipped
+    c.get_(4)
+    c.f64(0.0)
+    c.b(0x63)
+    c.b(0x04)
+    c.b(0x40)
+    c.get_(4)
+    c.f64(1.0)
+    c.b(0xA0)
+    c.tee_(4)
+    c.f64(0.0)
+    c.b(0x63)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(skipped)
+    c.i32(1)
+    c.b(0x6A)
+    c.set_(skipped)
+    c.b(0x0C)
+    c.b(2)
+    c.b(0x0B)
     // turn += 1; if same >= 8 && turn % 8 != 0 { skipped += 1; もう1周 }
     c.get_(turn)
     c.i32(1)

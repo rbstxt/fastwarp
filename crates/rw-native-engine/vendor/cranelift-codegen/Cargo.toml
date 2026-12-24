@@ -1,0 +1,264 @@
+# cranelift-codegen 0.139.1 from crates.io, the compiler behind Wasmtime, with one change for FastWarp Native: short
+# innermost loops do not begin where they would touch one line of the cache more than they have to. On x64 such a loop runs
+# at half speed, and which loops it hit changed with every edit elsewhere in a function. Cranelift has no setting for it.
+#
+# Changed are, marked with "FastWarp"; `diff` against the original shows all of it:
+# - src/machinst/vcode.rs: `short_loops` finds the loops, `loop_padding` decides, `emit` puts the nops.
+# - src/machinst/buffer.rs: `rebind_label_after_padding`.
+# - build.rs: skips the backends that are not here.
+#
+# Left out are the backends for s390x, riscv64 and Pulley, the specifications for the verifier (src/spec,
+# src/isa/aarch64/spec) and the dependencies of tests.
+#
+# When Wasmtime asks for another version, carry the changes over or remove cranelift-codegen from [patch.crates-io] in
+# ../../Cargo.toml: everything works without them.
+[package]
+edition = "2024"
+rust-version = "1.98.0"
+name = "cranelift-codegen"
+version = "0.139.1"
+authors = ["The Cranelift Project Developers"]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Low-level code generator library"
+documentation = "https://docs.rs/cranelift-codegen"
+keywords = [
+    "compile",
+    "compiler",
+    "jit",
+]
+categories = ["no-std"]
+license = "Apache-2.0 WITH LLVM-exception"
+publish = false
+repository = "https://github.com/bytecodealliance/wasmtime"
+resolver = "2"
+
+[package.metadata.docs.rs]
+features = ["all-arch"]
+
+[features]
+all-arch = [
+    "all-native-arch",
+    "pulley",
+]
+all-native-arch = [
+    "x86",
+    "arm64",
+    "s390x",
+    "riscv64",
+]
+arm64 = []
+core = []
+default = [
+    "std",
+    "unwind",
+    "host-arch",
+    "timing",
+]
+disas = [
+    "anyhow",
+    "capstone",
+]
+enable-serde = [
+    "serde",
+    "serde_derive",
+    "cranelift-entity/enable-serde",
+    "cranelift-bitset/enable-serde",
+    "regalloc2/enable-serde",
+    "hashbrown/serde",
+    "smallvec/serde",
+]
+host-arch = []
+incremental-cache = [
+    "enable-serde",
+    "postcard",
+    "sha2",
+]
+isle-errors = ["cranelift-isle/fancy-errors"]
+isle-split-match = []
+pulley = ["pulley-fallback"]
+pulley-fallback = [
+    "dep:pulley-interpreter",
+    "pulley-interpreter/encode",
+    "pulley-interpreter/disas",
+    "cranelift-codegen-meta/pulley",
+]
+riscv64 = []
+s390x = []
+souper-harvest = [
+    "souper-ir",
+    "souper-ir/stringify",
+]
+std = [
+    "serde?/std",
+    "rustc-hash/std",
+    "gimli/std",
+    "cranelift-control/fuzz",
+]
+timing = []
+trace-log = ["regalloc2/trace-log"]
+unwind = ["gimli"]
+x86 = []
+
+[lib]
+name = "cranelift_codegen"
+path = "src/lib.rs"
+
+[dependencies.anyhow]
+version = "1.0.103"
+features = ["std"]
+optional = true
+default-features = false
+
+[dependencies.bumpalo]
+version = "3.20.4"
+
+[dependencies.capstone]
+version = "0.14.0"
+features = [
+    "full",
+    "arch_x86",
+    "arch_riscv",
+    "arch_arm64",
+    "arch_sysz",
+]
+optional = true
+default-features = false
+
+[dependencies.cranelift-assembler-x64]
+version = "0.139.1"
+
+[dependencies.cranelift-bforest]
+version = "0.139.1"
+
+[dependencies.cranelift-bitset]
+version = "0.139.1"
+
+[dependencies.cranelift-codegen-shared]
+version = "0.139.1"
+
+[dependencies.cranelift-control]
+version = "0.139.1"
+default-features = false
+
+[dependencies.cranelift-entity]
+version = "0.139.1"
+
+[dependencies.gimli]
+version = "0.33.0"
+features = [
+    "read",
+    "write",
+]
+optional = true
+default-features = false
+
+[dependencies.hashbrown]
+version = "0.17"
+features = ["default-hasher"]
+default-features = false
+
+[dependencies.libm]
+version = "0.2.16"
+
+[dependencies.log]
+version = "0.4.28"
+default-features = false
+
+[dependencies.postcard]
+version = "1.1.3"
+features = ["alloc"]
+optional = true
+default-features = false
+
+[dependencies.pulley-interpreter]
+version = "=52.0.1"
+optional = true
+
+[dependencies.regalloc2]
+version = "0.15.4"
+features = ["checker"]
+
+[dependencies.rustc-hash]
+version = "2.1.1"
+default-features = false
+
+[dependencies.serde]
+version = "1.0.228"
+features = ["alloc"]
+optional = true
+default-features = false
+
+[dependencies.serde_derive]
+version = "1.0.228"
+optional = true
+
+[dependencies.sha2]
+version = "0.10.2"
+optional = true
+default-features = false
+
+[dependencies.smallvec]
+version = "1.15.1"
+features = ["union"]
+
+[dependencies.souper-ir]
+version = "2.1.0"
+optional = true
+
+[dependencies.target-lexicon]
+version = "0.13.5"
+
+[dependencies.wasmtime-core]
+version = "=52.0.1"
+package = "wasmtime-internal-core"
+
+[build-dependencies.cranelift-codegen-meta]
+version = "0.139.1"
+
+[build-dependencies.cranelift-isle]
+version = "=0.139.1"
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+clone_on_copy = "warn"
+extra_unused_type_parameters = "warn"
+from_over_into = "warn"
+manual_strip = "warn"
+map_clone = "warn"
+multiple_bound_locations = "warn"
+redundant_field_names = "warn"
+uninlined_format_args = "warn"
+unnecessary_cast = "warn"
+unnecessary_fallible_conversions = "warn"
+unnecessary_mut_passed = "warn"
+unnecessary_to_owned = "warn"
+useless_conversion = "warn"
+
+[lints.clippy.all]
+level = "allow"
+priority = -1
+
+[lints.rust]
+trivial_numeric_casts = "warn"
+unstable_features = "warn"
+unused_extern_crates = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+priority = 0
+check-cfg = [
+    "cfg(pulley_tail_calls)",
+    "cfg(pulley_assume_llvm_makes_tail_calls)",
+    "cfg(pulley_disable_interp_simd)",
+    "cfg(arc_try_new)",
+    "cfg(fuzzing)",
+    "cfg(gc_zeal)",
+]
