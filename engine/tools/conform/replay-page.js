@@ -700,6 +700,23 @@
           drifted++;
           driftFrames.push([frame, ctx.passesOf(), wantedPasses]);
         }
+        {
+          let fsValue = null;
+          if (kind === 'tw') {
+            for (const t of ctx.runtime.targets) {
+              for (const v of Object.values(t.variables || {})) {
+                if (v.name === 'frameskip thing') fsValue = v.value;
+              }
+            }
+          } else {
+            for (const t of ctx.runtime.targets) {
+              for (const v of (t.info.variables || [])) {
+                if (v.name === 'frameskip thing') fsValue = t.readVariable(v);
+              }
+            }
+          }
+          console.log(`[DIAG] ${kind} done ${frame} ${ctx.passesOf()} ${wantedPasses} ${ctx.runtime.threads.length} ${fsValue}`);
+        }
         frame++;
         await yieldToEventLoop();
         frameMs = realNow() - start - checkMs;
