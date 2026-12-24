@@ -1344,6 +1344,45 @@ fn repeat(mut c: C, s: S) {
     place(mut c, done)
 }
 
+/// 番号をi32で数える版。条件で終わったら2つ外のブロックの後ろへ抜け、数が大きくなりすぎたら、今までの版が続きをする
+fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>) {
+    let active = counters(mut c, s, m, before, 0, 0)
+    let watched: Vec<u64> = []
+    moving_integers(mut c, guesses, m, mut watched)
+    for v in watched { active.push(v) }
+    steady_integers(mut c, guesses, m, mut active)
+    let texts = own_texts(mut c, s, s.b, m)
+    let sets = c.letters.len()
+    let tests = remember_tests(mut c, s, m)
+    let solo = c.solo
+    if active.len() != 0 { c.solo = true }
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    in_reach(mut c, watched, 1)
+    cond(mut c, s.a)
+    if s.op == Sp.While { c.b(0x45) }
+    if_(mut c)
+    give_back(mut c, active)
+    c.b(0x0C)
+    c.b(4)
+    end(mut c)
+    release(mut c)
+    list_of(mut c, s.b)
+    settle(mut c, top, m)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    c.solo = solo
+    for v in texts { c.own[v] = false }
+    forget_tests(mut c, tests, sets)
+    end_counters(mut c, active)
+}
+
 fn while_(mut c: C, s: S) {
     if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
@@ -1352,6 +1391,26 @@ fn while_(mut c: C, s: S) {
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
+        let none: Vec<u64> = []
+        let guesses = if s.op == Sp.Forever { none } else { guess_integers(mut c, s, m, outside, true) }
+        if guesses.len() != 0 {
+            c.b(0x02)
+            c.b(0x40)
+            c.nest += 1
+            c.i32(1)
+            check_integers(mut c, guesses, outside)
+            if_(mut c)
+            let known = believe(mut c, guesses, outside)
+            let twice = c.twice
+            let mark = c.spilled.len()
+            c.twice = true
+            counted_while(mut c, s, m, known, top, guesses)
+            c.sure = []
+            unspill(mut c, mark)
+            c.twice = twice
+            end(mut c)
+            c.have = top.clone()
+        }
         let active = counters(mut c, s, m, outside, 0, 0)
         let texts = own_texts(mut c, s, s.b, m)
         let sets = c.letters.len()
@@ -1381,6 +1440,7 @@ fn while_(mut c: C, s: S) {
         for v in texts { c.own[v] = false }
         forget_tests(mut c, tests, sets)
         end_counters(mut c, active)
+        if guesses.len() != 0 { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
         return
