@@ -4600,8 +4600,10 @@ priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
     let ri: u32 = (packed >> 16u32) & 255u32
     let gi: u32 = (packed >> 8u32) & 255u32
     let bi: u32 = packed & 255u32
-    let low: u32 = std.num.min(ri, std.num.min(gi, bi))
-    let high: u32 = std.num.max(ri, std.num.max(gi, bi))
+    let lower: u32 = if gi < bi { gi } else { bi }
+    let low: u32 = if ri < lower { ri } else { lower }
+    let higher: u32 = if gi < bi { bi } else { gi }
+    let high: u32 = if ri < higher { higher } else { ri }
     let v: f64 = rdf64(tones + 2048u64 + high.to_u64() * 8u64)
     let m: u32 = (v * 255.0).to_u32()
     let rf: f64 = rdf64(tones + ri.to_u64() * 8u64)
@@ -4621,7 +4623,7 @@ priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
     let ii: u32 = sixth.to_u32()
     let part: f64 = sixth - ii.to_f64()
     // Black has neither.
-    let s: f64 = std.num.min(span / (if high == 0u32 { 1.0 } else { top }) * 100.0 / 100.0, 1.0)
+    let s: f64 = least(span / (if high == 0u32 { 1.0 } else { top }) * 100.0 / 100.0, 1.0)
     let p: u32 = (v * (1.0 - s) * 255.0).to_u32()
     // Between them, the odd sixths fall and the even ones rise.
     let q: u32 = (v * (1.0 - s * (if (ii & 1u32) != 0u32 { part } else { 1.0 - part })) * 255.0).to_u32()
@@ -4645,8 +4647,8 @@ priv fn pen_hsv_from_rgb(t: u64, ri: u32, gi: u32, bi: u32) needs { std.Unsafe, 
     let rf: f64 = ri.to_f64() / 255.0
     let gf: f64 = gi.to_f64() / 255.0
     let bf: f64 = bi.to_f64() / 255.0
-    let x: f64 = std.num.min(rf, std.num.min(gf, bf))
-    let v: f64 = std.num.max(rf, std.num.max(gf, bf))
+    let x: f64 = least(rf, least(gf, bf))
+    let v: f64 = most(rf, most(gf, bf))
     let h: f64 = 0.0
     let s: f64 = 0.0
     if x != v {
@@ -4856,6 +4858,13 @@ pub fn rt_pen_stamp(t32: u32) {
     }
 }
 
+/// The smaller one, or the other one if one is not a number. What std.num.min does, which calls a function to compare.
+@overflow(wrap)
+priv fn least(a: f64, b: f64) -> f64 { if b < a || a != a { b } else { a } }
+
+@overflow(wrap)
+priv fn most(a: f64, b: f64) -> f64 { if b > a || a != a { b } else { a } }
+
 /// sin(pi) of doubles, in single precision.
 const SINE_OF_PI: f64 = 0.00000000000000012246468525851679
 
@@ -4912,9 +4921,9 @@ priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
     wrf64(t + 232u64, hy)
     // Positions inside this box cannot touch the fence. Slightly small on purpose; the
     // exact rule decides near the edge.
-    let inset: f64 = (std.num.min(hx * 2.0, hy * 2.0) / 2.0).floor()
-    let sx: f64 = rdf64(IO + 32u64) / 2.0 - std.num.min(15.0, inset)
-    let sy: f64 = rdf64(IO + 40u64) / 2.0 - std.num.min(15.0, inset)
+    let inset: f64 = (least(hx * 2.0, hy * 2.0) / 2.0).floor()
+    let sx: f64 = rdf64(IO + 32u64) / 2.0 - least(15.0, inset)
+    let sy: f64 = rdf64(IO + 40u64) / 2.0 - least(15.0, inset)
     wrf32(t + 204u64, (0.01 - sx - cx - hx).to_f32())
     wrf32(t + 244u64, (sx - cx + hx - 0.01).to_f32())
     wrf32(t + 248u64, (0.01 - sy - cy - hy).to_f32())
@@ -4933,45 +4942,25 @@ priv fn far_from_fence(t: u64, x: f64, y: f64) -> bool needs { std.Unsafe, Heap 
     std.f64.abs(x) + off < rdf64(IO + 32u64) * 0.5 && std.f64.abs(y) + off < rdf64(IO + 40u64) * 0.5
 }
 
+/// How far the middle of the sprite's edge may be from the middle of the stage, `half` being half the size of that.
 @overflow(wrap)
-priv fn fenced_position(t: u64, nx: f64, ny: f64) needs { std.Unsafe, Heap } {
-    if rd32(IO + 48u64) == 0u32 || !target_compute_cache(t) {
-        wrf64(SCRATCH_NUM, nx)
-        wrf64(SCRATCH_NUM + 8u64, ny)
-        return
-    }
+priv fn fence_at(t: u64, half: f64) -> f64 needs { std.Unsafe, Heap } {
+    half - least(15.0, least(rdf64(t + 224u64), rdf64(t + 232u64)).floor())
+}
+
+/// The fence for one axis: `at` is where the sprite is, `to` where it wants to go, `center` and `half` belong to its box and
+/// `fence` is what fence_at gives.
+@overflow(wrap)
+priv fn fenced(at: f64, to: f64, center: f64, half: f64, fence: f64) -> f64 {
     // A drawable sits on whole pixels: Math.round of the position.
-    let x: f64 = (rdf64(t) + 0.5).floor()
-    let y: f64 = (rdf64(t + 8u64) + 0.5).floor()
-    let dx: f64 = nx - x
-    let dy: f64 = ny - y
-    let cx: f64 = rdf64(t + 208u64)
-    let cy: f64 = rdf64(t + 216u64)
-    let hx: f64 = rdf64(t + 224u64)
-    let hy: f64 = rdf64(t + 232u64)
-    let mx: f64 = single(cx + x)
-    let my: f64 = single(cy + y)
-    let left: f64 = mx - hx
-    let right: f64 = mx + hx
-    let top: f64 = my + hy
-    let bottom: f64 = my - hy
-    let inset: f64 = (std.num.min(hx * 2.0, hy * 2.0) / 2.0).floor()
-    let sx: f64 = rdf64(IO + 32u64) / 2.0 - std.num.min(15.0, inset)
-    let sy: f64 = rdf64(IO + 40u64) / 2.0 - std.num.min(15.0, inset)
-    let outx: f64 = nx
-    let outy: f64 = ny
-    if right + dx < -sx {
-        outx = (x - (sx + right)).ceil()
-    } else if left + dx > sx {
-        outx = (x + (sx - left)).floor()
-    }
-    if top + dy < -sy {
-        outy = (y - (sy + top)).ceil()
-    } else if bottom + dy > sy {
-        outy = (y + (sy - bottom)).floor()
-    }
-    wrf64(SCRATCH_NUM, outx)
-    wrf64(SCRATCH_NUM + 8u64, outy)
+    let here: f64 = (at + 0.5).floor()
+    let by: f64 = to - here
+    let middle: f64 = single(center + here)
+    let low: f64 = middle - half
+    let high: f64 = middle + half
+    if high + by < -fence { return (here - (fence + high)).ceil() }
+    if low + by > fence { return (here + (fence - low)).floor() }
+    to
 }
 
 @overflow(wrap)
@@ -4992,9 +4981,10 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
         // Projects that stamp change the costume before every move. The box is worked out for the second one.
         wr32(t + 200u64, 2u32)
     } else if rd32(t + 200u64) != 1u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
-        fenced_position(t, x, y)
-        nx = rdf64(SCRATCH_NUM)
-        ny = rdf64(SCRATCH_NUM + 8u64)
+        if rd32(IO + 48u64) != 0u32 && target_compute_cache(t) {
+            nx = fenced(ox, x, rdf64(t + 208u64), rdf64(t + 224u64), fence_at(t, rdf64(IO + 32u64) * 0.5))
+            ny = fenced(oy, y, rdf64(t + 216u64), rdf64(t + 232u64), fence_at(t, rdf64(IO + 40u64) * 0.5))
+        }
     }
     wrf64(t, nx)
     wrf64(t + 8u64, ny)
@@ -5070,13 +5060,13 @@ pub fn rt_size(t32: u32, size: f64) {
         if t32 == 0u32 || rd32(t32.to_u64() + 124u64) != 0u32 { return }
         let t: u64 = t32.to_u64()
         // Without fencing only a negative size is refused.
-        let out: f64 = std.num.max(0.0, size / 100.0) * 100.0
+        let out: f64 = most(0.0, size / 100.0) * 100.0
         let m: u64 = target_metrics_entry(t)
         if m != 0u64 && rd32(IO + 48u64) != 0u32 {
             let w: f64 = rdf64(m)
             let h: f64 = rdf64(m + 8u64)
-            let minscale: f64 = std.num.min(1.0, std.num.max(5.0 / w, 5.0 / h))
-            let maxscale: f64 = std.num.min((1.5 * rdf64(IO + 32u64)) / w, (1.5 * rdf64(IO + 40u64)) / h)
+            let minscale: f64 = least(1.0, most(5.0 / w, 5.0 / h))
+            let maxscale: f64 = least((1.5 * rdf64(IO + 32u64)) / w, (1.5 * rdf64(IO + 40u64)) / h)
             out = clamp_js(size / 100.0, minscale, maxscale) * 100.0
         }
         wrf64(t + 24u64, out)
@@ -5251,7 +5241,7 @@ pub fn rt_costume_index(t32: u32, index: f64) {
 // Ghost stops at 0 and 100 and brightness at -100 and 100. The other effects go on forever.
 @overflow(wrap)
 priv fn effect_store(t: u64, effect: u32, value: f64) needs { std.Unsafe, Heap } {
-    let v: f64 = if effect < 5u32 { value } else { std.num.min(100.0, std.num.max(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
+    let v: f64 = if effect < 5u32 { value } else { least(100.0, most(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
     wrf64(t + 40u64 + effect.to_u64() * 8u64, v)
     mark_dirty(t)
 }
@@ -5329,10 +5319,10 @@ pub fn rt_bounce(t32: u32) {
         let bottom: f64 = y + cy - hy
         let sw: f64 = rdf64(IO + 32u64)
         let sh: f64 = rdf64(IO + 40u64)
-        let dl: f64 = std.num.max(0.0, sw / 2.0 + left)
-        let dt: f64 = std.num.max(0.0, sh / 2.0 - top)
-        let dr: f64 = std.num.max(0.0, sw / 2.0 - right)
-        let db: f64 = std.num.max(0.0, sh / 2.0 + bottom)
+        let dl: f64 = most(0.0, sw / 2.0 + left)
+        let dt: f64 = most(0.0, sh / 2.0 - top)
+        let dr: f64 = most(0.0, sw / 2.0 - right)
+        let db: f64 = most(0.0, sh / 2.0 + bottom)
         let edge: u32 = 0u32
         let mind: f64 = std.f64.INFINITY
         if dl < mind { mind = dl; edge = 0u32 }
@@ -5343,13 +5333,18 @@ pub fn rt_bounce(t32: u32) {
         let radians: f64 = (90.0 - rdf64(t + 16u64)) * std.f64.PI / 180.0
         let dx: f64 = std.f64.cos(radians)
         let dy: f64 = -std.f64.sin(radians)
-        if edge == 0u32 { dx = std.num.max(0.2, std.f64.abs(dx)) }
-        if edge == 1u32 { dy = std.num.max(0.2, std.f64.abs(dy)) }
-        if edge == 2u32 { dx = 0.0 - std.num.max(0.2, std.f64.abs(dx)) }
-        if edge == 3u32 { dy = 0.0 - std.num.max(0.2, std.f64.abs(dy)) }
+        if edge == 0u32 { dx = most(0.2, std.f64.abs(dx)) }
+        if edge == 1u32 { dy = most(0.2, std.f64.abs(dy)) }
+        if edge == 2u32 { dx = 0.0 - most(0.2, std.f64.abs(dx)) }
+        if edge == 3u32 { dy = 0.0 - most(0.2, std.f64.abs(dy)) }
         dir_inner(t32, std.f64.atan2(dy, dx) * 180.0 / std.f64.PI + 90.0)
-        fenced_position(t, rdf64(t), rdf64(t + 8u64))
-        target_goto_inner(t, rdf64(SCRATCH_NUM), rdf64(SCRATCH_NUM + 8u64), 0u32)
+        let x: f64 = rdf64(t)
+        let y: f64 = rdf64(t + 8u64)
+        if rd32(IO + 48u64) != 0u32 && target_compute_cache(t) {
+            x = fenced(x, x, rdf64(t + 208u64), rdf64(t + 224u64), fence_at(t, rdf64(IO + 32u64) * 0.5))
+            y = fenced(y, y, rdf64(t + 216u64), rdf64(t + 232u64), fence_at(t, rdf64(IO + 40u64) * 0.5))
+        }
+        target_goto_inner(t, x, y, 0u32)
     }
 }
 
