@@ -340,6 +340,42 @@ fn edit_pair(mut c: C, i: u64) -> bool {
     true
 }
 
+/// 同じ場所からの削除が続くなら、まとめて1回で消す。後ろの要素をずらすのが1回で済む。続きの文、当てはまらなければNONE。
+fn delete_run(mut c: C, i: u64) -> u64 {
+    let s = c.ss[i]
+    if s.op != Sp.Del || c.ns[s.b].op == Op.Str || !apart(c, s.b, s.a) { return NONE }
+    let n: u64 = 1
+    let next = s.nx
+    while next != 0 {
+        let t = c.ss[next]
+        if t.op != Sp.Del || t.a != s.a || !same_expr(c, t.b, s.b) { break }
+        n += 1
+        next = t.nx
+    }
+    if n == 1 { return NONE }
+    laddr(mut c, s.a)
+    val(mut c, s.b)
+    c.i64(n)
+    c.call_(RT_LIST_DELETE_RUN)
+    forget(mut c, s.a)
+    drop_items(mut c, s.a)
+    next
+}
+
+/// 中身が1つの削除だけの繰り返しも同じ。途中で離れるループは、消えていく様子が見えるので使わない。
+fn delete_loop(mut c: C, s: S) -> bool {
+    if !c.warp || s.b == 0 { return false }
+    let t = c.ss[s.b]
+    if t.op != Sp.Del || t.nx != 0 || c.ns[t.b].op == Op.Str || !apart(c, t.b, t.a) || !apart(c, s.a, t.a) { return false }
+    laddr(mut c, t.a)
+    val(mut c, t.b)
+    times(mut c, s.a)
+    c.call_(RT_LIST_DELETE_RUN)
+    forget(mut c, t.a)
+    drop_items(mut c, t.a)
+    true
+}
+
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     let kept = c.kept.len()
@@ -352,6 +388,13 @@ pub fn list_of(mut c: C, head: u64) {
             batch(mut c, i, e)
             release(mut c)
             i = e
+            continue
+        }
+        let after = delete_run(mut c, i)
+        if after != NONE {
+            drop_reads(mut c, kept)
+            release(mut c)
+            i = after
             continue
         }
         if edit_pair(mut c, i) {
@@ -804,7 +847,7 @@ fn one_stmt(mut c: C, i: u64) {
             drop_items(mut c, s.a)
         }
         .If => branch(mut c, s),
-        .Repeat => repeat(mut c, s),
+        .Repeat => { if !delete_loop(mut c, s) { repeat(mut c, s) } }
         .Forever | .Until | .While => while_(mut c, s),
         .For => each(mut c, s),
         // 本家と同じくフレームの始まりの時刻を見る。ワープ中は進まないので、500msの見張りまで待つことになる

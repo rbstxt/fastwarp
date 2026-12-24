@@ -272,6 +272,32 @@ const rt = new RT();
   for (const n of [64, 1000]) for (const i of [1, 2, 63, n >> 1, n - 1, n, n + 1]) for (const g of [1, 2, 63, n >> 1, n - 1, n, n + 1]) check(n, 0, i, g, 99);
 }
 
+// Several deletions at one place in one call give the same list as the calls in turn.
+{
+  const make = (n, gap) => {
+    const l = newList(rt);
+    for (let i = 0; i < n + gap; i++) rt.e.rt_list_push(l, rt.enc(i % 5 ? i : `t${i}`));
+    for (let i = 0; i < gap; i++) rt.e.rt_list_delete(l, rt.enc(1));
+    return l;
+  };
+  for (const n of [0, 1, 2, 5, 9, 64, 1000]) for (const gap of [0, 3]) for (const times of [-1, 0, 1, 2, 3, 7, 300, 5000]) {
+    for (const idx of [0, -1, 1, 1.9, 2, 3, n >> 1, (n >> 1) + 1, n - 1, n, n + 1, NaN, Infinity, 4294967297, '2', 'last', 'all', '', 'x', true]) {
+      const one = make(n, gap), two = make(n, gap), i = rt.enc(idx), label = `delete ${idx} ${times} times, n=${n} gap=${gap}`;
+      rt.e.rt_list_delete_run(one, i, BigInt(times));
+      for (let k = 0; k < Math.min(times, n + 1); k++) rt.e.rt_list_delete(two, i);
+      assert.deepEqual(readList(rt, one), readList(rt, two), label);
+      // The place that was won in front is used again.
+      for (const l of [one, two]) { rt.e.rt_list_insert(l, rt.enc(1), rt.enc('first')); rt.e.rt_list_push(l, rt.enc('last')); }
+      assert.deepEqual(readList(rt, one), readList(rt, two), `${label}, then more`);
+      rt.e.rt_list_drop(one); rt.e.rt_list_drop(two);
+    }
+  }
+  const l = make(9, 0);
+  rt.e.rt_list_delete_run(l, rt.enc('random'), 4n);
+  assert.equal(readList(rt, l).length, 5);
+  rt.e.rt_list_drop(l);
+}
+
 // Queue and stack patterns on long lists, including clear and refill.
 {
   const rl = newList(rt), list = [];
