@@ -7,4 +7,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 24}
-      - run: lscpu | grep "Model name"; node conv.mjs; node conv.mjs
+      - run: |
+          lscpu | grep "Model name"
+          for k in 1 2; do
+            echo "## none"; NORELAX=1 REPS=1 node bn.mjs d_rel a_*.sb3 | grep best | cut -c1-60
+            echo "## relaxed"; REPS=1 node bn.mjs d_rel a_*.sb3 | grep best | cut -c1-60
+            echo "## counters"; REPS=1 node bn.mjs d_wh a_*.sb3 | grep best | cut -c1-60
+          done
+      - run: |
+          sudo apt-get -q install -y linux-tools-common linux-tools-$(uname -r) > /dev/null 2>&1 || true
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for n in life raycast list_read; do
+            REPS=1 perf record -q -k mono -e cpu-clock -F 5000 -o $n.data node --perf-prof bn.mjs d_wh a_$n.sb3 > /dev/null 2>&1
+            perf inject -j -i $n.data -o $n.jit 2>/dev/null
+            echo "## $n"; perf report -i $n.jit --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | head -6
+            S=$(perf report -i $n.jit --stdio -F symbol 2>/dev/null | grep -v "^#" | grep -v "^$" | head -1 | sed 's/^ *\[.\] //;s/ *$//')
+            perf annotate -i $n.jit --stdio -s "$S" 2>/dev/null > $n.txt; wc -l $n.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: perf, path: "*.txt"}
