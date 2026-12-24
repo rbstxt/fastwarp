@@ -2328,6 +2328,16 @@ fn pre(mut c: C, i: u64) {
         lift(mut c, n.b)
         return
     }
+    if !calls && n.op == Op.Contains && c.ns[n.b].op == Op.Letter {
+        // has_letterが文字のまま探す形。中身だけを先に出す
+        let j = c.ns[n.b]
+        jot(mut c, n.b)
+        c.imp[n.b] = false
+        lift(mut c, n.a)
+        lift(mut c, j.a)
+        lift(mut c, j.b)
+        return
+    }
     if !calls && (n.op is .Lt | .Gt | .Eq) {
         // compareが専用の処理にまとめる形。中身だけを先に出す
         let la = c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0
