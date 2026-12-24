@@ -1820,6 +1820,13 @@ impl Editor {
             border.rect_filled(band, 0.0, theme.ui_black_transparent);
         }
         let hit = if columns { button } else { extension };
+        // scratch-gui components/gui/gui.jsx:407 gives the Add Extension button a title.
+        ui.interact(
+            hit,
+            ui.scope_id().with("add-extension-tooltip"),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(rw_i18n::t("gui.gui.addExtension", "Add Extension"));
         if pointer.is_some_and(|p| hit.contains(p)) && self.drag.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if ui.input(|input| input.pointer.button_clicked(PointerButton::Primary))
@@ -3647,6 +3654,7 @@ impl Editor {
                         size,
                         color,
                         direction,
+                        ..
                     } => {
                         let world_pos = *at + placed.at.to_vec2();
                         if !text.is_empty() && trigger_world.expand(2.0).contains(world_pos) {

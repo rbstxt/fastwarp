@@ -38,7 +38,7 @@ List header (16 bytes, 8-aligned): `+0 u32 data`, `+4 u32 len`, `+8 u32 cap`, `+
 
 Generated code reads and writes list data and variables directly.
 
-## Target struct (256 bytes, 8-aligned)
+## Target struct (272 bytes, 8-aligned)
 
 ```
 +0 x f64   +8 y f64   +16 direction f64   +24 size f64   +32 volume f64
@@ -48,7 +48,8 @@ Generated code reads and writes list data and variables directly.
 +128 penSize f64 (default 1)  +136 penColor f64 (66.66)  +144 penSaturation f64 (100)  +152 penBrightness f64 (100)  +160 penTransparency f64 (0)
 +168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
-+196 dirty i32 (set to 1 whenever anything visible changes)  +200.. private to rt (fence cache etc.)
++196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache etc.)
++256 penSet u32: low 24 bits packed RGB set by "set pen color to", top byte mark 0xa1 for the Scratch 2 shade blocks (the host clears it when consumed)
 ```
 
 Costume metrics table (address `rt_metrics(count)`, written by the host once costumes are measured), 32 bytes per global costume id: `f64 width, height, centerX, centerY` in Scratch units (skin size and rotation centre).
@@ -102,7 +103,7 @@ All of these are callable from JS and from generated code. They must not trap on
 `bwc_alloc(n)->ptr`, `bwc_parse(ptr,len)->ctx` (UTF-8 project.json), `bwc_size(ctx)->bytes` of the static image, `bwc_emit(ctx, base)->res`. The host allocates `base = rt_alloc(size)`, copies the image there, instantiates the module.
 `res` = 8 u32: `wasm ptr,len, image ptr,len, info ptr,len, error ptr,len` (texts are UTF-8).
 
-The generated module imports `rt.*` (every rt export it needs, plus `rt.memory`) and `h.*` (below), and exports `run(func i32, T i32, frame i32) -> i32` and `spin(func, T, frame, cmd i32, until f64) -> i32`. `spin` repeats `run` for a project's only thread until the picture changes, a thread starts or stops, or the time `until` is reached.
+The generated module imports `rt.*` (every rt export it needs, plus `rt.memory`) and `h.*` (below), and exports `run(func i32, T i32, frame i32) -> i32`, `spin(func, T, frame, cmd i32, until f64) -> i32`, and `threads(state i32) -> i32`. `spin` repeats `run` for a project's only thread until the picture changes, a thread starts or stops, or the time `until` is reached. `threads` walks one sequencer pass over the thread descriptors listed by `state` (a 32-byte block of rt memory the host fills: table pointer, count, table capacity, `ranFirstTick`, numActive/idle/stopped outputs and the descriptor of the thread currently running). Each descriptor is 32 bytes: func, target, frame, status, flags (bit 0 killed, bit 1 executing) and the host's slot index. The host updates the table and descriptor words in place when threads start, restart or stop, so a host import called during the pass sees live thread statuses and append/edit/restart rules match the JavaScript loop. The host uses `threads` when more than one thread is alive and `run`/`spin` otherwise; a module without `threads` (test fakes) runs the JavaScript loop.
 
 Status returned by `run`: 0 finished, 1 yielded (runnable), 2 waiting (runnable, but does not count as active in the sequencer loop), 3 yielded where it had yielded before, having changed nothing and read nothing that could differ within the frame.
 A frame is `rt_alloc(frameSize)` bytes, zeroed: `+0 i32 state`, `+4 i32 child frame`, `+8 i32` private, 8-byte slots from `+16`. Generated code allocates, roots and frees children. The host roots the top frame, and when a thread stops early it walks the `+4` chain, calling `rt_root_remove` and `rt_free` on each. `"frame": 0` means the script never yields; pass 0.

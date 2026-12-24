@@ -11,6 +11,8 @@
 // load() before serializing such an SVG, so the rules are always present when
 // getFonts() is read for an SVG that needs them.
 
+const {retryImport} = require('./retry-import.js');
+
 const FONT_FAMILY_ATTR_RE = /font-family\s*=/i;
 
 let fonts = null;
@@ -35,7 +37,7 @@ getFonts.buildCss = sources => Object.fromEntries(Object.entries(sources).map(([
 getFonts.load = () => {
     if (fonts) return Promise.resolve(fonts);
     if (!loading) {
-        loading = import(/* webpackChunkName: "render-fonts" */ './render-fonts-data.js')
+        loading = retryImport(() => retryImport(() => import(/* webpackChunkName: "render-fonts" */ './render-fonts-data.js')))
             .then(module => {
                 const built = module.default;
                 fonts = built;

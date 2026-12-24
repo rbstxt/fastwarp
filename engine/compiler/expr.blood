@@ -110,7 +110,7 @@ fn small_modulus(c: C, n: N) -> f64 {
     if k > 0.0 && k <= 2097152.0 && k == k.floor() { k } else { 0.0 }
 }
 
-/// 積まれたf64をkで割った余り。rt_modの近道をその場で行い、余りが正と分からなければ関数へ回す
+/// 積まれたf64をkで割った余り。rt_modの近道をその場で行い、負の端数だけ関数へ回す
 fn modulo(mut c: C, k: f64) {
     let t = local(mut c, TD)
     let r = local(mut c, TD)
@@ -134,9 +134,25 @@ fn modulo(mut c: C, k: f64) {
     c.b(TD)
     c.get_(r)
     c.b(0x05)
+    c.get_(r)
+    c.f64(0.0)
+    c.b(0x61)
+    c.get_(t)
+    c.b(0x99)
+    c.f64(2147483648.0)
+    c.b(0x63)
+    c.b(0x71)
+    c.b(0x04)
+    c.b(TD)
+    // rt_modと同じく、割り切れたときの0は元の数の符号を持つ
+    c.f64(0.0)
+    c.get_(t)
+    c.b(0xA6)
+    c.b(0x05)
     c.get_(t)
     c.f64(k)
     c.call_(FMOD)
+    c.b(0x0B)
     c.b(0x0B)
     free(mut c, TD, t)
     free(mut c, TD, r)
@@ -306,6 +322,58 @@ fn inside(mut c: C, l: u64, t: u64) {
     c.b(0x49)
 }
 
+/// 2つの式が同じコードになるか(副作用のない式だけを比べる)
+fn same_expr(c: C, a: u64, b: u64) -> bool {
+    if a == b { return true }
+    let x = c.ns[a]
+    let y = c.ns[b]
+    if x.op != y.op { return false }
+    match x.op {
+        .Num => x.f.to_bits() == y.f.to_bits(),
+        .Str | .Var | .Arg => x.a == y.a,
+        .True => true,
+        .Get | .Has | .Find => x.a == y.a && same_expr(c, x.b, y.b),
+        .Len | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Loud | .Volume => same_expr(c, x.a, y.a),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .Random => same_expr(c, x.a, y.a) && same_expr(c, x.b, y.b),
+        _ => false
+    }
+}
+
+/// 置換の値の中で、置換の添字と同じ式のリスト読み出しなら、計算済みの添字を使う
+fn shared_index(c: C, l: u64, i: u64) -> bool {
+    c.idx_src != NONE && l == c.idx_list && same_expr(c, i, c.idx_src)
+}
+
+/// 右に連なるjoinの葉の数。6つ以上なら0
+fn join_leaves(c: C, i: u64) -> u64 {
+    if c.ns[i].op != Op.Join { return 1 }
+    let k = join_leaves(c, c.ns[i].b)
+    if k == 0 || k >= 5 { return 0 }
+    k + 1
+}
+
+/// 値を読むだけで、やり直しても同じになる式か
+fn effect_free(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Call | .Random | .Ext => false,
+        .Get | .Has | .Find => effect_free(c, n.b),
+        .Of | .ColorTouch => effect_free(c, n.a) && effect_free(c, n.b),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => effect_free(c, n.a) && effect_free(c, n.b),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => effect_free(c, n.a),
+        _ => true
+    }
+}
+
+/// リストlの0始まりの添字をローカルに積む。再利用なら(ローカル, false)
+fn index_local(mut c: C, l: u64, i: u64) -> (u64, bool) {
+    if shared_index(c, l, i) { return (c.idx_loc, false) }
+    let t = local(mut c, TI)
+    index(mut c, i)
+    c.set_(t)
+    (t, true)
+}
+
 /// 積まれたf64を、値として読み直して数値にする(NaNは0)
 fn read_num(mut c: C) {
     let t = local(mut c, TD)
@@ -390,9 +458,8 @@ fn nx(mut c: C, i: u64) {
         to_num(mut c)
         return
     }
-    let t = local(mut c, TI)
-    index(mut c, n.b)
-    c.set_(t)
+    let got = index_local(mut c, n.a, n.b)
+    let t = got.0
     inside(mut c, n.a, t)
     c.b(0x04)
     c.b(TD)
@@ -405,7 +472,7 @@ fn nx(mut c: C, i: u64) {
         to_num(mut c)
     }
     c.b(0x0B)
-    free(mut c, TI, t)
+    if got.1 { free(mut c, TI, t) }
 }
 
 /// 定数の添字。範囲外なら必ず空文字
@@ -495,9 +562,8 @@ fn get_value(mut c: C, n: N) {
         get_slow(mut c, n)
         return
     }
-    let t = local(mut c, TI)
-    index(mut c, n.b)
-    c.set_(t)
+    let got = index_local(mut c, n.a, n.b)
+    let t = got.0
     inside(mut c, n.a, t)
     c.b(0x04)
     c.b(TL)
@@ -511,7 +577,7 @@ fn get_value(mut c: C, n: N) {
         aside(mut c, n)
     }
     c.b(0x0B)
-    free(mut c, TI, t)
+    if got.1 { free(mut c, TI, t) }
 }
 
 /// 速い経路。NaNは「厳密な経路でやり直す」の意味
@@ -547,9 +613,8 @@ pub fn nf(mut c: C, i: u64) {
             load_known(mut c, n, F64LD)
             return
         }
-        let t = local(mut c, TI)
-        index(mut c, n.b)
-        c.set_(t)
+        let got = index_local(mut c, n.a, n.b)
+        let t = got.0
         inside(mut c, n.a, t)
         c.b(0x04)
         c.b(TD)
@@ -558,7 +623,7 @@ pub fn nf(mut c: C, i: u64) {
         c.b(0x05)
         c.f64(FNAN)
         c.b(0x0B)
-        free(mut c, TI, t)
+        if got.1 { free(mut c, TI, t) }
         return
     }
     exact(mut c, i)
@@ -605,8 +670,22 @@ fn exact(mut c: C, i: u64) {
             c.call_(RT_LIST_FIND)
         }
         .StrLen => {
+            let t = local(mut c, TL)
             val(mut c, n.a)
+            c.tee_(t)
+            c.i64(TAG_BOOL | 0xFFFF_FFFF)
+            c.b(0x56)
+            c.b(0x04)
+            c.b(TD)
+            c.get_(t)
+            c.b(0xA7)
+            c.mem(I32LD, 0)
+            c.b(0xB8)
+            c.b(0x05)
+            c.get_(t)
             c.call_(RT_LENGTH)
+            c.b(0x0B)
+            free(mut c, TL, t)
         }
         .Random => {
             noise(mut c)
@@ -938,6 +1017,11 @@ pub fn strung(c: C, i: u64) -> bool {
 /// 変数・リスト・引数へ入れる値(i64)。数値の表示とまったく同じ文字列は数値にして入れる。
 /// 作品からは見分けがつかず、以後の計算で毎回読み直さずに済む(名前が数字のコスチュームがある作品ではしない)
 pub fn stored(mut c: C, i: u64) {
+    if c.ns[i].op == Op.Letter {
+        pre(mut c, i)
+        letter(mut c, c.ns[i], true)
+        return
+    }
     val(mut c, i)
     if !strung(c, i) { return }
     let t = local(mut c, TL)
@@ -989,16 +1073,32 @@ pub fn val(mut c: C, i: u64) {
             c.call_(RT_LIST_STRING)
         }
         .Join => {
-            val(mut c, n.a)
-            val(mut c, n.b)
-            c.call_(RT_JOIN)
+            let leaves = join_leaves(c, i)
+            if leaves >= 3u64 && effect_free(c, i) {
+                let xs: Vec<u64> = []
+                let x = i
+                while c.ns[x].op == Op.Join {
+                    xs.push(c.ns[x].a)
+                    x = c.ns[x].b
+                }
+                xs.push(x)
+                for k in 0..5u64 {
+                    if k < xs.len() {
+                        val(mut c, xs[k])
+                    } else {
+                        let s = str_value(mut c, 0)
+                        c.i64(s)
+                    }
+                }
+                c.call_(RT_JOIN5)
+            } else {
+                val(mut c, n.a)
+                val(mut c, n.b)
+                c.call_(RT_JOIN)
+            }
         }
         .Letter => {
-            let w = whole(c, n.a)
-            numx(mut c, n.a)
-            if w { unwrapped(mut c) }
-            val(mut c, n.b)
-            if w { c.call_(RT_LETTER) } else { c.call_(RT_LETTER_32) }
+            letter(mut c, n, false)
         }
         .CosName => {
             c.addr(c.names)
@@ -1096,6 +1196,7 @@ pub fn call_plain(mut c: C, k: u64) {
             let off = vaddr(mut c, v)
             c.get_(t)
             c.mem(F64ST, off)
+            wrote(mut c, v)
             free(mut c, TD, t)
         } else {
             keep_var(mut c, v)
@@ -1237,12 +1338,39 @@ fn key(mut c: C, a: u64) {
     c.call_(H_KEY)
 }
 
+/// 先頭の文字がJSのtrimで消える空白か
+fn js_space_at(c: C, r: R) -> bool {
+    if r.s >= r.e { return false }
+    let b = c.src[r.s]
+    if b < 128 { return b == 32 || (b >= 9 && b <= 13) }
+    let left = r.e - r.s
+    let v: u64 = if b < 224 {
+        if left < 2 { return false }
+        ((b & 31).to_u64() << 6) | (c.src[r.s + 1].to_u64() & 63u64)
+    } else if b < 240 {
+        if left < 3 { return false }
+        ((b & 15).to_u64() << 12) | ((c.src[r.s + 1].to_u64() & 63u64) << 6) | (c.src[r.s + 2].to_u64() & 63u64)
+    } else {
+        if left < 4 { return false }
+        ((b & 7).to_u64() << 18) | ((c.src[r.s + 1].to_u64() & 63u64) << 12) | ((c.src[r.s + 2].to_u64() & 63u64) << 6) | (c.src[r.s + 3].to_u64() & 63u64)
+    }
+    v == 0xa0 || v == 0x1680 || (v >= 0x2000 && v <= 0x200a) || v == 0x2028 || v == 0x2029 || v == 0x202f || v == 0x205f || v == 0x3000 || v == 0xfeff
+}
+
+/// 文字列の定数がASCIIだけなら、その長さ
+fn ascii_units(c: C, i: u64) -> u64 {
+    let r = c.strs[c.ns[i].a].r
+    for q in r.s..r.e { if c.src[q] >= 128 { return NONE } }
+    r.e - r.s
+}
+
 /// 数字でも特別な綴りでもない文字列定数か(数値や真偽値と等しくなりえない)
 fn wordy(c: C, i: u64) -> bool {
     let n = c.ns[i]
     if n.op != Op.Str { return false }
     let r = c.strs[n.a].r
     if r.s == r.e { return true }
+    if js_space_at(c, r) { return false }
     let x = c.src[r.s]
     if !((x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') || x >= 128 || x == '_') { return false }
     let y = x | 32
@@ -1265,6 +1393,92 @@ fn one_char(c: C, i: u64) -> u64 {
     if x <= ' ' || x >= 127 || x == '+' || x == '-' || x == '.' { return 0 }
     if x >= 'A' && x <= 'Z' { return (x + 32).to_u64() }
     x.to_u64()
+}
+
+/// 数値に読めない1文字の定数なら、小文字にしたその文字。でなければ0。
+/// KはU+212Aの小文字でもあるので除く
+fn glyph(c: C, i: u64) -> u64 {
+    let n = c.ns[i]
+    if n.op != Op.Str { return 0 }
+    let r = c.strs[n.a].r
+    if r.e - r.s != 1 { return 0 }
+    let x = c.src[r.s]
+    if x <= ' ' || x >= 127 || (x >= '0' && x <= '9') || (x | 32) == 'k' { return 0 }
+    if x >= 'A' && x <= 'Z' { return (x + 32).to_u64() }
+    x.to_u64()
+}
+
+/// 値 = 1文字の定数。等しくなれるのは長さ1の文字列だけなので、その文字どうしを比べる。
+/// 同じ変数を続けて比べるときは、取り出した文字を使い回す
+fn same_glyph(mut c: C, x: u64, k: u64) {
+    let unit = glyph(c, k)
+    let n = c.ns[x]
+    let keep = n.op == Op.Var && !c.cold && !c.sm
+    if keep && (c.have[n.a] & 16) != 0 { c.get_(c.gly[n.a]) } else {
+        only_unit(mut c, x)
+        if keep {
+            if c.gly[n.a] == NONE {
+                c.lt.push(TI)
+                c.gly[n.a] = c.np + c.lt.len() - 1
+            }
+            c.tee_(c.gly[n.a])
+            c.have[n.a] |= 16
+        }
+    }
+    if unit >= 'a' && unit <= 'z' {
+        c.i32(32)
+        c.b(0x72)
+    }
+    c.i32(unit.to_i64())
+    c.b(0x46)
+}
+
+/// 値が長さ1の文字列ならその文字、でなければ-1
+fn only_unit(mut c: C, x: u64) {
+    let t = local(mut c, TL)
+    let h = local(mut c, TL)
+    let p = local(mut c, TI)
+    val(mut c, x)
+    c.tee_(t)
+    c.i64(TAG_BOOL | 0xFFFF_FFFF)
+    c.b(0x56)
+    c.b(0x04)
+    c.b(TI)
+    c.get_(t)
+    c.b(0xA7)
+    c.tee_(p)
+    c.mem(I64LD, 0)
+    c.tee_(h)
+    c.b(0xA7)
+    c.i32(1)
+    c.b(0x46)
+    c.b(0x04)
+    c.b(TI)
+    // 0x100の文字列は、中身がほかの場所(+16の指す先)にある
+    c.get_(h)
+    c.i64(0x100_0000_0000)
+    c.b(0x83)
+    c.i64(0)
+    c.b(0x52)
+    c.b(0x04)
+    c.b(TI)
+    c.get_(p)
+    c.mem(I32LD, 16)
+    c.b(0x05)
+    c.get_(p)
+    c.i32(16)
+    c.b(0x6A)
+    c.b(0x0B)
+    c.mem(I32LD16, 0)
+    c.b(0x05)
+    c.i32(-1)
+    c.b(0x0B)
+    c.b(0x05)
+    c.i32(-1)
+    c.b(0x0B)
+    free(mut c, TI, p)
+    free(mut c, TL, h)
+    free(mut c, TL, t)
 }
 
 /// 真偽値との等号で、真とだけ等しい定数なら1、偽とだけ等しい定数なら0、ほかは2
@@ -1299,6 +1513,136 @@ fn leaf_or_item(mut c: C, i: u64) {
     cast(mut c, c.ns[i].m)
 }
 
+/// 根の演算が出すNaNが、速い経路でも厳密な経路でも同じものか。
+/// 入力がNaNにならない数値なら、Infinityが絡んで根がNaNになっても変換で変わらない。
+fn honest_nan(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if !is_arith(n.op) || c.bail[n.a] { return false }
+    if is_binary(n.op) && c.bail[n.b] { return false }
+    true
+}
+
+fn const_num(n: N) -> bool { n.op == Op.Num && n.f == n.f }
+/// letter(i, s) compared with a one-character constant, without building the
+/// one-character text: op 0 equal, 1 less, 2 greater. The constant may be on either side.
+fn letter_compare(mut c: C, n: N, op: u64) -> bool {
+    let la = c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0
+    let lb = c.ns[n.b].op == Op.Letter && one_char(c, n.a) > 0
+    if !la && !lb { return false }
+    let l = c.ns[if la { n.a } else { n.b }]
+    let unit = one_char(c, if la { n.b } else { n.a })
+    numx(mut c, l.a)
+    if whole(c, l.a) { unwrapped(mut c) }
+    val(mut c, l.b)
+    c.i32(unit.to_i64())
+    if op == 0u64 {
+        c.call_(RT_LETTER_IS)
+    } else {
+        let k = if la { op } else { if op == 1u64 { 2u64 } else { 1u64 } }
+        c.i32(k.to_i64())
+        c.call_(RT_LETTER_CMP)
+    }
+    true
+}
+
+/// 1文字を取り出す。canonなら、数字は数値にする。文字列そのもので範囲内、U+00FFまでの文字なら、
+/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる
+fn letter(mut c: C, n: N, canon: bool) {
+    let w = whole(c, n.a)
+    numx(mut c, n.a)
+    if w { unwrapped(mut c) }
+    val(mut c, n.b)
+    let s = local(mut c, TL)
+    let x = local(mut c, TD)
+    let h = local(mut c, TL)
+    let k = local(mut c, TI)
+    c.set_(s)
+    c.set_(x)
+    c.b(0x02)
+    c.b(TL)
+    c.b(0x02)
+    c.b(0x40)
+    c.get_(s)
+    c.i64(TAG_BOOL | 0xFFFF_FFFF)
+    c.b(0x58)
+    c.b(0x0D)
+    c.b(0)
+    c.get_(s)
+    c.b(0xA7)
+    c.mem(I64LD, 0)
+    c.tee_(h)
+    c.i64(0x100_0000_0000)
+    c.b(0x83)
+    c.i64(0)
+    c.b(0x52)
+    c.b(0x0D)
+    c.b(0)
+    c.get_(x)
+    c.b(0xFC)
+    c.b(2)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(k)
+    c.get_(h)
+    c.b(0xA7)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(0)
+    c.get_(s)
+    c.b(0xA7)
+    c.get_(k)
+    c.i32(1)
+    c.b(0x74)
+    c.b(0x6A)
+    c.mem(I32LD16, 16)
+    c.tee_(k)
+    c.i32(255)
+    c.b(0x4B)
+    c.b(0x0D)
+    c.b(0)
+    if canon {
+        c.get_(k)
+        c.i32(48)
+        c.b(0x6B)
+        c.i32(10)
+        c.b(0x49)
+        c.b(0x04)
+        c.b(0x40)
+        c.get_(k)
+        c.i32(48)
+        c.b(0x6B)
+        c.b(0xB7)
+        c.b(0xBD)
+        c.b(0x0C)
+        c.b(2)
+        c.b(0x0B)
+    }
+    c.i32(0)
+    c.mem(I32LD, ONES)
+    c.get_(k)
+    c.i32(5)
+    c.b(0x74)
+    c.b(0x6A)
+    c.b(0xAD)
+    c.word(TAG_STR)
+    c.b(0x84)
+    c.b(0x0C)
+    c.b(1)
+    c.b(0x0B)
+    c.get_(x)
+    c.get_(s)
+    c.call_(if w { RT_LETTER } else { RT_LETTER_32 })
+    if canon { c.call_(FCANON) }
+    c.b(0x0B)
+    free(mut c, TI, k)
+    free(mut c, TL, h)
+    free(mut c, TD, x)
+    free(mut c, TL, s)
+}
+
+/// rtの管理領域(1024)のC_ONES
+const ONES: u64 = 1112
+
 fn compare(mut c: C, n: N) {
     if fits(c, n.a) && fits(c, n.b) {
         integer(mut c, n.a)
@@ -1308,17 +1652,8 @@ fn compare(mut c: C, n: N) {
     }
     let a = c.ns[n.a]
     let b = c.ns[n.b]
+    if letter_compare(mut c, n, if n.op == Op.Eq { 0u64 } else { if n.op == Op.Lt { 1u64 } else { 2u64 } }) { return }
     if n.op == Op.Eq {
-        let la = a.op == Op.Letter && one_char(c, n.b) > 0
-        if la || (b.op == Op.Letter && one_char(c, n.a) > 0) {
-            let l = if la { a } else { b }
-            numx(mut c, l.a)
-            if whole(c, l.a) { unwrapped(mut c) }
-            val(mut c, l.b)
-            c.i32(one_char(c, if la { n.b } else { n.a }).to_i64())
-            c.call_(RT_LETTER_IS)
-            return
-        }
         if a.op == Op.Join {
             val(mut c, a.a)
             val(mut c, a.b)
@@ -1338,6 +1673,11 @@ fn compare(mut c: C, n: N) {
             return
         }
     }
+    if n.op == Op.Eq && (glyph(c, n.a) != 0 || glyph(c, n.b) != 0) {
+        let k = if glyph(c, n.b) != 0 { n.b } else { n.a }
+        same_glyph(mut c, if k == n.a { n.b } else { n.a }, k)
+        return
+    }
     if n.op == Op.Eq && (wordy(c, n.a) || wordy(c, n.b)) {
         let k = if wordy(c, n.a) { n.a } else { n.b }
         let x = if k == n.a { n.b } else { n.a }
@@ -1348,9 +1688,25 @@ fn compare(mut c: C, n: N) {
         c.b(0x56)
         c.b(0x04)
         c.b(TI)
+        // ASCIIの文字列と同じになるのは、同じ長さの文字列だけ(小文字にして長さが変わる字はASCIIにならない)
+        let n = ascii_units(c, k)
+        if n != NONE {
+            c.get_(t)
+            c.b(0xA7)
+            c.mem(I32LD, 0)
+            c.i32(n.to_i64())
+            c.b(0x46)
+            c.b(0x04)
+            c.b(TI)
+        }
         c.get_(t)
         val(mut c, k)
         c.call_(FEQ)
+        if n != NONE {
+            c.b(0x05)
+            c.i32(0)
+            c.b(0x0B)
+        }
         c.b(0x05)
         c.i32(0)
         c.b(0x0B)
@@ -1373,8 +1729,12 @@ fn compare(mut c: C, n: N) {
         return
     }
     let op: u8 = if n.op == Op.Eq { 0x61 } else { if n.op == Op.Lt { 0x63 } else { 0x64 } }
-    let ba = c.bail[n.a] && !fits(c, n.a)
-    let bb = c.bail[n.b] && !fits(c, n.b)
+    // 数値の定数との等号では、正しいNaNは文字列として比べても必ず偽。
+    // NaNどうしや大小では文字列順が効くので、そのときは厳密な経路を残す。
+    let ha = n.op == Op.Eq && const_num(b) && honest_nan(c, n.a)
+    let hb = n.op == Op.Eq && const_num(a) && honest_nan(c, n.b)
+    let ba = c.bail[n.a] && !fits(c, n.a) && !ha
+    let bb = c.bail[n.b] && !fits(c, n.b) && !hb
     // 等号で、片方が必ず数値、もう片方が変換の要らない葉なら、NaN(と空文字)は偽でよい
     let easy = n.op == Op.Eq && ((!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0))
     if easy || (!ba && !bb) {
@@ -1451,15 +1811,18 @@ fn pre(mut c: C, i: u64) {
         lift(mut c, n.b)
         return
     }
-    if n.op == Op.Eq && !calls {
+    if !calls && (n.op is .Lt | .Gt | .Eq) {
         // compareが専用の処理にまとめる形。中身だけを先に出す
-        let l = c.ns[n.a].op == Op.Join || (c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0)
-        if l || (c.ns[n.b].op == Op.Letter && one_char(c, n.a) > 0) {
-            let j = c.ns[if l { n.a } else { n.b }]
-            c.imp[if l { n.a } else { n.b }] = false
+        let la = c.ns[n.a].op == Op.Letter && one_char(c, n.b) > 0
+        let lb = c.ns[n.b].op == Op.Letter && one_char(c, n.a) > 0
+        let joined = n.op == Op.Eq && c.ns[n.a].op == Op.Join
+        if joined || la || lb {
+            let which = if joined || la { n.a } else { n.b }
+            let j = c.ns[which]
+            c.imp[which] = false
             lift(mut c, j.a)
             lift(mut c, j.b)
-            lift(mut c, if l { n.b } else { n.a })
+            lift(mut c, if which == n.a { n.b } else { n.a })
             return
         }
     }
@@ -1472,6 +1835,7 @@ fn pre(mut c: C, i: u64) {
         lift_num(mut c, n.a)
         return
     }
+    if n.op == Op.Join && join_leaves(c, i) >= 3u64 && effect_free(c, i) { return }
     if n.op == Op.Random || (n.op is .Lt | .Gt | .Eq | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext) {
         if calls && has_call(c, n.b) && !(c.ns[n.a].op is .Num | .Str) { spill(mut c, n.a) } else { lift(mut c, n.a) }
         lift(mut c, n.b)

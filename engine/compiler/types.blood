@@ -47,7 +47,7 @@ pub struct Param { name: R, m: u64, keep: bool }
 @derive(Copy)
 pub struct P { t: u64, def: u64, ids: u64, defs: u64, code: R, warp: bool, a0: u64, an: u64, body: u64, y: bool, ret: bool, fidx: u64, frame: u64 }
 
-/// hat: 0 flag 1 key 2 broadcast 3 clone 4 click 5 backdrop 6 greater
+/// hat: 0 flag 1 key 2 broadcast 3 clone 4 click 5 backdrop 6 greater 7 touching
 @derive(Copy)
 pub struct Script { t: u64, hat: u64, arg: R, body: u64, y: bool, frame: u64 }
 
@@ -71,6 +71,8 @@ pub struct ListData { v: u64, at: u64, n: u64, num: bool }
 @derive(Copy)
 pub struct Bounds { lo: i64, hi: i64 }
 
+pub struct DirectWrites { plain: bool, writes: Vec<u64>, last: Vec<u64> }
+
 pub struct C {
     src: Vec<u8>, js: Vec<J>, tab: Vec<Slot>, used: u64,
     ns: Vec<N>, ss: Vec<S>, vs: Vec<V>, ts: Vec<Target>, ps: Vec<P>, params: Vec<Param>, args: Vec<u64>, scripts: Vec<Script>, strs: Vec<Str>, lists: Vec<ListData>,
@@ -82,8 +84,10 @@ pub struct C {
     sm: bool, deferred: bool, st: u64, noisy: u64, slots: u64, nest: u64, labels: u64, places: Vec<u64>, starts: Vec<u64>, fixes: Vec<Fix>, inproc: bool, retv: bool,
     allnum: Vec<u64>, inlineable: Vec<bool>, inline_arg: u64, carried: Vec<Vec<u64>>, bounds: Vec<Bounds>, have: Vec<u64>, loc: Vec<u64>, locd: Vec<u64>, cold: bool, solo: bool, again: u64, mods: Vec<bool>, acc: Vec<bool>, pokes: Vec<bool>, els: Vec<El>,
     types: Vec<Vec<u8>>, ftypes: Vec<u64>,
+    idx_src: u64, idx_loc: u64, idx_list: u64,
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
-    info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool
+    info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool,
+    watch: Vec<u64>, watches: u64, gly: Vec<u64>
 }
 
 pub const NONE: u64 = 0xFFFF_FFFF_FFFF
@@ -98,5 +102,6 @@ pub fn C.new(move src: Vec<u8>) -> C {
         lt: [], fi: [], fl: [], fd: [], np: 0, vl: 0, ti: [], tl: [], td: [],
         sm: false, deferred: false, st: 0, noisy: 0, slots: 0, nest: 0, labels: 0, places: [], starts: [], fixes: [], inproc: false, retv: false,
         allnum: [], inlineable: [], inline_arg: NONE, carried: [], bounds: [], have: [], loc: [], locd: [], cold: false, solo: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
-        types: [], ftypes: [], tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false }
+        types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false,
+        watch: [], watches: 0, gly: [] }
 }

@@ -81,6 +81,8 @@ fn config(mut c: C) {
     c.opt(r, "\"fencing\"", "true")
     c.w(",\"miscLimits\":")
     c.opt(r, "\"miscLimits\"", "true")
+    c.w(",\"listLimit\":")
+    c.opt(r, "\"listLimit\"", "false")
     c.w(",\"width\":")
     c.opt(r, "\"width\"", "480")
     c.w(",\"height\":")
@@ -225,7 +227,7 @@ pub fn write_info(mut c: C) {
         c.w("}")
     }
     c.w("],\"scripts\":[")
-    let hats: Vec<str> = ["flag", "key", "broadcast", "clone", "click", "backdrop", "greater"]
+    let hats: Vec<str> = ["flag", "key", "broadcast", "clone", "click", "backdrop", "greater", "touching"]
     for i in 0..c.scripts.len() {
         let s = c.scripts[i]
         if i > 0 { c.w(",") }

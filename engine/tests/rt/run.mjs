@@ -86,7 +86,7 @@ class RT {
   }
   ptr(v) { return Number(BigInt.asUintN(64, v) & LOW32); }
   target() {
-    const t = this.e.rt_alloc(256);
+    const t = this.e.rt_alloc(272);
     this.f64v[(t + 24) / 8] = 100;
     this.u32[(t + 100) / 4] = 1;
     this.f64v[(t + 128) / 8] = 1;
@@ -188,9 +188,11 @@ function oracleListContents(list) {
   return list.join('');
 }
 function oracleListIndex(index, length) {
-  if (index === 'last') return length - 1;
-  index = (+index || 0) | 0;
-  return index < 1 || index > length ? -1 : index - 1;
+  if (index === 'last') return length > 0 ? length - 1 : -1;
+  let n = +index;
+  if (n !== n) n = 0; // Scratch Cast.toNumber treats NaN as 0
+  n = Math.floor(n);
+  return n < 1 || n > length ? -1 : n - 1;
 }
 function oracleMod(n, modulus) {
   let result = n % modulus;
@@ -458,6 +460,11 @@ section('casts and comparisons', () => {
 
 section('text operators', () => {
   const rt = sharedRT;
+  for (let i = 0; i < 2000; i++) {
+    const v = [randValue(), randValue(), randValue(), randValue(), randValue()];
+    const got = rt.readstr(rt.e.rt_join5(...v.map(x => rt.enc(x))));
+    check(got === v.map(String).join(''), 'join5', JSON.stringify(v));
+  }
   for (let i = 0; i < 8000; i++) {
     const a = randValue(), b = randValue();
     const ea = rt.enc(a), eb = rt.enc(b);
@@ -473,6 +480,193 @@ section('text operators', () => {
     })();
     check(rt.readstr(rt.e.rt_letter(idx, ea)) === expect, 'letter', `${JSON.stringify(a)} idx ${idx} got ${rt.readstr(rt.e.rt_letter(idx, ea))} want ${expect}`);
   }
+});
+
+// Long, varied texts for the word-at-a-time search and comparison paths, with the
+// same per-unit simple lowercase set TurboWarp uses for these characters. (İ and
+// multi-letter context mappings are covered by the protected cases below.)
+function randText(maxLen, chunks) {
+  const n = ri(maxLen + 1);
+  let s = '';
+  for (let i = 0; i < n; i++) s += choice(chunks);
+  return s;
+}
+const textChunks = ['a', 'B', 'c', 'D', 'e', 'F', ' ', '0', '9', '_', '-', '+', '.', '\t', 'é', 'É', 'ä', 'Ä', 'ω', 'Ω', 'я', 'Я', 'Ａ', 'ａ', '中', '🙂', 'Σ', 'σ', 'ς', 'İ', 'i', '\u0307', '\u00a0', '\u3000', '\ufeff'];
+
+section('string compare, contains and letter edges', () => {
+  const rt = sharedRT;
+  const enc = v => rt.enc(v);
+  const compareOnce = (a, b, label) => {
+    const ea = enc(a), eb = enc(b);
+    // Twice: the second call takes the remembered numeric/text and folded paths.
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const eq = rt.e.rt_eq(ea, eb), lt = rt.e.rt_lt(ea, eb), gt = rt.e.rt_gt(ea, eb);
+      check(eq === (oracleEq(a, b) ? 1 : 0), `${label} eq`, `${JSON.stringify(a)} / ${JSON.stringify(b)} got ${eq} want ${oracleEq(a, b)}`);
+      check(lt === (oracleLt(a, b) ? 1 : 0), `${label} lt`, `${JSON.stringify(a)} / ${JSON.stringify(b)} got ${lt} want ${oracleLt(a, b)}`);
+      check(gt === (oracleGt(a, b) ? 1 : 0), `${label} gt`, `${JSON.stringify(a)} / ${JSON.stringify(b)} got ${gt} want ${oracleGt(a, b)}`);
+    }
+  };
+  const fixedStrings = ['', '0', '\t', ' ', 'false', 'FALSE', 'abc', 'ABC', 'AbC', 'ä', 'Ä', 'é', 'É', 'Ω', 'ω', 'Σ', 'σ', 'ς', 'ΟΔΟΣ', 'οδος', 'οδοσ', 'ΣΑΣ', 'σας', 'σασ', 'ΑΣ\'', 'ας\'', 'İstanbul', 'İ', 'i', 'i\u0307', 'Я', 'я', 'Ａ', 'ａ', 'Ё', 'ё', 'Р', 'р', 'Ϋ', 'ϋ', 'Ｂ', 'ｂ', '中', '🙂', '\uD83D', '\uDE00', '\uD801\uDC00', '\uD801\uDC28', 'ß', 'SS', '12', ' 12 ', '1e3', '1000', '0x10', '16', 'NaN', 'nan', 'Infinity', 'infinity', '-0', '1', '01', '1.0', '1.', '.5', '+1', '-1', 'a'.repeat(19) + 'B', 'A'.repeat(19) + 'b', '\u00a05', '\u30005', '\ufeff5', '\u00a0', '\u3000', '\ufeff', '\u00a0-1.5', '\u3000 5 \u00a0'];
+  for (const a of fixedStrings) for (const b of fixedStrings) compareOnce(a, b, 'string fixed');
+  for (let i = 0; i < 3000; i++) compareOnce(randText(48, textChunks), randText(48, textChunks), 'string varied');
+  console.log(`  ${fixedStrings.length * fixedStrings.length + 3000} string compare pairs`);
+
+  // Word boundaries, ends and starts of haystacks, long needles (scratch buffer overflow),
+  // ASCII and non-ASCII letters.
+  const searchOnce = (a, b, label) => {
+    const got = rt.e.rt_contains(enc(a), enc(b));
+    const want = String(a).toLowerCase().includes(String(b).toLowerCase()) ? 1 : 0;
+    check(got === want, label, `${JSON.stringify(a)} contains ${JSON.stringify(b)} got ${got} want ${want}`);
+  };
+  const base = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+  for (const len of [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200]) {
+    let h = '';
+    while (h.length < len) h += base;
+    h = h.slice(0, len);
+    searchOnce(h, '', 'contains empty needle');
+    searchOnce(h, h.toUpperCase(), 'contains whole upper');
+    for (const plen of [1, 2, 3, 4, 5, 8, 16]) {
+      if (plen > len) continue;
+      for (const pos of new Set([0, 1, 3, 4, len - plen, Math.floor((len - plen) / 2)])) {
+        if (pos < 0) continue;
+        const needle = h.slice(pos, pos + plen);
+        searchOnce(h, needle, 'contains hit');
+        searchOnce(h, needle.toUpperCase(), 'contains hit upper');
+        searchOnce(h, needle.slice(0, -1) + (needle.endsWith('Z') ? 'Y' : 'Z'), 'contains miss tail');
+      }
+    }
+  }
+  const longNeedle = 'AbCdEfGh'.repeat(20) + 'Z';
+  searchOnce('x'.repeat(10) + longNeedle.toLowerCase() + 'y'.repeat(10), longNeedle, 'contains long needle hit');
+  searchOnce('x'.repeat(10) + longNeedle.slice(0, -1).toLowerCase() + 'y'.repeat(10), longNeedle, 'contains long needle miss');
+  for (const nlen of [127, 128, 129, 130, 257]) {
+    const nt = ('AbCdEfGhIjKlMnOpQrStUvWxYz012345'.repeat(9)).slice(0, nlen);
+    searchOnce('q'.repeat(5) + nt.toLowerCase() + 'q'.repeat(5), nt, `contains needle ${nlen} hit`);
+    searchOnce('q'.repeat(5) + nt.slice(0, -1).toLowerCase() + 'q'.repeat(5), nt, `contains needle ${nlen} miss`);
+  }
+  const nonAsciiHay = 'αβγδεζηθικλμνξοπρστυφχψωÄÖÜäöüЯЯяя日本語😀😀'.repeat(3);
+  for (const needle of ['Ω', 'ω', 'Ψ', 'Ä', 'ä', 'Ö', 'Ü', 'Я', 'я', '日本', '😀', '\uD83D', 'εζη', 'Üäö', 'not-there']) {
+    searchOnce(nonAsciiHay, needle, 'contains nonASCII');
+  }
+  for (let i = 0; i < 2500; i++) {
+    const hay = randText(80, textChunks), needle = randText(8, textChunks);
+    searchOnce(hay, needle, 'contains varied');
+    if (hay.length >= 8) {
+      const at = ri(hay.length - 3);
+      const sub = hay.slice(at, at + 1 + ri(Math.min(5, hay.length - at)));
+      searchOnce(hay, sub, 'contains substring');
+    }
+  }
+  // JS toLowerCase expansion and context rules in contains/compare/list search.
+  check(rt.e.rt_contains(enc('İstanbul'), enc('i')) === 1, 'contains İstanbul / i', '');
+  check(rt.e.rt_contains(enc('İstanbul'), enc('i\u0307')) === 1, 'contains İstanbul / i+dot', '');
+  check(rt.e.rt_contains(enc('İ'), enc('i')) === 1, 'contains İ / i', '');
+  check(rt.e.rt_contains(enc('İ'), enc('İ')) === 1, 'contains İ / İ', '');
+  check(rt.e.rt_contains(enc('i'), enc('İ')) === 0, 'contains i / İ', '');
+  check(rt.e.rt_contains(enc('İ'), enc('i\u0307')) === 1, 'contains İ / i+dot', '');
+  check(rt.e.rt_contains(enc('i\u0307'), enc('İ')) === 1, 'contains i+dot / İ', '');
+  check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('ς')) === 1, 'contains ΟΔΟΣ / ς', '');
+  check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('σ')) === 0, 'contains ΟΔΟΣ / σ', '');
+  check(rt.e.rt_contains(enc('ΟΔΟΣ'), enc('οδος')) === 1, 'contains ΟΔΟΣ / οδος', '');
+  check(rt.e.rt_eq(enc('ΟΔΟΣ'), enc('οδος')) === 1 && rt.e.rt_eq(enc('ΟΔΟΣ'), enc('οδοσ')) === 0, 'eq final sigma', '');
+  check(rt.e.rt_eq(enc('ΣΑΣ'), enc('σας')) === 1 && rt.e.rt_eq(enc('ΣΑΣ'), enc('σασ')) === 0, 'eq ΣΑΣ', '');
+  check(rt.e.rt_lt(enc('ΣΑΣ'), enc('σασ')) === 1 && rt.e.rt_gt(enc('ΣΑΣ'), enc('σας')) === 0, 'order ΣΑΣ', '');
+  check(rt.e.rt_eq(enc('İ'), enc('i')) === 0 && rt.e.rt_eq(enc('İ'), enc('i\u0307')) === 1, 'eq İ', '');
+  check(rt.e.rt_lt(enc('İ'), enc('i')) === 0 && rt.e.rt_gt(enc('İ'), enc('i')) === 1, 'order İ / i', '');
+  check(rt.e.rt_lt(enc('İ'), enc('j')) === 1 && rt.e.rt_gt(enc('İ'), enc('h')) === 1, 'order İ / j,h', '');
+  check(rt.e.rt_eq(enc('\uD801\uDC00'), enc('\uD801\uDC28')) === 1, 'eq astral case', '');
+  check(rt.e.rt_contains(enc('\uD801\uDC00'), enc('\uD801\uDC28')) === 1, 'contains astral case', '');
+  check(rt.e.rt_contains(enc('😀x'), enc('😀')) === 1, 'contains surrogate pair', '');
+  check(rt.e.rt_contains(enc('😀x'), enc('\uD83D')) === 1, 'contains high surrogate unit', '');
+  check(rt.e.rt_contains(enc('😀x'), enc('\uDE00')) === 1, 'contains low surrogate unit', '');
+  // High header flags (including the 0x4000 undefined marker used by parity fixes)
+  // stay set through numeric parsing, comparisons, contains and canonicalization.
+  const marked = enc(' 5 ');
+  let mp = rt.ptr(marked);
+  rt.u32[(mp + 4) / 4] = (rt.u32[(mp + 4) / 4] | 0x4000) >>> 0;
+  rt.e.rt_num(marked); rt.e.rt_eq(marked, f64bits(5)); rt.e.rt_contains(marked, enc('5')); rt.e.rt_canon(marked);
+  check((rt.u32[(rt.ptr(marked) + 4) / 4] & 0x4000) !== 0, 'header high flag kept', '');
+  // join5 keeps nested join append behaviour when a leaf is long or a shared buffer.
+  const longLeaf = rt.enc('L'.repeat(100));
+  for (const args of [
+    [longLeaf, 'a', ' ', '', ''],
+    ['a', ' ', longLeaf, '', ''],
+    ['a', '', '', longLeaf, 'b'],
+    ['', '', '', '', longLeaf],
+    ['', longLeaf, '', '', '']
+  ]) {
+    const vals = args.map(x => x === longLeaf ? x : enc(x));
+    const got = rt.readstr(rt.e.rt_join5(...vals));
+    const want = args.map(x => x === longLeaf ? 'L'.repeat(100) : x).join('');
+    check(got === want, 'join5 long leaf order', `${args.map(x => x === longLeaf ? 'LONG' : x).join('|')}`);
+  }
+  // JS trim whitespace around numbers in every comparison direction.
+  for (const s of ['\u00a05', '\u30005', '\ufeff5', '\u3000 5 \u00a0', '\u00a0+5', '\u16805', '\u20005', '\u200a5', '\u20285', '\u20295', '\u202f5', '\u205f5']) {
+    check(rt.e.rt_eq(enc(s), f64bits(5)) === 1 && rt.e.rt_gt(enc(s), f64bits(4)) === 1 && rt.e.rt_lt(enc(s), f64bits(6)) === 1, 'trim space compare', JSON.stringify(s));
+    check(rt.e.rt_num(enc(s)) === 5 && rt.e.rt_num_nan(enc(s)) === 5, 'trim space number', JSON.stringify(s));
+  }
+  for (const s of ['\u00a0', '\u3000', '\ufeff', '\u2003']) {
+    check(rt.e.rt_eq(enc(s), f64bits(0)) === 0 && rt.e.rt_gt(enc(s), f64bits(0)) === 1 && rt.e.rt_lt(enc(s), f64bits(0)) === 0, 'whitespace only compare', JSON.stringify(s));
+  }
+  // List search uses the same JS lower-casing.
+  const searchList = rt.e.rt_alloc(16);
+  rt.u32[(searchList + 12) / 4] = 1;
+  const listVals = ['É', 'ΣΑΣ', 'İ', 'x', 'é', 'σας', 'i\u0307', 'ΟΔΟΣ'];
+  for (const v of listVals) rt.e.rt_list_push(searchList, enc(v));
+  for (const item of ['é', 'É', 'σας', 'σασ', 'i\u0307', 'i', 'İ', 'οδος', 'οδοσ', 'not']) {
+    const at = oracleListFind(listVals, item) + 1;
+    const got = rt.e.rt_list_find(searchList, enc(item));
+    check(got === at, 'list find lower', `${JSON.stringify(item)} got ${got} want ${at}`);
+    check(rt.e.rt_list_has(searchList, enc(item)) === (at ? 1 : 0), 'list has lower', JSON.stringify(item));
+  }
+
+  const letterOf = (idx, v) => {
+    const x = idx - 1, s = String(v);
+    if (x < 0 || x >= s.length) return '';
+    return s.charAt(x);
+  };
+  // Compiled TurboWarp casts a non-constant letter index with `| 0` (NUMBER_INDEX).
+  const toIndex32 = x => Number.isFinite(x) ? (Math.trunc(x) | 0) : 0;
+  const letterVals = ['', 'abc', 'ABC', 'AbC', '0', '09', '\t', ' \t', 'a\tb', 'ÄÖÜ', 'äöü', 'Ωσς', 'ΟΣ', 'İ', 'İstanbul', 'Привет', '日本語', '😀x', 'a'.repeat(64) + 'Z', 'A'.repeat(65), 0, -0, 5, -1, 1.5, 1e21, NaN, Infinity, true, false];
+  const letterIdxs = [NaN, -Infinity, -1, -0, 0, 0.5, 1, 1.5, 2, 2.5, 3, 4, 10, 64, 65, 66, Infinity];
+  const letterUnits = [32, 33, 48, 49, 57, 65, 97, 104, 105, 106, 122, 233, 228, 0x3c9, 0x44f, 0x65e5, 0xd83d, 0xde00, 0xffff];
+  for (const v of letterVals) {
+    const ev = enc(v);
+    for (const idx of letterIdxs) {
+      const letter = letterOf(idx, v);
+      const comparedLetter = letterOf(toIndex32(idx), v);
+      for (const unit0 of letterUnits) {
+        // one_char gives the runtime the lower-case ASCII code of the constant.
+        const unit = unit0 >= 65 && unit0 <= 90 ? unit0 + 32 : unit0;
+        const ch = String.fromCharCode(unit);
+        for (const op of [0, 1, 2]) {
+          const want = op === 0 ? oracleEq(comparedLetter, ch) : op === 1 ? oracleLt(comparedLetter, ch) : oracleGt(comparedLetter, ch);
+          const got = rt.e.rt_letter_cmp(idx, ev, unit, op);
+          check(got === (want ? 1 : 0), 'letter_cmp', `${JSON.stringify(v)} idx ${idx} unit ${unit} op ${op} got ${got} want ${want}`);
+        }
+        check(rt.e.rt_letter_is(idx, ev, unit) === (oracleEq(comparedLetter, ch) ? 1 : 0), 'letter_is', `${JSON.stringify(v)} idx ${idx} unit ${unit}`);
+      }
+      check(rt.readstr(rt.e.rt_letter(idx, ev)) === letter, 'letter edge', `${JSON.stringify(v)} idx ${idx}`);
+    }
+  }
+  // A tab is Scratch's numeric zero, so it equals the character "0" and is not ordered.
+  const tab = enc('\t');
+  check(rt.e.rt_letter_cmp(1, tab, 48, 0) === 1 && rt.e.rt_letter_is(1, tab, 48) === 1, 'letter tab = 0', '');
+  check(rt.e.rt_letter_cmp(1, tab, 48, 1) === 0 && rt.e.rt_letter_cmp(1, tab, 48, 2) === 0, 'letter tab order 0', '');
+  check(rt.e.rt_letter_cmp(1, tab, 49, 1) === 1, 'letter tab < 1', '');
+  check(rt.e.rt_letter_cmp(9, enc('abc'), 97, 1) === 1, 'letter absent < a', '');
+  check(rt.e.rt_letter_cmp(9, enc('abc'), 97, 0) === 0, 'letter absent = a', '');
+  // The cached comparison state must survive interleaved operations on the same texts.
+  const ws = enc('   '), empty = enc(''), zero = enc('0'), n32 = enc(' 32 ');
+  for (let repeat = 0; repeat < 3; repeat++) {
+    check(rt.e.rt_eq(ws, empty) === 0 && rt.e.rt_lt(ws, zero) === 1 && rt.e.rt_gt(zero, ws) === 1, 'compare whitespace zero cache', '');
+    check(rt.e.rt_eq(n32, f64bits(32)) === 1 && rt.e.rt_lt(n32, f64bits(33)) === 1, 'compare numeric cache', '');
+    check(rt.e.rt_eq(ws, ws) === 1 && rt.e.rt_lt(ws, ws) === 0 && rt.e.rt_gt(ws, ws) === 0, 'compare same address', '');
+  }
+  const canon = enc('42');
+  check(rt.e.rt_eq(canon, f64bits(42)) === 1 && rt.e.rt_lt(canon, f64bits(43)) === 1, 'numeric string against number', '');
+  check(rt.e.rt_canon(canon) === f64bits(42), 'canon numeric string', '');
+  check(rt.e.rt_eq(canon, enc('42')) === 1 && rt.e.rt_lt(enc('41'), canon) === 1, 'compare after canon', '');
 });
 
 section('math operators', () => {
@@ -558,7 +752,7 @@ section('lists', () => {
       }
     } else if (op === 4) {
       const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
-      const ii = typeof idx === 'number' && idx >= 1 ? model[(idx | 0) - 1] : (oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)]);
+      const ii = oracleListIndex(idx, model.length) === -1 ? undefined : model[oracleListIndex(idx, model.length)];
       const want = ii === undefined ? '' : ii;
       check(Object.is(got, want) || got === want, 'list get', `${step} idx ${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
     } else if (op === 5) {
@@ -590,6 +784,125 @@ section('lists', () => {
   rt.e.rt_list_push(zl, rt.enc(2.5));
   rt.e.rt_list_push(zl, rt.enc(-0));
   check(rt.e.rt_list_find(zl, rt.enc(0)) === 2, 'ALLNUM +/-0 find second', `got ${rt.e.rt_list_find(zl, rt.enc(0))}`);
+});
+
+section('list comparison details', () => {
+  const rt = sharedRT;
+  // Values where TurboWarp's compiled listFind differs from plain equality.
+  const pool = [0, -0, 1, -1, 1e21, Infinity, -Infinity, NaN, true, false, '', ' ', '\t', '0', '-0', '0.0', '00', '1', '1.0', '01', ' 1 ', '1e3', '0x10', 'NaN', 'nan', 'Infinity', 'infinity', 'INFINITY', '-Infinity', '-infinity', 'true', 'TRUE', 'false', 'FALSE', 'abc', 'ABC'];
+  const l = newList(rt), model = [];
+  for (const v of pool) { rt.e.rt_list_push(l, rt.enc(v)); model.push(v); }
+  for (const item of pool) {
+    const want = oracleListFind(model, item) + 1;
+    check(rt.e.rt_list_find(l, rt.enc(item)) === want, 'list find comparison', `${JSON.stringify(item)} want ${want} got ${rt.e.rt_list_find(l, rt.enc(item))}`);
+    check(rt.e.rt_list_has(l, rt.enc(item)) === (want !== 0 ? 1 : 0), 'list has comparison', `${JSON.stringify(item)} want ${want}`);
+  }
+  // ALLNUM SIMD widths and the lanes around them.
+  for (const n of [1, 2, 3, 7, 8, 9, 15, 16, 17, 63, 64, 65, 130]) {
+    const q = newList(rt);
+    for (let i = 0; i < n; i++) rt.e.rt_list_push(q, f64bits(n - i + 0.5));
+    check((rt.u32[(q + 12) / 4] & 1) === 1, 'ALLNUM stays set', `n ${n}`);
+    for (const k of [0, 1, 2, 3, 7, 8, 9, n >> 1, n - 1]) {
+      if (k < 0 || k >= n) continue;
+      check(rt.e.rt_list_find(q, f64bits(n - k + 0.5)) === k + 1, 'ALLNUM find lanes', `n ${n} k ${k}`);
+      check(rt.e.rt_list_has(q, f64bits(n - k + 0.5)) === 1, 'ALLNUM has lanes', `n ${n} k ${k}`);
+    }
+    check(rt.e.rt_list_find(q, f64bits(-0.25)) === 0, 'ALLNUM find absent', `n ${n}`);
+    // A NaN or a string drops ALLNUM and still uses the exact rules.
+    rt.e.rt_list_push(q, rt.enc('x'));
+    check((rt.u32[(q + 12) / 4] & 1) === 0, 'ALLNUM cleared by string', `n ${n}`);
+    rt.e.rt_list_replace(q, rt.enc(n + 1), rt.enc(NaN));
+    check(rt.e.rt_list_find(q, rt.enc(NaN)) === n + 1, 'find NaN added after ALLNUM', `n ${n}`);
+    rt.e.rt_list_clear(q);
+    check(rt.u32[(q + 4) / 4] === 0 && (rt.u32[(q + 12) / 4] & 1) === 1, 'clear resets length and ALLNUM', `n ${n}`);
+    rt.e.rt_list_push(q, f64bits(n + 0.25));
+    check(rt.e.rt_list_find(q, f64bits(n + 0.25)) === 1, 'find after clear', `n ${n}`);
+  }
+  // List contents: numbers count as one-unit text when they print one unit, like compiled TurboWarp.
+  const strCases = [
+    [1, 2, 3], [0, -0, 9], [-1, 10, 100, 1.5], [true, false, '', ' ', 'a', 'b'],
+    ['a', 'b', 1, 2], ['ab', '', 'x'], [Infinity, -Infinity, NaN],
+    Array.from({length: 300}, (_, i) => i % 5 === 0 ? 'long text ' + i : i * 1e-7),
+    Array.from({length: 5000}, (_, i) => i % 2 ? 'x' : i - 2500),
+  ];
+  for (const list of strCases) {
+    const q = newList(rt);
+    for (const v of list) rt.e.rt_list_push(q, rt.enc(v));
+    const got = rt.readstr(rt.e.rt_list_string(q));
+    const want = oracleListContents(list);
+    check(got === want, 'list contents cases', `len ${list.length} got ${got.slice(0, 40)} want ${want.slice(0, 40)}`);
+    rt.e.rt_list_drop(q);
+  }
+});
+
+section('list limits and wide indexes', () => {
+  const rt = sharedRT;
+  const IO_LIST_LIMIT = (IO + 104) >> 2;
+  const setLimit = n => { rt.u32[IO_LIST_LIMIT] = n; };
+  const values = l => listValues(rt, l);
+
+  // Scratch cast.toListIndex: Math.floor(Number(index)), never wrapped to 32 bits.
+  for (const limitWord of [0xffffffff]) {
+    setLimit(limitWord);
+    const l = newList(rt);
+    for (const v of ['a', 'b', 'c']) rt.e.rt_list_push(l, rt.enc(v));
+    const gets = [[0.9, ''], [1, 'a'], [1.9, 'a'], [3.9, 'c'], [4, ''], [4294967297, ''], [4294967298, ''], [-1, ''], [NaN, ''], [Infinity, ''], [' 2 ', 'b'], ['1.9', 'a'], ['last', 'c'], ['all', '']];
+    for (const [idx, want] of gets) {
+      const got = rt.dec(rt.e.rt_list_get(l, rt.enc(idx)));
+      check(got === want, 'list wide get', `${JSON.stringify(idx)} got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+    }
+    for (const idx of [4294967297, 4294967298, -1, 0, 0.9, NaN, Infinity, 4, 4.5, 'zz']) {
+      rt.e.rt_list_replace(l, rt.enc(idx), rt.enc('z'));
+      rt.e.rt_list_insert(l, rt.enc(idx), rt.enc('z'));
+      rt.e.rt_list_delete(l, rt.enc(idx));
+    }
+    check(JSON.stringify(values(l)) === JSON.stringify(['a', 'b', 'c']), 'list wide writes ignore invalid indexes', JSON.stringify(values(l)));
+    rt.e.rt_list_insert(l, rt.enc(4), rt.enc('d'));
+    check(JSON.stringify(values(l)) === JSON.stringify(['a', 'b', 'c', 'd']), 'insert at length + 1 appends', JSON.stringify(values(l)));
+    rt.e.rt_list_drop(l);
+  }
+
+  // The 200000-item limit matches scratch-vm addToList / insertAtList.
+  setLimit(200000);
+  const q = newList(rt);
+  const a = rt.enc('a');
+  for (let i = 0; i < 200000; i++) rt.e.rt_list_push(q, a);
+  check(rt.u32[(q + 4) / 4] === 200000, 'list limit fills to 200000', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_push(q, rt.enc('z'));
+  check(rt.u32[(q + 4) / 4] === 200000, 'add to a full list does nothing (length)', String(rt.u32[(q + 4) / 4]));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'a', 'add to a full list does nothing (last)', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  check(rt.e.rt_list_has(q, rt.enc('z')) === 0, 'add to a full list does nothing (has z)', '');
+  rt.e.rt_list_insert(q, rt.enc(1), rt.enc('b'));
+  check(rt.u32[(q + 4) / 4] === 200000, 'insert at 1 into a full list keeps length', String(rt.u32[(q + 4) / 4]));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(1))) === 'b', 'insert at 1 into a full list puts b first', rt.dec(rt.e.rt_list_get(q, rt.enc(1))));
+  rt.e.rt_list_insert(q, rt.enc('last'), rt.enc('z'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'a', 'insert at last (200001) into a full list does nothing', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  rt.e.rt_list_insert(q, rt.enc(200000), rt.enc('c'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'c', 'insert at 200000 into a full list replaces the last item', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  check(rt.u32[(q + 4) / 4] === 200000, 'insert at 200000 into a full list keeps length', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_replace(q, rt.enc(200000), rt.enc('y'));
+  check(rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'y' && rt.e.rt_list_find(q, rt.enc('y')) === 200000, 'replace and find still work on a full list', '');
+  rt.e.rt_list_delete(q, rt.enc(1));
+  check(rt.u32[(q + 4) / 4] === 199999, 'delete frees a slot below the limit', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_push(q, rt.enc('z'));
+  check(rt.u32[(q + 4) / 4] === 200000 && rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'z', 'add works again after deleting one item', '');
+
+  // miscLimits: false removes the limit live and keeps the current contents.
+  setLimit(0xffffffff);
+  rt.e.rt_list_push(q, rt.enc('w'));
+  check(rt.u32[(q + 4) / 4] === 200001, 'removing the list limit lets add grow past 200000', String(rt.u32[(q + 4) / 4]));
+  setLimit(200000);
+  rt.e.rt_list_push(q, rt.enc('v'));
+  check(rt.u32[(q + 4) / 4] === 200001, 'an over-full loaded list is not truncated and add stops', String(rt.u32[(q + 4) / 4]));
+  rt.e.rt_list_insert(q, rt.enc(200001), rt.enc('n'));
+  check(rt.u32[(q + 4) / 4] === 200001 && rt.dec(rt.e.rt_list_get(q, rt.enc(200001))) === 'w', 'insert above the limit index does nothing even on an over-full list', rt.dec(rt.e.rt_list_get(q, rt.enc(200001))));
+  rt.e.rt_list_insert(q, rt.enc(200000), rt.enc('n'));
+  check(rt.u32[(q + 4) / 4] === 200001 && rt.dec(rt.e.rt_list_get(q, rt.enc(200000))) === 'n' && rt.dec(rt.e.rt_list_get(q, rt.enc('last'))) === 'z', 'insert at 200000 on an over-full list inserts and drops the old last item', rt.dec(rt.e.rt_list_get(q, rt.enc('last'))));
+  rt.e.rt_list_clear(q);
+  rt.e.rt_list_push(q, rt.enc('ok'));
+  check(JSON.stringify(values(q)) === JSON.stringify(['ok']), 'clear then add works under the limit', JSON.stringify(values(q)));
+  rt.e.rt_list_drop(q);
+  setLimit(0xffffffff);
 });
 
 section('targets motion costumes', () => {
@@ -696,6 +1009,53 @@ section('targets motion costumes', () => {
     else want = 0;
     check(got === want, 'costume', `${JSON.stringify(input)} got ${got} want ${want}`);
   }
+  // A numeric NaN/Infinity is still an index: setCostume turns !index into 0 (costume #1).
+  for (const input of [NaN, Infinity, -Infinity]) {
+    rt.u32[(T + 96) / 4] = 1;
+    rt.e.rt_costume(T, rt.enc(input));
+    check(rt.u32[(T + 96) / 4] === 0, 'costume non-finite number index', `${input} got ${rt.u32[(T + 96) / 4]} want 0`);
+  }
+});
+
+section('undefined', () => {
+  const rt = sharedRT;
+  const STR_UNDEF = 0x4000;
+  const u = rt.e.rt_undefined();
+  check(rt.dec(u) === 'undefined', 'undefined text', rt.dec(u));
+  check(rt.e.rt_bool(u) === 0, 'undefined is false in a boolean slot', String(rt.e.rt_bool(u)));
+  check(rt.e.rt_bool(rt.enc('undefined')) === 1, 'string "undefined" is true in a boolean slot', '');
+  check(rt.e.rt_num(u) === 0, 'undefined casts to 0 in numbers', String(rt.e.rt_num(u)));
+  check(rt.e.rt_eq(u, rt.enc('UNDEFINED')) === 1, 'undefined compares as its text', '');
+  check(rt.readstr(rt.e.rt_join(rt.enc('a'), u)) === 'aundefined', 'undefined joins as its text', '');
+  // A marked string keeps its marker when the number cache or canonicalisation rewrites flags.
+  const numMarked = rt.enc('undefined');
+  const numMarkedPtr = rt.ptr(numMarked);
+  rt.u32[(numMarkedPtr + 4) / 4] |= STR_UNDEF;
+  check(rt.e.rt_num(numMarked) === 0, 'marked string numeric read', '');
+  check((rt.u32[(numMarkedPtr + 4) / 4] & STR_UNDEF) !== 0 && rt.e.rt_bool(numMarked) === 0, 'string_num keeps the undefined mark', '');
+  const canonMarked = rt.enc(' 5');
+  const canonMarkedPtr = rt.ptr(canonMarked);
+  rt.u32[(canonMarkedPtr + 4) / 4] |= STR_UNDEF;
+  rt.e.rt_canon(canonMarked);
+  check((rt.u32[(canonMarkedPtr + 4) / 4] & STR_UNDEF) !== 0 && rt.e.rt_bool(canonMarked) === 0 && rt.readstr(canonMarked) === ' 5', 'rt_canon keeps the undefined mark', '');
+  // GC moves a marked string, so the copy in the new space must keep the marker too.
+  const gcMarked = rt.enc('undefined-gc');
+  const gcMarkedPtr = rt.ptr(gcMarked);
+  rt.u32[(gcMarkedPtr + 4) / 4] |= STR_UNDEF;
+  const root = rt.e.rt_alloc(8);
+  rt.u64[root / 8] = BigInt.asUintN(64, gcMarked);
+  rt.e.rt_root_add(root, 8);
+  rt.enc('pressure');
+  rt.u64[(CTRL + 104) / 8] = 0n;
+  rt.e.rt_gc_maybe();
+  const moved = rt.u64[root / 8];
+  const movedPtr = rt.ptr(moved);
+  check(movedPtr !== gcMarkedPtr, 'marked string moved by collection', `${gcMarkedPtr} -> ${movedPtr}`);
+  check((rt.u32[(movedPtr + 4) / 4] & STR_UNDEF) !== 0 && rt.e.rt_bool(moved) === 0 && rt.readstr(moved) === 'undefined-gc', 'GC copy keeps the undefined mark', '');
+  rt.e.rt_root_remove(root);
+  rt.e.rt_gc_maybe();
+  const again = rt.e.rt_undefined();
+  check(rt.dec(again) === 'undefined' && rt.e.rt_bool(again) === 0, 'undefined survives collection', '');
 });
 
 section('pen', () => {
@@ -813,6 +1173,7 @@ section('allocator and GC', () => {
   const fork1 = rt.e.rt_join(mid, rt.enc('one')), fork2 = rt.e.rt_join(mid, rt.enc('two')), twice = rt.e.rt_join(grown, grown);
   check(rt.readstr(fork1) === midText + 'one' && rt.readstr(fork2) === midText + 'two', 'append forks', '');
   check(rt.readstr(twice) === want + want && rt.readstr(grown) === want, 'append to itself', '');
+  check(rt.readstr(rt.e.rt_join5(grown, rt.enc(''), mid, rt.enc('!'), rt.enc('Ā'))) === want + midText + '!Ā', 'join5 of grown texts', '');
   check(rt.readstr(rt.e.rt_letter(207, grown)) === want[206] && rt.e.rt_length(grown) === want.length, 'letter/length of grown text', '');
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');
@@ -822,6 +1183,8 @@ section('allocator and GC', () => {
   // Collections with real pressure, several times, including a string larger than a chunk.
   const big = 'y'.repeat(3000000);
   rt.e.rt_list_push(lr, rt.enc(big));
+  const markedKeep = rt.ptr(rt.u64[root / 8]);
+  rt.u32[(markedKeep + 4) / 4] = (rt.u32[(markedKeep + 4) / 4] | 0x4000) >>> 0;
   let flips = 0, space = rt.u32[(CTRL + C_STR_SPACE) / 4], peak = 0;
   for (let round = 0; round < 24; round++) {
     for (let i = 0; i < 60000; i++) rt.e.rt_str(80);
@@ -833,6 +1196,8 @@ section('allocator and GC', () => {
     const items = [1, 2, 3, 4].map(i => rt.readstr(rt.e.rt_list_get(lr, f64bits(i))));
     check(items[0] === 'list-survivor' && items[1] === want && items[2] === midText && items[3] === big, 'GC list content survives', `round ${round}`);
     check(rt.readstr(rt.u64[root / 8]) === 'survivor-Ā🙂-0123456789', 'GC root content survives', `round ${round}`);
+    const movedKeep = rt.ptr(rt.u64[root / 8]);
+    check((rt.u32[(movedKeep + 4) / 4] & 0x4000) !== 0, 'GC keeps high header flag', `round ${round}`);
   }
   check(flips >= 4, 'GC ran', String(flips));
   check(rt.mem.byteLength === peak, 'GC reuses memory', `${peak}/${rt.mem.byteLength}`);
@@ -860,11 +1225,11 @@ section('allocation scale', () => {
 section('hot-path timings', () => {
   const rt = sharedRT;
   const n = 100000;
-  function bench(name, fn) {
-    fn(1000);
+  function bench(name, fn, count = n) {
+    fn(Math.min(count, 1000));
     const start = performance.now();
-    fn(n);
-    const ns = (performance.now() - start) * 1e6 / n;
+    fn(count);
+    const ns = (performance.now() - start) * 1e6 / count;
     console.log(`  ${name}: ${ns.toFixed(1)} ns/call`);
   }
   const one = f64bits(1), two = f64bits(2);
@@ -883,6 +1248,78 @@ section('hot-path timings', () => {
   const T = rt.target();
   bench('rt_goto unfenced-ish', count => { for (let i = 0; i < count; i++) rt.e.rt_goto(T, i % 100, i % 50); return 0; });
   bench('rt_pen_param', count => { for (let i = 0; i < count; i++) rt.e.rt_pen_param(T, 0, i % 100); return 0; });
+
+  // Text: needle length, match position (start/middle/end/absent), ASCII and non-ASCII.
+  const hay64 = 'the quick brown fox jumps over the lazy dog and keeps on running!!';
+  const eHay64 = rt.enc(hay64);
+  const hay4k = ('the quick brown fox jumps over the lazy dog 0123456789 '.repeat(100)).slice(0, 4096) + 'zebra';
+  const eHay4k = rt.enc(hay4k);
+  const hayNon = ('αβγδεζηθικλμνξοπρστυφχψωÄÖÜäöüßéÉ').repeat(8);
+  const eHayNon = rt.enc(hayNon);
+  const longNeedle = ('abcdefghijklmnopqrstuvwxyz0123456789'.repeat(4)) + 'END';
+  const eLongNeedle = rt.enc(longNeedle.toUpperCase());
+  const eLongHay = rt.enc('x'.repeat(16) + longNeedle.toLowerCase() + 'y'.repeat(16));
+  const containsCases = [
+    ['ascii 64 begin', eHay64, rt.enc('the'), 100000],
+    ['ascii 64 middle', eHay64, rt.enc('jumps'), 100000],
+    ['ascii 64 end', eHay64, rt.enc('running'), 100000],
+    ['ascii 64 absent', eHay64, rt.enc('zebra'), 100000],
+    ['ascii 64 upper needle', eHay64, rt.enc('JuMpS'), 100000],
+    ['ascii 4k begin', eHay4k, rt.enc('The quick'), 2000],
+    ['ascii 4k middle', eHay4k, rt.enc('lazy dog'), 2000],
+    ['ascii 4k end', eHay4k, rt.enc('zebra'), 2000],
+    ['ascii 4k absent', eHay4k, rt.enc('quack'), 2000],
+    ['nonASCII 600 middle', eHayNon, rt.enc('äöü'), 20000],
+    ['nonASCII 600 upper', eHayNon, rt.enc('ÄÖÜ'), 20000],
+    ['nonASCII 600 absent', eHayNon, rt.enc('Ā'), 20000],
+    ['needle 147 upper in 147+32', eLongHay, eLongNeedle, 10000],
+  ];
+  for (const [name, hay, needle, count] of containsCases) bench(`rt_contains ${name}`, c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_contains(hay, needle); return x; }, count);
+  const eqA = rt.enc('abcdefghijklmnopqrstuvwxyz012345');
+  const eqB = rt.enc('ABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
+  const eqC = rt.enc('abcdefghijklmnopqrstuvwxyz012346');
+  const eqN1 = rt.enc('1234567890123'), eqN2 = rt.enc('1234567890124');
+  const eqU1 = rt.enc('ÄÖÜäöüΩωЯя'), eqU2 = rt.enc('äöüÄÖÜωΩяЯ');
+  bench('rt_eq same address (32)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_eq(eqA, eqA); return x; });
+  bench('rt_eq ascii case fold (32)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_eq(eqA, eqB); return x; });
+  bench('rt_eq ascii differ last (32)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_eq(eqA, eqC); return x; });
+  bench('rt_eq numeric strings (13)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_eq(eqN1, eqN2); return x; });
+  bench('rt_eq nonASCII mixed (12)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_eq(eqU1, eqU2); return x; });
+  bench('rt_lt ascii common prefix (32)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_lt(eqA, eqC); return x; });
+  bench('rt_lt nonASCII mixed (12)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_lt(eqU1, eqU2); return x; });
+  bench('rt_lt numeric strings (13)', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_lt(eqN1, eqN2); return x; });
+  const eLetterText = rt.enc('IF (count > 0) THEN { next } ELSE { stop }');
+  bench('rt_letter_is ascii hit', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_is(1, eLetterText, 105); return x; });
+  bench('rt_letter_is nonASCII hit', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_is(1, eqU1, 228); return x; });
+  bench('rt_letter_cmp ascii order', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_cmp(2, eLetterText, 97, 1); return x; });
+  bench('rt_letter_cmp absent', c => { let x = 0; for (let i = 0; i < c; i++) x += rt.e.rt_letter_cmp(99, eLetterText, 97, 0); return x; });
+
+  // Building text one character and a space at a time through the flattened
+  // join5 path, compared with the nested rt_join form the old compiler emitted.
+  const chA = rt.enc('a'), sp = rt.enc(' '), emp = rt.enc('');
+  function appendRun(count, nested) {
+    let acc = rt.enc('');
+    const before = rt.u64[(CTRL + C_ALLOCATED) / 8];
+    const start = performance.now();
+    for (let i = 0; i < count; i++) {
+      acc = nested ? rt.e.rt_join(acc, rt.e.rt_join(chA, sp)) : rt.e.rt_join5(acc, chA, sp, emp, emp);
+    }
+    const ms = performance.now() - start;
+    const bytes = Number(rt.u64[(CTRL + C_ALLOCATED) / 8] - before);
+    const len = rt.e.rt_length(acc);
+    check(len === count * 2 && rt.readstr(rt.e.rt_letter(1, acc)) === 'a' && rt.readstr(rt.e.rt_letter(len, acc)) === ' ', 'join5 append result', `${count} len ${len}`);
+    return [ms, bytes];
+  }
+  for (let w = 0; w < 2; w++) { appendRun(30000, false); appendRun(30000, true); }
+  const a100a = appendRun(100000, false), legacy = appendRun(100000, true);
+  const a200a = appendRun(200000, false), a100b = appendRun(100000, false), a200b = appendRun(200000, false);
+  const a100 = Math.min(a100a[0], a100b[0]), legacy100 = legacy[0], a200ms = Math.min(a200a[0], a200b[0]);
+  const b100 = Math.min(a100a[1], a100b[1]), b200 = Math.min(a200a[1], a200b[1]);
+  console.log(`  join5 append 100k chars+spaces: ${a100.toFixed(2)} ms (nested rt_join ${legacy100.toFixed(2)} ms), ${(b100 / 100000).toFixed(1)} B/iter`);
+  console.log(`  join5 append 200k chars+spaces: ${a200ms.toFixed(2)} ms (ratio ${(a200ms / Math.max(a100, 0.01)).toFixed(2)}), ${(b200 / 200000).toFixed(1)} B/iter`);
+  check(a100 <= legacy100 * 2.5 + 5, 'join5 append close to nested rt_join', `join5 ${a100.toFixed(2)} ms, nested ${legacy100.toFixed(2)} ms`);
+  check(b200 < 200000 * 128 && b100 < 100000 * 128, 'join5 append allocates linearly', `${b100} / ${b200} bytes`);
+  check(a200ms <= a100 * 3.0 + 10, 'join5 append scales roughly linearly', `100k ${a100.toFixed(2)} ms, 200k ${a200ms.toFixed(2)} ms`);
 });
 
 console.log(`\n${checks} checks`);

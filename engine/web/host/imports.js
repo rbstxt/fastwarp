@@ -31,6 +31,7 @@ const keyArgToScratch = value => {
 export function createHostImports (runtime) {
     const V = runtime.values;
     const rt = runtime.rt;
+    const env = runtime.env;
     const js = bits => V.bitsToJS(bits);
     // Texts written in the project stay where they are, unlike those made while it runs.
     const written = new Map();
@@ -55,7 +56,6 @@ export function createHostImports (runtime) {
     const findSoundIndex = (targetObject, name) => {
         const sounds = targetObject.getSounds();
         if (!sounds.length) return -1;
-        name = String(name);
         for (let i = 0; i < sounds.length; i++) if (sounds[i].name === name) return i;
         const oneIndexed = parseInt(name, 10);
         if (!Number.isNaN(oneIndexed)) return wrapClamp(oneIndexed - 1, 0, sounds.length - 1);
@@ -64,20 +64,13 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
-        days: () => {
-            const msPerDay = 24 * 60 * 60 * 1000;
-            const start = new Date(2000, 0, 1);
-            const today = new Date(runtime.dateNow());
-            const dstAdjust = today.getTimezoneOffset() - start.getTimezoneOffset();
-            let ms = today.valueOf() - start.valueOf();
-            ms += (today.getTimezoneOffset() - dstAdjust) * 60 * 1000;
-            return ms / msPerDay;
-        },
+        days: () => (env.now() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
         tan: angle => {
-            switch (angle % 360) {
+            angle %= 360;
+            switch (angle) {
             case -270: case 90: return Infinity;
             case -90: case 270: return -Infinity;
             }
@@ -89,8 +82,18 @@ export function createHostImports (runtime) {
 
         broadcast: (ptr, value, wait) => {
             const name = str(value);
-            const started = runtime.startHats('broadcast', name);
-            return wait ? threadHandle(started) : 0;
+            // Without a wait nothing keeps the started threads after this call;
+            // with a wait the handle holds them until it is finished.
+            const started = runtime.startHats('broadcast', name, null, !wait);
+            if (!wait) return 0;
+            const handle = threadHandle(started);
+            if (handle) {
+                for (let i = 0; i < started.length; i++) {
+                    started[i].recyclable = true;
+                    started[i].held = true;
+                }
+            }
+            return handle;
         },
         busy: handle => runtime.handleBusy(handle | 0),
 
@@ -197,7 +200,7 @@ export function createHostImports (runtime) {
                 rt.rt_costume(stage.ptr, value);
             }
             const costume = stage.currentCostume || {};
-            const started = runtime.startHats('backdrop', costume.name || '');
+            const started = runtime.startHats('backdrop', costume.name || '', null, !wait);
             runtime.requestRedraw();
             return wait ? threadHandle(started) : 0;
         },
@@ -205,7 +208,7 @@ export function createHostImports (runtime) {
         sound: (ptr, value, wait) => {
             const t = target(ptr);
             if (!t || !runtime.audio) return 0;
-            const index = findSoundIndex(t, str(value));
+            const index = findSoundIndex(t, js(value));
             if (index < 0) return 0;
             const player = runtime.audio.play(t, t.infoIndex, index);
             if (!player) return 0;
@@ -327,7 +330,7 @@ export function createHostImports (runtime) {
         last_key: () => V.allocateString(runtime.input.lastKeyPressed || ''),
         loudness: () => runtime.audio ? runtime.audio.getLoudness() : -1,
         online: () => runtime.env.online() ? 1 : 0,
-        user_id: () => V.allocateString(runtime.env.userId ? runtime.env.userId() : ''),
+        user_id: () => runtime.rt.rt_undefined ? runtime.rt.rt_undefined() : V.allocateString('undefined'),
         ext: (ptr, kind, a, b) => runtime.extensions.value(ptr, kind, a, b),
         ext_do: (ptr, kind, a, b) => runtime.extensions.run(ptr, kind, a, b)
     };

@@ -294,7 +294,7 @@
       runtime.handleBusy = id => {
         const result = handleBusy(id);
         if (ctx.frame < 4) {
-          const handle = runtime.handles.get(id | 0);
+          const handle = runtime.handles.get ? runtime.handles.get(id | 0) : runtime.handles[id | 0];
           let detail = 'other';
           if (handle && handle.threads) {
             detail = handle.threads.map(t => {

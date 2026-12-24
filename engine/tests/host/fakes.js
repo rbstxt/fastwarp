@@ -1,6 +1,7 @@
 import {stringPointerBits, bitsToNumber, isStringBits} from '../../web/host/values.js';
 import HostRuntime from '../../web/host/runtime.js';
 import createFallbackRenderer from '../../web/host/fallback-renderer.js';
+import {TARGET_BYTES} from '../../web/host/targets.js';
 
 export class FakeRT {
     constructor (pages = 8) {
@@ -99,7 +100,7 @@ export class FakeRT {
 }
 
 export function makeTarget (rt, runtimelessValues, index, name, isStage = false) {
-    const ptr = rt.rt_alloc(256);
+    const ptr = rt.rt_alloc(TARGET_BYTES);
     const varsSize = 16;
     const vars = rt.rt_alloc(varsSize);
     const dv = new DataView(rt.memory.buffer);
@@ -131,7 +132,37 @@ export function makeTarget (rt, runtimelessValues, index, name, isStage = false)
     };
 }
 
-export function makeRuntime ({scriptSpecs, behaviors, targetCount = 2, targetNames = null, layers = null, env = {}}) {
+// The compiler's `threads` export, word for word: it reads the table again for every thread, as hosts
+// add, replace and stop threads while it runs.
+function runPass (dv, state, run) {
+    const read = at => dv().getInt32(at, true), write = (at, value) => dv().setInt32(at, value, true);
+    let active = 0, idle = 0, stopped = 0;
+    for (let i = read(state + 32); i < read(state + 4);) {
+        const desc = read(read(state) + i * 4);
+        write(state + 32, ++i);
+        if (!desc) { stopped = 1; continue; }
+        let status = read(desc + 12), flags = read(desc + 16);
+        if (status === 4 || flags & 1) { stopped = 1; continue; }
+        if (status === 3 && !read(state + 12)) write(desc + 12, status = 0);
+        if (status === 0 || status === 2) {
+            write(desc + 16, flags | 2);
+            write(state + 28, desc);
+            const result = run(read(desc), read(desc + 4), read(desc + 8));
+            write(state + 28, 0);
+            write(desc + 16, flags = read(desc + 16) & ~2);
+            if (result === 3) idle++;
+            status = read(desc + 12);
+            if (status !== 4 && !(flags & 1)) write(desc + 12, status = result === 0 ? 4 : result === 2 ? 3 : 0);
+            if (status === 4 || flags & 1) stopped = 1;
+        }
+        if (status === 0) active++;
+    }
+    write(state + 16, active);
+    write(state + 20, idle);
+    write(state + 24, stopped);
+}
+
+export function makeRuntime ({scriptSpecs, behaviors, targetCount = 2, targetNames = null, layers = null, env = {}, pass = false}) {
     const rt = new FakeRT();
     const targets = [];
     for (let i = 0; i < targetCount; i++) targets.push(makeTarget(rt, null, i, targetNames ? targetNames[i] : (i === 0 ? 'Stage' : `Sprite${i}`), i === 0));
@@ -165,6 +196,7 @@ export function makeRuntime ({scriptSpecs, behaviors, targetCount = 2, targetNam
     };
     // One pass at a time is allowed: spin only saves the way back to the host.
     runtime.projectExports.spin = runtime.projectExports.run;
+    if (pass) runtime.projectExports.threads = state => runPass(dv, state, runtime.projectExports.run);
     return {runtime, rt, renderer, scripts, targets: runtime.targets};
 }
 

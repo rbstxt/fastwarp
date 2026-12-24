@@ -137,6 +137,11 @@ fn string(mut c: C, r: R) -> u64 {
         }
     }
     put32(mut c, at, n)
+    // 数値の始まりにならない字で始まる文字列は、いつも文字列として比べる(rtのSTR_CMPとSTR_CMP_NAN)
+    if r.s < r.e {
+        let x = c.src[r.s]
+        if x > 57 && x < 128 && x != 'I' || x >= 33 && x < 43 || x == 44 || x == 47 { put32(mut c, at + 4, 0x600) }
+    }
     align(mut c)
     TAG_STR | at
 }
@@ -350,7 +355,7 @@ fn jnum(c: C, o: u64, k: str, d: f64) -> f64 {
 
 fn target(mut c: C, t: u64) {
     let at = c.img.len()
-    c.img.resize_u8(at + 256, 0)
+    c.img.resize_u8(at + 272, 0)
     let g = c.ts[t]
     c.ts[t].at = at
     let j = g.j

@@ -321,38 +321,4 @@ async function main() {
         // Frame-capped diagnostic runs keep them: their whole point is reading the difference.
         const { stateTexts, ...slim } = r;
         project.runs.push(opt.frames ? r : slim);
-        console.error(`${entry.id} rep${rep + 1} ${engine}: ${r.error ? 'ERROR ' + r.error : (r.cut ? 'CUT ' : '') + `frames ${r.frames}/${r.recorded} script ${ms(r.scriptMs)} draw ${ms(r.drawMs)} frame ${ms(r.frameMs)} drift ${r.drifted} hash ${r.states?.[r.frames] ?? '?'}`}`);
-      }
-      if (byEngine.tw && byEngine.bw) {
-        const pair = { rep: rep + 1, ...comparePair(byEngine.tw, byEngine.bw) };
-        project.pairs.push(pair);
-        console.error(`  pair rep${rep + 1}: compare@${pair.furthest} tw=${pair.twMs} bw=${pair.bwMs} x${pair.ratio} agreed=${pair.agreed}${pair.firstDiffFrame != null ? ' firstDiff=' + pair.firstDiffFrame + ' ' + JSON.stringify(pair.detail) : ''}`);
-      }
-    }
-    const comp = project.pairs.filter(p => p.compared && p.agreed);
-    project.summary = {
-      twScriptMs: medianOf(project.pairs.map(p => p.twMs)),
-      bwScriptMs: medianOf(project.pairs.map(p => p.bwMs)),
-      ratio: medianOf(project.pairs.filter(p => p.compared && p.agreed).map(p => p.ratio)),
-      frames: { tw: project.runs.filter(r => r.engine === 'tw').map(r => r.frames), bw: project.runs.filter(r => r.engine === 'bw').map(r => r.frames) },
-      agreed: project.pairs.length > 0 && project.pairs.every(p => p.compared && p.agreed),
-      firstDiffFrame: project.pairs.find(p => p.compared && !p.agreed)?.firstDiffFrame ?? null,
-      detail: project.pairs.find(p => p.compared && !p.agreed)?.detail ?? null,
-      drifted: { tw: medianOf(project.runs.filter(r => r.engine === 'tw').map(r => r.drifted)), bw: medianOf(project.runs.filter(r => r.engine === 'bw').map(r => r.drifted)) },
-    };
-  }
-  const outFile = opt.out ?? 'out/replay/replay.json';
-  mkdirSync(dirname(resolve(outFile)), { recursive: true });
-  writeFileSync(resolve(outFile), JSON.stringify(out, null, 1));
-  console.log('project\tTW ms\tFastWarp ms\tTW/FW\tstate agreed\tfirst differing frame / field\tframes TW / FW');
-  for (const p of Object.values(out.projects)) {
-    const s = p.summary;
-    console.log([p.id, s.twScriptMs ?? '-', s.bwScriptMs ?? '-', s.ratio ?? '-', s.agreed ? 'yes' : 'NO',
-      s.firstDiffFrame != null ? `${s.firstDiffFrame} ${s.detail?.target ?? ''} ${s.detail?.field ?? ''}` : '-',
-      `${s.frames.tw.join('/')} | ${s.frames.bw.join('/')}`].join('\t'));
-  }
-  console.log(`wrote ${outFile}`);
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
-export { comparePair, diffState };
+ 

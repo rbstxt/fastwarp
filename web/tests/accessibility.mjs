@@ -71,6 +71,13 @@ try {
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     };
     const section = async (name, run) => { await run(); console.log(`ok - ${name}`); };
+    const openFpsHelp = async () => {
+        const expanded = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded'));
+        if (expanded === 'true') return;
+        await node('settings.help.0').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded') === 'true');
+    };
 
     await section('project load is announced through the persistent live region', async () => {
         // Load through the host (not vm.loadProject directly) so the Rust runtime receives the
@@ -260,6 +267,369 @@ try {
         assert.notEqual(outline.style, 'none');
         assert.notEqual(outline.width, '0px');
         assert.equal(outline.tabIndex, 0);
+    });
+
+    await section('clicking the canvas and pressing Tab leaves the canvas for a mirrored control', async () => {
+        // A real pointer click on the editor canvas: eframe focuses the canvas and would swallow
+        // Tab without the release guard. Tab must move DOM focus into the mirror instead.
+        await page.mouse.click(480, 640);
+        await page.waitForFunction(() => document.activeElement?.id === 'rustwarp-canvas');
+        const focusedTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
+        assert.equal(focusedTag, 'CANVAS');
+        await page.keyboard.press('Tab');
+        await page.waitForFunction(() => Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')));
+        const afterTab = await page.evaluate(() => ({
+            id: document.activeElement?.dataset?.a11yId ?? '',
+            inert: Boolean(document.activeElement?.inert),
+        }));
+        assert.ok(afterTab.id.length > 0, 'Tab moved from the canvas to a mirrored control');
+        assert.equal(afterTab.inert, false);
+    });
+
+    await section('Advanced Settings takes focus, traps Tab, exposes checkboxes and closes with Escape back to its opener', async () => {
+        await node('menubar.advanced').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.getElementById('rustwarp-a11y-mirror')?.getAttribute('role') === 'dialog');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            return Boolean(active && active.closest && active.closest('#rustwarp-a11y-mirror') && !active.inert);
+        });
+        const opened = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const active = document.activeElement;
+            const toggle = root.querySelector('[data-a11y-id="settings.toggle.0"]');
+            const help = root.querySelector('[data-a11y-id="settings.help.0"]');
+            const background = root.querySelector('[data-a11y-id="tab.code"]');
+            return {
+                activeId: active?.dataset?.a11yId ?? '',
+                activeName: active?.getAttribute('aria-label') || active?.textContent?.trim() || '',
+                toggleRole: toggle?.getAttribute('role'),
+                toggleChecked: toggle?.getAttribute('aria-checked'),
+                helpRole: help?.tagName.toLowerCase(),
+                helpExpanded: help?.getAttribute('aria-expanded'),
+                backgroundInert: Boolean(background?.inert),
+                backgroundHidden: background?.getAttribute('aria-hidden'),
+            };
+        });
+        assert.ok(opened.activeId && !opened.activeId.startsWith('menubar.'), `focus moved into the dialog (${opened.activeId})`);
+        assert.ok(opened.activeName.length > 0);
+        assert.equal(opened.toggleRole, 'checkbox');
+        assert.ok(opened.toggleChecked === 'true' || opened.toggleChecked === 'false');
+        assert.equal(opened.helpRole, 'button');
+        assert.equal(opened.helpExpanded, 'false');
+        assert.equal(opened.backgroundInert, true);
+        assert.equal(opened.backgroundHidden, 'true');
+
+        // The help disclosure toggles with Enter (and back to closed).
+        await node('settings.help.0').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded') === 'true');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.help.0"]')?.getAttribute('aria-expanded') === 'false');
+
+        // Tab wraps inside the dialog instead of reaching the inert editor behind it.
+        const bounds = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const list = Array.from(root.children).filter(el => {
+                if (el === root) return false;
+                if (el.tabIndex < 0 || el.disabled || el.inert) return false;
+                const role = el.dataset.a11yRole;
+                return role !== 'heading' && role !== 'alert';
+            }).map(el => el.dataset.a11yId);
+            return {first: list[0], last: list[list.length - 1], count: list.length};
+        });
+        assert.ok(bounds.count > 4, `settings dialog has tab stops (${bounds.count})`);
+        await node(bounds.last).focus();
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.a11yId), bounds.first);
+        assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest('#rustwarp-a11y-mirror') && !document.activeElement.inert)), true);
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.a11yId), bounds.last);
+
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'menubar.advanced');
+        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]')?.inert);
+    });
+
+    await section('a pointer-opened dialog leaves focus off the mirror, and an autofocused prompt accepts typing and Enter without a click', async () => {
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="menubar.advanced"]'));
+        await clickMirror('menubar.advanced');
+        await page.waitForFunction(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            return root?.getAttribute('role') === 'dialog' && /advanced settings/i.test(root.getAttribute('aria-label') ?? '');
+        });
+        const mouseOpenedFocus = await page.evaluate(() => ({
+            mirror: Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')),
+            tag: document.activeElement?.tagName ?? '',
+        }));
+        assert.equal(mouseOpenedFocus.mirror, false, `pointer-opened dialog leaves DOM focus off the mirror (${mouseOpenedFocus.tag})`);
+        await openFpsHelp();
+        const linkId = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id^="settings.fpsLink."]')?.dataset.a11yId ?? '');
+        assert.ok(linkId, 'the custom framerate link is mirrored');
+        // The dialog was opened by pointer, so DOM focus is on the canvas. Activate the link's
+        // mirror handler without moving focus, the same state a canvas click leaves behind.
+        await page.evaluate(() => document.getElementById('rustwarp-canvas').focus());
+        await page.evaluate(id => {
+            document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`).click();
+        }, linkId);
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'), null, {timeout: 15000});
+        const promptFocus = await page.evaluate(() => ({
+            mirror: Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')),
+            tag: document.activeElement?.tagName ?? '',
+            value: document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')?.value,
+        }));
+        assert.equal(promptFocus.mirror, false, `autofocused prompt keeps DOM focus off the mirror (${promptFocus.tag})`);
+        assert.equal(promptFocus.tag, 'INPUT', 'the prompt hands DOM focus to eframe text agent');
+        // The prompt selects its initial value on the frame after autofocus; let it settle.
+        await page.waitForTimeout(250);
+        await page.keyboard.type('45');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')?.value === '45');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked') === 'true');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+    });
+
+    await section('a keyboard-opened prompt keeps egui autofocus, submits with Enter and returns focus to its opener', async () => {
+        await node('menubar.advanced').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            return root?.getAttribute('role') === 'dialog' && /advanced settings/i.test(root.getAttribute('aria-label') ?? '');
+        });
+        await openFpsHelp();
+        const linkId = await page.evaluate(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id^="settings.fpsLink."]')?.dataset.a11yId ?? '');
+        assert.ok(linkId, 'the custom framerate link is mirrored');
+        await node(linkId).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
+        const promptFocus = await page.evaluate(() => ({
+            mirror: Boolean(document.activeElement?.closest?.('#rustwarp-a11y-mirror')),
+            tag: document.activeElement?.tagName ?? '',
+        }));
+        assert.equal(promptFocus.mirror, false, `keyboard-opened prompt keeps DOM focus off the mirror (${promptFocus.tag})`);
+        assert.equal(promptFocus.tag, 'INPUT', 'Enter-opened prompt hands DOM focus to eframe text agent');
+        await page.waitForTimeout(250);
+        await page.keyboard.type('50');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]')?.value === '50');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="modal.prompt.input"]'));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="settings.toggle.0"]')?.getAttribute('aria-checked') === 'true');
+        await page.waitForFunction(id => document.activeElement?.dataset?.a11yId === id, linkId);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'menubar.advanced');
+    });
+
+    await section('the sprite library opens from its mirrored button, navigates the grid with arrows, scrolls to the focused card and closes with Escape', async () => {
+        await page.waitForTimeout(200);
+        const openerId = await page.evaluate(() => {
+            const list = Array.from(document.querySelectorAll('#rustwarp-a11y-mirror > *'));
+            const el = list.find(item => !item.inert && item.dataset.a11yRole === 'button' && (item.textContent || '').trim() === 'Choose a Sprite');
+            if (!el) return null;
+            el.focus({preventScroll: true});
+            return el.dataset.a11yId;
+        });
+        assert.ok(openerId, 'the sprite add button is mirrored');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.getElementById('rustwarp-a11y-mirror')?.getAttribute('role') === 'dialog' && /choose a sprite/i.test(document.getElementById('rustwarp-a11y-mirror')?.getAttribute('aria-label') ?? ''));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.search"]'));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.cell.0"]'));
+
+        const library = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const search = root.querySelector('[data-a11y-id="library.search"]');
+            const allTag = root.querySelector('[data-a11y-id="library.tag.all"]');
+            const active = document.activeElement;
+            const heading = root.querySelector('[data-a11y-role="heading"]');
+            const background = root.querySelector('[data-a11y-id="tab.code"]');
+            return {
+                activeRole: active?.dataset?.a11yRole,
+                activeInert: Boolean(active?.inert),
+                dialogName: root.getAttribute('aria-label'),
+                heading: heading?.textContent?.trim() ?? '',
+                searchRole: search?.getAttribute('role'),
+                searchType: search?.getAttribute('type'),
+                searchName: search?.getAttribute('aria-label'),
+                allRole: allTag?.getAttribute('role'),
+                allSelected: allTag?.getAttribute('aria-selected'),
+                backgroundRemovedOrInert: !background || Boolean(background.inert),
+                totalNodes: root.children.length,
+            };
+        });
+        assert.ok(library.activeRole, `initial focus is on a mirrored control (${library.activeRole})`);
+        assert.equal(library.activeInert, false);
+        assert.ok(library.dialogName.length > 0 && library.heading.length > 0);
+        assert.equal(library.searchRole, 'searchbox');
+        assert.equal(library.searchType, 'search');
+        assert.ok(library.searchName.length > 0);
+        assert.equal(library.allRole, 'tab');
+        assert.equal(library.allSelected, 'true');
+        // The fullscreen library skips drawing the covered editor, so its controls are removed
+        // from the mirror (or, if present, inert); either way they cannot be reached.
+        assert.equal(library.backgroundRemovedOrInert, true);
+
+        // Tab moves from the Back button into the search field.
+        await page.keyboard.press('Tab');
+        await page.waitForFunction(() => document.activeElement?.dataset?.a11yId === 'library.search');
+
+        // Enter on the mirrored search box hands typing to egui's autofocused search input.
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.activeElement?.tagName === 'INPUT' && !document.activeElement?.closest?.('#rustwarp-a11y-mirror'));
+        await page.keyboard.type('cat');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.search"]')?.value === 'cat');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Backspace');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.search"]')?.value === '');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+        await page.waitForFunction(id => document.activeElement?.dataset?.a11yId === id, openerId);
+        // Reopen from the restored opener and continue with the grid using the keyboard.
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.getElementById('rustwarp-a11y-mirror')?.getAttribute('role') === 'dialog' && /choose a sprite/i.test(document.getElementById('rustwarp-a11y-mirror')?.getAttribute('aria-label') ?? ''));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.tag.all"]'));
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.cell.0"]'));
+
+        // Tag pills are tabs: the arrow keys move the selection.
+        await node('library.tag.all').focus();
+        const nextTag = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const tabs = Array.from(root.children).filter(el => el.dataset.a11yRole === 'tab' && !el.inert).map(el => el.dataset.a11yId);
+            return tabs[1];
+        });
+        assert.ok(nextTag && nextTag !== 'library.tag.all', 'another library tag exists');
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(id => document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`)?.getAttribute('aria-selected') === 'true', nextTag);
+        await page.keyboard.press('ArrowLeft');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.tag.all"]')?.getAttribute('aria-selected') === 'true');
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="library.cell.0"]'));
+
+        // Tab from the tag bar reaches the first card.
+        await page.keyboard.press('Tab');
+        let firstCell = null;
+        for (let i = 0; i < 80 && !firstCell; i++) {
+            firstCell = await page.evaluate(() => {
+                const id = document.activeElement?.dataset?.a11yId ?? '';
+                return /^library\.cell\.\d+$/.test(id) ? id : null;
+            });
+            if (!firstCell) await page.keyboard.press('Tab');
+        }
+        assert.ok(firstCell, 'Tab reaches the first library card');
+        const startIndex = Number(firstCell.split('.')[2]);
+
+        // Right arrow moves to the next card in the row.
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(start => {
+            const id = document.activeElement?.dataset?.a11yId ?? '';
+            return /^library\.cell\.\d+$/.test(id) && Number(id.split('.')[2]) > start;
+        }, startIndex);
+        const secondCell = await page.evaluate(() => document.activeElement?.dataset?.a11yId ?? '');
+        assert.notEqual(secondCell, firstCell);
+
+        // End jumps to the last card; the virtualised grid scrolls it into view and focuses it.
+        await page.keyboard.press('End');
+        await page.waitForFunction(previous => {
+            const active = document.activeElement;
+            const id = active?.dataset?.a11yId ?? '';
+            if (id === previous || !/^library\.cell\.\d+$/.test(id)) return false;
+            const rect = active.getBoundingClientRect();
+            return rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        }, secondCell, {timeout: 15000});
+        const afterEnd = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const active = document.activeElement;
+            const rect = active.getBoundingClientRect();
+            const cards = Array.from(root.children).filter(el => /^library\.cell\.\d+$/.test(el.dataset.a11yId ?? ''));
+            return {
+                id: active.dataset.a11yId,
+                index: Number(active.dataset.a11yId.split('.')[2]),
+                top: rect.top,
+                bottom: rect.bottom,
+                nodes: root.children.length,
+                cards: cards.length,
+                screenHeight: window.innerHeight,
+            };
+        });
+        assert.ok(afterEnd.index > startIndex + 5, `End reached a later card (${startIndex} -> ${afterEnd.index})`);
+        assert.ok(afterEnd.top >= 0 && afterEnd.bottom <= afterEnd.screenHeight + 1, 'focused card is on screen');
+        assert.ok(afterEnd.nodes < 300 && afterEnd.cards < 60, `DOM stays virtualised (${afterEnd.cards} cards, ${afterEnd.nodes} nodes)`);
+
+        // Escape closes the library and returns focus to the button that opened it.
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('rustwarp-a11y-mirror')?.hasAttribute('role'));
+        await page.waitForFunction(id => document.activeElement?.dataset?.a11yId === id, openerId);
+        await page.waitForFunction(() => {
+            const background = document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="tab.code"]');
+            return Boolean(background && !background.inert);
+        });
+        await page.waitForTimeout(200);
+    });
+
+    await section('the add-on settings page exposes its search, group disclosures and switches and operates them with the keyboard', async () => {
+        await page.goto(new URL('addons.html', site).href);
+        await page.waitForFunction(() => window.__rustwarpA11yDebug && document.querySelectorAll('#rustwarp-a11y-mirror > *').length > 4);
+        await page.waitForFunction(() => document.querySelector('#rustwarp-a11y-mirror > [data-a11y-id="addons.search"]'));
+        const pageInfo = await page.evaluate(() => {
+            const root = document.getElementById('rustwarp-a11y-mirror');
+            const search = root.querySelector('[data-a11y-id="addons.search"]');
+            const sw = root.querySelector('[data-a11y-id^="addons.addon."][data-a11y-id$=".toggle"]');
+            const group = root.querySelector('[data-a11y-id^="addons.group."]');
+            const headerButton = root.querySelector('[data-a11y-id="addons.searchButton"]');
+            const names = Array.from(root.children).filter(el => el.dataset.a11yRole !== 'heading' && el.dataset.a11yRole !== 'alert').map(el => (el.getAttribute('aria-label') || el.textContent || '').trim());
+            const ids = Array.from(root.children).map(el => el.dataset.a11yId);
+            return {
+                searchRole: search?.getAttribute('role'),
+                searchType: search?.getAttribute('type'),
+                searchName: search?.getAttribute('aria-label') ?? '',
+                switchRole: sw?.getAttribute('role'),
+                switchChecked: sw?.getAttribute('aria-checked'),
+                groupId: group?.dataset.a11yId ?? '',
+                groupRole: group?.tagName.toLowerCase(),
+                groupExpanded: group?.getAttribute('aria-expanded'),
+                headerRole: headerButton?.tagName.toLowerCase(),
+                headerName: headerButton?.textContent ?? '',
+                uniqueIds: new Set(ids).size === ids.length,
+                emptyNames: names.filter(name => !name.length).length,
+            };
+        });
+        assert.equal(pageInfo.searchRole, 'searchbox');
+        assert.equal(pageInfo.searchType, 'search');
+        assert.ok(pageInfo.searchName.length > 0);
+        assert.equal(pageInfo.switchRole, 'switch');
+        assert.ok(pageInfo.switchChecked === 'true' || pageInfo.switchChecked === 'false');
+        assert.ok(pageInfo.groupId.startsWith('addons.group.'), `a group disclosure is visible (${pageInfo.groupId})`);
+        assert.equal(pageInfo.groupRole, 'button');
+        assert.equal(pageInfo.groupExpanded, 'true');
+        assert.equal(pageInfo.headerRole, 'button');
+        assert.ok(pageInfo.headerName.length > 0);
+        assert.equal(pageInfo.uniqueIds, true);
+        assert.equal(pageInfo.emptyNames, 0);
+
+        // Collapse and expand the first group with the keyboard (the disclosure stays focused).
+        await node(pageInfo.groupId).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(id => document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`)?.getAttribute('aria-expanded') === 'false', pageInfo.groupId);
+        await page.keyboard.press('Space');
+        await page.waitForFunction(id => document.querySelector(`#rustwarp-a11y-mirror > [data-a11y-id="${id}"]`)?.getAttribute('aria-expanded') === 'true', pageInfo.groupId);
+
+        // PageDown scrolls the virtualised list and hands focus to the first card now on screen.
+        await page.keyboard.press('PageDown');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            if (!/^addons\.addon\..*\.toggle$/.test(active?.dataset?.a11yId ?? '')) return false;
+            const rect = active.getBoundingClientRect();
+            return rect.top >= 54 && rect.bottom <= window.innerHeight + 1;
+        });
+        await page.keyboard.press('Home');
+        await page.waitForFunction(() => {
+            const active = document.activeElement;
+            if (!/^addons\.addon\..*\.toggle$/.test(active?.dataset?.a11yId ?? '')) return false;
+            const rect = active.getBoundingClientRect();
+            return rect.top < window.innerHeight && rect.bottom > 54;
+        });
     });
 
     assert.deepEqual(errors, []);
