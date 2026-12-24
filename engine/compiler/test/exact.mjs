@@ -68,6 +68,25 @@ function numbers (run) {
   return count;
 }
 
+// The answer for the last angle is kept: the same blocks for the same variable or expression share it. Each pair of
+// angles takes turns, also with an angle seen before, so that a kept answer has to be told from the one that is wanted.
+function angles (run) {
+  const values = [0, '-0', 30, 90, 180, 360, -90, 1e-300, 0.1, 47.3, 1234567.8, 1e9, 1e300, 'NaN', 'x', '', ' 30 ', 'Infinity', '-Infinity'], turn = two('add', get('a'), 5);
+  const uses = [math('sin', get('a')), math('cos', get('a')), math('cos', get('b')), math('sin', get('b')), math('sin', get('a')), math('sin', turn), math('cos', turn), math('sin', turn), math('cos', two('subtract', get('b'), get('a')))];
+  let count = 0;
+  for (const x of values) {
+    const got = run(project({ in: values.map(String) }, ['a', 'b', 'i'], [...uses.map(out), set('i', 1), repeat(values.length, [
+      set('a', item('in', get('i'))), set('b', x), repeat(2, uses.map(out)), set('b', get('a')), set('a', x), ...uses.map(out), add('i', 1)
+    ])])).out;
+    const sin = degrees(Math.sin), cos = degrees(Math.cos), want = [];
+    const all = (p, q) => { const a = number(p), b = number(q); want.push(sin(a), cos(a), cos(b), sin(b), sin(a), sin(a + 5), cos(a + 5), sin(a + 5), cos(number(b - a))); };
+    all(0, 0); for (const y of values) { all(y, x); all(y, x); all(x, y); }
+    got.forEach((g, i) => assert.ok(Object.is(g, want[i]), `angles with ${inspect(x)}, ${i}: Scratch ${inspect(want[i])} / FastWarp ${inspect(g)}`));
+    assert.equal(got.length, want.length); count += want.length;
+  }
+  return count;
+}
+
 function texts (run) {
   const words = ['Hello World', 'hello world', 'abc', 'ABD', 'abd', '', ' ', '10', '1e1', '9', 'a', 'A', 'É', 'é', 'İstanbul', 'i̇stanbul', '\t', 'true', 'NaN', 'Infinity'], arg = 'Hello World';
   let count = 0;
@@ -132,5 +151,5 @@ function spelled (run) {
   return want.length;
 }
 
-export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}, numbers as texts: ${spelled(run)}`); }
+export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, angles: ${angles(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}, numbers as texts: ${spelled(run)}`); }
 if (process.argv[1] === new URL(import.meta.url).pathname) checkExact((await import('./fuzz.mjs')).bw);

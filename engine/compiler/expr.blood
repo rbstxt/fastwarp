@@ -223,8 +223,10 @@ fn oper(mut c: C, o: Op) {
         .Ceil => c.b(0x9B),
         .Floor => c.b(0x9C),
         .Sqrt => c.b(0x9F),
-        .Sin => c.call_(FSIN),
-        .Cos => c.call_(FCOS),
+        .Sin | .Cos => {
+            c.addr(c.turn_at + TURN_TABLE * 8)
+            c.call_(if o is .Sin { FSIN } else { FCOS })
+        },
         .Tan => {
             c.call_(H_TAN)
             fix10(mut c, false)
@@ -251,32 +253,58 @@ fn oper(mut c: C, o: Op) {
     }
 }
 
+/// trigの表: 多項式の係数(1e10倍したsin、度のまま)、1/180、180、2^52*1.5、1e-7、0.499、1e10、0.5。
+/// 後ろの16バイトは、答えを覚えない呼び出しの書き捨て場所
+pub const TURN_TABLE: u64 = 14
+pub fn turn_table() -> Vec<f64> {
+    [174532925.19936746, -8860.961556710723, 0.13496016191276408, -0.0000009788382485116465, 0.0000000000041411955317889015, -0.000000000000000011456541354998056, 0.000000000000000000000021427171894772176,
+        0.005555555555555556, 180.0, 6755399441055744.0, 0.0000001, 0.499, 10000000000.0, 0.5]
+}
+
 /// 度のsinとcos。答えは小数10桁に丸めるので、丸めの境目の近くでなければ、最後の桁まで正しいMath.sinは要らない。
 ///
-/// 90度の倍数qを引いた残りは誤差なし(|x| < 2^31)なので、±45度の多項式(fdlibmの係数。誤差は1 ulp未満)で足りる。
-/// 1e10倍したyの誤差は、計算のぶんが1e-5未満、Scratchが求めるsin(PI * x / 180)の引数の丸めが|x| * 5e-8未満。
-/// yが最も近い整数wから0.49998 - |x| * 1e-7より近ければ、Math.sinを丸めてもwになる。
+/// 180度の倍数n(cosは90度ずらした倍数)を引いた残りrは誤差なしで、±90度に収まる。そこでの1e10 * sin(r)を1本の多項式で求める。
+/// 誤差は、多項式が4e-4未満、計算が2e-5未満、Scratchが求めるsin(PI * x / 180)の引数の丸めが|x| * 5e-8未満。
+/// yが最も近い整数wから0.499 - |x| * 1e-7より近ければ、Math.sinを丸めてもwになる。
 /// それ以外(境目の近く、大きなx、NaN、無限大)と、符号が誤差で変わりうるw = 0は、ブラウザのMath.*で求める
 /// (V8は取り込みを見分けて組み込みの呼び出しにする)。
+/// 定数を表から読むのは、機械語では64ビットの定数を作るのに何命令もかかるため。
+///
+/// 2つ目の引数の番地に、角度と答えを書いて覚えておく(turned)。
 pub fn trig(mut c: C, f: u64) {
-    begin(mut c, 1)
+    begin(mut c, 2)
+    let q = local(mut c, TI)
+    let t = local(mut c, TD)
     let r = local(mut c, TD)
     let z = local(mut c, TD)
     let zz = local(mut c, TD)
     let y = local(mut c, TD)
     let w = local(mut c, TD)
-    let q = local(mut c, TI)
+    let cosine = f == H_COS
+    c.addr(c.turn_at)
+    c.set_(q)
+    // t = x/180 + 2^52*1.5。下の桁が倍数の番号になる
     c.get_(0)
-    c.get_(0)
-    c.f64(0.011111111111111112)
+    known(mut c, q, 7)
     c.b(0xA2)
-    c.b(0x9E)
-    c.tee_(w)
-    c.f64(90.0)
+    if cosine {
+        known(mut c, q, 13)
+        c.b(0xA0)
+    }
+    known(mut c, q, 9)
+    c.b(0xA0)
+    c.set_(t)
+    c.get_(0)
+    c.get_(t)
+    known(mut c, q, 9)
+    c.b(0xA1)
+    if cosine {
+        known(mut c, q, 13)
+        c.b(0xA1)
+    }
+    known(mut c, q, 8)
     c.b(0xA2)
     c.b(0xA1)
-    c.f64(0.017453292519943295)
-    c.b(0xA2)
     c.tee_(r)
     c.get_(r)
     c.b(0xA2)
@@ -284,69 +312,55 @@ pub fn trig(mut c: C, f: u64) {
     c.get_(z)
     c.b(0xA2)
     c.set_(zz)
-    c.get_(w)
-    c.b(0xFC)
-    c.b(2)
-    if f == H_COS {
-        c.i32(1)
-        c.b(0x6A)
-    }
-    c.tee_(q)
-    c.i32(1)
-    c.b(0x71)
-    c.b(0x04)
-    c.b(TD)
-    c.f64(1.0)
-    c.get_(z)
-    c.f64(0.5)
-    c.b(0xA2)
+    c.get_(r)
+    pair_of(mut c, q, z, 0)
     c.get_(zz)
-    series(mut c, z, zz, [0.0416666666666666, -0.001388888888887411, 0.00002480158728947673, -0.00000027557314351390663, 0.0000000020875723212981748, -0.000000000011359647557788195])
-    c.b(0xA2)
-    c.b(0xA1)
-    c.b(0xA1)
-    c.b(0x05)
-    c.get_(r)
-    c.get_(r)
-    c.get_(z)
-    c.b(0xA2)
-    series(mut c, z, zz, [-0.16666666666666632, 0.00833333333332249, -0.0001984126982985795, 0.0000027557313707070068, -0.000000025050760253406863, 0.00000000015896909952115501])
+    pair_of(mut c, q, z, 2)
     c.b(0xA2)
     c.b(0xA0)
-    c.b(0x0B)
-    c.tee_(y)
-    c.get_(y)
-    c.b(0x9A)
-    c.get_(q)
-    c.i32(2)
-    c.b(0x71)
-    c.b(0x45)
-    c.b(0x1B)
-    c.f64(10000000000.0)
+    c.get_(zz)
+    c.get_(zz)
+    c.b(0xA2)
+    pair_of(mut c, q, z, 4)
+    c.get_(zz)
+    known(mut c, q, 6)
+    c.b(0xA2)
+    c.b(0xA0)
+    c.b(0xA2)
+    c.b(0xA0)
     c.b(0xA2)
     c.tee_(y)
-    c.get_(y)
     c.b(0x9E)
-    c.tee_(w)
+    c.set_(w)
+    c.get_(y)
+    c.get_(w)
     c.b(0xA1)
     c.b(0x99)
     c.get_(0)
     c.b(0x99)
-    c.f64(0.0000001)
+    known(mut c, q, 10)
     c.b(0xA2)
     c.b(0xA0)
-    c.f64(0.49998)
+    known(mut c, q, 11)
     c.b(0x63)
     c.get_(w)
     c.f64(0.0)
     c.b(0x62)
     c.b(0x71)
-    if_(mut c)
+    c.b(0x04)
+    c.b(TD)
+    // 奇数番目なら符号を返す
     c.get_(w)
-    c.f64(10000000000.0)
+    c.b(0xBD)
+    c.get_(t)
+    c.b(0xBD)
+    c.word(63)
+    c.b(0x86)
+    c.b(0x85)
+    c.b(0xBF)
+    known(mut c, q, 12)
     c.b(0xA3)
-    c.b(0x0F)
-    end(mut c)
+    c.b(0x05)
     c.get_(0)
     c.f64(3.141592653589793)
     c.b(0xA2)
@@ -354,23 +368,51 @@ pub fn trig(mut c: C, f: u64) {
     c.b(0xA3)
     c.call_(f)
     fix10(mut c, true)
-    finish(mut c, "f>f", 1)
+    c.b(0x0B)
+    c.set_(w)
+    c.get_(1)
+    c.get_(0)
+    c.mem(F64ST, 0)
+    c.get_(1)
+    c.get_(w)
+    c.mem(F64ST, 8)
+    c.get_(w)
+    finish(mut c, "fi>f", 2)
 }
 
-/// k0 + k1 z + ... + k5 z^5。zzはzの2乗。並べて計算できる形にまとめる
-fn series(mut c: C, z: u64, zz: u64, k: Vec<f64>) {
-    for i in 0..3u64 {
-        c.f64(k[i * 2])
-        c.get_(z)
-        c.f64(k[i * 2 + 1])
-        c.b(0xA2)
-        c.b(0xA0)
-        if i < 2 { c.get_(zz) }
-    }
-    for _ in 0..2u64 {
-        c.b(0xA2)
-        c.b(0xA0)
-    }
+/// 表のk番目
+fn known(mut c: C, q: u64, k: u64) {
+    c.get_(q)
+    c.mem(F64LD, k * 8)
+}
+
+/// 表のk番目 + その次 * z
+fn pair_of(mut c: C, q: u64, z: u64, k: u64) {
+    known(mut c, q, k)
+    known(mut c, q, k + 1)
+    c.get_(z)
+    c.b(0xA2)
+    c.b(0xA0)
+}
+
+/// 積まれた角度のsinかcos。前と同じ角度なら、atに覚えた答えを使う。
+/// カメラの向きのように、点ごとに同じ角度の計算をくり返す作品が多い
+fn turned(mut c: C, f: u64, at: u64) {
+    let x = local(mut c, TD)
+    c.tee_(x)
+    c.addr(at)
+    c.mem(F64LD, 0)
+    c.b(0x61)
+    c.b(0x04)
+    c.b(TD)
+    c.addr(at)
+    c.mem(F64LD, 8)
+    c.b(0x05)
+    c.get_(x)
+    c.addr(at)
+    c.call_(f)
+    c.b(0x0B)
+    free(mut c, TD, x)
 }
 
 /// ScratchのparseFloat(x.toFixed(10))。y = x * 1e10の乗算誤差は高々0.5 ulp(y) < |y|*2^-52なので、
@@ -836,6 +878,11 @@ pub fn nf(mut c: C, i: u64) {
         if n.op == Op.Div && c.ns[n.b].op == Op.Num && halves(c.ns[n.b].f) {
             c.f64(1.0 / c.ns[n.b].f)
             c.b(0xA2)
+            return
+        }
+        if n.op is .Sin | .Cos && i < c.turns.len() && c.turns[i] != 0 && !c.cold {
+            let at = c.turns[i]
+            turned(mut c, if n.op == Op.Sin { FSIN } else { FCOS }, at)
             return
         }
         if is_binary(n.op) { nx(mut c, n.b) }
