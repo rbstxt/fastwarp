@@ -88,6 +88,8 @@ pub fn perf_map(label: &str, module: &Module) {
     for f in module.functions() {
         let _ = writeln!(lines, "{:x} {:x} {label}:{}", base + f.offset, f.len, f.name.unwrap_or_else(|| format!("f{}", f.index.as_u32())));
     }
+    // The code itself too, for a disassembler: the process is gone when somebody looks at the samples.
+    let _ = std::fs::write(format!("/tmp/perf-{}.{label}.{base:x}", std::process::id()), module.text());
     let path = format!("/tmp/perf-{}.map", std::process::id());
     let _ = std::fs::File::options().create(true).append(true).open(path).and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
 }

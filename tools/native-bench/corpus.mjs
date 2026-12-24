@@ -9,6 +9,7 @@
 //   --recordings  scratch-bench's projects/recordings: whose keys and clicks to use where scenarios.json has none
 //   --memory      also load time and memory of whole processes, without a renderer for the two in Node
 //   --perf        also where FastWarp Native spends its time (Linux's perf)
+//   --items       also the first items that differ in a list
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ import {median, parseArgs, round, runOnce, timingOf} from './measure.mjs';
 import {binary} from './virtual.mjs';
 import {stateDiff} from '../../engine/tools/conform/state.mjs';
 
-const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf']);
+const {opt, pos: ids} = parseArgs(process.argv.slice(2), ['reps', 'frames', 'engines', 'recordings', 'json'], ['memory', 'perf', 'items']);
 const reps = +(opt.reps ?? 3), engines = (opt.engines ?? 'tw,bw,native').split(','), LIMIT = 15000;
 const root = new URL('../../engine/', import.meta.url).pathname, here = path.dirname(new URL(import.meta.url).pathname);
 const browsers = engines.some(e => e !== 'native') ? await import('../../engine/tools/conform/common.mjs') : null;
@@ -60,7 +61,10 @@ async function inBrowser (engine, id, {actions, frames, checkpoints}) {
             const next = Math.min(todo[0]?.frame ?? Infinity, 1 + checkpoints.find(f => f >= frame), frame + 50);
             const {cpu} = await page.evaluate(n => ref.step(n, {budget: 5000}), next - frame);
             ms.push(...cpu);
-            if (checkpoints.includes(ms.length)) states[ms.length] = await page.evaluate(() => ref.state(true));
+            if (checkpoints.includes(ms.length)) {
+                states[ms.length] = await page.evaluate(() => ref.state(true));
+                if (opt.items && engine === 'tw') (states.items ??= {})[ms.length] = await page.evaluate(() => ref.vm.runtime.targets.map(t => Object.values(t.variables).filter(v => v.type === 'list').map(v => [v.name, v.value.slice(0, 2000)])));
+            }
         }
         return {ms, states, load_ms: info.load_ms, errors: [...errors, ...await page.evaluate(() => ref.errors ?? [])].map(e => String(e).slice(0, 200))};
     } finally { await page.close().catch(() => {}); }
@@ -87,25 +91,64 @@ function native (id, what) {
     if (!line) throw new Error(`${run.error?.code ?? run.signal ?? `status ${run.status}`}: ${run.stderr?.trim().slice(-300)}`);
     const {failed, ...out} = JSON.parse(line);
     if (failed) throw new Error(failed);
+    for (const [frame, state] of Object.entries(out.states)) (out.items ??= {})[frame] = decode(state).map(t => t.lists.map(([name, , items]) => [name, items]));
     for (const [frame, state] of Object.entries(out.states)) out.states[frame] = decode(state).map(t => ({...t, lists: t.lists.map(([name, n, items]) => [name, n, digest(items)])}));
     return out;
 }
 
-/** Share of the samples by function: those of the project and of rt.wasm are named by engine.rs's perf_map. */
+/** The exports of rt.wasm by the names that wasmtime gives functions without one. */
+function runtimeNames () {
+    const wasm = fs.readFileSync(root + 'dist/rt.wasm'), names = {};
+    let at = 8;
+    const number = () => { let n = 0, shift = 0, byte; do { byte = wasm[at++]; n |= (byte & 127) << shift; shift += 7; } while (byte & 128); return n >>> 0; };
+    while (at < wasm.length) {
+        const section = wasm[at++], size = number(), end = at + size;
+        for (let left = section === 7 ? number() : 0; left > 0; left--) {
+            const length = number(), name = wasm.toString('utf8', at, at += length), kind = wasm[at++], index = number();
+            if (kind === 0) names[`rt:f${index}`] = 'rt:' + name;
+        }
+        at = end;
+    }
+    return names;
+}
+/** Share of the samples by function, and the busiest places of the busiest function of the project. */
 function profile (id, what) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf-')), data = path.join(dir, 'perf.data');
+    let pid = null;
     try {
         const run = spawnSync('perf', ['record', '-q', '-e', 'cpu-clock', '-F', '1999', '-o', data, binary(), '--math', math, 'play'], {input: spec(id, what), maxBuffer: 1 << 30, env: {...process.env, FASTWARP_PERF_MAP: '1'}});
         if (run.error) return [String(run.error)];
-        const text = execFileSync('perf', ['script', '-i', data, '-F', 'comm,ip,sym'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
-        const count = new Map();
-        let all = 0;
+        const text = execFileSync('perf', ['script', '-i', data, '-F', 'pid,ip,sym'], {maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore']}).toString();
+        const count = new Map(), places = new Map(), names = runtimeNames();
+        let all = 0, map = [];
         for (const line of text.split('\n')) {
-            const name = /^\s*(?:.*?\s)?[0-9a-f]+\s+(.+)$/.exec(line)?.[1]?.replace(/::h[0-9a-f]{16}$/, '');
-            if (name) { all++; count.set(name, (count.get(name) ?? 0) + 1); }
+            const m = /^\s*(\d+)\s+([0-9a-f]+)\s+(.+)$/.exec(line);
+            if (!m) continue;
+            if (pid === null) {
+                pid = m[1];
+                map = fs.readFileSync(`/tmp/perf-${pid}.map`, 'utf8').trim().split('\n').map(l => l.split(' ')).map(([start, size, name]) => [parseInt(start, 16), parseInt(size, 16), names[name] ?? name]).sort((a, b) => a[0] - b[0]);
+            }
+            const ip = parseInt(m[2], 16);
+            let low = 0, high = map.length;
+            while (low < high) { const mid = low + high >> 1; if (map[mid][0] <= ip) low = mid + 1; else high = mid; }
+            const f = map[low - 1], known = f && ip < f[0] + f[1], name = known ? f[2] : m[3].replace(/::h[0-9a-f]{16}$/, '');
+            all++;
+            count.set(name, (count.get(name) ?? 0) + 1);
+            if (known && name.startsWith('project:')) places.set(ip, [name, (places.get(ip)?.[1] ?? 0) + 1]);
         }
-        return [`${all} samples`, ...[...count].sort((a, b) => b[1] - a[1]).slice(0, 25).filter(([, n]) => n / all > 0.01).map(([name, n]) => `${(n / all * 100).toFixed(1)}% ${name.slice(0, 110)}`)];
-    } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+        const share = n => `${(n / all * 100).toFixed(1)}%`, sorted = [...count].sort((a, b) => b[1] - a[1]);
+        const out = [`${all} samples`, ...sorted.slice(0, 25).filter(([, n]) => n / all > 0.01).map(([name, n]) => `${share(n)} ${name.slice(0, 110)}`)];
+        // Three samples or so make a place.
+        const file = fs.readdirSync('/tmp').find(f => f.startsWith(`perf-${pid}.project.`)), base = parseInt(file?.split('.')[2], 16);
+        for (const [ip, [name, n]] of [...places].sort((a, b) => b[1][1] - a[1][1]).slice(0, 6).filter(([, [, n]]) => n / all > 0.02)) {
+            const code = execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '--no-show-raw-insn', '-M', 'intel', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${map.find(f => f[2] === name && ip >= f[0] && ip < f[0] + f[1])[0]}`, `--stop-address=${ip + 24}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().trim().split('\n');
+            out.push(`${share(n)} at ${ip.toString(16)} in ${name}: ${code.slice(-22).map(l => l.replace(/\s+/g, ' ').trim()).join(' ; ')}`);
+        }
+        return out;
+    } finally {
+        fs.rmSync(dir, {recursive: true, force: true});
+        for (const f of pid ? fs.readdirSync('/tmp').filter(f => f.startsWith(`perf-${pid}.`)) : []) fs.rmSync('/tmp/' + f);
+    }
 }
 
 async function memory (id, what) {
@@ -116,6 +159,16 @@ async function memory (id, what) {
         out[name] = t ? {load_ms: round(t.load_ms), first_step_ms: round(t.first_step_ms), peak_mb: round(Math.max(run.peak_rss_mb ?? 0, t.rss_peak_mb ?? 0)), ...(name === 'native' && {parts: t})} : {error: run.error ?? 'no timing'};
     }
     return out;
+}
+
+/** The first list in which a sprite's items differ: which of them, and how many. */
+function firstItems (want = [], got = []) {
+    const others = new Map(got);
+    for (const [name, items] of want) {
+        const other = others.get(name) ?? [], odd = items.map((v, i) => (String(v) === String(other[i]) ? -1 : i)).filter(i => i >= 0);
+        if (odd.length) return {name, count: odd.length, of: items.length, at: odd.slice(0, 8).map(i => [i, items[i], other[i]].map(v => String(v).slice(0, 30)))};
+    }
+    return null;
 }
 
 const sum = list => list.reduce((a, b) => a + b, 0), results = {}, rows = [];
@@ -141,7 +194,8 @@ for (const [k, id] of ids.entries()) {
                 if (!d) { out[e].same_until = f; continue; }
                 // The names in the path say more than their numbers.
                 const [, t, kind, n] = /^\$\[(\d+)\](?:\.(\w+)\[(\d+)\])?/.exec(d.path) ?? [], state = first.states[f];
-                out[e].differs = {frame: f, path: d.path, sprite: state[t]?.name, what: kind, tw: d.a, got: d.b, ...(n && {index: +n})};
+                out[e].differs = {frame: f, path: d.path, sprite: state[t]?.name, what: kind, name: n && [...state[t][kind]].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))[n]?.[0], tw: d.a, got: d.b, };
+                if (kind === 'lists' && opt.items && first.items) out[e].differs.items = firstItems(runs.tw[0].states.items?.[f]?.[t], first.items[f][t]);
                 break;
             }
         }
