@@ -1153,6 +1153,7 @@ fn branch(mut c: C, s: S) {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         walk(c, s.b, mut m)
         walk(c, s.c, mut m)
+        c.forks = true
         cond(mut c, s.a)
         let t = local(mut c, TI)
         c.set_(t)

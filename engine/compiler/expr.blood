@@ -1531,6 +1531,8 @@ fn memo_of(c: C, i: u64) -> u64 {
 
 /// 条件(i32の0/1)
 pub fn cond(mut c: C, i: u64) {
+    let forks = c.forks
+    c.forks = false
     let k = memo_of(c, i)
     if k != NONE {
         let l = c.memos[k].loc
@@ -1556,8 +1558,9 @@ pub fn cond(mut c: C, i: u64) {
     match n.op {
         .True => c.i32(1),
         .Num => c.i32(if n.f != 0.0 { 1 } else { 0 }),
-        .Lt | .Gt | .Eq => compare(mut c, n),
+        .Lt | .Gt | .Eq => compare(mut c, n, forks),
         .Not => {
+            c.forks = forks
             cond(mut c, n.a)
             c.b(0x45)
         }
@@ -2306,7 +2309,8 @@ fn letter(mut c: C, n: N, canon: bool) {
 /// rtの管理領域(1024)のC_ONES
 const ONES: u64 = 1112
 
-fn compare(mut c: C, n: N) {
+/// forks: 答えはすぐ分岐に使われる
+fn compare(mut c: C, n: N, forks: bool) {
     if fits(c, n.a) && fits(c, n.b) {
         integer(mut c, n.a)
         integer(mut c, n.b)
@@ -2411,25 +2415,39 @@ fn compare(mut c: C, n: N) {
     }
     let x = local(mut c, TD)
     let y = local(mut c, TD)
-    // 比較の結果そのものでは分岐しない。分岐するのは、めったに起きないNaNのときだけ
+    // 比較の結果そのものでは分岐しない。分岐するのは、めったに起きないNaNのときだけ。
+    // 大小の答えですぐ分岐するなら、真の側ではNaNを確かめない(NaNとの大小は偽になる)。同じ答えの分岐が続くので、予想は外れない
     let r = local(mut c, TI)
     nf(mut c, n.a)
     c.tee_(x)
     nf(mut c, n.b)
     c.tee_(y)
     c.b(op)
-    c.set_(r)
-    if ba {
+    let split = forks && n.op != Op.Eq
+    if split {
+        c.tee_(r)
+        c.b(0x45)
+        c.b(0x04)
+        c.b(0x40)
+    } else { c.set_(r) }
+    if split && ba && bb {
         c.get_(x)
-        c.get_(x)
-        c.b(0x62)
-    }
-    if bb {
         c.get_(y)
-        c.get_(y)
-        c.b(0x62)
+        c.b(if n.op == Op.Lt { 0x66 } else { 0x65 })
+        c.b(0x45)
+    } else {
+        if ba {
+            c.get_(x)
+            c.get_(x)
+            c.b(0x62)
+        }
+        if bb {
+            c.get_(y)
+            c.get_(y)
+            c.b(0x62)
+        }
+        if ba && bb { c.b(0x72) }
     }
-    if ba && bb { c.b(0x72) }
     c.b(0x04)
     c.b(0x40)
     let was = c.cold
@@ -2440,6 +2458,7 @@ fn compare(mut c: C, n: N) {
     c.call_(slow_op(n.op))
     c.set_(r)
     c.b(0x0B)
+    if split { c.b(0x0B) }
     c.get_(r)
     free(mut c, TI, r)
     free(mut c, TD, x)
