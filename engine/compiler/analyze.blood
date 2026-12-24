@@ -6,6 +6,7 @@ pub fn analyze(mut c: C) {
     if c.conflict { taint(mut c) }
     observe(mut c)
     layout(mut c)
+    return_shapes(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -238,6 +239,73 @@ fn mark_of(mut c: C, prop: u64) -> bool {
         }
     }
     changed
+}
+
+/// この文へ来た実行が、手続きの終わりへ落ちずに戻るか止まるか
+fn stmt_seals(c: C, s: S) -> bool {
+    match s.op {
+        .Return | .StopThis | .StopAll | .Forever => true,
+        .If => stack_sealed(c, s.b) && stack_sealed(c, s.c),
+        _ => false
+    }
+}
+
+/// 文の列の終わりへ落ちることがないか。途中に必ず戻るか止まる文があればよい
+fn stack_sealed(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if stmt_seals(c, s) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// 戻り値を持つ手続きについて、終わりへ落ちて空文字を返すことがあるかを先に調べる
+fn return_shapes(mut c: C) {
+    c.retm = Vec.filled<u64>(c.ps.len(), 0)
+    c.retfull = Vec.filled<bool>(c.ps.len(), false)
+    for p in 0..c.ps.len() {
+        if c.ps[p].ret { c.retfull[p] = stack_sealed(c, c.ps[p].body) }
+    }
+}
+
+fn grow_ret(mut c: C, p: u64, m: u64) {
+    if (c.retm[p] | m) != c.retm[p] {
+        c.retm[p] |= m
+        c.changed = true
+    }
+}
+
+fn scan_returns(mut c: C, head: u64, p: u64) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Return { grow_ret(mut c, p, kept(c, s.a)) }
+        if s.op is .If | .Repeat | .Forever | .Until | .While { scan_returns(mut c, s.b, p) }
+        if s.op is .If | .For { scan_returns(mut c, s.c, p) }
+        i = s.nx
+    }
+}
+
+/// 粗い種類だけでNaNを含まない数値(有限・無限)に限られるか。NaN・空文字・文字列・真偽値は除く
+fn numeric_coarse(m: u64) -> bool { m != 0 && (m & 60) == 0 }
+
+/// 中断しない手続きの戻り値を、箱を通さずf64で返してよいか
+pub fn numeric_return(c: C, p: u64) -> bool {
+    c.ps[p].ret && !c.ps[p].y && c.retfull[p] && numeric_coarse(c.retm[p])
+}
+
+/// 粗い種類をTurboWarpの入力型格子へ移す。文字列の中身までは分けない
+fn coarse_ty(m: u64) -> u32 {
+    if m == 0 { return TY_ANY }
+    let t = 0u32
+    if (m & 1) != 0 { t |= TY_REAL | TY_ANY_ZERO }
+    if (m & 2) != 0 { t |= TY_INF }
+    if (m & 4) != 0 { t |= TY_NAN }
+    if (m & 24) != 0 { t |= TY_STRING }
+    if (m & 32) != 0 { t |= TY_BOOL }
+    t
 }
 
 pub fn put32(mut c: C, at: u64, v: u64) { c.img.put_u32_le(at, v.to_u32()) }
@@ -585,7 +653,11 @@ fn kinds(mut c: C) {
             .Round | .Floor | .Ceil | .Abs => { m = numk(c.ns[n.a].m) }
             .Atan => { m = 1 }
             .Exp | .Pow10 => { m = 3 }
-            .Call => { call_kinds(mut c, n.a) }
+            .Call => {
+                call_kinds(mut c, n.a)
+                let q = c.args[n.a]
+                m = if c.ps[q].ret { c.retm[q] } else { 1 }
+            }
             _ => {}
         }
         if m != n.m {
@@ -599,6 +671,11 @@ fn kinds(mut c: C) {
         if s.op is .Insert | .Replace { grow(mut c, s.a, kept(c, s.c)) }
         if s.op == Sp.For { grow(mut c, s.a, 1) }
         if s.op == Sp.Call { call_kinds(mut c, s.a) }
+    }
+    for p in 0..c.ps.len() {
+        if !c.ps[p].ret { continue }
+        scan_returns(mut c, c.ps[p].body, p)
+        if !c.retfull[p] { grow_ret(mut c, p, 8) }
     }
 }
 
@@ -645,9 +722,13 @@ fn flags(mut c: C) {
             .Not => { p = c.imp[n.a] }
             .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext | .StrLen | .Touching | .TouchColor | .Dist | .Has | .Find | .Contents | .Current | .Days | .Loud | .UserId | .LastKey => { p = true }
             .Key => { p = !(c.ns[n.a].op is .Str | .Num) }
-            .Random | .Call => {
+            .Random => {
                 p = true
                 b = true
+            }
+            .Call => {
+                p = true
+                b = (n.m & 4) != 0
             }
             _ => {}
         }
@@ -995,14 +1076,14 @@ fn expr_ty(mut c: C, i: u64, mut state: Vec<u32>) -> u32 {
         .Num => { t = ty_of_num(n.f) }
         .Str => { t = TY_STRING }
         .True => { t = TY_BOOL }
-        .Arg => { t = TY_ANY }
+        .Arg => { t = coarse_ty(c.params[n.a].m) }
         .Var => {
             let v = state[n.a]
-            t = if v == 0u32 { TY_ANY } else { v }
+            t = if v == 0u32 { coarse_ty(c.vs[n.a].m) } else { v }
         }
         .Get => {
             let _ = expr_ty(mut c, n.b, mut state)
-            t = TY_ANY
+            t = coarse_ty(c.vs[n.a].m | (if present(c, n) { 0 } else { 8 }))
         }
         .Len => { t = TY_POS_INT | TY_ZERO }
         .Has => {
@@ -1152,7 +1233,7 @@ fn expr_ty(mut c: C, i: u64, mut state: Vec<u32>) -> u32 {
                     state[v] = before | end[v]
                 }
             }
-            t = TY_ANY
+            t = if c.ps[p].ret { coarse_ty(c.retm[p]) } else { TY_ZERO }
         }
         _ => { t = TY_ANY }
     }

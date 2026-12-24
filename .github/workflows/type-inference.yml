@@ -4,8 +4,13 @@ on:
   pull_request:
     paths:
       - engine/compiler/analyze.blood
+      - engine/compiler/expr.blood
+      - engine/compiler/front.blood
+      - engine/compiler/stmt.blood
+      - engine/compiler/types.blood
       - engine/compiler/test/divkinds.mjs
       - engine/compiler/test/mathkinds.mjs
+      - engine/compiler/test/retkinds.mjs
       - engine/tools/conform/compilebench.mjs
       - engine/tools/conform/typebench.mjs
       - engine/tools/conform/scratchbench.mjs
@@ -25,6 +30,7 @@ jobs:
         run: |
           node compiler/test/divkinds.mjs
           node compiler/test/mathkinds.mjs
+          node compiler/test/retkinds.mjs
       - name: Build the ScratchBench suite
         run: |
           git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"

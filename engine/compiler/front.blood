@@ -373,7 +373,7 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
     if eqs(c, o, "procedures_call") {
         let k = call(mut c, b)
         if k == NONE { return num(mut c, 0.0) }
-        return node(mut c, .Call, 63, k, 0)
+        return node(mut c, .Call, 0, k, 0)
     }
     if q == 'm' && eqs(c, o, "music_getTempo") {
         let z = num(mut c, 0.0)
