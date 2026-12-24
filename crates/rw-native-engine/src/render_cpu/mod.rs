@@ -678,6 +678,16 @@ impl CpuRenderer {
                     for l in pen.log.runs[first..].iter().flat_map(|run| pen.log.lines[run.first * pen::LINE..(run.first + run.count) * pen::LINE].chunks_exact(pen::LINE)) {
                         *h.entry(((l[4] * 2.0) as i32, l[5].max(1.0).log2() as i32, l[8] == 0.0 || l[9] == 0.0, l[3] == 1.0)).or_insert(0usize) += 1;
                     }
+                    let all: Vec<&[f32]> = pen.log.runs[first..].iter().flat_map(|run| pen.log.lines[run.first * pen::LINE..(run.first + run.count) * pen::LINE].chunks_exact(pen::LINE)).collect();
+                    let mut alphas = std::collections::BTreeMap::new();
+                    for l in &all {
+                        *alphas.entry((l[3] * 1000.0) as i32).or_insert(0usize) += 1;
+                    }
+                    let _ = writeln!(f, "paint alphas {alphas:?} runs {:?}", pen.log.runs[first..].iter().map(|run| run.count).collect::<Vec<_>>());
+                    for from in [all.len() / 3, all.len() / 2, all.len() * 3 / 4] {
+                        let text: Vec<String> = all[from..].iter().take(24).map(|l| format!("{:.0} {:.0} {:.2} {:.2} {:.2}", l[6], l[7], l[8], l[9], l[3])).collect();
+                        let _ = writeln!(f, "paint some {from}: {}", text.join(", "));
+                    }
                     let _ = writeln!(f, "paint lines {done} {asked:?} part {part:?} of {width}x{height} commands {commands} runs {} took {:?} {} by (2 thickness, log2 length, straight, solid) {h:?}", pen.log.runs.len() - first, start.elapsed(), pen::STATS.lock().unwrap().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "));
                 }
                 if done {
