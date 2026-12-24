@@ -106,6 +106,11 @@ pub fn profile() -> Profile {
     }
 }
 
+/// Without the feature at compile time, `mul_add` calls the C library, so code that uses it is compiled apart.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_fma() -> bool { std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx2") }
+
 macro_rules! dispatch {
     ($($(#[$m:meta])* $name:ident($($a:ident),*);)*) => {$(
         $(#[$m])*
@@ -286,8 +291,14 @@ pub mod chrome {
         Dd { hi, lo: a - hi }
     }
 
+    /// With `F` by one FMA, which gives the same: the error of a product is a number of its own (away from
+    /// underflow, which `atan`'s reduced arguments are).
     #[inline(always)]
-    fn exact_mult(a: f64, b: f64) -> Dd {
+    fn exact_mult<const F: bool>(a: f64, b: f64) -> Dd {
+        if F {
+            let hi = a * b;
+            return Dd { hi, lo: a.mul_add(b, -hi) };
+        }
         let as_ = split(a);
         let bs = split(b);
         let hi = a * b;
@@ -298,11 +309,11 @@ pub mod chrome {
     }
 
     #[inline(always)]
-    fn div(a: Dd, b: Dd) -> Dd {
+    fn div<const F: bool>(a: Dd, b: Dd) -> Dd {
         let q = 1.0 / b.hi;
         let hi = a.hi * q;
-        let b_hi_r_hi = exact_mult(b.hi, -hi);
-        let b_lo_r_hi = exact_mult(b.lo, -hi);
+        let b_hi_r_hi = exact_mult::<F>(b.hi, -hi);
+        let b_lo_r_hi = exact_mult::<F>(b.lo, -hi);
         let e_hi = (a.hi + b_hi_r_hi.hi) + b_hi_r_hi.lo;
         let e_lo = (a.lo + b_lo_r_hi.hi) + b_lo_r_hi.lo;
         Dd { hi, lo: q * (e_hi + e_lo) }
@@ -409,6 +420,21 @@ pub mod chrome {
 
     /// llvm-libc `math/atan.h`.
     pub fn atan(x: f64) -> f64 {
+        #[cfg(target_arch = "x86_64")]
+        if super::has_fma() {
+            #[target_feature(enable = "fma,avx2")]
+            fn with_fma(x: f64) -> f64 { atan_impl::<true>(x) }
+            // SAFETY: the processor has both.
+            return unsafe { with_fma(x) };
+        }
+        atan_impl::<{ cfg!(target_arch = "aarch64") }>(x)
+    }
+
+    #[cfg(test)]
+    pub fn atan_without_fma(x: f64) -> f64 { atan_impl::<false>(x) }
+
+    #[inline(always)]
+    fn atan_impl<const F: bool>(x: f64) -> f64 {
         const IS_NEG: [f64; 2] = [1.0, -1.0];
         let bits = x.to_bits();
         let x_sign = (bits >> 63) as usize;
@@ -427,9 +453,9 @@ pub mod chrome {
             let k = k * (1.0 / 64.0);
             let num = Dd { lo: 0.0, hi: x_d - k };
             let den_hi = mla(x_d, k, 1.0);
-            let prod = exact_mult(x_d, k);
+            let prod = exact_mult::<F>(x_d, k);
             let den = Dd { hi: den_hi, lo: ((1.0 - den_hi) + prod.hi) + prod.lo };
-            let x_r = div(num, den);
+            let x_r = div::<F>(num, den);
             let p = atan_eval(x_r);
             let c0 = exact_add(atan_i(idx).hi, p.hi);
             let c1 = c0.lo + (atan_i(idx).lo + p.lo);
@@ -448,9 +474,9 @@ pub mod chrome {
         let k = k * (1.0 / 64.0);
         let den = exact_add(x_d, k);
         let num_hi = mla(-x_d, k, 1.0);
-        let prod = exact_mult(x_d, k);
+        let prod = exact_mult::<F>(x_d, k);
         let num = Dd { hi: num_hi, lo: ((1.0 - num_hi) - prod.hi) - prod.lo };
-        let x_r = div(num, den);
+        let x_r = div::<F>(num, den);
         let p = atan_eval(x_r);
         let c0 = exact_add(MPI_OVER_2.hi, atan_i(idx).hi);
         let c1 = exact_add(c0.hi, p.hi);
@@ -529,12 +555,12 @@ pub mod chrome {
         let k = (64.0 * num / den).round_ties_even();
         let idx = k as usize;
         let k = k * (1.0 / 64.0);
-        let num_k = exact_mult(num, k);
-        let den_k = exact_mult(den, k);
+        let num_k = exact_mult::<false>(num, k);
+        let den_k = exact_mult::<false>(den, k);
         let num_dd = exact_add(num - den_k.hi, -den_k.lo);
         let mut den_dd = exact_add(den, num_k.hi);
         den_dd.lo += num_k.lo;
-        let q = div(num_dd, den_dd);
+        let q = div::<false>(num_dd, den_dd);
         let p = atan_eval(q);
         let r = add(const_term, add(atan_i(idx), p));
         r.hi * final_sign + r.lo * final_sign
@@ -783,24 +809,15 @@ mod aor_pow {
     }
 
     /// glibc picks `__pow_fma` when the CPU has FMA and AVX2.
-    #[inline]
-    fn use_fma() -> bool {
-        #[cfg(target_arch = "x86_64")]
-        {
-            std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx2")
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            true
-        }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        {
-            false
-        }
-    }
-
     pub fn pow(x: f64, y: f64) -> f64 {
-        if use_fma() { pow_impl::<true>(x, y) } else { pow_impl::<false>(x, y) }
+        #[cfg(target_arch = "x86_64")]
+        if super::has_fma() {
+            #[target_feature(enable = "fma,avx2")]
+            fn with_fma(x: f64, y: f64) -> f64 { pow_impl::<true>(x, y) }
+            // SAFETY: the processor has both.
+            return unsafe { with_fma(x, y) };
+        }
+        pow_impl::<{ cfg!(target_arch = "aarch64") }>(x, y)
     }
 
     #[inline(always)]
@@ -2204,5 +2221,25 @@ pub mod legacy {
             z = with_hi(z, hi(z).wrapping_add(((n as u32) << 20) as i32) as u32);
         }
         s * z
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn atan_is_the_same_with_fma() {
+        if !super::has_fma() {
+            return;
+        }
+        let mut state = 1u64;
+        for i in 0..20_000_000u64 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            // All mantissas with exponents from 2^-30 to 2^56, then any bits at all.
+            let bits = if i % 8 == 0 { state } else { (state & 0x800F_FFFF_FFFF_FFFF) | (993 + (state >> 52) % 86) << 52 };
+            let x = f64::from_bits(bits);
+            let (a, b) = (super::chrome::atan(x), super::chrome::atan_without_fma(x));
+            assert!(a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan(), "{x:e}: {a:e} {b:e}");
+        }
     }
 }
