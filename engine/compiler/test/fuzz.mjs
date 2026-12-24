@@ -62,6 +62,109 @@ export function bw(p) {
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
   const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); return o;
 }
+// 整数化されやすい剰余漸化式を狙う小さなwarp作品。最後に変数と逆数を出し、±0まで比べる。
+// nestedなら、入れ子のrepeatとfor eachの中で足し込む作品にする(整数の範囲の証明を外側のループ全体で試す)。
+export function genModulo(nested = false) {
+  let id = 0; const blocks = {};
+  const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const k = 'm' + id++; blocks[k] = { opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra }; return k; };
+  const chain = (...ids) => { ids = ids.flat().filter(Boolean); for (let i = 1; i < ids.length; i++) { blocks[ids[i - 1]].next = ids[i]; blocks[ids[i]].parent = ids[i - 1]; } return ids[0]; };
+  const value = x => [1, [10, String(x)]];
+  const variable = name => [3, [12, name, name], [10, '']];
+  const expr = (op, left, right) => [3, B('operator_' + op, { NUM1: left, NUM2: right }), [10, '']];
+  const compare = (op, left, right) => [2, B('operator_' + op, { OPERAND1: left, OPERAND2: right })];
+  const set = (name, x) => B('data_setvariableto', { VALUE: x }, { VARIABLE: [name, name] });
+  const change = (name, x) => B('data_changevariableby', { VALUE: x }, { VARIABLE: [name, name] });
+  const out = x => B('data_addtolist', { ITEM: x }, { LIST: ['out', 'out'] });
+  const kind = pick(['repeat', 'until', 'while']);
+  const wide = rnd() < .5;
+  const vars = wide ? ['a', 'b', 'c', 'n'] : ['a', 'b', 'n'];
+  const written = kind === 'repeat' ? [...vars] : vars.filter(v => v !== 'n');
+  if (nested) { vars.push('j', 'k'); if (rnd() < .1) written.push('j'); }
+  const smallInt = () => pick([0, 1, 2, 3, 5, 7, 11, -1, -2, -5, -7, -11]);
+  const initial = () => {
+    if (nested && rnd() < .5) return value(rnd() < .5 ? 2147483647 - ri(90) : ri(90) - 2147483648);
+    const k = rnd();
+    if (k < .09) return expr('multiply', value(0), value(-1));
+    if (k < .18) return expr('add', value(0), value(pick([0.5, -2.5, 1.25, -0.75])));
+    return expr('add', value(0), value(pick([0, 1, 2, 7, 21, -1, -7, -21, 2147483646, 2147483647, -2147483647, -2147483648, smallInt()])));
+  };
+  const atom = d => {
+    const k = rnd();
+    if (d <= 0 || k < .48) return variable(pick(vars));
+    if (k < .72) return expr('add', value(0), value(pick([smallInt(), 2147483647, -2147483648, 1000003])));
+    return expr(pick(['add', 'subtract', 'multiply']), atom(d - 1), atom(d - 1));
+  };
+  const divisor = () => rnd() < .68 ? pick([1, 2, 7, 13, 97, 1000003, 2097153]) : pick([1, 2, 7, 0, -2, -7, 2.5, -0.5, 1000003]);
+  const assignment = () => {
+    const v = pick(written), k = rnd();
+    if (nested && k < .8) return rnd() < .7 ? change(v, rnd() < .5 ? value(smallInt()) : rnd() < .6 ? variable(pick(['j', 'k'])) : atom(1)) : set(v, rnd() < .5 ? expr('subtract', variable(v), atom(1)) : expr('add', atom(1), variable(v)));
+    if (k < .46) {
+      const inner = rnd() < .78 ? expr(pick(['add', 'subtract']), variable(v), atom(1)) : atom(2);
+      return set(v, expr('mod', inner, value(divisor())));
+    }
+    if (k < .66) return change(v, rnd() < .65 ? value(smallInt()) : atom(1));
+    if (k < .86) return set(v, expr(pick(['add', 'subtract', 'multiply']), rnd() < .7 ? variable(v) : atom(1), atom(1)));
+    return set(v, atom(2));
+  };
+  const statement = depth => {
+    if (nested && depth > 0 && rnd() < .5) {
+      const inside = [2, chain(Array.from({ length: 1 + ri(3) }, () => statement(depth - 1)))];
+      if (rnd() < .5) return B('control_repeat', { TIMES: rnd() < .8 || written.includes('j') ? value(pick([0, 1, 2, 3, 5, 9])) : variable('j'), SUBSTACK: inside });
+      return B('control_for_each', { VALUE: value(pick([1, 2, 3, 5, 8, 0, 2.5])), SUBSTACK: inside }, (v => ({ VARIABLE: [v, v] }))(pick(['j', 'k'])));
+    }
+    if (depth > 0 && rnd() < .24) {
+      const then = chain(Array.from({ length: 1 + ri(2) }, () => statement(depth - 1)));
+      const input = { CONDITION: compare(pick(['lt', 'gt', 'equals']), atom(1), atom(1)), SUBSTACK: [2, then] };
+      const both = rnd() < .6;
+      if (both) input.SUBSTACK2 = [2, chain(Array.from({ length: 1 + ri(2) }, () => statement(depth - 1)))];
+      return B(both ? 'control_if_else' : 'control_if', input);
+    }
+    return assignment();
+  };
+  const bodyIds = Array.from({ length: 3 + ri(4) }, () => statement(nested ? 3 : 1));
+  if (kind !== 'repeat') bodyIds.push(change('n', value(1)));
+  const body = chain(bodyIds);
+  const times = 2 + ri(7);
+  const loop = kind === 'repeat' ? B('control_repeat', { TIMES: value(times), SUBSTACK: [2, body] })
+    : kind === 'until' ? B('control_repeat_until', { CONDITION: compare('gt', variable('n'), value(times - 1)), SUBSTACK: [2, body] })
+      : B('control_while', { CONDITION: compare('lt', variable('n'), value(times)), SUBSTACK: [2, body] });
+  const setup = vars.map(v => set(v, v === 'n' && kind !== 'repeat' ? value(0) : v === 'j' || v === 'k' ? value(ri(5)) : initial()));
+  const results = vars.flatMap(v => [out(variable(v)), out(expr('divide', value(1), variable(v)))]);
+  const mutation = { tagName: 'mutation', children: [], proccode: 'mix', argumentids: '[]', warp: 'true' };
+  const proto = B('procedures_prototype', {}, {}, { shadow: true, mutation: { ...mutation, argumentnames: '[]', argumentdefaults: '[]' } });
+  const definition = B('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true });
+  blocks[proto].parent = definition;
+  chain(definition, setup, loop, results);
+  chain(B('event_whenflagclicked', {}, {}, { topLevel: true }), B('procedures_call', {}, {}, { mutation }));
+  const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
+  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: Object.fromEntries(vars.map(v => [v, [v, 0]])),
+    lists: { out: ['out', []] }, broadcasts: {}, comments: {}, currentCostume: 0,
+    costumes: [{ name: 'c', assetId, md5ext: assetId + '.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }],
+    sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [],
+    meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
+}
+
+async function fuzzModulo(n, nested) {
+  let bad = 0, values = 0;
+  for (let k = 0; k < n; k++) {
+    const at = s, p = genModulo(nested);
+    let a, b;
+    try { a = await tw(p, 2); } catch (x) { bad++; if (bad < 4) console.log('MOD TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; }
+    try { b = bw(p); } catch (x) { bad++; if (bad < 4) console.log('MOD CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-mod-${at}.json`, JSON.stringify(p)); continue; }
+    const x = a.out ?? [], y = b.out ?? [];
+    values += x.length;
+    let diff = x.length === y.length ? '' : `out length ${x.length} ${y.length}`;
+    if (!diff) for (let i = 0; i < x.length; i++) if (!Object.is(x[i], y[i])) { diff = `out[${i}] TW ${JSON.stringify(x[i])} / BW ${JSON.stringify(y[i])}`; break; }
+    if (diff) {
+      bad++;
+      if (bad < 6) console.log('MOD DIFF seed', at, diff);
+      fs.writeFileSync(root + `out/fuzz-mod-${at}.json`, JSON.stringify(p));
+    }
+  }
+  console.log(`${nested ? 'nested sum' : 'modulo recurrence'} fuzz: ${n} projects, ${values} exact values, ${bad} bad`);
+  return bad || !values;
+}
+
 // 正準な数字だけの文字列と数値は区別しない
 const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && String(Number(v)) === v && v !== 'NaN' ? Number(v) : v;
 const same = (a, b) => Object.is(a, b) || (a === 0 && b === 0);
@@ -88,6 +191,9 @@ function targeted() {
   const def = B('procedures_definition', { custom_block: [1, proto] }, {}, { topLevel: true, x: 40, y: 300 });
   blocks[proto].parent = def;
   blocks[def].next = seq([
+    // 長さの分かるリストがあるときの、代入だけの繰り返し
+    B('data_deletealloflist', {}, l('N')),
+    B('control_repeat', { TIMES: num(3), SUBSTACK: [2, set('i', num(1))] }),
     set('s', str('')), set('t', str('')), set('i', num(1)),
     B('control_repeat', { TIMES: num(20), SUBSTACK: [2, seq([
       set('s', join(v('s'), letter(v('i'), str('abcdefghijklmnopqrst')))),
@@ -126,7 +232,7 @@ function targeted() {
     set('chain3', join(str('x'), join(v('t'), num(7))))
   ]);
   const variables = { a: 0, b: 0, c: 0, d: 0, e: 0, s: '', t: '', i: 0, idx: 0, len: 0, lastletter: '', has: false, joined: '', chain: '', chain3: '', lcmpeq: false, lcmplt: false, lcmpgt: false, lcmpabs: false, ltab: false, ltablt: false, nbsp_eq: false, ideo_eq: false, bom_eq: false, sigma_eq: false, sigma_neq: false, idot_eq: false };
-  const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
+  const project = { targets: [{ isStage: true, name: 'Stage', variables: Object.fromEntries(Object.entries(variables).map(([k, x]) => ['id_' + k, [k, x]])), lists: { id_L: ['L', [1, 2, 3, 4, 5]], id_N: ['N', [1]] }, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [{ name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }], sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
   return project;
 }
 const show = (B, id) => { const b = B[id]; if (!b) return '?'; const a = Object.entries(b.inputs).map(([k, v]) => k + '=' + (typeof v[1] === 'string' ? '(' + (/SUBSTACK/.test(k) ? list(B, v[1]) : show(B, v[1])) + ')' : JSON.stringify(v[1]?.[1]))); return b.opcode.replace(/^(operator|data|control|argument_reporter)_/, '') + '[' + Object.values(b.fields).map(f => f[0]).concat(b.mutation?.proccode ?? []).join() + ']' + ' ' + a.join(' '); };
@@ -138,10 +244,11 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
   return p; }
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
+  const modBad = +(await fuzzModulo(600)) + +(await fuzzModulo(600, true));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
-  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); process.exit(bad || !items ? 1 : 0);
+  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); process.exit(bad || !items || modBad ? 1 : 0);
 }

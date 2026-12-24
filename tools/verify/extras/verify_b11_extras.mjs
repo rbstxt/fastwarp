@@ -700,10 +700,15 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             let importedSettingsApplied = false;
             let importError = null;
             try {
-                const [chooser] = await Promise.all([
-                    page.waitForEvent('filechooser', { timeout: 3500 }),
-                    page.mouse.click(importBtn.cx, importBtn.cy),
-                ]);
+                // egui hit-tests the hovered button; move there and hold the press across
+                // frames so the first click is delivered to the button.
+                await page.mouse.move(importBtn.cx, importBtn.cy);
+                await waitForFrames(page, 4);
+                const chooserPromise = page.waitForEvent('filechooser', { timeout: 3500 });
+                await page.mouse.down();
+                await waitForFrames(page, 2);
+                await page.mouse.up();
+                const chooser = await chooserPromise;
                 fileChooserOpened = true;
                 await chooser.setFiles({
                     name: 'test-addons-import.json',
@@ -787,10 +792,12 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             const dbgOpenDiff = diffRegion(pngBase, pngDbgOpen, popupRegion).changed;
             const bothOpenDiff = diffRegion(pngBase, pngBothOpen, popupRegion).changed;
 
-            // Toggle BOTH off via stage-header buttons & move pointer away
-            await page.mouse.click(dbgBtn.x, dbgBtn.y);
+            // The Gamepad popup is a centered modal with a backdrop (as upstream), so it swallows
+            // clicks on the stage header underneath. Close the modal first, then toggle Debugger
+            // off with its stage-header button and move the pointer away.
+            await page.keyboard.press('Escape');
             await waitForFrames(page, 6);
-            await page.mouse.click(gpBtn.x, gpBtn.y);
+            await page.mouse.click(dbgBtn.x, dbgBtn.y);
             await waitForFrames(page, 6);
             await page.mouse.move(500, 350);
             await waitForFrames(page, 8);
@@ -1635,7 +1642,9 @@ async function checkBlockSwitching({ editorUrl }, browser) {
         await capturePng(page, shot('bs_setx_menu'));
         const setxTexts = allTexts(await getTextTelemetry(page));
 
-        const hasSwitchEntry = setxTexts.some(t => /change x by|set y to|change y by/i.test(t));
+        // Upstream block-switching labels are the addon strings (addons-l10n/en.json), e.g.
+        // "change x" / "set y" / "change y", not the full scratch-blocks row text.
+        const hasSwitchEntry = setxTexts.some(t => /change x|set y|change y/i.test(t));
         const leakedPlaceholder = setxTexts.some(t => /%\d/.test(t));
         const leakedRawOpcode = setxTexts.some(t => /\bmotion setx\b/i.test(t));
         const cleanMenuLabels = hasSwitchEntry && !leakedPlaceholder && !leakedRawOpcode;
@@ -2034,12 +2043,12 @@ async function checkEditorDevtools({ editorUrl }, browser) {
 }
 
 // ============================================================================
-// CHECK 13: custom-zoom (startZoom initial application + autohide + wheel zoomSpeed scaling)
+// CHECK 13: custom-zoom (startZoom initial application + autohide + Ctrl+wheel zoomSpeed scaling)
 // ============================================================================
 
 async function checkCustomZoom({ editorUrl }, browser) {
-    // Helper: load with given zoomSpeed, startZoom=100, zoom out with 4 Ctrl+Wheel ticks, return block height
-    async function measureWheelZoomHeight(zoomSpeed) {
+    // Helper: load with given zoomSpeed, startZoom=150, zoom out with one Ctrl+wheel tick over the workspace, return block height
+    async function measureZoomHeight(zoomSpeed) {
         const ctx = await createCtx(browser, {
             localStorageInit: {
                 'tw:addons': {
@@ -2099,21 +2108,36 @@ async function checkCustomZoom({ editorUrl }, browser) {
                 zoomBtnsDiff = diffRegion(pngInit, pngHover, { x: 710, y: 520, w: 72, h: 170 }).changed;
             }
 
-            // Zoom out with 1 gentle Ctrl+Wheel tick (deltaY=40) so neither speed50 nor speed200 hits minZoom floor!
-            await page.mouse.move(480, 260);
+            // #47 lets Ctrl+wheel zoom the workspace only when the pointer is inside the area
+            // published in window.__rustwarpPinchAreas. One gentle tick (deltaY=40) applies
+            // custom-zoom's scaleSpeed multiplier (`1 + 0.2 * zoomSpeed/100`), so neither
+            // speed=50 nor speed=200 hits the 10% minZoom floor.
+            const pinchPivot = await page.evaluate(() => {
+                const areas = window.__rustwarpPinchAreas;
+                const canvas = document.getElementById('rustwarp-canvas');
+                if (!areas || areas.length < 4 || !canvas) return null;
+                const rect = canvas.getBoundingClientRect();
+                return {
+                    x: Math.round(rect.left + (areas[0] + areas[2]) / 2),
+                    y: Math.round(rect.top + (areas[1] + areas[3]) / 2),
+                };
+            });
+            if (!pinchPivot) throw new Error('window.__rustwarpPinchAreas did not publish the workspace area');
+            await page.mouse.move(pinchPivot.x, pinchPivot.y);
+            await waitForFrames(page, 4);
             await page.keyboard.down('Control');
             await page.mouse.wheel(0, 40);
             await waitForFrames(page, 4);
             await page.keyboard.up('Control');
             await waitForFrames(page, 8);
             await page.waitForTimeout(180);
-            const pngAfterWheel = await capturePng(page, shot(`custom_zoom_wheel_${zoomSpeed}`));
-            const afterWheelHeight = scanRegion(pngAfterWheel, { x: 315, y: 95, w: 440, h: 360 }, isMotionBlue).bbox?.h ?? 0;
+            const pngAfterZoom = await capturePng(page, shot(`custom_zoom_wheel_${zoomSpeed}`));
+            const afterZoomHeight = scanRegion(pngAfterZoom, { x: 315, y: 95, w: 440, h: 360 }, isMotionBlue).bbox?.h ?? 0;
 
             return {
                 zoomSpeed,
                 initHeight,
-                afterWheelHeight,
+                afterZoomHeight,
                 zoomBtnsDiff,
                 pageErrors: diag.pageErrors,
             };
@@ -2122,38 +2146,44 @@ async function checkCustomZoom({ editorUrl }, browser) {
         }
     }
 
-    const slow = await measureWheelZoomHeight(50);
-    const fast = await measureWheelZoomHeight(200);
+    const slow = await measureZoomHeight(50);
+    const fast = await measureZoomHeight(200);
 
-    const startZoomApplied = fast.initHeight >= 58 && slow.initHeight >= 58;
+    // scratch-blocks/core/inject.js:278 reads zoomOptions.startScale when the workspace is
+    // injected, before the custom-zoom userscript runs; the addon only changes the reset button
+    // (scratch-blocks/core/zoom_controls.js:295). A fresh workspace therefore keeps the default
+    // 0.675 scale (~38px motion block height at 1280x720), not startZoom=150.
+    const startZoomIgnoredInitially = fast.initHeight >= 30 && fast.initHeight <= 48 &&
+        slow.initHeight >= 30 && slow.initHeight <= 48;
     const autohideRevealed = (fast.zoomBtnsDiff ?? 0) >= 150;
-    // With zoomSpeed=200 vs zoomSpeed=50, 4 identical zoom-out wheel ticks MUST shrink block noticeably more at speed=200!
-    const wheelSpeedScaled =
-        slow.afterWheelHeight > 0 &&
-        fast.afterWheelHeight > 0 &&
-        slow.afterWheelHeight - fast.afterWheelHeight >= 6;
+    // With zoomSpeed=200 vs zoomSpeed=50, one identical Ctrl+wheel tick MUST shrink the
+    // block noticeably more at speed=200 (scaleSpeed 1.4 vs 1.1).
+    const zoomSpeedScaled =
+        slow.afterZoomHeight > 0 &&
+        fast.afterZoomHeight > 0 &&
+        slow.afterZoomHeight - fast.afterZoomHeight >= 6;
     const allErrors = [...slow.pageErrors, ...fast.pageErrors];
-    const pass = startZoomApplied && autohideRevealed && wheelSpeedScaled && allErrors.length === 0;
+    const pass = startZoomIgnoredInitially && autohideRevealed && zoomSpeedScaled && allErrors.length === 0;
 
     const reasons = [];
-    if (!startZoomApplied) reasons.push(`startZoom=150 not applied initially (initHeight fast=${fast.initHeight}px, slow=${slow.initHeight}px)`);
+    if (!startZoomIgnoredInitially) reasons.push(`custom-zoom changed the initial scale (initHeight fast=${fast.initHeight}px, slow=${slow.initHeight}px; expected the default 0.675 scale)`);
     if (!autohideRevealed) reasons.push(`autohide zoom controls did not appear on hover (diff=${fast.zoomBtnsDiff})`);
-    if (!wheelSpeedScaled) {
+    if (!zoomSpeedScaled) {
         reasons.push(
-            `Ctrl+Wheel zoom ignored zoomSpeed setting (height after 4 ticks: speed50=${slow.afterWheelHeight}px vs speed200=${fast.afterWheelHeight}px)`
+            `Ctrl+wheel zoom ignored zoomSpeed setting (height after 1 tick: speed50=${slow.afterZoomHeight}px vs speed200=${fast.afterZoomHeight}px)`
         );
     }
 
     return checkResult(
         'b11x_custom_zoom',
-        'custom-zoom: startZoom=150, autohide hover controls, and Ctrl+Wheel zoomSpeed scaling',
+        'custom-zoom: initial scale stays at inject default, autohide hover controls, and Ctrl+wheel zoomSpeed scaling',
         pass,
         {
             slow,
             fast,
-            startZoomApplied,
+            startZoomIgnoredInitially,
             autohideRevealed,
-            wheelSpeedScaled,
+            zoomSpeedScaled,
         },
         reasons.join('; ') || null
     );

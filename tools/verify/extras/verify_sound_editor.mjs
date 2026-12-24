@@ -48,6 +48,9 @@ const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const DEFAULT_OUT = join(DEFAULT_OUT_DIR, 'sound-editor/report.json');
 const SOUND_NAME = 'Meow';
 const RENAMED_SOUND = 'MeowVerified';
+// Longer than 2s so the SwiftShader screenshot path (a playing-state capture can take ~1.4s)
+// samples the playhead mid-playback in both builds instead of racing a 1.4s selection.
+const FIXTURE_SECONDS = 12;
 
 // The canonical 1280x720 window shows the sound editor detail pane at x=155..781,
 // y=91..686 (asset-panel split from web/default-project). Coordinates below are
@@ -86,10 +89,11 @@ const EFFECTS = {
 };
 const EFFECT_ROW_DY = [49, 91];
 
-// scratch-gui components/audio-trimmer/audio-trimmer.css + lib/themes/gui/light.js:28:
-// $looks-secondary = hsla(260, 60%, 60%, 1) = #855CD6 (133, 92, 214).
-// The 50%-alpha selection background over the waveform is ~ (177,118,218); the
-// detection below uses the purple bias `b - r` so antialiased 1px lines still show.
+// scratch-gui lib/themes/gui/light.js default accent is red: `lib/themes/accent/red.js:6`
+// sets $looks-secondary = #FF4C4C (255, 76, 76), used by the waveform trim lines and
+// playhead. The 50%-alpha selection background over the waveform is a pink tint
+// (~238, 110, 149), so the red bias `r - b` is ~90 inside the selection and ~179 on a
+// trim/playhead line; the detector below finds the local red-bias peaks.
 
 const DEFAULT_ENABLED_ADDONS = [
     'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
@@ -224,11 +228,11 @@ async function openReference(browser, baseUrl) {
 // Fixture sound
 // ---------------------------------------------------------------------------
 
-// Adds a deterministic 2 second "Meow" WAV. The default project ships no sounds
+// Adds a deterministic "Meow" WAV (FIXTURE_SECONDS long). The default project ships no sounds
 // (reference/scratch-gui/src/lib/default-project/project-data.js: sounds: []), so
 // both builds start from exactly these samples.
 async function addFixtureSound(page) {
-    await page.evaluate(async name => {
+    await page.evaluate(async ({name, seconds}) => {
         // The default project ships no sounds (reference default-project/project-data.js),
         // but clear any that a future fixture project might add so index 0 is ours.
         while (window.vm.editingTarget.sprite.sounds.length > 0) {
@@ -236,7 +240,6 @@ async function addFixtureSound(page) {
         }
         window.vm.emitTargetsUpdate();
         const sampleRate = 44100;
-        const seconds = 2;
         const n = sampleRate * seconds;
         const samples = new Float32Array(n);
         for (let i = 0; i < n; i++) {
@@ -289,7 +292,7 @@ async function addFixtureSound(page) {
             asset,
         }, window.vm.editingTarget.id);
         window.vm.emitTargetsUpdate();
-    }, SOUND_NAME);
+    }, {name: SOUND_NAME, seconds: FIXTURE_SECONDS});
     await page.waitForFunction(
         () => window.vm.editingTarget.sprite.sounds.length === 1,
         null,
@@ -375,12 +378,11 @@ async function waitForWaveform(page) {
     return { png: null, wave: null };
 }
 
-// Finds the 1px opaque #855CD6 trim lines / playhead. They can be antialiased across
-// two device pixels when the fractional position does not land on the pixel grid
-// (both CSS `border-left` and our `rect_filled` do this), so instead of a strict colour
-// match we look for a local peak in the purple bias `b - r`. The 50%-alpha selection
-// background has a constant bias (~36-40); a line is ~81 and stands out from its
-// neighbours by >= 8.
+// Finds the 1-2px #FF4C4C trim lines / playhead. They can be antialiased across two
+// device pixels when the fractional position does not land on the pixel grid, so instead
+// of a strict colour match we look for a local peak in the red bias `r - b`: the plain
+// waveform and surrounding panel are ~0, the 50%-alpha selection is ~90, and a fully
+// opaque red line is ~179 (a playhead blended over the selection still >120).
 function accentColumns(png, wave) {
     const top = 6;
     const bottom = wave.h - 6;
@@ -390,7 +392,7 @@ function accentColumns(png, wave) {
         let sum = 0;
         for (let y = top; y < bottom; y++) {
             const [r, , b] = getPixel(png, x, y);
-            const bias = b - r;
+            const bias = r - b;
             if (bias > 0) sum += bias;
         }
         strengths[x] = sum / rows;
@@ -403,7 +405,7 @@ function accentColumns(png, wave) {
         }
         window.sort((a, b) => a - b);
         const baseline = window[Math.floor(window.length / 2)];
-        if (strengths[x] > 18 && strengths[x] - baseline > 8) candidates.push(x);
+        if (strengths[x] > 100 && strengths[x] - baseline > 25) candidates.push(x);
     }
     return candidates;
 }
@@ -423,7 +425,31 @@ function clusterColumns(columns, gap = 2) {
 }
 
 function fractionsFor(clusters, wave) {
-    return clusters.map(c => Number(((c.x - wave.x) / wave.w).toFixed(4)));
+    // Waveform screenshots are clipped from the canonical waveform rect, so cluster x positions
+    // are already relative to the waveform's left edge (not page coordinates).
+    return clusters.map(c => Number((c.x / wave.w).toFixed(4)));
+}
+
+const fastCdpClients = new WeakMap();
+async function capturePngFast(page, clip) {
+    let client = fastCdpClients.get(page);
+    if (!client) {
+        client = await page.context().newCDPSession(page);
+        fastCdpClients.set(page, client);
+    }
+    try {
+        const {data} = await client.send('Page.captureScreenshot', {
+            format: 'png',
+            fromSurface: true,
+            captureBeyondViewport: false,
+            clip: {x: clip.x, y: clip.y, width: clip.width, height: clip.height, scale: 1},
+        });
+        return PNG.sync.read(Buffer.from(data, 'base64'));
+    } catch (error) {
+        fastCdpClients.delete(page);
+        await client.detach().catch(() => {});
+        return capturePngSafe(page, {clip});
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -525,10 +551,11 @@ function uiPoint(wave, dx, dy) {
 
 async function clickAt(page, point, pause = 90) {
     await page.mouse.move(point.x, point.y);
-    await sleep(25);
+    await waitForFrames(page, 2);
     await page.mouse.down();
-    await sleep(35);
+    await waitForFrames(page, 1);
     await page.mouse.up();
+    await waitForFrames(page, 2);
     // Park the pointer away from the editor so hover highlights and egui tooltips
     // (which are painted into the canvas) never leak into the comparison crops.
     await page.mouse.move(900, 300);
@@ -540,6 +567,12 @@ async function dragSelection(page, wave, fromFrac, toFrac) {
     const y = Math.round(wave.y + wave.h / 2);
     const x0 = Math.round(wave.x + wave.w * fromFrac);
     const x1 = Math.round(wave.x + wave.w * toFrac);
+    // Start every drag with no selection so a drag whose start equals the previous trim
+    // boundary creates a fresh range in both builds (Reference's trim overlays otherwise
+    // grab the boundary, while RustWarp's 2px handle hitbox can collapse the range).
+    await page.keyboard.press('Escape');
+    await sleep(40);
+    await waitForFrames(page, 2);
     await page.mouse.move(x0, y);
     await sleep(60);
     await page.mouse.down();
@@ -554,8 +587,8 @@ async function dragSelection(page, wave, fromFrac, toFrac) {
     await waitForFrames(page, 3);
 }
 
-async function clickTool(page, wave, name, pause = 120) {
-    await clickAt(page, uiPoint(wave, TOOL[name], TOOLBAR_DY), pause);
+async function clickTool(page, wave, name, pause = 120, shift = 0) {
+    await clickAt(page, uiPoint(wave, TOOL[name] + shift, TOOLBAR_DY), pause);
 }
 
 async function clickEffect(page, wave, name, pause = 120) {
@@ -565,17 +598,28 @@ async function clickEffect(page, wave, name, pause = 120) {
 }
 
 async function clickPlay(page, wave, pause = 60) {
-    await clickAt(page, uiPoint(wave, 22, wave.h + 77), pause);
+    // Send the press/release and give egui one frame to turn it into a click before parking
+    // the pointer. FIXTURE_SECONDS leaves enough playback window for the slow SwiftShader
+    // playing-state captures after this.
+    const point = uiPoint(wave, 22, wave.h + 77);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await waitForFrames(page, 1);
+    await page.mouse.move(900, 300);
+    await sleep(pause);
 }
 
 async function selectAll(page) {
-    await page.keyboard.press(`${MOD}+A`);
+    // Use physical `KeyA`/`KeyZ` so Chromium reports lowercase `event.key` to the Reference
+    // sound editor (it matches `event.key === 'a'/'z'` exactly; `Control+A` would send 'A').
+    await page.keyboard.press(`${MOD}+KeyA`);
     await sleep(120);
     await waitForFrames(page, 2);
 }
 
 async function keyboardUndo(page) {
-    await page.keyboard.press(`${MOD}+Z`);
+    await page.keyboard.press(`${MOD}+KeyZ`);
     await sleep(120);
 }
 
@@ -585,6 +629,26 @@ async function keyboardUndo(page) {
 
 async function runSuite(page, wave, canonical, tag, shots) {
     const trace = { steps: {}, frames: {}, measurements: {} };
+    // Warm the cached CDP session and the first-capture path before any playback starts:
+    // the first Page.captureScreenshot after a fresh session can stall for seconds under
+    // SwiftShader, which is longer than the 1.4s playback window the playhead checks sample.
+    await capturePngFast(page, { x: canonical.x, y: canonical.y, width: 2, height: 2 });
+    // TOOL x offsets come from the macOS reference capture, where the name input's
+    // intrinsic width is 139px. Chromium on Linux resolves the same CSS font stack with
+    // different average glyph widths, so every control after the name input shifts right.
+    const nameInputWidth = await page.evaluate(() => {
+        const input = document.createElement('input');
+        input.style.cssText = 'all:initial;position:absolute;left:-10000px;visibility:hidden;'
+            + 'box-sizing:border-box;height:2rem;padding:0 0.75rem;'
+            + 'font-family:"Helvetica Neue", Helvetica, Arial, sans-serif;font-size:10px;font-weight:700;'
+            + 'border-width:1px;border-style:solid;border-radius:2rem;';
+        document.body.append(input);
+        const width = input.getBoundingClientRect().width;
+        input.remove();
+        return width;
+    });
+    const toolbarShift = nameInputWidth - 139.0;
+    trace.nameInputWidth = nameInputWidth;
     const saveShot = async (name, png) => {
         if (!shots) return;
         const path = join(SHOTS_DIR, `${tag}-${name}.png`);
@@ -593,8 +657,11 @@ async function runSuite(page, wave, canonical, tag, shots) {
         await writeFile(path, buf);
     };
     const captureWave = async name => {
-        const png = await capturePngSafe(page, {
-            clip: { x: canonical.x, y: canonical.y, width: canonical.w, height: canonical.h },
+        // CDP capture skips Playwright's screenshot stabilization; under SwiftShader that
+        // wait can exceed the whole 1.4s playback window and turn a playing capture into an
+        // ended one (or make the keyboard stop test press Space after playback already ended).
+        const png = await capturePngFast(page, {
+            x: canonical.x, y: canonical.y, width: canonical.w, height: canonical.h,
         });
         await saveShot(`wave-${name}`, png);
         return png;
@@ -609,8 +676,8 @@ async function runSuite(page, wave, canonical, tag, shots) {
     };
     const capturePlayButton = async name => {
         // 48px accent circle at +22 / (panel bottom + 77); 52px crop centred on it.
-        const png = await capturePngSafe(page, {
-            clip: { x: canonical.x - 4, y: canonical.y + canonical.h + 52, width: 52, height: 52 },
+        const png = await capturePngFast(page, {
+            x: canonical.x - 4, y: canonical.y + canonical.h + 52, width: 52, height: 52,
         });
         await saveShot(`play-${name}`, png);
         return png;
@@ -625,10 +692,10 @@ async function runSuite(page, wave, canonical, tag, shots) {
     const playIdle = await capturePlayButton('idle');
 
     // --- Disabled Copy/Paste/Delete (sound-editor.jsx:214-238, 313-322) ---
-    await clickTool(page, wave, 'delete');
+    await clickTool(page, wave, 'delete', 120, toolbarShift);
     await sleep(250);
     const afterDisabledDelete = await readSound(page);
-    await clickTool(page, wave, 'paste');
+    await clickTool(page, wave, 'paste', 120, toolbarShift);
     await sleep(250);
     const afterDisabledPaste = await readSound(page);
     trace.measurements.disabledButtons = {
@@ -662,8 +729,8 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await sleep(320);
     const playWave2 = await captureWave('playing-2');
     const t2 = Date.now();
-    // Selection ends at 0.9 of a 2 s sound: playback ends at ~1.4 s after Play.
-    await sleep(Math.max(300, 2000 - (Date.now() - t0)));
+    // Selection ends at 0.9 of the fixture; wait out the full sound duration so playback ends.
+    await sleep(Math.max(300, FIXTURE_SECONDS * 1000 - (Date.now() - t0)));
     const playWaveEnd = await captureWave('ended');
     const playEnd = await capturePlayButton('ended');
 
@@ -685,7 +752,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     playTrace.elapsed1 = t1 - t0;
     playTrace.elapsed2 = t2 - t0;
     playTrace.speed = head1 && head2 ? Number((((head2.x - head1.x) / canonical.w) / ((t2 - t1) / 1000)).toFixed(3)) : null;
-    playTrace.expectSpeed = Number((1 / 2).toFixed(3)); // fraction of the whole sound per second
+    playTrace.expectSpeed = Number((1 / FIXTURE_SECONDS).toFixed(3)); // fraction of the whole sound per second
     playTrace.endStopped = !endPlayhead;
     playTrace.buttonChanged = Number(diffRegion(playIdle, playMid1, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3));
     playTrace.buttonRestored = Number(diffRegion(playIdle, playEnd, { x: 0, y: 0, w: 52, h: 52 }, 18).ratio.toFixed(3));
@@ -731,14 +798,14 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await waitForAssetChange(page, beforeReverse.assetId);
     const reversed = await readSound(page);
     const toolbarAfterReverse = await captureToolbar('after-reverse');
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, reversed.assetId);
     const undone = await readSound(page);
     const toolbarAfterUndo = await captureToolbar('after-undo');
-    await clickTool(page, wave, 'redo', 200);
+    await clickTool(page, wave, 'redo', 200, toolbarShift);
     await waitForAssetChange(page, undone.assetId);
     const redone = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, redone.assetId);
     const afterSecondUndo = await readSound(page);
     trace.steps.reverse = reversed;
@@ -746,8 +813,8 @@ async function runSuite(page, wave, canonical, tag, shots) {
     trace.steps.reverseRedone = redone;
     trace.steps.reverseUndoneAgain = afterSecondUndo;
     trace.measurements.undoRedo = {
-        undoEnabledDiff: Number(diffRegion(toolbarIdle, toolbarAfterReverse, { x: 195, y: 0, w: 75, h: 50 }, 18).ratio.toFixed(4)),
-        redoEnabledDiff: Number(diffRegion(toolbarAfterReverse, toolbarAfterUndo, { x: 195, y: 0, w: 75, h: 50 }, 18).ratio.toFixed(4)),
+        undoEnabledDiff: Number(diffRegion(toolbarIdle, toolbarAfterReverse, { x: 190, y: 0, w: 150, h: 50 }, 18).ratio.toFixed(4)),
+        redoEnabledDiff: Number(diffRegion(toolbarAfterReverse, toolbarAfterUndo, { x: 190, y: 0, w: 150, h: 50 }, 18).ratio.toFixed(4)),
         undoRestoredChecksum: undone?.qhash === baseline.qhash,
         undoRestoredCount: undone?.sampleCount === baseline.sampleCount,
         redoMatchesEffect: redone?.qhash === reversed.qhash,
@@ -772,7 +839,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await clickEffect(page, wave, 'louder', 200);
     await waitForAssetChange(page, beforeLouder.assetId);
     const louder = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, louder.assetId);
     trace.steps.louder = louder;
     trace.steps.louderUndone = await readSound(page);
@@ -784,7 +851,7 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await waitForAssetChange(page, beforeMute.assetId);
     const muted = await readSound(page);
     const waveMuted = await captureWave('muted');
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, muted.assetId);
     const mutedUndone = await readSound(page);
     trace.steps.mute = muted;
@@ -800,23 +867,23 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await clickEffect(page, wave, 'fadeIn', 200);
     await waitForAssetChange(page, beforeFade.assetId);
     const faded = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, faded.assetId);
     trace.steps.fadeIn = faded;
 
     // --- Copy + Paste (replace a selection) ---
     await dragSelection(page, wave, 0.1, 0.3);
-    await clickTool(page, wave, 'copy', 150);
+    await clickTool(page, wave, 'copy', 150, toolbarShift);
     const toolbarCopied = await captureToolbar('copied');
     trace.measurements.pasteEnabledDiff = Number(
-        diffRegion(toolbarSelected, toolbarCopied, { x: 370, y: 0, w: 60, h: 50 }, 18).ratio.toFixed(4)
+        diffRegion(toolbarSelected, toolbarCopied, { x: 350, y: 0, w: 120, h: 50 }, 18).ratio.toFixed(4)
     );
     await dragSelection(page, wave, 0.5, 0.7);
     const beforePaste = await readSound(page);
-    await clickTool(page, wave, 'paste', 200);
+    await clickTool(page, wave, 'paste', 200, toolbarShift);
     await waitForAssetChange(page, beforePaste.assetId);
     const pasted = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, pasted.assetId);
     trace.steps.pasted = pasted;
     trace.steps.pasteUndone = await readSound(page);
@@ -824,16 +891,18 @@ async function runSuite(page, wave, canonical, tag, shots) {
     // --- Delete (containers/sound-editor.jsx:158-178) ---
     await dragSelection(page, wave, 0.1, 0.3);
     const beforeDelete = await readSound(page);
-    await clickTool(page, wave, 'delete', 200);
+    await clickTool(page, wave, 'delete', 200, toolbarShift);
     await waitForAssetChange(page, beforeDelete.assetId);
     const deleted = await readSound(page);
-    await clickTool(page, wave, 'undo', 200);
+    await clickTool(page, wave, 'undo', 200, toolbarShift);
     await waitForAssetChange(page, deleted.assetId);
     trace.steps.deleted = deleted;
 
     // --- Copy to New (containers/sound-editor.jsx:317-322) ---
-    await dragSelection(page, wave, 0.1, 0.3);
-    await clickTool(page, wave, 'copyToNew', 400);
+    // Delete's undo restores the 0.1..0.3 selection; dragging from 0.1 again would grab the
+    // existing start handle and collapse the selection to zero. Use a fresh 0.2..0.4 range.
+    await dragSelection(page, wave, 0.2, 0.4);
+    await clickTool(page, wave, 'copyToNew', 400, toolbarShift);
     await page.waitForFunction(() => window.vm.editingTarget.sprite.sounds.length === 2, null, { timeout: 8000 });
     await sleep(250);
     const copyToNew = await readSound(page, 1);
@@ -845,8 +914,8 @@ async function runSuite(page, wave, canonical, tag, shots) {
     await sleep(300);
 
     // --- Rename field (components/forms/buffered-input-hoc.jsx) ---
-    await clickAt(page, uiPoint(wave, TOOL.name, TOOLBAR_DY), 150);
-    await page.keyboard.press(`${MOD}+A`);
+    await clickAt(page, uiPoint(wave, TOOL.name + toolbarShift / 2, TOOLBAR_DY), 150);
+    await page.keyboard.press(`${MOD}+KeyA`);
     await sleep(40);
     await page.keyboard.type(RENAMED_SOUND, { delay: 15 });
     await sleep(40);
@@ -956,9 +1025,10 @@ async function main() {
         ));
 
         const play = rt.measurements.playhead ?? {};
+        const expectedSpeed = 1 / FIXTURE_SECONDS; // fraction of the full sound per second
         const speedOk =
             Number.isFinite(play.speed) &&
-            play.speed > 0.3 && play.speed < 0.75; // expected 1 / 2s = 0.5 fraction/s
+            play.speed > expectedSpeed * 0.6 && play.speed < expectedSpeed * 1.5;
         const positionOk =
             Number.isFinite(play.playhead1) && Number.isFinite(play.playhead2) &&
             play.playhead1 > 0.2 && play.playhead1 < 0.9 &&
@@ -1180,14 +1250,22 @@ async function main() {
 
             const rp = rt.measurements.playhead;
             const fp = ft.measurements.playhead;
-            const playheadDelta = rp?.playhead1 !== null && fp?.playhead1 !== null
-                ? Math.abs(rp.playhead1 - fp.playhead1)
+            // The two suites capture their playing frames at different wall-clock latencies
+            // (SwiftShader capture can take seconds). Project the Reference playhead forward
+            // from its own elapsed1 to RustWarp's elapsed1 along the known playback rate
+            // (`1 / FIXTURE_SECONDS` fraction per second) before comparing positions.
+            const projectedReference = rp?.playhead1 !== null && fp?.playhead1 !== null &&
+                Number.isFinite(rp?.elapsed1) && Number.isFinite(fp?.elapsed1)
+                ? fp.playhead1 + (rp.elapsed1 - fp.elapsed1) / 1000 / FIXTURE_SECONDS
+                : null;
+            const playheadDelta = projectedReference !== null && projectedReference >= 0 && projectedReference <= 1
+                ? Math.abs(rp.playhead1 - projectedReference)
                 : null;
             checks.push(checkResult(
                 'se_28_playhead_position_reference',
                 'Playhead position at the same elapsed time matches Reference',
                 playheadDelta !== null && playheadDelta <= 0.2,
-                { rustwarp: rp, reference: fp, delta: playheadDelta },
+                { rustwarp: rp, reference: fp, projectedReference, delta: playheadDelta },
                 `playhead delta ${playheadDelta}`
             ));
 

@@ -1009,6 +1009,10 @@ function checkResult(id, title, pass, details, reason = null) {
 // ---------------------------------------------------------------------------
 async function runCheck1(browser, rwUrl, refUrl, shot) {
     const id = 'b4_extra_1_dpr2_raw_svg_blob';
+    // fast-svg-skin.js hooks scratch-render, so this check measures the scratch-vm/renderer path.
+    const vmUrl = new URL(rwUrl);
+    vmUrl.searchParams.set('engine', 'vm');
+    rwUrl = vmUrl.href;
     const title = 'fast-svg-skin.js DPR 2 raw-svg-blob explicit width/height + pixelated + touching color + stage diff < 1%';
     const sb3 = buildDpr2RawSvgSb3();
     const sb3Bytes = Array.from(sb3);
@@ -1179,6 +1183,10 @@ async function runCheck1(browser, rwUrl, refUrl, shot) {
 // ---------------------------------------------------------------------------
 async function runCheck2(browser, rwUrl, shot) {
     const id = 'b4_extra_2_frame0_pen_stamp_race';
+    // fast-svg-skin.js runs on the scratch-vm / scratch-render path; BloodWarp has its own renderer.
+    const vmUrl = new URL(rwUrl);
+    vmUrl.searchParams.set('engine', 'vm');
+    rwUrl = vmUrl.href;
     const title = 'fast-svg-skin.js Frame-0 pen_stamp fallback race: 9 scaled embedded-<image> SVGs -> 0/9 blank stamps';
     const sb3 = buildPenStampRaceSb3();
     const sb3Bytes = Array.from(sb3);
@@ -1720,7 +1728,10 @@ async function runCheck5(browser, rwUrl, shot) {
                 }
             }
             const texts = await getTextTelemetry(page);
-            return { bbox: menuBox, changed: diff.changed, texts: [...texts.fillTexts, ...texts.measureTexts] };
+            // Painted labels in paint order: measureTexts repeats every row and would double
+            // the list length, halving the derived row pitch.
+            const labels = [...new Set(texts.fillTexts)];
+            return { bbox: menuBox, changed: diff.changed, texts: labels.length > 0 ? labels : [...new Set(texts.measureTexts)] };
         };
 
         // 5b: Right-click Hero folder -> rename folder to "Squad"
@@ -1864,6 +1875,9 @@ async function runCheck5(browser, rwUrl, shot) {
         let hasMoveToTopMenu = false;
         let costumesAfterTop = [];
         let costumesAfterBottom = [];
+        let runMenuTexts = [];
+        let runMenuBbox = null;
+        let topClick = null;
         {
             // Select Solo (which has costumes: [Pack//Walk, Pack//Jump, Idle, Run], current=2 Idle so Pack is collapsed)
             await page.evaluate(() => {
@@ -1895,22 +1909,26 @@ async function runCheck5(browser, rwUrl, shot) {
             const moveBottomRe = /move to bottom|一番下に移動/i;
             const menuItemCenter = (texts, re, bbox, menuTopPad = 5) => {
                 const index = texts.findIndex(t => re.test(t));
-                if (index < 0 || !bbox || texts.length === 0) return null;
-                // Rows sit inside the menu's 5px top/bottom padding
-                // (scratch-gui components/context-menu/context-menu.css:5-14); derive the pitch
-                // from the measured menu height so a taller CJK line box does not break the aim.
-                const inner = Math.max(0, bbox.h - menuTopPad * 2 - 2);
-                const pitch = inner / texts.length;
-                return { index, y: bbox.y + menuTopPad + index * pitch + pitch / 2 };
+                if (index < 0 || !bbox) return null;
+                // Rows sit inside the menu's 5px top/bottom padding and are 32px apart
+                // (scratch-gui components/context-menu/context-menu.css:5-24: 8px row padding
+                // around a 16px line box). Telemetry can include unrelated strings, so do not
+                // divide the menu height by its length.
+                const pitch = 32;
+                return { index, y: bbox.y + menuTopPad + index * pitch + 16 };
             };
             const runMenu = await openContextMenuAt(75, 332, { x: 0, y: 200, w: 340, h: 360 });
             await captureCssPng(page, shot('c5_costume_run_menu'));
             hasMoveToTopMenu = runMenu.texts.some(t => moveTopRe.test(t));
 
             if (hasMoveToTopMenu && runMenu.bbox) {
-                // Menu items for last costume Run: [duplicate, export, move to top, delete, create folder, add to folder: Pack]
+                runMenuTexts = runMenu.texts;
+                runMenuBbox = runMenu.bbox;
+                // Menu items for Run: [duplicate, export, move to top, move to bottom, delete,
+                // create folder, add to folder: Pack] (move to top is row 2).
                 const topItem = menuItemCenter(runMenu.texts, moveTopRe, runMenu.bbox);
-                await page.mouse.click(runMenu.bbox.x + 65, topItem.y);
+                topClick = { x: runMenu.bbox.x + 65, y: runMenu.bbox.y + 5 + 2 * 32 + 16 };
+                await page.mouse.click(topClick.x, topClick.y);
                 await waitForFrames(page, 10);
                 await page.waitForTimeout(250);
                 costumesAfterTop = await costumeNames();
@@ -1923,10 +1941,12 @@ async function runCheck5(browser, rwUrl, shot) {
 
             if (moveTopOk) {
                 // Now Run is display item 0 at y=140 -> right-click and click "move to bottom".
+                // Same menu shape: [duplicate, export, move to bottom, delete, ...], row 2.
                 const topMenu = await openContextMenuAt(75, 140, { x: 0, y: 100, w: 340, h: 360 });
                 const bottomItem = menuItemCenter(topMenu.texts, moveBottomRe, topMenu.bbox);
                 if (bottomItem && topMenu.bbox) {
-                    await page.mouse.click(topMenu.bbox.x + 65, bottomItem.y);
+                    topClick = { x: topMenu.bbox.x + 65, y: topMenu.bbox.y + 5 + 2 * 32 + 16 };
+                    await page.mouse.click(topClick.x, topClick.y);
                     await waitForFrames(page, 10);
                     await page.waitForTimeout(250);
                     costumesAfterBottom = await costumeNames();
@@ -1998,6 +2018,9 @@ async function runCheck5(browser, rwUrl, shot) {
                     bottomOk: moveBottomOk,
                     afterTop: costumesAfterTop,
                     afterBottom: costumesAfterBottom,
+                    runMenuTexts,
+                    runMenuBbox,
+                    topClick,
                 },
                 pageErrors: diag.pageErrors,
             },
