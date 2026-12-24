@@ -1,5 +1,9 @@
 name: Build the engine's wasm
 description: Writes engine/dist/{rt,bwc}.wasm, or takes them from the cache when their sources have not changed.
+inputs:
+  symbols:
+    description: Keep wasm name sections (separate cache, for CPU profiling)
+    default: "false"
 runs:
   using: composite
   steps:
@@ -7,13 +11,14 @@ runs:
       id: dist
       with:
         path: engine/dist
-        key: engine-${{ hashFiles('engine/compiler/*.blood', 'engine/rt/**', 'engine/build.sh', 'engine/tools/rtcc', '.github/actions/engine-wasm/action.yml') }}
+        key: engine-symbols${{ inputs.symbols }}-${{ hashFiles('engine/compiler/*.blood', 'engine/rt/**', 'engine/build.sh', 'engine/tools/rtcc', '.github/actions/engine-wasm/action.yml') }}
     - if: steps.dist.outputs.cache-hit != 'true'
       shell: bash
       working-directory: engine
       env:
         GH_TOKEN: ${{ github.token }}
         BLOOD_CC: clang-20 # clang 18 cannot read what Blood 0.0.19 writes
+        BLOOD_FLAGS: ${{ inputs.symbols == 'true' && '--symbols' || '' }}
       run: |
         apt() { sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=20 "$@"; }
         apt update && apt install -y --no-install-recommends clang-20 lld-20

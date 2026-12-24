@@ -182,6 +182,8 @@ export class Input {
         // Renderer target arrays are back-to-front everywhere in the host contract;
         // pick walks them in reverse and returns an index into this same array.
         const ptrs = rt.targetPointersBackToFront();
+        // Looking at the pictures can mean waiting for the GPU. Where nothing answers a click, it makes no difference.
+        if (!rt.scriptsByHat.has('click') && !rt.targets.some(target => target.draggable)) return rt.getTargetForStage();
         const index = rt.renderer.pick(rt.memory, this.pointerX, this.pointerY, ptrs) | 0;
         return rt.targetByPtr.get(ptrs[index]) || rt.getTargetForStage();
     }

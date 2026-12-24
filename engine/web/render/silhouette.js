@@ -1,26 +1,5 @@
 // MPL-2.0. Ported from scratch-render/src/Silhouette.js.
-let reading;
-
-// The pixels of a picture. It is drawn where it is read: getting one back from the GPU waits for everything
-// given to it before. Making even such a canvas talks to the GPU, so one is made early and only ever grows.
-export const readPicture = (source, width, height, scale = 0, shift = 0) => {
-    if (!reading) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 960;
-        canvas.height = 720;
-        reading = canvas.getContext('2d', {willReadFrequently: true});
-    }
-    const {canvas} = reading;
-    if (canvas.width < width) canvas.width = width;
-    if (canvas.height < height) canvas.height = height;
-    reading.setTransform(1, 0, 0, 1, 0, 0);
-    reading.clearRect(0, 0, width, height);
-    if (scale) {
-        reading.setTransform(scale, 0, 0, scale, shift, shift);
-        reading.drawImage(source, 0, 0);
-    } else if (source) reading.drawImage(source, 0, 0, width, height);
-    return reading.getImageData(0, 0, width, height).data;
-};
+let updateCanvas;
 const intMin = (i, j) => j ^ ((i ^ j) & ((i - j) >> 31));
 const intMax = (i, j) => i ^ ((i ^ j) & ((i - j) >> 31));
 const getPoint = ({_width: width, _height: height, _colorData: data}, x, y) => {
@@ -84,7 +63,15 @@ export class Silhouette {
     unlazy () {
         if (!this._lazyData) return;
         const width = this._width, height = this._height;
-        if (width && height) this._colorData = readPicture(this._lazyData, width, height);
+        if (width && height) {
+            if (!updateCanvas) updateCanvas = document.createElement('canvas');
+            updateCanvas.width = width;
+            updateCanvas.height = height;
+            const ctx = updateCanvas.getContext('2d', {willReadFrequently: true});
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(this._lazyData, 0, 0, width, height);
+            this._colorData = ctx.getImageData(0, 0, width, height).data;
+        }
         this._lazyData = null;
     }
     colorAtNearest (vec, dst) {
