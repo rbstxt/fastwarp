@@ -323,6 +323,7 @@ export function setupPage () {
     const params = new URLSearchParams(location.search);
     const headless = params.has('headless');
     const root = document.querySelector('#player');
+    if (!root) return; // a page with controls of its own, such as headless/index.html
     const player = new Player(root, {headless});
 
     const $ = selector => root.querySelector(selector);
