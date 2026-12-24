@@ -537,7 +537,7 @@ fn inside(mut c: C, l: u64, t: u64) {
 }
 
 /// 2つの式が同じコードになるか(副作用のない式だけを比べる)
-fn same_expr(c: C, a: u64, b: u64) -> bool {
+pub fn same_expr(c: C, a: u64, b: u64) -> bool {
     if a == b { return true }
     let x = c.ns[a]
     let y = c.ns[b]
@@ -609,7 +609,10 @@ fn read_num(mut c: C) {
 pub fn cast(mut c: C, m: u64) { if (m & 48) != 0 { read_num(mut c) } else { if (m & 60) != 0 { chk(mut c) } } }
 
 /// その場で正確な数値にするもの。リストの要素と引数は、数値でないものが混じりやすいので、式全体をやり直さずに済ませる
-fn settled(c: C, i: u64) -> bool { c.ns[i].op is .Get | .Arg }
+fn settled(c: C, i: u64) -> bool { c.ns[i].op is .Get | .Arg || is_shared(c.ns[i]) }
+
+/// 使い回すために読んでおいたリストの要素(share.blood)。元の式と同じく、使う所で数値にする
+fn is_shared(n: N) -> bool { n.op == Op.Tmp && n.c == 1 }
 
 /// 演算の中の値としてNaNになりうるか
 pub fn shaky(c: C, i: u64) -> bool { !settled(c, i) && c.bail[i] }
@@ -635,8 +638,13 @@ fn cast_item(mut c: C, v: u64) {
 }
 
 /// 演算の中の値
-fn nx(mut c: C, i: u64) {
+pub fn nx(mut c: C, i: u64) {
     let n = c.ns[i]
+    if is_shared(n) {
+        c.get_(n.a)
+        cast(mut c, n.m)
+        return
+    }
     if n.op == Op.Arg {
         if c.inline_arg != NONE {
             c.get_(c.inline_arg)

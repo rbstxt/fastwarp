@@ -1,5 +1,5 @@
 // MPL-2.0. Costume skin, SVG MIP and atlas logic ported from scratch-render BitmapSkin.js, SVGSkin.js and scratch-svg-renderer.
-import {Silhouette} from './silhouette.js';
+import {Silhouette, readPicture} from './silhouette.js';
 import {loadSvgString, serializeSvgToString, inlineSvgFonts} from './svg/load-svg.js';
 import {findCover} from './cover.js';
 import {fontsFor} from './fonts.js';
@@ -188,6 +188,7 @@ export class CostumeStore {
         this.bytes = 0;
         this.time = 0;
         this.prepared = 0;
+        readPicture(null, 1, 1); // made before the GPU has work to wait for
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
         this.lazy = false;
@@ -507,8 +508,8 @@ export class CostumeStore {
         const scale = this.outlineScale(costume, scaleX, scaleY);
         if (scale && costume.silhouetteScale !== scale) {
             costume.silhouette = new Silhouette();
-            costume.silhouette.update(this._rasterizeSvgMIP(costume, scale));
-            costume.silhouette.unlazy();
+            const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+            costume.silhouette.updatePixels(width, height, readPicture(costume.source, width, height, scale));
             costume.silhouetteScale = scale;
         }
         return costume.silhouette;
