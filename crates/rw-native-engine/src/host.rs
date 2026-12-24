@@ -662,6 +662,10 @@ pub fn make_clone(cx: &mut Cx, id: TargetId) -> Result<()> {
     let place = h.layers.iter().rposition(|t| *t == id).unwrap_or(h.layers.len());
     h.layers.insert(place.max(1).min(h.layers.len()), clone);
     h.layers_changed();
+    // As updateAllDrawableProperties does: a loop that makes clones goes round once in a frame.
+    if mem(cx).i32(ptr + at::VISIBLE) != 0 {
+        request_redraw(cx);
+    }
     if let Some(starts) = cx.data().hat(Hat::Clone) {
         crate::scheduler::start(cx, starts, Some(clone), None)?;
     }
