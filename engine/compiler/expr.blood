@@ -2414,7 +2414,7 @@ fn pre(mut c: C, i: u64) {
         c.imp[n.b] = false
         lift(mut c, n.a)
         lift(mut c, j.a)
-        lift(mut c, j.b)
+        lift_text(mut c, j.b)
         return
     }
     if !calls && (n.op is .Lt | .Gt | .Eq) {
@@ -2466,6 +2466,7 @@ fn lift_text(mut c: C, i: u64) {
         lift(mut c, i)
         return
     }
+    jot(mut c, i)
     c.imp[i] = false
     lift_text(mut c, c.ns[i].a)
     lift_text(mut c, c.ns[i].b)
