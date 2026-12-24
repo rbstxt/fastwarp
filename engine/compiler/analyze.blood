@@ -5,6 +5,7 @@ pub fn analyze(mut c: C) {
     clones(mut c)
     if c.conflict { taint(mut c) }
     observe(mut c)
+    fold_pass(mut c)
     layout(mut c)
     c.changed = true
     while c.changed {
