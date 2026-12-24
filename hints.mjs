@@ -9,7 +9,7 @@ export function hint(u){
       for(let i=0;i<c;i++){const size=rd(),start=p,end=p+size;const h=[];
         const nl=rd();for(let k=0;k<nl;k++){rd();p++}
         const st=[];
-        const call=()=>{for(const x of st)if(x.if!=null)x[x.arm]=true};
+        const call=()=>{for(let i=st.length-1;i>=0;i--)if(st[i].if!=null){st[i][st[i].arm]=true;if(process.env.HINT==='1')continue;break}};
         while(p<end){const pos=p,op=u[p++];
           if(op===2||op===3||op===4||op===6){if(u[p]===0x40||u[p]>=0x60&&u[p]<128)p++;else rd();st.push(op===4?{if:pos,arm:'a'}:{if:null})}
           else if(op===5){st.at(-1).arm='b'}
