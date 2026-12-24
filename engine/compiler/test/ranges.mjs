@@ -25,7 +25,8 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
   const residue = expr('mod', variable('phase'), value(divisor));
   const even = block('operator_equals', { OPERAND1: expr('mod', variable('phase'), value(2)), OPERAND2: value(0) });
   const evenadd = block('control_if', { CONDITION: [2, even], SUBSTACK: [2, add('total', value(1))] });
-  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'evenmod'
+  const body = kind === 'sign' ? set('total', expr('divide', value(1), residue)) : kind === 'zeromod' ? set('total', residue) : kind === 'latetotal'
+    ? chain(add('phase', value(stride)), add('total', variable('phase'))) : kind === 'evenmod'
     ? chain(evenadd, add('phase', value(stride))) : kind === 'table'
     ? chain(add('phase', value(1)), add('total', item(variable('phase'))))
     : kind === 'modrec'
@@ -38,8 +39,6 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
           set('w', expr('mod', variable('w'), value(divisor))))
         : kind === 'ordermod'
           ? chain(add('u', value(-7)), set('total', expr('mod', expr('add', variable('total'), variable('u')), value(divisor))))
-          : kind === 'latetotal'
-            ? chain(add('phase', value(stride)), add('total', variable('phase')))
         : kind === 'infmod' || kind === 'nanmod'
           ? (() => {
             const inf = () => expr('multiply', value(1e308), value(10));
