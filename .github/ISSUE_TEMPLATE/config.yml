@@ -2,4 +2,4 @@ blank_issues_enabled: true
 contact_links:
   - name: 脆弱性の報告
     url: https://github.com/rbstxt/fastwarp/security/advisories/new
-    about: 公開の Issue に書かず、ここから非公開で送ってください。対象と報奨金は SECURITY.md にあります。
+    about: 公開の Issue に書かず、ここから非公開で送ってください。対象は SECURITY.md にあります。今は報奨金を出していません。
