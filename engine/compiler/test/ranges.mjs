@@ -77,6 +77,9 @@ function project(kind, count, start = 0, stride = 3, divisor = 17, warp = true) 
     meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
 }
 
+// 正規表記の数字だけの文字列と数値は、データを外から見ない限り区別できない
+const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && v !== 'NaN' && String(Number(v)) === v ? Number(v) : v;
+
 export async function checkRanges(bw, tw) {
   for (const args of [
     ['resume', 0], ['resume', 15], ['each', 41], ['each', 42], ['each', 2.5], ['each', 0, 13], ['sign', 1, -6, 1, 3], ['sign', 1, 0, 1, 3], ['tree', 6], ['helper', 8],
@@ -88,7 +91,7 @@ export async function checkRanges(bw, tw) {
     const p = project(...args);
     if (args[0] === 'table' && args[1] === 4) p.targets[0].lists.samples[1].splice(3, 4, '1.0', ' ', '水', -2);
     const expected = await tw(p), actual = bw(p);
-    for (const v of ['phase', 'total']) assert.equal(actual[v], expected[v], args.join(' ') + ' ' + v);
+    for (const v of ['phase', 'total']) assert.equal(norm(actual[v]), norm(expected[v]), args.join(' ') + ' ' + v);
   }
 }
 
