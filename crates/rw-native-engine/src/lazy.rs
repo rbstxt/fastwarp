@@ -18,7 +18,7 @@
 use crate::exnref::{leb_u32, read_leb};
 use crate::host::{Cx, Host};
 use crate::inject::{ctl, state, thread};
-use crate::order::Order;
+use crate::engine::Code;
 use crate::values::Mem;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
@@ -26,8 +26,6 @@ use std::ops::Range;
 use std::sync::{Arc, mpsc};
 use wasmparser::{BinaryReader, FunctionBody, Operator};
 use wasmtime::{AsContextMut, Caller, Func, FuncType, Instance, Linker, Module, Ref, RefType, Store, Table, TableType, Tag, TagType, Val, ValType};
-
-const HINTS: &[u8] = b"\x19metadata.code.branch_hint";
 
 /// Smaller modules (bytes of code) are compiled at once.
 const LEAST: usize = 12 << 10;
@@ -67,6 +65,8 @@ struct Uses {
     calls: Vec<Call>,
     imports: Vec<u32>,
     types: Vec<u32>,
+    /// It has a loop itself.
+    loops: bool,
 }
 
 impl Uses {
@@ -93,7 +93,11 @@ impl Uses {
                     uses.types.push(type_index);
                     continue;
                 }
-                Operator::Loop { blockty } => (blockty, !(std::mem::take(&mut resumes) && blocks.len() == 1)),
+                Operator::Loop { blockty } => {
+                    let own = !(std::mem::take(&mut resumes) && blocks.len() == 1);
+                    uses.loops |= own;
+                    (blockty, own)
+                }
                 Operator::Block { blockty } | Operator::If { blockty } | Operator::Try { blockty } => (blockty, busy),
                 Operator::TryTable { try_table } => (try_table.ty, busy),
                 Operator::End => {
@@ -114,7 +118,7 @@ impl Uses {
 
 type Chosen = HashMap<u32, Uses>;
 
-/// A module as `hints.rs` leaves it, in pieces.
+/// A module as `inject.rs` leaves it, in pieces.
 pub struct Split {
     wasm: Vec<u8>,
     types: Vec<Range<usize>>,
@@ -132,8 +136,6 @@ pub struct Split {
     exports: Vec<(Range<usize>, u8, u32)>,
     start: Option<u32>,
     bodies: Vec<Range<usize>>,
-    /// Of a function: its hints, with how many they are in front.
-    hints: HashMap<u32, Range<usize>>,
     pass: u32,
     run: u32,
     lazy_pass: crate::inject::LazyPass,
@@ -166,25 +168,16 @@ fn counted(count: u32) -> Vec<u8> {
     out
 }
 
-/// As long as what stands there: numbers may have more bytes than they need.
-fn put_leb(out: &mut [u8], mut v: u32) {
-    let last = out.len() - 1;
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = (v & 0x7F) as u8 | if i < last { 0x80 } else { 0 };
-        v >>= 7;
-    }
-}
-
 impl Split {
     /// Takes the module, but for one that has anything which the compiler does not write today; that is compiled as a whole.
-    pub fn new(module: &mut Vec<u8>, order: &Order, lazy_pass: crate::inject::LazyPass, leaves: &[u32]) -> Result<Split> {
-        let leaves: Vec<u32> = leaves.iter().map(|&f| order.index(f)).collect();
+    pub fn new(module: &mut Vec<u8>, lazy_pass: crate::inject::LazyPass, leaves: &[u32]) -> Result<Split> {
+        let leaves = leaves.to_vec();
         let mut leaf_of: HashMap<u32, Vec<u32>> = HashMap::new();
         leaves.iter().enumerate().for_each(|(leaf, &f)| leaf_of.entry(f).or_default().push(leaf as u32));
         let scripts = (leaves.len() - lazy_pass.enters.len()) as u32;
-        let enters = lazy_pass.enters.clone().enumerate().map(|(i, f)| (order.index(f), scripts + i as u32)).collect();
+        let enters = lazy_pass.enters.clone().enumerate().map(|(i, f)| (f, scripts + i as u32)).collect();
         let mut s = Split { types: Vec::new(), params: Vec::new(), imports: Vec::new(), import_types: Vec::new(), first: 0, function_types: Vec::new(), tag_type: u32::MAX, globals: None, exports: Vec::new(), start: None,
-            bodies: Vec::new(), hints: HashMap::new(), pass: 0, run: 0, lazy_pass, leaves, leaf_of, enters, wasm: Vec::new() };
+            bodies: Vec::new(), pass: 0, run: 0, lazy_pass, leaves, leaf_of, enters, wasm: Vec::new() };
         let (wasm, mut pos) = (&module[..], 8);
         while pos < wasm.len() {
             let id = wasm[pos];
@@ -258,20 +251,6 @@ impl Split {
                         Ok(())
                     })?;
                 }
-                0 if wasm[pos..end].starts_with(HINTS) => {
-                    pos += HINTS.len();
-                    list(wasm, &mut pos, |b, p| {
-                        let function = read_leb(b, p)?;
-                        let from = *p;
-                        list(b, p, |b, p| {
-                            read_leb(b, p)?;
-                            *p += 2;
-                            Ok(())
-                        })?;
-                        s.hints.insert(function, from..*p);
-                        Ok(())
-                    })?;
-                }
                 0 | 4 | 9 => {}
                 _ => bail!("an unexpected section"),
             }
@@ -286,8 +265,8 @@ impl Split {
         Ok(s)
     }
 
-    /// The module that this was made of.
-    pub fn into_wasm(self) -> Vec<u8> { self.wasm }
+    /// Bytes of the module.
+    pub fn size(&self) -> usize { self.wasm.len() }
 
     fn export(&self, name: &str) -> Option<u32> { self.exports.iter().find(|e| self.wasm[e.0.clone()].ends_with(name.as_bytes()) && e.0.len() == name.len() + 1).map(|e| e.2) }
 
@@ -316,19 +295,22 @@ impl Split {
         }
     }
 
-    /// The functions that have to come together with these: all that they call in loops, with everything those call, and small ones.
-    /// `there`: need not come again, where the call may go by way of the table.
-    fn choose(&self, roots: &[u32]) -> Result<Chosen> {
+    /// The functions that have to come together with these, in two parts: the first runs through once when it is called; the second has
+    /// loops, with all that is called in them. Calls between the two go by way of the table.
+    fn choose(&self, roots: impl Iterator<Item = u32>) -> Result<[Chosen; 2]> {
         let mut chosen: HashMap<u32, (bool, Uses)> = HashMap::new();
-        let mut todo: Vec<(u32, bool)> = roots.iter().map(|&f| (f, false)).collect();
+        let mut todo: Vec<(u32, bool)> = roots.map(|f| (f, false)).collect();
         while let Some((f, busy)) = todo.pop() {
-            let uses = match chosen.remove(&f) {
+            let (busy, uses) = match chosen.remove(&f) {
                 Some((was, uses)) if was || !busy => {
                     chosen.insert(f, (was, uses));
                     continue;
                 }
-                Some((_, uses)) => uses,
-                None => self.uses(f, true)?,
+                Some((_, uses)) => (busy, uses),
+                None => {
+                    let uses = self.uses(f, true)?;
+                    (busy || uses.loops && self.own(f).is_none(), uses)
+                }
             };
             for call in &uses.calls {
                 if busy || call.busy || self.body(call.function).len() <= SMALL && !self.enters.contains_key(&call.function) {
@@ -337,11 +319,21 @@ impl Split {
             }
             chosen.insert(f, (busy, uses));
         }
-        Ok(chosen.into_iter().map(|(f, (_, uses))| (f, uses)).collect())
+        let (mut once, mut busy) = (Chosen::new(), Chosen::new());
+        for (f, (is_busy, uses)) in chosen {
+            if is_busy { &mut busy } else { &mut once }.insert(f, uses);
+        }
+        // Every module has to set its globals.
+        for part in [&mut once, &mut busy] {
+            if let Some(start) = self.start.filter(|_| !part.is_empty()) {
+                part.insert(start, self.uses(start, true)?);
+            }
+        }
+        Ok([once, busy])
     }
 
-    /// Whether a function is worth an entry in the table: small ones come along with each part that calls them.
-    fn listed(&self, f: u32) -> bool { self.leaf_of.contains_key(&f) || self.body(f).len() > SMALL }
+    /// Whether a function is worth an entry in the table: small ones that run through once come along with each part that calls them.
+    fn listed(&self, f: u32, uses: &Uses) -> bool { self.leaf_of.contains_key(&f) || self.body(f).len() > SMALL || uses.loops }
 
     /// The types and imports, of which only those are kept that something uses: Cranelift has to make a function for each type
     /// in a module. `ty` stands for a function without parameters and results.
@@ -381,7 +373,7 @@ impl Split {
     }
 
     /// The module with its tag imported, and without what nothing in it uses.
-    pub fn whole(&self) -> Result<Vec<u8>> {
+    pub fn whole(&self) -> Result<Code> {
         use rayon::prelude::*;
         let all: Vec<Uses> = (0..self.bodies.len()).into_par_iter().map(|i| self.uses(self.first + i as u32, false)).collect::<Result<_>>()?;
         let mut used = vec![false; self.bodies.len()];
@@ -405,19 +397,13 @@ impl Split {
             let size = read_leb(&self.wasm, &mut pos)? as usize;
             pos += size;
             match id {
-                1 | 2 | 4 | 9 | 13 => {}
+                0 | 1 | 2 | 4 | 9 | 13 => {}
                 3 => {
                     let mut types = counted(self.bodies.len() as u32);
                     self.function_types.iter().zip(&used).for_each(|(ty, used)| leb_u32(&mut types, if *used { *ty } else { self.types.len() as u32 + 1 }));
                     section(&mut out, 3, &[&types]);
                 }
                 7 => self.export_section(&mut out, |f| f),
-                0 => {
-                    let own: Vec<u32> = (self.first..).zip(&used).filter(|(_, used)| **used).map(|(f, _)| f).collect();
-                    if self.wasm[pos - size..pos].starts_with(HINTS) {
-                        self.hint_section(&mut out, &own, |f| f);
-                    }
-                }
                 10 => {
                     let mut code = Vec::with_capacity(size);
                     leb_u32(&mut code, self.bodies.len() as u32);
@@ -431,7 +417,7 @@ impl Split {
                 _ => out.extend_from_slice(&self.wasm[from..pos]),
             }
         }
-        Ok(out)
+        Ok(Code { wasm: out, first_script: self.first_script() })
     }
 
     /// What the host asks for.
@@ -448,23 +434,14 @@ impl Split {
         section(out, 7, &[&counted(count), &exports]);
     }
 
-    fn hint_section(&self, out: &mut Vec<u8>, functions: &[u32], new: impl Fn(u32) -> u32) {
-        let (mut hints, mut count) = (Vec::new(), 0);
-        for f in functions {
-            if let Some(own) = self.hints.get(f) {
-                count += 1;
-                leb_u32(&mut hints, new(*f));
-                hints.extend_from_slice(&self.wasm[own.clone()]);
-            }
-        }
-        section(out, 0, &[HINTS, &counted(count), &hints]);
-    }
+    /// The compiler puts those that belong to no script in front of them all.
+    fn first_script(&self) -> u32 { self.leaves.iter().copied().min().unwrap_or(u32::MAX) }
 
     /// A module of some functions. The first part also has what the host calls.
-    fn part(&self, chosen: &Chosen, first: bool, there: &[bool]) -> Vec<u8> {
+    fn part(&self, chosen: &Chosen, first: bool, there: &[bool]) -> Code {
         let mut own: Vec<u32> = chosen.keys().copied().collect();
         own.sort_unstable();
-        // In the old order, so no number gets larger and each fits in the place of the old one.
+        // In the old order.
         let new = |f: u32| self.first + own.binary_search(&f).unwrap() as u32;
         let ty = |f: u32| self.function_types[(f - self.first) as usize];
         // Behind them come functions that call any of a type, the last argument being its entry in the table, and one for `enter`.
@@ -504,7 +481,7 @@ impl Split {
             section(&mut out, 8, &[&counted(new(start))]);
         }
         let (mut elements, mut count) = (Vec::new(), 0);
-        for &f in own.iter().filter(|f| self.listed(**f) && !there[(**f - self.first) as usize]) {
+        for &f in own.iter().filter(|f| self.listed(**f, &chosen[f]) && !there[(**f - self.first) as usize]) {
             for entry in self.leaf_of.get(&f).into_iter().flatten().copied().chain([self.entry(f)]) {
                 count += 1;
                 elements.extend_from_slice(&[0, 0x41]);
@@ -515,19 +492,15 @@ impl Split {
         }
         section(&mut out, 9, &[&counted(count), &elements]);
 
-        let (mut hints, mut hinted, mut code) = (Vec::new(), 0, counted((own.len() + any.len()) as u32));
+        let mut code = counted((own.len() + any.len()) as u32);
         for &f in &own {
             let (old, mut body, mut copied) = (self.own(f).unwrap_or_else(|| self.body(f)), Vec::new(), 0);
-            // By how much the code from there on has moved.
-            let mut moved = vec![(0, 0)];
             for call in &chosen[&f].calls {
                 body.extend_from_slice(&old[copied..call.at - 1]);
                 copied = call.at + call.len;
                 if chosen.contains_key(&call.function) {
                     body.push(0x10);
-                    let at = body.len();
-                    body.resize(at + call.len, 0);
-                    put_leb(&mut body[at..], new(call.function));
+                    leb_u32(&mut body, new(call.function));
                 } else {
                     let enter = self.enters.get(&call.function);
                     body.push(0x41);
@@ -535,35 +508,19 @@ impl Split {
                     body.push(0x10);
                     let i = any.binary_search(&(ty(call.function), enter.is_some())).unwrap();
                     leb_u32(&mut body, self.first + (own.len() + i) as u32);
-                    moved.push((copied as u32, (body.len() - copied) as u32));
                 }
             }
             body.extend_from_slice(&old[copied..]);
             leb_u32(&mut code, body.len() as u32);
             code.extend_from_slice(&body);
-            if let Some(old) = self.hints.get(&f).filter(|_| self.own(f).is_none()) {
-                hinted += 1;
-                leb_u32(&mut hints, new(f));
-                let mut pos = old.start;
-                let _ = read_leb(&self.wasm, &mut pos).map(|count| leb_u32(&mut hints, count));
-                pos = old.start;
-                let _ = list(&self.wasm, &mut pos, |b, p| {
-                    let at = read_leb(b, p)?;
-                    leb_u32(&mut hints, at + moved[moved.partition_point(|m| m.0 <= at) - 1].1);
-                    hints.extend_from_slice(&b[*p..*p + 2]);
-                    *p += 2;
-                    Ok(())
-                });
-            }
         }
         for &(ty, enter) in &any {
             let body = self.call_any(ty, enter);
             leb_u32(&mut code, body.len() as u32);
             code.extend_from_slice(&body);
         }
-        section(&mut out, 0, &[HINTS, &counted(hinted), &hints]);
         section(&mut out, 10, &[&code]);
-        out
+        Code { wasm: out, first_script: self.first + own.partition_point(|&f| f < self.first_script()) as u32 }
     }
 
     /// Calls a function by its entry in the table, where it may have to be put first.
@@ -595,23 +552,37 @@ impl Split {
         out
     }
 
-    /// The first part, or `None` where it would be most of the module.
-    pub fn first_part(&self, flags: impl Iterator<Item = u32>, mode: Mode) -> Result<Option<(Vec<u8>, Vec<bool>)>> {
+    /// The modules to begin with, or `None` where they would have most of the code.
+    pub fn first_parts(&self, flags: impl Iterator<Item = u32>, mode: Mode) -> Result<Option<FirstParts>> {
         let all: usize = self.bodies.iter().map(|b| b.len()).sum();
         if mode == Mode::Auto && all < LEAST {
             return Ok(None);
         }
-        let mut roots: Vec<u32> = [Some(self.run), self.start, Some(self.pass)].into_iter().flatten().collect();
-        roots.extend(flags.filter_map(|leaf| self.leaves.get(leaf as usize)));
         let mut there = vec![false; self.bodies.len()];
-        let chosen = self.choose(&roots)?;
-        if mode == Mode::Auto && chosen.keys().map(|&f| self.body(f).len()).sum::<usize>() > all / 2 {
+        let chosen = self.choose([self.run, self.pass].into_iter().chain(flags.filter_map(|leaf| self.leaves.get(leaf as usize).copied())))?;
+        let size: usize = chosen.iter().flat_map(|part| part.keys()).map(|&f| self.body(f).len()).sum();
+        if mode == Mode::Auto && size > all / 4 * 3 {
             return Ok(None);
         }
-        let part = self.part(&chosen, true, &there);
-        chosen.keys().filter(|&&f| self.listed(f)).for_each(|&f| there[(f - self.first) as usize] = true);
-        Ok(Some((part, there)))
+        let codes = self.parts(&chosen, true, &mut there);
+        Ok(Some(FirstParts { codes, there }))
     }
+
+    /// The modules for what was chosen, which is there from now on.
+    fn parts(&self, chosen: &[Chosen; 2], first: bool, there: &mut [bool]) -> [Option<Code>; 2] {
+        let one = |i: usize, first| (!chosen[i].is_empty()).then(|| self.part(&chosen[i], first, there));
+        let codes = [one(0, first), one(1, false)];
+        for (&f, _) in chosen.iter().flatten().filter(|(f, uses)| self.listed(**f, uses)) {
+            there[(f - self.first) as usize] = true;
+        }
+        codes
+    }
+}
+
+pub struct FirstParts {
+    /// That with `run` and `pass`, and the other one.
+    pub codes: [Option<Code>; 2],
+    pub there: Vec<bool>,
 }
 
 /// A number that is not negative, as `i32.const` takes it.
@@ -640,8 +611,7 @@ pub fn compile_whole(engine: &wasmtime::Engine, split: &Arc<Split>) -> Result<mp
     let (send, receive) = mpsc::channel();
     let (engine, split) = (engine.clone(), split.clone());
     std::thread::Builder::new().name("compile".into()).spawn(move || {
-        let module = split.whole().and_then(|wasm| crate::engine::compile_quietly(&engine, &wasm));
-        let _ = send.send(module);
+        let _ = send.send(crate::engine::compile_project(&engine, split.wasm.len(), true, || split.whole()));
     })?;
     Ok(receive)
 }
@@ -670,12 +640,14 @@ fn provide(cx: &mut Cx, parts: &mut Parts, entry: u32) -> Result<()> {
     roots.retain(|&f| !parts.there[(f - split.first) as usize]);
     roots.sort_unstable();
     roots.dedup();
-    let chosen = split.choose(&roots.into_iter().chain(split.start).collect::<Vec<_>>())?;
+    let chosen = split.choose(roots.into_iter())?;
     let engine = cx.engine().clone();
-    let module = crate::engine::compile_part(&engine, &split.part(&chosen, false, &parts.there))?;
-    crate::engine::perf_map("part", &module);
-    link(cx, &mut parts.linker, &module)?;
-    chosen.keys().filter(|&&f| split.listed(f)).for_each(|&f| parts.there[(f - split.first) as usize] = true);
+    let [once, busy] = split.parts(&chosen, false, &mut parts.there);
+    let (once, busy) = crate::engine::compile_parts(&engine, once, busy)?;
+    for module in [once, busy].iter().flatten() {
+        crate::engine::perf_map("part", module);
+        link(cx, &mut parts.linker, module)?;
+    }
     Ok(())
 }
 
@@ -751,4 +723,80 @@ pub fn attach(cx: &mut Cx, instance: &Instance) -> Result<()> {
     let wasm = cx.data_mut().wasm.as_mut().unwrap();
     (wasm.run, wasm.pass) = (Some(run), Some(pass));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Functions: 0 is imported; 1 `run`, 2 `pass`, 3 a script that calls 4 once and 5 in a loop; 5 calls 6.
+    fn module() -> Split {
+        let ty = |t: &[u8]| t.to_vec();
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut wasm, 1, &[&[4], &ty(&[0x60, 0, 0]), &[0x60, 2, 0x7F, 0x7F, 1, 0x7F], &[0x60, 1, 0x7F, 0], &[0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7F]]);
+        section(&mut wasm, 2, &[b"\x02\x01h\x03now\x00\x00\x01h\x04none\x00\x02"]);
+        section(&mut wasm, 3, &[&[6, 3, 0, 1, 0, 0, 0]]);
+        section(&mut wasm, 13, &[&[1, 0, 0]]);
+        section(&mut wasm, 7, &[b"\x02\x03run\x00\x02\x04pass\x00\x03"]);
+        let nops = [1u8; SMALL];
+        let code = |parts: &[&[u8]]| {
+            let body = parts.concat();
+            [counted(body.len() as u32), body].concat()
+        };
+        let bodies = [
+            code(&[&[0, 0x41, 0, 0x0B]]),
+            code(&[&[0, 0x0B]]),
+            code(&[&[0, 0x10, 5, 0x03, 0x40, 0x0B, 0x02, 0x40, 0x03, 0x40, 0x10, 6, 0x0B, 0x0B, 0x41, 0, 0x0B]]),
+            code(&[&[0], &nops, &[0x10, 0, 0x0B]]),
+            code(&[&[0], &nops, &[0x10, 7, 0x0B]]),
+            code(&[&[0], &nops, &[0x0B]]),
+        ];
+        section(&mut wasm, 10, &[&[6], &bodies.concat()]);
+        let lazy_pass = crate::inject::LazyPass { body: vec![0, 0x0B], run: vec![0, 0x41, 0, 0x0B], need: 7, enters: 0..0 };
+        let split = Split::new(&mut wasm, lazy_pass, &[4]).unwrap();
+        assert!(wasm.is_empty());
+        split
+    }
+
+    fn sorted(chosen: &Chosen) -> Vec<u32> {
+        let mut all: Vec<u32> = chosen.keys().copied().collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn loops_come_with_all_that_they_call() {
+        let split = module();
+        // The script has a loop besides the one that leads to where it goes on.
+        let [once, busy] = split.choose([split.run, split.pass, 4].into_iter()).unwrap();
+        assert_eq!((sorted(&once), sorted(&busy)), (vec![2, 3], vec![4, 5, 6, 7]));
+        // A function without loops comes alone, by its entry behind that of the script.
+        assert_eq!((split.function(0), split.function(1 + 3), split.function(7)), (Some(4), Some(5), None));
+        let [once, busy] = split.choose([6].into_iter()).unwrap();
+        assert_eq!((sorted(&once), sorted(&busy)), (vec![6], vec![]));
+    }
+
+    #[test]
+    fn parts_are_valid_and_import_what_they_use() {
+        let split = module();
+        let features = wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::EXCEPTIONS;
+        let mut there = vec![false; 6];
+        for (roots, first) in [(vec![2, 3], true), (vec![4], false), (vec![5], false), (vec![6], false)] {
+            let chosen = split.choose(roots.into_iter()).unwrap();
+            for code in split.parts(&chosen, first, &mut there).iter().flatten() {
+                wasmparser::Validator::new_with_features(features).validate_all(&code.wasm).unwrap();
+            }
+        }
+        assert_eq!(there, [false, false, true, true, true, true]);
+        let whole = split.whole().unwrap().wasm;
+        wasmparser::Validator::new_with_features(features).validate_all(&whole).unwrap();
+        let names = |wasm: &[u8]| -> Vec<String> {
+            let payload = wasmparser::Parser::new(0).parse_all(wasm).find_map(|p| if let wasmparser::Payload::ImportSection(s) = p.unwrap() { Some(s) } else { None }).unwrap();
+            payload.into_imports().map(|i| i.unwrap().name.to_string()).collect()
+        };
+        // Nothing that `run` and `pass` lead to calls an import here.
+        assert_eq!(names(&whole), ["none", "none", "tag"]);
+        let part = split.part(&split.choose([5].into_iter()).unwrap()[0], false, &there).wasm;
+        assert_eq!(names(&part), ["now", "none", "tag", "table"]);
+    }
 }

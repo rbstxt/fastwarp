@@ -33,13 +33,11 @@ use rayon::prelude::*;
 use wasmparser::{FunctionBody, Operator, Parser, Payload};
 
 /// Returns the module with the hints in front of its code, and without the names of its functions.
-pub fn add(module: &[u8]) -> Result<Vec<u8>> { Ok(add_in_order(module)?.0) }
-
-/// As `add`, and where the functions are now.
-pub fn add_in_order(module: &[u8]) -> Result<(Vec<u8>, Order)> {
+/// `first_script`: the number of the first function that comes from the project, where no table tells.
+pub fn add(module: &[u8], first_script: Option<u32>) -> Result<Vec<u8>> {
     // Functions that the compiler itself puts first, before the first one that a table holds, are the exact
     // versions of its operators; calling one is as good as calling the runtime.
-    let mut first_script = u32::MAX;
+    let mut first_script = first_script.unwrap_or(u32::MAX);
     // The number of parameters by type, and the types of the functions with code.
     let (mut params, mut types) = (Vec::new(), Vec::new());
     let mut runtime = Vec::new();
@@ -99,7 +97,7 @@ pub fn add_in_order(module: &[u8]) -> Result<(Vec<u8>, Order)> {
         }
     }
     if bodies.is_empty() {
-        return Ok((module.to_vec(), order));
+        return Ok(module.to_vec());
     }
     let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script);
     let one = |(body, ty): (&FunctionBody, &u32)| {
@@ -137,7 +135,7 @@ pub fn add_in_order(module: &[u8]) -> Result<(Vec<u8>, Order)> {
     put(10, &[&code]);
     // What follows the code.
     sections.into_iter().for_each(|(id, range)| put(id, &[&module[range]]));
-    Ok((out, order))
+    Ok(out)
 }
 
 /// Which arm of an `if`, if any, or whether the target of a `br_if`, is cold.
@@ -505,7 +503,7 @@ mod tests {
             ]
             .concat();
             let wasm = [&b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7C\x01\x7C\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0A"[..], &[code.len() as u8 + 2, 1, code.len() as u8], &code].concat();
-            let new = super::add(&wasm).unwrap();
+            let new = super::add(&wasm, None).unwrap();
             rewritten += new.windows(3).any(|w| w == [0xBD, 0x42, 0x80]) as u32;
             let mut function = |wasm: &[u8]| {
                 let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
@@ -555,7 +553,7 @@ mod tests {
             let (first, second, third) = ([0, 0x10, 1, 0x41, 0, 0x11, 0, 0, 0x6A, 0x0B], [0, 0x41, 5, 0x0B], [0, 0x41, 0x20, 0x41, 1, 0x6C, 0x41, 2, 0x6A, 0x41, 1, 0x6A, 0x0B]);
             let bodies: Vec<u8> = [&[3, first.len() as u8][..], &first, &[second.len() as u8], &second, &[third.len() as u8], &third].concat();
             put(10, &bodies);
-            let new = super::add(&wasm).unwrap();
+            let new = super::add(&wasm, None).unwrap();
             let engine = crate::engine::engine().unwrap();
             let run = |wasm: &[u8]| {
                 let mut store = wasmtime::Store::new(&engine, ());

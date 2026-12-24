@@ -30,7 +30,7 @@ const ISA_FLAGS: &[&str] = &[];
 /// How deep compiled code may go. Browsers stop at about one megabyte, official Scratch only when memory runs out.
 pub const WASM_STACK: usize = 64 << 20;
 
-pub fn config() -> Config {
+fn config() -> Config {
     let mut config = Config::new();
     config.async_stack_size(WASM_STACK + (1 << 20));
     config.max_wasm_stack(WASM_STACK);
@@ -80,15 +80,46 @@ fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<M
     Ok(module?)
 }
 
-/// As `compile`, for code that a project waits for while others are still being compiled.
-pub fn compile_part(engine: &Engine, wasm: &[u8]) -> Result<Module> { Ok(pool(wasm.len())?.install(|| Module::new(engine, wasm))?) }
+/// The code of a project as Cranelift shall get it.
+fn prepare(code: &Code) -> Result<Vec<u8>> { crate::hints::add(&crate::exnref::translate(&code.wasm)?, Some(code.first_script)) }
 
-/// As `compile`, while the project runs already: it goes first where there are fewer processors than threads.
-pub fn compile_quietly(engine: &Engine, wasm: &[u8]) -> Result<Module> {
-    let pool = pool_builder(wasm.len()).start_handler(|_| step_back()).build()?;
+/// A module as lazy.rs makes it, and the number of its first function that comes from the project.
+pub struct Code {
+    pub wasm: Vec<u8>,
+    pub first_script: u32,
+}
+
+/// Compiles what a project waits for: `drafts` in half the time to code that is about half as fast, for what runs seldom until
+/// better code takes its place, and `rest` as well as possible.
+pub fn compile_parts(engine: &Engine, drafts: Option<Code>, rest: Option<Code>) -> Result<(Option<Module>, Option<Module>)> {
+    static DRAFTS: std::sync::OnceLock<Option<Engine>> = std::sync::OnceLock::new();
+    let quick = DRAFTS.get_or_init(|| {
+        let mut config = config();
+        config.parallel_compilation(true);
+        config.cranelift_opt_level(OptLevel::None);
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+        Engine::new(&config).ok()
+    });
+    let well = |code: Code| -> Result<Module> { Ok(Module::new(engine, prepare(&code)?)?) };
+    let draft = |code: Code| -> Result<Module> {
+        let Some(quick) = quick else { return well(code) };
+        let compiled = quick.precompile_module(&prepare(&code)?)?;
+        // SAFETY: just made, by an engine that differs in nothing but how hard it tries. Wasmtime checks everything else.
+        Ok(unsafe { Module::deserialize(engine, &compiled)? })
+    };
+    let size = [&drafts, &rest].into_iter().flatten().map(|code| code.wasm.len()).sum();
+    let (drafts, rest) = pool(size)?.install(|| rayon::join(|| drafts.map(draft).transpose(), || rest.map(well).transpose()));
+    Ok((drafts?, rest?))
+}
+
+/// Compiles all of a project, from the cache if there is one. `quietly`: while it runs already, which goes first where there are
+/// fewer processors than threads. `make` and all else is done on the threads for it.
+pub fn compile_project(engine: &Engine, size: usize, quietly: bool, make: impl FnOnce() -> Result<Code> + Send) -> Result<Module> {
+    let pool = pool_builder(size).start_handler(move |_| if quietly { step_back() }).build()?;
+    let wasm = pool.install(|| prepare(&make()?))?;
     match CODE_CACHE.get() {
-        Some(dir) => compile_cached(pool, engine, wasm, dir),
-        None => compile_in(pool, engine, wasm),
+        Some(dir) => compile_cached(pool, engine, &wasm, dir),
+        None => compile_in(pool, engine, &wasm),
     }
 }
 
@@ -189,17 +220,6 @@ static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// From now on, keeps the machine code of projects in this directory. Off unless called.
 pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
-
-/// The code of a project as Cranelift shall get it, and where its functions went.
-pub fn prepare(wasm: &[u8]) -> Result<(Vec<u8>, crate::order::Order)> { pool(wasm.len())?.install(|| crate::hints::add_in_order(&crate::exnref::translate(wasm)?)) }
-
-/// The module of a project after `prepare`, from the cache if there is one.
-pub fn compile_project(engine: &Engine, wasm: &[u8]) -> Result<Module> {
-    match CODE_CACHE.get() {
-        Some(dir) => compile_cached(pool(wasm.len())?, engine, wasm, dir),
-        None => compile(engine, wasm),
-    }
-}
 
 /// Whether machine code of projects is kept. Then a project that ran before starts with all of its code.
 pub fn has_code_cache() -> bool { CODE_CACHE.get().is_some() }

@@ -2,10 +2,10 @@
 //! (`compileProject` and `createHostImports` in `engine/web/host`).
 
 use crate::compile::{Compiled, Compiler};
-use crate::engine::Modules;
+use crate::engine::{Code, Modules};
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
-use crate::lazy::{Mode, Parts, Split};
+use crate::lazy::{FirstParts, Mode, Parts, Split};
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::tick::Source;
 use crate::values::Mem;
@@ -234,30 +234,26 @@ impl NativeProject {
         }
         drop(wasm);
         let mut info = Info::parse(&info_json)?;
-        let (mut prepared, order) = crate::engine::prepare(&with_pass.wasm)?;
-        drop(with_pass.wasm);
         // Large projects begin with a part of their code (lazy.rs).
-        let (mode, mut split, mut parts, mut whole) = (crate::lazy::mode(), None, None, None);
-        if let Some(pass) = with_pass.lazy {
-            split = Split::new(&mut prepared, &order, pass, store.data().threads.watcher.functions()).ok().map(Arc::new);
-        }
-        if let Some(split) = &split {
-            let flags = info.scripts.iter().filter(|s| s.hat == "flag").map(|s| s.func as u32);
-            let first = if mode == Mode::Off || crate::engine::has_code_cache() { None } else { split.first_part(flags, mode)? };
-            prepared = match first {
-                Some((part, there)) => {
-                    whole = (mode != Mode::Never).then(|| crate::lazy::compile_whole(engine, split)).transpose()?;
-                    parts = Some((split.clone(), there));
-                    part
-                }
-                None => split.whole()?,
-            };
-        }
-        let module = match parts {
-            Some(_) => crate::engine::compile_part(engine, &prepared)?,
-            None => crate::engine::compile_project(engine, &prepared)?,
+        let (mode, mut wasm) = (crate::lazy::mode(), with_pass.wasm);
+        let split = with_pass.lazy.and_then(|pass| Split::new(&mut wasm, pass, store.data().threads.watcher.functions()).ok()).map(Arc::new);
+        let flags = info.scripts.iter().filter(|s| s.hat == "flag").map(|s| s.func as u32);
+        let first = match &split {
+            Some(split) if mode != Mode::Off && !crate::engine::has_code_cache() => split.first_parts(flags, mode)?,
+            _ => None,
         };
-        drop(prepared);
+        let (mut parts, mut busy) = (None, None);
+        let module = match (first, &split) {
+            (Some(FirstParts { codes: [once, loops], there }), Some(split)) => {
+                let whole = (mode != Mode::Never).then(|| crate::lazy::compile_whole(engine, split)).transpose()?;
+                let compiled = crate::engine::compile_parts(engine, once, loops)?;
+                busy = compiled.1;
+                parts = Some((there, whole));
+                compiled.0.context("no first part")?
+            }
+            (_, Some(split)) => crate::engine::compile_project(engine, split.size(), false, || split.whole())?,
+            _ => crate::engine::compile_project(engine, wasm.len(), false, || Ok(Code { wasm, first_script: u32::MAX }))?,
+        };
         let codegen_ms = ms(t2);
         crate::engine::perf_map("rt", rt_module);
         crate::engine::perf_map("project", &module);
@@ -280,7 +276,11 @@ impl NativeProject {
             crate::lazy::define(&mut linker, &mut store, split)?;
         }
         let instance = crate::lazy::link(&mut store.as_context_mut(), &mut linker, &module)?;
-        if let Some((split, there)) = parts {
+        if let Some(busy) = busy {
+            crate::engine::perf_map("project", &busy);
+            crate::lazy::link(&mut store.as_context_mut(), &mut linker, &busy)?;
+        }
+        if let (Some((there, whole)), Some(split)) = (parts, split) {
             store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0 }));
         }
         // The one that holds the address of the IO block never changes.
