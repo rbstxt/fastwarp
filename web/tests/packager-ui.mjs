@@ -67,7 +67,9 @@ try {
             textboxes: root.querySelectorAll('[data-a11y-role="textbox"]').length,
         };
     });
-    assert.ok(initial.count >= 10, `initial mirror has controls (${initial.count})`);
+    // The mirror only registers items intersecting the visible viewport; at 720px tall the
+    // intro links, project mode radios and ID field are on screen even when the footer is not.
+    assert.ok(initial.count >= 6, `initial mirror has controls (${initial.count})`);
     assert.equal(initial.unique, true, 'mirror ids are unique');
     assert.equal(initial.emptyNames, 0, 'mirror controls have names');
     assert.equal(initial.loadTag, 'BUTTON');
