@@ -52,6 +52,8 @@ function numbers (run) {
   const divisors = [2, 4, 0.5, -8, 1024, 2 ** 1000, 2 ** -1000, 2 ** 1023, 2 ** -1022, 2 ** -1023, 3, 0];
   const checks = [
     ...ks.map(k => [`mod ${k}`, x => two('mod', x, k), n => mod(n, k)]),
+    // By a number that is only known while running.
+    ...[360, 1, 7, 0.1, 2.5, 1e9, 1e11, 1e-11, -3].map(k => [`mod variable ${k}`, x => two('mod', x, two('add', two('multiply', get('i'), 0), k)), n => mod(n, k)]),
     ...ks.slice(0, 9).map(k => [`mod ${k} = 0`, x => same(two('mod', x, k), 0), n => mod(n, k) === 0]),
     ...divisors.map(k => [`/ ${k}`, x => two('divide', x, k), n => n / k]),
     ['sin', x => math('sin', x), degrees(Math.sin)], ['cos', x => math('cos', x), degrees(Math.cos)],
