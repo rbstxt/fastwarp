@@ -264,6 +264,29 @@ const rt = new RT();
 }
 
 assert.equal(rt.e.rt_alloc(16) % 16, 0, 'allocation alignment');
+// Alternating front insert and append: exercises splitting the spare capacity on both sides.
+{
+  for (const n of [0, 1, 2, 9, 10, 99, 100, 999, 1000, 4097]) {
+    const rl = newList(rt), list = [];
+    for (let i = 0; i < n; i++) { rt.e.rt_list_push(rl, rt.enc(i)); list.push(i); }
+    const rounds = n < 100 ? 3 * n + 50 : n + 50;
+    for (let k = 0; k < rounds; k++) {
+      rt.e.rt_list_insert(rl, rt.enc(1), rt.enc('f' + k));
+      list.unshift('f' + k);
+      rt.e.rt_list_push(rl, rt.enc('b' + k));
+      list.push('b' + k);
+      if (k % 37 === 0) {
+        const got = readList(rt, rl);
+        assert.equal(got.length, list.length, `alternate length n=${n} k=${k}`);
+        assert.equal(got[0], list[0], `alternate front n=${n} k=${k}`);
+        assert.equal(got[got.length - 1], list[list.length - 1], `alternate end n=${n} k=${k}`);
+      }
+    }
+    assert.deepEqual(readList(rt, rl), list, `alternate n=${n}`);
+    rt.e.rt_list_drop(rl);
+  }
+}
+
 console.log('list checks: PASS');
 
 if (process.argv.includes('--no-bench')) process.exit(0);

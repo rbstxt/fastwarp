@@ -809,7 +809,11 @@ pub(crate) fn triangulate_outline(
             if has_fill {
                 if analytic_fill {
                     triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
-                    outline.write_points(&mut scratch.path);
+                }
+                // Both the fill fringe/stroke and the ear-clipped fill consume the same flattened
+                // outline path; generate it once per block instead of once per pass.
+                outline.write_points(&mut scratch.path);
+                if analytic_fill {
                     triangulate_fill_fringe(
                         &scratch.path,
                         offset,
@@ -821,7 +825,6 @@ pub(crate) fn triangulate_outline(
                         &mut scratch.normals,
                     );
                 } else {
-                    outline.write_points(&mut scratch.path);
                     triangulate_earclip(
                         &scratch.path,
                         offset,
@@ -833,7 +836,9 @@ pub(crate) fn triangulate_outline(
                 }
             }
             if has_stroke {
-                outline.write_points(&mut scratch.path);
+                if !has_fill {
+                    outline.write_points(&mut scratch.path);
+                }
                 triangulate_stroke_ring(
                     &scratch.path,
                     offset,
