@@ -43,5 +43,5 @@ jobs:
           lscpu | grep 'Model name'
           node tools/conform/compilebench.mjs corpus/scratchbench/project.json --main maindist/bwc.wasm --branch dist/bwc.wasm --reps 31 | tee compilebench.md
           cat compilebench.md >> "$GITHUB_STEP_SUMMARY"
-          node tools/conform/typebench.mjs --main maindist/bwc.wasm --branch dist/bwc.wasm --reps 7 | tee typebench.md
+          node tools/conform/typebench.mjs --main maindist/bwc.wasm --branch dist/bwc.wasm --reps 11 --scale 64 | tee typebench.md
           cat typebench.md >> "$GITHUB_STEP_SUMMARY"
