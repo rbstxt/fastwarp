@@ -1,0 +1,40 @@
+{
+  "frames": 8,
+  "state": [
+    {
+      "name": "Stage",
+      "clone": false,
+      "x": 0,
+      "y": 0,
+      "vars": [],
+      "lists": []
+    },
+    {
+      "name": "red",
+      "clone": false,
+      "x": -170,
+      "y": -120,
+      "vars": [],
+      "lists": []
+    },
+    {
+      "name": "tester",
+      "clone": false,
+      "x": -145,
+      "y": -120,
+      "vars": [
+        [
+          "out:edge",
+          true
+        ],
+        [
+          "out:gap",
+          false
+        ]
+      ],
+      "lists": []
+    }
+  ],
+  "capturedWith": "hand-computed from scratch-render inclusive edge bounds",
+  "seed": 1234567
+}

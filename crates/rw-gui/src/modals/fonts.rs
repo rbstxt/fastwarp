@@ -170,6 +170,18 @@ fn show_main(
                 let del_resp = ui
                     .interact(del_rect, ui.scope_id().with(("font-del", index)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                if rw_theme::a11y::enabled() {
+                    rw_theme::a11y::button(
+                        ui.ctx(),
+                        &format!("fonts.delete.{index}"),
+                        &rw_i18n::t_args(
+                            "tw.fonts.deleteOne",
+                            "Delete font: {font}",
+                            &[("font", &font.name)],
+                        ),
+                        del_rect,
+                    );
+                }
                 ui.painter().rect(
                     del_rect,
                     4.0,
@@ -227,7 +239,7 @@ fn show_system(
         StrokeKind::Inside,
     );
     let mut input_ui = ui.new_child(egui::UiBuilder::new().max_rect(input_rect));
-    input_ui.add(
+    let name_resp = input_ui.add(
         TextInput::unframed(
             &mut state.modals.fonts.name,
             input_rect.shrink2(vec2(FONT_INPUT_PAD_X, 0.0)),
@@ -235,6 +247,14 @@ fn show_system(
             theme.text_primary,
         )
         .id(ui.scope_id().with("tw-fonts-system-name")),
+    );
+    rw_theme::a11y::textbox(
+        ui.ctx(),
+        "fonts.system.name",
+        &t("tw.fonts.system.nameLabel", "Font name"),
+        &state.modals.fonts.name,
+        input_rect,
+        name_resp.has_focus(),
     );
 
     if !state.modals.fonts.name.trim().is_empty() {
@@ -278,6 +298,13 @@ fn show_system(
         let resp = ui
             .interact(rect, ui.scope_id().with(("fb", fallback)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        rw_theme::a11y::tab(
+            ui.ctx(),
+            &format!("fonts.fallback.{fallback}"),
+            fallback,
+            rect,
+            selected,
+        );
         ui.painter().rect(
             rect,
             FALLBACK_RADIUS,
@@ -316,6 +343,12 @@ fn show_system(
     let back_resp = ui
         .interact(back_rect, ui.scope_id().with("tw-fonts-back"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(
+        ui.ctx(),
+        "fonts.back",
+        &t("gui.prompt.cancel", "Cancel"),
+        back_rect,
+    );
     ui.painter().rect(
         back_rect,
         BTN_RADIUS,
@@ -345,6 +378,13 @@ fn show_system(
     } else {
         add_resp
     };
+    rw_theme::a11y::button_with_disabled(
+        ui.ctx(),
+        "fonts.add",
+        &t("tw.fonts.add", "Add"),
+        add_rect,
+        !can_add,
+    );
     // scratch-gui components/tw-fonts-modal/fonts-modal.css:123-129 (.button border: 1px solid $ui-black-transparent; :disabled opacity: 0.8)
     ui.painter().rect(
         add_rect,
@@ -381,6 +421,12 @@ fn action_card(
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(
+        ui.ctx(),
+        &format!("fonts.action.{title}"),
+        title,
+        rect,
+    );
     let hovered = response.hovered();
     // scratch-gui components/tw-fonts-modal/fonts-modal.css:30-39 (.open-button background: none; border: 2px solid; :hover color/border-color: $looks-secondary)
     let text_color = if hovered {
