@@ -1,0 +1,41 @@
+name: Type inference
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - engine/compiler/analyze.blood
+      - engine/compiler/test/divkinds.mjs
+      - engine/tools/conform/compilebench.mjs
+      - .github/workflows/type-inference.yml
+permissions: { contents: read, actions: read }
+concurrency: { group: "type-inference-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        run: node compiler/test/divkinds.mjs
+      - name: Build the ScratchBench suite
+        run: |
+          git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench "$(git ls-remote https://github.com/gradylink/scratch-bench main | cut -f1)"
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
+          dir="$GITHUB_WORKSPACE/engine/corpus/scratchbench"; mkdir -p "$dir/assets"
+          unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      - name: Take the newest wasm built on main
+        env: { GH_TOKEN: "${{ github.token }}" }
+        working-directory: engine
+        run: gh run download "$(gh run list -w engine.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')" -n wasm -D maindist
+      - working-directory: engine
+        run: |
+          set -o pipefail
+          lscpu | grep 'Model name'
+          node tools/conform/compilebench.mjs corpus/scratchbench/project.json --main maindist/bwc.wasm --branch dist/bwc.wasm --reps 5 | tee compilebench.md
+          cat compilebench.md >> "$GITHUB_STEP_SUMMARY"
