@@ -7,7 +7,7 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rw_theme::{
     blocks::BlockTheme,
     text::{self, Font, Overflow, TextDirection, TextStyle},
@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::SolidVertex,
-    layout::{Layout, PathFills, SolidBatch, TextScene, tint_vertices},
+    layout::{Layout, PathFills, SolidBatch, SolidChange, TextScene, tint_vertices},
     model::Id,
 };
 
@@ -497,6 +497,8 @@ impl VisibilityCache {
 struct Visibility {
     ranges: Vec<Range<u32>>,
     scripts: Vec<(usize, Rect)>,
+    /// Visible `(script, chunk)` pairs whose held chunk intersects the viewport, in draw order.
+    visible_chunks: Vec<(usize, usize)>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pack_script_ids: Vec<usize>,
     overlap_layers: std::sync::OnceLock<Vec<DrawLayer>>,
@@ -515,6 +517,7 @@ impl Visibility {
         let pack_world = expand_pack_world(world);
         let mut visible_ranges: Vec<Range<u32>> = Vec::new();
         let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
+        let mut visible_chunks: Vec<(usize, usize)> = Vec::new();
         let mut pack_script_ids: Vec<usize> = Vec::new();
         for (idx, script) in layout.scripts.iter().enumerate() {
             if skip_scripts.contains(&idx) {
@@ -536,6 +539,7 @@ impl Visibility {
                     continue;
                 }
                 any = true;
+                visible_chunks.push((idx, index));
                 push_coalesced(&mut visible_ranges, indices);
             }
             if any {
@@ -546,6 +550,7 @@ impl Visibility {
         Self {
             ranges: visible_ranges,
             scripts: visible_scripts,
+            visible_chunks,
             pack_script_ids,
             overlap_layers: Default::default(),
         }
@@ -623,6 +628,11 @@ pub(crate) fn draw(
     let painter = painter.with_clip_rect(clip);
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
     layout.cover(world);
+    layout.prefetch(world, crate::layout::COVER_PREFETCH_BLOCKS);
+    if layout.cover_pending() {
+        // Keep painting the margin ahead of the viewport until it is filled, then stop.
+        painter.ctx().request_repaint();
+    }
     let solid = &layout.solid();
     let now = painter.ctx().input(|i| i.time);
 
@@ -787,10 +797,12 @@ pub(crate) fn draw(
         };
         if !visibility.ranges.is_empty() {
             let mut mesh = emit_solid_mesh(solid, &visibility.ranges);
-            for (script, range) in layout.scripts.iter().zip(&solid.script_vertex_ranges) {
+            for (script_idx, script) in layout.scripts.iter().enumerate() {
                 if script.opacity < 1.0 {
-                    for vertex in &mut mesh.vertices[range.clone()] {
-                        vertex.color = vertex.color.gamma_multiply(script.opacity);
+                    for range in solid.script_vertex_runs(script_idx) {
+                        for vertex in &mut mesh.vertices[range] {
+                            vertex.color = vertex.color.gamma_multiply(script.opacity);
+                        }
                     }
                 }
             }
@@ -1379,12 +1391,20 @@ struct TextVertex {
 }
 
 struct GpuSolidBatch {
-    source: Weak<SolidBatch>,
+    /// Weak handle on the owning `Layout`'s lineage token.
+    source: Weak<()>,
     uploaded_revision: u64,
     path_fills: Option<PathFills>,
-    vertex_len: usize,
+    vertex_capacity: usize,
+    index_capacity: usize,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+}
+
+/// Capacity for a resized GPU buffer: enough for `needed`, at least double the previous buffer.
+fn grown_capacity(needed: usize, previous: usize) -> usize {
+    let target = needed.max(previous.saturating_mul(2)).max(256);
+    target.checked_next_power_of_two().unwrap_or(needed)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1435,12 +1455,19 @@ struct GpuTextBatch {
     zoom_state: BatchZoomState,
     uploaded_revision: u64,
     cpu_verts: Vec<TextVertex>,
+    cpu_indices: Vec<u32>,
     raster_origin_x: f32,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
     script_vertex_ranges: Vec<Range<usize>>,
     script_index_ranges: Vec<Range<u32>>,
+    /// True when quads are tracked per `(script, chunk)` instead of per script.
+    chunked: bool,
+    chunk_vertex_ranges: Vec<Vec<Range<usize>>>,
+    chunk_index_ranges: Vec<Vec<Range<u32>>>,
+    chunk_text_revision: Vec<Vec<u64>>,
+    raster_cache: RasterCache,
 }
 
 struct Pipelines {
@@ -1507,7 +1534,9 @@ struct PaintWorkspace {
 impl PaintWorkspace {
     fn solid_key(&self) -> (usize, egui::Id) {
         // A slot can tint its own vertex buffer without changing another callback's colors.
-        (Arc::as_ptr(&self.solid) as usize, self.slot)
+        // The key follows the layout lineage, not the batch allocation, so partial uploads can
+        // update the same GPU buffers when the batch is rebuilt or extended.
+        (Arc::as_ptr(&self.solid.lineage) as usize, self.slot)
     }
 }
 
@@ -1553,32 +1582,44 @@ impl CallbackTrait for PaintWorkspace {
         #[cfg(target_arch = "wasm32")]
         perf::span("first-paint-pipelines", perf_pipelines);
 
-        // 1. Upload unified solid geometry ONCE per Layout, and apply surgical script
-        // translations via partial `queue.write_buffer` when `Layout::translate_script` ran.
+        // 1. Upload unified solid geometry: create the buffers once per Layout lineage, then
+        // replay only the logged changes (appended chunks, script translations) or the whole
+        // batch after a compaction.
         if !self.solid.indices.is_empty() {
             let key = self.solid_key();
-            let need_recreate = gpu
+            let (mut vertex_capacity, mut index_capacity) = gpu
                 .solid_batches
                 .get(&key)
-                .is_none_or(|b| b.vertex_len != self.solid.vertices.len());
+                .map_or((0, 0), |batch| (batch.vertex_capacity, batch.index_capacity));
+            let need_recreate = vertex_capacity < self.solid.vertices.len()
+                || index_capacity < self.solid.indices.len();
             if need_recreate {
+                vertex_capacity = grown_capacity(self.solid.vertices.len(), vertex_capacity);
+                index_capacity = grown_capacity(self.solid.indices.len(), index_capacity);
+                let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("FastWarp workspace solid vertices"),
+                    size: (vertex_capacity * size_of::<SolidVertex>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let indices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("FastWarp workspace solid indices"),
+                    size: (index_capacity * size_of::<u32>()) as u64,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&self.solid.vertices));
+                queue.write_buffer(&indices, 0, bytemuck::cast_slice(&self.solid.indices));
                 gpu.solid_batches.insert(
                     key,
                     GpuSolidBatch {
-                        source: Arc::downgrade(&self.solid),
+                        source: Arc::downgrade(&self.solid.lineage),
                         uploaded_revision: self.solid.revision,
                         path_fills: None,
-                        vertex_len: self.solid.vertices.len(),
-                        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("FastWarp workspace solid vertices"),
-                            contents: bytemuck::cast_slice(&self.solid.vertices),
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        }),
-                        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("FastWarp workspace solid indices"),
-                            contents: bytemuck::cast_slice(&self.solid.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        }),
+                        vertex_capacity,
+                        index_capacity,
+                        vertices,
+                        indices,
                     },
                 );
             }
@@ -1599,42 +1640,71 @@ impl CallbackTrait for PaintWorkspace {
                     bytemuck::cast_slice(vertices),
                 );
             };
-            if fills_changed && let Some(old_fills) = &batch.path_fills {
-                for (range, _) in old_fills.iter() {
-                    if !range.is_empty() {
-                        write_vertices(range.start, &self.solid.vertices[range.clone()]);
-                    }
-                }
-            }
+            let write_indices = |start: usize, indices: &[u32]| {
+                queue.write_buffer(
+                    &batch.indices,
+                    (start * size_of::<u32>()) as u64,
+                    bytemuck::cast_slice(indices),
+                );
+            };
+            let mut full_rewrite = false;
             if geometry_changed {
-                let first_logged = self
-                    .solid
-                    .translated_scripts
-                    .first()
-                    .map_or(u64::MAX, |&(rev, _)| rev);
-                if batch.uploaded_revision.wrapping_add(1) >= first_logged {
-                    for &(rev, script_idx) in &self.solid.translated_scripts {
-                        if rev <= batch.uploaded_revision {
-                            continue;
-                        }
-                        if let Some(v_range) = self.solid.script_vertex_ranges.get(script_idx)
-                            && v_range.start < v_range.end
-                            && v_range.end <= self.solid.vertices.len()
-                        {
-                            let byte_offset = (v_range.start * size_of::<SolidVertex>()) as u64;
-                            queue.write_buffer(
-                                &batch.vertices,
-                                byte_offset,
-                                bytemuck::cast_slice(&self.solid.vertices[v_range.clone()]),
-                            );
+                let incremental = !need_recreate
+                    && self.solid.full_revision <= batch.uploaded_revision
+                    && self.solid.changes.first().is_some_and(|first| {
+                        batch.uploaded_revision.wrapping_add(1) >= first.revision()
+                    });
+                if incremental {
+                    for change in &self.solid.changes {
+                        match change {
+                            SolidChange::Appended {
+                                revision,
+                                vertices,
+                                indices,
+                            } if *revision > batch.uploaded_revision => {
+                                write_vertices(vertices.start, &self.solid.vertices[vertices.clone()]);
+                                write_indices(
+                                    indices.start as usize,
+                                    &self.solid.indices
+                                        [indices.start as usize..indices.end as usize],
+                                );
+                            }
+                            SolidChange::Translated { revision, script }
+                                if *revision > batch.uploaded_revision =>
+                            {
+                                for v_range in self.solid.script_vertex_runs(*script) {
+                                    if v_range.start < v_range.end
+                                        && v_range.end <= self.solid.vertices.len()
+                                    {
+                                        write_vertices(v_range.start, &self.solid.vertices[v_range]);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 } else {
+                    full_rewrite = true;
                     queue.write_buffer(
                         &batch.vertices,
                         0,
                         bytemuck::cast_slice(&self.solid.vertices),
                     );
+                    queue.write_buffer(
+                        &batch.indices,
+                        0,
+                        bytemuck::cast_slice(&self.solid.indices),
+                    );
+                }
+            }
+            if fills_changed
+                && !full_rewrite
+                && let Some(old_fills) = &batch.path_fills
+            {
+                for (range, _) in old_fills.iter() {
+                    if !range.is_empty() && range.end <= self.solid.vertices.len() {
+                        write_vertices(range.start, &self.solid.vertices[range.clone()]);
+                    }
                 }
             }
             if (geometry_changed || fills_changed)
@@ -1675,6 +1745,7 @@ impl CallbackTrait for PaintWorkspace {
             // Translation shifts the phase only when it lands between device pixels.
             let raster_origin_x = (self.view.origin.x * ppp).rem_euclid(1.0);
             let batch_key = (Arc::as_ptr(&self.text) as usize, self.slot);
+            let held_chunks: Vec<(usize, usize)> = self.solid.held_chunks().collect();
 
             // Apply surgical script translations directly to cached GPU text vertices.
             let mut text_rev_desync = gpu.text_batches.get(&batch_key).is_some_and(|batch| {
@@ -1705,10 +1776,28 @@ impl CallbackTrait for PaintWorkspace {
                     })
                 {
                     for &(_, script_idx, delta) in updates {
-                        if let Some(v_range) = existing.script_vertex_ranges.get(script_idx).cloned()
-                            && v_range.start < v_range.end
-                            && v_range.end <= existing.cpu_verts.len()
-                        {
+                        let ranges: Vec<Range<usize>> = if existing.chunked {
+                            existing
+                                .chunk_vertex_ranges
+                                .get(script_idx)
+                                .into_iter()
+                                .flatten()
+                                .filter(|range| !range.is_empty())
+                                .cloned()
+                                .collect()
+                        } else {
+                            existing
+                                .script_vertex_ranges
+                                .get(script_idx)
+                                .cloned()
+                                .filter(|range| !range.is_empty())
+                                .into_iter()
+                                .collect()
+                        };
+                        for v_range in ranges {
+                            if v_range.end > existing.cpu_verts.len() {
+                                continue;
+                            }
                             for v in &mut existing.cpu_verts[v_range.clone()] {
                                 v.pos[0] += delta.x;
                                 v.pos[1] += delta.y;
@@ -1731,7 +1820,8 @@ impl CallbackTrait for PaintWorkspace {
                 .text_batches
                 .get(&batch_key)
                 .is_some_and(|existing| {
-                    existing.zoom_state.packed_world.is_some()
+                    !existing.chunked
+                        && existing.zoom_state.packed_world.is_some()
                         && self.visibility.scripts.iter().any(|&(idx, _)| {
                             !self
                                 .text
@@ -1772,6 +1862,7 @@ impl CallbackTrait for PaintWorkspace {
                     self.world,
                     expand_pack_world(self.world),
                     &self.visibility.pack_script_ids,
+                    &held_chunks,
                     build_scale,
                     raster_origin_x,
                     self.now,
@@ -1779,6 +1870,137 @@ impl CallbackTrait for PaintWorkspace {
                 )
             {
                 gpu.text_batches.insert(batch_key, batch);
+            }
+            if let Some(batch) = gpu.text_batches.get_mut(&batch_key)
+                && batch.chunked
+                && batch.chunk_text_revision.len() != self.solid.chunk_revisions().len()
+            {
+                // A freshly rebuilt batch already contains the text quads of every held chunk.
+                batch.chunk_text_revision = self.solid.chunk_revisions().to_vec();
+            }
+            // Large workspaces add text chunk by chunk as geometry is prefetched, so panning
+            // never rebuilds the whole text batch for the new window.
+            let can_extend = gpu.text_batches.get(&batch_key).is_some_and(|batch| {
+                batch.chunked
+                    && batch.zoom_state.atlas_generation == atlas.shelf.generation
+                    && batch.uploaded_revision == self.text.revision
+                    && batch.raster_origin_x == raster_origin_x
+            });
+            if can_extend {
+                let mut tasks: Vec<(usize, usize, Vec<Range<usize>>, u64)> = Vec::new();
+                if let Some(batch) = gpu.text_batches.get(&batch_key) {
+                    for &(script_idx, chunk_idx) in &held_chunks {
+                        // Pack text for a margin chunk only once it actually enters the viewport;
+                        // its geometry prefetch frame stays small, and the text adds at most a
+                        // frame's worth of runs when the chunk becomes visible.
+                        let visible = self
+                            .visibility
+                            .visible_chunks
+                            .iter()
+                            .any(|&(s, c)| s == script_idx && c == chunk_idx);
+                        if !visible {
+                            continue;
+                        }
+                        let revision = self.solid.chunk_revision(script_idx, chunk_idx);
+                        let text_revision = batch
+                            .chunk_text_revision
+                            .get(script_idx)
+                            .and_then(|chunks| chunks.get(chunk_idx))
+                            .copied();
+                        if text_revision == Some(revision) {
+                            continue;
+                        }
+                        let Some(block_range) = self
+                            .text
+                            .chunk_block_ranges
+                            .get(script_idx)
+                            .and_then(|chunks| chunks.get(chunk_idx))
+                        else {
+                            continue;
+                        };
+                        let mut runs: Vec<Range<usize>> = Vec::new();
+                        for block in block_range.clone() {
+                            if !self.solid.is_block_baked(script_idx, block) {
+                                continue;
+                            }
+                            let Some(run_range) = self
+                                .text
+                                .block_run_ranges
+                                .get(script_idx)
+                                .and_then(|blocks| blocks.get(block))
+                            else {
+                                continue;
+                            };
+                            if run_range.is_empty() {
+                                continue;
+                            }
+                            if let Some(last) = runs.last_mut()
+                                && last.end == run_range.start
+                            {
+                                last.end = run_range.end;
+                            } else {
+                                runs.push(run_range.clone());
+                            }
+                        }
+                        if !runs.is_empty()
+                            || self
+                                .text
+                                .chunk_run_ranges
+                                .get(script_idx)
+                                .and_then(|chunks| chunks.get(chunk_idx))
+                                .is_some_and(|range| !range.is_empty())
+                        {
+                            tasks.push((script_idx, chunk_idx, runs, revision));
+                        }
+                    }
+                }
+                if !tasks.is_empty()
+                    && let Some(mut batch) = gpu.text_batches.remove(&batch_key)
+                {
+                    let build_scale = batch.zoom_state.built_scale;
+                    if !extend_text_batch_chunks(
+                        device,
+                        queue,
+                        encoder,
+                        atlas,
+                        mip_pipeline,
+                        mip_bgl,
+                        &self.text,
+                        &mut batch,
+                        build_scale,
+                        raster_origin_x,
+                        &tasks,
+                    ) {
+                        atlas.reset(device, queue);
+                        let preserve = Some((
+                            batch.zoom_state.last_requested_scale,
+                            batch.zoom_state.scale_changed_at,
+                        ));
+                        if let Some(fresh) = build_text_batch(
+                            device,
+                            queue,
+                            encoder,
+                            atlas,
+                            mip_pipeline,
+                            mip_bgl,
+                            &self.text,
+                            self.world,
+                            expand_pack_world(self.world),
+                            &self.visibility.pack_script_ids,
+                            &held_chunks,
+                            build_scale,
+                            raster_origin_x,
+                            self.now,
+                            preserve,
+                        ) {
+                            batch = fresh;
+                        }
+                        if batch.chunked {
+                            batch.chunk_text_revision = self.solid.chunk_revisions().to_vec();
+                        }
+                    }
+                    gpu.text_batches.insert(batch_key, batch);
+                }
             }
             if let Some(batch) = gpu.text_batches.get(&batch_key)
                 && batch.zoom_state.atlas_generation == atlas.shelf.generation
@@ -1985,19 +2207,34 @@ impl CallbackTrait for PaintWorkspace {
                 #[cfg(target_arch = "wasm32")]
                 if let Some((atlas, tbatch)) = text_ready {
                     let mut text_ranges: Vec<Range<u32>> = Vec::new();
-                    for &script_idx in &layer.scripts {
-                        let Some(range) = tbatch.script_index_ranges.get(script_idx) else {
-                            continue;
-                        };
-                        if range.is_empty() {
-                            continue;
+                    if tbatch.chunked {
+                        for &(script_idx, chunk_idx) in &self.visibility.visible_chunks {
+                            if !layer.scripts.contains(&script_idx) {
+                                continue;
+                            }
+                            if let Some(range) = tbatch
+                                .chunk_index_ranges
+                                .get(script_idx)
+                                .and_then(|chunks| chunks.get(chunk_idx))
+                            {
+                                push_coalesced(&mut text_ranges, range.clone());
+                            }
                         }
-                        if let Some(last) = text_ranges.last_mut()
-                            && last.end == range.start
-                        {
-                            last.end = range.end;
-                        } else {
-                            text_ranges.push(range.clone());
+                    } else {
+                        for &script_idx in &layer.scripts {
+                            let Some(range) = tbatch.script_index_ranges.get(script_idx) else {
+                                continue;
+                            };
+                            if range.is_empty() {
+                                continue;
+                            }
+                            if let Some(last) = text_ranges.last_mut()
+                                && last.end == range.start
+                            {
+                                last.end = range.end;
+                            } else {
+                                text_ranges.push(range.clone());
+                            }
                         }
                     }
                     if !text_ranges.is_empty() {
@@ -2039,19 +2276,31 @@ impl CallbackTrait for PaintWorkspace {
             && batch.zoom_state.atlas_generation == atlas.shelf.generation
         {
             let mut text_ranges: Vec<Range<u32>> = Vec::new();
-            for &(script_idx, _) in &self.visibility.scripts {
-                let Some(range) = batch.script_index_ranges.get(script_idx) else {
-                    continue;
-                };
-                if range.is_empty() {
-                    continue;
+            if batch.chunked {
+                for &(script_idx, chunk_idx) in &self.visibility.visible_chunks {
+                    if let Some(range) = batch
+                        .chunk_index_ranges
+                        .get(script_idx)
+                        .and_then(|chunks| chunks.get(chunk_idx))
+                    {
+                        push_coalesced(&mut text_ranges, range.clone());
+                    }
                 }
-                if let Some(last) = text_ranges.last_mut()
-                    && last.end == range.start
-                {
-                    last.end = range.end;
-                } else {
-                    text_ranges.push(range.clone());
+            } else {
+                for &(script_idx, _) in &self.visibility.scripts {
+                    let Some(range) = batch.script_index_ranges.get(script_idx) else {
+                        continue;
+                    };
+                    if range.is_empty() {
+                        continue;
+                    }
+                    if let Some(last) = text_ranges.last_mut()
+                        && last.end == range.start
+                    {
+                        last.end = range.end;
+                    } else {
+                        text_ranges.push(range.clone());
+                    }
                 }
             }
             if !text_ranges.is_empty() {
@@ -2228,24 +2477,17 @@ impl GpuTextAtlas {
 
 #[cfg(target_arch = "wasm32")]
 #[allow(clippy::too_many_arguments)]
-fn build_text_batch(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    encoder: &mut wgpu::CommandEncoder,
-    atlas: &mut GpuTextAtlas,
-    mip_pipeline: &wgpu::RenderPipeline,
-    mip_bgl: &wgpu::BindGroupLayout,
-    scene: &Arc<TextScene>,
-    world: Rect,
-    pack_world: Rect,
-    pack_script_ids: &[usize],
-    build_scale: f32,
-    raster_origin_x: f32,
-    now: f64,
-    preserve_debounce: Option<(f32, f64)>,
-) -> Option<GpuTextBatch> {
-    let atlas_w = atlas.shelf.width;
-    let atlas_h = atlas.shelf.height;
+/// Limits for one atlas cell and its raster chunks, derived from the atlas size.
+#[cfg(target_arch = "wasm32")]
+struct TextCellLimits {
+    max_cell_w: u32,
+    max_cell_h: u32,
+    max_chunk_w: f64,
+    max_chunk_h: f64,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn text_cell_limits(atlas_w: u32, atlas_h: u32) -> TextCellLimits {
     let max_cell_w = atlas_w.saturating_sub(ATLAS_PAD * 2).max(64);
     let max_cell_h = STRIP_MAX_HEIGHT
         .min(atlas_h)
@@ -2254,266 +2496,404 @@ fn build_text_batch(
     let cell_border_px = (CELL_BORDER as u32) * 2;
     let max_chunk_w = f64::from(max_cell_w.saturating_sub(cell_border_px + 2).max(32));
     let max_chunk_h = f64::from(max_cell_h.saturating_sub(cell_border_px + 2).max(24));
-
-    let full_scene = should_pack_full_scene(scene.unique_strings.len(), scene.runs.len(), build_scale);
-    let pack_world_opt = (!full_scene).then_some(pack_world);
-    let visible_query = run_query_rect(world);
-    let margin_query = run_query_rect(pack_world);
-
-    // 1. Collect unique (string_id, world_size) pairs and tile oversized strings into chunks
-    // so arbitrarily long labels render continuously at arbitrary zoom * DPR without clamping.
-    #[derive(Default)]
-    struct RasterRun {
-        center_offset: f32,
-        chunks: Vec<PackItem>,
+    TextCellLimits {
+        max_cell_w,
+        max_cell_h,
+        max_chunk_w,
+        max_chunk_h,
     }
-    #[derive(Clone)]
-    struct PackItem {
-        key: AtlasKey,
-        x_offset_wu: f32,
-        style: TextStyle,
-        raster_scale: f32,
-        ink: text::TextInk,
-        left: i32,
-        top: i32,
-        w: u32,
-        h: u32,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct RasterRun {
+    center_offset: f32,
+    chunks: Vec<PackItem>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct PackItem {
+    key: AtlasKey,
+    x_offset_wu: f32,
+    style: TextStyle,
+    raster_scale: f32,
+    ink: text::TextInk,
+    left: i32,
+    top: i32,
+    w: u32,
+    h: u32,
+}
+
+#[cfg(target_arch = "wasm32")]
+type RasterCache = FxHashMap<(u32, u32, bool), RasterRun>;
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn push_text_chunk(
+    scene: &TextScene,
+    chunk_text: &str,
+    x_offset_wu: f32,
+    world_size: f32,
+    size_bits: u32,
+    direction: TextDirection,
+    build_scale: f32,
+    limits: &TextCellLimits,
+    chunks: &mut Vec<PackItem>,
+) {
+    if chunk_text.is_empty() {
+        return;
     }
-
-    // Same string can shape differently as a label vs a number field, so the direction is part
-    // of the raster cache key.
-    let mut chunk_map: FxHashMap<(u32, u32, bool), RasterRun> = FxHashMap::default();
-    let mut to_pack: Vec<PackItem> = Vec::new();
-    let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
-
-    let push_chunk = |chunk_text: &str,
-                      x_offset_wu: f32,
-                      world_size: f32,
-                      size_bits: u32,
-                      direction: TextDirection,
-                      chunks: &mut Vec<PackItem>| {
-        if chunk_text.is_empty() {
-            return;
-        }
-        let base_style = TextStyle::new(Font::Blocks, world_size * build_scale)
-            .weight(scene.weight)
-            .direction(direction);
-        let Some(mut ink) = text::measure_ink(chunk_text, base_style) else {
-            return;
-        };
-        if !ink.ink_left.is_finite()
-            || !ink.ink_right.is_finite()
-            || !ink.ink_ascent.is_finite()
-            || !ink.ink_descent.is_finite()
-            || !ink.line_height.is_finite()
-            || !ink.baseline.is_finite()
-        {
-            return;
-        }
-        let mut raster_scale = 1.0_f32;
-        let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
-        let raw_w = ink.ink_left + ink.ink_right + pad_f;
-        let raw_h = ink.ink_ascent + ink.ink_descent + pad_f;
-        let mut style = base_style;
-        let scale_w = if raw_w > max_chunk_w && raw_w > 0.0 {
-            max_chunk_w / raw_w
-        } else {
-            1.0
-        };
-        let scale_h = if raw_h > max_chunk_h && raw_h > 0.0 {
-            max_chunk_h / raw_h
-        } else {
-            1.0
-        };
-        let min_dim_scale = scale_w.min(scale_h);
-        if min_dim_scale < 1.0 {
-            raster_scale = min_dim_scale.clamp(0.05, 1.0) as f32;
-            style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
-                .weight(scene.weight)
-                .direction(direction);
-            let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
-                return;
-            };
-            ink = scaled_ink;
-        }
-        if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
-            return;
-        }
-        let left = (-ink.ink_left).floor() as i32 - CELL_BORDER;
-        let right = ink.ink_right.ceil() as i32 + CELL_BORDER;
-        let top = (-ink.ink_ascent).floor() as i32 - CELL_BORDER;
-        let bottom = ink.ink_descent.ceil() as i32 + CELL_BORDER;
-        let Some(w) = right
-            .checked_sub(left)
-            .and_then(|d| u32::try_from(d).ok())
-            .filter(|&v| v >= 4 && v <= max_cell_w)
-        else {
-            return;
-        };
-        let Some(h) = bottom
-            .checked_sub(top)
-            .and_then(|d| u32::try_from(d).ok())
-            .filter(|&v| v >= 4 && v <= max_cell_h)
-        else {
-            return;
-        };
-        let key_scale_q = (build_scale * raster_scale * 1000.0).round().max(1.0) as u32;
-        chunks.push(PackItem {
-            key: AtlasKey {
-                text: chunk_text.to_owned(),
-                weight: scene.weight,
-                scale_q: key_scale_q,
-                font_size_bits: size_bits,
-                phase_x: 0,
-                rtl: direction.is_rtl(),
-            },
-            x_offset_wu,
-            style,
-            raster_scale,
-            ink,
-            left,
-            top,
-            w,
-            h,
-        });
+    let base_style = TextStyle::new(Font::Blocks, world_size * build_scale)
+        .weight(scene.weight)
+        .direction(direction);
+    let Some(mut ink) = text::measure_ink(chunk_text, base_style) else {
+        return;
     };
-
-    let raster_run = |run: &crate::layout::TextRun, size_bits| {
-        let Some(full_text) = scene.unique_strings.get(run.string_id as usize) else {
-            return RasterRun::default();
-        };
-        if full_text.is_empty() {
-            return RasterRun::default();
-        }
-        let world_size = run.world_size;
-        let direction = run.direction;
-        let style = TextStyle::new(Font::Blocks, world_size * build_scale)
+    if !ink.ink_left.is_finite()
+        || !ink.ink_right.is_finite()
+        || !ink.ink_ascent.is_finite()
+        || !ink.ink_descent.is_finite()
+        || !ink.line_height.is_finite()
+        || !ink.baseline.is_finite()
+    {
+        return;
+    }
+    let mut raster_scale = 1.0_f32;
+    let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
+    let raw_w = ink.ink_left + ink.ink_right + pad_f;
+    let raw_h = ink.ink_ascent + ink.ink_descent + pad_f;
+    let mut style = base_style;
+    let scale_w = if raw_w > limits.max_chunk_w && raw_w > 0.0 {
+        limits.max_chunk_w / raw_w
+    } else {
+        1.0
+    };
+    let scale_h = if raw_h > limits.max_chunk_h && raw_h > 0.0 {
+        limits.max_chunk_h / raw_h
+    } else {
+        1.0
+    };
+    let min_dim_scale = scale_w.min(scale_h);
+    if min_dim_scale < 1.0 {
+        raster_scale = min_dim_scale.clamp(0.05, 1.0) as f32;
+        style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
             .weight(scene.weight)
             .direction(direction);
-        let mut chunks = Vec::new();
-        let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
-        let ink = text::measure_ink(full_text, style);
-        let fits_single = ink.is_some_and(|ink| {
-            ink.ink_left.is_finite()
-                && ink.ink_right.is_finite()
-                && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
-        });
-        if fits_single {
-            push_chunk(full_text, 0.0, world_size, size_bits, direction, &mut chunks);
-        } else {
-            // Greedy binary split along char boundaries so each chunk fits in `max_chunk_w`.
-            let char_starts: Vec<usize> = full_text
-                .char_indices()
-                .map(|(i, _)| i)
-                .chain(std::iter::once(full_text.len()))
-                .collect();
-            let mut idx = 0usize;
-            let mut x_offset_wu = 0.0_f32;
-            while idx + 1 < char_starts.len() {
-                let start_byte = char_starts[idx];
-                let mut lo = idx + 1;
-                let mut hi = char_starts.len() - 1;
-                let mut best = idx + 1;
-                while lo <= hi {
-                    let mid = (lo + hi) / 2;
-                    let slice = &full_text[start_byte..char_starts[mid]];
-                    let fits = text::measure_ink(slice, style).is_some_and(|ink| {
-                        ink.ink_left.is_finite()
-                            && ink.ink_right.is_finite()
-                            && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
-                    });
-                    if fits {
-                        best = mid;
-                        lo = mid + 1;
-                    } else if mid == idx + 1 {
-                        best = mid;
-                        break;
-                    } else {
-                        hi = mid - 1;
-                    }
+        let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
+            return;
+        };
+        ink = scaled_ink;
+    }
+    if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
+        return;
+    }
+    let left = (-ink.ink_left).floor() as i32 - CELL_BORDER;
+    let right = ink.ink_right.ceil() as i32 + CELL_BORDER;
+    let top = (-ink.ink_ascent).floor() as i32 - CELL_BORDER;
+    let bottom = ink.ink_descent.ceil() as i32 + CELL_BORDER;
+    let Some(w) = right
+        .checked_sub(left)
+        .and_then(|d| u32::try_from(d).ok())
+        .filter(|&v| v >= 4 && v <= limits.max_cell_w)
+    else {
+        return;
+    };
+    let Some(h) = bottom
+        .checked_sub(top)
+        .and_then(|d| u32::try_from(d).ok())
+        .filter(|&v| v >= 4 && v <= limits.max_cell_h)
+    else {
+        return;
+    };
+    let key_scale_q = (build_scale * raster_scale * 1000.0).round().max(1.0) as u32;
+    chunks.push(PackItem {
+        key: AtlasKey {
+            text: chunk_text.to_owned(),
+            weight: scene.weight,
+            scale_q: key_scale_q,
+            font_size_bits: size_bits,
+            phase_x: 0,
+            rtl: direction.is_rtl(),
+        },
+        x_offset_wu,
+        style,
+        raster_scale,
+        ink,
+        left,
+        top,
+        w,
+        h,
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn raster_run_for(
+    scene: &TextScene,
+    run: &crate::layout::TextRun,
+    size_bits: u32,
+    build_scale: f32,
+    limits: &TextCellLimits,
+) -> RasterRun {
+    let Some(full_text) = scene.unique_strings.get(run.string_id as usize) else {
+        return RasterRun::default();
+    };
+    if full_text.is_empty() {
+        return RasterRun::default();
+    }
+    let world_size = run.world_size;
+    let direction = run.direction;
+    let style = TextStyle::new(Font::Blocks, world_size * build_scale)
+        .weight(scene.weight)
+        .direction(direction);
+    let mut chunks = Vec::new();
+    let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
+    let ink = text::measure_ink(full_text, style);
+    let fits_single = ink.is_some_and(|ink| {
+        ink.ink_left.is_finite()
+            && ink.ink_right.is_finite()
+            && (ink.ink_left + ink.ink_right + pad_f) <= limits.max_chunk_w
+    });
+    if fits_single {
+        push_text_chunk(
+            scene,
+            full_text,
+            0.0,
+            world_size,
+            size_bits,
+            direction,
+            build_scale,
+            limits,
+            &mut chunks,
+        );
+    } else {
+        // Greedy binary split along char boundaries so each chunk fits in `max_chunk_w`.
+        let char_starts: Vec<usize> = full_text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(full_text.len()))
+            .collect();
+        let mut idx = 0usize;
+        let mut x_offset_wu = 0.0_f32;
+        while idx + 1 < char_starts.len() {
+            let start_byte = char_starts[idx];
+            let mut lo = idx + 1;
+            let mut hi = char_starts.len() - 1;
+            let mut best = idx + 1;
+            while lo <= hi {
+                let mid = (lo + hi) / 2;
+                let slice = &full_text[start_byte..char_starts[mid]];
+                let fits = text::measure_ink(slice, style).is_some_and(|ink| {
+                    ink.ink_left.is_finite()
+                        && ink.ink_right.is_finite()
+                        && (ink.ink_left + ink.ink_right + pad_f) <= limits.max_chunk_w
+                });
+                if fits {
+                    best = mid;
+                    lo = mid + 1;
+                } else if mid == idx + 1 {
+                    best = mid;
+                    break;
+                } else {
+                    hi = mid - 1;
                 }
-                let slice = &full_text[start_byte..char_starts[best]];
-                push_chunk(slice, x_offset_wu, world_size, size_bits, direction, &mut chunks);
-                let advance_px = text::measure_ink(slice, style)
-                    .map(|ink| ink.width)
-                    .filter(|a| a.is_finite() && *a > 0.0)
-                    .unwrap_or(0.0);
-                x_offset_wu += advance_px / build_scale.max(0.001);
-                idx = best;
             }
+            let slice = &full_text[start_byte..char_starts[best]];
+            push_text_chunk(
+                scene,
+                slice,
+                x_offset_wu,
+                world_size,
+                size_bits,
+                direction,
+                build_scale,
+                limits,
+                &mut chunks,
+            );
+            let advance_px = text::measure_ink(slice, style)
+                .map(|ink| ink.width)
+                .filter(|a| a.is_finite() && *a > 0.0)
+                .unwrap_or(0.0);
+            x_offset_wu += advance_px / build_scale.max(0.001);
+            idx = best;
         }
-        let center_offset = ink
-            .filter(|ink| ink.width.is_finite() && ink.width > 0.0)
-            .map_or(0.0, |ink| {
-                centered_text_offset(run.world_advance, ink.width as f32 / build_scale)
-            });
-        RasterRun { center_offset, chunks }
-    };
+    }
+    let center_offset = ink
+        .filter(|ink| ink.width.is_finite() && ink.width > 0.0)
+        .map_or(0.0, |ink| {
+            centered_text_offset(run.world_advance, ink.width as f32 / build_scale)
+        });
+    RasterRun {
+        center_offset,
+        chunks,
+    }
+}
 
-    let chunk_key = |chunk: &PackItem, x: f32| {
-        let mut key = chunk.key.clone();
-        if chunk.raster_scale == 1.0 {
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn collect_run_items(
+    scene: &TextScene,
+    run: &crate::layout::TextRun,
+    cache: &mut RasterCache,
+    seen_pack: &mut FxHashSet<(u32, u32, bool, usize, u8)>,
+    to_pack: &mut Vec<PackItem>,
+    build_scale: f32,
+    raster_origin_x: f32,
+    limits: &TextCellLimits,
+) {
+    let pair = (
+        run.string_id,
+        run.world_size.to_bits(),
+        run.direction.is_rtl(),
+    );
+    let raster = cache
+        .entry(pair)
+        .or_insert_with(|| raster_run_for(scene, run, pair.1, build_scale, limits));
+    for (chunk_idx, chunk) in raster.chunks.iter().enumerate() {
+        let phase = if chunk.raster_scale == 1.0 {
+            let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
             let x_px = f64::from(x) * f64::from(build_scale) + f64::from(raster_origin_x);
-            key.phase_x = text_x_phase(x_px);
+            text_x_phase(x_px)
+        } else {
+            0
+        };
+        if seen_pack.insert((pair.0, pair.1, pair.2, chunk_idx, phase)) {
+            let mut item = chunk.clone();
+            item.key.phase_x = phase;
+            to_pack.push(item);
         }
-        key
-    };
-    let mut collect_run = |run: &crate::layout::TextRun| {
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn text_chunk_key(
+    chunk: &PackItem,
+    x: f32,
+    build_scale: f32,
+    raster_origin_x: f32,
+) -> AtlasKey {
+    let mut key = chunk.key.clone();
+    if chunk.raster_scale == 1.0 {
+        let x_px = f64::from(x) * f64::from(build_scale) + f64::from(raster_origin_x);
+        key.phase_x = text_x_phase(x_px);
+    }
+    key
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn emit_text_run_quads(
+    scene: &TextScene,
+    runs: &[crate::layout::TextRun],
+    cache: &RasterCache,
+    atlas: &GpuTextAtlas,
+    build_scale: f32,
+    raster_origin_x: f32,
+    shadow_col: [u8; 4],
+    verts: &mut Vec<TextVertex>,
+    idxs: &mut Vec<u32>,
+) {
+    for run in runs {
         let pair = (
             run.string_id,
             run.world_size.to_bits(),
             run.direction.is_rtl(),
         );
-        let raster = chunk_map
-            .entry(pair)
-            .or_insert_with(|| raster_run(run, pair.1));
+        let Some(raster) = cache.get(&pair) else {
+            continue;
+        };
         for chunk in &raster.chunks {
             let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
-            let key = chunk_key(chunk, x);
-            if seen_pack.insert(key.clone(), ()).is_none() {
-                to_pack.push(PackItem {
-                    key,
-                    ..chunk.clone()
-                });
-            }
-        }
-    };
+            let Some(&g) = atlas
+                .entries
+                .get(&text_chunk_key(chunk, x, build_scale, raster_origin_x))
+            else {
+                continue;
+            };
+            let x0 = x + g.offset_min[0];
+            let y0 = run.world_pos.y + g.offset_min[1];
+            let x1 = x0 + g.size[0];
+            let y1 = y0 + g.size[1];
 
-    if full_scene {
-        for run in &scene.runs {
-            collect_run(run);
-        }
-    } else {
-        // Pack on-screen runs first so visible labels are always prioritized over off-screen margin.
-        for &script_idx in pack_script_ids {
-            let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
-                continue;
-            };
-            let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
-                continue;
-            };
-            for run in runs_slice {
-                if visible_query.contains(run.world_pos) {
-                    collect_run(run);
-                }
+            if scene.shadow {
+                let base = verts.len() as u32;
+                verts.extend_from_slice(&[
+                    TextVertex {
+                        pos: [x0 + TEXT_SHADOW_OFFSET_WU, y0 + TEXT_SHADOW_OFFSET_WU],
+                        uv: [g.uv_min[0], g.uv_min[1]],
+                        color: shadow_col,
+                    },
+                    TextVertex {
+                        pos: [x1 + TEXT_SHADOW_OFFSET_WU, y0 + TEXT_SHADOW_OFFSET_WU],
+                        uv: [g.uv_max[0], g.uv_min[1]],
+                        color: shadow_col,
+                    },
+                    TextVertex {
+                        pos: [x1 + TEXT_SHADOW_OFFSET_WU, y1 + TEXT_SHADOW_OFFSET_WU],
+                        uv: [g.uv_max[0], g.uv_max[1]],
+                        color: shadow_col,
+                    },
+                    TextVertex {
+                        pos: [x0 + TEXT_SHADOW_OFFSET_WU, y1 + TEXT_SHADOW_OFFSET_WU],
+                        uv: [g.uv_min[0], g.uv_max[1]],
+                        color: shadow_col,
+                    },
+                ]);
+                idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             }
-        }
-        for &script_idx in pack_script_ids {
-            let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
-                continue;
-            };
-            let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
-                continue;
-            };
-            for run in runs_slice {
-                if margin_query.contains(run.world_pos) && !visible_query.contains(run.world_pos) {
-                    collect_run(run);
-                }
-            }
+
+            let col = run.color.to_array();
+            let base = verts.len() as u32;
+            verts.extend_from_slice(&[
+                TextVertex {
+                    pos: [x0, y0],
+                    uv: [g.uv_min[0], g.uv_min[1]],
+                    color: col,
+                },
+                TextVertex {
+                    pos: [x1, y0],
+                    uv: [g.uv_max[0], g.uv_min[1]],
+                    color: col,
+                },
+                TextVertex {
+                    pos: [x1, y1],
+                    uv: [g.uv_max[0], g.uv_max[1]],
+                    color: col,
+                },
+                TextVertex {
+                    pos: [x0, y1],
+                    uv: [g.uv_min[0], g.uv_max[1]],
+                    color: col,
+                },
+            ]);
+            idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
+}
 
-    // 2. Pack missing entries directly into horizontal atlas bands; restart cleanly on reset.
+#[cfg(target_arch = "wasm32")]
+enum PackTextOutcome {
+    Ok { uploaded: bool },
+    NeedsReset,
+    Overflowed,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn pack_text_items(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    atlas: &mut GpuTextAtlas,
+    mip_pipeline: &wgpu::RenderPipeline,
+    mip_bgl: &wgpu::BindGroupLayout,
+    _scene: &TextScene,
+    to_pack: &[PackItem],
+    build_scale: f32,
+    allow_reset: bool,
+) -> PackTextOutcome {
+    let atlas_w = atlas.shelf.width;
+    let atlas_h = atlas.shelf.height;
     struct PendingUpload {
         key: AtlasKey,
         style: TextStyle,
@@ -2594,7 +2974,9 @@ fn build_text_batch(
                     rest_max_x = rest_max_x.max(p.atlas_x.saturating_add(p.w));
                 }
             }
-            let first_w = first_max_x.saturating_sub(first_x0).min(bw.saturating_sub(first_x0));
+            let first_w = first_max_x
+                .saturating_sub(first_x0)
+                .min(bw.saturating_sub(first_x0));
             let first_h = first_h.min(bh).min(atlas_h.saturating_sub(y0));
             if first_w > 0 && first_h > 0 && first_x0 + first_w <= atlas_w {
                 copy_regions.push((first_x0, 0, first_x0, y0, first_w, first_h));
@@ -2706,7 +3088,7 @@ fn build_text_batch(
     let mut overflowed_after_reset = false;
     let mut baseline_cache: FxHashMap<u32, Option<f32>> = FxHashMap::default();
     'pack: loop {
-        for item in &to_pack {
+        for item in to_pack {
             if atlas.entries.contains_key(&item.key) {
                 continue;
             }
@@ -2734,6 +3116,9 @@ fn build_text_batch(
             let (ax, ay) = match atlas.alloc(w, h) {
                 Some(pos) => pos,
                 None => {
+                    if !allow_reset {
+                        return PackTextOutcome::NeedsReset;
+                    }
                     if did_reset {
                         // Atlas genuinely cannot fit more unique strings in a single build; stop safely.
                         overflowed_after_reset = true;
@@ -2825,118 +3210,166 @@ fn build_text_batch(
     if uploaded_any {
         atlas.generate_mipmaps(device, encoder, mip_pipeline, mip_bgl);
     }
-
-    // 3. Emit world-space text quads into a GPU vertex + index buffer (all runs for small
-    // scenes, or only runs inside the expanded viewport for large/zoomed workspaces).
-    let quad_mult = if scene.shadow { 2 } else { 1 };
-    let est_runs = if full_scene {
-        scene.runs.len()
+    if overflowed_after_reset {
+        PackTextOutcome::Overflowed
     } else {
-        scene.runs.len().min(512)
-    };
-    let mut verts: Vec<TextVertex> = Vec::with_capacity(est_runs * 4 * quad_mult);
-    let mut idxs: Vec<u32> = Vec::with_capacity(est_runs * 6 * quad_mult);
-
-    let shadow_col = Color32::from_black_alpha(TEXT_SHADOW_ALPHA).to_array();
-    let mut script_vertex_ranges = Vec::with_capacity(scene.script_run_ranges.len());
-    let mut script_index_ranges = Vec::with_capacity(scene.script_run_ranges.len());
-    let mut pack_cursor = 0usize;
-    for (script_idx, run_range) in scene.script_run_ranges.iter().enumerate() {
-        let v_start = verts.len();
-        let i_start = idxs.len() as u32;
-        if !full_scene {
-            while pack_cursor < pack_script_ids.len() && pack_script_ids[pack_cursor] < script_idx {
-                pack_cursor += 1;
-            }
-            if pack_script_ids.get(pack_cursor) != Some(&script_idx) {
-                script_vertex_ranges.push(v_start..v_start);
-                script_index_ranges.push(i_start..i_start);
-                continue;
-            }
+        PackTextOutcome::Ok {
+            uploaded: uploaded_any,
         }
-        let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
-            script_vertex_ranges.push(v_start..v_start);
-            script_index_ranges.push(i_start..i_start);
-            continue;
-        };
-        for run in runs_slice {
-            if !full_scene && !margin_query.contains(run.world_pos) {
-                continue;
-            }
-            let pair = (
-                run.string_id,
-                run.world_size.to_bits(),
-                run.direction.is_rtl(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn build_text_batch(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    atlas: &mut GpuTextAtlas,
+    mip_pipeline: &wgpu::RenderPipeline,
+    mip_bgl: &wgpu::BindGroupLayout,
+    scene: &Arc<TextScene>,
+    world: Rect,
+    _pack_world: Rect,
+    _pack_script_ids: &[usize],
+    held_chunks: &[(usize, usize)],
+    build_scale: f32,
+    raster_origin_x: f32,
+    now: f64,
+    preserve_debounce: Option<(f32, f64)>,
+) -> Option<GpuTextBatch> {
+    let full_scene = should_pack_full_scene(scene.unique_strings.len(), scene.runs.len(), build_scale);
+    let limits = text_cell_limits(atlas.shelf.width, atlas.shelf.height);
+
+    let mut cache: RasterCache = FxHashMap::default();
+    let mut to_pack: Vec<PackItem> = Vec::new();
+    let mut seen_pack: FxHashSet<(u32, u32, bool, usize, u8)> = FxHashSet::default();
+    if full_scene {
+        for run in &scene.runs {
+            collect_run_items(
+                scene,
+                run,
+                &mut cache,
+                &mut seen_pack,
+                &mut to_pack,
+                build_scale,
+                raster_origin_x,
+                &limits,
             );
-            let Some(raster) = chunk_map.get(&pair) else {
+        }
+    } else {
+        for &(script_idx, chunk_idx) in held_chunks {
+            let Some(runs) = scene
+                .chunk_run_ranges
+                .get(script_idx)
+                .and_then(|chunks| chunks.get(chunk_idx))
+                .and_then(|range| scene.runs.get(range.clone()))
+            else {
                 continue;
             };
-            for chunk in &raster.chunks {
-                let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
-                let Some(&g) = atlas.entries.get(&chunk_key(chunk, x)) else {
-                    continue;
-                };
-                let x0 = x + g.offset_min[0];
-                let y0 = run.world_pos.y + g.offset_min[1];
-                let x1 = x0 + g.size[0];
-                let y1 = y0 + g.size[1];
-
-                if scene.shadow {
-                    let base = verts.len() as u32;
-                    verts.extend_from_slice(&[
-                        TextVertex {
-                            pos: [x0 + TEXT_SHADOW_OFFSET_WU, y0 + TEXT_SHADOW_OFFSET_WU],
-                            uv: [g.uv_min[0], g.uv_min[1]],
-                            color: shadow_col,
-                        },
-                        TextVertex {
-                            pos: [x1 + TEXT_SHADOW_OFFSET_WU, y0 + TEXT_SHADOW_OFFSET_WU],
-                            uv: [g.uv_max[0], g.uv_min[1]],
-                            color: shadow_col,
-                        },
-                        TextVertex {
-                            pos: [x1 + TEXT_SHADOW_OFFSET_WU, y1 + TEXT_SHADOW_OFFSET_WU],
-                            uv: [g.uv_max[0], g.uv_max[1]],
-                            color: shadow_col,
-                        },
-                        TextVertex {
-                            pos: [x0 + TEXT_SHADOW_OFFSET_WU, y1 + TEXT_SHADOW_OFFSET_WU],
-                            uv: [g.uv_min[0], g.uv_max[1]],
-                            color: shadow_col,
-                        },
-                    ]);
-                    idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-                }
-
-                let col = run.color.to_array();
-                let base = verts.len() as u32;
-                verts.extend_from_slice(&[
-                    TextVertex {
-                        pos: [x0, y0],
-                        uv: [g.uv_min[0], g.uv_min[1]],
-                        color: col,
-                    },
-                    TextVertex {
-                        pos: [x1, y0],
-                        uv: [g.uv_max[0], g.uv_min[1]],
-                        color: col,
-                    },
-                    TextVertex {
-                        pos: [x1, y1],
-                        uv: [g.uv_max[0], g.uv_max[1]],
-                        color: col,
-                    },
-                    TextVertex {
-                        pos: [x0, y1],
-                        uv: [g.uv_min[0], g.uv_max[1]],
-                        color: col,
-                    },
-                ]);
-                idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            for run in runs {
+                collect_run_items(
+                    scene,
+                    run,
+                    &mut cache,
+                    &mut seen_pack,
+                    &mut to_pack,
+                    build_scale,
+                    raster_origin_x,
+                    &limits,
+                );
             }
         }
-        script_vertex_ranges.push(v_start..verts.len());
-        script_index_ranges.push(i_start..idxs.len() as u32);
+    }
+
+    let outcome = pack_text_items(
+        device,
+        queue,
+        encoder,
+        atlas,
+        mip_pipeline,
+        mip_bgl,
+        scene,
+        &to_pack,
+        build_scale,
+        true,
+    );
+    let overflowed = matches!(outcome, PackTextOutcome::Overflowed);
+
+    let shadow_col = Color32::from_black_alpha(TEXT_SHADOW_ALPHA).to_array();
+    let mut verts: Vec<TextVertex> = Vec::new();
+    let mut idxs: Vec<u32> = Vec::new();
+    let mut script_vertex_ranges = Vec::new();
+    let mut script_index_ranges = Vec::new();
+    let mut chunk_vertex_ranges = Vec::new();
+    let mut chunk_index_ranges = Vec::new();
+    if full_scene {
+        script_vertex_ranges = Vec::with_capacity(scene.script_run_ranges.len());
+        script_index_ranges = Vec::with_capacity(scene.script_run_ranges.len());
+        for run_range in &scene.script_run_ranges {
+            let v_start = verts.len();
+            let i_start = idxs.len() as u32;
+            if let Some(runs_slice) = scene.runs.get(run_range.clone()) {
+                emit_text_run_quads(
+                    scene,
+                    runs_slice,
+                    &cache,
+                    atlas,
+                    build_scale,
+                    raster_origin_x,
+                    shadow_col,
+                    &mut verts,
+                    &mut idxs,
+                );
+            }
+            script_vertex_ranges.push(v_start..verts.len());
+            script_index_ranges.push(i_start..idxs.len() as u32);
+        }
+    } else {
+        chunk_vertex_ranges = scene
+            .chunk_run_ranges
+            .iter()
+            .map(|chunks| vec![0..0; chunks.len()])
+            .collect();
+        chunk_index_ranges = scene
+            .chunk_run_ranges
+            .iter()
+            .map(|chunks| vec![0..0u32; chunks.len()])
+            .collect();
+        for &(script_idx, chunk_idx) in held_chunks {
+            let v_start = verts.len();
+            let i_start = idxs.len() as u32;
+            if let Some(runs) = scene
+                .chunk_run_ranges
+                .get(script_idx)
+                .and_then(|chunks| chunks.get(chunk_idx))
+                .and_then(|range| scene.runs.get(range.clone()))
+            {
+                emit_text_run_quads(
+                    scene,
+                    runs,
+                    &cache,
+                    atlas,
+                    build_scale,
+                    raster_origin_x,
+                    shadow_col,
+                    &mut verts,
+                    &mut idxs,
+                );
+            }
+            if let Some(slot) = chunk_vertex_ranges
+                .get_mut(script_idx)
+                .and_then(|chunks| chunks.get_mut(chunk_idx))
+            {
+                *slot = v_start..verts.len();
+            }
+            if let Some(slot) = chunk_index_ranges
+                .get_mut(script_idx)
+                .and_then(|chunks| chunks.get_mut(chunk_idx))
+            {
+                *slot = i_start..idxs.len() as u32;
+            }
+        }
     }
 
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2951,11 +3384,8 @@ fn build_text_batch(
     });
     let (last_requested_scale, scale_changed_at) =
         preserve_debounce.unwrap_or((build_scale, now));
-    let packed_world = if overflowed_after_reset {
-        Some(world)
-    } else {
-        pack_world_opt
-    };
+    let packed_world = overflowed.then_some(world);
+    let chunked = !full_scene;
     Some(GpuTextBatch {
         source: Arc::downgrade(scene),
         zoom_state: BatchZoomState {
@@ -2966,14 +3396,139 @@ fn build_text_batch(
             packed_world,
         },
         uploaded_revision: scene.revision,
+        index_count: idxs.len() as u32,
         cpu_verts: verts,
+        cpu_indices: idxs,
         raster_origin_x,
         vertices,
         indices,
-        index_count: idxs.len() as u32,
         script_vertex_ranges,
         script_index_ranges,
+        chunked,
+        chunk_vertex_ranges,
+        chunk_index_ranges,
+        chunk_text_revision: Vec::new(),
+        raster_cache: if chunked {
+            cache
+        } else {
+            FxHashMap::default()
+        },
     })
+}
+
+/// Add text quads for `chunks` to an existing chunked batch, packing only glyphs the atlas is
+/// still missing. Returns false when the atlas ran out of space and needs a full rebuild.
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn extend_text_batch_chunks(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    atlas: &mut GpuTextAtlas,
+    mip_pipeline: &wgpu::RenderPipeline,
+    mip_bgl: &wgpu::BindGroupLayout,
+    scene: &Arc<TextScene>,
+    batch: &mut GpuTextBatch,
+    build_scale: f32,
+    raster_origin_x: f32,
+    tasks: &[(usize, usize, Vec<Range<usize>>, u64)],
+) -> bool {
+    let limits = text_cell_limits(atlas.shelf.width, atlas.shelf.height);
+    let mut to_pack: Vec<PackItem> = Vec::new();
+    let mut seen_pack: FxHashSet<(u32, u32, bool, usize, u8)> = FxHashSet::default();
+    let mut cache = std::mem::take(&mut batch.raster_cache);
+    for &(_, _, ref ranges, _) in tasks {
+        for range in ranges {
+            let Some(runs) = scene.runs.get(range.clone()) else {
+                continue;
+            };
+            for run in runs {
+                collect_run_items(
+                    scene,
+                    run,
+                    &mut cache,
+                    &mut seen_pack,
+                    &mut to_pack,
+                    build_scale,
+                    raster_origin_x,
+                    &limits,
+                );
+            }
+        }
+    }
+    if !to_pack.is_empty() {
+        let outcome = pack_text_items(
+            device,
+            queue,
+            encoder,
+            atlas,
+            mip_pipeline,
+            mip_bgl,
+            scene,
+            &to_pack,
+            build_scale,
+            false,
+        );
+        if matches!(outcome, PackTextOutcome::NeedsReset) {
+            return false;
+        }
+    }
+    let shadow_col = Color32::from_black_alpha(TEXT_SHADOW_ALPHA).to_array();
+    for &(script_idx, chunk_idx, ref ranges, revision) in tasks {
+        let v_start = batch.cpu_verts.len();
+        let i_start = batch.cpu_indices.len() as u32;
+        for range in ranges {
+            if let Some(runs) = scene.runs.get(range.clone()) {
+                emit_text_run_quads(
+                    scene,
+                    runs,
+                    &cache,
+                    atlas,
+                    build_scale,
+                    raster_origin_x,
+                    shadow_col,
+                    &mut batch.cpu_verts,
+                    &mut batch.cpu_indices,
+                );
+            }
+        }
+        if let Some(slot) = batch
+            .chunk_vertex_ranges
+            .get_mut(script_idx)
+            .and_then(|chunks| chunks.get_mut(chunk_idx))
+        {
+            *slot = v_start..batch.cpu_verts.len();
+        }
+        if let Some(slot) = batch
+            .chunk_index_ranges
+            .get_mut(script_idx)
+            .and_then(|chunks| chunks.get_mut(chunk_idx))
+        {
+            *slot = i_start..batch.cpu_indices.len() as u32;
+        }
+        if let Some(slot) = batch
+            .chunk_text_revision
+            .get_mut(script_idx)
+            .and_then(|chunks| chunks.get_mut(chunk_idx))
+        {
+            *slot = revision;
+        }
+    }
+    batch.raster_cache = cache;
+    batch.vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("FastWarp workspace text vertices"),
+        contents: bytemuck::cast_slice(&batch.cpu_verts),
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    });
+    batch.indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("FastWarp workspace text indices"),
+        contents: bytemuck::cast_slice(&batch.cpu_indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    batch.index_count = batch.cpu_indices.len() as u32;
+    batch.raster_origin_x = raster_origin_x;
+    batch.uploaded_revision = scene.revision;
+    true
 }
 
 fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipelines {
