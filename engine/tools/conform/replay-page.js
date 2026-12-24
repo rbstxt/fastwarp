@@ -186,6 +186,7 @@
       configurable: true,
       get () {
         if (!between()) return turbo;
+        runtime.__replayPassSampler?.(passes);
         if (passes >= passesFor()) return false;
         passes++;
         return true;
@@ -488,6 +489,7 @@
     runtime.syncVisualRedraw = function () {
       if (!inNeedsDraw) {
         passes++;
+        ctx.passSampler?.(passes);
         if (passes >= target) stop = true;
       }
       return sync.call(runtime);
@@ -655,6 +657,42 @@
       ctx.drawInsideMs = 0;
       const checkpoints = {}, states = {}, stateTexts = {};
       const driftFrames = [];
+      const interesting = () => {
+        const out = { fs: null, frames: null, frames2: null, timer: null };
+        if (kind === 'tw') {
+          out.timer = ctx.runtime.ioDevices.clock.projectTimer();
+          for (const t of ctx.runtime.targets) {
+            for (const v of Object.values(t.variables || {})) {
+              if (v.name === 'frameskip thing') out.fs = v.value;
+              if (v.name === 'frames') out.frames = v.value;
+              if (v.name === 'frames2') out.frames2 = v.value;
+            }
+          }
+        } else {
+          ctx.runtime.values.refresh();
+          out.timer = ctx.runtime.values.dv.getFloat64(ctx.runtime.ioPtr + 24, true);
+          for (const t of ctx.runtime.targets) {
+            for (const v of (t.info.variables || [])) {
+              if (v.name === 'frameskip thing') out.fs = t.readVariable(v);
+              if (v.name === 'frames') out.frames = t.readVariable(v);
+              if (v.name === 'frames2') out.frames2 = t.readVariable(v);
+            }
+          }
+        }
+        return out;
+      };
+      const passSamples = [], frameDiag = [];
+      let lastSample = '';
+      ctx.passSampler = pass => {
+        const v = interesting();
+        const row = [ctx.frame, pass, v.fs, v.frames, v.frames2, +v.timer.toFixed(9)];
+        const key = [ctx.frame, v.fs, v.frames, v.frames2, +v.timer.toFixed(9)].join('\x1f');
+        if (key !== lastSample) {
+          lastSample = key;
+          passSamples.push(row);
+        }
+      };
+      if (kind === 'tw') ctx.runtime.__replayPassSampler = ctx.passSampler;
       let scriptMs = 0, drawMs = 0, frameMs = 0, checkMs = 0, drifted = 0, next = 0;
       const total = Math.min(recording.frames, recording.passes.length, maxFrames || Infinity);
       seed(1);
@@ -686,6 +724,7 @@
         // the thread wakes one frame late.
         if (appliedInputs && kind === 'tw') await yieldToEventLoop();
         ctx.mouseHold();
+        ctx.passSampler(0);
         if (kind === 'tw') ctx.runtime._step();
         else ctx.runtime.step();
         const stepped = performance.now();
@@ -701,21 +740,9 @@
           driftFrames.push([frame, ctx.passesOf(), wantedPasses]);
         }
         {
-          let fsValue = null;
-          if (kind === 'tw') {
-            for (const t of ctx.runtime.targets) {
-              for (const v of Object.values(t.variables || {})) {
-                if (v.name === 'frameskip thing') fsValue = v.value;
-              }
-            }
-          } else {
-            for (const t of ctx.runtime.targets) {
-              for (const v of (t.info.variables || [])) {
-                if (v.name === 'frameskip thing') fsValue = t.readVariable(v);
-              }
-            }
-          }
-          console.log(`[DIAG] ${kind} done ${frame} ${ctx.passesOf()} ${wantedPasses} ${ctx.runtime.threads.length} ${fsValue}`);
+          const v = interesting();
+          const statuses = ctx.runtime.threads.map(t => `${t.target ? (t.target.getName ? t.target.getName() : t.target.name) : '?'}:${t.status}`).join(',');
+          frameDiag.push([frame, ctx.passesOf(), wantedPasses, v.fs, v.frames, v.frames2, +v.timer.toFixed(9), statuses]);
         }
         frame++;
         await yieldToEventLoop();
@@ -745,7 +772,7 @@
       return {
         id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
         checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
-        busy: ctx.busy, results: ctx.results,
+        busy: ctx.busy, results: ctx.results, frameDiag, passSamples,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };
     },
