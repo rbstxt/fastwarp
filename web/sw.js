@@ -32,12 +32,13 @@ const KEEP_CACHES = new Set([STATIC_CACHE, SHELL_CACHE, MD5_ASSET_CACHE]);
 const SHELL_MAX_AGE_MS = 60_000;
 const SHELL_WARM_LIMIT = 24;
 
-const HASHED_ASSET_RE = /\/(?:(?:main|addons-entry|early-preload|external-assets|render-fonts|list-import|rw_app_bg|rw_addons_page_bg)\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?))$/i;
+const HASHED_ASSET_RE = /\/(?:[0-9A-Za-z_-]+\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm|png|svg|gif|mp3|wav|woff2?|pack)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?|pack))$/i;
 // `SHELL_PATH_RE` also covers the router's page-type routes. Cloudflare Pages
 // answers `/10128407/editor` with `index.html`, so every route is the same app
 // shell and must be cached under its own URL.
 const SHELL_PATH_RE = /^\/(?:|index\.html|addons(?:\.html)?|embed(?:\.html)?|editor(?:\.html)?|fullscreen(?:\.html)?|player(?:\.html)?|favicon\.ico|\d+(?:\/(?:embed|editor|fullscreen|player))?)\/?$/i;
 const SCRATCH_MD5_ASSET_RE = /^https:\/\/assets\.scratch\.mit\.edu\/internalapi\/asset\/[0-9a-f]{32}\.[a-z0-9]+\/get\/$/i;
+const RETRY_PREFIX = '/fastwarp-asset-retry/';
 
 self.addEventListener('install', event => {
     // No precache here: `install` runs during the first visit, while the page is
@@ -79,11 +80,43 @@ async function cacheValidStaticResponse(cache, request, response) {
     }
 }
 
-async function cacheFirst(request, cacheName) {
+function htmlResponse(response) {
+    return (response.headers.get('content-type') || '').toLowerCase().includes('text/html');
+}
+
+function retriedAssetUrl(request) {
+    const url = new URL(request.url);
+    const token = `sw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    url.pathname = `${RETRY_PREFIX}${token}${url.pathname}`;
+    url.search = '';
+    return url.href;
+}
+
+async function fetchRetriedAsset(cache, request) {
+    try {
+        const retried = await fetch(retriedAssetUrl(request), {cache: 'reload'});
+        if (retried && retried.ok && !htmlResponse(retried) &&
+            (retried.type === 'basic' || retried.type === 'cors')) {
+            cacheValidStaticResponse(cache, request, retried).catch(() => {});
+        }
+        return retried;
+    } catch {
+        return null;
+    }
+}
+
+async function cacheFirst(request, cacheName, recoverHtml = false) {
     const cache = await caches.open(cacheName);
     const cached = await cache.match(request);
-    if (cached) return cached;
+    if (cached) {
+        if (!recoverHtml || !htmlResponse(cached)) return cached;
+        await cache.delete(request).catch(() => {});
+    }
     const response = await fetch(request);
+    if (recoverHtml && response && response.ok && htmlResponse(response)) {
+        const retried = await fetchRetriedAsset(cache, request);
+        if (retried) return retried;
+    }
     if (response && response.ok && (response.type === 'basic' || response.type === 'cors')) {
         cacheValidStaticResponse(cache, request, response).catch(() => {});
     }
@@ -107,7 +140,9 @@ function shellAge(response) {
 /// A shell older than `SHELL_MAX_AGE_MS` is fetched first (cache as fallback).
 async function staleWhileRevalidateShell(request, cacheName) {
     const cache = await caches.open(cacheName);
-    const key = shellKey(new URL(request.url));
+    const url = new URL(request.url);
+    const key = shellKey(url);
+    const recoveryReload = url.searchParams.has('fastwarp-shell-refresh');
     const cached = await cache.match(key);
     const refresh = fetch(request).then(response => {
         if (response && response.ok && response.type === 'basic') {
@@ -115,7 +150,7 @@ async function staleWhileRevalidateShell(request, cacheName) {
         }
         return response;
     });
-    if (cached && shellAge(cached) <= SHELL_MAX_AGE_MS) {
+    if (cached && !recoveryReload && shellAge(cached) <= SHELL_MAX_AGE_MS) {
         // Revalidation is deliberately detached: the page must not wait for it.
         refresh.catch(() => {});
         return cached;
@@ -148,6 +183,8 @@ self.addEventListener('message', event => {
                 return;
             }
             if (url.origin !== self.location.origin) return;
+            // Retried or cache-busted URLs are attempts, not the asset's own URL.
+            if (url.pathname.startsWith(RETRY_PREFIX) || url.search) return;
             // Page documents live in the shell cache under origin + pathname; the
             // content-hashed scripts next to them in the static cache under their URL.
             const shell = SHELL_PATH_RE.test(url.pathname);
@@ -181,10 +218,10 @@ self.addEventListener('fetch', event => {
 
     if (url.origin !== self.location.origin) return;
 
-    if (url.pathname === '/sw.js' || url.pathname.endsWith('.wasm')) return;
+    if (url.pathname === '/sw.js' || url.pathname.startsWith(RETRY_PREFIX) || url.pathname.endsWith('.wasm')) return;
 
     if (HASHED_ASSET_RE.test(url.pathname)) {
-        event.respondWith(cacheFirst(request, STATIC_CACHE));
+        event.respondWith(cacheFirst(request, STATIC_CACHE, true));
         return;
     }
 
