@@ -17,11 +17,12 @@
 //! So where a slow path has blocks of its own, each begins with `block; i32.const 1; br_if 0; end` and a hint
 //! that the branch is not taken, which makes what follows cold.
 //!
-//! Two shapes of the fast paths themselves are written anew, because Cranelift makes much of them:
+//! Some shapes of the fast paths themselves are written anew, because Cranelift makes much of them:
 //!
 //! - `x == x ? x : 0` becomes an `if` that is seldom taken instead of a `select`, which takes three jumps.
 //! - Whether any of several numbers is NaN is asked once, of their sum, in front of a slow path. The sum is
 //!   also NaN for ∞ and -∞; then the slow path runs, which is right for every value.
+//! - The remainder of a division by a constant multiplies by the inverse instead of dividing (`remainder`).
 //!
 //! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
@@ -266,6 +267,39 @@ fn any_nan(ops: &[Op], cold: &[Cold], locals: &mut Vec<u32>) -> Option<usize> {
     (locals.len() > 1 && matches!(ops.get(i), Some((Operator::If { .. }, _))) && cold[i] == Cold::Then).then_some(i)
 }
 
+/// The dividend, divisor and result of `r = x - floor(x / k) * k; r > 0 and |x| < 2^31` in front of an `if`, when
+/// the operators from here on are that. The first x, which `-` takes, is already there.
+///
+/// `x * i`, with i the least number that is no less than 1 / k, serves as well as `x / k` there, for whole k below
+/// 2^21. Its floor q is at most 1 away from that of x / k, and q * k is exact. So for x >= 0, where q can only be
+/// too large, it is right unless `r` is negative; for x < 0, where it can only be too small, unless `r` is k or
+/// more. A `r` that passes is the exact remainder, rounded once, as the slow path has it for every x.
+///
+/// Those two cases have a test of their own, first the one for x >= 0. It may let through a remainder of 0, which
+/// for x < 0 would have to be -0, and asks for x >= 0 and x < 2^31 with one comparison of its bits.
+fn remainder(ops: &[Op]) -> Option<(u32, f64, u32)> {
+    use Operator::*;
+    let [(LocalGet { local_index: x }, _), (F64Const { value: k }, _), (F64Div, _), (F64Floor, _), (F64Const { value: k2 }, _), (F64Mul, _), (F64Sub, _), (LocalTee { local_index: r }, _), (F64Const { value: zero }, _), (F64Gt, _), (LocalGet { local_index: x2 }, _), (F64Abs, _), (F64Const { value: limit }, _), (F64Lt, _), (I32And, _), (If { .. }, _)] =
+        ops.get(..REMAINDER + 1)?
+    else {
+        return None;
+    };
+    let k = (k == k2).then_some(f64::from_bits(k.bits()))?;
+    let whole = (1.0..2097152.0).contains(&k) && k.trunc() == k;
+    (whole && x == x2 && x != r && zero.bits() == 0 && limit.bits() == LIMIT.to_bits()).then_some((*x, k, *r))
+}
+
+/// The operators that `remainder` looks at, without the `if`.
+const REMAINDER: usize = 15;
+const LIMIT: f64 = 2147483648.0;
+
+/// The least number that is no less than 1 / k.
+fn inverse(k: f64) -> f64 {
+    let near = 1.0 / k;
+    // Whether near * k, exactly, is less than 1.
+    if near.mul_add(k, -1.0) < 0.0 { near.next_up() } else { near }
+}
+
 /// The local `x` of `x == x ? x : 0`, when the operators from here on are that, `x` being set by the first.
 fn nan_to_zero(ops: &[Op]) -> Option<u32> {
     match ops.get(..6)? {
@@ -325,6 +359,49 @@ fn rewrite(body: &FunctionBody, params: u32, ops: &[Op], cold: &[Cold], order: &
                 leb_u32(&mut out, sum);
                 out.push(0x62);
                 done = i + count;
+                continue;
+            }
+            if let Some((x, k, r)) = remainder(&ops[i..]) {
+                let number = |out: &mut Vec<u8>, n: f64| {
+                    out.push(0x44);
+                    out.extend_from_slice(&n.to_le_bytes());
+                };
+                // i64.const (signed LEB128) and i64.lt_u
+                let below = |out: &mut Vec<u8>, bits: u64| {
+                    out.push(0x42);
+                    let mut rest = bits as i64;
+                    while !(-64..64).contains(&rest) {
+                        out.push(rest as u8 | 0x80);
+                        rest >>= 7;
+                    }
+                    out.extend_from_slice(&[rest as u8 & 0x7F, 0x54]);
+                };
+                out.push(0x20);
+                leb_u32(&mut out, x);
+                number(&mut out, inverse(k));
+                out.extend_from_slice(&[0xA2, 0x9C]);
+                number(&mut out, k);
+                out.extend_from_slice(&[0xA2, 0xA1, 0x22]);
+                leb_u32(&mut out, r);
+                number(&mut out, 0.0);
+                out.extend_from_slice(&[0x66, 0x20]);
+                leb_u32(&mut out, x);
+                // (its bits) < (those of LIMIT), and
+                out.push(0xBD);
+                below(&mut out, LIMIT.to_bits());
+                out.push(0x71);
+                // if (result i32) 1 else r > 0 and r < k and |x| < LIMIT end, asked of the bits as well
+                hints.push((out.len() as u32, true));
+                out.extend_from_slice(&[0x04, 0x7F, 0x41, 0x01, 0x05, 0x20]);
+                leb_u32(&mut out, r);
+                out.extend_from_slice(&[0xBD, 0x42, 0x01, 0x7D]);
+                below(&mut out, k.to_bits() - 1);
+                out.push(0x20);
+                leb_u32(&mut out, x);
+                out.extend_from_slice(&[0xBD, 0x42, 0x01, 0x86]);
+                below(&mut out, LIMIT.to_bits() << 1);
+                out.extend_from_slice(&[0x71, 0x0B]);
+                done = i + REMAINDER;
                 continue;
             }
             if let Some(x) = nan_to_zero(&ops[i..]) {
@@ -405,6 +482,58 @@ fn cold_else_is_unhinted(ops: &[Op], cold: &[Cold], at: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// With the inverse, remainders are the same; where the fast path does not answer, the slow one has to be asked.
+    #[test]
+    fn remainders_are_the_same() {
+        let engine = crate::engine::engine().unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let mut random = 1u64;
+        let mut next = || {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            random >> 11
+        };
+        let mut rewritten = 0;
+        for k in [1.0, 2.0, 3.0, 7.0, 10.0, 49.0, 97.0, 360.0, 1000.0, 65537.0, 1000003.0, 2097143.0, 2097151.0, 2097152.0, 2.5, -3.0] {
+            // The slow path answers -1.
+            let number = |n: f64| [&[0x44][..], &n.to_le_bytes()].concat();
+            let code = [
+                &[1, 1, 0x7C, 0x20, 0, 0x20, 0][..], &number(k), &[0xA3, 0x9C], &number(k), &[0xA2, 0xA1, 0x22, 1], &number(0.0),
+                &[0x64, 0x20, 0, 0x99], &number(super::LIMIT), &[0x63, 0x71, 0x04, 0x7C, 0x20, 1, 0x05], &number(-1.0), &[0x0B, 0x0B],
+            ]
+            .concat();
+            let wasm = [&b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7C\x01\x7C\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0A"[..], &[code.len() as u8 + 2, 1, code.len() as u8], &code].concat();
+            let new = super::add(&wasm).unwrap();
+            rewritten += new.windows(3).any(|w| w == [0xBD, 0x42, 0x80]) as u32;
+            let mut function = |wasm: &[u8]| {
+                let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
+                instance.get_typed_func::<f64, f64>(&mut store, "f").unwrap()
+            };
+            let (old, new) = (function(&wasm), function(&new));
+            let mut asked = [0; 2];
+            for i in 0..200_000 {
+                // Whole numbers, those around multiples of k, fractions, and any bits at all.
+                let whole = (next() % (1 << 31)) as f64;
+                let whole = if i % 3 == 0 { -whole } else { whole };
+                let x = match i % 5 {
+                    0 => whole,
+                    1 => (whole / k).floor() * k,
+                    2 => f64::from_bits(((whole / k).floor() * k).to_bits().wrapping_add_signed(next() as i64 % 3 - 1)),
+                    3 => whole / (1 + next() % 1000) as f64,
+                    _ => f64::from_bits(next() << 11 | next() >> 42),
+                };
+                let (a, b) = (old.call(&mut store, x).unwrap(), new.call(&mut store, x).unwrap());
+                let exact = if x % k * k < 0.0 { x % k + k } else { x % k };
+                if a != -1.0 && k > 0.0 {
+                    assert_eq!(a.to_bits(), exact.to_bits(), "{x} mod {k}");
+                }
+                assert!(b == -1.0 || b.to_bits() == exact.to_bits() || k < 0.0, "{x} mod {k}: {b}");
+                asked = [asked[0] + (a == -1.0) as u32, asked[1] + (b == -1.0) as u32];
+            }
+            assert!(asked[1] <= asked[0] + 20, "{k}: {asked:?}");
+        }
+        assert_eq!(rewritten, 13);
+    }
+
     /// The module still does the same, whether its functions can be put in another order or not.
     #[test]
     fn calls_reach_the_same_functions() {
