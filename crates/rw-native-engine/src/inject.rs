@@ -175,6 +175,8 @@ struct Numbers {
     blocks: Vec<u32>,
     /// The first function that is added.
     added: u32,
+    /// How many functions `part` makes; none where one place is enough.
+    parts: u32,
 }
 
 impl Numbers {
@@ -183,6 +185,9 @@ impl Numbers {
     fn send(&self) -> u32 { self.added + self.blocks.len() as u32 }
     fn wait(&self) -> u32 { self.send() + 1 }
     fn pass(&self) -> u32 { self.send() + 2 }
+    fn part(&self, i: u32) -> u32 { self.pass() + 1 + i }
+    /// All that `pass` calls, by `thread::LEAF_FUNC`.
+    fn all(&self) -> Vec<u32> { self.scripts.iter().chain(&self.blocks).copied().collect() }
 }
 
 pub struct Injected {
@@ -240,7 +245,9 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         let known: HashSet<u32> = scripts.iter().copied().collect();
         blocks.extend((0..types.len()).filter(|i| types[*i] == *ty).map(|i| imports + i as u32).filter(|f| !known.contains(f)));
     }
-    let numbers = Numbers { now, days, broadcast, busy, scripts, blocks, added: imports + types.len() as u32 };
+    let count_all = scripts.len() + blocks.len();
+    let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
+    let numbers = Numbers { now, days, broadcast, busy, scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
 
     let first_type = count(1)?;
@@ -248,15 +255,20 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     code.push((1, send(at, &numbers)));
     code.push((2, wait(&numbers)));
     code.push((3, pass(at, &numbers)));
+    let functions = numbers.all();
+    if numbers.parts > 0 {
+        code.extend(functions.chunks(GROUP).enumerate().map(|(i, part_)| (4, part(i * GROUP, part_))));
+    }
 
     let mut out = module[..8].to_vec();
     for &(id, data) in &sections {
         let new = match id {
-            1 => append(data, 4, |out| {
+            1 => append(data, 5, |out| {
                 out.extend_from_slice(&[0x60, 2, 0x7F, 0x7F, 1, 0x7F]); // enter: (i32, i32) -> i32
                 out.extend_from_slice(&[0x60, 3, 0x7F, 0x7E, 0x7F, 1, 0x7F]); // send: (i32, i64, i32) -> i32
                 out.extend_from_slice(&[0x60, 1, 0x7F, 1, 0x7F]); // wait: i32 -> i32
                 out.extend_from_slice(&[0x60, 3, 0x7C, 0x7F, 0x7F, 1, 0x7F]); // pass: (f64, i32, i32) -> i32
+                out.extend_from_slice(&[0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7F]); // part: (i32, i32, i32) -> i32
             })?,
             3 => append(data, code.len() as u32, |out| code.iter().for_each(|(ty, _)| (first_type + ty).encode(out)))?,
             7 => append(data, 1 + globals, |out| {
@@ -293,7 +305,6 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         };
         section(&mut out, id, &new);
     }
-    let functions = numbers.scripts.iter().chain(&numbers.blocks).copied().collect();
     Ok(Injected { wasm: out, functions, globals })
 }
 
@@ -493,22 +504,51 @@ fn wait(numbers: &Numbers) -> Function {
     f
 }
 
+/// So many functions are called from one place at the most: the compiler's memory grows faster than such a function.
+const GROUP: usize = 64;
+
+/// Calls one of `functions`, all of a script's type, with the values of `args`: that of number `which`, a value that
+/// `which` leaves. Then puts what it returns into `r` and leaves `out` blocks more.
+fn choose(c: &mut InstructionSink, functions: &[u32], which: impl Fn(&mut InstructionSink), args: impl Fn(&mut InstructionSink), r: u32, out: u32) {
+    let last = functions.len().saturating_sub(1) as u32;
+    for _ in functions {
+        c.block(EMPTY);
+    }
+    which(c);
+    c.br_table((0..last).collect::<Vec<_>>(), last);
+    for (i, function) in functions.iter().enumerate() {
+        c.end();
+        args(c);
+        c.call(*function).local_set(r);
+        c.br(last - i as u32 + out);
+    }
+}
+
+/// `(leaf_func, target, frame)`: calls one of a part of the functions, which begins at `first`.
+fn part(first: usize, functions: &[u32]) -> Function {
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut c = f.instructions();
+    c.block(EMPTY);
+    choose(&mut c, functions, |c| _ = c.local_get(0).i32_const(first as i32).i32_sub(), |c| _ = c.local_get(1).local_get(2), 3, 0);
+    c.end();
+    c.local_get(3);
+    c.end();
+    f
+}
+
 /// Calls function `leaf_func` of all that can stop with the target and frame, and puts what it returns into `r`.
 /// A script that ends itself from inside a custom block leaves `leaf` as `frame`, as if it had come to its end.
 fn call_any(c: &mut InstructionSink, numbers: &Numbers, [p, leaf, leaf_func, r]: [u32; 4]) {
-    let functions: Vec<u32> = numbers.scripts.iter().chain(&numbers.blocks).copied().collect();
-    let count = functions.len() as u32;
     c.block(EMPTY); // out
     c.block(EMPTY); // caught
     c.try_table(EMPTY, [Catch::One { tag: 0, label: 0 }]);
-    for _ in 0..count {
-        c.block(EMPTY);
-    }
-    c.local_get(leaf_func).br_table((0..count.saturating_sub(1)).collect::<Vec<_>>(), count.saturating_sub(1));
-    for (i, function) in functions.into_iter().enumerate() {
-        c.end();
-        c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf).call(function).local_set(r);
-        c.br(count - 1 - i as u32 + 2); // out
+    let args = |c: &mut InstructionSink| _ = c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf);
+    if numbers.parts == 0 {
+        choose(c, &numbers.all(), |c| _ = c.local_get(leaf_func), args, r, 2);
+    } else {
+        let parts: Vec<u32> = (0..numbers.parts).map(|i| numbers.part(i)).collect();
+        let which = |c: &mut InstructionSink| _ = c.local_get(leaf_func).i32_const(GROUP.ilog2() as i32).i32_shr_u();
+        choose(c, &parts, which, |c| { c.local_get(leaf_func); args(c); }, r, 2);
     }
     c.end();
     c.end(); // caught

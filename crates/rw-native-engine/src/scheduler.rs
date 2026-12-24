@@ -79,7 +79,7 @@ impl Record {
 fn record(m: &mut [u8], at: u32) -> &mut Record {
     let bytes = &mut m[at as usize..][..SIZE as usize];
     debug_assert!((bytes.as_ptr() as usize).is_multiple_of(align_of::<Record>()));
-    // SAFETY: as many bytes as a record has, aligned since rt_alloc aligns to 16, and any bytes make one.
+    // SAFETY: as many bytes as a record has, aligned since `take_room` aligns to 16, and any bytes make one.
     unsafe { &mut *bytes.as_mut_ptr().cast() }
 }
 
@@ -94,6 +94,18 @@ pub struct Table {
     /// By script: records that belong to no sprite.
     spare: Vec<Vec<u32>>,
     pub watcher: Watcher,
+    /// Where records and frames are taken from.
+    records: Room,
+    frames: Room,
+}
+
+/// Memory that is given out piece by piece and never taken back. As one block for many frames it is also one root for
+/// the garbage collector, and the runtime goes through the list of those whenever a custom block stops in the middle.
+#[derive(Default)]
+struct Room {
+    at: u32,
+    end: u32,
+    blocks: u32,
 }
 
 /// The scripts that a hat starts, in order, as long as the layout is the same: `inject::receivers` in the runtime's
@@ -138,6 +150,26 @@ fn grow(cx: &mut Cx, room: u32) -> Result<()> {
     if old != 0 { free.call(cx.as_context_mut(), old as i32) } else { Ok(()) }
 }
 
+fn take_room(cx: &mut Cx, room: fn(&mut Table) -> &mut Room, bytes: u32, root: bool) -> Result<u32> {
+    let bytes = bytes.next_multiple_of(16);
+    let r = room(&mut cx.data_mut().threads);
+    if r.end - r.at < bytes {
+        r.blocks += 1;
+        let size = (1024 << r.blocks.min(6)).max(bytes);
+        let wasm = cx.data().wasm();
+        let (alloc, root_add) = (wasm.alloc.clone(), wasm.root_add.clone());
+        let at = alloc.call(cx.as_context_mut(), size as i32)? as u32;
+        if root {
+            root_add.call(cx.as_context_mut(), (at as i32, size as i32))?;
+        }
+        let r = room(&mut cx.data_mut().threads);
+        (r.at, r.end) = (at, at + size);
+    }
+    let r = room(&mut cx.data_mut().threads);
+    r.at += bytes;
+    Ok(r.at - bytes)
+}
+
 /// A record with a frame that is all zero and known to the garbage collector.
 fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
     if let Some(at) = cx.data_mut().threads.spare[script as usize].pop() {
@@ -146,13 +178,8 @@ fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
     }
     let s = &cx.data().scripts[script as usize];
     let (func, words) = (s.func, s.frame.div_ceil(8));
-    let wasm = cx.data().wasm();
-    let (alloc, root_add) = (wasm.alloc.clone(), wasm.root_add.clone());
-    let at = alloc.call(cx.as_context_mut(), (SIZE + words * 8) as i32)? as u32;
-    let frame = if words > 0 { at + SIZE } else { 0 };
-    if words > 0 {
-        root_add.call(cx.as_context_mut(), (frame as i32, words as i32 * 8))?;
-    }
+    let at = take_room(cx, |t| &mut t.records, SIZE, false)?;
+    let frame = if words > 0 { take_room(cx, |t| &mut t.frames, words * 8, true)? } else { 0 };
     *record(split(cx).0, at) = Record {
         func,
         target,
