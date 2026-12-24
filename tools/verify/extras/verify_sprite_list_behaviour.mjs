@@ -648,14 +648,30 @@ async function checkActionMenu(browser, urls) {
         // shooting them in sequence pushed the second capture past `CLOSE_DELAY` + the 1s
         // collapse, so the reference always measured 0px while RustWarp's earlier capture still
         // saw the open drawer.
+        const clippedDrawerHeight = async (editor, name) => {
+            // Capture only the thin strip that drawerHeight scans: a full 1280x720 SwiftShader
+            // screenshot can take long enough to run past the 300ms CLOSE_DELAY.
+            const cx = Math.round(button.x + button.w / 2);
+            const clipTop = Math.max(0, Math.round(button.y) - 180);
+            const clip = { x: cx - 30, y: clipTop, width: 60, height: 200 };
+            const savePath = ARGS.shots ? join(SHOTS_DIR, `${name}.png`) : null;
+            const png = await capturePngSafe(editor.page, { savePath, clip });
+            const strip = {
+                x: cx - 5 - clip.x,
+                y: Math.max(0, Math.round(button.y) - 170) - clip.y,
+                w: 10,
+                h: 168,
+            };
+            const bbox = bboxOfColor(png, strip, ACCENT_DARK, 8);
+            return bbox ? Math.max(0, Math.round(button.y - (bbox.y + clip.y))) : 0;
+        };
         const closeTiming = async (editor, tag) => {
             await editor.page.mouse.move(400, 300);
-            await editor.page.waitForTimeout(220);
-            const delayPng = await shot(editor.page, `spl_3_delay_${tag}`);
-            const afterDelay = drawerHeight(delayPng, button);
+            await editor.page.waitForTimeout(140);
+            const afterDelay = await clippedDrawerHeight(editor, `spl_3_delay_${tag}`);
             await editor.page.waitForTimeout(1200);
-            const closedPng = await shot(editor.page, `spl_3_closed_again_${tag}`);
-            return { afterDelay, closedAgain: drawerHeight(closedPng, button) };
+            const closedAgain = await clippedDrawerHeight(editor, `spl_3_closed_again_${tag}`);
+            return { afterDelay, closedAgain };
         };
         const rwClose = await closeTiming(rw, 'rw');
         details.heights.afterDelay = { rw: rwClose.afterDelay };

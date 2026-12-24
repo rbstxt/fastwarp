@@ -169,7 +169,7 @@ export class Input {
         if (!target || target.disposed) return;
         if (target.x !== this.mouseX || target.y !== this.mouseY) this.dragMoved = true;
         // Drags are forced in scratch-vm and bypass script motion while active.
-        this.runtime.rt.rt_goto(target.ptr, this.mouseX, this.mouseY);
+        this.runtime.rt.rt_goto_forced(target.ptr, this.mouseX, this.mouseY);
     }
 
     get mouseX () { this.runtime.values.refresh(); return this.runtime.values.readF64(this.io() + 0); }

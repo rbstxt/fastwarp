@@ -32,6 +32,7 @@ use rw_theme::{
 #[cfg(target_arch = "wasm32")]
 mod addons_page;
 mod a11y_host;
+mod repaint;
 mod homepage;
 #[cfg(target_arch = "wasm32")]
 mod web_runner;

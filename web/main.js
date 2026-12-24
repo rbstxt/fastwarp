@@ -3,6 +3,8 @@ import init, {
     a11y_dismiss,
     a11y_key,
     a11y_slider,
+    a11y_tree_focus,
+    a11y_tree_key,
     addon_message,
     gui_message,
     gui_message_args,
@@ -605,6 +607,8 @@ async function main() {
             key: a11y_key,
             slider: a11y_slider,
             dismiss: a11y_dismiss,
+            treeKey: a11y_tree_key,
+            treeFocus: a11y_tree_focus,
         });
     }
     canvas.addEventListener('webglcontextlost', event => {

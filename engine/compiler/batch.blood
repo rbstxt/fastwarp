@@ -62,6 +62,7 @@ fn pure_stmt(c: C, s: S, top: bool) -> u64 {
 
 /// NaN検査がいくつ減るか
 fn checks(c: C, i: u64) -> u64 {
+    if fits(c, i) { return 0 }
     let n = c.ns[i]
     if n.op is .And | .Or { return checks(c, n.a) + checks(c, n.b) }
     if n.op == Op.Not { return checks(c, n.a) }
@@ -243,7 +244,7 @@ pub fn batch(mut c: C, head: u64, stop: u64) {
         if (m[i] & 2) != 0 {
             c.get_(new[i])
             c.set_(old[i])
-            c.have[i] |= 5
+            c.have[i] = (c.have[i] | 5) & (NONE - 16)
         }
     }
     c.b(0x0B)

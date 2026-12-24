@@ -106,7 +106,7 @@ function listContains(list, item) {
 }
 function listContents(list) {
   for (let i = 0; i < list.length; i++) {
-    if ((list[i] + '').length !== 1) return list.join(' ');
+    if (!(typeof list[i] === 'string' && list[i].length === 1)) return list.join(' ');
   }
   return list.join('');
 }
@@ -195,6 +195,43 @@ const rt = new RT();
   }
 }
 
+// Insert and delete in one call give the same list as the two calls in turn.
+{
+  const make = (n, gap) => {
+    const l = newList(rt);
+    for (let i = 0; i < gap; i++) rt.e.rt_list_push(l, rt.enc(-i));
+    for (let i = 0; i < n; i++) rt.e.rt_list_push(l, rt.enc(i + 1));
+    for (let i = 0; i < gap; i++) rt.e.rt_list_delete(l, rt.enc(1));
+    return l;
+  };
+  const check = (n, gap, idx, gone, v) => {
+    const [i, g, x] = [idx, gone, v].map(value => rt.enc(value));
+    for (const first of ['insert', 'delete']) {
+      const one = make(n, gap), two = make(n, gap);
+      if (first === 'insert') {
+        rt.e.rt_list_insert_delete(one, i, x, g);
+        rt.e.rt_list_insert(two, i, x); rt.e.rt_list_delete(two, g);
+      } else {
+        rt.e.rt_list_delete_insert(one, g, i, x);
+        rt.e.rt_list_delete(two, g); rt.e.rt_list_insert(two, i, x);
+      }
+      const label = `${first} first, n=${n} gap=${gap} insert ${idx} delete ${gone} item ${v}`;
+      assert.deepEqual(readList(rt, one), readList(rt, two), label);
+      // An "all numbers" mark on a list that holds text would make reads wrong.
+      if (readList(rt, one).some(item => typeof item !== 'number')) assert.equal(rt.u32[one / 4 + 3] & 1, 0, label);
+      rt.e.rt_list_drop(one); rt.e.rt_list_drop(two);
+    }
+  };
+  const odd = [0, -1, 1.9, 2.5, NaN, Infinity, 4294967297, '2', 'last', 'all', '', 'x', true];
+  for (const n of [0, 1, 2, 3, 7, 12]) {
+    for (const gap of [0, 3]) {
+      for (let i = 0; i <= n + 2; i++) for (let g = 0; g <= n + 2; g++) for (const v of [99, 'text']) check(n, gap, i, g, v);
+      for (const a of odd) for (const b of [...odd, 1, 2, n, n + 1]) { check(n, gap, a, b, 'text'); check(n, gap, b, a, 99); }
+    }
+  }
+  for (const n of [64, 1000]) for (const i of [1, 2, 63, n >> 1, n - 1, n, n + 1]) for (const g of [1, 2, 63, n >> 1, n - 1, n, n + 1]) check(n, 0, i, g, 99);
+}
+
 // Queue and stack patterns on long lists, including clear and refill.
 {
   const rl = newList(rt), list = [];
@@ -264,6 +301,29 @@ const rt = new RT();
 }
 
 assert.equal(rt.e.rt_alloc(16) % 16, 0, 'allocation alignment');
+// Alternating front insert and append: exercises splitting the spare capacity on both sides.
+{
+  for (const n of [0, 1, 2, 9, 10, 99, 100, 999, 1000, 4097]) {
+    const rl = newList(rt), list = [];
+    for (let i = 0; i < n; i++) { rt.e.rt_list_push(rl, rt.enc(i)); list.push(i); }
+    const rounds = n < 100 ? 3 * n + 50 : n + 50;
+    for (let k = 0; k < rounds; k++) {
+      rt.e.rt_list_insert(rl, rt.enc(1), rt.enc('f' + k));
+      list.unshift('f' + k);
+      rt.e.rt_list_push(rl, rt.enc('b' + k));
+      list.push('b' + k);
+      if (k % 37 === 0) {
+        const got = readList(rt, rl);
+        assert.equal(got.length, list.length, `alternate length n=${n} k=${k}`);
+        assert.equal(got[0], list[0], `alternate front n=${n} k=${k}`);
+        assert.equal(got[got.length - 1], list[list.length - 1], `alternate end n=${n} k=${k}`);
+      }
+    }
+    assert.deepEqual(readList(rt, rl), list, `alternate n=${n}`);
+    rt.e.rt_list_drop(rl);
+  }
+}
+
 console.log('list checks: PASS');
 
 if (process.argv.includes('--no-bench')) process.exit(0);
