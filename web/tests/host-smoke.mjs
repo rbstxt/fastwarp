@@ -475,6 +475,31 @@ try {
     const errors = await page.evaluate(() => window.testEvents.filter(event => event.type === 'error'));
     assert.deepEqual(errors, []);
     assert.deepEqual(exceptions, []);
+
+    // A ResizeObserver that has to finish in the next frame is no crash. An exception is.
+    const crashes = await page.evaluate(async () => {
+        const seen = [];
+        const capture = window.rustwarpCaptureCrash;
+        window.rustwarpCaptureCrash = message => seen.push(message);
+        const next = message => new Promise(resolve => window.addEventListener('error', event => {
+            if (event.message.includes(message)) setTimeout(resolve, 0);
+        }));
+        const box = document.body.appendChild(document.createElement('div'));
+        const late = next('ResizeObserver loop');
+        const observer = new ResizeObserver(() => { box.style.width = `${box.offsetWidth + 1}px`; });
+        box.style.width = '10px';
+        observer.observe(box);
+        await late;
+        observer.disconnect();
+        box.remove();
+        const harmless = seen.length;
+        const thrown = next('smoke exception');
+        setTimeout(() => { throw new Error('smoke exception'); }, 0);
+        await thrown;
+        window.rustwarpCaptureCrash = capture;
+        return {harmless, thrown: seen.length - harmless};
+    });
+    assert.deepEqual(crashes, {harmless: 0, thrown: 1});
     console.log(`Passed ${tested.size} raw methods, startup thumbnails, and monitor interactions`);
 } finally {
     await browser.close();
