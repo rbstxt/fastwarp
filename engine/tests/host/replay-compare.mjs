@@ -60,6 +60,18 @@ test('an error is NO and keeps the error as the reason', () => {
   assert.equal(projectFailed(project), true);
 });
 
+test('a browser page error is NO and fails the project', () => {
+  const tw = run('tw');
+  const bw = run('bw', { errors: ['TypeError: boom'] });
+  const pair = comparePair(tw, bw);
+  assert.equal(pair.agreed, false);
+  assert.match(pair.reason, /FastWarp page error: TypeError: boom/);
+  const project = { runs: [tw, bw], pairs: [{ rep: 1, ...pair }] };
+  project.summary = summarizeProject(project);
+  assert.equal(project.summary.agreed, false);
+  assert.equal(projectFailed(project), true);
+});
+
 test('a FastWarp time-budget stop before the end is an incomplete run and NO', () => {
   const tw = run('tw');
   const bw = run('bw', { frames: 200, recorded: 300 });

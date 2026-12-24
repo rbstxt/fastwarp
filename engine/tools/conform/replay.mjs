@@ -212,6 +212,7 @@ function runProblem(engine, run) {
   const name = engine === 'tw' ? 'TurboWarp' : 'FastWarp';
   if (!run) return `${name} did not run`;
   if (run.error) return `${name} error: ${run.error}`;
+  if (run.errors?.length) return `${name} page error: ${run.errors[0]}`;
   if (run.cut) return `${name} cut after ${run.frames}/${run.recorded} frames (frame ${run.frames} did not finish)`;
   // TurboWarp regularly runs out of the recording's real-time budget; FastWarp stopping before the
   // end is an incomplete replay, not a pass.
@@ -342,7 +343,7 @@ function summarizeProject(project) {
 function projectFailed(project) {
   const s = project.summary;
   if (!s.agreed) return true;
-  return project.runs.some(r => r.cut || r.error || (r.engine === 'bw' && r.frames < r.recorded));
+  return project.runs.some(r => r.cut || r.error || r.errors?.length || (r.engine === 'bw' && r.frames < r.recorded));
 }
 
 async function main() {

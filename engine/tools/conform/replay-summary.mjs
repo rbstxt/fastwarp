@@ -38,7 +38,8 @@ md.push('| project | TurboWarp script ms | FastWarp script ms | TurboWarp / Fast
 for (const r of rows) {
   const fr = r.frames ?? { tw: [], bw: [] };
   const through = Array.isArray(r.comparedThrough) ? r.comparedThrough.map(x => x ?? '-').join('/') : cell(r.comparedThrough);
-  md.push(`| ${r.id}${r.title ? ' ' + r.title : ''} | ${r.twMs ?? '-'} | ${r.bwMs ?? '-'} | ${r.ratio ?? '-'} | ${r.agreed ? 'yes' : 'NO'} | ${cell(r.reason)} | ${through || '-'} | ${r.firstDiffFrame != null ? `${r.firstDiffFrame}: ${r.detail ? `${r.detail.target} / ${r.detail.field} (TW ${r.detail.tw} vs FW ${r.detail.bw})` : ''}` : '-'} | ${fr.tw?.join('/')} | ${fr.bw?.join('/')} | ${r.drifted?.tw ?? '-'} / ${r.drifted?.bw ?? '-'} |`);
+  const frames = `${fr.tw?.join('/') || '-'} / ${fr.bw?.join('/') || '-'}`;
+  md.push(`| ${r.id}${r.title ? ' ' + r.title : ''} | ${r.twMs ?? '-'} | ${r.bwMs ?? '-'} | ${r.ratio ?? '-'} | ${r.agreed ? 'yes' : 'NO'} | ${cell(r.reason)} | ${through || '-'} | ${r.firstDiffFrame != null ? `${r.firstDiffFrame}: ${r.detail ? `${r.detail.target} / ${r.detail.field} (TW ${r.detail.tw} vs FW ${r.detail.bw})` : ''}` : '-'} | ${frames} | ${r.drifted?.tw ?? '-'} / ${r.drifted?.bw ?? '-'} |`);
 }
 for (const r of rows) if (r.detail) md.push('', `- ${r.id}: ${JSON.stringify(r.detail)}`);
 for (const r of rows) {
