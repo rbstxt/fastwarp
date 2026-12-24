@@ -447,38 +447,15 @@ fn guard_limit(c: C, i: u64, v: u64, until: bool, m: Vec<u64>) -> Bounds {
     unknown_bounds()
 }
 
-/// ループで書き換わる変数を含む式の範囲。meだけは、これから成り立たせる範囲rで読む。
-/// ほかの書き換わる変数は、すでに整数ローカルへ直して範囲が分かっているものだけを使う。
-fn loop_expr_bounds(c: C, i: u64, me: u64, r: Bounds, m: Vec<u64>) -> Bounds {
-    let n = c.ns[i]
-    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
-        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
-    }
-    if n.op == Op.Var {
-        if n.a == me { return r }
-        if (m[n.a] & 2) != 0 && c.locd[n.a] == NONE { return unknown_bounds() }
-        return var_bounds(c, n.a)
-    }
-    if n.op == Op.Len {
-        let k = c.vs[n.a].n
-        if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
-    }
-    if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
-    let a = loop_expr_bounds(c, n.a, me, r, m)
-    if a.lo > a.hi { return unknown_bounds() }
-    let b = loop_expr_bounds(c, n.b, me, r, m)
-    if b.lo > b.hi { return unknown_bounds() }
-    if n.op == Op.Add { return bounded_range(a.lo + b.lo, a.hi + b.hi) }
-    if n.op == Op.Sub { return bounded_range(a.lo - b.hi, a.hi - b.lo) }
-    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
-    if n.op == Op.Mul { return bounded_range(a.lo * b.lo, a.hi * b.hi) }
-    if b.lo == 0 { return unknown_bounds() }
-    bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
-}
-
 fn bounded_range(lo: i64, hi: i64) -> Bounds {
     if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
     Bounds { lo: lo, hi: hi }
+}
+
+/// ループへ入る前に保存したhaveから整数範囲を取り出す。
+fn saved_bounds(c: C, have: Vec<u64>, v: u64) -> Bounds {
+    let k = have[v] >> 8
+    if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
 }
 
 /// envで表した周回先頭の値を使う整数式の範囲。
@@ -503,6 +480,44 @@ fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
     if n.op == Op.Mul { return bounded_range(a.lo * b.lo, a.hi * b.hi) }
     if b.lo == 0 { return unknown_bounds() }
     bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+}
+
+/// 剰余の候補meをrと仮定した、周回先頭の範囲表。すでに整数化した変数は
+/// その不変条件を使い、ループで変わらない変数だけは入る前の範囲を使う。
+fn recurrence_top_env(c: C, me: u64, r: Bounds, m: Vec<u64>, before: Vec<u64>) -> Vec<Bounds> {
+    let env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    for v in 0..c.vs.len() {
+        if v == me {
+            env[v] = r
+        } else if c.locd[v] != NONE {
+            env[v] = var_bounds(c, v)
+        } else if (m[v] & 6) == 0 {
+            env[v] = saved_bounds(c, before, v)
+        }
+    }
+    env
+}
+
+/// 本体の先頭からstopの手前まで、代入を順に範囲表へ写す。代入以外の文が
+/// 変えうる変数は分からなくする。文1つだけを見るため、nxを一時的に切る。
+fn advance_env(mut c: C, body: u64, stop: u64, mut env: Vec<Bounds>) {
+    let i = body
+    while i != stop {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            env[s.a] = env_bounds(c, s.b, env)
+        } else {
+            let w = Vec.filled<u64>(c.vs.len() + 1, 0)
+            let nx = s.nx
+            c.ss[i].nx = 0
+            walk(c, i, mut w)
+            c.ss[i].nx = nx
+            for v in 0..c.vs.len() {
+                if (w[v] & 6) != 0 { env[v] = unknown_bounds() }
+            }
+        }
+        i = s.nx
+    }
 }
 
 /// 本体直下の代入だけを数える。戻り値は、本体が代入だけの列か。
@@ -589,7 +604,8 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
     if (loop_stmt.op == Sp.Repeat && count <= 0) || loop_stmt.op == Sp.Forever || c.sm || !c.warp || m[c.vs.len()] != 0 { return active }
     let i = loop_stmt.b
     while i != 0 {
-        let s = c.ss[i]
+        let at = i
+        let s = c.ss[at]
         i = s.nx
         if s.op != Sp.Set { continue }
         let v = s.a
@@ -604,15 +620,11 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
                 let start = c.bounds[(before[v] >> 8) - 1]
                 if start.lo >= 0 {
                     let r = Bounds { lo: 0, hi: if start.hi > k - 1 { start.hi } else { k - 1 } }
-                    let input = loop_expr_bounds(c, n.a, v, r, m)
+                    let env = recurrence_top_env(c, v, r, m, before)
+                    advance_env(mut c, loop_stmt.b, at, mut env)
+                    let input = env_bounds(c, n.a, env)
                     if input.lo >= 0 && input.lo <= input.hi {
-                        remember_bounds(mut c, v, r)
-                        let l = local(mut c, TI)
-                        c.get_(c.loc[v])
-                        c.b(0xAA)
-                        c.set_(l)
-                        c.locd[v] = l
-                        active.push(v)
+                        activate_integer(mut c, v, r, mut active)
                     }
                 }
             }
