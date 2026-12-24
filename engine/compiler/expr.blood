@@ -896,22 +896,17 @@ fn exact(mut c: C, i: u64) {
             c.call_(RT_LIST_FIND)
         }
         .StrLen => {
-            let t = local(mut c, TL)
-            val(mut c, n.a)
-            c.tee_(t)
-            c.i64(TAG_BOOL | 0xFFFF_FFFF)
-            c.b(0x56)
-            c.b(0x04)
-            c.b(TD)
-            c.get_(t)
-            c.b(0xA7)
-            c.mem(I32LD, 0)
-            c.b(0xB8)
-            c.b(0x05)
-            c.get_(t)
-            c.call_(RT_LENGTH)
-            c.b(0x0B)
-            free(mut c, TL, t)
+            // つなげた長さは、それぞれの長さの和
+            let parts = joined_parts(c, n.a)
+            if parts.len() == 0 { parts.push(n.a) }
+            for k in 0..parts.len() {
+                let t = local(mut c, TL)
+                val(mut c, parts[k])
+                c.set_(t)
+                text_length(mut c, t)
+                free(mut c, TL, t)
+                if k > 0 { c.b(0xA0) }
+            }
         }
         .Random => {
             noise(mut c)
@@ -2027,6 +2022,8 @@ fn has_letter(mut c: C, n: N) -> bool {
 struct LetterAt { index: u64, text: u64, unit: u64, narrow: bool }
 
 fn letter_operands(mut c: C, n: N) -> LetterAt {
+    let parts = joined_parts(c, n.b)
+    if parts.len() > 0 { return letter_of_parts(mut c, n, parts) }
     let r = int_bounds(c, n.a)
     let narrow = r.lo <= r.hi
     if narrow { integer(mut c, n.a) } else {
@@ -2037,6 +2034,88 @@ fn letter_operands(mut c: C, n: N) -> LetterAt {
     let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
     c.set_(at.text)
     c.set_(at.index)
+    at
+}
+
+/// 文字列tの長さをf64で積む
+fn text_length(mut c: C, t: u64) {
+    c.get_(t)
+    c.i64(TAG_BOOL | 0xFFFF_FFFF)
+    c.b(0x56)
+    c.b(0x04)
+    c.b(TD)
+    c.get_(t)
+    c.b(0xA7)
+    c.mem(I32LD, 0)
+    c.b(0xB8)
+    c.b(0x05)
+    c.get_(t)
+    c.call_(RT_LENGTH)
+    c.b(0x0B)
+}
+
+/// 「つなげたもの」を、つなげずに別々に読めるなら、その部品を左から並べる。そうでなければ空。
+/// いつも数値の部品は、長さを知るだけで文字列を作ることになるので、つなげるのに任せる
+fn joined_parts(c: C, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if c.cold || c.ns[i].op != Op.Join || c.spine != NONE || !effect_free(c, i) { return out }
+    parts_of(c, i, mut out)
+    if out.len() > 4 { return [] }
+    for k in out { if plain_number(c, k) { return [] } }
+    out
+}
+
+fn parts_of(c: C, i: u64, mut out: Vec<u64>) {
+    if c.ns[i].op != Op.Join {
+        out.push(i)
+        return
+    }
+    parts_of(c, c.ns[i].a, mut out)
+    parts_of(c, c.ns[i].b, mut out)
+}
+
+/// letter i of (join a b): iがaの長さを超えていれば、その分を引いてbから読む
+fn letter_of_parts(mut c: C, n: N, parts: Vec<u64>) -> LetterAt {
+    let r = int_bounds(c, n.a)
+    let narrow = r.lo <= r.hi
+    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
+    if narrow { integer(mut c, n.a) } else {
+        numx(mut c, n.a)
+        if whole(c, n.a) { unwrapped(mut c) }
+    }
+    c.set_(at.index)
+    let texts: Vec<u64> = []
+    for k in parts {
+        let t = local(mut c, TL)
+        val(mut c, k)
+        c.set_(t)
+        texts.push(t)
+    }
+    c.get_(texts[0])
+    c.set_(at.text)
+    let long = local(mut c, TD)
+    for k in 1..texts.len() {
+        text_length(mut c, at.text)
+        c.set_(long)
+        c.get_(at.index)
+        if narrow { c.b(0xB7) }
+        c.get_(long)
+        c.f64(1.0)
+        c.b(0xA0)
+        c.b(0x66)
+        if_(mut c)
+        c.get_(at.index)
+        if narrow { c.b(0xB7) }
+        c.get_(long)
+        c.b(0xA1)
+        if narrow { c.b(0xAA) }
+        c.set_(at.index)
+        c.get_(texts[k])
+        c.set_(at.text)
+        end(mut c)
+    }
+    free(mut c, TD, long)
+    for t in texts { free(mut c, TL, t) }
     at
 }
 
@@ -2349,7 +2428,7 @@ fn pre(mut c: C, i: u64) {
             jot(mut c, which)
             c.imp[which] = false
             lift(mut c, j.a)
-            lift(mut c, j.b)
+            if j.op == Op.Letter { lift_text(mut c, j.b) } else { lift(mut c, j.b) }
             lift(mut c, if which == n.a { n.b } else { n.a })
             return
         }
@@ -2366,15 +2445,30 @@ fn pre(mut c: C, i: u64) {
     if n.op == Op.Join && join_leaves(c, i) >= 3u64 && effect_free(c, i) { return }
     if n.op == Op.Random || (n.op is .Lt | .Gt | .Eq | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext) {
         if calls && has_call(c, n.b) && !(c.ns[n.a].op is .Num | .Str) { spill(mut c, n.a) } else { lift(mut c, n.a) }
-        lift(mut c, n.b)
+        if n.op == Op.Letter { lift_text(mut c, n.b) } else { lift(mut c, n.b) }
         return
     }
-    if (n.op is .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist) { lift(mut c, n.a) }
+    if n.op == Op.StrLen {
+        lift_text(mut c, n.a)
+        return
+    }
+    if (n.op is .Not | .Key | .Touching | .TouchColor | .Dist) { lift(mut c, n.a) }
 }
 
 fn lift(mut c: C, i: u64) {
     if !c.imp[i] { return }
     if is_arith(c.ns[i].op) || c.ns[i].op == Op.Get { pre(mut c, i) } else { spill(mut c, i) }
+}
+
+/// 文字か長さだけを読む文字列。つなげずに読めるなら(joined_parts)、つなげる前の部品だけを出す
+fn lift_text(mut c: C, i: u64) {
+    if c.ns[i].op != Op.Join || joined_parts(c, i).len() == 0 {
+        lift(mut c, i)
+        return
+    }
+    c.imp[i] = false
+    lift_text(mut c, c.ns[i].a)
+    lift_text(mut c, c.ns[i].b)
 }
 
 /// 演算の中の値。数値としてしか使わないので、数値にして出す
