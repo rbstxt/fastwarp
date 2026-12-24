@@ -32,7 +32,8 @@ async function inMadeUpTime (seed, body) {
         for (const {f} of over) f();
         await settle();
     };
-    let s = seed;
+    // Another sequence while loading: scratch-vm makes the ids of sprites and clones from it, and two could be the same.
+    let s = seed + 1e9;
     clock.reseed = () => { s = seed; };
     Math.random = () => (s = s * 16807 % 2147483647) / 2147483647;
     Date.now = clock.now;
