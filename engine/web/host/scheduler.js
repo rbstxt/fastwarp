@@ -402,7 +402,10 @@ export class Scheduler {
             if (this.slotThreads[slot] === thread) this.slotThreads[slot] = undefined;
             // A pass running in generated code may still reach the old descriptor
             // through its thread table until the pass ends and JS compacts it.
-            if (this.inThreads) this.deferredDescs.push(desc);
+            // Edge-activated hats can also finish inside startHats before the pass,
+            // while their entry is still in the table; keep the descriptor out of
+            // the pool until that entry has been compacted away.
+            if (this.inThreads || thread.inThreads) this.deferredDescs.push(desc);
             else if (this.descPool.length < 4096) this.descPool.push(desc);
             else rt.rt_free(desc);
         }
