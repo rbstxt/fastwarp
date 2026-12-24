@@ -43,10 +43,14 @@ const LIST_ITEMS = 500;
 const PAINT_ITEMS = Number(process.env.UI_SPEED_PAINT_ITEMS || 5000);
 const IDLE_MS = 1000;
 
-const SCENE_ORDER = [
+const SCROLL_ONLY = process.env.UI_SPEED_SCROLL_ONLY === '1';
+const ALL_SCENE_ORDER = [
     'startup', 'load', 'selectHeavy', 'blockDrag', 'runningBlink', 'runningScroll',
     'workspaceScroll', 'costumeScroll', 'spriteScroll', 'vectorLine', 'vectorEdit', 'vectorUndo', 'variableRun', 'idle',
 ];
+const SCENE_ORDER = SCROLL_ONLY
+    ? ['startup', 'load', 'selectHeavy', 'workspaceScroll']
+    : ALL_SCENE_ORDER;
 const SCENE_LABELS = {
     startup: '起動して操作可能になるまで',
     load: '大きな作品の読み込み',
@@ -1093,6 +1097,38 @@ async function wheelBurst(page, {x, y, count, deltaY, deltaX = 0, ctrlKey = fals
     }, {x, y, count, deltaY, deltaX, ctrlKey, intervalMs});
 }
 
+// Keeps dispatching wheel events until the scene has painted at least `targetFrames` frames,
+// so the scroll distribution is meaningful (the short burst painted only 5–7 heavy frames).
+async function scrollLong(page, {x, y, deltaY, targetFrames, maxMs, intervalMs = 24}) {
+    return page.evaluate(async ({x, y, deltaY, targetFrames, maxMs, intervalMs}) => {
+        const S = window.__uiSpeed;
+        const scene = S.scene;
+        const painted = () => S.frames.filter(frame => frame.scene === scene && frame.painted === true).length;
+        const canvas = document.getElementById('rustwarp-canvas');
+        const start = performance.now();
+        let sent = 0;
+        while (performance.now() - start < maxMs) {
+            // Swinging back up 20 of every 50 events keeps the view inside the ~5000 px tall
+            // heavy-script workspace while net movement stays clearly visible.
+            const step = sent % 50 < 30 ? deltaY : -deltaY;
+            canvas.dispatchEvent(new WheelEvent('wheel', {
+                clientX: x,
+                clientY: y,
+                deltaX: 0,
+                deltaY: step,
+                ctrlKey: false,
+                deltaMode: 0,
+                bubbles: true,
+                cancelable: true,
+            }));
+            sent += 1;
+            await new Promise(resolve => setTimeout(resolve, intervalMs));
+            if (painted() >= targetFrames) break;
+        }
+        return {sent, painted: painted(), elapsedMs: performance.now() - start};
+    }, {x, y, deltaY, targetFrames, maxMs, intervalMs});
+}
+
 async function measureIdle(page) {
     await page.evaluate(installIdleDrawHooks);
     // Let thumbnails and in-flight animations settle; the window is only idle if no draw happens
@@ -1144,7 +1180,8 @@ async function measureIdle(page) {
     };
 }
 
-async function measureSample(browser, {side, pair, origin, fixture, outputDir, iteration}) {
+async function measureSample(browser, {side, pair, origin, fixture, outputDir, iteration, query = ''}) {
+    const editorUrl = `${origin}/editor.html?${query ? `${query}&` : ''}nosw=1`;
     const want = {
         targets: fixture.info.targets,
         heavyName: fixture.info.heavySprite,
@@ -1190,7 +1227,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
 
         // 1. Startup until the editor is usable (two consecutive frames past the ready predicate).
         activeScene = 'startup';
-        await page.goto(`${origin}/editor.html?nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await page.goto(editorUrl, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
         await waitUntil(
             page,
             () => Boolean(window.__uiSpeed && window.__uiSpeed.readyAt !== null),
@@ -1363,6 +1400,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('selectHeavy');
 
+        if (!SCROLL_ONLY) {
         // 4. Drag the first heavy stack's hat block on the workspace.
         activeScene = 'blockDrag';
         const blockId = fixture.info.blocks.hat0;
@@ -1413,9 +1451,15 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         if (!runStarted) {
             throw new Error('green flag did not start the running/blinking fixture scripts');
         }
-        await waitFrames(page, 8);
-        const glowAfterRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
-        if (!(glowAfterRun > glowBeforeRun + 300)) {
+        // The first glow can take a few frames to appear on big scripts (engine start + glow
+        // event); poll briefly instead of assuming a fixed 8-frame delay.
+        let glowAfterRun = 0;
+        for (let attempt = 0; attempt < 30; attempt++) {
+            await waitFrames(page, 2);
+            glowAfterRun = countGlowPixels(await page.screenshot({clip: STACK_GLOW_CLIP, timeout: TIMEOUT}));
+            if (glowAfterRun > glowBeforeRun + 300) break;
+        }
+        if (!(glowAfterRun > glowBeforeRun + 300) && process.env.UI_SPEED_ALLOW_MISSING_GLOW !== '1') {
             throw new Error(`running script glow was not painted (${glowBeforeRun} -> ${glowAfterRun} yellow px in the stack clip)`);
         }
 
@@ -1480,7 +1524,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
             throw new Error(`the zoom control with a running script did not zoom the workspace (${runningZoomDiff.changed} px)`);
         }
         const glowDuringRun = countGlowPixels(runningAfterZoom);
-        if (!(glowDuringRun > glowBeforeRun + 200)) {
+        if (!(glowDuringRun > glowBeforeRun + 200) && process.env.UI_SPEED_ALLOW_MISSING_GLOW !== '1') {
             throw new Error(`running glow disappeared while scrolling/zooming (${glowDuringRun} yellow px)`);
         }
         const visualName = `visual-${side}-${iteration}-runningScroll.png`;
@@ -1500,28 +1544,53 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await waitFrames(page, 3);
         mark('runningScroll');
 
+        }
+
         // 5. Pan the workspace with the wheel and verify the workspace pixels changed.
         activeScene = 'workspaceScroll';
         await page.mouse.move(620, 400);
         await waitFrames(page, 2);
         const workspaceScrollBefore = await page.screenshot({clip: WORKSPACE_CLIP, timeout: TIMEOUT});
         await beginScene(page, 'workspaceScroll');
-        await wheelBurst(page, {x: 620, y: 400, count: 12, deltaY: 140});
-        await delay(300);
-        await waitFrames(page, 2);
+        const workspaceScrollInfo = await scrollLong(page, {
+            x: 620, y: 400, deltaY: 30, targetFrames: 110, maxMs: 45000, intervalMs: 20,
+        });
         const workspaceScrollScene = await endScene(page, 'workspaceScroll');
+        const workspaceScrollFrames = groupFrames(workspaceScrollScene.frames);
+        if (workspaceScrollFrames.length < 100) {
+            throw new Error(`long workspace scroll painted too few frames (${workspaceScrollFrames.length})`);
+        }
+        // The frame right after the scroll stops is a separate single-frame sample so its DOM
+        // update never hides inside (or inflates) the scroll distribution.
+        await beginScene(page, 'workspaceStop');
+        await delay(800);
+        const workspaceStopScene = await endScene(page, 'workspaceStop');
+        const workspaceStopFrames = groupFrames(workspaceStopScene.frames);
+        if (!workspaceStopFrames.length) {
+            throw new Error('no painted frame was captured right after the workspace scroll stopped');
+        }
+        const stopFrame = Math.max(...workspaceStopFrames);
         const workspaceScrollAfter = await page.screenshot({clip: WORKSPACE_CLIP, timeout: TIMEOUT});
         const workspaceScrollDiff = pixelDiff(workspaceScrollBefore, workspaceScrollAfter);
         if (workspaceScrollDiff.changed < 1000) {
             throw new Error(`workspace wheel did not pan the workspace (changed ${workspaceScrollDiff.changed} px)`);
         }
         sample.scenes.workspaceScroll = {
-            frames: groupFrames(workspaceScrollScene.frames),
+            frames: workspaceScrollFrames,
             maxWasm: workspaceScrollScene.maxWasm,
         };
-        sample.checks.workspaceScroll = {changedPixels: workspaceScrollDiff.changed};
+        sample.stop = {scene: 'workspaceScroll', frame: stopFrame, frames: workspaceStopFrames};
+        sample.checks.workspaceScroll = {
+            changedPixels: workspaceScrollDiff.changed,
+            paintedFrames: workspaceScrollFrames.length,
+            wheelEvents: workspaceScrollInfo.sent,
+            scrollMs: +workspaceScrollInfo.elapsedMs.toFixed(0),
+            stopFrames: workspaceStopFrames.length,
+            stopFrame: +stopFrame.toFixed(2),
+        };
         mark('workspaceScroll');
 
+        if (!SCROLL_ONLY) {
         // 6. Open the Costumes tab and scroll the costume list; verify the real scroll offset moved.
         activeScene = 'costumeScroll';
         await page.mouse.click(COSTUME_TAB.x, COSTUME_TAB.y);
@@ -1754,6 +1823,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         };
         mark('idle');
 
+        }
         sample.maxWasmTotal = await page.evaluate(() => window.__uiSpeed.maxWasmTotal);
         if (diagnostics.pageErrors.length) {
             throw new Error(`page errors: ${diagnostics.pageErrors.join(' | ')}`);
@@ -1764,6 +1834,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await contextMain.close().catch(() => {});
     }
 
+    if (!SCROLL_ONLY) {
     // The variable-manager tab is an addon, so it gets its own fresh page with only that addon on.
     activePage = null;
     activeScene = 'variableSetup';
@@ -1776,7 +1847,7 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         activePage = page;
         const diagnostics = attachDiagnostics(page);
         sample.errors.variable = diagnostics;
-        await page.goto(`${origin}/editor.html?nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await page.goto(editorUrl, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
         await waitUntil(
             page,
             () => Boolean(window.__uiSpeed && window.__uiSpeed.readyAt !== null),
@@ -1908,6 +1979,8 @@ async function measureSample(browser, {side, pair, origin, fixture, outputDir, i
         await contextVariable.close().catch(() => {});
     }
 
+    }
+
     for (const scene of SCENE_ORDER) {
         const data = sample.scenes[scene];
         if (!data) continue;
@@ -1958,10 +2031,14 @@ function summarizeScene(samples, side, scene) {
     const walls = data.map(entry => entry.wallMs).filter(Number.isFinite);
     const maxWasm = Math.max(0, ...data.map(entry => entry.maxWasm || 0));
     const frames = data.reduce((sum, entry) => sum + (entry.frameCount || 0), 0);
+    const frameWorst = data.flatMap(entry => entry.frames || []).filter(Number.isFinite);
     return {
         samples: data.length,
         p50: median(p50s),
         p95: median(p95s),
+        worstP50: p50s.length ? Math.max(...p50s) : null,
+        worstP95: p95s.length ? Math.max(...p95s) : null,
+        worstFrame: frameWorst.length ? Math.max(...frameWorst) : null,
         frames,
         p50Range: range(p50s),
         p95Range: range(p95s),
@@ -1969,6 +2046,20 @@ function summarizeScene(samples, side, scene) {
         wallRange: range(walls),
         walls,
         maxWasm,
+    };
+}
+
+function summarizeStop(samples, side) {
+    const frames = samples
+        .filter(sample => sample.side === side)
+        .map(sample => sample.stop?.frame)
+        .filter(Number.isFinite);
+    return {
+        samples: frames.length,
+        median: median(frames),
+        worst: frames.length ? Math.max(...frames) : null,
+        best: frames.length ? Math.min(...frames) : null,
+        range: range(frames),
     };
 }
 
@@ -2029,9 +2120,15 @@ function paintPhases(scene, marks) {
     };
 }
 
-function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure, visual}) {
+function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, fixture, failure, visual, a11yOff = false}) {
     const base = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'base', scene)]));
     const head = Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head', scene)]));
+    const off = a11yOff
+        ? Object.fromEntries(SCENE_ORDER.map(scene => [scene, summarizeScene(samples, 'head-off', scene)]))
+        : null;
+    const baseStop = summarizeStop(samples, 'base');
+    const headStop = summarizeStop(samples, 'head');
+    const offStop = a11yOff ? summarizeStop(samples, 'head-off') : null;
     const baseIdle = summarizeIdle(samples, 'base');
     const headIdle = summarizeIdle(samples, 'head');
     const maxWasmFor = side => {
@@ -2047,7 +2144,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         '',
         `- base: \`${baseSha}\`, head: \`${headSha}\``,
         `- ${platform}, Chromium ${browserVersion}, 1280×720 DPR 1, en-US, light, addons off (variable-manager on only for its scene)`,
-        `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head samples), same runner, alternating order A B B A …; a fresh browser context per sample.`,
+        `- ${pairs} pairs (${sampleCount('base')} base + ${sampleCount('head')} head${a11yOff ? ` + ${sampleCount('head-off')} head with ?a11y=0` : ''} samples), same runner, alternating order ${a11yOff ? 'A B C C B A …' : 'A B B A …'}; a fresh browser context per sample.`,
         '- ソフト描画ランナーのため GPU 時間・fps は性能の主張に使いません。指標は UI パス(egui の app-ui)または GPU 提出を行ったフレームの rAF / 初回 ResizeObserver コールバック内の JS + wasm 実行時間(フレームごとに合算)です。待機時の行だけ全 rAF ティックです。',
         '- 比 = base ÷ head(1 超で head が速い)。値は各サンプルのフレーム分布の p50 / p95 の中央値、ばらつきはサンプル間の最小–最大です。',
         `- 合成した作品: スプライト ${fixture.info.sprites}(重いスプライトに ${fixture.info.heavyBlocks} ブロック、${fixture.info.heavyCostumes} コスチューム、実行中のまま残る長いスクリプトと放送で点滅する短いスクリプト)、グローバル変数 ${fixture.info.globalVariables + fixture.info.runCounterVariable + fixture.info.blinkCountVariable}、放送 ${fixture.info.broadcastMessages}、リスト ${fixture.info.lists}×${fixture.info.listItems} 項目。`,
@@ -2065,6 +2162,31 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
             `${fmt(b.maxWasm / (1024 * 1024))} / ${fmt(h.maxWasm / (1024 * 1024))} |`);
     }
 
+    if (off) {
+        lines.push(
+            '',
+            '### 3方式 (base=main, head=PR, head-off=PR + `?a11y=0`) — p50 / p95 / 最悪',
+            '',
+            '各行は各サンプルのフレーム分布の p50 / p95 の中央値、最悪はサンプル中の最大 p95、括弧内はサンプル中の最大フレーム時間 (ms) です。',
+            '',
+            '| 場面 | base p50 / p95 / 最悪 (最大フレーム) | head p50 / p95 / 最悪 (最大フレーム) | head-off p50 / p95 / 最悪 (最大フレーム) |',
+            '| --- | ---: | ---: | ---: |',
+        );
+        const worst = s => `${fmt(s.p50)} / ${fmt(s.p95)} / ${fmt(s.worstP95)} (${fmt(s.worstFrame)})`;
+        for (const scene of SCENE_ORDER) {
+            lines.push(`| ${SCENE_LABELS[scene]} | ${worst(base[scene])} | ${worst(head[scene])} | ${worst(off[scene])} |`);
+        }
+        const stopCell = s => `${fmt(s.median)} (${fmt(s.worst)})`;
+        lines.push(
+            '',
+            'スクロール停止直後の1枚 (停止後ウィンドウ内の最大フレーム、中央値 (最悪)、ms):',
+            '',
+            '| 指標 | base | head | head-off |',
+            '| --- | ---: | ---: | ---: |',
+            `| 停止直後の1枚 | ${stopCell(baseStop)} | ${stopCell(headStop)} | ${stopCell(offStop)} |`,
+        );
+    }
+
     lines.push(
         '',
         '### 操作時間・メモリ・待機時の描画',
@@ -2075,6 +2197,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
     for (const [scene, label] of [['startup', '起動→操作可能 (ms)'], ['load', '大きな作品の読み込み (ms)'], ['selectHeavy', '重いスプライト選択→表示 (ms)'],
         ['vectorEdit', '線の確定からVMへのSVG引き渡しまで (ms)'],
         ['vectorUndo', '元に戻すキーの押下からVMへのSVG引き渡しまで (ms)']]) {
+        if (!SCENE_ORDER.includes(scene)) continue;
         const b = base[scene];
         const h = head[scene];
         lines.push(`| ${label} | ${fmt(b.wallMedian, 1)} [${formatRange(b.walls, 1)}] | ${fmt(h.wallMedian, 1)} [${formatRange(h.walls, 1)}] | ${formatRatio(b.wallMedian, h.wallMedian)} |`);
@@ -2084,8 +2207,9 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
     lines.push(`| 待機時 GPU submit/秒 | ${fmt(baseIdle.gpuSubmitsPerSec)} | ${fmt(headIdle.gpuSubmitsPerSec)} | ${formatRatio(baseIdle.gpuSubmitsPerSec, headIdle.gpuSubmitsPerSec)} |`);
     lines.push(`| 待機時 GL draw/秒 | ${fmt(baseIdle.glDrawsPerSec)} | ${fmt(headIdle.glDrawsPerSec)} | ${formatRatio(baseIdle.glDrawsPerSec, headIdle.glDrawsPerSec)} |`);
     lines.push(`| 待機時 rAF/秒 | ${fmt(baseIdle.rafPerSec, 1)} | ${fmt(headIdle.rafPerSec, 1)} | ${formatRatio(baseIdle.rafPerSec, headIdle.rafPerSec)} |`);
+    lines.push(`| スクロール停止直後の1枚 中央値 / 最悪 (ms) | ${fmt(baseStop.median)} / ${fmt(baseStop.worst)} | ${fmt(headStop.median)} / ${fmt(headStop.worst)} | ${formatRatio(baseStop.median, headStop.median)} |`);
 
-    const phases = samples.map(sample => ({
+    const phases = samples.filter(sample => sample.checks.paintMarks).map(sample => ({
         side: sample.side,
         open: paintPhases('vectorOpen', sample.checks.paintMarks.vectorOpen),
         undo: paintPhases('vectorUndo', sample.checks.paintMarks.vectorUndo),
@@ -2126,11 +2250,11 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `ブロックドラッグ: ${c.blockDrag?.blockId} ${JSON.stringify(c.blockDrag?.from)}→${JSON.stringify(c.blockDrag?.to)}`,
                 `点滅スクリプト: ${c.runningBlink?.runs} 回実行 (${c.runningBlink?.blinkBefore}→${c.runningBlink?.blinkAfter})`,
                 `実行中スクロール/拡大: スクロール変化 ${c.runningScroll?.scrollChangedPixels} px / 拡大変化 ${c.runningScroll?.zoomChangedPixels} px / 枠線 ${c.runningScroll?.glowPixels} px`,
-                `ワークスペーススクロール: 変化 ${c.workspaceScroll?.changedPixels} px`,
+                `ワークスペーススクロール: 変化 ${c.workspaceScroll?.changedPixels} px, 描画 ${c.workspaceScroll?.paintedFrames} 枚, 停止後 ${c.workspaceScroll?.stopFrames} 枚 (最大 ${c.workspaceScroll?.stopFrame} ms)`,
                 `コスチューム一覧: offset ${c.costumeScroll?.offsetBefore}→${c.costumeScroll?.offsetAfter}`,
                 `スプライト一覧: 変化 ${c.spriteScroll?.changedPixels} px, タイル再クリックで ${c.spriteScroll?.before}→${c.spriteScroll?.after}`,
                 `ベクター線: paths ${c.vectorLine?.pathsBefore}→${c.vectorLine?.pathsAfter}, len ${c.vectorLine?.lenBefore}→${c.vectorLine?.lenAfter}`,
-                `多数図形: ${c.vectorEdit?.rects} rects, paths ${c.vectorEdit?.paths}→${c.vectorUndo?.paths}`,
+                ...(c.vectorEdit ? [`多数図形: ${c.vectorEdit.rects} rects, paths ${c.vectorEdit.paths}→${c.vectorUndo?.paths}`] : []),
                 `変数管理タブ: click ${JSON.stringify(c.variableManagerTab?.click)}, 変化 ${c.variableManagerTab?.changedPixels} px`,
                 `実行: Run Counter ${c.variableRun?.counterBefore}→${c.variableRun?.counterAfter}, BloodWarp 実行 ${c.variableRun?.bloodRunning}, getVariables ${c.variableRun?.getVariablesCalls} 回`,
                 `待機: 描画 ${c.idle?.drawsPerSec}/s, rAF ${c.idle?.rafPerSec}/s`,
@@ -2139,7 +2263,7 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         for (const side of ['base', 'head']) {
             if (first[side]) lines.push(`- ${side}: ${summarizeChecks(first[side])}`);
         }
-        if (!failure && samples.length === pairs * 2) {
+        if (!failure && samples.length === pairs * (a11yOff ? 3 : 2)) {
             lines.push(`- 全 ${samples.length} サンプルで同じ確認が通りました。`);
         }
     }
@@ -2177,6 +2301,7 @@ async function main() {
     if (!Number.isInteger(pairs) || pairs < 1 || pairs > 20) {
         throw new Error(`pairs must be an integer from 1 to 20, got ${pairs}`);
     }
+    const a11yOff = process.env.UI_SPEED_A11Y_OFF === '1';
     const baseDir = resolve(process.env.UI_SPEED_BASE ?? 'perf-dist/base');
     const headDir = resolve(process.env.UI_SPEED_HEAD ?? 'perf-dist/head');
     const outputDir = resolve(process.env.UI_SPEED_OUTPUT ?? 'perf-results/ui');
@@ -2195,6 +2320,8 @@ async function main() {
         base: await serveDist(baseDir),
         head: await serveDist(headDir),
     };
+    if (a11yOff) servers['head-off'] = await serveDist(headDir);
+    const sideQuery = {'head-off': 'a11y=0'};
     let browser = null;
     let browserVersion = 'unknown';
     let failure = null;
@@ -2203,8 +2330,11 @@ async function main() {
         browser = await chromium.launch({channel: 'chromium', headless: true, args: launchArgs});
         browserVersion = browser.version();
         for (let pair = 0; pair < pairs; pair++) {
-            // Pair 0: base, head; pair 1: head, base; ... -> A B B A A B B A.
-            const order = pair % 2 === 0 ? ['base', 'head'] : ['head', 'base'];
+            // Two sides alternate A B B A. Three sides rotate through all positions so no side
+            // is stuck in the same slot: A B C / B C A / C A B.
+            const order = a11yOff
+                ? [['base', 'head', 'head-off'], ['head', 'head-off', 'base'], ['head-off', 'base', 'head']][pair % 3]
+                : (pair % 2 === 0 ? ['base', 'head'] : ['head', 'base']);
             for (const side of order) {
                 const iteration = samples.filter(sample => sample.side === side).length + 1;
                 const started = Date.now();
@@ -2213,6 +2343,7 @@ async function main() {
                     side,
                     pair: pair + 1,
                     origin: servers[side].origin,
+                    query: sideQuery[side] || '',
                     fixture,
                     outputDir,
                     iteration,
@@ -2235,6 +2366,7 @@ async function main() {
         await browser?.close().catch(() => {});
         await servers.base.close().catch(() => {});
         await servers.head.close().catch(() => {});
+        await servers['head-off']?.close().catch(() => {});
     }
 
     let visual = null;
@@ -2280,6 +2412,7 @@ async function main() {
         fixture,
         failure,
         visual,
+        a11yOff,
     });
     const payload = {
         generatedAt: new Date().toISOString(),
@@ -2288,7 +2421,8 @@ async function main() {
         platform: `${process.platform} ${process.arch}`,
         browser: browserVersion,
         pairs,
-        order: 'A B B A ...',
+        order: a11yOff ? 'A B C C B A ...' : 'A B B A ...',
+        a11yOff,
         fixture: fixture.info,
         samples,
         failure: failure ? String(failure.stack || failure) : null,

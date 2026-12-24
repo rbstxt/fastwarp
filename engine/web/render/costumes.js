@@ -5,6 +5,7 @@ import {findCover} from './cover.js';
 import {fontsFor} from './fonts.js';
 import {imageHeader} from './image-size.js';
 import {createTexture, uploadTexture} from './gl.js';
+import {fastViewBox} from './svg/fast-viewbox.js';
 
 const INDEX_OFFSET = 8;
 const PAD = 2;
@@ -86,25 +87,34 @@ class TextureAtlas {
         this.gl = gl;
         this.pageSize = pageSize;
         this.pages = [];
-        this.padCanvas = document.createElement('canvas');
+        // Padding canvases of the sizes recently uploaded keep their backing store; resizing a
+        // shared canvas for every costume made each upload allocate one again.
+        this.padCanvases = new Map();
     }
     _paddedSource (source, w, h) {
-        const cw = w + PAD * 2, ch = h + PAD * 2;
-        const canvas = this.padCanvas;
-        canvas.width = cw;
-        canvas.height = ch;
+        const cw = w + PAD * 2, ch = h + PAD * 2, key = cw * 65536 + ch;
+        let canvas = this.padCanvases.get(key);
+        if (canvas) {
+            this.padCanvases.delete(key);
+        } else {
+            if (this.padCanvases.size >= 8) {
+                this.padCanvases.delete(this.padCanvases.keys().next().value);
+            }
+            canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+        }
+        this.padCanvases.set(key, canvas);
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, cw, ch);
         ctx.drawImage(source, PAD, PAD, w, h);
         if (w > 0 && h > 0) {
-            ctx.drawImage(source, 0, 0, w, 1, PAD, 0, w, PAD);
-            ctx.drawImage(source, 0, h - 1, w, 1, PAD, PAD + h, w, PAD);
-            ctx.drawImage(source, 0, 0, 1, h, 0, PAD, PAD, h);
-            ctx.drawImage(source, w - 1, 0, 1, h, PAD + w, PAD, PAD, h);
-            ctx.drawImage(source, 0, 0, 1, 1, 0, 0, PAD, PAD);
-            ctx.drawImage(source, w - 1, 0, 1, 1, PAD + w, 0, PAD, PAD);
-            ctx.drawImage(source, 0, h - 1, 1, 1, 0, PAD + h, PAD, PAD);
-            ctx.drawImage(source, w - 1, h - 1, 1, 1, PAD + w, PAD + h, PAD, PAD);
+            // Copy the drawn picture's own edges outwards: top and bottom rows first, then the
+            // full-height side columns (which carry the corners too).
+            ctx.drawImage(canvas, PAD, PAD, w, 1, PAD, 0, w, PAD);
+            ctx.drawImage(canvas, PAD, PAD + h - 1, w, 1, PAD, PAD + h, w, PAD);
+            ctx.drawImage(canvas, PAD, 0, 1, ch, 0, 0, PAD, ch);
+            ctx.drawImage(canvas, PAD + w - 1, 0, 1, ch, PAD + w, 0, PAD, ch);
         }
         return canvas;
     }
@@ -167,9 +177,10 @@ const resizeNearest = (image, newWidth, newHeight) => {
 };
 
 export class CostumeStore {
-    constructor (gl, maxTextureDimension = 2048) {
+    constructor (gl, maxTextureDimension = 2048, projectFonts = null) {
         this.gl = gl;
         this.maxTextureDimension = maxTextureDimension;
+        this.projectFonts = projectFonts;
         this.costumes = [];
         this.atlas = new TextureAtlas(gl, 1024);
         // Everything that owns a texture: shared pages and single large images.
@@ -180,6 +191,9 @@ export class CostumeStore {
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
         this.lazy = false;
+        // When the project reads pictures, every costume is opened before its start; parsing the
+        // drawings while they are added overlaps that work with the rest of the compile.
+        this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
         // Counts the changes to what a costume's outline is read from.
@@ -322,10 +336,19 @@ export class CostumeStore {
 
     async _addSvg (bytes, cx, cy) {
         const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+        // Most costumes have a complete viewBox on their root <svg>, which already fixes their
+        // size, offset and centre. Those are parsed, normalized, serialized and encoded when the
+        // costume is first opened (drawn, or opened by the idle loader) instead of for every
+        // costume of the project during the compile.
+        const fast = this.eagerSvg ? null : fastViewBox(text);
+        if (fast) return this._svgCostume(text, cx, cy, fast, true);
         const svgTag = loadSvgString(text, false);
         const plain = serializeSvgToString(svgTag);
-        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain)) : plain;
-        const {x, y, width, height} = svgTag.viewBox.baseVal;
+        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
+        return this._svgCostume(svgText, cx, cy, svgTag.viewBox.baseVal, false);
+    }
+
+    _svgCostume (svgText, cx, cy, {x, y, width, height}, deferred) {
         const maxDimension = Math.ceil(Math.max(width, height));
         let maxTextureScale = 1;
         for (let testScale = 2; maxDimension * testScale <= this.maxTextureDimension; testScale *= 2) {
@@ -342,19 +365,36 @@ export class CostumeStore {
             pixelWidth: width,
             pixelHeight: height,
             source: new Image(),
-            photo: svgText.includes('<image'),
+            photo: deferred ? false : svgText.includes('<image'),
             imageLoaded: false,
             variants: new Map(),
             silhouette: null,
             silhouetteScale: 0,
             largestMIPScale: 0,
             maxTextureScale,
+            sourceSize: svgText.length,
             // Not waited for: the size is already known.
-            open: () => new Promise((resolve, reject) => {
-                costume.source.onload = resolve;
-                costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
-                costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(svgText)}`;
-            })
+            open: async () => {
+                let text = svgText;
+                if (deferred) {
+                    let svgTag;
+                    try {
+                        svgTag = loadSvgString(svgText, false);
+                    } catch (error) {
+                        // Broken after its first tag: show the same picture as for a missing file.
+                        console.warn(`costume ${costume.id}: ${error.message}`);
+                        svgTag = loadSvgString(new TextDecoder().decode(MISSING), false);
+                    }
+                    const plain = serializeSvgToString(svgTag);
+                    text = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
+                    costume.photo = text.includes('<image');
+                }
+                await new Promise((resolve, reject) => {
+                    costume.source.onload = resolve;
+                    costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
+                    costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                });
+            }
         };
         return costume;
     }
@@ -377,6 +417,9 @@ export class CostumeStore {
     _visibleRegion (costume, mipScale) {
         const width = Math.floor(costume.width * mipScale), height = Math.floor(costume.height * mipScale);
         if (width * height < 200000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
+        // Finding the part that shows draws the drawing a second time. While there is room, a texture
+        // of at most a megapixel is cheaper to keep whole than to measure first.
+        if (!costume.cover && width * height <= 1048576 && this.bytes < TEXTURE_BUDGET / 2) return null;
         const {box} = costume.cover ||= findCover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
@@ -472,6 +515,7 @@ export class CostumeStore {
         for (const holder of this.holders) this.gl.deleteTexture(holder.texture);
         this.holders.clear();
         this.atlas.pages.length = 0;
+        this.atlas.padCanvases.clear();
         this.bytes = 0;
         this.costumes = [];
         this.closed.clear();

@@ -17,7 +17,7 @@ window.ref = {
       window.setTimeout = (f, ms, ...rest) => this.stepping && ms > 0 ? -this.timers.push({ f: () => f(...rest), end: this.t + ms }) : wait(f, ms, ...rest);
       performance.now = q; Date.now = () => Math.floor(1.7e12 + q()); }
     const canvas = document.querySelector('canvas'); const vm = this.vm = new VM(); const storage = new ScratchStorage();
-    storage.addWebStore([storage.AssetType.ImageVector, storage.AssetType.ImageBitmap, storage.AssetType.Sound], a => `${location.origin}/corpus/${id}/assets/${a.assetId}.${a.dataFormat}`);
+    storage.addWebStore([storage.AssetType.ImageVector, storage.AssetType.ImageBitmap, storage.AssetType.Sound, storage.AssetType.Font], a => `${location.origin}/corpus/${id}/assets/${a.assetId}.${a.dataFormat}`);
     vm.attachStorage(storage); this.render = new Render(canvas); vm.attachRenderer(this.render); try { vm.attachAudioEngine(new Audio()); } catch {} vm.attachV2BitmapAdapter(new BitmapAdapter());
     this.fps = 30; vm.setFramerate = (f => function (n) { return f.call(this, n); })(vm.setFramerate);
     const t0 = realNow(); const json = await (await fetch(`/corpus/${id}/project.json`)).text(); const t1 = realNow(); await vm.loadProject(json); const t2 = realNow();

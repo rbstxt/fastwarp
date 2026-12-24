@@ -137,6 +137,11 @@ fn string(mut c: C, r: R) -> u64 {
         }
     }
     put32(mut c, at, n)
+    // 数値の始まりにならない字で始まる文字列は、いつも文字列として比べる(rtのSTR_CMPとSTR_CMP_NAN)
+    if r.s < r.e {
+        let x = c.src[r.s]
+        if x > 57 && x < 128 && x != 'I' || x >= 33 && x < 43 || x == 44 || x == 47 { put32(mut c, at + 4, 0x600) }
+    }
     align(mut c)
     TAG_STR | at
 }
@@ -350,7 +355,7 @@ fn jnum(c: C, o: u64, k: str, d: f64) -> f64 {
 
 fn target(mut c: C, t: u64) {
     let at = c.img.len()
-    c.img.resize_u8(at + 256, 0)
+    c.img.resize_u8(at + 272, 0)
     let g = c.ts[t]
     c.ts[t].at = at
     let j = g.j
@@ -1190,5 +1195,85 @@ fn index_types(mut c: C) {
         let st = new_state(c)
         let exits: Vec<Vec<u32>> = []
         analyze_stack(mut c, c.scripts[i].body, mut st, mut exits, false, NONE)
+    }
+}
+
+pub fn unknown_bounds() -> Bounds { Bounds { lo: 1, hi: 0 } }
+
+fn bounded(lo: i64, hi: i64) -> Bounds {
+    if lo < -2147483648 || hi > 2147483647 { return unknown_bounds() }
+    Bounds { lo: lo, hi: hi }
+}
+
+/// 各段で範囲を検査する。i32同士の和・差・積は解析中のi64では溢れない。
+/// 乗算と剰余は -0 が生じない符号の組み合わせに限る。
+pub fn int_bounds(c: C, i: u64) -> Bounds {
+    let n = c.ns[i]
+    if n.op == Op.Num && n.f >= -2147483648.0 && n.f <= 2147483647.0 && n.f == n.f.floor() && n.f.to_bits() != 0x8000_0000_0000_0000 {
+        return Bounds { lo: n.f.to_i64(), hi: n.f.to_i64() }
+    }
+    if n.op == Op.Var { return var_bounds(c, n.a) }
+    if n.op == Op.Len {
+        let k = c.vs[n.a].n
+        if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+    }
+    if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
+    let a = int_bounds(c, n.a)
+    if a.lo > a.hi { return unknown_bounds() }
+    let b = int_bounds(c, n.b)
+    if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Add { return bounded(a.lo + b.lo, a.hi + b.hi) }
+    if n.op == Op.Sub { return bounded(a.lo - b.hi, a.hi - b.lo) }
+    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
+    if n.op == Op.Mul { return bounded(a.lo * b.lo, a.hi * b.hi) }
+    if b.lo == 0 { return unknown_bounds() }
+    bounded(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+}
+
+/// 0: 代入と条件分岐だけ、1: 自己再帰あり、2: その他。costが扱う式は
+/// メモリ上の変数を外から観測せず、待ち・他の手続き・早期終了も含まない。
+fn recursive_body(c: C, p: u64, head: u64) -> u64 {
+    let i = head
+    let kind: u64 = 0
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set => { if cost(c, s.b) >= 1000 { return 2 } }
+            .If => {
+                if cost(c, s.a) >= 1000 { return 2 }
+                kind |= recursive_body(c, p, s.b)
+                kind |= recursive_body(c, p, s.c)
+                if kind > 1 { return 2 }
+            }
+            .Call => {
+                if c.args[s.a] != p { return 2 }
+                for j in 0..c.ps[p].an {
+                    if cost(c, c.args[s.a + j + 1]) >= 1000 { return 2 }
+                }
+                kind = 1
+            }
+            _ => { return 2 }
+        }
+        i = s.nx
+    }
+    kind
+}
+
+/// 少数の変数だけを変更する自己再帰では、それらも引数と戻り値にする。
+pub fn procedure_shapes(mut c: C) {
+    for i in 0..c.ps.len() {
+        let p = c.ps[i]
+        // preが副作用のある部分を呼び先専用の一時変数に変える前に展開の可否を決める。
+        let s = c.ss[p.body]
+        let simple = p.warp && !p.y && !p.ret && p.an <= 1 && s.nx == 0 && s.op == Sp.Set && !c.imp[s.b] && cost(c, s.b) <= 2
+        c.inlineable.push(simple)
+        let vars: Vec<u64> = []
+        if p.warp && !p.y && !p.ret && p.an < 997 && recursive_body(c, i, p.body) == 1 {
+            for v in 0..c.vs.len() {
+                if c.mods[i * (c.vs.len() + 1) + v] { vars.push(v) }
+            }
+            if vars.len() > 2 { vars.clear() }
+        }
+        c.carried.push(move vars)
     }
 }

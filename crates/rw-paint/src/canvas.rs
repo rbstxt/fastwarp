@@ -141,6 +141,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     if rect.width() <= 2.0 || rect.height() <= 2.0 {
         return;
     }
+    rw_theme::pinch::zooms_content(rect);
     let is_bitmap = editor.document.is_bitmap();
     let size_id = ui.scope_id().with("paint-canvas-size");
     let prior_size = ui

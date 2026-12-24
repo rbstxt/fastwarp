@@ -1,0 +1,68 @@
+# Replays scratch-bench recordings in TurboWarp and FastWarp's engine (projects/REPLAY.md): virtual
+# clock, seeded random numbers, recorded passes and inputs per frame, checkpoint state hashes, and
+# script time kept apart from draw time. The projects and recordings are fetched in the job at
+# pinned versions and never committed, cached or uploaded; only the result JSON is uploaded.
+name: Replay
+on:
+  workflow_dispatch:
+    inputs:
+      ids: { description: "Scratch project IDs to replay (empty: all 12)", default: "" }
+      reps: { description: "Replays of each project per engine", default: "3" }
+      frames: { description: "Stop after this many frames (0: whole recording)", default: "0" }
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/replay.yml
+      - engine/tools/conform/replay.mjs
+      - engine/tools/conform/replay-page.js
+      - engine/tools/conform/replay-summary.mjs
+      - engine/tools/conform/fetch-replay.mjs
+      - engine/tools/conform/statecheck.mjs
+      - engine/tests/host/replay-state.mjs
+permissions: { contents: read, actions: read }
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { ids: "${{ steps.ids.outputs.ids }}" }
+    steps:
+      - id: ids
+        env: { IDS: "${{ inputs.ids || '' }}" }
+        run: |
+          node -e '
+            const all = ["1274137785","650322979","531881458","475073453","1059423894","1143869507","621621130","1137819146","425324462","1146991627","318213127","324569477"];
+            const ids = process.env.IDS.split(/[\s,]+/).filter(Boolean);
+            if (ids.some(id => !/^\d+$/.test(id))) throw new Error("bad project id");
+            console.log("ids=" + JSON.stringify(ids.length ? ids : all));' >> "$GITHUB_OUTPUT"
+
+  replay:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: { id: "${{ fromJSON(needs.plan.outputs.ids) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - name: Build TurboWarp reference and install Chromium
+        working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the pinned scratch-bench recordings
+        run: |
+          git init -q "$RUNNER_TEMP/bench"
+          git -C "$RUNNER_TEMP/bench" fetch -q --depth 1 https://github.com/Mistium/scratch-bench 2e07c81779cbc4d4af0880df99f39cae0358e2cb
+          git -C "$RUNNER_TEMP/bench" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/bench" log -1 --oneline
+          ls "$RUNNER_TEMP/bench/projects/recordings" | wc -l
+      - name: Fetch this project at its pinned SHA-256 into corpus/ (not kept)
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus corpus --root replay --ids "$ID"
+      - name: Replay in both engines, alternating
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}", REPS: "${{ inputs.reps || 3 }}", FRAMES: "${{ inputs.frames || 0 }}" }
+        run: node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --recordings "$RUNNER_TEMP/bench/projects/recordings" --ids "$ID" --reps "$REPS" --frames "$FRAMES" --engine both --corpus-root replay --out "out/replay-$ID.json"
+ 

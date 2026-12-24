@@ -31,6 +31,48 @@ async function gzipWasmResponse(wasmGzUrl) {
     return new Response(body, {headers: {'Content-Type': 'application/wasm'}});
 }
 
+function startupStatus(text) {
+    if (typeof window !== 'undefined' && typeof window.__rustwarpStartupStatus === 'function') {
+        window.__rustwarpStartupStatus(text);
+    }
+}
+
+function wait(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function requireOkWasmResponse(responsePromise) {
+    const response = await responsePromise;
+    if (!response.ok) throw new Error(`Wasm fetch failed (${response.status})`);
+    return response;
+}
+
+const wasmRetryRun = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+function retriedWasmUrl(wasmUrl, attempt) {
+    const url = new URL(wasmUrl, location.href);
+    url.searchParams.set('rustwarp-wasm-retry', `${wasmRetryRun}-${attempt}`);
+    return url.href;
+}
+
+async function initializeWasmWithRetries(init, firstResponse, wasmUrl) {
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const url = attempt === 0 ? wasmUrl : retriedWasmUrl(wasmUrl, attempt);
+        const response = attempt === 0 ? firstResponse : fetch(url, {priority: 'high'});
+        try {
+            await initializeWasm(init, requireOkWasmResponse(response), url);
+            return;
+        } catch (error) {
+            lastError = error;
+            if (attempt === 2) break;
+            startupStatus(`Retrying the editor download… (${attempt + 2}/3)`);
+            await wait(attempt === 0 ? 2000 : 4000);
+        }
+    }
+    throw lastError;
+}
+
 async function initializeWasm(init, responsePromise, url) {
     // Keep the original Response for wasm-bindgen's instantiateStreaming fast path.
     // Splitting the APIs is useful for diagnosis and changes how the browser schedules the work.
@@ -65,7 +107,7 @@ function measureWasmFetch(url) {
     if (resource) measure('wasm-fetch', resource.startTime, resource.responseEnd);
 }
 
-export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
+async function loadWasmStreamingInner(init, wasmUrl, wasmGzUrl) {
     if (wasmMode === 'gzip' && typeof DecompressionStream === 'function') {
         try {
             return await initializeWasm(init, gzipWasmResponse(wasmGzUrl), wasmGzUrl);
@@ -94,7 +136,19 @@ export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
         measureWasmFetch(wasmUrl);
         return;
     }
-    await initializeWasm(init, early?.source || fetch(wasmUrl), wasmUrl);
+    await initializeWasmWithRetries(init, early?.source || fetch(wasmUrl), wasmUrl);
+}
+
+export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
+    const slowDownload = setTimeout(() => {
+        startupStatus('Still downloading the editor…');
+    }, 5000);
+    try {
+        return await loadWasmStreamingInner(init, wasmUrl, wasmGzUrl);
+    } finally {
+        clearTimeout(slowDownload);
+        startupStatus('');
+    }
 }
 
 export function hideSplash() {

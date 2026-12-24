@@ -2,6 +2,10 @@
 
 #[path = "../src/addons_page.rs"]
 mod addons_page;
+#[path = "../src/a11y_host.rs"]
+mod a11y_host;
+#[path = "../src/repaint.rs"]
+mod repaint;
 #[path = "../src/web_runner.rs"]
 mod web_runner;
 

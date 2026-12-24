@@ -12,7 +12,11 @@ pub const FCANON: u64 = IMPORTS + 7
 pub const FDIGIT: u64 = IMPORTS + 8
 pub const FLT: u64 = IMPORTS + 9
 pub const FGT: u64 = IMPORTS + 10
-pub const FIRST: u64 = IMPORTS + 11
+pub const FTHREADS: u64 = IMPORTS + 11
+pub const FSKIP: u64 = IMPORTS + 12
+pub const FSETTLE: u64 = IMPORTS + 13
+pub const FTEXT: u64 = IMPORTS + 14
+pub const FIRST: u64 = IMPORTS + 15
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -57,13 +61,20 @@ fn pause(mut c: C, l: u64) {
 
 /// pauseと同じ。ただし前と同じ場所での中断で、その間に何も変えていなければ3を返す。
 /// 全スレッドが3なら、このフレームで何周しても同じことの繰り返しになる
-fn idle(mut c: C, l: u64) {
+/// parkは、次の結果を変えうる変数の印(NONEなら分からない)。分かっていれば4を返し、印をフレームの8に置く
+fn idle(mut c: C, l: u64, park: u64) {
     if c.warp {
         pause(mut c, l)
         return
     }
+    let parks = park != NONE && !c.inproc
+    if parks {
+        c.get_(1)
+        c.i32(park.to_i64() - 0x8000_0000)
+        c.mem(I32ST, 8)
+    }
     c.i32(1)
-    c.i32(3)
+    c.i32(if parks { 4 } else { 3 })
     c.get_(c.noisy)
     c.get_(1)
     c.mem(I32LD, 0)
@@ -104,8 +115,94 @@ fn load_slot(mut c: C, s: u64, op: u8) {
     c.mem(op, s)
 }
 
+/// 式の答えを変えうる変数の印。このフレームの間に変数以外で変わりうるものを読むならNONE。
+/// markなら、まだ印のない変数に割り当てる
+fn reads(mut c: C, i: u64, mark: bool) -> u64 {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .True | .MouseX | .MouseY | .MouseDown => 0,
+        .Var => watched(mut c, n.a, mark),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => {
+            let a = reads(mut c, n.a, mark)
+            either(a, reads(mut c, n.b, mark))
+        }
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key => reads(mut c, n.a, mark),
+        _ => NONE,
+    }
+}
+
+fn watched(mut c: C, v: u64, mark: bool) -> u64 {
+    if mark && c.watch[v] == NONE {
+        c.watch[v] = c.watches % 31
+        c.watches += 1
+    }
+    watch_bit(c, v)
+}
+
+fn either(a: u64, b: u64) -> u64 { if a == NONE || b == NONE { NONE } else { a | b } }
+
+/// 文の並びを、何も変えずに通り抜けるときに読む変数。ほかの文は通れば必ず「変えた」印を付けるので見なくてよい
+fn body_reads(mut c: C, head: u64, mark: bool) -> u64 {
+    let all: u64 = 0
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.If {
+            all = either(all, reads(mut c, s.a, mark))
+            all = either(all, body_reads(mut c, s.b, mark))
+            all = either(all, body_reads(mut c, s.c, mark))
+        }
+        // 同じ値を入れ直すだけの文も、ほかのスレッドが違う値にしたら意味を持つ
+        if s.op == Sp.Set {
+            all = either(all, reads(mut c, s.b, mark))
+            all = either(all, watched(mut c, s.a, mark))
+        }
+        if s.op == Sp.Until || s.op == Sp.While || s.op == Sp.WaitUntil { all = either(all, reads(mut c, s.a, mark)) }
+        i = s.nx
+    }
+    all
+}
+
+/// 待ち続けるループ(または「まで待つ」)が、書かれるまで回らなくてよい変数の印
+fn parked(mut c: C, s: S, mark: bool) -> u64 {
+    let a = if s.op == Sp.Forever { 0 } else { reads(mut c, s.a, mark) }
+    if s.op == Sp.WaitUntil { return a }
+    // 1周ごとに必ず何かを変えるループは、待つことがない
+    let i = s.b
+    while i != 0 {
+        let x = c.ss[i]
+        if !waits(x.op) || (x.op == Sp.Set && has_var(c, x.b, x.a)) { return NONE }
+        i = x.nx
+    }
+    either(a, body_reads(mut c, s.b, mark))
+}
+
+/// 式のどこかで変数vを読むか(readsが通る式だけを見る)
+fn has_var(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Var => n.a == v,
+        .Add | .Sub | .Mul | .Div | .Mod | .Join => has_var(c, n.a, v) || has_var(c, n.b, v),
+        _ => false,
+    }
+}
+
+/// 待つ文が見る変数に、コードを作り始める前に印を割り当てる
+fn watch_all(mut c: C, head: u64) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.y && (s.op == Sp.Forever || s.op == Sp.Until || s.op == Sp.While || s.op == Sp.WaitUntil) {
+            if parked(mut c, s, false) != NONE { let _ = parked(mut c, s, true) }
+        }
+        if s.op == Sp.Forever || s.op == Sp.Until || s.op == Sp.While || s.op == Sp.Repeat || s.op == Sp.If { watch_all(mut c, s.b) }
+        if s.op == Sp.If || s.op == Sp.For { watch_all(mut c, s.c) }
+        i = s.nx
+    }
+}
+
 /// ワープ中なら「詰まったときだけ」、そうでなければ必ず中断し、lから続ける
-fn spin(mut c: C, l: u64, still: bool) {
+fn spin(mut c: C, l: u64, still: bool, park: u64) {
     if c.warp {
         c.call_(FSTUCK)
         if_(mut c)
@@ -113,12 +210,12 @@ fn spin(mut c: C, l: u64, still: bool) {
         end(mut c)
         goto(mut c, l)
     } else {
-        if still { idle(mut c, l) } else { pause(mut c, l) }
+        if still { idle(mut c, l, park) } else { pause(mut c, l) }
     }
 }
 
 /// ループの終わりの中断(TurboWarpのyieldLoop)
-fn loop_end(mut c: C, l: u64, force: bool, still: bool) { if !c.warp || force { spin(mut c, l, still) } else { goto(mut c, l) } }
+fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp || force { spin(mut c, l, still, park) } else { goto(mut c, l) } }
 
 fn retire(mut c: C) {
     c.b(0x08)
@@ -139,6 +236,41 @@ fn release(mut c: C) {
     while c.td.len() > 0 { c.fd.push(c.td.pop() ?? 0) }
 }
 
+/// 式がリストlを読まず、ほかの何も変えないと分かるか。知らない式はいいえとする。
+fn apart(c: C, i: u64, l: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Var | .Arg => true,
+        .Len => n.a != l,
+        .Get => n.a != l && apart(c, n.b, l),
+        .Add | .Sub | .Mul | .Div | .Mod | .Join | .Letter => apart(c, n.a, l) && apart(c, n.b, l),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .StrLen => apart(c, n.a, l),
+        _ => false
+    }
+}
+
+/// 同じリストへの挿入と削除が隣り合うなら1回の呼び出しにする。要素の移動や挿入ソートでは、
+/// 2つの位置の間だけをずらせば済む。後の文の式がそのリストを読むときは順番が変わるので使わない。
+fn edit_pair(mut c: C, i: u64) -> bool {
+    let s = c.ss[i]
+    if !(s.op is .Insert | .Del) || s.nx == 0 { return false }
+    let t = c.ss[s.nx]
+    if t.a != s.a || t.op != (if s.op == Sp.Insert { Sp.Del } else { Sp.Insert }) { return false }
+    let gone = if s.op == Sp.Del { s.b } else { t.b }
+    // allとlastはそれぞれ専用の速い形がある
+    if c.ns[gone].op == Op.Str { return false }
+    if !apart(c, t.b, s.a) || (t.op == Sp.Insert && !apart(c, t.c, s.a)) { return false }
+    laddr(mut c, s.a)
+    val(mut c, s.b)
+    if s.op == Sp.Insert { stored(mut c, s.c) }
+    val(mut c, t.b)
+    if t.op == Sp.Insert { stored(mut c, t.c) }
+    c.call_(if s.op == Sp.Insert { RT_LIST_INSERT_DELETE } else { RT_LIST_DELETE_INSERT })
+    forget(mut c, s.a)
+    drop_items(mut c, s.a)
+    true
+}
+
 pub fn list_of(mut c: C, head: u64) {
     let i = head
     while i != 0 {
@@ -148,6 +280,11 @@ pub fn list_of(mut c: C, head: u64) {
             batch(mut c, i, e)
             release(mut c)
             i = e
+            continue
+        }
+        if edit_pair(mut c, i) {
+            release(mut c)
+            i = c.ss[c.ss[i].nx].nx
             continue
         }
         let again = c.again
@@ -287,9 +424,9 @@ fn push(mut c: C, l: u64, x: u64) {
     read(mut c, l)
     c.b(0x1A)
     end(mut c)
+    // The fast path stores n+1 through note(); the slow path reloads the real length.
     if n == NONE { drop_items(mut c, l) } else {
-        set_length(mut c, l, n + 1)
-        if n < 1000000 { learn(mut c, l, n, h) }
+        if n < 200000 { learn(mut c, l, n, h) }
     }
     drop_held(mut c, h)
 }
@@ -334,14 +471,28 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let m = c.ns[x].m
     let t = local(mut c, TI)
     pre(mut c, i)
+    let direct = in_bounds(c, l, i)
+    let numeric = fits(c, i)
     index(mut c, i)
     c.set_(t)
+    // The value expression often reads the same element it replaces; while it is pure,
+    // it can reuse the index just computed into t.
+    let share = !c.imp[i] && !c.imp[x]
+    let was_src = c.idx_src
+    let was_loc = c.idx_loc
+    let was_list = c.idx_list
+    if share { c.idx_src = i; c.idx_loc = t; c.idx_list = l }
     let h = hold(mut c, x)
-    need_data(mut c, l)
-    c.get_(t)
-    read(mut c, l)
-    c.b(0x49)
-    if_(mut c)
+    c.idx_src = was_src
+    c.idx_loc = was_loc
+    c.idx_list = was_list
+    if !direct {
+        need_data(mut c, l)
+        c.get_(t)
+        read(mut c, l)
+        c.b(0x49)
+        if_(mut c)
+    }
     read_data(mut c, l)
     c.get_(t)
     c.i32(3)
@@ -349,14 +500,16 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     c.b(0x6A)
     put(mut c, h)
     unmark(mut c, l, h, m)
-    else_(mut c)
-    laddr(mut c, l)
-    c.cold = true
-    vs(mut c, i)
-    c.cold = false
-    held(mut c, h)
-    c.call_(RT_LIST_REPLACE)
-    end(mut c)
+    if !numeric {
+        else_(mut c)
+        laddr(mut c, l)
+        c.cold = true
+        vs(mut c, i)
+        c.cold = false
+        held(mut c, h)
+        c.call_(RT_LIST_REPLACE)
+    }
+    if !direct { end(mut c) }
     drop_items(mut c, l)
     free(mut c, TI, t)
     drop_held(mut c, h)
@@ -456,16 +609,34 @@ fn one_stmt(mut c: C, i: u64) {
     let s = c.ss[i]
     if !quiet(s.op) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
+    // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
+    let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
-            let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
-            if plain_number(c, s.b) {
+            let r = if c.warp && !c.sm { int_bounds(c, s.b) } else { unknown_bounds() }
+            if c.locd[s.a] != NONE {
+                if r.lo <= r.hi { integer(mut c, s.b) } else {
+                    numn(mut c, s.b)
+                    c.b(0xAA)
+                }
+                c.set_(c.locd[s.a])
+                c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+                remember_bounds(mut c, s.a, r)
+                return
+            }
+            let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
+            if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
+                integer(mut c, s.b)
+                c.b(0xB7)
+            } else if plain_number(c, s.b) {
                 numn(mut c, s.b)
             } else {
+                if c.own[s.a] && appends(c, s.b, s.a) { c.spine = s.b }
                 stored(mut c, s.b)
                 c.b(0xBF)
             }
-            if c.sm {
+            if c.sm && !c.deferred {
                 if !c.warp {
                     let t = local(mut c, TD)
                     c.tee_(t)
@@ -473,16 +644,31 @@ fn one_stmt(mut c: C, i: u64) {
                     let o2 = vaddr(mut c, s.a)
                     c.mem(I64LD, o2)
                     c.b(0x52)
+                    if c.watch[s.a] != NONE {
+                        // 値が変わったときだけ、見ているスレッドを起こす
+                        let d = local(mut c, TI)
+                        c.tee_(d)
+                        c.i32(c.watch[s.a].to_i64())
+                        c.b(0x74)
+                        c.b(0x23)
+                        c.b(2)
+                        c.b(0x72)
+                        c.b(0x24)
+                        c.b(2)
+                        c.get_(d)
+                        free(mut c, TI, d)
+                    }
                     c.get_(c.noisy)
                     c.b(0x72)
                     c.set_(c.noisy)
                     c.get_(t)
                     free(mut c, TD, t)
-                }
+                } else { wrote(mut c, s.a) }
                 note(mut c, s.a)
                 c.mem(F64ST, off)
             } else {
                 keep_var(mut c, s.a)
+                remember_bounds(mut c, s.a, r)
             }
         }
         .Push => push(mut c, s.a, s.b),
@@ -546,7 +732,7 @@ fn one_stmt(mut c: C, i: u64) {
             load_slot(mut c, d, F64LD)
             c.b(0x63)
             if_(mut c)
-            spin(mut c, l, true)
+            spin(mut c, l, true, 0)
             end(mut c)
         }
         .WaitUntil => {
@@ -555,7 +741,7 @@ fn one_stmt(mut c: C, i: u64) {
             cond(mut c, s.a)
             c.b(0x45)
             if_(mut c)
-            spin(mut c, l, true)
+            spin(mut c, l, true, parked(mut c, s, false))
             end(mut c)
         }
         .StopAll => {
@@ -773,6 +959,10 @@ fn one_stmt(mut c: C, i: u64) {
             place(mut c, l)
         }
     }
+    if defer_stores {
+        flush(mut c)
+        c.deferred = false
+    }
 }
 
 fn branch(mut c: C, s: S) {
@@ -817,8 +1007,11 @@ fn branch(mut c: C, s: S) {
 }
 
 fn repeat(mut c: C, s: S) {
-    let n = local(mut c, TL)
-    times(mut c, s.a)
+    let r = int_bounds(c, s.a)
+    let narrow = !s.y && r.lo <= r.hi
+    let ty = if narrow { TI } else { TL }
+    let n = local(mut c, ty)
+    if narrow { integer(mut c, s.a) } else { times(mut c, s.a) }
     c.set_(n)
     if !s.y {
         // 手前の式で使った一時変数はもう要らない
@@ -827,30 +1020,50 @@ fn repeat(mut c: C, s: S) {
         walk(c, s.b, mut m)
         split(mut c, m)
         c.get_(n)
-        c.i64(0)
-        c.b(0x55)
+        if narrow {
+            c.i32(0)
+            c.b(0x4A)
+        } else {
+            c.i64(0)
+            c.b(0x55)
+        }
         if_(mut c)
         let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
+        let active = counters(mut c, s, m, outside, r.hi)
+        let texts = own_texts(mut c, s, s.b, m)
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x03)
         c.b(0x40)
         c.nest += 1
         list_of(mut c, s.b)
         settle(mut c, top, m)
         c.get_(n)
-        c.i64(1)
-        c.b(0x7D)
-        c.tee_(n)
-        c.i64(0)
-        c.b(0x55)
+        if narrow {
+            c.i32(1)
+            c.b(0x6B)
+            c.tee_(n)
+        } else {
+            c.i64(1)
+            c.b(0x7D)
+            c.tee_(n)
+            c.i64(0)
+            c.b(0x55)
+        }
         c.b(0x0D)
         c.b(0)
         end(mut c)
+        c.solo = solo
+        for v in texts { c.own[v] = false }
+        end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
         end(mut c)
         meet(mut c, outside)
-        free(mut c, TL, n)
+        free(mut c, ty, n)
         return
     }
     let k = slot(mut c)
@@ -872,7 +1085,7 @@ fn repeat(mut c: C, s: S) {
     c.mem(I64ST, k)
     free(mut c, TL, n)
     in_loop(mut c, s.b, top)
-    loop_end(mut c, top, false, false)
+    loop_end(mut c, top, false, false, NONE)
     place(mut c, done)
 }
 
@@ -881,7 +1094,13 @@ fn while_(mut c: C, s: S) {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
+        let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
+        let active = counters(mut c, s, m, outside, 0)
+        let texts = own_texts(mut c, s, s.b, m)
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -901,6 +1120,10 @@ fn while_(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         end(mut c)
+        c.solo = solo
+        for v in texts { c.own[v] = false }
+        end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
         return
     }
@@ -916,20 +1139,39 @@ fn while_(mut c: C, s: S) {
         release(mut c)
     }
     in_loop(mut c, s.b, top)
-    loop_end(mut c, top, s.c == 1, true)
+    loop_end(mut c, top, s.c == 1, true, parked(mut c, s, false))
     place(mut c, done)
 }
 
 fn each(mut c: C, s: S) {
-    let n = local(mut c, TD)
-    c.f64(0.0)
+    // 上限は周ごとに評価するので、ここでは定数のときだけ狭める。
+    let r = int_bounds(c, s.b)
+    let narrow = !s.y && c.ns[s.b].op == Op.Num && r.lo <= r.hi && r.hi > 0
+    let ty = if narrow { TI } else { TD }
+    let n = local(mut c, ty)
+    if narrow { c.i32(0) } else { c.f64(0.0) }
     c.set_(n)
     if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         see(c, s.b, mut m)
         walk(c, s.c, mut m)
+        if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
         m[s.a] |= 2
+        let outside = c.have.clone()
         let top = enter_loop(mut c, m)
+        let flags = list_flags(mut c, m)
+        let active: Vec<u64> = []
+        let texts = own_texts(mut c, s, s.c, m)
+        // 変数そのものも、本体が書き換えなければ整数で持つ。1周目の先頭で必ず入る
+        let whole_var = narrow && c.warp && !c.sm && (m[s.a] & 84) == 0 && (c.have[s.a] & 1) != 0 && c.locd[s.a] == NONE && m[c.vs.len()] == 0
+        if narrow { totals(mut c, s.c, m, outside, r.hi, s.a, mut active) }
+        if whole_var {
+            c.locd[s.a] = local(mut c, TI)
+            c.hull[s.a] = Bounds { lo: 1, hi: r.hi }
+            active.push(s.a)
+        }
+        let solo = c.solo
+        if active.len() != 0 { c.solo = true }
         c.b(0x02)
         c.b(0x40)
         c.nest += 1
@@ -937,23 +1179,42 @@ fn each(mut c: C, s: S) {
         c.b(0x40)
         c.nest += 1
         c.get_(n)
-        numx(mut c, s.b)
-        c.b(0x63)
-        c.b(0x45)
+        if narrow {
+            c.i32(r.hi)
+            c.b(0x4E)
+        } else {
+            numx(mut c, s.b)
+            c.b(0x63)
+            c.b(0x45)
+        }
         c.b(0x0D)
         c.b(1)
         release(mut c)
         c.get_(n)
-        c.f64(1.0)
-        c.b(0xA0)
+        if narrow {
+            c.i32(1)
+            c.b(0x6A)
+        } else {
+            c.f64(1.0)
+            c.b(0xA0)
+        }
         c.set_(n)
-        let off = if c.sm { vaddr(mut c, s.a) } else { 0 }
+        let off = if c.sm && !c.deferred { vaddr(mut c, s.a) } else { 0 }
         c.get_(n)
-        if c.sm {
+        if whole_var {
+            c.set_(c.locd[s.a])
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+            remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
+        } else {
+        if narrow { c.b(0xB7) }
+        if c.sm && !c.deferred {
             note(mut c, s.a)
             c.mem(F64ST, off)
+            wrote(mut c, s.a)
         } else {
             keep_var(mut c, s.a)
+            if narrow { remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi }) }
+        }
         }
         list_of(mut c, s.c)
         settle(mut c, top, m)
@@ -961,8 +1222,12 @@ fn each(mut c: C, s: S) {
         c.b(0)
         end(mut c)
         end(mut c)
+        c.solo = solo
+        for v in texts { c.own[v] = false }
+        end_counters(mut c, active)
+        end_flags(mut c, flags)
         c.have = move top
-        free(mut c, TD, n)
+        free(mut c, ty, n)
         return
     }
     let k = slot(mut c)
@@ -988,9 +1253,10 @@ fn each(mut c: C, s: S) {
     c.get_(n)
     note(mut c, s.a)
     c.mem(F64ST, off)
+    wrote(mut c, s.a)
     free(mut c, TD, n)
     in_loop(mut c, s.c, top)
-    loop_end(mut c, top, false, false)
+    loop_end(mut c, top, false, false, NONE)
     place(mut c, done)
 }
 
@@ -1023,7 +1289,7 @@ fn glide(mut c: C, s: S) {
     numx(mut c, s.c)
     c.mem(F64ST, ey)
     c.get_(1)
-    now(mut c, 88)
+    c.call_(H_NOW)
     c.mem(F64ST, t0)
     c.get_(1)
     c.get_(0)
@@ -1041,10 +1307,10 @@ fn glide(mut c: C, s: S) {
     if_(mut c)
     goto(mut c, done)
     end(mut c)
-    spin(mut c, l, false)
+    spin(mut c, l, false, NONE)
     place(mut c, l)
     let e = local(mut c, TD)
-    now(mut c, 88)
+    c.call_(H_NOW)
     load_slot(mut c, t0, F64LD)
     c.b(0xA1)
     c.tee_(e)
@@ -1059,7 +1325,7 @@ fn glide(mut c: C, s: S) {
     lerp(mut c, sx, ex, e)
     lerp(mut c, sy, ey, e)
     c.call_(RT_GOTO)
-    spin(mut c, l, false)
+    spin(mut c, l, false, NONE)
     end(mut c)
     free(mut c, TD, e)
     place(mut c, done)
@@ -1069,11 +1335,31 @@ fn glide(mut c: C, s: S) {
     c.call_(RT_GOTO)
 }
 
+/// 小さな代入だけの手続き。引数は本体が変数を書き換える前に一度だけ評価する。
+/// 純粋な式に限るので、別の呼び出しで使うIRをpreが書き換えることもない。
+fn inline_set(mut c: C, k: u64, p: P) -> bool {
+    if c.sm || !c.inlineable[c.args[k]] { return false }
+    if p.an == 1 {
+        let a = c.args[k + 1]
+        if !plain_number(c, a) { return false }
+        let t = local(mut c, TD)
+        numn(mut c, a)
+        c.set_(t)
+        c.inline_arg = t
+    }
+    one_stmt(mut c, p.body)
+    if c.inline_arg != NONE {
+        free(mut c, TD, c.inline_arg)
+        c.inline_arg = NONE
+    }
+    true
+}
+
 fn call_stmt(mut c: C, s: S) {
     let k = s.a
     let q = c.args[k]
     let p = c.ps[q]
-    if p.body == 0 { return }
+    if p.body == 0 || inline_set(mut c, k, p) { return }
     if !c.warp && q == c.p {
         let l = label(mut c)
         pause(mut c, l)
@@ -1211,13 +1497,30 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
+    let recursive = c.p != NONE && c.carried[c.p].len() != 0
+    if recursive {
+        let p = c.ps[c.p]
+        for j in 0..c.carried[c.p].len() {
+            let v = c.carried[c.p][j]
+            c.loc[v] = 1 + p.an + j
+            c.have[v] = 1
+        }
+        // list_ofは末尾以外でagainを外す。末尾の自己呼び出しはこの周回へ戻れる。
+        c.again = 0
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+    }
     if !y && c.p != NONE { copy_args(mut c) }
     if y {
         let l = label(mut c)
         place(mut c, l)
     }
     list_of(mut c, first)
-    finish_script(mut c)
+    if recursive {
+        end(mut c)
+        for j in 0..c.carried[c.p].len() { c.get_(1 + c.ps[c.p].an + j) }
+    } else { finish_script(mut c) }
     finish(mut c, sig, np)
 }
 
@@ -1232,8 +1535,11 @@ fn proc_code(mut c: C, i: u64) {
     } else {
         let sig = "i"
         for k in 0..p.an { sig.push("f") }
+        let extra = c.carried[i].len()
+        for k in 0..extra { sig.push("f") }
         sig.push(if p.ret { ">I" } else { ">" })
-        body(mut c, p.t, p.warp, false, 1 + p.an, 0, p.body, sig)
+        for k in 0..extra { sig.push("f") }
+        body(mut c, p.t, p.warp, false, 1 + p.an + extra, 0, p.body, sig)
     }
 }
 
@@ -1453,6 +1759,373 @@ fn helpers(mut c: C) {
     c.b(0x0B)
     finish(mut c, "iiiif>i", 5)
     texts(mut c)
+    threads(mut c)
+    skip(mut c)
+    settle_wait(mut c)
+    text_helper(mut c)
+}
+
+/// a = a + b
+fn bump(mut c: C, a: u64, b: u64) {
+    c.get_(a)
+    c.get_(b)
+    c.b(0x6A)
+    c.set_(a)
+}
+
+fn put_word(mut c: C, base: u64, off: u64, v: u64) {
+    c.get_(base)
+    c.get_(v)
+    c.mem(I32ST, off)
+}
+
+fn get_word(mut c: C, base: u64, off: u64, v: u64) {
+    c.get_(base)
+    c.mem(I32LD, off)
+    c.set_(v)
+}
+
+/// 積んだ値 & (この周と前の周に書かれた変数の印)が0か。0は巡回の状態
+fn unwritten(mut c: C) {
+    c.get_(0)
+    c.mem(I32LD, 40)
+    c.b(0x23)
+    c.b(2)
+    c.b(0x72)
+    c.b(0x71)
+    c.b(0x45)
+}
+
+/// skip(state, desc, i): i番目のdescから、待っている変数がまだ書かれていないスレッドがいくつ続くか
+fn skip(mut c: C) {
+    begin(mut c, 3)
+    let n = local(mut c, TI)
+    let seen = local(mut c, TI)
+    let mask = local(mut c, TI)
+    let d = local(mut c, TI)
+    let one = local(mut c, TI)
+    c.i32(1)
+    c.set_(one)
+    // 前に数えたものがそのまま使えるか
+    c.get_(1)
+    c.mem(I32LD, 36)
+    c.get_(0)
+    c.mem(I32LD, 36)
+    c.b(0x46)
+    if_(mut c)
+    c.get_(1)
+    c.mem(I32LD, 28)
+    unwritten(mut c)
+    if_(mut c)
+    c.get_(1)
+    c.mem(I32LD, 32)
+    c.b(0x0F)
+    end(mut c)
+    end(mut c)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(2)
+    c.get_(0)
+    c.mem(I32LD, 4)
+    c.b(0x4E)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(0)
+    c.mem(I32LD, 0)
+    c.get_(2)
+    c.i32(2)
+    c.b(0x74)
+    c.b(0x6A)
+    c.mem(I32LD, 0)
+    c.tee_(d)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    get_word(mut c, d, 24, mask)
+    c.get_(mask)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    // 止められたもの
+    c.get_(d)
+    c.mem(I32LD, 12)
+    c.get_(d)
+    c.mem(I32LD, 16)
+    c.b(0x72)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(mask)
+    unwritten(mut c)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(seen)
+    c.get_(mask)
+    c.b(0x72)
+    c.set_(seen)
+    bump(mut c, n, one)
+    bump(mut c, 2, one)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    c.get_(n)
+    if_(mut c)
+    put_word(mut c, 1, 28, seen)
+    put_word(mut c, 1, 32, n)
+    get_word(mut c, 0, 36, mask)
+    put_word(mut c, 1, 36, mask)
+    end(mut c)
+    c.get_(n)
+    finish(mut c, "iii>i", 3)
+}
+
+/// settle(state, desc, r): 変数を待ち始めた(rが4)か、待ちをやめた。やめたら、それを含む並びはもう使えない
+fn settle_wait(mut c: C) {
+    begin(mut c, 3)
+    c.get_(2)
+    c.i32(4)
+    c.b(0x46)
+    if_(mut c)
+    c.get_(1)
+    c.get_(1)
+    c.mem(I32LD, 8)
+    c.mem(I32LD, 8)
+    c.mem(I32ST, 24)
+    else_(mut c)
+    c.get_(1)
+    c.i32(0)
+    c.mem(I32ST, 24)
+    c.get_(0)
+    c.get_(0)
+    c.mem(I32LD, 36)
+    c.i32(1)
+    c.b(0x6A)
+    c.mem(I32ST, 36)
+    end(mut c)
+    finish(mut c, "iii>", 3)
+}
+
+/// threads(state): 1周分のスレッド巡回。
+/// state: 0 表の番地 4 件数 12 最初の周は0 16 動けるスレッド数 20 そのうち待っているだけの数 24 終わったものがあるか
+///        28 動かしている記述子 32 次に見る位置 36 並びの世代 40 前の周に書かれた変数の印
+/// 記述子: 0 関数 4 対象 8 フレーム 12 状態 16 印 24 待っているスレッドが見ている変数(最上位は常に1。0なら待ちではない)
+///        28・32・36 ここから続く、待っているスレッドの並び(見ている変数・個数・世代)
+/// ホストのimportが途中で表を変えてもよいよう、毎回読み直す。待っているスレッドは、見ている変数が書かれるまで
+/// 結果が変わらないので動かさない。フレームの最初の周だけは入力や時刻も変わっているので全部動かす。
+fn threads(mut c: C) {
+    begin(mut c, 1)
+    let i = local(mut c, TI)
+    let desc = local(mut c, TI)
+    let status = local(mut c, TI)
+    let flags = local(mut c, TI)
+    let r = local(mut c, TI)
+    let active = local(mut c, TI)
+    let idle = local(mut c, TI)
+    let stopped = local(mut c, TI)
+    let first = local(mut c, TI)
+    let mask = local(mut c, TI)
+    let one = local(mut c, TI)
+    c.i32(1)
+    c.set_(one)
+    // 途中で例外が出たら、ホストは次の位置から続きを回す
+    get_word(mut c, 0, 32, i)
+    get_word(mut c, 0, 12, first)
+    c.get_(i)
+    c.b(0x45)
+    if_(mut c)
+    c.get_(0)
+    c.b(0x23)
+    c.b(2)
+    c.mem(I32ST, 40)
+    c.i32(0)
+    c.b(0x24)
+    c.b(2)
+    end(mut c)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(i)
+    c.get_(0)
+    c.mem(I32LD, 4)
+    c.b(0x4E)
+    c.b(0x0D)
+    c.b(1)
+    // desc = 表[i]
+    c.get_(0)
+    c.mem(I32LD, 0)
+    c.get_(i)
+    c.i32(2)
+    c.b(0x74)
+    c.b(0x6A)
+    c.mem(I32LD, 0)
+    c.set_(desc)
+    c.get_(desc)
+    c.b(0x45)
+    if_(mut c)
+    c.i32(1)
+    c.set_(stopped)
+    bump(mut c, i, one)
+    c.b(0x0C)
+    c.b(1)
+    end(mut c)
+    // 待っている並びなら、まとめて飛ばす
+    get_word(mut c, desc, 24, mask)
+    c.get_(mask)
+    c.i32(0)
+    c.b(0x47)
+    c.get_(first)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(0)
+    c.get_(desc)
+    c.get_(i)
+    c.call_(FSKIP)
+    c.tee_(r)
+    if_(mut c)
+    bump(mut c, i, r)
+    bump(mut c, active, r)
+    bump(mut c, idle, r)
+    c.b(0x0C)
+    c.b(2)
+    end(mut c)
+    end(mut c)
+    bump(mut c, i, one)
+    put_word(mut c, 0, 32, i)
+    get_word(mut c, desc, 12, status)
+    get_word(mut c, desc, 16, flags)
+    // 終わったか止められたもの
+    c.get_(status)
+    c.i32(4)
+    c.b(0x46)
+    c.get_(flags)
+    c.i32(1)
+    c.b(0x71)
+    c.b(0x72)
+    if_(mut c)
+    c.i32(1)
+    c.set_(stopped)
+    c.b(0x0C)
+    c.b(1)
+    end(mut c)
+    // 次のフレームを待っていたものは、最初の周で動けるようになる
+    c.get_(status)
+    c.i32(3)
+    c.b(0x46)
+    c.get_(first)
+    c.b(0x45)
+    c.b(0x71)
+    if_(mut c)
+    c.i32(0)
+    c.set_(status)
+    put_word(mut c, desc, 12, status)
+    end(mut c)
+    c.get_(status)
+    c.b(0x45)
+    c.get_(status)
+    c.i32(2)
+    c.b(0x46)
+    c.b(0x72)
+    if_(mut c)
+    put_word(mut c, 0, 28, desc)
+    c.get_(desc)
+    c.mem(I32LD, 0)
+    c.get_(desc)
+    c.mem(I32LD, 4)
+    c.get_(desc)
+    c.mem(I32LD, 8)
+    c.call_(FRUN)
+    c.set_(r)
+    get_word(mut c, desc, 12, status)
+    get_word(mut c, desc, 16, flags)
+    // たいていは、中断しただけで何も起きていない
+    c.get_(r)
+    c.i32(1)
+    c.b(0x46)
+    c.get_(status)
+    c.get_(flags)
+    c.b(0x72)
+    c.get_(mask)
+    c.b(0x72)
+    c.b(0x45)
+    c.b(0x71)
+    if_(mut c)
+    bump(mut c, active, one)
+    c.b(0x0C)
+    c.b(2)
+    end(mut c)
+    c.get_(r)
+    c.i32(4)
+    c.b(0x46)
+    c.get_(mask)
+    c.b(0x72)
+    if_(mut c)
+    c.get_(0)
+    c.get_(desc)
+    c.get_(r)
+    c.call_(FSETTLE)
+    end(mut c)
+    c.get_(r)
+    c.i32(3)
+    c.b(0x4E)
+    if_(mut c)
+    bump(mut c, idle, one)
+    end(mut c)
+    // 動いている間に止められていなければ、結果を状態にする
+    c.get_(status)
+    c.i32(4)
+    c.b(0x47)
+    c.get_(flags)
+    c.i32(1)
+    c.b(0x71)
+    c.b(0x45)
+    c.b(0x71)
+    if_(mut c)
+    c.i32(4)
+    c.i32(3)
+    c.i32(0)
+    c.get_(r)
+    c.i32(2)
+    c.b(0x46)
+    c.b(0x1B)
+    c.get_(r)
+    c.b(0x45)
+    c.b(0x1B)
+    c.set_(status)
+    put_word(mut c, desc, 12, status)
+    end(mut c)
+    c.get_(status)
+    c.i32(4)
+    c.b(0x46)
+    c.get_(flags)
+    c.i32(1)
+    c.b(0x71)
+    c.b(0x72)
+    if_(mut c)
+    c.i32(1)
+    c.set_(stopped)
+    end(mut c)
+    end(mut c)
+    c.get_(status)
+    c.b(0x45)
+    if_(mut c)
+    bump(mut c, active, one)
+    end(mut c)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    put_word(mut c, 0, 16, active)
+    put_word(mut c, 0, 20, idle)
+    put_word(mut c, 0, 24, stopped)
+    finish(mut c, "i>", 1)
 }
 
 /// 文字列の番地(下位32ビット)を積む
@@ -1551,6 +2224,9 @@ fn texts(mut c: C) {
     c.b(0x5A)
     c.b(0x71)
     leave(mut c, 1)
+    let order = local(mut c, TI)
+    both_text(mut c, order)
+    if_decided(mut c, order, 0)
     for k in 0..2u64 {
         c.get_(k)
         c.i64(TAG_STR - 1)
@@ -1716,6 +2392,9 @@ fn texts(mut c: C) {
     // lt, gt
     for k in 0..2u64 {
         begin(mut c, 2)
+        let r = local(mut c, TI)
+        both_text(mut c, r)
+        if_decided(mut c, r, if k == 0 { -1 } else { 1 })
         numbers(mut c, if k == 0 { 0x63 } else { 0x64 })
         // 空文字はどんな値より小さく、空文字どうしは等しい
         for j in 0..2u64 {
@@ -1754,10 +2433,204 @@ fn texts(mut c: C) {
     }
 }
 
+/// 引数0と1がどちらも文字列なら、textで比べた結果(2は決まらない)をrに置く。ほかは2
+fn both_text(mut c: C, r: u64) {
+    c.i32(2)
+    c.set_(r)
+    c.get_(0)
+    c.i64(TAG_STR - 1)
+    c.b(0x56)
+    c.get_(1)
+    c.i64(TAG_STR - 1)
+    c.b(0x56)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(0)
+    c.get_(1)
+    c.call_(FTEXT)
+    c.set_(r)
+    end(mut c)
+}
+
+/// 真偽を返す: r == want
+fn if_decided(mut c: C, r: u64, want: i64) {
+    c.get_(r)
+    c.i32(2)
+    c.b(0x47)
+    if_(mut c)
+    c.get_(r)
+    c.i32(want)
+    c.b(0x46)
+    c.b(0x0F)
+    end(mut c)
+}
+
+/// text: 数値に読めないと分かっている文字列がある2つを、小文字にして比べる。-1, 0, 1。
+/// 印(0x400)がどちらにもないか、ASCIIでない字に当たったら2(rtに任せる)
+fn text_helper(mut c: C) {
+    begin(mut c, 2)
+    let hi: u64 = 0x8000_8000_8000_8000
+    let len = [local(mut c, TI), local(mut c, TI)]
+    let at = [local(mut c, TI), local(mut c, TI)]
+    let w = [local(mut c, TL), local(mut c, TL)]
+    let n = local(mut c, TI)
+    let x = local(mut c, TL)
+    at_text(mut c, 0)
+    c.mem(I32LD, 4)
+    at_text(mut c, 1)
+    c.mem(I32LD, 4)
+    c.b(0x72)
+    c.i32(0x400)
+    c.b(0x71)
+    c.b(0x45)
+    leave(mut c, 2)
+    for k in 0..2u64 {
+        at_text(mut c, k)
+        c.mem(I32LD, 0)
+        c.set_(len[k])
+        // +4の0x100は、中身が+16の指す共用の場所にある印
+        at_text(mut c, k)
+        c.mem(I32LD, 16)
+        at_text(mut c, k)
+        c.i32(16)
+        c.b(0x6A)
+        at_text(mut c, k)
+        c.mem(I32LD, 4)
+        c.i32(256)
+        c.b(0x71)
+        c.b(0x1B)
+        c.set_(at[k])
+    }
+    c.get_(len[0])
+    c.get_(len[1])
+    c.get_(len[0])
+    c.get_(len[1])
+    c.b(0x49)
+    c.b(0x1B)
+    c.tee_(n)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    for k in 0..2u64 {
+        c.get_(at[k])
+        c.mem(I64LD, 0)
+        c.set_(w[k])
+    }
+    // 4字に満たない残りは、後ろの字を押し出してそろえる
+    c.get_(n)
+    c.i32(4)
+    c.b(0x49)
+    if_(mut c)
+    for k in 0..2u64 {
+        c.get_(w[k])
+        c.i32(4)
+        c.get_(n)
+        c.b(0x6B)
+        c.i32(4)
+        c.b(0x74)
+        c.b(0xAD)
+        c.b(0x86)
+        c.set_(w[k])
+    }
+    end(mut c)
+    c.get_(w[0])
+    c.get_(w[1])
+    c.b(0x84)
+    c.word(0xFF80_FF80_FF80_FF80)
+    c.b(0x83)
+    c.i64(0)
+    c.b(0x52)
+    leave(mut c, 2)
+    c.get_(w[0])
+    c.get_(w[1])
+    c.b(0x52)
+    if_(mut c)
+    for k in 0..2u64 {
+        // 英字なら0x20を立てる。各字の最上位は桁借りを止める
+        c.get_(w[k])
+        c.get_(w[k])
+        c.word(0x0020_0020_0020_0020 | hi)
+        c.b(0x84)
+        c.tee_(x)
+        c.word(0x0061_0061_0061_0061)
+        c.b(0x7D)
+        c.get_(x)
+        c.word(0x007B_007B_007B_007B)
+        c.b(0x7D)
+        c.word(NOT_ALL)
+        c.b(0x85)
+        c.b(0x83)
+        c.word(hi)
+        c.b(0x83)
+        c.i64(10)
+        c.b(0x88)
+        c.b(0x84)
+        c.set_(w[k])
+    }
+    c.get_(w[0])
+    c.get_(w[1])
+    c.b(0x85)
+    c.tee_(x)
+    c.i64(0)
+    c.b(0x52)
+    if_(mut c)
+    // 違う最も低いビットのある字が、最初に違う字
+    c.get_(x)
+    c.b(0x7A)
+    c.i64(48)
+    c.b(0x83)
+    c.set_(x)
+    for k in 0..2u64 {
+        c.get_(w[k])
+        c.get_(x)
+        c.b(0x88)
+        c.i64(0xFFFF)
+        c.b(0x83)
+    }
+    c.b(0x56)
+    c.i32(1)
+    c.b(0x74)
+    c.i32(1)
+    c.b(0x6B)
+    c.b(0x0F)
+    end(mut c)
+    end(mut c)
+    for k in 0..2u64 {
+        c.get_(at[k])
+        c.i32(8)
+        c.b(0x6A)
+        c.set_(at[k])
+    }
+    c.get_(n)
+    c.i32(4)
+    c.b(0x4B)
+    c.get_(n)
+    c.i32(4)
+    c.b(0x6B)
+    c.set_(n)
+    c.b(0x0D)
+    c.b(0)
+    c.b(0x0B)
+    end(mut c)
+    c.get_(len[0])
+    c.get_(len[1])
+    c.b(0x4B)
+    c.get_(len[0])
+    c.get_(len[1])
+    c.b(0x49)
+    c.b(0x6B)
+    finish(mut c, "II>i", 2)
+}
+const NOT_ALL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
 pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
     mod_sets(mut c)
+    procedure_shapes(mut c)
+    c.allnum = Vec.filled<u64>(c.vs.len(), NONE)
+    c.watch = Vec.filled<u64>(c.vs.len(), NONE)
+    for i in 0..c.scripts.len() { watch_all(mut c, c.scripts[i].body) }
     helpers(mut c)
     for i in 0..c.scripts.len() { script(mut c, i) }
     for i in 0..c.ps.len() { proc_code(mut c, i) }
@@ -1773,5 +2646,5 @@ pub fn emit(mut c: C) -> Vec<u8> {
         }
     }
     c.coderel = move keep
-    module(mut c, c.scripts.len(), FRUN, FSPIN, FSTART)
+    module(mut c, c.scripts.len(), FRUN, FSPIN, FTHREADS, FSTART)
 }

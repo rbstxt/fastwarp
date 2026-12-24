@@ -5,11 +5,14 @@
 // scratch-render's shows it, and what the scripts did is written back into scratch-vm whenever the
 // editor needs it: ten times a second for the sprite pane, in full before saving or editing on.
 //
-// scratch-vm itself runs the project when BloodWarp cannot: an unsupported block, custom fonts, the
-// compiler switched off in the settings, or `?engine=vm`.
+// scratch-vm itself runs the project when BloodWarp cannot: an unsupported block, the compiler
+// switched off in the settings, or `?engine=vm`.
 //
 // Everything hooks in from outside (methods of `vm.runtime` and `vm.renderer`), so that the rest of
 // the editor stays as it is in RustWarp.
+
+import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
+import {retryImport} from '../retry-import.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -32,7 +35,7 @@ const GUEST_LIST_ITEMS = 20000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -65,7 +68,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
 
     const state = () => `${revision}/${drift}`;
 
-    const load = () => (engine ||= import(/* webpackChunkName: "blood" */ './engine.js').then(modules => (tools = modules)).catch(error => {
+    const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood" */ './engine.js')).then(modules => (tools = modules)).catch(error => {
         engine = null;
         throw error;
     }));
@@ -77,7 +80,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (broken) return 'graphics lost';
         if (held && !session) return 'being recorded';
         if (runtime.compilerOptions?.enabled === false) return 'compiler disabled';
-        if (runtime.fontManager?.fonts?.length) return 'custom fonts';
         return null;
     }
 
@@ -114,12 +116,16 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         maxClones: runtime.runtimeOptions.maxClones,
         fencing: runtime.runtimeOptions.fencing !== false,
         miscLimits: runtime.runtimeOptions.miscLimits !== false,
+        listLimit: runtime.runtimeOptions.listLimit === true,
         width: runtime.stageWidth,
         height: runtime.stageHeight,
     });
 
     function assetsByName() {
         const assets = new Map();
+        for (const font of runtime.fontManager?.fonts || []) {
+            if (!font.system && font.asset?.data) assets.set(`${font.asset.assetId}.${font.asset.dataFormat}`, font.asset.data);
+        }
         for (const target of runtime.targets) {
             if (!target.isOriginal) continue;
             for (const item of [...target.sprite.costumes, ...target.sprite.sounds]) {
@@ -132,23 +138,36 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     }
 
     async function compile(wanted) {
+        const compileStart = perfMark('blood-compile-start');
         const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
+        perfMark('blood-modules-end');
         if (wanted !== state() || session) return null;
         if (usesAddonBlocks()) return refuse('addon blocks');
         const [rtBytes, bwcBytes] = await engineModules();
+        perfMark('blood-engine-modules-end');
         if (wanted !== state() || session) return null;
         const from = revision;
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
+        const jsonStart = perfMark('blood-tojson-start');
         const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+        perfSpan('blood-tojson', jsonStart);
+        perfMark('blood-tojson-end');
+        const assetsStart = perfMark('blood-assets-map-start');
         const assets = assetsByName();
+        perfSpan('blood-assets-map', assetsStart);
+        // Scripts that read pictures need every costume open before the start, so their drawings
+        // are parsed while they are added (openAll still opens the images right after the compile).
+        const needsPictures = looksAtPictures(projectBytes);
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
         }
+        renderer.eagerSvg = needsPictures;
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
+        const loadStart = perfMark('blood-load-data-start');
         const result = await loadProjectData({
             projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
             assetBytes: async name => {
@@ -163,6 +182,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
                 videoProvider: runtime.ioDevices.video,
             },
         });
+        perfSpan('blood-load-data', loadStart);
+        perfMark('blood-load-data-end');
+        perfDuration('blood-bwc-compile', result.timing?.compile);
+        perfDuration('blood-wasm-instantiate', result.timing?.instantiate);
+        perfDuration('blood-renderer-costumes', result.timing?.assets);
         const {runtime: twin, info} = result;
         const reason = info.unsupported?.length ? `unsupported blocks: ${info.unsupported.join(', ')}` :
             result.missing.length ? 'missing assets' : null;
@@ -180,7 +204,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false,
         };
-        next.ready = openCostumes(next, looksAtPictures(projectBytes));
+        next.ready = openCostumes(next, needsPictures);
+        perfSpan('blood-compile', compileStart);
+        perfMark('blood-compile-end');
         return next;
     }
 
@@ -194,7 +220,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     // Opens the pictures nobody has needed yet. Scripts that look at pictures wait until all are open.
     async function openCostumes(next, needed) {
         const {costumes} = renderer;
-        if (needed) return costumes.openAll();
+        if (needed) {
+            const start = perfMark('blood-open-all-start');
+            try {
+                return await costumes.openAll();
+            } finally {
+                perfSpan('blood-open-all', start);
+            }
+        }
         const more = async () => {
             if (next.disposed || !costumes.closed.size) return;
             await costumes.openSome(session === next ? 1 : 8);
@@ -202,6 +235,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         };
         idle(more);
     }
+
+    // Counts greenFlag calls that are waiting for a compile, opening costumes or attaching. The
+    // compile-settled callback only runs when no start is under way: work the host defers until
+    // then (background SVG hydration) must not land in the middle of a green flag start.
+    let flagPreparing = 0;
+    const notifySettled = () => {
+        if (flagPreparing > 0 || typeof onCompileSettled !== 'function') return;
+        try {
+            onCompileSettled();
+        } catch {
+            // A listener must not break the compile queue.
+        }
+    };
 
     // One at a time: they share the renderer, and only the newest is of use.
     function prepare() {
@@ -211,7 +257,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         const promise = queue.then(() => (wanted === state() && !session ? compile(wanted) : null)).catch(error => {
             console.warn('[FastWarp] BloodWarp could not take this project', error);
             return wanted === state() ? refuse(String(error?.message ?? error)) : null;
-        });
+        }).finally(notifySettled);
         queue = promise;
         prepared = {state: wanted, promise};
         return promise;
@@ -236,6 +282,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     // ---- Handing over
 
     function attach(next) {
+        perfMark('blood-attach-start');
         session = next;
         prepared = null;
         const {twin} = next;
@@ -262,6 +309,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             twin.input.mouseCanvas(mouse.getClientX(), mouse.getClientY(), undefined, size[0], size[1]);
         }
         api.running = true;
+        perfMark('blood-attach-end');
     }
 
     // scratch-vm takes over again, where BloodWarp left off.
@@ -420,7 +468,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     function pushLook(target, keys, twin = pairOf(target)?.twin) {
         if (!twin) return;
         const {rt} = session.twin;
-        if (keys.has('x') || keys.has('y')) rt.rt_goto(twin.ptr, target.x, target.y);
+        // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
+        if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
         if (keys.has('size')) rt.rt_size(twin.ptr, target.size);
         if (keys.has('visible')) rt.rt_show(twin.ptr, target.visible ? 1 : 0);
@@ -483,6 +532,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (twin.turboMode !== next.turbo) twin.setTurboMode(next.turbo);
         twin.fencing = next.fencing;
         twin.miscLimits = next.miscLimits;
+        twin.listLimit = next.listLimit;
         twin.config.maxClones = next.maxClones;
         twin.config.framerate = next.framerate;
         twin.currentStepTime = 1000 / (next.framerate || 60);
@@ -507,6 +557,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         renderer.stale = true;
         renderer.drawFrame(twin.memory, twin.cmdPtr, twin.targetPointersBackToFront());
         twin.undrawn = false;
+        if (!session.firstPaintMarked) {
+            session.firstPaintMarked = true;
+            perfMark('blood-first-paint');
+        }
     }
 
     // ---- Monitors
@@ -598,12 +652,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (index < 0) return showGlows([]);
         const tops = topsOf(session);
         const next = new Set();
-        for (const threads of [twin.threads, done]) {
-            for (const {script} of threads) {
-                // A "when timer > …" hat is asked every frame, which is not running.
-                if (script.target === index && script.hat !== 'greater' && tops.has(script.index)) next.add(tops.get(script.index));
-            }
-        }
+        const mark = script => {
+            // A "when timer > …" hat is asked every frame, which is not running.
+            if (script.target === index && script.hat !== 'greater' && tops.has(script.index)) next.add(tops.get(script.index));
+        };
+        for (const {script} of twin.threads) mark(script);
+        done.forEach(mark);
         showGlows([...next]);
     }
 
@@ -655,7 +709,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         if (interpolator) interpolator.remember();
         current.stepTime = performance.now();
         current.frame++;
+        if (current.frame === 1) perfMark('blood-first-step-start');
+        // The scripts that finished during this frame.
         const done = twin.step() ?? [];
+        if (current.frame === 1) perfMark('blood-first-step-end');
         if (interpolator) interpolator.compare();
         else renderer.submit();
         runtime.emit('AFTER_EXECUTE');
@@ -663,8 +720,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
 
         runtime._cloneCounter = twin.cloneCounter;
         if (guests || runtime._scriptGlowsPreviousFrame.length) runtime._updateGlows(guestsDone);
-        const asked = threads => threads.reduce((count, {script}) => count + (script.hat === 'greater' ? 0 : 1), 0);
-        runtime._emitProjectRunStatus(asked(twin.threads) + asked(done) + runtime.threads.length + guestsDone.length);
+        const asked = scripts => scripts.reduce((count, script) => count + (script.hat === 'greater' ? 0 : 1), 0);
+        runtime._emitProjectRunStatus(asked(twin.threads.map(({script}) => script)) + asked(done) + runtime.threads.length + guestsDone.length);
         for (const [variable, last] of current.cloud) {
             const value = current.pairs[0].twin.readVariable(variable);
             if (Object.is(value, last)) continue;
@@ -699,6 +756,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
         current.twin.greenFlag();
         runtime.ioDevices.clock.resetProjectTimer();
         runtime.emit('PROJECT_START');
+        perfMark('blood-flag-started');
     }
 
     async function greenFlag() {
@@ -710,16 +768,27 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
             detach();
         } else original.stopAll();
         if (reason || refused.revision === revision) return original.greenFlag();
-        const next = await prepare();
-        if (turn !== flagTurn) return;
-        // It may have been edited in the meantime.
-        if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
-        await next.ready;
-        if (turn !== flagTurn) return;
-        if (next.disposed || next.state !== state()) return greenFlag();
-        next.audio.begin();
-        attach(next);
-        start(next);
+        flagPreparing++;
+        try {
+            perfMark('blood-flag-prepare-start');
+            const next = await prepare();
+            perfMark('blood-flag-prepared');
+            if (turn !== flagTurn) return;
+            // It may have been edited in the meantime.
+            if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
+            await next.ready;
+            perfMark('blood-flag-ready');
+            if (turn !== flagTurn) return;
+            if (next.disposed || next.state !== state()) return greenFlag();
+            next.audio.begin();
+            perfMark('blood-flag-audio');
+            attach(next);
+            perfMark('blood-flag-attached');
+            start(next);
+        } finally {
+            flagPreparing--;
+            notifySettled();
+        }
     }
 
     function toggleScript(topBlockId, options = {}) {
@@ -973,6 +1042,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true} = {}) {
     wrapRenderer(vm.renderer);
     runtime.on('PROJECT_CHANGED', () => { if (!quiet) revision++; });
     runtime.on('PROJECT_LOADED', () => { revision++; });
+    runtime.fontManager?.on('change', () => { if (!quiet) revision++; });
     runtime.on('ANSWER', answer => {
         if (!session) return;
         session.question = null;

@@ -965,14 +965,26 @@ async function check_w4_target_highlight_and_block_drop({ editorUrl }, browser) 
         const hoverTileDiff = diffRegion(workspacePng, hoverPng, GLOW_SCAN, 18);
 
         await page.mouse.up();
-        // Capture rapidly inside the 250ms #7fff1e glow window!
-        await waitForFrames(page, 1);
-        const glowPng1 = await capturePng(page, 'w4_drop_glow_1');
-        await waitForFrames(page, 2);
-        const glowPng2 = await capturePng(page, 'w4_drop_glow_2');
-
-        const greenGlow1 = scanRegion(glowPng1, GLOW_SCAN, isNeonGreenGlow);
-        const greenGlow2 = scanRegion(glowPng2, GLOW_SCAN, isNeonGreenGlow);
+        // Capture inside the 250ms #7fff1e glow window. The glow starts at alpha 0 on the
+        // drop frame and is painted on the next egui frame; on SwiftShader a full 1280x720
+        // screenshot can take longer than the window, so clip to the tile and poll frames.
+        const GLOW_CLIP = {
+            x: GLOW_SCAN.x, y: GLOW_SCAN.y, width: GLOW_SCAN.w, height: GLOW_SCAN.h,
+        };
+        const GLOW_LOCAL = { x: 0, y: 0, w: GLOW_SCAN.w, h: GLOW_SCAN.h };
+        let greenGlow1 = { matches: 0 };
+        let greenGlow2 = { matches: 0 };
+        const glowSamples = [];
+        for (let attempt = 0; attempt < 12; attempt++) {
+            const glowPng = await capturePngSafe(page, { clip: GLOW_CLIP, timeout: 5000 });
+            const scan = scanRegion(glowPng, GLOW_LOCAL, isNeonGreenGlow);
+            const strongGreen = scanRegion(glowPng, GLOW_LOCAL, (r, g, b) => g > r + 4 && g > b + 4).matches;
+            glowSamples.push({ attempt, matches: scan.matches, strongGreen, avg: scan.avgRgb });
+            if (attempt === 0) greenGlow1 = scan;
+            if (scan.matches > greenGlow2.matches) greenGlow2 = scan;
+            if (greenGlow2.matches - greenBefore.matches >= 20) break;
+            await page.waitForTimeout(25);
+        }
         const peakGreenDelta = Math.max(greenGlow1.matches, greenGlow2.matches) - greenBefore.matches;
 
         // Wait for async shareBlocksToTarget & glow fade
@@ -1041,6 +1053,7 @@ async function check_w4_target_highlight_and_block_drop({ editorUrl }, browser) 
                     greenBefore: greenBefore.matches,
                     greenGlow1: greenGlow1.matches,
                     greenGlow2: greenGlow2.matches,
+                    glowSamples,
                     greenAfterFade: greenAfterFade.matches,
                     peakGreenDelta,
                     shareCalledForSprite2,
@@ -1673,18 +1686,6 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
     {
         const { context, page, pageErrors } = await createIsolatedPage(browser);
         try {
-            const sb3 = buildTwoSpriteBlockDropSb3();
-            let customUrlFetches = 0;
-
-            await page.route(/^https:\/\/example\.com\/w4-12345\.sb3/i, route => {
-                customUrlFetches++;
-                return route.fulfill({
-                    status: 200,
-                    contentType: 'application/x.scratch.sb3',
-                    headers: { 'Access-Control-Allow-Origin': '*' },
-                    body: sb3,
-                });
-            });
             await page.route(/^https:\/\/trampoline\.turbowarp\.(?:org|xyz)\/api\/studios\//i, route =>
                 route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '[]' })
             );
@@ -1692,61 +1693,67 @@ async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, edito
             await page.goto(`${baseUrl}?player=1`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
+            // Upstream ProjectInput (tw-project-input/project-input.jsx:57-60,93-106) only extracts
+            // a Scratch project ID; submitting navigates via host `tw.openProjectRoute`. Count that
+            // command without unloading the page so the input can be driven repeatedly.
+            let projectRouteNavigations = 0;
+            // Submitting navigates to /12345. Answering 204 cancels the document navigation so
+            // the player input stays in place for the clean-blur and select-all steps.
+            await page.route(/\/12345(?:\?|$)/, route => {
+                projectRouteNavigations++;
+                return route.fulfill({ status: 204, body: '' });
+            });
+
             // Player tw-project-input is at (399, 470, w=486, h=34) -> center (642, 487)
             const INPUT_CENTER = { x: 642, y: 487 };
+            const INPUT_CLIP = { x: 399, y: 470, width: 486, height: 34 };
 
-            // First, type a custom URL into tw-project-input and press Enter to load it
+            // Type a Scratch project URL with ID 12345 and press Enter to submit it.
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
             await waitForFrames(page, 4);
             await page.keyboard.press(`${MOD}+a`);
-            await page.keyboard.type('https://example.com/w4-12345.sb3');
+            await page.keyboard.type('https://scratch.mit.edu/projects/12345');
             await page.keyboard.press('Enter');
-            await page.waitForFunction(
-                () => window.vm?.runtime?.targets?.some(t => t.getName() === 'Sprite2'),
-                null,
-                { timeout: 10000 }
-            ).catch(() => {});
+            const submitDeadline = Date.now() + 5000;
+            while (Date.now() < submitDeadline && projectRouteNavigations < 1) {
+                await page.waitForTimeout(100);
+            }
             await page.mouse.click(200, 300); // ensure blurred
             await waitForFrames(page, 8);
             await page.waitForTimeout(300);
 
-            const fetchesAfterSubmit = customUrlFetches;
+            const fetchesAfterSubmit = projectRouteNavigations;
 
-            // Now focus tw-project-input and blur WITHOUT changing text -> must NOT reload!
+            // Now focus tw-project-input and blur WITHOUT changing text -> must NOT submit again!
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
             await waitForFrames(page, 5);
             await page.mouse.click(200, 300);
             await waitForFrames(page, 8);
             await page.waitForTimeout(350);
 
-            const fetchesAfterCleanBlur = customUrlFetches;
+            const fetchesAfterCleanBlur = projectRouteNavigations;
             const reloadsOnCleanBlur = fetchesAfterCleanBlur - fetchesAfterSubmit;
             const cleanBlurNoReload = fetchesAfterSubmit >= 1 && reloadsOnCleanBlur === 0;
 
-            // Now focus tw-project-input again and press single key 'Z' -> should select-all and replace URL with 'Z'!
-            await clearTelemetry(page);
+            // Focus again and type 'Z': with select-all the whole URL is replaced, leaving no
+            // project ID (upstream renders the bare https://scratch.mit.edu/projects/ prefix).
             await page.mouse.click(INPUT_CENTER.x, INPUT_CENTER.y);
             await waitForFrames(page, 5);
+            const inputBeforeZ = await capturePngSafe(page, { clip: INPUT_CLIP, timeout: 8000 });
             await page.keyboard.type('Z');
             await waitForFrames(page, 6);
-            await capturePng(page, 'w4_player_input_typed');
-            const typedTelemetry = await getTelemetryStrings(page);
-
-            const sawMutatedUrl = typedTelemetry.all.some(s =>
-                s.includes('example.com') && s.includes('Z')
-            );
-            const sawStandaloneZ = typedTelemetry.all.some(s => s === 'Z');
-            const selectAll = sawStandaloneZ && !sawMutatedUrl;
+            const inputAfterZ = await capturePngSafe(page, { clip: INPUT_CLIP, timeout: 8000 });
+            const zDiff = diffRegion(inputBeforeZ, inputAfterZ, { x: 0, y: 0, w: INPUT_CLIP.width, h: INPUT_CLIP.height }, 18);
+            // Removing the 5-digit ID changes several digit glyphs inside the field.
+            const selectAll = zDiff.changed >= 100;
 
             playerDetails = {
                 fetchesAfterSubmit,
                 fetchesAfterCleanBlur,
                 reloadsOnCleanBlur,
                 cleanBlurNoReload,
-                sawStandaloneZ,
-                sawMutatedUrl,
+                zDiffPixels: zDiff.changed,
                 selectAll,
-                typedStringsSample: typedTelemetry.all.filter(s => s.length <= 60).slice(0, 20),
             };
             allPageErrors.push(...pageErrors);
         } finally {
