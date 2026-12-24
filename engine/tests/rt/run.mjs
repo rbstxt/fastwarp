@@ -1268,6 +1268,33 @@ section('allocator and GC', () => {
     check(rt.readstr(grown2) === before, 'an input is not taken over', '');
     clear();
   }
+  // Text growing at its front, at both ends, and from older versions, against plain JS strings.
+  {
+    new Uint32Array(rt.e.memory.buffer)[1164 / 4] = 0;
+    const versions = [];
+    let text = 'm'.repeat(200), value = rt.enc(text), ok = true;
+    for (let i = 0; i < 4000; i++) {
+      const piece = i % 41 === 0 ? 'é'.repeat(1 + ri(90)) : String.fromCharCode(97 + ri(26)).repeat(1 + ri(6));
+      const mode = i % 1000 < 400 ? 0 : i % 1000 < 700 ? i & 1 : i % 1000 < 900 ? ri(2) : 2;
+      const own = ri(4) === 0;
+      if (mode === 0) { value = rt.e.rt_join(rt.enc(piece), value); text = piece + text; }
+      else if (mode === 1) { value = rt.e[own ? 'rt_join_own' : 'rt_join'](value, rt.enc(piece)); text += piece; }
+      else {
+        const [v, t] = versions[ri(versions.length)];
+        if (ri(2)) { value = rt.e.rt_join(rt.enc(piece), v); text = piece + t; } else { value = rt.e.rt_join(v, rt.enc(piece)); text = t + piece; }
+      }
+      // Whatever is kept elsewhere is not the only holder any more.
+      new Uint32Array(rt.e.memory.buffer)[1164 / 4] = 0;
+      if (i % 9 === 0) versions.push([value, text]);
+      if (i % 50 === 0 && rt.readstr(value) !== text) ok = false;
+    }
+    check(ok && versions.every(([v, t]) => rt.readstr(v) === t && rt.e.rt_length(v) === t.length), 'text grown at both ends keeps older versions', '');
+    // 4000 rows put before a text: 8 MB of text, not 16 GB of copies.
+    const before = rt.e.memory.buffer.byteLength, row = rt.enc('0'.repeat(1000));
+    let tall = rt.enc('');
+    for (let i = 0; i < 4000; i++) tall = rt.e.rt_join(row, tall);
+    check(rt.e.rt_length(tall) === 4e6 && rt.e.memory.buffer.byteLength - before < 64 << 20, 'text growing at its front copies little', String(rt.e.memory.buffer.byteLength - before));
+  }
   const digits = [...'12345678901234567890123456789012345678901234567890'].reduce((v, d) => rt.e.rt_join(v, rt.enc(d)), rt.enc('0.'));
   check(rt.e.rt_num(digits) === 0.12345678901234567890 && rt.readstr(rt.e.rt_join(digits, rt.enc('x'))).endsWith('0x'), 'number of grown text', '');
   rt.e.rt_list_push(lr, grown);

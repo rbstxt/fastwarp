@@ -1776,6 +1776,24 @@ pub fn rt_gt(a: u64, b: u64) -> u32 {
     }
 }
 
+// a ++ b in a new growing buffer with `front` free units before the text and `back` after it, or 0.
+// A buffer starts with its size, the end of the used part and the start of the used part, in units.
+@overflow(wrap)
+priv fn grown(ap: u64, bp: u64, front: u64, back: u64) -> u64 needs { std.Unsafe, Heap } {
+    let alen: u64 = rd32(ap).to_u64()
+    let total: u64 = alen + rd32(bp).to_u64()
+    let cap: u64 = front + total + back
+    let buf: u64 = moving_alloc(align16(16u64 + cap * 2u64))
+    if buf == 0u64 { return 0u64 }
+    wr32(buf, cap.to_u32())
+    wr32(buf + 4u64, (front + total).to_u32())
+    wr32(buf + 8u64, front.to_u32())
+    let to: u64 = buf + 16u64 + front * 2u64
+    copy_units(to, str_data(ap), alen)
+    copy_units(to + alen * 2u64, str_data(bp), total - alen)
+    box_str_ptr(alloc_view(total.to_u32(), to, buf))
+}
+
 @overflow(wrap)
 priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
     // One number and a short text: write the digits straight into the result
@@ -1835,17 +1853,34 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
                 return box_str_ptr(alloc_view(total.to_u32(), data, buf))
             }
             if blen < alen {
-                let cap: u64 = total * 2u64
-                let nb: u64 = moving_alloc(align16(16u64 + cap * 2u64))
-                if nb != 0u64 {
-                    wr32(nb, cap.to_u32())
-                    wr32(nb + 4u64, total.to_u32())
-                    copy_units(nb + 16u64, data, alen.to_u64())
-                    copy_units(nb + 16u64 + alen.to_u64() * 2u64, str_data(bp), blen.to_u64())
-                    return box_str_ptr(alloc_view(total.to_u32(), nb + 16u64, nb))
-                }
+                // Text that has also grown at its front keeps room there.
+                let front: u64 = if rd32(buf + 8u64) != 0u32 { total / 2u64 } else { 0u64 }
+                let made: u64 = grown(ap, bp, front, total)
+                if made != 0u64 { return made }
             }
         }
+    }
+    // The same at the other end: a text growing at its front keeps room before it.
+    if total >= 256u64 && alen < blen {
+        let front: u64 = total / 4u64
+        let back: u64 = 0u64
+        if (rd32(bp + 4u64) & STR_EXT) != 0u32 {
+            let buf: u64 = rd32(bp + 20u64).to_u64()
+            let data: u64 = rd32(bp + 16u64).to_u64()
+            let first: u64 = rd32(buf + 8u64).to_u64()
+            if data == buf + 16u64 + first * 2u64 {
+                if alen.to_u64() <= first {
+                    let to: u64 = data - alen.to_u64() * 2u64
+                    copy_units(to, str_data(ap), alen.to_u64())
+                    wr32(buf + 8u64, (first - alen.to_u64()).to_u32())
+                    return box_str_ptr(alloc_view(total.to_u32(), to, buf))
+                }
+                front = total
+                if rd32(buf + 4u64) < rd32(buf) { back = total / 2u64 }
+            }
+        }
+        let made: u64 = grown(ap, bp, front, back)
+        if made != 0u64 { return made }
     }
     if total <= 16u64 && !(blen == 1u64 && total >= 4u64) {
         // Short texts are joined over and over (digits, padding, file-name like
@@ -1866,15 +1901,8 @@ priv fn join_inner(a: u64, b: u64) -> u64 needs { std.Unsafe, Heap } {
         return made
     }
     if (total >= 48u64 && blen < alen) || (total <= 16u64 && blen == 1u64 && total >= 4u64) {
-        let cap: u64 = if total >= 48u64 { total * 2u64 } else { 16u64 }
-        let buf: u64 = moving_alloc(align16(16u64 + cap * 2u64))
-        if buf != 0u64 {
-            wr32(buf, cap.to_u32())
-            wr32(buf + 4u64, total.to_u32())
-            copy_units(buf + 16u64, str_data(ap), alen.to_u64())
-            copy_units(buf + 16u64 + alen.to_u64() * 2u64, str_data(bp), blen.to_u64())
-            return box_str_ptr(alloc_view(total.to_u32(), buf + 16u64, buf))
-        }
+        let made: u64 = grown(ap, bp, 0u64, if total >= 48u64 { total } else { 16u64 - total })
+        if made != 0u64 { return made }
     }
     let out: u32 = alloc_string(total.to_u32())
     copy_units(str_data(out.to_u64()), str_data(ap), alen.to_u64())
