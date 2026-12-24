@@ -539,7 +539,7 @@ pub fn reset_button(ui: &mut Ui, rect: Rect, id: Id, colors: &Colors) -> Respons
     } else {
         Color32::BLACK
     };
-    // `src/p4/reset.svg` from TurboWarp/packager (MPL-2.0).
+    // `src/p4/reset.svg` from TurboWarp/packager (MPL-2.0), filled white: a tint multiplies.
     let image = egui::Image::from_bytes(
         "bytes://packager/reset.svg",
         include_bytes!("../assets/reset.svg").as_slice(),

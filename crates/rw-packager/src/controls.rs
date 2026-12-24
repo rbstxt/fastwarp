@@ -18,6 +18,8 @@ use crate::widgets::{Colors, Flow, draw_checkbox, draw_radio, paint_select, sele
 /// CSS `input` box height: 12.8px text line + 2px padding top/bottom + 1px border top/bottom.
 pub const INPUT_HEIGHT: f32 = 21.0;
 pub const SELECT_HEIGHT: f32 = 20.0;
+/// Padding and border that CSS adds to the declared `width` of an input.
+pub const INPUT_CHROME: f32 = 6.0;
 pub const COLOR_INPUT_WIDTH: f32 = 50.0;
 pub const COLOR_INPUT_HEIGHT: f32 = 27.0;
 pub const TEXTAREA_HEIGHT: f32 = 150.0;
@@ -81,8 +83,8 @@ pub fn draw_box_input(
         rect.min + vec2(3.0, pad_y),
         pos2(rect.right() - 3.0 - number_extra, rect.bottom() - pad_y),
     );
-    if kind == BoxKind::Number {
-        // Blink's spin buttons: 13px wide, 2px from the inner edge, two small chevrons.
+    if kind == BoxKind::Number && (hovered || focused_before) {
+        // Blink shows its spin buttons under the pointer or with focus: 13px wide, 2px from the inner edge, two small chevrons.
         let cx = rect.right() - 9.0;
         let cy = rect.center().y;
         let arrow = if colors.dark {
@@ -147,6 +149,7 @@ pub fn text_row(
 ) -> bool {
     let style = colors.normal();
     let width = flow.width;
+    let input_width = (input_width + INPUT_CHROME).min(width);
     let label_layout = if label.is_empty() {
         None
     } else {
@@ -246,14 +249,12 @@ pub fn text_row(
         } else {
             colors.link
         };
-        text::paint(
+        help_layout.paint(
             flow.ui.painter(),
             pos2(
                 help_rect.left(),
                 help_rect.top() + (line_h - help_layout.size.y) / 2.0,
             ),
-            help_label,
-            style,
             color,
         );
         if help_response.hovered() {
@@ -558,6 +559,19 @@ struct Piece {
     is_space: bool,
 }
 
+/// Whether a line may break between `before` and `next`: next to a Chinese or Japanese character,
+/// but not before closing punctuation or after an opening bracket.
+fn breaks_between(before: &str, next: char) -> bool {
+    let wide = |ch: char| matches!(ch, '\u{2E80}'..='\u{A4CF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}');
+    let Some(last) = before.chars().last() else {
+        return false;
+    };
+    (wide(last) || wide(next))
+        && !"、。，．・：；？！）」』】〕》〉ーぁぃぅぇぉっゃゅょァィゥェォッャュョ,.;:!?)]}"
+            .contains(next)
+        && !"（「『【〔《〈([{".contains(last)
+}
+
 /// A `<p>` containing mixed text and links. Returns a clicked URL.
 #[allow(clippy::too_many_arguments)]
 pub fn rich_paragraph(
@@ -572,7 +586,13 @@ pub fn rich_paragraph(
 ) -> Option<String> {
     let style = colors.normal();
     let width = flow.width;
-    let line_h = text::measure(flow.ui.ctx(), "Mg", style).y;
+    // Runs of different scripts have different line boxes; they share the lowest baseline.
+    let (mut line_h, mut baseline) = (0.0_f32, 0.0_f32);
+    for token in tokens {
+        let layout = text::layout(flow.ui.ctx(), &token.text, style, Overflow::Visible);
+        line_h = line_h.max(layout.size.y);
+        baseline = baseline.max(layout.baseline);
+    }
     let mut pieces = Vec::new();
     for token in tokens {
         let mut current = String::new();
@@ -580,7 +600,7 @@ pub fn rich_paragraph(
         for ch in token.text.chars() {
             let is_space = ch.is_whitespace();
             if let Some(previous) = current_space
-                && previous != is_space
+                && (previous != is_space || (!is_space && breaks_between(&current, ch)))
             {
                 let width = text::measure_width(flow.ui.ctx(), &current, style);
                 pieces.push(Piece {
@@ -642,6 +662,7 @@ pub fn rich_paragraph(
         lines as f32 * line_h,
         Sense::hover(),
     );
+    let ctx = flow.ui.ctx().clone();
     let painter = flow.ui.painter();
     let mut link_rects: HashMap<String, Rect> = HashMap::new();
     for (text, link, px, py, w) in &placed {
@@ -651,7 +672,9 @@ pub fn rich_paragraph(
         } else {
             text_color
         };
-        text::paint(painter, pos2(rect.left() + *px, top), text, style, color);
+        let layout = text::layout(&ctx, text, style, Overflow::Visible);
+        let run_top = top + baseline - layout.baseline;
+        layout.paint(painter, pos2(rect.left() + *px, run_top), color);
         if let Some(href) = link {
             // Underline, including the inter-word space inside a multi-word link.
             let underline_y = top + line_h - 1.5;
@@ -744,9 +767,7 @@ pub fn choice_row(
         .last()
         .map(|line| (line.width, line.height));
     let help_same_line = match (&help_layout, last_line) {
-        (Some(help_layout), Some((w, lh))) => {
-            w + space_w + help_w <= text_w && lh <= help_layout.size.y + 1.0
-        }
+        (Some(_), Some((w, _))) => w + space_w + help_w <= text_w,
         _ => false,
     };
     let row_h = if help_layout.is_some() && !help_same_line {

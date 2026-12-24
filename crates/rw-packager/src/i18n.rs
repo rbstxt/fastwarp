@@ -246,7 +246,11 @@ mod tests {
                 map.contains_key("select.loadProject"),
                 "{name} lacks select.loadProject"
             );
-            for value in map.values() {
+            // Pointer lock links to the TurboWarp Experiment it is based on.
+            for (_, value) in map
+                .iter()
+                .filter(|(key, _)| *key != "options.pointerlockHelp")
+            {
                 assert!(!value.contains("TurboWarp"), "{name} still names TurboWarp");
             }
             count += 1;

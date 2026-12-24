@@ -92,7 +92,7 @@
   "options.pageTitle": "Títol de la pàgina",
   "options.playerOptions": "Opcions del reproductor",
   "options.pointerlock": "Bloqueja el cursor del ratolí",
-  "options.pointerlockHelp": "Basat en un experiment de FastWarp.",
+  "options.pointerlockHelp": "Basat en un experiment de TurboWarp.",
   "options.preserveRatio": "Preserva la relació d'aspecte quan es canvia la mida (recomanat)",
   "options.preview": "Vista prèvia",
   "options.projectId": "ID del projecte",

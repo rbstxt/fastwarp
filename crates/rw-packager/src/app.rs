@@ -53,6 +53,8 @@ const ACCENT_STEAMWORKS: Color32 = Color32::from_rgb(0x13, 0x6c, 0x9f);
 const SECONDARY_BUTTON: Color32 = Color32::from_rgb(0x0f, 0xbd, 0x8c);
 const DANGER_BUTTON: Color32 = Color32::from_rgb(0xff, 0x8c, 0x1a);
 
+/// `width: 50px` of the number inputs, with their padding and border.
+const NUMBER_WIDTH: f32 = 50.0 + controls::INPUT_CHROME;
 const OPTION_MARGIN: f32 = 4.0;
 const GROUP_MARGIN: f32 = 12.0;
 const OPTIONS_P_MARGIN: f32 = 8.0;
@@ -848,7 +850,7 @@ impl PackagerPage {
                 let label_w =
                     22.0 + text::measure_width(flow.ui.ctx(), &labels[0], colors.normal());
                 let input_w = if is_id {
-                    (width - label_w - 4.0).clamp(0.0, 300.0)
+                    (width - label_w - 4.0).clamp(0.0, 300.0 + controls::INPUT_CHROME)
                 } else {
                     0.0
                 };
@@ -1035,7 +1037,7 @@ impl PackagerPage {
                 let label_w =
                     22.0 + text::measure_width(flow.ui.ctx(), &labels[2], colors.normal());
                 let input_w = if is_url {
-                    (width - label_w - 4.0).clamp(0.0, 300.0)
+                    (width - label_w - 4.0).clamp(0.0, 300.0 + controls::INPUT_CHROME)
                 } else {
                     0.0
                 };
@@ -1231,10 +1233,10 @@ impl PackagerPage {
 
     fn load_to_continue_card(&mut self, ui: &mut Ui, colors: &Colors) {
         let label = self.tr("select.loadToContinue");
-        caption_card(ui, colors, |ui, width| {
-            let mut flow = Flow::new(ui, width);
-            widgets::paragraph(&mut flow, &label, colors.text, MARGIN_COLLAPSE, true);
-            flow.finish();
+        center_card(ui, colors, None, |ui, rect| {
+            let layout =
+                widgets::wrap_layout(ui, &label, TextStyle::gui(16.0).italic(), rect.width());
+            widgets::paint_center(ui.painter(), rect, &layout, colors.text);
         });
     }
 
@@ -1594,6 +1596,7 @@ impl PackagerPage {
                 changed = true;
             }
         }
+        flow.skip_bottom_margin();
         flow.finish();
         if changed {
             self.mark_options_changed();
@@ -1629,7 +1632,10 @@ impl PackagerPage {
         let mut x = label_layout.size.x.min(width_total) + space_w;
         let mut width_draft = self.numeric_draft("stageWidth", self.options.stage_width.get());
         let width_invalid = parse_number(&width_draft, Some(1.0), Some(4096.0)).is_none();
-        let w_rect = Rect::from_min_size(pos2(rect.left() + x, input_y), vec2(50.0, INPUT_HEIGHT));
+        let w_rect = Rect::from_min_size(
+            pos2(rect.left() + x, input_y),
+            vec2(NUMBER_WIDTH, INPUT_HEIGHT),
+        );
         let width_id = flow.ui.make_persistent_id(("packager.input", "stageWidth"));
         let w_resp = controls::draw_box_input(
             flow.ui,
@@ -1650,7 +1656,7 @@ impl PackagerPage {
             *changed = true;
         }
         self.finish_numeric_draft("stageWidth", width_draft);
-        x += 50.0;
+        x += NUMBER_WIDTH;
         let times_layout = text::layout(flow.ui.ctx(), "×", style, Overflow::Visible);
         times_layout.paint(
             flow.ui.painter(),
@@ -1665,7 +1671,7 @@ impl PackagerPage {
         let height_invalid = parse_number(&height_draft, Some(1.0), Some(4096.0)).is_none();
         let h_rect = Rect::from_min_size(
             pos2(rect.left() + x + space_w, input_y),
-            vec2(50.0, INPUT_HEIGHT),
+            vec2(NUMBER_WIDTH, INPUT_HEIGHT),
         );
         let height_id = flow
             .ui
@@ -1689,7 +1695,7 @@ impl PackagerPage {
             *changed = true;
         }
         self.finish_numeric_draft("stageHeight", height_draft);
-        x += space_w + 50.0;
+        x += space_w + NUMBER_WIDTH;
         let help_x = x + space_w;
         if help_x + help_w <= width_total {
             let help_rect = Rect::from_min_size(
@@ -2085,6 +2091,7 @@ impl PackagerPage {
             colors,
         );
 
+        flow.skip_bottom_margin();
         flow.finish();
         if changed {
             self.mark_options_changed();
@@ -2231,8 +2238,10 @@ impl PackagerPage {
             x += x_label.size.x + 4.0;
             let mut x_draft = self.numeric_draft("cursorX", self.options.cursor.center.x.get());
             let x_invalid = parse_number(&x_draft, Some(0.0), None).is_none();
-            let x_rect =
-                Rect::from_min_size(pos2(x, cy - INPUT_HEIGHT / 2.0), vec2(50.0, INPUT_HEIGHT));
+            let x_rect = Rect::from_min_size(
+                pos2(x, cy - INPUT_HEIGHT / 2.0),
+                vec2(NUMBER_WIDTH, INPUT_HEIGHT),
+            );
             let x_id = flow.ui.make_persistent_id(("packager.input", "cursorX"));
             let x_resp = controls::draw_box_input(
                 flow.ui,
@@ -2263,8 +2272,10 @@ impl PackagerPage {
             x += y_label.size.x + 4.0;
             let mut y_draft = self.numeric_draft("cursorY", self.options.cursor.center.y.get());
             let y_invalid = parse_number(&y_draft, Some(0.0), None).is_none();
-            let y_rect =
-                Rect::from_min_size(pos2(x, cy - INPUT_HEIGHT / 2.0), vec2(50.0, INPUT_HEIGHT));
+            let y_rect = Rect::from_min_size(
+                pos2(x, cy - INPUT_HEIGHT / 2.0),
+                vec2(NUMBER_WIDTH, INPUT_HEIGHT),
+            );
             let y_id = flow.ui.make_persistent_id(("packager.input", "cursorY"));
             let y_resp = controls::draw_box_input(
                 flow.ui,
@@ -2365,6 +2376,7 @@ impl PackagerPage {
             colors,
         );
 
+        flow.skip_bottom_margin();
         flow.finish();
         if changed {
             self.mark_options_changed();
@@ -3790,11 +3802,10 @@ impl PackagerPage {
 
     fn downloads_placeholder_card(&mut self, ui: &mut Ui, colors: &Colors) {
         let label = self.tr("options.downloadsWillAppearHere");
-        caption_card(ui, colors, |ui, width| {
-            let mut flow = Flow::new(ui, width);
-            widgets::paragraph(&mut flow, &label, colors.text, MARGIN_COLLAPSE, true);
-            flow.skip_bottom_margin();
-            flow.finish();
+        center_card(ui, colors, None, |ui, rect| {
+            let layout =
+                widgets::wrap_layout(ui, &label, TextStyle::gui(16.0).italic(), rect.width());
+            widgets::paint_center(ui.painter(), rect, &layout, colors.text);
         });
     }
 
@@ -5085,10 +5096,6 @@ fn center_card(
             );
         }
     });
-}
-
-fn caption_card(ui: &mut Ui, colors: &Colors, add: impl FnOnce(&mut Ui, f32)) {
-    card(ui, colors, None, None, add);
 }
 
 fn disclosure_summary(
