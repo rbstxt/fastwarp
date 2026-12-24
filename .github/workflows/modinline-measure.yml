@@ -64,6 +64,8 @@ jobs:
           '''
           open(p, 'w').write(s[:start] + old + s[end:])
           PY
+          rm -f "$HOME/.blood/bin/wasm-ld"
+          rm -rf "$RUNNER_TEMP/blood" "$RUNNER_TEMP/install.sh"
       - uses: ./.github/actions/engine-wasm
       - working-directory: engine
         run: mv dist "$RUNNER_TEMP/compiler-nozero"
@@ -71,6 +73,8 @@ jobs:
         run: |
           cp "$RUNNER_TEMP/cache-fix.blood" compiler/cache.blood
           cp "$RUNNER_TEMP/expr-fix.blood" compiler/expr.blood
+          rm -f "$HOME/.blood/bin/wasm-ld"
+          rm -rf "$RUNNER_TEMP/blood" "$RUNNER_TEMP/install.sh"
       - uses: ./.github/actions/engine-wasm
       - working-directory: engine
         run: mv dist "$RUNNER_TEMP/compiler-current"
