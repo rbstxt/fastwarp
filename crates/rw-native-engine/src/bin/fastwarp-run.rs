@@ -1,7 +1,10 @@
 //! Headless runner for FastWarp Native.
 //!
-//! `fastwarp-run run project.sb3` presses the green flag, runs the project at its frame rate and prints what
-//! arrives in the list "output", one line per item. It ends when nothing runs any more.
+//! `fastwarp-run run project.sb3` presses the green flag, runs the project at its frame rate and prints
+//! what the project prints, as lines that start with `[PROJECT]`. It ends when nothing runs any more.
+//! Those lines have one source. A project with "log", "warn" or "error" blocks (TurboWarp's debugger) prints by them, at
+//! once. One without them prints what arrives in its list "output", after each frame. With `--list NAME` it is that
+//! list for every project, and what is logged goes to stderr. So nothing that a project both logs and lists comes twice.
 //!
 //! `fastwarp-run --engine engine/dist flag-dump project.json` compiles the project, runs its green-flag
 //! scripts one after another until they finish (as `compiler/test/fuzz.mjs` does) and prints every variable
@@ -117,7 +120,7 @@ fn real_main() -> Result<()> {
             std::fs::write(out.join("base.txt"), p.image.0.to_string())?;
             eprintln!("compile {:.1} ms, instantiate {:.1} ms", p.timing.compile_ms, p.timing.instantiate_ms);
         }
-        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list output] [--seed N] [--timing] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
+        _ => bail!("usage: fastwarp-run [--engine DIR] [--code-cache DIR] run PROJECT [--limit SECONDS] [--frames N] [--list NAME] [--seed N] [--timing] [--dump FILE] [--turbo] | play < SPECS | flag-dump project.json... | compile project.json OUTDIR | startup project.json | precompile [OUTDIR]"),
     }
     eprintln!("engine modules {engine_ms:.1} ms");
     Ok(())
@@ -131,7 +134,7 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
     let limit = option("--limit").map(|v| v.parse::<f64>()).transpose()?.unwrap_or(f64::INFINITY);
     let frames = option("--frames").map(|v| v.parse::<u64>()).transpose()?.unwrap_or(u64::MAX);
     let seed = option("--seed").map(|v| v.parse::<u64>()).transpose()?;
-    let list = option("--list").unwrap_or_else(|| "output".into());
+    let list = option("--list");
     let dump = option("--dump");
     let [path] = &args[..] else { bail!("run: which project?") };
 
@@ -151,12 +154,20 @@ fn run(engine: &wasmtime::Engine, modules: engine::Modules, mut args: Vec<String
     for name in &p.unsupported {
         eprintln!("unknown block: {name}");
     }
+    let by_log = p.logs && list.is_none();
+    p.log_to(Box::new(move |level, text| {
+        // Standard output is flushed at the end of every line. Without a reader there is nothing left to do.
+        let done = if by_log { writeln!(std::io::stdout(), "[PROJECT] {text}") } else { writeln!(std::io::stderr(), "{level:?}: {text}") };
+        if by_log && done.is_err() {
+            std::process::exit(1);
+        }
+    }));
     p.green_flag()?;
     engine::trim();
     let load_ms = ms(t0);
 
     let mut out = std::io::stdout().lock();
-    let output = p.list_named(&list);
+    let output = if by_log { None } else { p.list_named(list.as_deref().unwrap_or("output")) };
     let (mut printed, mut count, mut first_step_ms, mut idle_since) = (0, 0u64, 0.0, None::<Instant>);
     let step_time = Duration::from_secs_f64(p.store.data().step_ms / 1000.0);
     let started = Instant::now();
