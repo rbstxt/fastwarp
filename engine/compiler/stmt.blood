@@ -412,7 +412,9 @@ pub fn list_of(mut c: C, head: u64) {
         let undo: Vec<(u64, N, bool)> = []
         let gone: Vec<u64> = []
         if share { share_reads(mut c, i, mut undo, mut gone) }
+        let lifted: u64 = if share { lift_reads(mut c, i) } else { 0 }
         one_stmt(mut c, i)
+        drop_reads(mut c, c.kept.len() - lifted)
         end_reads(mut c, undo, gone)
         c.again = again
         release(mut c)
@@ -1201,6 +1203,7 @@ fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses:
     let active = counters(mut c, s, m, before, r.hi, r.lo)
     steady_integers(mut c, guesses, m, mut active)
     let texts = own_texts(mut c, s, s.b, m)
+    let sets = c.letters.len()
     let tests = remember_tests(mut c, s, m)
     let solo = c.solo
     if active.len() != 0 { c.solo = true }
@@ -1226,7 +1229,7 @@ fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses:
     end(mut c)
     c.solo = solo
     for v in texts { c.own[v] = false }
-    forget_tests(mut c, tests)
+    forget_tests(mut c, tests, sets)
     end_counters(mut c, active)
 }
 
@@ -1351,6 +1354,7 @@ fn while_(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let active = counters(mut c, s, m, outside, 0, 0)
         let texts = own_texts(mut c, s, s.b, m)
+        let sets = c.letters.len()
         let tests = remember_tests(mut c, s, m)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
@@ -1375,7 +1379,7 @@ fn while_(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
-        forget_tests(mut c, tests)
+        forget_tests(mut c, tests, sets)
         end_counters(mut c, active)
         end_flags(mut c, flags)
         c.have = move top
@@ -3427,6 +3431,7 @@ pub fn emit(mut c: C) -> Vec<u8> {
     c.allnum = Vec.filled<u64>(c.vs.len(), NONE)
     c.watch = Vec.filled<u64>(c.vs.len(), NONE)
     for i in 0..c.scripts.len() { watch_all(mut c, c.scripts[i].body) }
+    find_twins(mut c)
     helpers(mut c)
     for i in 0..c.scripts.len() { script(mut c, i) }
     for i in 0..c.ps.len() { proc_code(mut c, i) }

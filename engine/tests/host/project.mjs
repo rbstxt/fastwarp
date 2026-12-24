@@ -33,7 +33,7 @@ function build (names, lists, script, sprites, warp) {
     monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}};
 }
 
-const wasm = name => new Uint8Array(fs.readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url)));
+const wasm = name => new Uint8Array(fs.readFileSync(process.env.DIST ? `${process.env.DIST}/${name}.wasm` : new URL(`../../dist/${name}.wasm`, import.meta.url)));
 /** What the list "out" holds when the script has ended. The script belongs to the first of the sprites, if there are any;
  * `warp` has it run without screen refresh. */
 export async function run (names, lists, script, {env = {}, sprites = [], renderer = createFallbackRenderer(null), warp = false} = {}) {

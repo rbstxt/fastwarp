@@ -77,4 +77,30 @@ for (let round = 0; round < (Number(process.argv[3]) || 150); round++) {
     questions += now.out.length; asked += now.asked;
 }
 console.log(`${questions} questions about colors, ${asked} for the renderer PASS`);
+
+// "touching sprite?" against looking at every point of the box in the general way.
+let pairs = 0, met = 0, linear = 0;
+for (let round = 0; round < (Number(process.argv[3]) || 150); round++) {
+    const pictures = [[480, 360, 60, 0.1], ...Array.from({length: 6}, () => [whole(1, 60), whole(1, 60), whole(1, 12), one([0, 0.3, 0.7, 0.95]), one([1, 2])])].map(picture), renderer = rendererFor(pictures, false, {asked: 0}), {touchingTargets} = renderer;
+    renderer.touchingTargets = function (memory, ptr, others) {
+        if (round % 2) this.costumes.useNearest = () => random() < 0.3;
+        const answer = touchingTargets.call(this, memory, ptr, others), v = this._memoryViews(memory), target = this._prepareQueryTarget(v, ptr), box = this._queryBounds(target);
+        let expected = false;
+        for (const other of others) {
+            const state = this._prepareQueryTarget(v, other);
+            if (!box || !target.visible || !state.visible || !box.intersects(state.snapped)) continue;
+            this._readyOutline(target); this._readyOutline(state);
+            linear += !state.nearestCPU;
+            for (let y = box.bottom; y <= box.top; y++) for (let x = box.left; x <= box.right; x++) if (this._touchingCostume(target, x, y) && this._touchingCostume(state, x, y)) expected = true;
+        }
+        assert.equal(answer, expected, `round ${round}, question ${pairs}`);
+        pairs++; met += answer;
+        return answer;
+    };
+    const step = () => one([move('x', whole(-30, 30)), move('y', whole(-30, 30)), ['motion_turnright', {DEGREES: whole(1, 90)}], ['looks_setsizeto', {SIZE: whole(20, 400)}], ['looks_seteffectto', {VALUE: whole(0, 60)}, {EFFECT: one(['GHOST', 'FISHEYE', 'WHIRL', 'PIXELATE', 'MOSAIC'])}], ['looks_cleargraphiceffects']]);
+    const script = Array.from({length: 60}, () => [step(), out(['sensing_touchingobject', {TOUCHINGOBJECTMENU: one(['s1', 's2'])}])]).flat();
+    await run([], {out: []}, script, {renderer, warp: true, sprites: [{costumes: 2}, ...Array.from({length: 2}, () => ({costumes: 2, x: whole(-40, 40), y: whole(-40, 40), size: one([100, 100, 57, 230]), direction: one([90, 90, 45, -30])}))]});
+}
+assert.ok(met > pairs / 20 && met < pairs && linear);
+console.log(`${pairs} questions about sprites, ${met} touching, ${linear} smooth pictures PASS`);
 process.exit(0);

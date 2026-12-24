@@ -212,6 +212,30 @@ const packColor = color => ((color[0] & 255) << 16) | ((color[1] & 255) << 8) | 
 const unpackColor = packed => [(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255];
 const LOOK_BYTES = 112, LOOK_COLORS = 64, PLACE_BYTES = 280, MOST_PLACES = 64; // as in rt.blood
 
+/** The picture of a sprite on the stage, for asking which points it covers without the general way of _touchingCostume. */
+const newPlane = () => ({i0: 0.5, i1: 0.5, i4: 0.5, i5: 0.5, i12: 0.5, i13: 0.5, width: 0, height: 0, data: null, linear: false});
+const planeA = newPlane(), planeB = newPlane();
+const planeCovers = ({i0, i1, i4, i5, i12, i13, width, height, data, linear}, x, y) => {
+    const lx = Math.fround(0.5 - ((i0 * x) + (i4 * y) + i12)), ly = Math.fround((i1 * x) + (i5 * y) + i13 + 0.5);
+    const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * (width - 1)), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * (height - 1));
+    if (column < -1 || row < -1 || column >= width || row >= height) return false;
+    const at = (((row * width) + column) * 4) + 3;
+    if (column >= 0 && row >= 0 && data[at] > 0) return true;
+    if (!linear) return false;
+    // A linear test also looks one pixel further.
+    const further = column + 1 < width;
+    if (row >= 0 && further && data[at + 4] > 0) return true;
+    if (row + 1 >= height) return false;
+    const next = at + (width * 4);
+    return (column >= 0 && data[next] > 0) || (further && data[next + 4] > 0);
+};
+function planesMeet (a, b, left, right, bottom, top) {
+    for (let y = bottom; y <= top; y++) {
+        for (let x = left; x <= right; x++) if (planeCovers(a, x, y) && planeCovers(b, x, y)) return true;
+    }
+    return false;
+}
+
 class Renderer {
     constructor (canvas, {width = 480, height = 360, hq = false} = {}) {
         this.canvas = canvas;
@@ -1461,6 +1485,17 @@ class Renderer {
         return b;
     }
 
+    // Fills in what planesMeet reads, unless an effect moves the points of the picture.
+    _plainOutline (state, plane) {
+        const {silhouette, affine} = state;
+        if (!silhouette || (state.mask & (MOVING_EFFECTS | SCATTERING_EFFECTS))) return false;
+        silhouette.unlazy();
+        if (!silhouette._colorData) return false;
+        plane.i0 = affine.i0; plane.i1 = affine.i1; plane.i4 = affine.i4; plane.i5 = affine.i5; plane.i12 = affine.i12; plane.i13 = affine.i13;
+        plane.width = silhouette._width; plane.height = silhouette._height; plane.data = silhouette._colorData; plane.linear = !state.nearestCPU;
+        return true;
+    }
+
     touchingTargets (memory, targetPtr, otherPtrs) {
         const v = this._memoryViews(memory);
         const target = this._prepareQueryTarget(v, targetPtr);
@@ -1477,10 +1512,15 @@ class Renderer {
         if (!candidates.length) return false;
         this._readyOutline(target);
         for (const c of candidates) this._readyOutline(c.state);
-        for (let x = Math.floor(tb.left); x <= tb.right; x++) {
-            for (let y = Math.floor(tb.bottom); y <= tb.top; y++) {
-                if (!this._touchingCostume(target, x, y)) continue;
-                for (const c of candidates) if (this._touchingCostume(c.state, x, y)) return true;
+        const plain = this._plainOutline(target, planeA);
+        for (const {state, bounds} of candidates) {
+            const left = Math.max(tb.left, bounds.left), right = Math.min(tb.right, bounds.right), bottom = Math.max(tb.bottom, bounds.bottom), top = Math.min(tb.top, bounds.top);
+            if (plain && this._plainOutline(state, planeB)) {
+                if (planesMeet(planeA, planeB, left, right, bottom, top)) return true;
+                continue;
+            }
+            for (let y = bottom; y <= top; y++) {
+                for (let x = left; x <= right; x++) if (this._touchingCostume(target, x, y) && this._touchingCostume(state, x, y)) return true;
             }
         }
         return false;

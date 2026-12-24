@@ -2254,6 +2254,32 @@ pub fn rt_has_letter(a: u64, unit: u32) -> u32 {
     }
 }
 
+/// 小さなASCIIの文字列にどの文字があるか。大文字と小文字は区別せず、文字の番号の位を立ててSCRATCH_NUMから16バイトに書く。
+/// 1: 書いた、2: 長いかASCIIでないので、rt_has_letterに1文字ずつ聞くほうがよい
+@overflow(wrap)
+@export("rt_letters")
+pub fn rt_letters(a: u64) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let ap: u64 = str_ptr(if is_str(a) { a } else { string_value_inner(a) })
+        let len: u64 = rd32(ap).to_u64()
+        if len > 64u64 || lower_kind(ap) != 0u32 { return 2u32 }
+        let ad: u64 = str_data(ap)
+        let low: u64 = 0u64
+        let high: u64 = 0u64
+        for i in 0u64..len {
+            let unit: u32 = rd16(ad + i * 2u64).to_u32()
+            let letter: u32 = unit | 32u32
+            if unit < 64u32 { low = low | (1u64 << unit) } else {
+                high = high | (1u64 << (unit - 64u32))
+                if letter >= 97u32 && letter <= 122u32 { high = high | (0x1_0000_0001u64 << (unit & 31u32)) }
+            }
+        }
+        wr64(SCRATCH_NUM, low)
+        wr64(SCRATCH_NUM + 8u64, high)
+        1u32
+    }
+}
+
 @overflow(wrap)
 @export("rt_contains")
 pub fn rt_contains(a: u64, b: u64) -> u32 {
@@ -4526,19 +4552,82 @@ pub const PEN_SET_MARK: u32 = 0xa100_0000u32
 pub const T_PEN_OPAQUE: u64 = 260
 @overflow(wrap)
 priv fn pen_rgb(t: u64, packed: u32) needs { std.Unsafe, Heap } {
-    wr32(t + T_PEN, packed + 1u32)
-    let slot: u64 = rd32(ctrl(C_COLORS)).to_u64() + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
-    if rd32(slot) == packed + 1u32 {
-        let gb: u64 = rd64(slot + 8u64)
-        let rg: u64 = rd32(slot + 4u64).to_u64() | (gb << 32u64)
-        pen_shade(t, rg, (gb >> 32u64).to_u32())
+    if rd32(t + T_PEN) == packed + 1u32 {
+        pen_shade(t, rd64(t + T_PEN_OPAQUE), rd32(t + T_PEN_OPAQUE + 8u64))
         return
     }
-    pen_hsv(t)
-    update_pen_color(t)
-    wr32(slot, packed + 1u32)
-    wr32(slot + 4u64, rd32(t + T_PEN_OPAQUE))
-    wr64(slot + 8u64, rd64(t + T_PEN_OPAQUE + 4u64))
+    wr32(t + T_PEN, packed + 1u32)
+    let slot: u64 = rd32(ctrl(C_COLORS)).to_u64() + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
+    let rg: u64 = 0u64
+    let b: u32 = 0u32
+    if rd32(slot) == packed + 1u32 {
+        let gb: u64 = rd64(slot + 8u64)
+        rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
+        b = (gb >> 32u64).to_u32()
+    } else {
+        let there: u32 = round_trip(packed)
+        let tones: u64 = rd32(ctrl(C_COLORS)).to_u64() + TONES + 4096u64
+        let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
+        let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
+        b = rd32(tones + (there & 255u32).to_u64() * 4u64)
+        rg = r.to_u64() | (g.to_u64() << 32u64)
+        wr32(slot, packed + 1u32)
+        wr32(slot + 4u64, r)
+        wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
+    }
+    pen_opaque(t, rg, b.to_u64())
+    pen_shade(t, rg, b)
+}
+
+const TONES: u64 = 262144
+// Behind the remembered colours, for each x of 0 to 255: x / 255, then what a brightness of x / 255 is after
+// becoming a percentage and back, both f64, then x / 255 as f32.
+@overflow(wrap)
+priv fn fill_tones(at: u64) needs { std.Unsafe, Heap } {
+    for i in 0u64..256u64 {
+        let x: f64 = i.to_f64() / 255.0
+        wrf64(at + i * 8u64, x)
+        wrf64(at + 2048u64 + i * 8u64, clamp_js(x * 100.0 / 100.0, 0.0, 1.0))
+        wrf32(at + 4096u64 + i * 4u64, x.to_f32())
+    }
+}
+
+// The colour that pen_hsv_from_rgb and update_pen_color make of a packed one, by the same steps in the same order:
+// every rounding on the way counts. Of the divisions, those by 255 come from the table.
+@overflow(wrap)
+priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
+    let tones: u64 = rd32(ctrl(C_COLORS)).to_u64() + TONES
+    let ri: u32 = (packed >> 16u32) & 255u32
+    let gi: u32 = (packed >> 8u32) & 255u32
+    let bi: u32 = packed & 255u32
+    let low: u32 = std.num.min(ri, std.num.min(gi, bi))
+    let high: u32 = std.num.max(ri, std.num.max(gi, bi))
+    let v: f64 = rdf64(tones + 2048u64 + high.to_u64() * 8u64)
+    let m: u32 = (v * 255.0).to_u32()
+    let rf: f64 = rdf64(tones + ri.to_u64() * 8u64)
+    let gf: f64 = rdf64(tones + gi.to_u64() * 8u64)
+    let bf: f64 = rdf64(tones + bi.to_u64() * 8u64)
+    let top: f64 = rdf64(tones + high.to_u64() * 8u64)
+    let span: f64 = top - rdf64(tones + low.to_u64() * 8u64)
+    let f: f64 = if ri == low { gf - bf } else if gi == low { bf - rf } else { rf - gf }
+    let i: f64 = if ri == low { 3.0 } else if gi == low { 5.0 } else { 1.0 }
+    // A grey has no span to divide by; its saturation is 0, so its hue does not matter.
+    let grey: bool = low == high
+    let h: f64 = (i - f / (if grey { 1.0 } else { span })) * 60.0
+    if h == 360.0 { h = 0.0 }
+    h = h / 360.0 * 100.0 * 360.0 / 100.0
+    if h >= 360.0 { h -= 360.0 }
+    let sixth: f64 = h / 60.0
+    let ii: u32 = sixth.to_u32()
+    let part: f64 = sixth - ii.to_f64()
+    // Black has neither.
+    let s: f64 = std.num.min(span / (if high == 0u32 { 1.0 } else { top }) * 100.0 / 100.0, 1.0)
+    let p: u32 = (v * (1.0 - s) * 255.0).to_u32()
+    // Between them, the odd sixths fall and the even ones rise.
+    let q: u32 = (v * (1.0 - s * (if (ii & 1u32) != 0u32 { part } else { 1.0 - part })) * 255.0).to_u32()
+    // Where the highest, the middle and the lowest go in each sixth: shifts of 5 bits.
+    let at: u32 = ii * 5u32
+    (m << ((536879376u32 >> at) & 31u32)) | (q << ((17039880u32 >> at) & 31u32)) | (p << ((277364736u32 >> at) & 31u32))
 }
 
 // Bring the HSV parameters up to date with the last colour set.
@@ -5906,8 +5995,9 @@ pub fn rt_init() {
         let named: u64 = grab(16384u64, 16u32)
         zero_bytes(named, 16384u64)
         wr32(ctrl(C_NAMED), named.to_u32())
-        let colors: u64 = grab(262144u64, 16u32)
-        zero_bytes(colors, 262144u64)
+        let colors: u64 = grab(TONES + 5120u64, 16u32)
+        zero_bytes(colors, TONES)
+        fill_tones(colors + TONES)
         wr32(ctrl(C_COLORS), colors.to_u32())
         wr64(ctrl(C_RNG), 0x243f_6a88_85a3_08d3u64)
         let look: u64 = grab(320u64, 16u32)

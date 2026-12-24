@@ -80,6 +80,8 @@ if (process.argv[4]) {
   const opaque = palette.map(bits), clear = palette.map(c => bits(c + 128 * 16777216));
   time('line', () => e.rt_pen_down(t));
   time('colour, line', i => { e.rt_pen_color(t, opaque[i % 40]); e.rt_pen_down(t); });
+  const many = Array.from({length: 65536}, (_, i) => bits((i * 7919 * 257) % 16777216));
+  time('a new colour each time, line', i => { e.rt_pen_color(t, many[i & 65535]); e.rt_pen_down(t); });
   time('translucent colour, line', i => { e.rt_pen_color(t, clear[i % 40]); e.rt_pen_down(t); });
   time('colour, transparency, line', i => { e.rt_pen_color(t, opaque[i % 40]); e.rt_pen_param(t, 3, i % 100); e.rt_pen_down(t); });
   time('brightness, line', i => { e.rt_pen_param(t, 2, i % 100); e.rt_pen_down(t); });
