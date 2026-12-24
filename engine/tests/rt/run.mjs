@@ -1330,6 +1330,30 @@ section('allocator and GC', () => {
   rt.e.rt_list_unroot(lr);
 });
 
+section('chunks for a host that collects', () => {
+  const rt = new RT();
+  const keep = rt.str('before');
+  rt.e.rt_chunks(1 << 20);
+  const size = () => rt.e.memory.buffer.byteLength, start = size();
+  const texts = [];
+  for (let i = 0; i < 40; i++) texts.push([i, rt.str(String.fromCharCode(65 + i).repeat(60000))]);
+  check(texts.every(([i, v]) => rt.readstr(v) === String.fromCharCode(65 + i).repeat(60000)), 'texts over several chunks');
+  check(rt.readstr(keep) === 'before', 'a text from before');
+  const grown = size() - start;
+  check(grown > 4 << 20 && grown <= 8 << 20, 'memory grows by small chunks', grown);
+  const long = rt.str('x'.repeat(3 << 20));
+  check(rt.readstr(long).length === 3 << 20, 'a text longer than a chunk');
+  // What a collecting host does: chunks on the free list are used before memory grows.
+  const free = rt.e.rt_alloc((1 << 20) + (1 << 17)), chunk = Math.ceil(free / 65536) * 65536;
+  rt.u32[chunk / 4] = 0;
+  rt.u32[chunk / 4 + 1] = 1 << 20;
+  rt.u32[(CTRL + 76) / 4] = chunk;
+  const before = size();
+  let inside = false;
+  for (let i = 0; i < 20; i++) { const p = rt.ptr(rt.str('y'.repeat(60000))); inside ||= p > chunk && p < chunk + (1 << 20); }
+  check(inside && size() - before <= 2 << 20, 'a free chunk is used first', `${chunk} ${size() - before}`);
+});
+
 section('allocation scale', () => {
   const rt = sharedRT;
   const l = newList(rt);
