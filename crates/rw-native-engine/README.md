@@ -36,5 +36,8 @@ Without the second and third step every start compiles the engine first, which t
 
 ## Licenses
 
-GPL-3.0 like FastWarp. `scheduler.rs` and `extensions.rs` come from TurboWarp's scratch-vm (MPL-2.0), and
-`vendor/regalloc2` is regalloc2 0.15.4 with changes (Apache-2.0 WITH LLVM-exception).
+GPL-3.0 like FastWarp, except for what is ported or copied; each file names its source.
+
+- `scheduler.rs`, `extensions.rs`: TurboWarp/scratch-vm, MPL-2.0. `render_cpu/`: TurboWarp/scratch-render, MPL-2.0.
+- `jsmath.rs`: fdlibm (Sun's notice in the file) and LLVM's libc (Apache-2.0 WITH LLVM-exception).
+- `vendor/regalloc2`: regalloc2 0.15.4 with changes, Apache-2.0 WITH LLVM-exception.
