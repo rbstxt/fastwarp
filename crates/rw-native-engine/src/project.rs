@@ -5,13 +5,15 @@ use crate::compile::{Compiled, Compiler};
 use crate::engine::Modules;
 use crate::host::{self, Cx, Host, Settings, Wasm};
 use crate::info::Info;
+use crate::lazy::{Mode, Parts, Split};
 use crate::render::{CostumeSpec, NullRenderer, Renderer};
 use crate::tick::Source;
 use crate::values::Mem;
 use anyhow::{Context, Result};
 use std::cell::Cell;
+use std::sync::Arc;
 use std::time::Instant;
-use wasmtime::{AsContextMut, Engine, Extern, Func, Instance, Linker, Module, Store, Val, ValType};
+use wasmtime::{AsContextMut, Engine, Instance, Linker, Module, Store};
 
 /// How the host's clock and random numbers behave.
 #[derive(Default)]
@@ -231,7 +233,31 @@ impl NativeProject {
             store.data_mut().renderer.colors_are_never_asked();
         }
         drop(wasm);
-        let module = crate::engine::compile_project(engine, with_pass.wasm)?;
+        let mut info = Info::parse(&info_json)?;
+        let (mut prepared, order) = crate::engine::prepare(&with_pass.wasm)?;
+        drop(with_pass.wasm);
+        // Large projects begin with a part of their code (lazy.rs).
+        let (mode, mut split, mut parts, mut whole) = (crate::lazy::mode(), None, None, None);
+        if let Some(pass) = with_pass.lazy {
+            split = Split::new(&mut prepared, &order, pass, store.data().threads.watcher.functions()).ok().map(Arc::new);
+        }
+        if let Some(split) = &split {
+            let flags = info.scripts.iter().filter(|s| s.hat == "flag").map(|s| s.func as u32);
+            let first = if mode == Mode::Off || crate::engine::has_code_cache() { None } else { split.first_part(flags, mode)? };
+            prepared = match first {
+                Some((part, there)) => {
+                    whole = (mode != Mode::Never).then(|| crate::lazy::compile_whole(engine, split)).transpose()?;
+                    parts = Some((split.clone(), there));
+                    part
+                }
+                None => split.whole()?,
+            };
+        }
+        let module = match parts {
+            Some(_) => crate::engine::compile_part(engine, &prepared)?,
+            None => crate::engine::compile_project(engine, &prepared)?,
+        };
+        drop(prepared);
         let codegen_ms = ms(t2);
         crate::engine::perf_map("rt", rt_module);
         crate::engine::perf_map("project", &module);
@@ -250,35 +276,19 @@ impl NativeProject {
         }
         let (memory, contains) = (store.data().wasm().memory, rt.get_func(&mut store, "rt_contains"));
         crate::text::define(&mut linker, &mut store, memory, contains)?;
-        // Anything that this host does not know records its calls and answers zero.
-        for import in module.imports() {
-            if import.module() != "h" || linker.get(&mut store, "h", import.name()).is_ok() {
-                continue;
-            }
-            let wasmtime::ExternType::Func(ty) = import.ty() else { continue };
-            let name = import.name().to_string();
-            let results: Vec<ValType> = ty.results().collect();
-            let key = name.clone();
-            let func = Func::new(&mut store, ty, move |mut caller, _args, out| {
-                *caller.data_mut().missing.entry(key.clone()).or_default() += 1;
-                for (slot, ty) in out.iter_mut().zip(&results) {
-                    *slot = Val::default_for_ty(ty).unwrap_or(Val::I32(0));
-                }
-                Ok(())
-            });
-            linker.define(&mut store, "h", &name, Extern::Func(func))?;
+        if let Some(split) = &split {
+            crate::lazy::define(&mut linker, &mut store, split)?;
         }
-        let instance = linker.instantiate(&mut store, &module)?;
-        let run = instance.get_typed_func(&mut store, "run")?;
+        let instance = crate::lazy::link(&mut store.as_context_mut(), &mut linker, &module)?;
+        if let Some((split, there)) = parts {
+            store.data_mut().parts = Some(Box::new(Parts { split, there, linker, whole, mode, frames: 0 }));
+        }
         // The one that holds the address of the IO block never changes.
         for i in 0..with_pass.globals {
             let value = instance.get_global(&mut store, &format!("g{i}")).and_then(|g| g.get(&mut store).i32());
             store.data_mut().threads.watcher.globals.push(value.filter(|v| *v as u32 == io).map(|v| v as u32 as u64));
         }
-        let pass = instance.get_typed_func(&mut store, "pass")?;
-        let wasm = store.data_mut().wasm.as_mut().unwrap();
-        (wasm.run, wasm.pass) = (Some(run), Some(pass));
-        let mut info = Info::parse(&info_json)?;
+        crate::lazy::attach(&mut store.as_context_mut(), &instance)?;
         let unsupported = std::mem::take(&mut info.unsupported);
         let logs = info.logs;
         load_costumes(&mut store, &rt, &info, assets)?;
@@ -295,7 +305,10 @@ impl NativeProject {
 
     pub fn green_flag(&mut self) -> Result<()> { Ok(host::green_flag(&mut self.cx())?) }
     /// One frame.
-    pub fn step(&mut self) -> Result<()> { Ok(host::step(&mut self.cx())?) }
+    pub fn step(&mut self) -> Result<()> {
+        crate::lazy::settle(&mut self.cx())?;
+        Ok(host::step(&mut self.cx())?)
+    }
     /// How many scripts run or wait.
     pub fn threads(&self) -> usize { crate::scheduler::count(self.mem().0, self.store.data()) }
 

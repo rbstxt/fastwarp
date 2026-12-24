@@ -203,6 +203,27 @@ pub struct Injected {
     pub globals: u32,
     /// Some block asks what color is somewhere.
     pub asks_colors: bool,
+    /// For lazy.rs, where the project has scripts.
+    pub lazy: Option<LazyPass>,
+}
+
+/// `pass` and `run` for code that is compiled as it is needed: calls what `functions` lists by way of a table.
+pub struct LazyPass {
+    pub body: Vec<u8>,
+    /// And `run`.
+    pub run: Vec<u8>,
+    /// The entry of the table that holds the function which provides others.
+    pub need: u32,
+    /// The functions that `enter` made, in the order of the custom blocks, whose numbers follow those of the scripts.
+    pub enters: std::ops::Range<u32>,
+}
+
+/// What `LazyPass` has to know: `LazyPass::need`, the type of that function, and the one of scripts.
+#[derive(Clone, Copy)]
+struct Lazy {
+    need: u32,
+    need_type: u32,
+    script_type: u32,
 }
 
 /// The module with `pass(end: f64, resume: i32) -> i32` in it, and its globals exported as `g0`, `g1`, …
@@ -260,16 +281,32 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
     let numbers = Numbers { now, days, broadcast, busy, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
+    // The compiler's `run`, by its place among the functions with code.
+    let mut old_run = None;
+    if !numbers.scripts.is_empty() {
+        for export in wasmparser::ExportSectionReader::new(BinaryReader::new(find(7).unwrap_or(&[0]), 0))? {
+            let export = export?;
+            if export.name == "run" {
+                old_run = Some(export.index);
+            }
+        }
+    }
 
     let first_type = count(1)?;
     let mut code: Vec<(u32, Function)> = numbers.blocks.iter().enumerate().map(|(i, f)| (0, enter((numbers.scripts.len() + i) as u32, *f))).collect();
     code.push((1, send(at, &numbers)));
     code.push((2, wait(&numbers)));
-    code.push((3, pass(at, &numbers)));
+    code.push((3, pass(at, &numbers, None)));
     let functions = numbers.all();
     if numbers.parts > 0 {
         code.extend(functions.chunks(GROUP).enumerate().map(|(i, part_)| (4, part(i * GROUP, part_))));
     }
+
+    let lazy = numbers.scripts.first().and_then(|s| types.get((s - imports) as usize)).map(|&script_type| {
+        let need = (functions.len() + types.len() + code.len()) as u32;
+        let lazy = Some(Lazy { need, need_type: first_type + 5, script_type });
+        LazyPass { body: pass(at, &numbers, lazy).into_raw_body(), run: run(&numbers, lazy).into_raw_body(), need, enters: numbers.added..numbers.send() }
+    });
 
     let mut out = module[..8].to_vec();
     for &(id, data) in &sections {
@@ -302,6 +339,10 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                     let size = read_leb(data, &mut pos)? as usize;
                     let body = &data[pos..pos + size];
                     pos += size;
+                    if old_run == Some(imports + i) {
+                        run(&numbers, None).encode(&mut out);
+                        continue;
+                    }
                     match rewrite(body, known.contains(&(imports + i)), at, &numbers)? {
                         Some(new) => new.as_slice().encode(&mut out),
                         None => body.encode(&mut out),
@@ -316,7 +357,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         };
         section(&mut out, id, &new);
     }
-    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.get() })
+    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.get(), lazy })
 }
 
 fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: MemArgTarget::Memory(0), ordering: None } }
@@ -366,6 +407,21 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
 }
 
 const EMPTY: BlockType = BlockType::Empty;
+
+/// As `enter`, for any custom block, whose number is a third argument.
+pub fn enter_any(script_type: u32, check: &[u8]) -> Vec<u8> {
+    let mut f = Function::new([]);
+    let mut c = f.instructions();
+    c.local_get(1).i32_load(arg(0, 2)).i32_const(-1).i32_eq().if_(EMPTY);
+    c.i32_const(0).return_();
+    c.end();
+    c.local_get(1).local_get(2).i32_store(arg(12, 2));
+    f.raw(check.iter().copied());
+    let mut c = f.instructions();
+    c.local_get(0).local_get(1).local_get(2).call_indirect(0, script_type);
+    c.end();
+    f.into_raw_body()
+}
 
 /// Calls a custom block that can stop in the middle, or knows that it is over already.
 fn enter(id: u32, function: u32) -> Function {
@@ -549,14 +605,18 @@ fn part(first: usize, functions: &[u32]) -> Function {
     f
 }
 
-/// Calls function `leaf_func` of all that can stop with the target and frame, and puts what it returns into `r`.
-/// A script that ends itself from inside a custom block leaves `leaf` as `frame`, as if it had come to its end.
-fn call_any(c: &mut InstructionSink, numbers: &Numbers, [p, leaf, leaf_func, r]: [u32; 4]) {
-    c.block(EMPTY); // out
+/// Calls function `leaf_func` of all that can stop with what `args` leaves, and puts what it returns into `r`. One that ends by
+/// an exception runs what the caller puts next; any other leaves the block around that.
+fn dispatch(c: &mut InstructionSink, numbers: &Numbers, lazy: Option<Lazy>, leaf_func: u32, args: impl Fn(&mut InstructionSink), r: u32) {
     c.block(EMPTY); // caught
     c.try_table(EMPTY, [Catch::One { tag: 0, label: 0 }]);
-    let args = |c: &mut InstructionSink| _ = c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf);
-    if numbers.parts == 0 {
+    if let Some(Lazy { need, need_type, script_type }) = lazy {
+        c.local_get(leaf_func).table_get(0).ref_is_null().if_(EMPTY);
+        c.local_get(leaf_func).i32_const(need as i32).call_indirect(0, need_type);
+        c.end();
+        args(c);
+        c.local_get(leaf_func).call_indirect(0, script_type).local_set(r).br(2);
+    } else if numbers.parts == 0 {
         choose(c, &numbers.all(), |c| _ = c.local_get(leaf_func), args, r, 2);
     } else {
         let parts: Vec<u32> = (0..numbers.parts).map(|i| numbers.part(i)).collect();
@@ -565,9 +625,30 @@ fn call_any(c: &mut InstructionSink, numbers: &Numbers, [p, leaf, leaf_func, r]:
     }
     c.end();
     c.end(); // caught
+}
+
+/// As `dispatch` for a thread. A script that ends itself from inside a custom block leaves `leaf` as `frame`, as if it had
+/// come to its end.
+fn call_any(c: &mut InstructionSink, numbers: &Numbers, lazy: Option<Lazy>, [p, leaf, leaf_func, r]: [u32; 4]) {
+    c.block(EMPTY); // out
+    dispatch(c, numbers, lazy, leaf_func, |c| _ = c.local_get(p).i32_load(arg(thread::TARGET, 2)).local_get(leaf), r);
     c.i32_const(0).local_set(r);
     c.local_get(p).i32_load(arg(thread::FRAME, 2)).local_set(leaf);
     c.end(); // out
+}
+
+/// `run(script, target, frame)`, in place of the compiler's own, which needs a table of all scripts. Each function in a table
+/// costs a second one, by which the host could call it.
+fn run(numbers: &Numbers, lazy: Option<Lazy>) -> Function {
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut c = f.instructions();
+    c.block(EMPTY);
+    dispatch(&mut c, numbers, lazy, 0, |c| _ = c.local_get(1).local_get(2), 3);
+    c.i32_const(0).local_set(3);
+    c.end();
+    c.local_get(3);
+    c.end();
+    f
 }
 
 /// Leaves 0 unless the picture has changed, or may have.
@@ -581,7 +662,7 @@ fn picture(c: &mut InstructionSink, at: Places) {
 
 /// The passes over all threads. Goes on by itself while nothing needs the host: no picture to draw, no thread
 /// that leaves something behind, and `end` not reached. `resume`: goes on in the middle of a pass, after `ctl::NEXT`.
-fn pass(at: Places, numbers: &Numbers) -> Function {
+fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     let [end, resume] = [0, 1];
     let [i, p, s, r, active, idle, over, clean, w, q, k, e, list, turn, same] = std::array::from_fn(|n| n as u32 + 2);
     let [leaf, leaf_func, time, last] = [17, 18, 19, 20];
@@ -686,7 +767,7 @@ fn pass(at: Places, numbers: &Numbers) -> Function {
     get!(p, LEAF).local_set(leaf);
     get!(p, LEAF_FUNC).local_set(leaf_func);
     c.loop_(EMPTY); // whole
-    call_any(&mut c, numbers, [p, leaf, leaf_func, r]);
+    call_any(&mut c, numbers, lazy, [p, leaf, leaf_func, r]);
     c.local_get(r).if_(EMPTY);
     {
         // It stopped: go on where it did.

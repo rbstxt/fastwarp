@@ -33,7 +33,10 @@ use rayon::prelude::*;
 use wasmparser::{FunctionBody, Operator, Parser, Payload};
 
 /// Returns the module with the hints in front of its code, and without the names of its functions.
-pub fn add(module: &[u8]) -> Result<Vec<u8>> {
+pub fn add(module: &[u8]) -> Result<Vec<u8>> { Ok(add_in_order(module)?.0) }
+
+/// As `add`, and where the functions are now.
+pub fn add_in_order(module: &[u8]) -> Result<(Vec<u8>, Order)> {
     // Functions that the compiler itself puts first, before the first one that a table holds, are the exact
     // versions of its operators; calling one is as good as calling the runtime.
     let mut first_script = u32::MAX;
@@ -96,7 +99,7 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
         }
     }
     if bodies.is_empty() {
-        return Ok(module.to_vec());
+        return Ok((module.to_vec(), order));
     }
     let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script);
     let one = |(body, ty): (&FunctionBody, &u32)| {
@@ -134,7 +137,7 @@ pub fn add(module: &[u8]) -> Result<Vec<u8>> {
     put(10, &[&code]);
     // What follows the code.
     sections.into_iter().for_each(|(id, range)| put(id, &[&module[range]]));
-    Ok(out)
+    Ok((out, order))
 }
 
 /// Which arm of an `if`, if any, or whether the target of a `br_if`, is cold.

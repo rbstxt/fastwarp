@@ -268,6 +268,8 @@ pub struct Host {
     clones: u32,
     clone_ids: i32,
     pub threads: Table,
+    /// While not all of the project's code is compiled.
+    pub parts: Option<Box<crate::lazy::Parts>>,
     handles: Slab<Handle>,
     /// The last rest of a tune by thread: when it should have ended, and in which step it did.
     pub rests: Vec<(ThreadId, f64, f64)>,
@@ -371,6 +373,7 @@ impl Host {
             audio: Audio::default(),
             input: Input::default(),
             extensions: Extensions::default(),
+            parts: None,
             leaves: Default::default(),
             sprites: Vec::new(),
             scripts: Vec::new(),

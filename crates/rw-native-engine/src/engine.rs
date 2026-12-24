@@ -30,7 +30,7 @@ const ISA_FLAGS: &[&str] = &[];
 /// How deep compiled code may go. Browsers stop at about one megabyte, official Scratch only when memory runs out.
 pub const WASM_STACK: usize = 64 << 20;
 
-fn config() -> Config {
+pub fn config() -> Config {
     let mut config = Config::new();
     config.async_stack_size(WASM_STACK + (1 << 20));
     config.max_wasm_stack(WASM_STACK);
@@ -64,10 +64,12 @@ pub fn engine() -> Result<Engine> {
 /// while it lasts. They end here, and what the compiler freed goes back to the system soon after.
 pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Module> { compile_in(pool(wasm.len())?, engine, wasm) }
 
-fn pool(size: usize) -> Result<rayon::ThreadPool> {
+fn pool(size: usize) -> Result<rayon::ThreadPool> { Ok(pool_builder(size).build()?) }
+
+fn pool_builder(size: usize) -> rayon::ThreadPoolBuilder {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = (1 + size / 0x1000).min(cores).min(8);
-    Ok(rayon::ThreadPoolBuilder::new().num_threads(threads).build()?)
+    rayon::ThreadPoolBuilder::new().num_threads(threads)
 }
 
 fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<Module> {
@@ -76,6 +78,32 @@ fn compile_in(pool: rayon::ThreadPool, engine: &Engine, wasm: &[u8]) -> Result<M
     drop(pool);
     trim_later();
     Ok(module?)
+}
+
+/// As `compile`, for code that a project waits for while others are still being compiled.
+pub fn compile_part(engine: &Engine, wasm: &[u8]) -> Result<Module> { Ok(pool(wasm.len())?.install(|| Module::new(engine, wasm))?) }
+
+/// As `compile`, while the project runs already: it goes first where there are fewer processors than threads.
+pub fn compile_quietly(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    let pool = pool_builder(wasm.len()).start_handler(|_| step_back()).build()?;
+    match CODE_CACHE.get() {
+        Some(dir) => compile_cached(pool, engine, wasm, dir),
+        None => compile_in(pool, engine, wasm),
+    }
+}
+
+/// Lets other threads have most of the processor's time where both want it.
+fn step_back() {
+    // SAFETY: this only concerns the thread that calls it; on Linux "process" 0 is that thread.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
 }
 
 /// Tells `perf` where a module's functions are, when FASTWARP_PERF_MAP is set: they have no symbols of their own.
@@ -162,15 +190,19 @@ static CODE_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// From now on, keeps the machine code of projects in this directory. Off unless called.
 pub fn set_code_cache(dir: PathBuf) { let _ = CODE_CACHE.set(dir); }
 
-/// The module of a project as the compiler wrote it, from the cache if there is one.
-pub fn compile_project(engine: &Engine, wasm: Vec<u8>) -> Result<Module> {
-    let pool = pool(wasm.len())?;
-    let wasm = pool.install(move || crate::hints::add(&crate::exnref::translate(&wasm)?))?;
+/// The code of a project as Cranelift shall get it, and where its functions went.
+pub fn prepare(wasm: &[u8]) -> Result<(Vec<u8>, crate::order::Order)> { pool(wasm.len())?.install(|| crate::hints::add_in_order(&crate::exnref::translate(wasm)?)) }
+
+/// The module of a project after `prepare`, from the cache if there is one.
+pub fn compile_project(engine: &Engine, wasm: &[u8]) -> Result<Module> {
     match CODE_CACHE.get() {
-        Some(dir) => compile_cached(pool, engine, &wasm, dir),
-        None => compile_in(pool, engine, &wasm),
+        Some(dir) => compile_cached(pool(wasm.len())?, engine, wasm, dir),
+        None => compile(engine, wasm),
     }
 }
+
+/// Whether machine code of projects is kept. Then a project that ran before starts with all of its code.
+pub fn has_code_cache() -> bool { CODE_CACHE.get().is_some() }
 
 /// Has the allocator return its free pages to the system; only glibc keeps enough of them to matter.
 pub fn trim() {
