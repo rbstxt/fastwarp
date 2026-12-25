@@ -269,6 +269,23 @@ async function externallyVisibleReads() {
     b.flag(p.call());
     await check('sensing_of reads memory', b.done());
   }
+
+  // The same is true across a call when z is a hidden input and output. The extra outputs keep the
+  // callee large enough that it is not inlined away before the test can exercise the call boundary.
+  {
+    const b = builder({z: 5});
+    const inner = b.proc('inner');
+    const outer = b.proc('outer');
+    const stage = ['sensing_of_object_menu', {}, {OBJECT: ['_stage_', null]}];
+    inner.define([
+      b.out(['sensing_of', {OBJECT: stage}, {PROPERTY: ['z', null]}]),
+      ...Array.from({length: 30}, (_, i) => b.out('x' + i)),
+      b.set('z', 50)
+    ]);
+    outer.define([b.set('z', 12), inner.call(), b.out(b.v('z'))]);
+    b.flag(outer.call());
+    await check('sensing_of across a carried call', b.done());
+  }
 }
 
 async function recursiveArgumentCache() {
