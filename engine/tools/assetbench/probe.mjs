@@ -1,5 +1,5 @@
-// Compares raw, normalized and worker-rasterized SVG costume pixels inside Chromium.
-// The report is aggregate counts and hashes only; project pictures never leave the job.
+// Compares costume rasterization methods inside Chromium. The report is aggregate counts,
+// timings and hashes only; project pictures never leave the job.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { serve } from '../ref/server.mjs';
 import { launch } from '../conform/common.mjs';
@@ -18,8 +18,11 @@ try {
     mkdirSync('out', { recursive: true });
     writeFileSync('out/asset-probe.json', JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result.totals));
-    for (const [key, row] of Object.entries(result.table).sort((a, b) => b[1].count - a[1].count)) {
-        console.log(`${key}\tcount ${row.count}\traw ${row.rawSame}\tworker ${row.workerSame}\tboth ${row.bothSame}\tbytes ${row.bytes}`);
+    for (const [key, row] of Object.entries(result.table.svg).sort((a, b) => b[1].count - a[1].count)) {
+        console.log(`svg ${key}\tcount ${row.count}\tsame ${JSON.stringify(row.same)}\tms ${JSON.stringify(row.ms)}\tbytes ${row.bytes}`);
+    }
+    for (const [key, row] of Object.entries(result.table.bitmap).sort((a, b) => b[1].count - a[1].count)) {
+        console.log(`bitmap ${key}\tcount ${row.count}\tdirect ${row.direct}\tworker ${row.worker}\tms ${JSON.stringify(row.ms)}\tbytes ${row.bytes}`);
     }
 } finally {
     await browser.close();
