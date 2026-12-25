@@ -413,7 +413,6 @@ fn exports(store: &mut Store<Host>, rt: &Instance) -> Result<Wasm> {
         root_remove: f!("rt_root_remove"),
         list_root: f!("rt_list_root"),
         list_copy: f!("rt_list_copy"),
-        list_drop: f!("rt_list_drop"),
         cmd_reset: f!("rt_cmd_reset"),
         gc_maybe: f!("rt_gc_maybe"),
         goto: f!("rt_goto"),

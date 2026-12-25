@@ -1,6 +1,6 @@
 // Projects about scripts and their order, written as short trees, for fuzz-threads.mjs and thread-cases.mjs.
 //
-// {sprites: [{name, hidden?, vars?, costumes?, sounds?: {name: seconds}, scripts: [[hat, ...blocks]], procs?: {name: {warp?, body}}}], backdrops?: [names], fenced?}
+// {sprites: [{name, hidden?, vars?, lists?: {name: items}, costumes?, sounds?: {name: seconds}, scripts: [[hat, ...blocks]], procs?: {name: {warp?, body}}}], backdrops?: [names], fenced?}
 // The first sprite is the stage. A block is an array: its name, then its arguments; a body is an array of blocks.
 // An argument is a number, a text or a reporter, which is an array too. All sprites share the list "log" and the
 // variables of the stage; those of a sprite belong to each of its clones.
@@ -11,6 +11,11 @@ const BLOCKS = {
     log: ['data_addtolist', ['ITEM'], () => field('LIST', 'log', 'log')],
     insertLog: ['data_insertatlist', ['INDEX', 'ITEM'], () => field('LIST', 'log', 'log')],
     clearLog: ['data_deletealloflist', [], () => field('LIST', 'log', 'log')],
+    // Lists of the sprite itself, whose name comes first.
+    addTo: ['data_addtolist', ['ITEM'], 'list'],
+    clearList: ['data_deletealloflist', [], 'list'],
+    deleteOf: ['data_deleteoflist', ['INDEX'], 'list'],
+    insertAt: ['data_insertatlist', ['INDEX', 'ITEM'], 'list'],
     wait: ['control_wait', ['DURATION']],
     waitUntil: ['control_wait_until', ['CONDITION']],
     repeat: ['control_repeat', ['TIMES', 'SUBSTACK']],
@@ -106,6 +111,8 @@ const BLOCKS = {
     current: ['sensing_current', [], name => field('CURRENTMENU', name)],
     counter: ['control_get_counter', []],
     itemOfLog: ['data_itemoflist', ['INDEX'], () => field('LIST', 'log', 'log')],
+    itemOf: ['data_itemoflist', ['INDEX'], 'list'],
+    lengthOf: ['data_lengthoflist', [], 'list'],
     logLength: ['data_lengthoflist', [], () => field('LIST', 'log', 'log')]
 };
 const HATS = {
@@ -167,7 +174,8 @@ export function project ({sprites, backdrops = ['one'], fenced = true}) {
                 blocks[id].inputs.n = input(values[1] ?? 0, id);
                 return id;
             }
-            const [opcode, names, fields] = BLOCKS[name] ?? (() => { throw new Error(`unknown block ${name}`); })();
+            const [opcode, names, more] = BLOCKS[name] ?? (() => { throw new Error(`unknown block ${name}`); })();
+            const fields = more === 'list' ? list => field('LIST', list, `l${index}_${list}`) : more;
             // A field that is not always the same comes first.
             const id = put(opcode, fields ? {fields: fields.length ? fields(values.shift()) : fields()} : {});
             args(id, names, values);
@@ -206,7 +214,7 @@ export function project ({sprites, backdrops = ['one'], fenced = true}) {
         return {
             isStage, name: isStage ? 'Stage' : sprite.name, blocks, comments: isStage && !fenced ? {c: {text: '{"runtimeOptions":{"fencing":false}} // _twconfig_', x: 0, y: 0, width: 1, height: 1, blockId: null, minimized: false}} : {}, currentCostume: 0, sounds: Object.entries(sprite.sounds ?? {}).map(sound), volume: 100, layerOrder: index,
             variables: Object.fromEntries(Object.entries(sprite.vars ?? {}).map(([name, value]) => [`v${index}_${name}`, [name, value]])),
-            lists: isStage ? {log: ['log', []]} : {}, broadcasts: {},
+            lists: {...(isStage ? {log: ['log', []]} : {}), ...Object.fromEntries(Object.entries(sprite.lists ?? {}).map(([name, items]) => [`l${index}_${name}`, [name, items]]))}, broadcasts: {},
             costumes: (isStage ? backdrops : sprite.costumes ?? ['box']).map(costume),
             ...(isStage ? {tempo: 60, videoTransparency: 50, videoState: 'off', textToSpeechLanguage: null} : {visible: !sprite.hidden, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'})
         };
