@@ -19,3 +19,4 @@ for(const [s,c] of [...count].sort((a,b)=>b[1]-a[1]).slice(0,+n))console.log('SH
 const kinds={};for(const t of p.targets)for(const c of t.costumes){const f=path.join(dir,'assets',c.md5ext),g=[f,path.join(dir,c.md5ext)].find(x=>fs.existsSync(x));let k=c.dataFormat;if(g){const b=fs.readFileSync(g);if(k==='png'){let a=8;const ch=new Set();while(a<b.length){ch.add(b.toString('latin1',a+4,a+8));a+=12+b.readUInt32BE(a);}k+=' '+[...ch].join('/')+` type${b[25]} depth${b[24]}`;}if(k==='svg'){const s=b.toString();k+=['<image','gradient','<text','<path','jpeg'].filter(x=>s.toLowerCase().includes(x)).join(' ');}}
  k+=` res${c.bitmapResolution??1}`;kinds[k]=(kinds[k]??0)+1;}
 console.log('COSTUMES',JSON.stringify(kinds));
+// December 25
