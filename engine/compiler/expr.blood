@@ -997,10 +997,18 @@ pub fn in_bounds(c: C, l: u64, i: u64) -> bool {
     r.lo >= 1 && r.lo <= r.hi && r.hi <= c.vs[l].n.to_i64()
 }
 
+/// 変数の値が整数と分かっているか。添字「v + 定数」を、vを整数にしてから足してよいのはこの時だけ:
+/// vが-0.75なら、v + 3 は2番目だが、先に整数にすると3番目になる
+pub fn whole_var(c: C, v: u64) -> bool {
+    if c.locd[v] != NONE { return true }
+    let r = var_bounds(c, v)
+    r.lo <= r.hi
+}
+
 fn load_known(mut c: C, n: N, op: u8) {
     if op == F64LD && is_pure_list(c, n.a) {
         let la = linear_var(c, n.b)
-        if la.0 != NONE && la.0 != NO_LIN {
+        if la.0 != NONE && la.0 != NO_LIN && whole_var(c, la.0) {
             let hit = lcache_get(c, n.a, la.0, la.1)
             if hit != NONE {
                 c.get_(hit)
