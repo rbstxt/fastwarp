@@ -40,7 +40,7 @@ fn store_var_i32(mut c: C, v: u64) {
             c.i32(1)
             c.set_(c.locd_flag[v])
         }
-        c.have[v] = (c.have[v] | 5) & (NONE - 16)
+        c.have[v] = (c.have[v] | 13) & (NONE - 48)
     } else {
         c.b(0xB7)
         keep_var(mut c, v)

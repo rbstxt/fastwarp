@@ -873,7 +873,7 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
                     c.i32(1)
                     c.set_(c.locd_flag[s.a])
                 }
-                c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+                c.have[s.a] = (c.have[s.a] | 13) & (NONE - 48)
                 remember_bounds(mut c, s.a, r)
                 return
             }
@@ -882,6 +882,8 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
                 c.have[s.a] |= 16
                 return
             }
+            let fin = !breaks(c) && finite_expr(c, s.b)
+            let fk = if !breaks(c) { find_floor(c, s.b) } else { NONE }
             let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
             if r.lo <= r.hi && is_arith(c.ns[s.b].op) {
                 integer(mut c, s.b)
@@ -928,6 +930,11 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
             } else {
                 keep_var(mut c, s.a)
                 remember_bounds(mut c, s.a, r)
+                if fin { c.have[s.a] |= 8 }
+                if fk != NONE {
+                    c.hvar[s.a] = fk
+                    c.have[s.a] |= 32
+                }
             }
         }
         .Push => push(mut c, s.a, s.b),
@@ -1400,7 +1407,7 @@ fn set_select(mut c: C, s: S) -> bool {
             c.b(0x72)
             c.set_(c.locd_flag[v])
         }
-        c.have[v] = (c.have[v] | 5) & (NONE - 16)
+        c.have[v] = (c.have[v] | 13) & (NONE - 48)
         remember_bounds(mut c, v, unknown_bounds())
         free(mut c, TI, k)
         return true
@@ -1421,7 +1428,7 @@ fn set_select(mut c: C, s: S) -> bool {
         c.i32(1)
         c.set_(c.locd_flag[v])
     }
-    c.have[v] = (c.have[v] | 5) & (NONE - 16)
+    c.have[v] = (c.have[v] | 13) & (NONE - 48)
     remember_bounds(mut c, v, unknown_bounds())
     free(mut c, TI, k)
     true
@@ -1484,13 +1491,16 @@ fn branch(mut c: C, s: S) {
     place(mut c, done)
 }
 
-/// repeatの周回。入口のhaveはtop、残りの回数はnにある。guessesは、整数だと確かめた変数
-fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, r: Bounds, n: u64, narrow: bool) {
+/// repeatの周回。入口のhaveはtop、残りの回数はnにある。guessesとcintsは、整数だと確かめた変数
+fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, pre: Vec<(u64, bool)>, cints: Vec<(u64, Bounds)>, cpre: Vec<(u64, bool)>, r: Bounds, n: u64, narrow: bool) {
     let active = counters(mut c, s, m, before, r.hi, r.lo)
-    steady_integers(mut c, guesses, m, mut active)
+    steady_integers(mut c, guesses, pre, m, mut active, NEAR)
+    const_integers(mut c, cints, cpre, mut active)
+    step_integers(mut c, s.b, m, before, mut active)
     let texts = own_texts(mut c, s, s.b, m)
     let sets = c.letters.len()
     let tests = remember_tests(mut c, s, m)
+    let fls = remember_floors(mut c, s.b, m)
     let solo = c.solo
     if active.len() != 0 { c.solo = true }
     c.b(0x03)
@@ -1515,8 +1525,9 @@ fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses:
     end(mut c)
     c.solo = solo
     for v in texts { c.own[v] = false }
+    forget_floors(mut c, fls)
     forget_tests(mut c, tests, sets)
-    end_counters(mut c, active)
+    end_counters(mut c, active, m)
 }
 
 /// repeat n { x = x に同じ文字を足す } なら、できあがる文字列を一度に作る
@@ -1630,6 +1641,8 @@ fn repeat(mut c: C, s: S) {
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
         let guesses = guess_integers(mut c, s, m, outside, r.lo > r.hi || r.hi > MANY)
+        let cints = if r.lo > r.hi || r.hi >= FEW { const_loop_ints(c, s, m, outside, guesses) } else { [] }
+        let branched = false
         if guesses.len() != 0 {
             c.get_(n)
             if narrow {
@@ -1643,22 +1656,70 @@ fn repeat(mut c: C, s: S) {
                 c.i64((MANY - FEW + 1).to_u64())
                 c.b(0x54)
             }
-            check_integers(mut c, guesses, outside)
+            let chk = check_integers(mut c, guesses, outside, NEAR, true)
+            let pre = chk.0
+            let cchk = check_const_ints(mut c, cints, outside, true)
+            let cpre = cchk.0
+            c.rel.push(LIKELY + c.o.len())
             if_(mut c)
-            let known = believe(mut c, guesses, outside)
+            let known = believe(mut c, guesses, outside, NEAR)
+            believe_const(mut c, cints, mut known)
             let twice = c.twice
             let mark = c.spilled.len()
             c.twice = true
-            rounds(mut c, s, m, known, top, guesses, Bounds { lo: FEW, hi: MANY }, n, narrow)
+            rounds(mut c, s, m, known, top, guesses, pre, cints, cpre, Bounds { lo: FEW, hi: MANY }, n, narrow)
             c.sure = []
             unspill(mut c, mark)
             c.twice = twice
             else_(mut c)
             c.have = top.clone()
+            free_pre(mut c, pre)
+            free_pre(mut c, cpre)
+            branched = true
+        } else if cints.len() != 0 {
+            let cchk = check_const_ints(mut c, cints, outside, false)
+            let cpre = cchk.0
+            if cchk.1 {
+                if r.lo > r.hi || r.lo < FEW {
+                    c.get_(n)
+                    if narrow {
+                        c.i32(FEW)
+                        c.b(0x4E)
+                    } else {
+                        c.i64(FEW.to_u64())
+                        c.b(0x59)
+                    }
+                    c.b(0x71)
+                }
+                c.rel.push(LIKELY + c.o.len())
+                if_(mut c)
+                let known = outside.clone()
+                believe_const(mut c, cints, mut known)
+                let twice = c.twice
+                let mark = c.spilled.len()
+                c.twice = true
+                rounds(mut c, s, m, known, top, [], [], cints, cpre, r, n, narrow)
+                c.sure = []
+                unspill(mut c, mark)
+                c.twice = twice
+                else_(mut c)
+                c.have = top.clone()
+                free_pre(mut c, cpre)
+                branched = true
+            } else {
+                rounds(mut c, s, m, outside, top, [], [], cints, cpre, r, n, narrow)
+                free_pre(mut c, cpre)
+                end_flags(mut c, flags)
+                c.have = move top
+                settle(mut c, outside, m)
+                end(mut c)
+                meet(mut c, outside)
+                free(mut c, ty, n)
+                return
+            }
         }
-        let none: Vec<u64> = []
-        rounds(mut c, s, m, outside, top, none, r, n, narrow)
-        if guesses.len() != 0 { end(mut c) }
+        rounds(mut c, s, m, outside, top, [], [], [], [], r, n, narrow)
+        if branched { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
@@ -1690,43 +1751,159 @@ fn repeat(mut c: C, s: S) {
     place(mut c, done)
 }
 
-/// 番号をi32で数える版。条件で終わったら2つ外のブロックの後ろへ抜け、数が大きくなりすぎたら、今までの版が続きをする
-fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>) {
+/// repeat_until (flag = k) { ...; if (cond) set flag k } の形か。当てはまれば(flag, prev, last)
+fn exit_flag(mut c: C, s: S) -> (u64, u64, u64) {
+    if s.op != Sp.Until || s.y || breaks(c) || s.b == 0 { return (NONE, 0, 0) }
+    let cn = c.ns[s.a]
+    if cn.op != Op.Eq { return (NONE, 0, 0) }
+    let a = c.ns[cn.a]
+    let b = c.ns[cn.b]
+    let flag: u64 = NONE
+    let k: f64 = 0.0
+    if a.op == Op.Var && b.op == Op.Num && b.f == b.f {
+        flag = a.a
+        k = b.f
+    } else if b.op == Op.Var && a.op == Op.Num && a.f == a.f {
+        flag = b.a
+        k = a.f
+    } else { return (NONE, 0, 0) }
+    if c.vs[flag].list || (c.vs[flag].m & 48) != 0 { return (NONE, 0, 0) }
+    if c.locd[flag] != NONE && (k != k.floor() || k < -2147483648.0 || k > 2147483647.0) { return (NONE, 0, 0) }
+    let prev: u64 = 0
+    let last = s.b
+    while c.ss[last].nx != 0 {
+        prev = last
+        last = c.ss[last].nx
+    }
+    let ls = c.ss[last]
+    if ls.op != Sp.If || ls.c != 0 || ls.b == 0 || c.imp[ls.a] { return (NONE, 0, 0) }
+    let body = c.ss[ls.b]
+    if body.op != Sp.Set || body.a != flag || body.nx != 0 { return (NONE, 0, 0) }
+    let kv = c.ns[body.b]
+    if kv.op != Op.Num || kv.f != k { return (NONE, 0, 0) }
+    let m2 = Vec.filled<u64>(c.vs.len() + 1, 0)
+    if prev != 0 {
+        c.ss[prev].nx = 0
+        walk(c, s.b, mut m2)
+        c.ss[prev].nx = last
+    }
+    see(c, ls.a, mut m2)
+    if m2[flag] != 0 || m2[c.vs.len()] != 0 { return (NONE, 0, 0) }
+    (flag, prev, last)
+}
+
+/// beforeの範囲から、flag != k がループ入口で確かか
+fn misses_flag(c: C, before: Vec<u64>, flag: u64, k: f64) -> bool {
+    if (before[flag] >> 8) == 0 { return false }
+    let r = c.bounds[(before[flag] >> 8) - 1]
+    r.lo <= r.hi && (k < r.lo.to_f64() || k > r.hi.to_f64())
+}
+
+/// flagに定数kを入れる(i32ローカルで持っている場合にも対応)
+fn set_flag_const(mut c: C, flag: u64, k: f64) {
+    if c.locd[flag] != NONE {
+        c.i32(k.to_i64())
+        c.set_(c.locd[flag])
+        c.have[flag] = (c.have[flag] | 13) & (NONE - 48)
+    } else {
+        c.f64(k)
+        keep_var(mut c, flag)
+    }
+}
+
+/// 番号をi32で数える版・NaN検査を省く版。条件で終わったら2つ外のブロックの後ろへ抜け、数が大きくなりすぎたら、今までの版が続きをする
+fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, pre: Vec<(u64, bool)>, lim: i64, non_nan: Vec<u64>, finite: Vec<u64>) {
+    trust_floats(mut c, s, non_nan, finite)
     let active = counters(mut c, s, m, before, 0, 0)
     let watched: Vec<u64> = []
-    moving_integers(mut c, guesses, m, mut watched)
+    moving_integers(mut c, guesses, pre, m, mut watched, lim)
     for v in watched { active.push(v) }
-    steady_integers(mut c, guesses, m, mut active)
+    steady_integers(mut c, guesses, pre, m, mut active, lim)
+    step_integers(mut c, s.b, m, before, mut active)
     let texts = own_texts(mut c, s, s.b, m)
     let sets = c.letters.len()
     let tests = remember_tests(mut c, s, m)
     let solo = c.solo
     if active.len() != 0 { c.solo = true }
+    let ef = exit_flag(mut c, s)
+    let flagged = ef.0 != NONE
+    let k: f64 = if flagged { c.ns[c.ss[c.ss[ef.2].b].b].f } else { 0.0 }
+    if flagged && !misses_flag(c, before, ef.0, k) {
+        cond(mut c, s.a)
+        if_(mut c)
+        give_back(mut c, active, m)
+        c.b(0x0C)
+        c.b(2)
+        end(mut c)
+    }
+    let budget: u64 = NONE
+    if watched.len() != 0 {
+        let step = guess_max_step(mut c, s, guesses, m)
+        let iters = (lim / 2) / step
+        budget = local(mut c, TI)
+        c.i32(if iters > 1 { iters } else { 2 })
+        c.set_(budget)
+    }
+    let stop: u64 = if flagged { c.ss[ef.2].a } else { 0 }
     c.b(0x02)
     c.b(0x40)
     c.nest += 1
     c.b(0x03)
     c.b(0x40)
     c.nest += 1
-    in_reach(mut c, watched, 1)
-    cond(mut c, s.a)
-    if s.op == Sp.While { c.b(0x45) }
-    if_(mut c)
-    give_back(mut c, active)
-    c.b(0x0C)
-    c.b(4)
-    end(mut c)
-    release(mut c)
-    list_of(mut c, s.b)
-    settle(mut c, top, m)
-    c.b(0x0C)
-    c.b(0)
-    end(mut c)
-    end(mut c)
+    if budget != NONE {
+        c.get_(budget)
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(budget)
+        c.b(0x45)
+        c.b(0x0D)
+        c.b(1)
+    }
+    if flagged {
+        if ef.1 != 0 {
+            c.ss[ef.1].nx = 0
+            list_of(mut c, s.b)
+            c.ss[ef.1].nx = ef.2
+        }
+        settle(mut c, top, m)
+        c.forks = true
+        if c.ns[stop].op == Op.Not {
+            cond(mut c, c.ns[stop].a)
+        } else {
+            cond(mut c, stop)
+            c.b(0x45)
+        }
+        c.b(0x0D)
+        c.b(0)
+        release(mut c)
+        end(mut c)
+        set_flag_const(mut c, ef.0, k)
+        give_back(mut c, active, m)
+        c.b(0x0C)
+        c.b(2)
+        end(mut c)
+    } else {
+        cond(mut c, s.a)
+        if s.op == Sp.While { c.b(0x45) }
+        if_(mut c)
+        give_back(mut c, active, m)
+        c.b(0x0C)
+        c.b(4)
+        end(mut c)
+        release(mut c)
+        list_of(mut c, s.b)
+        settle(mut c, top, m)
+        c.b(0x0C)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+    }
+    if budget != NONE { free(mut c, TI, budget) }
     c.solo = solo
     for v in texts { c.own[v] = false }
     forget_tests(mut c, tests, sets)
-    end_counters(mut c, active)
+    end_counters(mut c, active, m)
 }
 
 fn while_(mut c: C, s: S) {
@@ -1739,25 +1916,33 @@ fn while_(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let none: Vec<u64> = []
         let guesses = if s.op == Sp.Forever { none } else { guess_integers(mut c, s, m, outside, true) }
-        if guesses.len() != 0 {
+        let fg = if s.op == Sp.Forever { (none.clone(), none.clone()) } else { float_guards(c, s, m, outside) }
+        let fast = guesses.len() != 0 || fg.0.len() != 0
+        if fast {
+            let lim = guess_limit(c, s, guesses)
             c.b(0x02)
             c.b(0x40)
             c.nest += 1
-            c.i32(1)
-            check_integers(mut c, guesses, outside)
+            let chk = check_integers(mut c, guesses, outside, lim / 2, false)
+            let pre = chk.0
+            let has = check_floats(mut c, fg.0, fg.1, chk.1)
+            if !has { c.i32(1) }
+            c.rel.push(LIKELY + c.o.len())
             if_(mut c)
-            let known = believe(mut c, guesses, outside)
+            let known = believe(mut c, guesses, outside, lim / 2)
             let twice = c.twice
             let mark = c.spilled.len()
             c.twice = true
-            counted_while(mut c, s, m, known, top, guesses)
+            counted_while(mut c, s, m, known, top, guesses, pre, lim, fg.0, fg.1)
             c.sure = []
             unspill(mut c, mark)
             c.twice = twice
             end(mut c)
+            free_pre(mut c, pre)
             c.have = top.clone()
         }
         let active = counters(mut c, s, m, outside, 0, 0)
+        step_integers(mut c, s.b, m, outside, mut active)
         let texts = own_texts(mut c, s, s.b, m)
         let sets = c.letters.len()
         let tests = remember_tests(mut c, s, m)
@@ -1785,8 +1970,8 @@ fn while_(mut c: C, s: S) {
         c.solo = solo
         for v in texts { c.own[v] = false }
         forget_tests(mut c, tests, sets)
-        end_counters(mut c, active)
-        if guesses.len() != 0 { end(mut c) }
+        end_counters(mut c, active, m)
+        if fast { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
         return
@@ -1870,7 +2055,7 @@ fn each(mut c: C, s: S) {
             drop_icse_var(mut c, s.a)
             drop_lcache_var(mut c, s.a)
             c.set_(c.locd[s.a])
-            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 48)
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }
@@ -1889,7 +2074,7 @@ fn each(mut c: C, s: S) {
         end(mut c)
         c.solo = solo
         for v in texts { c.own[v] = false }
-        end_counters(mut c, active)
+        end_counters(mut c, active, m)
         end_flags(mut c, flags)
         c.have = move top
         free(mut c, ty, n)

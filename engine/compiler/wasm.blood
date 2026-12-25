@@ -240,6 +240,8 @@ pub fn begin(mut c: C, np: u64) {
     c.spine = NONE
     c.memos.clear()
     c.letters.clear()
+    c.floors.clear()
+    c.hvar = Vec.filled<u64>(n, NONE)
     c.kept.clear()
     c.icse.clear()
     c.lcache.clear()
