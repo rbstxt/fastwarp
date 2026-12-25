@@ -714,6 +714,13 @@ pub fn index(mut c: C, i: u64) {
         c.i32(n.f.to_i64() - 1)
         return
     }
+    if n.op == Op.Arg && c.deep == 0 && c.p != NONE {
+        let k = n.a - c.ps[c.p].a0
+        if k < c.argi.len() && c.argi[k] != NONE {
+            c.get_(c.argi[k])
+            return
+        }
+    }
     if fits(c, i) { integer(mut c, i) } else {
         nf(mut c, i)
         whole_index(mut c)
@@ -880,7 +887,12 @@ pub fn nx(mut c: C, i: u64) {
     }
     if n.op == Op.Arg {
         if c.deep != 0 {
-            c.get_(c.inlined[n.a - c.inline_base])
+            let k = n.a - c.inline_base
+            if k < c.inlinedn.len() && c.inlinedn[k] != NONE {
+                c.get_(c.inlinedn[k])
+                return
+            }
+            c.get_(c.inlined[k])
             cast(mut c, n.m)
             return
         }
@@ -920,21 +932,9 @@ pub fn nx(mut c: C, i: u64) {
         to_num(mut c)
         return
     }
-    let got = index_local(mut c, n.a, n.b)
-    let t = got.0
-    inside(mut c, n.a, t)
-    c.b(0x04)
-    c.b(TD)
-    elem(mut c, n.a, t)
-    c.mem(F64LD, 0)
-    cast_item(mut c, n.a)
-    c.b(0x05)
-    if plain_index(c, n.b) { c.f64(0.0) } else {
-        aside(mut c, n)
-        to_num(mut c)
-    }
-    c.b(0x0B)
-    if got.1 { free(mut c, TI, t) }
+    get_value(mut c, n)
+    c.b(0xBF)
+    cast(mut c, n.m)
 }
 
 /// 定数の添字。範囲外なら必ず空文字
@@ -955,7 +955,7 @@ pub fn nothing(mut c: C) {
 
 /// リストlのk番目の値をf64のビットとして積む(範囲外は空文字)。同じ要素の2回目からはローカルを読む
 fn item(mut c: C, l: u64, k: u64) {
-    let at = if c.cold { NONE } else { item_at(mut c, l, k) }
+    let at = if c.cold { NONE } else { item_at(mut c, l, k, NONE) }
     if c.cold { for i in 0..c.els.len() { if c.els[i].v == l && c.els[i].k == k { at = i } } }
     if item_known(c, at) {
         c.get_(c.els[at].loc)
@@ -1027,6 +1027,13 @@ fn get_value(mut c: C, n: N) {
         get_slow(mut c, n)
         return
     }
+    let ai = steady_arg(c, n.b)
+    let at = if ai != NONE && !c.cold { item_at(mut c, n.a, NONE, ai) } else { NONE }
+    if item_known(c, at) {
+        c.get_(c.els[at].loc)
+        c.b(0xBD)
+        return
+    }
     let got = index_local(mut c, n.a, n.b)
     let t = got.0
     inside(mut c, n.a, t)
@@ -1042,7 +1049,19 @@ fn get_value(mut c: C, n: N) {
         aside(mut c, n)
     }
     c.b(0x0B)
+    if at != NONE {
+        c.b(0xBF)
+        c.tee_(c.els[at].loc)
+        c.b(0xBD)
+        item_mark(mut c, at)
+    }
     if got.1 { free(mut c, TI, t) }
+}
+
+/// 手続きの途中で変わらない引数の添字か。後ろへ戻る分岐では覚えている印が入り合わない
+fn steady_arg(c: C, i: u64) -> u64 {
+    if c.deep != 0 || c.p == NONE { return NONE }
+    if c.ns[i].op == Op.Arg { c.ns[i].a } else { NONE }
 }
 
 /// 速い経路。NaNは「厳密な経路でやり直す」の意味
@@ -1088,6 +1107,12 @@ pub fn nf(mut c: C, i: u64) {
             load_known(mut c, n, F64LD)
             return
         }
+        let ai = steady_arg(c, n.b)
+        let at = if ai != NONE && !c.cold { item_at(mut c, n.a, NONE, ai) } else { NONE }
+        if item_known(c, at) {
+            c.get_(c.els[at].loc)
+            return
+        }
         let got = index_local(mut c, n.a, n.b)
         let t = got.0
         inside(mut c, n.a, t)
@@ -1096,8 +1121,12 @@ pub fn nf(mut c: C, i: u64) {
         elem(mut c, n.a, t)
         c.mem(F64LD, 0)
         c.b(0x05)
-        c.f64(FNAN)
+        nothing(mut c)
         c.b(0x0B)
+        if at != NONE {
+            c.tee_(c.els[at].loc)
+            item_mark(mut c, at)
+        }
         if got.1 { free(mut c, TI, t) }
         return
     }
@@ -1369,6 +1398,28 @@ fn ns(mut c: C, i: u64) {
     if is_leaf(n.op) {
         if small(n.m) {
             leaf_f(mut c, i)
+            return
+        }
+        if n.op == Op.Var && (c.have[n.a] & 49) == 49 {
+            known_glyph_num(mut c, n.a)
+            return
+        }
+        if n.op == Op.Var && (c.have[n.a] & 17) == 17 {
+            c.get_(c.gly[n.a])
+            c.i32(0)
+            c.b(0x4E)
+            c.b(0x04)
+            c.b(TD)
+            known_glyph_num(mut c, n.a)
+            c.b(0x05)
+            vs(mut c, i)
+            if (n.m & 48) == 0 {
+                c.b(0xBF)
+                chk(mut c)
+            } else {
+                to_num(mut c)
+            }
+            c.b(0x0B)
             return
         }
         vs(mut c, i)
@@ -1676,7 +1727,7 @@ pub fn call_plain(mut c: C, k: u64) {
     let q = c.args[k]
     let p = c.ps[q]
     let extra = c.carried[q].len()
-    let tail = extra != 0 && q == c.p && c.again != NONE
+    let tail = q == c.p && c.tailok && c.tailrec[q]
     if !tail { c.get_(0) }
     for i in 0..p.an {
         let a = c.args[k + 1 + i]
@@ -1686,16 +1737,25 @@ pub fn call_plain(mut c: C, k: u64) {
         }
     }
     if tail {
-        // 全引数を先に評価してから同時に入れ替える。変更した変数は既に引数ローカルにある。
+        // 全引数を先に評価してから同時に入れ替える。隠し引数にない値は、
+        // 次の周がメモリから読めるように呼び出し前と同じく書き戻す。
+        settle(mut c, c.tailtop, c.tailm)
+        for i in 0..extra {
+            let v = c.carried[q][i]
+            if (c.have[v] & 1) == 0 {
+                read(mut c, v)
+                c.b(0x1A)
+            }
+        }
         for i in 0..p.an { c.set_(p.an - i) }
         c.b(0x0C)
         c.u(c.nest - 1)
         return
     }
-    for i in 0..extra { read(mut c, c.carried[q][i]) }
-    if extra == 0 || q != c.p { before_call(mut c, q) }
+    for i in 0..extra { if (c.carryin[q] & (1 << i)) != 0 { read(mut c, c.carried[q][i]) } }
+    before_call(mut c, q)
     c.call_(p.fidx)
-    if extra == 0 || q != c.p { after_call(mut c, q) }
+    after_call(mut c, q)
     for i in 0..extra {
         let v = c.carried[q][extra - 1 - i]
         if c.sm {
@@ -2098,6 +2158,29 @@ fn glyph_local(mut c: C, v: u64) -> u64 {
     c.gly[v]
 }
 
+/// 値がletterブロックの答えで、その文字を覚えている変数か
+fn exact_glyph(c: C, i: u64) -> u64 {
+    let n = c.ns[i]
+    if n.op != Op.Var || c.vs[n.a].list { return NONE }
+    if (c.have[n.a] & 49) == 49 { n.a } else { NONE }
+}
+
+/// 覚えている1文字を数値として読む。数字ならその値、ほかの1文字は0。文字でなければ-1なので厳密な経路へ回す
+fn known_glyph_num(mut c: C, v: u64) {
+    let u = local(mut c, TI)
+    c.get_(c.gly[v])
+    c.i32(48)
+    c.b(0x6B)
+    c.tee_(u)
+    c.b(0xB7)
+    c.f64(0.0)
+    c.get_(u)
+    c.i32(10)
+    c.b(0x49)
+    c.b(0x1B)
+    free(mut c, TI, u)
+}
+
 /// どこかで1文字の定数と等しいか比べられる変数に印を付ける
 pub fn find_glyphs(mut c: C) {
     c.held = Vec.filled<bool>(c.vs.len(), false)
@@ -2114,7 +2197,6 @@ pub fn find_glyphs(mut c: C) {
 }
 
 /// 取り出した1文字を変数vへ入れ、すぐ後で定数の1文字と比べるために、その文字も覚えておく。
-/// 数字は数値として入るが、数字と比べる定数はglyphが断るので、文字のまま覚えてよい
 pub fn keep_letter(mut c: C, v: u64, i: u64) -> bool {
     if c.ns[i].op != Op.Letter || c.cold || c.sens[v] || breaks(c) || !c.held[v] || c.vs[v].list { return false }
     pre(mut c, i)
@@ -2197,9 +2279,13 @@ fn truth(c: C, i: u64) -> u64 {
 }
 
 fn definite(n: N) -> bool { n.op == Op.Num && n.f != 0.0 && n.f - n.f == 0.0 }
+fn finite(n: N) -> bool { n.op == Op.Num && n.f - n.f == 0.0 }
 
 /// 文字列や真偽値がありうる葉かリストの要素
 fn valued_side(n: N) -> bool { (n.op == Op.Get || is_leaf(n.op)) && (n.m & 48) != 0 }
+
+/// 空文字と数値だけがありうる葉かリストの要素。空文字はタグ付きNaNなので、数値とそのまま比べても等しくならない
+fn numeric_side(n: N) -> bool { (n.op == Op.Get || is_leaf(n.op)) && (n.m & 48) == 0 }
 
 fn leaf_or_item(mut c: C, i: u64) {
     if settled(c, i) {
@@ -2335,6 +2421,7 @@ fn in_letters(mut c: C, n: N) -> bool {
     let lo: u64 = 0
     let hi: u64 = 0
     let r = c.strs[whole.a].r
+    if r.s == r.e { return false }
     for q in r.s..r.e {
         let x = c.src[q]
         if x < ' ' || x >= 127 || x == 92 { return false }
@@ -2345,6 +2432,53 @@ fn in_letters(mut c: C, n: N) -> bool {
     }
     let v = local(mut c, TL)
     let u = local(mut c, TI)
+    if part.op == Op.Var && !breaks(c) && (c.have[part.a] & 49) == 49 {
+        // letterの答えなら、-1は空文字。空文字は空でない文字列に必ず含まれる
+        c.get_(c.gly[part.a])
+        c.tee_(u)
+        c.i32(0)
+        c.b(0x4E)
+        c.b(0x04)
+        c.b(TI)
+        c.get_(u)
+        c.i32(128)
+        c.b(0x49)
+        c.b(0x04)
+        c.b(TI)
+        if lo == 0 || hi == 0 {
+            c.i64(if lo == 0 { hi } else { lo })
+            c.get_(u)
+            c.b(0xAD)
+            c.b(0x88)
+            c.b(0xA7)
+            c.get_(u)
+            c.i32(64)
+            c.b(if lo == 0 { 0x4F } else { 0x49 })
+            c.b(0x71)
+        } else {
+            c.i64(hi)
+            c.i64(lo)
+            c.get_(u)
+            c.i32(64)
+            c.b(0x71)
+            c.b(0x1B)
+            c.get_(u)
+            c.b(0xAD)
+            c.b(0x88)
+            c.b(0xA7)
+            c.i32(1)
+            c.b(0x71)
+        }
+        c.b(0x05)
+        c.i32(0)
+        c.b(0x0B)
+        c.b(0x05)
+        c.i32(1)
+        c.b(0x0B)
+        free(mut c, TL, v)
+        free(mut c, TI, u)
+        return true
+    }
     let known = part.op == Op.Var && !breaks(c) && (c.have[part.a] & 17) == 17
     if known {
         c.get_(c.gly[part.a])
@@ -2477,7 +2611,7 @@ fn has_letter(mut c: C, n: N) -> bool {
 
 /// letterの番号と文字列を入れたローカル。narrowなら番号はi32
 @derive(Copy)
-struct LetterAt { index: u64, text: u64, unit: u64, narrow: bool }
+struct LetterAt { index: u64, text: u64, unit: u64, narrow: bool, spec: u64 }
 
 fn letter_operands(mut c: C, n: N) -> LetterAt {
     let parts = joined_parts(c, n.b)
@@ -2489,7 +2623,8 @@ fn letter_operands(mut c: C, n: N) -> LetterAt {
         if whole(c, n.a) { unwrapped(mut c) }
     }
     val(mut c, n.b)
-    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
+    let spec = if c.ns[n.b].op == Op.Var && !c.vs[c.ns[n.b].a].list { c.vs[c.ns[n.b].a].lit } else { 0u64 }
+    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow, spec: spec }
     c.set_(at.text)
     c.set_(at.index)
     at
@@ -2536,7 +2671,7 @@ fn parts_of(c: C, i: u64, mut out: Vec<u64>) {
 fn letter_of_parts(mut c: C, n: N, parts: Vec<u64>) -> LetterAt {
     let r = int_bounds(c, n.a)
     let narrow = r.lo <= r.hi
-    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow }
+    let at = LetterAt { index: local(mut c, if narrow { TI } else { TD }), text: local(mut c, TL), unit: local(mut c, TI), narrow: narrow, spec: 0u64 }
     if narrow { integer(mut c, n.a) } else {
         numx(mut c, n.a)
         if whole(c, n.a) { unwrapped(mut c) }
@@ -2579,12 +2714,40 @@ fn letter_of_parts(mut c: C, n: N, parts: Vec<u64>) -> LetterAt {
 
 /// 文字列そのもので範囲内なら、その文字(16bit)を積む。ほかはすぐ外のブロックを抜ける
 fn letter_unit(mut c: C, at: LetterAt) {
+    let spec = at.spec > 0u64 && at.spec <= c.strs.len()
+    if spec {
+        let s = str_value(mut c, at.spec - 1)
+        let base = s & 0x7_FFFF_FFFF
+        let len = c.img[base].to_u64() | (c.img[base + 1].to_u64() << 8) | (c.img[base + 2].to_u64() << 16) | (c.img[base + 3].to_u64() << 24)
+        c.get_(at.text)
+        c.i64(s)
+        c.b(0x51)
+        c.b(0x04)
+        c.b(TI)
+        c.get_(at.index)
+        if !at.narrow { whole_index(mut c) }
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(at.unit)
+        c.i32(len.to_i64())
+        c.b(0x4F)
+        c.b(0x0D)
+        c.b(1)
+        c.addr(base + 16)
+        c.get_(at.unit)
+        c.i32(1)
+        c.b(0x74)
+        c.b(0x6A)
+        c.mem(I32LD16, 0)
+        c.b(0x05)
+    }
+    let out = if spec { 1u64 } else { 0u64 }
     let h = local(mut c, TL)
     c.get_(at.text)
     c.i64(TAG_BOOL | 0xFFFF_FFFF)
     c.b(0x58)
     c.b(0x0D)
-    c.b(0)
+    c.b(out.to_u8())
     c.get_(at.index)
     if !at.narrow { whole_index(mut c) }
     c.i32(1)
@@ -2597,7 +2760,7 @@ fn letter_unit(mut c: C, at: LetterAt) {
     c.b(0xA7)
     c.b(0x4F)
     c.b(0x0D)
-    c.b(0)
+    c.b(out.to_u8())
     // 0x100の文字列(連結で伸ばしたもの)は、中身が+16の指す先にある
     c.get_(h)
     c.i64(0x100_0000_0000)
@@ -2620,6 +2783,7 @@ fn letter_unit(mut c: C, at: LetterAt) {
     c.b(0x6A)
     c.mem(I32LD16, 0)
     free(mut c, TL, h)
+    if spec { c.b(0x0B) }
 }
 
 /// rtに任せるときの引数を積む
@@ -2699,6 +2863,7 @@ fn letter(mut c: C, n: N, canon: bool, keep: u64) {
 /// rtの管理領域(1024)のC_ONES
 const ONES: u64 = 1112
 
+
 /// forks: 答えはすぐ分岐に使われる
 fn compare(mut c: C, n: N, forks: bool) {
     if fits(c, n.a) && fits(c, n.b) {
@@ -2727,6 +2892,17 @@ fn compare(mut c: C, n: N, forks: bool) {
             let left = is_bool(a.op) && sa != 2
             cond(mut c, if left { n.a } else { n.b })
             if (if left { sa } else { sb }) == 0 { c.b(0x45) }
+            return
+        }
+    }
+    if n.op == Op.Eq {
+        let ea = exact_glyph(c, n.a)
+        let eb = exact_glyph(c, n.b)
+        let x = if ea != NONE && c.ns[n.b].op == Op.Str && c.strs[c.ns[n.b].a].r.s == c.strs[c.ns[n.b].a].r.e { ea } else { if eb != NONE && c.ns[n.a].op == Op.Str && c.strs[c.ns[n.a].a].r.s == c.strs[c.ns[n.a].a].r.e { eb } else { NONE } }
+        if x != NONE {
+            c.get_(c.gly[x])
+            c.i32(0)
+            c.b(0x48)
             return
         }
     }
@@ -2778,6 +2954,13 @@ fn compare(mut c: C, n: N, forks: bool) {
         val(mut c, n.a)
         val(mut c, n.b)
         c.call_(slow_op(n.op))
+        return
+    }
+    if n.op == Op.Eq && (finite(a) && numeric_side(b) || finite(b) && numeric_side(a)) {
+        let x = if finite(a) { n.b } else { n.a }
+        nf(mut c, x)
+        c.f64(if finite(a) { a.f } else { b.f })
+        c.b(0x61)
         return
     }
     if n.op == Op.Eq && (definite(a) && valued_side(b) || definite(b) && valued_side(a)) {

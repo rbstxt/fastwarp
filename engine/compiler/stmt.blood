@@ -408,7 +408,11 @@ pub fn list_of(mut c: C, head: u64) {
             continue
         }
         let again = c.again
-        if c.ss[i].nx != 0 { c.again = NONE }
+        let tailok = c.tailok
+        if c.ss[i].nx != 0 {
+            c.again = NONE
+            c.tailok = false
+        }
         let undo: Vec<(u64, N, bool)> = []
         let gone: Vec<u64> = []
         if share { share_reads(mut c, i, mut undo, mut gone) }
@@ -417,6 +421,7 @@ pub fn list_of(mut c: C, head: u64) {
         drop_reads(mut c, c.kept.len() - lifted)
         end_reads(mut c, undo, gone)
         c.again = again
+        c.tailok = tailok
         release(mut c)
         i = c.ss[i].nx
     }
@@ -550,7 +555,7 @@ fn put(mut c: C, h: (u64, bool)) {
 
 /// 持っている値をリストlのk番目として覚える
 fn learn(mut c: C, l: u64, k: u64, h: (u64, bool)) {
-    let at = item_at(mut c, l, k)
+    let at = item_at(mut c, l, k, NONE)
     if at == NONE { return }
     c.get_(h.0)
     if !h.1 { c.b(0xBF) }
@@ -621,9 +626,11 @@ fn replace_at(mut c: C, l: u64, k: u64, x: u64) {
         c.mem(if h.1 { F64ST } else { I64ST }, k * 8)
         unmark(mut c, l, h, m)
         stir(mut c, l)
+        // 引数を添字にして覚えた要素は、この決まった番号と重なっているかもしれない
+        for q in 0..c.els.len() { if c.els[q].v == l && c.els[q].a != NONE && c.vs.len() + q < c.have.len() { c.have[c.vs.len() + q] = 0 } }
         learn(mut c, l, k, h)
         if n == NONE {
-            let at = item_at(mut c, l, k)
+            let at = item_at(mut c, l, k, NONE)
             if at != NONE {
                 else_(mut c)
                 nothing(mut c)
@@ -794,6 +801,7 @@ fn axis(mut c: C, off: u64, x: u64, add: u64) {
 
 fn one_stmt(mut c: C, i: u64) {
     let s = c.ss[i]
+    if s.op is .Repeat | .Forever | .Until | .While | .For { c.tailok = false }
     if !quiet(s) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
@@ -808,13 +816,13 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0xAA)
                 }
                 c.set_(c.locd[s.a])
-                c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+                c.have[s.a] = (c.have[s.a] | 5) & (NONE - 48)
                 remember_bounds(mut c, s.a, r)
                 return
             }
             if keep_letter(mut c, s.a, s.b) {
                 remember_bounds(mut c, s.a, r)
-                c.have[s.a] |= 16
+                c.have[s.a] |= 48
                 return
             }
             let off = if breaks(c) { vaddr(mut c, s.a) } else { 0 }
@@ -962,7 +970,7 @@ fn one_stmt(mut c: C, i: u64) {
                     finish_script(mut c)
                 } else {
                     if numeric_return(c, c.p) { numn(mut c, s.a) } else { stored_at(mut c, s.a, c.retsens[c.p]) }
-                    flush(mut c)
+                    if c.p != NONE && c.carried[c.p].len() != 0 { flush_others(mut c, c.carried[c.p]) } else { flush(mut c) }
                     c.b(0x0F)
                 }
             }
@@ -1369,7 +1377,7 @@ fn repeat(mut c: C, s: S) {
         }
         if_(mut c)
         let outside = c.have.clone()
-        let top = enter_loop(mut c, m)
+        let top = enter_loop(mut c, m, s.b)
         let flags = list_flags(mut c, m)
         let guesses = guess_integers(mut c, s, m, outside, r.lo > r.hi || r.hi > MANY)
         if guesses.len() != 0 {
@@ -1477,7 +1485,7 @@ fn while_(mut c: C, s: S) {
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
         let outside = c.have.clone()
-        let top = enter_loop(mut c, m)
+        let top = enter_loop(mut c, m, s.b)
         let flags = list_flags(mut c, m)
         let none: Vec<u64> = []
         let guesses = if s.op == Sp.Forever { none } else { guess_integers(mut c, s, m, outside, true) }
@@ -1564,7 +1572,7 @@ fn each(mut c: C, s: S) {
         if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
         m[s.a] |= 2
         let outside = c.have.clone()
-        let top = enter_loop(mut c, m)
+        let top = enter_loop(mut c, m, s.c)
         let flags = list_flags(mut c, m)
         let active: Vec<u64> = []
         let texts = own_texts(mut c, s, s.c, m)
@@ -1609,7 +1617,7 @@ fn each(mut c: C, s: S) {
         c.get_(n)
         if whole_var {
             c.set_(c.locd[s.a])
-            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 48)
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }
@@ -1759,33 +1767,55 @@ fn args_to_locals(mut c: C, k: u64, p: P) -> Vec<u64> {
 /// 小さな手続きを、呼ばずにその場に書く。変数をローカルに置いたまま続けられる。
 /// 式はpreなどが書き換えるので、終わったら元に戻し、別の呼び出しや手続き自身の本体でも使えるようにする
 fn inline_small(mut c: C, k: u64, p: P) -> bool {
-    if !in_place(c, c.args[k]) { return false }
+    let q = c.args[k]
+    if !in_place(c, q) || c.inlining[q] { return false }
     let args = args_to_locals(mut c, k, p)
+    // 数値の演算に何度も使う引数は、入り口で一度だけ数値にしておく。元の値はそのまま残る
+    let argsn: Vec<u64> = []
+    for i in 0..p.an {
+        let q = p.a0 + i
+        if c.used_args[q] >= 2 && (c.params[q].m & 60) != 0 {
+            let t = local(mut c, TD)
+            c.get_(args[i])
+            cast(mut c, c.params[q].m)
+            c.set_(t)
+            argsn.push(t)
+        } else {
+            argsn.push(NONE)
+        }
+    }
     let was = c.inlined.clone()
+    let wasn = c.inlinedn.clone()
     let base = c.inline_base
     let twice = c.twice
     let mark = c.spilled.len()
     c.inlined = args.clone()
+    c.inlinedn = argsn.clone()
     c.inline_base = p.a0
     c.twice = true
     c.deep += 1
-    // 自分を呼ぶ手続きの中なら、そこからの呼び出しは普通の呼び出しにする
+    // 自分や互いに呼び合う手続きの中なら、そこからの呼び出しは普通の呼び出しにする
+    c.inlining[q] = true
     let again = c.again
     c.again = NONE
     release(mut c)
     list_of(mut c, p.body)
     c.again = again
+    c.inlining[q] = false
     c.deep -= 1
     unspill(mut c, mark)
     c.twice = twice
     c.inlined = move was
+    c.inlinedn = move wasn
     c.inline_base = base
     for t in args { free(mut c, TD, t) }
+    for t in argsn { if t != NONE { free(mut c, TD, t) } }
     true
 }
 
 /// その場に書く手続きの大きさの上限。式と文の数
 pub const SMALL: u64 = 40
+const SOLO: u64 = 60
 const LARGE: u64 = 100000
 
 /// 手続きpをその場に書いたときの、式と文の数を求める。書けないものはLARGE。中断も途中の終了もせず、ループもない本体に限る。
@@ -1796,7 +1826,7 @@ fn weigh(mut c: C, p: u64) {
     let q = c.ps[p]
     c.fits[p] = ASKED
     let size = if q.body == 0 || q.y || q.ret { LARGE } else { weight_of(mut c, q.body) }
-    c.fits[p] = if size > SMALL || c.fits[p] == BACK { LARGE } else { size }
+    c.fits[p] = if size > SOLO { LARGE } else { size }
 }
 
 const UNKNOWN: u64 = 1000001
@@ -1813,7 +1843,7 @@ fn placed_size(c: C, head: u64) -> u64 {
             .If => { sum += placed_size(c, s.b) + placed_size(c, s.c) }
             .Repeat | .Until | .While | .Forever => { sum += placed_size(c, s.b) }
             .For => { sum += placed_size(c, s.c) }
-            .Call => { if c.fits[c.args[s.a]] <= SMALL { sum += c.fits[c.args[s.a]] } }
+            .Call => { if c.fits[c.args[s.a]] <= inline_size(c, c.args[s.a]) { sum += c.fits[c.args[s.a]] } }
             _ => {}
         }
         i = s.nx
@@ -1824,7 +1854,7 @@ fn placed_size(c: C, head: u64) -> u64 {
 fn weight_of(mut c: C, head: u64) -> u64 {
     let size: u64 = 0
     let i = head
-    while i != 0 && size <= SMALL {
+    while i != 0 && size <= SOLO {
         let s = c.ss[i]
         size += 1
         match s.op {
@@ -1838,7 +1868,7 @@ fn weight_of(mut c: C, head: u64) -> u64 {
             .Call => {
                 let q = c.args[s.a]
                 weigh(mut c, q)
-                size += if c.fits[q] > SMALL { 6 } else { c.fits[q] }
+                size += if c.fits[q] > inline_size(c, q) { 6 } else { c.fits[q] }
                 for j in 0..c.ps[q].an { size += nodes(c, c.args[s.a + 1 + j]) }
             }
             _ => { return LARGE }
@@ -2046,10 +2076,24 @@ fn script(mut c: C, i: u64) {
 
 /// 数値でないかもしれない引数を何度も計算に使うなら、数値にしたものを頭で1回だけ作っておく
 fn copy_args(mut c: C) {
+    c.argi = []
+    c.argn = []
     let p = c.ps[c.p]
     for i in 0..p.an {
-        let m = c.params[p.a0 + i].m
-        if (m & 60) == 0 || c.used_args[p.a0 + i] < 2 {
+        let q = p.a0 + i
+        if c.used_places[q] < 2 {
+            c.argi.push(NONE)
+        } else {
+            let t = local(mut c, TI)
+            c.get_(1 + i)
+            whole_index(mut c)
+            c.i32(1)
+            c.b(0x6B)
+            c.set_(t)
+            c.argi.push(t)
+        }
+        let m = c.params[q].m
+        if (m & 60) == 0 || c.used_args[q] < 2 {
             c.argn.push(NONE)
             continue
         }
@@ -2065,15 +2109,30 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
     head(mut c, t, warp, y, np, args)
     c.small = warp && !y && placed_size(c, first) <= 4000
     let recursive = c.p != NONE && c.carried[c.p].len() != 0
+    let looping = c.p != NONE && c.tailrec[c.p]
     if recursive {
         let p = c.ps[c.p]
+        let input: u64 = 0
         for j in 0..c.carried[c.p].len() {
             let v = c.carried[c.p][j]
-            c.loc[v] = 1 + p.an + j
-            c.have[v] = 1
+            if (c.carryin[c.p] & (1 << j)) != 0 {
+                c.loc[v] = 1 + p.an + input
+                input += 1
+            } else {
+                c.loc[v] = local(mut c, TD)
+            }
+            c.have[v] = 5
         }
+    }
+    if looping {
         // list_ofは末尾以外でagainを外す。末尾の自己呼び出しはこの周回へ戻れる。
+        // 普通のループと同じく、中で使う変数を周回の前に読み、ローカルのまま回す。
+        let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+        walk(c, first, mut m)
+        c.tailm = m.clone()
+        c.tailtop = enter_loop(mut c, m, first)
         c.again = 0
+        c.tailok = true
         c.b(0x03)
         c.b(0x40)
         c.nest += 1
@@ -2091,9 +2150,10 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
         unspill(mut c, 0)
         c.twice = false
     }
+    if looping { end(mut c) }
     if recursive {
-        end(mut c)
-        for j in 0..c.carried[c.p].len() { c.get_(1 + c.ps[c.p].an + j) }
+        flush_others(mut c, c.carried[c.p])
+        for j in 0..c.carried[c.p].len() { read(mut c, c.carried[c.p][j]) }
     } else { finish_script(mut c) }
     if c.p != NONE { unroll(mut c, sig, np, c.ps[c.p].fidx) }
     finish(mut c, sig, np)
@@ -2111,10 +2171,16 @@ fn proc_code(mut c: C, i: u64) {
         let sig = "i"
         for k in 0..p.an { sig.push("f") }
         let extra = c.carried[i].len()
-        for k in 0..extra { sig.push("f") }
+        let inputs: u64 = 0
+        for k in 0..extra {
+            if (c.carryin[i] & (1 << k)) != 0 {
+                sig.push("f")
+                inputs += 1
+            }
+        }
         sig.push(if p.ret { if numeric_return(c, i) { ">f" } else { ">I" } } else { ">" })
         for k in 0..extra { sig.push("f") }
-        body(mut c, p.t, p.warp, false, 1 + p.an + extra, 0, p.body, sig)
+        body(mut c, p.t, p.warp, false, 1 + p.an + inputs, 0, p.body, sig)
     }
 }
 
@@ -3573,9 +3639,12 @@ pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
     mod_sets(mut c)
-    procedure_shapes(mut c)
     c.fits = Vec.filled<u64>(c.ps.len(), UNKNOWN)
+    c.calls = Vec.filled<u64>(c.ps.len(), 0)
+    for i in 1..c.ss.len() { if c.ss[i].op == Sp.Call { c.calls[c.args[c.ss[i].a]] += 1 } }
+    c.inlining = Vec.filled<bool>(c.ps.len(), false)
     for i in 0..c.ps.len() { weigh(mut c, i) }
+    procedure_shapes(mut c)
     c.allnum = Vec.filled<u64>(c.vs.len(), NONE)
     c.watch = Vec.filled<u64>(c.vs.len(), NONE)
     for i in 0..c.scripts.len() { watch_all(mut c, c.scripts[i].body) }
