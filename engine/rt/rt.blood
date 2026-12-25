@@ -19,6 +19,8 @@ pub const CMD: u64 = 2560
 pub const DRAWN: u64 = 2624
 // Set along with the dirty word of any target, so that the host need not look at all of them.
 pub const ANY_DIRTY: u64 = 2604
+// Set along with a pen command count, so that a pass need not read all of them.
+pub const CMD_SEEN: u64 = 2608
 // The word after it is the host's: a thread was started or stopped.
 pub const SCRATCH_TEXT: u64 = 4096
 
@@ -4671,6 +4673,7 @@ priv fn cmd_add_run(kind: u32, first: u32) needs { std.Unsafe, Heap } {
     wr32(rp + 8u64, 1u32)
     wr32(CMD + 28u64, idx + 1u32)
     wr32(CMD + 40u64, kind)
+    wr32(CMD_SEEN, 1u32)
 }
 
 @overflow(wrap)
@@ -4706,6 +4709,7 @@ pub fn rt_cmd_reset() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 0u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_SEEN, 0u32)
     }
 }
 
@@ -4791,6 +4795,7 @@ priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs 
     wrf32(q + 32u64, dx.to_f32())
     wrf32(q + 36u64, (-dy).to_f32())
     wr32(CMD + 4u64, idx + 1u32)
+    wr32(CMD_SEEN, 1u32)
     cmd_add_run(0u32, idx)
 }
 
@@ -4803,6 +4808,7 @@ pub fn rt_pen_clear() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 1u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_SEEN, 1u32)
     }
 }
 
@@ -5237,6 +5243,7 @@ pub fn rt_pen_stamp(t32: u32) {
         wrf32(q + 56u64, 0.0f32)
         wrf32(q + 60u64, 0.0f32)
         wr32(CMD + 16u64, idx + 1u32)
+        wr32(CMD_SEEN, 1u32)
         cmd_add_run(1u32, idx)
     }
 }
@@ -6716,7 +6723,7 @@ pub fn rt_pass(state: u32, until: f64, active: u32, idle: u32, found: u32) -> u3
             }
             return 1u32
         }
-        if (seen | rd32(CMD + 4u64) | rd32(CMD + 16u64) | rd32(CMD + 28u64) | rd32(CMD + 36u64)) != 0u32 { return 0u32 }
+        if (seen | rd32(CMD_SEEN)) != 0u32 { return 0u32 }
         let left: u32 = rd32(s + S_LEFT)
         if left == 0u32 { return 2u32 }
         wr32(s + S_LEFT, left - 1u32)
@@ -6725,7 +6732,7 @@ pub fn rt_pass(state: u32, until: f64, active: u32, idle: u32, found: u32) -> u3
 }
 
 // The host was asked for the time, which takes longer than a short pass. While passes are short, it is asked less and less
-// often, at least at every 32nd.
+// often, at least at every 256th.
 @overflow(wrap)
 @export("rt_tick")
 pub fn rt_tick(now: f64, until: f64) -> u32 {
@@ -6740,7 +6747,7 @@ pub fn rt_tick(now: f64, until: f64) -> u32 {
         let same: u32 = 0u32
         if since == 0.0 {
             same = rd32(s + S_SAME) + 1u32
-            if same >= 4u32 && every < 32u32 { every *= 2u32 }
+            if same >= 4u32 && every < 256u32 { every *= 2u32 }
         } else {
             wrf64(s + S_LAST, now)
             if !(since < 2.0) { every = 1u32 }

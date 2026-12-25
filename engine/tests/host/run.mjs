@@ -683,7 +683,7 @@ console.log('ok - holes in costumes');
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
 const compiledWasm = name => readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url));
-async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text} = {}) {
+async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text, rtImportsExtra = {}} = {}) {
     const json = builder.json();
     if (edit) edit(json);
     let t = 1000000;
@@ -693,7 +693,8 @@ async function compileBuilt (builder, {renderer = null, audio = null, edit = nul
         bwcBytes: compiledWasm('bwc'),
         renderer,
         audio,
-        env: {now: clock || (() => ++t), random: () => 0.5, ...env}
+        env: {now: clock || (() => ++t), random: () => 0.5, ...env},
+        rtImportsExtra
     })).runtime;
 }
 function readBuiltVar (runtime, name) {
@@ -1793,6 +1794,86 @@ await (async () => {
     for (const deltaY of [-3, 0, 1]) input.wheel(deltaY);
     assert.deepEqual(started, [['key', 'up arrow'], ['key', 'down arrow']]);
     console.log('ok - the wheel');
+
+    // Wasm broadcast and pass fast paths: the ordinary one-receiver broadcast stays in the project module,
+    // while several receivers and counted replay passes must still cross to rt.
+    {
+        const make = name => {
+            const b = new ProjectBuilder(name);
+            b.variable('hits', 0);
+            const go = b.broadcast('go');
+            const send = b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go});
+            b.flag([b.stmt('control_repeat', {TIMES: 20, SUBSTACK: send})]);
+            attachBody(b, topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [go[1], go[2]]}}), [b.changeVar('hits', 1)]);
+            return b;
+        };
+        let runtime, sendCalls = 0, passCalls = 0, injectBudget = false, injected = false, sendsAtInject = -1;
+        const rtImportsExtra = {
+            rt_send: (...args) => (sendCalls++, runtime.rt.rt_send(...args)),
+            rt_pass: (...args) => (passCalls++, runtime.rt.rt_pass(...args)),
+            rt_tick: (...args) => {
+                const r = runtime.rt.rt_tick(...args);
+                if (injectBudget && !injected) {
+                    const {i32, io} = runtime.scheduler;
+                    i32[io + 104] = i32[io + 105] = 3;
+                    injected = true;
+                    sendsAtInject = sendCalls;
+                }
+                return r;
+            }
+        };
+        let clockCalls = 0;
+        const clock = () => 1000000 + Math.floor(clockCalls++ / 200) * 30;
+        runtime = await compileBuilt(make('wasm_send_pass_hit'), {clock, rtImportsExtra});
+        runtime.greenFlag();
+        runtime.scheduler.i32[runtime.scheduler.s + 15] = 256;
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'hits'), 20);
+        const passes = runtime.scheduler.i32[runtime.scheduler.s + 14];
+        assert.ok(passes > 20, `passes ${passes}`);
+        assert.ok(passCalls <= 2, `rt_pass calls ${passCalls} in ${passes} passes`);
+        assert.ok(sendCalls <= 2, `rt_send calls ${sendCalls}`);
+
+        const b = new ProjectBuilder('wasm_send_pass_miss');
+        b.variable('hits', 0);
+        const go = b.broadcast('go');
+        b.flag([b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go})]);
+        for (const y of [40, 120]) attachBody(b, topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [go[1], go[2]]}, y
+        }), [b.changeVar('hits', 1)]);
+        runtime = await compileBuilt(b, {rtImportsExtra});
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        assert.equal(readBuiltVar(runtime, 'hits'), 2);
+        assert.ok(sendCalls >= 1, 'two receivers miss the one-receiver fast path');
+
+        runtime = await compileBuilt(make('wasm_send_pass_budget'), {clock, rtImportsExtra});
+        runtime.greenFlag();
+        runtime.scheduler.i32[runtime.scheduler.s + 15] = 256;
+        injectBudget = true;
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'hits'), 20);
+        assert.ok(injected, 'budget injection did not run');
+        assert.equal(sendCalls, sendsAtInject, 'a broadcast with loop budget still uses the send fast path');
+
+        runtime = await compileBuilt(make('wasm_send_pass_counted'), {rtImportsExtra});
+        runtime.greenFlag();
+        runtime.scheduler.passLimit = 8;
+        const before = passCalls;
+        stepBuilt(runtime, 1);
+        assert.equal(runtime.scheduler.i32[runtime.scheduler.s + 14], 8);
+        assert.ok(passCalls > before, 'counted replay passes miss the inline pass fast path');
+
+        const pen = new ProjectBuilder('wasm_pass_pen_miss');
+        pen.flag([pen.stmt('control_forever', {SUBSTACK: pen.stmt('pen_clear')})]);
+        runtime = await compileBuilt(pen, {rtImportsExtra});
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        const beforePen = passCalls;
+        stepBuilt(runtime, 1);
+        assert.equal(passCalls, beforePen + 1, 'a pending pen command misses the inline pass fast path');
+    }
+    console.log('ok - wasm broadcast and pass fast paths');
 
     // Wasm clone fast path: creation, hat start, deletion, pool reuse, layer order, limits, touching,
     // stop-others, deletion while waiting, local vars/lists, monitors, and fallback paths.
