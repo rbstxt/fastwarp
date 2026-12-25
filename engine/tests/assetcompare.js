@@ -73,6 +73,21 @@ const assetDescriptions = project => {
     return out;
 };
 
+const textDecoder = new TextDecoder();
+const scanFeatures = (bytes, format, simpleNormalizedSvg) => {
+    if (String(format).toLowerCase() !== 'svg') return {format};
+    const text = textDecoder.decode(bytes);
+    const transforms = [...text.matchAll(/\stransform\s*=\s*(["'])(.*?)\1/g)].map(match => match[2]);
+    return {
+        format,
+        simple: !!simpleNormalizedSvg(text),
+        transform: transforms.length ? transforms.join(' ').slice(0, 120) : '',
+        image: /<\s*image[\s>]/.test(text),
+        text: /<\s*text[\s>]/.test(text),
+        stroke: /(?:\sstroke\s*=\s*(['"])(?!none\1)|stroke\s*:)/.test(text)
+    };
+};
+
 const fetchProject = async id => {
     const project = await (await fetch(`/corpus/replay/${id}/project.json`)).json();
     const descriptions = assetDescriptions(project);
@@ -82,6 +97,9 @@ const fetchProject = async id => {
         const bytes = new Uint8Array(await (await fetch(`/corpus/replay/${id}/assets/${encodeURIComponent(name)}`)).arrayBuffer());
         assets.set(name, bytes);
     }));
+    for (const costume of descriptions) {
+        costume.features = scanFeatures(assets.get(costume.md5ext), costume.dataFormat, simpleNormalizedSvgForScan || (() => null));
+    }
     return {project, descriptions, assets};
 };
 
@@ -114,10 +132,13 @@ const finishTextureReads = renderer => {
     renderer._glFramebuffer = -1;
 };
 
-const recordCostume = async (renderer, costume, variant, silhouette, metrics) => {
+const recordCostume = async (renderer, costume, variant, silhouette, metrics, description) => {
     const texture = texturePixels(renderer, variant);
     if (silhouette && silhouette.unlazy) silhouette.unlazy();
     return {
+        md5ext: description && description.md5ext,
+        dataFormat: description && description.dataFormat,
+        features: description && description.features,
         metrics: metrics ? [metrics.width, metrics.height, metrics.centerX, metrics.centerY] : null,
         type: costume && costume.type,
         loaded: !!(costume && costume.imageLoaded),
@@ -126,9 +147,7 @@ const recordCostume = async (renderer, costume, variant, silhouette, metrics) =>
         textureHash: await sha256(texture),
         silhouetteWidth: silhouette ? silhouette._width : 0,
         silhouetteHeight: silhouette ? silhouette._height : 0,
-        silhouetteHash: await sha256(silhouette && silhouette._colorData),
-        _texturePixels: texture,
-        _silhouettePixels: silhouette && silhouette._colorData
+        silhouetteHash: await sha256(silhouette && silhouette._colorData)
     };
 };
 
@@ -174,7 +193,7 @@ const prepare = async (build, info) => {
         const silhouette = renderer.costumes.silhouetteFor(costume, 100, 100);
         if (silhouette && silhouette.unlazy) silhouette.unlazy();
         outlineMs += performance.now() - t0;
-        records.push(await recordCostume(renderer, costume, variant, silhouette, description.metrics));
+        records.push(await recordCostume(renderer, costume, variant, silhouette, description.metrics, description));
     }
     finishTextureReads(renderer);
     const elapsed = performance.now() - start;
@@ -193,25 +212,6 @@ const prepare = async (build, info) => {
 };
 
 
-const diffPixels = (a, b, width, height) => {
-    if (!a || !b || a.length !== b.length) return null;
-    let pixels = 0, channels = 0, alpha = 0, color = 0, maxDelta = 0;
-    const examples = [];
-    for (let at = 0; at < a.length; at++) {
-        const delta = Math.abs(a[at] - b[at]);
-        if (!delta) continue;
-        channels++;
-        if ((at & 3) === 3) alpha++; else color++;
-        if (delta > maxDelta) maxDelta = delta;
-        const pixel = at >> 2;
-        if (examples.length < 8) examples.push({x: pixel % width, y: Math.floor(pixel / width), channel: at & 3, base: a[at], opt: b[at]});
-    }
-    for (let at = 0; at < a.length; at += 4) {
-        if (a[at] !== b[at] || a[at + 1] !== b[at + 1] || a[at + 2] !== b[at + 2] || a[at + 3] !== b[at + 3]) pixels++;
-    }
-    return {pixels, channels, alpha, color, maxDelta, examples, width, height};
-};
-
 const sameNumber = (a, b) => a === b || (Number.isNaN(a) && Number.isNaN(b));
 const compareRecords = (base, opt) => {
     const mismatches = [];
@@ -226,11 +226,7 @@ const compareRecords = (base, opt) => {
                 if (!sameNumber(a[key], b[key])) bad.push(key);
             }
         }
-        const diffs = a && b ? {
-            texture: a.textureHash !== b.textureHash ? diffPixels(a._texturePixels, b._texturePixels, a.textureWidth, a.textureHeight) : null,
-            silhouette: a.silhouetteHash !== b.silhouetteHash ? diffPixels(a._silhouettePixels, b._silhouettePixels, a.silhouetteWidth, a.silhouetteHeight) : null
-        } : {};
-        if (bad.length) mismatches.push({costume: i, bad, diffs, base: a && {
+        if (bad.length) mismatches.push({costume: i, bad, md5ext: (a || b).md5ext, features: (a || b).features, base: a && {
             metrics: a.metrics, textureWidth: a.textureWidth, textureHeight: a.textureHeight,
             textureHash: a.textureHash && a.textureHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
             silhouetteHeight: a.silhouetteHeight, silhouetteHash: a.silhouetteHash && a.silhouetteHash.slice(0, 16)
@@ -245,12 +241,15 @@ const compareRecords = (base, opt) => {
 
 const withoutRecords = result => Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'records'));
 
+let simpleNormalizedSvgForScan = null;
+
 const buildPaths = {
     base: '/base-web/render',
     opt: '/opt-web/render'
 };
 
 window.assetCompare = async ids => {
+    simpleNormalizedSvgForScan = (await import(`${buildPaths.opt}/svg/simple-svg.js`)).simpleNormalizedSvg;
     const builds = {
         base: await makeBuild(buildPaths.base),
         opt: await makeBuild(buildPaths.opt)

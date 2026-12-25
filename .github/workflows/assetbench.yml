@@ -2,7 +2,6 @@
 # only inside the job; reports contain aggregate counts, timings and hashes, never pictures.
 name: Asset preparation bench
 on:
-  push: { branches: [bench/assets] }
   workflow_dispatch:
     inputs:
       ids:
