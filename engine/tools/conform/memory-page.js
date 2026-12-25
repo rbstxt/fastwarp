@@ -112,13 +112,15 @@
       }
     };
     pointer(0, 0);
+    const recFps = recording.framerate || 30;
     const origStep = runtime.step.bind(runtime);
     runtime.step = function (...args) {
       if (state.on) {
-        const f = state.frame;
-        while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= f) {
+        // Inputs happen at the times they were recorded, whatever rate the player runs at.
+        const time = (realNow() - state.t0) * recFps / 1000;
+        while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= time) {
           const ev = recording.inputs[state.next++];
-          if (!(f === 0 && ev.type === 'greenFlag')) apply(ev);
+          if (!(state.next === 1 && ev.type === 'greenFlag')) apply(ev);
         }
         state.mouseHold();
         state.frame++;
@@ -244,10 +246,10 @@
     };
     vm.postIOData('mouse', {...client(0, 0), canvasWidth: runtime.stageWidth, canvasHeight: runtime.stageHeight});
     state.tick = () => {
-      const f = state.frame;
-      while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= f) {
+      const time = (realNow() - state.t0) * (recording.framerate || 30) / 1000;
+      while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= time) {
         const ev = recording.inputs[state.next++];
-        if (!(f === 0 && ev.type === 'greenFlag')) apply(ev);
+        if (!(state.next === 1 && ev.type === 'greenFlag')) apply(ev);
       }
       state.mouseHold();
       runtime._step();
@@ -267,7 +269,7 @@
         const w = img.naturalWidth || 0, h = img.naturalHeight || 0;
         if (w && h) { pictures++; pictureBytes += w * h * 4; }
         const c = skin._canvas;
-        if (c && c.width && c.height) pictureBytes += c.width * c.height * 4;
+        if (c && c.width && c.height && skin._scaledMIPs && skin._scaledMIPs.length) pictureBytes += c.width * c.height * 4;
       } else if (skin._textureSize && skin._textureSize[0] && skin._textureSize[1]) {
         pictures++;
         pictureBytes += skin._textureSize[0] * skin._textureSize[1] * 4;
@@ -287,9 +289,11 @@
     }
     if (runtime.audioEngine) for (const b of Object.values(runtime.audioEngine.audioBuffers || {})) take(b);
     let encodedBytes = 0;
+    const sprites = new Set();
     for (const t of runtime.targets) {
       const sp = t.sprite;
-      if (!sp) continue;
+      if (!sp || sprites.has(sp)) continue;
+      sprites.add(sp);
       for (const c of sp.costumes || []) {
         const d = c.asset && c.asset.data;
         encodedBytes += typeof d === 'string' ? d.length * 2 : d && d.byteLength || 0;
@@ -318,7 +322,7 @@
     if (!st) return null;
     let bytes = 0;
     for (const e of st.live.values()) bytes += e.bytes;
-    return {count: st.live.size, bytes};
+    return {count: st.live.size, bytes, created: st.created, deleted: st.deleted, peak: st.peak};
   };
 
   window.MemoryBench = {
@@ -328,8 +332,9 @@
       if (!renderer) return false;
       while (realNow() < until) {
         const {costumes} = renderer;
-        if (!costumes) return true;
-        if (!costumes.closed.size && !costumes.unready.size) return true;
+        const audio = ref.player.audio;
+        const decoding = audio && [...audio.sounds.values()].some(sound => sound.pending);
+        if (!decoding && costumes && !costumes.closed.size && !costumes.unready.size) return true;
         await new Promise(resolve => setTimeout(resolve, 20));
       }
       return false;
@@ -351,6 +356,7 @@
       const s = window.__memBW;
       s.next = 0;
       s.frame = 0;
+      s.t0 = realNow();
       s.on = true;
     },
     stopBW () {
@@ -363,6 +369,7 @@
       const s = window.__memTW;
       s.next = 0;
       s.frame = 0;
+      s.t0 = realNow();
       s.on = true;
       ref.vm.greenFlag();
       s.timer = setInterval(s.tick, 1000 / (s.recording.framerate || 30));

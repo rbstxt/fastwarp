@@ -12,7 +12,7 @@ import {readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {chromium, chromeExe} from './common.mjs';
+let chromium = null, chromeExe = null;
 
 const MB = 1024 * 1024;
 const median = xs => {
@@ -36,10 +36,15 @@ const readProc = () => {
       cmd = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').join(' ');
       status = readFileSync(`/proc/${name}/status`, 'utf8');
     } catch (_) { continue; }
+    let pss = 0;
+    try {
+      pss = +(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${name}/smaps_rollup`, 'utf8'))?.[1] || 0) * 1024;
+    } catch (_) { /* no smaps_rollup */ }
     out.push({
       pid: +name,
       ppid: +(/PPid:\s+(\d+)/.exec(status)?.[1] || 0),
       rss: +(/VmRSS:\s+(\d+)/.exec(status)?.[1] || 0) * 1024,
+      pss,
       cmd
     });
   }
@@ -63,11 +68,14 @@ const browserMemory = dir => {
     tree.push(p);
     for (const k of kids.get(p.pid) || []) stack.push(k);
   }
-  const by = {renderer: 0, gpu: 0, browser: 0, other: 0};
+  const by = {renderer: 0, gpu: 0, browser: 0, other: 0, rendererPss: 0, gpuPss: 0, totalPss: 0};
   for (const p of tree) {
     const type = /--type=([a-z-]+)/.exec(p.cmd)?.[1];
     const kind = !type ? 'browser' : type === 'gpu-process' ? 'gpu' : type === 'renderer' ? 'renderer' : 'other';
     by[kind] += p.rss;
+    by.totalPss += p.pss;
+    if (kind === 'renderer') by.rendererPss += p.pss;
+    if (kind === 'gpu') by.gpuPss += p.pss;
   }
   return {...by, total: tree.reduce((sum, p) => sum + p.rss, 0), processes: tree.length};
 };
@@ -78,7 +86,7 @@ const GL_INIT = `(() => {
   const proto = window.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
   if (!proto) return;
   const live = new Map();
-  const st = window.__glMem = {live, created: 0, deleted: 0};
+  const st = window.__glMem = {live, created: 0, deleted: 0, peak: 0};
   const FORMAT_BYTES = {6408: 4, 6407: 3, 6409: 2, 6406: 1, 6403: 1, 33321: 1, 33329: 1, 32856: 4, 34842: 8, 34843: 12, 34836: 4, 34837: 8, 35898: 4};
   const bytesFor = (format, w, h) => w * h * (FORMAT_BYTES[format] || 4);
   const dims = source => {
@@ -100,6 +108,11 @@ const GL_INIT = `(() => {
     if (w > e.w) e.w = w;
     if (h > e.h) e.h = h;
     const next = Math.max(e.bytes, bytes);
+    if (next > e.bytes) {
+      let total = 0;
+      for (const x of live.values()) total += x.bytes;
+      if (total > st.peak) st.peak = total;
+    }
     e.bytes = next;
   };
   const wrap = (name, fn) => {
@@ -149,17 +162,26 @@ const launchArgs = () => {
 
 const contentType = name => /\.json$/.test(name) ? 'application/json' : /\.(svg)$/.test(name) ? 'image/svg+xml' : 'application/octet-stream';
 
+const withTimeout = (promise, ms, what) => {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}: no answer in ${ms} ms`)), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+
 async function runOnce(engine, entry, recording, {seconds, corpusId, corpusDir}) {
   const userDataDir = realpathSync(mkdtempSync(join(tmpdir(), 'bw-mem-')));
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    executablePath: chromeExe(),
-    args: launchArgs(),
-    viewport: engine === 'bw' ? {width: 560, height: 490} : {width: 480, height: 360},
-    deviceScaleFactor: 1
-  });
   const result = {engine, rep: null, seconds, errors: [], load: null, play: null, playFrames: 0};
-  let page;
+  const started = Date.now();
+  const log = what => console.error(`[memory ${engine} ${entry.id}] ${what} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  let page, context;
   try {
+    context = await withTimeout(chromium.launchPersistentContext(userDataDir, {
+      executablePath: chromeExe(),
+      args: launchArgs(),
+      viewport: engine === 'bw' ? {width: 560, height: 490} : {width: 480, height: 360},
+      deviceScaleFactor: 1
+    }), 60_000, 'launch');
+    log('launched');
     page = context.pages()[0] || await context.newPage();
     page.setDefaultTimeout(180_000);
     page.on('pageerror', e => result.errors.push(String(e).slice(0, 400)));
@@ -191,40 +213,46 @@ async function runOnce(engine, entry, recording, {seconds, corpusId, corpusDir})
 
     if (engine === 'bw') {
       await page.waitForSelector('.cover-start:not([hidden])', {timeout: 180_000});
-      await page.evaluate(() => MemoryBench.settleBW(45_000));
+      await withTimeout(page.evaluate(() => MemoryBench.settleBW(45_000)), 60_000, 'settleBW');
     } else {
-      await page.evaluate(id => ref.load(id, {virtual: false}), corpusId);
-      await page.evaluate(() => MemoryBench.settleTW(45_000));
+      await withTimeout(page.evaluate(id => ref.load(id, {virtual: false}), corpusId), 180_000, 'load');
+      await withTimeout(page.evaluate(() => MemoryBench.settleTW(45_000)), 60_000, 'settleTW');
     }
+    log('loaded');
 
     const measure = async () => {
-      await page.evaluate(() => MemoryBench.finish());
+      await withTimeout(page.evaluate(() => MemoryBench.finish()), 30_000, 'finish');
       await new Promise(done => setTimeout(done, 300));
-      const data = await page.evaluate(engine => MemoryBench.snapshot(engine), engine);
-      await cdp.send('HeapProfiler.collectGarbage');
-      await cdp.send('HeapProfiler.collectGarbage');
-      const heap = await cdp.send('Runtime.getHeapUsage');
+      const data = await withTimeout(page.evaluate(engine => MemoryBench.snapshot(engine), engine), 30_000, 'snapshot');
+      await withTimeout(cdp.send('HeapProfiler.collectGarbage'), 30_000, 'collectGarbage');
+      await withTimeout(cdp.send('HeapProfiler.collectGarbage'), 30_000, 'collectGarbage');
+      const heap = await withTimeout(cdp.send('Runtime.getHeapUsage'), 30_000, 'getHeapUsage');
       data.heap = {used: heap.usedSize, total: heap.totalSize, embedder: heap.embedderHeapUsedSize, backing: heap.backingStorageSize};
       data.proc = browserMemory(userDataDir);
       return data;
     };
 
     result.load = await measure();
-    if (engine === 'bw') await page.evaluate(rec => MemoryBench.driveBW(rec), recording);
-    else await page.evaluate(rec => MemoryBench.driveTW(rec), recording);
+    log('load measured');
+    if (engine === 'bw') await withTimeout(page.evaluate(rec => MemoryBench.driveBW(rec), recording), 30_000, 'driveBW');
+    else await withTimeout(page.evaluate(rec => MemoryBench.driveTW(rec), recording), 30_000, 'driveTW');
     if (engine === 'bw') {
-      await page.evaluate(() => MemoryBench.startBW());
-      await page.click('.cover-start');
+      await withTimeout(page.evaluate(() => MemoryBench.startBW()), 30_000, 'startBW');
+      await withTimeout(page.click('.cover-start'), 30_000, 'flag');
     } else {
-      await page.evaluate(() => MemoryBench.startTW());
+      await withTimeout(page.evaluate(() => MemoryBench.startTW()), 30_000, 'startTW');
     }
+    log('playing');
     await new Promise(done => setTimeout(done, seconds * 1000));
-    result.playFrames = await page.evaluate(engine => engine === 'bw' ? MemoryBench.stopBW() : MemoryBench.stopTW(), engine);
+    result.playFrames = await withTimeout(page.evaluate(engine => engine === 'bw' ? MemoryBench.stopBW() : MemoryBench.stopTW(), engine), 30_000, 'stop');
+    log(`stopped after ${result.playFrames} frames`);
     result.play = await measure();
+    log('play measured');
   } catch (error) {
     result.error = String(error && error.stack || error).slice(0, 1200);
+    log(`error: ${result.error.split('\n')[0]}`);
   } finally {
-    await Promise.race([context.close().catch(() => {}), new Promise(done => setTimeout(done, 10_000))]);
+    if (context) await Promise.race([context.close().catch(() => {}), new Promise(done => setTimeout(done, 10_000))]);
     try { rmSync(userDataDir, {recursive: true, force: true}); } catch (_) { /* best effort */ }
   }
   return result;
@@ -264,6 +292,8 @@ const metricsOf = run => ({
   rw: run.proc ? run.proc.renderer + run.proc.gpu : null,
   browser: run.proc ? run.proc.browser : null,
   total: run.proc ? run.proc.total : null,
+  rendererPss: run.proc ? run.proc.rendererPss : null,
+  gpuPss: run.proc ? run.proc.gpuPss : null,
   heap: run.heap ? run.heap.used : null,
   wasm: run.wasmBytes,
   pictures: run.pictures ? run.pictures.bytes : null,
@@ -273,6 +303,9 @@ const metricsOf = run => ({
   text: run.textBytes,
   textures: run.textures ? run.textures.bytes : null,
   texCount: run.textures ? run.textures.count : null,
+  texCreated: run.textures ? run.textures.created : null,
+  texDeleted: run.textures ? run.textures.deleted : null,
+  texPeak: run.textures ? run.textures.peak : null,
   sounds: run.sounds ? run.sounds.bytes : null,
   soundCount: run.sounds ? run.sounds.count : null
 });
@@ -332,11 +365,12 @@ function summarize(files) {
   out.push('');
   out.push('### Extra columns (after the recorded play)');
   out.push('');
-  out.push('| project | silhouettes TW | silhouettes FW | encoded kept TW | encoded kept FW | SVG text FW | textures bytes TW | textures bytes FW |');
-  out.push('|---|---:|---:|---:|---:|---:|---:|---:|');
+  out.push('| project | silhouettes TW | silhouettes FW | encoded kept TW | encoded kept FW | SVG text FW | tex bytes TW | tex bytes FW | tex created TW/FW | tex peak TW | tex peak FW | PSS R+G TW | PSS R+G FW |');
+  out.push('|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|');
   for (const r of rows) {
     const tw = r.phases.play.tw, bw = r.phases.play.bw;
-    out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} |`);
+    const pss = m => m.rendererPss == null ? null : m.rendererPss + m.gpuPss;
+    out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} | ${tw.texCreated ?? '-'}/${bw.texCreated ?? '-'} | ${mb(tw.texPeak)} | ${mb(bw.texPeak)} | ${mb(pss(tw))} | ${mb(pss(bw))} |`);
   }
   out.push('');
   out.push('### Project sizes (numbers only)');
@@ -378,6 +412,7 @@ async function main() {
     console.log(summarize(pos));
     return;
   }
+  ({chromium, chromeExe} = await import('./common.mjs'));
   const {serve} = await import('../ref/server.mjs');
   const entries = JSON.parse(readFileSync(opt.manifest, 'utf8'));
   const wanted = (opt.ids ?? pos.join(',')).split(/[,\s]+/).filter(Boolean);
