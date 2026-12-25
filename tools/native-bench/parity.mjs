@@ -2,8 +2,8 @@
 // The engine must never recognize a check; fix the behaviour it describes.
 // usage: node tools/native-bench/parity.mjs PROJECT [--runners native] [--min 0] [--limit 300] [--json OUT.json] [--native-args "..."]
 //   PROJECT  directory from `suite.sh DIR parity`, or an .sb3
-//   --min    fails when a native runner passes fewer checks than that, three times in a row: one check waits for the
-//            clock with at most 200000 turns of a loop, which can take less than the millisecond it needs
+//   --min    fails when a native runner passes fewer checks than that, eight times in a row: one check waits for the
+//            clock with at most 200000 turns of a loop, which takes about half of the millisecond it needs
 //   tw and v8 can be runners too, but have no renderer here: engine/tools/conform/parity.mjs is their real result.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +37,7 @@ for (const r of parseRunners(opt.runners ?? 'native', opt['native-args']?.split(
         if (!verdict) console.log(`Groups that finished: ${groups.size}, checks passed in them: ${[...groups.values()].reduce((n, g) => n + g.passed, 0)}. Last lines:\n\n\`\`\`\n${run.lines.slice(-15).join('\n')}\n\`\`\`\n`);
         if (failed.length) console.log(`\`\`\`\n${failed.map(g => [`${g.name}: ${g.passed}/${g.total}`, ...[...g.failures].map(x => `  ${x.slice(0, 300)}`)].join('\n')).join('\n')}\n\`\`\`\n`);
         const short = r.native && (passed ?? 0) < +(opt.min ?? 0);
-        if (short && verdict && turn < 3) { console.log(`${passed} checks, fewer than --min ${opt.min}: once more\n`); continue; }
+        if (short && verdict && turn < 8) { console.log(`${passed} checks, fewer than --min ${opt.min}: once more\n`); continue; }
         if (short) { console.log(`**${r.name} passes ${passed ?? 0} checks, fewer than --min ${opt.min}**\n`); process.exitCode = 1; }
         if (r.native && !verdict) process.exitCode = 1;
         break;

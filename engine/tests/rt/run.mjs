@@ -522,6 +522,16 @@ section('numbers as texts and back', () => {
   let grown = rt.str('#'.repeat(60)), want = '#'.repeat(60);
   for (let i = 0; i < 3000; i++) { const x = i % 3 ? i / 8 : 1 / (i + 1); grown = rt.e[i % 2 ? 'rt_join_own' : 'rt_join'](grown, f64bits(x)); want += x; if (i % 100 === 0) check(rt.readstr(grown) === want, 'numbers behind a growing text', String(i)); }
   check(rt.readstr(grown) === want && text(0.25, 'rt_string') === '0.25', 'numbers behind a growing text', 'end');
+  // Four numbers of one line of the table keep their texts next to each other; a fifth takes a place from one.
+  // The first line holds a number from the start.
+  const near = new RT();
+  const line = x => Number((BigInt.asUintN(64, f64bits(x) * 0x9e3779b97f4a7c15n) >> 53n) & 2047n), lines = new Map();
+  for (let i = 1; i < 9000; i++) { const l = line(i / 4); if (!lines.has(l)) lines.set(l, []); lines.get(l).push(i / 4); }
+  for (const [l, xs] of lines) {
+    const some = xs.slice(0, l ? 4 : 3), first = some.map(x => near.e.rt_string(f64bits(x)));
+    for (let round = 0; round < 2; round++) check(some.every((x, i) => near.e.rt_string(f64bits(x)) === first[i]), 'texts of four numbers stay', String(xs));
+    for (const x of [...xs, ...xs]) check(near.readstr(near.e.rt_string(f64bits(x))) === String(x), 'texts of many numbers', String(x));
+  }
 });
 
 section('text operators', () => {

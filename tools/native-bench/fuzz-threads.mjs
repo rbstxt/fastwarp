@@ -4,11 +4,13 @@
 //   native  only FastWarp Native: a fault in crates/rw-native-engine
 //   engine  the engine in the browser too: a fault in engine/
 //   turbowarp  as `engine`, but TurboWarp's compiler differs from Scratch in the same way
-// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks|still|clones] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp] [--browser]
+// usage: node tools/native-bench/fuzz-threads.mjs [seed] [count] [size] [looks|still|clones|alone] [--shrink] [--show N] [--avoid a,b] [--only K] [--allow engine,turbowarp] [--browser]
 //   clones   sprites with variables and lists of their own that make, change and delete clones all the time: which scripts of
 //            theirs run and when, what each holds, how they lie on each other, and the limit of 300
 //   looks    motion, looks and sensing with odd arguments, in a few scripts that hardly meet
 //   still    as usual but without a look at the time, so that FastWarp Native can go by the real clock (virtual.mjs)
+//   alone    by the real clock too: one script that goes round and round, and now and then does something that ends its being
+//            alone, or starts, stops or shows something, in the middle of a loop
 //   --browser  plays them only in the engine of the browser, without FastWarp Native
 //   --avoid  blocks to leave out (hide: engine/rt does not ask for a redraw when a sprite shows and hides in one pass); --only  plays project K alone and prints it; --allow  kinds that do not fail the run
 import {browserEngine, difference, native as nativeEngine, official, turbowarp} from './virtual.mjs';
@@ -184,8 +186,34 @@ function generateClones (k) {
     const actions = Array.from({length: int(4)}, () => ({at: int(frames), ...pick([() => ({key: 'a', down: chance(0.7)}), () => ({answer: 'yes'}), () => ({broadcast: pick(messages)}), () => (chance(0.3) ? {flag: true} : {broadcast: pick(messages)}), () => (chance(0.3) ? {stop: true} : {key: 'a', down: true})])()})).sort((x, y) => x.at - y.at);
     return {sprites: [{name: 'Stage', vars: {a: 0, b: 0}, scripts: chance(0.3) ? [[['receive', 'm1'], ['log', 'stage'], ['clone', pick(names)]]] : []}, ...sprites], frames, actions, turbo: chance(0.2), fenced: false};
 }
-const generate = mode === 'clones' ? generateClones : mode === 'looks' ? generateLooks : generateThreads;
-const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo && mode !== 'still', turns: mode === 'clones' ? 4000 : 30000, still: mode === 'still'});
+/** Loops of a single script, which takes many turns in a row, and what can come in between. */
+function generateAlone (k) {
+    const {int, pick, chance} = dice(k);
+    let mark = 0;
+    const log = () => ['log', ['join', `${mark++} `, ['var', 'v']]];
+    const seldom = () => ['if', ['=', ['mod', ['var', 'v'], 3 + int(20)], int(3)], [pick([
+        () => ['broadcast', 'm1'], () => ['broadcast', 'm1'], () => ['broadcast', 'm2'], () => ['broadcastWait', 'm2'], () => ['broadcast', 'self'], () => ['clone', '_myself_'], () => ['stopThis'], () => ['stopOthers'], () => (chance(0.2) ? ['stopAll'] : ['deleteClone']),
+        () => ['moveX', 1], () => ['say', 'hi'], () => ['clearPen'], () => ['waitUntil', ['=', 1, 1]], () => ['wait', 0], () => ['play', 'pop']])()]];
+    const block = (depth, warp) => {
+        const at = int(100);
+        if (at < 35) return log();
+        if (at < 60) return ['change', pick(['v', 'v', 'a']), 1];
+        if (at < 75 && !warp) return seldom();
+        if (at < 82) return ['call', pick(warp ? ['w'] : ['w', 'p']), 1];
+        if (depth <= 0) return ['change', 'v', 1];
+        const round = [...Array.from({length: 1 + int(3)}, () => block(depth - 1, warp)), ['change', 'v', 1]];
+        return pick([() => ['repeat', 1 + int(9), round], () => ['until', ['=', ['mod', ['var', 'v'], 5 + int(9)], 0], round], () => ['repeat', 1 + int(40), [['change', 'v', 1]]]])();
+    };
+    const body = (depth, n, warp = false) => Array.from({length: 1 + int(n)}, () => block(depth, warp));
+    const scripts = [[['flag'], ...(chance(0.5) ? [['if', ['>', ['var', 'b'], 3], [['stopThis']]], ['change', 'b', 1]] : []), ...body(2, 6), ...(chance(0.5) ? [['forever', [...body(1, 3), log(), ['change', 'v', 1]]]] : [])],
+        [['receive', 'm1'], ...body(1, 2)], [['receive', 'm2'], ...(chance(0.5) ? [log()] : body(2, 3))], [['receive', 'self'], ['change', 'b', 1], ['if', ['<', ['var', 'b'], 6], body(2, 4)]], [['cloned'], ...body(1, 2), ['deleteClone']]];
+    // Custom blocks that call each other would hardly end.
+    const straight = warp => [log(), ['repeat', 1 + int(5), [['change', 'v', 1], ...(chance(0.5) ? [log()] : []), ...(warp || chance(0.5) ? [] : [seldom()])]], ['change', 'v', 1]];
+    const sprites = [{name: 'Stage', vars: {a: 0, b: 0}, scripts: []}, {name: 'S1', hidden: chance(0.7), sounds: {pop: 0.02}, vars: {v: 0}, scripts, procs: {p: {warp: false, body: straight(false)}, w: {warp: true, body: straight(true)}}}];
+    return {sprites, frames: 6, actions: chance(0.3) ? [{at: 1 + int(4), ...pick([{flag: true}, {broadcast: 'm1'}, {broadcast: 'self'}])}] : [], turbo: false};
+}
+const generate = mode === 'clones' ? generateClones : mode === 'alone' ? generateAlone : mode === 'looks' ? generateLooks : generateThreads;
+const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo && mode !== 'still', turns: mode === 'clones' || mode === 'alone' ? 4000 : 30000, still: mode === 'still' || mode === 'alone'});
 const attempt = async (run, x) => { try { return await run(x); } catch (e) { return e instanceof Error ? e : new Error(String(e)); } };
 // The renderer that stands in for scratch-vm's knows no edge of the stage, so places count only where no sprite is fenced in.
 const wordy = (want, got) => (want instanceof Error ? null : difference(want, got, {looks: mode === 'looks' || mode === 'clones'}));
