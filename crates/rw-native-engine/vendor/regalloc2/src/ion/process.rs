@@ -758,6 +758,7 @@ impl<'a, F: Function> Env<'a, F> {
                         index: empty_lr,
                     });
                     self.ctx.ranges[empty_lr].bundle = spill;
+                    self.ctx.ranges[empty_lr].vreg = vreg;
                     self.ctx.vregs[vreg].ranges.push(LiveRangeListEntry {
                         range,
                         index: empty_lr,
@@ -825,6 +826,7 @@ impl<'a, F: Function> Env<'a, F> {
                         index: empty_lr,
                     });
                     self.ctx.ranges[empty_lr].bundle = spill;
+                    self.ctx.ranges[empty_lr].vreg = vreg;
                     self.ctx.vregs[vreg].ranges.push(LiveRangeListEntry {
                         range,
                         index: empty_lr,
@@ -960,17 +962,62 @@ impl<'a, F: Function> Env<'a, F> {
             let to = cfg.insn_block[pair[1].range.from.inst().index()].index();
             from < to && marked[from..to].contains(&true)
         })?;
+        Some(self.split_ranges_off(bundle, at))
+    }
+
+    /// Moves the ranges from the one numbered `at` on into a new bundle.
+    fn split_ranges_off(&mut self, bundle: LiveBundleIndex, at: usize) -> LiveBundleIndex {
         let mut rest = LiveRangeList::new_in(self.ctx.bump());
-        rest.extend(ranges[at..].iter().copied());
+        rest.extend(self.ctx.bundles[bundle].ranges[at..].iter().copied());
         self.ctx.bundles[bundle].ranges.truncate(at);
         let new = self.ctx.bundles.add(self.ctx.scratch_bump.clone());
         self.ctx.bundles[new].spillset = self.ctx.bundles[bundle].spillset;
         self.ctx.bundles[new].split_at_conflict = self.ctx.bundles[bundle].split_at_conflict;
+        self.ctx.bundles[new].limit = self.ctx.bundles[bundle].limit;
         for entry in &rest {
             self.ctx.ranges[entry.index].bundle = new;
         }
         self.ctx.bundles[new].ranges = rest;
-        Some(new)
+        new
+    }
+
+    /// Takes what stays in memory apart into the pieces between two uses, each a bundle of its own. The cold blocks in
+    /// between count for nothing: what lies in them goes to one more bundle, which is not among those returned.
+    pub fn gaps_of(&mut self, bundle: LiveBundleIndex) -> SmallVec<[LiveBundleIndex; 4]> {
+        let mut gaps = smallvec![];
+        if self.ctx.cfginfo.any_cold {
+            if self.bundle_spans_hot_and_cold(bundle) {
+                let aside = core::mem::take(&mut self.ctx.cfginfo.aside);
+                self.split_off_blocks(bundle, &aside);
+                self.ctx.cfginfo.aside = aside;
+            } else {
+                let first = self.ctx.bundles[bundle].ranges[0].range.from;
+                if self.ctx.cfginfo.aside[self.ctx.cfginfo.insn_block[first.inst().index()].index()] {
+                    return gaps;
+                }
+            }
+        }
+        let mut at = self.ctx.bundles[bundle].ranges.len();
+        while at > 0 {
+            at -= 1;
+            let cfg = &self.ctx.cfginfo;
+            let ranges = &self.ctx.bundles[bundle].ranges;
+            let follows = at > 0 && {
+                let (before, this) = (&ranges[at - 1], &ranges[at]);
+                self.ctx.ranges[before.index].vreg == self.ctx.ranges[this.index].vreg
+                    && (before.range.to == this.range.from || {
+                        let from = cfg.insn_block[before.range.to.prev().inst().index()].index() + 1;
+                        let to = cfg.insn_block[this.range.from.inst().index()].index();
+                        cfg.block_entry[to] == this.range.from
+                            && cfg.block_entry[from] == before.range.to
+                            && cfg.aside[from..to].iter().all(|&aside| aside)
+                    })
+            };
+            if !follows {
+                gaps.push(if at > 0 { self.split_ranges_off(bundle, at) } else { bundle });
+            }
+        }
+        gaps
     }
 
     /// Marks the blocks of a bundle that are nested less deeply than its deepest ones. `false` if none is, or if

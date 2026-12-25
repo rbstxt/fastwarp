@@ -15,6 +15,9 @@
 #   every turn.
 # - A conflict in fixed registers, as before calls, splits off cold blocks and outer loops first, too.
 # - `MAX_SPLITS_PER_SPILLSET` is 8 instead of 2.
+# - `keep_in_free_regs`: a value without a register between its uses is tried again piece by piece, where the original
+#   only takes one that is free for all pieces together.
+# - `leave_out_known_moves` (src/ion/known_moves.rs): loads and stores of what is already there, seen over all blocks.
 #
 # src/fuzzing holds the original's fuzzer; to run it against the allocator's own checker for longer than a second,
 # raise `budget_ms` in src/fuzzing/ion.rs: cargo test --release --features fuzzing ion::smoke
