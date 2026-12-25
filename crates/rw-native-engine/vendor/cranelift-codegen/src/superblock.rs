@@ -16,8 +16,8 @@ use crate::dominator_tree::DominatorTree;
 use crate::flowgraph::ControlFlowGraph;
 use crate::ir::condcodes::{CondCode, FloatCC, IntCC};
 use crate::ir::instructions::BlockCall;
-use crate::ir::{Block, BlockArg, Function, Inst, InstructionData, Opcode, Value, ValueDef};
-use crate::ir::types::{F64, I64};
+use crate::ir::{Block, BlockArg, Function, Inst, InstBuilder, InstructionData, Opcode, Value, ValueDef};
+use crate::ir::types::{F64, I32, I64};
 use crate::loop_analysis::LoopAnalysis;
 use crate::{FxHashMap, FxHashSet};
 use alloc::vec::Vec;
@@ -621,8 +621,28 @@ struct Facts {
     known: FxHashMap<Value, bool>,
     /// Floats that are not NaN.
     numbers: FxHashSet<Value>,
+    /// Whole numbers that are below a constant, taken as unsigned: the number, what it was made of, the constant.
+    below: Vec<(Value, (Value, u32), u64)>,
     /// What was added, to take it back.
-    log: Vec<(Value, bool)>,
+    log: Vec<Fact>,
+}
+
+enum Fact {
+    Condition(Value),
+    Number(Value),
+    Below,
+}
+
+/// A 32-bit number as another one and a constant that was added.
+fn parts(func: &Function, value: Value) -> (Value, u32) {
+    let ValueDef::Result(inst, _) = func.dfg.value_def(value) else { return (value, 0) };
+    let InstructionData::Binary { opcode, args: [a, b] } = func.dfg.insts[inst] else { return (value, 0) };
+    match (opcode, constant(func, a), constant(func, b)) {
+        (Opcode::Iadd, _, Some(k)) => (a, k as u32),
+        (Opcode::Iadd, Some(k), _) => (b, k as u32),
+        (Opcode::Isub, _, Some(k)) => (a, (k as u32).wrapping_neg()),
+        _ => (value, 0),
+    }
 }
 
 impl Facts {
@@ -649,7 +669,7 @@ impl Facts {
             return;
         }
         self.known.insert(condition, holds);
-        self.log.push((condition, true));
+        self.log.push(Fact::Condition(condition));
         let ValueDef::Result(inst, _) = func.dfg.value_def(condition) else { return };
         match func.dfg.insts[inst] {
             InstructionData::FloatCompare { args, cond, .. } if func.dfg.value_type(condition).is_int() && is_ordered(if holds { cond } else { cond.complement() }) => {
@@ -660,8 +680,29 @@ impl Facts {
                 self.learn(func, args[0], holds);
                 self.learn(func, args[1], holds);
             }
+            InstructionData::IntCompare { args: [a, b], cond, .. } if func.dfg.value_type(a) == I32 => {
+                let most = match (if holds { cond } else { cond.complement() }, constant(func, b)) {
+                    (IntCC::UnsignedLessThan, Some(k)) => k as u32 as u64,
+                    (IntCC::UnsignedLessThanOrEqual, Some(k)) => k as u32 as u64 + 1,
+                    _ => return,
+                };
+                self.below.push((a, parts(func, a), most));
+                self.log.push(Fact::Below);
+            }
             _ => {}
         }
+    }
+
+    /// For the 32-bit sum of a constant and a list position times the size of an item, where the position is known to
+    /// be so small that nothing is lost at 32 bits: position, shift and constant.
+    fn place(&self, func: &Function, sum: Value) -> Option<(Value, u32, u32)> {
+        let (scaled, base) = parts(func, sum);
+        let ValueDef::Result(inst, _) = func.dfg.value_def(scaled) else { return None };
+        let InstructionData::Binary { opcode: Opcode::Ishl, args: [index, by] } = func.dfg.insts[inst] else { return None };
+        let by = constant(func, by).filter(|&by| by <= 3)? as u32;
+        let made = parts(func, index);
+        let &(index, _, most) = self.below.iter().find(|b| b.0 == index || b.1 == made)?;
+        ((most << by) + base as u64 <= 1 << 31).then_some((index, by, base))
     }
 
     /// Whether a value can only be 0 or 1.
@@ -674,7 +715,7 @@ impl Facts {
         if !self.numbers.insert(value) {
             return;
         }
-        self.log.push((value, false));
+        self.log.push(Fact::Number(value));
         if let ValueDef::Result(inst, _) = func.dfg.value_def(value)
             && matches!(func.dfg.insts[inst].opcode(), Opcode::Fadd | Opcode::Fsub | Opcode::Fmul | Opcode::Fdiv | Opcode::Fneg | Opcode::Fabs | Opcode::Sqrt)
         {
@@ -701,11 +742,11 @@ impl Facts {
     }
 
     fn forget(&mut self, to: usize) {
-        for (value, condition) in self.log.drain(to..) {
-            if condition {
-                self.known.remove(&value);
-            } else {
-                self.numbers.remove(&value);
+        for fact in self.log.drain(to..) {
+            match fact {
+                Fact::Condition(value) => drop(self.known.remove(&value)),
+                Fact::Number(value) => drop(self.numbers.remove(&value)),
+                Fact::Below => drop(self.below.pop()),
             }
         }
     }
@@ -779,6 +820,16 @@ pub fn known_branches(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Dom
                         && pos.func.dfg.value_type(value) == I64
                     {
                         pos.func.dfg.inst_args_mut(inst)[0] = arg;
+                    }
+                }
+                // The address of a list item in 64 bits, which a load or store takes over as a whole.
+                InstructionData::Unary { opcode: Opcode::Uextend, arg } if pos.func.dfg.value_type(arg) == I32 && pos.func.dfg.value_type(pos.func.dfg.first_result(inst)) == I64 => {
+                    if let Some((index, by, base)) = facts.place(pos.func, arg) {
+                        let wide = pos.ins().uextend(I64, index);
+                        let by = pos.ins().iconst(I32, by as i64);
+                        let scaled = pos.ins().ishl(wide, by);
+                        let base = pos.ins().iconst(I64, base as i64);
+                        pos.func.dfg.insts[inst] = InstructionData::Binary { opcode: Opcode::Iadd, args: [scaled, base] };
                     }
                 }
                 InstructionData::CondTrap { opcode, arg, .. } => {
