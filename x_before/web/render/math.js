@@ -16,19 +16,10 @@ export class Affine {
     constructor () {
         this.m0 = 1; this.m1 = 0; this.m4 = 0; this.m5 = 1; this.m12 = 0; this.m13 = 0;
         this.offsetX = 0; this.offsetY = 0;
-        this.i0 = 1; this.i1 = 0; this.i4 = 0; this.i5 = 1; this.i12 = 0; this.i13 = 0;
-        this.invDirty = false;
     }
     copyTo (out) {
         out.m0 = this.m0; out.m1 = this.m1; out.m4 = this.m4; out.m5 = this.m5; out.m12 = this.m12; out.m13 = this.m13;
-        out.offsetX = this.offsetX; out.offsetY = this.offsetY;
-        out.i0 = this.i0; out.i1 = this.i1; out.i4 = this.i4; out.i5 = this.i5; out.i12 = this.i12; out.i13 = this.i13;
-        out.invDirty = this.invDirty;
         return out;
-    }
-    ensureInverse () {
-        if (this.invDirty) this.invert();
-        return this;
     }
     invert () {
         const det = (this.m0 * this.m5) - (this.m1 * this.m4);
@@ -46,19 +37,13 @@ export class Affine {
         // twgl keeps the inverse in a Float32Array; pixel tests on texel borders depend on it.
         this.i0 = Math.fround(this.i0); this.i1 = Math.fround(this.i1); this.i4 = Math.fround(this.i4);
         this.i5 = Math.fround(this.i5); this.i12 = Math.fround(this.i12); this.i13 = Math.fround(this.i13);
-        this.invDirty = false;
         return this;
     }
     transformX (x, y) { return (this.m0 * x) + (this.m4 * y) + this.m12; }
     transformY (x, y) { return (this.m1 * x) + (this.m5 * y) + this.m13; }
-    inverseX (x, y) { if (this.invDirty) this.invert(); return (this.i0 * x) + (this.i4 * y) + this.i12; }
-    inverseY (x, y) { if (this.invDirty) this.invert(); return (this.i1 * x) + (this.i5 * y) + this.i13; }
+    inverseX (x, y) { return (this.i0 * x) + (this.i4 * y) + this.i12; }
+    inverseY (x, y) { return (this.i1 * x) + (this.i5 * y) + this.i13; }
 }
-
-const DEG_TO_RAD = Math.PI / 180;
-const SIN_PI = Math.fround(Math.sin(Math.PI));
-const NEG_SIN_PI = Math.fround(-Math.sin(Math.PI));
-let _lastDir = 90, _lastR00 = -1, _lastR01 = SIN_PI, _lastR10 = NEG_SIN_PI, _lastR11 = -1;
 
 export const computeDrawableAffine = (out, x, y, direction, sizeX, sizeY, skinWidth, skinHeight, centerX, centerY, highQuality) => {
     // scratch-render stores positions, scales and matrix intermediates in twgl Float32Arrays.
@@ -71,21 +56,13 @@ export const computeDrawableAffine = (out, x, y, direction, sizeX, sizeY, skinWi
     y = Math.fround(y);
     sizeX = Math.fround(sizeX);
     sizeY = Math.fround(sizeY);
-    let rotation00, rotation01, rotation10, rotation11;
-    if (direction === 90) {
-        rotation00 = -1; rotation01 = SIN_PI; rotation10 = NEG_SIN_PI; rotation11 = -1;
-    } else if (direction === _lastDir) {
-        rotation00 = _lastR00; rotation01 = _lastR01; rotation10 = _lastR10; rotation11 = _lastR11;
-    } else {
-        const rotation = (270 - direction) * DEG_TO_RAD;
-        const c = Math.cos(rotation);
-        const s = Math.sin(rotation);
-        rotation00 = _lastR00 = Math.fround(c);
-        rotation01 = _lastR01 = Math.fround(s);
-        rotation10 = _lastR10 = Math.fround(-s);
-        rotation11 = _lastR11 = rotation00;
-        _lastDir = direction;
-    }
+    const rotation = (270 - direction) * Math.PI / 180;
+    const c = Math.cos(rotation);
+    const s = Math.sin(rotation);
+    const rotation00 = Math.fround(c);
+    const rotation01 = Math.fround(s);
+    const rotation10 = Math.fround(-s);
+    const rotation11 = Math.fround(c);
     const adjusted0 = Math.fround((centerX - (skinWidth / 2)) * sizeX / 100);
     const adjusted1 = Math.fround(((centerY - (skinHeight / 2)) * sizeY / 100) * -1);
     const scale0 = Math.fround(skinWidth * sizeX / 100);
@@ -98,26 +75,29 @@ export const computeDrawableAffine = (out, x, y, direction, sizeX, sizeY, skinWi
     out.offsetY = (rotation01 * adjusted0) + (rotation11 * adjusted1);
     out.m12 = Math.fround(out.offsetX + x);
     out.m13 = Math.fround(out.offsetY + y);
-    out.invDirty = true;
-    return out;
+    return out.invert();
 };
 
 /** The same result as computeDrawableAffine when only the position changed. */
 export const moveDrawableAffine = (out, x, y, highQuality) => {
     out.m12 = Math.fround(out.offsetX + Math.fround(highQuality ? x : Math.round(x)));
     out.m13 = Math.fround(out.offsetY + Math.fround(highQuality ? y : Math.round(y)));
-    out.invDirty = true;
-    return out;
+    return out.invert();
 };
 
 export const aabbFromAffine = (affine, out) => {
-    // Half-extents of the unit square under the linear part; avoids 4 corners and 8 min/max calls.
-    const hx = 0.5 * (Math.abs(affine.m0) + Math.abs(affine.m4));
-    const hy = 0.5 * (Math.abs(affine.m1) + Math.abs(affine.m5));
-    out.left = affine.m12 - hx;
-    out.right = affine.m12 + hx;
-    out.bottom = affine.m13 - hy;
-    out.top = affine.m13 + hy;
+    const x1 = affine.transformX(-0.5, -0.5);
+    const y1 = affine.transformY(-0.5, -0.5);
+    const x2 = affine.transformX(0.5, -0.5);
+    const y2 = affine.transformY(0.5, -0.5);
+    const x3 = affine.transformX(-0.5, 0.5);
+    const y3 = affine.transformY(-0.5, 0.5);
+    const x4 = affine.transformX(0.5, 0.5);
+    const y4 = affine.transformY(0.5, 0.5);
+    out.left = Math.min(x1, x2, x3, x4);
+    out.right = Math.max(x1, x2, x3, x4);
+    out.bottom = Math.min(y1, y2, y3, y4);
+    out.top = Math.max(y1, y2, y3, y4);
     return out;
 };
 
