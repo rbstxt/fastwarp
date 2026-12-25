@@ -692,6 +692,38 @@ impl CpuRenderer {
         false
     }
 
+    /// The answer to a color question, if the known points of the scene tell it.
+    fn known_color(&mut self, asker: usize, query: &ColorQuery<'_>, want: u32, area: &Bounds, cell_of: impl Fn(i32, i32) -> usize) -> Option<bool> {
+        let Some([left, right, bottom, top]) = whole(area) else { return Some(false) };
+        let age = self.scene.age << 24;
+        let mut hidden = true;
+        for y in bottom..=top {
+            let differs = |cell: &u32| (cell & 0xFF000000 == age) & ((cell ^ want) & 0xF8F8F0 != 0);
+            hidden &= self.scene.cells[cell_of(left, y)..=cell_of(right, y)].iter().fold(true, |all, cell| all & differs(cell));
+            if !hidden {
+                break;
+            }
+        }
+        if hidden {
+            return Some(false);
+        }
+        if query.mask.is_some() || (right - left + 1) * (top - bottom + 1) > 64 {
+            return None;
+        }
+        self.outline(asker);
+        let (state, size) = (&self.states[asker], self.size_of(asker));
+        for y in bottom..=top {
+            for x in left..=right {
+                let cell = self.scene.cells[cell_of(x, y)];
+                let known = cell & 0xFF000000 == age;
+                if (!known || (cell ^ want) & 0xF8F8F0 == 0) && state.touching(size, x as f64, y as f64) {
+                    return known.then_some(true);
+                }
+            }
+        }
+        Some(false)
+    }
+
     /// Starts a new page of `rows` for the points of `area` where the asker can touch.
     fn begin_rows(&mut self, area: &Bounds) {
         let height = (area.top - area.bottom) as usize + 1;
@@ -891,7 +923,20 @@ impl Renderer for CpuRenderer {
         let around = self.near.iter().map(|n| n.1).reduce(|a, b| union(&a, &b));
         let area = if want == 0xF8F8F0 { asked } else { around.unwrap_or(asked) };
 
-        if query.mask.is_none() { self.outline(asker) } else { self.show(asker) }
+        self.show(asker);
+        let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
+        let across = middle_x as usize * 2 + 1;
+        let cells = across * (middle_y as usize * 2 + 1);
+        // A small sprite that feels its way through a scene that stands still: mostly the last questions have found out all
+        // that is behind it. Then neither pictures nor the asker's outline are needed.
+        if same && whole_scene && self.scene.changes == self.costumes.changes && self.scene.cells.len() == cells
+            && let Some(answer) = self.known_color(asker, query, want, &intersection(&asked, &area), |x, y| (y + middle_y) as usize * across + (x + middle_x) as usize)
+        {
+            return answer;
+        }
+        if query.mask.is_none() {
+            self.outline(asker);
+        }
         // The pictures of what is near.
         if self.near.iter().any(|n| n.0 == PEN) {
             // The columns and rows that `shows` reads for the corners, and one more for its rounding.
@@ -919,9 +964,6 @@ impl Renderer for CpuRenderer {
 
         let scene = &mut self.scene;
         same &= scene.changes == self.costumes.changes;
-        let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
-        let across = middle_x as usize * 2 + 1;
-        let cells = across * (middle_y as usize * 2 + 1);
         if scene.cells.len() != cells {
             scene.cells = vec![0; cells];
             scene.age = 0;

@@ -606,6 +606,7 @@ fn colors_do_not_depend_on_earlier_questions() {
         let teeth: String = (0..13).map(|i| format!("<rect x='{}' width='{}' height='30' fill='#f00'/>", i * 11, 1 + i % 7)).collect();
         drawing(&mut renderer, 1, 150, 30, &teeth);
         drawing(&mut renderer, 2, 40, 24, "<ellipse cx='20' cy='12' rx='20' ry='12' fill='#0f0'/>");
+        drawing(&mut renderer, 3, 3, 2, "<rect width='3' height='2' fill='#0f0'/>");
         renderer
     };
     let (mut world, mut kept) = (World::new(), new());
@@ -626,7 +627,7 @@ fn colors_do_not_depend_on_earlier_questions() {
         }
         if i % 10 == 0 {
             let size = [100.0, 100.0, 101.0, 57.0, 200.0, -100.0][random(6) as usize];
-            world.set(1, (random(480) - 240) as f64 + [0.0, 0.5][random(2) as usize], (random(360) - 180) as f64, [90.0, 90.0, -90.0, 33.0][random(4) as usize], size, 1 + random(2), random(3), true, &[0.0; 7]);
+            world.set(1, (random(480) - 240) as f64 + [0.0, 0.5][random(2) as usize], (random(360) - 180) as f64, [90.0, 90.0, -90.0, 33.0][random(4) as usize], size, 1 + random(3), random(3), true, &[0.0; 7]);
         } else if i % 3 == 0 {
             let x = f64::from_le_bytes(world.mem[target(1) as usize..][..8].try_into().unwrap());
             world.f64(target(1) as usize, x + 1.0);
