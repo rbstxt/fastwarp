@@ -29,7 +29,7 @@ pub enum Level {
 pub type Sink = Box<dyn FnMut(Level, &str)>;
 
 /// Per sprite, and copied to its clones.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpriteState {
     shade: f64,
 }
@@ -100,7 +100,7 @@ pub fn undefined(cx: &mut Cx) -> Result<i64> {
 
 /// A reporter block.
 pub fn value(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i64> {
-    let position = |cx: &Cx, offset| cx.data().target_at(ptr).map_or(0.0, |t| host::f64_of(cx, t, offset));
+    let position = |cx: &Cx, offset| host::target_at(cx, ptr).map_or(0.0, |t| host::f64_of(cx, t, offset));
     Ok(match kind {
         32 => number_bits(cx.data().extensions.tempo) as i64,
         33 => return host::new_string(cx, "English"),
@@ -124,7 +124,7 @@ pub fn value(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i64> {
 
 /// A command block; the answer is a handle to wait for, or 0.
 pub fn run(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i32> {
-    let Some(id) = cx.data().target_at(ptr) else { return Ok(0) };
+    let Some(id) = host::target_at(cx, ptr) else { return Ok(0) };
     if kind >= LOG {
         if cx.data().extensions.sink.is_some() {
             let text = host::text(cx, a)?;
@@ -151,6 +151,7 @@ pub fn run(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i32> {
                 let before = if kind == 7 { target.extension.shade } else { 0.0 };
                 target.extension.shade = wrap((before + n) % 200.0, 200.0);
             }
+            host::effects_changed(cx, id);
             legacy_pen(cx, id, 0.0, true)?;
         }
         12 => cx.data_mut().extensions.counter += 1.0,
@@ -209,6 +210,7 @@ fn take_pen_color(cx: &mut Cx, id: TargetId) {
     if let Some(target) = cx.data_mut().targets.get_mut(id) {
         target.extension.shade = brightest as f64 / 255.0 * 100.0 / 2.0;
     }
+    host::effects_changed(cx, id);
 }
 
 /// Scratch 2's pen hue and shade, which set saturation and brightness as well.
