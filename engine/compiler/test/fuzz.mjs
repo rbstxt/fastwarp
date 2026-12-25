@@ -1,5 +1,5 @@
 // ランダムなプロジェクトを本物のTurboWarpと自作コンパイラで走らせ、出力リストを突き合わせる
-// usage: node fuzz.mjs [seed] [件数] [大きさ] [num]   num: 数値の代入とifが続く形を多く作る(batch.blood用)
+// usage: node fuzz.mjs [seed] [件数] [大きさ] [num|wide]   num: 数値の代入とifが続く形を多く作る(batch.blood用)   wide: スケジューラも通す広い形だけ
 import fs from 'fs'; import { createRequire } from 'module'; import { mock, fill } from './mockrt.mjs'; import { check as checkHints } from './hints.mjs';
 const root = new URL('../../', import.meta.url).pathname, req = createRequire(import.meta.url);
 const quiet = console.warn; console.warn = console.info = () => {}; const VM = req(root + 'tools/ref/dist/vm.cjs');
@@ -7,6 +7,7 @@ const bwc = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
 let s = +(process.argv[2] ?? 1), rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
 const lits = ['0', '1', '-1', '2', '3', '10', '0.5', '-2.5', '1.5', '100', '1e3', '1.0', '007', '-0', '', ' ', 'abc', 'ABC', 'Hello World', 'hello world', 'hellO wORLE', 'hello', 'HELLO wor\u00c9', 'hello wor\u00e9', '@bcdefgh', '`bcdefgh', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '123456789012345678', 'last', 'apple', '4296015872', '\t', 'é', 'É', '😀x', '5', '0.000001', '1e-6', '.5', '5.', '+3', '-', '1_0'];
 const numeric = process.argv[5] === 'num';
+const wide = process.argv[5] === 'wide';
 export function gen(n) {
   let id = 0; const blocks = {}; const V = ['a', 'b', 'c', 'n'], Ls = ['L', 'M'], params = ['p', 'q'];
   const lit = () => [1, [10, pick(lits)]], B = (o, inputs = {}, fields = {}, x = {}) => { const k = 'b' + id++; blocks[k] = { opcode: o, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...x }; return k; };
@@ -315,6 +316,10 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
   if (!again) for (const k of Object.keys(p.targets.at(-1).blocks)) { const b = p.targets.at(-1).blocks[k]; for (const i of Object.keys(b.inputs)) if (typeof b.inputs[i][1] === 'string' && i !== 'custom_block' && !/SUBSTACK/.test(i)) { for (const lit of [[1, [10, '1']], [1, [10, '']], [1, [10, 'x']]]) { const q = structuredClone(p); q.targets.at(-1).blocks[k].inputs[i] = lit; if (await differ(q)) { p = q; again = true; break; } } if (again) break; } if (again) break; } }
   return p; }
 if (process.argv[1] === new URL(import.meta.url).pathname) {
+  if (wide) {
+    const wideBad = await (await import('./wide.mjs')).checkWide(rnd, +(process.argv[3] ?? 100), { save: root + 'out' });
+    process.exit(wideBad ? 1 : 0);
+  }
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
   (await import('./values.mjs')).checkValues(bw);
   (await import('./exact.mjs')).checkExact(bw);
