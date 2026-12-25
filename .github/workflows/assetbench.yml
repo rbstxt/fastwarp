@@ -16,7 +16,7 @@ on:
         default: ""
 permissions: { contents: read }
 concurrency:
-  group: assetbench-${{ github.ref }}
+  group: assetbench-${{ github.ref }}-${{ inputs.patch }}
   cancel-in-progress: true
 jobs:
   probe:

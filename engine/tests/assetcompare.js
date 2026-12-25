@@ -213,35 +213,6 @@ const prepare = async (build, info) => {
 };
 
 
-const sameNumber = (a, b) => a === b || (Number.isNaN(a) && Number.isNaN(b));
-const compareRecords = (base, opt) => {
-    const mismatches = [];
-    const count = Math.max(base.length, opt.length);
-    for (let i = 0; i < count; i++) {
-        const a = base[i], b = opt[i];
-        const bad = [];
-        if (!a || !b) bad.push('missing');
-        else {
-            if ((a.metrics || []).length !== (b.metrics || []).length || !(a.metrics || []).every((x, j) => sameNumber(x, b.metrics[j]))) bad.push('metrics');
-            for (const key of ['type', 'loaded', 'textureWidth', 'textureHeight', 'textureHash', 'sourceSrcHash', 'silhouetteWidth', 'silhouetteHeight', 'silhouetteHash']) {
-                if (!sameNumber(a[key], b[key])) bad.push(key);
-            }
-        }
-        if (bad.length) mismatches.push({costume: i, bad, md5ext: (a || b).md5ext, features: (a || b).features, base: a && {
-            metrics: a.metrics, textureWidth: a.textureWidth, textureHeight: a.textureHeight,
-            textureHash: a.textureHash && a.textureHash.slice(0, 16), sourceSrcHash: a.sourceSrcHash && a.sourceSrcHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
-            silhouetteHeight: a.silhouetteHeight, silhouetteHash: a.silhouetteHash && a.silhouetteHash.slice(0, 16)
-        }, opt: b && {
-            metrics: b.metrics, textureWidth: b.textureWidth, textureHeight: b.textureHeight,
-            textureHash: b.textureHash && b.textureHash.slice(0, 16), sourceSrcHash: b.sourceSrcHash && b.sourceSrcHash.slice(0, 16), silhouetteWidth: b.silhouetteWidth,
-            silhouetteHeight: b.silhouetteHeight, silhouetteHash: b.silhouetteHash && b.silhouetteHash.slice(0, 16)
-        }});
-    }
-    return mismatches;
-};
-
-const withoutRecords = result => Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'records'));
-
 let simpleNormalizedSvgForScan = null;
 
 const buildPaths = {
@@ -249,54 +220,19 @@ const buildPaths = {
     opt: '/opt-web/render'
 };
 
-window.assetCompare = async ids => {
+// Prepares every project with one renderer copy. The runner asks for the copies in separate
+// browser processes: embedded raster drawings are cached by the browser, and two copies in one
+// process do not rasterize cold in the same state.
+window.assetPrepare = async (ids, side) => {
     simpleNormalizedSvgForScan = (await import(`${buildPaths.opt}/svg/simple-svg.js`)).simpleNormalizedSvg;
-    const builds = {
-        base: await makeBuild(buildPaths.base),
-        opt: await makeBuild(buildPaths.opt)
-    };
+    const build = await makeBuild(buildPaths[side]);
     const projects = [];
-    const totals = {
-        projects: 0,
-        costumes: 0,
-        equalProjects: 0,
-        mismatchedCostumes: 0,
-        base: {mainMs: 0, elapsed: 0, addElapsed: 0, openElapsed: 0, mipMs: 0, outlineMs: 0, timed: {}},
-        opt: {mainMs: 0, elapsed: 0, addElapsed: 0, openElapsed: 0, mipMs: 0, outlineMs: 0, timed: {}}
-    };
     for (const id of ids) {
         const info = await fetchProject(id);
         info.id = id;
-        const base = await prepare(builds.base, info);
-        const opt = await prepare(builds.opt, info);
-        const mismatches = compareRecords(base.records, opt.records);
-        projects.push({
-            id,
-            costumes: base.costumes,
-            equal: mismatches.length === 0,
-            mismatches,
-            base: withoutRecords(base),
-            opt: withoutRecords(opt)
-        });
-        totals.projects++;
-        totals.costumes += base.costumes;
-        totals.equalProjects += mismatches.length === 0 ? 1 : 0;
-        totals.mismatchedCostumes += mismatches.length;
-        for (const side of ['base', 'opt']) {
-            const result = side === 'base' ? base : opt, total = totals[side];
-            for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'mipMs', 'outlineMs']) total[key] += result[key];
-            for (const [key, value] of Object.entries(result.timed)) total.timed[key] = (total.timed[key] || 0) + value;
-        }
+        const result = await prepare(build, info);
+        result.id = id;
+        projects.push(result);
     }
-    for (const side of ['base', 'opt']) {
-        for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'mipMs', 'outlineMs']) totals[side][key] = +totals[side][key].toFixed(3);
-        for (const key in totals[side].timed) totals[side].timed[key] = +totals[side].timed[key].toFixed(3);
-    }
-    totals.ratios = {
-        main: totals.opt.mainMs / totals.base.mainMs,
-        elapsed: totals.opt.elapsed / totals.base.elapsed,
-        mip: totals.opt.mipMs / totals.base.mipMs,
-        outline: totals.opt.outlineMs / totals.base.outlineMs
-    };
-    return {projects, totals};
+    return projects;
 };
