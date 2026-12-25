@@ -1785,4 +1785,263 @@ await (async () => {
     for (const deltaY of [-3, 0, 1]) input.wheel(deltaY);
     assert.deepEqual(started, [['key', 'up arrow'], ['key', 'down arrow']]);
     console.log('ok - the wheel');
+
+    // Wasm clone fast path: creation, hat start, deletion, pool reuse, layer order, limits, touching,
+    // stop-others, deletion while waiting, local vars/lists, monitors, and fallback paths.
+    {
+        // 1. Same-frame clone churn stays 100% in wasm with zero JS makeClone/disposeTarget calls.
+        const b = new ProjectBuilder('wasm_clone_churn');
+        b.variable('hits', 0);
+        const menu = name => b.block('control_create_clone_of_menu', {fields: {CLONE_OPTION: [name, null]}, shadow: true});
+        b.flag([
+            b.stmt('control_repeat', {
+                TIMES: 200,
+                SUBSTACK: b.stmt('control_create_clone_of', {CLONE_OPTION: menu('tester')})
+            })
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.changeVar('hits', 1),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                stage.variables.v_hits = sprite.variables.v_hits;
+                delete sprite.variables.v_hits;
+                sprite.visible = false;
+            }
+        });
+        let makeCalls = 0, delCalls = 0;
+        const orig = runtime.originalTargets[1];
+        const origMake = orig.makeClone.bind(orig);
+        orig.makeClone = () => (makeCalls++, origMake());
+        const origDel = runtime.disposeTarget.bind(runtime);
+        runtime.disposeTarget = (...a) => (delCalls++, origDel(...a));
+        runtime.greenFlag();
+        stepBuilt(runtime, 12);
+        const hitsVar = runtime.targets[0].variableByName('hits');
+        assert.equal(runtime.targets[0].readVariable(hitsVar), 200, 'all 200 clones ran');
+        assert.equal(runtime.cloneCounter, 0, 'all clones deleted');
+        assert.equal(makeCalls, 0, 'wasm fast path avoided JS makeClone');
+        assert.equal(delCalls, 0, 'wasm fast path avoided JS disposeTarget');
+        const sp = (runtime.scheduler.i32[runtime.scheduler.s + 22] >>> 2) + 12;
+        assert.equal(runtime.scheduler.i32[sp + 10], 1, 'pool reused one body');
+    }
+
+    {
+        // 2. Clones of clones, exact layer order after mid-chain deletion, and touching sees live clones.
+        const b = new ProjectBuilder('wasm_clone_layers_touching');
+        b.variable('gen', 0);
+        b.variable('touched', 0);
+        b.flag([
+            b.setVar('gen', 1),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_if', {
+                CONDITION: b.expr('sensing_touchingobject', {TOUCHINGOBJECTMENU: S('tester')}),
+                SUBSTACK: b.setVar('touched', 1)
+            })
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('motion_setx', {X: b.variableExpr('gen')}),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_lt', {OPERAND1: b.variableExpr('gen'), OPERAND2: 3}),
+                SUBSTACK: b.chain([
+                    b.changeVar('gen', 1),
+                    b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+                ])
+            }),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.expr('motion_xposition'), OPERAND2: 1}),
+                SUBSTACK: b.stmt('control_delete_this_clone')
+            })
+        ]);
+        let seenCandidates = null;
+        const renderer = {
+            touchingTargets (memory, selfPtr, candidates) {
+                seenCandidates = candidates.slice();
+                return candidates.length > 0;
+            }
+        };
+        const runtime = await compileBuilt(b, {
+            renderer,
+            edit: json => { json.targets[1].visible = false; }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 6);
+        // Original (x=0) -> clone1 (x=1, deleted) -> clone2 (x=2) -> clone3 (x=3).
+        // Layer order back-to-front: Stage, clone3 (x=3), clone2 (x=2), original (x=0).
+        assert.deepEqual(runtime.executableTargets.map(t => t.isStage ? 'stage' : t.x), ['stage', 3, 2, 0]);
+        assert.equal(runtime.cloneCounter, 2);
+        assert.equal(builtTarget(runtime).readVariable(builtTarget(runtime).variableByName('touched')), 1);
+        assert.equal(seenCandidates.length, 3, 'touching sees original + 2 surviving clones');
+    }
+
+    {
+        // 3. 300 clone limit holds on wasm fast path, and deleting frees slots for new clones.
+        const b = new ProjectBuilder('wasm_clone_limit');
+        b.variable('ran', 0);
+        b.variable('drop', 0);
+        b.flag([
+            b.stmt('control_repeat', {TIMES: 310, SUBSTACK: b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})}),
+            b.setVar('drop', 1),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('drop', 0),
+            b.stmt('control_repeat', {TIMES: 5, SUBSTACK: b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.changeVar('ran', 1),
+            b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('drop'), OPERAND2: 1})}),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                for (const id of ['v_ran', 'v_drop']) { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+                sprite.visible = false;
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 20);
+        const ranVar = runtime.targets[0].variableByName('ran');
+        assert.equal(runtime.targets[0].readVariable(ranVar), 305, '300 before limit + 5 after clearing');
+        assert.equal(runtime.cloneCounter, 5);
+    }
+
+    {
+        // 4. Local scalar + list copying on wasm fast path, monitor isolation, and frame-end pool flush.
+        const b = new ProjectBuilder('wasm_clone_vars_lists');
+        b.variable('local_v', 'orig');
+        b.list('local_l', [10, 'hi']);
+        b.list('out');
+        b.flag([
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.addList('out', b.variableExpr('local_v')),
+            b.addList('out', b.expr('data_lengthoflist', {}, {LIST: ['local_l', 'l_local_l']})),
+            b.setVar('local_v', 'mutated'),
+            b.addList('local_l', 'extra'),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                stage.lists.l_out = sprite.lists.l_out;
+                delete sprite.lists.l_out;
+                sprite.visible = false;
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 4);
+        const stage = runtime.targets[0], orig = runtime.originalTargets[1];
+        const out = stage.readListItems(stage.listById('l_out'), 0, 10);
+        assert.deepEqual(out, ['orig', 2, 'orig', 2], 'second clone sees original vars/lists, not first clone mutations');
+        assert.equal(orig.readVariable(orig.variableByName('local_v')), 'orig', 'original scalar untouched for monitors');
+        assert.deepEqual(orig.readListItems(orig.listById('l_local_l'), 0, 10), [10, 'hi'], 'original list untouched');
+        assert.equal(runtime.scheduler.i32[runtime.scheduler.s + 31], 0, 'dirty pool flushed at frame end');
+    }
+
+    {
+        // 5. Two clone hats: deletion while another thread waits, stop other scripts, and delete inside a custom block.
+        const b = new ProjectBuilder('wasm_clone_multi_hat');
+        b.variable('gate', 0);
+        b.variable('mode', 0);
+        b.list('log');
+        const delProc = b.procedure('kill_now', [], [b.stmt('control_delete_this_clone'), b.addList('log', S('bad-after-proc-del'))]);
+        b.flag([
+            b.setVar('mode', 1),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('mode', 2),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('mode', 3),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('gate', 1),
+            b.stmt('control_wait', {DURATION: 0}),
+            // Deleting the original does nothing and keeps running.
+            b.stmt('control_delete_this_clone'),
+            b.addList('log', S('orig-alive'))
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('gate'), OPERAND2: 1})}),
+            b.addList('log', S('leaked-wait'))
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('mode'), OPERAND2: 1}),
+                SUBSTACK: b.chain([b.stmt('control_delete_this_clone'), b.addList('log', S('bad-after-del'))])
+            }),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('mode'), OPERAND2: 2}),
+                SUBSTACK: b.chain([b.stmt('control_stop', {}, {STOP_OPTION: ['other scripts in sprite', null]}), b.addList('log', S('stop-others-ok')), b.stmt('control_delete_this_clone')])
+            }),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('mode'), OPERAND2: 3}),
+                SUBSTACK: b.chain([b.callProc(delProc, []), b.addList('log', S('bad-after-call'))])
+            })
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                for (const id of ['v_gate', 'v_mode']) { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+                stage.lists.l_log = sprite.lists.l_log;
+                delete sprite.lists.l_log;
+                sprite.visible = false;
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 8);
+        const stage = runtime.targets[0];
+        assert.deepEqual(stage.readListItems(stage.listById('l_log'), 0, 20), ['stop-others-ok', 'orig-alive']);
+        assert.equal(runtime.cloneCounter, 0);
+    }
+
+    {
+        // 6. Fallback inputs that must miss the wasm fast path: sound effects, extension state,
+        //    and deleting a materialized clone across frames (then returning its body to the wasm pool).
+        const b = new ProjectBuilder('wasm_clone_fallbacks');
+        b.variable('kill', 0);
+        b.flag([
+            b.stmt('sound_seteffectto', {VALUE: 42}, {EFFECT: ['PITCH', null]}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('kill', 1)
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('kill'), OPERAND2: 1})}),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                stage.variables.v_kill = sprite.variables.v_kill;
+                delete sprite.variables.v_kill;
+                sprite.visible = false;
+            }
+        });
+        let makeCalls = 0, delCalls = 0;
+        const orig = runtime.originalTargets[1];
+        const origMake = orig.makeClone.bind(orig);
+        orig.makeClone = () => (makeCalls++, origMake());
+        const origDel = runtime.disposeTarget.bind(runtime);
+        runtime.disposeTarget = (...a) => (delCalls++, origDel(...a));
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const clone = runtime.targets.find(t => !t.isOriginal && !t.isStage);
+        assert.ok(clone, 'fallback created clone with sound effects');
+        assert.equal(clone.soundEffects.pitch, 42, 'sound effect pitch copied via JS fallback');
+        assert.equal(makeCalls, 1, 'B_SLOW forced JS makeClone fallback');
+        stepBuilt(runtime, 3);
+        assert.equal(runtime.cloneCounter, 0, 'materialized clone deleted via JS fallback');
+        assert.equal(delCalls, 1, 'materialized clone used JS disposeTarget fallback');
+    }
+    console.log('ok - wasm clone fast paths and fallbacks');
 })();
