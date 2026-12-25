@@ -139,7 +139,8 @@ pub fn replay(engine: &wasmtime::Engine, modules: crate::engine::Modules, path: 
     let mut frame = 0;
     while frame < total && started.elapsed() < budget {
         p.store.data().clock.set(EPOCH_MS + frame as f64 * interval);
-        p.store.data_mut().passes = Some((recording.passes[frame], 0));
+        let times = if frame >= 8 { std::env::var("FASTWARP_TIMES").ok().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1) } else { 1 };
+        p.store.data_mut().passes = Some((recording.passes[frame] * times, 0));
         let begun = Instant::now();
         host::update_msecs(&mut p.cx());
         while let Some(event) = recording.inputs.get(next).filter(|event| event.frame <= frame) {

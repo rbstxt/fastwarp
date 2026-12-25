@@ -425,7 +425,7 @@ jobs:
           for d in engine/corpus/replay/*/; do id=$(basename $d); timeout 60 bin/fastwarp-run "$d" --replay "$RUNNER_TEMP/pianola/recordings/$id.json" --replay-id "$id" --replay-budget 12000 2>&1 | grep -E "^(WAIT|TOUCH)" | head -40 | cut -c1-200 || true; done
           for d in engine/corpus/replay/*/; do id=$(basename $d); FASTWARP_FRAMES=35 timeout 60 bin/fastwarp-run "$d" --replay "$RUNNER_TEMP/pianola/recordings/$id.json" --replay-id "$id" --replay-budget 12000 2>&1 | grep -E "^FRAME" || true; done
           echo "FIRST FRAMES"
-          FASTWARP_FRAMES=13 CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
+          FASTWARP_TIMES=40 FASTWARP_FRAMES=13 CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
           echo "ALL FRAMES"
           CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
           cut -c1-1500 /tmp/pen-stats | awk 'NR<40||NR%50==0' | head -90 || true
