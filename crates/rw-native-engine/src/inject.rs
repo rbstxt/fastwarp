@@ -1466,12 +1466,9 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
         c.i32_const(base).local_get(k).i32_store(arg(ctl::LEN, 2));
     }
     c.end();
-    // A recording counts the passes that would go the same way too.
-    if at.clock != Source::Recorded {
-        c.local_get(r).if_(EMPTY);
-        c.i32_const(exit::REST).return_();
-        c.end();
-    }
+    c.local_get(r).if_(EMPTY);
+    c.i32_const(exit::REST).return_();
+    c.end();
     picture(&mut c, at);
     ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);
     c.i32_const(exit::LOOK).return_();
