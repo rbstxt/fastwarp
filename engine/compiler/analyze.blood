@@ -1990,14 +1990,15 @@ fn tail_body(c: C, p: u64, head: u64, depth: u64) -> bool {
     false
 }
 
-/// 隠し戻り値を付ける本体に、値を返さずに抜ける文がないか
-fn stops_early(c: C, head: u64) -> bool {
+/// 呼び出し先もたどって、値を返さずに抜ける文がないか
+fn stop_scan(c: C, head: u64, canstop: Vec<bool>) -> bool {
     let i = head
     while i != 0 {
         let s = c.ss[i]
-        if s.op is .StopThis | .StopAll { return true }
-        if s.op is .If | .Repeat | .Forever | .Until | .While && stops_early(c, s.b) { return true }
-        if s.op is .If | .For && stops_early(c, s.c) { return true }
+        if s.op is .StopThis | .StopAll | .Return { return true }
+        if s.op == Sp.Call && canstop[c.args[s.a]] { return true }
+        if s.op is .If | .Repeat | .Forever | .Until | .While && stop_scan(c, s.b, canstop) { return true }
+        if s.op is .If | .For && stop_scan(c, s.c, canstop) { return true }
         i = s.nx
     }
     false
@@ -2021,14 +2022,20 @@ fn flow_expr(c: C, i: u64, v: u64, wall: Vec<bool>, rbw: Vec<bool>, st0: u64, de
             if q * nv + v < rbw.len() && rbw[q * nv + v] && (st & 1) == 0 { st |= 2 }
             if q * nv + v < wall.len() && wall[q * nv + v] { st |= 1 }
         }
-        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext | .Random => {
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .ColorTouch | .Ext | .Random => {
             st = flow_expr(c, n.a, v, wall, rbw, st, depth + 1)
             st = flow_expr(c, n.b, v, wall, rbw, st, depth + 1)
+        }
+        .Of => {
+            st = flow_expr(c, n.a, v, wall, rbw, st, depth + 1)
+            st = flow_expr(c, n.b, v, wall, rbw, st, depth + 1)
+            st |= 2
         }
         .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => {
             st = flow_expr(c, n.a, v, wall, rbw, st, depth + 1)
         }
-        _ => {}
+        .Num | .Str | .Arg | .True | .X | .Y | .Dir | .Size | .CosNum | .CosName | .BackNum | .BackName | .Timer | .MouseX | .MouseY | .MouseDown | .Answer | .User | .Days | .Current | .Loud | .Volume | .LastKey | .Online | .UserId | .Spot | .Tmp => {}
+        _ => { st |= 2 }
     }
     st
 }
@@ -2061,7 +2068,8 @@ fn flow_stmt_expr(c: C, s: S, v: u64, wall: Vec<bool>, rbw: Vec<bool>, st: u64) 
             flow_expr(c, s.c, v, wall, rbw, x, 0)
         }
         .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => flow_expr(c, s.b, v, wall, rbw, st, 0),
-        _ => st,
+        .DelAll | .StopAll | .StopOthers | .StopThis | .Bounce | .RotStyle | .NextCostume | .EffectsClear | .Show | .Hide | .DeleteClone | .TimerReset | .Drag | .PenClear | .PenDown | .PenUp | .PenStamp | .SoundStop | .SoundEffectsClear => st,
+        _ => st | 2,
     }
 }
 
@@ -2146,6 +2154,17 @@ fn write_seq(c: C, head: u64, v: u64, wall: Vec<bool>, written0: bool, depth: u6
 
 /// 少数の変数だけを変更する自己再帰では、それらも引数と戻り値にする。
 pub fn procedure_shapes(mut c: C) {
+    let canstop = Vec.filled<bool>(c.ps.len(), false)
+    let stop_again = true
+    while stop_again {
+        stop_again = false
+        for p in 0..c.ps.len() {
+            if !canstop[p] && stop_scan(c, c.ps[p].body, canstop) {
+                canstop[p] = true
+                stop_again = true
+            }
+        }
+    }
     // 呼び出しの引数によく渡される変数は、手続きの答えを入れる変数になりやすい
     let passed = Vec.filled<u64>(c.vs.len(), 0)
     for i in 0..c.ns.len() {
@@ -2175,14 +2194,14 @@ pub fn procedure_shapes(mut c: C) {
         let simple = p.warp && !p.y && !p.ret && p.an <= 1 && s.nx == 0 && s.op == Sp.Set && !c.imp[s.b] && cost(c, s.b) <= 2
         c.inlineable.push(simple)
         let vars: Vec<u64> = []
-        let shaped = p.warp && !p.y && !p.ret && p.an < 997 && recursive_body(c, i, p.body) == 1
+        let shaped = p.warp && !p.y && !p.ret && p.an < 997 && !canstop[i] && recursive_body(c, i, p.body) == 1
         let tail = p.warp && !p.y && !p.ret && p.an < 997 && tail_body(c, i, p.body, 0)
         if shaped {
             for v in 0..c.vs.len() {
                 if c.mods[i * (c.vs.len() + 1) + v] { vars.push(v) }
             }
             if vars.len() > 2 { vars.clear() }
-        } else if p.warp && !p.y && !p.ret && p.an + 1 < 997 && !stops_early(c, p.body) {
+        } else if p.warp && !p.y && !p.ret && p.an + 1 < 997 && !canstop[i] {
             for v in 0..c.vs.len() {
                 if !c.vs[v].list && c.mods[i * (c.vs.len() + 1) + v] { vars.push(v) }
             }

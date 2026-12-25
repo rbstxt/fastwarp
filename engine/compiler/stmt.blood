@@ -2512,7 +2512,7 @@ fn copy_args(mut c: C) {
     let p = c.ps[c.p]
     for i in 0..p.an {
         let q = p.a0 + i
-        if c.used_places[q] < 2 {
+        if c.used_places[q] < 2 || (c.params[q].m & 60) != 0 {
             c.argi.push(NONE)
         } else {
             let t = local(mut c, TI)
@@ -2549,10 +2549,11 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
             if (c.carryin[c.p] & (1 << j)) != 0 {
                 c.loc[v] = 1 + p.an + input
                 input += 1
+                c.have[v] = 5
             } else {
                 c.loc[v] = local(mut c, TD)
+                c.have[v] = 0
             }
-            c.have[v] = 5
         }
     }
     if looping {

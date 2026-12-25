@@ -1334,7 +1334,9 @@ fn get_value(mut c: C, n: N) {
 /// 手続きの途中で変わらない引数の添字か。後ろへ戻る分岐では覚えている印が入り合わない
 fn steady_arg(c: C, i: u64) -> u64 {
     if c.deep != 0 || c.p == NONE { return NONE }
-    if c.ns[i].op == Op.Arg { c.ns[i].a } else { NONE }
+    if c.ns[i].op != Op.Arg { return NONE }
+    if (c.params[c.ns[i].a].m & 60) != 0 { return NONE }
+    c.ns[i].a
 }
 
 /// 速い経路。NaNは「厳密な経路でやり直す」の意味
@@ -2918,7 +2920,9 @@ fn in_letters(mut c: C, n: N) -> bool {
             c.b(0x71)
         }
         c.b(0x05)
-        c.i32(0)
+        val(mut c, n.a)
+        val(mut c, n.b)
+        c.call_(RT_CONTAINS)
         c.b(0x0B)
         c.b(0x05)
         c.i32(1)

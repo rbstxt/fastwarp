@@ -318,7 +318,7 @@ pub fn meet(mut c: C, other: Vec<u64>) {
     clear_lcache(mut c)
     for i in 0..c.have.len() {
         let that = if i < other.len() { other[i] } else { 0 }
-        let both = c.have[i] & that & 11
+        let both = c.have[i] & that & 91
         let late = (c.have[i] | that) & 4
         if late != 0 && (both & 1) == 0 { trap_merge() }
         let a = c.have[i] >> 8
@@ -354,6 +354,7 @@ pub fn drop_dynamic(mut c: C) {
 pub fn after_call(mut c: C, p: u64) {
     clear_icse(mut c)
     clear_lcache(mut c)
+    drop_dynamic(mut c)
     let n = c.vs.len() + 1
     for i in 0..(n - 1) { if c.mods[p * n + i] { c.have[i] = 0 } }
     for i in 0..c.els.len() { if c.pokes[p * n + c.els[i].v] && n - 1 + i < c.have.len() { c.have[n - 1 + i] = 0 } }
