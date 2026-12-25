@@ -664,7 +664,7 @@ class Renderer {
     }
 
     _consumePen (v, cmdPtr) {
-        const ci = cmdPtr >> 2;
+        const ci = cmdPtr >>> 2;
         if (!this._penChanges(v, ci)) return;
         const linesPtr = v.u32[ci];
         const stampsPtr = v.u32[(ci + 3)];
@@ -683,7 +683,7 @@ class Renderer {
         }
         let hasLines = false;
         for (let r = 0; r < runCount; r++) {
-            const ri = (runsPtr + r * 12) >> 2;
+            const ri = (runsPtr + r * 12) >>> 2;
             if (v.u32[ri] === 0 && v.u32[ri + 2]) {
                 hasLines = true;
                 break;
@@ -692,7 +692,7 @@ class Renderer {
         const lineCount = v.u32[(ci + 1)], many = lineCount > MOST_LINES;
         if (hasLines && !many) this._uploadLines(v, linesPtr, lineCount);
         for (let r = 0; r < runCount; r++) {
-            const ri = (runsPtr + r * 12) >> 2;
+            const ri = (runsPtr + r * 12) >>> 2;
             const kind = v.u32[ri];
             const first = v.u32[ri + 1];
             const count = v.u32[ri + 2];
@@ -771,7 +771,7 @@ class Renderer {
     }
 
     _targetState (v, ptr, out = {}) {
-        const fi = ptr >> 3, ii = ptr >> 2, f64 = v.f64, i32 = v.i32, raw = out.rawEffects;
+        const fi = ptr >>> 3, ii = ptr >>> 2, f64 = v.f64, i32 = v.i32, raw = out.rawEffects;
         out.x = f64[fi];
         out.y = f64[fi + 1];
         out.direction = f64[fi + 2];
@@ -792,7 +792,7 @@ class Renderer {
     // Whether what was worked out for this place in the order last time still holds, once moved. Most
     // sprites of most pictures stand still or only move.
     _stillReady (v, ptr, state, fbScaleX, fbScaleY) {
-        const f = v.f64, n = v.i32, fi = ptr >> 3, ii = ptr >> 2, e = state.rawEffects, {costume, variant} = state;
+        const f = v.f64, n = v.i32, fi = ptr >>> 3, ii = ptr >>> 2, e = state.rawEffects, {costume, variant} = state;
         if (!variant || state.direction !== f[fi + 2] || state.size !== f[fi + 3] || state.rotationStyle !== n[ii + 27] ||
             costume !== this.costumes.costumes[n[ii + 47] + n[ii + 24]] || state.globalCostume !== n[ii + 47] + n[ii + 24] ||
             state.stageHQ !== this.hq || state.fbScaleX !== fbScaleX || state.fbScaleY !== fbScaleY ||
@@ -1088,7 +1088,7 @@ class Renderer {
         const state = this._stampState || (this._stampState = this._newTargetState());
         const q = this.penQuality, f32 = v.f32, costumes = this.costumes.costumes;
         for (let i = 0; i < count; i++) {
-            const baseF = (stampsPtr >> 2) + (first + i) * 16;
+            const baseF = (stampsPtr >>> 2) + (first + i) * 16;
             const gid = Math.round(f32[baseF]);
             const costume = costumes[gid];
             if (!costume) continue;
@@ -1195,7 +1195,7 @@ class Renderer {
         const seen = this._seen, i32 = v.i32;
         let at = 0, same = true;
         for (let i = 0; i < targetPtrs.length; i++) {
-            const ii = targetPtrs[i] >> 2;
+            const ii = targetPtrs[i] >>> 2;
             if (!i32[ii + 25] && !i32[ii + 31]) continue; // hidden
             for (let k = 0; k < SEEN.length; k++) {
                 const word = i32[ii + SEEN[k]];
@@ -1211,13 +1211,13 @@ class Renderer {
     missingImages (memory, cmdPtr, targetPtrs) {
         const {costumes, unready, lazy} = this.costumes;
         if (!lazy || !unready.size) return null;
-        const v = this._memoryViews(memory), {i32, u32, f32} = v, ci = cmdPtr >> 2, wanted = new Set();
+        const v = this._memoryViews(memory), {i32, u32, f32} = v, ci = cmdPtr >>> 2, wanted = new Set();
         const want = costume => { if (costume && !costume.imageLoaded) wanted.add(costume); };
         for (const ptr of targetPtrs) {
-            const ii = ptr >> 2;
+            const ii = ptr >>> 2;
             if (i32[ii + 25] || i32[ii + 31]) want(costumes[i32[ii + 47] + i32[ii + 24]]);
         }
-        for (let i = 0, at = u32[ci + 3] >> 2; i < u32[ci + 4]; i++, at += 16) want(costumes[Math.round(f32[at])]);
+        for (let i = 0, at = u32[ci + 3] >>> 2; i < u32[ci + 4]; i++, at += 16) want(costumes[Math.round(f32[at])]);
         if (!wanted.size) return null;
         return Promise.all([...wanted].map(costume => this.costumes.open(costume)));
     }
@@ -1390,7 +1390,7 @@ class Renderer {
             state.snapped = new Bounds();
             this._queryStates.set(ptr, state);
         }
-        const f = v.f64, n = v.i32, fi = ptr >> 3, ii = ptr >> 2, e = state.rawEffects;
+        const f = v.f64, n = v.i32, fi = ptr >>> 3, ii = ptr >>> 2, e = state.rawEffects;
         const costume = this.costumes.costumes[n[ii + 47] + n[ii + 24]];
         if (costume && state.costume === costume && state.direction === f[fi + 2] && state.size === f[fi + 3] &&
             state.rotationStyle === n[ii + 27] && state.stageHQ === this.hq &&
@@ -1484,7 +1484,7 @@ class Renderer {
         if (!tb) return false;
         const candidates = [];
         for (const ptr of otherPtrs) {
-            if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
+            if (ptr === targetPtr || !v.i32[(ptr >>> 2) + 25]) continue;
             const c = this._prepareQueryTarget(v, ptr);
             if (!c.costume) continue;
             if (tb.intersects(c.snapped)) candidates.push({state: c, bounds: c.snapped});
@@ -1545,7 +1545,7 @@ class Renderer {
     touchingColor (memory, cmdPtr, targetPtr, targetPtrs) {
         if (cmdPtr) this._consumePen(this._memoryViews(memory), cmdPtr);
         this._updatePenSilhouette();
-        const scene = this._sceneFor(targetPtr, targetPtrs), v = this._memoryViews(memory), {u32} = v, look = this._look.at >> 2;
+        const scene = this._sceneFor(targetPtr, targetPtrs), v = this._memoryViews(memory), {u32} = v, look = this._look.at >>> 2;
         const wanted = u32[look + 7], maskKey = u32[look + 8];
         const maskRgb = maskKey === 0xffffffff ? null : unpackColor(maskKey);
         u32[look] = 0;
@@ -1560,7 +1560,7 @@ class Renderer {
             for (let i = targetPtrs.length - 1; i >= 0; i--) {
                 if (i === 0) layers.push(null);
                 const ptr = targetPtrs[i];
-                if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
+                if (ptr === targetPtr || !v.i32[(ptr >>> 2) + 25]) continue;
                 const s = this._prepareQueryTarget(v, ptr);
                 // Fully ghosted sprites, such as invisible buttons, do not change what is seen.
                 if (s.costume && s.fx[6] !== 0) layers.push(s);
@@ -1708,7 +1708,7 @@ class Renderer {
     // After two such steps in a scene that stays as it is, the colors at the next places are put where rt_saw finds them.
     // A sprite that goes elsewhere makes it ask here again.
     _lookAhead (target, targetPtr, maskRgb, mask, scene) {
-        const {rt, _ahead: ahead} = this, look = this._look.at >> 2;
+        const {rt, _ahead: ahead} = this, look = this._look.at >>> 2;
         let {u32, f64} = this._memoryViews(rt.memory);
         const ready = u32[look + 75], used = u32[look + 76], {x, y} = target;
         u32[look + 75] = u32[look + 76] = 0;
@@ -1717,7 +1717,7 @@ class Renderer {
             return;
         }
         if (used) {
-            const last = (ahead.at + ((used - 1) * PLACE_BYTES)) >> 3;
+            const last = (ahead.at + ((used - 1) * PLACE_BYTES)) >>> 3;
             ahead.x = f64[last]; ahead.y = f64[last + 1];
             ahead.usualX = ahead.dx; ahead.usualY = ahead.dy;
             ahead.size = used === ready ? Math.min(MOST_PLACES, ahead.size * 2) : Math.max(4, used);
@@ -1739,8 +1739,8 @@ class Renderer {
             this._moveQuery(target, nextX, nextY);
             const tb = this._queryBounds(target);
             if (!tb || (tb.width + 1) * (tb.height + 1) > LOOK_COLORS) break;
-            f64[at >> 3] = nextX; f64[(at >> 3) + 1] = nextY;
-            u32[(at >> 2) + 4] = this._see(target, tb, maskRgb, mask, scene, u32, (at >> 2) + 6);
+            f64[at >>> 3] = nextX; f64[(at >>> 3) + 1] = nextY;
+            u32[(at >>> 2) + 4] = this._see(target, tb, maskRgb, mask, scene, u32, (at >>> 2) + 6);
         }
         u32[look + 75] = k;
     }
@@ -1760,7 +1760,7 @@ class Renderer {
     }
 
     // Things the runtime cannot see have changed: the pen layer, a costume's outline.
-    forgetLook () { if (this.rt) this._memoryViews(this.rt.memory).u32[this._look.at >> 2] = 0; }
+    forgetLook () { if (this.rt) this._memoryViews(this.rt.memory).u32[this._look.at >>> 2] = 0; }
 
     // The colors behind one sprite, kept for as long as nothing else on the stage changes.
     _sceneFor (targetPtr, targetPtrs) {
@@ -1777,10 +1777,10 @@ class Renderer {
                 look.words = rt.rt_alloc((look.room + 1) * LOOK_BYTES) >>> 0;
             }
             const {u32} = this._memoryViews(rt.memory);
-            u32.set(targetPtrs, look.list >> 2);
-            u32[(look.at >> 2) + 3] = count;
-            u32[(look.at >> 2) + 4] = look.list;
-            u32[(look.at >> 2) + 5] = look.words;
+            u32.set(targetPtrs, look.list >>> 2);
+            u32[(look.at >>> 2) + 3] = count;
+            u32[(look.at >>> 2) + 4] = look.list;
+            u32[(look.at >>> 2) + 5] = look.words;
             look.pointers = targetPtrs;
         }
         same = same && rt.rt_look_others(targetPtr) === 1;

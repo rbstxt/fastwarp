@@ -25,7 +25,7 @@ const makeFrame = step => {
 
 const rt = new FakeRT();
 const values = new Values(rt);
-const target = {name: 'Sprite', ptr: rt.allocRaw(256), isStage: false, disposed: false};
+const target = {markSlow () {}, name: 'Sprite', ptr: rt.allocRaw(256), isStage: false, disposed: false};
 const frames = Array.from({length: 8}, (_, i) => ({data: makeFrame(i)}));
 let now = 1000;
 let frameIndex = 0;
