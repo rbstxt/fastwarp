@@ -113,6 +113,7 @@ pub struct Wasm {
     pub pen_param_change: TypedFunc<(i32, i32, f64), ()>,
     /// JavaScript's `undefined` as text, in engines that have it.
     pub undefined: Option<TypedFunc<(), i64>>,
+    pub look_keep: Option<TypedFunc<(i32, i32), ()>>,
     pub run: Option<TypedFunc<(i32, i32, i32), i32>>,
     /// The passes over all threads (`inject.rs`).
     pub pass: Option<TypedFunc<(f64, i32), i32>>,
@@ -242,6 +243,7 @@ pub struct Host {
     pub io: u32,
     pub cmd: u32,
     look: u32,
+    pub ahead: crate::ahead::Ahead,
     pub gc: crate::gc::Gc,
     pub random: Random,
     pub clock: Clock,
@@ -269,7 +271,7 @@ pub struct Host {
     /// The sprites themselves, by number.
     originals: Vec<TargetId>,
     /// Addresses of all targets from back to front, and `ctl::LAYERS` when they were put together.
-    pointers: (u32, Vec<u32>),
+    pub(crate) pointers: (u32, Vec<u32>),
     pub stage: TargetId,
     /// Address of a list without items.
     nothing: u32,
@@ -286,7 +288,7 @@ pub struct Host {
     asks: Vec<Ask>,
     ask_ids: u32,
     /// How often anything was said.
-    said: u32,
+    pub(crate) said: u32,
     /// Ends of "say for 2 seconds": when, who, and the `usage` of the bubble to take away.
     unsay: Vec<(f64, TargetId, u32)>,
     /// When this frame began. What scratch-vm waits for with a promise ends only between two frames.
@@ -400,6 +402,7 @@ impl Host {
             io: 0,
             cmd: 0,
             look: 0,
+            ahead: Default::default(),
             gc: Default::default(),
             random,
             clock,
@@ -1061,6 +1064,7 @@ fn layers_changed(cx: &mut Cx, body: u32) {
     let (m, h) = split(cx);
     let mut m = MemMut(m);
     count(&mut m, h.threads.ctl + ctl::LAYERS);
+    m.set_u32(h.look + crate::ahead::look::VALID, 0);
     if m.u32(m.u32(body + body::SPRITE) + sprite::HEARS) != 0 {
         crate::scheduler::layout_changed(cx);
     }
@@ -1136,6 +1140,7 @@ pub fn say(cx: &mut Cx, id: TargetId, text: &str, think: bool) {
     let (m, h) = split(cx);
     let Some(target) = h.targets.get_mut(id).filter(|t| !(text.is_empty() && t.bubble.text.is_empty())) else { return };
     h.said += 1;
+    MemMut(m).set_u32(h.threads.ctl + ctl::FOLLOWS, crate::inject::follows::BUBBLES);
     let (was, bubble) = (target.bubble.shown, &mut target.bubble);
     bubble.shown = !text.is_empty() && Mem(m).i32(target.ptr + at::VISIBLE) != 0;
     (bubble.text.clear(), bubble.text.push_str(text));
@@ -1425,6 +1430,7 @@ pub fn touching(cx: &mut Cx, id: TargetId, object: &str) -> bool {
 
 /// For both color questions: `rt_saw` has noted which colors are asked for.
 pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
+    use crate::ahead::look;
     let (m, h) = split(cx);
     let pen = {
         let m = Mem(m);
@@ -1440,10 +1446,12 @@ pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
     let (m, h) = split(cx);
     h.refresh_pointers(m);
     let look = h.look;
-    MemMut(m).set_u32(look, 0);
-    let (color, mask) = (Mem(m).u32(look + 28), Mem(m).u32(look + 32));
+    MemMut(m).set_u32(look + look::VALID, 0);
+    let (color, mask) = (Mem(m).u32(look + look::ASKED), Mem(m).u32(look + look::ASKED_MASK));
     let query = crate::render::ColorQuery { cmd: h.cmd, target: ptr as u32, color, mask: (mask != u32::MAX).then_some(mask), targets: &h.pointers.1 };
-    Ok(h.renderer.touching_color(m, &query))
+    let answer = h.renderer.touching_color(m, &query);
+    crate::ahead::look_ahead(cx, ptr as u32, (color, mask))?;
+    Ok(answer)
 }
 
 /// `motion_ifonedgebounce` and `keepInFence`, which measure the visible outline.

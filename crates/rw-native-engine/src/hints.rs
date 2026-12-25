@@ -35,6 +35,7 @@
 //! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
 use crate::exnref::{leb_u32, read_leb};
+use crate::inline::{Body, Call, Signature, copy_small};
 use crate::order::Order;
 use anyhow::Result;
 use rayon::prelude::*;
@@ -46,8 +47,8 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
     // Functions that the compiler itself puts first, before the first one that a table holds, are the exact
     // versions of its operators; calling one is as good as calling the runtime.
     let mut first_script = first_script.unwrap_or(u32::MAX);
-    // The number of parameters by type, and the types of the functions with code.
-    let (mut params, mut types) = (Vec::new(), Vec::new());
+    // By type, and the types of the functions with code.
+    let (mut signatures, mut types) = (Vec::new(), Vec::new());
     let mut runtime = Vec::new();
     // But these of them are the fast way themselves.
     let mut fast = Vec::new();
@@ -71,7 +72,7 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
             Payload::TypeSection(section) => {
                 for group in section {
                     for ty in group?.into_types() {
-                        params.push(if let wasmparser::CompositeInnerType::Func(f) = ty.composite_type.inner { f.params().len() as u32 } else { 0 });
+                        signatures.push(if let wasmparser::CompositeInnerType::Func(f) = ty.composite_type.inner { (f.params().to_vec(), f.results().to_vec()) } else { Signature::default() });
                     }
                 }
             }
@@ -120,13 +121,14 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
     let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script && !fast.contains(&f));
     let one = |(body, ty): (&FunctionBody, &u32)| {
         let (ops, said) = heard(crate::exnref::ops(body)?);
-        rewrite(body, params[*ty as usize], &ops, &cold_arms(&ops, &is_slow, &said), &order)
+        rewrite(body, signatures[*ty as usize].0.len() as u32, &ops, &cold_arms(&ops, &is_slow, &said), &order)
     };
-    let functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
+    let mut functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
+    copy_small(&mut functions, |f| &signatures[types[f] as usize])?;
     let (mut hints, mut hinted, mut code) = (Vec::new(), 0u32, Vec::with_capacity(module.len()));
     leb_u32(&mut code, functions.len() as u32);
     for (place, &f) in order.old.iter().enumerate() {
-        let (body, own) = &functions[f as usize];
+        let Body { bytes: body, hints: own, .. } = &functions[f as usize];
         leb_u32(&mut code, body.len() as u32);
         code.extend_from_slice(body);
         if !own.is_empty() {
@@ -570,7 +572,7 @@ impl New<'_> {
 fn depth(open: &[New], old: u32) -> u32 { old + open.iter().rev().take(old as usize + 1).map(|o| o.deeper[o.in_else as usize]).sum::<u32>() }
 
 /// The function's new body, and its hints: offsets from the start of the body, and whether the branch is likely.
-fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], order: &Order) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
+fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], order: &Order) -> Result<Body> {
     let (start, bytes) = (body.range().start, body.as_bytes());
     let first = ops.first().map_or(bytes.len(), |(_, r)| r.start - start);
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
@@ -590,6 +592,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
     // Up to where the operators are replaced already.
     let mut done = 0;
     let mut hints = Vec::new();
+    let (mut calls, mut busy) = (Vec::new(), 0);
     let mut open: Vec<New> = Vec::new();
     // Whether the code here is cold.
     let mut now = false;
@@ -628,6 +631,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
         out.push(0x66);
     };
     for (i, (op, range)) in ops.iter().enumerate() {
+        busy += !now as u32;
         match op {
             Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
                 less.retain(|(a, b, _)| a != local_index && b != local_index);
@@ -855,6 +859,11 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             hints.push((out.len() as u32, cold[i] == Cold::Else));
         }
         match op {
+            Operator::Call { function_index } if let Some(function) = function_index.checked_sub(order.imports) => {
+                calls.push(Call { at: out.len() as u32, function, cold: now });
+                out.push(0x10);
+                leb_u32(&mut out, order.index(*function_index));
+            }
             Operator::Call { function_index } | Operator::ReturnCall { function_index } | Operator::RefFunc { function_index } => {
                 out.push(bytes[range.start - start]);
                 leb_u32(&mut out, order.index(*function_index));
@@ -965,7 +974,8 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             mark(&mut out, &mut hints);
         }
     }
-    Ok((out, hints))
+    let hard = |op: &Operator| matches!(op, Operator::Loop { .. } | Operator::TryTable { .. } | Operator::ReturnCall { .. } | Operator::ReturnCallIndirect { .. });
+    Ok(Body { bytes: out, hints, calls, busy, plain: !ops.iter().any(|(op, _)| hard(op)) })
 }
 
 fn cold_else_is_unhinted(ops: &[Op], cold: &[Cold], at: usize) -> bool {

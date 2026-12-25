@@ -76,7 +76,8 @@ export function mock() {
     rt_join_own: (a, b) => { const p = Number(u(a) & 0xFFFFFFFFn), s = '' + dec(a) + dec(b), add = '' + dec(b); if (!add) return a; let q = p; if (typeof dec(a) !== 'string' || p !== d().getUint32(1164, true) || s.length > 2000) { if (s.length > 2000) return enc(s); q = alloc(4096); } roomy(q, s); D.setUint32(1164, q, true); return BigInt.asIntN(64, TS | BigInt(q)); },
     rt_list_insert_delete: (l, i, v, gone) => { rt.rt_list_insert(l, i, v); rt.rt_list_delete(l, gone); }, rt_list_delete_insert: (l, gone, i, v) => { rt.rt_list_delete(l, gone); rt.rt_list_insert(l, i, v); }, rt_join_run: (v, s, n) => (n <= 0n ? v : enc('' + dec(v) + ('' + dec(s)).repeat(Number(n)))), rt_list_delete_run: (l, i, n) => { while (n-- > 0n) rt.rt_list_delete(l, i); },
     rt_list_find: (l, v) => { v = dec(v); return L(l).findIndex(x => eq(x, v)) + 1; }, rt_list_has: (l, v) => { v = dec(v); return +L(l).some(x => eq(x, v)); }, rt_list_string: l => { const a = L(l); return enc(a.every(x => typeof x === 'string' && x.length === 1) ? a.join('') : a.join(' ')); },
-    rt_goto: (t, x, y) => { set(t, 0, x); set(t, 8, y); } };
+    rt_goto: (t, x, y) => { set(t, 0, x); set(t, 8, y); },
+    rt_goto2: (t, x1, y1, x2, y2) => { set(t, 0, x2); set(t, 8, y2); } };
   return { memory, rt, counts, intact, h: { sin: Math.sin, cos: Math.cos, tan: offTan, asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow, random: () => Math.random(), now: () => Date.now(), days: () => Date.now(), busy: () => 0, delete_clone: () => 0 }, enc, dec, L, alloc, io, log, stub };
 }
 // 足りない関数は記録するだけの空関数で埋める
