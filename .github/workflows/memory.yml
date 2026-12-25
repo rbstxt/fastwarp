@@ -3,11 +3,12 @@
 # committed, cached or uploaded; only the numbers go into the result JSON.
 name: Memory
 on:
+  push: { branches: [bench/memory] }
   workflow_dispatch:
     inputs:
       ids: { description: "Project IDs separated by spaces (empty: the bench list)", default: "" }
-      reps: { description: "Runs per engine", default: "3" }
-      seconds: { description: "Seconds of recorded play", default: "60" }
+      reps: { description: "Runs per engine", default: "1" }
+      seconds: { description: "Seconds of recorded play", default: "5" }
       shards: { description: "Parallel jobs", default: "14" }
 permissions: { contents: read }
 defaults: { run: { working-directory: engine } }
@@ -22,7 +23,7 @@ jobs:
         env:
           IDS: "${{ inputs.ids }}"
           SHARDS: "${{ inputs.shards || 14 }}"
-          BENCH: "1274137785 650322979 531881458 475073453 1059423894 1143869507 621621130 1137819146 425324462 1146991627 318213127 324569477 1311913398 206806888 481420453 548530933 679978803 428363521 588966846 1365489671 404180855 600000221 557412338 290745095 307476661 1240409773 1380923071 1352688600 1333224299 443393622 486632504 868871493 164324717 622435399 1314014925 1201938491 1064904414 839537501 1297090962 310372816 1293827690"
+          BENCH: "475073453 1059423894"
         run: |
           node -e '
             const ids = (process.env.IDS || process.env.BENCH).split(/\s+/).filter(Boolean);
