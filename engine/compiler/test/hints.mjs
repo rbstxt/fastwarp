@@ -55,6 +55,8 @@ export function check (u) {
         const { sides, loops } = ifs.get(at) ?? {};
         assert(sides, `function ${f}: a hint at ${at}, which is no if`);
         assert(at > last, 'hints in order'); last = at;
+        // The way into a loop whose values were checked at its entry is likely, whatever the loop calls.
+        if (likely && loops[0]) continue;
         assert(sides[likely ? 1 : 0] && !sides[likely ? 0 : 1], `function ${f}: the hint at ${at} points at the slow side`);
         assert(!loops[likely ? 1 : 0], `function ${f}: the hint at ${at} calls a loop rare`);
       }

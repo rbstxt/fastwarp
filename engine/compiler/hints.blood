@@ -9,6 +9,8 @@ namespace bwc
 
 /// 作品に書かれた条件のif。どちらを通るかは分からないので、何も添えない
 pub const FAIR: u64 = 0x2_0000_0000
+/// 値を入口で確かめて速い版へ入るif。確かめに落ちる方が稀
+pub const LIKELY: u64 = 0x4_0000_0000
 
 /// 開いている枠。at: ifの位置、ほかの枠はNONE。then、other: それぞれの側が、遅い関数を必ず呼ぶか。late: いまelseの側にいるか。
 /// loops: それぞれの側の中にループがあるか(1: then、2: other)
@@ -32,11 +34,23 @@ fn beyond(o: Vec<u8>, at: u64) -> u64 {
     after(o, at)
 }
 
+/// 小さい順の列にatがあるか
+fn holds(sorted: Vec<u64>, at: u64) -> bool {
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if sorted[mid] < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo < sorted.len() && sorted[lo] == at
+}
+
 /// いま組み立てた関数のヒントを、ifの位置の順に書き出す。headは本体の前に付くバイト数
 pub fn hints(mut c: C, head: u64) {
     let fair: Vec<u64> = []
+    let hot: Vec<u64> = []
     let rel: Vec<u64> = []
-    for r in c.rel { if r >= FAIR { fair.push(r - FAIR) } else { rel.push(r) } }
+    for r in c.rel { if r >= LIKELY { hot.push(r - LIKELY) } else if r >= FAIR { fair.push(r - FAIR) } else { rel.push(r) } }
     c.rel = move rel
     let found: Vec<u64> = []
     let open: Vec<Arm> = []
@@ -58,15 +72,8 @@ pub fn hints(mut c: C, head: u64) {
         } else if op == 0x0B && open.len() != 0 {
             let x = open.pop() ?? Arm { at: NONE, then: false, other: false, late: false, loops: 0 }
             let slow: u64 = if x.then { 1 } else { 2 }
-            if x.at != NONE && x.then != x.other && (x.loops & slow) == 0 {
-                let lo: u64 = 0
-                let hi = fair.len()
-                while lo < hi {
-                    let mid = (lo + hi) / 2
-                    if fair[mid] < x.at { lo = mid + 1 } else { hi = mid }
-                }
-                if lo == fair.len() || fair[lo] != x.at { found.push(x.at * 2 + (if x.then { 0 } else { 1 })) }
-            }
+            if x.at != NONE && holds(hot, x.at) { found.push(x.at * 2 + 1) }
+            else if x.at != NONE && x.then != x.other && (x.loops & slow) == 0 && !holds(fair, x.at) { found.push(x.at * 2 + (if x.then { 0 } else { 1 })) }
         } else if op == 0x11 || (op == 0x10 && read_leb(c.o, at + 1) < FIRST) {
             let k = open.len()
             while k > 0 && open[k - 1].at == NONE { k -= 1 }
