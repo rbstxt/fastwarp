@@ -11,6 +11,7 @@ use super::{Costumes, Look, State, stamp_look};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
 
 /// The stage: its size, and whether sprites keep the fractions of their positions ("high quality pen").
 #[derive(Clone, Copy)]
@@ -133,9 +134,13 @@ enum Threads {
     Some(rayon::ThreadPool),
 }
 
+type Painted = (Pen, Option<Costumes>);
+
 struct Job {
     /// Brings back the layer with nothing left to paint, and the costumes.
-    done: Receiver<(Pen, Option<Costumes>)>,
+    done: Receiver<Painted>,
+    /// It has come back already.
+    painted: Option<Painted>,
     void: Arc<AtomicBool>,
 }
 
@@ -161,10 +166,17 @@ impl Painter {
     /// Waits for the log that is being painted, if there is one.
     fn wait(&mut self) -> Option<Pen> {
         let job = self.job.take()?;
-        let (mut pen, costumes) = job.done.recv().expect("the pen layer could not be painted");
+        let (mut pen, costumes) = job.painted.map_or_else(|| job.done.recv(), Ok).expect("the pen layer could not be painted");
         self.costumes = costumes;
         self.spare = std::mem::take(&mut pen.log);
         Some(pen)
+    }
+
+    /// Waits for the log that is being painted, but not longer than this.
+    pub fn rest(&mut self, until: Instant) {
+        if let Some(job) = &mut self.job && job.painted.is_none() {
+            job.painted = job.done.recv_timeout(until.saturating_duration_since(Instant::now())).ok();
+        }
     }
 
     /// Has the layer of `pen` again, which may have gone along with a log.
@@ -199,7 +211,7 @@ impl Painter {
         let mut full = std::mem::replace(pen, next);
         let (sender, done) = channel();
         let void = Arc::new(AtomicBool::new(false));
-        self.job = Some(Job { done, void: void.clone() });
+        self.job = Some(Job { done, painted: None, void: void.clone() });
         let mut costumes = self.costumes.take();
         self.pool().unwrap().spawn(move || {
             let all = full.all();

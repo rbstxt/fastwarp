@@ -2,6 +2,9 @@
 //! what its sprites held at some of the frames: the protocol of scratch-bench's `projects/REPLAY.md`, by which
 //! runtimes are compared on real projects. `engine/tools/conform/replay-page.js` does the same in a browser.
 //!
+//! Threads that paint or decode beside the scripts get the rest of each frame's time, as they would in a play at its real
+//! speed, and that counts as drawing. Scripts that need more, or that ask before it is done, wait for them as always.
+//!
 //! In a replay time stands still while a frame runs, a frame makes as many passes over the scripts as were recorded,
 //! random numbers are the same each time and sounds are off. TurboWarp is what the state is compared with, so lists have
 //! no limit, as there.
@@ -82,6 +85,8 @@ struct Progress {
     frames: usize,
     drifted: usize,
     script_ms: f64,
+    /// What the frames had left of their time and work beside the scripts took: painting pen lines, decoding pictures.
+    draw_ms: f64,
     /// Real time without what looking at the state took.
     frame_ms: f64,
     marks: Vec<String>,
@@ -89,7 +94,7 @@ struct Progress {
 
 impl Progress {
     fn line(&self, id: &str, recorded: usize, state: &str) -> String {
-        format!("{id} | {:.1} | 0 | {:.1} | {}/{recorded} | {} | {state} | {}", self.script_ms, self.frame_ms, self.frames, self.drifted, self.marks.join(","))
+        format!("{id} | {:.1} | {:.1} | {:.1} | {}/{recorded} | {} | {state} | {}", self.script_ms, self.draw_ms, self.frame_ms, self.frames, self.drifted, self.marks.join(","))
     }
 }
 
@@ -143,10 +148,14 @@ pub fn replay(engine: &wasmtime::Engine, modules: crate::engine::Modules, path: 
         player.hold(&mut p.cx(), frame);
         p.step()?;
         let script_ms = begun.elapsed().as_secs_f64() * 1000.0;
+        // The next frame would only begin when this one's time is over. Other threads have that long for what they do.
+        p.store.data_mut().renderer.rest(begun + Duration::from_secs_f64(interval / 1000.0));
+        let draw_ms = begun.elapsed().as_secs_f64() * 1000.0 - script_ms;
         let made = p.store.data().passes.map_or(0, |passes| passes.1);
         frame += 1;
         let mut progress = progress.lock().unwrap();
         progress.script_ms += script_ms;
+        progress.draw_ms += draw_ms;
         progress.frames = frame;
         progress.drifted += (made != recording.passes[frame - 1]) as usize;
         progress.frame_ms = (started.elapsed() - looking).as_secs_f64() * 1000.0;
