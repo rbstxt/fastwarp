@@ -29,6 +29,7 @@ use pictures::{Files, Pictures};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 /// Addresses are multiples of 16 and spread well enough with one multiplication.
 #[derive(Clone, Copy, Default)]
@@ -1068,6 +1069,11 @@ impl Renderer for CpuRenderer {
             let stage = self.stage();
             self.painter.paint(&mut self.pen, &mut self.costumes, stage);
         }
+    }
+
+    fn rest(&mut self, until: Instant) {
+        self.painter.rest(until);
+        self.costumes.files.rest(until);
     }
 
     /// Nothing is painted. What is drawn still counts: the outline of a drawing is read from the largest
