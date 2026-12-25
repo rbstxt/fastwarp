@@ -148,18 +148,12 @@ fn plan(func: &Function, cfg: &ControlFlowGraph, header: Block, blocks: &[Block]
 const MOST_OF_CHOICE: usize = 8;
 const MOST_ROUNDS: usize = 6;
 
-<<<<<<< HEAD
-/// Leads the ways into a block that only chooses, for which the choice is known, to where they go. The compiler puts all
-/// of a script that can stop in the middle into one loop around a `br_table`: each round of the script's own loops goes
-/// through that, with a number that was a constant the line before. Whether anything was changed.
-=======
 /// Leads the ways into a block that only chooses, for which the choice is known, to where they go. Whether anything was
 /// changed. That helps where:
 /// - all of a script that can stop in the middle is one loop around a `br_table`: each round of the script's own loops
 ///   goes through that, with a number that was a constant the line before;
 /// - a comparison is one test, another for NaN and a call, and what comes of it is tested again where they meet;
 /// - a loop goes on until a variable is set, which most ways through it do not do.
->>>>>>> native/next
 pub fn thread_choices(func: &mut Function, mut renew: impl FnMut(&mut Function) -> (ControlFlowGraph, DominatorTree)) -> bool {
     let mut left = MOST_OF_FUNCTION;
     for round in 0..MOST_ROUNDS {
@@ -168,11 +162,7 @@ pub fn thread_choices(func: &mut Function, mut renew: impl FnMut(&mut Function) 
         // Each block takes part in one plan of a round.
         let mut busy = FxHashSet::default();
         for &block in domtree.cfg_rpo() {
-<<<<<<< HEAD
-            let Some((ways, way, size)) = known_ways(func, &cfg, block) else { continue };
-=======
             let Some((ways, way, size)) = known_ways(func, &cfg, &domtree, block) else { continue };
->>>>>>> native/next
             if size > left || busy.contains(&block) || ways.iter().any(|from| busy.contains(from)) {
                 continue;
             }
@@ -192,11 +182,7 @@ pub fn thread_choices(func: &mut Function, mut renew: impl FnMut(&mut Function) 
 
 /// The blocks from which the choice at the end of this one always goes the same way, which way, and how much there is to
 /// copy. Only the first such way.
-<<<<<<< HEAD
-fn known_ways(func: &Function, cfg: &ControlFlowGraph, block: Block) -> Option<(Vec<Block>, usize, usize)> {
-=======
 fn known_ways(func: &Function, cfg: &ControlFlowGraph, domtree: &DominatorTree, block: Block) -> Option<(Vec<Block>, usize, usize)> {
->>>>>>> native/next
     let last = func.layout.last_inst(block)?;
     let choice = match func.dfg.insts[last] {
         InstructionData::Brif { arg, .. } | InstructionData::BranchTable { arg, .. } => arg,
@@ -219,27 +205,11 @@ fn known_ways(func: &Function, cfg: &ControlFlowGraph, domtree: &DominatorTree, 
             continue;
         }
         let mut found = None;
-<<<<<<< HEAD
-        for call in func.dfg.insts[pred.inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
-=======
         for (i, call) in func.dfg.insts[pred.inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables).iter().enumerate() {
->>>>>>> native/next
             if call.block(&func.dfg.value_lists) != block {
                 continue;
             }
             let args: Vec<BlockArg> = call.args(&func.dfg.value_lists).collect();
-<<<<<<< HEAD
-            let Some(value) = known_value(func, block, &args, choice, 0) else {
-                found = None;
-                break;
-            };
-            let way = match func.dfg.insts[last] {
-                InstructionData::BranchTable { table, .. } => {
-                    let ways = func.dfg.jump_tables[table].all_branches().len() as u64;
-                    if value + 1 < ways { value as usize + 1 } else { 0 }
-                }
-                _ => (value == 0) as usize,
-=======
             let entry = Entry { func, cfg, block, args: &args, from: (pred.inst, i) };
             let way = match entry.known_value(choice, 0) {
                 Some(value) => match func.dfg.insts[last] {
@@ -256,7 +226,6 @@ fn known_ways(func: &Function, cfg: &ControlFlowGraph, domtree: &DominatorTree, 
                         break;
                     }
                 },
->>>>>>> native/next
             };
             if found.is_some_and(|other| other != way) {
                 found = None;
@@ -268,53 +237,6 @@ fn known_ways(func: &Function, cfg: &ControlFlowGraph, domtree: &DominatorTree, 
             ways.push((pred.block, way));
         }
     }
-<<<<<<< HEAD
-    let &(_, way) = ways.first()?;
-    Some((ways.into_iter().filter(|(_, other)| *other == way).map(|(from, _)| from).collect(), way, size))
-}
-
-/// The value of an integer in a block when that is entered with these arguments, if it is a constant then.
-fn known_value(func: &Function, block: Block, args: &[BlockArg], value: Value, depth: usize) -> Option<u64> {
-    if depth > 4 {
-        return None;
-    }
-    let bits = func.dfg.value_type(value).bits();
-    if !func.dfg.value_type(value).is_int() || bits > 64 {
-        return None;
-    }
-    let cut = |x: u64, bits: u32| if bits < 64 { x & ((1 << bits) - 1) } else { x };
-    let inst = match func.dfg.value_def(value) {
-        ValueDef::Param(home, i) if home == block => match args.get(i)? {
-            BlockArg::Value(arg) => return constant(func, *arg),
-            _ => return None,
-        },
-        ValueDef::Result(inst, _) => inst,
-        _ => return None,
-    };
-    let of = |value| known_value(func, block, args, value, depth + 1);
-    match func.dfg.insts[inst] {
-        InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(cut(imm.bits() as u64, bits)),
-        InstructionData::Unary { opcode: Opcode::Uextend, arg } => of(arg),
-        InstructionData::Unary { opcode: Opcode::Ireduce, arg } => Some(cut(of(arg)?, bits)),
-        InstructionData::IntCompare { opcode: Opcode::Icmp, args: [a, b], cond } => {
-            let width = func.dfg.value_type(a).bits();
-            let (a, b) = (of(a)?, of(b)?);
-            let signed = |x: u64| (x << (64 - width)) as i64;
-            Some(match cond {
-                IntCC::Equal => a == b,
-                IntCC::NotEqual => a != b,
-                IntCC::SignedLessThan => signed(a) < signed(b),
-                IntCC::SignedGreaterThanOrEqual => signed(a) >= signed(b),
-                IntCC::SignedGreaterThan => signed(a) > signed(b),
-                IntCC::SignedLessThanOrEqual => signed(a) <= signed(b),
-                IntCC::UnsignedLessThan => a < b,
-                IntCC::UnsignedGreaterThanOrEqual => a >= b,
-                IntCC::UnsignedGreaterThan => a > b,
-                IntCC::UnsignedLessThanOrEqual => a <= b,
-            } as u64)
-        }
-        _ => None,
-=======
     // A loop is not to get a second way into its middle: then all that come to it from outside go the new way, or none.
     let outside = |from: Block| !domtree.block_dominates(block, from);
     let mut above: Vec<Block> = cfg.pred_iter(block).map(|pred| pred.block).collect();
@@ -445,7 +367,6 @@ impl Entry<'_> {
             // From above the loop.
             _ => true,
         }
->>>>>>> native/next
     }
 }
 
@@ -454,11 +375,8 @@ fn constant(func: &Function, value: Value) -> Option<u64> {
     match func.dfg.value_def(value) {
         ValueDef::Result(inst, _) => match func.dfg.insts[inst] {
             InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(if bits < 64 { imm.bits() as u64 & ((1 << bits) - 1) } else { imm.bits() as u64 }),
-<<<<<<< HEAD
-=======
             InstructionData::UnaryIeee64 { opcode: Opcode::F64const, imm } => Some(imm.bits()),
             InstructionData::LoadNoOffset { opcode: Opcode::Bitcast, arg, .. } if bits == 64 && func.dfg.value_type(arg).bits() == 64 => constant(func, arg),
->>>>>>> native/next
             _ => None,
         },
         _ => None,

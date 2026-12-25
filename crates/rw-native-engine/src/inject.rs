@@ -7,10 +7,7 @@
 //!
 //! - Reading the clock is a load of the word that `tick.rs` keeps right, where there is one.
 //! - The look at whether a script has run for 500 ms counts down in place, and calls the compiler's function for the rest.
-<<<<<<< HEAD
-=======
 //! - The compiler's branch hints go with the code, as `hints::said`: their section counts bytes.
->>>>>>> native/next
 //! - `throw` in a script itself, which ends the script by way of `run`, is a plain return.
 //! - `broadcast` and `busy` try to do without the host (`send`, `wait`).
 //! - A custom block that can stop in the middle is called through `enter`, which notes in its frame which one it is
@@ -298,10 +295,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let count_all = scripts.len() + blocks.len();
     let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
     let asks_first = [asks_first(find(10), imports, rt_send, broadcast)?, asks_first(find(10), imports, rt_busy, busy)?];
-<<<<<<< HEAD
-=======
     let hints = branch_hints(sections.iter().filter(|s| s.0 == 0).map(|s| s.1))?;
->>>>>>> native/next
     let stuck = stuck(find(10), imports)?;
     let numbers = Numbers { stuck, now, days, broadcast, busy, asks_first, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
@@ -384,8 +378,6 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
 }
 
 /// The function among the first ones that calls `own` and then `host`, and nothing else.
-<<<<<<< HEAD
-=======
 /// What the compiler says of its branches, by function: where the `if` is in the function's body, and whether it is likely.
 fn branch_hints<'a>(customs: impl Iterator<Item = &'a [u8]>) -> Result<HashMap<u32, Vec<(u32, bool)>>> {
     let mut all = HashMap::new();
@@ -415,7 +407,6 @@ fn branch_hints<'a>(customs: impl Iterator<Item = &'a [u8]>) -> Result<HashMap<u
     Ok(all)
 }
 
->>>>>>> native/next
 /// The compiler's function that each round of a loop without a pause calls, to stop a script after 500 ms. It counts down
 /// and seldom does more. It has no parameters and begins with that; `None` where the module has none like it.
 fn stuck(code: Option<&[u8]>, imports: u32) -> Result<Option<u32>> {
@@ -472,17 +463,11 @@ fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, alig
 fn clock(s: &mut InstructionSink, at: u32) { s.i32_const(at as i32).i64_atomic_load(arg(0, 3)).f64_reinterpret_i64(); }
 
 /// `None`: nothing to change.
-<<<<<<< HEAD
-fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<Option<Vec<u8>>> {
-    let Numbers { stuck, now, days, broadcast, busy, asks_first, .. } = *numbers;
-    if !body.contains(&0x10) && !(script && body.contains(&0x08)) {
-=======
 /// `counts`: this may be the compiler's function that looks whether 500 ms are over.
 fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Numbers, hints: &[(u32, bool)]) -> Result<Option<Vec<u8>>> {
     let Numbers { stuck, now, days, broadcast, busy, asks_first, .. } = *numbers;
     let mut hints = hints.iter().peekable();
     if hints.len() == 0 && !body.contains(&0x10) && !(script && body.contains(&0x08)) {
->>>>>>> native/next
         return Ok(None);
     }
     let mut reader = FunctionBody::new(BinaryReader::new(body, 0)).get_operators_reader()?;
