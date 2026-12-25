@@ -419,6 +419,8 @@ jobs:
         run: |
           timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          (cd engine && timeout 400 node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 3 --engine bw --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2>/dev/null | grep rep) || true
+          node -e 'for (const p of Object.values(JSON.parse(require("fs").readFileSync(process.argv[1])).projects)) for (const r of [...p.runs, ...(p.native ?? [])]) console.log("CURVE", p.id, r.engine ?? "native", JSON.stringify(r.checkpoints))' "$RUNNER_TEMP/replay.json" || true
           for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" 'insertatlist|deleteoflist|itemnumoflist|contains|repeat|until|broadcast|^if' 70; done
           CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
           cut -c1-1500 /tmp/pen-stats | awk 'NR<40||NR%50==0' | head -90 || true
