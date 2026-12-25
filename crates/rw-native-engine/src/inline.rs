@@ -17,7 +17,7 @@ const MOST_BYTES: usize = 4000;
 /// As many where the function is called from one place only, not counting cold ones. Then the copy is all that runs.
 const MOST_ONCE: (u32, usize) = (800, 6000);
 /// A function grows by at most so many bytes.
-const MOST_GROWTH: usize = 30_000;
+const MOST_GROWTH: usize = 6_000;
 
 /// A call in the code of a function to another one of the module.
 pub struct Call {
