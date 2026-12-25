@@ -765,6 +765,73 @@ impl<I: VCodeInst> VCode<I> {
         (insts, inside)
     }
 
+    /// FastWarp: turns loops that jump from their last block to their first one, so that they end with a block that
+    /// decides about going on instead: it jumps back to what came behind it, and the last block runs on into the first.
+    /// Each round then has one jump less, and who enters the loop one more. `code` is an order of blocks, and what
+    /// `short_loops` says of a loop goes with its new first block. (V8's `ComputeAssemblyOrder` does so for the first
+    /// block of a loop.)
+    fn turn_loops(&self, code: &mut [BlockIndex], loop_insts: &mut [u32]) {
+        let succs = |b: BlockIndex| &self.block_succs[self.block_succ_range.get(b.index())];
+        let mut place = vec![usize::MAX; self.num_blocks()];
+        for (i, b) in code.iter().enumerate() {
+            place[b.index()] = i;
+        }
+        let mut ends = vec![0; code.len()];
+        for (i, &b) in code.iter().enumerate() {
+            for s in succs(b) {
+                let first = place[s.index()];
+                if first <= i {
+                    ends[first] = i;
+                }
+            }
+        }
+        // Inner loops start behind those around them, and stay in one piece.
+        let mut inside = vec![false; code.len()];
+        for first in (1..code.len()).rev() {
+            let last = ends[first];
+            if last <= first {
+                continue;
+            }
+            if succs(code[last]) == [code[first]] {
+                let behind = code.get(last + 1).copied();
+                let mut found = None;
+                for at in (first..last).rev() {
+                    if inside[at] {
+                        continue;
+                    }
+                    let next = code[at + 1];
+                    let out = match *succs(code[at]) {
+                        [a, b] if a == next && b != next => b,
+                        [a, b] if b == next && a != next => a,
+                        _ => continue,
+                    };
+                    if (first..=last).contains(&place[out.index()]) {
+                        continue;
+                    }
+                    // Best where who leaves the loop only has to run on.
+                    if found.is_none() || Some(out) == behind {
+                        found = Some(at);
+                    }
+                    if Some(out) == behind {
+                        break;
+                    }
+                }
+                if let Some(at) = found {
+                    let (old, new) = (code[first].index(), code[at + 1].index());
+                    code[first..=last].rotate_left(at + 1 - first);
+                    for i in first..=last {
+                        place[code[i].index()] = i;
+                    }
+                    if loop_insts[old] > 0 {
+                        loop_insts[new] = loop_insts[new].max(loop_insts[old]);
+                        loop_insts[old] = 0;
+                    }
+                }
+            }
+            inside[first..last].fill(true);
+        }
+    }
+
     /// Emit the instructions to a `MachBuffer`, containing fixed-up
     /// code and external reloc/trap/etc. records ready for use. Takes
     /// the regalloc results as well.
@@ -812,8 +879,6 @@ impl<I: VCodeInst> VCode<I> {
                 final_order.push(block);
             }
         }
-        final_order.extend(cold_blocks.clone());
-
         // Compute/save info we need for the prologue: clobbers and
         // number of spillslots.
         //
@@ -865,7 +930,12 @@ impl<I: VCodeInst> VCode<I> {
         };
         let mut total_bb_padding = 0;
 
-        let (loop_insts, in_loop) = self.short_loops(&ra_edits_per_block);
+        let (mut loop_insts, in_loop) = self.short_loops(&ra_edits_per_block);
+        // Places of values are looked up as if the blocks were in order.
+        if self.debug_value_labels.is_empty() {
+            self.turn_loops(&mut final_order, &mut loop_insts);
+        }
+        final_order.extend(cold_blocks.iter().copied());
         // Where the length of a comparison is found out before it is emitted.
         let mut measure: Option<MachBuffer<I>> = None;
 
