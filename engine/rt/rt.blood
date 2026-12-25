@@ -15,13 +15,8 @@ extern service ListMem {
 pub const CTRL: u64 = 1024
 pub const IO: u64 = 2048
 pub const CMD: u64 = 2560
-// Record-time summary of the pending pen lines, so draw-time classification is O(1).
-// CMD_LINE_FLAGS bits: 1: some line is not a dot, 2: some line is not an opaque
-// pixel-centered 1px dot, 4: some line has alpha <= 0 or starts outside the default
-// 480x360 stage, 8: some line has diameter > 512.
-// CMD_OUTSIDE_COUNT counts lines counted by bit 4.
-pub const CMD_LINE_FLAGS: u64 = CMD + 52
-pub const CMD_OUTSIDE_COUNT: u64 = CMD + 56
+// How many of the pending pen lines are transparent or start outside the default 480x360 stage.
+pub const CMD_OUTSIDE_COUNT: u64 = CMD + 52
 // The pen commands of the frame before: three times address, count and capacity, like CMD.
 pub const DRAWN: u64 = 2624
 // Metadata for the frame before, after DRAWN's 36 bytes.
@@ -4786,7 +4781,6 @@ pub fn rt_cmd_reset() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 0u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
-        wr32(CMD_LINE_FLAGS, 0u32)
         wr32(CMD_OUTSIDE_COUNT, 0u32)
     }
 }
@@ -4889,172 +4883,20 @@ pub fn rt_pen_plan() -> u32 {
     }
 }
 
-/// Inspects `count` 40-byte pen lines and optionally packs the visible ones into `out_ptr`.
-/// Result: (kept << 3) | mode, where mode is
-/// 0: zero-copy 40-byte lines at `lines_ptr + first*40`,
-/// 1: packed 28-byte dots in `out_ptr`,
-/// 2: zero-copy 40-byte int1 opaque pixel-centered dots,
-/// 3: packed 40-byte culled lines in `out_ptr`,
-/// 4: zero-copy 40-byte general dots,
-/// 5: packed 28-byte int1 opaque pixel-centered dots in `out_ptr`.
-/// Dot runs are scanned read-only and never touch `out_ptr` until a dot is culled;
-/// all geometry is f32 with zero f64 conversions and zero floors in any loop.
+/// Leaves out the pen lines that cannot be seen: transparent ones and those beyond one side of the stage.
+/// Nothing is copied before the first of them. Result: (kept << 1) | (1 if they are at `out_ptr`, else 0).
 @overflow(wrap)
 @export("rt_pen_scan_lines")
-pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, half_h: f64, max_diam: f64, out_ptr: u32) -> u32 {
+pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, half_h: f64, out_ptr: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        if count == 0u32 { return 0u32 }
         let hw: f32 = half_w.to_f32()
         let hh: f32 = half_h.to_f32()
         let nhw: f32 = -hw
         let nhh: f32 = -hh
-        let max_d: f32 = max_diam.to_f32()
         let base: u64 = lines_ptr.to_u64() + first.to_u64() * 40u64
         let out: u64 = out_ptr.to_u64()
-        let dot_mask: u64 = 0x7fff_ffff_7fff_ffffu64
-        let magic: f32 = 8388608.0f32
         let i: u32 = 0u32
         let kept: u32 = 0u32
-
-        if (rd64(base + 32u64) & dot_mask) == 0u64 {
-            let all_int1: bool = hw < magic && hh < magic && max_d >= 1.0f32
-            // Tight read-only optimistic loop: strictly interior pixel-centered
-            // opaque 1px dots. Any exception breaks at i with nothing written.
-            if all_int1 {
-                while i < count {
-                    let pu: u64 = base + i.to_u64() * 40u64
-                    if (rd64(pu + 32u64) & dot_mask) != 0u64 { break }
-                    let ba: u64 = rd64(pu + 8u64)
-                    let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
-                    if !(a >= 1.0f32) { break }
-                    let xy: u64 = rd64(pu + 24u64)
-                    let x0: f32 = std.f32.from_bits(xy.to_u32())
-                    let y0: f32 = std.f32.from_bits((xy >> 32u64).to_u32())
-                    let xf: f32 = x0 - 0.5f32
-                    let yf: f32 = y0 + 0.5f32
-                    if rdf32(pu + 16u64) != 1.0f32 ||
-                       !(x0 > nhw && x0 < hw && y0 > nhh && y0 < hh) ||
-                       xf != (xf + magic) - magic || yf != (yf + magic) - magic {
-                        break
-                    }
-                    i += 1u32
-                }
-                if i == count { return (count << 3u32) | 2u32 }
-                // Mode 5 survives only if we stopped on a culled dot; a visible
-                // non-int1 dot in the prefix would invalidate the int1 claim.
-                let pu: u64 = base + i.to_u64() * 40u64
-                let a: f32 = rdf32(pu + 12u64)
-                let xy: u64 = rd64(pu + 24u64)
-                let x0: f32 = std.f32.from_bits(xy.to_u32())
-                let y0: f32 = std.f32.from_bits((xy >> 32u64).to_u32())
-                let diam: f32 = rdf32(pu + 16u64)
-                let culled_here: bool = if !(a > 0.0f32) {
-                    true
-                } else if x0 > nhw && x0 < hw && y0 > nhh && y0 < hh {
-                    false
-                } else if !(diam <= max_d) {
-                    false
-                } else {
-                    let r: f32 = diam * 0.5f32 + 1.5f32
-                    x0 < nhw - r || x0 > hw + r || y0 < nhh - r || y0 > hh + r
-                }
-                if !culled_here { all_int1 = false }
-            }
-
-            // Second read-only loop: no xf/yf/magic math, just dx/dy, alpha,
-            // interior and diameter. Stops at the first cull or line-path item.
-            let mut_cull: bool = false
-            while i < count {
-                let pu: u64 = base + i.to_u64() * 40u64
-                if (rd64(pu + 32u64) & dot_mask) != 0u64 { break }
-                let a: f32 = rdf32(pu + 12u64)
-                if !(a > 0.0f32) { mut_cull = true; break }
-                let xy: u64 = rd64(pu + 24u64)
-                let x0: f32 = std.f32.from_bits(xy.to_u32())
-                let y0: f32 = std.f32.from_bits((xy >> 32u64).to_u32())
-                let diam: f32 = rdf32(pu + 16u64)
-                if !(diam <= max_d) { break }
-                if !(x0 > nhw && x0 < hw && y0 > nhh && y0 < hh) {
-                    let r: f32 = diam * 0.5f32 + 1.5f32
-                    if x0 < nhw - r || x0 > hw + r || y0 < nhh - r || y0 > hh + r {
-                        mut_cull = true
-                    }
-                    break
-                }
-                i += 1u32
-            }
-            if !mut_cull && i == count { return (count << 3u32) | 4u32 }
-
-            if mut_cull {
-                // Bulk-pack the visible prefix [0..i) as 28-byte dots, then
-                // compact the remaining tail, keeping the int1 property honest.
-                let j: u32 = 0u32
-                while j < i {
-                    let pu: u64 = base + j.to_u64() * 40u64
-                    let qu: u64 = out + j.to_u64() * 28u64
-                    wr64(qu, rd64(pu))
-                    wr64(qu + 8u64, rd64(pu + 8u64))
-                    wr32(qu + 16u64, rd32(pu + 16u64))
-                    wr64(qu + 20u64, rd64(pu + 24u64))
-                    j += 1u32
-                }
-                kept = i
-                let t: u32 = i + 1u32
-                let mut_fallthrough: bool = false
-                while t < count {
-                    let pu: u64 = base + t.to_u64() * 40u64
-                    if (rd64(pu + 32u64) & dot_mask) != 0u64 { mut_fallthrough = true; break }
-                    let a: f32 = rdf32(pu + 12u64)
-                    let diam: f32 = rdf32(pu + 16u64)
-                    if !(a > 0.0f32) {
-                        t += 1u32
-                        continue
-                    }
-                    if !(diam <= max_d) { mut_fallthrough = true; break }
-                    let xy: u64 = rd64(pu + 24u64)
-                    let x0: f32 = std.f32.from_bits(xy.to_u32())
-                    let y0: f32 = std.f32.from_bits((xy >> 32u64).to_u32())
-                    if !(x0 > nhw && x0 < hw && y0 > nhh && y0 < hh) {
-                        let r: f32 = diam * 0.5f32 + 1.5f32
-                        if x0 < nhw - r || x0 > hw + r || y0 < nhh - r || y0 > hh + r {
-                            t += 1u32
-                            continue
-                        }
-                        mut_fallthrough = true
-                        break
-                    }
-                    let qu: u64 = out + kept.to_u64() * 28u64
-                    wr64(qu, rd64(pu))
-                    wr64(qu + 8u64, rd64(pu + 8u64))
-                    wr32(qu + 16u64, rd32(pu + 16u64))
-                    wr64(qu + 20u64, rd64(pu + 24u64))
-                    if all_int1 {
-                        let xf: f32 = x0 - 0.5f32
-                        let yf: f32 = y0 + 0.5f32
-                        if !(a >= 1.0f32) || diam != 1.0f32 ||
-                           xf != (xf + magic) - magic || yf != (yf + magic) - magic {
-                            all_int1 = false
-                        }
-                    }
-                    kept += 1u32
-                    t += 1u32
-                }
-                if !mut_fallthrough {
-                    if kept == 0u32 { return 0u32 }
-                    return (kept << 3u32) | (if all_int1 { 5u32 } else { 1u32 })
-                }
-                // A line-path item appeared in the tail: restart the general
-                // line scan at 0 because out_ptr now holds 28-byte prefix dots.
-                i = 0u32
-                kept = 0u32
-            } else {
-                // No cull in [0..i): the general line scan starts at i.
-                kept = i
-            }
-        }
-
-        // General lines: scan without copying until the first cull, then bulk-copy
-        // the visible prefix and compact the remaining tail as 40-byte lines.
         let compacting: bool = false
         while i < count {
             let pu: u64 = base + i.to_u64() * 40u64
@@ -5095,9 +4937,7 @@ pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, ha
             }
             i += 1u32
         }
-        if !compacting { return (count << 3u32) | 0u32 }
-        if kept == 0u32 { return 0u32 }
-        (kept << 3u32) | 3u32
+        if compacting { (kept << 1u32) | 1u32 } else { count << 1u32 }
     }
 }
 
@@ -5390,80 +5230,6 @@ pub fn rt_pen_prep_stamps(stamps_ptr: u32, first: u32, count: u32, half_w: f64, 
 }
 
 @overflow(wrap)
-@inline(always)
-priv fn pen_channel_u8_f32(c: f32) -> u32 {
-    let v: f32 = c * 255.0f32 + 0.5f32
-    if !(v > 0.0f32) { 0u32 } else if v >= 255.0f32 { 255u32 } else { v.to_u32() }
-}
-
-/// Pure-f32 int1 dot rasterizer over a fixed stride and coordinate offset
-/// (28 / +20,+24 for packed dots; 40 / +24,+28 for 40-byte lines).
-/// Caches the last packed RGBA32 color so consecutive same-color dots skip the
-/// three channel conversions.
-@overflow(wrap)
-@inline(always)
-priv fn pen_raster_int1_inner(base: u64, stride: u64, xoff: u64, yoff: u64, count: u32, w: u32, h: u32, rgba: u64) needs { std.Unsafe, Heap } {
-    let hw: f32 = w.to_f32() * 0.5f32
-    let hh: f32 = h.to_f32() * 0.5f32
-    let wi: i32 = w.to_i32()
-    let hi: i32 = h.to_i32()
-    let p: u64 = base
-    let i: u32 = 0u32
-    let last_rg: u64 = 0u64
-    let last_b: u32 = 0u32
-    let last_packed: u32 = 0u32
-    let has_color: bool = false
-    while i < count {
-        let fx: f32 = rdf32(p + xoff) + hw
-        let fy: f32 = rdf32(p + yoff) + hh
-        if fx >= 0.0f32 && fy >= 0.0f32 {
-            let px: i32 = fx.to_i32()
-            let py: i32 = fy.to_i32()
-            if px < wi && py < hi {
-                let rg: u64 = rd64(p)
-                let b: u32 = rd32(p + 8u64)
-                if !has_color || rg != last_rg || b != last_b {
-                    let r: f32 = std.f32.from_bits(rg.to_u32())
-                    let g: f32 = std.f32.from_bits((rg >> 32u64).to_u32())
-                    let bc: f32 = std.f32.from_bits(b)
-                    last_packed = pen_channel_u8_f32(r) | (pen_channel_u8_f32(g) << 8u32) | (pen_channel_u8_f32(bc) << 16u32) | 0xff00_0000u32
-                    last_rg = rg
-                    last_b = b
-                    has_color = true
-                }
-                wr32(rgba + ((py * wi + px).to_u64() << 2u64), last_packed)
-            }
-        }
-        p += stride
-        i += 1u32
-    }
-}
-
-/// Rasterizes `count` packed 28-byte integer 1px opaque dots into a w*h RGBA8 framebuffer.
-@overflow(wrap)
-@export("rt_pen_raster_int1")
-pub fn rt_pen_raster_int1(dots28_ptr: u32, count: u32, w: u32, h: u32, rgba_ptr: u32) {
-    provide { std.Unsafe, Heap } {
-        let rgba: u64 = rgba_ptr.to_u64()
-        zero_bytes(rgba, w.to_u64() * h.to_u64() * 4u64)
-        pen_raster_int1_inner(dots28_ptr.to_u64(), 28u64, 20u64, 24u64, count, w, h, rgba)
-    }
-}
-
-/// Rasterizes `count` 40-byte integer 1px opaque pixel-centered line dots directly
-/// (no 28-byte packing) into a w*h RGBA8 framebuffer.
-@overflow(wrap)
-@export("rt_pen_raster_int1_lines")
-pub fn rt_pen_raster_int1_lines(lines_ptr: u32, first: u32, count: u32, w: u32, h: u32, rgba_ptr: u32) {
-    provide { std.Unsafe, Heap } {
-        let rgba: u64 = rgba_ptr.to_u64()
-        zero_bytes(rgba, w.to_u64() * h.to_u64() * 4u64)
-        let base: u64 = lines_ptr.to_u64() + first.to_u64() * 40u64
-        pen_raster_int1_inner(base, 40u64, 24u64, 28u64, count, w, h, rgba)
-    }
-}
-
-@overflow(wrap)
 @export("rt_io")
 pub fn rt_io() -> u32 { IO.to_u32() }
 
@@ -5511,27 +5277,6 @@ priv fn pen_line_words_off(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in
     let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
     let outside: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
     if outside { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + 1u32) }
-    let flags: u32 = rd32(CMD_LINE_FLAGS)
-    if (flags & 15u32) != 15u32 {
-        let add: u32 = if outside { 4u32 } else { 0u32 }
-        if !(diamf <= 512.0f32) { add = add | 8u32 }
-        if (flags & 3u32) != 3u32 {
-            if !(x1in == x0in && y1in == y0in) {
-                add = add | 3u32
-            } else if (flags & 2u32) == 0u32 {
-                if diamf != 1.0f32 || !(a >= 1.0f32) {
-                    add = add | 2u32
-                } else {
-                    let magic: f32 = 8388608.0f32
-                    let xf: f32 = x0f - 0.5f32
-                    let yf: f32 = ny0f + 0.5f32
-                    if xf != (xf + magic) - magic || yf != (yf + magic) - magic { add = add | 2u32 }
-                }
-            }
-        }
-        let nf: u32 = flags | add
-        if nf != flags { wr32(CMD_LINE_FLAGS, nf) }
-    }
 }
 
 // 同じ色と太さで真ん中の点を分かつ2本。色と中点の計算を1回にする。
@@ -5581,31 +5326,6 @@ priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1i
     let outside1: bool = !(a > 0.0f32) || !(x1f > -240.0f32 && x1f < 240.0f32 && ny1f > -180.0f32 && ny1f < 180.0f32)
     let oc: u32 = (if outside0 { 1u32 } else { 0u32 }) + (if outside1 { 1u32 } else { 0u32 })
     if oc != 0u32 { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + oc) }
-    let flags: u32 = rd32(CMD_LINE_FLAGS)
-    if (flags & 15u32) != 15u32 {
-        let add: u32 = if outside0 || outside1 { 4u32 } else { 0u32 }
-        if !(diamf <= 512.0f32) { add = add | 8u32 }
-        if (flags & 3u32) != 3u32 {
-            if !(x1in == x0in && y1in == y0in && x2in == x1in && y2in == y1in) {
-                add = add | 3u32
-            } else if (flags & 2u32) == 0u32 {
-                if diamf != 1.0f32 || !(a >= 1.0f32) {
-                    add = add | 2u32
-                } else {
-                    let magic: f32 = 8388608.0f32
-                    let xf0: f32 = x0f - 0.5f32
-                    let yf0: f32 = ny0f + 0.5f32
-                    let xf1: f32 = x1f - 0.5f32
-                    let yf1: f32 = ny1f + 0.5f32
-                    if xf0 != (xf0 + magic) - magic || yf0 != (yf0 + magic) - magic || xf1 != (xf1 + magic) - magic || yf1 != (yf1 + magic) - magic {
-                        add = add | 2u32
-                    }
-                }
-            }
-        }
-        let nf: u32 = flags | add
-        if nf != flags { wr32(CMD_LINE_FLAGS, nf) }
-    }
 }
 
 @overflow(wrap)
@@ -5640,7 +5360,6 @@ pub fn rt_pen_clear() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 1u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
-        wr32(CMD_LINE_FLAGS, 0u32)
         wr32(CMD_OUTSIDE_COUNT, 0u32)
     }
 }
@@ -7717,7 +7436,6 @@ pub fn rt_init() {
 
         zero_bytes(CMD, 100u64)
         wr32(CMD + 40u64, 0xffff_ffffu32)
-        wr32(CMD_LINE_FLAGS, 0u32)
         wr32(CMD_OUTSIDE_COUNT, 0u32)
         zero_bytes(DRAWN_CLEARED, 28u64)
         wr32(DRAWN_CLEARED, 2u32)
@@ -7815,10 +7533,8 @@ pub fn root(flag: u32) -> u32 {
         rt_pen_clear()
         let _ = rt_pen_repeats()
         let _ = rt_pen_plan()
-        let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32)
+        let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0u32)
         let _ = rt_pen_prep_stamps(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32, 0u32)
-        rt_pen_raster_int1(0u32, 0u32, 0u32, 0u32, 0u32)
-        rt_pen_raster_int1_lines(0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
         rt_pen_down(0u32)
         rt_pen_up(0u32)
         rt_pen_size(0u32, 1.0)

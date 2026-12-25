@@ -1,6 +1,6 @@
 // What rt.wasm works out for the renderer about the waiting pen commands, against plain re-tellings:
-// which stamps show and where, which lines can go out as points, which part of a frame is on the pen
-// layer already, and the pictures it paints itself.
+// which stamps show and where, which lines can be left out, and which part of a frame is on the pen
+// layer already.
 // usage: node tests/rt/pendraw.mjs [seed] [rounds]
 import fs from 'node:fs';
 import {Affine, Bounds, computeDrawableAffine, aabbFromAffine} from '../../web/render/math.js';
@@ -81,88 +81,55 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
     console.log(`stamps: ${seen} seen, ${shown} shown, ${bad} bad`);
 }
 
-// Lines: what goes out as points, and what is left out
+// Lines: which are left out
 {
-    const start = bad, lines = e.rt_alloc(3000 * 40), out = e.rt_alloc(3000 * 40), modes = {};
-    const halfW = 240, halfH = 180;
+    const start = bad, lines = e.rt_alloc(3000 * 40), out = e.rt_alloc(3000 * 40), halfW = 240, halfH = 180;
+    let whole = 0, left = 0;
     for (let round = 0; round < rounds * 4; round++) {
-        const count = 1 + ri(60), first = ri(5), most = pick([64, 254, 1022]), kind = pick(['int', 'dots', 'mixed', 'lines']);
-        const odd = pick([0, 0, 0.05, 0.3]);
-        const g = F(), at = (lines >>> 2) + first * 10;
+        const count = 1 + ri(60), first = ri(5), odd = pick([0, 0.05, 0.3, 1]), g = F(), at = (lines >>> 2) + first * 10;
         for (let i = 0; i < count; i++) {
-            const wild = rnd() < odd, a = wild ? pick([0, 0, 0.5, 1]) : 1, dot = kind === 'mixed' ? rnd() < 0.7 : kind !== 'lines';
-            const int = kind === 'int' && !(wild && rnd() < 0.3), far = wild && rnd() < 0.5;
-            const x = (int ? ri(480) - 239.5 : rnd() * 480 - 240) + (far ? pick([-480, 480, 300, -241]) : 0), y = (int ? ri(360) - 179.5 : rnd() * 360 - 180) + (far ? pick([360, -360, 181]) : 0);
+            const wild = rnd() < odd, a = wild ? pick([0, 0, 0.5, 1]) : 1, far = wild && rnd() < 0.5, dot = rnd() < 0.5;
+            const x = rnd() * 480 - 240 + (far ? pick([-480, 480, 300, -241]) : 0), y = rnd() * 360 - 180 + (far ? pick([360, -360, 181]) : 0);
             const dx = dot ? pick([0, -0]) : rnd() * 600 - 300, dy = dot ? 0 : rnd() * 600 - 300;
-            g.set([rnd() * a, rnd() * a, rnd() * a, a, int ? 1 : pick([1, 2, 5.5, 100, wild ? 1000 : 3]), Math.hypot(dx, dy), x, y, dx, dy], at + i * 10);
+            g.set([rnd() * a, rnd() * a, rnd() * a, a, pick([1, 2, 5.5, 100, wild ? 1000 : 3]), Math.hypot(dx, dy), x, y, dx, dy], at + i * 10);
         }
-        const result = e.rt_pen_scan_lines(lines, first, count, halfW, halfH, most, out), kept = result >>> 3, mode = result & 7;
-        modes[mode] = (modes[mode] || 0) + 1;
-        const packed = mode === 1 || mode === 5, points = packed || mode === 2 || mode === 4, from = packed || mode === 3 ? out >>> 2 : at, step = packed ? 7 : 10;
-        const fields = packed ? [0, 1, 2, 3, 4, 6, 7] : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        const result = e.rt_pen_scan_lines(lines, first, count, halfW, halfH, out), kept = result >>> 1, from = result & 1 ? out >>> 2 : at;
+        if (!(result & 1)) whole++;
         let k = 0;
         for (let i = 0; i < count; i++) {
-            const l = [...g.subarray(at + i * 10, at + i * 10 + 10)], here = k < kept && fields.every((w, j) => Object.is(l[w], g[from + k * step + j]));
-            const r = l[4] / 2 + 1, out1 = (a, b, half) => (a < -half - r && b < -half - r) || (a > half + r && b > half + r);
-            const shows = l[3] > 0 && !out1(l[6], l[6] + l[8], halfW) && !out1(l[7], l[7] + l[9], halfH);
-            if (!here) { if (shows) { fail('line left out', {mode, i, count, kind}, l); break; } continue; }
-            k++;
-            // A point whose middle is off the stage may be dropped whole by the GPU.
-            if (points && (l[8] || l[9] || l[4] > most || Math.abs(l[6]) >= halfW || Math.abs(l[7]) >= halfH)) fail('not a point', mode, l);
-            if ((mode === 2 || mode === 5) && (l[3] < 1 || l[4] !== 1 || (l[6] - 0.5) % 1 || (l[7] - 0.5) % 1)) fail('not a plain dot', mode, l);
+            const l = [...g.subarray(at + i * 10, at + i * 10 + 10)], here = k < kept && l.every((x, j) => Object.is(x, g[from + k * 10 + j]));
+            // As far as the square that a line is drawn as can reach.
+            const r = l[4] / 2 + 1.4142135623730951, beyond = (a, b, half) => (a < -half - r && b < -half - r) || (a > half + r && b > half + r);
+            if (here) k++;
+            else if (l[3] > 0 && !beyond(l[6], l[6] + l[8], halfW) && !beyond(l[7], l[7] + l[9], halfH)) { fail('line left out', {i, count}, l); break; } else left++;
         }
-        if (k !== kept) fail('lines kept', kept, 'instead of', k, {mode, count, kind});
+        if (k !== kept) fail('lines kept', kept, 'instead of', k, count);
     }
-    console.log(`lines: modes ${JSON.stringify(modes)}, ${bad - start} bad`);
+    console.log(`lines: ${whole} times all of them, ${left} left out, ${bad - start} bad`);
 }
 
-// The summary kept while lines are recorded, and the dots painted here
+// The number of lines that may not show, counted while they are recorded
 {
-    const start = bad, t = sprite(), rgba = e.rt_alloc(480 * 360 * 4), pack = e.rt_alloc(20000 * 40);
-    let painted = 0;
+    const start = bad, t = sprite();
+    let seen = 0;
     for (let round = 0; round < rounds; round++) {
-        const plain = rnd() < 0.5, count = 1 + ri(300), d = D(), at = t >>> 3;
+        const at = t >>> 3;
         e.rt_pen_color(t, BigInt(0));
-        e.rt_pen_size(t, plain ? 1 : pick([1, 2, 600, 20]));
-        e.rt_pen_param(t, 3, plain ? 0 : pick([0, 0, 50, 100]));
-        for (let i = 0; i < count; i++) {
-            if (rnd() < 0.3) e.rt_pen_param(t, 0, ri(100));
-            D()[at] = plain || rnd() < 0.7 ? ri(479) - 239 : rnd() * 600 - 300;
-            D()[at + 1] = plain || rnd() < 0.7 ? ri(359) - 179 : rnd() * 400 - 200;
+        e.rt_pen_size(t, pick([1, 2, 600, 20]));
+        for (let i = 1 + ri(300); i--;) {
+            if (rnd() < 0.1) e.rt_pen_param(t, 3, pick([0, 0, 50, 100]));
+            D()[at] = rnd() * 600 - 300;
+            D()[at + 1] = rnd() * 400 - 200;
             e.rt_pen_down(t);
         }
-        const u = U(), g = F(), from = u[cmd >>> 2], n = u[(cmd + 4) >>> 2];
-        let flags = 0, outside = 0;
-        for (let i = 0; i < n; i++) {
-            const l = g.subarray((from >>> 2) + i * 10, (from >>> 2) + i * 10 + 10), off = !(l[3] > 0) || Math.abs(l[6]) >= 240 || Math.abs(l[7]) >= 180;
-            if (l[8] || l[9]) flags |= 3;
-            else if (l[4] !== 1 || l[3] < 1 || (l[6] - 0.5) % 1 || (l[7] - 0.5) % 1) flags |= 2;
-            if (off) { flags |= 4; outside++; }
-            if (l[4] > 512) flags |= 8;
-        }
-        const got = u[(cmd + 52) >>> 2];
-        // Saying too much only costs the short cut.
-        if (flags & ~got || (plain && got !== flags) || u[(cmd + 56) >>> 2] !== outside) fail('summary', {got, flags, outside, gotOutside: u[(cmd + 56) >>> 2]});
-        if (!(flags & 7)) {
-            painted++;
-            const want = new Uint32Array(480 * 360);
-            for (let i = 0; i < n; i++) {
-                const l = g.subarray((from >>> 2) + i * 10, (from >>> 2) + i * 10 + 10), c = x => Math.floor(f32(f32(x * 255) + 0.5));
-                want[(Math.floor(l[7] + 180) * 480) + Math.floor(l[6] + 240)] = (0xff000000 | c(l[2]) << 16 | c(l[1]) << 8 | c(l[0])) >>> 0;
-            }
-            for (const whole of [true, false]) {
-                if (whole) e.rt_pen_raster_int1_lines(from, 0, n, 480, 360, rgba);
-                else {
-                    for (let i = 0; i < n; i++) for (const [j, w] of [0, 1, 2, 3, 4, 6, 7].entries()) F()[(pack >>> 2) + i * 7 + j] = F()[(from >>> 2) + i * 10 + w];
-                    e.rt_pen_raster_int1(pack, n, 480, 360, rgba);
-                }
-                const picture = U().subarray(rgba >>> 2, (rgba >>> 2) + 480 * 360), at = want.findIndex((x, i) => x !== picture[i]);
-                if (at !== -1) fail('painted', whole, at, picture[at].toString(16), want[at].toString(16));
-            }
-        }
+        const u = U(), g = F(), from = u[cmd >>> 2] >>> 2, n = u[(cmd + 4) >>> 2];
+        let outside = 0;
+        for (let i = 0; i < n; i++) { const l = g.subarray(from + i * 10, from + i * 10 + 10); if (!(l[3] > 0) || Math.abs(l[6]) >= 240 || Math.abs(l[7]) >= 180) outside++; }
+        if (u[(cmd + 52) >>> 2] !== outside) fail('outside', outside, u[(cmd + 52) >>> 2]);
+        seen += n;
         e.rt_cmd_reset();
     }
-    console.log(`summaries: ${rounds} seen, ${painted} painted, ${bad - start} bad`);
+    console.log(`counted: ${seen} lines, ${bad - start} bad`);
 }
 
 // What of a frame need not be drawn: the pen layer as the list of everything painted since it was wiped.

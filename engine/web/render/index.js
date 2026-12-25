@@ -20,15 +20,16 @@ const BG = [1, 1, 1, 1];
 
 // WebGL2 pen line shader: matches reference-shaders.js math exactly, scales by u_penQuality on GPU
 // (eliminating the JS HQ-pen scaling loop), drops dead v_penPoints varying, and discards 0-coverage
-// corner fragments to save ROP blend bandwidth on thick lines.
+// corner fragments to save ROP blend bandwidth on thick lines. The precision is part of the result: mediump is
+// 16 bits on some GPUs, and TurboWarp's lines are drawn with it.
 const LINE_VERT = `#version 300 es
-precision highp float;
+precision mediump float;
 uniform vec2 u_stageSize;
-uniform float u_penQuality;
+uniform highp float u_penQuality;
 layout(location = 0) in vec2 a_position;
 layout(location = 2) in vec4 a_lineColor;
-layout(location = 3) in vec2 a_lineThicknessAndLength;
-layout(location = 4) in vec4 a_penPoints;
+layout(location = 3) in highp vec2 a_lineThicknessAndLength;
+layout(location = 4) in highp vec4 a_penPoints;
 out vec4 v_lineColor;
 out float v_lineThickness;
 out float v_lineLength;
@@ -56,7 +57,7 @@ void main() {
     v_lineLength = tl.y;
 }`;
 const LINE_FRAG = `#version 300 es
-precision highp float;
+precision mediump float;
 in vec4 v_lineColor;
 in float v_lineThickness;
 in float v_lineLength;
@@ -69,59 +70,6 @@ void main() {
     if (line >= 1.0) discard;
     color = v_lineColor * clamp(1.0 - line, 0.0, 1.0);
 }`;
-
-// Dedicated gl.POINTS pen dot shader (dx == 0 && dy == 0): 1 vertex instead of 4, 0 triangles,
-// tight bounding point size, exact same coverage formula as LINE_FRAG.
-const DOT_VERT = `#version 300 es
-precision highp float;
-uniform vec2 u_stageSize;
-uniform float u_penQuality;
-layout(location = 0) in vec4 a_color;
-layout(location = 1) in float a_diam;
-layout(location = 2) in vec2 a_pos;
-out vec4 v_color;
-out float v_halfPlus;
-out vec2 v_center;
-void main() {
-    vec2 pos = a_pos * u_penQuality;
-    float diam = a_diam * u_penQuality;
-    vec2 ndc = pos * (2.0 / u_stageSize);
-    gl_Position = vec4(ndc, 0.0, 1.0);
-    gl_PointSize = diam + 1.05;
-    v_color = a_color;
-    v_halfPlus = (diam + 1.0) * 0.5;
-    v_center = (ndc * 0.5 + 0.5) * u_stageSize;
-}`;
-const DOT_FRAG = `#version 300 es
-precision mediump float;
-in vec4 v_color;
-in float v_halfPlus;
-in highp vec2 v_center;
-out vec4 color;
-void main() {
-    highp vec2 diff = gl_FragCoord.xy - v_center;
-    float cov = v_halfPlus - length(diff);
-    if (cov <= 0.0) discard;
-    color = v_color * min(cov, 1.0);
-}`;
-
-// Fast 1x1 pixel dot shader for pixel-centered diameter=1 opaque dots at penQuality=1.
-const DOT1_VERT = `#version 300 es
-precision highp float;
-uniform vec2 u_stageSize;
-layout(location = 0) in vec4 a_color;
-layout(location = 2) in vec2 a_pos;
-out vec4 v_color;
-void main() {
-    gl_Position = vec4(a_pos * (2.0 / u_stageSize), 0.0, 1.0);
-    gl_PointSize = 1.0;
-    v_color = a_color;
-}`;
-const DOT1_FRAG = `#version 300 es
-precision mediump float;
-in vec4 v_color;
-out vec4 color;
-void main() { color = v_color; }`;
 
 // Fullscreen triangle & occlusion-query helpers (zero CPU readback stall):
 // DIFF_FRAG detects whether a repeated non-clearing pen draw changed any pixel.
@@ -298,7 +246,7 @@ void main() {
     // Not worked out per corner: which texel a pixel on the border between two takes hangs on the last bit.
     highp vec2 uv = at * v_uvRect.zw;
     // Between the texels of this picture alone, as if it had a texture to itself like in TurboWarp.
-    if (v_texture.w > 0.0) uv = (floor(uv * v_texture.w + 0.001953125) + 0.5) / v_texture.w;
+    if (v_texture.w > 0.0) uv = (floor(uv * v_texture.w - 0.000244140625) + 0.5) / v_texture.w;
     uv = clamp(v_uvRect.xy + uv, v_limit.xy, v_limit.zw);
     color = skin(uv);
     if (color.a == 0.0) discard;
@@ -445,8 +393,6 @@ class Renderer {
         this._cmdAddr = -1;
         this._penPackPtr = 0;
         this._penPackCap = 0;
-        this._penRgbaPtr = 0;
-        this._penRgbaCap = 0;
         this._penSettled = false;
         this._calm = null;
         this._clearQuery = null;
@@ -532,31 +478,6 @@ class Renderer {
         gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
         gl.vertexAttribDivisor(4, 1);
 
-        // Pen dot geometry (gl.POINTS, 28-byte and zero-copy 40-byte strides).
-        this.maxPointSize = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64;
-        this.dotProgram = createProgram(gl, DOT_VERT, DOT_FRAG);
-        this.dotUniforms = uniformLocations(gl, this.dotProgram, ['u_stageSize', 'u_penQuality']);
-        this.dot1Program = createProgram(gl, DOT1_VERT, DOT1_FRAG);
-        this.dot1Uniforms = uniformLocations(gl, this.dot1Program, ['u_stageSize']);
-        this.dotVAO = gl.createVertexArray();
-        gl.bindVertexArray(this.dotVAO);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 28, 0);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 28, 16);
-        gl.enableVertexAttribArray(2);
-        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 28, 20);
-        this.dot40VAO = gl.createVertexArray();
-        gl.bindVertexArray(this.dot40VAO);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 40, 0);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 40, 16);
-        gl.enableVertexAttribArray(2);
-        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 40, 24);
-        gl.bindVertexArray(null);
         this._emptyVAO = gl.createVertexArray();
 
         [this.nearestSampler, this.linearSampler] = [gl.NEAREST, gl.LINEAR].map(filter => {
@@ -946,7 +867,6 @@ class Renderer {
         this.rt = null;
         this._cmdAddr = -1;
         this._penPackPtr = this._penPackCap = 0;
-        this._penRgbaPtr = this._penRgbaCap = 0;
         this._penSettled = false;
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
@@ -1011,16 +931,6 @@ class Renderer {
             const cap = Math.max(bytes, 65536);
             this._penPackPtr = this.rt.rt_alloc(cap) >>> 0;
             this._penPackCap = this._penPackPtr ? cap : 0;
-            return this._memoryViews(this.rt.memory);
-        }
-        return v;
-    }
-
-    _ensurePenRgba (v, bytes) {
-        if (this._penRgbaCap < bytes) {
-            if (this._penRgbaPtr) this.rt.rt_free(this._penRgbaPtr);
-            this._penRgbaPtr = this.rt.rt_alloc(bytes) >>> 0;
-            this._penRgbaCap = this._penRgbaPtr ? bytes : 0;
             return this._memoryViews(this.rt.memory);
         }
         return v;
@@ -1136,37 +1046,10 @@ class Renderer {
         const totalLines = v.u32[ci + 1];
         const stampsPtr0 = v.u32[ci + 3];
         const canScan = !!this.rt;
-        const evenPen = (this.penWidth & 1) === 0 && (this.penHeight & 1) === 0;
         const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
-        const maxDotDiam = Math.max(0, (this.maxPointSize - 2) / this.penQuality);
-        const fast480 = !!(this.rt && this._cmdAddr === cmdPtr && this.stageWidth === 480 && this.stageHeight === 360 && this.maxPointSize >= 514 * this.penQuality);
-        const lineFlags = fast480 ? v.u32[ci + 13] : 15; // CMD_LINE_FLAGS
-        const outsideCount = fast480 ? v.u32[ci + 14] : totalLines; // CMD_OUTSIDE_COUNT
-
-        // Instant settle shortcut for repeating non-clearing 1x1 pixel-centered opaque dots (coverage is 0 or 1,
-        // so repeating the exact same run is mathematically guaranteed to change 0 pixels).
-        if (plan === 3 && canScan && this.penQuality === 1 && evenPen && runCount === 1) {
-            const ri = runsPtr0 >>> 2;
-            const count = v.u32[ri + 2];
-            if (v.u32[ri] === 0 && count > 0) {
-                if (fast480 && (lineFlags & 7) === 0) {
-                    this._penSettled = true;
-                    return;
-                }
-                const first = v.u32[ri + 1];
-                const f0 = (linesPtr0 + (first * 40)) >>> 2;
-                if (v.f32[f0 + 4] === 1 && v.f32[f0 + 3] >= 1) {
-                    v = this._ensurePenPack(v, count * 40);
-                    if (this._penPackPtr) {
-                        const m = this.rt.rt_pen_scan_lines(linesPtr0, first, count, halfW, halfH, maxDotDiam, this._penPackPtr) & 7;
-                        if (m === 2 || m === 5) {
-                            this._penSettled = true;
-                            return;
-                        }
-                    }
-                }
-            }
-        }
+        // The runtime counts them against the default stage.
+        const outside = this.rt && this._cmdAddr === cmdPtr && this.stageWidth === 480 && this.stageHeight === 360 ? v.u32[ci + 13] : totalLines; // CMD_OUTSIDE_COUNT
+        const sift = canScan && outside * 2 >= totalLines;
 
         let settleMode = 0;
         if (plan === 3) {
@@ -1180,48 +1063,6 @@ class Renderer {
         this.costumes.nextPass();
         const gl = this.gl;
 
-        // Ultra-fast software rasterizer path: cleared frame with a single run of >= 4096 pixel-centered
-        // 1x1 opaque dots at penQuality === 1 -> rasterize directly into RGBA8 in WASM + 1 texSubImage2D.
-        if (needClear && canScan && this.penQuality === 1 && evenPen && runCount === 1) {
-            const ri = runsPtr0 >>> 2;
-            const kind = v.u32[ri], first = v.u32[ri + 1], count = v.u32[ri + 2];
-            if (kind === 0 && count >= 4096) {
-                let kept = 0, direct40 = false, ok = false;
-                if (fast480 && (lineFlags & 7) === 0) {
-                    kept = count; direct40 = true; ok = true;
-                } else if (!fast480 || (lineFlags & 3) === 0) {
-                    const f0 = (linesPtr0 + (first * 40)) >>> 2;
-                    if (v.f32[f0 + 4] === 1 && v.f32[f0 + 3] >= 1) {
-                        v = this._ensurePenPack(v, count * 40);
-                        if (this._penPackPtr) {
-                            const scanned = this.rt.rt_pen_scan_lines(linesPtr0, first, count, halfW, halfH, maxDotDiam, this._penPackPtr);
-                            kept = scanned >>> 3;
-                            const mode = scanned & 7;
-                            if (mode === 2 && kept > 0) { ok = true; direct40 = true; }
-                            else if (mode === 5 && kept > 0) ok = true;
-                        }
-                    }
-                }
-                if (ok) {
-                    const rgbaBytes = this.penWidth * this.penHeight * 4;
-                    v = this._ensurePenRgba(v, rgbaBytes);
-                    if (this._penRgbaPtr) {
-                        if (direct40) this.rt.rt_pen_raster_int1_lines(linesPtr0, first, kept, this.penWidth, this.penHeight, this._penRgbaPtr);
-                        else this.rt.rt_pen_raster_int1(this._penPackPtr, kept, this.penWidth, this.penHeight, this._penRgbaPtr);
-                        const pixels = new Uint8Array(v.buffer, this._penRgbaPtr, rgbaBytes);
-                        this._activeTexture(SPARE_B);
-                        gl.bindTexture(gl.TEXTURE_2D, this.penTexture);
-                        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.penWidth, this.penHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-                        this.penEmpty = false;
-                        this.penSilDirty = true;
-                        this.drawStats.lines += kept;
-                        this.drawStats.drawCalls++;
-                        return;
-                    }
-                }
-            }
-        }
-
         // Ensure penTexture is never bound to any sticky sampler unit 0..13 while penFramebuffer is active.
         this._unbindTexture(this.penTexture);
         this._bindFramebuffer(this.penFramebuffer);
@@ -1232,9 +1073,6 @@ class Renderer {
             this.penSilDirty = this.penEmpty = true;
         }
         let usedStamps = false;
-        const o1AllDots = fast480 && (lineFlags & 13) === 0;
-        const o1AllInt1 = o1AllDots && (lineFlags & 2) === 0;
-        const o1PlainLines = fast480 && (lineFlags & 1) !== 0 && (outsideCount * 2 < totalLines);
         for (let r = startRun; r < runCount; r++) {
             const ri = (runsPtr0 + r * 12) >>> 2;
             const kind = v.u32[ri];
@@ -1248,53 +1086,21 @@ class Renderer {
             if (kind === 0) {
                 for (let at = first, end = first + count; at < end; at += MOST_LINES) {
                     const part = Math.min(MOST_LINES, end - at);
-                    if (o1AllDots) {
-                        this.penEmpty = false;
-                        this._uploadLines(v, linesPtr0 + (at * 40), part);
-                        if (o1AllInt1 && this.penQuality === 1 && evenPen) this._drawDots1(part, true);
-                        else this._drawDots(part, true);
-                        continue;
-                    }
-                    if (o1PlainLines && (runCount === 1 || v.f32[((linesPtr0 + (at * 40)) >>> 2) + 8] !== 0 || v.f32[((linesPtr0 + (at * 40)) >>> 2) + 9] !== 0)) {
-                        this.penEmpty = false;
-                        this._uploadLines(v, linesPtr0 + (at * 40), part);
-                        this._drawLines(0, part);
-                        continue;
-                    }
-                    if (canScan) {
+                    if (sift) {
                         v = this._ensurePenPack(v, part * 40);
-                        if (this._penPackPtr) {
-                            const scanned = this.rt.rt_pen_scan_lines(linesPtr0, at, part, halfW, halfH, maxDotDiam, this._penPackPtr);
-                            const kept = scanned >>> 3, mode = scanned & 7;
+                        const scanned = this._penPackPtr ? this.rt.rt_pen_scan_lines(linesPtr0, at, part, halfW, halfH, this._penPackPtr) : 0;
+                        if (scanned & 1) {
+                            const kept = scanned >>> 1;
                             if (!kept) continue;
                             this.penEmpty = false;
-                            if (mode === 2) {
-                                this._uploadLines(v, linesPtr0 + (at * 40), kept);
-                                if (this.penQuality === 1 && evenPen) this._drawDots1(kept, true);
-                                else this._drawDots(kept, true);
-                            } else if (mode === 4) {
-                                this._uploadLines(v, linesPtr0 + (at * 40), kept);
-                                this._drawDots(kept, true);
-                            } else if (mode === 5) {
-                                this._uploadDots(v, this._penPackPtr, kept);
-                                if (this.penQuality === 1 && evenPen) this._drawDots1(kept, false);
-                                else this._drawDots(kept, false);
-                            } else if (mode === 1) {
-                                this._uploadDots(v, this._penPackPtr, kept);
-                                this._drawDots(kept, false);
-                            } else if (mode === 3) {
-                                this._uploadLines(v, this._penPackPtr, kept);
-                                this._drawLines(0, kept);
-                            } else {
-                                this._uploadLines(v, linesPtr0 + (at * 40), part);
-                                this._drawLines(0, part);
-                            }
+                            this._uploadLines(v, this._penPackPtr, kept);
+                            this._drawLines(kept);
                             continue;
                         }
                     }
                     this.penEmpty = false;
                     this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                    this._drawLines(0, part);
+                    this._drawLines(part);
                 }
             } else {
                 this.penEmpty = false;
@@ -1327,56 +1133,13 @@ class Renderer {
         gl.bufferData(gl.ARRAY_BUFFER, this._lineFloats(v, linesPtr, floats), gl.STREAM_DRAW);
     }
 
-    _uploadDots (v, dotsPtr, dotCount) {
-        if (!dotCount) return;
-        const gl = this.gl;
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this._lineFloats(v, dotsPtr, dotCount * FLOATS_PER_DOT), gl.STREAM_DRAW);
-    }
-
-    _drawLines (first, count) {
+    _drawLines (count) {
         const gl = this.gl;
         this._useProgram(this.lineProgram);
         gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
         gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
         this._bindVertexArray(this.lineVAO);
-        if (first !== 0) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-            const byteOffset = first * FLOATS_PER_LINE * 4;
-            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, byteOffset);
-            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, byteOffset + 16);
-            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, byteOffset + 24);
-        } else if (this._lineFirstNonZero) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
-            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, 16);
-            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
-        }
-        this._lineFirstNonZero = first !== 0;
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
-        this.drawStats.drawCalls++;
-        this.drawStats.lines += count;
-        this.penSilDirty = true;
-    }
-
-    _drawDots (count, use40 = false) {
-        const gl = this.gl;
-        this._useProgram(this.dotProgram);
-        gl.uniform2f(this.dotUniforms.u_stageSize, this.penWidth, this.penHeight);
-        gl.uniform1f(this.dotUniforms.u_penQuality, this.penQuality);
-        this._bindVertexArray(use40 ? this.dot40VAO : this.dotVAO);
-        gl.drawArrays(gl.POINTS, 0, count);
-        this.drawStats.drawCalls++;
-        this.drawStats.lines += count;
-        this.penSilDirty = true;
-    }
-
-    _drawDots1 (count, use40 = false) {
-        const gl = this.gl;
-        this._useProgram(this.dot1Program);
-        gl.uniform2f(this.dot1Uniforms.u_stageSize, this.penWidth, this.penHeight);
-        this._bindVertexArray(use40 ? this.dot40VAO : this.dotVAO);
-        gl.drawArrays(gl.POINTS, 0, count);
         this.drawStats.drawCalls++;
         this.drawStats.lines += count;
         this.penSilDirty = true;
@@ -2735,7 +2498,6 @@ class Renderer {
         this._look = {at: rt.rt_look() >>> 0, list: 0, words: 0, room: 0, pointers: null};
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
-        this._penRgbaPtr = this._penRgbaCap = 0;
         this._penSettled = false;
     }
 
@@ -2812,8 +2574,6 @@ class Renderer {
         for (const program of this._programs.values()) gl.deleteProgram(program);
         if (this.solidProgram) gl.deleteProgram(this.solidProgram);
         if (this.lineProgram) gl.deleteProgram(this.lineProgram);
-        if (this.dotProgram) gl.deleteProgram(this.dotProgram);
-        if (this.dot1Program) gl.deleteProgram(this.dot1Program);
         if (this._calm) {
             gl.deleteProgram(this._calm.program);
             if (this._calm.tex) gl.deleteTexture(this._calm.tex);
@@ -2842,8 +2602,6 @@ class Renderer {
         if (this.solidVAO) gl.deleteVertexArray(this.solidVAO);
         for (const vao of this.instanceVAOs) if (vao) gl.deleteVertexArray(vao);
         if (this.lineVAO) gl.deleteVertexArray(this.lineVAO);
-        if (this.dotVAO) gl.deleteVertexArray(this.dotVAO);
-        if (this.dot40VAO) gl.deleteVertexArray(this.dot40VAO);
         gl.deleteVertexArray(this._emptyVAO);
     }
 }
