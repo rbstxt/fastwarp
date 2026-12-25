@@ -443,17 +443,13 @@ export class CostumeStore {
                     costume.photo = text.includes('<image');
                 }
                 await new Promise((resolve, reject) => {
-                    let url = null;
+                    let url = null, decoding = null;
                     costume.source.onload = () => {
                         const loaded = () => {
                             if (url) URL.revokeObjectURL(url);
                             resolve();
                         };
-                        // `load` means the bytes have arrived, not that the picture has been
-                        // decoded. Let the browser decode it asynchronously before the first
-                        // drawImage; drawing an undecoded SVG can otherwise make the main thread
-                        // do that work synchronously.
-                        if (costume.source.decode) costume.source.decode().then(loaded, loaded);
+                        if (decoding) decoding.then(loaded, loaded);
                         else loaded();
                     };
                     costume.source.onerror = () => {
@@ -471,6 +467,10 @@ export class CostumeStore {
                     } else {
                         costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
                     }
+                    // `load` means the bytes have arrived, not that the picture has been
+                    // decoded. Ask for decoding while that load is still in flight; waiting for
+                    // the load event first can make the request a no-op for a vector drawing.
+                    if (costume.source.decode) decoding = costume.source.decode().catch(() => {});
                 });
             }
         };
