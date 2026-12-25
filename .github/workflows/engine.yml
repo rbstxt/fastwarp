@@ -25,7 +25,7 @@ jobs:
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
       - run: node tests/host/compare.mjs && node tests/host/random.mjs
       - run: node tests/host/scan.mjs && node tests/host/planes.mjs 1 && node tests/host/planes.mjs 2
-      - run: node tests/host/share.mjs 1 600 && node tests/host/share.mjs 2 600 && node tests/host/letters.mjs 1 400 && node tests/host/mod.mjs && node tests/host/costumes.mjs && node tests/host/warm-up.mjs
+      - run: node tests/host/share.mjs 1 600 && node tests/host/share.mjs 2 600 && node tests/host/letters.mjs 1 400 && node tests/host/mod.mjs && node tests/host/costumes.mjs
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
       - uses: actions/upload-artifact@v4

@@ -3,9 +3,8 @@
 import './files.js';
 
 export {createRenderer} from '../../engine/web/render/index.js';
-export {features, loadProjectData, looksAtPictures} from '../../engine/web/host/loader.js';
+export {loadProjectData, looksAtPictures} from '../../engine/web/host/loader.js';
 export {default as HostAudio} from '../../engine/web/host/audio.js';
 export {default as Interpolator} from '../../engine/web/host/interpolate.js';
 export {domKeyToScratch} from '../../engine/web/host/input.js';
 export {engine as engineModules} from '../../engine/web/host/net.js';
-export {warmUp} from '../../engine/web/host/warm-up.js';

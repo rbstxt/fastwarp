@@ -485,6 +485,16 @@ async function measureSample(browser, {side, pair, origin, scenarioName, scenari
     const diagnostics = {pageErrors: [], consoleErrors: [], consoleWarnings: []};
     try {
         const page = await context.newPage();
+        // The server on this machine answers at once. LOAD_SPEED_MEGABITS makes the line as slow as a real one.
+        // The synthetic scenarios are no measure of what is fetched early: their routes switch the HTTP cache off.
+        const megabits = Number(process.env.LOAD_SPEED_MEGABITS || 0);
+        if (megabits > 0) {
+            const line = await context.newCDPSession(page);
+            await line.send('Network.enable');
+            await line.send('Network.emulateNetworkConditions', {
+                offline: false, latency: 40, downloadThroughput: megabits * 125000, uploadThroughput: megabits * 125000,
+            });
+        }
         Object.assign(diagnostics, attachDiagnostics(page));
         const started = Date.now();
         const result = await runLoad(page, scenario, synthetic, origin, diagnostics);

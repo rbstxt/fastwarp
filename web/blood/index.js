@@ -79,25 +79,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         throw error;
     }));
 
+    // While the project loads, the processor is busy but the line often is not: the engine is downloaded
+    // then, after everything else, and waits in the browser's cache. Starting it as well would slow the load down.
     if (enabled) {
-        const wanted = () => runtime.compilerOptions?.enabled !== false;
-        // While the project loads, the processor is busy but the line may not be: the engine is only
-        // downloaded then, after everything else, and waits in the browser's cache.
         idle(() => {
-            if (!wanted()) return;
+            if (runtime.compilerOptions?.enabled === false) return;
             for (const url of [compilerUrl, runtimeUrl]) {
                 fetch(url, {priority: 'low'}).then(response => response.arrayBuffer()).catch(() => {});
             }
-        });
-        // Between the end of loading and the compile there is time to get the compiler up to speed.
-        runtime.once('PROJECT_LOADED', async () => {
-            if (!wanted()) return;
-            try {
-                const {engineModules, features, warmUp} = await load();
-                const [, compiler] = await engineModules();
-                await warmUp(compiler, features());
-                perfMark('blood-warm-end');
-            } catch { /* Whoever needs the engine asks again, and sees what is wrong. */ }
         });
     }
 

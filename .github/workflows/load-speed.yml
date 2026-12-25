@@ -24,6 +24,9 @@ on:
       scenarios:
         description: "Comma-separated scenario filter (empty: the whole matrix group)"
         default: ""
+      megabits:
+        description: "Speed of the line in megabits per second (empty: no limit)"
+        default: ""
       group:
         description: "Only run one measurement group (for quick checks)"
         type: choice
@@ -195,6 +198,7 @@ jobs:
           LOAD_SPEED_PROFILE: ${{ inputs.profile && '1' || '0' }}
           LOAD_SPEED_SCENARIOS: ${{ inputs.scenarios || matrix.scenarios }}
           LOAD_SPEED_OUTPUT: perf-results/load/${{ matrix.group }}
+          LOAD_SPEED_MEGABITS: ${{ inputs.megabits }}
           GPU_ARGS: ${{ env.GPU_ARGS }}
         run: node tools/perf/project-load.mjs
       - if: always()
