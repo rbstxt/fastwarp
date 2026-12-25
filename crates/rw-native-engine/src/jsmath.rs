@@ -25,6 +25,8 @@
 //!   `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10`, `pow`). Chrome's own clang builds of those versions
 //!   took `sin`/`cos` from `third_party/glibc` instead.
 //!
+//! On processors with FMA, compiled code calls shorter versions of `Chrome`'s functions that give the same: `fused`.
+//!
 //! Checked bit for bit with `tools/native-bench/jsmath-check.mjs` and `src/bin/jsmath-check.rs`.
 //!
 //! Licences. The fdlibm code carries this notice, which must be kept:
@@ -76,7 +78,8 @@ const NODE24: u8 = Profile::Node24 as u8 + 1;
 const LEGACY: u8 = Profile::Legacy as u8 + 1;
 
 /// Chooses the profile for every later call. Until it is called, `FASTWARP_MATH` in the environment does
-/// ([`Profile::from_name`]; unset is [`Profile::Chrome`]).
+/// ([`Profile::from_name`]; unset is [`Profile::Chrome`]). Compiled code keeps the functions that a project was loaded
+/// with ([`fused::usable`]).
 pub fn set_profile(p: Profile) {
     PROFILE.store(p as u8 + 1, Ordering::Relaxed);
 }
@@ -163,7 +166,8 @@ pub fn js_round(x: f64) -> f64 {
 /// scratch-vm's `MathUtil.tan` before rounding: degrees, exact infinities at the poles. The angle has to be
 /// reduced *before* it becomes radians: for a large one `Math.PI * angle / 180` has already lost the digits.
 pub fn scratch_tan_unrounded(angle: f64) -> f64 {
-    let a = angle % 360.0;
+    // The remainder of a smaller one is itself, and working it out takes longer than the tangent.
+    let a = if angle.abs() < 360.0 { angle } else { angle % 360.0 };
     if a == -270.0 || a == 90.0 {
         return f64::INFINITY;
     }
@@ -263,9 +267,9 @@ pub mod chrome {
     // --- llvm-libc FPUtil/double_double.h and multiply_add.h, no-FMA branches ---
 
     #[derive(Clone, Copy)]
-    struct Dd {
-        lo: f64,
-        hi: f64,
+    pub(super) struct Dd {
+        pub lo: f64,
+        pub hi: f64,
     }
 
     #[inline(always)]
@@ -283,7 +287,7 @@ pub mod chrome {
     }
 
     #[inline(always)]
-    fn split(a: f64) -> Dd {
+    const fn split(a: f64) -> Dd {
         const C: f64 = (1u64 << 27) as f64 + 1.0;
         let t1 = C * a;
         let t2 = a - t1;
@@ -294,7 +298,7 @@ pub mod chrome {
     /// With `F` by one FMA, which gives the same: the error of a product is a number of its own (away from
     /// underflow, which `atan`'s reduced arguments are).
     #[inline(always)]
-    fn exact_mult<const F: bool>(a: f64, b: f64) -> Dd {
+    const fn exact_mult<const F: bool>(a: f64, b: f64) -> Dd {
         if F {
             let hi = a * b;
             return Dd { hi, lo: a.mul_add(b, -hi) };
@@ -426,6 +430,77 @@ pub mod chrome {
 
     const PI_OVER_2: Dd = Dd { lo: f64::from_bits(0x3c91_a626_3314_5c07), hi: f64::from_bits(0x3ff9_21fb_5444_2d18) };
     const MPI_OVER_2: Dd = Dd { lo: -PI_OVER_2.lo, hi: -PI_OVER_2.hi };
+
+    // --- Double-doubles while this is compiled, for the tables of `fused` ---
+
+    /// a * b within 2^-102 or so.
+    pub(super) const fn times(a: Dd, b: Dd) -> Dd {
+        let p = exact_mult::<false>(a.hi, b.hi);
+        two_sum(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi))
+    }
+
+    /// `exact_add`, for any a and b.
+    const fn two_sum(a: f64, b: f64) -> Dd {
+        let hi = a + b;
+        let t = hi - a;
+        Dd { hi, lo: (a - (hi - t)) + (b - t) }
+    }
+
+    pub(super) const fn plus(a: Dd, b: Dd) -> Dd {
+        let (hi, lo) = (two_sum(a.hi, b.hi), two_sum(a.lo, b.lo));
+        let s = two_sum(hi.hi, hi.lo + lo.hi);
+        two_sum(s.hi, s.lo + lo.lo)
+    }
+
+    pub(super) const fn over(a: Dd, b: Dd) -> Dd {
+        // Three steps of long division.
+        let mut q = Dd { hi: a.hi / b.hi, lo: 0.0 };
+        let mut i = 0;
+        while i < 3 {
+            let left = plus(a, times(q, Dd { hi: -b.hi, lo: -b.lo }));
+            q = plus(q, Dd { hi: left.hi / b.hi, lo: 0.0 });
+            i += 1;
+        }
+        q
+    }
+
+    /// atan(c), c > 0, as (hi, lo) with an error of some 2^-100.
+    pub(super) const fn precise_atan(c: f64) -> (f64, f64) {
+        const ONE: Dd = Dd { hi: 1.0, lo: 0.0 };
+        let c = Dd { hi: c, lo: 0.0 };
+        let x = if c.hi > 1.0 { over(ONE, c) } else { c };
+        let i = (x.hi * 64.0 + 0.5) as usize;
+        let k = i as f64 / 64.0;
+        let t = over(plus(x, Dd { hi: -k, lo: 0.0 }), plus(ONE, times(x, Dd { hi: k, lo: 0.0 })));
+        let (w, mut p, mut n) = (times(t, t), Dd { hi: 0.0, lo: 0.0 }, 17.0);
+        while n > 0.0 {
+            // 1/n - w * p
+            let wp = times(w, p);
+            p = plus(over(ONE, Dd { hi: n, lo: 0.0 }), Dd { hi: -wp.hi, lo: -wp.lo });
+            n -= 2.0;
+        }
+        let a = plus(Dd { lo: f64::from_bits(ATAN_I[i].0), hi: f64::from_bits(ATAN_I[i].1) }, times(t, p));
+        let a = if c.hi > 1.0 { plus(PI_OVER_2, Dd { hi: -a.hi, lo: -a.lo }) } else { a };
+        (a.hi, a.lo)
+    }
+
+    /// sin(k * pi / 128), 0 <= k < 256, as (hi, lo) with an error of some 2^-100.
+    pub(super) const fn precise_sin(k: usize) -> (f64, f64) {
+        let (sign, k) = if k < 128 { (1.0, k) } else { (-1.0, k - 128) };
+        let k = if k > 64 { 128 - k } else { k };
+        // By the series of the sine up to pi / 4, then by that of the cosine: 1 - t^2 / (n (n - 1)) * (1 - ...).
+        let (near, mut n) = if k <= 32 { (k, 27.0) } else { (64 - k, 26.0) };
+        let t = times(PI_OVER_2, Dd { hi: near as f64 / 64.0, lo: 0.0 });
+        let w = times(t, t);
+        let mut p = Dd { hi: 1.0, lo: 0.0 };
+        while n > 1.0 {
+            let term = over(times(w, p), Dd { hi: -n * (n - 1.0), lo: 0.0 });
+            p = plus(Dd { hi: 1.0, lo: 0.0 }, term);
+            n -= 2.0;
+        }
+        let r = if k <= 32 { times(t, p) } else { p };
+        (sign * r.hi, sign * r.lo)
+    }
 
     /// llvm-libc `math/atan.h`.
     pub fn atan(x: f64) -> f64 {
@@ -585,9 +660,9 @@ mod aor_pow {
     //! fuses the multiply-adds marked `fma` below, as read from the disassembly of glibc 2.39's libm) on CPUs with
     //! FMA and AVX2, and the plain SSE2 build otherwise. Tables: `pow_log_data.c` and `exp_data.c` (N = 128).
 
-    const OFF: u64 = 0x3fe6955500000000;
-    const LN2HI: f64 = f64::from_bits(0x3fe62e42fefa3800);
-    const LN2LO: f64 = f64::from_bits(0x3d2ef35793c76730);
+    pub(super) const OFF: u64 = 0x3fe6955500000000;
+    pub(super) const LN2HI: f64 = f64::from_bits(0x3fe62e42fefa3800);
+    pub(super) const LN2LO: f64 = f64::from_bits(0x3d2ef35793c76730);
     const A: [f64; 7] = [
         f64::from_bits(0xbfe0000000000000),
         f64::from_bits(0xbfe5555555555560),
@@ -597,21 +672,21 @@ mod aor_pow {
         f64::from_bits(0xbff2495b9b4845e9),
         f64::from_bits(0x3ff0002b8b263fc3),
     ];
-    const INV_LN2N: f64 = f64::from_bits(0x40671547652b82fe);
-    const SHIFT: f64 = f64::from_bits(0x4338000000000000);
+    pub(super) const INV_LN2N: f64 = f64::from_bits(0x40671547652b82fe);
+    pub(super) const SHIFT: f64 = f64::from_bits(0x4338000000000000);
     const NEG_LN2HIN: f64 = f64::from_bits(0xbf762e42fefa0000);
     const NEG_LN2LON: f64 = f64::from_bits(0xbd0cf79abc9e3b3a);
-    const C2: f64 = f64::from_bits(0x3fdffffffffffdbd);
-    const C3: f64 = f64::from_bits(0x3fc555555555543c);
-    const C4: f64 = f64::from_bits(0x3fa55555cf172b91);
-    const C5: f64 = f64::from_bits(0x3f81111167a4d017);
+    pub(super) const C2: f64 = f64::from_bits(0x3fdffffffffffdbd);
+    pub(super) const C3: f64 = f64::from_bits(0x3fc555555555543c);
+    pub(super) const C4: f64 = f64::from_bits(0x3fa55555cf172b91);
+    pub(super) const C5: f64 = f64::from_bits(0x3f81111167a4d017);
     const SIGN_BIAS: u64 = 0x800 << 7;
     const ONE_BITS: u64 = 0x3ff0000000000000;
     const INF_BITS: u64 = 0x7ff0000000000000;
 
     /// `__exp_data.tab` (N = 128): pairs of (tail bits, scale bits) for 2^(k/N).
     #[rustfmt::skip]
-    const EXP_TAB: [u64; 256] = [
+    pub(super) const EXP_TAB: [u64; 256] = [
         0x0000000000000000, 0x3ff0000000000000, 0x3c9b3b4f1a88bf6e, 0x3feff63da9fb3335,
         0xbc7160139cd8dc5d, 0x3fefec9a3e778061, 0xbc905e7a108766d1, 0x3fefe315e86e7f85,
         0x3c8cd2523567f613, 0x3fefd9b0d3158574, 0xbc8bce8023f98efa, 0x3fefd06b29ddf6de,
@@ -679,7 +754,7 @@ mod aor_pow {
     ];
     /// `__pow_log_data.tab` (N = 128): (invc, logc, logctail) bits.
     #[rustfmt::skip]
-    const LOG_TAB: [[u64; 3]; 128] = [
+    pub(super) const LOG_TAB: [[u64; 3]; 128] = [
         [0x3ff6a00000000000, 0xbfd62c82f2b9c800, 0x3cfab42428375680],
         [0x3ff6800000000000, 0xbfd5d1bdbf580800, 0xbd1ca508d8e0f720],
         [0x3ff6600000000000, 0xbfd5767717455800, 0xbd2362a4d5b6506d],
@@ -941,6 +1016,16 @@ mod aor_pow {
             }
             abstop = 0;
         }
+        let (tmp, sbits, ki) = exp_core::<F>(x, xtail, sign_bias);
+        if abstop == 0 {
+            return specialcase::<F>(tmp, sbits, ki);
+        }
+        scaled::<F>(tmp, sbits)
+    }
+
+    /// The part of `exp_inline` that calculates: e^(x + xtail) is the number with the bits `sbits` times 1 + tmp.
+    #[inline(always)]
+    fn exp_core<const F: bool>(x: f64, xtail: f64, sign_bias: u64) -> (f64, u64, u64) {
         let (kd, ki);
         if F {
             let k = x.mul_add(INV_LN2N, SHIFT); // fma
@@ -964,11 +1049,37 @@ mod aor_pow {
         } else {
             tail + r + r2 * (C2 + r * C3) + r2 * r2 * (C4 + r * C5)
         };
-        if abstop == 0 {
-            return specialcase::<F>(tmp, sbits, ki);
-        }
+        (tmp, sbits, ki)
+    }
+
+    #[inline(always)]
+    fn scaled<const F: bool>(tmp: f64, sbits: u64) -> f64 {
         let scale = f64::from_bits(sbits);
         if F { scale.mul_add(tmp, scale) } else { scale + scale * tmp }
+    }
+
+    /// `pow` of 10 for y with 2^-52 <= |y| < 2^7: neither y nor y * ln(10) is a special case then.
+    /// The logarithm, which is half of the work, is worked out when this is compiled.
+    #[inline(always)]
+    pub(super) fn ten_to<const F: bool>(y: f64) -> f64 {
+        let (ehi, elo) = times_log::<F>(y, log_inline::<F>(10f64.to_bits()));
+        let (tmp, sbits, _) = exp_core::<F>(ehi, elo, 0);
+        scaled::<F>(tmp, sbits)
+    }
+
+    /// y * (hi + lo).
+    #[inline(always)]
+    fn times_log<const F: bool>(y: f64, (hi, lo): (f64, f64)) -> (f64, f64) {
+        if F {
+            let ehi = y * hi;
+            (ehi, y.mul_add(lo, y.mul_add(hi, -ehi))) // fma
+        } else {
+            let yhi = f64::from_bits(y.to_bits() & (u64::MAX << 27));
+            let ylo = y - yhi;
+            let lhi = f64::from_bits(hi.to_bits() & (u64::MAX << 27));
+            let llo = hi - lhi + lo;
+            (yhi * lhi, ylo * lhi + y * llo)
+        }
     }
 
     /// 0: not an integer, 1: odd, 2: even.
@@ -1054,20 +1165,289 @@ mod aor_pow {
                 ix = ix.wrapping_sub(52u64 << 52);
             }
         }
-        let (hi, lo) = log_inline::<F>(ix);
-        let (ehi, elo);
-        if F {
-            ehi = y * hi;
-            elo = y.mul_add(lo, y.mul_add(hi, -ehi)); // fma
-        } else {
-            let yhi = f64::from_bits(iy & (u64::MAX << 27));
-            let ylo = y - yhi;
-            let lhi = f64::from_bits(hi.to_bits() & (u64::MAX << 27));
-            let llo = hi - lhi + lo;
-            ehi = yhi * lhi;
-            elo = ylo * lhi + y * llo;
-        }
+        let (ehi, elo) = times_log::<F>(y, log_inline::<F>(ix));
         exp_inline::<F>(ehi, elo, sign_bias)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Profile::Chrome with FMA: a short way first
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `chrome`'s functions with fused multiply-adds: the same results, sooner. direct.rs hands them to compiled code.
+///
+/// Ziv's test: the result is worked out as hi + lo, a little more exactly than an `f64` holds, together with a bound e
+/// of what may be wrong with it. If hi + (lo - e) and hi + (lo + e) round to the same `f64`, everything in between does,
+/// and so the exact result: that is what `chrome`'s correctly rounded functions return. If not (one argument in 60 to
+/// 500), and for unusual arguments, `chrome` is asked.
+///
+/// The bounds are sums of what every single step can be off by, given below, and are at least 1.15 times that. u is
+/// 2^-53, the largest error of one operation as a part of its result. jsmath_tests.rs compares errors and results.
+/// All of it follows from IEEE 754, so it holds on every processor with fused operations.
+pub mod fused {
+    use super::aor_pow::{C2, C3, C4, C5, EXP_TAB, INV_LN2N, LN2HI, LN2LO, LOG_TAB, OFF, SHIFT};
+    use super::chrome;
+    use std::f64::consts::LN_2;
+
+    /// Whether these are the functions to call: for [`Profile::Chrome`](super::Profile) on a processor with FMA.
+    pub fn usable() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        let has_fma = super::has_fma();
+        #[cfg(not(target_arch = "x86_64"))]
+        let has_fma = cfg!(target_arch = "aarch64");
+        has_fma && super::profile() == super::Profile::Chrome
+    }
+
+    /// Not inlined, to keep it out of the way of the short code.
+    #[cold]
+    #[inline(never)]
+    fn ask(function: impl Fn(f64) -> f64, x: f64) -> f64 { function(x) }
+
+    /// hi + lo as an `f64` if an error of e makes no difference, else `function(x)`.
+    #[inline(always)]
+    fn rounded((hi, lo, e): (f64, f64, f64), function: impl Fn(f64) -> f64, x: f64) -> f64 {
+        let (up, down) = (hi + (lo + e), hi + (lo - e));
+        if up > down { ask(function, x) } else { up }
+    }
+
+    const fn power_of_two(e: i64) -> f64 {
+        f64::from_bits(((1023 + e) as u64) << 52)
+    }
+
+    /// e^x for |x| < 2^8 as scale * (1 + r + p), and e.
+    ///
+    /// x = k * ln(2) / 128 + r + (what `small` has of it); scale * (1 + its tail) = 2^(k / 128), from glibc's table.
+    /// r is exact: a multiple of 2^-60 or of x's last place, below 2^-8.5. Off by, in parts of scale * 2^-62:
+    /// 1.39 for each of the two roundings of scale * (r + p), 0.10 for the polynomial (1.555 * 2^-66 as glibc says),
+    /// 0.14 for small * r^2 / 2, 0.01 for the roundings in p. Together 0.76 * 2^-60.
+    #[inline(always)]
+    pub(super) fn exp_parts(x: f64) -> (f64, f64, f64, f64) {
+        // ln(2) / 128 = STEP + STEP_LO
+        const STEP: f64 = LN_2 / 128.0;
+        const STEP_LO: f64 = f64::from_bits(0x3c7abc9e3b39803f) / 128.0;
+        let k = x.mul_add(INV_LN2N, SHIFT);
+        let ki = k.to_bits();
+        let kd = k - SHIFT;
+        let r = kd.mul_add(-STEP, x);
+        let at = 2 * (ki % 128) as usize;
+        let scale = f64::from_bits(EXP_TAB[at + 1].wrapping_add(ki << 45));
+        let small = kd.mul_add(-STEP_LO, f64::from_bits(EXP_TAB[at]));
+        let r2 = r * r;
+        let p = r2.mul_add(r2.mul_add(r.mul_add(C5, C4), r.mul_add(C3, C2)), small.mul_add(r, small));
+        (scale, r, p, scale * (0.875 * power_of_two(-60)))
+    }
+
+    #[inline(always)]
+    pub(super) fn exp_impl(x: f64) -> f64 {
+        if x.to_bits() >> 52 & 0x7ff >= 1023 + 8 {
+            return ask(chrome::exp, x);
+        }
+        let (scale, r, p, e) = exp_parts(x);
+        let (up, down) = (scale + scale.mul_add(p, scale.mul_add(r, e)), scale + scale.mul_add(p, scale.mul_add(r, -e)));
+        if up > down { ask(chrome::exp, x) } else { up }
+    }
+
+    /// ln(x) for a normal positive x as (hi, lo, e).
+    ///
+    /// x = 2^k * z, z * invc = 1 + r with |r| < 2^-7.4, ln(x) = k * ln(2) - ln(invc) + ln(1 + r), with glibc's table for
+    /// `pow`. r, t and hi + (t - hi + r) are exact. Off by, in parts of u * r^2: 1.55 for the polynomial (2^-52.37), 0.5
+    /// each for r2, r * q - 0.5, the sum with lo and that with e. Together 2^-51.1; and by 2^-84.8 for the roundings
+    /// of what belongs to t (nothing for t = 0, near x = 1).
+    #[inline(always)]
+    pub(super) fn ln_parts(x: f64) -> (f64, f64, f64) {
+        // (ln(1 + r) - r + r^2 / 2) / r^3
+        const B: [f64; 5] = [
+            f64::from_bits(0x3fd5555555555560),
+            f64::from_bits(0xbfcfffffffdfeb3e),
+            f64::from_bits(0x3fc999999952a769),
+            f64::from_bits(0xbfc55585650383c0),
+            f64::from_bits(0x3fc2495fbbe882dc),
+        ];
+        let ix = x.to_bits();
+        let from = ix.wrapping_sub(OFF);
+        let i = ((from >> 45) % 128) as usize;
+        let kd = (from as i64 >> 52) as f64;
+        let z = f64::from_bits(ix.wrapping_sub(from & (0xfffu64 << 52)));
+        let [invc, logc, logc_lo] = LOG_TAB[i].map(f64::from_bits);
+        let r = z.mul_add(invc, -1.0);
+        let t = kd.mul_add(LN2HI, logc);
+        let hi = t + r;
+        let lo = kd.mul_add(LN2LO, logc_lo) + (t - hi + r);
+        let r2 = r * r;
+        let q = r2.mul_add(r2.mul_add(B[4], r.mul_add(B[3], B[2])), r.mul_add(B[1], B[0]));
+        (hi, r2.mul_add(r.mul_add(q, -0.5), lo), r2.mul_add(power_of_two(-50), power_of_two(-84)))
+    }
+
+    #[inline(always)]
+    pub(super) fn ln_impl(x: f64) -> f64 {
+        if (x.to_bits() >> 52).wrapping_sub(1) >= 0x7fe {
+            return ask(chrome::ln, x);
+        }
+        rounded(ln_parts(x), chrome::ln, x)
+    }
+
+    /// log10(x) as `ln_parts` has ln(x): that divided by ln(10), with 0.5 u * r^2 and 2^-87 more to be off by.
+    #[inline(always)]
+    pub(super) fn log10_parts(x: f64) -> (f64, f64, f64) {
+        // 1 / ln(10) = PER + PER_LO
+        const PER: f64 = std::f64::consts::LOG10_E;
+        const PER_LO: f64 = f64::from_bits(0x3c695355baaafad3);
+        let (ln, ln_lo, e) = ln_parts(x);
+        let hi = ln * PER;
+        (hi, ln_lo.mul_add(PER, ln.mul_add(PER_LO, ln.mul_add(PER, -hi))), e * PER)
+    }
+
+    #[inline(always)]
+    pub(super) fn log10_impl(x: f64) -> f64 {
+        if (x.to_bits() >> 52).wrapping_sub(1) >= 0x7fe {
+            return ask(chrome::log10, x);
+        }
+        rounded(log10_parts(x), chrome::log10, x)
+    }
+
+    /// The "10 ^" block is the one that uses `pow`. glibc's is not correctly rounded, so these are its own steps, without
+    /// asking for special cases again and again. 10^2 and 10^0.5 are what `chrome::pow` makes of them.
+    #[inline(always)]
+    pub(super) fn pow_impl(x: f64, y: f64) -> f64 {
+        if x == 10.0 && (y.to_bits() >> 52 & 0x7ff).wrapping_sub(1023 - 52) < 52 + 7 {
+            return super::aor_pow::ten_to::<true>(y);
+        }
+        chrome::pow(x, y)
+    }
+
+    // --- atan ---
+
+    /// The numbers c that `atan` starts from as (c, atan(c) as hi, lo): 0, then 16 from each power of two to the next,
+    /// 2^-7 to 2^7.
+    static ATAN_AT: [[f64; 3]; 226] = atan_table();
+
+    /// Bits of 2^-7, and of a step in the table.
+    const ATAN_FIRST: u64 = (1023 - 7) << 52;
+    const ATAN_STEP: u64 = 1 << 48;
+
+    const fn atan_table() -> [[f64; 3]; 226] {
+        let mut table = [[0.0; 3]; 226];
+        let mut i = 1;
+        while i < 226 {
+            let c = f64::from_bits(ATAN_FIRST + (i as u64 - 1) * ATAN_STEP);
+            let (hi, lo) = chrome::precise_atan(c);
+            table[i] = [c, hi, lo];
+            i += 1;
+        }
+        table
+    }
+
+    /// atan(a) for a from 2^-26 to 2^7 as (hi, lo, e).
+    ///
+    /// atan(a) = atan(c) + atan(t) with t = (a - c) / (1 + a * c) < 2^-6, less than 2^-7 where c = 0. Off by, as parts of
+    /// hi: 2^-64.4 for roundings of t^3 / 3 (1.7 u t^3), for the square of t being taken without its low part (3.5) and
+    /// for the sums (0.7), and 2^-69 for the end of the series. `chrome`'s atan is not correctly rounded, but its last
+    /// step rounds a sum that is itself off by no more than 2^-65.7 (2^-66.7 is the most seen in 60 million).
+    /// Together 2^-63.9, so everything between the two ends rounds to what it returns.
+    #[inline(always)]
+    pub(super) fn atan_parts(a: f64) -> (f64, f64, f64) {
+        const START: u64 = ATAN_FIRST - ATAN_STEP - ATAN_STEP / 2;
+        let at = (a.to_bits().max(START) - START) / ATAN_STEP;
+        let [c, at_hi, at_lo] = ATAN_AT[at as usize];
+        let num = a - c;
+        let den = a.mul_add(c, 1.0);
+        let den_lo = a.mul_add(c, 1.0 - den);
+        let y = 1.0 / den;
+        let t = num * y;
+        let left = t.mul_add(-den_lo, t.mul_add(-den, num));
+        let w = t * t;
+        let p = (w * w).mul_add(w.mul_add(1.0 / 9.0, -1.0 / 7.0), w.mul_add(1.0 / 5.0, -1.0 / 3.0));
+        let hi = at_hi + t;
+        let lo = (at_hi - hi + t + at_lo) + y.mul_add(left, t * w * p);
+        (hi, lo, hi * power_of_two(-62))
+    }
+
+    #[inline(always)]
+    pub(super) fn atan_impl(x: f64) -> f64 {
+        if (x.to_bits() >> 52 & 0x7ff).wrapping_sub(1023 - 26) >= 26 + 7 {
+            return ask(chrome::atan, x);
+        }
+        rounded(atan_parts(x.abs()), chrome::atan, x.abs()).copysign(x)
+    }
+
+    // --- sin, cos ---
+
+    /// sin(k * pi / 128) as hi, lo.
+    static SINES: [[f64; 2]; 256] = sine_table();
+
+    const fn sine_table() -> [[f64; 2]; 256] {
+        let mut table = [[0.0; 2]; 256];
+        let mut k = 0;
+        while k < 256 {
+            let (hi, lo) = chrome::precise_sin(k);
+            table[k] = [hi, lo];
+            k += 1;
+        }
+        table
+    }
+
+    /// sin(x + quarters * pi / 2) for |x| < 2^11 as (hi, lo, e).
+    ///
+    /// `far` is exact, as in `exp_parts`. |y| < 2^-6.3. Off by, as parts of s: 2^-64.4 for five roundings of
+    /// cos(y) - 1, 2^-65.7 for leaving out s * y * y_lo and 2^-66 for the end of its series; the parts that belong to c
+    /// are far smaller. hi is at least half of s: together 2^-62.4 of hi. And by 2^-96 for the angle itself.
+    #[inline(always)]
+    pub(super) fn sine_parts(x: f64, quarters: u64) -> (f64, f64, f64) {
+        // pi / 128 = STEP + STEP_LO. x = k * pi / 128 + y + y_lo
+        const STEP: f64 = std::f64::consts::PI / 128.0;
+        const STEP_LO: f64 = f64::from_bits(0x3c31a62633145c07);
+        let k = x.mul_add(128.0 / std::f64::consts::PI, SHIFT);
+        let kd = k - SHIFT;
+        let far = kd.mul_add(-STEP, x);
+        let y = kd.mul_add(-STEP_LO, far);
+        let y_lo = kd.mul_add(-STEP_LO, far - y);
+        let w = y * y;
+        let sin = w.mul_add(w.mul_add(-1.0 / 5040.0, 1.0 / 120.0), -1.0 / 6.0);
+        let cos = w.mul_add(w.mul_add(-1.0 / 720.0, 1.0 / 24.0), -0.5);
+        // sin(y + y_lo) - y and cos(y) - 1
+        let (sin, cos) = ((y * w).mul_add(sin, y_lo), w * cos);
+        let k = k.to_bits() + 64 * quarters;
+        let [s, s_lo] = SINES[(k % 256) as usize];
+        let [c, c_lo] = SINES[((k + 64) % 256) as usize];
+        // (s + s_lo) * (1 + cos) + (c + c_lo) * (y + sin)
+        let p = c * y;
+        let hi = s + p;
+        let exact = c.mul_add(y, -p) + (s - hi + p);
+        let lo = s.mul_add(cos, c.mul_add(sin, exact + c_lo.mul_add(y, s_lo)));
+        (hi, lo, hi.abs().mul_add(1.5 * power_of_two(-62), power_of_two(-88)))
+    }
+
+    #[inline(always)]
+    pub(super) fn sin_impl(x: f64) -> f64 {
+        if (x.to_bits() >> 52 & 0x7ff).wrapping_sub(1023 - 26) >= 26 + 11 {
+            return ask(chrome::sin, x);
+        }
+        rounded(sine_parts(x, 0), chrome::sin, x)
+    }
+
+    #[inline(always)]
+    pub(super) fn cos_impl(x: f64) -> f64 {
+        if x.to_bits() >> 52 & 0x7ff >= 1023 + 11 {
+            return ask(chrome::cos, x);
+        }
+        rounded(sine_parts(x, 1), chrome::cos, x)
+    }
+
+    macro_rules! compiled_with_fma {
+        ($($name:ident = $body:ident($($x:ident),+);)*) => {$(
+            #[inline]
+            #[cfg_attr(target_arch = "x86_64", target_feature(enable = "fma,avx2"))]
+            pub fn $name($($x: f64),+) -> f64 { $body($($x),+) }
+        )*};
+    }
+    compiled_with_fma! {
+        exp = exp_impl(x);
+        ln = ln_impl(x);
+        pow = pow_impl(x, y);
+        atan = atan_impl(x);
+        sin = sin_impl(x);
+        cos = cos_impl(x);
+        log10 = log10_impl(x);
     }
 }
 
@@ -2246,6 +2626,10 @@ pub mod legacy {
         s * z
     }
 }
+
+#[cfg(test)]
+#[path = "jsmath_tests.rs"]
+mod fused_tests;
 
 #[cfg(test)]
 mod tests {
