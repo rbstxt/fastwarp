@@ -1187,11 +1187,7 @@ fn exact(mut c: C, i: u64) {
         .MouseY => io_f(mut c, 8),
         .Days => {
             noise(mut c)
-            c.call_(H_TIME)
-            c.f64(946684800000.0)
-            c.b(0xA1)
-            c.f64(86400000.0)
-            c.b(0xA3)
+            c.call_(H_DAYS)
         }
         .Loud => {
             noise(mut c)
