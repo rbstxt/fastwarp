@@ -18,6 +18,9 @@ pub const STAMP: usize = 16;
 /// Commands kept at most between two wipes, in floats. A project that never wipes gets them painted then. Twice as much
 /// is there while another log is being painted.
 const MOST_KEPT: usize = 2 << 20;
+/// Each full log makes room for a longer one, up to this. Where lines cover each other, a longer one takes no longer to
+/// paint, and a project that fills them again and again has its last ones painted, not all.
+const MOST_AFTER_ALL: usize = 8 << 20;
 
 /// The layer is painted in squares this wide, and only those that somebody looks at: a question is mostly about
 /// a sprite's small box, and a frame can hold many thousand lines.
@@ -245,7 +248,7 @@ impl Pen {
     }
 
     /// Goes on where this one ends, with buffers for its log, while the layer is with this one.
-    pub fn next(&self, log: Log) -> Pen { Pen { width: self.width, height: self.height, layer: Vec::new(), tiles: Vec::new(), log, bins: Bins::default(), looked: 0, empty: self.empty, revision: self.revision, away: true, most: self.most } }
+    pub fn next(&self, log: Log) -> Pen { Pen { width: self.width, height: self.height, layer: Vec::new(), tiles: Vec::new(), log, bins: Bins::default(), looked: 0, empty: self.empty, revision: self.revision, away: true, most: (self.most * 2).min(MOST_AFTER_ALL.max(self.most)) } }
 
     /// The layer comes back from one that has cleared its log.
     pub fn take_layer(&mut self, from: Pen) { (self.layer, self.tiles) = (from.layer, from.tiles) }
