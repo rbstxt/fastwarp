@@ -393,16 +393,20 @@ fn outlines_are_made_beside_the_scripts() {
     let photo = base64_of(&all[4..4 + u32::from_le_bytes(all[..4].try_into().unwrap()) as usize]);
     let padding = "x".repeat(300_000);
     let body = format!("<!--{padding}--><circle cx='50' cy='50' r='30' fill='red'/><image x='7' y='4' width='40' transform='rotate(20)' href='data:image/jpeg;base64,{photo}'/>");
-    let new = || {
+    let new = |asked: bool| {
         let mut renderer = CpuRenderer::default();
+        // What a project asks for is known before its costumes are there.
+        if asked {
+            renderer.touching_is_asked();
+        }
+        renderer.reset(480.0, 360.0);
         drawing(&mut renderer, 0, 90, 90, &body);
         assert!(renderer.costumes.get(0).unwrap().photo);
         renderer
     };
     let mut world = World::new();
     world.simple(1, 3.0, 4.0, 0);
-    let (mut asks, mut waits) = (new(), new());
-    waits.touching_is_asked();
+    let (mut asks, mut waits) = (new(false), new(true));
     waits.draw_frame(&world.mem, CMD, &[target(1)]);
     asks.draw_frame(&world.mem, CMD, &[target(1)]);
     waits.rest(Instant::now() + std::time::Duration::from_secs(20));

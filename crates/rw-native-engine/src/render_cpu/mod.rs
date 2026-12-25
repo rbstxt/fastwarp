@@ -752,8 +752,8 @@ fn whole(a: &Bounds) -> Option<[i32; 4]> {
 
 impl Renderer for CpuRenderer {
     fn reset(&mut self, stage_width: f64, stage_height: f64) {
-        let (exact, keeps_pen) = (self.exact, self.keeps_pen);
-        *self = CpuRenderer { exact, keeps_pen, ..CpuRenderer::new(stage_width, stage_height) };
+        let CpuRenderer { exact, keeps_pen, asks_touching, .. } = *self;
+        *self = CpuRenderer { exact, keeps_pen, asks_touching, ..CpuRenderer::new(stage_width, stage_height) };
     }
 
     fn add_costume(&mut self, global_id: u32, spec: &CostumeSpec<'_>) -> Metrics {
