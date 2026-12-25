@@ -286,7 +286,7 @@ pub struct Host {
     asks: Vec<Ask>,
     ask_ids: u32,
     /// How often anything was said.
-    said: u32,
+    pub(crate) said: u32,
     /// Ends of "say for 2 seconds": when, who, and the `usage` of the bubble to take away.
     unsay: Vec<(f64, TargetId, u32)>,
     /// When this frame began. What scratch-vm waits for with a promise ends only between two frames.
@@ -1136,6 +1136,7 @@ pub fn say(cx: &mut Cx, id: TargetId, text: &str, think: bool) {
     let (m, h) = split(cx);
     let Some(target) = h.targets.get_mut(id).filter(|t| !(text.is_empty() && t.bubble.text.is_empty())) else { return };
     h.said += 1;
+    MemMut(m).set_u32(h.threads.ctl + ctl::FOLLOWS, crate::inject::follows::BUBBLES);
     let (was, bubble) = (target.bubble.shown, &mut target.bubble);
     bubble.shown = !text.is_empty() && Mem(m).i32(target.ptr + at::VISIBLE) != 0;
     (bubble.text.clear(), bubble.text.push_str(text));

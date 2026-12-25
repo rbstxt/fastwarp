@@ -755,6 +755,8 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     }
     MemMut(m).set_f64(h.io + io::FRAME_START, start);
     MemMut(m).set_i32(c + ctl::FIRST, 1);
+    let follows = if h.said != 0 { inject::follows::BUBBLES } else if turbo || limit.is_some() { inject::follows::PASSES } else { inject::follows::END };
+    MemMut(m).set_u32(c + ctl::FOLLOWS, follows);
     let pass = h.wasm().pass.clone().expect("the project is there before it runs");
     loop {
         let (m, h) = split(cx);

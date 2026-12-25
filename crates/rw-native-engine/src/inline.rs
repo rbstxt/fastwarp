@@ -12,12 +12,12 @@ use anyhow::Result;
 use wasmparser::{BinaryReader, FunctionBody, Operator, ValType};
 
 /// What is copied has at most so many operators that are not cold, and so many bytes.
-const MOST_BUSY: u32 = 160;
-const MOST_BYTES: usize = 1800;
+const MOST_BUSY: u32 = 400;
+const MOST_BYTES: usize = 4000;
 /// As many where the function is called from one place only, not counting cold ones. Then the copy is all that runs.
 const MOST_ONCE: (u32, usize) = (800, 6000);
 /// A function grows by at most so many bytes.
-const MOST_GROWTH: usize = 12_000;
+const MOST_GROWTH: usize = 30_000;
 
 /// A call in the code of a function to another one of the module.
 pub struct Call {
@@ -35,7 +35,7 @@ pub struct Body {
     pub calls: Vec<Call>,
     /// How many of its operators are not cold.
     pub busy: u32,
-    /// It has no loop, as a call makes no difference to those that have, and nothing that would be hard to copy.
+    /// It has nothing that would be hard to copy.
     pub plain: bool,
 }
 
@@ -228,7 +228,7 @@ fn paste(body: &Body, base: u32, types: &[ValType], (params, results): &Signatur
             }
             _ => {
                 match op {
-                    Operator::Block { .. } | Operator::If { .. } => depth += 1,
+                    Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => depth += 1,
                     // The last one ends the block that the copy is.
                     Operator::End => depth = depth.wrapping_sub(1),
                     _ => {}
@@ -376,8 +376,9 @@ mod tests {
             maker.code = Function::new_with_locals_types(own.into_iter().chain([ValType::I32]));
             types.ty().function(params.clone(), maker.result);
             functions.function(f);
-            if last {
-                maker.put().i32_const(5).local_set(counter).loop_(BlockType::Empty);
+            let turns = if last { 5 } else { (maker.below(6) as i32 - 2).max(0) };
+            if turns > 0 {
+                maker.put().i32_const(turns).local_set(counter).loop_(BlockType::Empty);
             }
             maker.statements(2);
             for g in 0..if last { f } else { 0 } {
@@ -391,7 +392,7 @@ mod tests {
                     };
                 }
             }
-            if last {
+            if turns > 0 {
                 maker.put().local_get(counter).i32_const(1).i32_sub().local_tee(counter).br_if(0).end();
             }
             if let Some(ty) = maker.result {
