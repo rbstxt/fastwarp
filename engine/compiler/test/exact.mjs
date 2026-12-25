@@ -17,7 +17,7 @@ const compare = (a, b) => {
 };
 
 /** A project of blocks written as arrays: [opcode, inputs, fields, more]. A string or number is a constant. */
-function project (lists, vars, script) {
+export function project (lists, vars, script) {
   const blocks = {}; let id = 0;
   const input = (x, k) => (Array.isArray(x) ? [2, /^SUBSTACK/.test(k) ? chain(x) : make(x)] : [1, [10, String(x)]]);
   function make ([opcode, inputs = {}, fields = {}, more = {}]) {
