@@ -1,0 +1,44 @@
+# Replays the real projects that regressed, with every scheduler ablation built into
+# x_* below. The projects and recordings are fetched at their pinned versions in the job and
+# are never committed, cached or uploaded; only result JSON is uploaded.
+name: yieldreplay
+on: {push: {branches: [bench/yields]}}
+permissions: {contents: read}
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ["1274137785", "1311913398", "1206998961", "1253944873", "307476661", "1146991627", "727212640"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - working-directory: engine
+        env: {ID: "${{ matrix.id }}"}
+        run: |
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$ID" --part 0/1 >/dev/null
+          node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
+          mkdir -p out
+          variants="main full norun noend nopass lean core coreend npold"
+          for k in 1 2; do
+            order="$variants"
+            if [ $(((k + ${#ID}) % 2)) = 1 ]; then order=$(echo $variants | awk '{for (i=NF;i;i--) printf "%s%s",$i,(i?OFS:ORS)}'); fi
+            for v in $order; do
+              rm -rf dist
+              cp -r "../x_$v" dist
+              timeout 120 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$ID" --reps 1 --engine bw --corpus-root replay --out "out/$ID-$v-$k.json" || echo "::warning::$ID $v $k did not finish"
+            done
+          done
+          rm -rf "corpus/replay/$ID"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "yieldreplay-${{ matrix.id }}", path: engine/out/*.json, if-no-files-found: ignore, retention-days: 7}
