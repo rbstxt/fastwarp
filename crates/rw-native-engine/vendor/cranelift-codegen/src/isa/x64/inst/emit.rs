@@ -1882,6 +1882,7 @@ pub(crate) fn emit(
         }
 
         Inst::External { inst } => {
+            let inst = &with_avx(inst, info);
             let frame = state.frame_layout();
             emit_maybe_shrink(
                 inst,
@@ -1902,6 +1903,25 @@ pub(crate) fn emit(
                 },
             );
         }
+    }
+}
+
+/// FastWarp: moves and loads of whole xmm registers in their AVX form. The SSE form keeps what is above the 128 bits,
+/// so when a function elsewhere has left something there, each such move waits for the old value of its destination.
+/// The registers are chosen by then, and the spills are among them.
+fn with_avx(inst: &AsmInst, info: &EmitInfo) -> AsmInst {
+    use cranelift_assembler_x64::inst::*;
+    if !info.isa_flags.has_avx() {
+        return inst.clone();
+    }
+    match inst.clone() {
+        Inst::movaps_a(movaps_a { xmm1, xmm_m128 })
+        | Inst::movapd_a(movapd_a { xmm1, xmm_m128 })
+        | Inst::movdqa_a(movdqa_a { xmm1, xmm_m128 }) => vmovaps_a { xmm1, xmm_m128 }.into(),
+        Inst::movups_a(movups_a { xmm1, xmm_m128 })
+        | Inst::movupd_a(movupd_a { xmm1, xmm_m128 })
+        | Inst::movdqu_a(movdqu_a { xmm1, xmm_m128 }) => vmovups_a { xmm1, xmm_m128 }.into(),
+        other => other,
     }
 }
 

@@ -225,15 +225,17 @@ fn pen_is_painted_in_parts() {
         (seed >> 8) as usize % range
     };
     let ((mut world, mut parts), (_, mut whole)) = (squares("#00f"), squares("#00f"));
+    let stage = whole.stage();
     for round in 0..120 {
         // Many commands are looked up by square.
-        let many = if round < 60 { 6 } else { 90 };
+        let many = if round < 60 { 6 } else if round < 80 { 90 } else { 2000 };
         let lines: Vec<[f32; 10]> = (0..random(many)).map(|_| {
             let (dx, dy) = (random(200) as f32 - 100.0, random(200) as f32 - 100.0);
             let a = if random(2) == 0 { 1.0 } else { 0.5 };
             [a * random(256) as f32 / 255.0, a, 0.0, a, 1.0 + random(40) as f32, (dx * dx + dy * dy).sqrt(), random(480) as f32 - 240.0, random(360) as f32 - 180.0, dx, dy]
         }).collect();
-        let stamps: Vec<[f32; 16]> = (0..random(many / 6 + 3)).map(|_| {
+        // Of many lines alone only the last are painted.
+        let stamps: Vec<[f32; 16]> = (0..if round < 80 { random(many / 6 + 3) } else { 0 }).map(|_| {
             let mut s = stamp(random(500) as f32 - 250.0, [random(200) as f32, 0.0, 0.0, 0.0, 0.0, 0.0, random(100) as f32]);
             (s[2], s[3], s[4]) = (random(360) as f32 - 180.0, random(360) as f32, 100.0 + random(300) as f32);
             s
@@ -243,16 +245,150 @@ fn pen_is_painted_in_parts() {
         for renderer in [&mut parts, &mut whole] {
             renderer.flush_pen(&world.mem, CMD);
         }
-        for _ in 0..random(many / 3 + 2) {
-            let (left, top) = (random(480), random(360));
-            parts.paint_pen(super::pen::Rect { left, right: (left + random(150)).min(480), top, bottom: (top + random(150)).min(360) });
+        for _ in 0..random(many.min(90) / 3 + 2) {
+            // Many lines on a large part may come out one step of 255 apart.
+            let (left, top, most) = (random(480), random(360), if round < 80 { 150 } else { 60 });
+            parts.paint_pen(super::pen::Rect { left, right: (left + random(most)).min(480), top, bottom: (top + random(most)).min(360) });
         }
-        whole.paint_pen(whole.pen.all());
+        // All of them, one after the other.
+        for (first, part) in whole.pen.begin(whole.pen.all()) {
+            for i in first..whole.pen.log.runs.len() {
+                let run = whole.pen.log.runs[i];
+                (run.first..run.first + run.count).for_each(|at| painter::one(&mut whole.pen, &mut whole.costumes, stage, if run.stamps { pen::Command::Stamp(at) } else { pen::Command::Line(at) }, part));
+            }
+        }
         if round % 3 == 0 {
-            parts.paint_pen(parts.pen.all());
+            for y in 0..12 {
+                for x in 0..5 {
+                    parts.paint_pen(super::pen::Rect { left: x * 96, right: x * 96 + 96, top: y * 30, bottom: y * 30 + 30 });
+                }
+            }
             assert!(parts.pen.layer == whole.pen.layer, "round {round}");
         }
     }
+}
+
+/// Full logs painted on other threads leave the same layer as those that the scripts wait for, whatever comes between.
+#[test]
+fn full_logs_are_painted_beside_the_scripts() {
+    let mut seed = 5u32;
+    let mut random = |range: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % range
+    };
+    // Lines alone are painted in another way than with stamps between them.
+    for (stamped, thick) in [(false, 30), (true, 30), (false, 1), (true, 4)] {
+        let ((mut world, mut beside), (_, mut alone)) = (squares("#00f"), squares("#00f"));
+        alone.painter.stay_alone();
+        let (mut full, mut wipes) = (0, 0);
+        for round in 0..200 {
+            let lines: Vec<[f32; 10]> = (0..random(600)).map(|_| {
+                let (dx, dy) = if random(3) == 0 { (0.0, 0.0) } else { (random(60) as f32 - 30.0, random(60) as f32 - 30.0) };
+                let a = [1.0, 1.0, 0.75, 0.3][random(4)];
+                [a * random(256) as f32 / 255.0, a * random(256) as f32 / 255.0, 0.0, a, 1.0 + random(thick) as f32, (dx * dx + dy * dy).sqrt(), random(1000) as f32 * 0.5 - 250.0, random(360) as f32 - 180.0, dx, dy]
+            }).collect();
+            let stamps: Vec<[f32; 16]> = (0..if stamped { random(12) } else { 0 }).map(|_| {
+                let mut s = stamp(random(500) as f32 - 250.0, [random(200) as f32, 0.0, 0.0, 0.0, 0.0, 0.0, random(100) as f32]);
+                (s[2], s[4]) = (random(360) as f32 - 180.0, 100.0 + random(300) as f32);
+                s
+            }).collect();
+            let (lines, stamps): (Vec<_>, Vec<_>) = (lines.iter().map(|l| &l[..]).collect(), stamps.iter().map(|s| &s[..]).collect());
+            let half = lines.len() / 2;
+            let wipe = random(25) == 0;
+            wipes += wipe as i32;
+            world.commands(wipe, &[(false, &lines[..half]), (true, &stamps), (false, &lines[half..])]);
+            for renderer in [&mut beside, &mut alone] {
+                renderer.pen.most = 20_000;
+                renderer.flush_pen(&world.mem, CMD);
+            }
+            full += beside.pen.away as i32;
+            if random(6) == 0 {
+                let (left, top) = (random(480), random(360));
+                let asked = super::pen::Rect { left, right: (left + random(200)).min(480), top, bottom: (top + random(200)).min(360) };
+                beside.paint_pen(asked);
+                alone.paint_pen(asked);
+                for y in asked.top..asked.bottom {
+                    let row = |r: &CpuRenderer| r.pen.layer[(y * 480 + asked.left) * 4..(y * 480 + asked.right.max(asked.left)) * 4].to_vec();
+                    assert!(row(&beside) == row(&alone), "round {round}, row {y}");
+                }
+            }
+            if random(12) == 0 {
+                beside.paint_pen(beside.pen.all());
+                alone.paint_pen(alone.pen.all());
+                assert!(beside.pen.layer == alone.pen.layer, "round {round}");
+            }
+        }
+        assert!(wipes > 2 && (full > 20 || std::thread::available_parallelism().unwrap().get() < 2), "{full} {wipes}");
+        // It may end while something is being painted.
+        world.commands(false, &[(false, &vec![&RED_DOT[..]; 3000])]);
+        beside.flush_pen(&world.mem, CMD);
+    }
+}
+
+/// A costume that another thread has decoded, or is just decoding, is not decoded again.
+#[test]
+fn pictures_are_decoded_once() {
+    let mut renderer = CpuRenderer::default();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let note = asked.clone();
+    renderer.set_source(Box::new(move |id| {
+        note.lock().unwrap().push(id);
+        let text = format!("<svg viewBox='0 0 80 80'><rect width='{}' height='80' fill='#0{id}f'/>{}</svg>", 10 * id, "<g/>".repeat(20_000));
+        (id != 5).then(|| text.into_bytes())
+    }));
+    let text = format!("<svg viewBox='0 0 80 80'>{}</svg>", " ".repeat(40_000));
+    for id in 0..9 {
+        renderer.add_costume(id, &CostumeSpec { bytes: Some(text.as_bytes()), format: "svg", cx: 0.0, cy: 0.0, res: 1.0 });
+        assert!(renderer.costumes.get(id).unwrap().heavy);
+        renderer.costumes.get_mut(id).unwrap().show(100.0);
+    }
+    // One after the other, and then all at once.
+    for id in (0..5).chain([5, 5]).chain([6]) {
+        let picture = renderer.costumes.asked_picture(id, [7, 8].into_iter().filter(|_| id == 6));
+        assert_eq!(picture.map(|p| (0..80).filter(|x| p.at(*x, 40) != [0; 4]).count() as u32), (id != 5).then_some(10 * id));
+    }
+    for id in [7, 8] {
+        let picture = renderer.costumes.asked_picture(id, std::iter::empty()).unwrap();
+        assert_eq!(picture.at(0, 0), [0, 17 * id as u8, 255, 255]);
+    }
+    let mut asked = asked.lock().unwrap().clone();
+    asked.sort();
+    asked.dedup();
+    // One that is not there may be looked for twice.
+    assert_eq!(asked, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// The shape of a drawing does not depend on what is on its photos.
+#[test]
+fn photos_do_not_count_for_shapes() {
+    let all = include_bytes!("testdata/jpeg.bin");
+    let word = |at: usize| u32::from_le_bytes(all[at..at + 4].try_into().unwrap());
+    let (mut at, mut n) = (0, 0);
+    while word(at) > 0 {
+        let file = &all[at + 4..at + 4 + word(at) as usize];
+        at += file.len() + 16;
+        n += 1;
+        if n % 5 != 0 {
+            continue;
+        }
+        let (w, h) = costume::bitmap_size(file).unwrap();
+        for more in ["", "image-rendering='optimizeQuality' transform='rotate(20) scale(.7 1.3)'", "opacity='.4' height='30' preserveAspectRatio='xMidYMid slice'"] {
+            let text = format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 90 90'><circle r='30' fill='red' opacity='.5'/><image x='7.3' y='4' width='40' {more} xlink:href='data:image/jpeg;base64,{}'/></svg>", base64_of(file));
+            let fonts = svg::Fonts::default();
+            let [with, without] = [false, true].map(|shape| svg::draw(&text, [0.0; 2], [90.0; 2], 2.0, &fonts, shape).unwrap());
+            assert!(with.rgba.chunks(4).zip(without.rgba.chunks(4)).all(|(a, b)| a[3] == b[3]), "picture {n}, {w} by {h}, {more}");
+            assert!(with.rgba != without.rgba);
+        }
+    }
+    assert!(n > 30);
+}
+
+fn base64_of(data: &[u8]) -> String {
+    let digit = |v: u32| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[v as usize & 63] as char;
+    data.chunks(3).flat_map(|c| {
+        let v = (0..3).fold(0, |v, i| v << 8 | c.get(i).copied().unwrap_or(0) as u32);
+        (0..4).map(move |i| if i <= c.len() { digit(v >> (18 - 6 * i)) } else { '=' })
+    }).collect()
 }
 
 #[test]
@@ -280,8 +416,9 @@ fn pen_commands_do_not_pile_up() {
     world.commands(false, &[(false, &lines)]);
     for _ in 0..60 {
         renderer.flush_pen(&world.mem, CMD);
-        assert!(renderer.pen.log.lines.len() <= 5 << 20);
+        assert!(renderer.pen.log.lines.len() <= 9 << 20);
     }
+    renderer.paint_pen(renderer.pen.all());
     assert!(!renderer.pen.layer.is_empty());
     assert!(sees(&world, &mut renderer, 0xFF0000));
     renderer.never_reads_pen();

@@ -241,7 +241,12 @@ pub fn begin(mut c: C, np: u64) {
     c.spine = NONE
     c.memos.clear()
     c.letters.clear()
+    c.floors.clear()
+    c.hvar = Vec.filled<u64>(n, NONE)
     c.kept.clear()
+    c.icse.clear()
+    c.lcache.clear()
+    c.bchecked.clear()
     c.gly = Vec.filled<u64>(n, NONE)
 }
 
@@ -331,9 +336,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
 /// 関数名。プロファイラとスタックトレースのため
 fn names(c: C) -> Vec<u8> {
     let b: Vec<u8> = []
-    leb(mut b, 23 + c.scripts.len() + c.ps.len())
-    let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "random", "pick"]
-    for i in 0..23u64 {
+    leb(mut b, 26 + c.scripts.len() + c.ps.len())
+    let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "random", "pick", "clone_at", "clone_myself", "delete_clone"]
+    for i in 0..26u64 {
         leb(mut b, FSTART + i)
         name(mut b, fixed[i])
     }

@@ -619,6 +619,18 @@
         (if-let true (u32_lt_eq shift 3))
         (Amode.ImmRegRegShift offset x y shift flags))
 
+;; FastWarp: a list position is one less than the number in the project. That one goes into the offset.
+(rule amode_imm_reg_reg_shift_shl_rhs_less 3 (amode_imm_reg_reg_shift flags x (ishl _ (iadd _ y (i32_from_iconst c)) (iconst _ (uimm8 shift))) offset)
+        (if-let true (u32_lt_eq shift 3))
+        (if-let scaled (i32_checked_mul c (scale_of shift)))
+        (if-let sum (i32_checked_add offset scaled))
+        (Amode.ImmRegRegShift sum x y shift flags))
+(decl pure scale_of (u8) i32)
+(rule 0 (scale_of _) 1)
+(rule 1 (scale_of 1) 2)
+(rule 2 (scale_of 2) 4)
+(rule 3 (scale_of 3) 8)
+
 ;; Offsetting an Amode. Used when we need to do consecutive
 ;; loads/stores to adjacent addresses.
 ;;

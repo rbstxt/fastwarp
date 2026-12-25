@@ -1359,6 +1359,21 @@ section('allocator and GC', () => {
     const same = rt.e.rt_join_own(rt.enc(''), grown2);
     rt.e.rt_join_own(rt.e.rt_join_own(same, rt.enc('')), rt.enc('more'));
     check(rt.readstr(grown2) === before, 'an input is not taken over', '');
+    // A row made again is the one from before, unless that one has grown since or a different one is asked for.
+    const [dash, dashes] = [rt.enc('-'), n => rt.e.rt_join_run(rt.enc(''), dash, BigInt(n))];
+    for (const start of ['>', '', 5, -0.5]) for (const piece of ['-', 'ab', 7]) {
+      const [from, more] = [rt.enc(start), rt.enc(piece)], row = n => rt.e.rt_join_run(from, more, BigInt(n)), want = n => start + String(piece).repeat(n);
+      check([0, -1].every(n => BigInt.asUintN(64, row(n)) === BigInt.asUintN(64, from)), 'text joined not at all', start);
+      for (const n of [3, 3, 100, 3, 100, 100, 1]) check(rt.readstr(row(n)) === want(n), 'text joined n times', `${start} ${piece} ${n}`);
+      let grown = row(100);
+      for (let i = 0; i < 3; i++) {
+        grown = rt.e.rt_join_own(grown, rt.enc('x'));
+        const again = row(100);
+        check(rt.readstr(again) === want(100), 'a row made again after the first one has grown', i);
+        check(rt.readstr(grown) === want(100) + 'x'.repeat(i + 1), 'the row that has grown', i);
+      }
+    }
+    check(rt.readstr(dashes(4)) === '----', 'a row of dashes');
     clear();
   }
   // Text growing at its front, at both ends, and from older versions, against plain JS strings.

@@ -12,11 +12,15 @@ pub struct Compiled {
     pub info: Vec<u8>,
 }
 
+/// What the compiler may use, as `bwc_parse_for` of engine/compiler/root.blood takes it. 1: a conversion to a whole
+/// number that says nothing of large ones and of NaN, which is one instruction on x64. On ARM the usual one is.
+const FEATURES: i32 = cfg!(target_arch = "x86_64") as i32;
+
 pub struct Compiler {
     store: Store<()>,
     memory: Memory,
     alloc: TypedFunc<i32, i32>,
-    parse: TypedFunc<(i32, i32), i32>,
+    parse: TypedFunc<(i32, i32, i32), i32>,
     size: TypedFunc<i32, i32>,
     emit: TypedFunc<(i32, i32), i32>,
 }
@@ -28,7 +32,7 @@ impl Compiler {
         let memory = instance.get_memory(&mut store, "memory").context("bwc.wasm exports no memory")?;
         Ok(Compiler {
             alloc: instance.get_typed_func(&mut store, "bwc_alloc")?,
-            parse: instance.get_typed_func(&mut store, "bwc_parse")?,
+            parse: instance.get_typed_func(&mut store, "bwc_parse_for")?,
             size: instance.get_typed_func(&mut store, "bwc_size")?,
             emit: instance.get_typed_func(&mut store, "bwc_emit")?,
             store,
@@ -40,9 +44,9 @@ impl Compiler {
     pub fn parse(&mut self, project_json: &[u8]) -> Result<(i32, u32)> {
         let ptr = self.alloc.call(&mut self.store, project_json.len() as i32)? as u32 as usize;
         self.memory.data_mut(&mut self.store)[ptr..ptr + project_json.len()].copy_from_slice(project_json);
-        let ctx = self.parse.call(&mut self.store, (ptr as i32, project_json.len() as i32))?;
+        let ctx = self.parse.call(&mut self.store, (ptr as i32, project_json.len() as i32, FEATURES))?;
         if ctx == 0 {
-            bail!("bwc_parse failed");
+            bail!("bwc_parse_for failed");
         }
         let size = self.size.call(&mut self.store, ctx)? as u32;
         Ok((ctx, size))

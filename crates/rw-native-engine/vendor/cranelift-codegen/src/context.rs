@@ -20,7 +20,7 @@ use crate::loop_analysis::LoopAnalysis;
 use crate::machinst::{CompiledCode, CompiledCodeStencil};
 use crate::nan_canonicalization::do_nan_canonicalization;
 use crate::remove_constant_phis::do_remove_constant_phis;
-use crate::superblock::{known_branches, split_loops};
+use crate::superblock::{calls_aside, known_branches, split_loops, thread_choices};
 use crate::result::{CodegenResult, CompileResult};
 use crate::settings::{FlagsOrIsa, OptLevel};
 use crate::trace;
@@ -193,6 +193,21 @@ impl Context {
         // FastWarp: see superblock.rs.
         if opt_level != OptLevel::None {
             self.func.dfg.resolve_all_aliases();
+            if thread_choices(&mut self.func, |func| {
+                let mut cfg = ControlFlowGraph::with_function(func);
+                let mut domtree = DominatorTree::with_function(func, &cfg);
+                eliminate_unreachable_code(func, &mut cfg, |block| domtree.is_reachable(block));
+                cfg.compute(func);
+                domtree.compute(func, &cfg);
+                (cfg, domtree)
+            }) {
+                self.compute_cfg();
+                self.compute_domtree();
+                self.eliminate_unreachable_code(isa)?;
+                self.compute_cfg();
+                self.compute_domtree();
+                self.verify_if(isa)?;
+            }
             self.compute_loop_analysis();
             if split_loops(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis) {
                 self.compute_cfg();
@@ -217,6 +232,7 @@ impl Context {
                 self.compute_domtree();
                 self.compute_loop_analysis();
             }
+            calls_aside(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis);
         }
 
         Ok(())

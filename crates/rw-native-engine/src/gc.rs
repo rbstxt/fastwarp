@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use wasmtime::{Instance, ResourceLimiter, Store};
 
+pub use rt::LIST_ROOTS;
+
 /// Fixed addresses and offsets in `rt.blood`.
 mod rt {
     /// Its stack grows down to scratch space that never holds an address while memory is asked for.
@@ -54,7 +56,7 @@ mod rt {
     pub const LAST_JOIN: u32 = CTRL + 184;
     pub const LAST_RUN: u32 = CTRL + 224;
     /// Tables by the address of a text, which a collection empties, and their sizes.
-    pub const CACHES: [(u32, u32); 3] = [(SPELLED, 32768), (JOINS, 65536), (NAMED, 16384)];
+    pub const CACHES: [(u32, u32); 3] = [(SPELLED, 131_072), (JOINS, 65536), (NAMED, 16384)];
     /// In the header of a block from `rt_alloc` that is in use, 12 bytes before what it holds.
     pub const BLOCK: u32 = 0x5AC3_0001;
     /// Flag of a text whose units are in a shared buffer: at +16 where they start, at +20 the buffer.
