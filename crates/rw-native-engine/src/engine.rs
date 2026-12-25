@@ -49,12 +49,6 @@ fn config() -> Config {
     config.concurrency_support(false);
     // Room for all that a memory can have is reserved at the start, so it grows in place. text.rs relies on it.
     config.memory_may_move(false);
-    config.compiler_inlining(wasmtime::Inlining::Yes);
-    // SAFETY: how much is copied, and nothing else.
-    unsafe {
-        config.cranelift_flag_set("wasmtime_inlining_small_callee_size", "300");
-        config.cranelift_flag_set("wasmtime_inlining_sum_size_threshold", "6000");
-    }
     config
 }
 

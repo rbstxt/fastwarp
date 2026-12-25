@@ -18,6 +18,7 @@ pub mod host;
 pub mod image_size;
 pub mod imports;
 pub mod info;
+pub mod inline;
 pub mod inject;
 pub mod input;
 pub mod jsmath;
