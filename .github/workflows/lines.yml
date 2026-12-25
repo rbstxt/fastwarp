@@ -4,7 +4,7 @@ on: { push: { branches: [bench/lines] } }
 permissions: { contents: read }
 jobs:
   lines:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

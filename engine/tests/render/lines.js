@@ -28,7 +28,11 @@ const instrumentGL = (renderer, record) => {
                 } finally {
                     const took = performance.now() - start;
                     record.glMs += took;
+                    record.glCalls++;
                     if (uploadCalls.has(name)) record.uploadGlMs += took;
+                    if (name === 'bufferData') record.bufferData++;
+                    else if (name === 'bufferSubData') record.bufferSubData++;
+                    else if (name === 'vertexAttribPointer') record.attribPointers++;
                 }
             }
         });
@@ -36,7 +40,7 @@ const instrumentGL = (renderer, record) => {
 };
 
 const instrument = renderer => {
-    const record = {glMs: 0, uploadMs: 0, uploadGlMs: 0};
+    const record = {glMs: 0, uploadMs: 0, uploadGlMs: 0, glCalls: 0, bufferData: 0, bufferSubData: 0, attribPointers: 0};
     instrumentGL(renderer, record);
     const upload = renderer._uploadLines;
     renderer._uploadLines = function (...args) {
@@ -54,6 +58,10 @@ const reset = record => {
     record.glMs = 0;
     record.uploadMs = 0;
     record.uploadGlMs = 0;
+    record.glCalls = 0;
+    record.bufferData = 0;
+    record.bufferSubData = 0;
+    record.attribPointers = 0;
 };
 
 const makeMemory = count => {
@@ -135,7 +143,11 @@ const summarize = rows => {
         uploadGlMedian: round(median(pick('uploadGlMs'))),
         syncMedian: round(median(pick('syncMs'))),
         lines: rows[0]?.lines ?? 0,
-        drawCalls: round(sum(rows.map(row => row.drawCalls)) / rows.length)
+        drawCalls: round(sum(rows.map(row => row.drawCalls)) / rows.length),
+        glCalls: round(sum(rows.map(row => row.glCalls)) / rows.length),
+        bufferData: round(sum(rows.map(row => row.bufferData)) / rows.length),
+        bufferSubData: round(sum(rows.map(row => row.bufferSubData)) / rows.length),
+        attribPointers: round(sum(rows.map(row => row.attribPointers)) / rows.length)
     };
 };
 
@@ -159,7 +171,11 @@ const measureOne = ({renderer, record}, memory) => {
         uploadOwnMs: uploadMs - uploadGlMs,
         syncMs,
         lines: renderer.drawStats.lines,
-        drawCalls: renderer.drawStats.drawCalls
+        drawCalls: renderer.drawStats.drawCalls,
+        glCalls: record.glCalls,
+        bufferData: record.bufferData,
+        bufferSubData: record.bufferSubData,
+        attribPointers: record.attribPointers
     };
 };
 
@@ -182,7 +198,7 @@ const comparePixels = (a, b) => {
 };
 
 window.lineBench = {
-    async run ({frames = {1000: 40, 10000: 24, 100000: 10}} = {}) {
+    async run ({frames = {1000: 200, 10000: 100, 100000: 40}} = {}) {
         const before = instrument(createBefore(document.createElement('canvas'), {width: WIDTH, height: HEIGHT}));
         const after = instrument(createAfter(document.createElement('canvas'), {width: WIDTH, height: HEIGHT}));
         const results = [];
