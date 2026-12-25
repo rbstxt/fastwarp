@@ -169,7 +169,160 @@ FastWarp の速度計測の方法、結果、再現手順をまとめていま�
 | [FLUX (Infinity HDR Pipeline)](https://scratch.mit.edu/projects/1369908246) | 4147.10 | 1511.74 | 30 | フレーム 65 で打ち切り |
 | [Pico8 Hit8ox](https://scratch.mit.edu/projects/1380923071) | 389.72 | 7.82 | 300 | フレーム 80 で状態不一致（Stage list animx\[418\]） |
 
-## 2. ほかの Scratch ランタイムとの比較（ScratchBench）
+## 2. 実作品 127 本の 1 フレームの時間（計算と描画、対 TurboWarp）
+
+- 計測: 2026 年 12 月 25 日、コミット `c4786ce1`、Google Colab の Tesla T4、Chromium（ANGLE / OpenGL ES）
+- 作品・入力・乱数・時計は 1 と同じです。毎フレーム描画し、GPU が描き終わるまで待った時間も含めました。作品ごとに 2 回ずつ測り、短いほうを使っています。
+- 状態が一致しているフレームだけを比べ、最初の 1 フレーム（絵の取り込みなど）は別に集計しました。
+
+| 項目 | 幾何平均 | 中央値 | 最小 | 最大 | TurboWarp より遅い作品 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 フレーム全体 | 3.50 倍 | 3.74 倍 | 0.64 倍 | 30.4 倍 | 1 本 |
+| 計算だけ | 5.84 倍 | 5.73 倍 | 1.15 倍 | 52.0 倍 | 0 本 |
+| 描画だけ | 1.19 倍 | 1.12 倍 | 0.41 倍 | 3.6 倍 | 43 本 |
+| 最初の 1 フレーム | 1.74 倍 | 1.74 倍 | 0.16 倍 | 8.5 倍 | 17 本 |
+
+- 1 フレームの平均が 16.7 ms（60 fps の 1 フレーム）を超えた作品は、TurboWarp が 51 本、FastWarp が 11 本でした。
+- 「描画だけ」は目安です。ペンのスタンプを描く時間が TurboWarp では計算側に、FastWarp では描画側に入ることがあり、何も描かないときの GPU の待ち時間も違います（中央値で 0.86 ms と 0.20 ms）。比較には 1 フレーム全体を使ってください。
+- 除外: 18 本（時間内に終わらない 7 本、状態の一致したフレームが 10 未満 11 本）
+- 最初の 1 フレームは計測用の再生での値です。実際のページとは絵を準備するタイミングが違うため、変わることがあります。
+
+<details>
+<summary>比較した 127 本（1 フレームの平均 ms）</summary>
+
+| 作品 | 倍率 | TurboWarp 全体 | FastWarp 全体 | TurboWarp 描画 | FastWarp 描画 | TurboWarp 最初 | FastWarp 最初 | フレーム |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Image Editor](https://scratch.mit.edu/projects/552647396) | 30.36 | 38.59 | 1.27 | 2.00 | 0.55 | 94.4 | 63.5 | 242 |
+| [Textured 3D Half-Life Room Rendere](https://scratch.mit.edu/projects/1351734033) | 8.91 | 163.88 | 18.39 | 2.73 | 1.95 | 407.0 | 70.2 | 18 |
+| [The Ninja 3D](https://scratch.mit.edu/projects/393464757) | 8.83 | 9.65 | 1.09 | 1.97 | 0.87 | 200.4 | 68.1 | 300 |
+| [Raycaster engine V1.1](https://scratch.mit.edu/projects/743194173) | 8.21 | 127.48 | 15.53 | 5.21 | 4.23 | 298.5 | 143.5 | 59 |
+| [Flow field pathfinding](https://scratch.mit.edu/projects/621621130) | 8.12 | 30.08 | 3.70 | 1.50 | 0.62 | 520.6 | 81.8 | 236 |
+| [\[Version 1.9\] Wireframe Modelling ](https://scratch.mit.edu/projects/1321947108) | 7.64 | 33.79 | 4.43 | 1.90 | 1.59 | 256.0 | 126.4 | 252 |
+| [Tipsify Sort](https://scratch.mit.edu/projects/1077950807) | 7.58 | 11.00 | 1.45 | 2.03 | 0.78 | 4407.1 | 519.9 | 136 |
+| [Twice Faster Span Tree 3D BSP Rast](https://scratch.mit.edu/projects/1305706613) | 7.29 | 60.17 | 8.25 | 3.07 | 2.45 | 44.4 | 53.4 | 134 |
+| [skybox ](https://scratch.mit.edu/projects/1257558625) | 7.04 | 64.36 | 9.14 | 2.98 | 1.56 | 273.8 | 58.7 | 134 |
+| [FIXED!!! - Mario Kart 7!](https://scratch.mit.edu/projects/1240256095) | 6.66 | 133.45 | 20.03 | 0.95 | 0.61 | 231.9 | 186.4 | 21 |
+| [Raycasting Engine v0.9: Shadows, L](https://scratch.mit.edu/projects/888694096) | 6.58 | 131.71 | 20.01 | 3.73 | 2.01 | 179.8 | 88.5 | 56 |
+| [Greedy meshing](https://scratch.mit.edu/projects/1286075599) | 6.21 | 99.02 | 15.94 | 2.32 | 1.68 | 61.0 | 26.7 | 58 |
+| [3D Textured Engine V1.2](https://scratch.mit.edu/projects/1229439093) | 6.20 | 86.42 | 13.95 | 3.83 | 2.23 | 89.3 | 92.6 | 98 |
+| [Dolphin 3D Engine V 7.0](https://scratch.mit.edu/projects/1252864080) | 6.14 | 51.98 | 8.46 | 2.54 | 1.39 | 252.2 | 117.6 | 67 |
+| [Particle Lenia](https://scratch.mit.edu/projects/1059423894) | 6.04 | 11.96 | 1.98 | 2.07 | 0.73 | 61.2 | 43.4 | 300 |
+| [solidus3](https://scratch.mit.edu/projects/1321736078) | 5.77 | 69.13 | 11.98 | 2.62 | 1.53 | 417.6 | 90.6 | 45 |
+| [(ACCELERATION) Factory Building \[3](https://scratch.mit.edu/projects/1297090962) | 5.69 | 16.60 | 2.92 | 1.69 | 0.76 | 105.2 | 42.0 | 300 |
+| [Voxel Space Rendering Technique De](https://scratch.mit.edu/projects/416660452) | 5.67 | 69.42 | 12.25 | 3.74 | 2.44 | 64.4 | 35.3 | 142 |
+| [Night Owl 3D Engine v1.2](https://scratch.mit.edu/projects/1370046308) | 5.50 | 52.63 | 9.57 | 1.25 | 1.23 | 36.8 | 36.3 | 58 |
+| [Factory Building 3D](https://scratch.mit.edu/projects/773175240) | 5.41 | 13.59 | 2.51 | 1.64 | 0.97 | 94.2 | 75.5 | 300 |
+| [NES Emulator v1.1.1](https://scratch.mit.edu/projects/650322979) | 5.30 | 72.20 | 13.62 | 2.48 | 1.61 | 494.8 | 580.5 | 128 |
+| [Solidus 3d engine 1.1 (BSP)](https://scratch.mit.edu/projects/964662050) | 5.28 | 10.86 | 2.05 | 1.02 | 0.99 | 61.7 | 29.2 | 300 |
+| [logic gates circuit simulator v1](https://scratch.mit.edu/projects/1317572112) | 5.27 | 5.05 | 0.96 | 1.63 | 0.72 | 157.9 | 55.6 | 300 |
+| [3D graphing calculator](https://scratch.mit.edu/projects/973800483) | 5.22 | 58.15 | 11.15 | 2.51 | 1.52 | 222.6 | 79.2 | 158 |
+| [Tachyon 2 Final Update](https://scratch.mit.edu/projects/839537501) | 5.21 | 27.96 | 5.37 | 2.58 | 3.67 | 98.8 | 44.5 | 285 |
+| [Full raytracer! (with reflections,](https://scratch.mit.edu/projects/422631818) | 5.18 | 37.45 | 7.23 | 1.03 | 0.72 | 61.9 | 25.2 | 190 |
+| [Shorebound](https://scratch.mit.edu/projects/1128672364) | 5.14 | 44.21 | 8.60 | 1.79 | 1.99 | 21.7 | 138.5 | 203 |
+| [Planet Earth 3D](https://scratch.mit.edu/projects/715544284) | 5.09 | 12.07 | 2.37 | 1.43 | 0.69 | 361.8 | 228.2 | 300 |
+| [3D! Minecraft ver5.1](https://scratch.mit.edu/projects/1374443005) | 5.01 | 97.93 | 19.56 | 6.31 | 4.45 | 4657.0 | 2340.6 | 50 |
+| [Pico8 Hit8ox](https://scratch.mit.edu/projects/1380923071) | 4.99 | 8.09 | 1.62 | 1.34 | 1.09 | 29.0 | 18.1 | 300 |
+| [core engine v0.55 light baking](https://scratch.mit.edu/projects/1318111175) | 4.98 | 114.24 | 22.95 | 2.00 | 1.49 | 105.9 | 86.2 | 34 |
+| [reflections ](https://scratch.mit.edu/projects/1236379243) | 4.93 | 80.07 | 16.25 | 2.31 | 1.70 | 391.0 | 82.3 | 69 |
+| [core engine lighting test](https://scratch.mit.edu/projects/1296876499) | 4.88 | 41.38 | 8.47 | 2.50 | 2.68 | 287.0 | 76.8 | 189 |
+| [Parallax Occlusion Mapping Raytrac](https://scratch.mit.edu/projects/641038667) | 4.81 | 50.04 | 10.41 | 2.12 | 2.04 | 47.1 | 48.9 | 115 |
+| [Atrium \[3D\]](https://scratch.mit.edu/projects/884489591) | 4.80 | 31.70 | 6.60 | 3.49 | 2.11 | 55.5 | 60.5 | 237 |
+| [Nuclear Power Plant \[3D\]](https://scratch.mit.edu/projects/861549676) | 4.76 | 22.99 | 4.83 | 3.10 | 1.85 | 313.4 | 137.1 | 265 |
+| [Pretty fast 3D renderer v2.5.9](https://scratch.mit.edu/projects/1137819146) | 4.76 | 7.11 | 1.49 | 1.09 | 0.74 | 52.8 | 66.6 | 300 |
+| [Razex](https://scratch.mit.edu/projects/1225004602) | 4.66 | 154.69 | 33.21 | 4.44 | 6.69 | 386.4 | 85.7 | 21 |
+| [floating island testmap](https://scratch.mit.edu/projects/1380534348) | 4.64 | 20.30 | 4.38 | 2.02 | 1.55 | 56.7 | 33.4 | 300 |
+| [Fast 3D Minecraft Engine](https://scratch.mit.edu/projects/825356154) | 4.59 | 49.69 | 10.83 | 2.28 | 2.55 | 82.2 | 52.3 | 90 |
+| [Update](https://scratch.mit.edu/projects/919542967) | 4.47 | 20.18 | 4.51 | 5.46 | 3.65 | 36.7 | 17.5 | 300 |
+| [SGBE Gameboy emulator V1.20](https://scratch.mit.edu/projects/1274137785) | 4.35 | 26.58 | 6.11 | 1.18 | 0.63 | 65.1 | 23.6 | 120 |
+| [3d Terrain Raycaster v1.1](https://scratch.mit.edu/projects/444263092) | 4.29 | 63.00 | 14.70 | 1.46 | 0.92 | 91.7 | 77.1 | 138 |
+| [3D: Marching Cubes](https://scratch.mit.edu/projects/1017250219) | 4.28 | 6.71 | 1.57 | 0.76 | 0.45 | 290.9 | 139.1 | 300 |
+| [_BEST TRIANGLE RENDERER v1.2](https://scratch.mit.edu/projects/1365489671) | 4.14 | 11.41 | 2.76 | 2.96 | 2.06 | 519.6 | 182.2 | 300 |
+| [3d intro for charfx](https://scratch.mit.edu/projects/869062441) | 4.09 | 11.75 | 2.87 | 1.91 | 2.10 | 35.8 | 23.8 | 300 |
+| [Super Fast Terrain Renderer](https://scratch.mit.edu/projects/853184875) | 4.08 | 49.69 | 12.16 | 2.36 | 2.39 | 288.8 | 160.9 | 152 |
+| [TFG engine](https://scratch.mit.edu/projects/1379340903) | 4.07 | 30.37 | 7.45 | 2.23 | 1.47 | 282.5 | 95.2 | 197 |
+| [Navier Stokes Fluid Simulation](https://scratch.mit.edu/projects/475073453) | 4.07 | 22.21 | 5.46 | 1.24 | 0.67 | 16.7 | 13.3 | 300 |
+| [\[3D\] Rainy Atrium - Project Radon](https://scratch.mit.edu/projects/1064590313) | 4.02 | 41.72 | 10.37 | 2.31 | 1.26 | 238.1 | 94.0 | 126 |
+| [Perlin Noise 3D Terrain Engine](https://scratch.mit.edu/projects/659678903) | 4.00 | 22.43 | 5.60 | 1.58 | 0.95 | 34.1 | 33.7 | 298 |
+| [Animdustry](https://scratch.mit.edu/projects/600000221) | 3.98 | 6.08 | 1.53 | 1.12 | 1.22 | 51.3 | 31.4 | 300 |
+| [3D tank test](https://scratch.mit.edu/projects/1314978337) | 3.94 | 11.38 | 2.89 | 1.44 | 2.10 | 207.0 | 169.3 | 300 |
+| [\[WIP\] 3D .Obj Renderer 3D Engine M](https://scratch.mit.edu/projects/679427268) | 3.93 | 4.27 | 1.09 | 0.71 | 0.83 | 48.0 | 37.0 | 300 |
+| [Scratch Flight Simulator X - A 3D ](https://scratch.mit.edu/projects/821524636) | 3.91 | 6.20 | 1.58 | 1.24 | 1.21 | 36.2 | 17.1 | 300 |
+| [FLIP Fluid Simulation v1.0.1](https://scratch.mit.edu/projects/1328847517) | 3.90 | 28.31 | 7.26 | 1.50 | 0.73 | 14.9 | 15.2 | 297 |
+| [Adonis 3D Engine](https://scratch.mit.edu/projects/899032011) | 3.90 | 12.21 | 3.13 | 0.92 | 1.11 | 194.1 | 136.6 | 300 |
+| [\[3D\] v1.0.0 Crumbdustry - Duck Con](https://scratch.mit.edu/projects/1333224299) | 3.90 | 11.04 | 2.83 | 1.86 | 1.82 | 171.2 | 166.5 | 300 |
+| [Wave simulation 2D](https://scratch.mit.edu/projects/1305120382) | 3.88 | 53.73 | 13.84 | 1.16 | 0.97 | 189.1 | 43.0 | 52 |
+| [light and shadows](https://scratch.mit.edu/projects/1258519583) | 3.85 | 60.61 | 15.75 | 1.60 | 0.99 | 241.5 | 63.9 | 93 |
+| [Physics Engine 3D](https://scratch.mit.edu/projects/1380536251) | 3.76 | 4.52 | 1.20 | 1.51 | 0.86 | 49.4 | 32.2 | 300 |
+| [Conway's game of life V9.9 \[featur](https://scratch.mit.edu/projects/1143869507) | 3.74 | 21.88 | 5.85 | 1.65 | 0.77 | 94.1 | 72.4 | 300 |
+| [Real-world Terrain Renderer](https://scratch.mit.edu/projects/395531778) | 3.74 | 93.12 | 24.93 | 2.60 | 3.37 | 501.3 | 202.0 | 30 |
+| [Glue3D Maze Demo](https://scratch.mit.edu/projects/1312523445) | 3.74 | 30.00 | 8.03 | 1.35 | 1.22 | 36.2 | 19.6 | 253 |
+| [Colour Wheel 3d Interactive - Expl](https://scratch.mit.edu/projects/468394941) | 3.65 | 6.42 | 1.76 | 0.85 | 0.80 | 74.4 | 57.5 | 300 |
+| [Shadow Volumes (Alpha) T2 ](https://scratch.mit.edu/projects/833676017) | 3.62 | 9.32 | 2.57 | 1.50 | 0.90 | 79.3 | 45.5 | 300 |
+| [Minecraft 3D Survival / マイクラ 3D In](https://scratch.mit.edu/projects/1054611511) | 3.57 | 62.14 | 17.41 | 1.75 | 1.75 | 73.8 | 56.3 | 150 |
+| [Road Network Designer & Traffic Si](https://scratch.mit.edu/projects/486632504) | 3.56 | 10.62 | 2.98 | 1.69 | 0.98 | 296.1 | 133.5 | 300 |
+| [LumaCore 3D Engine v2.4.8.9](https://scratch.mit.edu/projects/1248526359) | 3.53 | 9.76 | 2.77 | 1.78 | 2.06 | 154.0 | 87.2 | 300 |
+| [Raycaster](https://scratch.mit.edu/projects/414675446) | 3.44 | 3.70 | 1.08 | 0.78 | 0.72 | 37.1 | 16.9 | 300 |
+| [Minecraft v1.0](https://scratch.mit.edu/projects/895132505) | 3.37 | 12.94 | 3.84 | 0.82 | 0.78 | 156.8 | 40.4 | 300 |
+| [Glue3D Drifting Place](https://scratch.mit.edu/projects/1316442688) | 3.37 | 45.65 | 13.55 | 1.43 | 1.86 | 165.8 | 62.1 | 193 |
+| [Minimal 3D Engine](https://scratch.mit.edu/projects/868871493) | 3.36 | 2.90 | 0.86 | 0.70 | 0.50 | 86.4 | 41.5 | 300 |
+| [computational fluid dynamics](https://scratch.mit.edu/projects/1334795094) | 3.35 | 7.45 | 2.23 | 0.70 | 0.63 | 31.8 | 13.5 | 300 |
+| [Slopper 3D](https://scratch.mit.edu/projects/1353042777) | 3.31 | 7.31 | 2.21 | 2.43 | 1.62 | 40.0 | 123.3 | 300 |
+| [Updated Scratch Emulator v0.30.0](https://scratch.mit.edu/projects/290745095) | 3.30 | 2.40 | 0.73 | 0.67 | 0.50 | 21.6 | 13.7 | 300 |
+| [Mandelbrot Fractal Explorer](https://scratch.mit.edu/projects/435842045) | 3.26 | 65.98 | 20.25 | 1.75 | 1.76 | 76.0 | 36.0 | 69 |
+| [Mandelbrot 1e16 Zoom V7](https://scratch.mit.edu/projects/1293827690) | 3.25 | 6.60 | 2.03 | 0.71 | 0.74 | 19.7 | 15.0 | 300 |
+| [\[Discontinued\] 3D Obj Importer](https://scratch.mit.edu/projects/425324462) | 3.21 | 5.63 | 1.75 | 0.74 | 0.58 | 62.0 | 29.2 | 300 |
+| [3D BSP (suzanne demo)](https://scratch.mit.edu/projects/781230144) | 3.17 | 4.79 | 1.51 | 0.77 | 0.88 | 137.8 | 98.8 | 300 |
+| [Camping (G3D Gamejam)](https://scratch.mit.edu/projects/1334002708) | 3.07 | 38.82 | 12.64 | 1.50 | 1.60 | 42.6 | 39.4 | 171 |
+| [Nyctophobia Demo](https://scratch.mit.edu/projects/1064904414) | 3.07 | 8.28 | 2.70 | 1.50 | 2.22 | 19.6 | 26.7 | 300 |
+| [fully improved BSP engine (pirate ](https://scratch.mit.edu/projects/1180193493) | 3.06 | 7.35 | 2.40 | 0.95 | 1.06 | 48.6 | 34.9 | 300 |
+| [3D fractal raymarcher & point clou](https://scratch.mit.edu/projects/404180855) | 3.03 | 2.68 | 0.88 | 0.73 | 0.61 | 29.1 | 20.3 | 300 |
+| [\[WIP\] 3D Starfox 3D Corneria Demo](https://scratch.mit.edu/projects/679978803) | 3.02 | 4.10 | 1.36 | 0.76 | 0.81 | 87.2 | 55.1 | 300 |
+| [棒人間の組手! v1.15c](https://scratch.mit.edu/projects/1095218133) | 3.01 | 12.02 | 3.99 | 2.46 | 2.20 | 109.7 | 118.1 | 300 |
+| [3D Wireframe Landmarks](https://scratch.mit.edu/projects/727212640) | 2.97 | 3.08 | 1.04 | 0.64 | 0.67 | 80.0 | 35.6 | 300 |
+| [Quicksort benchmark](https://scratch.mit.edu/projects/310372816) | 2.94 | 61.50 | 20.92 | 0.59 | 0.47 | 35.4 | 35.5 | 52 |
+| [Fluid Simulation](https://scratch.mit.edu/projects/1045449083) | 2.93 | 5.76 | 1.96 | 0.68 | 0.67 | 34.1 | 17.0 | 300 |
+| [༺❖ IsoCore 3D Engine ❖༻ v2.00 demo](https://scratch.mit.edu/projects/1352288935) | 2.88 | 6.63 | 2.31 | 0.73 | 0.53 | 40.2 | 29.2 | 300 |
+| [Doom v0.2.4](https://scratch.mit.edu/projects/324569477) | 2.84 | 3.17 | 1.12 | 0.79 | 0.77 | 213.5 | 109.2 | 300 |
+| [GDR: MrBeast Challenge](https://scratch.mit.edu/projects/930126964) | 2.78 | 9.57 | 3.44 | 2.50 | 2.15 | 312.3 | 150.7 | 300 |
+| [Physics Playground v0.5](https://scratch.mit.edu/projects/1290458909) | 2.54 | 6.30 | 2.48 | 1.09 | 1.45 | 45.5 | 55.4 | 300 |
+| [3D Editor](https://scratch.mit.edu/projects/360865219) | 2.46 | 2.29 | 0.93 | 0.69 | 0.68 | 15.9 | 14.7 | 300 |
+| [✽ Cud v2 (Route-Based Scratch AI/T](https://scratch.mit.edu/projects/1378604841) | 2.44 | 2.47 | 1.01 | 0.84 | 0.75 | 55.5 | 16.5 | 300 |
+| [3D BSP demo](https://scratch.mit.edu/projects/779272331) | 2.38 | 2.70 | 1.13 | 0.69 | 0.83 | 111.8 | 42.2 | 300 |
+| [Dave's Tube 100% Pen](https://scratch.mit.edu/projects/428363521) | 2.38 | 2.90 | 1.22 | 0.97 | 0.85 | 22.9 | 11.6 | 300 |
+| [3D Engine v.Proto5 With Moving Cub](https://scratch.mit.edu/projects/1317166134) | 2.34 | 5.18 | 2.21 | 0.89 | 0.99 | 68.3 | 43.7 | 300 |
+| [Skybox v2.3](https://scratch.mit.edu/projects/928934398) | 2.33 | 3.90 | 1.68 | 0.83 | 1.42 | 51.7 | 22.0 | 300 |
+| [3D engine & bsp engine ver.MAX!](https://scratch.mit.edu/projects/1368517951) | 2.31 | 2.53 | 1.10 | 0.99 | 0.75 | 80.4 | 19.1 | 300 |
+| [Force2D v3.1.1 - Physics Engine fo](https://scratch.mit.edu/projects/1311913398) | 2.31 | 2.73 | 1.18 | 0.73 | 0.89 | 63.0 | 58.4 | 300 |
+| [Scratch Bloons TD](https://scratch.mit.edu/projects/318213127) | 2.30 | 4.55 | 1.98 | 2.56 | 1.59 | 76.0 | 78.8 | 300 |
+| [Hybrid Rendering Test - 3D Engine](https://scratch.mit.edu/projects/1350354165) | 2.29 | 3.07 | 1.34 | 0.78 | 0.80 | 27.1 | 13.8 | 300 |
+| [NES Emulator](https://scratch.mit.edu/projects/1299262881) | 2.29 | 86.93 | 38.04 | 13.28 | 8.12 | 99.4 | 55.9 | 89 |
+| [3D engine v6.1](https://scratch.mit.edu/projects/1218578255) | 2.28 | 4.10 | 1.80 | 1.08 | 1.30 | 79.8 | 36.4 | 300 |
+| [AI Doodle Detector (Neural Network](https://scratch.mit.edu/projects/1044907724) | 2.26 | 3.54 | 1.57 | 0.89 | 0.70 | 63.5 | 44.2 | 300 |
+| [Star Fox](https://scratch.mit.edu/projects/1275836710) | 2.23 | 4.97 | 2.23 | 0.96 | 1.11 | 24.9 | 20.1 | 300 |
+| [LiDAR 3D v0.2](https://scratch.mit.edu/projects/1158534338) | 2.17 | 2.20 | 1.01 | 0.67 | 0.68 | 52.5 | 27.0 | 300 |
+| [Surface2D v1.0.0 - Physics Engine ](https://scratch.mit.edu/projects/1320903729) | 2.16 | 3.29 | 1.52 | 0.79 | 1.04 | 13.4 | 14.9 | 300 |
+| [3D Open World ](https://scratch.mit.edu/projects/307476661) | 2.14 | 2.21 | 1.03 | 0.77 | 0.74 | 40.1 | 24.5 | 300 |
+| [Crouton Fishing \|\| v1.2c \|\| Mobile](https://scratch.mit.edu/projects/1240409773) | 2.10 | 6.82 | 3.25 | 3.35 | 2.68 | 140.9 | 56.7 | 300 |
+| [Rope Physics v3.6.6](https://scratch.mit.edu/projects/443393622) | 2.00 | 2.11 | 1.05 | 0.69 | 0.72 | 55.8 | 38.4 | 300 |
+| [Gears / Cogs Simulation 100 % Pen ](https://scratch.mit.edu/projects/548530933) | 1.92 | 2.98 | 1.55 | 0.69 | 0.76 | 32.9 | 34.4 | 300 |
+| [3D Tilt Maze](https://scratch.mit.edu/projects/714869495) | 1.86 | 2.24 | 1.20 | 0.76 | 0.93 | 78.2 | 59.8 | 300 |
+| [Landscape generation](https://scratch.mit.edu/projects/164324717) | 1.82 | 2.91 | 1.60 | 0.89 | 0.85 | 23.5 | 15.9 | 300 |
+| [Sand and Water v3.3](https://scratch.mit.edu/projects/206806888) | 1.81 | 1.66 | 0.92 | 0.59 | 0.69 | 132.1 | 60.0 | 300 |
+| [Goopy Tech Demo](https://scratch.mit.edu/projects/1146991627) | 1.74 | 19.48 | 11.22 | 1.01 | 2.48 | 26.1 | 10.3 | 20 |
+| [2D Physics Engine](https://scratch.mit.edu/projects/481420453) | 1.68 | 0.96 | 0.57 | 0.46 | 0.42 | 55.3 | 60.3 | 300 |
+| [Zang](https://scratch.mit.edu/projects/1206998961) | 1.66 | 11.87 | 7.15 | 0.96 | 1.36 | 15.6 | 15.6 | 30 |
+| [Free Body Physics Simulation](https://scratch.mit.edu/projects/588966846) | 1.61 | 1.46 | 0.90 | 0.73 | 0.74 | 80.2 | 44.9 | 300 |
+| [Brawl Stars  ver7.3](https://scratch.mit.edu/projects/1122164995) | 1.52 | 5.52 | 3.62 | 2.46 | 2.70 | 129.0 | 104.0 | 300 |
+| [BBC Model B Emulator (with 60+ gam](https://scratch.mit.edu/projects/531881458) | 1.36 | 4.40 | 3.23 | 2.31 | 2.15 | 290.0 | 186.2 | 300 |
+| [Handwritten Digit Recognition (Neu](https://scratch.mit.edu/projects/557412338) | 1.15 | 1.63 | 1.41 | 0.91 | 1.21 | 176.4 | 22.0 | 300 |
+| [3d animating using my new engine (](https://scratch.mit.edu/projects/716722907) | 1.13 | 6.60 | 5.83 | 0.94 | 0.90 | 15.3 | 11.6 | 300 |
+| [fungamer's Sorting Visualizer (WIP](https://scratch.mit.edu/projects/433569653) | 1.06 | 0.63 | 0.60 | 0.42 | 0.53 | 35.5 | 18.1 | 300 |
+| [Minecraft VCBT](https://scratch.mit.edu/projects/1314014925) | 1.04 | 0.33 | 0.32 | 0.27 | 0.27 | 14.6 | 12.1 | 300 |
+| [Python Interpreter V.1.0.0](https://scratch.mit.edu/projects/1352688600) | 0.64 | 0.56 | 0.87 | 0.38 | 0.82 | 36.8 | 35.4 | 300 |
+
+</details>
+
+## 3. ほかの Scratch ランタイムとの比較（ScratchBench）
 
 - 計測: [GitHub Actions の実行記録](https://github.com/rbstxt/fastwarp/actions/runs/51602203656)（2026 年 12 月 24 日、`bench/launch` コミット `465ef753`）
 - 機械: GitHub Actions `ubuntu-24.04` 3 台（AMD EPYC 9V74 80-Core Processor / AMD EPYC 7763 64-Core Processor / AMD EPYC 9V45 96-Core Processor）
@@ -196,7 +349,7 @@ FastWarp の速度計測の方法、結果、再現手順をまとめていま�
 | 3D 投影（app_projection） | 3.02 | 2.53 | 1.83 | 1.82 | 1.47 | 1.39 |
 | レイキャスト（app_raycast） | 2.36 | 1.50 | 1.91 | 1.84 | 1.78 | 0.93 |
 
-## 3. 自分で確かめる
+## 4. 自分で確かめる
 
 ### 録画再生（実作品）
 
