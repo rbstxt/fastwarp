@@ -340,11 +340,14 @@ impl Costumes {
                 return outline.clone();
             }
         }
+        let begun = std::time::Instant::now();
+        let (photo, heavy, had, size) = (costume.photo, costume.heavy, self.pictures.has(id, scale), costume.size);
         let outline = if costume.photo && !self.pictures.has(id, scale) {
             self.files.outline(id, costume, scale)
         } else {
             self.picture(id, scale, self.colors).map(|picture| Arc::new(Outline::new(&picture)))
         };
+        if begun.elapsed().as_millis() >= 1 { eprintln!("WAIT outline {id} {:?} ms photo {photo} heavy {heavy} had {had} size {size:?} scale {scale}", begun.elapsed().as_millis()); }
         self.outlines.insert(id, (revision, outline.clone()));
         outline
     }

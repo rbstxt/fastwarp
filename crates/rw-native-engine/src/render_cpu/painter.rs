@@ -166,7 +166,9 @@ impl Painter {
     /// Waits for the log that is being painted, if there is one.
     fn wait(&mut self) -> Option<Pen> {
         let job = self.job.take()?;
+        let begun = std::time::Instant::now();
         let (mut pen, costumes) = job.painted.map_or_else(|| job.done.recv(), Ok).expect("the pen layer could not be painted");
+        if begun.elapsed().as_millis() >= 1 { eprintln!("WAIT pen {:?} ms", begun.elapsed().as_millis()); }
         self.costumes = costumes;
         self.spare = std::mem::take(&mut pen.log);
         Some(pen)

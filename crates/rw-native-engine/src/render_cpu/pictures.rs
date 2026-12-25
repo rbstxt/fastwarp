@@ -132,6 +132,12 @@ impl Files {
 
     /// Decodes a picture, or takes it from another thread that has done so or is at it.
     pub fn picture(&self, id: u32, costume: &Costume, scale: f64) -> Option<Arc<Picture>> {
+        let begun = std::time::Instant::now();
+        let out = self.picture_(id, costume, scale);
+        if begun.elapsed().as_millis() >= 1 { eprintln!("WAIT picture {id} {:?} ms {:?} size {:?} scale {scale}", begun.elapsed().as_millis(), std::thread::current().name(), costume.size); }
+        out
+    }
+    fn picture_(&self, id: u32, costume: &Costume, scale: f64) -> Option<Arc<Picture>> {
         let key = (costume.number, scale.to_bits());
         let mut work = self.work();
         loop {
