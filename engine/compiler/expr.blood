@@ -2143,7 +2143,7 @@ pub fn call_plain(mut c: C, k: u64) {
     after_call(mut c, q)
     for i in 0..extra {
         let v = c.carried[q][extra - 1 - i]
-        if c.sm {
+        if breaks(c) {
             let t = local(mut c, TD)
             c.set_(t)
             let off = vaddr(mut c, v)

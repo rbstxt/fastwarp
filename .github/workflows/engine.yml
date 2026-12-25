@@ -50,6 +50,7 @@ jobs:
       - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
       - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
       - { run: 'node compiler/test/fuzz.mjs ${{ matrix.args }}', env: { PAUSES: 1 } }
+      - { run: 'node compiler/test/fuzz.mjs ${{ matrix.args }}', env: { PAUSES: 2 } }
       - run: node compiler/test/fold.mjs 901 120
       - run: node compiler/test/recursion.mjs 77 400
       - run: node compiler/test/blockcalls.mjs 77 200

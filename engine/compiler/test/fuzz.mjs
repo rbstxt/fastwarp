@@ -110,6 +110,7 @@ export async function tw(p, frames = 40) {
 // PAUSES=1: every custom block without screen refresh starts with a loop that never ends, behind a condition that never
 // holds. Scratch would leave such a loop after 500 ms, so the whole block is compiled as one that can pause, and the
 // loops in it that never pause must still answer the same.
+// 2 lets only the first block of each project pause: a block that may pause calls ones that never do.
 const pausing = p => {
   p = structuredClone(p);
   for (const { blocks } of p.targets) for (const [k, b] of Object.entries(blocks)) {
@@ -118,6 +119,7 @@ const pausing = p => {
     blocks[k + '_if'] = block('control_if', { CONDITION: [2, k + '_down'], SUBSTACK: [2, k + '_ever'] }, b.next);
     blocks[k + '_down'] = block('sensing_mousedown', {}); blocks[k + '_ever'] = block('control_forever', {});
     b.next = k + '_if';
+    if (process.env.PAUSES === '2') break;
   }
   return p;
 };

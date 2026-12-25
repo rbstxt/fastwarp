@@ -480,7 +480,7 @@ fn see_call(c: C, k: u64, placed: bool, mut m: Vec<u64>) {
     let p = c.args[k]
     for i in 0..c.ps[p].an { see(c, c.args[k + 1 + i], mut m) }
     let n = c.vs.len() + 1
-    let guarding = n + p < m.len() && m[n + p] != 0
+    let guarding = (p < c.inlining.len() && c.inlining[p]) || (n + p < m.len() && m[n + p] != 0)
     if placed && in_place(c, p) && !guarding {
         // その場に書く手続きの代入は、この関数の代入になる。どの文が書くかを数える処理からは隠す。
         // 変数の後ろに手続きの印を足し、輪へ戻る呼び出しは実際の書き出しと同じく普通の呼び出しとして数える
@@ -493,11 +493,12 @@ fn see_call(c: C, k: u64, placed: bool, mut m: Vec<u64>) {
     }
     for i in 0..n {
         if c.mods[p * n + i] {
-            // 隠し引数の戻り値はローカルを直接更新する。ほかは呼び出しの陰で変わる。
-            if carries(c, p, i) { m[i] |= 2 } else { m[i] |= 4 }
+            // 隠し戻り値はローカルを直接更新する。その場に書く手続きの代入と同じく、どの文が書くかを数える処理からは隠す。
+            // ほかは呼び出しの陰で変わる
+            if carries(c, p, i) { m[i] |= 82 } else { m[i] |= 4 }
         }
         if c.pokes[p * n + i] { m[i] |= 32 }
-        if c.acc[p * n + i] && !carries(c, p, i) { m[i] |= 16 }
+        if c.acc[p * n + i] { m[i] |= 16 }
     }
 }
 
