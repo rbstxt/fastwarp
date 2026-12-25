@@ -1,0 +1,54 @@
+# Costume preparation experiments and measurements in Chromium. Real projects are downloaded
+# only inside the job; reports contain aggregate counts, timings and hashes, never pictures.
+name: Asset preparation bench
+on:
+  push: { branches: [bench/assets] }
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: "Comma-separated real project IDs"
+        default: "839537501,1064904414,1206998961"
+      probe:
+        description: "Run the raw/worker raster equality probe"
+        type: boolean
+        default: true
+permissions: { contents: read }
+concurrency:
+  group: assetbench-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    if: inputs.probe || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install Chromium
+        working-directory: engine/tools/ref
+        run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the pinned pianola manifest
+        run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - name: Fetch the pinned projects
+        working-directory: engine
+        env:
+          IDS: ${{ inputs.ids || '839537501,1064904414,1206998961' }}
+        run: |
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" > /dev/null
+          node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$IDS"
+      - name: Probe raster equality
+        working-directory: engine
+        env:
+          IDS: ${{ inputs.ids || '839537501,1064904414,1206998961' }}
+        run: node tools/assetbench/probe.mjs --ids "$IDS"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-probe
+          path: engine/out/asset-probe.json
+          if-no-files-found: ignore
+          retention-days: 7
