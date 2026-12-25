@@ -1,4 +1,4 @@
-// Branch hints written by the compiler (hints.blood): every one must sit on an `if`, in order, with a side that calls and has no loop.
+// Branch hints written by the compiler (hints.blood): every one must sit on an `if`, in order, with a side that calls and does not have the only loop.
 // usage: imported by fuzz.mjs. `check(bytes)` returns how many there are, how many functions have some, and
 // how many have none although calls stand on one side only: right where all those conditions are the project's own, which get no
 // hint, and wrong where the compiler met an instruction it does not know. The first kind is rare.
@@ -58,11 +58,11 @@ export function check (u) {
         // The way into a loop whose values were checked at its entry is likely, whatever the loop calls.
         if (likely && loops[0]) continue;
         assert(sides[likely ? 1 : 0] && !sides[likely ? 0 : 1], `function ${f}: the hint at ${at} points at the slow side`);
-        assert(!loops[likely ? 1 : 0], `function ${f}: the hint at ${at} calls a loop rare`);
+        assert(!loops[likely ? 1 : 0] || loops[likely ? 0 : 1], `function ${f}: the hint at ${at} calls the only loop rare`);
       }
       total += mine.length;
       if (mine.length) told++;
-      else if ([...ifs.values()].filter(x => x.sides[0] !== x.sides[1] && !x.loops[x.sides[0] ? 0 : 1]).length > 8) { bare++; assert(f >= imports + HELPERS, `helper ${f - imports} has no hints`); }
+      else if ([...ifs.values()].filter(x => x.sides[0] !== x.sides[1] && (!x.loops[x.sides[0] ? 0 : 1] || x.loops[x.sides[0] ? 1 : 0])).length > 8) { bare++; assert(f >= imports + HELPERS, `helper ${f - imports} has no hints`); }
     }
     p = end;
   }
