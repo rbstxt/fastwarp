@@ -115,7 +115,8 @@ pub fn replay(engine: &wasmtime::Engine, modules: crate::engine::Modules, path: 
     input::mouse(&mut p.cx(), 0.0, 0.0, None)?;
     crate::engine::trim();
 
-    let total = recording.frames.min(recording.passes.len());
+    let first = std::env::var("FASTWARP_FRAMES").ok().and_then(|n| n.parse::<usize>().ok());
+    let total = recording.frames.min(recording.passes.len()).min(first.unwrap_or(usize::MAX));
     let progress = Arc::new(Mutex::new(Progress::default()));
     let started = Instant::now();
     std::thread::spawn({
@@ -152,6 +153,10 @@ pub fn replay(engine: &wasmtime::Engine, modules: crate::engine::Modules, path: 
         p.store.data_mut().renderer.rest(begun + Duration::from_secs_f64(interval / 1000.0));
         let draw_ms = begun.elapsed().as_secs_f64() * 1000.0 - script_ms;
         let made = p.store.data().passes.map_or(0, |passes| passes.1);
+        if first.is_some() {
+            let h = p.store.data();
+            eprintln!("FRAME {frame} wanted {} made {made} ms {script_ms:.2} gc {} {:.2}", recording.passes[frame], h.gc.count, h.gc.nanos as f64 / 1e6);
+        }
         frame += 1;
         let mut progress = progress.lock().unwrap();
         progress.script_ms += script_ms;
