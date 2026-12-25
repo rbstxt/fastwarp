@@ -1887,6 +1887,22 @@ pub fn rt_join_own(a: u64, b: u64) -> u64 {
 @export("rt_join_run")
 pub fn rt_join_run(v: u64, piece: u64, n: i64) -> u64 {
     if n <= 0 { return v }
+    provide { std.Unsafe, Heap } {
+        // A script that makes the same row of spaces again and again gets the one it has. The length tells a text
+        // that has since grown in place from the one that was joined.
+        if is_str(v) && is_str(piece) && rd64(ctrl(C_RUN)) == (str_ptr(v) | (str_ptr(piece) << 32u64)) && rd64(ctrl(C_RUN_TIMES)) == n.to_u64() {
+            let known: u64 = rd64(ctrl(C_RUN_MADE))
+            let len: u64 = rd32(str_ptr(v)).to_u64() + rd32(str_ptr(piece)).to_u64() * n.to_u64()
+            if rd32(str_ptr(known)).to_u64() == len { return known }
+        }
+    }
+    join_run_new(v, piece, n)
+}
+
+// rt_join_run where the text is not at hand. rt_root calls it too, which keeps it a function of its own.
+@overflow(wrap)
+priv fn join_run_new(v: u64, piece: u64, n: i64) -> u64 {
+    if n <= 0 { return v }
     provide { std.Unsafe, Heap, ListMem } {
         let a: u64 = as_text(v)
         let p: u64 = as_text(piece)
@@ -1896,8 +1912,7 @@ pub fn rt_join_run(v: u64, piece: u64, n: i64) -> u64 {
         // Longer than a text can be, as alloc_string answers it.
         if n > 0x3fff_ffff || alen + blen * n.to_u64() > 0x3fff_ffffu64 { return box_str_ptr(rd32(ctrl(C_EMPTY))) }
         let all: u64 = blen * n.to_u64()
-        // A script that makes the same row of spaces again and again gets the one it has. The length tells a text
-        // that has since grown in place from the one that was joined.
+        // Asked again, for one that is a number has only here become a text.
         let key: u64 = str_ptr(a) | (str_ptr(p) << 32u64)
         if rd64(ctrl(C_RUN)) == key && rd64(ctrl(C_RUN_TIMES)) == n.to_u64() {
             let known: u64 = rd64(ctrl(C_RUN_MADE))
@@ -3442,7 +3457,7 @@ priv fn list_shift(l: u64, from: u64, to: u64, v: u64) -> bool needs { std.Unsaf
 @overflow(wrap)
 @export("rt_list_insert_delete")
 pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if l == 0u32 { return }
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
@@ -3453,7 +3468,15 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
                 let last: f64 = std.f64.from_bits(gone)
                 if first >= 1.0 && last >= 1.0 && first < last && last <= len.to_f64() + 1.0 {
                     let at: u32 = first.to_u32()
-                    if last.to_u32() == at + 2u32 {
+                    let there: u32 = last.to_u32()
+                    // The item that was at idx goes: another one in its place.
+                    if there == at + 1u32 {
+                        wr64(list_data(a) + (at - 1u32).to_u64() * 8u64, v)
+                        list_stir(a)
+                        list_note_value(a, v)
+                        return
+                    }
+                    if there == at + 2u32 {
                         let p: u64 = list_data(a) + at.to_u64() * 8u64
                         wr64(p, rd64(p - 8u64))
                         wr64(p - 8u64, v)
@@ -3463,6 +3486,19 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
                     }
                 }
             }
+        }
+    }
+    insert_delete_far(l, idx, v, gone)
+}
+
+// Like join_run_new, a function of its own.
+@overflow(wrap)
+priv fn insert_delete_far(l: u32, idx: u64, v: u64, gone: u64) {
+    if l == 0u32 { return }
+    provide { std.Unsafe, Heap, ListMem } {
+        let a: u64 = l.to_u64()
+        let len: u32 = list_len(a)
+        if len < list_limit() {
             let at: i64 = list_position(idx, len.to_u64() + 1u64)
             let out: i64 = list_position(gone, len.to_u64() + 1u64)
             if at >= 0 && out >= 0 {
@@ -3485,8 +3521,30 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
 @overflow(wrap)
 @export("rt_list_delete_insert")
 pub fn rt_list_delete_insert(l: u32, gone: u64, idx: u64, v: u64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if l == 0u32 { return }
+        let a: u64 = l.to_u64()
+        let len: u32 = list_len(a)
+        if len <= list_limit() {
+            // Another item in the place of one.
+            if gone == idx && is_num(idx) {
+                let first: f64 = std.f64.from_bits(idx)
+                if first >= 1.0 && first < len.to_f64() + 1.0 {
+                    wr64(list_data(a) + (first.to_u32() - 1u32).to_u64() * 8u64, v)
+                    list_stir(a)
+                    list_note_value(a, v)
+                    return
+                }
+            }
+        }
+    }
+    delete_insert_far(l, gone, idx, v)
+}
+
+@overflow(wrap)
+priv fn delete_insert_far(l: u32, gone: u64, idx: u64, v: u64) {
+    if l == 0u32 { return }
+    provide { std.Unsafe, Heap, ListMem } {
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
         if len <= list_limit() {
@@ -6156,6 +6214,9 @@ pub fn root(flag: u32) -> u32 {
         rt_list_delete(0u32, sv)
         rt_list_delete_run(0u32, sv, 0)
         let _ = rt_join_run(sv, sv, 0)
+        let _ = join_run_new(sv, sv, 0)
+        insert_delete_far(0u32, sv, sv, sv)
+        delete_insert_far(0u32, sv, sv, sv)
         rt_list_clear(0u32)
         let _ = rt_list_find(0u32, sv)
         let _ = rt_list_has(0u32, sv)

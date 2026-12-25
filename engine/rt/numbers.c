@@ -157,8 +157,9 @@ uint64_t bwrt_number_text(uint64_t bits, uint64_t at) {
     uint64_t whole, part;
     uint32_t places;
     if (x < 1e15) {
-        whole = (uint64_t)x;
-        if ((double)whole == x) {
+        // Below 2^63, where the signed conversions are one instruction each.
+        whole = (uint64_t)(int64_t)x;
+        if ((double)(int64_t)whole == x) {
             uint32_t n;
             if (whole < 10000) n = put_small(to, (uint32_t)whole);
             else put(to, whole, n = digits_of(whole));
@@ -166,8 +167,8 @@ uint64_t bwrt_number_text(uint64_t bits, uint64_t at) {
         }
         // A decimal of at most 15 digits that reads back as x is the shortest one without its last zeros.
         if (x >= 1e-6 && x < 1e12) {
-            uint64_t m = (uint64_t)(x * 1000.0 + 0.5);
-            if ((double)m / 1000.0 == x) {
+            uint64_t m = (uint64_t)(int64_t)(x * 1000.0 + 0.5);
+            if ((double)(int64_t)m / 1000.0 == x) {
                 whole = m / 1000u;
                 part = m - whole * 1000u;
                 places = 3;
@@ -292,7 +293,7 @@ uint64_t bwrt_text_number(uint64_t at, uint64_t n) {
     uint64_t bits;
     if (m <= 1ull << 53 && e >= -22 && e <= 22) {
         static const double P[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
-        x = e < 0 ? (double)m / P[-e] : (double)m * P[e];
+        x = e < 0 ? (double)(int64_t)m / P[-e] : (double)(int64_t)m * P[e];
         __builtin_memcpy(&bits, &x, 8);
         return bits | sign;
     }
