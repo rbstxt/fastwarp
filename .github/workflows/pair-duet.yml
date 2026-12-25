@@ -1,6 +1,6 @@
 # Two builds of the engine replay the same projects on the same machine, in turns.
-name: pair
-on: { push: { branches: [bench/pair] } }
+name: pair-duet
+on: { push: { branches: [bench/pair-duet] } }
 permissions: { contents: read, actions: read }
 jobs:
   replay:
