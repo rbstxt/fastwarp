@@ -178,6 +178,8 @@ const recordCostume = async (renderer, costume, variant, silhouette, metrics, de
         metrics: metrics ? [metrics.width, metrics.height, metrics.centerX, metrics.centerY] : null,
         type: costume && costume.type,
         loaded: !!(costume && costume.imageLoaded),
+        preparedEarly: !!(description && description.preparedEarly),
+        photo: !!(description && description.photo),
         textureWidth: variant ? variant.width : 0,
         textureHeight: variant ? variant.height : 0,
         textureHash: await sha256(texture),
@@ -230,6 +232,8 @@ const prepare = async (build, info) => {
     const records = [];
     for (const [globalId, description] of descriptions.entries()) {
         const costume = renderer.costumes.costumes[globalId];
+        description.preparedEarly = !!(costume && costume.early);
+        description.photo = !!(costume && costume.photo);
         let t0 = performance.now();
         const variant = renderer.costumes.variantFor(costume, 100, 100);
         mipMs += performance.now() - t0;

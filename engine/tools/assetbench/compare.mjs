@@ -51,11 +51,11 @@ const compareRecords = (base, opt) => {
             textureTiles: a && b && tileDifference(a.textureTiles, b.textureTiles),
             silhouetteTiles: a && b && tileDifference(a.silhouetteTiles, b.silhouetteTiles), base: a && {
             metrics: a.metrics, textureWidth: a.textureWidth, textureHeight: a.textureHeight,
-            textureHash: a.textureHash && a.textureHash.slice(0, 16), sourceSrcHash: a.sourceSrcHash && a.sourceSrcHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
+            textureHash: a.textureHash && a.textureHash.slice(0, 16), sourceSrcHash: a.sourceSrcHash && a.sourceSrcHash.slice(0, 16), preparedEarly: a.preparedEarly, photo: a.photo, silhouetteWidth: a.silhouetteWidth,
             silhouetteHeight: a.silhouetteHeight, silhouetteHash: a.silhouetteHash && a.silhouetteHash.slice(0, 16)
         }, opt: b && {
             metrics: b.metrics, textureWidth: b.textureWidth, textureHeight: b.textureHeight,
-            textureHash: b.textureHash && b.textureHash.slice(0, 16), sourceSrcHash: b.sourceSrcHash && b.sourceSrcHash.slice(0, 16), silhouetteWidth: b.silhouetteWidth,
+            textureHash: b.textureHash && b.textureHash.slice(0, 16), sourceSrcHash: b.sourceSrcHash && b.sourceSrcHash.slice(0, 16), preparedEarly: b.preparedEarly, photo: b.photo, silhouetteWidth: b.silhouetteWidth,
             silhouetteHeight: b.silhouetteHeight, silhouetteHash: b.silhouetteHash && b.silhouetteHash.slice(0, 16)
         }});
     }
