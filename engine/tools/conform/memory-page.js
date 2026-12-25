@@ -158,8 +158,32 @@
       }
     }
     const memory = runtime.rt && runtime.rt.memory;
+    let wasmInfo = null;
+    if (memory) {
+      // The string chunks and counters of rt.blood, read straight from its control block (CTRL 1024).
+      const dv = new DataView(memory.buffer), CTRL = 1024;
+      const u32 = off => dv.getUint32(CTRL + off, true);
+      const u64 = off => Number(dv.getBigUint64(CTRL + off, true));
+      const walk = head => {
+        let count = 0, bytes = 0;
+        const seen = new Set();
+        while (head && !seen.has(head) && count < 1e6) {
+          seen.add(head);
+          bytes += dv.getUint32(head + 4, true);
+          count++;
+          head = dv.getUint32(head, true);
+        }
+        return {count, bytes};
+      };
+      wasmInfo = {
+        chunks: walk(u32(72)), free: walk(u32(76)),
+        allocated: u64(96), threshold: u64(104), bump: u32(16), end: u32(80),
+        space: u32(12), pages: u32(84), large: u32(68), largeEnd: u32(116)
+      };
+    }
     return {
       wasmBytes: memory ? memory.buffer.byteLength : 0,
+      wasmInfo,
       heapBytes: 0,
       pictures: {count: pictures, bytes: pictureBytes},
       silhouettes: silhouetteBytes,

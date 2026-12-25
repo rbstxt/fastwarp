@@ -343,6 +343,7 @@ const metricsOf = run => ({
   programsDeleted: run.textures && run.textures.programs ? run.textures.programs.deleted : null,
   buffers: run.textures ? run.textures.buffers : null,
   workBytes: run.workBytes ?? null,
+  wasmInfo: run.wasmInfo ?? null,
   sounds: run.sounds ? run.sounds.bytes : null,
   soundCount: run.sounds ? run.sounds.count : null
 });
