@@ -79,6 +79,22 @@ pub struct Memo { node: u64, loc: u64 }
 @derive(Copy)
 pub struct Letters { node: u64, known: u64, low: u64, high: u64 }
 
+/// 同じ基本ブロック内で再利用する i32 計算結果。tag: 0=(v+off)%k, 1=((v+off)%k)*m, 2=(v+off)*m
+@derive(Copy)
+pub struct Icse { tag: u8, v: u64, off: i64, k: i64, m: i64, loc: u64 }
+
+/// 同じ基本ブロック内で再利用する添字付きリスト要素 L[v + off] の値(f64)
+@derive(Copy)
+pub struct IxEl { l: u64, v: u64, off: i64, loc: u64, pinned: bool }
+
+/// 基本ブロック内で範囲内と確かめた L[v + lo .. v + hi]
+@derive(Copy)
+pub struct IxRange { l: u64, v: u64, lo: i64, hi: i64 }
+
+/// ループの外へ持ち上げた floor/ceil/round(不変変数) と、そのi32検証結果
+@derive(Copy)
+pub struct FloorMemo { op: Op, v: u64, floc: u64, iloc: u64, ok: u64, lim: i64 }
+
 pub struct DirectWrites { plain: bool, writes: Vec<u64>, last: Vec<u64> }
 
 pub struct C {
@@ -96,7 +112,7 @@ pub struct C {
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
     info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool, logs: bool,
     exact: Vec<bool>, said: Vec<bool>, sens: Vec<bool>, psens: Vec<bool>, retsens: Vec<bool>, retm: Vec<u64>, retfull: Vec<bool>,
-    watch: Vec<u64>, watches: u64, gly: Vec<u64>, held: Vec<bool>, memos: Vec<Memo>, letters: Vec<Letters>, kept: Vec<Kept>, twins: Vec<u8>, folded: u64, closed: u64, ahead: bool, cleared: Vec<u64>, sought: Vec<bool>, lines: Vec<Ln>,
+    watch: Vec<u64>, watches: u64, gly: Vec<u64>, held: Vec<bool>, memos: Vec<Memo>, letters: Vec<Letters>, floors: Vec<FloorMemo>, hvar: Vec<u64>, kept: Vec<Kept>, twins: Vec<u8>, folded: u64, closed: u64, ahead: bool, cleared: Vec<u64>, pure_list: Vec<bool>, sought: Vec<bool>, lines: Vec<Ln>, icse: Vec<Icse>, lcache: Vec<IxEl>, bchecked: Vec<IxRange>, apiece: bool,
     /// 時計の見張りだけが止めるループ: 本体の先頭、入り直す所、次に時計を見るまでの回数を置くローカル
     patrol: u64, patrol_at: u64, patrol_left: u64
 }
@@ -120,5 +136,5 @@ pub fn C.new(move src: Vec<u8>) -> C {
         allnum: [], inlineable: [], inlined: [], inline_base: 0, deep: 0, small: false, fits: [], carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, sure: [], spilled: [], twice: false, relaxed: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
         types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false, logs: false,
         exact: [], said: [], sens: [], psens: [], retsens: [], retm: [], retfull: [],
-        watch: [], watches: 0, gly: [], held: [], memos: [], letters: [], kept: [], twins: [], folded: 0, closed: 0, ahead: false, cleared: [], sought: [], lines: [], patrol: NONE, patrol_at: NONE, patrol_left: NONE }
+        watch: [], watches: 0, gly: [], held: [], memos: [], letters: [], floors: [], hvar: [], kept: [], twins: [], folded: 0, closed: 0, ahead: false, cleared: [], pure_list: [], sought: [], lines: [], icse: [], lcache: [], bchecked: [], apiece: false, patrol: NONE, patrol_at: NONE, patrol_left: NONE }
 }
