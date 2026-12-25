@@ -431,7 +431,7 @@ mod tests {
             maker.code = Function::new_with_locals_types(own.into_iter().chain([ValType::I32]));
             types.ty().function(params.clone(), maker.result);
             functions.function(f);
-            let turns = if last { 5 } else { (maker.below(6) as i32 - 2).max(0) };
+            let turns = if last { 5 } else { (maker.below(8) == 0) as i32 * 3 };
             if turns > 0 {
                 maker.put().i32_const(turns).local_set(counter).loop_(BlockType::Empty);
             }
