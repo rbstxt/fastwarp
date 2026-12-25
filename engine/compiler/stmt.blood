@@ -3473,38 +3473,6 @@ fn settle_wait(mut c: C) {
     finish(mut c, "iii>", 3)
 }
 
-fn any_warp(c: C) -> bool {
-    for i in 0..c.ps.len() { if c.ps[i].warp { return true } }
-    false
-}
-
-/// スレッドを1回動かす。runと同じだが、呼び出しを避けるためここに広げる
-fn run_inline(mut c: C, desc: u64, r: u64, warp_reset: bool) {
-    let ty = sigtype(mut c, "ii>i")
-    if warp_reset {
-        set_io(mut c, S_LEFT, 0)
-        set_io(mut c, S_GAP, 0)
-    }
-    c.b(0x06)
-    c.b(TI)
-    c.nest += 1
-    c.get_(desc)
-    c.mem(I32LD, 4)
-    c.get_(desc)
-    c.mem(I32LD, 8)
-    c.get_(desc)
-    c.mem(I32LD, 0)
-    c.b(0x11)
-    c.u(ty)
-    c.b(0)
-    c.b(0x07)
-    c.b(0)
-    c.i32(0)
-    c.b(0x0B)
-    c.nest -= 1
-    c.set_(r)
-}
-
 /// threads(state, 期限): スレッドの巡回。1周ごとにrt_passに片付けさせ、rt_passがホストに戻れと言うまで周を重ねる。
 /// state: 0 表の番地 4 件数 12 最初の周は0 16 動けるスレッド数 20 そのうち待っているだけの数 24 終わったものがあるか
 ///        28 動かしている記述子 32 次に見る位置 36 並びの世代 40 前の周に書かれた変数の印 48 もう1周いるという印(残りはrtのS_)
@@ -3525,7 +3493,6 @@ fn threads(mut c: C) {
     let passes = local(mut c, TI)
     let mask = local(mut c, TI)
     let one = local(mut c, TI)
-    let warp_reset = any_warp(c)
     c.i32(1)
     c.set_(one)
     get_word(mut c, 0, 32, i)
@@ -3634,7 +3601,14 @@ fn threads(mut c: C) {
     if_(mut c)
     put_word(mut c, 0, 32, i)
     put_word(mut c, 0, 28, desc)
-    run_inline(mut c, desc, r, warp_reset)
+    c.get_(desc)
+    c.mem(I32LD, 0)
+    c.get_(desc)
+    c.mem(I32LD, 4)
+    c.get_(desc)
+    c.mem(I32LD, 8)
+    c.call_(FRUN)
+    c.set_(r)
     get_word(mut c, desc, 12, status)
     // たいていは、中断しただけで何も起きていない
     c.get_(r)
