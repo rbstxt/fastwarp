@@ -1,6 +1,6 @@
 // bn.mjs dist 作品.sb3… : 1つだけ残した計測を動かし、結果のリストを出す
 import fs from 'fs';
-const H = process.cwd() + '/eng/web/host/';
+const H = (fs.existsSync(process.argv[2] + '/web') ? fs.realpathSync(process.argv[2]) + '/web' : import.meta.dirname + '/eng/web') + '/host/';
 const {loadProjectData} = await import(H + 'loader.js'), {readSB3} = await import(H + 'zip.js');
 const HostAudio = (await import(H + 'audio.js')).default, fallback = (await import(H + 'fallback-renderer.js')).default;
 if (process.env.NORELAX) WebAssembly.validate = () => false;

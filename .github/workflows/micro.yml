@@ -10,4 +10,4 @@ jobs:
         with: {node-version: 26}
       - run: |
           echo "## $(lscpu | grep 'Model name')"
-          node turns.mjs 6 r_before,r_after a_app_ast.sb3 a_str_cast.sb3 a_list_search.sb3 a_brainfuck.sb3 a_algo_sort.sb3 a_life.sb3
+          node turns.mjs $(cat args.txt)
