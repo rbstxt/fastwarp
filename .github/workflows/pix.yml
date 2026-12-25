@@ -1,0 +1,47 @@
+# Two builds and TurboWarp replay the same projects; their pictures are compared here and only numbers leave.
+name: pix
+on: { push: { branches: [bench/pix] } }
+permissions: { contents: read, actions: read }
+jobs:
+  shots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - run: |
+          . ./pix.env
+          for v in old:$OLD new:$NEW; do
+            d=${v%%:*}; run=${v#*:}; mkdir -p $d
+            gh run download $run -n wasm -D $d/dist
+            sha=$(gh run view "$run" --json headSha -q .headSha)
+            git fetch -q --depth 1 origin "$sha"; git archive "$sha" engine/web | tar -x -C $d --strip-components=1
+            cp -r engine/tools $d/tools; ln -s "$PWD/engine/corpus" $d/corpus; ls $d; echo "$v $sha"
+          done
+          python3 -c "import numpy" 2>/dev/null || pip install -q --break-system-packages numpy
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - working-directory: engine
+        env: { PART: "${{ matrix.part }}" }
+        run: |
+          . ../pix.env; export HOME_ENGINE=$PWD RECORDINGS=$RUNNER_TEMP/pianola/recordings; P=$RUNNER_TEMP/px
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" --part 0/1 > ids.txt
+          for id in $(awk -v p="$PART" 'NR % 19 == p' ids.txt); do
+            node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" > /dev/null || continue
+            rm -rf $P
+            node tools/pix/shots.mjs $PWD/../old bw $P/A 0/1 $id > /dev/null & node tools/pix/shots.mjs $PWD/../new bw $P/B 0/1 $id > /dev/null & wait
+            if ! python3 tools/pix/cmp.py $P/A $P/B | grep -q '一致 1'; then
+              node tools/pix/shots.mjs $PWD/../old bw $P/A2 0/1 $id > /dev/null & node tools/pix/shots.mjs $PWD/../old tw $P/T 0/1 $id > /dev/null & wait
+              echo "PIX $id 前同士: $(python3 tools/pix/cmp.py $P/A $P/A2 | grep -v 作品 | tr '\n' ' ')"
+            fi
+            echo "PIX $id 前と後: $(python3 tools/pix/cmp.py $P/A $P/B $P/T | tr '\n' ' ')"
+            rm -rf "corpus/replay/$id"
+          done
