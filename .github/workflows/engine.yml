@@ -5,7 +5,7 @@ on:
   pull_request: { paths: ["engine/**", .github/workflows/engine.yml] }
   workflow_dispatch:
 permissions: { contents: read }
-concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: true }
+concurrency: { group: "engine-${{ github.ref }}", cancel-in-progress: "${{ github.ref != 'refs/heads/main' }}" }
 defaults: { run: { working-directory: engine } }
 
 jobs:
