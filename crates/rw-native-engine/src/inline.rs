@@ -15,7 +15,7 @@ use wasmparser::{BinaryReader, FunctionBody, Operator, ValType};
 const MOST_BUSY: u32 = 400;
 const MOST_BYTES: usize = 4000;
 /// As many where the function is called from one place only, not counting cold ones. Then the copy is all that runs.
-const MOST_ONCE: (u32, usize) = (800, 6000);
+const MOST_ONCE: (u32, usize) = (400, 4000);
 /// A function grows by at most so many bytes.
 const MOST_GROWTH: usize = 30_000;
 
