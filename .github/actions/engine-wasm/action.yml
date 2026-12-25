@@ -3,7 +3,7 @@ description: Writes engine/dist/{rt,bwc}.wasm, or takes them from the cache when
 inputs:
   symbols:
     description: Keep wasm name sections (separate cache, for CPU profiling)
-    default: "false"
+    default: "true"
 runs:
   using: composite
   steps:
