@@ -1,1 +1,1 @@
-5 x_before,x_after str_join.sb3 str_cast.sb3 str_len.sb3 str_case.sb3 str_contains.sb3 str_random.sb3 str_locale.sb3 str_gcheavy.sb3 str_allocgc.sb3
+5 x_before,x_after pen_line.sb3 pen_color.sb3 pen_size.sb3 pen_up.sb3 pen_coloronly.sb3
