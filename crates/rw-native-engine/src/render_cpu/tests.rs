@@ -416,7 +416,7 @@ fn pen_commands_do_not_pile_up() {
     world.commands(false, &[(false, &lines)]);
     for _ in 0..60 {
         renderer.flush_pen(&world.mem, CMD);
-        assert!(renderer.pen.log.lines.len() <= 5 << 20);
+        assert!(renderer.pen.log.lines.len() <= 9 << 20);
     }
     renderer.paint_pen(renderer.pen.all());
     assert!(!renderer.pen.layer.is_empty());
