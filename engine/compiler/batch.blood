@@ -127,6 +127,8 @@ fn quick_list(mut c: C, head: u64, stop: u64, acc: u64, mut seen: Vec<bool>) {
     let i = head
     while i != stop {
         let s = c.ss[i]
+        let undo: Vec<(u64, N, bool)> = []
+        reuse_reads(mut c, i, mut undo)
         if s.op == Sp.Set {
             nf(mut c, s.b)
             c.set_(c.loc[s.a])
@@ -141,6 +143,7 @@ fn quick_list(mut c: C, head: u64, stop: u64, acc: u64, mut seen: Vec<bool>) {
         } else {
             quick_if(mut c, s, acc, mut seen)
         }
+        end_reads(mut c, undo, [])
         i = s.nx
     }
 }

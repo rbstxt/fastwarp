@@ -349,6 +349,26 @@ fn keep_use(mut c: C, all: Vec<Use>, at: Vec<u64>, k: u64, ends: bool, mut locs:
     if num { c.bail[u.i] = false }
 }
 
+/// 文iの中で、ループの前に数値として計算してあるもの(lift_reads)を、そのローカルに置き換える。新しくは覚えない。
+/// 文の列に入る前からkeptにあるものは、列の中の文では変わらない。元に戻すにはend_readsを使う
+pub fn reuse_reads(mut c: C, i: u64, mut undo: Vec<(u64, N, bool)>) {
+    if c.kept.len() == 0 { return }
+    let skip: u64 = 0
+    let all = uses_of(c, c.ss[i], [])
+    for k in 0..all.len() {
+        if k < skip || !all[k].num { continue }
+        for x in c.kept {
+            if k < skip || !x.num || !same_expr(c, x.get, all[k].i) { continue }
+            let u = all[k].i
+            undo.push((u, c.ns[u], c.bail[u]))
+            jot(mut c, u)
+            c.ns[u] = N { op: .Tmp, m: 3, a: x.loc, b: 0, c: 1, f: 0.0 }
+            c.bail[u] = false
+            skip = all[k].end
+        }
+    }
+}
+
 pub fn end_reads(mut c: C, undo: Vec<(u64, N, bool)>, gone: Vec<u64>) {
     for x in undo {
         c.ns[x.0] = x.1

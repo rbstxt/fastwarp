@@ -49,7 +49,12 @@ function script () {
     const finite = x => Number.isFinite(x) ? x : 0;
     const test = () => { const a = use(), b = use(), k = ri(3); return [[['operator_lt', 'operator_gt', 'operator_equals'][k], {OPERAND1: a[0], OPERAND2: b[0]}], w => { const c = compare(a[1](w), b[1](w)); return k === 0 ? c < 0 : k === 1 ? c > 0 : c === 0; }]; };
     const out = () => { const e = use(); return [['data_addtolist', {ITEM: e[0]}, {LIST: 'out'}], w => { w.l.out.push(e[1](w)); }]; };
-    const list = (d, n) => { const a = Array.from({length: n}, () => statement(d)); return [a.map(x => x[0]), w => { for (const x of a) x[1](w); }]; };
+    // a and b change by what only c and d, or a and b, go into.
+    const flat = () => { const v = () => { const x = pick(['c', 'c', 'd', 'd', 'a']); return [['data_variable', {}, {VARIABLE: x}], w => w.v[x]]; }, e = two('operator_divide', v(), v(), (x, y) => x / y); return rnd() < .5 ? e : two('operator_multiply', e, v(), (x, y) => x * y); };
+    const flats = [flat(), flat(), flat()];
+    const change = () => { const v = pick(['a', 'b']), e = pick(flats); return [['data_changevariableby', {VALUE: e[0]}, {VARIABLE: v}], w => { w.v[v] = num(w.v[v]) + num(e[1](w)); }]; };
+    // Changes in a row are worked out together, with what was worked out before the loop.
+    const list = (d, n) => { const a = Array.from({length: n}, () => (rnd() < .12 ? Array.from({length: 4 + ri(3)}, change) : [statement(d)])).flat(); return [a.map(x => x[0]), w => { for (const x of a) x[1](w); }]; };
     function statement (d) {
         const k = ri(d > 0 ? 26 : 16);
         if (k < 7) return out();
