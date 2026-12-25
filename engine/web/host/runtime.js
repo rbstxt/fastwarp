@@ -450,8 +450,11 @@ export class HostRuntime {
     }
 
     targetFromPtr (ptr) {
-        this.syncClones();
-        const body = this.bodies.get(ptr >>> 0);
+        let body = this.bodies.get(ptr >>> 0);
+        if (body === undefined) { // a clone that compiled code has made since the last look
+            this.syncClones();
+            body = this.bodies.get(ptr >>> 0);
+        }
         return body === undefined || body.target === null || body.target.disposed ? null : body.target;
     }
 
@@ -635,6 +638,7 @@ export class HostRuntime {
         }
         const first = this.getSpriteTargetByName(object);
         if (!first || !this.renderer.touchingTargets) return false;
+        this.syncClones();
         const candidates = first.original.clones.filter(clone => !clone.dragging && !clone.disposed).map(clone => clone.ptr);
         return !!this.renderer.touchingTargets(this.memory, target.ptr, candidates);
     }

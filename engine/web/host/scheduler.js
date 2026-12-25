@@ -600,10 +600,10 @@ export class Scheduler {
 
     // The scripts that a hat starts, in order, as places. For messages, rt_send reads them too.
     _receivers (plan) {
-        this.runtime.syncClones();
-        const {i32, s} = this, layout = i32[s + S_LAYOUT];
         const to = plan.receivers ||= {ptr: 0, room: 0, layout: 0, places: []};
-        if (to.layout === layout) return to;
+        if (to.layout === this.i32[this.s + S_LAYOUT]) return to;
+        this.runtime.syncClones();
+        const layout = this.i32[this.s + S_LAYOUT];
         const places = to.places = [], targets = this.runtime.executableTargets;
         for (let i = targets.length - 1; i >= 0; i--) {
             const target = targets[i], scripts = target.disposed ? null : plan[target.infoIndex];
