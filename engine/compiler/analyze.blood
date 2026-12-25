@@ -2163,46 +2163,33 @@ fn context_score(bits: u64) -> u64 {
 /// 分岐の腕に1つだけ置かれた呼び出しでは、受け渡しの値はすぐメモリへ戻るので得にならない。
 fn context_seq(c: C, head: u64, mut near: Vec<u64>, mut sites: Vec<u64>) {
     let nv = c.vs.len()
-    let ids: Vec<u64> = []
-    let flat: Vec<u64> = []
+    // 直前の2文。0は文がないこと。
+    let last: u64 = 0
+    let before: u64 = 0
     let i = head
     while i != 0 {
         let s = c.ss[i]
-        ids.push(i)
-        let m = Vec.filled<u64>(nv + 1, 0)
-        shallow_one(c, s, mut m)
-        for v in 0..nv { flat.push(m[v]) }
+        if s.op == Sp.Call {
+            let p = c.args[s.a]
+            sites[p] += 1
+            let next = s.nx
+            let after = if next != 0 { c.ss[next].nx } else { 0 }
+            for k in [before, last, next, after] {
+                if k == 0 { continue }
+                let m = Vec.filled<u64>(nv + 1, 0)
+                shallow_one(c, c.ss[k], mut m)
+                for v in 0..nv { near[p * nv + v] += context_score(m[v]) }
+            }
+        }
         if s.op == Sp.If {
             context_seq(c, s.b, mut near, mut sites)
             context_seq(c, s.c, mut near, mut sites)
         }
         if s.op is .Repeat | .Forever | .Until | .While { context_seq(c, s.b, mut near, mut sites) }
         if s.op == Sp.For { context_seq(c, s.c, mut near, mut sites) }
+        before = last
+        last = i
         i = s.nx
-    }
-    for pos in 0..ids.len() {
-        let s = c.ss[ids[pos]]
-        if s.op != Sp.Call { continue }
-        let p = c.args[s.a]
-        sites[p] += 1
-        let gain = Vec.filled<u64>(nv, 0)
-        let at = pos
-        let back: u64 = 0
-        while at > 0 && back < 2 {
-            at -= 1
-            back += 1
-            let base = at * nv
-            for v in 0..nv { gain[v] += context_score(flat[base + v]) }
-        }
-        let fwd = pos + 1
-        let used: u64 = 0
-        while fwd < ids.len() && used < 2 {
-            let base = fwd * nv
-            for v in 0..nv { gain[v] += context_score(flat[base + v]) }
-            fwd += 1
-            used += 1
-        }
-        for v in 0..nv { near[p * nv + v] += gain[v] }
     }
 }
 
