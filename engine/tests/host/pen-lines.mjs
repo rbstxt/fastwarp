@@ -1,4 +1,4 @@
-// Pen lines written by the compiler's inline fast path, byte for byte, and one pen-up move that must not write one.
+// Paired pen moves, byte for byte, and one pen-up move that must not write one.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { loadProjectData } from '../../web/host/loader.js';
@@ -103,7 +103,55 @@ function repeatingProject() {
     return b.json();
 }
 
-async function run(miss, pj = null) {
+function variableProject() {
+    const b = new ProjectBuilder('pen-lines-variables');
+    b.variable('k', 0);
+    const down = b.stmt('pen_penDown');
+    const firstSet = b.setVar('k', 10);
+    const g1 = b.stmt('motion_gotoxy', { X: b.variableExpr('k'), Y: 5 });
+    const between = b.setVar('k', 20);
+    const g2 = b.stmt('motion_gotoxy', { X: b.variableExpr('k'), Y: 6 });
+    const plus = b.expr('operator_add', { NUM1: b.variableExpr('k'), NUM2: 1 });
+    const g3 = b.stmt('motion_gotoxy', { X: plus, Y: 7 });
+    b.flag([down, firstSet, g1, between, g2, g3]);
+    return b.json();
+}
+
+function cloneProject() {
+    const b = new ProjectBuilder('pen-lines-clone');
+    const menu = b.block('control_create_clone_of_menu', { fields: { CLONE_OPTION: ['_myself_', null] }, shadow: true });
+    const create = b.stmt('control_create_clone_of', { CLONE_OPTION: menu });
+    b.flag([create]);
+    const hat = b.block('control_start_as_clone', { topLevel: true, x: 300, y: 40 });
+    const g1 = b.stmt('motion_gotoxy', { X: 10, Y: 5 });
+    const g2 = b.stmt('motion_gotoxy', { X: 11, Y: 6 });
+    const first = b.chain([g1, g2]);
+    b.blocks[hat].next = first;
+    b.blocks[first].parent = hat;
+    return b.json();
+}
+
+function stageProject() {
+    const b = new ProjectBuilder('pen-lines-stage');
+    const g1 = b.stmt('motion_gotoxy', { X: 10, Y: 5 });
+    const g2 = b.stmt('motion_gotoxy', { X: 11, Y: 6 });
+    b.flag([g1, g2]);
+    const out = b.json();
+    out.targets[0].blocks = out.targets[1].blocks;
+    out.targets[1].blocks = {};
+    return out;
+}
+
+function invisibleProject() {
+    const b = new ProjectBuilder('pen-lines-invisible');
+    const hide = b.stmt('looks_hide');
+    const g1 = b.stmt('motion_gotoxy', { X: 10, Y: 5 });
+    const g2 = b.stmt('motion_gotoxy', { X: 11, Y: 6 });
+    b.flag([hide, g1, g2]);
+    return b.json();
+}
+
+async function runLoose(miss, pj = null, beforeStep = null, extraSteps = false) {
     const base = createFallbackRenderer(null);
     const frames = [];
     const renderer = Object.assign(Object.create(base), {
@@ -124,7 +172,13 @@ async function run(miss, pj = null) {
         rtBytes: wasm('rt'), bwcBytes: wasm('bwc'), renderer, audio: new HostAudio({ headless: true }), monitors: null, env: {}
     });
     runtime.greenFlag();
-    for (let k = 0; k < 100 && runtime.threads.length; k++) runtime.step();
+    if (beforeStep) beforeStep(runtime);
+    for (let k = 0; k < 100 && (runtime.threads.length || (extraSteps && k < 3)); k++) runtime.step();
+    return { runtime, frames };
+}
+
+async function run(miss, pj = null) {
+    const { frames } = await runLoose(miss, pj);
     assert.equal(frames.length, 1);
     return frames[0];
 }
@@ -145,16 +199,12 @@ assert.deepEqual(fields(hit.lines, 0), line(1, 0, 0.5, 0.5, 0, 0));
 assert.deepEqual(fields(hit.lines, 1), line(1, Math.sqrt(125), 0.5, 0.5, 10, 5));
 assert.deepEqual(fields(hit.lines, 2), line(1, Math.sqrt(2), 10.5, 5.5, 1, 1));
 assert.deepEqual(fields(hit.lines, 3), line(1, Math.sqrt(2), 11.5, 6.5, 1, 1));
-// Bit 1 of the dirty word is left only by the inline writer. rt_goto's ordinary mark_dirty would clear it.
-assert.notEqual(new DataView(hit.target.buffer, hit.target.byteOffset).getUint32(196, true) & 2, 0);
-
 const miss = await run(true);
 const missLines = new Uint32Array(miss.header.buffer, miss.header.byteOffset)[1];
 assert.equal(missLines, 3);
 const mt = new DataView(miss.target.buffer, miss.target.byteOffset);
 assert.equal(mt.getFloat64(0, true), 20);
 assert.equal(mt.getFloat64(8, true), 7);
-assert.equal(mt.getUint32(196, true) & 2, 0);
 const repeated = await run(false, repeatingProject());
 const repeatLines = new Uint32Array(repeated.header.buffer, repeated.header.byteOffset)[1];
 assert.equal(repeatLines, 21);
@@ -180,10 +230,39 @@ const da = new DataView(added.target.buffer, added.target.byteOffset);
 assert.equal(da.getFloat64(0, true), 11);
 assert.equal(da.getFloat64(8, true), 5);
 
+const variables = await run(false, variableProject());
+const dv = new DataView(variables.target.buffer, variables.target.byteOffset);
+assert.equal(dv.getFloat64(0, true), 21);
+assert.equal(dv.getFloat64(8, true), 7);
+assert.deepEqual(fields(variables.lines, 3).slice(4), line(1, Math.sqrt(2), 20.5, 6.5, 1, 1).slice(4));
+
+const cloneRun = await runLoose(false, cloneProject(), null, true);
+const clone = cloneRun.runtime.targets.find(target => !target.isStage && !target.isOriginal);
+assert.ok(clone);
+assert.equal(clone.x, 11);
+assert.equal(clone.y, 6);
+
+const dragRun = await runLoose(false, project(false), runtime => {
+    runtime.targets.find(target => !target.isStage).dragging = true;
+});
+const dragged = dragRun.runtime.targets.find(target => !target.isStage);
+assert.equal(dragged.x, 0);
+assert.equal(dragged.y, 0);
+
+const stageRun = await runLoose(false, stageProject());
+const stage = stageRun.runtime.targets.find(target => target.isStage);
+assert.equal(stage.x, 0);
+assert.equal(stage.y, 0);
+
+const invisible = await run(false, invisibleProject());
+const di = new DataView(invisible.target.buffer, invisible.target.byteOffset);
+assert.equal(di.getFloat64(0, true), 11);
+assert.equal(di.getFloat64(8, true), 6);
+
 const large = await run(false, largeProject());
 const largeHead = new Uint32Array(large.header.buffer, large.header.byteOffset);
 assert.equal(largeHead[1], 18001);
-assert.equal(largeHead[2], 2516582);
+assert.equal(largeHead[2], 32768);
 assert.deepEqual(fields(large.lines, 18000), line(1, Math.sqrt(2), 10.5, 5.5, 1, 1));
 
 const fence = await run(false, fenceProject(false));
@@ -210,4 +289,4 @@ for (let i = 0; i < randomPoints.length; i++) {
     assert.deepEqual(fields(randomHit.lines, i + 1), line(1, Math.sqrt(dx * dx + dy * dy), x0, y0, dx, dy));
     px = nx; py = ny;
 }
-console.log('pen-lines: inline hit bytes, pen-up miss, arena and random input ok');
+console.log('pen-lines: pair bytes, pen-up miss, variables, clones, drag, stage, invisibility, arena and random input ok');

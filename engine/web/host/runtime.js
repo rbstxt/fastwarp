@@ -517,7 +517,6 @@ export class HostRuntime {
             !n.getInt32(at + 28, true) && !n.getInt32(at + 36, true)) return;
         // Emptying the buffer would hide these pen changes from syncVisualRedraw.
         this.requestRedraw();
-        if (this.rt.rt_cmd_seal) this.rt.rt_cmd_seal();
         if (this.renderer && this.renderer.flushPen) this.renderer.flushPen(this.memory, this.cmdPtr);
         if (this.rt.rt_cmd_reset) this.rt.rt_cmd_reset();
     }
@@ -611,7 +610,6 @@ export class HostRuntime {
         }
         this.redrawRequested = false;
         const doneScripts = this.scheduler.stepThreads();
-        if (this.rt.rt_cmd_seal) this.rt.rt_cmd_seal();
         if (this.extensions.lines) this.extensions.endFrame();
         this.flushPendingMemoryFrees();
         if (this.monitors && this.monitors.update) this.monitors.update();

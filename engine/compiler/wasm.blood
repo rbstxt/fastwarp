@@ -98,19 +98,17 @@ pub fn C.call_(mut c: C, f: u64) {
 /// メモリ命令
 pub fn C.mem(mut c: C, op: u8, off: u64) {
     c.o.push(op)
-    c.o.push(if op == I32LD8 { 0 } else { if op == I32LD16 { 1 } else { if op == I32LD || op == I32ST || op == F32LD || op == F32ST { 2 } else { 3 } } })
+    c.o.push(if op == I32LD8 { 0 } else { if op == I32LD16 { 1 } else { if op == I32LD || op == I32ST { 2 } else { 3 } } })
     c.u(off)
 }
 
 pub const I32LD: u8 = 0x28
 pub const I64LD: u8 = 0x29
-pub const F32LD: u8 = 0x2A
 pub const F64LD: u8 = 0x2B
 pub const I32LD8: u8 = 0x2D
 pub const I32LD16: u8 = 0x2F
 pub const I32ST: u8 = 0x36
 pub const I64ST: u8 = 0x37
-pub const F32ST: u8 = 0x38
 pub const F64ST: u8 = 0x39
 pub const TI: u8 = 0x7F
 pub const TL: u8 = 0x7E

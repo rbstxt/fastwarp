@@ -415,7 +415,6 @@ fn exports(store: &mut Store<Host>, rt: &Instance) -> Result<Wasm> {
         list_copy: f!("rt_list_copy"),
         list_drop: f!("rt_list_drop"),
         cmd_reset: f!("rt_cmd_reset"),
-        cmd_seal: f!("rt_cmd_seal"),
         gc_maybe: f!("rt_gc_maybe"),
         goto: f!("rt_goto"),
         goto_forced: f!("rt_goto_forced"),

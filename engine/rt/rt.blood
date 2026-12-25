@@ -97,12 +97,6 @@ pub const C_ASK: u64 = 176
 pub const C_LAST: u64 = 184
 pub const C_LAST_LEN: u64 = 192
 pub const C_LAST_MADE: u64 = 200
-// ペンの線を置く大きな領域。確保自体は仮想メモリで、書いたページだけが実メモリになる。
-pub const C_PEN_ARENA_A: u64 = 204
-pub const C_PEN_ARENA_B: u64 = 208
-pub const PEN_LINE_ARENA_BYTES: u64 = 100663296
-pub const PEN_LINE_ARENA_CAP: u32 = 2516582u32
-pub const PEN_LINE_ARENA_AFTER: u32 = 16384u32
 pub const CLASSES: u64 = 1280
 pub const CHUNK_SIZE: u64 = 4194304
 pub const GC_MIN: u64 = 8388608
@@ -4294,45 +4288,29 @@ priv fn cmd_initial_cap(kind: u32) -> u32 {
 }
 
 @overflow(wrap)
-priv fn cmd_grow_inner(kind: u32) -> bool needs { std.Unsafe, Heap, ListMem } {
+priv fn cmd_grow_inner(kind: u32) -> bool needs { std.Unsafe, Heap } {
     if kind > 2u32 { return false }
     let h: u64 = cmd_ptr(kind)
     let ptr: u32 = rd32(h)
     let cap: u32 = rd32(h + 8u64)
-    let arena: bool = kind == 0u32 && cap == PEN_LINE_ARENA_AFTER
-    let newcap: u32 = if arena { PEN_LINE_ARENA_CAP } else if cap == 0u32 { cmd_initial_cap(kind) } else { cap * 2u32 }
-    let bytes64: u64 = if arena { PEN_LINE_ARENA_BYTES } else { newcap.to_u64() * cmd_item_size(kind) }
+    let newcap: u32 = if cap == 0u32 { cmd_initial_cap(kind) } else { cap * 2u32 }
+    let bytes64: u64 = newcap.to_u64() * cmd_item_size(kind)
     if bytes64 > 0xffff_ffffu64 { return false }
-    let np: u32 = if arena {
-        let held: u32 = rd32(DRAWN)
-        let a: u32 = rd32(ctrl(C_PEN_ARENA_A))
-        let b: u32 = rd32(ctrl(C_PEN_ARENA_B))
-        let slot: u64 = if a == 0u32 || (a != held && (b == 0u32 || b == held)) { C_PEN_ARENA_A } else { C_PEN_ARENA_B }
-        let p: u32 = rd32(ctrl(slot))
-        if p == 0u32 || p == held {
-            p = grab(PEN_LINE_ARENA_BYTES, 16u32).to_u32()
-            wr32(ctrl(slot), p)
-        }
-        p
-    } else {
-        block_alloc(bytes64)
-    }
+    // Commands are written whole before they are counted, so the new block needs no clearing.
+    let np: u32 = block_alloc(bytes64)
     if np == 0u32 { return false }
     let count: u32 = rd32(h + 4u64)
     if ptr != 0u32 && count != 0u32 {
-        let _ = ListMem.copy(np.to_u64(), ptr.to_u64(), count.to_u64() * cmd_item_size(kind))
-        if ptr != rd32(ctrl(C_PEN_ARENA_A)) && ptr != rd32(ctrl(C_PEN_ARENA_B)) { fixed_free_inner(ptr) }
+        copy_bytes(np.to_u64(), ptr.to_u64(), count.to_u64() * cmd_item_size(kind))
+        fixed_free_inner(ptr)
     }
     wr32(h, np)
     wr32(h + 8u64, newcap)
-    if kind == 2u32 {
-        wr32(CMD + 48u64, if count == 0u32 { 0u32 } else { np + (count - 1u32) * 12u32 })
-    }
     true
 }
 
 @overflow(wrap)
-priv fn cmd_ensure(kind: u32) -> bool needs { std.Unsafe, Heap, ListMem } {
+priv fn cmd_ensure(kind: u32) -> bool needs { std.Unsafe, Heap } {
     let h: u64 = cmd_ptr(kind)
     let count: u32 = rd32(h + 4u64)
     let cap: u32 = rd32(h + 8u64)
@@ -4344,40 +4322,20 @@ priv fn cmd_ensure(kind: u32) -> bool needs { std.Unsafe, Heap, ListMem } {
 @overflow(wrap)
 @export("rt_cmd_grow")
 pub fn rt_cmd_grow(kind: u32) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         let _ = cmd_grow_inner(kind)
     }
 }
 
-// 線の走は伸びている間開いたままにする。数は閉じるとき線の数から出し、頂点ごとに走を書き直さない。
 @overflow(wrap)
-priv fn cmd_seal_lines_inner() needs { std.Unsafe, Heap } {
-    if rd32(CMD + 40u64) != 0u32 { return }
-    let count: u32 = rd32(CMD + 28u64)
-    if count == 0u32 { return }
-    let rp: u64 = rd32(CMD + 24u64).to_u64() + (count - 1u32).to_u64() * 12u64
-    wr32(rp + 8u64, rd32(CMD + 4u64) - rd32(rp + 4u64))
-}
-
-@overflow(wrap)
-@export("rt_cmd_seal")
-pub fn rt_cmd_seal() {
-    provide { std.Unsafe, Heap } { cmd_seal_lines_inner() }
-}
-
-@overflow(wrap)
-priv fn cmd_add_run(kind: u32, first: u32) needs { std.Unsafe, Heap, ListMem } {
-    if kind != 0u32 { wr32(CMD + 56u64, rd32(CMD + 56u64) + 1u32) }
+priv fn cmd_add_run(kind: u32, first: u32) needs { std.Unsafe, Heap } {
     let last: u32 = rd32(CMD + 40u64)
     let count: u32 = rd32(CMD + 28u64)
     if last == kind && count != 0u32 {
-        if kind != 0u32 {
-            let rp: u64 = rd32(CMD + 24u64).to_u64() + (count - 1u32).to_u64() * 12u64
-            wr32(rp + 8u64, rd32(rp + 8u64) + 1u32)
-        }
+        let rp: u64 = rd32(CMD + 24u64).to_u64() + (count - 1u32).to_u64() * 12u64
+        wr32(rp + 8u64, rd32(rp + 8u64) + 1u32)
         return
     }
-    if last == 0u32 { cmd_seal_lines_inner() }
     if !cmd_ensure(2u32) { return }
     let idx: u32 = rd32(CMD + 28u64)
     let rp: u64 = rd32(CMD + 24u64).to_u64() + idx.to_u64() * 12u64
@@ -4386,7 +4344,6 @@ priv fn cmd_add_run(kind: u32, first: u32) needs { std.Unsafe, Heap, ListMem } {
     wr32(rp + 8u64, 1u32)
     wr32(CMD + 28u64, idx + 1u32)
     wr32(CMD + 40u64, kind)
-    wr32(CMD + 48u64, rp.to_u32())
 }
 
 @overflow(wrap)
@@ -4399,8 +4356,6 @@ pub fn rt_cmd() -> u32 { CMD.to_u32() }
 @export("rt_cmd_reset")
 pub fn rt_cmd_reset() {
     provide { std.Unsafe, Heap } {
-        wr32(CMD + 56u64, rd32(CMD + 56u64) + 1u32)
-        cmd_seal_lines_inner()
         if (rd32(CMD + 28u64) | rd32(CMD + 36u64)) != 0u32 {
             let whole: bool = rd32(CMD + 28u64) != 0u32 && rd32(CMD + 36u64) != 0u32
             for k in 0u64..3u64 {
@@ -4424,7 +4379,6 @@ pub fn rt_cmd_reset() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 0u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
-        wr32(CMD + 48u64, 0u32)
     }
 }
 
@@ -4448,7 +4402,6 @@ priv fn same_bytes(a: u64, b: u64, bytes: u64) -> bool needs { std.Unsafe, Heap 
 @export("rt_pen_repeats")
 pub fn rt_pen_repeats() -> u32 {
     provide { std.Unsafe, Heap } {
-        cmd_seal_lines_inner()
         if rd32(CMD + 36u64) == 0u32 || rd32(CMD + 28u64) == 0u32 { return 0u32 }
         for k in 0u32..3u32 {
             let at: u64 = k.to_u64() * 12u64
@@ -4505,6 +4458,40 @@ priv fn pen_line_words_off(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in
     wrf32(q + 36u64, (-dy).to_f32())
 }
 
+// 同じ色と太さで真ん中の点を分かつ2本。色と中点の計算を1回にする。
+@overflow(wrap)
+@inline(always)
+priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64, x2in: f64, y2in: f64, diameter: f64, offset: f64) needs { std.Unsafe, Heap } {
+    let x0: f64 = x0in + offset
+    let y0: f64 = y0in + offset
+    let x1: f64 = x1in + offset
+    let y1: f64 = y1in + offset
+    let x2: f64 = x2in + offset
+    let y2: f64 = y2in + offset
+    let dx1: f64 = x1 - x0
+    let dy1: f64 = y1 - y0
+    let dx2: f64 = x2 - x1
+    let dy2: f64 = y2 - y1
+    let rg: u64 = rd64(t + 168u64)
+    let ba: u64 = rd64(t + 176u64)
+    wr64(q, rg)
+    wr64(q + 8u64, ba)
+    wrf32(q + 16u64, diameter.to_f32())
+    wrf32(q + 20u64, std.f64.sqrt(dx1 * dx1 + dy1 * dy1).to_f32())
+    wrf32(q + 24u64, x0.to_f32())
+    wrf32(q + 28u64, (-y0).to_f32())
+    wrf32(q + 32u64, dx1.to_f32())
+    wrf32(q + 36u64, (-dy1).to_f32())
+    wr64(q + 40u64, rg)
+    wr64(q + 48u64, ba)
+    wrf32(q + 56u64, diameter.to_f32())
+    wrf32(q + 60u64, std.f64.sqrt(dx2 * dx2 + dy2 * dy2).to_f32())
+    wrf32(q + 64u64, x1.to_f32())
+    wrf32(q + 68u64, (-y1).to_f32())
+    wrf32(q + 72u64, dx2.to_f32())
+    wrf32(q + 76u64, (-dy2).to_f32())
+}
+
 @overflow(wrap)
 @inline(always)
 priv fn pen_line_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64, diameter: f64) needs { std.Unsafe, Heap } {
@@ -4512,7 +4499,7 @@ priv fn pen_line_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f6
 }
 
 @overflow(wrap)
-priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs { std.Unsafe, Heap, ListMem } {
+priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs { std.Unsafe, Heap } {
     if !cmd_ensure(0u32) { return }
     if rd32(t + T_PEN) == PEN_STALE {
         wr32(t + T_PEN, 0u32)
@@ -4529,13 +4516,11 @@ priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs 
 @export("rt_pen_clear")
 pub fn rt_pen_clear() {
     provide { std.Unsafe, Heap } {
-        wr32(CMD + 56u64, rd32(CMD + 56u64) + 1u32)
         wr32(CMD + 4u64, 0u32)
         wr32(CMD + 16u64, 0u32)
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 1u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
-        wr32(CMD + 48u64, 0u32)
     }
 }
 
@@ -4551,7 +4536,6 @@ priv fn wrap_clamp(x: f64, lo: f64, hi: f64) -> f64 {
 }
 
 @overflow(wrap)
-@inline(never)
 priv fn update_pen_color(t: u64) needs { std.Unsafe, Heap } {
     let h: f64 = rdf64(t + 136u64) * 360.0 / 100.0
     if h < 0.0 || h >= 360.0 {
@@ -4616,8 +4600,7 @@ priv fn whole(bits: u32) -> f64 { (std.f32.from_bits(bits).to_f64() * 255.0 + 0.
 priv fn channel(x: f64) -> f64 { (x * 255.0).floor() / 255.0 }
 
 // Setting a colour goes RGB -> HSV -> RGB in TurboWarp, which can shift a channel by one.
-// The outcome per colour is remembered (packed input + 1, r, g, b), and the HSV
-// parameters are only worked out when a pen parameter block needs them.
+// The HSV parameters are only worked out when a pen parameter block needs them.
 // T_PEN: 0 = both forms valid, packed+1 = HSV pending, PEN_STALE = drawing colour pending.
 pub const T_PEN: u64 = 240
 pub const PEN_STALE: u32 = 0xffff_ffff
@@ -4635,70 +4618,32 @@ priv fn pen_rgb(t: u64, packed: u32) needs { std.Unsafe, Heap } {
     }
     wr32(t + T_PEN, packed + 1u32)
     let colors: u64 = rd32(ctrl(C_COLORS)).to_u64()
-    let shifts: u32 = rd32(colors + SHIFTS)
     let rg: u64 = 0u64
     let b: u32 = 0u32
-    if shifts != 0u32 {
-        let there: u32 = shifted(shifts.to_u64(), packed)
-        let tones: u64 = colors + TONES + 4096u64
-        rg = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64).to_u64() | (rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64).to_u64() << 32u64)
-        b = rd32(tones + (there & 255u32).to_u64() * 4u64)
+    // 4096 direct-mapped entries, tagged by the whole packed colour.
+    let slot: u64 = colors + (((packed ^ (packed >> 9u32)) & 4095u32) * 16u32).to_u64()
+    if rd32(slot) == packed + 1u32 {
+        let gb: u64 = rd64(slot + 8u64)
+        rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
+        b = (gb >> 32u64).to_u32()
     } else {
-        let slot: u64 = colors + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
-        if rd32(slot) == packed + 1u32 {
-            let gb: u64 = rd64(slot + 8u64)
-            rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
-            b = (gb >> 32u64).to_u32()
-        } else {
-            let there: u32 = round_trip(packed)
-            let tones: u64 = colors + TONES + 4096u64
-            let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
-            let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
-            b = rd32(tones + (there & 255u32).to_u64() * 4u64)
-            rg = r.to_u64() | (g.to_u64() << 32u64)
-            wr32(slot, packed + 1u32)
-            wr32(slot + 4u64, r)
-            wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
-            let missed: u32 = rd32(colors + SHIFTS + 4u64) + 1u32
-            wr32(colors + SHIFTS + 4u64, missed)
-            if missed == MANY_COLORS { room_for_all_colors(colors) }
-        }
+        let there: u32 = round_trip(packed)
+        let tones: u64 = colors + TONES + 4096u64
+        let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
+        let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
+        b = rd32(tones + (there & 255u32).to_u64() * 4u64)
+        rg = r.to_u64() | (g.to_u64() << 32u64)
+        wr32(slot, packed + 1u32)
+        wr32(slot + 4u64, r)
+        wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
     }
     pen_opaque(t, rg, b.to_u64())
     pen_shade(t, rg, b)
 }
 
-// A picture of more colours than are remembered above gets half a byte for each there is, 8 MB in all: the round trip
-// only ever lowers a channel by one or leaves it. Bits 0 to 2 are what blue, green and red lose, bit 3 says it is known.
-const SHIFTS: u64 = TONES + 5120
-const MANY_COLORS: u32 = 65536
-
-@overflow(wrap)
-priv fn room_for_all_colors(colors: u64) needs { std.Unsafe, Heap } {
-    let all: u64 = grab(8388608u64, 16u32)
-    if all == 0u64 { return }
-    zero_bytes(all, 8388608u64)
-    wr32(colors + SHIFTS, all.to_u32())
-}
-
-@overflow(wrap)
-priv fn shifted(shifts: u64, packed: u32) -> u32 needs { std.Unsafe, Heap } {
-    let at: u64 = shifts + (packed >> 1u32).to_u64()
-    let half: u32 = (packed & 1u32) * 4u32
-    let both: u32 = rd8(at).to_u32()
-    let known: u32 = both >> half
-    if (known & 8u32) != 0u32 {
-        return packed - ((known & 1u32) | ((known & 2u32) << 7u32) | ((known & 4u32) << 14u32))
-    }
-    let there: u32 = round_trip(packed)
-    let lost: u32 = packed - there
-    wr8(at, (both | ((8u32 | (lost & 1u32) | ((lost >> 7u32) & 2u32) | ((lost >> 14u32) & 4u32)) << half)).to_u8())
-    there
-}
-
-const TONES: u64 = 262144
+const TONES: u64 = 65536
 // Behind the remembered colours, for each x of 0 to 255: x / 255, then what a brightness of x / 255 is after
-// becoming a percentage and back, both f64, then x / 255 as f32.
+// becoming a percentage and back, both f64, then x / 255 as f32, then trunc(v * 255).
 @overflow(wrap)
 priv fn fill_tones(at: u64) needs { std.Unsafe, Heap } {
     for i in 0u64..256u64 {
@@ -4706,6 +4651,7 @@ priv fn fill_tones(at: u64) needs { std.Unsafe, Heap } {
         wrf64(at + i * 8u64, x)
         wrf64(at + 2048u64 + i * 8u64, clamp_js(x * 100.0 / 100.0, 0.0, 1.0))
         wrf32(at + 4096u64 + i * 4u64, x.to_f32())
+        wr32(at + 5120u64 + i * 4u64, (clamp_js(x * 100.0 / 100.0, 0.0, 1.0) * 255.0).to_u32())
     }
 }
 
@@ -4722,7 +4668,7 @@ priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
     let higher: u32 = if gi < bi { bi } else { gi }
     let high: u32 = if ri < higher { higher } else { ri }
     let v: f64 = rdf64(tones + 2048u64 + high.to_u64() * 8u64)
-    let m: u32 = (v * 255.0).to_u32()
+    let m: u32 = rd32(tones + 5120u64 + high.to_u64() * 4u64)
     let rf: f64 = rdf64(tones + ri.to_u64() * 8u64)
     let gf: f64 = rdf64(tones + gi.to_u64() * 8u64)
     let bf: f64 = rdf64(tones + bi.to_u64() * 8u64)
@@ -4739,7 +4685,7 @@ priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
     let sixth: f64 = h / 60.0
     let ii: u32 = sixth.to_u32()
     let part: f64 = sixth - ii.to_f64()
-    // 黒にはどちらもない。灰色には割る幅がなく、彩度は0なので色相は関係ない。
+    // Black has neither.
     let s: f64 = least(span / (if high == 0u32 { 1.0 } else { top }) * 100.0 / 100.0, 1.0)
     let p: u32 = (v * (1.0 - s) * 255.0).to_u32()
     // Between them, the odd sixths fall and the even ones rise.
@@ -4846,30 +4792,16 @@ priv fn pen_color_number(t: u64, decimal: f64) needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
-@export("rt_pen_color_num")
-pub fn rt_pen_color_num(t32: u32, decimal: f64) {
-    provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { pen_color_number(t32.to_u64(), decimal) }
-    }
-}
-
-@overflow(wrap)
 @export("rt_pen_color")
 pub fn rt_pen_color(t32: u32, color: u64) {
     provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
-        let r: u32 = 0u32
-        let g: u32 = 0u32
-        let b: u32 = 0u32
         if is_str(color) {
             let p: u64 = str_ptr(color)
             if rd32(p) > 0u32 && rd16(str_data(p)) == 35u16 {
                 let rgb: u32 = parse_hex_color_units(p)
                 let packed: u32 = if rgb == 0xffff_ffffu32 { 0u32 } else { rgb }
-                r = (packed >> 16u32) & 255u32
-                g = (packed >> 8u32) & 255u32
-                b = packed & 255u32
                 wrf64(t + 160u64, 0.0)
                 wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
                 pen_rgb(t, packed)
@@ -4884,7 +4816,6 @@ pub fn rt_pen_color(t32: u32, color: u64) {
 priv fn pen_param_inner(t32: u32, param: u32, value: f64) needs { std.Unsafe, Heap } {
     if t32 == 0u32 || param > 3u32 { return }
     let t: u64 = t32.to_u64()
-    pen_invalidate_fast(t)
     if param == 3u32 {
         // Transparency has no part in the hue, so whatever is known about the colour stays known.
         wrf64(t + 160u64, clamp_js(value, 0.0, 100.0))
@@ -4957,7 +4888,7 @@ pub fn rt_pen_size_change(t32: u32, size: f64) {
 @overflow(wrap)
 @export("rt_pen_down")
 pub fn rt_pen_down(t32: u32) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
         wr32(t + 120u64, 1u32)
@@ -4976,7 +4907,7 @@ pub fn rt_pen_up(t32: u32) {
 @overflow(wrap)
 @export("rt_pen_stamp")
 pub fn rt_pen_stamp(t32: u32) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         if !cmd_ensure(1u32) { return }
         let t: u64 = t32.to_u64()
@@ -5105,12 +5036,6 @@ priv fn fenced(at: f64, to: f64, center: f64, half: f64, fence: f64) -> f64 {
     to
 }
 
-// HSVのpen parameterは線の色をあとから計算し直すので、インラインの確かめを切る。
-@overflow(wrap)
-priv fn pen_invalidate_fast(t: u64) needs { std.Unsafe, Heap } {
-    wr32(t + 196u64, rd32(t + 196u64) & 1u32)
-}
-
 @overflow(wrap)
 priv fn mark_dirty(t: u64) needs { std.Unsafe, Heap } {
     wr32(t + 196u64, 1u32)
@@ -5118,7 +5043,7 @@ priv fn mark_dirty(t: u64) needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
-priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe, Heap, ListMem } {
+priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe, Heap } {
     if rd32(t + 124u64) != 0u32 { return }
     if force == 0u32 && (rd32(t + 104u64) & 2u32) != 0u32 { return }
     let ox: f64 = rdf64(t)
@@ -5140,66 +5065,40 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
     if rd32(t + 120u64) != 0u32 { emit_pen_line(t, ox, oy, nx, ny) }
 }
 
-// 続いた2つの go to。両方ともいつもの速い形なら、確かめと汚れ旗を1回にする。
+// 続いた2つの go to。内側の箱に両方入るときだけ、確かめと汚れ旗を1回にする。
 @overflow(wrap)
 @export("rt_goto2")
-pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64, site: u32) {
-    provide { std.Unsafe, Heap, ListMem } {
+pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
+    provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
-        let clear: bool = rd32(t + 124u64) == 0u32 && (rd32(t + 104u64) & 2u32) == 0u32 && rd32(t + 200u64) == 1u32
-        if clear {
-            // コンパイラの1つ分の書き込みと同じ証拠を汚れ語のbit1に置く。
-            // フェンスが中央の箱を覆うことと、その証拠のペン世代を+104の上位に残す。
-            // 有効な間は箱の中の端点で境界を読まない。それ以外ではフェンスそのものを見る。
-            let prevd: u32 = rd32(t + 196u64)
-            let proven: bool = (prevd & 2u32) != 0u32 && (rd32(t + 104u64) & 0xffff_fffcu32) == (rd32(CMD + 56u64) << 2u32)
-            let fixed_inside: bool = site != 0u32 || (x1 > -225.0 && x1 < 225.0 && y1 > -165.0 && y1 < 165.0 && x2 > -225.0 && x2 < 225.0 && y2 > -165.0 && y2 < 165.0)
-            let inside: bool = if proven && fixed_inside {
-                true
-            } else {
-                let xl: f64 = rdf32(t + 204u64).to_f64()
-                let xh: f64 = rdf32(t + 244u64).to_f64()
-                let yl: f64 = rdf32(t + 248u64).to_f64()
-                let yh: f64 = rdf32(t + 252u64).to_f64()
-                x1 > xl && x1 < xh && y1 > yl && y1 < yh && x2 > xl && x2 < xh && y2 > yl && y2 < yh
-            }
-            if inside {
-                let tok: u32 = if proven && fixed_inside {
-                    3u32
-                } else {
-                    let xl: f64 = rdf32(t + 204u64).to_f64()
-                    let xh: f64 = rdf32(t + 244u64).to_f64()
-                    let yl: f64 = rdf32(t + 248u64).to_f64()
-                    let yh: f64 = rdf32(t + 252u64).to_f64()
-                    if xl <= -225.0 && xh >= 225.0 && yl <= -165.0 && yh >= 165.0 {
-                        wr32(t + 104u64, (rd32(t + 104u64) & 3u32) | (rd32(CMD + 56u64) << 2u32))
-                        3u32
-                    } else { 1u32 }
-                }
-                let skipany: bool = proven && fixed_inside
+        if rd32(t + 124u64) == 0u32 && (rd32(t + 104u64) & 2u32) == 0u32 && rd32(t + 200u64) == 1u32 {
+            let xl: f64 = rdf32(t + 204u64).to_f64()
+            let xh: f64 = rdf32(t + 244u64).to_f64()
+            let yl: f64 = rdf32(t + 248u64).to_f64()
+            let yh: f64 = rdf32(t + 252u64).to_f64()
+            if x1 > xl && x1 < xh && y1 > yl && y1 < yh && x2 > xl && x2 < xh && y2 > yl && y2 < yh {
                 if rd32(t + 120u64) == 0u32 {
                     wrf64(t, x2)
                     wrf64(t + 8u64, y2)
-                    if prevd != tok { wr32(t + 196u64, tok) }
-                    if !skipany { wr32(ANY_DIRTY, 1u32) }
+                    mark_dirty(t)
                     return
                 }
                 let idx: u32 = rd32(CMD + 4u64)
-                let stateok: bool = skipany || (rd32(t + T_PEN) != PEN_STALE && rd32(CMD + 28u64) != 0u32 && rd32(CMD + 40u64) == 0u32)
-                if stateok && idx + 2u32 <= rd32(CMD + 8u64) {
+                let runs: u32 = rd32(CMD + 28u64)
+                if rd32(t + T_PEN) != PEN_STALE && runs != 0u32 && rd32(CMD + 40u64) == 0u32 && idx + 2u32 <= rd32(CMD + 8u64) {
                     let ox: f64 = rdf64(t)
                     let oy: f64 = rdf64(t + 8u64)
                     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
                     let diameter: f64 = rdf64(t + 128u64)
                     let offset: f64 = if diameter == 1.0 || diameter == 3.0 { 0.5 } else { 0.0 }
-                    pen_line_words_off(t, q, ox, oy, x1, y1, diameter, offset)
-                    pen_line_words_off(t, q + 40u64, x1, y1, x2, y2, diameter, offset)
+                    pen_line_pair_words(t, q, ox, oy, x1, y1, x2, y2, diameter, offset)
                     wrf64(t, x2)
                     wrf64(t + 8u64, y2)
                     wr32(CMD + 4u64, idx + 2u32)
-                    if prevd != tok { wr32(t + 196u64, tok) }
-                    if !skipany { wr32(ANY_DIRTY, 1u32) }
+                    let rp: u64 = rd32(CMD + 24u64).to_u64() + (runs - 1u32).to_u64() * 12u64
+                    wr32(rp + 8u64, rd32(rp + 8u64) + 2u32)
+                    mark_dirty(t)
                     return
                 }
             }
@@ -5212,7 +5111,7 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64, site: u32) {
 @overflow(wrap)
 @export("rt_goto")
 pub fn rt_goto(t32: u32, x: f64, y: f64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y, 0u32) }
     }
 }
@@ -5221,7 +5120,7 @@ pub fn rt_goto(t32: u32, x: f64, y: f64) {
 @overflow(wrap)
 @export("rt_goto_forced")
 pub fn rt_goto_forced(t32: u32, x: f64, y: f64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, y, 1u32) }
     }
 }
@@ -5229,7 +5128,7 @@ pub fn rt_goto_forced(t32: u32, x: f64, y: f64) {
 @overflow(wrap)
 @export("rt_set_x")
 pub fn rt_set_x(t32: u32, x: f64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 != 0u32 { target_goto_inner(t32.to_u64(), x, rdf64(t32.to_u64() + 8u64), 0u32) }
     }
 }
@@ -5237,7 +5136,7 @@ pub fn rt_set_x(t32: u32, x: f64) {
 @overflow(wrap)
 @export("rt_set_y")
 pub fn rt_set_y(t32: u32, y: f64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 != 0u32 { target_goto_inner(t32.to_u64(), rdf64(t32.to_u64()), y, 0u32) }
     }
 }
@@ -5246,7 +5145,7 @@ pub fn rt_set_y(t32: u32, y: f64) {
 @overflow(wrap)
 @export("rt_move")
 pub fn rt_move(t32: u32, steps: f64, cos: f64, sin: f64) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
         target_goto_inner(t, rdf64(t) + steps * cos, rdf64(t + 8u64) + steps * sin, 0u32)
@@ -5520,7 +5419,7 @@ pub fn rt_rotation_style(t32: u32, style: u32) {
 @overflow(wrap)
 @export("rt_bounce")
 pub fn rt_bounce(t32: u32) {
-    provide { std.Unsafe, Heap, ListMem } {
+    provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
         if !target_compute_cache(t) { return }
@@ -6214,9 +6113,6 @@ pub fn rt_init() {
         zero_bytes(CLASSES, 512u64)
         wr64(ctrl(C_THRESHOLD), GC_MIN)
         wr32(ctrl(C_CHUNK_SIZE), CHUNK_SIZE.to_u32())
-        // 最初の確保は、ビルドが色の損なわれ方の表を置く場所そのもの。
-        // 表がなければ0のままで、shiftedはまだ分からない色として扱う。
-        let color_table: u64 = grab(8388608u64, 16u32)
         let pages: u64 = grab(65536u64, 16u32)
         zero_bytes(pages, 65536u64)
         wr32(ctrl(C_PAGES), pages.to_u32())
@@ -6236,11 +6132,9 @@ pub fn rt_init() {
         let named: u64 = grab(16384u64, 16u32)
         zero_bytes(named, 16384u64)
         wr32(ctrl(C_NAMED), named.to_u32())
-        let colors: u64 = grab(SHIFTS + 8u64, 16u32)
+        let colors: u64 = grab(TONES + 6144u64, 16u32)
         zero_bytes(colors, TONES)
         fill_tones(colors + TONES)
-        wr32(colors + SHIFTS, color_table.to_u32())
-        wr32(colors + SHIFTS + 4u64, 0u32)
         wr32(ctrl(C_COLORS), colors.to_u32())
         wr64(ctrl(C_RNG), 0x243f_6a88_85a3_08d3u64)
         let look: u64 = grab(320u64, 16u32)
