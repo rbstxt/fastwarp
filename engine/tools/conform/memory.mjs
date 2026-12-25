@@ -337,6 +337,7 @@ const metricsOf = run => ({
   texCreated: run.textures ? run.textures.created : null,
   texDeleted: run.textures ? run.textures.deleted : null,
   texPeak: run.textures ? run.textures.peak : null,
+  texturesKinds: run.textures ? run.textures.kinds : null,
   programs: run.textures && run.textures.programs ? run.textures.programs.created : null,
   programsLinked: run.textures && run.textures.programs ? run.textures.programs.linked : null,
   programsDeleted: run.textures && run.textures.programs ? run.textures.programs.deleted : null,
@@ -407,6 +408,7 @@ function summarize(files) {
     const tw = r.phases.play.tw, bw = r.phases.play.bw;
     const pss = m => m.rendererPss == null ? null : m.rendererPss + m.gpuPss;
     out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} | ${tw.texCreated ?? '-'}/${bw.texCreated ?? '-'} | ${mb(tw.texPeak)} | ${mb(bw.texPeak)} | ${mb(pss(tw))} | ${mb(pss(bw))} | ${tw.programsLinked ?? '-'}/${bw.programsLinked ?? '-'} | ${mb(bw.workBytes)} |`);
+    if (tw.texturesKinds || bw.texturesKinds) out.push(`| ${r.id} live textures TW: ${tw.texturesKinds ?? '-'} | FW: ${bw.texturesKinds ?? '-'} |`);
   }
   out.push('');
   out.push('### Project sizes (numbers only)');

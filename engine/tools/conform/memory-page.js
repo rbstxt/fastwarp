@@ -165,7 +165,7 @@
       silhouettes: silhouetteBytes,
       textBytes,
       encodedBytes: 0,
-      textures: gl ? {count: gl.count, bytes: gl.bytes} : null,
+      textures: gl || null,
       sounds: {count: sounds, bytes: soundBytes},
       atlasBytes: store.bytes || 0,
       workBytes: (store.canvas ? store.canvas.width * store.canvas.height * 4 : 0) +
@@ -319,7 +319,7 @@
       silhouettes: silhouetteBytes,
       textBytes: 0,
       encodedBytes,
-      textures: gl ? {count: gl.count, bytes: gl.bytes} : null,
+      textures: gl || null,
       sounds: {count: sounds, bytes: soundBytes},
       atlasBytes: 0,
       workBytes: 0,
@@ -331,8 +331,14 @@
     const st = window.__glMem;
     if (!st) return null;
     let bytes = 0;
-    for (const e of st.live.values()) bytes += e.bytes;
-    return {count: st.live.size, bytes, created: st.created, deleted: st.deleted, peak: st.peak, programs: st.programs, buffers: st.buffers};
+    const sizes = new Map();
+    for (const e of st.live.values()) {
+      bytes += e.bytes;
+      const key = `${e.w}x${e.h}`;
+      sizes.set(key, (sizes.get(key) || 0) + 1);
+    }
+    const kinds = [...sizes].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, n]) => `${k}:${n}`).join(' ');
+    return {count: st.live.size, bytes, created: st.created, deleted: st.deleted, peak: st.peak, programs: st.programs, buffers: st.buffers, kinds};
   };
 
   window.MemoryBench = {
