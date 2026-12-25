@@ -8,7 +8,7 @@ import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
 import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './planes.js';
-import {createProgram, spriteSources, uniformLocations, createTexture, setTextureFilter} from './gl.js';
+import {createProgram, spriteSources, uniformLocations, createTexture} from './gl.js';
 
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
@@ -22,7 +22,7 @@ const BG = [1, 1, 1, 1];
 // (eliminating the JS HQ-pen scaling loop), drops dead v_penPoints varying, and discards 0-coverage
 // corner fragments to save ROP blend bandwidth on thick lines.
 const LINE_VERT = `#version 300 es
-precision mediump float;
+precision highp float;
 uniform vec2 u_stageSize;
 uniform float u_penQuality;
 layout(location = 0) in vec2 a_position;
@@ -56,7 +56,7 @@ void main() {
     v_lineLength = tl.y;
 }`;
 const LINE_FRAG = `#version 300 es
-precision mediump float;
+precision highp float;
 in vec4 v_lineColor;
 in float v_lineThickness;
 in float v_lineLength;
@@ -73,7 +73,7 @@ void main() {
 // Dedicated gl.POINTS pen dot shader (dx == 0 && dy == 0): 1 vertex instead of 4, 0 triangles,
 // tight bounding point size, exact same coverage formula as LINE_FRAG.
 const DOT_VERT = `#version 300 es
-precision mediump float;
+precision highp float;
 uniform vec2 u_stageSize;
 uniform float u_penQuality;
 layout(location = 0) in vec4 a_color;
@@ -81,7 +81,7 @@ layout(location = 1) in float a_diam;
 layout(location = 2) in vec2 a_pos;
 out vec4 v_color;
 out float v_halfPlus;
-out highp vec2 v_center;
+out vec2 v_center;
 void main() {
     vec2 pos = a_pos * u_penQuality;
     float diam = a_diam * u_penQuality;
@@ -90,9 +90,7 @@ void main() {
     gl_PointSize = diam + 1.05;
     v_color = a_color;
     v_halfPlus = (diam + 1.0) * 0.5;
-    highp vec2 hndc = ndc;
-    highp vec2 hstage = u_stageSize;
-    v_center = (hndc * 0.5 + 0.5) * hstage;
+    v_center = (ndc * 0.5 + 0.5) * u_stageSize;
 }`;
 const DOT_FRAG = `#version 300 es
 precision mediump float;
@@ -376,7 +374,7 @@ class Renderer {
             alpha: false,
             depth: true,
             antialias: false,
-            powerPreference: 'high-performance'
+            powerPreference: 'default'
         });
         if (!gl) throw new Error('WebGL2 is not available');
         this.gl = gl;
@@ -442,8 +440,6 @@ class Renderer {
         this._glViewportH = -1;
         this._glActiveTexture = 0;
         this._clearR = NaN; this._clearG = NaN; this._clearB = NaN; this._clearA = NaN;
-        this._quadTexture = null;
-        this._quadNearest = false;
         this._lineView = null;
         this._segmentPool = [];
         this._frameSeq = 0;
@@ -644,6 +640,18 @@ class Renderer {
         this._lastBatchTex = this._lastBatchFilter = null;
         this._lastBatchSlot = -1;
         this._spareSampler = null;
+    }
+
+    // Binds a texture outside of the batches, for an upload or a draw of its own. Returns its unit.
+    _bindSpare (texture, sampler = null) {
+        const gl = this.gl;
+        this._activeTexture(SPARE_B);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        if (sampler && this._spareSampler !== sampler) {
+            gl.bindSampler(SPARE_B, sampler);
+            this._spareSampler = sampler;
+        }
+        return SPARE_B;
     }
 
     // Sticky O(1) GPU texture unit lookup for (tex, filter) on units 0..13.
@@ -900,13 +908,7 @@ class Renderer {
         gl.uniformMatrix4fv(locations.u_projectionMatrix, false, projection);
         gl.uniformMatrix4fv(locations.u_modelMatrix, false, model);
         gl.uniform2f(locations.u_skinSize, this.penWidth, this.penHeight);
-        this._activeTexture(SPARE_B);
-        gl.bindTexture(gl.TEXTURE_2D, oldTexture);
-        if (this._spareSampler !== this.nearestSampler) {
-            gl.bindSampler(SPARE_B, this.nearestSampler);
-            this._spareSampler = this.nearestSampler;
-        }
-        gl.uniform1i(locations.u_skin, SPARE_B);
+        gl.uniform1i(locations.u_skin, this._bindSpare(oldTexture, this.nearestSampler));
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         this._bindFramebuffer(null);
     }
@@ -1126,8 +1128,7 @@ class Renderer {
         const lost = this.penLost;
         this.penLost = false;
         if (!lost && this.rt) {
-            if (this.rt.rt_pen_plan) plan = this.rt.rt_pen_plan();
-            else if (cleared && this.rt.rt_pen_repeats && this.rt.rt_pen_repeats()) plan = 1;
+            plan = this.rt.rt_pen_plan();
         }
         if (plan === 1) return; // exact repeat after clear
         if (plan !== 3) this._penSettled = false;
@@ -1146,8 +1147,7 @@ class Renderer {
         const linesPtr0 = v.u32[ci];
         const totalLines = v.u32[ci + 1];
         const stampsPtr0 = v.u32[ci + 3];
-        const canScan = !!(this.rt && this.rt.rt_pen_scan_lines);
-        const canPack = !!(this.rt && this.rt.rt_pen_pack_lines);
+        const canScan = !!this.rt;
         const evenPen = (this.penWidth & 1) === 0 && (this.penHeight & 1) === 0;
         const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
         const maxDotDiam = Math.max(0, (this.maxPointSize - 2) / this.penQuality);
@@ -1157,7 +1157,7 @@ class Renderer {
 
         // Instant settle shortcut for repeating non-clearing 1x1 pixel-centered opaque dots (coverage is 0 or 1,
         // so repeating the exact same run is mathematically guaranteed to change 0 pixels).
-        if (plan === 3 && (fast480 || canScan || canPack) && this.penQuality === 1 && evenPen && runCount === 1) {
+        if (plan === 3 && canScan && this.penQuality === 1 && evenPen && runCount === 1) {
             const ri = runsPtr0 >>> 2;
             const count = v.u32[ri + 2];
             if (v.u32[ri] === 0 && count > 0) {
@@ -1170,14 +1170,8 @@ class Renderer {
                 if (v.f32[f0 + 4] === 1 && v.f32[f0 + 3] >= 1) {
                     v = this._ensurePenPack(v, count * 40);
                     if (this._penPackPtr) {
-                        let isInt1 = false;
-                        if (canScan) {
-                            const m = this.rt.rt_pen_scan_lines(linesPtr0, first, count, halfW, halfH, maxDotDiam, this._penPackPtr) & 7;
-                            isInt1 = m === 2 || m === 5;
-                        } else if (canPack) {
-                            isInt1 = (this.rt.rt_pen_pack_lines(linesPtr0, first, count, halfW, halfH, this._penPackPtr) & 3) === 2;
-                        }
-                        if (isInt1) {
+                        const m = this.rt.rt_pen_scan_lines(linesPtr0, first, count, halfW, halfH, maxDotDiam, this._penPackPtr) & 7;
+                        if (m === 2 || m === 5) {
                             this._penSettled = true;
                             return;
                         }
@@ -1200,29 +1194,23 @@ class Renderer {
 
         // Ultra-fast software rasterizer path: cleared frame with a single run of >= 4096 pixel-centered
         // 1x1 opaque dots at penQuality === 1 -> rasterize directly into RGBA8 in WASM + 1 texSubImage2D.
-        if (needClear && (fast480 || canScan || canPack) && this.rt && this.rt.rt_pen_raster_int1 && this.penQuality === 1 && evenPen && runCount === 1) {
+        if (needClear && canScan && this.penQuality === 1 && evenPen && runCount === 1) {
             const ri = runsPtr0 >>> 2;
             const kind = v.u32[ri], first = v.u32[ri + 1], count = v.u32[ri + 2];
             if (kind === 0 && count >= 4096) {
                 let kept = 0, direct40 = false, ok = false;
-                if (fast480 && (lineFlags & 7) === 0 && this.rt.rt_pen_raster_int1_lines) {
+                if (fast480 && (lineFlags & 7) === 0) {
                     kept = count; direct40 = true; ok = true;
                 } else if (!fast480 || (lineFlags & 3) === 0) {
                     const f0 = (linesPtr0 + (first * 40)) >>> 2;
                     if (v.f32[f0 + 4] === 1 && v.f32[f0 + 3] >= 1) {
                         v = this._ensurePenPack(v, count * 40);
                         if (this._penPackPtr) {
-                            if (canScan) {
-                                const scanned = this.rt.rt_pen_scan_lines(linesPtr0, first, count, halfW, halfH, maxDotDiam, this._penPackPtr);
-                                kept = scanned >>> 3;
-                                const mode = scanned & 7;
-                                if (mode === 2 && kept > 0 && this.rt.rt_pen_raster_int1_lines) { ok = true; direct40 = true; }
-                                else if (mode === 5 && kept > 0) { ok = true; }
-                            } else if (canPack) {
-                                const packed = this.rt.rt_pen_pack_lines(linesPtr0, first, count, halfW, halfH, this._penPackPtr);
-                                kept = packed >>> 2;
-                                if ((packed & 3) === 2 && kept > 0) ok = true;
-                            }
+                            const scanned = this.rt.rt_pen_scan_lines(linesPtr0, first, count, halfW, halfH, maxDotDiam, this._penPackPtr);
+                            kept = scanned >>> 3;
+                            const mode = scanned & 7;
+                            if (mode === 2 && kept > 0) { ok = true; direct40 = true; }
+                            else if (mode === 5 && kept > 0) ok = true;
                         }
                     }
                 }
@@ -1315,28 +1303,6 @@ class Renderer {
                             }
                             continue;
                         }
-                    } else if (canPack) {
-                        v = this._ensurePenPack(v, part * 40);
-                        if (this._penPackPtr) {
-                            const packed = this.rt.rt_pen_pack_lines(linesPtr0, at, part, halfW, halfH, this._penPackPtr);
-                            const kept = packed >>> 2, mode = packed & 3;
-                            if (!kept) continue;
-                            this.penEmpty = false;
-                            if (mode === 2 && this.penQuality === 1 && evenPen) {
-                                this._uploadDots(v, this._penPackPtr, kept);
-                                this._drawDots1(kept, false);
-                            } else if ((mode === 1 || mode === 2) && this._dotsFitPointSize(v, this._penPackPtr, kept)) {
-                                this._uploadDots(v, this._penPackPtr, kept);
-                                this._drawDots(kept, false);
-                            } else if (mode === 3) {
-                                this._uploadLines(v, this._penPackPtr, kept);
-                                this._drawLines(0, kept);
-                            } else {
-                                this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                                this._drawLines(0, part);
-                            }
-                            continue;
-                        }
                     }
                     this.penEmpty = false;
                     this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
@@ -1352,17 +1318,6 @@ class Renderer {
         if (usedStamps && this.penDepth) gl.invalidateFramebuffer(gl.FRAMEBUFFER, this._depthAttachment);
         this._bindFramebuffer(null);
         if (settleMode === 2) this._penSettle();
-    }
-
-    _dotsFitPointSize (v, dotsPtr, count) {
-        const limit = this.maxPointSize;
-        if (limit >= 1204 * this.penQuality) return true;
-        const maxDiam = (limit - 2) / this.penQuality;
-        const f32 = v.f32, base = dotsPtr >>> 2;
-        for (let i = 0; i < count; i++) {
-            if (f32[base + (i * FLOATS_PER_DOT) + 4] > maxDiam) return false;
-        }
-        return true;
     }
 
     flushPen (memory, cmdPtr) {
@@ -1780,7 +1735,7 @@ class Renderer {
         this._placeY = (-2 * q) * invPenH;
         this._placeOx = ((this.stageWidth * q) * invPenW) - 1;
         this._placeOy = ((this.stageHeight * q) * invPenH) - 1;
-        if (count >= 4 && this.rt && this._cmdAddr !== -1 && this.rt.rt_pen_prep_stamps) {
+        if (count >= 4 && this.rt) {
             v = this._ensurePenPack(v, count * 80);
             if (this._penPackPtr) {
                 const kept = this.rt.rt_pen_prep_stamps(stampsPtr, first, count, halfW, halfH, q, this.hq ? 1 : 0, this._penPackPtr);
@@ -2078,14 +2033,7 @@ class Renderer {
         gl.uniformMatrix4fv(locations.u_projectionMatrix, false, this.projection);
         gl.uniformMatrix4fv(locations.u_modelMatrix, false, model);
         gl.uniform2f(locations.u_skinSize, width, height);
-        this._activeTexture(SPARE_B);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        const sampler = nearest ? this.nearestSampler : this.linearSampler;
-        if (this._spareSampler !== sampler) {
-            gl.bindSampler(SPARE_B, sampler);
-            this._spareSampler = sampler;
-        }
-        gl.uniform1i(locations.u_skin, SPARE_B);
+        gl.uniform1i(locations.u_skin, this._bindSpare(texture, nearest ? this.nearestSampler : this.linearSampler));
         this._bindVertexArray(this.spriteVAO);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         this.drawStats.drawCalls++;
@@ -2093,14 +2041,6 @@ class Renderer {
 
     // Whether the waiting pen commands leave the pen layer other than it is. Projects that wipe and
     // draw a whole scene each frame often draw the same one again.
-    _penChanges (v, ci) {
-        const runs = v.u32[ci + 7];
-        if (!v.i32[ci + 9]) return runs !== 0;
-        if (!runs) return !this.penEmpty;
-        const lost = this.penLost;
-        this.penLost = false;
-        return lost || !this.rt || !this.rt.rt_pen_repeats();
-    }
 
     // Whether every target looks as it did in the frame before. Scripts often set things to what they
     // are already.
@@ -2278,7 +2218,7 @@ class Renderer {
             const state = states[i];
             if ((!state || !state.isStage) && !penShown) {
                 penShown = true;
-                if (this.video) { this._flushInstances(); this.video.draw(fbScaleX, fbScaleY); this._resetUnits(); }
+                if (this.video) this.video.draw(fbScaleX, fbScaleY);
                 if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
             }
             if (!state || !state._draw) continue;
@@ -2290,7 +2230,7 @@ class Renderer {
             this._addInstance(state);
         }
         if (!penShown) {
-            if (this.video) { this._flushInstances(); this.video.draw(fbScaleX, fbScaleY); this._resetUnits(); }
+            if (this.video) this.video.draw(fbScaleX, fbScaleY);
             if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
         }
         this._flushInstances();
@@ -2796,7 +2736,7 @@ class Renderer {
     // The rt_look block of rt.blood, where the runtime finds what the last question saw.
     bindRuntime (rt) {
         this.rt = rt;
-        this._cmdAddr = rt.rt_cmd ? (rt.rt_cmd() >>> 0) : -1;
+        this._cmdAddr = rt.rt_cmd() >>> 0;
         this._look = {at: rt.rt_look() >>> 0, list: 0, words: 0, room: 0, pointers: null};
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
