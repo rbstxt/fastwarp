@@ -319,6 +319,11 @@ jobs:
           ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
           dir="$RUNNER_TEMP/scratchbench"; mkdir -p "$dir/assets"
           unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      # The same engine in V8: Native has to be faster everywhere.
+      - if: contains(github.event.head_commit.message, '[web]')
+        run: |
+          chmod +x bin/fastwarp-run
+          FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/scratchbench" --runners v8,native --reps 3 --startup-reps 5 | tee -a "$GITHUB_STEP_SUMMARY"
       - run: |
           git init -q "$RUNNER_TEMP/sb3c" && cd "$RUNNER_TEMP/sb3c"
           git fetch -q --depth 1 https://github.com/LordCat0/sb3c "$(git ls-remote https://github.com/LordCat0/sb3c HEAD | cut -f1)"
@@ -379,7 +384,7 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
       - run: |
           cd engine && node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 2 \
-            --engine tw --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
+            --engine ${{ contains(github.event.head_commit.message, '[web]') && 'bw' || 'tw' }} --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
           sed -n '/^| project/,/^wrote/p' replay.md | grep -v ^wrote >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
