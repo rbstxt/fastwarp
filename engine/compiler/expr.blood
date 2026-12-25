@@ -668,6 +668,27 @@ fn round(mut c: C) {
     free(mut c, TD, r)
 }
 
+fn integer64(mut c: C, i: u64) {
+    let r = int_bounds(c, i)
+    if r.lo <= r.hi {
+        integer(mut c, i)
+        c.b(0xAD)
+        return
+    }
+    let n = c.ns[i]
+    if n.op == Op.Mul {
+        integer(mut c, n.a)
+        c.b(0xAD)
+        integer(mut c, n.b)
+        c.b(0xAD)
+        c.b(0x7E)
+        return
+    }
+    integer64(mut c, n.a)
+    integer64(mut c, n.b)
+    c.b(0x7C)
+}
+
 /// int_boundsで全ての段の値がi32に収まると分かった式だけを積む。
 pub fn integer(mut c: C, i: u64) {
     let n = c.ns[i]
@@ -685,11 +706,63 @@ pub fn integer(mut c: C, i: u64) {
             // The variable may still hold a numeric string; bounds only give its range.
             vs(mut c, i)
             to_num(mut c)
-            c.b(0xAA)
+            c.b(0xFC)
+            c.b(2)
         } else {
             read(mut c, n.a)
-            c.b(0xAA)
+            c.b(0xFC)
+            c.b(2)
         }
+        return
+    }
+    if n.op == Op.Mod {
+        let ra = int_bounds(c, n.a)
+        let rb = int_bounds(c, n.b)
+        if ra.lo > ra.hi {
+            integer64(mut c, n.a)
+            integer(mut c, n.b)
+            c.b(0xAD)
+            c.b(0x82)
+            c.b(0xA7)
+            return
+        }
+        if rb.lo == rb.hi && rb.lo > 0 {
+            let k = rb.lo
+            if ra.hi < k {
+                integer(mut c, n.a)
+                return
+            }
+            let q = ra.lo / k
+            if ra.hi < (q + 1) * k {
+                integer(mut c, n.a)
+                if q > 0 {
+                    c.i32(q * k)
+                    c.b(0x6B)
+                }
+                return
+            }
+            if ra.hi < (q + 2) * k {
+                let t = local(mut c, TI)
+                integer(mut c, n.a)
+                if q > 0 {
+                    c.i32(q * k)
+                    c.b(0x6B)
+                }
+                c.tee_(t)
+                c.i32(k)
+                c.b(0x6B)
+                c.get_(t)
+                c.get_(t)
+                c.i32(k)
+                c.b(0x4F)
+                c.b(0x1B)
+                free(mut c, TI, t)
+                return
+            }
+        }
+        integer(mut c, n.a)
+        integer(mut c, n.b)
+        c.b(0x70)
         return
     }
     integer(mut c, n.a)
@@ -697,8 +770,7 @@ pub fn integer(mut c: C, i: u64) {
     match n.op {
         .Add => c.b(0x6A),
         .Sub => c.b(0x6B),
-        .Mul => c.b(0x6C),
-        _ => c.b(0x70)
+        _ => c.b(0x6C)
     }
 }
 
@@ -1489,6 +1561,7 @@ fn numn(mut c: C, i: u64) {
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
+    if n.op == Op.Get && in_bounds(c, n.a, n.b) && is_pure_list(c, n.a) { return true }
     is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m) && !c.ps[c.args[n.a]].y) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume | .Spot)
 }
 

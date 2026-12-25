@@ -96,7 +96,7 @@ pub struct C {
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
     info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool, logs: bool,
     exact: Vec<bool>, said: Vec<bool>, sens: Vec<bool>, psens: Vec<bool>, retsens: Vec<bool>, retm: Vec<u64>, retfull: Vec<bool>,
-    watch: Vec<u64>, watches: u64, gly: Vec<u64>, held: Vec<bool>, memos: Vec<Memo>, letters: Vec<Letters>, kept: Vec<Kept>, twins: Vec<u8>, folded: u64, closed: u64, ahead: bool, cleared: Vec<u64>, sought: Vec<bool>, lines: Vec<Ln>
+    watch: Vec<u64>, watches: u64, gly: Vec<u64>, held: Vec<bool>, memos: Vec<Memo>, letters: Vec<Letters>, kept: Vec<Kept>, twins: Vec<u8>, folded: u64, closed: u64, ahead: bool, cleared: Vec<u64>, pure_list: Vec<bool>, sought: Vec<bool>, lines: Vec<Ln>
 }
 
 /// Statements that the host carries out (h.ext_do). Those from 16 on are waited for, up to the three from
@@ -118,5 +118,5 @@ pub fn C.new(move src: Vec<u8>) -> C {
         allnum: [], inlineable: [], inlined: [], inline_base: 0, deep: 0, small: false, fits: [], carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, sure: [], spilled: [], twice: false, relaxed: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
         types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false, logs: false,
         exact: [], said: [], sens: [], psens: [], retsens: [], retm: [], retfull: [],
-        watch: [], watches: 0, gly: [], held: [], memos: [], letters: [], kept: [], twins: [], folded: 0, closed: 0, ahead: false, cleared: [], sought: [], lines: [] }
+        watch: [], watches: 0, gly: [], held: [], memos: [], letters: [], kept: [], twins: [], folded: 0, closed: 0, ahead: false, cleared: [], pure_list: [], sought: [], lines: [] }
 }

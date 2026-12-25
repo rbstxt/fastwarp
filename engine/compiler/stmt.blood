@@ -515,7 +515,7 @@ fn drop_held(mut c: C, h: (u64, bool)) { free(mut c, if h.1 { TD } else { TL }, 
 
 /// 数値でない値を入れたら、リストの「全部数値」の印を消す
 fn unmark(mut c: C, l: u64, h: (u64, bool), m: u64) {
-    if h.1 || (m & 60) == 0 { return }
+    if h.1 || (m & 60) == 0 || is_pure_list(c, l) { return }
     c.get_(h.0)
     c.b(0xBF)
     c.get_(h.0)
@@ -1188,8 +1188,137 @@ fn one_stmt(mut c: C, i: u64) {
     }
 }
 
+/// コンパイル時に真偽が決まる条件なら0/1、分からなければ-1
+fn const_cond(c: C, i: u64) -> i64 {
+    if c.imp[i] { return -1 }
+    let n = c.ns[i]
+    if n.op == Op.True { return 1 }
+    if n.op == Op.Num { return if n.f != 0.0 && n.f == n.f { 1 } else { 0 } }
+    if n.op == Op.Not {
+        let a = const_cond(c, n.a)
+        return if a < 0 { -1 } else { 1 - a }
+    }
+    if n.op == Op.And {
+        let a = const_cond(c, n.a)
+        if a == 0 { return 0 }
+        return if a == 1 { const_cond(c, n.b) } else { -1 }
+    }
+    if n.op == Op.Or {
+        let a = const_cond(c, n.a)
+        if a == 1 { return 1 }
+        return if a == 0 { const_cond(c, n.b) } else { -1 }
+    }
+    if n.op is .Eq | .Lt | .Gt {
+        let ra = int_bounds(c, n.a)
+        let rb = int_bounds(c, n.b)
+        if ra.lo <= ra.hi && rb.lo <= rb.hi && ra.lo == ra.hi && rb.lo == rb.hi {
+            if n.op == Op.Eq { return if ra.lo == rb.lo { 1 } else { 0 } }
+            if n.op == Op.Lt { return if ra.lo < rb.lo { 1 } else { 0 } }
+            return if ra.lo > rb.lo { 1 } else { 0 }
+        }
+    }
+    -1
+}
+
+/// 条件により同じリストの同じ位置へ2つの数値のどちらかを入れるなら、分岐せずselectで書く
+fn replace_select(mut c: C, s: S) -> bool {
+    if s.b == 0 || s.c == 0 || breaks(c) || c.cold || has_call(c, s.a) { return false }
+    let sb = c.ss[s.b]
+    let sc = c.ss[s.c]
+    if sb.op != Sp.Replace || sb.nx != 0 || sc.op != Sp.Replace || sc.nx != 0 || sb.a != sc.a { return false }
+    let l = sb.a
+    if place_of(c, sb.b) != NONE || c.imp[sb.b] || !effect_free(c, sb.b) || !same_expr(c, sb.b, sc.b) { return false }
+    if c.imp[sb.c] || c.imp[sc.c] || !plain_number(c, sb.c) || !plain_number(c, sc.c) { return false }
+    if (c.ns[sb.c].m & 60) != 0 || (c.ns[sc.c].m & 60) != 0 || cost(c, sb.c) > 8 || cost(c, sc.c) > 8 { return false }
+    let k = local(mut c, TI)
+    cond(mut c, s.a)
+    c.set_(k)
+    let t = local(mut c, TI)
+    pre(mut c, sb.b)
+    let direct = in_bounds(c, l, sb.b)
+    let numeric = plain_index(c, sb.b)
+    index(mut c, sb.b)
+    c.set_(t)
+    let as_int = fits(c, sb.c) && fits(c, sc.c)
+    let vf = if as_int { local(mut c, TD) } else { NONE }
+    let vi = if as_int { NONE } else { local(mut c, TL) }
+    if as_int {
+        let ra = int_bounds(c, sb.c)
+        let rb = int_bounds(c, sc.c)
+        if ra.lo == 1 && ra.hi == 1 && rb.lo == 0 && rb.hi == 0 {
+            c.get_(k)
+            c.b(0xB7)
+        } else if ra.lo == 0 && ra.hi == 0 && rb.lo == 1 && rb.hi == 1 {
+            c.get_(k)
+            c.b(0x45)
+            c.b(0xB7)
+        } else {
+            integer(mut c, sb.c)
+            integer(mut c, sc.c)
+            c.get_(k)
+            c.b(0x1B)
+            c.b(0xB7)
+        }
+        c.set_(vf)
+    } else {
+        numx(mut c, sb.c)
+        c.b(0xBD)
+        numx(mut c, sc.c)
+        c.b(0xBD)
+        c.get_(k)
+        c.b(0x1B)
+        c.set_(vi)
+    }
+    if !direct {
+        need_data(mut c, l)
+        c.get_(t)
+        read(mut c, l)
+        c.b(0x49)
+        if_(mut c)
+    }
+    read_data(mut c, l)
+    c.get_(t)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    if as_int {
+        c.get_(vf)
+        c.mem(F64ST, 0)
+    } else {
+        c.get_(vi)
+        c.mem(I64ST, 0)
+    }
+    stir(mut c, l)
+    if !direct && !numeric {
+        else_(mut c)
+        laddr(mut c, l)
+        c.cold = true
+        vs(mut c, sb.b)
+        c.cold = false
+        if as_int {
+            c.get_(vf)
+            c.b(0xBD)
+        } else {
+            c.get_(vi)
+        }
+        c.call_(RT_LIST_REPLACE)
+    }
+    if !direct { end(mut c) }
+    drop_items(mut c, l)
+    if as_int { free(mut c, TD, vf) } else { free(mut c, TL, vi) }
+    free(mut c, TI, t)
+    free(mut c, TI, k)
+    true
+}
+
 fn branch(mut c: C, s: S) {
     if !s.y {
+        let cc = const_cond(c, s.a)
+        if cc >= 0 {
+            list_of(mut c, if cc == 1 { s.b } else { s.c })
+            return
+        }
+        if replace_select(mut c, s) { return }
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         walk(c, s.b, mut m)
         walk(c, s.c, mut m)

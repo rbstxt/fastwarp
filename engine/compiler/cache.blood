@@ -507,6 +507,29 @@ fn saved_bounds(c: C, have: Vec<u64>, v: u64) -> Bounds {
     if k == 0 { unknown_bounds() } else { c.bounds[k - 1] }
 }
 
+pub fn wide_env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
+    let r = env_bounds(c, i, env)
+    if r.lo <= r.hi { return if r.lo >= 0 { r } else { unknown_bounds() } }
+    let n = c.ns[i]
+    if n.op == Op.Mul {
+        let a = env_bounds(c, n.a, env)
+        let b = env_bounds(c, n.b, env)
+        if a.lo >= 0 && a.lo <= a.hi && b.lo >= 0 && b.lo <= b.hi {
+            let hi = a.hi * b.hi
+            if hi <= WIDE_INT { return Bounds { lo: a.lo * b.lo, hi: hi } }
+        }
+        return unknown_bounds()
+    }
+    if n.op == Op.Add {
+        let a = wide_env_bounds(c, n.a, env)
+        let b = wide_env_bounds(c, n.b, env)
+        if a.lo <= a.hi && b.lo <= b.hi && a.hi + b.hi <= WIDE_INT {
+            return Bounds { lo: a.lo + b.lo, hi: a.hi + b.hi }
+        }
+    }
+    unknown_bounds()
+}
+
 /// envで表した周回先頭の値を使う整数式の範囲。
 pub fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
     let n = c.ns[i]
@@ -519,16 +542,20 @@ pub fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
         if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
     }
     if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
-    let a = env_bounds(c, n.a, env)
-    if a.lo > a.hi { return unknown_bounds() }
     let b = env_bounds(c, n.b, env)
     if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Mod {
+        if b.lo <= 0 { return unknown_bounds() }
+        let a = wide_env_bounds(c, n.a, env)
+        if a.lo < 0 || a.lo > a.hi { return unknown_bounds() }
+        return bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+    }
+    let a = env_bounds(c, n.a, env)
+    if a.lo > a.hi { return unknown_bounds() }
     if n.op == Op.Add { return bounded_range(a.lo + b.lo, a.hi + b.hi) }
     if n.op == Op.Sub { return bounded_range(a.lo - b.hi, a.hi - b.lo) }
     if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
-    if n.op == Op.Mul { return bounded_range(a.lo * b.lo, a.hi * b.hi) }
-    if b.lo == 0 { return unknown_bounds() }
-    bounded_range(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+    bounded_range(a.lo * b.lo, a.hi * b.hi)
 }
 
 /// 剰余の候補meをrと仮定した、周回先頭の範囲表。すでに整数化した変数は
@@ -592,13 +619,14 @@ fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
     c.hull[v] = unknown_bounds()
     let l = local(mut c, TI)
     c.get_(c.loc[v])
-    let sure = false
+    let sure = (c.vs[v].m & 56) == 0
     for x in c.sure { if x == v { sure = true } }
     if !sure {
         c.b(0xBD)
         to_num(mut c)
     }
-    c.b(0xAA)
+    c.b(0xFC)
+    c.b(2)
     c.set_(l)
     c.locd[v] = l
     active.push(v)
@@ -1108,7 +1136,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
                     let r = Bounds { lo: 0, hi: if start.hi > k - 1 { start.hi } else { k - 1 } }
                     let env = recurrence_top_env(c, v, r, m, before)
                     advance_env(mut c, loop_stmt.b, at, mut env)
-                    let input = env_bounds(c, n.a, env)
+                    let input = wide_env_bounds(c, n.a, env)
                     if input.lo >= 0 && input.lo <= input.hi {
                         activate_integer(mut c, v, r, mut active)
                         c.hull[v] = r
