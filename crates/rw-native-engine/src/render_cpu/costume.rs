@@ -4,6 +4,7 @@ use super::svg::{self, Fonts};
 use crate::render::{CostumeSpec, Metrics};
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Premultiplied RGBA, rows from the top. scratch-render keeps what a canvas gives back and multiplies that
 /// by alpha again, which leads to the same bytes.
@@ -30,6 +31,7 @@ impl Picture {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Kind {
     Bitmap { shift: usize },
     Svg {
@@ -45,6 +47,10 @@ pub enum Kind {
     Empty,
 }
 
+/// Files from this size on may take milliseconds to decode.
+const HEAVY: usize = 32 << 10;
+
+#[derive(Clone)]
 pub struct Costume {
     pub kind: Kind,
     pub size: [f64; 2],
@@ -55,6 +61,20 @@ pub struct Costume {
     pub bytes: Option<Arc<[u8]>>,
     /// Counts the changes of `largest`.
     pub revision: u32,
+    /// No other costume ever has the same.
+    pub number: u64,
+    /// The size of the file, and whether it is worth decoding on another thread.
+    pub length: usize,
+    pub heavy: bool,
+    /// It holds a JPEG, whose pixels do not count for the shape.
+    pub photo: bool,
+}
+
+impl Costume {
+    pub fn new(kind: Kind, size: [f64; 2], center: [f64; 2]) -> Costume {
+        static ADDED: AtomicU64 = AtomicU64::new(0);
+        Costume { kind, size, center, radius: 0.0, bytes: None, revision: 0, number: ADDED.fetch_add(1, Relaxed), length: 0, heavy: false, photo: false }
+    }
 }
 
 /// Largest side of a picture made from a drawing (`maxTextureDimension`).
@@ -68,12 +88,19 @@ pub const MISSING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40"
 
 impl Costume {
     /// Reads no more of the file than its size needs.
-    pub fn measure(spec: &CostumeSpec<'_>, fonts: &mut Fonts, keep: bool) -> Costume {
+    pub fn measure(spec: &CostumeSpec<'_>, fonts: &Fonts, keep: bool) -> Costume {
         let known = spec.bytes.and_then(|bytes| {
             if spec.format.eq_ignore_ascii_case("svg") { Costume::svg(bytes, spec.cx, spec.cy, fonts) } else { Costume::bitmap(bytes, spec) }
         });
         let mut costume = match known {
             Some(mut costume) => {
+                let bytes = spec.bytes.unwrap_or_default();
+                (costume.length, costume.heavy) = (bytes.len(), bytes.len() >= HEAVY);
+                costume.photo = costume.heavy && match costume.kind {
+                    Kind::Bitmap { .. } => bytes.starts_with(&[0xFF, 0xD8]),
+                    // How the first bytes of a JPEG look in base64.
+                    _ => svg::decode_text(bytes).contains(";base64,/9j/"),
+                };
                 if keep && !matches!(costume.kind, Kind::Empty) {
                     costume.bytes = spec.bytes.map(Arc::from);
                 }
@@ -99,15 +126,15 @@ impl Costume {
         let shift = (spec.res == 1.0) as usize;
         let (width, height) = ((w << shift) as f64 / 2.0, (h << shift) as f64 / 2.0);
         let center = |c: f64, size: f64| (if c.is_nan() { size / 2.0 } else { c * (1 << shift) as f64 / 2.0 }) as f32 as f64;
-        Some(Costume { kind: Kind::Bitmap { shift }, size: [width, height], center: [center(spec.cx, width), center(spec.cy, height)], radius: 0.0, bytes: None, revision: 0 })
+        Some(Costume::new(Kind::Bitmap { shift }, [width, height], [center(spec.cx, width), center(spec.cy, height)]))
     }
 
-    fn svg(bytes: &[u8], cx: f64, cy: f64, fonts: &mut Fonts) -> Option<Costume> {
+    fn svg(bytes: &[u8], cx: f64, cy: f64, fonts: &Fonts) -> Option<Costume> {
         let text = svg::decode_text(bytes);
         let (view, measured) = svg::view_box(&text, fonts)?;
         let [x, y, width, height] = view;
         if width == 0.0 || height == 0.0 {
-            return Some(Costume { kind: Kind::Empty, size: [width, height], center: [0.0; 2], radius: 0.0, bytes: None, revision: 0 });
+            return Some(Costume::new(Kind::Empty, [width, height], [0.0; 2]));
         }
         let side = width.max(height).ceil();
         let mut max_scale = 1.0;
@@ -115,14 +142,7 @@ impl Costume {
             max_scale *= 2.0;
         }
         let center = |c: f64, size: f64, from: f64| (if c.is_nan() { size / 2.0 } else { c } - from) as f32 as f64;
-        Some(Costume {
-            kind: Kind::Svg { view, measured, max_scale, largest: 0.0 },
-            size: [width, height],
-            center: [center(cx, width, x), center(cy, height, y)],
-            radius: 0.0,
-            bytes: None,
-            revision: 0,
-        })
+        Some(Costume::new(Kind::Svg { view, measured, max_scale, largest: 0.0 }, [width, height], [center(cx, width, x), center(cy, height, y)]))
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -179,13 +199,15 @@ impl Costume {
         }
     }
 
-    pub fn decode(&self, bytes: &[u8], scale: f64, fonts: &mut Fonts) -> Option<Picture> {
+    /// `shape`: only what is transparent counts, so photos are not decoded.
+    pub fn decode(&self, bytes: &[u8], scale: f64, fonts: &Fonts, shape: bool) -> Option<Picture> {
         match self.kind {
+            Kind::Bitmap { shift } if shape && self.photo => bitmap_size(bytes).map(|(w, h)| Picture { shift, ..Picture::new(w, h, vec![255; w * h * 4]) }),
             Kind::Bitmap { shift } => decode_bitmap(bytes).map(|picture| Picture { shift, ..picture }),
             Kind::Svg { view, measured, .. } => {
                 let text: Cow<'_, str> = svg::decode_text(bytes);
                 let from = if measured { [view[0], view[1]] } else { [0.0; 2] };
-                svg::draw(&text, from, [view[2], view[3]], scale, fonts)
+                svg::draw(&text, from, [view[2], view[3]], scale, fonts, shape)
             }
             Kind::Empty => None,
         }
@@ -196,7 +218,7 @@ fn be16(b: &[u8], at: usize) -> Option<usize> { Some(u16::from_be_bytes(b.get(at
 fn le16(b: &[u8], at: usize) -> Option<usize> { Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize) }
 fn le32(b: &[u8], at: usize) -> Option<i32> { Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?)) }
 
-fn bitmap_size(b: &[u8]) -> Option<(usize, usize)> {
+pub(super) fn bitmap_size(b: &[u8]) -> Option<(usize, usize)> {
     if b.starts_with(b"\x89PNG") {
         return Some((be16(b, 16)? << 16 | be16(b, 18)?, be16(b, 20)? << 16 | be16(b, 22)?));
     }

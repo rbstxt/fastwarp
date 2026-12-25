@@ -7,14 +7,16 @@
 //!
 //! Everything waits until it is needed: adding a costume only measures it, a question about its shape makes
 //! one bit per texel, and only a question about colors keeps its pixels. The pen layer is painted when a
-//! color question looks at it.
+//! color question looks at it, or beside the scripts when too many commands have come together.
 
 mod costume;
 mod effects;
 mod jpeg;
 mod math;
 mod outline;
+mod painter;
 mod pen;
+mod pictures;
 mod svg;
 
 use crate::render::{Bounds, ColorQuery, CostumeSpec, Metrics, Renderer};
@@ -22,11 +24,11 @@ use costume::{Costume, Kind, Picture};
 use effects::{convert, transform_color, transform_point, GHOST, PIXELATE, SHAPE};
 use math::{clamp, clamp_u8, floor_i32, intersection, meets, snap, union, Affine, Pose};
 use outline::{Hull, Outline, Reach};
+use painter::{Painter, Stage};
+use pictures::{Files, Pictures};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// Bytes of decoded pictures to keep. The least recently used go first; they can be decoded again.
-const PICTURE_BUDGET: usize = 64 << 20;
+use std::sync::atomic::AtomicBool;
 
 /// Addresses are multiples of 16 and spread well enough with one multiplication.
 #[derive(Clone, Copy, Default)]
@@ -271,50 +273,6 @@ fn sample(state: &State, picture: &Picture, size: [f64; 2], mask: u32, x: f64, y
     if mask == 0 { c } else { transform_color(&state.fx, mask, c) }
 }
 
-/// Decoded pictures, found by costume and scale.
-#[derive(Default)]
-struct Pictures {
-    kept: Vec<Kept>,
-    /// Where in `kept` a costume was found last.
-    hints: Vec<u32>,
-    bytes: usize,
-    time: u64,
-}
-
-struct Kept {
-    costume: u32,
-    scale: f64,
-    picture: Option<Arc<Picture>>,
-    used: u64,
-}
-
-impl Pictures {
-    fn get(&mut self, costume: u32, scale: f64) -> Option<Option<Arc<Picture>>> {
-        self.time += 1;
-        let is_it = |k: &Kept| k.costume == costume && k.scale == scale;
-        let hint = self.hints.get(costume as usize).map_or(usize::MAX, |i| *i as usize);
-        let at = if self.kept.get(hint).is_some_and(is_it) { hint } else { self.kept.iter().position(is_it)? };
-        if at != hint {
-            if self.hints.len() <= costume as usize {
-                self.hints.resize(costume as usize + 1, u32::MAX);
-            }
-            self.hints[costume as usize] = at as u32;
-        }
-        let kept = &mut self.kept[at];
-        kept.used = self.time;
-        Some(kept.picture.clone())
-    }
-    fn put(&mut self, costume: u32, scale: f64, picture: Option<Arc<Picture>>) {
-        self.bytes += picture.as_ref().map_or(0, |p| p.rgba.len());
-        self.kept.push(Kept { costume, scale, picture, used: self.time });
-        while self.bytes > PICTURE_BUDGET && self.kept.len() > 1 {
-            // The one just added is the newest.
-            let old = (0..self.kept.len() - 1).min_by_key(|i| self.kept[*i].used).unwrap();
-            self.bytes -= self.kept.swap_remove(old).picture.map_or(0, |p| p.rgba.len());
-        }
-    }
-}
-
 /// Gives a costume's file again, by its global id.
 pub use crate::render::Source;
 
@@ -323,12 +281,13 @@ struct Costumes {
     all: Vec<Option<Costume>>,
     outlines: HashMap<u32, (u32, Option<Arc<Outline>>), AddressHasher>,
     pictures: Pictures,
-    fonts: svg::Fonts,
-    source: Option<Source>,
+    files: Arc<Files>,
     /// Counts how often a question began to read another picture of a costume.
     changes: u32,
     /// A color question has come: pictures are kept from now on.
     colors: bool,
+    /// The last large picture that was not there yet.
+    lacked: Option<u32>,
 }
 
 impl Costumes {
@@ -340,15 +299,13 @@ impl Costumes {
             return known;
         }
         let costume = self.all.get(id as usize)?.as_ref()?;
-        let fetched;
-        let bytes: Option<&[u8]> = match &costume.bytes {
-            Some(bytes) => Some(bytes),
-            None => {
-                fetched = self.source.as_mut().and_then(|source| source(id));
-                fetched.as_deref()
-            }
-        };
-        let picture = bytes.and_then(|bytes| costume.decode(bytes, scale, &mut self.fonts)).map(Arc::new);
+        // Where large ones are wanted one after the other, the next can be made ready until it is asked for: at once if there
+        // is memory for two, or when this one is done.
+        let next = (costume.heavy && self.lacked.replace(id).is_some_and(|last| last + 1 == id)).then_some(id + 1);
+        self.decode_beside(next, scale, true);
+        let costume = self.all.get(id as usize)?.as_ref()?;
+        let picture = self.files.picture(id, costume, scale);
+        self.decode_beside(next, scale, false);
         // One that cannot be decoded is noted, or it would be tried for every question.
         if keep || picture.is_none() {
             self.pictures.put(id, scale, picture.clone());
@@ -356,10 +313,16 @@ impl Costumes {
         picture
     }
 
-    /// The picture that questions about colors read.
-    fn asked_picture(&mut self, id: u32) -> Option<Arc<Picture>> {
-        let scale = self.get(id)?.asked_scale()?;
-        self.colors = true;
+    /// The picture that questions about colors read. `others`: whose are read for the same question afterwards.
+    fn asked_picture(&mut self, id: u32, others: impl Iterator<Item = u32>) -> Option<Arc<Picture>> {
+        let costume = self.get(id)?;
+        let scale = costume.asked_scale()?;
+        if costume.heavy {
+            if let Some(known) = self.pictures.get(id, scale) {
+                return known;
+            }
+            self.decode_beside(others, 0.0, true);
+        }
         self.picture(id, scale, true)
     }
 
@@ -371,9 +334,39 @@ impl Costumes {
                 return outline.clone();
             }
         }
-        let outline = self.picture(id, scale, self.colors).map(|picture| Arc::new(Outline::new(&picture)));
+        let outline = if costume.photo && !self.pictures.has(id, scale) {
+            self.files.shape(id, costume, scale).map(|shape| Outline::new(&shape))
+        } else {
+            self.picture(id, scale, self.colors).map(|picture| Outline::new(&picture))
+        }.map(Arc::new);
         self.outlines.insert(id, (revision, outline.clone()));
         outline
+    }
+
+    /// The same costumes for another thread, which keeps pictures of its own.
+    fn for_stamps(&self) -> Costumes { Costumes { all: self.all.clone(), files: self.files.clone(), ..Costumes::default() } }
+
+    /// Decodes large pictures that are not there yet on another thread: as they were shown, or at least at this scale.
+    /// `spare`: only as far as that takes no more memory than the project has needed before.
+    fn decode_beside(&self, wanted: impl IntoIterator<Item = u32>, least: f64, spare: bool) {
+        let mut wanted: Vec<_> = wanted.into_iter().filter_map(|id| {
+            let costume = self.get(id).filter(|costume| costume.heavy)?;
+            let scale = costume.asked_scale().unwrap_or(0.0).max(costume.scale_for(least * 100.0).unwrap_or(0.0));
+            (scale > 0.0 && !self.pictures.has(id, scale)).then(|| (id, costume.clone(), scale))
+        }).collect();
+        if spare && !wanted.is_empty() {
+            let (Some(now), Some(most)) = crate::engine::rss_mb() else { return };
+            let mut room = (((most - now) * 1e6) as usize).saturating_sub(4 << 20);
+            // On the way there are a few copies of the pixels, of which a photo has five or so in each byte.
+            let need = |costume: &Costume| costume.length * 40 + (costume.size[0] * costume.size[1]) as usize * 32;
+            wanted.sort_by_key(|(_, costume, _)| need(costume));
+            wanted.retain(|(_, costume, _)| {
+                let fits = need(costume) < room;
+                room -= if fits { need(costume) / 3 } else { 0 };
+                fits
+            });
+        }
+        self.files.ahead(wanted);
     }
 }
 
@@ -464,6 +457,7 @@ pub struct CpuRenderer {
     states: Vec<State>,
     places: HashMap<u32, usize, AddressHasher>,
     pen: pen::Pen,
+    painter: Painter,
     pen_state: State,
     scene: Scene,
     asker: Asker,
@@ -475,6 +469,8 @@ pub struct CpuRenderer {
     near: Vec<(usize, Bounds)>,
     /// By their place among the targets.
     seen: Vec<Option<Seen>>,
+    /// The first frame is over.
+    begun: bool,
 }
 
 impl Default for CpuRenderer {
@@ -484,7 +480,7 @@ impl Default for CpuRenderer {
 /// The pen layer as a drawable: as large as the stage, in its middle.
 fn pen_state(width: f64, height: f64) -> State {
     let look = Look { x: 0.0, y: 0.0, direction: 90.0, size: 100.0, effects: [0.0; 7], costume: u32::MAX, style: 0, visible: true };
-    let costume = Costume { kind: Kind::Empty, size: [width, height], center: [width / 2.0, height / 2.0], radius: 0.0, bytes: None, revision: 0 };
+    let costume = Costume::new(Kind::Empty, [width, height], [width / 2.0, height / 2.0]);
     State::new(look, &costume, true)
 }
 
@@ -499,6 +495,7 @@ impl CpuRenderer {
             states: Vec::new(),
             places: HashMap::default(),
             pen: pen::Pen::new(width, height),
+            painter: Painter::default(),
             pen_state: pen_state(width, height),
             scene: Scene::default(),
             asker: Asker::default(),
@@ -507,18 +504,19 @@ impl CpuRenderer {
             other_row: Vec::new(),
             near: Vec::new(),
             seen: Vec::new(),
+            begun: false,
         }
     }
 
     /// Asks `source` for a costume's file when its pixels are needed, instead of keeping a copy of every
     /// file. Call it after `reset`, which forgets it like the costumes, and before `add_costume`.
-    pub fn set_source(&mut self, source: Source) { self.costumes.source = Some(source); }
+    pub fn set_source(&mut self, source: Source) { *self.costumes.files.source.lock().unwrap() = Some(source); }
 
     /// Tells that the project has no block that looks at colors. The pen layer is then not kept at all.
     pub fn never_reads_pen(&mut self) { self.keeps_pen = false; }
 
     /// A font the project brings along, for drawings with text.
-    pub fn add_font(&mut self, family: &str, data: Vec<u8>) { self.costumes.fonts.add(family, data); }
+    pub fn add_font(&mut self, family: &str, data: Vec<u8>) { self.costumes.files.fonts.add(family, data); }
 
     /// The "high quality pen" setting: sprites are no longer moved to whole pixels.
     pub fn set_high_quality(&mut self, on: bool) {
@@ -636,99 +634,19 @@ impl CpuRenderer {
         (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite())).then_some(b)
     }
 
+    fn stage(&self) -> Stage { Stage { width: self.width, height: self.height, exact: self.exact } }
+
     /// Makes a part of the pen layer show all commands.
     fn paint_pen(&mut self, asked: pen::Rect) {
-        for (first, part) in self.pen.begin(asked) {
-            if self.pen.by_square(first, part) {
-                let (width, height, costumes, exact) = (self.width, self.height, &mut self.costumes, self.exact);
-                let (columns, rows) = (self.pen.width, self.pen.height);
-                self.pen.fill_bins(|stamp| {
-                    let look = stamp_look(stamp);
-                    let costume = costumes.get(look.costume)?;
-                    let b = snap(clamp(State::new(look, costume, exact).aabb, width / 2.0, height / 2.0));
-                    // The clip is in Scratch units from the middle; one more pixel on each side for the rounding.
-                    let (left, right) = (b.left + width / 2.0 - 1.0, b.right + width / 2.0 + 1.0);
-                    let (top, bottom) = (height / 2.0 - b.top - 1.0, height / 2.0 - b.bottom + 1.0);
-                    (b.right > b.left && b.top > b.bottom).then(|| pen::Rect {
-                        left: left.max(0.0) as usize,
-                        right: (right as usize).min(columns),
-                        top: top.max(0.0) as usize,
-                        bottom: (bottom as usize).min(rows),
-                    })
-                });
-                for (square, at, from) in self.pen.squares(first, part) {
-                    let mut i = from;
-                    while let Some(command) = self.pen.command(at, i) {
-                        self.paint(command, square);
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-            let commands: usize = self.pen.log.runs[first..].iter().map(|run| run.count).sum();
-            let (width, height) = (self.pen.width, self.pen.height);
-            let large = part.large() && commands >= 256;
-            if large && self.pen.log.runs[first..].iter().all(|run| !run.stamps) {
-                let pen = &mut self.pen;
-                if pen::lines(&mut pen.layer, &pen.log, first, part, width, height) {
-                    continue;
-                }
-            } else if large && let Some(cover) = pen::Cover::new(&self.pen.log, first, part, width, height) {
-                let mut number = 0;
-                for i in first..self.pen.log.runs.len() {
-                    let run = self.pen.log.runs[i];
-                    for k in cover.first.saturating_sub(number).min(run.count)..run.count {
-                        let at = run.first + k;
-                        if run.stamps {
-                            self.paint(pen::Command::Stamp(at), part);
-                        } else if let Some(open) = cover.open(number + k, &self.pen.log.lines[at * pen::LINE..][..pen::LINE], (0, height), width, height) {
-                            self.paint(pen::Command::Line(at), open);
-                        }
-                    }
-                    number += run.count;
-                }
-                continue;
-            }
-            for i in first..self.pen.log.runs.len() {
-                let run = self.pen.log.runs[i];
-                for at in run.first..run.first + run.count {
-                    self.paint(if run.stamps { pen::Command::Stamp(at) } else { pen::Command::Line(at) }, part);
-                }
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn paint(&mut self, command: pen::Command, part: pen::Rect) {
-        match command {
-            pen::Command::Line(at) => {
-                let pen = &mut self.pen;
-                pen::line(&mut pen.layer, 0, pen.width, pen.height, part, &pen.log.lines[at * pen::LINE..][..pen::LINE]);
-            }
-            pen::Command::Stamp(at) => {
-                let look = stamp_look(&self.pen.log.stamps[at * pen::STAMP..][..pen::STAMP]);
-                let mut layer = std::mem::take(&mut self.pen.layer);
-                self.draw(&mut layer, look, part);
-                self.pen.layer = layer;
-            }
-        }
+        self.painter.fetch(&mut self.pen);
+        let stage = self.stage();
+        painter::paint(&mut self.pen, &mut self.costumes, stage, asked, &AtomicBool::new(false));
     }
 
     /// Draws a sprite as it looks on a stage of its own size.
     fn draw(&mut self, layer: &mut [u8], look: Look, part: pen::Rect) {
-        let Some(costume) = self.costumes.get(look.costume) else { return };
-        let Some(scale) = costume.scale_for(look.size) else { return };
-        let (state, size) = (State::new(look, costume, self.exact), costume.size);
-        if state.mask & GHOST != 0 && state.fx[6] == 0.0 {
-            return;
-        }
-        let clip = snap(clamp(state.aabb, self.width / 2.0, self.height / 2.0));
-        if !(clip.right > clip.left && clip.top > clip.bottom) {
-            return;
-        }
-        let Some(picture) = self.costumes.picture(look.costume, scale, true) else { return };
-        let paint = pen::Paint { affine: &state.affine, picture: &picture, size, fx: &state.fx, mask: state.mask, nearest: state.nearest, clip, part };
-        pen::sprite(layer, self.pen.width, self.pen.height, &paint);
+        let stage = self.stage();
+        painter::sprite(layer, (self.pen.width, self.pen.height), &mut self.costumes, stage, look, part);
     }
 
     /// The stage as it looks now, without bubbles: width, height and RGBA from the top left. For debugging.
@@ -795,7 +713,7 @@ impl Renderer for CpuRenderer {
 
     fn add_costume(&mut self, global_id: u32, spec: &CostumeSpec<'_>) -> Metrics {
         let costumes = &mut self.costumes;
-        let costume = Costume::measure(spec, &mut costumes.fonts, costumes.source.is_none());
+        let costume = Costume::measure(spec, &costumes.files.fonts, costumes.files.source.lock().unwrap().is_none());
         let metrics = costume.metrics();
         if costumes.all.len() <= global_id as usize {
             costumes.all.resize_with(global_id as usize + 1, || None);
@@ -804,6 +722,7 @@ impl Renderer for CpuRenderer {
             // Another picture under a known number: forget all that came from the old one.
             costumes.outlines.remove(&global_id);
             costumes.pictures = Pictures::default();
+            self.painter.forget_costumes();
             self.states.clear();
             self.seen.clear();
             self.places.clear();
@@ -917,6 +836,7 @@ impl Renderer for CpuRenderer {
         if query.cmd != 0 {
             self.flush_pen(mem, query.cmd);
         }
+        self.costumes.colors = true;
         let Some(asker) = self.prepare(mem, query.target) else { return false };
         let Some(asked) = self.asked_box(asker) else { return false };
 
@@ -988,7 +908,7 @@ impl Renderer for CpuRenderer {
             let state = &self.states[place];
             // Casting stops at the ends of i32.
             let area = [state.aabb.left.floor() as i32, state.aabb.right.ceil() as i32, state.aabb.bottom.floor() as i32, state.aabb.top.ceil() as i32];
-            let Some(picture) = self.costumes.asked_picture(state.look.costume) else { continue };
+            let Some(picture) = self.costumes.asked_picture(state.look.costume, self.near[i + 1..].iter().filter(|n| n.0 != PEN).map(|n| self.states[n.0].look.costume)) else { continue };
             layers.push(Layer { state: place, size: self.size_of(place), picture: Some(picture), area });
         }
 
@@ -1062,7 +982,7 @@ impl Renderer for CpuRenderer {
 
         if let Some(mask) = query.mask {
             // Points of the asker with this color. Its ghost effect does not count.
-            let Some(picture) = self.costumes.asked_picture(self.states[asker].look.costume) else { return false };
+            let Some(picture) = self.costumes.asked_picture(self.states[asker].look.costume, std::iter::empty()) else { return false };
             let state = &self.states[asker];
             let effects = state.mask & !GHOST;
             let Some([left, right, bottom, top]) = whole(&intersection(&area, &snap(state.aabb))) else { return false };
@@ -1136,9 +1056,17 @@ impl Renderer for CpuRenderer {
     }
 
     fn flush_pen(&mut self, mem: &[u8], cmd: u32) {
-        if self.keeps_pen && self.pen.take(mem, cmd) {
-            self.paint_pen(self.pen.all());
-            self.pen.trim();
+        if !self.keeps_pen {
+            return;
+        }
+        let away = self.pen.away;
+        let full = self.pen.take(mem, cmd);
+        if away && !self.pen.away {
+            self.painter.give_up();
+        }
+        if full {
+            let stage = self.stage();
+            self.painter.paint(&mut self.pen, &mut self.costumes, stage);
         }
     }
 
@@ -1146,14 +1074,23 @@ impl Renderer for CpuRenderer {
     /// picture that Scratch has made of it.
     fn draw_frame(&mut self, mem: &[u8], cmd: u32, targets: &[u32]) {
         self.flush_pen(mem, cmd);
+        let first = !std::mem::replace(&mut self.begun, true);
+        let mut large = Vec::new();
         for &target in targets {
             if is_visible(mem, target) || is_stage(mem, target) {
                 let look = Look::read(mem, target);
                 if let Some(costume) = self.costumes.get_mut(look.costume) {
                     let changed = costume.show(look.size);
+                    if first && costume.heavy {
+                        large.push(look.costume);
+                    }
                     self.costumes.changes += changed as u32;
                 }
             }
+        }
+        // Where scripts can ask for colors, they will likely do so of these.
+        if !large.is_empty() && self.keeps_pen && !self.costumes.colors {
+            self.costumes.decode_beside(large, 0.0, true);
         }
     }
 }
