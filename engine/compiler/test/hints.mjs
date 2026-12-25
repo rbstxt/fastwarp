@@ -1,4 +1,4 @@
-// Branch hints written by the compiler (hints.blood): every one must sit on an `if`, in order, with a side that calls.
+// Branch hints written by the compiler (hints.blood): every one must sit on an `if`, in order, with a side that calls and has no loop.
 // usage: imported by fuzz.mjs. `check(bytes)` returns how many there are, how many functions have some, and
 // how many have none although calls stand on one side only: right where all those conditions are the project's own, which get no
 // hint, and wrong where the compiler met an instruction it does not know. The first kind is rare.
@@ -34,9 +34,10 @@ export function check (u) {
       for (let k = rd(); k--;) { rd(); p++; }
       while (p < stop) {
         const at = p, op = u[p++];
-        if (op === 2 || op === 3 || op === 4 || op === 6) { type(); open.push(op === 4 ? { at, sides: [false, false], side: 0 } : null); }
+        if (op === 3) for (const x of open) if (x) x.loops[x.side] = true;
+        if (op === 2 || op === 3 || op === 4 || op === 6) { type(); open.push(op === 4 ? { at, sides: [false, false], loops: [false, false], side: 0 } : null); }
         else if (op === 5) open.at(-1).side = 1;
-        else if (op === 0x0b) { const x = open.pop(); if (x) ifs.set(x.at - start, x.sides); }
+        else if (op === 0x0b) { const x = open.pop(); if (x) ifs.set(x.at - start, x); }
         else if (op === 0x10 || op === 0x11) { const g = rd(); if (op === 0x11) rd(); if (op === 0x11 || g < imports + HELPERS) { const x = open.findLast(x => x); if (x) x.sides[x.side] = true; } }
         else if (op === 0x0e) { for (let k = rd() + 1; k--;) rd(); }
         else if (op === 7 || op === 8 || op === 0x0c || op === 0x0d || (op >= 0x20 && op <= 0x24)) rd();
@@ -51,14 +52,15 @@ export function check (u) {
       const mine = hints.get(f) ?? [];
       let last = -1;
       for (const [at, likely] of mine) {
-        const sides = ifs.get(at);
+        const { sides, loops } = ifs.get(at) ?? {};
         assert(sides, `function ${f}: a hint at ${at}, which is no if`);
         assert(at > last, 'hints in order'); last = at;
         assert(sides[likely ? 1 : 0] && !sides[likely ? 0 : 1], `function ${f}: the hint at ${at} points at the slow side`);
+        assert(!loops[likely ? 1 : 0], `function ${f}: the hint at ${at} calls a loop rare`);
       }
       total += mine.length;
       if (mine.length) told++;
-      else if ([...ifs.values()].filter(s => s[0] !== s[1]).length > 8) { bare++; assert(f >= imports + HELPERS, `helper ${f - imports} has no hints`); }
+      else if ([...ifs.values()].filter(x => x.sides[0] !== x.sides[1] && !x.loops[x.sides[0] ? 0 : 1]).length > 8) { bare++; assert(f >= imports + HELPERS, `helper ${f - imports} has no hints`); }
     }
     p = end;
   }
