@@ -19,6 +19,8 @@ const ways = {
     'inserted item': [[['data_insertatlist', {INDEX: 1, ITEM: letter(i)}, {LIST: 'one'}]], at(1, 'one'), byName],
     'list and variable': [[push(letter(i), 'l'), set('c', at(i, 'l'))], get('c'), byName],
     'first items': [[], at(i, 'in'), byName],
+    'constant': [[set('c', '0')], get('c'), byName.map(() => 7)],
+    'constant or letter': [[set('c', '0'), ['control_if', {CONDITION: ['operator_gt', {OPERAND1: i, OPERAND2: 1}], SUBSTACK: [set('c', letter(i))]}]], get('c'), byName],
     'number': [[set('c', plus(letter(i), 0))], get('c'), byNumber]
 };
 let count = 0, bad = 0;

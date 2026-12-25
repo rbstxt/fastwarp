@@ -42,7 +42,7 @@ pub struct V { t: u64, id: R, name: R, list: bool, off: u64, m: u64, init: u64, 
 pub struct Target { j: u64, stage: bool, vars: u64, size: u64, at: u64, clonable: bool, cbase: u64, ccount: u64, def: u64 }
 
 @derive(Copy)
-pub struct Param { name: R, m: u64, keep: bool }
+pub struct Param { name: R, m: u64 }
 
 @derive(Copy)
 pub struct P { t: u64, def: u64, ids: u64, defs: u64, code: R, warp: bool, a0: u64, an: u64, body: u64, y: bool, logs: bool, ret: bool, fidx: u64, frame: u64 }
@@ -95,7 +95,7 @@ pub struct C {
     idx_src: u64, idx_loc: u64, idx_list: u64,
     tys: Vec<u32>, endst: Vec<Vec<u32>>, pstat: Vec<u8>,
     info: Vec<u8>, inforel: Vec<u64>, unsup: Vec<R>, video: bool, logs: bool,
-    exact: Vec<bool>, sens: Vec<bool>, psens: Vec<bool>, retsens: Vec<bool>, retm: Vec<u64>, retfull: Vec<bool>,
+    exact: Vec<bool>, said: Vec<bool>, sens: Vec<bool>, psens: Vec<bool>, retsens: Vec<bool>, retm: Vec<u64>, retfull: Vec<bool>,
     watch: Vec<u64>, watches: u64, gly: Vec<u64>, held: Vec<bool>, memos: Vec<Memo>, letters: Vec<Letters>, kept: Vec<Kept>, twins: Vec<u8>, folded: u64, closed: u64, ahead: bool, cleared: Vec<u64>, sought: Vec<bool>, lines: Vec<Ln>
 }
 
@@ -117,6 +117,6 @@ pub fn C.new(move src: Vec<u8>) -> C {
         sm: false, deferred: false, st: 0, noisy: 0, slots: 0, nest: 0, labels: 0, depth: 0, places: [], starts: [], fixes: [], inproc: false, retv: false,
         allnum: [], inlineable: [], inlined: [], inline_base: 0, deep: 0, small: false, fits: [], carried: [], bounds: [], hull: [], own: [], spine: NONE, have: [], loc: [], locd: [], cold: false, solo: false, sure: [], spilled: [], twice: false, relaxed: false, again: NONE, mods: [], acc: [], pokes: [], els: [],
         types: [], ftypes: [], idx_src: NONE, idx_loc: NONE, idx_list: 0, tys: [], endst: [], pstat: [], info: [], inforel: [], unsup: [], video: false, logs: false,
-        exact: [], sens: [], psens: [], retsens: [], retm: [], retfull: [],
+        exact: [], said: [], sens: [], psens: [], retsens: [], retm: [], retfull: [],
         watch: [], watches: 0, gly: [], held: [], memos: [], letters: [], kept: [], twins: [], folded: 0, closed: 0, ahead: false, cleared: [], sought: [], lines: [] }
 }
