@@ -20,7 +20,7 @@ use crate::loop_analysis::LoopAnalysis;
 use crate::machinst::{CompiledCode, CompiledCodeStencil};
 use crate::nan_canonicalization::do_nan_canonicalization;
 use crate::remove_constant_phis::do_remove_constant_phis;
-use crate::superblock::{known_branches, split_loops, thread_choices};
+use crate::superblock::{calls_aside, known_branches, split_loops, thread_choices};
 use crate::result::{CodegenResult, CompileResult};
 use crate::settings::{FlagsOrIsa, OptLevel};
 use crate::trace;
@@ -232,6 +232,7 @@ impl Context {
                 self.compute_domtree();
                 self.compute_loop_analysis();
             }
+            calls_aside(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis);
         }
 
         Ok(())
