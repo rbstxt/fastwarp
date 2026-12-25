@@ -21,6 +21,7 @@ jobs:
       - run: node tests/rt/lists.mjs
       - run: node tests/rt/insdel.mjs && node tests/rt/biglists.mjs 1 && node tests/rt/biglists.mjs 2
       - run: node tests/rt/pen.mjs 1 && node tests/rt/pen.mjs 2
+      - run: node tests/rt/pendraw.mjs 1 && node tests/rt/pendraw.mjs 2
       - run: node tests/rt/search.mjs 1 && node tests/rt/search.mjs 2 && node tests/rt/search.mjs 3
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
       - run: node tests/host/compare.mjs && node tests/host/random.mjs
@@ -30,6 +31,7 @@ jobs:
         timeout-minutes: 3
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
+      - run: node tests/host/render-life.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
