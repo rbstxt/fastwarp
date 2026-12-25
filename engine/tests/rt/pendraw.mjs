@@ -125,7 +125,7 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
         const u = U(), g = F(), from = u[cmd >>> 2] >>> 2, n = u[(cmd + 4) >>> 2];
         let outside = 0;
         for (let i = 0; i < n; i++) { const l = g.subarray(from + i * 10, from + i * 10 + 10); if (!(l[3] > 0) || Math.abs(l[6]) >= 240 || Math.abs(l[7]) >= 180) outside++; }
-        if (u[(cmd + 52) >>> 2] !== outside) fail('outside', outside, u[(cmd + 52) >>> 2]);
+        if (u[(cmd + 56) >>> 2] !== outside) fail('outside', outside, u[(cmd + 56) >>> 2]);
         seen += n;
         e.rt_cmd_reset();
     }

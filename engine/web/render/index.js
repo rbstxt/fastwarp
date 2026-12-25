@@ -1060,7 +1060,7 @@ class Renderer {
         const canScan = !!this.rt;
         const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
         // The runtime counts them against the default stage.
-        const outside = this.rt && this._cmdAddr === cmdPtr && this.stageWidth === 480 && this.stageHeight === 360 ? v.u32[ci + 13] : totalLines; // CMD_OUTSIDE_COUNT
+        const outside = this.rt && this._cmdAddr === cmdPtr && this.stageWidth === 480 && this.stageHeight === 360 ? v.u32[ci + 14] : totalLines; // CMD_OUTSIDE_COUNT
         const sift = canScan && outside * 2 >= totalLines;
 
         let settleMode = 0;
