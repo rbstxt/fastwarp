@@ -126,7 +126,9 @@ const recordCostume = async (renderer, costume, variant, silhouette, metrics) =>
         textureHash: await sha256(texture),
         silhouetteWidth: silhouette ? silhouette._width : 0,
         silhouetteHeight: silhouette ? silhouette._height : 0,
-        silhouetteHash: await sha256(silhouette && silhouette._colorData)
+        silhouetteHash: await sha256(silhouette && silhouette._colorData),
+        _texturePixels: texture,
+        _silhouettePixels: silhouette && silhouette._colorData
     };
 };
 
@@ -190,6 +192,26 @@ const prepare = async (build, info) => {
     };
 };
 
+
+const diffPixels = (a, b, width, height) => {
+    if (!a || !b || a.length !== b.length) return null;
+    let pixels = 0, channels = 0, alpha = 0, color = 0, maxDelta = 0;
+    const examples = [];
+    for (let at = 0; at < a.length; at++) {
+        const delta = Math.abs(a[at] - b[at]);
+        if (!delta) continue;
+        channels++;
+        if ((at & 3) === 3) alpha++; else color++;
+        if (delta > maxDelta) maxDelta = delta;
+        const pixel = at >> 2;
+        if (examples.length < 8) examples.push({x: pixel % width, y: Math.floor(pixel / width), channel: at & 3, base: a[at], opt: b[at]});
+    }
+    for (let at = 0; at < a.length; at += 4) {
+        if (a[at] !== b[at] || a[at + 1] !== b[at + 1] || a[at + 2] !== b[at + 2] || a[at + 3] !== b[at + 3]) pixels++;
+    }
+    return {pixels, channels, alpha, color, maxDelta, examples, width, height};
+};
+
 const sameNumber = (a, b) => a === b || (Number.isNaN(a) && Number.isNaN(b));
 const compareRecords = (base, opt) => {
     const mismatches = [];
@@ -204,7 +226,11 @@ const compareRecords = (base, opt) => {
                 if (!sameNumber(a[key], b[key])) bad.push(key);
             }
         }
-        if (bad.length) mismatches.push({costume: i, bad, base: a && {
+        const diffs = a && b ? {
+            texture: a.textureHash !== b.textureHash ? diffPixels(a._texturePixels, b._texturePixels, a.textureWidth, a.textureHeight) : null,
+            silhouette: a.silhouetteHash !== b.silhouetteHash ? diffPixels(a._silhouettePixels, b._silhouettePixels, a.silhouetteWidth, a.silhouetteHeight) : null
+        } : {};
+        if (bad.length) mismatches.push({costume: i, bad, diffs, base: a && {
             metrics: a.metrics, textureWidth: a.textureWidth, textureHeight: a.textureHeight,
             textureHash: a.textureHash && a.textureHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
             silhouetteHeight: a.silhouetteHeight, silhouetteHash: a.silhouetteHash && a.silhouetteHash.slice(0, 16)
