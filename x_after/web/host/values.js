@@ -119,7 +119,7 @@ export class Values {
         this._views();
         ptr >>>= 0;
         const len = Math.min(text.length, this.dv.getUint32(ptr, true));
-        const start = (ptr + 16) >>> 1;
+        const start = (ptr + 16) >> 1;
         for (let i = 0; i < len; i++) this.u16[start + i] = text.charCodeAt(i);
     }
 
