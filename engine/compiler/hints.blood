@@ -3,14 +3,16 @@
 /// 数や番号の計算には、めったに通らない遅い道(文字列が混ざっていた、桁があふれた、など)が必ず付く。遅い道は関数を呼ぶので、
 /// 何も言わないとブラウザは、その呼び出しのために値をメモリーへ逃がす命令を、いつも通る道の方にも置く。
 /// 片側だけが必ず遅い関数を呼ぶifに「そちらは稀」と書き添えると、逃がす命令は遅い道の中へ移る。意味は変わらず、
-/// 知らないブラウザはこの節を読み飛ばす。
+/// 知らないブラウザはこの節を読み飛ばす。中にループのある側には添えない。作品の計算はそのループの中にあり、周りの条件は
+/// 「1回でも回るなら」のようなものなので、稀と書くと、いちばんよく通る所が遅い道の扱いになる。
 namespace bwc
 
 /// 作品に書かれた条件のif。どちらを通るかは分からないので、何も添えない
 pub const FAIR: u64 = 0x2_0000_0000
 
-/// 開いている枠。at: ifの位置、ほかの枠はNONE。then、other: それぞれの側が、遅い関数を必ず呼ぶか。late: いまelseの側にいるか
-struct Arm { at: u64, then: bool, other: bool, late: bool }
+/// 開いている枠。at: ifの位置、ほかの枠はNONE。then、other: それぞれの側が、遅い関数を必ず呼ぶか。late: いまelseの側にいるか。
+/// loops: それぞれの側の中にループがあるか(1: then、2: other)
+struct Arm { at: u64, then: bool, other: bool, late: bool, loops: u64 }
 
 /// 命令の次の位置。知らない命令はNONE
 fn beyond(o: Vec<u8>, at: u64) -> u64 {
@@ -43,13 +45,20 @@ pub fn hints(mut c: C, head: u64) {
         let op = c.o[at]
         let to = beyond(c.o, at)
         if to == NONE { return }
+        if op == 0x03 {
+            for k in 0..open.len() {
+                let side: u64 = if open[k].late { 2 } else { 1 }
+                open[k].loops |= side
+            }
+        }
         if op is 0x02 | 0x03 | 0x04 | 0x06 {
-            open.push(Arm { at: if op == 0x04 { at } else { NONE }, then: false, other: false, late: false })
+            open.push(Arm { at: if op == 0x04 { at } else { NONE }, then: false, other: false, late: false, loops: 0 })
         } else if op == 0x05 {
             if open.len() != 0 { open[open.len() - 1].late = true }
         } else if op == 0x0B && open.len() != 0 {
-            let x = open.pop() ?? Arm { at: NONE, then: false, other: false, late: false }
-            if x.at != NONE && x.then != x.other {
+            let x = open.pop() ?? Arm { at: NONE, then: false, other: false, late: false, loops: 0 }
+            let slow: u64 = if x.then { 1 } else { 2 }
+            if x.at != NONE && x.then != x.other && (x.loops & slow) == 0 {
                 let lo: u64 = 0
                 let hi = fair.len()
                 while lo < hi {
