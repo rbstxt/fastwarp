@@ -152,7 +152,38 @@ function compileSize(p) {
   const mem = new WebAssembly.Memory({initial: 1});
   e.bwc_emit(c, 0);
   const r = new Uint32Array(e.memory.buffer, c, 8);
-  return {wasm: r[1], scripts: JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, r[4], r[5]).slice()))};
+  return {wasm: r[1], bytes: new Uint8Array(e.memory.buffer, r[0], r[1]).slice(), scripts: JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, r[4], r[5]).slice()))};
+}
+
+function multiResultFunctions(bytes) {
+  let at = 8;
+  const uleb = () => {
+    let x = 0, shift = 0;
+    for (;;) {
+      const b = bytes[at++];
+      x |= (b & 127) << shift;
+      shift += 7;
+      if (b < 128) return x;
+    }
+  };
+  const types = [], funcs = [];
+  while (at < bytes.length) {
+    const section = bytes[at++], size = uleb(), end = at + size;
+    if (section === 1) {
+      for (let n = uleb(); n; n--) {
+        assert.equal(bytes[at++], 0x60);
+        const params = uleb();
+        at += params;
+        const results = uleb();
+        types.push(results);
+        at += results;
+      }
+    } else if (section === 3) {
+      for (let n = uleb(); n; n--) funcs.push(uleb());
+    }
+    at = end;
+  }
+  return funcs.filter(i => types[i] > 1).length;
 }
 
 async function earlyStops() {
@@ -350,6 +381,31 @@ async function recursiveArgumentCache() {
   await check('argument-index cache across mutating call', q.done());
 }
 
+function carryingCostShape() {
+  const paddedLeaf = b => {
+    const leaf = b.proc('leaf');
+    leaf.define([b.change('z0', 1), b.change('z1', 1), ...Array.from({length: 20}, (_, i) => b.out('x' + i))]);
+    return leaf;
+  };
+
+  // A call alone in one arm has no adjacent straight-line use whose memory traffic it can save.
+  {
+    const b = builder({z0: 0, z1: 0});
+    const leaf = paddedLeaf(b), use = b.proc('use %s', ['x']);
+    use.define([b.iff(b.cmp('equals', b.arg('x'), 0), [leaf.call()], [b.out('off')])]);
+    b.flag(use.call(0));
+    assert.equal(multiResultFunctions(compileSize(b.done()).bytes), 0, 'isolated branch-arm call carries hidden results');
+  }
+
+  // In a straight-line sequence the same block does save writes and reads around the call boundary.
+  {
+    const b = builder({z0: 0, z1: 0});
+    const leaf = paddedLeaf(b);
+    b.flag(b.change('z0', 1), leaf.call(), b.out(b.v('z0')), b.change('z1', 1), leaf.call(), b.out(b.v('z1')));
+    assert.ok(multiResultFunctions(compileSize(b.done()).bytes) > 0, 'straight-line call did not carry hidden results');
+  }
+}
+
 function depthProject(carried, depth) {
   const vars = {n: 0};
   for (let i = 0; i < carried; i++) vars['z' + i] = i + 1;
@@ -451,6 +507,7 @@ await externallyVisibleReads();
 await tailArgumentSwap();
 await recursiveArgumentCache();
 boundedInlineProjects();
+carryingCostShape();
 const randomValues = await randomListRecursion(+(process.argv[2] ?? 1), +(process.argv[3] ?? 80));
 
 // Recursion depth is a smoke check here; the comparison against main is reported in the PR.

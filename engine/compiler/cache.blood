@@ -403,7 +403,11 @@ pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
     }
 }
 
-pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
+pub fn walk_one(c: C, s: S, mut m: Vec<u64>) { walk_one_mode(c, s, mut m, true) }
+
+/// 文1つだけを調べるか(deep=false)、制御の中身までたどるか(deep=true)を選べるようにしたもの。
+/// 隣にある文だけを数える費用の解析では、実行されるとは限らない腕の中を直接の読み書きに見せない。
+fn walk_one_mode(c: C, s: S, mut m: Vec<u64>, deep: bool) {
     if !quiet(s) { m[c.vs.len()] |= 1 }
     match s.op {
         .Set => {
@@ -432,19 +436,21 @@ pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
         }
         .If => {
             see(c, s.a, mut m)
-            walk(c, s.b, mut m)
-            walk(c, s.c, mut m)
+            if deep {
+                walk(c, s.b, mut m)
+                walk(c, s.c, mut m)
+            }
         }
         .Repeat | .Until | .While => {
             see(c, s.a, mut m)
-            walk(c, s.b, mut m)
+            if deep { walk(c, s.b, mut m) }
         }
-        .Forever => walk(c, s.b, mut m),
+        .Forever => { if deep { walk(c, s.b, mut m) } }
         .For => {
             if (m[s.a] & 2) != 0 { m[s.a] |= 64 }
             m[s.a] |= 2
             see(c, s.b, mut m)
-            walk(c, s.c, mut m)
+            if deep { walk(c, s.c, mut m) }
         }
         .Goto => {
             if s.a != NONE { see(c, s.a, mut m) }
@@ -469,6 +475,9 @@ pub fn walk_one(c: C, s: S, mut m: Vec<u64>) {
         _ => {}
     }
 }
+
+/// 制御の中身へ入らず、文1つが直接触れるものだけを調べる。
+pub fn shallow_one(c: C, s: S, mut m: Vec<u64>) { walk_one_mode(c, s, mut m, false) }
 
 fn carries(c: C, p: u64, v: u64) -> bool {
     if p >= c.carried.len() { return false }
