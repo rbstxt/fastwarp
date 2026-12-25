@@ -2706,13 +2706,9 @@ fn truth(c: C, i: u64) -> u64 {
 }
 
 fn definite(n: N) -> bool { n.op == Op.Num && n.f != 0.0 && n.f - n.f == 0.0 }
-fn finite(n: N) -> bool { n.op == Op.Num && n.f - n.f == 0.0 }
 
 /// 文字列や真偽値がありうる葉かリストの要素
 fn valued_side(n: N) -> bool { (n.op == Op.Get || is_leaf(n.op)) && (n.m & 48) != 0 }
-
-/// 空文字と数値だけがありうる葉かリストの要素。空文字はタグ付きNaNなので、数値とそのまま比べても等しくならない
-fn numeric_side(n: N) -> bool { (n.op == Op.Get || is_leaf(n.op)) && (n.m & 48) == 0 }
 
 fn leaf_or_item(mut c: C, i: u64) {
     if settled(c, i) {
@@ -3383,13 +3379,6 @@ fn compare(mut c: C, n: N, forks: bool) {
         val(mut c, n.a)
         val(mut c, n.b)
         c.call_(slow_op(n.op))
-        return
-    }
-    if n.op == Op.Eq && (finite(a) && numeric_side(b) || finite(b) && numeric_side(a)) {
-        let x = if finite(a) { n.b } else { n.a }
-        nf(mut c, x)
-        c.f64(if finite(a) { a.f } else { b.f })
-        c.b(0x61)
         return
     }
     if n.op == Op.Eq && (definite(a) && valued_side(b) || definite(b) && valued_side(a)) {

@@ -269,6 +269,19 @@ async function argumentIndexValues() {
   }
 }
 
+async function comparedTextIndexes() {
+  // A constant compared with a list item: the index may be text that still names an item (' 2', 'last'),
+  // so the comparison may only treat it as out of range after Scratch's own index rules have been applied.
+  for (const x of [' 2', '2 ', '2e0', '0x2', '2.7', 'last', 'random', '', 'x', '9', 2, 9]) for (const k of [0, 1, 20]) {
+    const b = builder({i: 0, n: 0}, {L: [k ? 1 : 0, k, 1]});
+    const p = b.proc('edge %s', ['a']);
+    const seen = i => [b.iff(b.cmp('equals', k, b.item('L', i)), [b.change('n', 1)]), b.out(b.v('n')), b.iff(b.cmp('equals', b.item('L', i), k), [b.change('n', 1)]), b.out(b.v('n'))];
+    p.define([b.set('i', b.arg('a')), ...seen(b.v('i')), ...seen(b.arg('a')), b.set('i', b.op('add', b.v('i'), 1)), ...seen(b.v('i'))]);
+    b.flag(p.call(b.str(x)));
+    await check('compared index ' + JSON.stringify([x, k]), b.done());
+  }
+}
+
 async function externallyVisibleReads() {
   // sensing_of reads a variable from memory by name. A dirty local copy must be written before it.
   {
@@ -433,6 +446,7 @@ await glyphs();
 await digitLetterGlyphs();
 await argumentListIndexes();
 await argumentIndexValues();
+await comparedTextIndexes();
 await externallyVisibleReads();
 await tailArgumentSwap();
 await recursiveArgumentCache();
