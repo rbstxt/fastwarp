@@ -36,10 +36,41 @@ export function genCounting(rnd) {
     costumes: [{ name: 'c', assetId, md5ext: assetId + '.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }],
     sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
 }
+// A variable joined to itself inside a repeat doubles at every turn. A few calls in a row can ask
+// JavaScript for more memory than the machine has before String length itself reaches its limit.
+function selfGrowingText(p) {
+  const blocks = p.targets.at(-1).blocks;
+  const expr = (x, v, joined, seen) => {
+    const node = x?.[1];
+    if (Array.isArray(node)) return joined && node[0] === 12 && node[1] === v;
+    if (typeof node !== 'string' || seen.has(node)) return false;
+    seen.add(node);
+    const b = blocks[node];
+    if (!b) return false;
+    const here = joined || b.opcode === 'operator_join';
+    return Object.values(b.inputs).some(input => expr(input, v, here, seen));
+  };
+  const stack = (id, seen = new Set()) => {
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const b = blocks[id];
+      if (!b) return false;
+      const variable = b.fields.VARIABLE?.[0];
+      if (b.opcode === 'data_setvariableto' && expr(b.inputs.VALUE, variable, false, new Set())) return true;
+      for (const [name, input] of Object.entries(b.inputs)) if (/SUBSTACK/.test(name) && stack(input[1], seen)) return true;
+      id = b.next;
+    }
+    return false;
+  };
+  return Object.values(blocks).some(b => /^control_(repeat|while|repeat_until|forever)$/.test(b.opcode) &&
+    Object.entries(b.inputs).some(([name, input]) => /SUBSTACK/.test(name) && stack(input[1])));
+}
+
 export async function checkCounting(bw, tw, rnd, n) {
-  let bad = 0, values = 0;
+  let bad = 0, values = 0, growing = 0;
   for (let k = 0; k < n; k++) {
     const p = genCounting(rnd);
+    if (selfGrowingText(p)) { growing++; continue; }
     // A text that is joined to itself in every round gets too long for JavaScript.
     let a; try { a = await tw(p, 10); } catch (x) { if (x instanceof RangeError) continue; throw x; }
     let b; try { b = bw(p); } catch (x) { b = { out: [String(x)] }; }
@@ -51,6 +82,6 @@ export async function checkCounting(bw, tw, rnd, n) {
       break;
     }
   }
-  console.log(`counting loops fuzz: ${n} projects, ${values} values, ${bad} bad`);
+  console.log(`counting loops fuzz: ${n} projects, ${values} values, ${growing} self-growing, ${bad} bad`);
   return bad || !values;
 }
