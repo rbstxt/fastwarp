@@ -30,9 +30,9 @@ use crate::{FxHashMap, FxHashSet};
 use alloc::vec::Vec;
 
 /// What is copied of one loop has at most so many instructions.
-const MOST_OF_LOOP: usize = 600;
+const MOST_OF_LOOP: usize = 2000;
 /// And of all loops of a function together.
-const MOST_OF_FUNCTION: usize = 6000;
+const MOST_OF_FUNCTION: usize = 20000;
 
 struct Splitter<'a> {
     func: &'a mut Function,
