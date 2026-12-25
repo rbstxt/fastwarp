@@ -69,7 +69,7 @@ export class HostTarget {
         this.info = info;
         this.ptr = ptr >>> 0;
         // Index of the dirty word in an Int32Array view of memory.
-        this.dirtyWord = (this.ptr >> 2) + (TargetOffset.dirty >> 2);
+        this.dirtyWord = (this.ptr >>> 2) + (TargetOffset.dirty >>> 2);
         this.id = nextHostId++;
         this.name = info.name;
         this.isStage = !!info.isStage;
@@ -93,7 +93,7 @@ export class HostTarget {
         if (!wb) return;
         const {values} = this.runtime;
         values.refresh();
-        values.i32[(wb >> 2) + B_FLAGS] |= B_SLOW;
+        values.i32[(wb >>> 2) + B_FLAGS] |= B_SLOW;
     }
 
     _syncSlow () {
@@ -102,8 +102,8 @@ export class HostTarget {
         const slow = this.soundEffects !== NO_SOUND_EFFECTS || this.edgeActivatedHatValues !== NO_VALUES || !!this.extensionState;
         const {values} = this.runtime;
         values.refresh();
-        if (slow) values.i32[(wb >> 2) + B_FLAGS] |= B_SLOW;
-        else values.i32[(wb >> 2) + B_FLAGS] &= ~B_SLOW;
+        if (slow) values.i32[(wb >>> 2) + B_FLAGS] |= B_SLOW;
+        else values.i32[(wb >>> 2) + B_FLAGS] &= ~B_SLOW;
     }
 
     ownSoundEffects () {
@@ -256,23 +256,23 @@ export class HostTarget {
             slow = true;
         }
 
-        const {i32} = values, at = ptr >> 2, from = this.ptr >> 2, oldBase = i32[from + (TargetOffset.vars >> 2)] >>> 0;
-        i32.copyWithin(at, from, from + (TARGET_BYTES >> 2));
-        i32[at + (TargetOffset.cloneId >> 2)] = runtime.allocateCloneId ? runtime.allocateCloneId() : nextCloneId++;
-        i32[at + (TargetOffset.isStage >> 2)] = 0;
-        i32[at + (TargetOffset.draggable >> 2)] &= 1; // not being dragged
+        const {i32} = values, at = ptr >>> 2, from = this.ptr >>> 2, oldBase = i32[from + (TargetOffset.vars >>> 2)] >>> 0;
+        i32.copyWithin(at, from, from + (TARGET_BYTES >>> 2));
+        i32[at + (TargetOffset.cloneId >>> 2)] = runtime.allocateCloneId ? runtime.allocateCloneId() : nextCloneId++;
+        i32[at + (TargetOffset.isStage >>> 2)] = 0;
+        i32[at + (TargetOffset.draggable >>> 2)] &= 1; // not being dragged
         // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
-        values.f64[(ptr + TargetOffset.volume) >> 3] = 100;
-        const wb = body.wasmBody >> 2;
+        values.f64[(ptr + TargetOffset.volume) >>> 3] = 100;
+        const wb = body.wasmBody >>> 2;
         i32[wb + B_FLAGS] = B_MATERIALIZED | B_JS_OWNED | (slow ? B_SLOW : 0);
         i32[wb + B_PREV] = 0;
         i32[wb + B_NEXT] = 0;
-        const visible = i32[at + (TargetOffset.visible >> 2)] !== 0;
+        const visible = i32[at + (TargetOffset.visible >>> 2)] !== 0;
         if (vars) {
-            i32[at + (TargetOffset.vars >> 2)] = vars;
+            i32[at + (TargetOffset.vars >>> 2)] = vars;
             const {lists, scalars} = variableLayout(info);
             for (let i = 0; i < scalars.length; i += 2) {
-                i32.copyWithin((vars + scalars[i]) >> 2, (oldBase + scalars[i]) >> 2, (oldBase + scalars[i + 1]) >> 2);
+                i32.copyWithin((vars + scalars[i]) >>> 2, (oldBase + scalars[i]) >>> 2, (oldBase + scalars[i + 1]) >>> 2);
             }
             const {rt} = runtime;
             for (let i = 0; i < lists.length; i++) rt.rt_list_copy(vars + lists[i], oldBase + lists[i]);
@@ -303,8 +303,8 @@ export class HostTarget {
             for (let i = 0; i < lists.length; i++) rt.rt_list_root(vars + lists[i]);
             runtime.values.refresh();
         }
-        const wasmBody = (ptr + TARGET_BYTES) >>> 0, wb = wasmBody >> 2, {i32} = runtime.values;
-        i32.fill(0, wb, wb + (BODY_BYTES >> 2));
+        const wasmBody = (ptr + TARGET_BYTES) >>> 0, wb = wasmBody >>> 2, {i32} = runtime.values;
+        i32.fill(0, wb, wb + (BODY_BYTES >>> 2));
         i32[wb + B_TARGET] = ptr;
         i32[wb + B_VARS] = vars;
         i32[wb + B_SPRITE] = this.infoIndex;
@@ -343,7 +343,7 @@ export class HostTarget {
             scheduler.releaseBody(body);
             if (body.wasmBody) {
                 runtime.values.refresh();
-                const hlist = runtime.values.i32[(body.wasmBody >> 2) + B_HAT_THREADS] >>> 0;
+                const hlist = runtime.values.i32[(body.wasmBody >>> 2) + B_HAT_THREADS] >>> 0;
                 if (hlist) rt.rt_free(hlist);
             }
             if (body.vars) {

@@ -108,7 +108,7 @@ class Place {
     constructor (scheduler, ptr, slot, script, body) {
         this.scheduler = scheduler;
         this.ptr = ptr;
-        this.at = ptr >> 2;
+        this.at = ptr >>> 2;
         this.slot = slot;
         this.script = script;
         this.body = body;
@@ -179,11 +179,11 @@ export class Scheduler {
         this.clonePlan = runtime.scriptsByHat.get('clone') || null;
         const {rt} = runtime;
         const words = rt.rt_alloc(S_BYTES) >>> 0, messages = rt.rt_alloc(KNOWN * 16) >>> 0, table = rt.rt_alloc(64 * 4) >>> 0;
-        this.s = words >> 2;
-        this.io = runtime.ioPtr >> 2;
+        this.s = words >>> 2;
+        this.io = runtime.ioPtr >>> 2;
         const {i32} = this, {s} = this;
-        i32.fill(0, s, s + (S_BYTES >> 2));
-        i32.fill(-1, messages >> 2, (messages >> 2) + (KNOWN * 4)); // no value is this
+        i32.fill(0, s, s + (S_BYTES >>> 2));
+        i32.fill(-1, messages >>> 2, (messages >>> 2) + (KNOWN * 4)); // no value is this
         i32[s + S_TABLE] = table;
         i32[s + S_CAP] = 64;
         i32[s + S_GEN] = i32[s + S_LAYOUT] = i32[s + S_EVERY] = i32[s + S_ENDED] = 1;
@@ -213,24 +213,24 @@ export class Scheduler {
             const hats = (this.clonePlan && this.clonePlan[k]) || NOTHING;
             const hatPtr = hats.length ? rt.rt_alloc(hats.length * 8) >>> 0 : 0;
             const {i32} = this;
-            const b = wb >> 2;
-            i32.fill(0, b, b + (BODY_BYTES >> 2));
+            const b = wb >>> 2;
+            i32.fill(0, b, b + (BODY_BYTES >>> 2));
             i32[b + B_TARGET] = target.ptr;
             i32[b + B_VARS] = (info.vars || 0) >>> 0;
             i32[b + B_SPRITE] = k;
             i32[b + B_FLAGS] = B_ORIGINAL | B_MATERIALIZED | B_JS_OWNED;
             if (listOffsPtr) {
-                const lo = listOffsPtr >> 2;
+                const lo = listOffsPtr >>> 2;
                 for (let j = 0; j < lists.length; j++) i32[lo + j] = lists[j];
             }
             if (hatPtr) {
-                const hp = hatPtr >> 2;
+                const hp = hatPtr >>> 2;
                 for (let j = 0; j < hats.length; j++) {
                     i32[hp + j * 2] = hats[j].func | 0;
                     i32[hp + j * 2 + 1] = hats[j].frame | 0;
                 }
             }
-            const sp = (spritesPtr >> 2) + k * SP_BYTES_W;
+            const sp = (spritesPtr >>> 2) + k * SP_BYTES_W;
             i32[sp + SP_ORIG_PTR] = target.ptr;
             i32[sp + SP_ORIG_BODY] = wb;
             i32[sp + SP_VARS_SIZE] = info.varsSize >>> 0;
@@ -252,9 +252,9 @@ export class Scheduler {
         for (let i = 0; i < exec.length; i++) {
             const wb = exec[i].body.wasmBody;
             if (!wb) continue;
-            i32[(wb >> 2) + B_PREV] = prev;
-            i32[(wb >> 2) + B_NEXT] = 0;
-            if (prev) i32[(prev >> 2) + B_NEXT] = wb;
+            i32[(wb >>> 2) + B_PREV] = prev;
+            i32[(wb >>> 2) + B_NEXT] = 0;
+            if (prev) i32[(prev >>> 2) + B_NEXT] = wb;
             else i32[s + S_LAYER_HEAD] = wb;
             prev = wb;
         }
@@ -274,15 +274,15 @@ export class Scheduler {
     get inRealTime () { return this.timer.timeElapsed === StepTimer.prototype.timeElapsed; }
 
     _placeAt (ptr, i32 = this.i32) {
-        const slot = i32[(ptr >> 2) + T_SLOT];
+        const slot = i32[(ptr >>> 2) + T_SLOT];
         const place = slot ? this.slots[slot] : null;
         return place && place.body ? place : this._adoptPlace(ptr);
     }
 
     _scriptForWasmThread (ptr, i32) {
-        const at = ptr >> 2, wb = i32[at + T_BODY] >>> 0;
+        const at = ptr >>> 2, wb = i32[at + T_BODY] >>> 0;
         if (!wb) return null;
-        const spriteIdx = i32[(wb >> 2) + B_SPRITE], func = i32[at + T_FUNC];
+        const spriteIdx = i32[(wb >>> 2) + B_SPRITE], func = i32[at + T_FUNC];
         const hats = this.clonePlan && this.clonePlan[spriteIdx];
         if (!hats) return null;
         if (hats.length === 1) return hats[0];
@@ -292,7 +292,7 @@ export class Scheduler {
 
     _adoptPlace (ptr) {
         this.runtime.syncClones();
-        const {i32} = this, at = ptr >> 2;
+        const {i32} = this, at = ptr >>> 2;
         const slot = i32[at + T_SLOT];
         if (slot) return this.slots[slot];
         const script = this._scriptForWasmThread(ptr, i32);
@@ -306,13 +306,13 @@ export class Scheduler {
     adoptCloneThreads (jsBody, wasmBody, spriteIdx) {
         const hats = this.clonePlan && this.clonePlan[spriteIdx];
         if (!hats || !hats.length) return;
-        const {i32} = this, wb = wasmBody >> 2, n = hats.length;
+        const {i32} = this, wb = wasmBody >>> 2, n = hats.length;
         const places = jsBody.places ||= new Map();
-        const hlist = n > 1 ? (i32[wb + B_HAT_THREADS] >>> 0) >> 2 : 0;
+        const hlist = n > 1 ? (i32[wb + B_HAT_THREADS] >>> 0) >>> 2 : 0;
         for (let k = 0; k < n; k++) {
             const ptr = (n === 1 ? i32[wb + B_FIRST_THREAD] : i32[hlist + k]) >>> 0;
             if (!ptr) continue;
-            const at = ptr >> 2, slot = i32[at + T_SLOT];
+            const at = ptr >>> 2, slot = i32[at + T_SLOT];
             let place;
             if (slot) {
                 place = this.slots[slot];
@@ -332,7 +332,7 @@ export class Scheduler {
     returnWasmBody (jsBody, spriteIdx) {
         const {i32, s} = this, sprites = i32[s + S_SPRITES] >>> 0;
         if (!sprites || spriteIdx >= i32[s + S_SPRITE_COUNT]) return false;
-        const sp = (sprites >> 2) + spriteIdx * SP_BYTES_W;
+        const sp = (sprites >>> 2) + spriteIdx * SP_BYTES_W;
         if (i32[sp + SP_FREE_COUNT] >= MOST_POOL) return false;
         const wb = jsBody.wasmBody;
         if (jsBody.places) {
@@ -350,7 +350,7 @@ export class Scheduler {
             jsBody.places = null;
             jsBody.singlePlace = null;
         }
-        const now = this.i32, b = wb >> 2;
+        const now = this.i32, b = wb >>> 2;
         now[b + B_FLAGS] = B_DISPOSED;
         now[b + B_PREV] = 0;
         now[b + B_NEXT] = 0;
@@ -362,9 +362,9 @@ export class Scheduler {
     }
 
     _releaseWasmThread (ptr, i32) {
-        const b = i32[(ptr >> 2) + T_BODY] >>> 0;
+        const b = i32[(ptr >>> 2) + T_BODY] >>> 0;
         if (!b) return;
-        const bw = b >> 2, bflags = i32[bw + B_FLAGS];
+        const bw = b >>> 2, bflags = i32[bw + B_FLAGS];
         if (bflags & B_JS_OWNED) return;
         const lt = (i32[bw + B_LIVE_THREADS] - 1) | 0;
         i32[bw + B_LIVE_THREADS] = lt;
@@ -382,12 +382,12 @@ export class Scheduler {
 
     /** The thread that runs right now. */
     get activeThread () {
-        const ptr = this.i32[this.s + S_CURRENT];
+        const ptr = this.i32[this.s + S_CURRENT] >>> 0;
         return ptr ? this._placeAt(ptr).thread : null;
     }
     /** Its place, for those who need no more. */
     get activePlace () {
-        const {i32} = this, ptr = i32[this.s + S_CURRENT];
+        const {i32} = this, ptr = i32[this.s + S_CURRENT] >>> 0;
         return ptr ? this._placeAt(ptr, i32) : null;
     }
     set activeThread (thread) { this.i32[this.s + S_CURRENT] = thread ? thread.place.ptr : 0; }
@@ -395,8 +395,8 @@ export class Scheduler {
     _places () {
         this.runtime.syncClones();
         if (this.fresh) return this.fresh;
-        const {i32, s} = this, table = i32[s + S_TABLE] >> 2, places = [];
-        for (let i = 0, n = i32[s + S_COUNT]; i < n; i++) if (i32[table + i]) places.push(this._placeAt(i32[table + i]));
+        const {i32, s} = this, table = i32[s + S_TABLE] >>> 2, places = [];
+        for (let i = 0, n = i32[s + S_COUNT]; i < n; i++) if (i32[table + i]) places.push(this._placeAt(i32[table + i] >>> 0));
         return places;
     }
 
@@ -430,9 +430,9 @@ export class Scheduler {
         const ptr = rt.rt_alloc(T_BYTES) >>> 0, frame = size ? rt.rt_alloc(size) >>> 0 : 0;
         const place = new Place(this, ptr, this.slots.length, script, body), {i32} = this;
         this.slots.push(place);
-        i32.fill(0, place.at, place.at + (T_BYTES >> 2));
+        i32.fill(0, place.at, place.at + (T_BYTES >>> 2));
         if (frame) {
-            i32.fill(0, frame >> 2, (frame + size) >> 2);
+            i32.fill(0, frame >>> 2, (frame + size) >>> 2);
             // For good: an empty frame holds nothing.
             rt.rt_root_add(frame, size);
         }
@@ -471,7 +471,7 @@ export class Scheduler {
     /** No pass will run any of the scripts there. Their frames are empty then. */
     isIdle (body) {
         const {i32} = this;
-        if (i32[this.s + S_CURRENT] && i32[(i32[this.s + S_CURRENT] >> 2) + T_TARGET] === body.ptr) return false;
+        if (i32[this.s + S_CURRENT] && (i32[(i32[this.s + S_CURRENT] >>> 2) + T_TARGET] >>> 0) === body.ptr) return false;
         if (body.places) {
             if (body.singlePlace) {
                 if (i32[body.singlePlace.at + T_PLACE] !== NOWHERE) return false;
@@ -502,16 +502,16 @@ export class Scheduler {
     // Empties the frame. Those of custom blocks still running are linked at +4; compiled code zeroes links it
     // has already released. Each of them can be a GC root, so it stops being one first.
     _clean (place) {
-        const {rt} = this.runtime, {i32} = this, frame = i32[place.at + T_FRAME] >> 2;
+        const {rt} = this.runtime, {i32} = this, frame = i32[place.at + T_FRAME] >>> 2;
         if (!frame) return;
         let child = i32[frame + 1] >>> 0;
         while (child) {
-            const next = i32[(child + 4) >> 2] >>> 0;
+            const next = i32[(child + 4) >>> 2] >>> 0;
             rt.rt_root_remove(child);
             rt.rt_free(child);
             child = next;
         }
-        i32.fill(0, frame, frame + (i32[place.at + T_SIZE] >> 2));
+        i32.fill(0, frame, frame + (i32[place.at + T_SIZE] >>> 2));
     }
 
     _ensureRoom (need) {
@@ -519,8 +519,8 @@ export class Scheduler {
         let cap = this.i32[s + S_CAP];
         if (need <= cap) return;
         while (cap < need) cap *= 2;
-        const table = rt.rt_alloc(cap * 4) >>> 0, {i32} = this, old = i32[s + S_TABLE];
-        i32.copyWithin(table >> 2, old >> 2, (old >> 2) + i32[s + S_COUNT]);
+        const table = rt.rt_alloc(cap * 4) >>> 0, {i32} = this, old = i32[s + S_TABLE] >>> 0;
+        i32.copyWithin(table >>> 2, old >>> 2, (old >>> 2) + i32[s + S_COUNT]);
         i32[s + S_TABLE] = table;
         i32[s + S_CAP] = cap;
         rt.rt_free(old);
@@ -537,7 +537,7 @@ export class Scheduler {
                 this._ensureRoom(at + 1);
                 i32 = this.i32;
             }
-            i32[(i32[s + S_TABLE] >> 2) + at] = place.ptr;
+            i32[(i32[s + S_TABLE] >>> 2) + at] = place.ptr;
             i32[s + S_COUNT] = at + 1;
         }
         i32[place.at + T_PLACE] = at;
@@ -567,7 +567,7 @@ export class Scheduler {
         const {i32, s} = this, at = i32[place.at + T_PLACE];
         if (at === NOWHERE) return this._push(place);
         if (at === LEFT_BEHIND) return this._push(this._replace(place));
-        const running = i32[s + S_CURRENT] === place.ptr;
+        const running = (i32[s + S_CURRENT] >>> 0) === place.ptr;
         if (restarts) {
             // In the same place of the table. A script that starts itself over goes on until it waits or ends, and
             // counts in this pass like any other, but it has left the table.
@@ -595,7 +595,7 @@ export class Scheduler {
     _put (at, place) {
         const {i32} = this;
         if (this.fresh) this.fresh[at] = place;
-        else i32[(i32[this.s + S_TABLE] >> 2) + at] = place ? place.ptr : 0;
+        else i32[(i32[this.s + S_TABLE] >>> 2) + at] = place ? place.ptr : 0;
     }
 
     // The scripts that a hat starts, in order, as places. For messages, rt_send reads them too.
@@ -622,11 +622,11 @@ export class Scheduler {
             to.ptr = rt.rt_alloc(8 + (to.room * 4)) >>> 0;
             if (old) {
                 const {i32, s} = this;
-                for (let i = 0, at = (i32[s + S_MESSAGES] >> 2) + 2; i < KNOWN; i++, at += 4) if (i32[at] === old) i32[at] = to.ptr;
+                for (let i = 0, at = (i32[s + S_MESSAGES] >>> 2) + 2; i < KNOWN; i++, at += 4) if ((i32[at] >>> 0) === old) i32[at] = to.ptr;
                 rt.rt_free(old);
             }
         }
-        const {i32} = this, at = to.ptr >> 2;
+        const {i32} = this, at = to.ptr >>> 2;
         i32[at] = to.layout;
         i32[at + 1] = n;
         for (let i = 0; i < n; i++) i32[at + 2 + i] = to.places[i].ptr;
@@ -637,7 +637,7 @@ export class Scheduler {
         const to = this._receivers(plan);
         if (!to.ptr) this._writeReceivers(to);
         const low = Number(text & 0xffffffffn) | 0, {i32} = this;
-        const at = (i32[this.s + S_MESSAGES] >> 2) + (((low >>> 3) & (KNOWN - 1)) * 4);
+        const at = (i32[this.s + S_MESSAGES] >>> 2) + (((low >>> 3) & (KNOWN - 1)) * 4);
         i32[at] = low;
         i32[at + 1] = Number(text >> 32n) | 0;
         i32[at + 2] = to.ptr;
@@ -702,7 +702,7 @@ export class Scheduler {
         this.mustPassAgain();
         this.stopped = true;
         // The pass takes care of the one that runs when it returns.
-        if (i32[s + S_CURRENT] !== place.ptr) this._clean(place);
+        if ((i32[s + S_CURRENT] >>> 0) !== place.ptr) this._clean(place);
     }
 
     /** Ends the threads of a sprite or clone. `exception`: the running one. */
@@ -719,7 +719,7 @@ export class Scheduler {
     }
 
     stopAll () {
-        const {i32, s} = this, current = i32[s + S_CURRENT];
+        const {i32, s} = this, current = i32[s + S_CURRENT] >>> 0;
         // As in scratch-vm, only the script that asked stops at once: the others in the same pass
         // still get their turn, and nothing runs them again.
         if (current) this._stop(this._placeAt(current));
@@ -754,13 +754,13 @@ export class Scheduler {
     _settle () {
         if (this.fresh) {
             this.runtime.syncClones();
-            const {fresh, i32, s} = this, table = i32[s + S_TABLE] >> 2, old = [];
-            for (let i = 0; i < i32[s + S_COUNT]; i++) if (i32[table + i]) old.push(this._placeAt(i32[table + i]));
+            const {fresh, i32, s} = this, table = i32[s + S_TABLE] >>> 2, old = [];
+            for (let i = 0; i < i32[s + S_COUNT]; i++) if (i32[table + i]) old.push(this._placeAt(i32[table + i] >>> 0));
             this.fresh = null;
             i32[s + S_COUNT] = 0;
             this._drop(old);
             this._ensureRoom(fresh.length);
-            const now = this.i32, to = now[s + S_TABLE] >> 2;
+            const now = this.i32, to = now[s + S_TABLE] >>> 2;
             fresh.forEach((place, i) => { now[to + i] = place ? place.ptr : 0; });
             now[s + S_COUNT] = fresh.length;
             now[s + S_STOPPED] |= 1;
@@ -783,10 +783,10 @@ export class Scheduler {
     // Takes the threads that are over out of the table.
     _sweep () {
         this.stopped = false;
-        const {i32, s} = this, table = i32[s + S_TABLE] >> 2;
+        const {i32, s} = this, table = i32[s + S_TABLE] >>> 2;
         let kept = 0;
         for (let i = 0, n = i32[s + S_COUNT]; i < n; i++) {
-            const ptr = i32[table + i], at = ptr >> 2;
+            const ptr = i32[table + i] >>> 0, at = ptr >>> 2;
             if (!ptr) continue;
             if (i32[at + T_STATUS] !== STATUS_DONE) {
                 i32[table + kept] = ptr;
@@ -810,14 +810,14 @@ export class Scheduler {
     // The scripts that have ended since the last time, each once.
     _takeEnded () {
         const {i32, s} = this;
-        let ptr = i32[s + S_ENDED];
+        let ptr = i32[s + S_ENDED] >>> 0;
         if (ptr === 1) return NOTHING;
         const scripts = [];
         while (ptr !== 1) {
-            const at = ptr >> 2, slot = i32[at + T_SLOT];
+            const at = ptr >>> 2, slot = i32[at + T_SLOT];
             const script = slot ? this.slots[slot].script : this._scriptForWasmThread(ptr, i32);
             if (script) scripts.push(script);
-            const next = i32[at + T_ENDED];
+            const next = i32[at + T_ENDED] >>> 0;
             i32[at + T_ENDED] = 0;
             ptr = next;
         }
@@ -827,19 +827,19 @@ export class Scheduler {
 
     /** Has the running thread wait for these: a handle for `busy`, or 0. */
     waitFor (threads) {
-        const current = this.i32[this.s + S_CURRENT] >> 2;
+        const current = this.i32[this.s + S_CURRENT] >>> 2;
         if (!threads.length || !current) return 0;
         const {rt} = this.runtime;
-        let ptr = this.i32[current + T_WAITED];
-        if (!ptr || this.i32[(ptr >> 2) + 1] < threads.length) {
+        let ptr = this.i32[current + T_WAITED] >>> 0;
+        if (!ptr || this.i32[(ptr >>> 2) + 1] < threads.length) {
             if (ptr) rt.rt_free(ptr);
             const room = Math.max(3, threads.length);
             ptr = rt.rt_alloc(8 + (room * 8)) >>> 0;
             const {i32} = this;
             i32[current + T_WAITED] = ptr;
-            i32[(ptr >> 2) + 1] = room;
+            i32[(ptr >>> 2) + 1] = room;
         }
-        const {i32} = this, at = ptr >> 2;
+        const {i32} = this, at = ptr >>> 2;
         i32[at] = threads.length;
         threads.forEach((thread, i) => {
             i32[at + 2 + (i * 2)] = thread.place.ptr;
@@ -878,7 +878,7 @@ export class Scheduler {
         const {s} = this;
         let active = 0, idle = 0, stopped = 0;
         for (let i = 0; i < this.i32[s + S_COUNT]; i++) {
-            const {i32} = this, ptr = i32[(i32[s + S_TABLE] >> 2) + i], at = ptr >> 2;
+            const {i32} = this, ptr = i32[(i32[s + S_TABLE] >>> 2) + i] >>> 0, at = ptr >>> 2;
             if (!ptr || i32[at + T_STATUS] === STATUS_DONE) {
                 stopped = 1;
                 continue;
@@ -901,7 +901,7 @@ export class Scheduler {
 
     // Ends the thread the generated loop was running when it threw. False if there was none.
     _failCurrent (error) {
-        const {i32, s, runtime} = this, ptr = i32[s + S_CURRENT];
+        const {i32, s, runtime} = this, ptr = i32[s + S_CURRENT] >>> 0;
         const place = ptr ? this._placeAt(ptr) : null;
         runtime.errors.push(`${place ? place.target.name : 'threads'}: ${error && error.stack || error}`);
         if (!place) return false;
@@ -919,7 +919,7 @@ export class Scheduler {
         {
             const {i32} = this;
             i32[s + S_FIRST] = i32[s + S_AGAIN] = i32[s + S_PASSES] = i32[s + S_LEFT] = i32[s + S_SAME] = 0;
-            runtime.values.f64[(s + S_LAST) >> 1] = this.timer.startTime;
+            runtime.values.f64[(s + S_LAST) >>> 1] = this.timer.startTime;
         }
         // Measurements that count the passes replace timeElapsed, and see every one.
         const until = limit ? -limit : this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;

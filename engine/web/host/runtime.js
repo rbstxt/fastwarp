@@ -230,7 +230,7 @@ export class HostRuntime {
     get redrawRequested () {
         const values = this.values;
         values.refresh();
-        return values.i32[(this.ioPtr + 20) >> 2] !== 0;
+        return values.i32[(this.ioPtr + 20) >>> 2] !== 0;
     }
     set redrawRequested (value) {
         this.values.refresh();
@@ -239,14 +239,14 @@ export class HostRuntime {
     requestRedraw () {
         const values = this.values;
         values.refresh();
-        const {i32} = values, at = (this.ioPtr + 20) >> 2;
+        const {i32} = values, at = (this.ioPtr + 20) >>> 2;
         this.pictureChanged = true;
         if (!i32[at]) i32[at] = 1;
     }
 
     _setRedraw (value, i32) {
         if (value) this.pictureChanged = true;
-        i32[(this.ioPtr + 20) >> 2] = value ? 1 : 0;
+        i32[(this.ioPtr + 20) >>> 2] = value ? 1 : 0;
     }
 
     // The list limit is enforced through cap: the compiler's append fast path only
@@ -258,7 +258,7 @@ export class HostRuntime {
             for (const list of target.info.lists || []) {
                 const addr = target.variableAddress(list);
                 if (!addr) continue;
-                const at = (addr + 8) >> 2;
+                const at = (addr + 8) >>> 2;
                 if (u32[at] > limit) u32[at] = limit;
             }
         }
@@ -271,7 +271,7 @@ export class HostRuntime {
         if (chance !== this._ioChance) {
             this._ioChance = chance;
             this.values.refresh();
-            this.values.i32[(this.ioPtr >> 2) + 106] = chance; // S_CHANCE of stmt.blood
+            this.values.i32[(this.ioPtr >>> 2) + 106] = chance; // S_CHANCE of stmt.blood
         }
         const maxClones = Math.max(0, Math.min(0x7fffffff, Math.floor(+this.config.maxClones || 0)));
         if (maxClones !== this._ioMaxClones && this.scheduler) {
@@ -285,7 +285,7 @@ export class HostRuntime {
         this._ioTurbo = turbo;
         this._ioListLimit = listLimit;
         this.values.refresh();
-        const i32 = this.values.i32, io = this.ioPtr >> 2;
+        const i32 = this.values.i32, io = this.ioPtr >>> 2;
         i32[io + 12] = fencing;
         i32[io + 13] = miscLimits;
         i32[io + 15] = turbo;
@@ -319,32 +319,32 @@ export class HostRuntime {
 
     _linkLayerTail (wb) {
         if (!wb || !this.scheduler) return;
-        const {i32, s} = this.scheduler, tail = i32[s + S_LAYER_TAIL] >>> 0, b = wb >> 2;
+        const {i32, s} = this.scheduler, tail = i32[s + S_LAYER_TAIL] >>> 0, b = wb >>> 2;
         i32[b + B_PREV] = tail;
         i32[b + B_NEXT] = 0;
-        if (tail) i32[(tail >> 2) + B_NEXT] = wb;
+        if (tail) i32[(tail >>> 2) + B_NEXT] = wb;
         else i32[s + S_LAYER_HEAD] = wb;
         i32[s + S_LAYER_TAIL] = wb;
     }
 
     _linkLayerBefore (wb, otherWb) {
         if (!wb || !otherWb || !this.scheduler) return;
-        const {i32, s} = this.scheduler, ob = otherWb >> 2, b = wb >> 2;
+        const {i32, s} = this.scheduler, ob = otherWb >>> 2, b = wb >>> 2;
         const prev = i32[ob + B_PREV] >>> 0;
         i32[b + B_PREV] = prev;
         i32[b + B_NEXT] = otherWb;
         i32[ob + B_PREV] = wb;
-        if (prev) i32[(prev >> 2) + B_NEXT] = wb;
+        if (prev) i32[(prev >>> 2) + B_NEXT] = wb;
         else i32[s + S_LAYER_HEAD] = wb;
     }
 
     _unlinkLayer (wb) {
         if (!wb || !this.scheduler) return;
-        const {i32, s} = this.scheduler, b = wb >> 2;
+        const {i32, s} = this.scheduler, b = wb >>> 2;
         const prev = i32[b + B_PREV] >>> 0, next = i32[b + B_NEXT] >>> 0;
-        if (prev) i32[(prev >> 2) + B_NEXT] = next;
+        if (prev) i32[(prev >>> 2) + B_NEXT] = next;
         else if ((i32[s + S_LAYER_HEAD] >>> 0) === wb) i32[s + S_LAYER_HEAD] = next;
-        if (next) i32[(next >> 2) + B_PREV] = prev;
+        if (next) i32[(next >>> 2) + B_PREV] = prev;
         else if ((i32[s + S_LAYER_TAIL] >>> 0) === wb) i32[s + S_LAYER_TAIL] = prev;
         i32[b + B_PREV] = 0;
         i32[b + B_NEXT] = 0;
@@ -359,7 +359,7 @@ export class HostRuntime {
         const nextExec = [];
         let node = i32[s + S_LAYER_HEAD] >>> 0;
         while (node) {
-            const n = node >> 2, flags = i32[n + B_FLAGS];
+            const n = node >>> 2, flags = i32[n + B_FLAGS];
             if (flags & B_ORIGINAL) {
                 const target = this.originalTargets[i32[n + B_SPRITE]];
                 if (target) nextExec.push(target);
@@ -411,8 +411,8 @@ export class HostRuntime {
         if (this.scheduler && target.body && !target.body.wasmBody) {
             const wb = this.rt.rt_alloc(BODY_BYTES) >>> 0;
             target.body.wasmBody = wb;
-            const {i32} = this.scheduler, b = wb >> 2;
-            i32.fill(0, b, b + (BODY_BYTES >> 2));
+            const {i32} = this.scheduler, b = wb >>> 2;
+            i32.fill(0, b, b + (BODY_BYTES >>> 2));
             i32[b + B_TARGET] = target.ptr;
             i32[b + B_SPRITE] = target.infoIndex | 0;
             i32[b + B_FLAGS] = B_ORIGINAL | B_MATERIALIZED | B_JS_OWNED;
@@ -539,7 +539,7 @@ export class HostRuntime {
         target.disposed = true;
         if (target.body && target.body.wasmBody) {
             this.values.refresh();
-            const bw = target.body.wasmBody >> 2;
+            const bw = target.body.wasmBody >>> 2;
             this.values.i32[bw + B_FLAGS] = (this.values.i32[bw + B_FLAGS] & ~B_MATERIALIZED) | B_DISPOSED;
         }
         this.stopForTarget(target, exception);
@@ -563,7 +563,7 @@ export class HostRuntime {
         this.pictureChanged = true;
         const values = this.values;
         values.refresh();
-        if (values.i32[(target.ptr + TargetOffset.visible) >> 2]) this.requestRedraw();
+        if (values.i32[(target.ptr + TargetOffset.visible) >>> 2]) this.requestRedraw();
     }
 
     flushPendingMemoryFrees () {
@@ -687,7 +687,7 @@ export class HostRuntime {
         // non-warp loop from running more than one iteration in a frame.
         const values = this.values;
         values.refresh();
-        const i32 = values.i32, cmd = this.cmdPtr >> 2;
+        const i32 = values.i32, cmd = this.cmdPtr >>> 2;
         if (this.scheduler && i32[this.scheduler.s + S_PICTURE]) {
             i32[this.scheduler.s + S_PICTURE] = 0;
             this.pictureChanged = true;
@@ -704,14 +704,14 @@ export class HostRuntime {
         i32[cmd + 11] = 0;
         // Hiding a sprite asks for no redraw, but its bubble goes with it and comes back with it.
         for (const target of this.speakers) {
-            const visible = i32[(target.ptr + TargetOffset.visible) >> 2] !== 0;
+            const visible = i32[(target.ptr + TargetOffset.visible) >>> 2] !== 0;
             if (target.bubble.shown === visible) continue;
             target.bubble.shown = visible;
             this._setRedraw(true, i32);
         }
         for (const target of this.targets) {
             if (target.disposed) continue;
-            if (i32[target.dirtyWord] && (i32[(target.ptr + TargetOffset.visible) >> 2] || target.isStage)) {
+            if (i32[target.dirtyWord] && (i32[(target.ptr + TargetOffset.visible) >>> 2] || target.isStage)) {
                 this._setRedraw(true, i32);
                 break;
             }
