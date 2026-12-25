@@ -145,6 +145,7 @@ const recordCostume = async (renderer, costume, variant, silhouette, metrics, de
         textureWidth: variant ? variant.width : 0,
         textureHeight: variant ? variant.height : 0,
         textureHash: await sha256(texture),
+        sourceSrcHash: costume && costume.source && costume.source.src ? await sha256(new TextEncoder().encode(costume.source.src)) : null,
         silhouetteWidth: silhouette ? silhouette._width : 0,
         silhouetteHeight: silhouette ? silhouette._height : 0,
         silhouetteHash: await sha256(silhouette && silhouette._colorData)
@@ -222,17 +223,17 @@ const compareRecords = (base, opt) => {
         if (!a || !b) bad.push('missing');
         else {
             if ((a.metrics || []).length !== (b.metrics || []).length || !(a.metrics || []).every((x, j) => sameNumber(x, b.metrics[j]))) bad.push('metrics');
-            for (const key of ['type', 'loaded', 'textureWidth', 'textureHeight', 'textureHash', 'silhouetteWidth', 'silhouetteHeight', 'silhouetteHash']) {
+            for (const key of ['type', 'loaded', 'textureWidth', 'textureHeight', 'textureHash', 'sourceSrcHash', 'silhouetteWidth', 'silhouetteHeight', 'silhouetteHash']) {
                 if (!sameNumber(a[key], b[key])) bad.push(key);
             }
         }
         if (bad.length) mismatches.push({costume: i, bad, md5ext: (a || b).md5ext, features: (a || b).features, base: a && {
             metrics: a.metrics, textureWidth: a.textureWidth, textureHeight: a.textureHeight,
-            textureHash: a.textureHash && a.textureHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
+            textureHash: a.textureHash && a.textureHash.slice(0, 16), sourceSrcHash: a.sourceSrcHash && a.sourceSrcHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
             silhouetteHeight: a.silhouetteHeight, silhouetteHash: a.silhouetteHash && a.silhouetteHash.slice(0, 16)
         }, opt: b && {
             metrics: b.metrics, textureWidth: b.textureWidth, textureHeight: b.textureHeight,
-            textureHash: b.textureHash && b.textureHash.slice(0, 16), silhouetteWidth: b.silhouetteWidth,
+            textureHash: b.textureHash && b.textureHash.slice(0, 16), sourceSrcHash: b.sourceSrcHash && b.sourceSrcHash.slice(0, 16), silhouetteWidth: b.silhouetteWidth,
             silhouetteHeight: b.silhouetteHeight, silhouetteHash: b.silhouetteHash && b.silhouetteHash.slice(0, 16)
         }});
     }
