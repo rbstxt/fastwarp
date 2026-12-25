@@ -388,3 +388,4 @@ jobs:
           cd engine/dist && sha256sum *.wasm && ls -l *.wasm
           for f in *.wasm; do echo "BEGIN $f"; gzip -9c "$f" | base64 -w 76; echo "END $f"; done
 # December 25: cold ways into loops, constant bounds
+# numbers in the table of texts
