@@ -6,8 +6,8 @@ let s = +(process.argv[2] ?? 1);
 const rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
 const num = x => [1, [4, String(x)]], text = x => [1, [10, x]];
 
-function project () {
-    const blocks = {}, vars = ['a', 'b', 'c'];
+function project (wide = 0) {
+    const blocks = {}, vars = ['a', 'b', 'c'], more = Array.from({length: wide}, (_, i) => 'w' + i); // arguments only handed on
     const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const id = 'b' + Object.keys(blocks).length; blocks[id] = {opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra}; return id; };
     const seq = ids => { ids.forEach((id, i) => { blocks[id].next = ids[i + 1] ?? null; }); return ids[0]; };
     const plain = rnd() < 0.6; // only numbers: variables then travel in registers
@@ -23,13 +23,13 @@ function project () {
     const test = () => [2, B(pick(['operator_lt', 'operator_gt', 'operator_equals']), {OPERAND1: value(1), OPERAND2: value(1)})];
     const stop = () => B('control_stop', {}, {STOP_OPTION: ['this script', null]}, {mutation: {tagName: 'mutation', children: [], hasnext: 'false'}});
     const some = (n, extra = []) => [2, seq([...Array.from({length: 1 + ri(n)}, () => pick([set, set, say])()), ...extra])];
-    const procs = Array.from({length: 1 + ri(2)}, (_, i) => 'r' + i + ' %s %s');
-    const mutation = proccode => ({tagName: 'mutation', children: [], proccode, argumentids: '["D","X"]', warp: 'true'});
-    const call = (code, down) => B('procedures_call', {D: down ? op('subtract', arg('d'), num(down)) : num(3 + ri(4)), X: value(1)}, {}, {mutation: mutation(code)});
+    const procs = Array.from({length: 1 + ri(2)}, (_, i) => 'r' + i + ' %s'.repeat(2 + wide));
+    const mutation = proccode => ({tagName: 'mutation', children: [], proccode, argumentids: JSON.stringify(['D', 'X', ...more]), warp: 'true'});
+    const call = (code, down) => B('procedures_call', {D: down ? op('subtract', arg('d'), num(down)) : num(3 + ri(4)), X: value(1), ...Object.fromEntries(more.map(w => [w, down ? arg(w) : num(1)]))}, {}, {mutation: mutation(code)});
     const top = B('event_whenflagclicked', {}, {}, {topLevel: true});
     seq([top, ...procs.map(code => call(code, 0)), B('procedures_call', {D: num(2), X: num(1)}, {}, {mutation: mutation(procs[0])})]);
     procs.forEach((code, i) => {
-        const proto = B('procedures_prototype', {}, {}, {shadow: true, mutation: {...mutation(code), argumentnames: '["d","x"]', argumentdefaults: '["",""]'}});
+        const proto = B('procedures_prototype', {}, {}, {shadow: true, mutation: {...mutation(code), argumentnames: JSON.stringify(['d', 'x', ...more]), argumentdefaults: JSON.stringify(['', '', ...more.map(() => '')])}});
         const next = () => call(rnd() < 0.8 ? code : pick(procs), 1 + ri(2));
         const wrap = () => pick([next, next, () => B('control_if', {CONDITION: test(), SUBSTACK: [2, seq([set(), next()])]}), () => B('control_repeat', {TIMES: num(ri(3)), SUBSTACK: [2, seq([next(), set()])]}),
             () => B('control_if_else', {CONDITION: test(), SUBSTACK: [2, seq([next()])], SUBSTACK2: some(2, [next()])})])();
@@ -90,7 +90,7 @@ let bad = 0, values = 0;
     }
 }
 for (let k = 0; k < count; k++) {
-    const at = s, p = project(), want = await tw(p), got = bw(p);
+    const at = s, p = project(k % 4 === 3 ? 56 + ri(12) : 0), want = await tw(p), got = bw(p);
     const wrong = Object.keys(want).find(n => { const [x, y] = [norm(want[n]), norm(got[n])]; if (Array.isArray(x)) { values += x.length; return x.length !== y.length || x.some((v, i) => !same(v, y[i])); } return !same(x, y); });
     if (wrong && bad++ < 3) console.log(`project at ${at}: ${wrong}\n  Scratch  ${JSON.stringify(want[wrong]).slice(0, 300)}\n  FastWarp ${JSON.stringify(got[wrong]).slice(0, 300)}`);
 }

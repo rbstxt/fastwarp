@@ -49,7 +49,8 @@ fn after(o: Vec<u8>, at: u64) -> u64 {
     NONE
 }
 
-fn has(bits: u64, x: u64) -> bool { x < 64 && ((bits >> x) & 1) != 0 }
+/// 64番からのローカルは印を持てないので、いつも要るとみなす
+fn has(bits: u64, x: u64) -> bool { x >= 64 || ((bits >> x) & 1) != 0 }
 
 fn pred_edge(mut pred: Vec<u64>, from: u64, to: u64) {
     if from < 64 && to < 64 { pred[to] |= 1 << from }
@@ -254,7 +255,8 @@ fn unroll(mut c: C, sig: str, np: u64, fidx: u64) {
     let rank: Vec<u64> = []
     let count: u64 = 0
     for x in 0..all {
-        if x == 0 { rank.push(0) } else { rank.push(count); count += 1 }
+        rank.push(count)
+        if x != 0 { count += 1 }
     }
     let q = Body { code: c.o.clone(), rel: c.rel.clone(), types: types, np: np, all: all, ty: sigtype(mut c, results), fidx: fidx, levels: levels, count: count, rank: rank, zero: 0 }
     let p = Body { code: q.code, rel: q.rel, types: q.types, np: q.np, all: q.all, ty: q.ty, fidx: q.fidx, levels: q.levels, count: q.count, rank: q.rank, zero: zero_needs(q) }
