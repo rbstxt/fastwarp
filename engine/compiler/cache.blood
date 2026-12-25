@@ -1915,10 +1915,10 @@ pub fn trust_floats(mut c: C, loop_stmt: S, non_nan: Vec<u64>, finite: Vec<u64>)
     trust_body(mut c, loop_stmt.b, non_nan, finite)
 }
 
-/// 整数で持っていた変数を、f64のローカルへ戻す。ループで書いていない変数は元のf64がそのまま有効
+/// 整数で持っていた変数を、f64のローカルへ戻す。ループが書いていない変数も戻し、
+/// 外側のループの変数が内側のループを越えて生き残らないようにする
 pub fn give_back(mut c: C, active: Vec<u64>, m: Vec<u64>) {
     for v in active {
-        if (m[v] & 2) == 0 { continue }
         cached(mut c, v)
         c.set_(c.loc[v])
     }

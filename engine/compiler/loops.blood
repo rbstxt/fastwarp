@@ -382,6 +382,9 @@ pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
         }
     }
     if best_cnt < 2 || best_l == NONE { return false }
+    // 同じ位置だけへの複数回のアクセスは、検査が1回減るだけ。本体をもう一度書くと
+    // ループの中のコードが増え、x64のV8ではかえって遅くなる(実プロジェクトの計測)
+    if best_hi == best_lo { return false }
     let rv = var_bounds(c, best_v)
     if rv.lo > rv.hi || rv.lo + best_lo - 1 < -2147483648 || rv.hi + best_hi - 1 > 2147483647 { return false }
     // すでに c.bchecked に含まれていれば何もしない
