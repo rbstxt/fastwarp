@@ -32,6 +32,7 @@ const tileDifference = (a, b) => {
 
 const compareRecords = (base, opt) => {
     const mismatches = [];
+    const hashPairs = [];
     const count = Math.max(base.length, opt.length);
     for (let i = 0; i < count; i++) {
         const a = base[i], b = opt[i];
@@ -42,6 +43,9 @@ const compareRecords = (base, opt) => {
             for (const key of ['type', 'loaded', 'textureWidth', 'textureHeight', 'textureHash', 'silhouetteWidth', 'silhouetteHeight', 'silhouetteHash']) {
                 if (!sameNumber(a[key], b[key])) bad.push(key);
             }
+        }
+        if (a && b && a.features && a.features.format === 'svg' && a.features.image && a.features.text) {
+            hashPairs.push({costume: i, md5ext: a.md5ext, base: a.textureHash && a.textureHash.slice(0, 16), opt: b.textureHash && b.textureHash.slice(0, 16)});
         }
         if (bad.length) mismatches.push({costume: i, bad, md5ext: (a || b).md5ext, features: (a || b).features,
             textureTiles: a && b && tileDifference(a.textureTiles, b.textureTiles),
@@ -55,7 +59,7 @@ const compareRecords = (base, opt) => {
             silhouetteHeight: b.silhouetteHeight, silhouetteHash: b.silhouetteHash && b.silhouetteHash.slice(0, 16)
         }});
     }
-    return mismatches;
+    return {mismatches, hashPairs};
 };
 
 const withoutRecords = result => Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'records'));
@@ -72,12 +76,13 @@ const combine = (baseProjects, optProjects) => {
     };
     for (const [index, base] of baseProjects.entries()) {
         const opt = optProjects[index];
-        const mismatches = compareRecords(base.records, opt ? opt.records : []);
+        const {mismatches, hashPairs} = compareRecords(base.records, opt ? opt.records : []);
         projects.push({
             id: base.id,
             costumes: base.costumes,
             equal: mismatches.length === 0,
             mismatches,
+            hashPairs,
             base: withoutRecords(base),
             opt: opt ? withoutRecords(opt) : null
         });
