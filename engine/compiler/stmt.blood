@@ -3444,14 +3444,8 @@ fn any_warp(c: C) -> bool {
 fn run_inline(mut c: C, desc: u64, r: u64, warp_reset: bool) {
     let ty = sigtype(mut c, "ii>i")
     if warp_reset {
-        c.b(0x23)
-        c.b(0)
-        c.mem(I64LD, S_LEFT)
-        c.b(0x50)
-        if_(mut c)
         set_io(mut c, S_LEFT, 0)
         set_io(mut c, S_GAP, 0)
-        end(mut c)
     }
     c.b(0x06)
     c.b(TI)

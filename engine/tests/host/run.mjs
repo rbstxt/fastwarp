@@ -1146,6 +1146,28 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'saw'), turns, `a warp block that waits by the clock, ${name}`);
     }
 
+    // The 500 ms of a warp block start again every time its thread runs, also when the last
+    // warp block finished before the guard. The parked second script keeps the one-thread budget
+    // away without running between the warp thread's turns and clearing the clock state itself.
+    {
+        const b = new ProjectBuilder('warp_reset_between_turns');
+        for (const v of ['n', 'done', 'other', 'from']) b.variable(v, 0);
+        const days = () => b.expr('sensing_dayssince2000');
+        const passed = () => b.expr('operator_multiply', {NUM1: b.expr('operator_subtract', {NUM1: days(), NUM2: b.variableExpr('from')}), NUM2: 86400000});
+        const hold = b.procedure('hold', [], [
+            b.setVar('from', days()),
+            b.stmt('control_repeat_until', {CONDITION: b.expr('operator_gt', {OPERAND1: passed(), OPERAND2: 20}), SUBSTACK: b.changeVar('n', 1)})
+        ], {warp: true});
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([b.callProc(hold, []), b.changeVar('done', 1)])})]);
+        b.flag([b.stmt('control_wait_until', {CONDITION: b.expr('operator_gt', {OPERAND1: b.variableExpr('other'), OPERAND2: 0})})]);
+        let t = 1000000;
+        const runtime = await compileBuilt(b, {clock: () => ++t});
+        runtime.scheduler.passLimit = 30;
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'done'), 30);
+    }
+
     // Deleting at "random" moves the items, unlike "last": what is added next goes behind what is left.
     {
         const b = new ProjectBuilder('delete_random');
