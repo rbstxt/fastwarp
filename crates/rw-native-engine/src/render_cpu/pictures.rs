@@ -1,11 +1,12 @@
 //! Decoded pictures of costumes: kept for the thread that asks, and shared with those that paint or decode beside it.
 
 use super::costume::{Costume, Picture};
+use super::outline::Outline;
 use super::svg::Fonts;
 use crate::render::Source;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 /// Bytes of decoded pictures to keep. The least recently used go first; they can be decoded again.
@@ -76,6 +77,8 @@ pub struct Files {
     pub source: Mutex<Option<Source>>,
     pub fonts: Fonts,
     work: Mutex<HashMap<Key, Work>>,
+    /// Outlines of photos that some thread is at, or that wait for somebody to ask.
+    outlines: Mutex<HashMap<Key, Arc<OnceLock<Option<Arc<Outline>>>>>>,
     done: Condvar,
     /// Threads that decode ahead. It changes under the lock of `work`.
     beside: AtomicUsize,
@@ -155,8 +158,20 @@ impl Files {
         picture
     }
 
-    /// The picture of a costume with photos as far as its shape goes: the photos are left empty.
-    pub fn shape(&self, id: u32, costume: &Costume, scale: f64) -> Option<Picture> { self.decode(id, costume, scale, true) }
+    /// The outline of a costume with photos, whose pixels do not count for it. Another thread may have it already, or be at it.
+    pub fn outline(&self, id: u32, costume: &Costume, scale: f64) -> Option<Arc<Outline>> {
+        let outline = self.make_outline(id, costume, scale);
+        self.outlines.lock().unwrap_or_else(PoisonError::into_inner).remove(&(costume.number, scale.to_bits()));
+        outline
+    }
+
+    #[cfg(test)]
+    pub fn outlines_made(&self) -> usize { self.outlines.lock().unwrap().values().filter(|o| o.get().is_some()).count() }
+
+    fn make_outline(&self, id: u32, costume: &Costume, scale: f64) -> Option<Arc<Outline>> {
+        let made = self.outlines.lock().unwrap_or_else(PoisonError::into_inner).entry((costume.number, scale.to_bits())).or_default().clone();
+        made.get_or_init(|| self.decode(id, costume, scale, true).map(|shape| Arc::new(Outline::new(&shape)))).clone()
+    }
 
     /// Waits for the pictures that are being decoded, but not longer than this.
     pub fn rest(&self, until: Instant) {
@@ -166,16 +181,20 @@ impl Files {
         }
     }
 
-    /// Decodes pictures on another thread, as somebody will likely ask for them. Those that still nobody wants go first
-    /// when they get too many.
-    pub fn ahead(self: &Arc<Files>, wanted: Vec<(u32, Costume, f64)>) {
+    /// Decodes pictures on another thread, as somebody will likely ask for them, or only makes their outlines. Pictures that
+    /// still nobody wants go first when they get too many.
+    pub fn ahead(self: &Arc<Files>, wanted: Vec<(u32, Costume, f64)>, outlines: bool) {
         if wanted.is_empty() || std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
             return;
         }
         let files = Beside::new(self);
         // Drawings can be deep. Without a thread, whoever asks decodes them.
         let _ = std::thread::Builder::new().stack_size(16 << 20).spawn(move || for (id, costume, scale) in wanted {
-            files.0.decode_ahead(id, &costume, scale);
+            if outlines {
+                files.0.make_outline(id, &costume, scale);
+            } else {
+                files.0.decode_ahead(id, &costume, scale);
+            }
             // On the way there were copies much larger than the picture, and each thread keeps what it frees.
             crate::engine::trim();
         });

@@ -792,6 +792,7 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
                     h.failed(error);
                     let mut words = MemMut(m);
                     words.set_u32(c + ctl::ACTIVE, 0);
+                    words.set_u32(c + ctl::ALONE, 0);
                     // What was counted is lost: one more pass makes up for it.
                     for (word, value) in [(ctl::RUNNING, 1), (ctl::IDLE, 0), (ctl::OVER, 1)] {
                         words.set_u32(c + word, value);

@@ -279,6 +279,9 @@ impl NativeProject {
         let places = crate::inject::Places { ctl, io, cmd, clock };
         let with_pass = crate::engine::spread(wasm.len(), || crate::inject::inject(&wasm, places))?;
         store.data_mut().threads.watcher = crate::watch::Watcher::new(&with_pass.wasm, with_pass.functions)?;
+        if with_pass.asks_touching {
+            store.data_mut().renderer.touching_is_asked();
+        }
         if !with_pass.asks_colors {
             store.data_mut().renderer.colors_are_never_asked();
         }

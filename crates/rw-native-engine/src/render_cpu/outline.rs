@@ -42,6 +42,31 @@ pub struct Outline {
     hull: OnceLock<Hull>,
 }
 
+/// Points on a row, and the columns of texels that they fall into.
+#[derive(Default)]
+pub struct Columns {
+    of: Vec<i32>,
+    /// Pieces in which the next point has the next column: where one begins, and how long it is. Empty if there are too many.
+    /// At its own size, a costume has a column more or less than points, and so one or two breaks.
+    pieces: Vec<(usize, usize)>,
+}
+
+impl Columns {
+    fn find_pieces(&mut self) {
+        self.pieces.clear();
+        let mut from = 0;
+        for i in 1..=self.of.len() {
+            if i == self.of.len() || self.of[i] != self.of[i - 1] + 1 {
+                self.pieces.push((from, i - from));
+                from = i;
+                if self.pieces.len() * 8 > self.of.len() {
+                    return self.pieces.clear();
+                }
+            }
+        }
+    }
+}
+
 /// Which texture coordinates can touch at all: left, right, top, bottom.
 pub type Reach = [f64; 4];
 
@@ -185,22 +210,23 @@ impl Outline {
 
     /// For costumes that are not turned: the column of texels that each x from `x0` to `x1` falls into, if it
     /// is the same in all rows from `y0` to `y1`.
-    pub fn columns(&self, m: &Affine, nearest: bool, [x0, x1, y0, y1]: [i32; 4], out: &mut Vec<i32>) -> bool {
+    pub fn columns(&self, m: &Affine, nearest: bool, [x0, x1, y0, y1]: [i32; 4], out: &mut Columns) -> bool {
         // Below this the slant is only the rounding of the sine of 180 degrees.
         if m.i4.abs() > 1e-12 || m.i1.abs() > 1e-12 {
             return false;
         }
         let (add, w1) = (!nearest as i32, (self.nearest.width - 1) as f64);
         let at = |x: i32, y: i32| texel(0.5 - (x as f64 * m.i0 + y as f64 * m.i4 + m.i12), w1) + add;
-        out.clear();
-        out.extend((x0..=x1).map(|x| at(x, y0)));
+        out.of.clear();
+        out.of.extend((x0..=x1).map(|x| at(x, y0)));
+        out.find_pieces();
         // Rounding keeps the order, so what is the same in the first and last row is so in all of them.
-        (x0..=x1).zip(&*out).all(|(x, first)| at(x, y1) == *first)
+        (x0..=x1).zip(&out.of).all(|(x, first)| at(x, y1) == *first)
     }
 
     /// `touching_row` for the columns that `columns` found, from x0 = `base` on.
-    pub fn touching_columns(&self, m: &Affine, nearest: bool, y: f64, base: i32, columns: &[i32], out: &mut [u64]) {
-        let bits = if nearest { &self.nearest } else { self.linear() };
+    pub fn touching_columns(&self, m: &Affine, nearest: bool, y: f64, base: i32, columns: &Columns, out: &mut [u64]) {
+        let (bits, pieces, columns) = (if nearest { &self.nearest } else { self.linear() }, &columns.pieces, &columns.of);
         let h1 = (self.nearest.height - 1) as f64;
         // The slant is far too small to matter here but for rounding, which the ends tell.
         let row_of = |x: i32| floor_i32(m.local(x as f64, y)[1] as f64 * h1) + !nearest as i32;
@@ -212,6 +238,22 @@ impl Outline {
             return;
         }
         let row = bits.row(first);
+        for &(from, count) in pieces {
+            let mut done = 0;
+            while done < count {
+                // As many as are left in the word they go to.
+                let (to, column) = (from + done, columns[from + done]);
+                let some = (count - done).min(64 - (to & 63));
+                let word = |i: i32| usize::try_from(i).ok().and_then(|i| row.get(i)).copied().unwrap_or(0);
+                let shift = column & 63;
+                let taken = word(column >> 6) >> shift | if shift == 0 { 0 } else { word((column >> 6) + 1) << (64 - shift) };
+                out[to >> 6] |= (taken & !0 >> (64 - some)) << (to & 63);
+                done += some;
+            }
+        }
+        if !pieces.is_empty() {
+            return;
+        }
         for (word, columns) in out.iter_mut().zip(columns.chunks(64)) {
             for (i, tx) in columns.iter().enumerate() {
                 if (*tx as u32) < bits.width as u32 {
