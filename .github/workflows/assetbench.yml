@@ -18,6 +18,9 @@ on:
       patch:
         description: "Diagnostic renderer patch: empty, no-simple, no-blob, no-nearest, base-base, or opt-opt"
         default: ""
+      repetitions:
+        description: "Number of cold-browser comparison repetitions"
+        default: "1"
 permissions: { contents: read }
 concurrency:
   group: assetbench-${{ github.ref }}-${{ inputs.patch }}
@@ -104,6 +107,8 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$IDS"
       - name: Compare costume preparation
         working-directory: engine
+        env:
+          REPETITIONS: ${{ inputs.repetitions }}
         run: IDS="$(cat selected.ids)" node tools/assetbench/compare.mjs --ids "$(cat selected.ids)"
       - if: always()
         uses: actions/upload-artifact@v4

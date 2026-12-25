@@ -106,21 +106,66 @@ const combine = (baseProjects, optProjects) => {
     return {projects, totals};
 };
 
+const addTimed = (into, timed) => {
+    for (const [key, value] of Object.entries(timed)) into[key] = (into[key] || 0) + value;
+};
+
+const sumRuns = runs => {
+    const totals = {
+        projects: 0,
+        costumes: 0,
+        equalProjects: 0,
+        mismatchedCostumes: 0,
+        base: blankTotals(),
+        opt: blankTotals()
+    };
+    for (const run of runs) {
+        for (const key of ['projects', 'costumes', 'equalProjects', 'mismatchedCostumes']) totals[key] += run.totals[key];
+        for (const side of ['base', 'opt']) {
+            for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'prepareElapsed', 'mipMs', 'outlineMs']) {
+                totals[side][key] += run.totals[side][key];
+            }
+            addTimed(totals[side].timed, run.totals[side].timed);
+        }
+    }
+    for (const side of ['base', 'opt']) {
+        for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'prepareElapsed', 'mipMs', 'outlineMs']) totals[side][key] = +totals[side][key].toFixed(3);
+        for (const key in totals[side].timed) totals[side].timed[key] = +totals[side].timed[key].toFixed(3);
+    }
+    totals.ratios = {
+        main: totals.opt.mainMs / totals.base.mainMs,
+        elapsed: totals.opt.elapsed / totals.base.elapsed,
+        prepare: totals.opt.prepareElapsed / totals.base.prepareElapsed,
+        mip: totals.opt.mipMs / totals.base.mipMs,
+        outline: totals.opt.outlineMs / totals.base.outlineMs
+    };
+    return totals;
+};
+
 try {
     // Cold, independent browser processes. Running both in one page warms Chromium's SVG/image
     // caches for the second copy; even the same renderer compared with itself then differs.
-    const baseProjects = await runSide('base');
-    const optProjects = await runSide('opt');
-    const result = combine(baseProjects, optProjects);
+    const repetitions = Math.max(1, Number(process.env.REPETITIONS || 1) || 1);
+    const runs = [];
+    for (let repetition = 0; repetition < repetitions; repetition++) {
+        if (repetitions > 1) console.log(`repetition ${repetition + 1}/${repetitions}`);
+        const baseProjects = await runSide('base');
+        const optProjects = await runSide('opt');
+        const result = combine(baseProjects, optProjects);
+        runs.push(result);
+        const { totals } = result;
+        console.log(JSON.stringify({ ...totals, base: { ...totals.base, timed: undefined }, opt: { ...totals.opt, timed: undefined } }));
+        console.log('base timed', JSON.stringify(totals.base.timed));
+        console.log('opt timed', JSON.stringify(totals.opt.timed));
+        for (const project of result.projects) {
+            console.log(`project ${project.id}\t costumes ${project.costumes}\tequal ${project.equal}\tmain ${project.base.mainMs}/${project.opt.mainMs}\telapsed ${project.base.elapsed}/${project.opt.elapsed}`);
+        }
+    }
+    const totals = sumRuns(runs);
+    const result = {repetitions, totals, runs};
     mkdirSync('out', { recursive: true });
     writeFileSync('out/asset-compare.json', JSON.stringify(result, null, 2));
-    const { totals } = result;
-    console.log(JSON.stringify({ ...totals, base: { ...totals.base, timed: undefined }, opt: { ...totals.opt, timed: undefined } }));
-    console.log('base timed', JSON.stringify(totals.base.timed));
-    console.log('opt timed', JSON.stringify(totals.opt.timed));
-    for (const project of result.projects) {
-        console.log(`project ${project.id}\t costumes ${project.costumes}\tequal ${project.equal}\tmain ${project.base.mainMs}/${project.opt.mainMs}\telapsed ${project.base.elapsed}/${project.opt.elapsed}`);
-    }
+    console.log('all repetitions', JSON.stringify({ ...totals, base: { ...totals.base, timed: undefined }, opt: { ...totals.opt, timed: undefined } }));
     if (totals.mismatchedCostumes) process.exitCode = 1;
 } finally {
     server.close();
