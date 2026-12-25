@@ -1081,7 +1081,7 @@ class Renderer {
             if (settleMode === 1) return;
         }
 
-        const mirrorLines = canScan && needClear && !sift && totalLines > 0 && typeof this.rt.rt_pen_diff_lines === 'function';
+        const mirrorLines = canScan && needClear && !sift && totalLines > 0 && totalLines * LINE_BYTES <= LINE_RING_MAX_BYTES && typeof this.rt.rt_pen_diff_lines === 'function';
         this.penChanged = this.drew = true;
         this.forgetLook();
         this.costumes.nextPass();

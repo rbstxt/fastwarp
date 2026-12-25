@@ -66,14 +66,14 @@ const instrument = renderer => {
 
 const wrapRuntime = (rt, record) => {
     const wrapped = Object.create(rt);
-    wrapped.rt_pen_diff_lines = (...args) => {
+    Object.defineProperty(wrapped, 'rt_pen_diff_lines', {value: (...args) => {
         const start = performance.now();
         try {
             return rt.rt_pen_diff_lines(...args);
         } finally {
             record.diffMs += performance.now() - start;
         }
-    };
+    }});
     return wrapped;
 };
 
