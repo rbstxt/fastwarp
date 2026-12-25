@@ -1,0 +1,21 @@
+# Made-up pen-line pages, before and after the upload change, alternating in one Chromium process.
+name: lines
+on: { push: { branches: [bench/lines] } }
+permissions: { contents: read }
+jobs:
+  lines:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - working-directory: engine
+        run: |
+          sh tools/ref/setup.sh
+          cd tools/ref && npx playwright-core install --only-shell chromium
+      - working-directory: engine
+        run: node tests/render/lines-run.mjs --out out/lines
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: lines, path: engine/out/lines/lines.json, if-no-files-found: ignore, retention-days: 14 }
