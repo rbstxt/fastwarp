@@ -1,0 +1,390 @@
+// In-page half of tools/conform/memory.mjs: drives a recorded play on the player pages of both
+// engines and reports what each holds (decoded pictures, silhouettes, textures, sounds, wasm).
+// Numbers only; nothing of a project leaves the machine.
+//
+// usage (from memory.mjs): loaded as a script on web/index.html and tools/ref/index.html.
+(() => {
+  const realNow = performance.now.bind(performance);
+  const DRAG_HOLD_MS = 400, DRAG_DISTANCE = 3;
+
+  const silBytes = sil => {
+    if (!sil) return 0;
+    let n = 0;
+    const color = sil._colorData;
+    if (color) n += color.byteLength || color.length || 0;
+    for (const o of [...(sil._outlines || []), ...(sil._colored || [])]) {
+      if (!o) continue;
+      n += o.words ? o.words.byteLength : 0;
+      if (o.exact && o.exact.words) n += o.exact.words.byteLength;
+    }
+    return n;
+  };
+
+  // ---- FastWarp's player page (web/index.html, not headless) --------------------------------
+
+  const driveBW = recording => {
+    const player = ref.player, runtime = player.runtime, input = runtime.input;
+    const mouse = {press: null, target: null, start: null, sprite: null};
+    const pointer = (x, y) => input.mouseCanvas(x + runtime.stageWidth / 2, runtime.stageHeight / 2 - y);
+    const inStage = (x, y) =>
+      x > -runtime.stageWidth / 2 && x < runtime.stageWidth / 2 &&
+      y > -runtime.stageHeight / 2 && y < runtime.stageHeight / 2;
+    const pick = (x, y) => {
+      pointer(x, y);
+      const target = input.pick(x + runtime.stageWidth / 2, runtime.stageHeight / 2 - y);
+      return target && !target.disposed ? target : null;
+    };
+    const startDrag = (x, y) => {
+      const target = pick(x, y);
+      if (!target || target.isStage || !target.draggable) return;
+      runtime.layer(target, 0, 0);
+      target.dragging = true;
+      Object.assign(mouse, {target, start: {x, y}, sprite: {x: target.x, y: target.y}});
+    };
+    const click = (x, y, down) => {
+      if (!inStage(x, y)) return;
+      const target = pick(x, y);
+      if (!target) return;
+      if (down ? !target.draggable : target.draggable) runtime.startHats('click', null, target);
+    };
+    const apply = event => {
+      switch (event.type) {
+        case 'greenFlag': return runtime.greenFlag();
+        case 'stop': return runtime.stopAll();
+        case 'turbo': return;
+        case 'key': return input.key(event.key, event.down);
+        case 'wheel': return input.wheel(event.dy);
+        case 'answer': return runtime.submitAnswer(String(event.text));
+        case 'variable': {
+          const target = event.target === null
+            ? runtime.getTargetForStage()
+            : runtime.getSpriteTargetByName(event.target);
+          const entry = target && (target.info.variables || []).find(v => v.id === event.id);
+          if (entry) target.writeVariable(entry, event.value);
+          return;
+        }
+        case 'mouse': {
+          pointer(event.x, event.y);
+          if (!('down' in event)) {
+            if (mouse.press && mouse.target === null) {
+              if (Math.hypot(event.x - mouse.press.x, event.y - mouse.press.y) > DRAG_DISTANCE) {
+                startDrag(event.x, event.y);
+                mouse.press = null;
+              }
+            } else if (mouse.target !== null) {
+              const target = mouse.target;
+              if (!target.disposed) {
+                const x = event.x - mouse.start.x + mouse.sprite.x;
+                const y = event.y - mouse.start.y + mouse.sprite.y;
+                runtime.rt.rt_goto_forced(target.ptr, x, y);
+              }
+            }
+            return;
+          }
+          const previous = input.isDown;
+          input.isDown = !!event.down;
+          runtime.values.writeI32(runtime.ioPtr + 16, input.isDown ? 1 : 0);
+          if (previous === input.isDown) return;
+          if (event.down) {
+            if (event.button === 0 || event.button === undefined) {
+              mouse.press = {x: event.x, y: event.y, frame: state.frame};
+            }
+            click(event.x, event.y, true);
+          } else {
+            mouse.press = null;
+            const dragged = mouse.target !== null;
+            if (!dragged) click(event.x, event.y, false);
+            if (mouse.target !== null) {
+              if (!mouse.target.disposed) mouse.target.dragging = false;
+              mouse.target = null;
+            }
+          }
+          return;
+        }
+      }
+    };
+    const state = {on: false, frame: 0, next: 0, recording, apply};
+    state.mouseHold = () => {
+      const holdFrames = Math.ceil(DRAG_HOLD_MS / (1000 / (recording.framerate || 30)));
+      if (mouse.press && mouse.target === null && state.frame - mouse.press.frame >= holdFrames) {
+        startDrag(mouse.press.x, mouse.press.y);
+        mouse.press = null;
+      }
+    };
+    pointer(0, 0);
+    const origStep = runtime.step.bind(runtime);
+    runtime.step = function (...args) {
+      if (state.on) {
+        const f = state.frame;
+        while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= f) {
+          const ev = recording.inputs[state.next++];
+          if (!(f === 0 && ev.type === 'greenFlag')) apply(ev);
+        }
+        state.mouseHold();
+        state.frame++;
+      }
+      return origStep(...args);
+    };
+    window.__memBW = state;
+    return true;
+  };
+
+  const snapshotBW = gl => {
+    const runtime = ref.player.runtime, renderer = runtime.renderer, store = renderer.costumes;
+    let pictures = 0, pictureBytes = 0, silhouetteBytes = 0, textBytes = 0;
+    for (const c of store.costumes) {
+      if (!c) continue;
+      if (c.type === 'svg' && c.sourceSize) textBytes += c.sourceSize * 2;
+      const s = c.source;
+      if (c.imageLoaded && s) {
+        const w = s.naturalWidth || s.videoWidth || s.width || 0;
+        const h = s.naturalHeight || s.videoHeight || s.height || 0;
+        if (w && h) { pictures++; pictureBytes += w * h * 4; }
+      }
+      silhouetteBytes += silBytes(c.silhouette);
+      if (c.early && c.early.silhouette) silhouetteBytes += silBytes(c.early.silhouette);
+    }
+    let sounds = 0, soundBytes = 0;
+    const seen = new Set();
+    const audio = ref.player.audio;
+    if (audio) {
+      for (const sound of audio.sounds.values()) {
+        const b = sound && sound.buffer;
+        if (b && typeof b.length === 'number' && typeof b.numberOfChannels === 'number' && !seen.has(b)) {
+          seen.add(b); sounds++; soundBytes += b.length * b.numberOfChannels * 4;
+        }
+      }
+    }
+    const memory = runtime.rt && runtime.rt.memory;
+    return {
+      wasmBytes: memory ? memory.buffer.byteLength : 0,
+      heapBytes: 0,
+      pictures: {count: pictures, bytes: pictureBytes},
+      silhouettes: silhouetteBytes,
+      textBytes,
+      encodedBytes: 0,
+      textures: gl ? {count: gl.count, bytes: gl.bytes} : null,
+      sounds: {count: sounds, bytes: soundBytes},
+      atlasBytes: store.bytes || 0,
+      frames: window.__memBW ? window.__memBW.frame : 0
+    };
+  };
+
+  // ---- TurboWarp's reference player (tools/ref/index.html) ----------------------------------
+
+  const driveTW = recording => {
+    const vm = ref.vm, runtime = vm.runtime, renderer = runtime.renderer;
+    const client = (x, y) => ({x: x + runtime.stageWidth / 2, y: runtime.stageHeight / 2 - y});
+    const mouse = {press: null, dragId: null, start: null, sprite: null};
+    const startDrag = (x, y) => {
+      const c = client(x, y);
+      const drawable = renderer.pick(c.x, c.y);
+      if (drawable === -1 || drawable === false) return;
+      const targetId = vm.getTargetIdForDrawableId(drawable);
+      const target = targetId && runtime.getTargetById(targetId);
+      if (!target || !target.draggable) return;
+      target.goToFront();
+      Object.assign(mouse, {dragId: targetId, start: {x, y}, sprite: {x: target.x, y: target.y}});
+      vm.startDrag(targetId);
+    };
+    const apply = input => {
+      switch (input.type) {
+        case 'greenFlag': return vm.greenFlag();
+        case 'stop': return vm.stopAll();
+        case 'turbo': return;
+        case 'key':
+          return vm.postIOData('keyboard', {key: input.key, keyCode: input.keyCode, isDown: input.down});
+        case 'wheel': return vm.postIOData('mouseWheel', {deltaX: input.dx, deltaY: input.dy});
+        case 'answer': return runtime.emit('ANSWER', input.text);
+        case 'variable': {
+          const target = input.target === null
+            ? runtime.getTargetForStage()
+            : runtime.getSpriteTargetByName(input.target);
+          if (target && target.variables[input.id]) vm.setVariableValue(target.id, input.id, input.value);
+          return;
+        }
+        case 'mouse': {
+          const data = {...client(input.x, input.y), canvasWidth: runtime.stageWidth, canvasHeight: runtime.stageHeight};
+          if (!('down' in input)) {
+            if (mouse.press && mouse.dragId === null) {
+              if (Math.hypot(input.x - mouse.press.x, input.y - mouse.press.y) > DRAG_DISTANCE) {
+                startDrag(input.x, input.y);
+                mouse.press = null;
+              }
+            } else if (mouse.dragId !== null) {
+              vm.postSpriteInfo({x: input.x - mouse.start.x + mouse.sprite.x, y: input.y - mouse.start.y + mouse.sprite.y, force: true});
+            }
+            return vm.postIOData('mouse', data);
+          }
+          data.isDown = input.down;
+          data.button = input.button;
+          if (input.down) {
+            if (input.button === 0 || input.button === undefined) mouse.press = {x: input.x, y: input.y, frame: state.frame};
+            return vm.postIOData('mouse', data);
+          }
+          mouse.press = null;
+          data.wasDragged = mouse.dragId !== null;
+          vm.postIOData('mouse', data);
+          if (mouse.dragId !== null) {
+            vm.stopDrag(mouse.dragId);
+            mouse.dragId = null;
+          }
+          return;
+        }
+      }
+    };
+    const interval = 1000 / (recording.framerate || 30);
+    const state = {on: false, frame: 0, next: 0, timer: 0, recording, apply};
+    state.mouseHold = () => {
+      const holdFrames = Math.ceil(DRAG_HOLD_MS / interval);
+      if (mouse.press && mouse.dragId === null && state.frame - mouse.press.frame >= holdFrames) {
+        startDrag(mouse.press.x, mouse.press.y);
+        mouse.press = null;
+      }
+    };
+    vm.postIOData('mouse', {...client(0, 0), canvasWidth: runtime.stageWidth, canvasHeight: runtime.stageHeight});
+    state.tick = () => {
+      const f = state.frame;
+      while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= f) {
+        const ev = recording.inputs[state.next++];
+        if (!(f === 0 && ev.type === 'greenFlag')) apply(ev);
+      }
+      state.mouseHold();
+      runtime._step();
+      state.frame++;
+    };
+    window.__memTW = state;
+    return true;
+  };
+
+  const snapshotTW = gl => {
+    const vm = ref.vm, runtime = vm.runtime, renderer = ref.render || runtime.renderer;
+    let pictures = 0, pictureBytes = 0, silhouetteBytes = 0;
+    for (const skin of renderer._allSkins || []) {
+      if (!skin) continue;
+      const img = skin._svgImage;
+      if (img) {
+        const w = img.naturalWidth || 0, h = img.naturalHeight || 0;
+        if (w && h) { pictures++; pictureBytes += w * h * 4; }
+        const c = skin._canvas;
+        if (c && c.width && c.height) pictureBytes += c.width * c.height * 4;
+      } else if (skin._textureSize && skin._textureSize[0] && skin._textureSize[1]) {
+        pictures++;
+        pictureBytes += skin._textureSize[0] * skin._textureSize[1] * 4;
+      }
+      const sil = skin._silhouette;
+      if (sil && sil._colorData) silhouetteBytes += sil._colorData.byteLength || sil._colorData.length || 0;
+    }
+    let sounds = 0, soundBytes = 0;
+    const seen = new Set();
+    const take = b => {
+      if (!b || typeof b.length !== 'number' || typeof b.numberOfChannels !== 'number' || seen.has(b)) return;
+      seen.add(b); sounds++; soundBytes += b.length * b.numberOfChannels * 4;
+    };
+    for (const t of runtime.targets) {
+      const bank = t.sprite && t.sprite.soundBank;
+      if (bank) for (const p of Object.values(bank.soundPlayers || {})) take(p && p.buffer);
+    }
+    if (runtime.audioEngine) for (const b of Object.values(runtime.audioEngine.audioBuffers || {})) take(b);
+    let encodedBytes = 0;
+    for (const t of runtime.targets) {
+      const sp = t.sprite;
+      if (!sp) continue;
+      for (const c of sp.costumes || []) {
+        const d = c.asset && c.asset.data;
+        encodedBytes += typeof d === 'string' ? d.length * 2 : d && d.byteLength || 0;
+      }
+      for (const s of sp.sounds || []) {
+        const d = s.asset && s.asset.data;
+        encodedBytes += typeof d === 'string' ? d.length * 2 : d && d.byteLength || 0;
+      }
+    }
+    return {
+      wasmBytes: 0,
+      heapBytes: 0,
+      pictures: {count: pictures, bytes: pictureBytes},
+      silhouettes: silhouetteBytes,
+      textBytes: 0,
+      encodedBytes,
+      textures: gl ? {count: gl.count, bytes: gl.bytes} : null,
+      sounds: {count: sounds, bytes: soundBytes},
+      atlasBytes: 0,
+      frames: window.__memTW ? window.__memTW.frame : 0
+    };
+  };
+
+  const glSnapshot = () => {
+    const st = window.__glMem;
+    if (!st) return null;
+    let bytes = 0;
+    for (const e of st.live.values()) bytes += e.bytes;
+    return {count: st.live.size, bytes};
+  };
+
+  window.MemoryBench = {
+    async settleBW (timeoutMs = 30000) {
+      const until = realNow() + timeoutMs;
+      const renderer = ref.player && ref.player.renderer;
+      if (!renderer) return false;
+      while (realNow() < until) {
+        const {costumes} = renderer;
+        if (!costumes) return true;
+        if (!costumes.closed.size && !costumes.unready.size) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return false;
+    },
+    async settleTW (timeoutMs = 30000) {
+      const renderer = ref.render;
+      const pending = skin => skin && skin._svgImage && !skin._svgImageLoaded && skin.size[0] > 0 && skin.size[1] > 0;
+      for (const until = realNow() + timeoutMs; realNow() < until;) {
+        const waiting = (renderer._allSkins || []).filter(pending);
+        if (!waiting.length) return true;
+        await new Promise(resolve => setTimeout(resolve, 10));
+        if (waiting.every(skin => skin._svgImage.complete && pending(skin))) return true;
+      }
+      return false;
+    },
+    driveBW,
+    driveTW,
+    startBW () {
+      const s = window.__memBW;
+      s.next = 0;
+      s.frame = 0;
+      s.on = true;
+    },
+    stopBW () {
+      const s = window.__memBW;
+      if (!s) return 0;
+      s.on = false;
+      return s.frame;
+    },
+    startTW () {
+      const s = window.__memTW;
+      s.next = 0;
+      s.frame = 0;
+      s.on = true;
+      ref.vm.greenFlag();
+      s.timer = setInterval(s.tick, 1000 / (s.recording.framerate || 30));
+    },
+    stopTW () {
+      const s = window.__memTW;
+      if (!s) return 0;
+      s.on = false;
+      clearInterval(s.timer);
+      s.timer = 0;
+      return s.frame;
+    },
+    finish () {
+      try {
+        const canvas = document.querySelector('canvas');
+        const gl = canvas && canvas.getContext('webgl2');
+        if (gl) gl.finish();
+      } catch (_) { /* a lost context has nothing to wait for */ }
+    },
+    snapshot (engine) {
+      const gl = glSnapshot();
+      return engine === 'bw' ? snapshotBW(gl) : snapshotTW(gl);
+    }
+  };
+})();
