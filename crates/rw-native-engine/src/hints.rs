@@ -1040,6 +1040,32 @@ mod tests {
         assert_eq!(rewritten, 15);
     }
 
+    /// The compiler has its own way to make 32-bit integers of floats (`CvtFloatToUintSeq` on x64).
+    #[test]
+    fn floats_become_the_nearest_unsigned_integers() {
+        let engine = crate::engine::engine().unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let wasm = b"\0asm\x01\0\0\0\x01\x0B\x02\x60\x01\x7C\x01\x7F\x60\x01\x7D\x01\x7F\x03\x03\x02\0\x01\x07\x09\x02\x01f\0\0\x01g\0\x01\x0A\x0F\x02\x06\0\x20\0\xFC\x03\x0B\x06\0\x20\0\xFC\x01\x0B";
+        let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
+        let wide = instance.get_typed_func::<f64, u32>(&mut store, "f").unwrap();
+        let narrow = instance.get_typed_func::<f32, u32>(&mut store, "g").unwrap();
+        let edges = [0.0, 0.5, 1.0, 2f64.powi(31), 2f64.powi(32), 2f64.powi(63), 2f64.powi(64), 1e300, f64::INFINITY, f64::NAN, f64::MIN_POSITIVE];
+        let mut random = 1u64;
+        for i in 0..1_000_000 {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let bits = random >> 11 << 11 | random >> 53;
+            let edge = edges[i % edges.len()];
+            let x = match i % 3 {
+                0 => f64::from_bits(edge.to_bits().wrapping_add_signed((bits % 5) as i64 - 2)),
+                1 => (bits >> 20) as f64 / (1u64 << (bits % 20)) as f64,
+                _ => f64::from_bits(bits),
+            };
+            let x = if bits & 1 << 40 == 0 { x } else { -x };
+            assert_eq!(wide.call(&mut store, x).unwrap(), x as u32, "{x:e}");
+            assert_eq!(narrow.call(&mut store, x as f32).unwrap(), x as f32 as u32, "{x:e}");
+        }
+    }
+
     /// Remainders of integers, where 32 bits do not do.
     #[test]
     fn integer_remainders_are_the_same() {

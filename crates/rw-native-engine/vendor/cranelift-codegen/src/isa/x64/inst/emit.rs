@@ -1318,6 +1318,49 @@ pub(crate) fn emit(
                 _ => unreachable!(),
             };
 
+            // FastWarp: 32 bits by way of 64. What fits is then the same in both, without a look at the number itself.
+            //
+            // cvttss2si/cvttsd2si %src, %tmp_gpr ;; 64 bits; 2**63 for NaN and what does not fit
+            // movl %tmp_gpr, %dst
+            // cmpq %dst, %tmp_gpr
+            // jz done
+            // xor %dst, %dst
+            // ucomiss/ucomisd 2**31, %src
+            // jb done ;; NaN, too
+            // mov $u32::MAX, %dst
+            // done:
+            if *is_saturating && *dst_size == Size32 {
+                let (wide, narrow) = (tmp_gpr.map(|r| Gpr::unwrap_new(r)), dst.map(|r| Gpr::unwrap_new(r)));
+                let inst: AsmInst = match *src_size {
+                    Size32 => asm::inst::cvttss2si_aq::new(wide, src).into(),
+                    Size64 => asm::inst::cvttsd2si_aq::new(wide, src).into(),
+                    _ => unreachable!(),
+                };
+                inst.emit(sink, info, state);
+                asm::inst::movl_rm::new(narrow, wide.to_reg()).emit(sink, info, state);
+                asm::inst::cmpq_rm::new(wide.to_reg(), narrow.to_reg()).emit(sink, info, state);
+                one_way_jmp(sink, CC::Z, done);
+                xor_op(dst, dst).emit(sink, info, state);
+                Inst::imm(*src_size, cst, tmp_gpr).emit(sink, info, state);
+                let tmp_xmm: WritableXmm = tmp_xmm.map(|r| Xmm::new(r).unwrap());
+                let inst: AsmInst = match src_size {
+                    Size32 => asm::inst::movd_a::new(tmp_xmm, tmp_gpr).into(),
+                    Size64 => asm::inst::movq_a::new(tmp_xmm, tmp_gpr).into(),
+                    _ => unreachable!(),
+                };
+                inst.emit(sink, info, state);
+                let inst: AsmInst = match src_size {
+                    Size64 => asm::inst::ucomisd_a::new(src, tmp_xmm.to_reg()).into(),
+                    Size32 => asm::inst::ucomiss_a::new(src, tmp_xmm.to_reg()).into(),
+                    _ => unreachable!(),
+                };
+                inst.emit(sink, info, state);
+                one_way_jmp(sink, CC::B, done);
+                Inst::imm(Size64, u64::from(u32::MAX), dst).emit(sink, info, state);
+                sink.bind_label(done, state.ctrl_plane_mut());
+                return;
+            }
+
             let inst = Inst::imm(*src_size, cst, tmp_gpr);
             inst.emit(sink, info, state);
 
