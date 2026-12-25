@@ -1503,7 +1503,7 @@ pub fn strung(c: C, i: u64) -> bool {
 pub fn stored_at(mut c: C, i: u64, preserve: bool) {
     if c.ns[i].op == Op.Letter && !preserve {
         pre(mut c, i)
-        letter(mut c, c.ns[i], true)
+        letter(mut c, c.ns[i], true, NONE)
         return
     }
     val(mut c, i)
@@ -1595,7 +1595,7 @@ pub fn val(mut c: C, i: u64) {
             }
         }
         .Letter => {
-            letter(mut c, n, false)
+            letter(mut c, n, false, NONE)
         }
         .CosName => {
             c.addr(c.names)
@@ -2077,11 +2077,7 @@ fn same_glyph(mut c: C, x: u64, k: u64) {
     if keep && (c.have[n.a] & 16) != 0 { c.get_(c.gly[n.a]) } else {
         only_unit(mut c, x)
         if keep {
-            if c.gly[n.a] == NONE {
-                c.lt.push(TI)
-                c.gly[n.a] = c.np + c.lt.len() - 1
-            }
-            c.tee_(c.gly[n.a])
+            c.tee_(glyph_local(mut c, n.a))
             c.have[n.a] |= 16
         }
     }
@@ -2093,12 +2089,49 @@ fn same_glyph(mut c: C, x: u64, k: u64) {
     c.b(0x46)
 }
 
+/// 変数vの値である1文字を覚えるローカル
+fn glyph_local(mut c: C, v: u64) -> u64 {
+    if c.gly[v] == NONE {
+        c.lt.push(TI)
+        c.gly[v] = c.np + c.lt.len() - 1
+    }
+    c.gly[v]
+}
+
+/// どこかで1文字の定数と等しいか比べられる変数に印を付ける
+pub fn find_glyphs(mut c: C) {
+    c.held = Vec.filled<bool>(c.vs.len(), false)
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if n.op != Op.Eq { continue }
+        if c.ns[n.a].op == Op.Var && glyph(c, n.b) != 0 { c.held[c.ns[n.a].a] = true }
+        if c.ns[n.b].op == Op.Var && glyph(c, n.a) != 0 { c.held[c.ns[n.b].a] = true }
+    }
+}
+
+/// 取り出した1文字を変数vへ入れ、すぐ後で定数の1文字と比べるために、その文字も覚えておく。
+/// 数字は数値として入るが、数字と比べる定数はglyphが断るので、文字のまま覚えてよい
+pub fn keep_letter(mut c: C, v: u64, i: u64) -> bool {
+    if c.ns[i].op != Op.Letter || c.cold || c.sens[v] || breaks(c) || !c.held[v] || c.vs[v].list { return false }
+    pre(mut c, i)
+    let k = glyph_local(mut c, v)
+    letter(mut c, c.ns[i], true, k)
+    c.b(0xBF)
+    keep_var(mut c, v)
+    true
+}
+
 /// 値が長さ1の文字列ならその文字、でなければ-1
 fn only_unit(mut c: C, x: u64) {
+    val(mut c, x)
+    unit_of(mut c)
+}
+
+/// 積まれた値(i64)を、長さ1の文字列ならその文字、でなければ-1に置き換える
+fn unit_of(mut c: C) {
     let t = local(mut c, TL)
     let h = local(mut c, TL)
     let p = local(mut c, TI)
-    val(mut c, x)
     c.tee_(t)
     c.i64(TAG_BOOL | 0xFFFF_FFFF)
     c.b(0x56)
@@ -2492,8 +2525,8 @@ fn letter_free(mut c: C, at: LetterAt) {
 }
 
 /// 1文字を取り出す。canonなら、数字は数値にする。文字列そのもので範囲内、U+00FFまでの文字なら、
-/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる
-fn letter(mut c: C, n: N, canon: bool) {
+/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる。keepはその文字も入れるローカル
+fn letter(mut c: C, n: N, canon: bool, keep: u64) {
     let w = whole(c, n.a)
     let at = letter_operands(mut c, n)
     let k = at.unit
@@ -2503,6 +2536,7 @@ fn letter(mut c: C, n: N, canon: bool) {
     c.b(0x40)
     letter_unit(mut c, at)
     c.tee_(k)
+    if keep != NONE { c.tee_(keep) }
     c.i32(255)
     c.b(0x4B)
     c.b(0x0D)
@@ -2539,6 +2573,14 @@ fn letter(mut c: C, n: N, canon: bool) {
     letter_again(mut c, at)
     c.call_(if w || at.narrow { RT_LETTER } else { RT_LETTER_32 })
     if canon { c.call_(FCANON) }
+    if keep != NONE {
+        let t = local(mut c, TL)
+        c.tee_(t)
+        unit_of(mut c)
+        c.set_(keep)
+        c.get_(t)
+        free(mut c, TL, t)
+    }
     c.b(0x0B)
     letter_free(mut c, at)
 }
