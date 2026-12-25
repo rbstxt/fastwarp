@@ -15,13 +15,12 @@ export class VideoLayer {
         this.gl = renderer.gl;
         this.width = VIDEO_WIDTH;
         this.height = VIDEO_HEIGHT;
-        this.texture = createTexture(this.gl, VIDEO_WIDTH, VIDEO_HEIGHT, this.gl.NEAREST);
+        this.texture = null;
         this.hasFrame = false;
         this.visible = false;
         this.ghost = 1;
-        this.program = renderer._spriteProgram('default', GHOST);
-        this.locations = uniformLocations(this.gl, this.program,
-            ['u_projectionMatrix', 'u_modelMatrix', 'u_skin', 'u_skinSize', 'u_ghost']);
+        this.program = null;
+        this.locations = null;
         this.affine = new Affine();
         computeDrawableAffine(this.affine, 0, 0, 90, 100, 100, VIDEO_WIDTH, VIDEO_HEIGHT,
             VIDEO_WIDTH / 2, VIDEO_HEIGHT / 2, true);
@@ -29,10 +28,13 @@ export class VideoLayer {
         model[0] = a.m0; model[1] = a.m1; model[4] = a.m4; model[5] = a.m5;
         model[10] = 1; model[12] = a.m12; model[13] = a.m13; model[15] = 1;
         renderer.video = this;
+        // A project loaded while the context is lost gets its layer on the restore.
+        if (!renderer._lost) this.restore();
     }
 
     updateFrame (imageData) {
         const gl = this.gl, renderer = this.renderer;
+        if (renderer._lost || !this.texture) return;
         renderer._bindSpare(this.texture);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imageData);
@@ -55,7 +57,7 @@ export class VideoLayer {
 
     // Drawn after the backdrop and before the pen and sprites (StageLayering.LAYER_GROUPS).
     draw (fbScaleX, fbScaleY) {
-        if (!this.visible || !this.hasFrame || !(this.ghost > 0)) return;
+        if (!this.visible || !this.hasFrame || !(this.ghost > 0) || !this.texture) return;
         const renderer = this.renderer, gl = this.gl, l = this.locations;
         renderer._flushInstances();
         renderer._useProgram(this.program);
@@ -69,9 +71,24 @@ export class VideoLayer {
         renderer.drawStats.drawCalls++;
     }
 
+    // The texture and program went with the context; the layer stays and is made again on restore.
+    forgetGL () {
+        this.texture = null;
+        this.program = null;
+        this.locations = null;
+        this.hasFrame = false;
+    }
+
+    restore () {
+        this.texture = createTexture(this.gl, VIDEO_WIDTH, VIDEO_HEIGHT, this.gl.NEAREST);
+        this.program = this.renderer._spriteProgram('default', GHOST);
+        this.locations = uniformLocations(this.gl, this.program,
+            ['u_projectionMatrix', 'u_modelMatrix', 'u_skin', 'u_skinSize', 'u_ghost']);
+        this.hasFrame = false;
+    }
+
     dispose () {
-        if (!this.texture) return;
-        this.gl.deleteTexture(this.texture);
+        if (this.texture && !this.renderer._lost) this.gl.deleteTexture(this.texture);
         this.texture = null;
         if (this.renderer.video === this) this.renderer.video = null;
         this.visible = false;
