@@ -10,6 +10,8 @@
 //! - The compiler's branch hints go with the code, as `hints::said`: their section counts bytes.
 //! - `throw` in a script itself, which ends the script by way of `run`, is a plain return.
 //! - `broadcast` and `busy` try to do without the host (`send`, `wait`).
+//! - So do making and deleting clones (`make`, `delete`). All that says which clones there are, how they lie on each other
+//!   and what each was made from is in the runtime's memory (`sprite`, `body`), where the host looks it up when it has to know.
 //! - A custom block that can stop in the middle is called through `enter`, which notes in its frame which one it is
 //!   (at +12, which the compiler leaves alone). `pass` then goes on right in the innermost one, and not from the
 //!   script down through all of them. When that one is over it says so with a state of -1, and the script goes on
@@ -51,7 +53,7 @@ pub mod ctl {
     pub const FIRST: u32 = 60;
     /// Room for this many threads is in the list.
     pub const ROOM: u32 = 64;
-    /// Goes up when sprites come, go or change their order, or a script gets another record.
+    /// Goes up when sprites with scripts that others start come, go or change their order, or a script gets another record.
     pub const LAYOUT: u32 = 68;
     /// Where `broadcast` goes on after `send` has started the first receivers.
     pub const FROM: u32 = 72;
@@ -64,7 +66,69 @@ pub mod ctl {
     pub const LATE: u32 = MESSAGES + KNOWN * 16;
     /// What `PASSES` is when a frame of a recording is over.
     pub const LIMIT: u32 = LATE + 8;
-    pub const END: u32 = LIMIT + 8;
+    /// The sprites, `sprite::SIZE` bytes each, and how many there are.
+    pub const SPRITES: u32 = LIMIT + 4;
+    pub const COUNT: u32 = SPRITES + 4;
+    /// How many clones there are, how many there may be, and the number of the last one.
+    pub const CLONES: u32 = COUNT + 4;
+    pub const MOST: u32 = CLONES + 4;
+    pub const CLONE_ID: u32 = MOST + 4;
+    /// The bodies at the very back and in front of all.
+    pub const BACK: u32 = CLONE_ID + 4;
+    pub const FRONT: u32 = BACK + 4;
+    /// Goes up when sprites come, go or change their order.
+    pub const LAYERS: u32 = FRONT + 4;
+    /// Something that can be seen came or went.
+    pub const PICTURE: u32 = LAYERS + 4;
+    pub const END: u32 = PICTURE + 4;
+}
+
+/// A sprite of the project with what its clones have in common.
+pub mod sprite {
+    /// The `body` of the sprite itself, and that of the one which "create clone of" its name means, or 0.
+    pub const OWN: u32 = 0;
+    pub const CALLED: u32 = 4;
+    /// Bytes of its variables, up to where its lists begin; `MIXED` where they do not come after all variables.
+    pub const VARIABLES: u32 = 8;
+    pub const MIXED: u32 = u32::MAX;
+    /// How many lists it has, and the address of their places behind the first variable.
+    pub const LISTS: u32 = 12;
+    pub const LIST_PLACES: u32 = 16;
+    pub const SCRIPTS: u32 = 20;
+    /// How many scripts start with a clone, and the address of their places in its `body`.
+    pub const BORN: u32 = 24;
+    pub const BORN_PLACES: u32 = 28;
+    /// It has scripts that others start.
+    pub const HEARS: u32 = 32;
+    /// Clones that are gone, from the first to the last, whose memory is used again. `LAST` counts only if there is a first.
+    pub const GONE: u32 = 36;
+    pub const LAST: u32 = 40;
+    /// The first of them that still holds values.
+    pub const LITTER: u32 = 44;
+    pub const SIZE: u32 = 48;
+}
+
+/// What there is of a sprite or clone besides what the compiler knows. That of a clone lies right behind its target.
+pub mod body {
+    pub const TARGET: u32 = 0;
+    pub const VARS: u32 = 4;
+    pub const SPRITE: u32 = 8;
+    pub const STATE: u32 = 12;
+    /// The next one towards the back and towards the front.
+    pub const BEHIND: u32 = 16;
+    pub const BEFORE: u32 = 20;
+    /// Among those that are gone, and the pass that it went in.
+    pub const NEXT: u32 = 24;
+    pub const PASS: u32 = 28;
+    /// Where the host keeps the rest.
+    pub const SLOT: u32 = 32;
+    /// The thread of each script of the sprite, or 0 before its first start.
+    pub const RECORDS: u32 = 40;
+
+    /// Bits of `STATE`: it is gone; the host has something of it, so it has to take it away; a clone of it gets something from the host.
+    pub const GONE: u32 = 1;
+    pub const KNOWN: u32 = 2;
+    pub const SPECIAL: u32 = 4;
 }
 
 /// The scripts that a message starts, in order.
@@ -184,6 +248,9 @@ struct Numbers {
     busy: Option<u32>,
     /// The compiler's functions that ask the wasm scheduler first, which has no threads here, and then those two.
     asks_first: [Option<u32>; 2],
+    /// The runtime's functions that make and delete clones for the wasm scheduler, by the number of the sprite, for the one that
+    /// asks, and the last. Nothing calls them here, so the first is `rt_list_copy` in the module that `inject` makes.
+    clones: [Option<u32>; 3],
     /// The imports that ask for colors, and whether one is called.
     colors: Vec<u32>,
     asks_colors: std::sync::atomic::AtomicBool,
@@ -202,7 +269,9 @@ impl Numbers {
     fn enter(&self, function: u32) -> Option<u32> { self.blocks.binary_search(&function).ok().map(|i| self.added + i as u32) }
     fn send(&self) -> u32 { self.added + self.blocks.len() as u32 }
     fn wait(&self) -> u32 { self.send() + 1 }
-    fn pass(&self) -> u32 { self.send() + 2 }
+    fn make(&self, myself: bool) -> u32 { self.send() + 2 + myself as u32 }
+    fn delete(&self) -> u32 { self.send() + 4 }
+    fn pass(&self) -> u32 { self.send() + 5 }
     fn part(&self, i: u32) -> u32 { self.pass() + 1 + i }
     /// All that `pass` calls, by `thread::LEAF_FUNC`.
     fn all(&self) -> Vec<u32> { self.scripts.iter().chain(&self.blocks).copied().collect() }
@@ -238,6 +307,9 @@ struct Lazy {
     script_type: u32,
 }
 
+/// So many are put behind the module's own types.
+const TYPES: u32 = 6;
+
 /// The module with `pass(end: f64, resume: i32) -> i32` in it, and its globals exported as `g0`, `g1`, …
 pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     if module.len() < 8 {
@@ -255,7 +327,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let find = |id: u8| sections.iter().find(|s| s.0 == id).map(|s| s.1);
     let count = |id| find(id).map_or(Ok(0), |data| read_leb(data, &mut 0));
 
-    let (mut imports, mut known, mut colors) = (0u32, [None; 6], Vec::new());
+    let (mut imports, mut known, mut colors) = (0u32, [None; 9], Vec::new());
     if let Some(data) = find(2) {
         for import in ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports() {
             let import = import?;
@@ -263,7 +335,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                 if let Some(i) = ["now", "days", "broadcast", "busy"].iter().position(|n| import.module == "h" && import.name == *n) {
                     known[i] = Some(imports);
                 }
-                if let Some(i) = ["rt_send", "rt_busy"].iter().position(|n| import.name == *n) {
+                if let Some(i) = ["rt_send", "rt_busy", "rt_clone_at", "rt_clone_myself", "rt_delete_clone"].iter().position(|n| import.name == *n) {
                     known[4 + i] = Some(imports);
                 }
                 if import.module == "h" && import.name == "touching_color" {
@@ -273,7 +345,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
             }
         }
     }
-    let [now, days, broadcast, busy, rt_send, rt_busy] = known;
+    let [now, days, broadcast, busy, rt_send, rt_busy, clones @ ..] = known;
     let now = now.context("the project's module does not know the time")?;
     let mut scripts = Vec::new();
     if let Some(data) = find(9) {
@@ -297,7 +369,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let asks_first = [asks_first(find(10), imports, rt_send, broadcast)?, asks_first(find(10), imports, rt_busy, busy)?];
     let hints = branch_hints(sections.iter().filter(|s| s.0 == 0).map(|s| s.1))?;
     let stuck = stuck(find(10), imports)?;
-    let numbers = Numbers { stuck, now, days, broadcast, busy, asks_first, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let numbers = Numbers { stuck, now, days, broadcast, busy, asks_first, clones, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
     // The compiler's `run`, by its place among the functions with code.
     let mut old_run = None;
@@ -314,6 +386,9 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let mut code: Vec<(u32, Function)> = numbers.blocks.iter().enumerate().map(|(i, f)| (0, enter((numbers.scripts.len() + i) as u32, *f))).collect();
     code.push((1, send(at, &numbers)));
     code.push((2, wait(&numbers)));
+    code.push((2, make(at, &numbers, false)));
+    code.push((2, make(at, &numbers, true)));
+    code.push((2, delete(at)));
     code.push((3, pass(at, &numbers, None)));
     let functions = numbers.all();
     if numbers.parts > 0 {
@@ -322,20 +397,22 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
 
     let lazy = numbers.scripts.first().and_then(|s| types.get((s - imports) as usize)).map(|&script_type| {
         let need = (functions.len() + types.len() + code.len()) as u32;
-        let lazy = Some(Lazy { need, need_type: first_type + 5, script_type });
+        let lazy = Some(Lazy { need, need_type: first_type + TYPES, script_type });
         LazyPass { body: pass(at, &numbers, lazy).into_raw_body(), run: run(at, &numbers, lazy).into_raw_body(), need, enters: numbers.added..numbers.send() }
     });
 
     let mut out = module[..8].to_vec();
     for &(id, data) in &sections {
         let new = match id {
-            1 => append(data, 5, |out| {
+            1 => append(data, TYPES, |out| {
                 out.extend_from_slice(&[0x60, 2, 0x7F, 0x7F, 1, 0x7F]); // enter: (i32, i32) -> i32
                 out.extend_from_slice(&[0x60, 3, 0x7F, 0x7E, 0x7F, 1, 0x7F]); // send: (i32, i64, i32) -> i32
                 out.extend_from_slice(&[0x60, 1, 0x7F, 1, 0x7F]); // wait: i32 -> i32
                 out.extend_from_slice(&[0x60, 2, 0x7C, 0x7F, 1, 0x7F]); // pass: (f64, i32) -> i32
                 out.extend_from_slice(&[0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7F]); // part: (i32, i32, i32) -> i32
+                out.extend_from_slice(&[0x60, 2, 0x7F, 0x7F, 0]); // list_copy: (i32, i32) -> ()
             })?,
+            2 => copies_lists(data, clones[0], first_type + TYPES - 1)?,
             3 => append(data, code.len() as u32, |out| code.iter().for_each(|(ty, _)| (first_type + ty).encode(out)))?,
             7 => append(data, 1 + globals, |out| {
                 "pass".encode(out);
@@ -375,6 +452,33 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         section(&mut out, id, &new);
     }
     Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), lazy })
+}
+
+/// The imports, with `rt_list_copy` in place of the function `place`.
+fn copies_lists(data: &[u8], place: Option<u32>, ty: u32) -> Result<Vec<u8>> {
+    let (mut functions, mut out, mut copied) = (0, Vec::with_capacity(data.len()), 0);
+    let mut imports = ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports_with_offsets().peekable();
+    while let Some(import) = imports.next() {
+        let (from, import) = import?;
+        if !matches!(import.ty, TypeRef::Func(_)) {
+            continue;
+        }
+        if Some(functions) == place {
+            out.extend_from_slice(&data[..from]);
+            for name in ["rt", "rt_list_copy"] {
+                name.encode(&mut out);
+            }
+            out.push(0);
+            ty.encode(&mut out);
+            copied = match imports.peek() {
+                Some(Ok((next, _))) => *next,
+                _ => data.len(),
+            };
+        }
+        functions += 1;
+    }
+    out.extend_from_slice(&data[copied..]);
+    Ok(out)
 }
 
 /// The function among the first ones that calls `own` and then `host`, and nothing else.
@@ -465,7 +569,7 @@ fn clock(s: &mut InstructionSink, at: u32) { s.i32_const(at as i32).i64_atomic_l
 /// `None`: nothing to change.
 /// `counts`: this may be the compiler's function that looks whether 500 ms are over.
 fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Numbers, hints: &[(u32, bool)]) -> Result<Option<Vec<u8>>> {
-    let Numbers { stuck, now, days, broadcast, busy, asks_first, .. } = *numbers;
+    let Numbers { stuck, now, days, broadcast, busy, asks_first, clones, .. } = *numbers;
     let mut hints = hints.iter().peekable();
     if hints.len() == 0 && !body.contains(&0x10) && !(script && body.contains(&0x08)) {
         return Ok(None);
@@ -503,6 +607,9 @@ fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Number
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast || f == asks_first[0] => _ = s.call(numbers.send()),
                 f if f == busy || f == asks_first[1] => _ = s.call(numbers.wait()),
+                f if f == clones[0] => _ = s.call(numbers.make(false)),
+                f if f == clones[1] => _ = s.call(numbers.make(true)),
+                f if f == clones[2] => _ = s.call(numbers.delete()),
                 Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.store(true, Relaxed),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
             },
@@ -690,6 +797,245 @@ fn wait(numbers: &Numbers) -> Function {
     c.end();
     c.end();
     c.local_get(any);
+    c.end();
+    f
+}
+
+/// Leaves the address of the word of `list` with the number that `i` leaves.
+fn entry(c: &mut InstructionSink, list: impl Fn(&mut InstructionSink), i: impl Fn(&mut InstructionSink)) {
+    list(c);
+    i(c);
+    c.i32_const(2).i32_shl().i32_add();
+}
+
+/// Something that can be seen came or went: the picture is drawn anew, and no other pass follows in this frame (`host::request_redraw`).
+fn seen(c: &mut InstructionSink, at: Places, target: u32) {
+    c.local_get(target).i32_load(arg(crate::host::at::VISIBLE, 2)).if_(EMPTY);
+    c.i32_const(at.io as i32).i32_const(1).i32_store(arg(crate::host::io::REDRAW, 2));
+    c.i32_const(at.ctl as i32).i32_const(1).i32_store(arg(ctl::PICTURE, 2));
+    c.end();
+}
+
+/// `clone_at(sprite)` or `clone_myself(target)` as in `host::make_clone`, where there is memory of a clone that is gone and what
+/// the clone is made from has nothing that only the host knows. Answers 0, or 1 if the host has to do it.
+fn make(at: Places, numbers: &Numbers, myself: bool) -> Function {
+    let from = 0;
+    let [source, sprite, old, new, vars, target, behind, list, len, born, places, i, p, q] = std::array::from_fn(|n| n as u32 + 1);
+    let mut f = Function::new([(14, ValType::I32)]);
+    let mut c = f.instructions();
+    let Some(list_copy) = numbers.clones[0] else {
+        c.i32_const(1).end();
+        return f;
+    };
+    let base = at.ctl as i32;
+    macro_rules! ctl { ($word:ident) => { c.i32_const(base).i32_load(arg(ctl::$word, 2)) }; }
+    macro_rules! get { ($of:ident, $kind:ident :: $word:ident) => { c.local_get($of).i32_load(arg($kind::$word, 2)) }; }
+    macro_rules! more { ($word:ident) => { c.i32_const(base); ctl!($word).i32_const(1).i32_add().i32_store(arg(ctl::$word, 2)); }; }
+    use crate::host::at as own;
+    c.block(EMPTY); // host
+    if myself {
+        c.local_get(from).i32_load(arg(own::CLONE_ID, 2)).if_(BlockType::Result(ValType::I32));
+        c.local_get(from).i32_const(own::END as i32).i32_add();
+        c.else_();
+        ctl!(SPRITES).local_get(from).i32_load(arg(own::SPRITE, 2)).i32_const(sprite::SIZE as i32).i32_mul().i32_add().i32_load(arg(sprite::OWN, 2));
+        c.end();
+    } else {
+        c.local_get(from);
+        ctl!(COUNT).i32_ge_u().br_if(0);
+        ctl!(SPRITES).local_get(from).i32_const(sprite::SIZE as i32).i32_mul().i32_add().i32_load(arg(sprite::CALLED, 2));
+    }
+    c.local_tee(source).i32_eqz().br_if(0);
+    // One that is gone makes no clones, though its script may go on for a while.
+    get!(source, body::STATE).i32_const((body::GONE | body::SPECIAL) as i32).i32_and().br_if(0);
+    ctl!(CLONES);
+    ctl!(MOST).i32_ge_u().if_(EMPTY);
+    c.i32_const(0).return_();
+    c.end();
+    ctl!(DETACHED).br_if(0);
+    get!(source, body::SPRITE).local_tee(sprite).i32_load(arg(sprite::GONE, 2)).local_tee(new).i32_eqz().br_if(0);
+    // A script of one that went in this pass may still be running.
+    get!(new, body::PASS);
+    ctl!(PASSES).i32_eq().br_if(0);
+    get!(sprite, sprite::VARIABLES).local_tee(q).i32_const(sprite::MIXED as i32).i32_eq().br_if(0);
+    get!(source, body::BEHIND).local_tee(behind).i32_eqz().br_if(0);
+    ctl!(LEN).local_tee(len);
+    get!(sprite, sprite::BORN).local_tee(born).i32_add();
+    ctl!(ROOM).i32_gt_u().br_if(0);
+    get!(sprite, sprite::BORN_PLACES).local_set(places);
+    macro_rules! each_born { ($body:block) => {
+        c.local_get(born).if_(EMPTY);
+        c.i32_const(0).local_set(i);
+        c.loop_(EMPTY);
+        entry(&mut c, |c| _ = c.local_get(places), |c| _ = c.local_get(i));
+        c.i32_load(arg(0, 2)).local_get(new).i32_add().i32_load(arg(0, 2)).local_set(p);
+        $body
+        c.local_get(i).i32_const(1).i32_add().local_tee(i).local_get(born).i32_lt_u().br_if(0);
+        c.end();
+        c.end();
+    }; }
+    each_born!({
+        c.local_get(p).i32_eqz().br_if(2);
+        get!(p, thread::PLACE).i32_const(thread::NOWHERE as i32).i32_ne().br_if(2);
+    });
+
+    c.local_get(sprite);
+    get!(new, body::NEXT).local_tee(p).i32_store(arg(sprite::GONE, 2));
+    get!(sprite, sprite::LITTER).local_get(new).i32_eq().if_(EMPTY);
+    c.local_get(sprite).local_get(p).i32_store(arg(sprite::LITTER, 2));
+    c.end();
+    get!(source, body::TARGET).local_set(old);
+    get!(new, body::TARGET).local_set(target);
+    for offset in (0..own::END).step_by(16) {
+        c.local_get(target).local_get(old).v128_load(arg(offset, 3)).v128_store(arg(offset, 3));
+    }
+    c.i32_const(base);
+    ctl!(CLONE_ID).i32_const(1).i32_add().local_tee(p).i32_store(arg(ctl::CLONE_ID, 2));
+    c.local_get(target).local_get(p).i32_store(arg(own::CLONE_ID, 2));
+    get!(target, own::DRAGGABLE).i32_const(1).i32_and().local_set(p);
+    c.local_get(target).local_get(p).i32_store(arg(own::DRAGGABLE, 2));
+    // As in RenderedTarget.makeClone the volume is not copied.
+    c.local_get(target).f64_const(100.0.into()).f64_store(arg(own::VOLUME, 3));
+    c.local_get(target);
+    get!(new, body::VARS).local_tee(vars).i32_store(arg(own::VARS, 2));
+    get!(source, body::VARS).local_set(old);
+    c.local_get(q).if_(EMPTY);
+    {
+        // From the last to the first.
+        c.loop_(EMPTY);
+        c.local_get(q).i32_const(8).i32_sub().local_tee(q).local_get(vars).i32_add();
+        c.local_get(q).local_get(old).i32_add().i64_load(arg(0, 3)).i64_store(arg(0, 3));
+        c.local_get(q).br_if(0);
+        c.end();
+    }
+    c.end();
+    get!(sprite, sprite::LISTS).local_tee(i).if_(EMPTY);
+    {
+        get!(sprite, sprite::LIST_PLACES).local_set(list);
+        c.loop_(EMPTY);
+        c.local_get(list).i32_load(arg(0, 2)).local_tee(p).local_get(vars).i32_add().local_set(q);
+        c.local_get(p).local_get(old).i32_add().local_set(p);
+        // Nothing to copy, and nothing to give back.
+        c.local_get(p).i32_load(arg(4, 2)).local_get(q).i32_load(arg(0, 2)).i32_or().if_(EMPTY);
+        c.local_get(q).local_get(p).call(list_copy);
+        c.else_();
+        c.local_get(q).local_get(p).i32_load(arg(12, 2)).i32_const(1).i32_and().i32_store(arg(12, 2));
+        c.end();
+        c.local_get(list).i32_const(4).i32_add().local_set(list);
+        c.local_get(i).i32_const(1).i32_sub().local_tee(i).br_if(0);
+        c.end();
+    }
+    c.end();
+
+    c.local_get(new).i32_const(0).i32_store(arg(body::STATE, 2));
+    // Just behind the one it was made from.
+    for (of, word, to) in [(new, body::BEHIND, behind), (new, body::BEFORE, source), (behind, body::BEFORE, new), (source, body::BEHIND, new)] {
+        c.local_get(of).local_get(to).i32_store(arg(word, 2));
+    }
+    more!(CLONES);
+    more!(LAYERS);
+    get!(sprite, sprite::HEARS).if_(EMPTY);
+    more!(LAYOUT);
+    c.end();
+    seen(&mut c, at, target);
+    ctl!(LIST).local_set(list);
+    each_born!({
+        entry(&mut c, |c| _ = c.local_get(list), |c| _ = c.local_get(len));
+        c.local_get(p).i32_store(arg(0, 2));
+        c.local_get(p).local_get(len).i32_store(arg(thread::PLACE, 2));
+        c.local_get(p).i32_const(state::RUNNING as i32).i32_store(arg(thread::STATE, 2));
+        c.local_get(p).i32_const(0).i32_store(arg(thread::STREAK, 2));
+        c.local_get(len).i32_const(1).i32_add().local_set(len);
+    });
+    c.i32_const(base).local_get(len).i32_store(arg(ctl::LEN, 2));
+    c.i32_const(0).return_();
+    c.end(); // host
+    c.i32_const(1);
+    c.end();
+    f
+}
+
+/// `delete_clone(target)` as in `host::dispose`, for a clone that the host knows nothing of: 1 where the script that asks for it
+/// ends here, 0 where it goes on, or -1 if the host has to do it.
+fn delete(at: Places) -> Function {
+    let target = 0;
+    let [clone, sprite, active, p, q, e, k, behind, before] = std::array::from_fn(|n| n as u32 + 1);
+    let mut f = Function::new([(9, ValType::I32)]);
+    let mut c = f.instructions();
+    let base = at.ctl as i32;
+    macro_rules! ctl { ($word:ident) => { c.i32_const(base).i32_load(arg(ctl::$word, 2)) }; }
+    macro_rules! get { ($of:ident, $kind:ident :: $word:ident) => { c.local_get($of).i32_load(arg($kind::$word, 2)) }; }
+    macro_rules! count { ($word:ident, $n:literal) => { c.i32_const(base); ctl!($word).i32_const($n).i32_add().i32_store(arg(ctl::$word, 2)); }; }
+    use crate::host::at as own;
+    c.block(EMPTY); // host
+    c.block(EMPTY); // stays
+    get!(target, own::CLONE_ID).i32_eqz().br_if(0);
+    c.local_get(target).i32_const(own::END as i32).i32_add().local_set(clone);
+    get!(clone, body::STATE).local_tee(p).i32_const(body::GONE as i32).i32_and().br_if(0);
+    c.local_get(p).i32_const(body::KNOWN as i32).i32_and().br_if(1);
+    ctl!(DETACHED).br_if(1);
+    ctl!(ACTIVE).local_tee(active).i32_eqz().br_if(1);
+    get!(clone, body::SPRITE).local_set(sprite);
+
+    // Its other scripts end.
+    c.local_get(clone).i32_const(body::RECORDS as i32).i32_add().local_tee(q);
+    entry(&mut c, |_| (), |c| _ = c.local_get(sprite).i32_load(arg(sprite::SCRIPTS, 2)));
+    c.local_set(e);
+    c.block(EMPTY); // all
+    c.loop_(EMPTY); // one
+    c.local_get(q).local_get(e).i32_eq().br_if(1); // all
+    c.local_get(q).i32_load(arg(0, 2)).local_set(p);
+    c.local_get(q).i32_const(4).i32_add().local_set(q);
+    c.local_get(p).i32_eqz().br_if(0); // one
+    c.local_get(p).local_get(active).i32_eq().br_if(0); // one
+    get!(p, thread::PLACE).i32_const(thread::LEFT_BEHIND as i32).i32_ge_u().br_if(0); // one
+    get!(p, thread::STATE).i32_const(state::DONE as i32).i32_eq().br_if(0); // one
+    get!(p, thread::HANDLE).br_if(3); // host
+    get!(p, thread::FRAME).local_tee(k).if_(EMPTY);
+    c.local_get(k).i32_load(arg(4, 2)).br_if(4); // host
+    c.end();
+    get!(p, thread::STATE).i32_const(state::PARKED as i32).i32_eq().if_(EMPTY);
+    count!(EPOCH, 1);
+    c.end();
+    rewind(&mut c, p, k, before);
+    c.local_get(p).i32_const(state::DONE as i32).i32_store(arg(thread::STATE, 2));
+    c.br(0); // one
+    c.end();
+    c.end(); // all
+
+    get!(clone, body::BEHIND).local_set(behind);
+    get!(clone, body::BEFORE).local_set(before);
+    for (of, word, last, to) in [(behind, body::BEFORE, ctl::BACK, before), (before, body::BEHIND, ctl::FRONT, behind)] {
+        c.local_get(of).if_(EMPTY);
+        c.local_get(of).local_get(to).i32_store(arg(word, 2));
+        c.else_();
+        c.i32_const(base).local_get(to).i32_store(arg(last, 2));
+        c.end();
+    }
+    count!(CLONES, -1);
+    count!(LAYERS, 1);
+    get!(sprite, sprite::HEARS).if_(EMPTY);
+    count!(LAYOUT, 1);
+    c.end();
+    c.local_get(clone).i32_const(body::GONE as i32).i32_store(arg(body::STATE, 2));
+    c.local_get(clone);
+    ctl!(PASSES).i32_store(arg(body::PASS, 2));
+    c.local_get(clone).i32_const(0).i32_store(arg(body::NEXT, 2));
+    get!(sprite, sprite::GONE).if_(EMPTY);
+    get!(sprite, sprite::LAST).local_get(clone).i32_store(arg(body::NEXT, 2));
+    c.else_();
+    c.local_get(sprite).local_get(clone).i32_store(arg(sprite::GONE, 2));
+    c.end();
+    c.local_get(sprite).local_get(clone).i32_store(arg(sprite::LAST, 2));
+    get!(sprite, sprite::LITTER).i32_eqz().if_(EMPTY);
+    c.local_get(sprite).local_get(clone).i32_store(arg(sprite::LITTER, 2));
+    c.end();
+    seen(&mut c, at, target);
+    // A script that has restarted itself is no longer among those that end here: it goes on to where it stops next.
+    get!(active, thread::PLACE).i32_const(thread::NOWHERE as i32).i32_ne().return_();
+    c.end(); // stays
+    c.i32_const(0).return_();
+    c.end(); // host
+    c.i32_const(-1);
     c.end();
     f
 }

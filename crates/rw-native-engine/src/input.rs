@@ -395,6 +395,7 @@ pub fn mouse(cx: &mut Cx, x: f64, y: f64, down: Option<bool>) -> Result<()> {
                         target.dragging = true;
                         h.input.drag = Some(picked);
                         h.input.drag_moved = false;
+                        host::know(cx, picked);
                     }
                     _ => clicked = Some(picked),
                 }
@@ -467,4 +468,5 @@ pub fn set_dragging(cx: &mut Cx, id: TargetId, dragging: bool) {
     target.dragging = dragging;
     let (word, mut m) = (target.ptr + host::at::DRAGGABLE, MemMut(m));
     m.set_i32(word, m.i32(word) & 1 | (dragging as i32) << 1);
+    host::know(cx, id);
 }
