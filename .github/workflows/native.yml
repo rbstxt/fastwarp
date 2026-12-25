@@ -472,7 +472,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 
   wasm:
-    if: false
+    if: contains(github.event.head_commit.message, '[wasm]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
