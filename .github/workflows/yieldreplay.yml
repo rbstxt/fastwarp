@@ -28,14 +28,13 @@ jobs:
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$ID" --part 0/1 >/dev/null
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
           mkdir -p out
-          variants="main final noshort fullshort helper"
-          for k in 1 2 3 4 5; do
-            case $k in
-              1) order="main final noshort fullshort helper" ;;
-              2) order="final noshort fullshort helper main" ;;
-              3) order="noshort fullshort helper main final" ;;
-              4) order="fullshort helper main final noshort" ;;
-              5) order="helper main final noshort fullshort" ;;
+          variants="main final lean helper"
+          for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            case $(( (k - 1) % 4 + 1 )) in
+              1) order="main final lean helper" ;;
+              2) order="final lean helper main" ;;
+              3) order="lean helper main final" ;;
+              4) order="helper main final lean" ;;
             esac
             for v in $order; do
               rm -rf dist
