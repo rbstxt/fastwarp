@@ -64,11 +64,7 @@ export class Extensions {
 
     // Per sprite, and copied to its clones by HostTarget.makeClone.
     state (target) {
-        if (!target.extensionState) {
-            target.extensionState = {instrument: 0, shade: 50, voice: 'ALTO'};
-            target.markSlow();
-        }
-        return target.extensionState;
+        return target.extensionState || (target.extensionState = {instrument: 0, shade: 50, voice: 'ALTO'});
     }
 
     setTempo (tempo) { this.tempo = clamp(tempo, 20, 500); }

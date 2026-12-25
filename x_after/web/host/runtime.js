@@ -1,13 +1,6 @@
 import Values from './values.js';
-import HostTarget, {
-    TargetOffset, BODY_BYTES, B_TARGET, B_VARS, B_SPRITE, B_FLAGS, B_PREV, B_NEXT,
-    B_ORIGINAL, B_MATERIALIZED, B_DISPOSED, B_JS_OWNED
-} from './targets.js';
-import Scheduler, {
-    STATUS_RUNNING, STATUS_PROMISE_WAIT, STATUS_YIELD_TICK,
-    S_CLONE_COUNT, S_MAX_CLONES, S_NEXT_CLONE_ID, S_UNMAT, S_LAYER_HEAD, S_LAYER_TAIL,
-    S_PICTURE, S_DIRTY_POOL
-} from './scheduler.js';
+import HostTarget, {TargetOffset} from './targets.js';
+import Scheduler, {STATUS_RUNNING, STATUS_PROMISE_WAIT, STATUS_YIELD_TICK} from './scheduler.js';
 import Input from './input.js';
 import Extensions from './extensions.js';
 
@@ -98,8 +91,7 @@ export class HostRuntime {
         // What threads wait for, other than each other: scratch-vm has promises for these.
         this.waits = [];
         this.nextHandle = 1;
-        this._cloneCounter = 0;
-        this._ioMaxClones = -1;
+        this.cloneCounter = 0;
         this.thinned = new Set(); // sprites whose clones were deleted in this frame
         this.askQueue = [];
         this.currentAsk = null;
@@ -273,11 +265,6 @@ export class HostRuntime {
             this.values.refresh();
             this.values.i32[(this.ioPtr >> 2) + 106] = chance; // S_CHANCE of stmt.blood
         }
-        const maxClones = Math.max(0, Math.min(0x7fffffff, Math.floor(+this.config.maxClones || 0)));
-        if (maxClones !== this._ioMaxClones && this.scheduler) {
-            this._ioMaxClones = maxClones;
-            this.scheduler.i32[this.scheduler.s + S_MAX_CLONES] = maxClones;
-        }
         if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && listLimit === this._ioListLimit) return;
         const listLimitChanged = listLimit !== this._ioListLimit;
         this._ioFencing = fencing;
@@ -298,126 +285,12 @@ export class HostRuntime {
         this.values.writeF64(this.ioPtr + 24, 0);
     }
 
-    get cloneCounter () {
-        return this.scheduler ? this.scheduler.i32[this.scheduler.s + S_CLONE_COUNT] : this._cloneCounter;
-    }
-    set cloneCounter (value) {
-        this._cloneCounter = value;
-        if (this.scheduler) this.scheduler.i32[this.scheduler.s + S_CLONE_COUNT] = value;
-    }
-
-    allocateCloneId () {
-        if (!this.scheduler) return 1;
-        const {i32, s} = this.scheduler;
-        const id = i32[s + S_NEXT_CLONE_ID];
-        i32[s + S_NEXT_CLONE_ID] = (id + 1) | 0;
-        return id;
-    }
-
     clonesAvailable () { return this.cloneCounter < (+this.config.maxClones || 0); }
     changeCloneCounter (delta) { this.cloneCounter = Math.max(0, this.cloneCounter + delta); }
 
-    _linkLayerTail (wb) {
-        if (!wb || !this.scheduler) return;
-        const {i32, s} = this.scheduler, tail = i32[s + S_LAYER_TAIL] >>> 0, b = wb >> 2;
-        i32[b + B_PREV] = tail;
-        i32[b + B_NEXT] = 0;
-        if (tail) i32[(tail >> 2) + B_NEXT] = wb;
-        else i32[s + S_LAYER_HEAD] = wb;
-        i32[s + S_LAYER_TAIL] = wb;
-    }
-
-    _linkLayerBefore (wb, otherWb) {
-        if (!wb || !otherWb || !this.scheduler) return;
-        const {i32, s} = this.scheduler, ob = otherWb >> 2, b = wb >> 2;
-        const prev = i32[ob + B_PREV] >>> 0;
-        i32[b + B_PREV] = prev;
-        i32[b + B_NEXT] = otherWb;
-        i32[ob + B_PREV] = wb;
-        if (prev) i32[(prev >> 2) + B_NEXT] = wb;
-        else i32[s + S_LAYER_HEAD] = wb;
-    }
-
-    _unlinkLayer (wb) {
-        if (!wb || !this.scheduler) return;
-        const {i32, s} = this.scheduler, b = wb >> 2;
-        const prev = i32[b + B_PREV] >>> 0, next = i32[b + B_NEXT] >>> 0;
-        if (prev) i32[(prev >> 2) + B_NEXT] = next;
-        else if ((i32[s + S_LAYER_HEAD] >>> 0) === wb) i32[s + S_LAYER_HEAD] = next;
-        if (next) i32[(next >> 2) + B_PREV] = prev;
-        else if ((i32[s + S_LAYER_TAIL] >>> 0) === wb) i32[s + S_LAYER_TAIL] = prev;
-        i32[b + B_PREV] = 0;
-        i32[b + B_NEXT] = 0;
-    }
-
-    /** Materializes any live clones created in wasm that the JS host has not wrapped yet. */
-    syncClones () {
-        const {scheduler} = this;
-        if (!scheduler) return;
-        const {i32, s} = scheduler;
-        if (!i32[s + S_UNMAT]) return;
-        const nextExec = [];
-        let node = i32[s + S_LAYER_HEAD] >>> 0;
-        while (node) {
-            const n = node >> 2, flags = i32[n + B_FLAGS];
-            if (flags & B_ORIGINAL) {
-                const target = this.originalTargets[i32[n + B_SPRITE]];
-                if (target) nextExec.push(target);
-                else {
-                    const jsBody = this.bodies.get(i32[n + B_TARGET] >>> 0);
-                    if (jsBody && jsBody.target && !jsBody.target.disposed) nextExec.push(jsBody.target);
-                }
-            } else if (flags & B_MATERIALIZED) {
-                const jsBody = this.bodies.get(i32[n + B_TARGET] >>> 0);
-                if (jsBody && jsBody.target && !jsBody.target.disposed) nextExec.push(jsBody.target);
-            } else {
-                const targetPtr = i32[n + B_TARGET] >>> 0;
-                const varsPtr = i32[n + B_VARS] >>> 0;
-                const spriteIdx = i32[n + B_SPRITE];
-                const original = this.originalTargets[spriteIdx];
-                const clone = new HostTarget(this, original.info, targetPtr, false);
-                clone.original = clone.sprite = original;
-                clone.infoIndex = spriteIdx;
-                const jsBody = {
-                    ptr: targetPtr,
-                    vars: varsPtr,
-                    wasmBody: node,
-                    wasmOwned: true,
-                    target: clone,
-                    places: null,
-                    singlePlace: null,
-                    full: true,
-                    inThinned: false
-                };
-                clone.body = jsBody;
-                i32[n + B_FLAGS] = flags | B_MATERIALIZED | B_JS_OWNED;
-                this.bodies.set(targetPtr, jsBody);
-                this.targets.push(clone);
-                original.clones.push(clone);
-                nextExec.push(clone);
-                scheduler.adoptCloneThreads(jsBody, node, spriteIdx);
-            }
-            node = i32[n + B_NEXT] >>> 0;
-        }
-        this.executableTargets = nextExec;
-        i32[s + S_UNMAT] = 0;
-        this._pointers = null;
-    }
-
     addTarget (target) {
-        this.syncClones();
         this.targets.push(target);
         this.executableTargets.push(target);
-        if (this.scheduler && target.body && !target.body.wasmBody) {
-            const wb = this.rt.rt_alloc(BODY_BYTES) >>> 0;
-            target.body.wasmBody = wb;
-            const {i32} = this.scheduler, b = wb >> 2;
-            i32.fill(0, b, b + (BODY_BYTES >> 2));
-            i32[b + B_TARGET] = target.ptr;
-            i32[b + B_SPRITE] = target.infoIndex | 0;
-            i32[b + B_FLAGS] = B_ORIGINAL | B_MATERIALIZED | B_JS_OWNED;
-        }
-        if (target.body && target.body.wasmBody) this._linkLayerTail(target.body.wasmBody);
         this.layersChanged();
         this.bodies.set(target.ptr, target.body);
         target.infoIndex = target.info.spriteIndex ?? target.infoIndex ?? (target.info.spriteIndex || 0);
@@ -427,14 +300,9 @@ export class HostRuntime {
     addClone (clone, other) {
         const list = this.executableTargets, position = list.indexOf(other);
         this.targets.push(clone);
-        if (position > 0) {
-            putIn(list, position, clone);
-            if (clone.body && clone.body.wasmBody && other.body && other.body.wasmBody) {
-                this._linkLayerBefore(clone.body.wasmBody, other.body.wasmBody);
-            }
-        } else {
+        if (position > 0) putIn(list, position, clone);
+        else {
             list.push(clone);
-            if (clone.body && clone.body.wasmBody) this._linkLayerTail(clone.body.wasmBody);
             this.setExecutablePosition(clone, position);
         }
         this.layersChanged();
@@ -450,11 +318,7 @@ export class HostRuntime {
     }
 
     targetFromPtr (ptr) {
-        let body = this.bodies.get(ptr >>> 0);
-        if (body === undefined) { // a clone that compiled code has made since the last look
-            this.syncClones();
-            body = this.bodies.get(ptr >>> 0);
-        }
+        const body = this.bodies.get(ptr >>> 0);
         return body === undefined || body.target === null || body.target.disposed ? null : body.target;
     }
 
@@ -466,7 +330,6 @@ export class HostRuntime {
     }
 
     targetPointersBackToFront () {
-        this.syncClones();
         // Shared until the layer order changes; callers must not modify it.
         if (this._pointers) return this._pointers;
         const out = [];
@@ -481,12 +344,10 @@ export class HostRuntime {
     removeExecutable (target) {
         const index = this.executableTargets.indexOf(target);
         if (index !== -1) takeOut(this.executableTargets, index);
-        if (target.body && target.body.wasmBody) this._unlinkLayer(target.body.wasmBody);
         this.layersChanged();
     }
 
     moveExecutable (target, delta) {
-        this.syncClones();
         const oldIndex = this.executableTargets.indexOf(target);
         if (oldIndex === -1) return -1;
         this.executableTargets.splice(oldIndex, 1);
@@ -497,13 +358,6 @@ export class HostRuntime {
             newIndex = this.executableTargets.length > 0 && this.executableTargets[0].isStage ? 1 : 0;
         }
         this.executableTargets.splice(newIndex, 0, target);
-        const wb = target.body && target.body.wasmBody;
-        if (wb) {
-            this._unlinkLayer(wb);
-            const after = this.executableTargets[newIndex + 1];
-            if (after && after.body && after.body.wasmBody) this._linkLayerBefore(wb, after.body.wasmBody);
-            else this._linkLayerTail(wb);
-        }
         return newIndex;
     }
 
@@ -523,7 +377,6 @@ export class HostRuntime {
     }
 
     startHats (hat, argument = null, target = null, recyclable = false) {
-        this.syncClones();
         return this.scheduler ? this.scheduler.startHats(hat, argument, target, recyclable) : [];
     }
 
@@ -534,14 +387,8 @@ export class HostRuntime {
     }
 
     disposeTarget (target, exception = null) {
-        this.syncClones();
         if (!target || target.disposed || target.isOriginal) return;
         target.disposed = true;
-        if (target.body && target.body.wasmBody) {
-            this.values.refresh();
-            const bw = target.body.wasmBody >> 2;
-            this.values.i32[bw + B_FLAGS] = (this.values.i32[bw + B_FLAGS] & ~B_MATERIALIZED) | B_DISPOSED;
-        }
         this.stopForTarget(target, exception);
         this.say(target, '', false);
         this.removeExecutable(target);
@@ -568,9 +415,6 @@ export class HostRuntime {
 
     flushPendingMemoryFrees () {
         // A script can still be unwinding after delete_this_clone, so nothing is freed until frame end.
-        if (this.scheduler && this.rt.rt_clones_flush && this.scheduler.i32[this.scheduler.s + S_DIRTY_POOL]) {
-            this.rt.rt_clones_flush();
-        }
         if (!this.thinned.size) return;
         for (const original of this.thinned) {
             original.body.inThinned = false;
@@ -602,7 +446,6 @@ export class HostRuntime {
     }
 
     stopAll (keepVideo = false) {
-        this.syncClones();
         if (this.videoSensing && !keepVideo) this.videoSensing.stop();
         if (this.audio) this.audio.stopAll();
         this.clearAsk();
@@ -638,7 +481,6 @@ export class HostRuntime {
         }
         const first = this.getSpriteTargetByName(object);
         if (!first || !this.renderer.touchingTargets) return false;
-        this.syncClones();
         const candidates = first.original.clones.filter(clone => !clone.dragging && !clone.disposed).map(clone => clone.ptr);
         return !!this.renderer.touchingTargets(this.memory, target.ptr, candidates);
     }
@@ -688,10 +530,6 @@ export class HostRuntime {
         const values = this.values;
         values.refresh();
         const i32 = values.i32, cmd = this.cmdPtr >> 2;
-        if (this.scheduler && i32[this.scheduler.s + S_PICTURE]) {
-            i32[this.scheduler.s + S_PICTURE] = 0;
-            this.pictureChanged = true;
-        }
         if (i32[cmd + 1] | i32[cmd + 4] | i32[cmd + 7] | i32[cmd + 9]) this._setRedraw(true, i32);
         // rt sets this word along with any target's. Only hidden targets being dirty stays so until
         // rt marks one again, which it also does when one is shown.
@@ -699,8 +537,6 @@ export class HostRuntime {
     }
 
     _syncTargets (i32, cmd) {
-        this.syncClones();
-        i32 = this.values.i32;
         i32[cmd + 11] = 0;
         // Hiding a sprite asks for no redraw, but its bubble goes with it and comes back with it.
         for (const target of this.speakers) {
