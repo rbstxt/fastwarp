@@ -133,7 +133,7 @@ const features = text => ({
 });
 
 const keyOf = f => [f.transform, f.stroke ? 'stroke' : 'nostroke', f.image ? 'image' : 'noimage', f.text ? 'text' : 'notext'].join('/');
-const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobDirect', 'imageStringIndirect', 'imageStringDirect'];
+const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobOutline', 'blobTexture', 'imageStringIndirect', 'imageStringDirect', 'imageStringTexture'];
 const blankSvgRow = () => ({
     count: 0, pixels: 0, bytes: 0,
     same: Object.fromEntries(METHODS.map(x => [x, 0])),
@@ -194,6 +194,7 @@ async function probeSvgCostume (bytes, table, totals) {
         out.imageStringDirect = await samePixels(stringDirect, normal);
         const direct = await time('direct', rasterDirect(image, width, height));
         out.direct = await samePixels(direct, normal);
+        out.imageStringTexture = await samePixels(stringDirect, direct);
         const cpu = await time('cpuDirect', rasterDirect(image, width, height, 1, true));
         out.cpuDirect = await samePixels(cpu, normal);
         const offscreen = await time('offscreenDirect', rasterDirect(image, width, height, 1, true, true));
@@ -205,8 +206,10 @@ async function probeSvgCostume (bytes, table, totals) {
         const resizeLow = await time('resizeLow', rasterResizeBitmap(image, width, height, 1, 'low'));
         out.resizeLow = await samePixels(resizeLow, normal);
         const blobImage = await loadImageBlob(normalized);
-        const blobDirect = rasterDirect(blobImage, width, height, 1, true);
-        out.blobDirect = await samePixels(blobDirect, normal);
+        const blobOutline = rasterIndirect(blobImage, width, height);
+        out.blobOutline = await samePixels(blobOutline, normal);
+        const blobTexture = rasterDirect(blobImage, width, height);
+        out.blobTexture = await samePixels(blobTexture, direct);
     } catch (error) {
         totals.renderErrors++;
         totals.errors[error.message] = (totals.errors[error.message] || 0) + 1;
