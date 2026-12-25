@@ -287,6 +287,28 @@ fn spin(mut c: C, l: u64, still: bool, park: u64) {
     }
 }
 
+/// 途中に止まる所がなく、500msの見張りだけが止めるワープのループか。見張りに止められるまでは普通のループと変わらない
+fn only_watched(c: C, s: S) -> bool { s.y && c.warp && s.c == 1 && (s.op is .Until | .While | .Forever) && !any_pause(c, s.b) }
+
+fn any_pause(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        if c.ss[i].y { return true }
+        i = c.ss[i].nx
+    }
+    false
+}
+
+/// そのループの周の終わり。止まるときだけ、まだ書いていない変数を書き、次はlからループに入り直す
+fn watch_round(mut c: C, l: u64) {
+    if l == NONE { return }
+    c.call_(FSTUCK)
+    if_(mut c)
+    flush_kept(mut c)
+    pause(mut c, l)
+    end(mut c)
+}
+
 /// ループの終わりの中断(TurboWarpのyieldLoop)
 fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp || force { spin(mut c, l, still, park) } else { goto(mut c, l) } }
 
@@ -797,7 +819,7 @@ fn one_stmt(mut c: C, i: u64) {
     if !quiet(s) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
-    let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    let defer_stores = c.sm && c.warp && !c.deferred && (!s.y || only_watched(c, s)) && (s.op is .Repeat | .Until | .While | .Forever | .For)
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
@@ -1433,7 +1455,7 @@ fn repeat(mut c: C, s: S) {
 }
 
 /// 番号をi32で数える版。条件で終わったら2つ外のブロックの後ろへ抜け、数が大きくなりすぎたら、今までの版が続きをする
-fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>) {
+fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, at: u64) {
     let active = counters(mut c, s, m, before, 0, 0)
     let watched: Vec<u64> = []
     moving_integers(mut c, guesses, m, mut watched)
@@ -1460,6 +1482,7 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
     end(mut c)
     release(mut c)
     list_of(mut c, s.b)
+    watch_round(mut c, at)
     settle(mut c, top, m)
     c.b(0x0C)
     c.b(0)
@@ -1472,7 +1495,13 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
 }
 
 fn while_(mut c: C, s: S) {
-    if !s.y {
+    let watch = only_watched(c, s)
+    if !s.y || watch {
+        let at = NONE
+        if watch {
+            at = label(mut c)
+            place(mut c, at)
+        }
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
@@ -1492,7 +1521,7 @@ fn while_(mut c: C, s: S) {
             let twice = c.twice
             let mark = c.spilled.len()
             c.twice = true
-            counted_while(mut c, s, m, known, top, guesses)
+            counted_while(mut c, s, m, known, top, guesses, at)
             c.sure = []
             unspill(mut c, mark)
             c.twice = twice
@@ -1519,6 +1548,7 @@ fn while_(mut c: C, s: S) {
             release(mut c)
         }
         list_of(mut c, s.b)
+        watch_round(mut c, at)
         settle(mut c, top, m)
         c.b(0x0C)
         c.b(0)
