@@ -18,6 +18,7 @@ jobs:
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
       - run: node tests/rt/run.mjs
+      - run: node tests/rt/hints.mjs
       - run: node tests/rt/lists.mjs
       - run: node tests/rt/insdel.mjs
       - run: node tests/rt/pen.mjs 1 && node tests/rt/pen.mjs 2

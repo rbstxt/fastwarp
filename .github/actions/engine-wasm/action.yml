@@ -11,7 +11,7 @@ runs:
       id: dist
       with:
         path: engine/dist
-        key: engine-symbols${{ inputs.symbols }}-${{ hashFiles('engine/compiler/*.blood', 'engine/rt/**', 'engine/build.sh', 'engine/tools/rtcc', '.github/actions/engine-wasm/action.yml') }}
+        key: engine-symbols${{ inputs.symbols }}-${{ hashFiles('engine/compiler/*.blood', 'engine/rt/**', 'engine/build.sh', 'engine/tools/rtcc', 'engine/tools/rt-hints.mjs', '.github/actions/engine-wasm/action.yml') }}
     - if: steps.dist.outputs.cache-hit != 'true'
       shell: bash
       working-directory: engine
