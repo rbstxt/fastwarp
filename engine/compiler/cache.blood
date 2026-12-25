@@ -81,6 +81,7 @@ pub fn need_data(mut c: C, v: u64) {
 
 /// 積まれた値をローカルに控える(スタックには残す)。このあとメモリへも書くこと
 pub fn note(mut c: C, v: u64) {
+    if !c.vs[v].list { drop_icse_var(mut c, v) }
     let l = slot_of(mut c, v)
     c.tee_(l)
     c.have[v] = (c.have[v] | 1) & (NONE - 16)
@@ -88,9 +89,44 @@ pub fn note(mut c: C, v: u64) {
 
 /// 積まれた値(f64)を変数へ入れる。中断しない関数専用
 pub fn keep_var(mut c: C, v: u64) {
+    drop_icse_var(mut c, v)
     let l = slot_of(mut c, v)
     c.set_(l)
     c.have[v] = (c.have[v] | 5) & (NONE - 16)
+}
+
+/// i32 CSE のキャッシュをすべて捨てる
+pub fn clear_icse(mut c: C) {
+    while c.icse.len() > 0 {
+        let e = c.icse.pop() ?? Icse { tag: 0, v: 0, off: 0, k: 0, m: 0, loc: 0 }
+        free(mut c, TI, e.loc)
+    }
+}
+
+/// mark 番目以降に積んだ i32 CSE だけを捨てる
+pub fn trunc_icse(mut c: C, mark: u64) {
+    while c.icse.len() > mark {
+        let e = c.icse.pop() ?? Icse { tag: 0, v: 0, off: 0, k: 0, m: 0, loc: 0 }
+        free(mut c, TI, e.loc)
+    }
+}
+
+/// 変数 v に依存する i32 CSE だけを捨てる
+pub fn drop_icse_var(mut c: C, v: u64) {
+    let i: u64 = 0
+    while i < c.icse.len() {
+        if c.icse[i].v == v {
+            let last = c.icse.pop() ?? Icse { tag: 0, v: 0, off: 0, k: 0, m: 0, loc: 0 }
+            if i < c.icse.len() {
+                free(mut c, TI, c.icse[i].loc)
+                c.icse[i] = last
+            } else {
+                free(mut c, TI, last.loc)
+            }
+        } else {
+            i += 1
+        }
+    }
 }
 
 /// もしの片側を試し計算する間、書く変数を写しのローカルへ向ける。戻り値は元のローカル
@@ -111,6 +147,7 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
 
 /// 写しをやめて元のローカルに戻す。途中で初めて読んだ変数の割り当ては残す。戻り値は写しのローカル
 pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
+    clear_icse(mut c)
     let was = c.loc.clone()
     for i in 0..c.vs.len() {
         if (m[i] & 2) != 0 {
@@ -177,6 +214,7 @@ pub fn split(mut c: C, m: Vec<u64>) {
 
 /// 道の終わり: 合流先で有効といえない変数を書く
 pub fn settle(mut c: C, before: Vec<u64>, m: Vec<u64>) {
+    clear_icse(mut c)
     for i in 0..c.have.len() {
         if (c.have[i] & 4) != 0 && ((before[i] & 1) == 0 || (m[i] & 4) != 0) {
             write_back(mut c, i)
@@ -200,7 +238,10 @@ pub fn before_call(mut c: C, p: u64) {
     }
 }
 
-pub fn forget(mut c: C, v: u64) { c.have[v] = 0 }
+pub fn forget(mut c: C, v: u64) {
+    if !c.vs[v].list { drop_icse_var(mut c, v) }
+    c.have[v] = 0
+}
 
 /// リストvの、覚えている要素を忘れる
 pub fn drop_items(mut c: C, v: u64) {
@@ -238,10 +279,14 @@ pub fn length(c: C, v: u64) -> u64 {
 
 pub fn set_length(mut c: C, v: u64, n: u64) { c.have[v] = (c.have[v] & 255) | (if n == NONE { 0 } else { (n + 1) << 8 }) }
 
-pub fn forget_all(mut c: C) { for i in 0..c.have.len() { c.have[i] = 0 } }
+pub fn forget_all(mut c: C) {
+    clear_icse(mut c)
+    for i in 0..c.have.len() { c.have[i] = 0 }
+}
 
 /// 合流: どちらの道でも有効なものだけ残す
 pub fn meet(mut c: C, other: Vec<u64>) {
+    clear_icse(mut c)
     for i in 0..c.have.len() {
         let that = if i < other.len() { other[i] } else { 0 }
         let both = c.have[i] & that & 3
@@ -260,6 +305,7 @@ fn trap_merge() {
 
 /// 呼び出し先が書き換えるものを忘れる
 pub fn after_call(mut c: C, p: u64) {
+    clear_icse(mut c)
     let n = c.vs.len() + 1
     for i in 0..(n - 1) { if c.mods[p * n + i] { c.have[i] = 0 } }
     for i in 0..c.els.len() { if c.pokes[p * n + c.els[i].v] && n - 1 + i < c.have.len() { c.have[n - 1 + i] = 0 } }
@@ -429,6 +475,7 @@ pub fn breaks(c: C) -> bool { c.sm && !c.deferred }
 /// ループの手前で呼ぶ。ループ内で勝手に変わるものを忘れ、残りのうち使うものを先に読み込む。
 /// 戻り値はループの先頭(と出口)で成り立つ状態
 pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
+    clear_icse(mut c)
     let budget: u64 = 64
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
@@ -1210,6 +1257,7 @@ pub fn give_back(mut c: C, active: Vec<u64>) {
 }
 
 pub fn end_counters(mut c: C, active: Vec<u64>) {
+    clear_icse(mut c)
     give_back(mut c, active)
     for v in active {
         free(mut c, TI, c.locd[v])

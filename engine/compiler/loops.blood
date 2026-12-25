@@ -1,0 +1,2149 @@
+/// リストを扱う典型的なループと条件付きループの速いコード生成。
+namespace bwc
+
+fn uses_var(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Arg | .True => false,
+        .Var => n.a == v,
+        .Len => false,
+        .Get | .Has | .Find => uses_var(c, n.b, v),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => uses_var(c, n.a, v) || uses_var(c, n.b, v),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => uses_var(c, n.a, v),
+        _ => true
+    }
+}
+
+fn is_var(c: C, i: u64, v: u64) -> bool { c.ns[i].op == Op.Var && c.ns[i].a == v }
+
+fn is_one(c: C, i: u64) -> bool { c.ns[i].op == Op.Num && c.ns[i].f == 1.0 }
+
+fn is_var_plus_one(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    n.op == Op.Add && ((is_var(c, n.a, v) && is_one(c, n.b)) || (is_var(c, n.b, v) && is_one(c, n.a)))
+}
+
+/// iv <= lim + bias のあいだ続ける条件なら (lim, bias)、そうでなければ (NONE, 0)
+fn upper_exit(c: C, op: Sp, cond_i: u64, iv: u64) -> (u64, i64) {
+    let until = op == Sp.Until
+    let i = cond_i
+    while c.ns[i].op == Op.Not {
+        until = !until
+        i = c.ns[i].a
+    }
+    let n = c.ns[i]
+    if until {
+        if n.op == Op.Gt && is_var(c, n.a, iv) { return (n.b, 0) }
+        if n.op == Op.Lt && is_var(c, n.b, iv) { return (n.a, 0) }
+    } else {
+        if n.op == Op.Lt && is_var(c, n.a, iv) { return (n.b, -1) }
+        if n.op == Op.Gt && is_var(c, n.b, iv) { return (n.a, -1) }
+    }
+    (NONE, 0)
+}
+
+/// 変数 v の今の値を i32 として積む
+fn push_var_i32(mut c: C, v: u64) {
+    let r = var_bounds(c, v)
+    if r.lo == r.hi {
+        c.i32(r.lo)
+    } else if c.locd[v] != NONE {
+        c.get_(c.locd[v])
+    } else if (c.vs[v].m & 56) != 0 {
+        read(mut c, v)
+        c.b(0xBD)
+        to_num(mut c)
+        c.b(0xFC)
+        c.b(2)
+    } else {
+        read(mut c, v)
+        c.b(0xFC)
+        c.b(2)
+    }
+}
+
+/// 積まれている i32 を変数 v へ書く
+fn store_var_i32(mut c: C, v: u64) {
+    if c.locd[v] != NONE {
+        drop_icse_var(mut c, v)
+        c.set_(c.locd[v])
+        c.have[v] = (c.have[v] | 5) & (NONE - 16)
+    } else {
+        c.b(0xB7)
+        keep_var(mut c, v)
+    }
+}
+
+const TV128: u8 = 0x7B
+
+fn simd(mut c: C, op: u64) {
+    c.b(0xFD)
+    c.u(op)
+}
+
+fn v128_load(mut c: C, off: u64) {
+    simd(mut c, 0)
+    c.b(3)
+    c.u(off)
+}
+
+fn local_v128(mut c: C) -> u64 {
+    c.lt.push(TV128)
+    c.np + c.lt.len() - 1
+}
+
+/// ポインタ加算と 4 倍展開による等間隔ストア (t_cnt >= 1 が前提)
+fn emit_strided_stores(mut c: C, t_ptr: u64, t_stride: u64, t_cnt: u64, t_val: u64) {
+    c.get_(t_cnt)
+    c.i32(4)
+    c.b(0x4F)
+    if_(mut c)
+    let s2 = local(mut c, TI)
+    let s3 = local(mut c, TI)
+    let s4 = local(mut c, TI)
+    c.get_(t_stride)
+    c.i32(1)
+    c.b(0x74)
+    c.tee_(s2)
+    c.get_(t_stride)
+    c.b(0x6A)
+    c.set_(s3)
+    c.get_(t_stride)
+    c.i32(2)
+    c.b(0x74)
+    c.set_(s4)
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(t_ptr)
+    c.get_(t_val)
+    c.mem(F64ST, 0)
+    c.get_(t_ptr)
+    c.get_(t_stride)
+    c.b(0x6A)
+    c.get_(t_val)
+    c.mem(F64ST, 0)
+    c.get_(t_ptr)
+    c.get_(s2)
+    c.b(0x6A)
+    c.get_(t_val)
+    c.mem(F64ST, 0)
+    c.get_(t_ptr)
+    c.get_(s3)
+    c.b(0x6A)
+    c.get_(t_val)
+    c.mem(F64ST, 0)
+    c.get_(t_ptr)
+    c.get_(s4)
+    c.b(0x6A)
+    c.set_(t_ptr)
+    c.get_(t_cnt)
+    c.i32(4)
+    c.b(0x6B)
+    c.tee_(t_cnt)
+    c.i32(4)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    free(mut c, TI, s4)
+    free(mut c, TI, s3)
+    free(mut c, TI, s2)
+    end(mut c)
+
+    c.get_(t_cnt)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(t_ptr)
+    c.get_(t_val)
+    c.mem(F64ST, 0)
+    c.get_(t_ptr)
+    c.get_(t_stride)
+    c.b(0x6A)
+    c.set_(t_ptr)
+    c.get_(t_cnt)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(t_cnt)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+}
+
+/// if (cond) { 整数代入列; until/while (iv > lim) { L[iv] = val; iv += step } }
+/// 先頭の代入を select で分岐なしに済ませ、内側のループに入る条件を 1 つの分岐へまとめる。
+pub fn guard_inner_loop(mut c: C, s: S) -> bool {
+    if s.y || s.c != 0 || s.b == 0 || breaks(c) || c.cold || !c.warp || has_call(c, s.a) { return false }
+    let pre: Vec<u64> = []
+    let cur = s.b
+    while cur != 0 && c.ss[cur].op == Sp.Set && pre.len() < 3 {
+        pre.push(cur)
+        cur = c.ss[cur].nx
+    }
+    if pre.len() == 0 || cur == 0 { return false }
+    let lp = c.ss[cur]
+    if !(lp.op is .Until | .While) || lp.y || lp.nx != 0 || lp.b == 0 { return false }
+    let rep = c.ss[lp.b]
+    if rep.op != Sp.Replace || rep.nx == 0 { return false }
+    let upd = c.ss[rep.nx]
+    if upd.op != Sp.Set || upd.nx != 0 { return false }
+    let iv = upd.a
+    let l = rep.a
+    if c.vs[iv].list || !is_var(c, rep.b, iv) { return false }
+    if c.ss[pre[pre.len() - 1]].a != iv { return false }
+    let un = c.ns[upd.b]
+    if un.op != Op.Add { return false }
+    let step = if is_var(c, un.a, iv) { un.b } else if is_var(c, un.b, iv) { un.a } else { NONE }
+    if step == NONE || c.imp[step] || !effect_free(c, step) || uses_var(c, step, iv) { return false }
+    let lim_bias = upper_exit(c, lp.op, lp.a, iv)
+    let lim = lim_bias.0
+    let bias = lim_bias.1
+    if lim == NONE || c.imp[lim] || !effect_free(c, lim) || cost(c, lim) > 6 || uses_var(c, lim, iv) { return false }
+    let val_e = rep.c
+    if c.imp[val_e] || !effect_free(c, val_e) || !plain_number(c, val_e) || (c.ns[val_e].m & 60) != 0 || !apart(c, val_e, l) || uses_var(c, val_e, iv) { return false }
+    for a in 0..pre.len() {
+        let sa = c.ss[pre[a]]
+        if c.vs[sa.a].list || c.imp[sa.b] || !effect_free(c, sa.b) || cost(c, sa.b) > 6 || !fits(c, sa.b) { return false }
+        if uses_var(c, step, sa.a) || uses_var(c, lim, sa.a) || uses_var(c, val_e, sa.a) { return false }
+        for b in (a + 1)..pre.len() {
+            let sb = c.ss[pre[b]]
+            if sb.a == sa.a || uses_var(c, sb.b, sa.a) { return false }
+        }
+    }
+    let init_e = c.ss[pre[pre.len() - 1]].b
+    let rinit = int_bounds(c, init_e)
+    let rlim = int_bounds(c, lim)
+    let rstep = int_bounds(c, step)
+    if rinit.lo > rinit.hi || rinit.lo < 1 || rlim.lo > rlim.hi || rstep.lo < 1 || rstep.lo > rstep.hi { return false }
+    if rlim.lo + bias < -2147483648 || rlim.hi + bias + rstep.hi > 2147483647 || rlim.hi + bias - rinit.lo > 2147483647 { return false }
+    let ok_bounds = in_bounds(c, l, rep.b) || (length(c, l) != NONE && rlim.hi + bias <= length(c, l).to_i64())
+    if !ok_bounds { return false }
+
+    clear_icse(mut c)
+    need_data(mut c, l)
+    for idx in pre {
+        let v = c.ss[idx].a
+        if c.locd[v] == NONE && (c.have[v] & 1) == 0 {
+            read(mut c, v)
+            c.b(0x1A)
+        }
+    }
+    let k = local(mut c, TI)
+    cond(mut c, s.a)
+    c.set_(k)
+    for a in 0..(pre.len() - 1) {
+        let sa = c.ss[pre[a]]
+        let v = sa.a
+        if c.locd[v] != NONE {
+            if is_var_plus_one(c, sa.b, v) {
+                c.get_(c.locd[v])
+                c.get_(k)
+                c.b(0x6A)
+            } else {
+                integer(mut c, sa.b)
+                c.get_(c.locd[v])
+                c.get_(k)
+                c.b(0x1B)
+            }
+            c.set_(c.locd[v])
+            c.have[v] = (c.have[v] | 5) & (NONE - 16)
+        } else if (c.vs[v].m & 60) == 0 {
+            integer(mut c, sa.b)
+            c.b(0xB7)
+            c.get_(c.loc[v])
+            c.get_(k)
+            c.b(0x1B)
+            keep_var(mut c, v)
+        } else {
+            integer(mut c, sa.b)
+            c.b(0xB7)
+            c.b(0xBD)
+            c.get_(c.loc[v])
+            c.b(0xBD)
+            c.get_(k)
+            c.b(0x1B)
+            c.b(0xBF)
+            keep_var(mut c, v)
+        }
+        remember_bounds(mut c, v, unknown_bounds())
+    }
+    let t_init = local(mut c, TI)
+    integer(mut c, init_e)
+    c.tee_(t_init)
+    if c.locd[iv] != NONE {
+        c.get_(c.locd[iv])
+        c.get_(k)
+        c.b(0x1B)
+        c.set_(c.locd[iv])
+        c.have[iv] = (c.have[iv] | 5) & (NONE - 16)
+    } else if (c.vs[iv].m & 60) == 0 {
+        c.b(0xB7)
+        c.get_(c.loc[iv])
+        c.get_(k)
+        c.b(0x1B)
+        keep_var(mut c, iv)
+    } else {
+        c.b(0xB7)
+        c.b(0xBD)
+        c.get_(c.loc[iv])
+        c.b(0xBD)
+        c.get_(k)
+        c.b(0x1B)
+        c.b(0xBF)
+        keep_var(mut c, iv)
+    }
+    remember_bounds(mut c, iv, unknown_bounds())
+
+    let t_lim = local(mut c, TI)
+    integer(mut c, lim)
+    if bias != 0 {
+        c.i32(bias)
+        c.b(0x6A)
+    }
+    c.tee_(t_lim)
+    c.get_(t_init)
+    c.b(0x4E)
+    c.get_(k)
+    c.b(0x71)
+    free(mut c, TI, k)
+
+    let before_if = c.have.clone()
+    if_(mut c)
+    let t_step = local(mut c, TI)
+    let t_cnt = local(mut c, TI)
+    let t_ptr = local(mut c, TI)
+    let t_stride = local(mut c, TI)
+    let t_val = local(mut c, TD)
+
+    integer(mut c, step)
+    c.set_(t_step)
+    c.get_(t_lim)
+    c.get_(t_init)
+    c.b(0x6B)
+    c.get_(t_step)
+    c.b(0x6E)
+    c.i32(1)
+    c.b(0x6A)
+    c.set_(t_cnt)
+
+    c.get_(t_init)
+    c.get_(t_cnt)
+    c.get_(t_step)
+    c.b(0x6C)
+    c.b(0x6A)
+    if c.locd[iv] != NONE {
+        c.set_(c.locd[iv])
+    } else {
+        c.b(0xB7)
+        c.set_(c.loc[iv])
+    }
+
+    numn(mut c, val_e)
+    c.set_(t_val)
+    read_data(mut c, l)
+    c.get_(t_init)
+    c.i32(1)
+    c.b(0x6B)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.set_(t_ptr)
+    c.get_(t_step)
+    c.i32(3)
+    c.b(0x74)
+    c.set_(t_stride)
+
+    emit_strided_stores(mut c, t_ptr, t_stride, t_cnt, t_val)
+    stir(mut c, l)
+    end(mut c)
+    c.have = move before_if
+    drop_items(mut c, l)
+
+    free(mut c, TD, t_val)
+    free(mut c, TI, t_stride)
+    free(mut c, TI, t_ptr)
+    free(mut c, TI, t_cnt)
+    free(mut c, TI, t_step)
+    free(mut c, TI, t_lim)
+    free(mut c, TI, t_init)
+    true
+}
+
+/// 条件が L[outer] == target または not (L[outer] == target) かを調べる。
+/// 当てはまれば (list, target, negate)、そうでなければ (NONE, 0, false)。
+fn list_eq_cond(c: C, cond_i: u64, outer: u64) -> (u64, u64, bool) {
+    let neg = false
+    let i = cond_i
+    while c.ns[i].op == Op.Not {
+        neg = !neg
+        i = c.ns[i].a
+    }
+    let n = c.ns[i]
+    if n.op != Op.Eq { return (NONE, 0, false) }
+    let a = c.ns[n.a]
+    let b = c.ns[n.b]
+    if a.op == Op.Get && is_var(c, a.b, outer) && is_pure_list(c, a.a) && plain_number(c, n.b) && (b.m & 60) == 0 && !c.imp[n.b] && effect_free(c, n.b) && apart(c, n.b, a.a) && !uses_var(c, n.b, outer) {
+        return (a.a, n.b, neg)
+    }
+    if b.op == Op.Get && is_var(c, b.b, outer) && is_pure_list(c, b.a) && plain_number(c, n.a) && (a.m & 60) == 0 && !c.imp[n.a] && effect_free(c, n.a) && apart(c, n.a, b.a) && !uses_var(c, n.a, outer) {
+        return (b.a, n.a, neg)
+    }
+    (NONE, 0, false)
+}
+
+/// init_e が outer (>= 1) に対して広義単調増加か。
+/// 単調なら init_e > lim になった後は内側ループが二度と回らないので、後半を軽い走査へ分けられる。
+fn monotone_in(c: C, i: u64, outer: u64) -> bool {
+    if is_var(c, i, outer) { return true }
+    let n = c.ns[i]
+    if n.op == Op.Mul {
+        if is_var(c, n.a, outer) && is_var(c, n.b, outer) { return true }
+        if is_var(c, n.a, outer) && !uses_var(c, n.b, outer) {
+            let r = int_bounds(c, n.b)
+            return r.lo >= 0 && r.lo <= r.hi
+        }
+        if is_var(c, n.b, outer) && !uses_var(c, n.a, outer) {
+            let r = int_bounds(c, n.a)
+            return r.lo >= 0 && r.lo <= r.hi
+        }
+    }
+    if n.op == Op.Add {
+        return (is_var(c, n.a, outer) && !uses_var(c, n.b, outer)) || (is_var(c, n.b, outer) && !uses_var(c, n.a, outer))
+    }
+    false
+}
+
+/// repeat (N) { if (L[i] != target) { [acc += 1]; j = init(i); until (j > lim) { L[j] = val; j += step(i) } }; i += 1 }
+/// 外側の反復で i, acc, j をすべて i32 ローカルに保ち、j の f64 変換をループ外の 1 回だけにまとめる。
+fn filtered_fill_loop(mut c: C, s: S) -> bool {
+    if s.y || breaks(c) || c.cold || !c.warp || s.b == 0 { return false }
+    let s1 = c.ss[s.b]
+    if s1.nx == 0 { return false }
+    let s2 = c.ss[s1.nx]
+    if s2.nx != 0 { return false }
+    let pre_inc = s1.op == Sp.Set && s2.op == Sp.If
+    let post_inc = s1.op == Sp.If && s2.op == Sp.Set
+    if !pre_inc && !post_inc { return false }
+    let inc = if pre_inc { s1 } else { s2 }
+    let ifs = if pre_inc { s2 } else { s1 }
+    if ifs.y || ifs.c != 0 || ifs.b == 0 || has_call(c, ifs.a) { return false }
+    let outer = inc.a
+    if c.vs[outer].list || !is_var_plus_one(c, inc.b, outer) { return false }
+
+    // if の中身を解析: 0..1 個の acc += 1 + iv = init_e + until/while
+    let acc_v: u64 = NONE
+    let cur = ifs.b
+    let st_init: u64 = 0
+    if cur != 0 && c.ss[cur].op == Sp.Set {
+        let nxt = c.ss[cur].nx
+        if nxt != 0 && c.ss[nxt].op == Sp.Set {
+            // 1 つ目が acc += 1、2 つ目が iv = init_e
+            if !is_var_plus_one(c, c.ss[cur].b, c.ss[cur].a) { return false }
+            acc_v = c.ss[cur].a
+            st_init = nxt
+            cur = c.ss[nxt].nx
+        } else {
+            st_init = cur
+            cur = nxt
+        }
+    } else { return false }
+    if cur == 0 { return false }
+    let lp = c.ss[cur]
+    if !(lp.op is .Until | .While) || lp.y || lp.nx != 0 || lp.b == 0 { return false }
+    let rep = c.ss[lp.b]
+    if rep.op != Sp.Replace || rep.nx == 0 { return false }
+    let upd = c.ss[rep.nx]
+    if upd.op != Sp.Set || upd.nx != 0 { return false }
+    let iv = upd.a
+    let l = rep.a
+    if c.vs[iv].list || iv == outer || iv == acc_v || c.ss[st_init].a != iv || !is_var(c, rep.b, iv) { return false }
+    if acc_v != NONE && (c.vs[acc_v].list || acc_v == outer) { return false }
+
+    // フィルタ条件が L_cond[outer] ==/!= target であることを確かめる
+    let cond_m = list_eq_cond(c, ifs.a, outer)
+    let clist = cond_m.0
+    let ctarget = cond_m.1
+    let cneg = cond_m.2
+    if clist == NONE { return false }
+    if uses_var(c, ctarget, iv) || (acc_v != NONE && uses_var(c, ctarget, acc_v)) { return false }
+
+    let un = c.ns[upd.b]
+    if un.op != Op.Add { return false }
+    let step = if is_var(c, un.a, iv) { un.b } else if is_var(c, un.b, iv) { un.a } else { NONE }
+    if step == NONE || c.imp[step] || !effect_free(c, step) || uses_var(c, step, iv) || (acc_v != NONE && uses_var(c, step, acc_v)) { return false }
+    let lim_bias = upper_exit(c, lp.op, lp.a, iv)
+    let lim = lim_bias.0
+    let bias = lim_bias.1
+    if lim == NONE || c.imp[lim] || !effect_free(c, lim) || uses_var(c, lim, iv) || uses_var(c, lim, outer) || (acc_v != NONE && uses_var(c, lim, acc_v)) { return false }
+    let val_e = rep.c
+    if c.imp[val_e] || !effect_free(c, val_e) || !plain_number(c, val_e) || (c.ns[val_e].m & 60) != 0 || !apart(c, val_e, l) || uses_var(c, val_e, iv) || uses_var(c, val_e, outer) || (acc_v != NONE && uses_var(c, val_e, acc_v)) { return false }
+    let init_e = c.ss[st_init].b
+    if c.imp[init_e] || !effect_free(c, init_e) || cost(c, init_e) > 6 || uses_var(c, init_e, iv) || (acc_v != NONE && uses_var(c, init_e, acc_v)) { return false }
+
+    // 外側ループの範囲を env で調べる
+    if c.imp[s.a] || !effect_free(c, s.a) { return false }
+    let rn = int_bounds(c, s.a)
+    let rs = var_bounds(c, outer)
+    if rn.lo > rn.hi || rn.hi > 200000 || rs.lo > rs.hi { return false }
+    let delta: i64 = if pre_inc { 1 } else { 0 }
+    let max_n: i64 = if rn.hi > 0 { rn.hi } else { 0 }
+    if rs.lo + delta < 1 || rs.hi + max_n > 2147483647 { return false }
+    let outer_range = Bounds { lo: rs.lo + delta, hi: rs.hi + delta + (if max_n > 0 { max_n - 1 } else { 0 }) }
+
+    // acc_v があれば、加算が i32 に収まることを確かめる
+    let racc = unknown_bounds()
+    if acc_v != NONE {
+        racc = var_bounds(c, acc_v)
+        if racc.lo > racc.hi || racc.hi + max_n > 2147483647 { return false }
+    }
+
+    let env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    for v in 0..c.vs.len() {
+        if !c.vs[v].list { env[v] = var_bounds(c, v) }
+    }
+    env[outer] = outer_range
+    let rinit = env_bounds(c, init_e, env)
+    let rlim = env_bounds(c, lim, env)
+    let rstep = env_bounds(c, step, env)
+    if rinit.lo > rinit.hi || rinit.lo < 1 || rlim.lo > rlim.hi || rstep.lo < 1 || rstep.lo > rstep.hi { return false }
+    if rlim.lo + bias < -2147483648 || rlim.hi + bias + rstep.hi > 2147483647 || rlim.hi + bias - rinit.lo > 2147483647 { return false }
+
+    // clist と l の両方が範囲内であることを確かめる
+    let cond_node = ifs.a
+    while c.ns[cond_node].op == Op.Not { cond_node = c.ns[cond_node].a }
+    let ceq = c.ns[cond_node]
+    let cidx = if c.ns[ceq.a].op == Op.Get && is_var(c, c.ns[ceq.a].b, outer) { c.ns[ceq.a].b } else { c.ns[ceq.b].b }
+    let clist_ok = is_cleared(c, clist, cidx) || (length(c, clist) != NONE && (max_n == 0 || outer_range.hi <= length(c, clist).to_i64()))
+    let l_ok = is_cleared(c, l, rep.b) || (length(c, l) != NONE && rlim.hi + bias <= length(c, l).to_i64())
+    if !clist_ok || !l_ok { return false }
+
+    // コード生成
+    clear_icse(mut c)
+    need_data(mut c, clist)
+    if l != clist { need_data(mut c, l) }
+    if c.locd[iv] == NONE && (c.have[iv] & 1) == 0 {
+        read(mut c, iv)
+        c.b(0x1A)
+    }
+    if acc_v != NONE && c.locd[acc_v] == NONE && (c.have[acc_v] & 1) == 0 {
+        read(mut c, acc_v)
+        c.b(0x1A)
+    }
+    let tn = local(mut c, TI)
+    integer(mut c, s.a)
+    c.set_(tn)
+
+    let always = rn.lo >= 1
+    if !always {
+        if c.locd[outer] == NONE && (c.have[outer] & 1) == 0 {
+            read(mut c, outer)
+            c.b(0x1A)
+        }
+        c.get_(tn)
+        c.i32(0)
+        c.b(0x4A)
+        if_(mut c)
+    }
+
+    let ti = local(mut c, TI)
+    let tcptr = local(mut c, TI)
+    let tlim = local(mut c, TI)
+    let tiv = local(mut c, TI)
+    let tiv_set = local(mut c, TI)
+    let tacc = if acc_v != NONE { local(mut c, TI) } else { NONE }
+    let tk = local(mut c, TI)
+    let tinit = local(mut c, TI)
+    let tstep = local(mut c, TI)
+    let tcnt = local(mut c, TI)
+    let tptr = local(mut c, TI)
+    let tstride = local(mut c, TI)
+    let ttarget = local(mut c, TD)
+    let tval = local(mut c, TD)
+
+    push_var_i32(mut c, outer)
+    if delta != 0 {
+        c.i32(delta)
+        c.b(0x6A)
+    }
+    c.set_(ti)
+
+    read_data(mut c, clist)
+    c.get_(ti)
+    c.i32(1)
+    c.b(0x6B)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.set_(tcptr)
+
+    integer(mut c, lim)
+    if bias != 0 {
+        c.i32(bias)
+        c.b(0x6A)
+    }
+    c.set_(tlim)
+
+    numn(mut c, ctarget)
+    c.set_(ttarget)
+    numn(mut c, val_e)
+    c.set_(tval)
+
+    c.i32(0)
+    c.set_(tiv)
+    c.i32(0)
+    c.set_(tiv_set)
+    if acc_v != NONE {
+        push_var_i32(mut c, acc_v)
+        c.set_(tacc)
+    }
+
+    // 外側ループの間、outer の locd と範囲を ti に向ける
+    let saved_locd = c.locd[outer]
+    let saved_hull = c.hull[outer]
+    let saved_have = c.have[outer]
+    c.locd[outer] = ti
+    c.hull[outer] = outer_range
+    c.have[outer] = (c.have[outer] & 255) | 1
+
+    if monotone_in(c, init_e, outer) {
+        // 前半: init(i) <= lim の間だけ内側ループを回す
+        c.b(0x02)
+        c.b(0x40)
+        c.nest += 1
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+
+        integer(mut c, init_e)
+        c.tee_(tinit)
+        c.get_(tlim)
+        c.b(0x4A)
+        c.b(0x0D)
+        c.b(1)
+
+        c.get_(tcptr)
+        c.mem(F64LD, 0)
+        c.get_(ttarget)
+        c.b(if cneg { 0x62 } else { 0x61 })
+        c.tee_(tk)
+        if_(mut c)
+        if acc_v != NONE {
+            c.get_(tacc)
+            c.i32(1)
+            c.b(0x6A)
+            c.set_(tacc)
+        }
+        c.i32(1)
+        c.set_(tiv_set)
+        integer(mut c, step)
+        c.set_(tstep)
+        c.get_(tlim)
+        c.get_(tinit)
+        c.b(0x6B)
+        c.get_(tstep)
+        c.b(0x6E)
+        c.i32(1)
+        c.b(0x6A)
+        c.set_(tcnt)
+
+        c.get_(tinit)
+        c.get_(tcnt)
+        c.get_(tstep)
+        c.b(0x6C)
+        c.b(0x6A)
+        c.set_(tiv)
+
+        read_data(mut c, l)
+        c.get_(tinit)
+        c.i32(1)
+        c.b(0x6B)
+        c.i32(3)
+        c.b(0x74)
+        c.b(0x6A)
+        c.set_(tptr)
+        c.get_(tstep)
+        c.i32(3)
+        c.b(0x74)
+        c.set_(tstride)
+
+        emit_strided_stores(mut c, tptr, tstride, tcnt, tval)
+        stir(mut c, l)
+        end(mut c)
+
+        c.get_(ti)
+        c.i32(1)
+        c.b(0x6A)
+        c.set_(ti)
+        c.get_(tcptr)
+        c.i32(8)
+        c.b(0x6A)
+        c.set_(tcptr)
+        c.get_(tn)
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(tn)
+        c.b(0x0D)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+
+        // 後半: init(i) > lim が確定しているので内側ループも乗算も不要。v128 で 8 要素ずつ数え上げる
+        let tlast = local(mut c, TI)
+        c.i32(0)
+        c.set_(tlast)
+
+        c.get_(tn)
+        c.i32(8)
+        c.b(0x4F)
+        if_(mut c)
+        let vt = local_v128(mut c)
+        let vcmp: u64 = if cneg { 0x48 } else { 0x47 }
+        c.get_(ttarget)
+        simd(mut c, 0x14)
+        c.set_(vt)
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+        for u in 0..4u64 {
+            c.get_(tcptr)
+            v128_load(mut c, u * 16)
+            c.get_(vt)
+            simd(mut c, vcmp)
+            simd(mut c, 0xC4)
+            if u > 0 {
+                c.i32((u * 2).to_i64())
+                c.b(0x74)
+                c.b(0x72)
+            }
+        }
+        c.tee_(tk)
+        if acc_v != NONE {
+            c.b(0x69)
+            c.get_(tacc)
+            c.b(0x6A)
+            c.set_(tacc)
+        } else {
+            c.b(0x1A)
+        }
+        c.get_(ti)
+        c.i32(31)
+        c.get_(tk)
+        c.b(0x67)
+        c.b(0x6B)
+        c.b(0x6A)
+        c.get_(tlast)
+        c.get_(tk)
+        c.b(0x1B)
+        c.set_(tlast)
+
+        c.get_(ti)
+        c.i32(8)
+        c.b(0x6A)
+        c.set_(ti)
+        c.get_(tcptr)
+        c.i32(64)
+        c.b(0x6A)
+        c.set_(tcptr)
+        c.get_(tn)
+        c.i32(8)
+        c.b(0x6B)
+        c.tee_(tn)
+        c.i32(8)
+        c.b(0x4F)
+        c.b(0x0D)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+
+        c.get_(tn)
+        if_(mut c)
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+        c.get_(tcptr)
+        c.mem(F64LD, 0)
+        c.get_(ttarget)
+        c.b(if cneg { 0x62 } else { 0x61 })
+        c.set_(tk)
+        if acc_v != NONE {
+            c.get_(tacc)
+            c.get_(tk)
+            c.b(0x6A)
+            c.set_(tacc)
+        }
+        c.get_(ti)
+        c.get_(tlast)
+        c.get_(tk)
+        c.b(0x1B)
+        c.set_(tlast)
+        c.get_(ti)
+        c.i32(1)
+        c.b(0x6A)
+        c.set_(ti)
+        c.get_(tcptr)
+        c.i32(8)
+        c.b(0x6A)
+        c.set_(tcptr)
+        c.get_(tn)
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(tn)
+        c.b(0x0D)
+        c.b(0)
+        end(mut c)
+        end(mut c)
+
+        c.get_(tlast)
+        if_(mut c)
+        c.get_(ti)
+        c.set_(tinit)
+        c.get_(tlast)
+        c.set_(ti)
+        integer(mut c, init_e)
+        c.set_(tiv)
+        c.get_(tinit)
+        c.set_(ti)
+        c.i32(1)
+        c.set_(tiv_set)
+        end(mut c)
+        free(mut c, TI, tlast)
+    } else {
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+
+        c.get_(tcptr)
+        c.mem(F64LD, 0)
+        c.get_(ttarget)
+        c.b(if cneg { 0x62 } else { 0x61 })
+        c.set_(tk)
+
+        if acc_v != NONE {
+            c.get_(tacc)
+            c.get_(tk)
+            c.b(0x6A)
+            c.set_(tacc)
+        }
+
+        integer(mut c, init_e)
+        c.tee_(tinit)
+        c.get_(tiv)
+        c.get_(tk)
+        c.b(0x1B)
+        c.set_(tiv)
+
+        c.get_(tiv_set)
+        c.get_(tk)
+        c.b(0x72)
+        c.set_(tiv_set)
+
+        c.get_(tlim)
+        c.get_(tinit)
+        c.b(0x4E)
+        c.get_(tk)
+        c.b(0x71)
+        if_(mut c)
+        integer(mut c, step)
+        c.set_(tstep)
+        c.get_(tlim)
+        c.get_(tinit)
+        c.b(0x6B)
+        c.get_(tstep)
+        c.b(0x6E)
+        c.i32(1)
+        c.b(0x6A)
+        c.set_(tcnt)
+
+        c.get_(tinit)
+        c.get_(tcnt)
+        c.get_(tstep)
+        c.b(0x6C)
+        c.b(0x6A)
+        c.set_(tiv)
+
+        read_data(mut c, l)
+        c.get_(tinit)
+        c.i32(1)
+        c.b(0x6B)
+        c.i32(3)
+        c.b(0x74)
+        c.b(0x6A)
+        c.set_(tptr)
+        c.get_(tstep)
+        c.i32(3)
+        c.b(0x74)
+        c.set_(tstride)
+
+        emit_strided_stores(mut c, tptr, tstride, tcnt, tval)
+        stir(mut c, l)
+        end(mut c)
+
+        c.get_(ti)
+        c.i32(1)
+        c.b(0x6A)
+        c.set_(ti)
+        c.get_(tcptr)
+        c.i32(8)
+        c.b(0x6A)
+        c.set_(tcptr)
+        c.get_(tn)
+        c.i32(1)
+        c.b(0x6B)
+        c.tee_(tn)
+        c.b(0x0D)
+        c.b(0)
+        end(mut c)
+    }
+
+    c.locd[outer] = saved_locd
+    c.hull[outer] = saved_hull
+    c.have[outer] = saved_have
+
+    // 最終値を 1 回だけ書き戻す
+    c.get_(ti)
+    if delta != 0 {
+        c.i32(delta)
+        c.b(0x6B)
+    }
+    store_var_i32(mut c, outer)
+
+    c.get_(tiv_set)
+    if_(mut c)
+    if acc_v != NONE {
+        c.get_(tacc)
+        store_var_i32(mut c, acc_v)
+    }
+    c.get_(tiv)
+    store_var_i32(mut c, iv)
+    end(mut c)
+    if acc_v != NONE && c.locd[acc_v] == NONE { c.have[acc_v] = (c.have[acc_v] | 5) & (NONE - 16) }
+    if c.locd[iv] == NONE { c.have[iv] = (c.have[iv] | 5) & (NONE - 16) }
+
+    drop_items(mut c, l)
+
+    free(mut c, TD, tval)
+    free(mut c, TD, ttarget)
+    free(mut c, TI, tstride)
+    free(mut c, TI, tptr)
+    free(mut c, TI, tcnt)
+    free(mut c, TI, tstep)
+    free(mut c, TI, tinit)
+    free(mut c, TI, tk)
+    if acc_v != NONE { free(mut c, TI, tacc) }
+    free(mut c, TI, tiv_set)
+    free(mut c, TI, tiv)
+    free(mut c, TI, tlim)
+    free(mut c, TI, tcptr)
+    free(mut c, TI, ti)
+
+    if !always {
+        end(mut c)
+        drop_items(mut c, l)
+        remember_bounds(mut c, outer, bounded_range(rs.lo, rs.hi + max_n))
+    } else {
+        remember_bounds(mut c, outer, bounded_range(rs.lo + rn.lo, rs.hi + rn.hi))
+    }
+    if acc_v != NONE { remember_bounds(mut c, acc_v, bounded_range(racc.lo, racc.hi + max_n)) }
+    remember_bounds(mut c, iv, unknown_bounds())
+    free(mut c, TI, tn)
+    true
+}
+
+/// repeat (N) { i += 1; dst[i] = src[i] } (または後置加算) を memory.copy 1 命令にする。
+fn copy_loop(mut c: C, s: S) -> bool {
+    if s.y || breaks(c) || c.cold || !c.warp || s.b == 0 { return false }
+    let s1 = c.ss[s.b]
+    if s1.nx == 0 { return false }
+    let s2 = c.ss[s1.nx]
+    if s2.nx != 0 { return false }
+    let pre_inc = s1.op == Sp.Set && s2.op == Sp.Replace
+    let post_inc = s1.op == Sp.Replace && s2.op == Sp.Set
+    if !pre_inc && !post_inc { return false }
+    let inc = if pre_inc { s1 } else { s2 }
+    let rep = if pre_inc { s2 } else { s1 }
+    let iv = inc.a
+    let dst = rep.a
+    if c.vs[iv].list || !is_var_plus_one(c, inc.b, iv) || !is_var(c, rep.b, iv) { return false }
+    let gn = c.ns[rep.c]
+    if gn.op != Op.Get || !is_var(c, gn.b, iv) { return false }
+    let src = gn.a
+    if dst == src || !is_pure_list(c, src) { return false }
+    if c.imp[s.a] || !effect_free(c, s.a) { return false }
+    let rn = int_bounds(c, s.a)
+    let rs = var_bounds(c, iv)
+    if rn.lo > rn.hi || rn.hi > 200000 || rs.lo > rs.hi { return false }
+    let delta: i64 = if pre_inc { 1 } else { 0 }
+    let max_n: i64 = if rn.hi > 0 { rn.hi } else { 0 }
+    if rs.lo + delta < 1 || rs.hi + max_n > 2147483647 { return false }
+    let dst_ok = is_cleared(c, dst, rep.b) || (length(c, dst) != NONE && (max_n == 0 || rs.hi + delta + max_n - 1 <= length(c, dst).to_i64()))
+    let src_ok = is_cleared(c, src, gn.b) || (length(c, src) != NONE && (max_n == 0 || rs.hi + delta + max_n - 1 <= length(c, src).to_i64()))
+    if !dst_ok || !src_ok { return false }
+
+    clear_icse(mut c)
+    let tn = local(mut c, TI)
+    integer(mut c, s.a)
+    c.set_(tn)
+    let always = rn.lo >= 1
+    if !always {
+        need_data(mut c, dst)
+        need_data(mut c, src)
+        if c.locd[iv] == NONE && (c.have[iv] & 1) == 0 {
+            read(mut c, iv)
+            c.b(0x1A)
+        }
+        c.get_(tn)
+        c.i32(0)
+        c.b(0x4A)
+        if_(mut c)
+    }
+    let ts = local(mut c, TI)
+    push_var_i32(mut c, iv)
+    c.set_(ts)
+    let off = local(mut c, TI)
+    c.get_(ts)
+    if delta == 0 {
+        c.i32(1)
+        c.b(0x6B)
+    }
+    c.i32(3)
+    c.b(0x74)
+    c.set_(off)
+    read_data(mut c, dst)
+    c.get_(off)
+    c.b(0x6A)
+    read_data(mut c, src)
+    c.get_(off)
+    c.b(0x6A)
+    c.get_(tn)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0xFC)
+    c.b(0x0A)
+    c.b(0x00)
+    c.b(0x00)
+    c.get_(ts)
+    c.get_(tn)
+    c.b(0x6A)
+    store_var_i32(mut c, iv)
+    stir(mut c, dst)
+    drop_items(mut c, dst)
+    free(mut c, TI, off)
+    free(mut c, TI, ts)
+    if !always {
+        end(mut c)
+        drop_items(mut c, dst)
+        remember_bounds(mut c, iv, bounded_range(rs.lo, rs.hi + max_n))
+    } else {
+        remember_bounds(mut c, iv, bounded_range(rs.lo + rn.lo, rs.hi + rn.hi))
+    }
+    free(mut c, TI, tn)
+    true
+}
+
+/// repeat (N) { if (L[j] > L[j+1]) { t = L[j]; L[j] = L[j+1]; L[j+1] = t }; j += 1 }
+/// L[j] をレジスタに持ち越して 1 周あたりロード 1 回・ストア 1 回にし、
+/// 入れ替え直後の読み戻しと重複ロードを消す。
+fn sliding_swap_loop(mut c: C, s: S) -> bool {
+    if s.y || breaks(c) || c.cold || !c.warp || s.b == 0 { return false }
+    let s1 = c.ss[s.b]
+    if s1.nx == 0 { return false }
+    let s2 = c.ss[s1.nx]
+    if s2.nx != 0 { return false }
+    let pre_inc = s1.op == Sp.Set && s2.op == Sp.If
+    let post_inc = s1.op == Sp.If && s2.op == Sp.Set
+    if !pre_inc && !post_inc { return false }
+    let inc = if pre_inc { s1 } else { s2 }
+    let ifs = if pre_inc { s2 } else { s1 }
+    if ifs.y || ifs.c != 0 || ifs.b == 0 { return false }
+    let j = inc.a
+    if c.vs[j].list || !is_var_plus_one(c, inc.b, j) { return false }
+
+    let cn = c.ns[ifs.a]
+    if !(cn.op is .Gt | .Lt) { return false }
+    let ca = c.ns[cn.a]
+    let cb = c.ns[cn.b]
+    if ca.op != Op.Get || cb.op != Op.Get || ca.a != cb.a { return false }
+    let l = ca.a
+    if !is_pure_list(c, l) { return false }
+    let a_is_j = is_var(c, ca.b, j) && is_var_plus_one(c, cb.b, j)
+    let b_is_j = is_var(c, cb.b, j) && is_var_plus_one(c, ca.b, j)
+    if !a_is_j && !b_is_j { return false }
+    let cond_j = if a_is_j { ca.b } else { cb.b }
+    let cond_j1 = if a_is_j { cb.b } else { ca.b }
+    let want_gt = (cn.op == Op.Gt && a_is_j) || (cn.op == Op.Lt && b_is_j)
+
+    let b1 = c.ss[ifs.b]
+    if b1.op != Sp.Set || b1.nx == 0 { return false }
+    let b2 = c.ss[b1.nx]
+    if b2.op != Sp.Replace || b2.nx == 0 { return false }
+    let b3 = c.ss[b2.nx]
+    if b3.op != Sp.Replace || b3.nx != 0 { return false }
+    let tmp = b1.a
+    if tmp == j || c.vs[tmp].list || c.locd[tmp] != NONE || b2.a != l || b3.a != l { return false }
+    let b1n = c.ns[b1.b]
+    let b2n = c.ns[b2.c]
+    if b1n.op != Op.Get || b1n.a != l || b2n.op != Op.Get || b2n.a != l || !is_var(c, b3.c, tmp) { return false }
+    let saved_j = is_var(c, b1n.b, j) && is_var(c, b2.b, j) && is_var_plus_one(c, b2n.b, j) && is_var_plus_one(c, b3.b, j)
+    let saved_j1 = is_var_plus_one(c, b1n.b, j) && is_var_plus_one(c, b2.b, j) && is_var(c, b2n.b, j) && is_var(c, b3.b, j)
+    if !saved_j && !saved_j1 { return false }
+
+    if c.imp[s.a] || !effect_free(c, s.a) { return false }
+    let rn = int_bounds(c, s.a)
+    let rs = var_bounds(c, j)
+    if rn.lo > rn.hi || rn.hi > 200000 || rs.lo > rs.hi { return false }
+    let delta: i64 = if pre_inc { 1 } else { 0 }
+    let max_n: i64 = if rn.hi > 0 { rn.hi } else { 0 }
+    if rs.lo + delta < 1 || rs.hi + delta + max_n > 2147483647 { return false }
+    let ok_bounds = (is_cleared(c, l, cond_j) && is_cleared(c, l, cond_j1)) || (length(c, l) != NONE && (max_n == 0 || rs.hi + delta + max_n <= length(c, l).to_i64()))
+    if !ok_bounds { return false }
+
+    clear_icse(mut c)
+    let tn = local(mut c, TI)
+    integer(mut c, s.a)
+    c.set_(tn)
+    need_data(mut c, l)
+    if (c.have[tmp] & 1) == 0 {
+        read(mut c, tmp)
+        c.b(0x1A)
+    }
+    let always = rn.lo >= 1
+    if !always {
+        if c.locd[j] == NONE && (c.have[j] & 1) == 0 {
+            read(mut c, j)
+            c.b(0x1A)
+        }
+        c.get_(tn)
+        c.i32(0)
+        c.b(0x4A)
+        if_(mut c)
+    }
+
+    let ts = local(mut c, TI)
+    let ptr = local(mut c, TI)
+    let sp = local(mut c, TI)
+    let sc = local(mut c, TI)
+    let nonneg = local(mut c, TI)
+    let vor = local_v128(mut c)
+
+    push_var_i32(mut c, j)
+    c.tee_(ts)
+    c.get_(tn)
+    c.b(0x6A)
+    store_var_i32(mut c, j)
+
+    read_data(mut c, l)
+    c.get_(ts)
+    if delta == 0 {
+        c.i32(1)
+        c.b(0x6B)
+    }
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.tee_(ptr)
+    c.set_(sp)
+
+    // 全要素(tn + 1 個)の符号ビットが 0 かを v128.or で一度だけ確かめる。
+    // 非負(+0.0 含む、-0.0 と負数を除く)なら IEEE 754 の順序は符号付き i64 と一致するため、
+    // 整数 cmov/csel だけで分岐なしの比較交換ができる。
+    simd(mut c, 0x0C)
+    for _ in 0..16u64 { c.b(0) }
+    c.set_(vor)
+    c.get_(tn)
+    c.i32(1)
+    c.b(0x6A)
+    c.set_(sc)
+
+    c.get_(sc)
+    c.i32(8)
+    c.b(0x4F)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(vor)
+    c.get_(sp)
+    v128_load(mut c, 0)
+    c.get_(sp)
+    v128_load(mut c, 16)
+    simd(mut c, 0x50)
+    c.get_(sp)
+    v128_load(mut c, 32)
+    c.get_(sp)
+    v128_load(mut c, 48)
+    simd(mut c, 0x50)
+    simd(mut c, 0x50)
+    simd(mut c, 0x50)
+    c.set_(vor)
+    c.get_(sp)
+    c.i32(64)
+    c.b(0x6A)
+    c.set_(sp)
+    c.get_(sc)
+    c.i32(8)
+    c.b(0x6B)
+    c.tee_(sc)
+    c.i32(8)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+
+    c.get_(sc)
+    c.i32(2)
+    c.b(0x4F)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(vor)
+    c.get_(sp)
+    v128_load(mut c, 0)
+    simd(mut c, 0x50)
+    c.set_(vor)
+    c.get_(sp)
+    c.i32(16)
+    c.b(0x6A)
+    c.set_(sp)
+    c.get_(sc)
+    c.i32(2)
+    c.b(0x6B)
+    c.tee_(sc)
+    c.i32(2)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+
+    c.get_(vor)
+    simd(mut c, 0xC4)
+    c.b(0x45)
+    c.set_(nonneg)
+    c.get_(sc)
+    if_(mut c)
+    c.get_(nonneg)
+    c.get_(sp)
+    c.mem(I64LD, 0)
+    c.i64(0)
+    c.b(0x59)
+    c.b(0x71)
+    c.set_(nonneg)
+    end(mut c)
+
+    c.get_(nonneg)
+    if_(mut c)
+    let cur64 = local(mut c, TL)
+    let nxt64 = local(mut c, TL)
+    let tmp64 = local(mut c, TL)
+    let sw = local(mut c, TI)
+
+    c.get_(ptr)
+    c.mem(I64LD, 0)
+    c.set_(cur64)
+    c.get_(c.loc[tmp])
+    c.b(0xBD)
+    c.set_(tmp64)
+
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(ptr)
+    c.mem(I64LD, 8)
+    c.set_(nxt64)
+
+    c.get_(cur64)
+    c.get_(nxt64)
+    c.b(if want_gt { 0x55 } else { 0x53 })
+    c.set_(sw)
+
+    c.get_(ptr)
+    c.get_(nxt64)
+    c.get_(cur64)
+    c.get_(sw)
+    c.b(0x1B)
+    c.mem(I64ST, 0)
+
+    c.get_(if saved_j { cur64 } else { nxt64 })
+    c.get_(tmp64)
+    c.get_(sw)
+    c.b(0x1B)
+    c.set_(tmp64)
+
+    c.get_(cur64)
+    c.get_(nxt64)
+    c.get_(sw)
+    c.b(0x1B)
+    c.set_(cur64)
+
+    c.get_(ptr)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(ptr)
+
+    c.get_(tn)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(tn)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+
+    c.get_(ptr)
+    c.get_(cur64)
+    c.mem(I64ST, 0)
+    c.get_(tmp64)
+    c.b(0xBF)
+    keep_var(mut c, tmp)
+
+    free(mut c, TI, sw)
+    free(mut c, TL, tmp64)
+    free(mut c, TL, nxt64)
+    free(mut c, TL, cur64)
+
+    else_(mut c)
+    let swapped = local(mut c, TI)
+    let cur = local(mut c, TD)
+    let nxt = local(mut c, TD)
+    let ttmp = local(mut c, TD)
+
+    c.get_(ptr)
+    c.mem(F64LD, 0)
+    c.set_(cur)
+    c.i32(0)
+    c.set_(swapped)
+    c.f64(0.0)
+    c.set_(ttmp)
+
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(ptr)
+    c.mem(F64LD, 8)
+    c.set_(nxt)
+
+    c.get_(cur)
+    c.get_(nxt)
+    c.b(if want_gt { 0x64 } else { 0x63 })
+    if_(mut c)
+    c.get_(ptr)
+    c.get_(nxt)
+    c.mem(F64ST, 0)
+    c.get_(if saved_j { cur } else { nxt })
+    c.set_(ttmp)
+    c.i32(1)
+    c.set_(swapped)
+    else_(mut c)
+    c.get_(ptr)
+    c.get_(cur)
+    c.mem(F64ST, 0)
+    c.get_(nxt)
+    c.set_(cur)
+    end(mut c)
+
+    c.get_(ptr)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(ptr)
+
+    c.get_(tn)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(tn)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+
+    c.get_(ptr)
+    c.get_(cur)
+    c.mem(F64ST, 0)
+
+    c.get_(swapped)
+    if_(mut c)
+    c.get_(ttmp)
+    keep_var(mut c, tmp)
+    end(mut c)
+
+    free(mut c, TD, ttmp)
+    free(mut c, TD, nxt)
+    free(mut c, TD, cur)
+    free(mut c, TI, swapped)
+    end(mut c)
+
+    c.have[tmp] = (c.have[tmp] | 5) & (NONE - 16)
+    stir(mut c, l)
+    drop_items(mut c, l)
+
+    free(mut c, TI, nonneg)
+    free(mut c, TI, sc)
+    free(mut c, TI, sp)
+    free(mut c, TI, ptr)
+    free(mut c, TI, ts)
+
+    if !always {
+        end(mut c)
+        drop_items(mut c, l)
+        remember_bounds(mut c, j, bounded_range(rs.lo, rs.hi + max_n))
+    } else {
+        remember_bounds(mut c, j, bounded_range(rs.lo + rn.lo, rs.hi + rn.hi))
+    }
+    remember_bounds(mut c, tmp, unknown_bounds())
+    free(mut c, TI, tn)
+    true
+}
+
+/// ネストした隣接交換ループ:
+/// repeat (M) { j = j0; repeat (C - i) { if (L[j] >/< L[j+1]) swap; j += 1 }; i += 1 }
+/// 符号ビット検査を最初に 1 度だけ行い、非負要素なら 2 周分をレジスタ上で連結した
+/// i64 分岐なし比較交換と、交換ゼロ時の早期終了を行う。
+fn bubble_sort_loop(mut c: C, s: S) -> bool {
+    if s.y || breaks(c) || c.cold || !c.warp || s.b == 0 { return false }
+    let st_j = c.ss[s.b]
+    if st_j.op != Sp.Set || st_j.nx == 0 { return false }
+    let st_in = c.ss[st_j.nx]
+    if st_in.op != Sp.Repeat || st_in.y || st_in.nx == 0 || st_in.b == 0 { return false }
+    let st_i = c.ss[st_in.nx]
+    if st_i.op != Sp.Set || st_i.nx != 0 { return false }
+
+    let iv = st_i.a
+    let j = st_j.a
+    if c.vs[iv].list || c.vs[j].list || iv == j || !is_var_plus_one(c, st_i.b, iv) { return false }
+    if c.imp[st_j.b] || !effect_free(c, st_j.b) || uses_var(c, st_j.b, iv) || uses_var(c, st_j.b, j) { return false }
+
+    // 内側ループ回数が C - iv であることを確かめる
+    let in_n = c.ns[st_in.a]
+    if in_n.op != Op.Sub || !is_var(c, in_n.b, iv) { return false }
+    let lim_c = in_n.a
+    if c.imp[lim_c] || !effect_free(c, lim_c) || uses_var(c, lim_c, iv) || uses_var(c, lim_c, j) { return false }
+
+    // 内側本体が隣接交換ループであることを確かめる
+    let s1 = c.ss[st_in.b]
+    if s1.nx == 0 { return false }
+    let s2 = c.ss[s1.nx]
+    if s2.nx != 0 { return false }
+    let pre_inc = s1.op == Sp.Set && s2.op == Sp.If
+    let post_inc = s1.op == Sp.If && s2.op == Sp.Set
+    if !pre_inc && !post_inc { return false }
+    let inc = if pre_inc { s1 } else { s2 }
+    let ifs = if pre_inc { s2 } else { s1 }
+    if ifs.y || ifs.c != 0 || ifs.b == 0 || inc.a != j || !is_var_plus_one(c, inc.b, j) { return false }
+
+    let cn = c.ns[ifs.a]
+    if !(cn.op is .Gt | .Lt) { return false }
+    let ca = c.ns[cn.a]
+    let cb = c.ns[cn.b]
+    if ca.op != Op.Get || cb.op != Op.Get || ca.a != cb.a { return false }
+    let l = ca.a
+    if !is_pure_list(c, l) { return false }
+    let a_is_j = is_var(c, ca.b, j) && is_var_plus_one(c, cb.b, j)
+    let b_is_j = is_var(c, cb.b, j) && is_var_plus_one(c, ca.b, j)
+    if !a_is_j && !b_is_j { return false }
+    let cond_j = if a_is_j { ca.b } else { cb.b }
+    let cond_j1 = if a_is_j { cb.b } else { ca.b }
+    let want_gt = (cn.op == Op.Gt && a_is_j) || (cn.op == Op.Lt && b_is_j)
+
+    let b1 = c.ss[ifs.b]
+    if b1.op != Sp.Set || b1.nx == 0 { return false }
+    let b2 = c.ss[b1.nx]
+    if b2.op != Sp.Replace || b2.nx == 0 { return false }
+    let b3 = c.ss[b2.nx]
+    if b3.op != Sp.Replace || b3.nx != 0 { return false }
+    let tmp = b1.a
+    if tmp == j || tmp == iv || c.vs[tmp].list || c.locd[tmp] != NONE || b2.a != l || b3.a != l { return false }
+    if uses_var(c, st_j.b, tmp) || uses_var(c, lim_c, tmp) { return false }
+    let b1n = c.ns[b1.b]
+    let b2n = c.ns[b2.c]
+    if b1n.op != Op.Get || b1n.a != l || b2n.op != Op.Get || b2n.a != l || !is_var(c, b3.c, tmp) { return false }
+    let saved_j = is_var(c, b1n.b, j) && is_var(c, b2.b, j) && is_var_plus_one(c, b2n.b, j) && is_var_plus_one(c, b3.b, j)
+    let saved_j1 = is_var_plus_one(c, b1n.b, j) && is_var_plus_one(c, b2.b, j) && is_var(c, b2n.b, j) && is_var(c, b3.b, j)
+    if !saved_j && !saved_j1 { return false }
+
+    if c.imp[s.a] || !effect_free(c, s.a) { return false }
+    let rm = int_bounds(c, s.a)
+    let ri0 = var_bounds(c, iv)
+    let rj0 = int_bounds(c, st_j.b)
+    let rc = int_bounds(c, lim_c)
+    if rm.lo > rm.hi || rm.hi > 200000 || ri0.lo > ri0.hi || rj0.lo > rj0.hi || rc.lo > rc.hi { return false }
+    let delta: i64 = if pre_inc { 1 } else { 0 }
+    let max_m: i64 = if rm.hi > 0 { rm.hi } else { 0 }
+    let max_len: i64 = if rc.hi - ri0.lo > 0 { rc.hi - ri0.lo } else { 0 }
+    if rj0.lo + delta < 1 || ri0.hi + max_m > 2147483647 || max_len > 200000 || rj0.hi + delta + max_len > 2147483647 { return false }
+    if rc.lo - (ri0.hi + max_m) < -2147483648 { return false }
+    let ok_bounds = (is_cleared(c, l, cond_j) && is_cleared(c, l, cond_j1)) || (length(c, l) != NONE && (max_len == 0 || rj0.hi + delta + max_len <= length(c, l).to_i64()))
+    if !ok_bounds { return false }
+
+    clear_icse(mut c)
+    let tm = local(mut c, TI)
+    integer(mut c, s.a)
+    c.set_(tm)
+    need_data(mut c, l)
+    if (c.have[tmp] & 1) == 0 {
+        read(mut c, tmp)
+        c.b(0x1A)
+    }
+    let always = rm.lo >= 1
+    if !always {
+        if c.locd[iv] == NONE && (c.have[iv] & 1) == 0 {
+            read(mut c, iv)
+            c.b(0x1A)
+        }
+        if c.locd[j] == NONE && (c.have[j] & 1) == 0 {
+            read(mut c, j)
+            c.b(0x1A)
+        }
+        c.get_(tm)
+        c.i32(0)
+        c.b(0x4A)
+        if_(mut c)
+    }
+
+    let ti0 = local(mut c, TI)
+    let tj0 = local(mut c, TI)
+    let tc = local(mut c, TI)
+    let tlen = local(mut c, TI)
+    let base = local(mut c, TI)
+
+    push_var_i32(mut c, iv)
+    c.set_(ti0)
+    integer(mut c, st_j.b)
+    c.set_(tj0)
+    integer(mut c, lim_c)
+    c.set_(tc)
+
+    // 最終の iv = ti0 + tm、最終の j = tj0 + max(0, tc - (ti0 + tm - 1))
+    c.get_(ti0)
+    c.get_(tm)
+    c.b(0x6A)
+    store_var_i32(mut c, iv)
+
+    c.get_(tc)
+    c.get_(ti0)
+    c.get_(tm)
+    c.b(0x6A)
+    c.i32(1)
+    c.b(0x6B)
+    c.b(0x6B)
+    c.tee_(tlen)
+    c.i32(0)
+    c.get_(tlen)
+    c.i32(0)
+    c.b(0x4A)
+    c.b(0x1B)
+    c.get_(tj0)
+    c.b(0x6A)
+    store_var_i32(mut c, j)
+
+    // 初回の比較ペア数 tlen = tc - ti0
+    c.get_(tc)
+    c.get_(ti0)
+    c.b(0x6B)
+    c.tee_(tlen)
+    c.i32(0)
+    c.b(0x4A)
+    if_(mut c)
+
+    read_data(mut c, l)
+    c.get_(tj0)
+    if delta == 0 {
+        c.i32(1)
+        c.b(0x6B)
+    }
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.set_(base)
+
+    // base[0 .. tlen] (tlen + 1 個) に負数・-0.0 が無いか 1 回だけ検査
+    let sp = local(mut c, TI)
+    let sc = local(mut c, TI)
+    let nonneg = local(mut c, TI)
+    let vor = local_v128(mut c)
+    simd(mut c, 0x0C)
+    for _ in 0..16u64 { c.b(0) }
+    c.set_(vor)
+    c.get_(base)
+    c.set_(sp)
+    c.get_(tlen)
+    c.i32(1)
+    c.b(0x6A)
+    c.set_(sc)
+
+    c.get_(sc)
+    c.i32(8)
+    c.b(0x4F)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(vor)
+    c.get_(sp)
+    v128_load(mut c, 0)
+    c.get_(sp)
+    v128_load(mut c, 16)
+    simd(mut c, 0x50)
+    c.get_(sp)
+    v128_load(mut c, 32)
+    c.get_(sp)
+    v128_load(mut c, 48)
+    simd(mut c, 0x50)
+    simd(mut c, 0x50)
+    simd(mut c, 0x50)
+    c.set_(vor)
+    c.get_(sp)
+    c.i32(64)
+    c.b(0x6A)
+    c.set_(sp)
+    c.get_(sc)
+    c.i32(8)
+    c.b(0x6B)
+    c.tee_(sc)
+    c.i32(8)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+
+    c.get_(sc)
+    c.i32(2)
+    c.b(0x4F)
+    if_(mut c)
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(vor)
+    c.get_(sp)
+    v128_load(mut c, 0)
+    simd(mut c, 0x50)
+    c.set_(vor)
+    c.get_(sp)
+    c.i32(16)
+    c.b(0x6A)
+    c.set_(sp)
+    c.get_(sc)
+    c.i32(2)
+    c.b(0x6B)
+    c.tee_(sc)
+    c.i32(2)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+
+    c.get_(vor)
+    simd(mut c, 0xC4)
+    c.b(0x45)
+    c.set_(nonneg)
+    c.get_(sc)
+    if_(mut c)
+    c.get_(nonneg)
+    c.get_(sp)
+    c.mem(I64LD, 0)
+    c.i64(0)
+    c.b(0x59)
+    c.b(0x71)
+    c.set_(nonneg)
+    end(mut c)
+
+    let cmp_i64: u8 = if want_gt { 0x55 } else { 0x53 }
+
+    c.get_(nonneg)
+    if_(mut c)
+    let c1 = local(mut c, TL)
+    let c2 = local(mut c, TL)
+    let c3 = local(mut c, TL)
+    let x = local(mut c, TL)
+    let lo = local(mut c, TL)
+    let tmp64 = local(mut c, TL)
+    let tmp1 = local(mut c, TL)
+    let tmp2 = local(mut c, TL)
+    let tmp3 = local(mut c, TL)
+    let ptr = local(mut c, TI)
+    let k = local(mut c, TI)
+    let s1 = local(mut c, TI)
+
+    c.get_(c.loc[tmp])
+    c.b(0xBD)
+    c.set_(tmp64)
+
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+
+    c.get_(tm)
+    c.i32(3)
+    c.b(0x4E)
+    c.get_(tlen)
+    c.i32(3)
+    c.b(0x4E)
+    c.b(0x71)
+    if_(mut c)
+    // 3 周同時波面: Pass 1 -> Pass 2 -> Pass 3 をレジスタ上で連結する。
+    // 非負要素なので -1 を「まだ交換なし」の番兵に使い、sw フラグと別ポインタを省く。
+    c.get_(base)
+    c.mem(I64LD, 0)
+    c.set_(c1)
+    c.get_(base)
+    c.mem(I64LD, 8)
+    c.set_(x)
+    c.get_(c1)
+    c.get_(x)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(x)
+    c.get_(c1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c2)
+    c.get_(if saved_j { c1 } else { x })
+    c.word(0xFFFF_FFFF_FFFF_FFFF)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp1)
+    c.get_(c1)
+    c.get_(x)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c1)
+
+    c.get_(base)
+    c.mem(I64LD, 16)
+    c.set_(x)
+    c.get_(c1)
+    c.get_(x)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(x)
+    c.get_(c1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(lo)
+    c.get_(if saved_j { c1 } else { x })
+    c.get_(tmp1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp1)
+    c.get_(c1)
+    c.get_(x)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c1)
+
+    c.get_(c2)
+    c.get_(lo)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(lo)
+    c.get_(c2)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c3)
+    c.get_(if saved_j { c2 } else { lo })
+    c.word(0xFFFF_FFFF_FFFF_FFFF)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp2)
+    c.get_(c2)
+    c.get_(lo)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c2)
+
+    c.word(0xFFFF_FFFF_FFFF_FFFF)
+    c.set_(tmp3)
+    c.get_(base)
+    c.set_(ptr)
+    c.get_(tlen)
+    c.i32(2)
+    c.b(0x6B)
+    c.set_(k)
+
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(ptr)
+    c.mem(I64LD, 24)
+    c.set_(x)
+
+    // Stage 1 (Pass 1)
+    c.get_(c1)
+    c.get_(x)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(x)
+    c.get_(c1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(lo)
+    c.get_(if saved_j { c1 } else { x })
+    c.get_(tmp1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp1)
+    c.get_(c1)
+    c.get_(x)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c1)
+
+    // Stage 2 (Pass 2)
+    c.get_(c2)
+    c.get_(lo)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(if saved_j { c2 } else { lo })
+    c.get_(tmp2)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp2)
+    c.get_(lo)
+    c.get_(c2)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(x)
+    c.get_(c2)
+    c.get_(lo)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c2)
+
+    // Stage 3 (Pass 3)
+    c.get_(c3)
+    c.get_(x)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(ptr)
+    c.get_(x)
+    c.get_(c3)
+    c.get_(s1)
+    c.b(0x1B)
+    c.mem(I64ST, 0)
+    c.get_(if saved_j { c3 } else { x })
+    c.get_(tmp3)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp3)
+    c.get_(c3)
+    c.get_(x)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c3)
+
+    c.get_(ptr)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(ptr)
+    c.get_(k)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(k)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+
+    c.get_(ptr)
+    c.get_(c3)
+    c.mem(I64ST, 0)
+    c.get_(ptr)
+    c.get_(c2)
+    c.mem(I64ST, 8)
+    c.get_(ptr)
+    c.get_(c1)
+    c.mem(I64ST, 16)
+
+    c.get_(tmp1)
+    c.get_(tmp64)
+    c.get_(tmp1)
+    c.i64(0)
+    c.b(0x59)
+    c.b(0x1B)
+    c.set_(tmp64)
+    c.get_(tmp2)
+    c.get_(tmp64)
+    c.get_(tmp2)
+    c.i64(0)
+    c.b(0x59)
+    c.b(0x1B)
+    c.set_(tmp64)
+    c.get_(tmp3)
+    c.get_(tmp64)
+    c.get_(tmp3)
+    c.i64(0)
+    c.b(0x59)
+    c.b(0x1B)
+    c.set_(tmp64)
+
+    c.get_(tmp3)
+    c.i64(0)
+    c.b(0x53)
+    c.b(0x0D)
+    c.b(2)
+
+    c.get_(tm)
+    c.i32(3)
+    c.b(0x6B)
+    c.tee_(tm)
+    c.i32(0)
+    c.b(0x4A)
+    c.get_(tlen)
+    c.i32(3)
+    c.b(0x6B)
+    c.tee_(tlen)
+    c.i32(0)
+    c.b(0x4A)
+    c.b(0x71)
+    c.b(0x0D)
+    c.b(1)
+
+    else_(mut c)
+    // 残り 1..2 周
+    c.get_(base)
+    c.tee_(ptr)
+    c.mem(I64LD, 0)
+    c.set_(c1)
+    c.get_(tlen)
+    c.set_(k)
+    c.word(0xFFFF_FFFF_FFFF_FFFF)
+    c.set_(tmp1)
+
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(ptr)
+    c.mem(I64LD, 8)
+    c.set_(x)
+    c.get_(c1)
+    c.get_(x)
+    c.b(cmp_i64)
+    c.set_(s1)
+    c.get_(ptr)
+    c.get_(x)
+    c.get_(c1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.mem(I64ST, 0)
+    c.get_(if saved_j { c1 } else { x })
+    c.get_(tmp1)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(tmp1)
+    c.get_(c1)
+    c.get_(x)
+    c.get_(s1)
+    c.b(0x1B)
+    c.set_(c1)
+    c.get_(ptr)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(ptr)
+    c.get_(k)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(k)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+
+    c.get_(ptr)
+    c.get_(c1)
+    c.mem(I64ST, 0)
+    c.get_(tmp1)
+    c.get_(tmp64)
+    c.get_(tmp1)
+    c.i64(0)
+    c.b(0x59)
+    c.b(0x1B)
+    c.set_(tmp64)
+    c.get_(tmp1)
+    c.i64(0)
+    c.b(0x53)
+    c.b(0x0D)
+    c.b(2)
+    c.get_(tm)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(tm)
+    c.i32(0)
+    c.b(0x4A)
+    c.get_(tlen)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(tlen)
+    c.i32(0)
+    c.b(0x4A)
+    c.b(0x71)
+    c.b(0x0D)
+    c.b(1)
+    end(mut c)
+
+    end(mut c)
+    end(mut c)
+
+    c.get_(tmp64)
+    c.b(0xBF)
+    keep_var(mut c, tmp)
+
+    free(mut c, TI, s1)
+    free(mut c, TI, k)
+    free(mut c, TI, ptr)
+    free(mut c, TL, tmp3)
+    free(mut c, TL, tmp2)
+    free(mut c, TL, tmp1)
+    free(mut c, TL, tmp64)
+    free(mut c, TL, lo)
+    free(mut c, TL, x)
+    free(mut c, TL, c3)
+    free(mut c, TL, c2)
+    free(mut c, TL, c1)
+
+    else_(mut c)
+    // 負数・-0.0 を含む場合: 厳密な f64 比較 + 早期終了
+    let ptr = local(mut c, TI)
+    let k = local(mut c, TI)
+    let swapped = local(mut c, TI)
+    let any_sw = local(mut c, TI)
+    let cur = local(mut c, TD)
+    let nxt = local(mut c, TD)
+    let ttmp = local(mut c, TD)
+
+    c.i32(0)
+    c.set_(any_sw)
+    c.f64(0.0)
+    c.set_(ttmp)
+
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+
+    c.get_(base)
+    c.tee_(ptr)
+    c.mem(F64LD, 0)
+    c.set_(cur)
+    c.get_(tlen)
+    c.set_(k)
+    c.i32(0)
+    c.set_(swapped)
+
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(ptr)
+    c.mem(F64LD, 8)
+    c.set_(nxt)
+    c.get_(cur)
+    c.get_(nxt)
+    c.b(if want_gt { 0x64 } else { 0x63 })
+    if_(mut c)
+    c.get_(ptr)
+    c.get_(nxt)
+    c.mem(F64ST, 0)
+    c.get_(if saved_j { cur } else { nxt })
+    c.set_(ttmp)
+    c.i32(1)
+    c.set_(swapped)
+    else_(mut c)
+    c.get_(ptr)
+    c.get_(cur)
+    c.mem(F64ST, 0)
+    c.get_(nxt)
+    c.set_(cur)
+    end(mut c)
+    c.get_(ptr)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(ptr)
+    c.get_(k)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(k)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+
+    c.get_(ptr)
+    c.get_(cur)
+    c.mem(F64ST, 0)
+    c.get_(any_sw)
+    c.get_(swapped)
+    c.b(0x72)
+    c.set_(any_sw)
+    c.get_(swapped)
+    c.b(0x45)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(tm)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(tm)
+    c.i32(0)
+    c.b(0x4A)
+    c.get_(tlen)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(tlen)
+    c.i32(0)
+    c.b(0x4A)
+    c.b(0x71)
+    c.b(0x0D)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+
+    c.get_(any_sw)
+    if_(mut c)
+    c.get_(ttmp)
+    keep_var(mut c, tmp)
+    end(mut c)
+
+    free(mut c, TD, ttmp)
+    free(mut c, TD, nxt)
+    free(mut c, TD, cur)
+    free(mut c, TI, any_sw)
+    free(mut c, TI, swapped)
+    free(mut c, TI, k)
+    free(mut c, TI, ptr)
+    end(mut c)
+
+    free(mut c, TI, nonneg)
+    free(mut c, TI, sc)
+    free(mut c, TI, sp)
+    end(mut c)
+
+    c.have[tmp] = (c.have[tmp] | 5) & (NONE - 16)
+    stir(mut c, l)
+    drop_items(mut c, l)
+
+    free(mut c, TI, base)
+    free(mut c, TI, tlen)
+    free(mut c, TI, tc)
+    free(mut c, TI, tj0)
+    free(mut c, TI, ti0)
+
+    if !always {
+        end(mut c)
+        drop_items(mut c, l)
+        remember_bounds(mut c, iv, bounded_range(ri0.lo, ri0.hi + max_m))
+        remember_bounds(mut c, j, unknown_bounds())
+    } else {
+        remember_bounds(mut c, iv, bounded_range(ri0.lo + rm.lo, ri0.hi + rm.hi))
+        remember_bounds(mut c, j, unknown_bounds())
+    }
+    remember_bounds(mut c, tmp, unknown_bounds())
+    free(mut c, TI, tm)
+    true
+}
+
+pub fn fast_repeat(mut c: C, s: S) -> bool {
+    copy_loop(mut c, s) || filtered_fill_loop(mut c, s) || bubble_sort_loop(mut c, s) || sliding_swap_loop(mut c, s)
+}
