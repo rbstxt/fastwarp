@@ -671,7 +671,7 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let direct = in_bounds(c, l, i)
     if direct && is_pure_list(c, l) && !c.imp[i] && !c.imp[x] && effect_free(c, x) {
         let la = linear_var(c, i)
-        if la.0 != NONE && la.0 != NO_LIN {
+        if la.0 != NONE && la.0 != NO_LIN && whole_var(c, la.0) {
             let h = hold(mut c, x, c.sens[l])
             let rv = var_bounds(c, la.0)
             read_data(mut c, l)
