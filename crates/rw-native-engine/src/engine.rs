@@ -325,7 +325,7 @@ pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
             let (wasm, code) = embedded.context("this build has no engine built in: give its directory with --engine")?;
             return Ok(match precompiled(engine, code) {
                 Some(m) => m,
-                None => compile(engine, wasm)?,
+                None => compile(engine, &shorter(name, wasm)?)?,
             });
         };
         let path = dir.join(name);
@@ -335,10 +335,13 @@ pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
                 return Ok(m);
             }
         }
-        compile(engine, &wasm)
+        compile(engine, &shorter(name, &wasm)?)
     };
     Ok(Modules { rt: load("rt.wasm")?, bwc: load("bwc.wasm")? })
 }
+
+/// What is compiled of a module of the engine.
+fn shorter<'a>(name: &str, wasm: &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>> { Ok(if name.starts_with("rt") { crate::inline::runtime(wasm)?.into() } else { wasm.into() }) }
 
 /// `None` when this processor lacks something the code was compiled for.
 fn precompiled(engine: &Engine, code: &'static [u8]) -> Option<Module> {
@@ -383,7 +386,7 @@ pub fn precompile(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     std::fs::create_dir_all(&out)?;
     for name in ["rt", "bwc"] {
         let wasm = std::fs::read(dir.join(name).with_extension("wasm")).with_context(|| format!("{name}.wasm"))?;
-        std::fs::write(out.join(name).with_extension("cwasm"), engine.precompile_module(&wasm)?)?;
+        std::fs::write(out.join(name).with_extension("cwasm"), engine.precompile_module(&shorter(name, &wasm)?)?)?;
         std::fs::write(out.join(name).with_extension("wasm"), wasm)?;
     }
     Ok(out)

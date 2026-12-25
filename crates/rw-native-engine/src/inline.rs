@@ -97,6 +97,61 @@ pub fn copy_small<'a>(bodies: &mut [Body], signature: impl Fn(usize) -> &'a Sign
     Ok(())
 }
 
+/// The runtime with copies of its small functions. It comes without hints.
+pub fn runtime(module: &[u8]) -> Result<Vec<u8>> {
+    use wasmparser::{Parser, Payload, TypeRef};
+    let (mut signatures, mut types, mut imports, mut bodies) = (Vec::new(), Vec::new(), 0, Vec::new());
+    let mut code_at = 0..0;
+    for payload in Parser::new(0).parse_all(module) {
+        match payload? {
+            Payload::TypeSection(section) => {
+                for ty in section.into_iter_err_on_gc_types() {
+                    let ty = ty?;
+                    signatures.push((ty.params().to_vec(), ty.results().to_vec()));
+                }
+            }
+            Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    imports += matches!(import?.ty, TypeRef::Func(_)) as u32;
+                }
+            }
+            Payload::FunctionSection(section) => types = section.into_iter().collect::<Result<Vec<u32>, _>>()?,
+            Payload::CodeSectionStart { range, .. } => code_at = range,
+            Payload::CodeSectionEntry(body) => {
+                let bytes = body.as_bytes().to_vec();
+                let (mut calls, mut busy, mut plain) = (Vec::new(), 0, true);
+                for (op, range) in crate::exnref::ops(&FunctionBody::new(BinaryReader::new(&bytes, 0)))? {
+                    busy += 1;
+                    match op {
+                        Operator::Call { function_index } if function_index >= imports => calls.push(Call { at: range.start as u32, function: function_index - imports, cold: false }),
+                        Operator::Loop { .. } | Operator::TryTable { .. } | Operator::ReturnCall { .. } | Operator::ReturnCallIndirect { .. } => plain = false,
+                        _ => {}
+                    }
+                }
+                bodies.push(Body { bytes, hints: Vec::new(), calls, busy, plain });
+            }
+            _ => {}
+        }
+    }
+    copy_small(&mut bodies, |f| &signatures[types[f] as usize])?;
+    let mut code = Vec::with_capacity(module.len() * 2);
+    leb_u32(&mut code, bodies.len() as u32);
+    for body in &bodies {
+        leb_u32(&mut code, body.bytes.len() as u32);
+        code.extend_from_slice(&body.bytes);
+    }
+    // The old size is written right in front of the section, in as few bytes as can be or in five.
+    let mut out = module[..code_at.start].to_vec();
+    let mut size = Vec::new();
+    leb_u32(&mut size, code_at.len() as u32);
+    let length = [size.len(), 5].into_iter().find(|n| out[code_at.start - n - 1] == 10).ok_or_else(|| anyhow::anyhow!("no code section"))?;
+    out.truncate(code_at.start - length);
+    leb_u32(&mut out, code.len() as u32);
+    out.extend_from_slice(&code);
+    out.extend_from_slice(&module[code_at.end..]);
+    Ok(out)
+}
+
 /// The code that puts zero on the stack.
 fn zero(ty: ValType) -> Option<&'static [u8]> {
     Some(match ty {
