@@ -3654,7 +3654,15 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
                 let last: f64 = std.f64.from_bits(gone)
                 if first >= 1.0 && last >= 1.0 && first < last && last <= len.to_f64() + 1.0 {
                     let at: u32 = first.to_u32()
-                    if last.to_u32() == at + 2u32 {
+                    let there: u32 = last.to_u32()
+                    // The item that was at idx goes: another one in its place.
+                    if there == at + 1u32 {
+                        wr64(list_data(a) + (at - 1u32).to_u64() * 8u64, v)
+                        list_stir(a)
+                        list_note_value(a, v)
+                        return
+                    }
+                    if there == at + 2u32 {
                         let p: u64 = list_data(a) + at.to_u64() * 8u64
                         wr64(p, rd64(p - 8u64))
                         wr64(p - 8u64, v)
@@ -3664,22 +3672,34 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
                     }
                 }
             }
-            let at: i64 = list_position(idx, len.to_u64() + 1u64)
-            let out: i64 = list_position(gone, len.to_u64() + 1u64)
-            if at >= 0 && out >= 0 {
-                // The new item itself goes away again.
-                if at == out { return }
-                let done: bool = if out > at {
-                    list_shift(a, (out - 1).to_u64(), at.to_u64(), v)
-                } else {
-                    list_shift(a, out.to_u64(), (at - 1).to_u64(), v)
-                }
-                if done { return }
-            }
         }
+        if insert_delete_far(l, idx, v, gone) { return }
     }
     rt_list_insert(l, idx, v)
     rt_list_delete(l, gone)
+}
+
+// The other cases, as far as one move of the items in between does it. Like join_run_new, a function of its own.
+@overflow(wrap)
+priv fn insert_delete_far(l: u32, idx: u64, v: u64, gone: u64) -> bool needs { std.Unsafe, Heap, ListMem } {
+    if l == 0u32 { return true }
+    let a: u64 = l.to_u64()
+    let len: u32 = list_len(a)
+    if len < list_limit() {
+        let at: i64 = list_position(idx, len.to_u64() + 1u64)
+        let out: i64 = list_position(gone, len.to_u64() + 1u64)
+        if at >= 0 && out >= 0 {
+            // The new item itself goes away again.
+            if at == out { return true }
+            let done: bool = if out > at {
+                list_shift(a, (out - 1).to_u64(), at.to_u64(), v)
+            } else {
+                list_shift(a, out.to_u64(), (at - 1).to_u64(), v)
+            }
+            if done { return true }
+        }
+    }
+    false
 }
 
 // Delete at gone, then insert v at idx. The same as the two calls in turn.
@@ -3691,15 +3711,36 @@ pub fn rt_list_delete_insert(l: u32, gone: u64, idx: u64, v: u64) {
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
         if len <= list_limit() {
-            let out: i64 = list_position(gone, len.to_u64())
-            let at: i64 = list_position(idx, len.to_u64())
-            if at >= 0 && out >= 0 {
-                if list_shift(a, out.to_u64(), at.to_u64(), v) { return }
+            // Another item in the place of one.
+            if gone == idx && is_num(idx) {
+                let first: f64 = std.f64.from_bits(idx)
+                if first >= 1.0 && first < len.to_f64() + 1.0 {
+                    wr64(list_data(a) + (first.to_u32() - 1u32).to_u64() * 8u64, v)
+                    list_stir(a)
+                    list_note_value(a, v)
+                    return
+                }
             }
         }
+        if delete_insert_far(l, gone, idx, v) { return }
     }
     rt_list_delete(l, gone)
     rt_list_insert(l, idx, v)
+}
+
+@overflow(wrap)
+priv fn delete_insert_far(l: u32, gone: u64, idx: u64, v: u64) -> bool needs { std.Unsafe, Heap, ListMem } {
+    if l == 0u32 { return true }
+    let a: u64 = l.to_u64()
+    let len: u32 = list_len(a)
+    if len <= list_limit() {
+        let out: i64 = list_position(gone, len.to_u64())
+        let at: i64 = list_position(idx, len.to_u64())
+        if at >= 0 && out >= 0 {
+            if list_shift(a, out.to_u64(), at.to_u64(), v) { return true }
+        }
+    }
+    false
 }
 
 @overflow(wrap)
@@ -6757,6 +6798,11 @@ pub fn root(flag: u32) -> u32 {
         rt_list_delete(0u32, sv)
         rt_list_delete_run(0u32, sv, 0)
         let _ = rt_join_run(sv, sv, 0)
+        provide { std.Unsafe, Heap, ListMem } {
+            let _ = join_run_new(sv, sv, 0)
+            let _ = insert_delete_far(0u32, sv, sv, sv)
+            let _ = delete_insert_far(0u32, sv, sv, sv)
+        }
         rt_list_clear(0u32)
         let _ = rt_list_find(0u32, sv)
         let _ = rt_list_has(0u32, sv)
