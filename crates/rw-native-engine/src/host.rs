@@ -113,6 +113,7 @@ pub struct Wasm {
     pub pen_param_change: TypedFunc<(i32, i32, f64), ()>,
     /// JavaScript's `undefined` as text, in engines that have it.
     pub undefined: Option<TypedFunc<(), i64>>,
+    pub look_keep: Option<TypedFunc<(i32, i32), ()>>,
     pub run: Option<TypedFunc<(i32, i32, i32), i32>>,
     /// The passes over all threads (`inject.rs`).
     pub pass: Option<TypedFunc<(f64, i32), i32>>,
@@ -124,6 +125,8 @@ pub struct Sprite {
     pub name: String,
     pub costumes: Vec<String>,
     pub sounds: Vec<Sound>,
+    /// Which sound a text of the project itself means here.
+    pub sound_names: Addresses<Option<usize>>,
     pub variables: Vec<(String, u32)>,
     /// Offsets of the list headers in the block of variables.
     pub lists: Vec<u32>,
@@ -242,6 +245,7 @@ pub struct Host {
     pub io: u32,
     pub cmd: u32,
     look: u32,
+    pub ahead: crate::ahead::Ahead,
     pub gc: crate::gc::Gc,
     pub random: Random,
     pub clock: Clock,
@@ -262,6 +266,8 @@ pub struct Host {
     messages: Addresses<Option<u32>>,
     /// The same for texts that name sprites.
     named: Addresses<Option<TargetId>>,
+    /// And for those that name what a sprite may touch.
+    touched: Addresses<Touched>,
     /// The project's own data, which stays where it is.
     pub image: (u32, u32),
     names: HashMap<String, TargetId, std::hash::BuildHasherDefault<NameHasher>>,
@@ -269,7 +275,7 @@ pub struct Host {
     /// The sprites themselves, by number.
     originals: Vec<TargetId>,
     /// Addresses of all targets from back to front, and `ctl::LAYERS` when they were put together.
-    pointers: (u32, Vec<u32>),
+    pub(crate) pointers: (u32, Vec<u32>),
     pub stage: TargetId,
     /// Address of a list without items.
     nothing: u32,
@@ -286,7 +292,7 @@ pub struct Host {
     asks: Vec<Ask>,
     ask_ids: u32,
     /// How often anything was said.
-    said: u32,
+    pub(crate) said: u32,
     /// Ends of "say for 2 seconds": when, who, and the `usage` of the bubble to take away.
     unsay: Vec<(f64, TargetId, u32)>,
     /// When this frame began. What scratch-vm waits for with a promise ends only between two frames.
@@ -323,11 +329,11 @@ impl std::hash::Hasher for NameHasher {
     }
 }
 
-type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
+pub type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// Addresses are well spread once their low bits are gone.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub struct AddressHasher(u64);
 
 impl std::hash::Hasher for AddressHasher {
     fn finish(&self) -> u64 { self.0 }
@@ -400,6 +406,7 @@ impl Host {
             io: 0,
             cmd: 0,
             look: 0,
+            ahead: Default::default(),
             gc: Default::default(),
             random,
             clock,
@@ -416,6 +423,7 @@ impl Host {
             by_name: HashMap::new(),
             messages: Addresses::default(),
             named: Addresses::default(),
+            touched: Default::default(),
             image: (0, 0),
             names: HashMap::default(),
             targets: Slab::default(),
@@ -553,6 +561,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
             name: t.name,
             costumes: t.costumes.into_iter().map(|c| c.name).collect(),
             sounds: t.sounds.into_iter().map(|s| Sound { there: there(&s.md5ext), seconds: if s.rate > 0.0 { s.sample_count / s.rate } else { 0.0 }, name: s.name }).collect(),
+            sound_names: Addresses::default(),
             lists: t.lists.iter().map(|l| l.addr.wrapping_sub(t.vars)).collect(),
             list_names: t.lists.into_iter().map(|l| l.name).collect(),
             variables: t.variables.into_iter().map(|v| (v.name, v.addr)).collect(),
@@ -1061,6 +1070,7 @@ fn layers_changed(cx: &mut Cx, body: u32) {
     let (m, h) = split(cx);
     let mut m = MemMut(m);
     count(&mut m, h.threads.ctl + ctl::LAYERS);
+    m.set_u32(h.look + crate::ahead::look::VALID, 0);
     if m.u32(m.u32(body + body::SPRITE) + sprite::HEARS) != 0 {
         crate::scheduler::layout_changed(cx);
     }
@@ -1136,6 +1146,7 @@ pub fn say(cx: &mut Cx, id: TargetId, text: &str, think: bool) {
     let (m, h) = split(cx);
     let Some(target) = h.targets.get_mut(id).filter(|t| !(text.is_empty() && t.bubble.text.is_empty())) else { return };
     h.said += 1;
+    MemMut(m).set_u32(h.threads.ctl + ctl::FOLLOWS, crate::inject::follows::BUBBLES);
     let (was, bubble) = (target.bubble.shown, &mut target.bubble);
     bubble.shown = !text.is_empty() && Mem(m).i32(target.ptr + at::VISIBLE) != 0;
     (bubble.text.clear(), bubble.text.push_str(text));
@@ -1404,27 +1415,52 @@ pub fn answer(cx: &mut Cx, text: &str) -> Result<()> {
 
 // Looking at the picture
 
-pub fn touching(cx: &mut Cx, id: TargetId, object: &str) -> bool {
+pub fn touching(cx: &mut Cx, id: TargetId, object: i64) -> Result<bool> {
+    let own = own_text(cx, object);
+    let what = match own.and_then(|text| cx.data().touched.get(&text)) {
+        Some(known) => *known,
+        None => {
+            let name = name(cx, object)?;
+            let what = match &*name {
+                "_mouse_" => Touched::Mouse,
+                "_edge_" => Touched::Edge,
+                name => Touched::Sprite(cx.data().names.get(name).copied()),
+            };
+            if let Some(text) = own {
+                cx.data_mut().touched.insert(text, what);
+            }
+            what
+        }
+    };
     let (m, h) = split(cx);
-    let Some(target) = h.targets.get(id).filter(|t| !t.is_stage) else { return false };
-    match object {
-        "_mouse_" => h.renderer.touching_point(m, target.ptr, h.input.pointer.0, h.input.pointer.1),
-        "_edge_" => {
+    let Some(target) = h.targets.get(id).filter(|t| !t.is_stage) else { return Ok(false) };
+    Ok(match what {
+        Touched::Mouse => h.renderer.touching_point(m, target.ptr, h.input.pointer.0, h.input.pointer.1),
+        Touched::Edge => {
             let (w, t) = (h.width / 2.0, h.height / 2.0);
             h.renderer.touch_bounds(m, target.ptr).is_some_and(|b| b.left < -w || b.right > w || b.top > t || b.bottom < -t)
         }
-        _ => {
-            let Some(first) = h.names.get(object).and_then(|t| h.targets.get(*t)) else { return false };
+        Touched::Sprite(first) => {
+            let Some(first) = first.and_then(|t| h.targets.get(t)) else { return Ok(false) };
             let (ptr, number) = (target.ptr, first.sprite);
             // The second bit: it is being dragged.
             let others: Vec<u32> = h.family(m, number).iter().copied().filter(|t| Mem(m).u32(t + at::DRAGGABLE) & 2 == 0).collect();
             h.renderer.touching_targets(m, ptr, &others)
         }
-    }
+    })
+}
+
+/// What "touching" asks about.
+#[derive(Clone, Copy)]
+pub enum Touched {
+    Mouse,
+    Edge,
+    Sprite(Option<TargetId>),
 }
 
 /// For both color questions: `rt_saw` has noted which colors are asked for.
 pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
+    use crate::ahead::look;
     let (m, h) = split(cx);
     let pen = {
         let m = Mem(m);
@@ -1440,10 +1476,12 @@ pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
     let (m, h) = split(cx);
     h.refresh_pointers(m);
     let look = h.look;
-    MemMut(m).set_u32(look, 0);
-    let (color, mask) = (Mem(m).u32(look + 28), Mem(m).u32(look + 32));
+    MemMut(m).set_u32(look + look::VALID, 0);
+    let (color, mask) = (Mem(m).u32(look + look::ASKED), Mem(m).u32(look + look::ASKED_MASK));
     let query = crate::render::ColorQuery { cmd: h.cmd, target: ptr as u32, color, mask: (mask != u32::MAX).then_some(mask), targets: &h.pointers.1 };
-    Ok(h.renderer.touching_color(m, &query))
+    let answer = h.renderer.touching_color(m, &query);
+    crate::ahead::look_ahead(cx, ptr as u32, (color, mask))?;
+    Ok(answer)
 }
 
 /// `motion_ifonedgebounce` and `keepInFence`, which measure the visible outline.
