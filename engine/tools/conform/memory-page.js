@@ -191,8 +191,27 @@
         sizes.sort((a, b) => b - a);
         return {count, bytes, sizes: sizes.slice(0, 12)};
       };
+      const lists = (() => {
+        let node = u32(64), count = 0, capBytes = 0, lenBytes = 0;
+        const caps = [];
+        const seen = new Set();
+        while (node && !seen.has(node) && count < 1e5) {
+          seen.add(node);
+          const l = dv.getUint32(node + 4, true);
+          if (l) {
+            const len = dv.getUint32(l + 4, true), cap = dv.getUint32(l + 8, true);
+            count++;
+            capBytes += cap * 8;
+            lenBytes += len * 8;
+            caps.push(cap);
+          }
+          node = dv.getUint32(node, true);
+        }
+        caps.sort((a, b) => b - a);
+        return {count, capBytes, lenBytes, caps: caps.slice(0, 12)};
+      })();
       wasmInfo = {
-        chunks: walk(u32(72)), free: walk(u32(76)), largeFree: largeFree(),
+        chunks: walk(u32(72)), free: walk(u32(76)), largeFree: largeFree(), lists,
         allocated: u64(96), threshold: u64(104), bump: u32(16), end: u32(80),
         space: u32(12), pages: u32(84), large: u32(68), largeEnd: u32(116)
       };
