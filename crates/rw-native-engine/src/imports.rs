@@ -163,6 +163,12 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
 
 fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     let Some(id) = host::target_at(cx, ptr) else { return Ok(0) };
+    // A block with a name of its own means the same sound each time.
+    let own = host::own_text(cx, value);
+    let sprite = cx.data().targets.get(id).unwrap().sprite as usize;
+    if let Some(&known) = own.and_then(|text| cx.data().sprites[sprite].sound_names.get(&text)) {
+        return play(cx, id, known, wait);
+    }
     let (name, number) = match Value::from_bits(value as u64) {
         // A sound's number is read from the text of the number: "2e-7" is 2.
         Value::Number(n) if n != 0.0 && n.abs() < 1e-6 => (Some(text(cx, value)?), None),
@@ -171,7 +177,16 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
         Value::Str(_) => (Some(text(cx, value)?), None),
     };
     let h = cx.data_mut();
-    let Some(index) = sound_index(h, id, name.as_deref(), number) else { return Ok(0) };
+    let index = sound_index(h, id, name.as_deref(), number);
+    if let Some(text) = own {
+        h.sprites[sprite].sound_names.insert(text, index);
+    }
+    play(cx, id, index, wait)
+}
+
+fn play(cx: &mut Cx, id: TargetId, index: Option<usize>, wait: i32) -> Result<i32> {
+    let Some(index) = index else { return Ok(0) };
+    let h = cx.data_mut();
     let target = h.targets.get(id).unwrap();
     let sound = &h.sprites[target.sprite as usize].sounds[index];
     if !sound.there {
@@ -332,8 +347,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     });
     h!("touching", |cx, t: i32, object: i64| -> i32 {
         let Some(target) = host::target_at(&cx, t) else { return Ok(0) };
-        let object = host::name(&mut cx, object)?;
-        Ok(host::touching(&mut cx, target, &object) as i32)
+        let touches = host::touching(&mut cx, target, object)?;
+        crate::ahead::forget_if_changed(&mut cx);
+        Ok(touches as i32)
     });
     h!("touching_color", |cx, t: i32| -> i32 { Ok(host::touching_color(&mut cx, t)? as i32) });
     h!("distance", |cx, t: i32, name: i64| -> f64 { distance(&mut cx, t, name) });
@@ -398,7 +414,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("ext_do", |cx, t: i32, kind: i32, a: i64, b: i64| -> i32 { extensions::run(&mut cx, t, kind, a, b) });
     linker.func_wrap("rt", "rt_bounce", |mut caller: Caller<'_, Host>, t: i32| -> Result<()> {
         let mut cx = caller.as_context_mut();
-        host::target_at(&cx, t).map_or(Ok(()), |t| host::bounce(&mut cx, t))
+        host::target_at(&cx, t).map_or(Ok(()), |t| host::bounce(&mut cx, t))?;
+        crate::ahead::forget_if_changed(&mut cx);
+        Ok(())
     })?;
     Ok(())
 }

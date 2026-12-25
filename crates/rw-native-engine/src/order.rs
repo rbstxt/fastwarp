@@ -13,7 +13,7 @@ const PIECES: usize = 16;
 
 /// The new place of each function.
 pub struct Order {
-    imports: u32,
+    pub imports: u32,
     /// By the new place, the old one, both without the imports.
     pub old: Vec<u32>,
     new: Vec<u32>,

@@ -5,6 +5,7 @@
 //! owns the memory and the project module imports `rt.*` and `h.*`. This crate is the host side that
 //! `engine/web/host` is in the browser.
 
+pub mod ahead;
 pub mod audio;
 pub mod compile;
 pub mod direct;
@@ -18,6 +19,7 @@ pub mod host;
 pub mod image_size;
 pub mod imports;
 pub mod info;
+pub mod inline;
 pub mod inject;
 pub mod input;
 pub mod jsmath;
