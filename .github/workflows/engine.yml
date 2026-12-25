@@ -31,7 +31,7 @@ jobs:
         timeout-minutes: 3
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
-      - run: node tests/host/render-life.mjs
+      - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
@@ -87,5 +87,6 @@ jobs:
         with: { name: font-conformance-pictures, path: engine/out/fonts/*.png, if-no-files-found: ignore }
       - run: node tests/render/glimpse.mjs 1500 && node tests/render/glimpse.mjs 1500 99991
       - run: node tests/render/high.mjs
+      - run: node tests/render/context.mjs
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs

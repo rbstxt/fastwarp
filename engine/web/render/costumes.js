@@ -25,6 +25,11 @@ const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
     image.naturalHeight || image.videoHeight || image.height
 ];
+// A picture still in memory: an Image, an ImageBitmap that was not closed, or a canvas.
+const sourceReady = costume => {
+    const source = costume.source;
+    return !!source && (source.naturalWidth || source.videoWidth || source.width || 0) > 0;
+};
 
 class AtlasPage {
     constructor (gl, size) {
@@ -201,6 +206,7 @@ export class CostumeStore {
         this.onSpare = null;
         this.onDeleteTexture = null;
         this.disposed = false;
+        this.lost = false;
     }
 
     // Queries the renderer made for variants (the solid check) are ours to delete when the variant goes.
@@ -212,6 +218,37 @@ export class CostumeStore {
                     variant._solidQuery = null;
                 }
             }
+        }
+    }
+
+    // The context is lost: every texture went with it, and the variants that pointed at them are
+    // dropped. The pictures in memory stay; variants are made again from them when next drawn.
+    forgetGL () {
+        this.lost = true;
+        this.holders.clear();
+        this.atlas.pages.length = 0;
+        this.bytes = 0;
+        for (const costume of this.costumes) {
+            if (!costume) continue;
+            costume.variants.clear();
+            if (costume.varArr) costume.varArr.fill(null);
+            costume.bitmapVariant = null;
+            costume._lastVariant = null;
+        }
+    }
+
+    // After a restore the pictures are still in memory, except the ones that were let go: those are
+    // opened again from their bytes.
+    restore () {
+        this.forgetGL();
+        this.lost = false;
+        for (const costume of this.costumes) {
+            if (!costume || !costume.imageLoaded) continue;
+            if (!costume.width || !costume.height || sourceReady(costume)) continue;
+            costume.opening = null;
+            costume.imageLoaded = false;
+            this.unready.add(costume);
+            this.open(costume);
         }
     }
 
@@ -496,6 +533,7 @@ export class CostumeStore {
 
     // Does one more piece of slow work ahead of its first use. False when none is left.
     prepareNext () {
+        if (this.lost) return false;
         while (this.prepared < this.costumes.length) {
             const costume = this.costumes[this.prepared];
             // A photo inside a drawing is decoded again for every size.
@@ -541,7 +579,7 @@ export class CostumeStore {
     }
 
     variantFor (costume, scaleX = 100, scaleY = 100) {
-        if (!costume) return null;
+        if (!costume || this.lost) return null;
         if (costume.type === 'bitmap') {
             const cached = costume.bitmapVariant;
             if (cached) {
