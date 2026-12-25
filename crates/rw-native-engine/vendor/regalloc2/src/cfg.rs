@@ -167,20 +167,40 @@ impl CFGInfo {
     }
 }
 
-/// Marks blocks as cold that only lie between cold ones: those that are entered only from cold blocks, and those that
-/// only lead to cold ones. The client marks single blocks, and an empty one in between that counts as hot would have
-/// every value that is in memory around it loaded and stored again. A loop does not count as cold because of the way
-/// into it: that is gone once, and what its rounds need is to be in registers.
+/// Marks blocks as cold that only lie between cold ones: those that are entered only from cold blocks (not counting
+/// the back edges of loops), and those that only lead to cold ones. The client marks single blocks, and an empty one
+/// in between that counts as hot would have every value that is in memory around it loaded and stored again.
+///
+/// A loop whose way in is cold, but the only way there is, does not count as cold: a call before the first round, say,
+/// is made once, while the rounds need their values in registers.
 fn propagate_cold<F: Function>(f: &F, cold: &mut [bool]) {
     let all = |blocks: &[Block], cold: &[bool]| !blocks.is_empty() && blocks.iter().all(|b| cold[b.index()]);
     let entry = f.entry_block().index();
+    // Where code only gets when a branch goes to the cold side, and not to one that is not cold.
+    let mut avoidable = alloc::vec![false; cold.len()];
+    for b in 0..cold.len() {
+        let mut entered = false;
+        avoidable[b] = b != entry
+            && f.block_preds(Block::new(b)).iter().filter(|p| p.index() < b).all(|p| {
+                entered = true;
+                avoidable[p.index()] || cold[b] && !all(f.block_succs(*p), cold)
+            })
+            && entered;
+    }
     // Blocks come in reverse postorder, so one turn does nearly all; more only matter where one rule helps the other.
     for _ in 0..3 {
         let mut changed = false;
         for b in 0..cold.len() {
             if !cold[b] && b != entry {
-                let preds = f.block_preds(Block::new(b));
-                if !preds.is_empty() && preds.iter().all(|p| cold[p.index()]) {
+                let mut entered = false;
+                let from_cold = f.block_preds(Block::new(b)).iter().all(|p| {
+                    if p.index() >= b {
+                        return avoidable[b] || cold[p.index()];
+                    }
+                    entered = true;
+                    cold[p.index()]
+                });
+                if entered && from_cold {
                     cold[b] = true;
                     changed = true;
                 }
