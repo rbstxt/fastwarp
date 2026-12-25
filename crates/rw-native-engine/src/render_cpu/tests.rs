@@ -386,6 +386,51 @@ fn photos_do_not_count_for_shapes() {
     assert!(n > 30);
 }
 
+/// A photo as large as they come and the small picture that stands for it cover the same.
+#[test]
+fn shapes_need_no_large_photos() {
+    // The parts of a JPEG up to the size, and an Exif part of which nothing is known.
+    let photo = |w: u16, h: u16, more: usize| {
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1, ((more + 2) >> 8) as u8, (more + 2) as u8];
+        out.extend(std::iter::repeat_n(7, more));
+        out.extend([0xFF, 0xC0, 0, 17, 8, (h >> 8) as u8, h as u8, (w >> 8) as u8, w as u8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 0xFF, 0xDA]);
+        out
+    };
+    let mut random = 7u64;
+    let mut below = move |end: u64| {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (random >> 33) % end
+    };
+    let fonts = svg::Fonts::default();
+    let mut covered = 0;
+    for n in 0..90 {
+        let (w, h) = (1 + below(1800) as u16, 1 + below(1400) as u16);
+        let (w, h) = if n % 3 == 0 { (w / 50 * 50 + 50, h / 50 * 50 + 50) } else { (w, h) };
+        let mut n = |most: u64| below(most * 64) as f64 / 64.0;
+        let more = match n(6) as u32 {
+            4 => format!("transform='rotate({}) scale({} {})' height='{h}'", n(360), n(1) + 0.02, n(1) + 0.02),
+            5 => format!("transform='matrix({} 0 0 {} {} {})' height='{h}' ", n(1) + 0.02, n(1) + 0.02, n(9), n(9)),
+            0 => format!("transform='rotate({}) scale({} {})'", n(360), n(1) + 0.02, n(1) + 0.02),
+            1 => format!("transform='scale({})' opacity='.4'", n(1) + 0.02),
+            2 => format!("height='{}' preserveAspectRatio='xMidYMid slice'", n(90)),
+            _ => format!("height='{}' image-rendering='optimizeQuality'", n(90)),
+        };
+        let width = if more.contains("scale") || more.contains("matrix") { w as f64 } else { n(90) };
+        let text = |href: String| format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 90 90'><circle r='30' fill='red' opacity='.5'/><image x='{}' y='{}' width='{width}' {more} xlink:href='{href}'/><path d='M80 80h9v9z'/></svg>", 7.3, 4.0);
+        let mut black = Vec::new();
+        let mut encoder = png::Encoder::new(&mut black, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.write_header().unwrap().write_image_data(&vec![0; w as usize * h as usize]).unwrap();
+        let draw = |text: &str| svg::draw(text, [0.0; 2], [90.0; 2], 2.0, &fonts, true).unwrap().rgba;
+        let want = draw(&text(format!("data:image/png;base64,{}", base64_of(&black))));
+        let got = draw(&text(format!("data:image/jpeg;base64,{}", base64_of(&photo(w, h, if n(2) < 1.0 { 40 } else { 9000 })))));
+        let off = want.chunks(4).zip(got.chunks(4)).filter(|(a, b)| a[3] != b[3]).count();
+        assert_eq!(off, 0, "{w} by {h}, {width} {more}");
+        covered += want.chunks(4).filter(|px| px[3] == 255).count();
+    }
+    assert!(covered > 100_000, "{covered}");
+}
+
 /// The outline of a large drawing with a photo is there when somebody asks, and is the one that asking would have made.
 #[test]
 fn outlines_are_made_beside_the_scripts() {

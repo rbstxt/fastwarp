@@ -39,6 +39,82 @@ fn photos(empty: bool) -> usvg::ImageHrefDataResolverFn<'static> {
     })
 }
 
+/// The drawing with a small black picture in place of each photo, as wide for its height. Nothing else has to go through
+/// millions of letters then. `None` when there is no photo that can be read.
+fn without_photos(text: &str) -> Option<String> {
+    const PHOTO: &str = ";base64,/9j/";
+    let (mut out, mut from) = (String::new(), 0);
+    let mut look = 0;
+    while let Some(at) = text[look..].find(';').map(|at| look + at) {
+        look = at + 1;
+        if !text[at..].starts_with(PHOTO) {
+            continue;
+        }
+        let first = at + ";base64,".len();
+        let Some(mut end) = text.as_bytes()[first..].iter().position(|b| matches!(b, b'"' | b'\'')).map(|n| first + n) else { break };
+        let Some(start) = text[from..at].rfind("data:").map(|n| from + n).filter(|start| at - start < 40) else { continue };
+        // The size mostly stands in the first few bytes.
+        let letters = &text.as_bytes()[first..end];
+        let Some((w, h)) = [letters.len().min(4096), letters.len()].iter().find_map(|&n| super::costume::bitmap_size(&unbase64(&letters[..n])?)) else { continue };
+        if w == 0 || h == 0 {
+            continue;
+        }
+        // One pixel is enough where the picture fills its box as it is, as in what Scratch's editor writes.
+        let tag = text[..start].rfind('<').map_or("", |at| &text[at..start]).split_once(char::is_whitespace);
+        let after = &text[end..][..text[end..].find('>').unwrap_or(0)];
+        let given = |name: &str| {
+            let mut found = [tag?.1, after].into_iter().flat_map(|part| part.match_indices(name).map(move |(at, _)| (part, at))).filter(|(part, at)| part[..*at].is_empty() || part[..*at].ends_with(char::is_whitespace));
+            let (part, at) = found.next()?;
+            let value = part[at + name.len()..].strip_prefix(['"', '\''])?;
+            found.next().is_none().then(|| value.split(['"', '\'']).next().unwrap_or_default().parse::<f64>().ok()).flatten()
+        };
+        let fills = tag.is_some_and(|tag| tag.0 == "<image" && !tag.1.contains("preserveAspectRatio")) && !after.contains("preserveAspectRatio")
+            && given("width=").zip(given("height=")).is_some_and(|(across, down)| across > 0.0 && across * h as f64 == down * w as f64);
+        let common = { let (mut a, mut b) = (w, h); while b > 0 { (a, b) = (b, a % b) } a };
+        let Some(small) = (if fills { black(1, 1) } else { black(w / common, h / common) }) else { continue };
+        out.push_str(&text[from..start]);
+        out.push_str("data:image/png;base64,");
+        base64(&small, &mut out);
+        if fills {
+            // Behind the quote that ends the address.
+            out.push_str(&text[end..end + 1]);
+            out.push_str(" preserveAspectRatio=\"none\"");
+            end += 1;
+        }
+        (from, look) = (end, end);
+    }
+    (from > 0).then(|| out + &text[from..])
+}
+
+fn unbase64(letters: &[u8]) -> Option<Vec<u8>> {
+    let (mut out, mut bits, mut n) = (Vec::with_capacity(letters.len() / 4 * 3 + 3), 0u32, 0);
+    for &b in letters {
+        let digit = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        (bits, n) = (bits << 6 | digit as u32, n + 6);
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn base64(data: &[u8], out: &mut String) {
+    let digit = |v: u32| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[v as usize & 63] as char;
+    for c in data.chunks(3) {
+        let n = c.iter().fold(0, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        out.extend((0..4).map(|i| if i > c.len() { '=' } else { digit(n >> (18 - 6 * i)) }));
+    }
+}
+
 /// A PNG without anything on it but black.
 fn black(width: usize, height: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
@@ -262,6 +338,8 @@ pub fn view_box(text: &str, fonts: &Fonts) -> Option<([f64; 4], bool)> {
 pub fn draw(text: &str, from: [f64; 2], size: [f64; 2], scale: f64, fonts: &Fonts, shape: bool) -> Option<Picture> {
     let (w, h) = ((size[0] * scale) as u32, (size[1] * scale) as u32);
     let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+    let short = if shape { without_photos(text) } else { None };
+    let text = short.as_deref().unwrap_or(text);
     // Broken after its first tag: the same stand-in as for a missing file.
     let tree = tree(&fixup(text), fonts, shape).or_else(|| tree(MISSING, fonts, shape))?;
     let scale = scale as f32;
