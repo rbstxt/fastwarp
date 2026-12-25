@@ -385,6 +385,7 @@ jobs:
       - run: |
           cd engine && node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 2 \
             --engine ${{ contains(github.event.head_commit.message, '[web]') && 'bw' || 'tw' }} --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
+          node -e 'for (const p of Object.values(JSON.parse(require("fs").readFileSync(process.argv[1])).projects)) for (const r of p.runs) console.log("CURVE", p.id, r.engine, JSON.stringify(r.checkpoints))' "$RUNNER_TEMP/replay.json" || true
           sed -n '/^| project/,/^wrote/p' replay.md | grep -v ^wrote >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
