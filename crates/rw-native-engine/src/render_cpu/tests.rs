@@ -407,7 +407,9 @@ fn outlines_are_made_beside_the_scripts() {
     asks.draw_frame(&world.mem, CMD, &[target(1)]);
     waits.rest(Instant::now() + std::time::Duration::from_secs(20));
     let made = |renderer: &CpuRenderer| renderer.costumes.files.outlines_made();
-    if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+    // Where the system does not say how much memory was needed before, nothing is made ahead.
+    let measured = matches!(crate::engine::rss_mb(), (Some(_), Some(_)));
+    if measured && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
         assert_eq!((made(&waits), made(&asks)), (1, 0));
     }
     let mut found = 0;

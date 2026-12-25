@@ -119,7 +119,8 @@ pub const RT_CLONE_AT: u64 = 115
 pub const RT_CLONE_MYSELF: u64 = 116
 pub const RT_DELETE_CLONE: u64 = 117
 pub const RT_SPELL_AT: u64 = 118
-pub const IMPORTS: u64 = 119
+pub const RT_GOTO2: u64 = 119
+pub const IMPORTS: u64 = 120
 
 pub fn import_table() -> Vec<str> {
     [
@@ -241,6 +242,7 @@ pub fn import_table() -> Vec<str> {
         "rt_clone_at:i>i",
         "rt_clone_myself:i>i",
         "rt_delete_clone:i>i",
-        "rt_spell_at:II>I"
+        "rt_spell_at:II>I",
+        "rt_goto2:iffff>"
     ]
 }
