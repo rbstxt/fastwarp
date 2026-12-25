@@ -2,7 +2,7 @@
 # x_* below. The projects and recordings are fetched at their pinned versions in the job and
 # are never committed, cached or uploaded; only result JSON is uploaded.
 name: yieldreplay
-on: {push: {branches: [bench/yields-finalreplay]}}
+on: {push: {branches: [bench/yields-warmreplay]}}
 permissions: {contents: read}
 jobs:
   replay:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        id: ["1274137785", "1206998961", "1253944873", "1146991627"]
+        id: ["1274137785", "1311913398", "1206998961", "1253944873", "307476661", "1146991627", "727212640"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,12 +28,17 @@ jobs:
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$ID" --part 0/1 >/dev/null
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
           mkdir -p out
-          variants="main helpertrim helperstop"
+          variants="main helpertrim"
+          for v in $variants; do
+            rm -rf dist
+            cp -r "../x_$v" dist
+            timeout 120 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$ID" --reps 1 --engine bw --corpus-root replay --out "out/warm-$ID-$v.json" || echo "::warning::$ID $v warmup did not finish"
+          done
+          rm -f out/warm-*.json
           for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-            case $(( (k - 1) % 3 + 1 )) in
-              1) order="main helpertrim helperstop" ;;
-              2) order="helpertrim helperstop main" ;;
-              3) order="helperstop main helpertrim" ;;
+            case $(( (k - 1) % 2 + 1 )) in
+              1) order="main helpertrim" ;;
+              2) order="helpertrim main" ;;
             esac
             for v in $order; do
               rm -rf dist
