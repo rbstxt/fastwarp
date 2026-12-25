@@ -314,6 +314,7 @@ const metricsOf = run => ({
   programsLinked: run.textures && run.textures.programs ? run.textures.programs.linked : null,
   programsDeleted: run.textures && run.textures.programs ? run.textures.programs.deleted : null,
   buffers: run.textures ? run.textures.buffers : null,
+  workBytes: run.workBytes ?? null,
   sounds: run.sounds ? run.sounds.bytes : null,
   soundCount: run.sounds ? run.sounds.count : null
 });
@@ -373,12 +374,12 @@ function summarize(files) {
   out.push('');
   out.push('### Extra columns (after the recorded play)');
   out.push('');
-  out.push('| project | silhouettes TW | silhouettes FW | encoded kept TW | encoded kept FW | SVG text FW | tex bytes TW | tex bytes FW | tex created TW/FW | tex peak TW | tex peak FW | PSS R+G TW | PSS R+G FW | programs linked TW/FW |');
-  out.push('|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|');
+  out.push('| project | silhouettes TW | silhouettes FW | encoded kept TW | encoded kept FW | SVG text FW | tex bytes TW | tex bytes FW | tex created TW/FW | tex peak TW | tex peak FW | PSS R+G TW | PSS R+G FW | programs linked TW/FW | work canvas FW |');
+  out.push('|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|---:|');
   for (const r of rows) {
     const tw = r.phases.play.tw, bw = r.phases.play.bw;
     const pss = m => m.rendererPss == null ? null : m.rendererPss + m.gpuPss;
-    out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} | ${tw.texCreated ?? '-'}/${bw.texCreated ?? '-'} | ${mb(tw.texPeak)} | ${mb(bw.texPeak)} | ${mb(pss(tw))} | ${mb(pss(bw))} | ${tw.programsLinked ?? '-'}/${bw.programsLinked ?? '-'} |`);
+    out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} | ${tw.texCreated ?? '-'}/${bw.texCreated ?? '-'} | ${mb(tw.texPeak)} | ${mb(bw.texPeak)} | ${mb(pss(tw))} | ${mb(pss(bw))} | ${tw.programsLinked ?? '-'}/${bw.programsLinked ?? '-'} | ${mb(bw.workBytes)} |`);
   }
   out.push('');
   out.push('### Project sizes (numbers only)');

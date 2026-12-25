@@ -168,6 +168,10 @@
       textures: gl ? {count: gl.count, bytes: gl.bytes} : null,
       sounds: {count: sounds, bytes: soundBytes},
       atlasBytes: store.bytes || 0,
+      workBytes: (store.canvas ? store.canvas.width * store.canvas.height * 4 : 0) +
+        (store.atlasCanvas ? store.atlasCanvas.width * store.atlasCanvas.height * 4 : 0) +
+        (store.copyCanvas ? store.copyCanvas.width * store.copyCanvas.height * 4 : 0) +
+        (store.keyhole ? store.keyhole.canvas.width * store.keyhole.canvas.height * 4 : 0),
       frames: window.__memBW ? window.__memBW.frame : 0
     };
   };
@@ -313,6 +317,7 @@
       textures: gl ? {count: gl.count, bytes: gl.bytes} : null,
       sounds: {count: sounds, bytes: soundBytes},
       atlasBytes: 0,
+      workBytes: 0,
       frames: window.__memTW ? window.__memTW.frame : 0
     };
   };
