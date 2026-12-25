@@ -489,12 +489,13 @@ pub fn list_of(mut c: C, head: u64) {
         let gone: Vec<u64> = []
         if share { share_reads(mut c, i, mut undo, mut gone) }
         let lifted: u64 = if share { lift_reads(mut c, i) } else { 0 }
-        one_stmt(mut c, i)
+        let paired = goto_pair(mut c, i, share)
+        if !paired { one_stmt(mut c, i) }
         drop_reads(mut c, c.kept.len() - lifted)
         end_reads(mut c, undo, gone)
         c.again = again
         release(mut c)
-        i = c.ss[i].nx
+        i = if paired { c.ss[c.ss[i].nx].nx } else { c.ss[i].nx }
     }
     drop_reads(mut c, kept)
     if head == c.patrol { patrol(mut c) }
@@ -913,6 +914,43 @@ fn axis(mut c: C, off: u64, x: u64, add: u64) {
     }
     numx(mut c, x)
     if add == 1 { c.b(0xA0) }
+}
+
+// 2つ目の式を動く前に読んでも同じもの。位置に関わるもの、時刻、乱数、呼び出しは残す。
+fn goto_pair_steady(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op is .Num | .Str | .Arg | .Var | .Len | .Contents | .True | .Dir | .Size | .CosNum | .CosName | .BackNum | .BackName | .MouseX | .MouseY | .MouseDown | .Answer | .User | .Volume | .LastKey | .Online | .UserId { return true }
+    if n.op is .Get | .Has | .Find { return goto_pair_steady(c, n.b) }
+    if n.op is .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains { return goto_pair_steady(c, n.a) && goto_pair_steady(c, n.b) }
+    if n.op is .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key { return goto_pair_steady(c, n.a) }
+    false
+}
+
+// 続いた2つの go to を1回の rt 呼び出しにする。式はもとの順に評価し、文の前処理も両方分行う。
+fn goto_pair(mut c: C, i: u64, share: bool) -> bool {
+    let s = c.ss[i]
+    if s.op != Sp.Goto || s.nx == 0 { return false }
+    let t = c.ss[s.nx]
+    if t.op != Sp.Goto { return false }
+    // x/y 両方を決める形だけ。片方だけや増やす形は、1つ目のあとの位置を読むので分けたままにする。
+    if s.c != 0 || t.c != 0 || s.a == NONE || s.b == NONE || t.a == NONE || t.b == NONE { return false }
+    if !goto_pair_steady(c, t.a) || !goto_pair_steady(c, t.b) { return false }
+    if !quiet(s) { flush(mut c) }
+    if !waits(s.op) { noise(mut c) }
+    if !quiet(t) { flush(mut c) }
+    if !waits(t.op) { noise(mut c) }
+    // 2つ目の文でも、使い回す読み込みの付け替えと片付けをする。
+    let undo2: Vec<(u64, N, bool)> = []
+    let gone2: Vec<u64> = []
+    if share { share_reads(mut c, s.nx, mut undo2, mut gone2) }
+    c.get_(0)
+    axis(mut c, 0, s.a, s.c)
+    axis(mut c, 8, s.b, s.c)
+    axis(mut c, 0, t.a, t.c)
+    axis(mut c, 8, t.b, t.c)
+    c.call_(RT_GOTO2)
+    end_reads(mut c, undo2, gone2)
+    true
 }
 
 fn one_stmt(mut c: C, i: u64) {
