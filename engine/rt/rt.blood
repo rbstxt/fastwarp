@@ -4849,9 +4849,12 @@ priv fn pen_line_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f6
 @overflow(wrap)
 priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs { std.Unsafe, Heap } {
     if !cmd_ensure(0u32) { return }
-    if rd32(t + T_PEN) == PEN_STALE {
+    let state: u32 = rd32(t + T_PEN)
+    if state == PEN_STALE {
         wr32(t + T_PEN, 0u32)
         update_pen_color(t)
+    } else if (state & PEN_DRAW_PENDING) != 0u32 {
+        pen_rgb(t, (state & PEN_STATE_COLOR) - 1u32)
     }
     let idx: u32 = rd32(CMD + 4u64)
     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
@@ -4950,8 +4953,11 @@ priv fn channel(x: f64) -> f64 { (x * 255.0).floor() / 255.0 }
 // Setting a colour goes RGB -> HSV -> RGB in TurboWarp, which can shift a channel by one.
 // The HSV parameters are only worked out when a pen parameter block needs them.
 // T_PEN: 0 = both forms valid, packed+1 = HSV pending, PEN_STALE = drawing colour pending.
+// PEN_DRAW_PENDING|packed+1 is a set RGB whose drawing colour is not worked out yet.
 pub const T_PEN: u64 = 240
 pub const PEN_STALE: u32 = 0xffff_ffff
+const PEN_DRAW_PENDING: u32 = 0x4000_0000u32
+const PEN_STATE_COLOR: u32 = 0x3fff_ffffu32
 // The packed RGB of the last "set pen color to" with a mark in the top byte, for the
 // Scratch 2 shade blocks. Targets are 272 bytes so this lies after the colour fields.
 pub const T_PEN_SET: u64 = 256
@@ -5089,7 +5095,7 @@ priv fn pen_hsv(t: u64) needs { std.Unsafe, Heap } {
     let packed: u32 = rd32(t + T_PEN)
     if packed == 0u32 || packed == PEN_STALE { return }
     wr32(t + T_PEN, 0u32)
-    let c: u32 = packed - 1u32
+    let c: u32 = (packed & PEN_STATE_COLOR) - 1u32
     pen_hsv_from_rgb(t, (c >> 16u32) & 255u32, (c >> 8u32) & 255u32, c & 255u32)
 }
 
@@ -5158,13 +5164,13 @@ priv fn pen_color_number(t: u64, decimal: f64) needs { std.Unsafe, Heap } {
     // たいていの範囲では、下位24ビットが色そのもので不透明。
     if decimal >= 0.0 && decimal < 16777216.0 {
         let packed: u32 = std.f64.trunc(decimal).to_u32()
-        if rd32(t + T_PEN) == packed + 1u32 && rdf64(t + 160u64) == 0.0 {
+        if (rd32(t + T_PEN) & PEN_STATE_COLOR) == packed + 1u32 && rdf64(t + 160u64) == 0.0 {
             wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
             return
         }
         if rdf64(t + 160u64) != 0.0 { wrf64(t + 160u64, 0.0) }
         wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
-        pen_rgb(t, packed)
+        wr32(t + T_PEN, PEN_DRAW_PENDING | (packed + 1u32))
         return
     }
     let bits: u64 = js_int32_number(decimal).to_u64() & 0xffff_ffffu64
@@ -5176,7 +5182,7 @@ priv fn pen_color_number(t: u64, decimal: f64) needs { std.Unsafe, Heap } {
     wrf64(t + 160u64, 100.0 * (1.0 - aa / 255.0))
     let packed: u32 = (r << 16u32) | (g << 8u32) | b
     wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
-    pen_rgb(t, packed)
+    wr32(t + T_PEN, PEN_DRAW_PENDING | (packed + 1u32))
 }
 
 @overflow(wrap)
@@ -5192,7 +5198,7 @@ pub fn rt_pen_color(t32: u32, color: u64) {
                 let packed: u32 = if rgb == 0xffff_ffffu32 { 0u32 } else { rgb }
                 wrf64(t + 160u64, 0.0)
                 wr32(t + T_PEN_SET, PEN_SET_MARK | packed)
-                pen_rgb(t, packed)
+                wr32(t + T_PEN, PEN_DRAW_PENDING | (packed + 1u32))
                 return
             }
         }
@@ -5211,7 +5217,7 @@ priv fn pen_param_inner(t32: u32, param: u32, value: f64) needs { std.Unsafe, He
         if known == 0u32 {
             pen_shade(t, rd64(t + T_PEN_OPAQUE), rd32(t + T_PEN_OPAQUE + 8u64))
         } else if known != PEN_STALE {
-            pen_rgb(t, known - 1u32)
+            pen_rgb(t, (known & PEN_STATE_COLOR) - 1u32)
         }
         return
     }
@@ -5472,9 +5478,14 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
                     mark_dirty(t)
                     return
                 }
+                let state: u32 = rd32(t + T_PEN)
+                if (state & PEN_DRAW_PENDING) != 0u32 {
+                    pen_rgb(t, (state & PEN_STATE_COLOR) - 1u32)
+                    state = rd32(t + T_PEN)
+                }
                 let idx: u32 = rd32(CMD + 4u64)
                 let runs: u32 = rd32(CMD + 28u64)
-                if rd32(t + T_PEN) != PEN_STALE && runs != 0u32 && rd32(CMD + 40u64) == 0u32 && idx + 2u32 <= rd32(CMD + 8u64) {
+                if state != PEN_STALE && (state & PEN_DRAW_PENDING) == 0u32 && runs != 0u32 && rd32(CMD + 40u64) == 0u32 && idx + 2u32 <= rd32(CMD + 8u64) {
                     let ox: f64 = rdf64(t)
                     let oy: f64 = rdf64(t + 8u64)
                     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
