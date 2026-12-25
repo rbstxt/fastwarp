@@ -16,7 +16,7 @@ on:
         type: boolean
         default: true
       patch:
-        description: "Diagnostic renderer patch: empty, no-simple, no-blob, no-nearest, no-decode, no-worker, base-base, or opt-opt"
+        description: "Diagnostic renderer patch: empty, no-simple, no-blob, no-nearest, no-decode, no-worker, vector-worker, base-base, or opt-opt"
         default: ""
       repetitions:
         description: "Number of cold-browser comparison repetitions"
@@ -89,6 +89,7 @@ jobs:
             no-nearest) sed -i 's/const generation = this.outlineGeneration, nearest = !costume.photo;/const generation = this.outlineGeneration, nearest = false;/;s/if (!costume.photo) {/if (false) {/' engine/opt-web/render/costumes.js ;;
             no-decode) sed -i 's/if (costume.source.decode)/if (false \&\& costume.source.decode)/' engine/opt-web/render/costumes.js ;;
             no-worker) sed -i "s/typeof createImageBitmap === 'function' \&\& !this.outlineWorkerBad;/typeof createImageBitmap === 'function' \&\& false;/" engine/opt-web/render/costumes.js ;;
+            vector-worker) sed -i 's/if (this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, 1);/if (!costume.photo \&\& this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, 1);/' engine/opt-web/render/costumes.js ;;
           esac
       - name: Fetch the pinned pianola manifest
         run: |
