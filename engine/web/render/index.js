@@ -9,6 +9,7 @@ import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
 import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './planes.js';
 import {createProgram, spriteSources, uniformLocations, createTexture} from './gl.js';
+import {texelBits, pickTexel} from './texel-bits.js';
 
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
@@ -246,7 +247,11 @@ void main() {
     // Not worked out per corner: which texel a pixel on the border between two takes hangs on the last bit.
     highp vec2 uv = at * v_uvRect.zw;
     // Between the texels of this picture alone, as if it had a texture to itself like in TurboWarp.
-    if (v_texture.w > 0.0) uv = (floor(uv * v_texture.w - 0.000244140625) + 0.5) / v_texture.w;
+    if (v_texture.w > 0.0) {
+        highp uvec2 size = uvec2(v_uvRect.zw * v_texture.w + 0.5);
+        PICK_TEXEL
+        uv = (vec2(texel) + 0.5) / v_texture.w;
+    }
     uv = clamp(v_uvRect.xy + uv, v_limit.xy, v_limit.zw);
     color = skin(uv);
     if (color.a == 0.0) discard;
@@ -407,6 +412,7 @@ class Renderer {
     _initGL () {
         const gl = this.gl;
         this._depthAttachment = [gl.DEPTH_ATTACHMENT];
+        this.texelBits = texelBits(gl).bits;
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -699,7 +705,7 @@ class Renderer {
         const defines = FEATURES.filter((_, i) => features & (1 << i)).map(name => `#define ${name}\n`).join('');
         for (const [type, source] of [[gl.VERTEX_SHADER, INSTANCED_VERT], [gl.FRAGMENT_SHADER, INSTANCED_FRAG]]) {
             const shader = gl.createShader(type);
-            gl.shaderSource(shader, source.replace('es\n', `es\n${defines}`));
+            gl.shaderSource(shader, source.replace('es\n', `es\n${defines}`).replace('PICK_TEXEL', pickTexel(this.texelBits)));
             gl.compileShader(shader);
             gl.attachShader(program, shader);
             gl.deleteShader(shader);
