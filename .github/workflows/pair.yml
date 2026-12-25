@@ -37,9 +37,9 @@ jobs:
           . ../pair.env
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" --part 0/1 > ids.txt
           mkdir -p out
-          for id in $(awk -v p="$PART" 'NR % 16 == p' ids.txt); do
+          for id in $(awk -v p="$PART" -v all="$IDS" 'all != "" || NR % 16 == p' ids.txt); do
             node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" || continue
-            for k in 1 2 3; do for v in old new; do
+            for k in 1 2 3; do for v in $([ $(((k + PART) % 2)) = 0 ] && echo old new || echo new old); do
               rm -rf dist web; cp -r ../$v dist; cp -r ../js/$v/engine/web web
               timeout 100 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --reps 1 --engine bw --corpus-root replay --out "out/$id-$v-$k.json" 2>&1 | grep rep1 | sed "s/^/$v /" || echo "$id $v did not finish"
             done; done
