@@ -691,6 +691,14 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
 
 pub fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.strs[c.ns[i].a].r, k) }
 
+/// 名前の決まっているクローン元。0: 実行時に探す
+fn clone_target(mut c: C, r: R) -> u64 {
+    for k in 1..c.ts.len() {
+        if eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), r) { return k }
+    }
+    0
+}
+
 fn clear(mut c: C, l: u64) {
     let off = vaddr(mut c, l)
     c.i32(0)
@@ -1049,7 +1057,20 @@ fn one_stmt(mut c: C, i: u64) {
             load_slot(mut c, k, I64LD)
             c.call_(H_UNSAY)
         }
-        .Clone => valued(mut c, H_CLONE, s.a),
+        .Clone => {
+            if is_text(c, s.a, "_myself_") {
+                self_only(mut c, H_CLONE_MYSELF)
+            } else {
+                let n = c.ns[s.a]
+                let at = if n.op == Op.Str { clone_target(mut c, c.strs[n.a].r) } else { 0 }
+                if at != 0 {
+                    c.i32(at.to_i64())
+                    c.call_(H_CLONE_AT)
+                } else {
+                    valued(mut c, H_CLONE, s.a)
+                }
+            }
+        }
         .DeleteClone => {
             self_only(mut c, H_DELETE_CLONE)
             if_(mut c)

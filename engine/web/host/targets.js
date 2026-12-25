@@ -4,6 +4,7 @@ let nextCloneId = 1;
 let nextHostId = 1;
 
 const NO_VALUES = Object.freeze(Object.create(null));
+const NO_SOUND_EFFECTS = Object.freeze({pitch: 0, pan: 0});
 // Of each sprite, as many as there can be clones.
 const MOST_GONE = 300;
 
@@ -48,7 +49,7 @@ export class HostTarget {
         this.isStage = !!info.isStage;
         this.isOriginal = original;
         this.edgeActivatedHatValues = NO_VALUES;
-        this.soundEffects = {pitch: 0, pan: 0};
+        this.soundEffects = NO_SOUND_EFFECTS;
         this.disposed = false;
         this.bubble = null;
         this.sprite = this;
@@ -58,7 +59,19 @@ export class HostTarget {
         this.extensionState = null;
         this.infoIndex = 0;
         // Where the sprite or clone is in memory, and the places of its scripts: a deleted clone's go to a later one.
-        this.body = original ? {ptr: this.ptr, vars: 0, target: this, places: null, full: true} : null;
+        this.body = original ? {ptr: this.ptr, vars: 0, target: this, places: null, singlePlace: null, full: true, inThinned: false} : null;
+    }
+
+    ownSoundEffects () {
+        if (this.soundEffects === NO_SOUND_EFFECTS) this.soundEffects = {pitch: 0, pan: 0};
+        return this.soundEffects;
+    }
+
+    clearSoundEffects () {
+        if (this.soundEffects !== NO_SOUND_EFFECTS) {
+            this.soundEffects.pitch = 0;
+            this.soundEffects.pan = 0;
+        }
     }
 
     get values () { return this.runtime.values; }
@@ -178,22 +191,25 @@ export class HostTarget {
         clone.body = body;
         body.target = clone;
         if (this.edgeActivatedHatValues !== NO_VALUES) clone.edgeActivatedHatValues = Object.assign(Object.create(null), this.edgeActivatedHatValues);
-        clone.soundEffects.pitch = this.soundEffects.pitch;
-        clone.soundEffects.pan = this.soundEffects.pan;
+        if (this.soundEffects !== NO_SOUND_EFFECTS) {
+            clone.ownSoundEffects().pitch = this.soundEffects.pitch;
+            clone.soundEffects.pan = this.soundEffects.pan;
+        }
         if (this.extensionState) clone.extensionState = Object.assign({}, this.extensionState);
 
         const {i32} = values, at = ptr >> 2, from = this.ptr >> 2, oldBase = i32[from + (TargetOffset.vars >> 2)] >>> 0;
-        for (let i = 0; i < TARGET_BYTES >> 2; i++) i32[at + i] = i32[from + i];
+        i32.copyWithin(at, from, from + (TARGET_BYTES >> 2));
         i32[at + (TargetOffset.cloneId >> 2)] = nextCloneId++;
         i32[at + (TargetOffset.isStage >> 2)] = 0;
         i32[at + (TargetOffset.draggable >> 2)] &= 1; // not being dragged
         // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
         values.f64[(ptr + TargetOffset.volume) >> 3] = 100;
+        const visible = i32[at + (TargetOffset.visible >> 2)] !== 0;
         if (vars) {
             i32[at + (TargetOffset.vars >> 2)] = vars;
             const {lists, scalars} = variableLayout(info);
             for (let i = 0; i < scalars.length; i += 2) {
-                for (let to = (vars + scalars[i]) >> 2, src = (oldBase + scalars[i]) >> 2, end = (oldBase + scalars[i + 1]) >> 2; src < end; src++) i32[to++] = i32[src];
+                i32.copyWithin((vars + scalars[i]) >> 2, (oldBase + scalars[i]) >> 2, (oldBase + scalars[i + 1]) >> 2);
             }
             const {rt} = runtime;
             for (let i = 0; i < lists.length; i++) rt.rt_list_copy(vars + lists[i], oldBase + lists[i]);
@@ -202,7 +218,7 @@ export class HostTarget {
         runtime.changeCloneCounter(1);
         this.original.clones.push(clone);
         runtime.addClone(clone, this);
-        if (clone.visible) runtime.requestRedraw();
+        if (visible) runtime.requestRedraw();
         runtime.scheduler.startClone(clone);
         return clone;
     }
@@ -211,7 +227,7 @@ export class HostTarget {
     // nothing runs there any more. Its variables stay GC roots, and hold valid values, all the time.
     _emptyBody () {
         const {gone, runtime} = this, {rt} = runtime;
-        if (gone.length && runtime.scheduler.isIdle(gone[0])) return gone.shift();
+        if (gone.length && runtime.scheduler.isIdle(gone[0])) return gone.length === 1 ? gone.pop() : gone.shift();
         const ptr = rt.rt_alloc(TARGET_BYTES) >>> 0, size = this.info.varsSize >>> 0;
         const vars = size ? rt.rt_alloc(size) >>> 0 : 0;
         if (vars) {
@@ -223,7 +239,7 @@ export class HostTarget {
             rt.rt_root_add(vars, size);
             for (let i = 0; i < lists.length; i++) rt.rt_list_root(vars + lists[i]);
         }
-        const body = {ptr, vars, target: null, places: null, full: true};
+        const body = {ptr, vars, target: null, places: null, singlePlace: null, full: true};
         runtime.bodies.set(ptr, body);
         return body;
     }

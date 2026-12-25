@@ -1271,6 +1271,33 @@ await (async () => {
         assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSet) >>> 24, LEGACY_PEN_MARK, 'parent mark stays pending');
     }
 
+    // Constant clone menus go straight to the original sprite; "_myself_" still means the running target.
+    {
+        const b = new ProjectBuilder('clone_fast_paths');
+        const menu = name => b.block('control_create_clone_of_menu', {fields: {CLONE_OPTION: [name, null]}, shadow: true});
+        b.flag([
+            b.stmt('control_create_clone_of', {CLONE_OPTION: menu('other')}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: menu('_myself_')})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.stmt('motion_changexby', {DX: 10})]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                json.targets.push({...sprite, name: 'other', blocks: {}, variables: {}, lists: {}, layerOrder: 2});
+            }
+        });
+        const byName = runtime.getSpriteTargetByName.bind(runtime);
+        let lookups = 0;
+        runtime.getSpriteTargetByName = name => (lookups++, byName(name));
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const clones = runtime.targets.filter(target => !target.isStage && !target.isOriginal);
+        assert.deepEqual(clones.map(target => target.name).sort(), ['other', 'tester']);
+        assert.equal(clones.find(target => target.name === 'tester').x, 10);
+        assert.equal(builtTarget(runtime).x, 0);
+        assert.equal(lookups, 0, 'constant clone menus need no name lookup while running');
+    }
+
     // Clones start at volume 100 even when the parent has another volume.
     {
         const b = new ProjectBuilder('clone_volume');
