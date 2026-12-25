@@ -1,1 +1,1 @@
-5 x_before,x_after sched_looptick.sb3 sched_pingpong.sb3
+5 x_before,x_after app_ast.sb3 algo_fib.sb3 algo_ack.sb3 app_brainfuck.sb3 str_letter.sb3
