@@ -1066,6 +1066,54 @@ mod tests {
         }
     }
 
+    /// Bounds that are constants need no look for NaN and -0 (`fmin` and `fmax` on x64).
+    #[test]
+    fn bounds_keep_nan_and_the_sign_of_zero() {
+        let engine = crate::engine::engine().unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let number = |n: f64| [&[0x44][..], &n.to_le_bytes()].concat();
+        let random = |state: &mut u64| {
+            *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *state >> 11 << 11 | *state >> 53
+        };
+        let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan();
+        let mut state = 1;
+        for (low, high) in [(-1.0, 2e9), (1.0, 3.0), (0.0, 5.0), (-0.0, 0.0), (-7.5, -0.0), (f64::NEG_INFINITY, f64::INFINITY), (f64::NAN, 1.0), (1.0, f64::NAN)] {
+            // min, max, and how the compiler bounds a position (`unwrapped`): max(min(x, high), low), low for NaN. The constants once
+            // on each side.
+            let bodies = [
+                [&[0, 0x20, 0][..], &number(high), &[0xA4, 0x0B]].concat(),
+                [&[0][..], &number(high), &[0x20, 0, 0xA4, 0x0B]].concat(),
+                [&[0, 0x20, 0][..], &number(low), &[0xA5, 0x0B]].concat(),
+                [&[0][..], &number(low), &[0x20, 0, 0xA5, 0x0B]].concat(),
+                [&[1, 1, 0x7C, 0x20, 0][..], &number(high), &[0xA4], &number(low), &[0xA5, 0x21, 1], &number(low), &[0x20, 1, 0x20, 1, 0x20, 1, 0x62, 0x1B, 0x0B]].concat(),
+                [&[1, 1, 0x7C, 0x20, 0][..], &number(high), &[0xA4], &number(low), &[0xA5, 0x22, 1], &number(low), &[0x20, 1, 0x20, 1, 0x61, 0x1B, 0x0B]].concat(),
+            ];
+            let count = bodies.len() as u8;
+            let mut wasm = [&b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7C\x01\x7C\x03"[..], &[count + 1, count], &[0; 6], &[7, 1 + 4 * count, count]].concat();
+            (0..count).for_each(|i| wasm.extend([1, b'a' + i, 0, i]));
+            let code: Vec<u8> = bodies.iter().flat_map(|body| [&[body.len() as u8][..], body].concat()).collect();
+            assert!(code.len() > 126);
+            wasm.extend([10, (code.len() + 1) as u8 & 127 | 128, ((code.len() + 1) >> 7) as u8, count]);
+            wasm.extend(code);
+            let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
+            let functions: Vec<_> = (0..count).map(|i| instance.get_typed_func::<f64, f64>(&mut store, &((b'a' + i) as char).to_string()).unwrap()).collect();
+            let edges = [0.0, -0.0, 1.0, -1.0, 3.0, 5.0, 2e9, -7.5, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -f64::NAN, f64::MIN_POSITIVE, -f64::MIN_POSITIVE];
+            for i in 0..100_000 {
+                let bits = random(&mut state);
+                let x = if i < edges.len() { edges[i] } else if i % 2 == 0 { edges[bits as usize % edges.len()] + (bits >> 60) as f64 } else { f64::from_bits(bits) };
+                // As in WebAssembly: NaN with NaN, and -0 below 0.
+                let (min, max) = (|a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else if a == b { f64::from_bits(a.to_bits() | b.to_bits()) } else { a.min(b) }, |a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else if a == b { f64::from_bits(a.to_bits() & b.to_bits()) } else { a.max(b) });
+                let bounded = max(min(x, high), low);
+                let bounded = if bounded.is_nan() { low } else { bounded };
+                for (function, wanted) in functions.iter().zip([min(x, high), min(x, high), max(x, low), max(x, low), bounded, bounded]) {
+                    let got = function.call(&mut store, x).unwrap();
+                    assert!(same(got, wanted), "{x} within {low} and {high}: {got}, not {wanted}");
+                }
+            }
+        }
+    }
+
     /// Remainders of integers, where 32 bits do not do.
     #[test]
     fn integer_remainders_are_the_same() {

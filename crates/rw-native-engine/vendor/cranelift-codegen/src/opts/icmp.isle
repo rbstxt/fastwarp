@@ -67,6 +67,12 @@
                       (all_zero _)))
       (subsume (fcmp ty (floatcc_complement cc) x y)))
 
+;; FastWarp: a number is equal to itself. Whether it is one is a single flag, equal takes two.
+(rule (simplify (fcmp ty (FloatCC.Equal) x @ (value_type (ty_scalar_float _)) x))
+      (subsume (fcmp ty (FloatCC.Ordered) x x)))
+(rule (simplify (fcmp ty (FloatCC.NotEqual) x @ (value_type (ty_scalar_float _)) x))
+      (subsume (fcmp ty (FloatCC.Unordered) x x)))
+
 ;; FastWarp: the result of a comparison is 0 or 1, so its lowest bit is all of it.
 (rule (simplify (band _
                       x @ (uextend_maybe _ (fcmp _ _ (value_type (ty_scalar_float _)) _))
