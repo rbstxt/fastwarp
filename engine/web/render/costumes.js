@@ -200,6 +200,19 @@ export class CostumeStore {
         this.atlasCtx = null;
         this.onSpare = null;
         this.onDeleteTexture = null;
+        this.disposed = false;
+    }
+
+    // Queries the renderer made for variants (the solid check) are ours to delete when the variant goes.
+    dropQueries () {
+        for (const holder of this.holders) {
+            for (const variant of holder.variants) {
+                if (variant._solidQuery) {
+                    this.gl.deleteQuery(variant._solidQuery);
+                    variant._solidQuery = null;
+                }
+            }
+        }
     }
 
     _outlineChanged () {
@@ -257,6 +270,10 @@ export class CostumeStore {
             if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
             this.gl.deleteTexture(holder.texture);
             for (const variant of holder.variants) {
+                if (variant._solidQuery) {
+                    this.gl.deleteQuery(variant._solidQuery);
+                    variant._solidQuery = null;
+                }
                 variant.costume.variants.delete(variant.level);
                 if (variant.costume.varArr && variant.level >= 0 && variant.level < 16) variant.costume.varArr[variant.level] = null;
                 variant.costume.bitmapVariant = null;
@@ -640,14 +657,28 @@ export class CostumeStore {
     }
 
     dispose () {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.dropQueries();
         for (const holder of this.holders) {
             if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
             this.gl.deleteTexture(holder.texture);
         }
         this.holders.clear();
+        // A decoded bitmap holds its pixels until it is closed, whatever the garbage collector does.
+        for (const costume of this.costumes) {
+            const source = costume && costume.source;
+            if (!source) continue;
+            if (typeof source.close === 'function') source.close();
+            else if (costume.type === 'svg' && typeof source.removeAttribute === 'function') {
+                source.onload = source.onerror = null;
+                source.removeAttribute('src');
+            }
+        }
         this.atlas.pages.length = 0;
         this.atlas.copyCanvas = null;
         this.atlasCanvas = this.atlasCtx = null;
+        this.keyhole = null;
         this.bytes = 0;
         this.costumes = [];
         this.closed.clear();

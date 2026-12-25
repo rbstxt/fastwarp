@@ -31,6 +31,7 @@ jobs:
         timeout-minutes: 3
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
+      - run: node tests/host/render-life.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
