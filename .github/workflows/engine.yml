@@ -40,7 +40,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: { args: ["2024 300 30", "31 120 60", "5 400 40 num", "777 400 40 num"] }
+      matrix: { args: ["2024 300 30", "31 120 60", "5 400 40 num", "777 400 40 num", "23 200 40 num", "47 200 40 num"] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

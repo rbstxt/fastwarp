@@ -339,7 +339,7 @@ fn collect_stmt_offs(c: C, s: S, mut hits: Vec<(u64, u64, i64)>) {
 /// 非 proven ループで同じリスト L の L[v + lo] .. L[v + hi] を複数回参照するとき、
 /// 1 回の境界検査で全体を範囲内と確定させるガードを張る (失敗時は通常の文へ)。
 pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
-    if c.cold || breaks(c) || !c.warp { return false }
+    if c.cold || c.apiece || breaks(c) || !c.warp { return false }
     let s = c.ss[stmt_i]
     if !(s.op is .Set | .Replace | .If) || s.y { return false }
     if s.op == Sp.If && (has_call(c, s.a) || s.b == 0) { return false }
@@ -441,9 +441,10 @@ pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
     lcache_reset_branch(mut c, saved_lc)
     c.have = before.clone()
     else_(mut c)
-    c.cold = true
+    // coldは式の遅い側だけの印。文に使うと、中のループや追加の覚え方が崩れて結果が変わる
+    c.apiece = true
     one_stmt_inner(mut c, stmt_i)
-    c.cold = false
+    c.apiece = false
     settle(mut c, before, m)
     end(mut c)
     meet(mut c, then)
@@ -530,6 +531,8 @@ pub fn nested_int_ok(mut c: C, head: u64, v: u64, env: Vec<Bounds>, written: boo
                 if !w && expr_reads_var(c, s.a, v) { return (false, w, span) }
                 let wm = Vec.filled<u64>(c.vs.len() + 1, 0)
                 walk(c, s.b, mut wm)
+                // 書く前に中で読むなら、前の周か入口の値が要る
+                if !w && wm[v] != 0 { return (false, w, span) }
                 if (wm[v] & 6) == 0 { continue }
                 if !w || (wm[v] & 84) != 0 { return (false, w, span) }
                 let cnt = env_bounds(c, s.a, env)
