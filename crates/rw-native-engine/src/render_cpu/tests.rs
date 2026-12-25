@@ -393,16 +393,20 @@ fn outlines_are_made_beside_the_scripts() {
     let photo = base64_of(&all[4..4 + u32::from_le_bytes(all[..4].try_into().unwrap()) as usize]);
     let padding = "x".repeat(300_000);
     let body = format!("<!--{padding}--><circle cx='50' cy='50' r='30' fill='red'/><image x='7' y='4' width='40' transform='rotate(20)' href='data:image/jpeg;base64,{photo}'/>");
-    let new = || {
+    let new = |asked: bool| {
         let mut renderer = CpuRenderer::default();
+        // What a project asks for is known before its costumes are there.
+        if asked {
+            renderer.touching_is_asked();
+        }
+        renderer.reset(480.0, 360.0);
         drawing(&mut renderer, 0, 90, 90, &body);
         assert!(renderer.costumes.get(0).unwrap().photo);
         renderer
     };
     let mut world = World::new();
     world.simple(1, 3.0, 4.0, 0);
-    let (mut asks, mut waits) = (new(), new());
-    waits.touching_is_asked();
+    let (mut asks, mut waits) = (new(false), new(true));
     waits.draw_frame(&world.mem, CMD, &[target(1)]);
     asks.draw_frame(&world.mem, CMD, &[target(1)]);
     waits.rest(Instant::now() + std::time::Duration::from_secs(20));
@@ -632,6 +636,68 @@ fn pictures_agree_with_touching() {
         // Edges differ: pixels have their middle between the points that questions look at.
         assert!(painted > 300 && other * 6 < painted, "{direction} {size} {effects:?}: {other} of {painted}");
     }
+}
+
+/// The colors that `ahead` finds at places where the sprite is not yet are the ones that questions find there.
+#[test]
+fn colors_in_advance_are_those_of_questions() {
+    let new = || {
+        let mut renderer = CpuRenderer::default();
+        drawing(&mut renderer, 0, 480, 360, "<rect width='480' height='300' fill='#8040c0'/>");
+        drawing(&mut renderer, 1, 3, 3, "<rect width='3' height='2' fill='#f00'/><rect y='2' width='2' height='1' fill='#00f'/>");
+        drawing(&mut renderer, 2, 40, 24, "<ellipse cx='20' cy='12' rx='20' ry='12' fill='#0f0'/><rect x='18' width='4' height='24' fill='#f0f' opacity='.5'/>");
+        renderer
+    };
+    let mut world = World::new();
+    let mut seed = 1u32;
+    let mut random = |n: i32| {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        (seed >> 16) as i32 % n
+    };
+    let targets: Vec<u32> = (0..4).map(target).collect();
+    let (mut told, mut found) = (0, [0; 2]);
+    for i in 0..300 {
+        let mut kept = new();
+        world.simple(0, 0.0, 0.0, 0);
+        for other in 2..4 {
+            world.simple(other, (random(60) - 30) as f64, (random(40) - 20) as f64, 2);
+        }
+        let ghost = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, [0.0, 50.0][random(2) as usize]];
+        world.set(2, (random(60) - 30) as f64, 0.0, [90.0, 33.0][random(2) as usize], 100.0, 2, 0, random(5) > 0, &ghost);
+        if random(3) == 0 {
+            // From now on its smaller box counts.
+            kept.touch_bounds(&world.mem, target(2));
+        }
+        let (x, y) = ((random(60) - 30) as f64, [random(40) - 20, 170 + random(12)][(random(4) == 0) as usize] as f64);
+        let size = [100.0, 101.0, 57.0, 200.0, -100.0][random(5) as usize];
+        world.set(1, x, y, [90.0, 90.0, -90.0, 33.0][random(4) as usize], size, 1, random(3), true, &[0.0; 7]);
+        let mask = [None, None, Some(0xFF0000), Some(0x0000FF)][random(4) as usize];
+        let query = |color| ColorQuery { cmd: 0, target: target(1), color, mask, targets: &targets };
+        kept.touching_color(&world.mem, &query(0));
+        assert!(kept.settled().is_none(), "nobody has seen this scene before");
+        kept.touching_color(&world.mem, &query(0xFFFFFF));
+        if kept.settled().is_none() {
+            continue;
+        }
+        let step = [(1.0, 0.0), (0.25, 0.0), (0.0, -1.0), (-1.5, 0.75), (7.0, 3.0)][random(5) as usize];
+        let places: Vec<(f64, f64)> = (0..12).map(|k| (x + step.0 * k as f64, y + step.1 * k as f64)).collect();
+        let (mut seen, mut ends) = (Vec::new(), Vec::new());
+        kept.ahead(&world.mem, &query(0), &places, &mut seen, &mut ends);
+        assert!(ends.len() <= places.len());
+        let mut from = 0;
+        for (k, &end) in ends.iter().enumerate() {
+            world.f64(target(1) as usize, places[k].0);
+            world.f64(target(1) as usize + 8, places[k].1);
+            for color in [0x00FF00, 0x8040C0, 0xFFFFFF, 0xFF0000, 0x80F080, 0xC020E0] {
+                let answer = seen[from..end].iter().any(|c| (c ^ color) & 0xF8F8F0 == 0);
+                assert_eq!(answer, new().touching_color(&world.mem, &query(color)), "scene {i}, place {k}, {color:x}, {mask:?}");
+                found[answer as usize] += 1;
+            }
+            from = end;
+            told += 1;
+        }
+    }
+    assert!(told > 1500 && found[1] > 500, "{told} {found:?}");
 }
 
 /// A renderer that knows the scene from the questions before says the same as one that has never seen it.
