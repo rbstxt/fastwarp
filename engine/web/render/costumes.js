@@ -22,6 +22,15 @@ const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
 
+const hasExternalCssUrl = text => {
+    if (/@\s*import\b/i.test(text)) return true;
+    for (const match of text.matchAll(/url\(\s*([^)]*)\)/gi)) {
+        const value = match[1].trim().replace(/^["']|["']$/g, '').replace(/[\s\u0000-\u001f]+/g, '').toLowerCase();
+        if (!value.startsWith('#') && !value.startsWith('data:')) return true;
+    }
+    return false;
+};
+
 // Copies an already rasterized drawing and reads it back away from the main thread. The first
 // canvas is transferred as an ImageBitmap; the copy keeps the canvas smoothing choice because a
 // one-to-one copy is not always a plain copy in Chromium's rasterizer.
@@ -475,10 +484,9 @@ export class CostumeStore {
                     };
                     // A blob URL carries this document's origin, unlike the opaque data URL
                     // scratch-render uses. SVG image resource and font lookup is sensitive to
-                    // that context in Chromium, and any text can depend on font resolution.
-                    // Keep those drawings on the original URL form; drawings without text do
-                    // not have that dependency.
-                    const blobSafe = !/<\s*text[\s>]/.test(text);
+                    // that context in Chromium. Keep drawings that can depend on either one on
+                    // the original URL form.
+                    const blobSafe = !/<\s*text[\s>]/.test(text) && !hasExternalCssUrl(text);
                     if (blobSafe && typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
                         url = URL.createObjectURL(new Blob([text], {type: 'image/svg+xml'}));
                         costume.source.src = url;
