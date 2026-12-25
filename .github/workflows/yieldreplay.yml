@@ -2,7 +2,7 @@
 # x_* below. The projects and recordings are fetched at their pinned versions in the job and
 # are never committed, cached or uploaded; only result JSON is uploaded.
 name: yieldreplay
-on: {push: {branches: [bench/yields]}}
+on: {push: {branches: [bench/yields-coreabl]}}
 permissions: {contents: read}
 jobs:
   replay:
@@ -28,13 +28,13 @@ jobs:
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$ID" --part 0/1 >/dev/null
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
           mkdir -p out
-          variants="main final lean helper"
-          for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          variants="main minimal nosend coreend"
+          for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
             case $(( (k - 1) % 4 + 1 )) in
-              1) order="main final lean helper" ;;
-              2) order="final lean helper main" ;;
-              3) order="lean helper main final" ;;
-              4) order="helper main final lean" ;;
+              1) order="main minimal nosend coreend" ;;
+              2) order="minimal nosend coreend main" ;;
+              3) order="nosend coreend main minimal" ;;
+              4) order="coreend main minimal nosend" ;;
             esac
             for v in $order; do
               rm -rf dist
