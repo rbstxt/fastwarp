@@ -109,7 +109,8 @@ pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) 
     let mut p = NativeProject::load_with_assets(engine, rt, compiler, json, &options, assets, Box::new(CpuRenderer::default()))?;
     let trace = spec.trace.as_deref().and_then(|name| p.list_named(name));
     if spec.still {
-        p.store.data_mut().step_ms = 120.0;
+        // A busy machine may take a while before the first frame has its code.
+        p.store.data_mut().step_ms = 2000.0;
     }
     // `page.js` begins its random numbers anew with the flag.
     p.store.data_mut().random = crate::project::Random::made_up(spec.seed);
