@@ -850,3 +850,88 @@ pub fn known_branches(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Dom
     }
     changed
 }
+
+/// Puts arms that call something, where the other way does not, out of the way of the loop around them. In between, a call takes
+/// all registers for floats from the loop's values, however seldom it is made: they would stay in memory for all of the loop.
+/// That a branch leads away from calls is a good guess in general (Ball and Larus, "Branch Prediction for Free", 1993).
+pub fn calls_aside(func: &mut Function, cfg: &ControlFlowGraph, domtree: &DominatorTree, loops: &LoopAnalysis) {
+    if loops.loops().next().is_none() {
+        return;
+    }
+    #[derive(Clone, Copy, Default)]
+    struct Below {
+        calls: bool,
+        /// A loop, or the way to the next round of the one around.
+        rounds: bool,
+    }
+    let mut children: FxHashMap<Block, Vec<Block>> = FxHashMap::default();
+    let mut below: FxHashMap<Block, Below> = FxHashMap::default();
+    for &block in domtree.cfg_postorder() {
+        let own = Below {
+            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()),
+            rounds: loops.is_loop_header(block).is_some() || cfg.succ_iter(block).any(|next| loops.is_loop_header(next).is_some() && domtree.block_dominates(next, block)),
+        };
+        // What it dominates comes before it.
+        let all = below.entry(block).or_default();
+        *all = Below { calls: all.calls || own.calls, rounds: all.rounds || own.rounds };
+        let all = *all;
+        if let Some(above) = domtree.idom(block) {
+            children.entry(above).or_default().push(block);
+            // What comes after the loop is not of it.
+            if loops.innermost_loop(above) == loops.innermost_loop(block) || loops.is_loop_header(block).is_some() {
+                let above = below.entry(above).or_default();
+                *above = Below { calls: above.calls || all.calls, rounds: above.rounds || all.rounds };
+            }
+        }
+    }
+    let mut aside = Vec::new();
+    for &block in domtree.cfg_rpo() {
+        let Some(around) = loops.innermost_loop(block) else { continue };
+        let Some(inst) = func.layout.last_inst(block) else { continue };
+        let InstructionData::Brif { blocks, .. } = func.dfg.insts[inst] else { continue };
+        let ways = blocks.map(|call| call.block(&func.dfg.value_lists));
+        if func.layout.is_cold(block) || ways[0] == ways[1] {
+            continue;
+        }
+        let of = |way: Block| (domtree.idom(way) == Some(block) && cfg.pred_iter(way).count() == 1 && loops.innermost_loop(way) == Some(around)).then(|| below[&way]);
+        for [way, other] in [ways, [ways[1], ways[0]]] {
+            if of(way).is_some_and(|w| w.calls && !w.rounds) && !of(other).is_some_and(|o| o.calls && !o.rounds) && !func.layout.is_cold(other) && loops.innermost_loop(other).is_some() {
+                aside.push(way);
+            }
+        }
+    }
+    // In a loop with rounds that call nothing, all that is on no such round.
+    for around in loops.loops() {
+        let usual = |block: Block| loops.is_in_loop(block, around) && !func.layout.is_cold(block) && (loops.innermost_loop(block) != Some(around) || !func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()));
+        let header = loops.loop_header(around);
+        if !usual(header) {
+            continue;
+        }
+        let (mut from, mut todo) = (FxHashSet::default(), alloc::vec![header]);
+        from.insert(header);
+        while let Some(block) = todo.pop() {
+            todo.extend(cfg.succ_iter(block).filter(|next| usual(*next) && from.insert(*next)));
+        }
+        let mut to: FxHashSet<Block> = cfg.pred_iter(header).map(|pred| pred.block).filter(|pred| from.contains(pred)).collect();
+        if to.is_empty() {
+            continue;
+        }
+        todo.extend(&to);
+        while let Some(block) = todo.pop() {
+            if block != header {
+                todo.extend(cfg.pred_iter(block).map(|pred| pred.block).filter(|pred| from.contains(pred) && to.insert(*pred)));
+            }
+        }
+        for &block in domtree.cfg_rpo() {
+            if loops.innermost_loop(block) == Some(around) && !to.contains(&block) && !func.layout.is_cold(block) {
+                func.layout.set_cold(block);
+            }
+        }
+    }
+    while let Some(block) = aside.pop() {
+        if !func.layout.is_cold(block) {
+            func.layout.set_cold(block);
+        }
+        aside.extend(children.get(&block).into_iter().flatten().filter(|next| loops.innermost_loop(**next) == loops.innermost_loop(block)));
+    }
+}
