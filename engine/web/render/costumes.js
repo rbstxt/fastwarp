@@ -6,6 +6,7 @@ import {fontsFor} from './fonts.js';
 import {imageHeader} from './image-size.js';
 import {createTexture, uploadTexture} from './gl.js';
 import {fastViewBox} from './svg/fast-viewbox.js';
+import {simpleNormalizedSvg} from './svg/simple-svg.js';
 
 const INDEX_OFFSET = 8;
 const PAD = 0;
@@ -198,6 +199,7 @@ export class CostumeStore {
         this.canvas = document.createElement('canvas');
         this.atlasCanvas = null;
         this.atlasCtx = null;
+        this.normalizedSvgs = new Map();
         this.onSpare = null;
         this.onDeleteTexture = null;
     }
@@ -359,10 +361,29 @@ export class CostumeStore {
         // costume of the project during the compile.
         const fast = this.eagerSvg ? null : fastViewBox(text);
         if (fast) return this._svgCostume(text, cx, cy, fast, true);
-        const svgTag = loadSvgString(text, false);
-        const plain = serializeSvgToString(svgTag);
-        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
-        return this._svgCostume(svgText, cx, cy, svgTag.viewBox.baseVal, false);
+        const normalized = await this._normalizeSvg(text);
+        return this._svgCostume(normalized.text, cx, cy, normalized.viewBox, false);
+    }
+
+    _normalizeSvg (svgText) {
+        let normalized = this.normalizedSvgs.get(svgText);
+        if (!normalized) {
+            normalized = (async () => {
+                let simple = simpleNormalizedSvg(svgText), text, viewBox;
+                if (simple) {
+                    ({text, viewBox} = simple);
+                } else {
+                    const svgTag = loadSvgString(svgText, false);
+                    text = serializeSvgToString(svgTag);
+                    const {x, y, width, height} = svgTag.viewBox.baseVal;
+                    viewBox = {x, y, width, height};
+                }
+                text = text.includes('font-family="') ? inlineSvgFonts(text, await fontsFor(text, this.projectFonts)) : text;
+                return {text, viewBox};
+            })();
+            this.normalizedSvgs.set(svgText, normalized);
+        }
+        return normalized;
     }
 
     _svgCostume (svgText, cx, cy, {x, y, width, height}, deferred) {
@@ -397,22 +418,31 @@ export class CostumeStore {
             open: async () => {
                 let text = svgText;
                 if (deferred) {
-                    let svgTag;
                     try {
-                        svgTag = loadSvgString(svgText, false);
+                        text = (await this._normalizeSvg(svgText)).text;
                     } catch (error) {
                         // Broken after its first tag: show the same picture as for a missing file.
                         console.warn(`costume ${costume.id}: ${error.message}`);
-                        svgTag = loadSvgString(new TextDecoder().decode(MISSING), false);
+                        text = (await this._normalizeSvg(new TextDecoder().decode(MISSING))).text;
                     }
-                    const plain = serializeSvgToString(svgTag);
-                    text = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
                     costume.photo = text.includes('<image');
                 }
                 await new Promise((resolve, reject) => {
-                    costume.source.onload = resolve;
-                    costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
-                    costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                    let url = null;
+                    costume.source.onload = () => {
+                        if (url) URL.revokeObjectURL(url);
+                        resolve();
+                    };
+                    costume.source.onerror = () => {
+                        if (url) URL.revokeObjectURL(url);
+                        reject(new Error('the drawing cannot be shown'));
+                    };
+                    if (typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
+                        url = URL.createObjectURL(new Blob([text], {type: 'image/svg+xml'}));
+                        costume.source.src = url;
+                    } else {
+                        costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                    }
                 });
             }
         };
@@ -580,8 +610,17 @@ export class CostumeStore {
     // what a sprite touches would change with them.
     _outline (costume, scale) {
         const silhouette = new Silhouette();
-        silhouette.update(this._rasterizeSvgMIP(costume, scale));
-        silhouette.unlazy();
+        const canvas = this._rasterizeSvgMIP(costume, scale);
+        // Copying a vector-only canvas once more does not change its pixels. Read it directly:
+        // that copy is half of preparing an outline. Photographs inside a drawing can round through
+        // the copy differently, so they keep the exact old path.
+        if (!costume.photo && canvas) {
+            const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+            silhouette.updatePixels(width, height, canvas.getContext('2d').getImageData(0, 0, width, height).data);
+        } else {
+            silhouette.update(canvas);
+            silhouette.unlazy();
+        }
         return silhouette;
     }
 
@@ -648,6 +687,7 @@ export class CostumeStore {
         this.atlas.pages.length = 0;
         this.atlas.copyCanvas = null;
         this.atlasCanvas = this.atlasCtx = null;
+        this.normalizedSvgs.clear();
         this.bytes = 0;
         this.costumes = [];
         this.closed.clear();
