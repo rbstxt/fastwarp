@@ -28,10 +28,15 @@ jobs:
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$ID" --part 0/1 >/dev/null
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
           mkdir -p out
-          variants="main full norun noend nopass lean core coreend npold"
-          for k in 1 2; do
-            order="$variants"
-            if [ $(((k + ${#ID}) % 2)) = 1 ]; then order=$(echo $variants | awk '{for (i=NF;i;i--) printf "%s%s",$i,(i?OFS:ORS)}'); fi
+          variants="main final noshort fullshort lean"
+          for k in 1 2 3 4 5; do
+            case $k in
+              1) order="main final noshort fullshort lean" ;;
+              2) order="final noshort fullshort lean main" ;;
+              3) order="noshort fullshort lean main final" ;;
+              4) order="fullshort lean main final noshort" ;;
+              5) order="lean main final noshort fullshort" ;;
+            esac
             for v in $order; do
               rm -rf dist
               cp -r "../x_$v" dist
