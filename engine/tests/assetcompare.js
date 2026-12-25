@@ -9,7 +9,9 @@ const counters = {
     drawImage: 0,
     getImageData: 0,
     texImage: 0,
-    texSubImage: 0
+    texSubImage: 0,
+    createBitmap: 0,
+    workerMessage: 0
 };
 
 const timeMethod = (object, method, counter) => {
@@ -32,6 +34,18 @@ timeMethod(CanvasRenderingContext2D.prototype, 'getImageData', 'getImageData');
 timeMethod(WebGL2RenderingContext.prototype, 'texImage2D', 'texImage');
 timeMethod(WebGL2RenderingContext.prototype, 'texSubImage2D', 'texSubImage');
 if (typeof SVGGraphicsElement !== 'undefined') timeMethod(SVGGraphicsElement.prototype, 'getBBox', 'getBBox');
+if (typeof createImageBitmap === 'function') {
+    const plainCreateImageBitmap = window.createImageBitmap;
+    window.createImageBitmap = function (...args) {
+        const start = performance.now();
+        try {
+            return plainCreateImageBitmap.apply(this, args);
+        } finally {
+            counters.createBitmap += performance.now() - start;
+        }
+    };
+}
+if (typeof Worker === 'function') timeMethod(Worker.prototype, 'postMessage', 'workerMessage');
 const plainEncodeURIComponent = window.encodeURIComponent;
 window.encodeURIComponent = function (...args) {
     const start = performance.now();
@@ -183,6 +197,11 @@ const prepare = async (build, info) => {
     await renderer.costumes.openAll();
     const openElapsed = performance.now() - openStart;
 
+    const prepareStart = performance.now();
+    while (renderer.costumes.prepareOutline());
+    if (renderer.costumes.finishOutlines) await renderer.costumes.finishOutlines();
+    const prepareElapsed = performance.now() - prepareStart;
+
     let mipMs = 0, outlineMs = 0;
     const records = [];
     for (const [globalId, description] of descriptions.entries()) {
@@ -204,6 +223,7 @@ const prepare = async (build, info) => {
         elapsed: +elapsed.toFixed(3),
         addElapsed: +addElapsed.toFixed(3),
         openElapsed: +openElapsed.toFixed(3),
+        prepareElapsed: +prepareElapsed.toFixed(3),
         mipMs: +mipMs.toFixed(3),
         outlineMs: +outlineMs.toFixed(3),
         timed,

@@ -50,7 +50,7 @@ const compareRecords = (base, opt) => {
 };
 
 const withoutRecords = result => Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'records'));
-const blankTotals = () => ({mainMs: 0, elapsed: 0, addElapsed: 0, openElapsed: 0, mipMs: 0, outlineMs: 0, timed: {}});
+const blankTotals = () => ({mainMs: 0, elapsed: 0, addElapsed: 0, openElapsed: 0, prepareElapsed: 0, mipMs: 0, outlineMs: 0, timed: {}});
 const combine = (baseProjects, optProjects) => {
     const projects = [];
     const totals = {
@@ -79,17 +79,18 @@ const combine = (baseProjects, optProjects) => {
         for (const side of ['base', 'opt']) {
             const result = side === 'base' ? base : opt, total = totals[side];
             if (!result) continue;
-            for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'mipMs', 'outlineMs']) total[key] += result[key];
+            for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'prepareElapsed', 'mipMs', 'outlineMs']) total[key] += result[key];
             for (const [key, value] of Object.entries(result.timed)) total.timed[key] = (total.timed[key] || 0) + value;
         }
     }
     for (const side of ['base', 'opt']) {
-        for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'mipMs', 'outlineMs']) totals[side][key] = +totals[side][key].toFixed(3);
+        for (const key of ['mainMs', 'elapsed', 'addElapsed', 'openElapsed', 'prepareElapsed', 'mipMs', 'outlineMs']) totals[side][key] = +totals[side][key].toFixed(3);
         for (const key in totals[side].timed) totals[side].timed[key] = +totals[side].timed[key].toFixed(3);
     }
     totals.ratios = {
         main: totals.opt.mainMs / totals.base.mainMs,
         elapsed: totals.opt.elapsed / totals.base.elapsed,
+        prepare: totals.opt.prepareElapsed / totals.base.prepareElapsed,
         mip: totals.opt.mipMs / totals.base.mipMs,
         outline: totals.opt.outlineMs / totals.base.outlineMs
     };
