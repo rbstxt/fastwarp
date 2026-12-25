@@ -22,6 +22,27 @@ const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
 
+// Copies an already rasterized drawing and reads it back away from the main thread. The first
+// canvas is transferred as an ImageBitmap; the copy keeps the canvas smoothing choice because a
+// one-to-one copy is not always a plain copy in Chromium's rasterizer.
+const OUTLINE_WORKER_SOURCE = `
+self.onmessage = event => {
+    const {id, bitmap, width, height, nearest} = event.data;
+    try {
+        const canvas = new OffscreenCanvas(width, height);
+        const context = canvas.getContext('2d');
+        context.imageSmoothingEnabled = !nearest;
+        context.clearRect(0, 0, width, height);
+        context.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+        const pixels = context.getImageData(0, 0, width, height);
+        self.postMessage({id, ok: true, pixels: pixels.data.buffer}, [pixels.data.buffer]);
+    } catch (error) {
+        self.postMessage({id, ok: false, error: String(error && error.message || error)});
+    }
+};
+`;
+
 const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
     image.naturalHeight || image.videoHeight || image.height
@@ -200,6 +221,13 @@ export class CostumeStore {
         this.atlasCanvas = null;
         this.atlasCtx = null;
         this.normalizedSvgs = new Map();
+        this.outlineWorker = null;
+        this.outlineWorkerURL = null;
+        this.outlineWorkerBad = false;
+        this.outlineCallbacks = new Map();
+        this.outlineMessage = 0;
+        this.outlineJobs = new Set();
+        this.outlineGeneration = 0;
         this.onSpare = null;
         this.onDeleteTexture = null;
     }
@@ -492,6 +520,95 @@ export class CostumeStore {
         return [left, top, width, height, Math.ceil(box[2] * width) - left, Math.ceil(box[3] * height) - top];
     }
 
+    _outlineWorkerAvailable () {
+        return typeof Worker === 'function' && typeof OffscreenCanvas === 'function' &&
+            typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL &&
+            typeof createImageBitmap === 'function' && !this.outlineWorkerBad;
+    }
+
+    _getOutlineWorker () {
+        if (!this._outlineWorkerAvailable()) return null;
+        if (this.outlineWorker) return this.outlineWorker;
+        try {
+            this.outlineWorkerURL = URL.createObjectURL(new Blob([OUTLINE_WORKER_SOURCE], {type: 'text/javascript'}));
+            const worker = new Worker(this.outlineWorkerURL);
+            worker.addEventListener('message', event => {
+                const {id, ok, pixels, error} = event.data;
+                const callback = this.outlineCallbacks.get(id);
+                if (!callback) return;
+                this.outlineCallbacks.delete(id);
+                if (ok) callback.resolve(new Uint8ClampedArray(pixels));
+                else callback.reject(new Error(error));
+            });
+            worker.addEventListener('error', () => {
+                this.outlineWorkerBad = true;
+                for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the outline worker stopped'));
+                this.outlineCallbacks.clear();
+            });
+            this.outlineWorker = worker;
+            return worker;
+        } catch (error) {
+            this.outlineWorkerBad = true;
+            return null;
+        }
+    }
+
+    _copyOutlineInWorker (bitmap, width, height, nearest) {
+        const worker = this._getOutlineWorker();
+        if (!worker) return Promise.reject(new Error('no outline worker'));
+        return new Promise((resolve, reject) => {
+            const id = ++this.outlineMessage;
+            this.outlineCallbacks.set(id, {resolve, reject});
+            try {
+                worker.postMessage({id, bitmap, width, height, nearest}, [bitmap]);
+            } catch (error) {
+                this.outlineCallbacks.delete(id);
+                reject(error);
+            }
+        });
+    }
+
+    // Rasterizes on the main thread exactly as the synchronous path does, then lets a worker do
+    // the copy whose pixels are read back. The expensive GPU wait leaves the main thread.
+    _prepareOutlineInWorker (costume, scale) {
+        const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+        const canvas = this._rasterizeSvgMIP(costume, scale);
+        if (!canvas) return;
+        const generation = this.outlineGeneration, nearest = !costume.photo;
+        const done = (async () => {
+            try {
+                const bitmap = await createImageBitmap(canvas);
+                if (generation !== this.outlineGeneration) {
+                    bitmap.close();
+                    return;
+                }
+                const pixels = await this._copyOutlineInWorker(bitmap, width, height, nearest);
+                if (generation !== this.outlineGeneration || costume.silhouetteScale || costume.early) return;
+                const silhouette = new Silhouette();
+                silhouette.updatePixels(width, height, pixels);
+                costume.early = {scale, silhouette};
+            } catch (error) {
+                // A missing worker only means that a later question uses the synchronous path.
+            }
+        })();
+        this.outlineJobs.add(done);
+        done.then(() => this.outlineJobs.delete(done));
+    }
+
+    finishOutlines () {
+        return Promise.all([...this.outlineJobs]);
+    }
+
+    _stopOutlineWorker () {
+        this.outlineGeneration++;
+        for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the costume store was reset'));
+        this.outlineCallbacks.clear();
+        if (this.outlineWorker) this.outlineWorker.terminate();
+        if (this.outlineWorkerURL) URL.revokeObjectURL(this.outlineWorkerURL);
+        this.outlineWorker = this.outlineWorkerURL = null;
+        this.outlineWorkerBad = false;
+    }
+
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
     prepareOutline () {
@@ -501,7 +618,8 @@ export class CostumeStore {
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
                 costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
             this.outlineRoom -= size;
-            costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
+            if (this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, 1);
+            else costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
             return true;
         }
         return false;
@@ -678,6 +796,7 @@ export class CostumeStore {
     }
 
     dispose () {
+        this._stopOutlineWorker();
         for (const holder of this.holders) {
             if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
             this.gl.deleteTexture(holder.texture);
