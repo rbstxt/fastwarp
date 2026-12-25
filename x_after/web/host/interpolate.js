@@ -10,7 +10,7 @@ import {TargetOffset as T} from './targets.js';
 
 const RAD = Math.PI / 180;
 // 64-bit words from the start of a target.
-const X = T.x >> 3, Y = T.y >> 3, DIRECTION = T.direction >> 3, SIZE = T.size >> 3, GHOST = (T.effects >> 3) + 6;
+const X = T.x >>> 3, Y = T.y >>> 3, DIRECTION = T.direction >>> 3, SIZE = T.size >>> 3, GHOST = (T.effects >>> 3) + 6;
 // One row of `before`: x, y, direction, size, ghost, costume, rotation style.
 const ROW = 7;
 // One row of `moves`: the target's first word, which of its numbers move, and then from and to of each.
@@ -40,15 +40,15 @@ export class Interpolator {
         const before = this.before;
         let at = 0;
         for (const target of targets) {
-            const word = target.ptr >> 3, half = target.ptr >> 2;
-            if (target.isStage || !i32[half + (T.visible >> 2)]) continue;
+            const word = target.ptr >>> 3, half = target.ptr >>> 2;
+            if (target.isStage || !i32[half + (T.visible >>> 2)]) continue;
             before[at] = f64[word + X];
             before[at + 1] = f64[word + Y];
             before[at + 2] = f64[word + DIRECTION];
             before[at + 3] = f64[word + SIZE];
             before[at + 4] = f64[word + GHOST];
-            before[at + 5] = i32[half + (T.costume >> 2)];
-            before[at + 6] = i32[half + (T.rotationStyle >> 2)];
+            before[at + 5] = i32[half + (T.costume >>> 2)];
+            before[at + 6] = i32[half + (T.rotationStyle >>> 2)];
             rows.set(target, at);
             at += ROW;
         }
@@ -67,18 +67,18 @@ export class Interpolator {
         for (const target of runtime.targets) {
             const row = rows.get(target);
             if (row === undefined) continue;
-            const word = target.ptr >> 3, half = target.ptr >> 2;
+            const word = target.ptr >>> 3, half = target.ptr >>> 2;
             const x = f64[word + X], y = f64[word + Y], direction = f64[word + DIRECTION], size = f64[word + SIZE], ghost = f64[word + GHOST];
             const x0 = before[row], y0 = before[row + 1], direction0 = before[row + 2], size0 = before[row + 3], ghost0 = before[row + 4];
             if ((x === x0 && y === y0 && direction === direction0 && size === size0 && ghost === ghost0) ||
-                !i32[half + (T.visible >> 2)]) continue;
+                !i32[half + (T.visible >>> 2)]) continue;
             let kinds = 0;
             const far = Math.hypot(x - x0, y - y0);
             // Long jumps are meant to be instant. No sprite reaches less than 50, so few need their size known.
             if ((Math.abs(x - x0) > 0.1 || Math.abs(y - y0) > 0.1) && (far < 50 || far < this.reach(target))) kinds = PLACE;
             if (ghost !== ghost0 && Math.abs(ghost - ghost0) < 25) kinds |= FADE;
-            const style = i32[half + (T.rotationStyle >> 2)];
-            if (i32[half + (T.costume >> 2)] === before[row + 5]) {
+            const style = i32[half + (T.rotationStyle >>> 2)];
+            if (i32[half + (T.costume >>> 2)] === before[row + 5]) {
                 // Quarter turns are meant to be instant too.
                 if (direction !== direction0 && style === 0 && before[row + 6] === 0 &&
                     (direction % 90 !== 0 || direction0 % 90 !== 0)) kinds |= TURN;
