@@ -6,6 +6,8 @@
 //! changed, but for what they call:
 //!
 //! - Reading the clock is a load of the word that `tick.rs` keeps right, where there is one.
+//! - The look at whether a script has run for 500 ms counts down in place, and calls the compiler's function for the rest.
+//! - The compiler's branch hints go with the code, as `hints::said`: their section counts bytes.
 //! - `throw` in a script itself, which ends the script by way of `run`, is a plain return.
 //! - `broadcast` and `busy` try to do without the host (`send`, `wait`).
 //! - A custom block that can stop in the middle is called through `enter`, which notes in its frame which one it is
@@ -16,7 +18,7 @@
 use crate::tick::Source;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
 use wasm_encoder::{BlockType, Catch, Encode, Function, InstructionSink, MemArg, MemArgTarget, ValType};
 use wasmparser::{BinaryReader, ElementItems, ElementSectionReader, FunctionBody, ImportSectionReader, Operator, TypeRef};
@@ -174,6 +176,8 @@ fn append(data: &[u8], more: u32, items: impl FnOnce(&mut Vec<u8>)) -> Result<Ve
 
 /// The functions of a module by number, before and after what is added.
 struct Numbers {
+    /// See `stuck`.
+    stuck: Option<u32>,
     now: u32,
     days: Option<u32>,
     broadcast: Option<u32>,
@@ -291,7 +295,9 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let count_all = scripts.len() + blocks.len();
     let parts = if count_all > GROUP { count_all.div_ceil(GROUP) as u32 } else { 0 };
     let asks_first = [asks_first(find(10), imports, rt_send, broadcast)?, asks_first(find(10), imports, rt_busy, busy)?];
-    let numbers = Numbers { now, days, broadcast, busy, asks_first, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let hints = branch_hints(sections.iter().filter(|s| s.0 == 0).map(|s| s.1))?;
+    let stuck = stuck(find(10), imports)?;
+    let numbers = Numbers { stuck, now, days, broadcast, busy, asks_first, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
     // The compiler's `run`, by its place among the functions with code.
     let mut old_run = None;
@@ -353,7 +359,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                     bodies.push((imports + i, &data[pos..pos + size]));
                     pos += size;
                 }
-                let one = |&(f, body): &(u32, &[u8])| if old_run == Some(f) { Ok(Some(run(at, &numbers, None).into_raw_body())) } else { rewrite(body, known.contains(&f), at, &numbers) };
+                let one = |&(f, body): &(u32, &[u8])| if old_run == Some(f) { Ok(Some(run(at, &numbers, None).into_raw_body())) } else { rewrite(body, known.contains(&f), numbers.stuck.is_none_or(|stuck| stuck == f), at, &numbers, hints.get(&f).map_or(&[], |h| h)) };
                 // Worth other threads only where there are many.
                 let new: Vec<Option<Vec<u8>>> = if data.len() > 1 << 18 { bodies.par_iter().map(one).collect::<Result<_>>()? } else { bodies.iter().map(one).collect::<Result<_>>()? };
                 for ((_, body), new) in bodies.iter().zip(&new) {
@@ -372,6 +378,61 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
 }
 
 /// The function among the first ones that calls `own` and then `host`, and nothing else.
+/// What the compiler says of its branches, by function: where the `if` is in the function's body, and whether it is likely.
+fn branch_hints<'a>(customs: impl Iterator<Item = &'a [u8]>) -> Result<HashMap<u32, Vec<(u32, bool)>>> {
+    let mut all = HashMap::new();
+    for data in customs {
+        let Some(mut rest) = data.strip_prefix(b"\x19metadata.code.branch_hint").map(|rest| rest.iter().copied()) else { continue };
+        let mut number = || -> Result<u32> {
+            let (mut n, mut shift) = (0, 0);
+            loop {
+                let byte = rest.next().context("truncated branch hints")?;
+                n |= u32::from(byte & 127).checked_shl(shift).context("a branch hint that is too long")?;
+                shift += 7;
+                if byte < 128 {
+                    return Ok(n);
+                }
+            }
+        };
+        for _ in 0..number()? {
+            let function = number()?;
+            let mut own = Vec::new();
+            for _ in 0..number()? {
+                let (at, _, likely) = (number()?, number()?, number()?);
+                own.push((at, likely != 0));
+            }
+            all.insert(function, own);
+        }
+    }
+    Ok(all)
+}
+
+/// The compiler's function that each round of a loop without a pause calls, to stop a script after 500 ms. It counts down
+/// and seldom does more. It has no parameters and begins with that; `None` where the module has none like it.
+fn stuck(code: Option<&[u8]>, imports: u32) -> Result<Option<u32>> {
+    let Some(code) = code else { return Ok(None) };
+    let mut pos = 0;
+    for i in 0..read_leb(code, &mut pos)?.min(64) {
+        let size = read_leb(code, &mut pos)? as usize;
+        let body = &code[pos..pos + size];
+        pos += size;
+        let mut reader = FunctionBody::new(BinaryReader::new(body, 0)).get_operators_reader()?;
+        let mut first = Vec::new();
+        while first.len() < 10 && !reader.eof() {
+            first.push(reader.read()?);
+        }
+        use Operator::*;
+        let count = crate::host::io::WARP_COUNT as u64;
+        if let [GlobalGet { global_index: 0 }, GlobalGet { global_index: 0 }, I32Load { memarg: a }, I32Const { value: 1 }, I32Sub, LocalTee { local_index: x }, I32Store { memarg: b }, LocalGet { local_index: y }, I32Const { value: 0 }, I32GtS] = &first[..]
+            && x == y
+            && [a, b].iter().all(|m| m.offset == count)
+        {
+            return Ok(Some(imports + i));
+        }
+    }
+    Ok(None)
+}
+
 fn asks_first(code: Option<&[u8]>, imports: u32, own: Option<u32>, host: Option<u32>) -> Result<Option<u32>> {
     let (Some(code), Some(own), Some(host)) = (code, own, host) else { return Ok(None) };
     let mut pos = 0;
@@ -402,9 +463,11 @@ fn arg(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, alig
 fn clock(s: &mut InstructionSink, at: u32) { s.i32_const(at as i32).i64_atomic_load(arg(0, 3)).f64_reinterpret_i64(); }
 
 /// `None`: nothing to change.
-fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<Option<Vec<u8>>> {
-    let Numbers { now, days, broadcast, busy, asks_first, .. } = *numbers;
-    if !body.contains(&0x10) && !(script && body.contains(&0x08)) {
+/// `counts`: this may be the compiler's function that looks whether 500 ms are over.
+fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Numbers, hints: &[(u32, bool)]) -> Result<Option<Vec<u8>>> {
+    let Numbers { stuck, now, days, broadcast, busy, asks_first, .. } = *numbers;
+    let mut hints = hints.iter().peekable();
+    if hints.len() == 0 && !body.contains(&0x10) && !(script && body.contains(&0x08)) {
         return Ok(None);
     }
     let mut reader = FunctionBody::new(BinaryReader::new(body, 0)).get_operators_reader()?;
@@ -425,12 +488,18 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
             s.drop().i32_const(0);
         }
         io = matches!(operator, Operator::GlobalGet { global_index: 0 });
-        counted |= !script && matches!(operator, Operator::I32Store { memarg } if memarg.offset == crate::host::io::WARP_COUNT as u64);
+        counted |= counts && !script && matches!(operator, Operator::I32Store { memarg } if memarg.offset == crate::host::io::WARP_COUNT as u64);
         match operator {
             Operator::Call { function_index: f } => match Some(f) {
                 _ if f == now && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::NOW),
                 // Made-up time moves on with that question.
                 _ if f == now && matches!(at.clock, Source::Host | Source::Recorded) && std::mem::take(&mut counted) => _ = s.i32_const((at.ctl + ctl::LATE) as i32).i32_const(1).i32_store(arg(0, 2)).call(f),
+                // Counts down here, and once more there.
+                f if f == stuck && f.is_some() => {
+                    let count = arg(crate::host::io::WARP_COUNT, 2);
+                    s.global_get(0).global_get(0).i32_load(count).i32_const(1).i32_sub().i32_store(count);
+                    s.global_get(0).i32_load(count).i32_const(0).i32_gt_s().if_(BlockType::Result(ValType::I32)).i32_const(0).else_().call(f.unwrap()).end();
+                }
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast || f == asks_first[0] => _ = s.call(numbers.send()),
                 f if f == busy || f == asks_first[1] => _ = s.call(numbers.wait()),
@@ -440,6 +509,10 @@ fn rewrite(body: &[u8], script: bool, at: Places, numbers: &Numbers) -> Result<O
             Operator::Try { .. } | Operator::TryTable { .. } => caught = true,
             Operator::Throw { tag_index: 0 } if script && !caught => _ = s.i32_const(0).return_(),
             _ => {}
+        }
+        if let Some(&(_, likely)) = hints.next_if(|h| h.0 as usize == start) {
+            new = crate::hints::said(likely);
+            new.extend_from_slice(&body[start..reader.original_position()]);
         }
         if !new.is_empty() {
             out.extend_from_slice(&body[copied..start]);

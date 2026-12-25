@@ -119,8 +119,8 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
     }
     let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script && !fast.contains(&f));
     let one = |(body, ty): (&FunctionBody, &u32)| {
-        let ops = crate::exnref::ops(body)?;
-        rewrite(body, params[*ty as usize], &ops, &cold_arms(&ops, &is_slow), &order)
+        let (ops, said) = heard(crate::exnref::ops(body)?);
+        rewrite(body, params[*ty as usize], &ops, &cold_arms(&ops, &is_slow, &said), &order)
     };
     let functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
     let (mut hints, mut hinted, mut code) = (Vec::new(), 0u32, Vec::with_capacity(module.len()));
@@ -198,8 +198,38 @@ struct Open {
 
 type Op<'a> = (Operator<'a>, std::ops::Range<usize>);
 
+/// Two operators that do nothing, in front of an `if` that the compiler has given a hint: by this number and the next one.
+const SAID: i32 = 0x0FA5_7C0D;
+
+/// Says whether the `if` after this is likely.
+pub fn said(likely: bool) -> Vec<u8> {
+    let mut out = vec![0x41];
+    signed(&mut out, (SAID + likely as i32) as i64);
+    out.push(0x1A);
+    out
+}
+
+/// The operators without what `said` made, and what it said, by the index of the `if`.
+fn heard(ops: Vec<Op>) -> (Vec<Op>, std::collections::HashMap<usize, bool>) {
+    let mut said = std::collections::HashMap::new();
+    let is = |op: &Op| matches!(op.0, Operator::I32Const { value: SAID | SAID_LIKELY });
+    if !ops.iter().any(is) {
+        return (ops, said);
+    }
+    let mut out: Vec<Op> = Vec::with_capacity(ops.len());
+    for op in ops {
+        if let Operator::I32Const { value: value @ (SAID | SAID_LIKELY) } = op.0 {
+            said.insert(out.len(), value == SAID_LIKELY);
+        } else if !(matches!(op.0, Operator::Drop) && said.contains_key(&out.len())) {
+            out.push(op);
+        }
+    }
+    (out, said)
+}
+const SAID_LIKELY: i32 = SAID + 1;
+
 /// By the index of the operator.
-fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
+fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool, said: &std::collections::HashMap<usize, bool>) -> Vec<Cold> {
     let mut cold = vec![Cold::None; ops.len()];
     let mut open: Vec<Open> = Vec::new();
     for (i, (op, _)) in ops.iter().enumerate() {
@@ -237,6 +267,13 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                     } else {
                         Cold::None
                     };
+                }
+                // What is seen here has more to it than what the compiler says, which goes by calls alone.
+                if let Some(at) = o.undecided
+                    && cold[at] == Cold::None
+                    && let Some(likely) = said.get(&at)
+                {
+                    cold[at] = if *likely { Cold::Else } else { Cold::Then };
                 }
                 if let Some(outer) = open.last_mut() {
                     let to = &mut outer.arms[outer.has_else as usize];
