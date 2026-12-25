@@ -48,3 +48,24 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "pair-${{ matrix.part }}", path: engine/out/*.json, if-no-files-found: ignore, retention-days: 7 }
+  # ScratchBench in V8 with the branch hints that Chrome reads.
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: |
+          . ./pair.env; lscpu | grep Model
+          for v in old:$OLD new:$NEW; do
+            n=${v%%:*}; sha=$(gh run view "${v#*:}" --json headSha -q .headSha); git fetch -q --depth 1 origin "$sha"
+            mkdir -p "$RUNNER_TEMP/$n"; git archive "$sha" engine/web tools/native-bench | tar -x -C "$RUNNER_TEMP/$n"
+            gh run download "${v#*:}" -n wasm -D "$RUNNER_TEMP/$n/engine/dist"
+          done
+          sh tools/native-bench/suite.sh "$RUNNER_TEMP/suite" | tail -1
+          for k in 1 2 3 4 5 6; do for n in $([ $((k % 2)) = 0 ] && echo old new || echo new old); do
+            node --experimental-wasm-branch-hinting "$RUNNER_TEMP/$n/tools/native-bench/v8-host.mjs" "$RUNNER_TEMP/suite" --stream | sed "s/^/BENCH $n /" > "$RUNNER_TEMP/$n.$k"
+          done; done
+          cat "$RUNNER_TEMP"/old.* "$RUNNER_TEMP"/new.*
