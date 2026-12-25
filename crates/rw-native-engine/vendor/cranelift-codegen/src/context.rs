@@ -232,7 +232,7 @@ impl Context {
                 self.compute_domtree();
                 self.compute_loop_analysis();
             }
-            calls_aside(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis);
+            if false { calls_aside(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis); }
         }
 
         Ok(())
