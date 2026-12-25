@@ -82,9 +82,21 @@ pub mod ctl {
     pub const PICTURE: u32 = LAYERS + 4;
     /// 1 while the only thread there is runs in `pass`: it may take its next turn without coming back (see `turn`).
     pub const ALONE: u32 = PICTURE + 4;
+    /// What a changed picture means to `pass`: one of `follows`.
+    pub const FOLLOWS: u32 = ALONE + 4;
     /// When the passes of this frame end.
-    pub const UNTIL: u32 = (ALONE + 4 + 7) / 8 * 8;
+    pub const UNTIL: u32 = (FOLLOWS + 4 + 7) / 8 * 8;
     pub const END: u32 = UNTIL + 8;
+}
+
+/// What follows when a pass has changed the picture.
+pub mod follows {
+    /// The frame ends.
+    pub const END: u32 = 0;
+    /// More passes, in turbo mode and in a recording: once it is known that there is a new picture, nothing else has to be done.
+    pub const PASSES: u32 = 1;
+    /// The host has bubbles to look after.
+    pub const BUBBLES: u32 = 2;
 }
 
 /// A sprite of the project with what its clones have in common.
@@ -215,6 +227,7 @@ pub struct Places {
     pub ctl: u32,
     pub io: u32,
     pub cmd: u32,
+    pub look: u32,
     /// `Memory`: `ctl::NOW` and `ctl::DAYS` are kept right while scripts run.
     pub clock: Source,
 }
@@ -280,7 +293,8 @@ impl Numbers {
     fn wait(&self) -> u32 { self.send() + 1 }
     fn make(&self, myself: bool) -> u32 { self.send() + 2 + myself as u32 }
     fn delete(&self) -> u32 { self.send() + 4 }
-    fn pass(&self) -> u32 { self.send() + 5 }
+    fn changed(&self) -> u32 { self.send() + 5 }
+    fn pass(&self) -> u32 { self.send() + 6 }
     fn part(&self, i: u32) -> u32 { self.pass() + 1 + i }
     /// All that `pass` calls, by `thread::LEAF_FUNC`.
     fn all(&self) -> Vec<u32> { self.scripts.iter().chain(&self.blocks).copied().collect() }
@@ -403,6 +417,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     code.push((2, make(at, &numbers, false)));
     code.push((2, make(at, &numbers, true)));
     code.push((2, delete(at)));
+    code.push((2, changed(at)));
     code.push((3, pass(at, &numbers, None)));
     let functions = numbers.all();
     if numbers.parts > 0 {
@@ -644,7 +659,7 @@ fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Number
                     s.global_get(0).global_get(0).i32_load(count).i32_const(1).i32_sub().i32_store(count);
                     s.global_get(0).i32_load(count).i32_const(0).i32_gt_s().if_(BlockType::Result(ValType::I32)).i32_const(0).else_().call(f.unwrap()).end();
                 }
-                f if f == more && f.is_some() && at.clock != Source::Host => turn(&mut s, at, now),
+                f if f == more && f.is_some() && at.clock != Source::Host => turn(&mut s, at, numbers),
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast || f == asks_first[0] => _ = s.call(numbers.send()),
                 f if f == busy || f == asks_first[1] => _ = s.call(numbers.wait()),
@@ -976,6 +991,7 @@ fn make(at: Places, numbers: &Numbers, myself: bool) -> Function {
     }
     more!(CLONES);
     more!(LAYERS);
+    forget(&mut c, at);
     get!(sprite, sprite::HEARS).if_(EMPTY);
     more!(LAYOUT);
     c.end();
@@ -1056,6 +1072,7 @@ fn delete(at: Places) -> Function {
     }
     count!(CLONES, -1);
     count!(LAYERS, 1);
+    forget(&mut c, at);
     get!(sprite, sprite::HEARS).if_(EMPTY);
     count!(LAYOUT, 1);
     c.end();
@@ -1166,11 +1183,11 @@ fn run(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
 
 /// What `pass` does between two turns of the only thread there is, right in its script: leaves 1 if the next turn has begun,
 /// and 0 if the script has to come back.
-fn turn(c: &mut InstructionSink, at: Places, now: u32) {
+fn turn(c: &mut InstructionSink, at: Places, numbers: &Numbers) {
     let base = at.ctl as i32;
     let load = |c: &mut InstructionSink, word: u32| _ = c.i32_const(base).i32_load(arg(word, 2));
     let of_thread = |c: &mut InstructionSink, word: u32| { load(c, ctl::ACTIVE); c.i32_load(arg(word, 2)); };
-    picture(c, at);
+    picture(c, at, numbers);
     load(c, ctl::DETACHED);
     c.i32_or();
     load(c, ctl::LEN);
@@ -1186,7 +1203,7 @@ fn turn(c: &mut InstructionSink, at: Places, now: u32) {
         load(c, ctl::LIMIT);
         c.i32_ne();
     } else {
-        if at.clock == Source::Memory { clock(c, at.ctl + ctl::NOW) } else { _ = c.call(now) }
+        if at.clock == Source::Memory { clock(c, at.ctl + ctl::NOW) } else { _ = c.call(numbers.now) }
         c.i32_const(base).f64_load(arg(ctl::UNTIL, 3)).f64_lt();
     }
     c.i32_and().if_(BlockType::Result(ValType::I32));
@@ -1200,13 +1217,52 @@ fn turn(c: &mut InstructionSink, at: Places, now: u32) {
     c.i32_const(1).else_().i32_const(0).end();
 }
 
-/// Leaves 0 unless the picture has changed, or may have.
-fn picture(c: &mut InstructionSink, at: Places) {
+/// As `ahead::forget`.
+fn forget(c: &mut InstructionSink, at: Places) { c.i32_const(at.look as i32).i32_const(0).i32_store(arg(crate::ahead::look::VALID, 2)); }
+
+/// Leaves 0 unless the picture has changed and the host has to know.
+fn picture(c: &mut InstructionSink, at: Places, numbers: &Numbers) {
     use crate::host::{cmd, io};
     c.i32_const(at.io as i32).i32_load(arg(io::REDRAW, 2));
     for word in [cmd::LINES, cmd::STAMPS, cmd::RUNS, cmd::CLEARED, cmd::ANY_DIRTY] {
         c.i32_const(at.cmd as i32).i32_load(arg(word, 2)).i32_or();
     }
+    c.if_(BlockType::Result(ValType::I32)).i32_const(at.cmd as i32).call(numbers.changed()).else_().i32_const(0).end();
+}
+
+/// `changed(cmd)`: something has marked the picture as changed; is it news, and one that can be seen? As `host::sync_redraw`, which
+/// takes far longer than a short pass, often only to find that a hidden sprite has moved or that there is a new picture already.
+fn changed(at: Places) -> Function {
+    use crate::host::{at as target, cmd, io};
+    let (cmds, body, t) = (0, 1, 2);
+    let mut f = Function::new([(2, ValType::I32)]);
+    let mut c = f.instructions();
+    let follows = |c: &mut InstructionSink| _ = c.i32_const(at.ctl as i32).i32_load(arg(ctl::FOLLOWS, 2));
+    c.i32_const(at.io as i32).i32_load(arg(io::REDRAW, 2)).if_(EMPTY);
+    follows(&mut c);
+    c.i32_const(follows::PASSES as i32).i32_ne().return_();
+    c.end();
+    follows(&mut c);
+    c.i32_const(follows::BUBBLES as i32).i32_eq();
+    for word in [cmd::LINES, cmd::STAMPS, cmd::RUNS, cmd::CLEARED] {
+        c.local_get(cmds).i32_load(arg(word, 2)).i32_or();
+    }
+    c.if_(EMPTY).i32_const(1).return_().end();
+    // The rest is about sprites.
+    c.i32_const(at.ctl as i32).i32_load(arg(ctl::FRONT, 2)).local_set(body);
+    c.block(EMPTY).loop_(EMPTY);
+    c.local_get(body).i32_eqz().br_if(1);
+    c.local_get(body).i32_load(arg(body::TARGET, 2)).local_tee(t).i32_load(arg(target::DIRTY, 2)).if_(EMPTY);
+    c.local_get(t).i32_load(arg(target::VISIBLE, 2)).local_get(t).i32_load(arg(target::IS_STAGE, 2)).i32_or();
+    c.if_(EMPTY).i32_const(1).return_().end();
+    c.end();
+    c.local_get(body).i32_load(arg(body::BEHIND, 2)).local_set(body);
+    c.br(0).end().end();
+    // It is set again when one of the hidden ones is shown.
+    c.local_get(cmds).i32_const(0).i32_store(arg(cmd::ANY_DIRTY, 2));
+    c.i32_const(0);
+    c.end();
+    f
 }
 
 /// The passes over all threads. Goes on by itself while nothing needs the host: no picture to draw, no thread
@@ -1360,7 +1416,7 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
         // itself is no longer in the list.
         ctl!(LEN).i32_const(1).i32_xor();
         get!(p, PLACE).i32_or().i32_eqz().if_(EMPTY);
-        picture(&mut c, at);
+        picture(&mut c, at, numbers);
         ctl!(DETACHED).i32_or().i32_eqz();
         if at.clock == Source::Recorded {
             ctl!(PASSES).i32_const(1).i32_add();
@@ -1469,7 +1525,7 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     c.local_get(r).if_(EMPTY);
     c.i32_const(exit::REST).return_();
     c.end();
-    picture(&mut c, at);
+    picture(&mut c, at, numbers);
     ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);
     c.i32_const(exit::LOOK).return_();
     c.end();

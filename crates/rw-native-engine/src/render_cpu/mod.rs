@@ -97,6 +97,7 @@ fn is_visible(mem: &[u8], target: u32) -> bool { mem[target as usize + 100..][..
 fn is_stage(mem: &[u8], target: u32) -> bool { mem[target as usize + 124..][..4] != [0; 4] }
 
 /// What was worked out for a target, kept until what it came from changes.
+#[derive(Clone)]
 struct State {
     look: Look,
     /// Counts the changes that anybody can see.
@@ -430,6 +431,10 @@ struct Scene {
     /// 0xAARRGGBB, where AA tells in which scene the color was worked out.
     cells: Vec<u32>,
     age: u32,
+    /// Another one for each scene.
+    number: u32,
+    /// The last question found it unchanged, and came from a small sprite.
+    settled: bool,
 }
 
 /// Points of the sprite that last asked for a color, because projects ask for one color after the other.
@@ -456,6 +461,58 @@ struct Layer {
 }
 
 const PEN: usize = usize::MAX;
+
+/// So many points may a sprite cover that gets its answers in advance, with an edge around it. As in rt.blood.
+const SMALL: f64 = 64.0;
+
+fn is_small(b: &Bounds) -> bool { (b.right - b.left + 1.0) * (b.top - b.bottom + 1.0) <= SMALL }
+
+/// All that can be seen behind a sprite.
+struct Behind<'a> {
+    states: &'a [State],
+    layers: Vec<Layer>,
+    pen: &'a [u8],
+    pen_state: &'a State,
+    pen_size: (usize, usize),
+}
+
+impl Behind<'_> {
+    /// The color of a point, put together from the topmost layer down: 0xRRGGBB.
+    #[inline]
+    fn color(&self, x: i32, y: i32) -> u32 {
+        let (fx, fy) = (x as f64, y as f64);
+        let mut color = [0u8; 3];
+        let mut alpha = 1.0;
+        for layer in &self.layers {
+            if alpha == 0.0 {
+                break;
+            }
+            let [l, r, b, t] = layer.area;
+            if x < l || x > r || y < b || y > t {
+                continue;
+            }
+            let c = match &layer.picture {
+                Some(picture) => sample(&self.states[layer.state], picture, layer.size, self.states[layer.state].mask, fx, fy),
+                None => {
+                    let p = self.pen_state.affine.local(fx, fy);
+                    if p.iter().any(|v| *v < 0.0 || *v > 1.0) {
+                        continue;
+                    }
+                    let texel = |v: f32, n: usize| floor_i32(v as f64 * (n - 1) as f64).clamp(0, n as i32 - 1) as usize;
+                    let at = (texel(p[1], self.pen_size.1) * self.pen_size.0 + texel(p[0], self.pen_size.0)) * 4;
+                    self.pen.get(at..at + 4).map_or([0; 4], |px| px.try_into().unwrap())
+                }
+            };
+            // Rounded each time, because the original adds up in a Uint8ClampedArray.
+            for k in 0..3 {
+                color[k] = clamp_u8(color[k] as f64 + c[k] as f64 * alpha);
+            }
+            alpha *= 1.0 - c[3] as f64 / 255.0;
+        }
+        let [r, g, b] = color.map(|c| clamp_u8(c as f64 + 255.0 * alpha) as u32);
+        r << 16 | g << 8 | b
+    }
+}
 
 pub struct CpuRenderer {
     width: f64,
@@ -647,6 +704,34 @@ impl CpuRenderer {
         (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite())).then_some(b)
     }
 
+    /// The pictures of what is in `near`.
+    fn layers(&mut self, area: &Bounds) -> Vec<Layer> {
+        if self.near.iter().any(|n| n.0 == PEN) {
+            // The columns and rows that `Behind::color` reads for the corners, and one more for its rounding.
+            let (a, b) = (self.pen_state.affine.local(area.left, area.bottom), self.pen_state.affine.local(area.right, area.top));
+            let ends = |k: usize, n: usize| {
+                let (low, high) = (a[k].min(b[k]) as f64 * (n - 1) as f64, a[k].max(b[k]) as f64 * (n - 1) as f64);
+                ((floor(low) - 1.0).max(0.0) as usize, (floor(high) + 2.0).clamp(0.0, n as f64) as usize)
+            };
+            let ((left, right), (top, bottom)) = (ends(0, self.pen.width), ends(1, self.pen.height));
+            self.paint_pen(pen::Rect { left, right, top, bottom });
+        }
+        let mut layers = Vec::with_capacity(self.near.len());
+        for i in 0..self.near.len() {
+            let place = self.near[i].0;
+            if place == PEN {
+                layers.push(Layer { state: PEN, size: [self.width, self.height], picture: None, area: [i32::MIN, i32::MAX, i32::MIN, i32::MAX] });
+                continue;
+            }
+            let state = &self.states[place];
+            // Casting stops at the ends of i32.
+            let area = [floor(state.aabb.left) as i32, ceil(state.aabb.right) as i32, floor(state.aabb.bottom) as i32, ceil(state.aabb.top) as i32];
+            let Some(picture) = self.costumes.asked_picture(state.look.costume, self.near[i + 1..].iter().filter(|n| n.0 != PEN).map(|n| self.states[n.0].look.costume)) else { continue };
+            layers.push(Layer { state: place, size: self.size_of(place), picture: Some(picture), area });
+        }
+        layers
+    }
+
     fn stage(&self) -> Stage { Stage { width: self.width, height: self.height, exact: self.exact } }
 
     /// Makes a part of the pen layer show all commands.
@@ -752,8 +837,8 @@ fn whole(a: &Bounds) -> Option<[i32; 4]> {
 
 impl Renderer for CpuRenderer {
     fn reset(&mut self, stage_width: f64, stage_height: f64) {
-        let (exact, keeps_pen) = (self.exact, self.keeps_pen);
-        *self = CpuRenderer { exact, keeps_pen, ..CpuRenderer::new(stage_width, stage_height) };
+        let CpuRenderer { exact, keeps_pen, asks_touching, .. } = *self;
+        *self = CpuRenderer { exact, keeps_pen, asks_touching, ..CpuRenderer::new(stage_width, stage_height) };
     }
 
     fn add_costume(&mut self, global_id: u32, spec: &CostumeSpec<'_>) -> Metrics {
@@ -878,11 +963,123 @@ impl Renderer for CpuRenderer {
 
     /// `isTouchingColor`. Commands still in the buffer at `query.cmd` are taken out like in `flush_pen`, so
     /// the host has to call `rt_cmd_reset` afterwards, or better before with a `flush_pen` of its own.
+    fn changes(&self) -> u32 { self.costumes.changes }
+
+    fn settled(&self) -> Option<u32> { self.scene.settled.then_some(self.scene.number) }
+
+    fn ahead(&mut self, mem: &[u8], query: &ColorQuery<'_>, places: &[(f64, f64)], seen: &mut Vec<u32>, ends: &mut Vec<usize>) {
+        let Some(asker) = self.prepare(mem, query.target) else { return };
+        self.outline(asker);
+        let mut probe = self.states[asker].clone();
+        let (exact, half_width, half_height) = (self.exact, self.width / 2.0, self.height / 2.0);
+        // As `prepare` and `asked_box` for a sprite that only moves.
+        let go = |probe: &mut State, (x, y): (f64, f64)| -> Option<Bounds> {
+            (probe.look.x, probe.look.y) = (x, y);
+            probe.affine.place(x, y, exact);
+            probe.moved();
+            let b = snap(clamp(probe.fast, half_width, half_height));
+            (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite()) && is_small(&b)).then_some(b)
+        };
+        let mut moves = Vec::with_capacity(places.len());
+        let mut boxes: Vec<Bounds> = Vec::with_capacity(places.len());
+        for place in places {
+            let Some(asked) = go(&mut probe, *place) else { break };
+            moves.push((probe.affine, probe.aabb));
+            boxes.push(asked);
+        }
+        // What there is behind all of them. The last question has made sure of the other sprites.
+        self.near.clear();
+        let Some(mut all) = boxes.iter().copied().reduce(|a, b| union(&a, &b)) else { return };
+        for (i, now) in self.seen.iter().enumerate().take(query.targets.len()).rev() {
+            if i == 0 && !self.pen.empty {
+                self.near.push((PEN, all));
+            }
+            let other = query.targets[i];
+            let Some(now) = now.as_ref().filter(|now| now.target == other && other != query.target && is_visible(mem, other)) else { continue };
+            if now.hull {
+                // It is left out where only its larger box is met, and then what is there holds for that place alone.
+                let large = snap(self.states[now.place as usize].aabb);
+                if let Some(end) = boxes.iter().position(|b| meets(b, &large) && !meets(b, &now.snapped)) {
+                    boxes.truncate(end);
+                    let Some(rest) = boxes.iter().copied().reduce(|a, b| union(&a, &b)) else { return };
+                    all = rest;
+                }
+            }
+            if meets(&all, &now.snapped) {
+                self.near.push((now.place as usize, intersection(&all, &now.snapped)));
+            }
+        }
+        let layers = self.layers(&all);
+        // Asking for a picture may have made a larger one, and what is known is about the smaller ones.
+        if self.scene.changes != self.costumes.changes {
+            return;
+        }
+        let picture = match query.mask {
+            Some(_) => match self.costumes.asked_picture(probe.look.costume, std::iter::empty()) {
+                Some(picture) => Some(picture),
+                None => return,
+            },
+            None => None,
+        };
+        let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
+        let (across, age, size) = (middle_x as usize * 2 + 1, self.scene.age << 24, self.size_of(asker));
+        let behind = Behind { states: &self.states, layers, pen: &self.pen.layer, pen_state: &self.pen_state, pen_size: (self.pen.width, self.pen.height) };
+        // Where the matrix comes out the same, so does all else: positions are rounded to whole pixels.
+        let mut last = None;
+        for ((affine, aabb), asked) in moves.iter().zip(&boxes) {
+            (probe.affine, probe.aabb) = (*affine, *aabb);
+            let here = Some((affine.m12, affine.m13));
+            if last == here {
+                let from = ends.len().checked_sub(2).map_or(0, |k| ends[k]);
+                seen.extend_from_within(from..);
+                ends.push(seen.len());
+                continue;
+            }
+            last = here;
+            let area = if query.mask.is_some() { intersection(asked, &snap(probe.aabb)) } else { *asked };
+            let [left, right, bottom, top] = whole(&area).unwrap_or([0, -1, 0, -1]);
+            let covered = |x: i32, y: i32| match (&picture, query.mask) {
+                (Some(picture), Some(mask)) => {
+                    let c = sample(&probe, picture, size, probe.mask & !GHOST, x as f64, y as f64);
+                    c[3] > 0 && (((c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32) ^ mask) & 0xFCFCFC == 0
+                }
+                _ => probe.touching(size, x as f64, y as f64),
+            };
+            let row = |y: i32| (y + middle_y) as usize * across + (left + middle_x) as usize;
+            let width = (right - left + 1).max(0) as usize;
+            // Mostly it is all the same color, and one point of it is enough.
+            let color = if width > 0 { self.scene.cells[row(bottom)] } else { 0 };
+            let same = |cells: &[u32]| cells.iter().fold(0, |odd, cell| odd | (cell ^ color)) & 0xFFF8F8F0 == 0;
+            if color & 0xFF000000 == age && (bottom..=top).all(|y| same(&self.scene.cells[row(y)..][..width])) {
+                if covered((left + right) / 2, (bottom + top) / 2) || (bottom..=top).any(|y| (left..=right).any(|x| covered(x, y))) {
+                    seen.push(color & 0xF8F8F0);
+                }
+                ends.push(seen.len());
+                continue;
+            }
+            let first = seen.len();
+            for y in bottom..=top {
+                for x in left..=right {
+                    let cell = &mut self.scene.cells[(y + middle_y) as usize * across + (x + middle_x) as usize];
+                    if *cell & 0xFF000000 != age {
+                        *cell = age | behind.color(x, y);
+                    }
+                    let color = *cell & 0xF8F8F0;
+                    if !seen[first..].contains(&color) && covered(x, y) {
+                        seen.push(color);
+                    }
+                }
+            }
+            ends.push(seen.len());
+        }
+    }
+
     fn touching_color(&mut self, mem: &[u8], query: &ColorQuery<'_>) -> bool {
         if query.cmd != 0 {
             self.flush_pen(mem, query.cmd);
         }
         self.costumes.colors = true;
+        self.scene.settled = false;
         let Some(asker) = self.prepare(mem, query.target) else { return false };
         let Some(asked) = self.asked_box(asker) else { return false };
 
@@ -926,6 +1123,10 @@ impl Renderer for CpuRenderer {
         let want = query.color & 0xF8F8F0;
         same &= self.scene.others.len() == seen;
         self.scene.others.truncate(seen);
+        let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
+        let across = middle_x as usize * 2 + 1;
+        let cells = across * (middle_y as usize * 2 + 1);
+        self.scene.settled = same && whole_scene && is_small(&asked) && self.scene.changes == self.costumes.changes && self.scene.cells.len() == cells;
         if want != 0xF8F8F0 && self.near.is_empty() {
             return self.leave_scene(same);
         }
@@ -933,9 +1134,6 @@ impl Renderer for CpuRenderer {
         let area = if want == 0xF8F8F0 { asked } else { around.unwrap_or(asked) };
 
         self.show(asker);
-        let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
-        let across = middle_x as usize * 2 + 1;
-        let cells = across * (middle_y as usize * 2 + 1);
         // A small sprite that feels its way through a scene that stands still: mostly the last questions have found out all
         // that is behind it. Then neither pictures nor the asker's outline are needed.
         if same && whole_scene && self.scene.changes == self.costumes.changes && self.scene.cells.len() == cells
@@ -946,30 +1144,7 @@ impl Renderer for CpuRenderer {
         if query.mask.is_none() {
             self.outline(asker);
         }
-        // The pictures of what is near.
-        if self.near.iter().any(|n| n.0 == PEN) {
-            // The columns and rows that `shows` reads for the corners, and one more for its rounding.
-            let (a, b) = (self.pen_state.affine.local(area.left, area.bottom), self.pen_state.affine.local(area.right, area.top));
-            let ends = |k: usize, n: usize| {
-                let (low, high) = (a[k].min(b[k]) as f64 * (n - 1) as f64, a[k].max(b[k]) as f64 * (n - 1) as f64);
-                ((floor(low) - 1.0).max(0.0) as usize, (floor(high) + 2.0).clamp(0.0, n as f64) as usize)
-            };
-            let ((left, right), (top, bottom)) = (ends(0, self.pen.width), ends(1, self.pen.height));
-            self.paint_pen(pen::Rect { left, right, top, bottom });
-        }
-        let mut layers = Vec::with_capacity(self.near.len());
-        for i in 0..self.near.len() {
-            let place = self.near[i].0;
-            if place == PEN {
-                layers.push(Layer { state: PEN, size: [self.width, self.height], picture: None, area: [i32::MIN, i32::MAX, i32::MIN, i32::MAX] });
-                continue;
-            }
-            let state = &self.states[place];
-            // Casting stops at the ends of i32.
-            let area = [floor(state.aabb.left) as i32, ceil(state.aabb.right) as i32, floor(state.aabb.bottom) as i32, ceil(state.aabb.top) as i32];
-            let Some(picture) = self.costumes.asked_picture(state.look.costume, self.near[i + 1..].iter().filter(|n| n.0 != PEN).map(|n| self.states[n.0].look.costume)) else { continue };
-            layers.push(Layer { state: place, size: self.size_of(place), picture: Some(picture), area });
-        }
+        let layers = self.layers(&area);
 
         let scene = &mut self.scene;
         same &= scene.changes == self.costumes.changes;
@@ -986,13 +1161,14 @@ impl Renderer for CpuRenderer {
             }
             scene.asker = query.target;
             scene.pen = self.pen.revision;
+            scene.number = scene.number.wrapping_add(1);
             scene.changes = self.costumes.changes;
         }
         let age = scene.age << 24;
 
         let size = self.costumes.get(self.states[asker].look.costume).map_or([0.0; 2], |c| c.size);
         // The color a point shows, from what is known already or put together now.
-        let (states, pen_layer, pen_state, pen_size) = (&self.states, &self.pen.layer, &self.pen_state, (self.pen.width, self.pen.height));
+        let behind = Behind { states: &self.states, layers, pen: &self.pen.layer, pen_state: &self.pen_state, pen_size: (self.pen.width, self.pen.height) };
         let cells = Cell::from_mut(&mut self.scene.cells[..]).as_slice_of_cells();
         let cell_of = |x: i32, y: i32| (y + middle_y) as usize * across + (x + middle_x) as usize;
         // Whether all points from `x0` to `x1` are known to show other colors. Without a branch for each point.
@@ -1005,37 +1181,7 @@ impl Renderer for CpuRenderer {
             if whole_scene && cell.get() & 0xFF000000 == age {
                 return (cell.get() ^ want) & 0xF8F8F0 == 0;
             }
-            let (fx, fy) = (x as f64, y as f64);
-            let mut color = [0u8; 3];
-            let mut alpha = 1.0;
-            for layer in &layers {
-                if alpha == 0.0 {
-                    break;
-                }
-                let [l, r, b, t] = layer.area;
-                if x < l || x > r || y < b || y > t {
-                    continue;
-                }
-                let c = match &layer.picture {
-                    Some(picture) => sample(&states[layer.state], picture, layer.size, states[layer.state].mask, fx, fy),
-                    None => {
-                        let p = pen_state.affine.local(fx, fy);
-                        if p.iter().any(|v| *v < 0.0 || *v > 1.0) {
-                            continue;
-                        }
-                        let texel = |v: f32, n: usize| floor_i32(v as f64 * (n - 1) as f64).clamp(0, n as i32 - 1) as usize;
-                        let at = (texel(p[1], pen_size.1) * pen_size.0 + texel(p[0], pen_size.0)) * 4;
-                        pen_layer.get(at..at + 4).map_or([0; 4], |px| px.try_into().unwrap())
-                    }
-                };
-                // Rounded each time, because the original adds up in a Uint8ClampedArray.
-                for k in 0..3 {
-                    color[k] = clamp_u8(color[k] as f64 + c[k] as f64 * alpha);
-                }
-                alpha *= 1.0 - c[3] as f64 / 255.0;
-            }
-            let [r, g, b] = color.map(|c| clamp_u8(c as f64 + 255.0 * alpha) as u32);
-            let rgb = r << 16 | g << 8 | b;
+            let rgb = behind.color(x, y);
             if whole_scene {
                 cell.set(age | rgb);
             }

@@ -276,7 +276,7 @@ impl NativeProject {
         let compile_ms = ms(t1);
 
         let t2 = Instant::now();
-        let places = crate::inject::Places { ctl, io, cmd, clock };
+        let places = crate::inject::Places { ctl, io, cmd, look, clock };
         let with_pass = crate::engine::spread(wasm.len(), || crate::inject::inject(&wasm, places))?;
         store.data_mut().threads.watcher = crate::watch::Watcher::new(&with_pass.wasm, with_pass.functions)?;
         if with_pass.asks_touching {
@@ -427,6 +427,7 @@ fn exports(store: &mut Store<Host>, rt: &Instance) -> Result<Wasm> {
         pen_param: f!("rt_pen_param"),
         pen_param_change: f!("rt_pen_param_change"),
         undefined: rt.get_typed_func(&mut *store, "rt_undefined").ok(),
+        look_keep: rt.get_typed_func(&mut *store, "rt_look_keep").ok(),
         run: None,
         pass: None,
     })
