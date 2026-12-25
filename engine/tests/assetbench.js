@@ -149,7 +149,7 @@ const rasterBitmapCopy = async (image, width, height, scale = 1, offscreen = fal
     firstContext.setTransform(scale, 0, 0, scale, 0, 0);
     firstContext.drawImage(image, 0, 0);
     const bitmap = await createImageBitmap(first);
-    const [second, context] = canvas2d(w, h, true, offscreen);
+    const [second, context] = canvas2d(w, h, !offscreen, offscreen);
     context.clearRect(0, 0, w, h);
     context.drawImage(bitmap, 0, 0, w, h);
     bitmap.close();
@@ -163,7 +163,7 @@ self.onmessage = async event => {
     const {id, bitmap, width, height} = event.data;
     try {
         const canvas = new OffscreenCanvas(width, height);
-        const context = canvas.getContext('2d', {willReadFrequently: true});
+        const context = canvas.getContext('2d');
         context.clearRect(0, 0, width, height);
         context.drawImage(bitmap, 0, 0, width, height);
         bitmap.close();
