@@ -816,7 +816,7 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0xAA)
                 }
                 c.set_(c.locd[s.a])
-                c.have[s.a] = (c.have[s.a] | 13) & (NONE - 112)
+                c.have[s.a] = (c.have[s.a] | 13) & (NONE - 48)
                 remember_bounds(mut c, s.a, r)
                 return
             }
@@ -1505,152 +1505,11 @@ fn set_flag_const(mut c: C, flag: u64, k: f64) {
     if c.locd[flag] != NONE {
         c.i32(k.to_i64())
         c.set_(c.locd[flag])
-        c.have[flag] = (c.have[flag] | 13) & (NONE - 112)
+        c.have[flag] = (c.have[flag] | 13) & (NONE - 48)
     } else {
         c.f64(k)
         keep_var(mut c, flag)
     }
-}
-
-/// 分岐の両側でだけ書かれ、ループ内で一度も読まれない定数代入の文を集める(出口へ押し出せる)
-fn sinkable_writes(c: C, head_a: u64, head_b: u64, m: Vec<u64>) -> Vec<u64> {
-    let vars_a: Vec<u64> = []
-    let bad_a: Vec<bool> = Vec.filled<bool>(c.vs.len(), false)
-    let i = head_a
-    while i != 0 {
-        let s = c.ss[i]
-        if s.op == Sp.Set && !c.vs[s.a].list && (m[s.a] & 21) == 0 && c.ns[s.b].op == Op.Num {
-            let dup = false
-            for v in vars_a { if v == s.a { dup = true } }
-            if dup { bad_a[s.a] = true } else { vars_a.push(s.a) }
-        }
-        i = s.nx
-    }
-    let sunk: Vec<u64> = []
-    let seen_b: Vec<u64> = Vec.filled<u64>(c.vs.len(), 0)
-    let j = head_b
-    while j != 0 {
-        let s = c.ss[j]
-        if s.op == Sp.Set && !c.vs[s.a].list && (m[s.a] & 21) == 0 && c.ns[s.b].op == Op.Num {
-            seen_b[s.a] += 1
-        }
-        j = s.nx
-    }
-    for v in vars_a {
-        if !bad_a[v] && seen_b[v] == 1 { sunk.push(v) }
-    }
-    sunk
-}
-
-fn is_sunk(sunk: Vec<u64>, v: u64) -> bool {
-    for x in sunk { if x == v { return true } }
-    false
-}
-
-/// 文の列を書き出す。sunkに載る変数への代入は飛ばし、その文番号を返す
-fn emit_skip_sunk(mut c: C, head: u64, sunk: Vec<u64>) -> Vec<u64> {
-    let deferred: Vec<u64> = []
-    let i = head
-    while i != 0 {
-        let s = c.ss[i]
-        if s.op == Sp.Set && is_sunk(sunk, s.a) {
-            deferred.push(i)
-        } else {
-            one_stmt(mut c, i)
-            release(mut c)
-        }
-        i = s.nx
-    }
-    deferred
-}
-
-/// 終了条件stopを満たさない(継続する)とき、depth個外のloopへ飛ぶ
-fn branch_continue(mut c: C, stop: u64, depth: u64) {
-    c.forks = true
-    if c.ns[stop].op == Op.Not && branch_if_item_eq(mut c, c.ns[stop].a, depth) {
-        return
-    }
-    if c.ns[stop].op == Op.Not {
-        cond(mut c, c.ns[stop].a)
-    } else {
-        cond(mut c, stop)
-        c.b(0x45)
-    }
-    c.b(0x0D)
-    leb(mut c.o, depth)
-}
-
-/// 終了条件stopが「not (item(L, y * K + x + 1) = num)」の形なら、(list, x, y, K, num)を返す
-fn grid_stop(c: C, stop: u64) -> (u64, u64, u64, i64, f64) {
-    let sn = c.ns[stop]
-    if sn.op != Op.Not || c.imp[sn.a] { return (NONE, NONE, NONE, 0, 0.0) }
-    let en = c.ns[sn.a]
-    if en.op != Op.Eq { return (NONE, NONE, NONE, 0, 0.0) }
-    let a = c.ns[en.a]
-    let b = c.ns[en.b]
-    let ga = a.op == Op.Get && (a.m & 48) == 0 && plain_index(c, a.b) && b.op == Op.Num && b.f == b.f
-    let gb = b.op == Op.Get && (b.m & 48) == 0 && plain_index(c, b.b) && a.op == Op.Num && a.f == a.f
-    if !ga && !gb { return (NONE, NONE, NONE, 0, 0.0) }
-    let g = if ga { a } else { b }
-    let num = if ga { b.f } else { a.f }
-    if place_of(c, g.b) != NONE || in_bounds(c, g.a, g.b) { return (NONE, NONE, NONE, 0, 0.0) }
-    let ix = c.ns[g.b]
-    if ix.op != Op.Add { return (NONE, NONE, NONE, 0, 0.0) }
-    let base: u64 = NONE
-    if c.ns[ix.b].op == Op.Num && c.ns[ix.b].f == 1.0 { base = ix.a }
-    else if c.ns[ix.a].op == Op.Num && c.ns[ix.a].f == 1.0 { base = ix.b }
-    if base == NONE || c.ns[base].op != Op.Add { return (NONE, NONE, NONE, 0, 0.0) }
-    let bn = c.ns[base]
-    let mul_i: u64 = NONE
-    let x_i: u64 = NONE
-    if c.ns[bn.a].op == Op.Mul && c.ns[bn.b].op == Op.Var { mul_i = bn.a; x_i = bn.b }
-    else if c.ns[bn.b].op == Op.Mul && c.ns[bn.a].op == Op.Var { mul_i = bn.b; x_i = bn.a }
-    if mul_i == NONE { return (NONE, NONE, NONE, 0, 0.0) }
-    let mn = c.ns[mul_i]
-    let y: u64 = NONE
-    let kf: f64 = 0.0
-    if c.ns[mn.a].op == Op.Var && c.ns[mn.b].op == Op.Num { y = c.ns[mn.a].a; kf = c.ns[mn.b].f }
-    else if c.ns[mn.b].op == Op.Var && c.ns[mn.a].op == Op.Num { y = c.ns[mn.b].a; kf = c.ns[mn.a].f }
-    let x = c.ns[x_i].a
-    if y == NONE || x == y || c.locd[x] == NONE || c.locd[y] == NONE { return (NONE, NONE, NONE, 0, 0.0) }
-    if kf != kf || kf != kf.floor() || kf.abs() < 2.0 || kf.abs() > 4096.0 { return (NONE, NONE, NONE, 0, 0.0) }
-    (g.a, x, y, kf.to_i64(), num)
-}
-
-/// 分岐の片側headがxとyのうち片方だけを1回だけ定数または不変i32変数で増減するか。
-/// 戻り値: (ok, is_y, sub, step_var_or_NONE, step_const)
-fn arm_axis_step(c: C, head: u64, x: u64, y: u64, m: Vec<u64>) -> (bool, bool, bool, u64, i64) {
-    let found = false
-    let is_y = false
-    let sub = false
-    let svar: u64 = NONE
-    let sconst: i64 = 0
-    let i = head
-    while i != 0 {
-        let s = c.ss[i]
-        if s.op == Sp.Set && (s.a == x || s.a == y) {
-            if found { return (false, false, false, NONE, 0) }
-            let n = c.ns[s.b]
-            if !(n.op is .Add | .Sub) { return (false, false, false, NONE, 0) }
-            let left = c.ns[n.a].op == Op.Var && c.ns[n.a].a == s.a
-            if !left && !(n.op == Op.Add && c.ns[n.b].op == Op.Var && c.ns[n.b].a == s.a) { return (false, false, false, NONE, 0) }
-            let rhs = c.ns[if left { n.b } else { n.a }]
-            if rhs.op == Op.Var && c.locd[rhs.a] != NONE && (m[rhs.a] & 6) == 0 {
-                svar = rhs.a
-            } else if rhs.op == Op.Num && rhs.f == rhs.f && rhs.f == rhs.f.floor() && rhs.f.abs() <= 512.0 {
-                sconst = rhs.f.to_i64()
-            } else {
-                return (false, false, false, NONE, 0)
-            }
-            found = true
-            is_y = s.a == y
-            sub = n.op == Op.Sub
-        } else if s.op is .If | .Repeat | .Until | .While | .Forever | .For {
-            return (false, false, false, NONE, 0)
-        }
-        i = s.nx
-    }
-    (found, is_y, sub, svar, sconst)
 }
 
 /// 番号をi32で数える版・NaN検査を省く版。条件で終わったら2つ外のブロックの後ろへ抜け、数が大きくなりすぎたら、今までの版が続きをする
@@ -1687,31 +1546,6 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
         c.set_(budget)
     }
     let stop: u64 = if flagged { c.ss[ef.2].a } else { 0 }
-    let body_if = flagged && ef.1 == s.b && c.ss[s.b].op == Sp.If && c.ss[s.b].c != 0
-    // 2次元格子添字 y * K + x + 1 を増分変数idxで維持する(毎周の乗算と加算を省く)
-    let grid = if body_if && lim <= SCALED { grid_stop(c, stop) } else { (NONE, NONE, NONE, 0i64, 0.0f64) }
-    let sa = if grid.0 != NONE { arm_axis_step(c, c.ss[s.b].b, grid.1, grid.2, m) } else { (false, false, false, NONE, 0i64) }
-    let sb = if grid.0 != NONE { arm_axis_step(c, c.ss[s.b].c, grid.1, grid.2, m) } else { (false, false, false, NONE, 0i64) }
-    let use_idx = grid.0 != NONE && sa.0 && sb.0 && sa.1 != sb.1
-    let g_idx: u64 = NONE
-    let g_stepy: u64 = NONE
-    if use_idx {
-        g_idx = local(mut c, TI)
-        c.get_(c.locd[grid.2])
-        c.i32(grid.3)
-        c.b(0x6C)
-        c.get_(c.locd[grid.1])
-        c.b(0x6A)
-        c.set_(g_idx)
-        let sy = if sa.1 { sa } else { sb }
-        if sy.3 != NONE {
-            g_stepy = local(mut c, TI)
-            c.get_(c.locd[sy.3])
-            c.i32(grid.3)
-            c.b(0x6C)
-            c.set_(g_stepy)
-        }
-    }
     c.b(0x02)
     c.b(0x40)
     c.nest += 1
@@ -1728,80 +1562,28 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
         c.b(1)
     }
     if flagged {
-        if body_if {
-            let sif = c.ss[s.b]
-            let sunk = sinkable_writes(c, sif.b, sif.c, m)
-            c.forks = true
-            cond(mut c, sif.a)
-            c.rel.push(FAIR + c.o.len())
-            if_(mut c)
-            release(mut c)
-            let before_if = c.have.clone()
-            let def_a = emit_skip_sunk(mut c, sif.b, sunk)
-            settle(mut c, top, m)
-            if use_idx {
-                c.get_(g_idx)
-                if sa.1 {
-                    if g_stepy != NONE { c.get_(g_stepy) } else { c.i32(sa.4 * grid.3) }
-                } else {
-                    if sa.3 != NONE { c.get_(c.locd[sa.3]) } else { c.i32(sa.4) }
-                }
-                c.b(if sa.2 { 0x6B } else { 0x6A })
-                c.tee_(g_idx)
-                c.b(0x1A)
-                branch_if_item_eq_at(mut c, grid.0, grid.4, g_idx, 1)
-            } else {
-                branch_continue(mut c, stop, 1)
-            }
-            release(mut c)
-            for idx in def_a { one_stmt(mut c, idx) }
-            set_flag_const(mut c, ef.0, k)
-            give_back(mut c, active, m)
-            c.b(0x0C)
-            c.b(4)
-            else_(mut c)
-            c.have = before_if
-            let def_b = emit_skip_sunk(mut c, sif.c, sunk)
-            settle(mut c, top, m)
-            if use_idx {
-                c.get_(g_idx)
-                if sb.1 {
-                    if g_stepy != NONE { c.get_(g_stepy) } else { c.i32(sb.4 * grid.3) }
-                } else {
-                    if sb.3 != NONE { c.get_(c.locd[sb.3]) } else { c.i32(sb.4) }
-                }
-                c.b(if sb.2 { 0x6B } else { 0x6A })
-                c.tee_(g_idx)
-                c.b(0x1A)
-                branch_if_item_eq_at(mut c, grid.0, grid.4, g_idx, 1)
-            } else {
-                branch_continue(mut c, stop, 1)
-            }
-            release(mut c)
-            for idx in def_b { one_stmt(mut c, idx) }
-            set_flag_const(mut c, ef.0, k)
-            give_back(mut c, active, m)
-            c.b(0x0C)
-            c.b(4)
-            end(mut c)
-            end(mut c)
-            end(mut c)
-        } else {
-            if ef.1 != 0 {
-                c.ss[ef.1].nx = 0
-                list_of(mut c, s.b)
-                c.ss[ef.1].nx = ef.2
-            }
-            settle(mut c, top, m)
-            branch_continue(mut c, stop, 0)
-            release(mut c)
-            end(mut c)
-            set_flag_const(mut c, ef.0, k)
-            give_back(mut c, active, m)
-            c.b(0x0C)
-            c.b(2)
-            end(mut c)
+        if ef.1 != 0 {
+            c.ss[ef.1].nx = 0
+            list_of(mut c, s.b)
+            c.ss[ef.1].nx = ef.2
         }
+        settle(mut c, top, m)
+        c.forks = true
+        if c.ns[stop].op == Op.Not {
+            cond(mut c, c.ns[stop].a)
+        } else {
+            cond(mut c, stop)
+            c.b(0x45)
+        }
+        c.b(0x0D)
+        c.b(0)
+        release(mut c)
+        end(mut c)
+        set_flag_const(mut c, ef.0, k)
+        give_back(mut c, active, m)
+        c.b(0x0C)
+        c.b(2)
+        end(mut c)
     } else {
         cond(mut c, s.a)
         if s.op == Sp.While { c.b(0x45) }
@@ -1818,8 +1600,6 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
         end(mut c)
         end(mut c)
     }
-    if g_idx != NONE { free(mut c, TI, g_idx) }
-    if g_stepy != NONE { free(mut c, TI, g_stepy) }
     if budget != NONE { free(mut c, TI, budget) }
     c.solo = solo
     for v in texts { c.own[v] = false }
@@ -1972,7 +1752,7 @@ fn each(mut c: C, s: S) {
         c.get_(n)
         if whole_var {
             c.set_(c.locd[s.a])
-            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 112)
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 48)
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }

@@ -1,5 +1,5 @@
-// Targeted tests for loop bounds, integer/float guards, hoisted floor/frac,
-// exit-flag/tail-duplicated 2D grid loops, budget bailout, and power-of-two div cancellation.
+// Targeted tests for loop bounds, integer/float guards, hoisted floor,
+// exit-flag do-while lowering, budget bailout, and pure numeric list equality.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { mock, fill } from './mockrt.mjs';
@@ -64,6 +64,8 @@ function makeBuilder(vars, lists = {}) {
   const ifelse = (cond, a, b) => B('control_if_else', { CONDITION: cond, SUBSTACK: [2, chain(a)], SUBSTACK2: [2, chain(b)] });
   const rep = (n, body) => B('control_repeat', { TIMES: n, SUBSTACK: [2, chain(body)] });
   const until = (cond, body) => B('control_repeat_until', { CONDITION: cond, SUBSTACK: [2, chain(body)] });
+  const replace = (list, idx, val) => B('data_replaceitemoflist', { INDEX: idx, ITEM: val }, { LIST: [list, list] });
+  const push = (list, val) => B('data_addtolist', { ITEM: val }, { LIST: [list, list] });
 
   function finish(procBody) {
     const mutation = { tagName: 'mutation', children: [], proccode: 'go', argumentids: '[]', warp: 'true' };
@@ -87,7 +89,7 @@ function makeBuilder(vars, lists = {}) {
       meta: { semver: '3.0.0', vm: '0.2.0', agent: '' },
     };
   }
-  return { num, str, v, op, cmp, not, mathop, item, set, chg, if_, ifelse, rep, until, finish };
+  return { num, str, v, op, cmp, not, mathop, item, set, chg, if_, ifelse, rep, until, replace, push, finish };
 }
 
 // 1. Signed Mul int_bounds must preserve -0 when negative * 0 occurs.
@@ -326,6 +328,87 @@ for (const cfg of [
     assert.equal(out.s1, g1 + g2, `idx_of s1 mismatch for ${idxVal}`);
     assert.equal(out.s2, k >= 0 && k < 3 ? [10, 20, 30][k] : '', `idx_of s2 mismatch for ${idxVal}`);
     assert.equal(out.s3, 330, `idx_of s3 after mutation mismatch for ${idxVal}`);
+  }
+}
+
+// 8. General width, operand order (1 + (col + width * row)), negative/fractional/NaN/string
+//    loop values, and list mutation (replace + push) inside the loop.
+{
+  const map = new Array(40).fill(0);
+  map[5 * 5 + 3] = 1; // row=5, col=3, width=5 -> 1-based index 29
+  const b = makeBuilder(
+    { row: 1, col: 3, width: 5, s: 0.25, ds: 0.5, done: 0, steps: 0, touched: 0 },
+    { grid: map },
+  );
+  const p = b.finish([
+    b.set('row', b.num(1)),
+    b.set('col', b.num(3)),
+    b.set('width', b.num(5)),
+    b.set('s', b.num(0.25)),
+    b.set('ds', b.num(0.5)),
+    b.set('done', b.num(0)),
+    b.set('steps', b.num(0)),
+    b.until(b.cmp('equals', b.v('done'), b.num(1)), [
+      b.chg('s', b.v('ds')),
+      b.chg('row', b.num(1)),
+      b.chg('steps', b.num(1)),
+      // Mutate list inside the loop (replace + push) so list length/data change dynamically
+      b.replace('grid', b.num(1), b.v('steps')),
+      b.push('grid', b.num(0)),
+      // Flipped operand order: 1 + (col + width * row) with variable width
+      b.if_(b.not(b.cmp('equals', b.item('grid', b.op('add', b.num(1), b.op('add', b.v('col'), b.op('multiply', b.v('width'), b.v('row'))))), b.num(0))), [
+        b.set('done', b.num(1)),
+      ]),
+    ]),
+    b.set('touched', b.item('grid', b.num(1))),
+  ]);
+  const out = run(p);
+  assert.equal(out.row, 5, 'variable-width flipped-order row mismatch');
+  assert.equal(out.steps, 4, 'variable-width flipped-order steps mismatch');
+  assert.equal(out.touched, 4, 'list mutation inside loop mismatch');
+  assert.equal(out.s, 2.25, 'float sum inside mutated-list loop mismatch');
+}
+
+// 9. float_guards & check_integers miss paths: fractional, negative, NaN, and string entries.
+{
+  for (const [label, sdx0, ddx, mx0] of [
+    ['string_sdx', 'abc', 1.0, 2],
+    ['string_ddx', 0.5, 'xyz', 2],
+    ['nan_sdx', 'NaN', 1.0, 2],
+    ['frac_mx', 0.5, 1.0, 2.5],
+    ['neg_mx', 0.5, 1.0, -2],
+  ]) {
+    const b = makeBuilder(
+      { sdx: sdx0, ddx, mx: mx0, hit: 0, n: 0 },
+      { arr: [0, 0, 0, 0, 1] },
+    );
+    const p = b.finish([
+      b.set('hit', b.num(0)),
+      b.set('n', b.num(0)),
+      b.until(b.cmp('equals', b.v('hit'), b.num(1)), [
+        b.chg('sdx', b.v('ddx')),
+        b.chg('mx', b.num(1)),
+        b.chg('n', b.num(1)),
+        b.if_(b.not(b.cmp('equals', b.item('arr', b.op('add', b.v('mx'), b.num(1))), b.num(0))), [
+          b.set('hit', b.num(1)),
+        ]),
+      ]),
+    ]);
+    const out = run(p);
+    const num = x => { const v = Number(x); return Number.isNaN(v) ? 0 : v; };
+    let sdx = num(sdx0), dx = num(ddx), mx = num(mx0), n = 0;
+    const arr = [0, 0, 0, 0, 1];
+    while (n < 50) {
+      sdx += dx;
+      mx += 1;
+      n += 1;
+      const k = Math.trunc(mx + 1) - 1;
+      const item = k >= 0 && k < arr.length ? arr[k] : '';
+      if (!(item !== '' && Number(item) === 0)) break;
+    }
+    assert.equal(out.mx, mx, `miss path ${label} mx mismatch`);
+    assert.equal(out.sdx, sdx, `miss path ${label} sdx mismatch`);
+    assert.equal(out.n, n, `miss path ${label} n mismatch`);
   }
 }
 
