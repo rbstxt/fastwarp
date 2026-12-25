@@ -21,14 +21,22 @@ export const effectMask = raw => {
 // Converts all seven effects in one pass and returns the mask of those present.
 // Unrolled so the common case does not call through the EFFECT table by name.
 export const convertEffects = (raw, out) => {
+    // All effects off: skip all seven conversion expressions. The neutral values below also
+    // reproduce the exact converter results for -0 and NaN, which are falsy and leave mask 0.
+    if (!(raw[0] || raw[1] || raw[2] || raw[3] || raw[4] || raw[5] || raw[6])) {
+        out[0] = raw[0]; out[1] = raw[1] === raw[1] ? 1 : raw[1]; out[2] = -raw[2];
+        out[3] = raw[3] === raw[3] ? 0 : raw[3]; out[4] = raw[4] === raw[4] ? 1 : raw[4];
+        out[5] = raw[5]; out[6] = raw[6] === raw[6] ? 1 : raw[6];
+        return 0;
+    }
     let mask = 0, x;
-    x = raw[0]; if (x) mask |= 1; out[0] = (x / 200) % 1;
-    x = raw[1]; if (x) mask |= 2; out[1] = Math.max(0, (x + 100) / 100);
-    x = raw[2]; if (x) mask |= 4; out[2] = -x * Math.PI / 180;
-    x = raw[3]; if (x) mask |= 8; out[3] = Math.abs(x) / 10;
-    x = raw[4]; if (x) mask |= 16; out[4] = Math.max(1, Math.min(Math.round((Math.abs(x) + 10) / 10), 512));
-    x = raw[5]; if (x) mask |= 32; out[5] = Math.max(-100, Math.min(x, 100)) / 100;
-    x = raw[6]; if (x) mask |= 64; out[6] = 1 - (Math.max(0, Math.min(x, 100)) / 100);
+    x = raw[0]; if (x) { mask |= 1; out[0] = (x / 200) % 1; } else out[0] = x;
+    x = raw[1]; if (x) { mask |= 2; out[1] = Math.max(0, (x + 100) / 100); } else out[1] = x === x ? 1 : x;
+    x = raw[2]; if (x) { mask |= 4; out[2] = -x * Math.PI / 180; } else out[2] = -x;
+    x = raw[3]; if (x) { mask |= 8; out[3] = Math.abs(x) / 10; } else out[3] = x === x ? 0 : x;
+    x = raw[4]; if (x) { mask |= 16; out[4] = Math.max(1, Math.min(Math.round((Math.abs(x) + 10) / 10), 512)); } else out[4] = x === x ? 1 : x;
+    x = raw[5]; if (x) { mask |= 32; out[5] = Math.max(-100, Math.min(x, 100)) / 100; } else out[5] = x;
+    x = raw[6]; if (x) { mask |= 64; out[6] = 1 - (Math.max(0, Math.min(x, 100)) / 100); } else out[6] = x === x ? 1 : x;
     return mask;
 };
 

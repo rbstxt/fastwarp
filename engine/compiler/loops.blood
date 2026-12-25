@@ -36,7 +36,7 @@ fn store_var_i32(mut c: C, v: u64) {
         drop_icse_var(mut c, v)
         drop_lcache_var(mut c, v)
         c.set_(c.locd[v])
-        c.have[v] = (c.have[v] | 13) & (NONE - 48)
+        c.have[v] = (c.have[v] | 13) & (NONE - 112)
     } else {
         c.b(0xB7)
         keep_var(mut c, v)
