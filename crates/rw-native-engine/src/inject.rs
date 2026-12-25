@@ -482,7 +482,6 @@ fn copies_lists(data: &[u8], place: Option<u32>, ty: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The function among the first ones that calls `own` and then `host`, and nothing else.
 /// What the compiler says of its branches, by function: where the `if` is in the function's body, and whether it is likely.
 fn branch_hints<'a>(customs: impl Iterator<Item = &'a [u8]>) -> Result<HashMap<u32, Vec<(u32, bool)>>> {
     let mut all = HashMap::new();
@@ -538,6 +537,7 @@ fn stuck(code: Option<&[u8]>, imports: u32) -> Result<Option<u32>> {
     Ok(None)
 }
 
+/// The function among the first ones that calls `own` and then `host`, and nothing else.
 fn asks_first(code: Option<&[u8]>, imports: u32, own: Option<u32>, host: Option<u32>) -> Result<Option<u32>> {
     let (Some(code), Some(own), Some(host)) = (code, own, host) else { return Ok(None) };
     let mut pos = 0;
