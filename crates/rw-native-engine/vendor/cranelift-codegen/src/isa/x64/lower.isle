@@ -5101,6 +5101,10 @@
       (x64_pextrw val lane))
 
 ;; `i32x4.extract_lane N`
+;; FastWarp: `i32x4.relaxed_trunc_f64x2_s_zero` of a number in both lanes, of which one lane is read. This is how the
+;; compiler asks for the conversion that says nothing of numbers too large and of NaN.
+(rule 4 (lower (extractlane $I32 (snarrow $I32X4 (x86_cvtt2dq $I64X2 (splat $F64X2 val)) (vconst _ (u128_from_constant 0))) (u8_from_uimm8 0)))
+        (x64_cvttsd2si_a val))
 (rule 2 (lower (extractlane _ val @ (value_type ty @ $I32X4) (u8_from_uimm8 lane)))
         (if-let true (has_sse41))
         (x64_pextrd val lane))
