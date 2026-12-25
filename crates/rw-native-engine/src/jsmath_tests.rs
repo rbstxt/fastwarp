@@ -144,7 +144,7 @@ fn exact_exp(x: f64) -> Dd {
 
 fn exact_ln(x: f64) -> Dd {
     let e = (x.to_bits() >> 52) as i64 - 1023;
-    let m = f64::from_bits(x.to_bits() - ((e as u64) << 52));
+    let m = f64::from_bits(x.to_bits().wrapping_sub((e as u64) << 52));
     // m goes with the nearer power of 2.
     let (m, e) = if m > 1.4 { (m / 2.0, e + 1) } else { (m, e) };
     // One step of Newton's: ln(m) = y + ln(m / e^y), and that quotient is next to 1.

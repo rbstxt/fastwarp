@@ -26,8 +26,6 @@ concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_c
 # A mistake that the compiler finds in its own work is an error here, instead of slower code.
 env: { FASTWARP_STRICT: "1" }
 
-# A mistake that the compiler finds in its own work is an error here, instead of slower code.
-
 jobs:
   check:
     # A pull request from a native/ branch of this repository has been checked by its push already.
@@ -321,9 +319,14 @@ jobs:
           ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
           dir="$RUNNER_TEMP/scratchbench"; mkdir -p "$dir/assets"
           unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      # The same engine in V8: Native has to be faster everywhere.
+      - if: contains(github.event.head_commit.message, '[web]')
+        run: |
+          chmod +x bin/fastwarp-run
+          FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/scratchbench" --runners v8,native --reps 3 --startup-reps 5 | tee -a "$GITHUB_STEP_SUMMARY"
       - run: |
           git init -q "$RUNNER_TEMP/sb3c" && cd "$RUNNER_TEMP/sb3c"
-          git fetch -q --depth 1 https://github.com/LordCat0/sb3c 94b9d9a44ce3850e602d6edea4d8c12c07d913a6
+          git fetch -q --depth 1 https://github.com/LordCat0/sb3c "$(git ls-remote https://github.com/LordCat0/sb3c HEAD | cut -f1)"
           git checkout -q FETCH_HEAD && git log -1 --oneline
           npm ci --ignore-scripts --no-audit --no-fund && node scripts/build.mjs
           cp -r "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/say" && cd "$RUNNER_TEMP/say"
@@ -333,6 +336,20 @@ jobs:
       - run: |
           chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
           FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/suite-sb3c" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
+      # The released program that ScratchBench itself downloads, with the arguments that it uses.
+      - name: xyo-cpp
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/xyo" && cd "$RUNNER_TEMP/xyo"
+          for tag in $(git ls-remote --tags --refs https://github.com/pnsk-lab/xyo-cpp 'v*' | sed 's,.*/,,' | sort -rV | head -5); do
+            curl -fsSLO "https://github.com/pnsk-lab/xyo-cpp/releases/download/$tag/xyo-linux-x86_64.tar.gz" && break
+          done
+          curl -fsSLO "https://github.com/pnsk-lab/xyo-cpp/releases/download/$tag/SHA256SUMS.txt"
+          grep xyo-linux-x86_64.tar.gz SHA256SUMS.txt | sed 's,  .*/,  ,' | sha256sum -c -
+          tar xzf xyo-linux-x86_64.tar.gz
+          bin=$(realpath "$(find . -type f -name xyo | head -1)"); echo "xyo-cpp $tag"; ldd "$bin" | grep 'not found' || true
+          cd "$GITHUB_WORKSPACE"
+          XYO_JIT_MODE=hotspot RIVAL_ARGS="run $RUNNER_TEMP/suite.sb3 --print-list output --fps 30" FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$bin" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
 
   duel:
     needs: corpus-binary
@@ -416,16 +433,9 @@ jobs:
           cd engine && node tools/conform/pianola.mjs "$RUNNER_TEMP/pianola" "$PART" "$RUNNER_TEMP/manifest.json"
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
       - run: |
-          touch() { d=engine/corpus/replay/$1; if [ -d $d ]; then echo "## $1"; node tools/native-bench/touches.mjs "$d" "$2" "$3"; fi; }
-          touch 290745095 '*' Script; touch 1128672364 '*' '/motion_|sensing_timer|sensing_current/'; touch 1274137785 '*' frames2; touch 1380923071 '*' animx
-          touch 393464757 Intro '/size|clone|costume|pictures/'; touch 621621130 unit '/motion_/'; touch 360865219 '*' 'Color Selected x'; touch 1044907724 '*' input
-      - env: { FASTWARP_RUN: "${{ github.workspace }}/bin/fastwarp-run" }
-        run: |
-          timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
-          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" 'insertatlist|deleteoflist|itemnumoflist|contains|repeat|until|broadcast|^if' 70; done
-          CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
-          cut -c1-1500 /tmp/pen-stats | awk 'NR<40||NR%50==0' | head -90 || true
+          cd engine && node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 2 \
+            --engine ${{ contains(github.event.head_commit.message, '[web]') && 'bw' || 'tw' }} --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
+          sed -n '/^| project/,/^wrote/p' replay.md | grep -v ^wrote >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 
@@ -483,11 +493,10 @@ jobs:
         run: |
           cd engine/dist && sha256sum *.wasm && ls -l *.wasm
           for f in *.wasm; do echo "BEGIN $f"; gzip -9c "$f" | base64 -w 76; echo "END $f"; done
-# 1104
-# Native next to the engine in the browser
-# clock loops
-# clock loops, counted
-# December 25: short list edits
-# December 25: short list edits, 2
-# December 25: short list edits, 3
-# December 25: why behind
+# December 25: math, pen, pictures
+# December 25: loops, longer pen logs
+# December 25: hints, clock loops
+# again
+# December 25: short conversions
+# December 25: branches in one line, short list edits, clones of the engine
+# December 25: wasm with clones

@@ -19,7 +19,7 @@ jobs:
       - uses: ./.github/actions/engine-wasm
       - run: node tests/rt/run.mjs
       - run: node tests/rt/lists.mjs
-      - run: node tests/rt/insdel.mjs
+      - run: node tests/rt/insdel.mjs && node tests/rt/biglists.mjs 1 && node tests/rt/biglists.mjs 2
       - run: node tests/rt/pen.mjs 1 && node tests/rt/pen.mjs 2
       - run: node tests/rt/search.mjs 1 && node tests/rt/search.mjs 2 && node tests/rt/search.mjs 3
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
