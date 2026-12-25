@@ -172,19 +172,6 @@ fn cached(mut c: C, v: u64) {
 }
 
 fn write_back(mut c: C, v: u64) {
-    if !c.vs[v].list && c.locd[v] != NONE && c.locd_flag[v] != NONE {
-        c.get_(c.locd_flag[v])
-        if_(mut c)
-        c.get_(c.locd[v])
-        c.b(0xB7)
-        c.set_(c.loc[v])
-        end(mut c)
-        let off = vaddr(mut c, v)
-        c.get_(c.loc[v])
-        c.mem(F64ST, off)
-        wrote(mut c, v)
-        return
-    }
     let off = vaddr(mut c, v)
     cached(mut c, v)
     c.mem(F64ST, off)
@@ -1499,44 +1486,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
     if loop_stmt.op == Sp.Repeat {
         totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0)
     }
-    nested_integers(mut c, loop_stmt.b, if loop_stmt.op is .Until | .While { loop_stmt.a } else { NONE }, m, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     active
-}
-
-/// 分岐や内側ループの中でだけ整数が代入される変数(読む前に必ず書く)を、外側ループ中 i32 ローカルに保つ。
-/// 一度も代入されなかった周回でも元の値を壊さないよう、無条件代入でないときは 1 ビットの書き戻し印を持つ。
-/// again: 周のたびに本体より先に読む条件(なければNONE)。そこで読む変数は、前の周や入口の値が要るので持てない。
-pub fn nested_integers(mut c: C, body: u64, again: u64, m: Vec<u64>, mut active: Vec<u64>, must_run: bool) {
-    if breaks(c) || !c.warp || m[c.vs.len()] != 0 { return }
-    let env: Vec<Bounds> = []
-    let tried: u64 = 0
-    for v in 0..c.vs.len() {
-        if (m[v] & 22) != 2 || c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 { continue }
-        if again != NONE && expr_reads_var(c, again, v) { continue }
-        tried += 1
-        if tried > 8 { break }
-        if env.len() == 0 {
-            env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
-            for x in 0..c.vs.len() {
-                if c.vs[x].list { continue }
-                if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
-            }
-        }
-        let res = nested_int_ok(mut c, body, v, env, false)
-        if !res.0 || res.2.lo > res.2.hi { continue }
-        let l = local(mut c, TI)
-        c.i32(0)
-        c.set_(l)
-        c.locd[v] = l
-        c.hull[v] = res.2
-        if !res.1 || !must_run {
-            let f = local(mut c, TI)
-            c.i32(0)
-            c.set_(f)
-            c.locd_flag[v] = f
-        }
-        active.push(v)
-    }
 }
 
 fn const_writes_walk(c: C, head: u64, mut lo: Vec<i64>, mut hi: Vec<i64>, mut ok: Vec<bool>, mut saw: Vec<bool>, start: u64) -> u64 {
@@ -1850,15 +1800,6 @@ pub fn trust_floats(mut c: C, loop_stmt: S, non_nan: Vec<u64>, finite: Vec<u64>)
 /// 整数で持っていた変数を、f64のローカルへ戻す。ループで書いていない変数は元のf64がそのまま有効
 pub fn give_back(mut c: C, active: Vec<u64>, m: Vec<u64>) {
     for v in active {
-        if c.locd_flag[v] != NONE {
-            c.get_(c.locd_flag[v])
-            if_(mut c)
-            c.get_(c.locd[v])
-            c.b(0xB7)
-            c.set_(c.loc[v])
-            end(mut c)
-            continue
-        }
         if (m[v] & 2) == 0 || (c.have[v] & 4) == 0 { continue }
         cached(mut c, v)
         c.set_(c.loc[v])
@@ -1872,10 +1813,6 @@ pub fn end_counters(mut c: C, active: Vec<u64>, m: Vec<u64>) {
     for v in active {
         free(mut c, TI, c.locd[v])
         c.locd[v] = NONE
-        if c.locd_flag[v] != NONE {
-            free(mut c, TI, c.locd_flag[v])
-            c.locd_flag[v] = NONE
-        }
     }
 }
 

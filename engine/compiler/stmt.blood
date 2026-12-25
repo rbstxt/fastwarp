@@ -869,10 +869,6 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
                 drop_icse_var(mut c, s.a)
                 drop_lcache_var(mut c, s.a)
                 c.set_(c.locd[s.a])
-                if c.locd_flag[s.a] != NONE {
-                    c.i32(1)
-                    c.set_(c.locd_flag[s.a])
-                }
                 c.have[s.a] = (c.have[s.a] | 13) & (NONE - 48)
                 remember_bounds(mut c, s.a, r)
                 return
@@ -1401,12 +1397,6 @@ fn set_select(mut c: C, s: S) -> bool {
         drop_icse_var(mut c, v)
         drop_lcache_var(mut c, v)
         c.set_(c.locd[v])
-        if c.locd_flag[v] != NONE {
-            c.get_(c.locd_flag[v])
-            c.get_(k)
-            c.b(0x72)
-            c.set_(c.locd_flag[v])
-        }
         c.have[v] = (c.have[v] | 13) & (NONE - 48)
         remember_bounds(mut c, v, unknown_bounds())
         free(mut c, TI, k)
@@ -1424,10 +1414,6 @@ fn set_select(mut c: C, s: S) -> bool {
     drop_icse_var(mut c, v)
     drop_lcache_var(mut c, v)
     c.set_(c.locd[v])
-    if c.locd_flag[v] != NONE {
-        c.i32(1)
-        c.set_(c.locd_flag[v])
-    }
     c.have[v] = (c.have[v] | 13) & (NONE - 48)
     remember_bounds(mut c, v, unknown_bounds())
     free(mut c, TI, k)
@@ -2019,7 +2005,6 @@ fn each(mut c: C, s: S) {
             c.hull[s.a] = Bounds { lo: 1, hi: r.hi }
             active.push(s.a)
         }
-        nested_integers(mut c, s.c, NONE, m, mut active, narrow && r.lo > 0)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x02)
