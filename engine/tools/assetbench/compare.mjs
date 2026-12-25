@@ -23,6 +23,13 @@ const runSide = async side => {
 };
 
 const sameNumber = (a, b) => a === b || (Number.isNaN(a) && Number.isNaN(b));
+const tileDifference = (a, b) => {
+    if (!a || !b || a.length !== b.length) return null;
+    const indices = [];
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) indices.push(i);
+    return {count: indices.length, first: indices.slice(0, 12)};
+};
+
 const compareRecords = (base, opt) => {
     const mismatches = [];
     const count = Math.max(base.length, opt.length);
@@ -36,7 +43,9 @@ const compareRecords = (base, opt) => {
                 if (!sameNumber(a[key], b[key])) bad.push(key);
             }
         }
-        if (bad.length) mismatches.push({costume: i, bad, md5ext: (a || b).md5ext, features: (a || b).features, base: a && {
+        if (bad.length) mismatches.push({costume: i, bad, md5ext: (a || b).md5ext, features: (a || b).features,
+            textureTiles: a && b && tileDifference(a.textureTiles, b.textureTiles),
+            silhouetteTiles: a && b && tileDifference(a.silhouetteTiles, b.silhouetteTiles), base: a && {
             metrics: a.metrics, textureWidth: a.textureWidth, textureHeight: a.textureHeight,
             textureHash: a.textureHash && a.textureHash.slice(0, 16), silhouetteWidth: a.silhouetteWidth,
             silhouetteHeight: a.silhouetteHeight, silhouetteHash: a.silhouetteHash && a.silhouetteHash.slice(0, 16)

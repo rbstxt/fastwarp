@@ -125,6 +125,28 @@ const makeBuild = async path => {
     return {renderer, customFontSet: fontsModule.customFontSet};
 };
 
+const tileHashes = (pixels, width, height, grid = 16) => {
+    if (!pixels || width <= 0 || height <= 0) return null;
+    const out = [];
+    for (let ty = 0; ty < grid; ty++) {
+        const y0 = Math.floor(ty * height / grid), y1 = Math.floor((ty + 1) * height / grid);
+        for (let tx = 0; tx < grid; tx++) {
+            const x0 = Math.floor(tx * width / grid), x1 = Math.floor((tx + 1) * width / grid);
+            let hash = 2166136261 >>> 0;
+            for (let y = y0; y < y1; y++) {
+                let index = (y * width + x0) * 4;
+                for (let x = x0; x < x1; x++) {
+                    for (let channel = 0; channel < 4; channel++, index++) {
+                        hash = Math.imul(hash ^ pixels[index], 16777619) >>> 0;
+                    }
+                }
+            }
+            out.push(hash.toString(16).padStart(8, '0'));
+        }
+    }
+    return out;
+};
+
 const texturePixels = (renderer, variant) => {
     if (!variant || !variant.texture || variant.width <= 0 || variant.height <= 0) return null;
     const gl = renderer.gl;
@@ -159,10 +181,12 @@ const recordCostume = async (renderer, costume, variant, silhouette, metrics, de
         textureWidth: variant ? variant.width : 0,
         textureHeight: variant ? variant.height : 0,
         textureHash: await sha256(texture),
+        textureTiles: tileHashes(texture, variant ? variant.width : 0, variant ? variant.height : 0),
         sourceSrcHash: costume && costume.source && costume.source.src ? await sha256(new TextEncoder().encode(costume.source.src)) : null,
         silhouetteWidth: silhouette ? silhouette._width : 0,
         silhouetteHeight: silhouette ? silhouette._height : 0,
-        silhouetteHash: await sha256(silhouette && silhouette._colorData)
+        silhouetteHash: await sha256(silhouette && silhouette._colorData),
+        silhouetteTiles: silhouette ? tileHashes(silhouette._colorData, silhouette._width, silhouette._height) : null
     };
 };
 
