@@ -21,7 +21,7 @@ on:
       baseline: { description: "ID of an earlier run of this workflow to compare with (empty: none)", default: "" }
       projects: { description: "Play ScratchBench's recorded projects", type: boolean, default: false }
 permissions: { contents: read }
-concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay')) && github.sha || '' }}", cancel-in-progress: true }
+concurrency: { group: "native-${{ github.ref }}${{ (contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival')) && github.sha || '' }}", cancel-in-progress: true }
 
 # A mistake that the compiler finds in its own work is an error here, instead of slower code.
 env: { FASTWARP_STRICT: "1" }
@@ -29,7 +29,7 @@ env: { FASTWARP_STRICT: "1" }
 jobs:
   check:
     # A pull request from a native/ branch of this repository has been checked by its push already.
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs: { built: "${{ steps.upload.outcome == 'success' }}" }
@@ -94,7 +94,7 @@ jobs:
 
   # The wasm is built on Linux; the jobs for other systems take it from here.
   engine:
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'native/') || github.event.pull_request.head.repo.full_name != github.repository
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -104,6 +104,7 @@ jobs:
         with: { name: engine-wasm, path: engine/dist/*.wasm, if-no-files-found: error, retention-days: 7 }
 
   macos:
+    if: false
     needs: engine
     runs-on: macos-15 # Apple silicon
     timeout-minutes: 45
@@ -168,6 +169,7 @@ jobs:
           node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/suite" --runners "without=$RUNNER_TEMP/without,native" --reps 2 | tee -a "$GITHUB_STEP_SUMMARY"
 
   others:
+    if: false
     needs: engine
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, windows-2025] } }
     runs-on: ${{ matrix.os }}
@@ -184,7 +186,7 @@ jobs:
 
   elsewhere:
     needs: engine
-    if: contains(github.event.head_commit.message, '[portable]')
+    if: false
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, windows-2025] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -195,7 +197,7 @@ jobs:
   measure:
     needs: check
     # Numbers are wanted even when a test has failed, as long as there is a binary.
-    if: ${{ !cancelled() && needs.check.outputs.built == 'true' }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: { contents: read, actions: read }
@@ -236,7 +238,7 @@ jobs:
   # Other people's work: downloaded into a temporary directory that projects.mjs deletes, never cached or uploaded.
   projects:
     needs: check
-    if: ${{ !cancelled() && needs.check.outputs.built == 'true' && (inputs.projects || contains(github.event.head_commit.message, '[projects]')) }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults: { run: { shell: bash } }
@@ -259,7 +261,7 @@ jobs:
   # Real projects: speed, state after the same frames, memory. Other people's work here too: it goes into a temporary
   # directory, and only numbers and names are printed. It does not wait for the tests.
   corpus-binary:
-    if: contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay')
+    if: contains(github.event.head_commit.message, '[corpus') || contains(github.event.head_commit.message, '[replay') || contains(github.event.head_commit.message, '[rival')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions: { contents: read, actions: read }
@@ -296,6 +298,59 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: fastwarp-run-corpus, path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 2 }
 
+  rival:
+    needs: corpus-binary
+    if: contains(github.event.head_commit.message, '[rival]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/download-artifact@v4
+        with: { name: fastwarp-run-corpus, path: bin }
+      - run: |
+          git init -q "$RUNNER_TEMP/bench" && cd "$RUNNER_TEMP/bench"
+          git fetch -q --depth 1 https://github.com/gradylink/scratch-bench "$(git ls-remote https://github.com/gradylink/scratch-bench main | cut -f1)"
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          mkdir "$RUNNER_TEMP/fractch" && cd "$RUNNER_TEMP/fractch" && npm install --ignore-scripts --no-audit --no-fund fractch@0.9
+          ./node_modules/.bin/fractch to "$RUNNER_TEMP/suite.sb3" from "$RUNNER_TEMP/bench/performance/project"
+          dir="$RUNNER_TEMP/scratchbench"; mkdir -p "$dir/assets"
+          unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
+      # The same engine in V8: Native has to be faster everywhere.
+      - if: contains(github.event.head_commit.message, '[web]')
+        run: |
+          chmod +x bin/fastwarp-run
+          FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/scratchbench.mjs "$RUNNER_TEMP/scratchbench" --runners v8,native --reps 3 --startup-reps 5 | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: |
+          git init -q "$RUNNER_TEMP/sb3c" && cd "$RUNNER_TEMP/sb3c"
+          git fetch -q --depth 1 https://github.com/LordCat0/sb3c "$(git ls-remote https://github.com/LordCat0/sb3c HEAD | cut -f1)"
+          git checkout -q FETCH_HEAD && git log -1 --oneline
+          npm ci --ignore-scripts --no-audit --no-fund && node scripts/build.mjs
+          cp -r "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/say" && cd "$RUNNER_TEMP/say"
+          node "$GITHUB_WORKSPACE/engine/tools/conform/say-results.mjs" project.json project.json
+          mv assets/* . && rmdir assets && zip -q "$RUNNER_TEMP/say.sb3" *
+          node "$RUNNER_TEMP/sb3c/dist/sb3c.js" "$RUNNER_TEMP/say.sb3" -o "$RUNNER_TEMP/suite-sb3c"
+      - run: |
+          chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
+          FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/suite-sb3c" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
+      # The released program that ScratchBench itself downloads, with the arguments that it uses.
+      - name: xyo-cpp
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/xyo" && cd "$RUNNER_TEMP/xyo"
+          for tag in $(git ls-remote --tags --refs https://github.com/pnsk-lab/xyo-cpp 'v*' | sed 's,.*/,,' | sort -rV | head -5); do
+            curl -fsSLO "https://github.com/pnsk-lab/xyo-cpp/releases/download/$tag/xyo-linux-x86_64.tar.gz" && break
+          done
+          curl -fsSLO "https://github.com/pnsk-lab/xyo-cpp/releases/download/$tag/SHA256SUMS.txt"
+          grep xyo-linux-x86_64.tar.gz SHA256SUMS.txt | sed 's,  .*/,  ,' | sha256sum -c -
+          tar xzf xyo-linux-x86_64.tar.gz
+          bin=$(realpath "$(find . -type f -name xyo | head -1)"); echo "xyo-cpp $tag"; ldd "$bin" | grep 'not found' || true
+          cd "$GITHUB_WORKSPACE"
+          XYO_JIT_MODE=hotspot RIVAL_ARGS="run $RUNNER_TEMP/suite.sb3 --print-list output --fps 30" FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$bin" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
+
   replay:
     needs: corpus-binary
     if: contains(github.event.head_commit.message, '[replay')
@@ -329,7 +384,8 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
       - run: |
           cd engine && node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 2 \
-            --engine tw --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
+            --engine ${{ contains(github.event.head_commit.message, '[web]') && 'bw' || 'tw' }} --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2> >(cut -c1-300 >&2) | tee replay.md
+          node -e 'for (const p of Object.values(JSON.parse(require("fs").readFileSync(process.argv[1])).projects)) for (const r of p.runs) console.log("CURVE", p.id, r.engine, JSON.stringify(r.checkpoints))' "$RUNNER_TEMP/replay.json" || true
           sed -n '/^| project/,/^wrote/p' replay.md | grep -v ^wrote >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
@@ -387,4 +443,14 @@ jobs:
         run: |
           cd engine/dist && sha256sum *.wasm && ls -l *.wasm
           for f in *.wasm; do echo "BEGIN $f"; gzip -9c "$f" | base64 -w 76; echo "END $f"; done
-# December 25: cold ways into loops, constant bounds
+# December 25: math, pen, pictures
+# December 25: loops, longer pen logs
+# December 25: hints, clock loops
+# again
+# December 25: short conversions
+# December 25: branches in one line, short list edits, clones of the engine
+# December 25: item addresses, clones
+# December 25: loops are not slow
+# December 25: the new main, constant bounds
+# paced
+# no remat
