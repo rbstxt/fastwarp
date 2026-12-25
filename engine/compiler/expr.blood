@@ -1855,6 +1855,85 @@ pub fn tidy(mut c: C, i: u64, preserve: bool) {
 
 pub fn stored(mut c: C, i: u64) { stored_at(mut c, i, false) }
 
+/// 空文字とのjoinは値を文字列にするだけ。最近綴った数ならrtを呼ばずに控えを返す
+fn cast_join(mut c: C, n: N) -> bool {
+    let ea = c.ns[n.a].op == Op.Str && c.strs[c.ns[n.a].a].r.s == c.strs[c.ns[n.a].a].r.e
+    let eb = c.ns[n.b].op == Op.Str && c.strs[c.ns[n.b].a].r.s == c.strs[c.ns[n.b].a].r.e
+    if ea == eb { return false }
+    let x = if ea { n.b } else { n.a }
+    let v = local(mut c, TL)
+    let slot = local(mut c, TI)
+    let hit = local(mut c, TL)
+    val(mut c, x)
+    c.set_(v)
+    c.get_(v)
+    c.i64(TAG_BOOL)
+    c.b(0x54)
+    c.get_(v)
+    c.word(0x9e37_79b9_7f4a_7c15)
+    c.b(0x7E)
+    c.i64(51)
+    c.b(0x88)
+    c.i64(8191)
+    c.b(0x83)
+    c.i64(4)
+    c.b(0x86)
+    c.i32(SPELLED_TABLE)
+    c.mem(I32LD, 0)
+    c.b(0xAD)
+    c.b(0x7C)
+    c.b(0xA7)
+    c.tee_(slot)
+    c.mem(I64LD, 0)
+    c.get_(v)
+    c.b(0x51)
+    c.b(0x71)
+    c.get_(slot)
+    c.mem(I64LD, 8)
+    c.tee_(hit)
+    c.i64(0)
+    c.b(0x52)
+    c.b(0x71)
+    c.b(0x04)
+    c.b(TL)
+    c.get_(hit)
+    c.b(0x05)
+    c.get_(v)
+    c.i64(TAG_BOOL)
+    c.b(0x54)
+    c.b(0x04)
+    c.b(TL)
+    c.get_(v)
+    c.get_(slot)
+    c.b(0xAD)
+    c.call_(RT_SPELL_AT)
+    c.b(0x05)
+    c.get_(v)
+    c.i64(TAG_STR - 1)
+    c.b(0x56)
+    c.b(0x04)
+    c.b(TL)
+    c.get_(v)
+    c.b(0x05)
+    if ea {
+        let s = str_value(mut c, c.ns[n.a].a)
+        c.i64(s)
+        c.get_(v)
+    } else {
+        c.get_(v)
+        let s = str_value(mut c, c.ns[n.b].a)
+        c.i64(s)
+    }
+    c.call_(RT_JOIN)
+    c.b(0x0B)
+    c.b(0x0B)
+    c.b(0x0B)
+    free(mut c, TL, v)
+    free(mut c, TI, slot)
+    free(mut c, TL, hit)
+    true
+}
+
 /// 任意の値(i64)
 pub fn val(mut c: C, i: u64) {
     pre(mut c, i)
@@ -1891,7 +1970,8 @@ pub fn val(mut c: C, i: u64) {
         }
         .Join => {
             let leaves = join_leaves(c, i)
-            if c.spine == i {
+            if cast_join(mut c, n) {
+            } else if c.spine == i {
                 // 自分だけが持つ文字列の後ろに書き足す。左端の変数まで同じ形でたどる
                 c.spine = if c.ns[n.a].op == Op.Join { n.a } else { NONE }
                 val(mut c, n.a)
