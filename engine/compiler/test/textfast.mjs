@@ -17,7 +17,8 @@ const join = (a, b) => ['operator_join', {STRING1: a, STRING2: b}], same = (a, b
   for (let round = 0; round < 2; round++) for (let i = 1; i <= 20; i++) want.push(String(i / 4), String(i / 4));
   want.push('0!', '!0');
   assert.deepEqual(got, want);
-  assert.ok(bw.mock.counts.join <= 24, `empty casts reached rt ${bw.mock.counts.join} times`);
+  assert.equal(bw.mock.counts.join, 2);
+  assert.equal(bw.mock.counts.spellAt, 20);
 }
 
 // 同じ連れ立ちと回数ならrepeatの連結はrtへ戻らない。片や回数が違うものは外れ、答えは変わらない。

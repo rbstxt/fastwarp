@@ -964,6 +964,18 @@ priv fn string_value_inner(v: u64) -> u64 needs { std.Unsafe, Heap } {
     text
 }
 
+// コンパイラが調べた槽へ、数の文字列を入れる
+@overflow(wrap)
+@export("rt_spell_at")
+pub fn rt_spell_at(v: u64, slot: u64) -> u64 {
+    provide { std.Unsafe, Heap } {
+        let text: u64 = number_string(std.f64.from_bits(v))
+        wr64(slot, v)
+        wr64(slot + 8u64, text)
+        text
+    }
+}
+
 // A string that is exactly how a finite number prints becomes that number.
 @overflow(wrap)
 @export("rt_canon")
@@ -6799,6 +6811,8 @@ pub fn root(flag: u32) -> u32 {
         rt_list_delete_run(0u32, sv, 0)
         let _ = rt_join_run(sv, sv, 0)
         provide { std.Unsafe, Heap, ListMem } {
+            let one: f64 = 1.0
+            let _ = rt_spell_at(one.to_bits(), rd32(ctrl(C_SPELLED)).to_u64())
             let _ = join_run_new(sv, sv, 0)
             let _ = insert_delete_far(0u32, sv, sv, sv)
             let _ = delete_insert_far(0u32, sv, sv, sv)
