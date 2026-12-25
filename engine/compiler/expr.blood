@@ -3276,7 +3276,6 @@ fn letter(mut c: C, n: N, canon: bool, keep: u64) {
     c.b(0x0B)
     letter_again(mut c, at)
     c.call_(if w || at.narrow { RT_LETTER } else { RT_LETTER_32 })
-    if canon { c.call_(FCANON) }
     if keep != NONE {
         let t = local(mut c, TL)
         c.tee_(t)
@@ -3285,6 +3284,7 @@ fn letter(mut c: C, n: N, canon: bool, keep: u64) {
         c.get_(t)
         free(mut c, TL, t)
     }
+    if canon { c.call_(FCANON) }
     c.b(0x0B)
     letter_free(mut c, at)
 }

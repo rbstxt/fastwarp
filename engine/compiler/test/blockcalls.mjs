@@ -194,6 +194,16 @@ async function glyphs() {
   await check('unicode letters and contains', b.done());
 }
 
+async function digitLetterGlyphs() {
+  // Canonicalizing a digit letter turns it into a number. The remembered glyph must still be the digit,
+  // not -1 (which would make contains believe the value was empty).
+  const b = builder({z: 0});
+  const p = b.proc('digitglyph %s', ['x']);
+  p.define([b.set('z', b.letter(2, b.arg('x'))), b.out(b.contains('abcdefghijklmnopqrstuvwxyz', b.v('z')))]);
+  b.flag(p.call(b.op('subtract', '', 1)));
+  await check('canonical digit letter glyph', b.done());
+}
+
 async function argumentListIndexes() {
   // The same item is read before and after shapes that change a list. An item remembered only because
   // its index was the unchanged argument must not survive a replace, insert or delete that can reach it.
@@ -420,6 +430,7 @@ function randomListRecursion(seed0, count) {
 
 await earlyStops();
 await glyphs();
+await digitLetterGlyphs();
 await argumentListIndexes();
 await argumentIndexValues();
 await externallyVisibleReads();
