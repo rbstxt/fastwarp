@@ -1,5 +1,7 @@
 // Implementations of every h.* host import used by compiled projects.
 
+import {systemClock} from './runtime.js';
+
 const wrapClamp = (n, min, max) => {
     const range = max - min + 1;
     return min + ((((n - min) % range) + range) % range);
@@ -26,6 +28,20 @@ const keyArgToScratch = value => {
     if (value === '\r') return 'enter';
     if (value === '\u001b') return 'escape';
     return value.toUpperCase();
+};
+
+// Days since 2000 by the clock itself. Loops that last for a while ask for them at every turn, and compiled code
+// reaches a builtin like Date.now faster than a function around it: this is () => (Date.now() - 946684800000) / 86400000.
+const systemDays = () => {
+    const section = (id, ...bytes) => [id, bytes.length, ...bytes];
+    const number = value => [0x44, ...new Uint8Array(new Float64Array([value]).buffer)];
+    const code = [0, 0x10, 0, ...number(946684800000), 0xa1, ...number(86400000), 0xa3, 0x0b];
+    const module = new WebAssembly.Module(new Uint8Array([
+        0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+        ...section(1, 1, 0x60, 0, 1, 0x7c), ...section(2, 1, 1, 0x64, 1, 0x6e, 0, 0), ...section(3, 1, 0),
+        ...section(7, 1, 1, 0x64, 0, 1), ...section(10, 1, code.length, ...code)
+    ]));
+    return new WebAssembly.Instance(module, {d: {n: Date.now}}).exports.d;
 };
 
 export function createHostImports (runtime) {
@@ -68,7 +84,7 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
-        days: env.now,
+        days: env.now === systemClock ? systemDays() : () => (env.now() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,

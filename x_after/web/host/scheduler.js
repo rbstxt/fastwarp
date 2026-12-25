@@ -714,7 +714,7 @@ export class Scheduler {
                 this.i32[s + S_NEXT] = 0;
                 for (;;) {
                     try {
-                        threads(s << 2, until);
+                        globalThis.__tc=(globalThis.__tc||0)+1; threads(s << 2, until);
                         break;
                     } catch (error) {
                         // Only the thread that failed ends; the ones after it still get their turn.
