@@ -974,7 +974,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             mark(&mut out, &mut hints);
         }
     }
-    let hard = |op: &Operator| matches!(op, Operator::Loop { .. } | Operator::TryTable { .. } | Operator::ReturnCall { .. } | Operator::ReturnCallIndirect { .. });
+    let hard = |op: &Operator| matches!(op, Operator::TryTable { .. } | Operator::ReturnCall { .. } | Operator::ReturnCallIndirect { .. });
     Ok(Body { bytes: out, hints, calls, busy, plain: !ops.iter().any(|(op, _)| hard(op)) })
 }
 
