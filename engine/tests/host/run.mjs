@@ -1708,6 +1708,14 @@ await (async () => {
         assert.deepEqual(lengths, [6, 6]);
     }
 
+    // A script that starts itself over without yielding leaves its replacement in the table.
+    {
+        const {lengths, log} = await play((b, log) => [['flag', send(b, 'm')], ['m', b.changeVar('a', 1),
+            b.stmt('control_if', {CONDITION: less(b, 'a', 3), SUBSTACK: send(b, 'm')}), log(b.variableExpr('a'))]], 4);
+        assert.deepEqual(log, [1, 2, 3]);
+        assert.deepEqual(lengths, [1, 2, 3, 3]);
+    }
+
     // Whoever waits for a script goes on in the frame in which that script's promise is kept.
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', volume(b)]], 3)).lengths, [0, 1, 1]);
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', ask(b)]], 4, {act: {2: runtime => runtime.submitAnswer('')}})).lengths, [0, 0, 1, 1]);
