@@ -6239,9 +6239,9 @@ pub fn rt_send(message: u64, wait: u32) -> u32 {
         }
         let table: u64 = rd32(s + S_TABLE).to_u64()
         let pair: u64 = waited.to_u64() + 8u64
-        if n == 1u32 {
-            // The common broadcast has exactly one receiver; do it straight away rather than round a loop.
-            let p: u64 = rd32(list).to_u64()
+        at = list
+        while at < end {
+            let p: u64 = rd32(at).to_u64()
             if rd32(p + T_PLACE) == NOWHERE {
                 wr32(table + count.to_u64() * 4u64, p.to_u32())
                 wr32(p + T_PLACE, count)
@@ -6260,33 +6260,9 @@ pub fn rt_send(message: u64, wait: u32) -> u32 {
             if wait != 0u32 {
                 wr32(pair, p.to_u32())
                 wr32(pair + 4u64, rd32(p + T_GENERATION))
+                pair += 8u64
             }
-        } else {
-            at = list
-            while at < end {
-                let p: u64 = rd32(at).to_u64()
-                if rd32(p + T_PLACE) == NOWHERE {
-                    wr32(table + count.to_u64() * 4u64, p.to_u32())
-                    wr32(p + T_PLACE, count)
-                    count += 1u32
-                } else {
-                    // Over again, in its place. Whoever waited for the old one goes on, and the pass may be past it already.
-                    thread_clean(p)
-                    if rd32(p + T_WATCH) != 0u32 {
-                        wr32(p + T_WATCH, 0u32)
-                        wr32(s + S_GEN, rd32(s + S_GEN) + 1u32)
-                    }
-                    wr32(p + T_GENERATION, rd32(p + T_GENERATION) + 1u32)
-                    wr32(s + S_AGAIN, 1u32)
-                }
-                wr32(p + T_STATUS, 0u32)
-                if wait != 0u32 {
-                    wr32(pair, p.to_u32())
-                    wr32(pair + 4u64, rd32(p + T_GENERATION))
-                    pair += 8u64
-                }
-                at += 4u64
-            }
+            at += 4u64
         }
         wr32(s + S_COUNT, count)
         no_budget()
