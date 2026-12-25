@@ -9,7 +9,7 @@ set -eu
 cc=${BWRT_CC:-clang}
 in=
 for a in "$@"; do case "$a" in *.ll) in=$a ;; esac; done
-if [ "${1:-}" = --version ]; then "$cc" --version; echo "bwrt thin exports 3"; exit; fi
+if [ "${1:-}" = --version ]; then "$cc" --version; echo "bwrt thin exports 4 inline500"; exit; fi
 if [ -n "$in" ] && grep -q '@blood$std.ffi.ffi_ptr_nonnull' "$in"; then
   # 検査の関数は、宣言だけのファイルでは展開されずに呼び出しが残る。答えはいつも0
   sed 's/= call fastcc i8 @blood$std\.ffi\.ffi_ptr_nonnull.*/= add i8 0, 0/' "$in" > "$in.bare"
@@ -31,4 +31,7 @@ if [ -n "$in" ] && grep -q '^define.*"wasm-export-name"' "$in"; then
 elif [ -n "$in" ] && awk '/^define/ { n = $0 } n ~ /@blood\$bwrt/ && /@__blood_arena_(base|wm|drops|alloc)/ { f = 1; exit } END { exit !f }' "$in"; then
   echo "rtcc: arena used in $in" >&2; exit 1
 fi
-exec "$cc" "$@"
+# インライン化を少し強める。Bloodのキャッシュはccの引数を見ないので、入力へ意味のない
+# コメントを足して、閾値を変えたときに古い目的ファイルが返らないようにする。
+if [ -n "$in" ]; then printf '\n; bwrt inline-threshold=500\n' >> "$in"; fi
+exec "$cc" -mllvm -inline-threshold=500 "$@"
