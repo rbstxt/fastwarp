@@ -223,6 +223,7 @@ pub fn begin(mut c: C, np: u64) {
     c.cold = false
     c.solo = false
     c.tight = false
+    c.tailok = false
     c.argn.clear()
     c.again = NONE
     c.small = false

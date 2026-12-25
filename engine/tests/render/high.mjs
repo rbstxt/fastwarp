@@ -8,7 +8,8 @@ const server = await serve(), browser = await launch();
 try {
     const page = await browser.newPage(), errors = [];
     page.on('pageerror', error => errors.push(String(error)));
-    page.on('console', message => { if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text()); });
+    // That reading pixels waits for the GPU is advice about speed: the renderer reads a few once, when it starts.
+    page.on('console', message => { if (/^(error|warning)$/.test(message.type()) && !/GPU stall due to ReadPixels/.test(message.text())) errors.push(message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}/tests/render/index.html`);
     await page.waitForFunction(() => window.renderTestInternals, null, {timeout: 10000});
     const result = await page.evaluate(async () => {

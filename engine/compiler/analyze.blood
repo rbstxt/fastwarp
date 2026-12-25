@@ -8,6 +8,7 @@ pub fn analyze(mut c: C) {
     plain_constants(mut c)
     plain_arguments(mut c)
     fold_pass(mut c)
+    literal_assigns(mut c)
     layout(mut c)
     return_shapes(mut c)
     c.changed = true
@@ -38,6 +39,23 @@ pub fn analyze(mut c: C) {
         c.scripts[i].y = y
     }
     index_types(mut c)
+}
+
+fn literal_assigns(mut c: C) {
+    for i in 1..c.ss.len() {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            if c.vs[s.a].list { continue }
+            let x = c.ns[s.b]
+            if x.op == Op.Str {
+                let k = x.a + 1
+                if c.vs[s.a].lit == 0 { c.vs[s.a].lit = k } else if c.vs[s.a].lit != k { c.vs[s.a].lit = NONE }
+            } else {
+                c.vs[s.a].lit = NONE
+            }
+        }
+        if s.op == Sp.For { c.vs[s.a].lit = NONE }
+    }
 }
 
 /// どのスプライトがクローンされうるか。名前が実行時に決まるなら全部
@@ -1953,8 +1971,198 @@ fn recursive_body(c: C, p: u64, head: u64) -> u64 {
     kind
 }
 
+/// 小さな手続きをへて自分へ戻る呼び出しがあるか。3段まで見る。
+/// 実際に周回へ変えるかは、書き出すときに末尾へ来る呼び出しだけなので、ここでは広く数える。
+fn tail_body(c: C, p: u64, head: u64, depth: u64) -> bool {
+    if depth > 3 { return false }
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.If && (tail_body(c, p, s.b, depth) || tail_body(c, p, s.c, depth)) { return true }
+        if s.op == Sp.Call {
+            let q = c.args[s.a]
+            if q == p || (q != p && c.fits[q] <= SMALL && tail_body(c, p, c.ps[q].body, depth + 1)) { return true }
+        }
+        i = s.nx
+    }
+    false
+}
+
+/// 呼び出し先もたどって、値を返さずに抜ける文がないか
+fn stop_scan(c: C, head: u64, canstop: Vec<bool>) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op is .StopThis | .StopAll | .Return { return true }
+        if s.op == Sp.Call && canstop[c.args[s.a]] { return true }
+        if s.op is .If | .Repeat | .Forever | .Until | .While && stop_scan(c, s.b, canstop) { return true }
+        if s.op is .If | .For && stop_scan(c, s.c, canstop) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// 式を左から右へ評価したとき、変数vを書く前に読むかを追う。1はもう書いた、2は書く前に読みうる
+fn flow_expr(c: C, i: u64, v: u64, wall: Vec<bool>, rbw: Vec<bool>, st0: u64, depth: u64) -> u64 {
+    if i == 0 || i >= c.ns.len() || depth > 24 { return st0 | 2 }
+    let n = c.ns[i]
+    let st = st0
+    let nv = c.vs.len()
+    match n.op {
+        .Var | .Len => {
+            if n.a == v && (st & 1) == 0 { st |= 2 }
+        }
+        .Get => { st = flow_expr(c, n.b, v, wall, rbw, st, depth + 1) }
+        .Has | .Find => { st = flow_expr(c, n.b, v, wall, rbw, st, depth + 1) }
+        .Call => {
+            let q = c.args[n.a]
+            for j in 0..c.ps[q].an { st = flow_expr(c, c.args[n.a + 1 + j], v, wall, rbw, st, depth + 1) }
+            if q * nv + v < rbw.len() && rbw[q * nv + v] && (st & 1) == 0 { st |= 2 }
+            if q * nv + v < wall.len() && wall[q * nv + v] { st |= 1 }
+        }
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .ColorTouch | .Ext | .Random => {
+            st = flow_expr(c, n.a, v, wall, rbw, st, depth + 1)
+            st = flow_expr(c, n.b, v, wall, rbw, st, depth + 1)
+        }
+        .Of => {
+            st = flow_expr(c, n.a, v, wall, rbw, st, depth + 1)
+            st = flow_expr(c, n.b, v, wall, rbw, st, depth + 1)
+            st |= 2
+        }
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => {
+            st = flow_expr(c, n.a, v, wall, rbw, st, depth + 1)
+        }
+        .Num | .Str | .Arg | .True | .X | .Y | .Dir | .Size | .CosNum | .CosName | .BackNum | .BackName | .Timer | .MouseX | .MouseY | .MouseDown | .Answer | .User | .Days | .Current | .Loud | .Volume | .LastKey | .Online | .UserId | .Spot | .Tmp => {}
+        _ => { st |= 2 }
+    }
+    st
+}
+
+/// 文の式を評価したときの、変数vの書く前に読む状態
+fn flow_stmt_expr(c: C, s: S, v: u64, wall: Vec<bool>, rbw: Vec<bool>, st: u64) -> u64 {
+    match s.op {
+        .Set | .Push | .Del | .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => flow_expr(c, s.b, v, wall, rbw, st, 0),
+        .Insert | .Replace => {
+            let x = flow_expr(c, s.b, v, wall, rbw, st, 0)
+            flow_expr(c, s.c, v, wall, rbw, x, 0)
+        }
+        .If | .Repeat | .Until | .While => flow_expr(c, s.a, v, wall, rbw, st, 0),
+        .For => flow_expr(c, s.b, v, wall, rbw, st, 0),
+        .Goto => {
+            let x = if s.a != NONE { flow_expr(c, s.a, v, wall, rbw, st, 0) } else { st }
+            if s.b != NONE { flow_expr(c, s.b, v, wall, rbw, x, 0) } else { x }
+        }
+        .Glide => {
+            let x = flow_expr(c, s.a, v, wall, rbw, st, 0)
+            let y = flow_expr(c, s.b, v, wall, rbw, x, 0)
+            flow_expr(c, s.c, v, wall, rbw, y, 0)
+        }
+        .Ext => {
+            let x = flow_expr(c, s.b, v, wall, rbw, st, 0)
+            flow_expr(c, s.c, v, wall, rbw, x, 0)
+        }
+        .SayFor => {
+            let x = flow_expr(c, s.a, v, wall, rbw, st, 0)
+            flow_expr(c, s.c, v, wall, rbw, x, 0)
+        }
+        .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => flow_expr(c, s.b, v, wall, rbw, st, 0),
+        .DelAll | .StopAll | .StopOthers | .StopThis | .Bounce | .RotStyle | .NextCostume | .EffectsClear | .Show | .Hide | .DeleteClone | .TimerReset | .Drag | .PenClear | .PenDown | .PenUp | .PenStamp | .SoundStop | .SoundEffectsClear => st,
+        _ => st | 2,
+    }
+}
+
+/// 分からない文が変数vを読みうるか。読み逃しを避けるため、呼び出しが触る印も読みとみなす
+fn unknown_reads(c: C, s: S, v: u64) -> bool {
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    walk_one(c, s, mut m)
+    (m[v] & 17) != 0
+}
+
+/// 文の列を通したあとの状態。1はどの道でも書いた、2は書く前に読みうる
+fn flow_seq(c: C, head: u64, v: u64, wall: Vec<bool>, rbw: Vec<bool>, st0: u64, depth: u64) -> u64 {
+    if depth > 24 { return st0 | 2 }
+    let st = st0
+    let i = head
+    let nv = c.vs.len()
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set => {
+                st = flow_expr(c, s.b, v, wall, rbw, st, 0)
+                if s.a == v { st |= 1 }
+            }
+            .If => {
+                st = flow_expr(c, s.a, v, wall, rbw, st, 0)
+                let a = flow_seq(c, s.b, v, wall, rbw, st, depth + 1)
+                let b = flow_seq(c, s.c, v, wall, rbw, st, depth + 1)
+                st = (if (a & 1) != 0 && (b & 1) != 0 { 1 } else { 0 }) | (if (a & 2) != 0 || (b & 2) != 0 { 2 } else { 0 })
+            }
+            .Repeat | .Until | .While | .Forever => {
+                if s.op != Sp.Forever { st = flow_expr(c, s.a, v, wall, rbw, st, 0) }
+                let a = flow_seq(c, s.b, v, wall, rbw, st, depth + 1)
+                // 回らない道があるので、中で書いても出口で書いたことにはしない。
+                st = (st & 1) | (if (a & 2) != 0 { 2 } else { st & 2 })
+            }
+            .For => {
+                st = flow_expr(c, s.b, v, wall, rbw, st, 0)
+                let a = flow_seq(c, s.c, v, wall, rbw, st, depth + 1)
+                st = (st & 1) | (if (a & 2) != 0 { 2 } else { st & 2 })
+            }
+            .Call => {
+                let q = c.args[s.a]
+                for j in 0..c.ps[q].an { st = flow_expr(c, c.args[s.a + 1 + j], v, wall, rbw, st, 0) }
+                if q * nv + v < rbw.len() && rbw[q * nv + v] && (st & 1) == 0 { st |= 2 }
+                if q * nv + v < wall.len() && wall[q * nv + v] { st |= 1 }
+            }
+            _ => {
+                st = flow_stmt_expr(c, s, v, wall, rbw, st)
+                if unknown_reads(c, s, v) && (st & 1) == 0 { st |= 2 }
+            }
+        }
+        i = s.nx
+    }
+    st
+}
+
+/// 文の列をどの道で通っても変数vを書くか。ループは回らないことがあるので、中の代入は出口の保証にしない
+fn write_seq(c: C, head: u64, v: u64, wall: Vec<bool>, written0: bool, depth: u64) -> bool {
+    if depth > 24 { return false }
+    let written = written0
+    let i = head
+    let nv = c.vs.len()
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set => { if s.a == v { written = true } }
+            .If => {
+                let a = write_seq(c, s.b, v, wall, written, depth + 1)
+                let b = write_seq(c, s.c, v, wall, written, depth + 1)
+                written = a && b
+            }
+            .Call => {
+                let q = c.args[s.a]
+                if q * nv + v < wall.len() && wall[q * nv + v] { written = true }
+            }
+            _ => {}
+        }
+        i = s.nx
+    }
+    written
+}
+
 /// 少数の変数だけを変更する自己再帰では、それらも引数と戻り値にする。
 pub fn procedure_shapes(mut c: C) {
+    let canstop = Vec.filled<bool>(c.ps.len(), false)
+    let stop_again = true
+    while stop_again {
+        stop_again = false
+        for p in 0..c.ps.len() {
+            if !canstop[p] && stop_scan(c, c.ps[p].body, canstop) {
+                canstop[p] = true
+                stop_again = true
+            }
+        }
+    }
     for i in 0..c.ps.len() {
         let p = c.ps[i]
         // preが副作用のある部分を呼び先専用の一時変数に変える前に展開の可否を決める。
@@ -1962,12 +2170,72 @@ pub fn procedure_shapes(mut c: C) {
         let simple = p.warp && !p.y && !p.ret && p.an <= 1 && s.nx == 0 && s.op == Sp.Set && !c.imp[s.b] && cost(c, s.b) <= 2
         c.inlineable.push(simple)
         let vars: Vec<u64> = []
-        if p.warp && !p.y && !p.ret && p.an < 997 && recursive_body(c, i, p.body) == 1 {
-            for v in 0..c.vs.len() {
-                if c.mods[i * (c.vs.len() + 1) + v] { vars.push(v) }
+        let base = p.warp && !p.y && !p.ret && p.an < 997 && !canstop[i]
+        let tail = p.warp && !p.y && !p.ret && p.an < 997 && tail_body(c, i, p.body, 0)
+        if base {
+            let selfrec = recursive_body(c, i, p.body) == 1
+            let n = c.vs.len() + 1
+            if selfrec {
+                for v in 0..c.vs.len() { if c.mods[i * n + v] { vars.push(v) } }
             }
-            if vars.len() > 2 { vars.clear() }
+            if selfrec && vars.len() > 2 { vars.clear() }
         }
+        c.tailrec.push(tail)
         c.carried.push(move vars)
+    }
+    // 隠し引数のうち、呼び出し先が必ず先に書き、しかも書く前に読まないものは入力として渡さない。
+    let cand: Vec<u64> = []
+    for p in 0..c.carried.len() {
+        for v in c.carried[p] {
+            let seen = false
+            for x in cand { if x == v { seen = true } }
+            if !seen { cand.push(v) }
+        }
+    }
+    let nv = c.vs.len()
+    let wall = Vec.filled<bool>(c.ps.len() * nv, false)
+    let rbw = Vec.filled<bool>(c.ps.len() * nv, false)
+    if cand.len() <= 24 {
+        let again = true
+        let rounds: u64 = 0
+        while again && rounds < 100 {
+            again = false
+            rounds += 1
+            for p in 0..c.ps.len() {
+                for v in cand {
+                    let at = p * nv + v
+                    if !wall[at] && write_seq(c, c.ps[p].body, v, wall, false, 0) {
+                        wall[at] = true
+                        again = true
+                    }
+                }
+            }
+        }
+        again = true
+        rounds = 0
+        while again && rounds < 100 {
+            again = false
+            rounds += 1
+            for p in 0..c.ps.len() {
+                for v in cand {
+                    let at = p * nv + v
+                    if !rbw[at] && (flow_seq(c, c.ps[p].body, v, wall, rbw, 0, 0) & 2) != 0 {
+                        rbw[at] = true
+                        again = true
+                    }
+                }
+            }
+        }
+        // 収束をあきらめたときは、読み逃しを残さないように全部入力へ戻す
+        if again { for i in 0..rbw.len() { rbw[i] = true } }
+    }
+    for p in 0..c.carried.len() {
+        let mask: u64 = 0
+        for j in 0..c.carried[p].len() {
+            let v = c.carried[p][j]
+            let at = p * nv + v
+            if cand.len() > 24 || !wall[at] || rbw[at] { mask |= 1 << j }
+        }
+        c.carryin.push(mask)
     }
 }

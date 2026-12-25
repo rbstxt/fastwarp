@@ -21,6 +21,7 @@ jobs:
       - run: node tests/rt/lists.mjs
       - run: node tests/rt/insdel.mjs && node tests/rt/biglists.mjs 1 && node tests/rt/biglists.mjs 2
       - run: node tests/rt/pen.mjs 1 && node tests/rt/pen.mjs 2
+      - run: node tests/rt/pendraw.mjs 1 && node tests/rt/pendraw.mjs 2
       - run: node tests/rt/search.mjs 1 && node tests/rt/search.mjs 2 && node tests/rt/search.mjs 3
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
       - run: node tests/host/compare.mjs && node tests/host/random.mjs
@@ -30,6 +31,7 @@ jobs:
         timeout-minutes: 3
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
+      - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
@@ -50,12 +52,15 @@ jobs:
       - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
       - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
       - { run: 'node compiler/test/fuzz.mjs ${{ matrix.args }}', env: { PAUSES: 1 } }
+      - { run: 'node compiler/test/fuzz.mjs ${{ matrix.args }}', env: { PAUSES: 2 } }
       - run: node compiler/test/fold.mjs 901 120
       - run: node compiler/test/recursion.mjs 77 400
+      - run: node compiler/test/blockcalls.mjs 77 200
       - run: node compiler/test/search.mjs 1 1500
       - run: node compiler/test/textfast.mjs
       - run: node compiler/test/gridloops.mjs
       - run: node compiler/test/hostwrites.mjs
+      - run: node compiler/test/cloneends.mjs
       - run: node compiler/test/deadentry.mjs
       - run: node compiler/test/listloops.mjs
       - run: node compiler/test/digittext.mjs
@@ -105,5 +110,6 @@ jobs:
         with: { name: font-conformance-pictures, path: engine/out/fonts/*.png, if-no-files-found: ignore }
       - run: node tests/render/glimpse.mjs 1500 && node tests/render/glimpse.mjs 1500 99991
       - run: node tests/render/high.mjs
+      - run: node tests/render/context.mjs
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs
