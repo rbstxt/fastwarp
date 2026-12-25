@@ -193,6 +193,7 @@ pub fn finish(mut c: C, sig: str, np: u64) {
         c.o.push(0x00)
     }
     c.o.push(0x0B)
+    hints(mut c, h.len())
     leb(mut c.code, h.len() + c.o.len())
     c.code.append_copy(h)
     let base = c.code.len()
@@ -306,6 +307,13 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     leb(mut el, scripts)
     for i in 0..scripts { leb(mut el, FIRST + i) }
     section(mut m, 9, el)
+    if c.hinted != 0 {
+        let b: Vec<u8> = []
+        name(mut b, "metadata.code.branch_hint")
+        leb(mut b, c.hinted)
+        b.append_copy(c.hint)
+        section(mut m, 0, b)
+    }
     let head: Vec<u8> = []
     leb(mut head, c.nfun)
     m.push(10)
