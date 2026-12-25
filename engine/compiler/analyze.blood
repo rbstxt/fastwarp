@@ -2150,49 +2150,6 @@ fn write_seq(c: C, head: u64, v: u64, wall: Vec<bool>, written0: bool, depth: u6
     written
 }
 
-/// 文1つの隣接分として数える、メモリへ行かずに済む読み書きの重み。
-fn context_score(bits: u64) -> u64 {
-    let score: u64 = 0
-    if (bits & 1) != 0 { score += 1 }
-    if (bits & 2) != 0 { score += 2 }
-    if (bits & 16) != 0 { score += 1 }
-    score
-}
-
-/// 同じ文の列にある呼び出しの前後を調べ、隠し引数・戻り値がメモリの読み書きを省ける回数を数える。
-/// 分岐の腕に1つだけ置かれた呼び出しでは、受け渡しの値はすぐメモリへ戻るので得にならない。
-fn context_seq(c: C, head: u64, mut near: Vec<u64>, mut sites: Vec<u64>) {
-    let nv = c.vs.len()
-    // 直前の2文。0は文がないこと。
-    let last: u64 = 0
-    let before: u64 = 0
-    let i = head
-    while i != 0 {
-        let s = c.ss[i]
-        if s.op == Sp.Call {
-            let p = c.args[s.a]
-            sites[p] += 1
-            let next = s.nx
-            let after = if next != 0 { c.ss[next].nx } else { 0 }
-            for k in [before, last, next, after] {
-                if k == 0 { continue }
-                let m = Vec.filled<u64>(nv + 1, 0)
-                shallow_one(c, c.ss[k], mut m)
-                for v in 0..nv { near[p * nv + v] += context_score(m[v]) }
-            }
-        }
-        if s.op == Sp.If {
-            context_seq(c, s.b, mut near, mut sites)
-            context_seq(c, s.c, mut near, mut sites)
-        }
-        if s.op is .Repeat | .Forever | .Until | .While { context_seq(c, s.b, mut near, mut sites) }
-        if s.op == Sp.For { context_seq(c, s.c, mut near, mut sites) }
-        before = last
-        last = i
-        i = s.nx
-    }
-}
-
 /// 少数の変数だけを変更する自己再帰では、それらも引数と戻り値にする。
 pub fn procedure_shapes(mut c: C) {
     let canstop = Vec.filled<bool>(c.ps.len(), false)
@@ -2206,11 +2163,6 @@ pub fn procedure_shapes(mut c: C) {
             }
         }
     }
-    let nv0 = c.vs.len()
-    let near = Vec.filled<u64>(c.ps.len() * nv0, 0)
-    let sites = Vec.filled<u64>(c.ps.len(), 0)
-    for q in 0..c.ps.len() { context_seq(c, c.ps[q].body, mut near, mut sites) }
-    for q in 0..c.scripts.len() { context_seq(c, c.scripts[q].body, mut near, mut sites) }
     for i in 0..c.ps.len() {
         let p = c.ps[i]
         // preが副作用のある部分を呼び先専用の一時変数に変える前に展開の可否を決める。
@@ -2223,29 +2175,8 @@ pub fn procedure_shapes(mut c: C) {
         if base {
             let selfrec = recursive_body(c, i, p.body) == 1
             let n = c.vs.len() + 1
-            // 自分の体(その場に書く呼び先を含む)で読むか書く変数だけを隠す。呼び先が使うだけの変数を
-            // 運ぶと、使わない中間の手続きでも受け渡しの費用がかかってかえって遅い
-            let own = Vec.filled<u64>(n + c.ps.len(), 0)
-            walk(c, p.body, mut own)
             if selfrec {
                 for v in 0..c.vs.len() { if c.mods[i * n + v] { vars.push(v) } }
-            } else {
-                // f64の戻り値が増えると受け渡しが高くつくので、得の大きい2個だけに絞る。
-                for _ in 0..2 {
-                    let best = NONE
-                    let gain: u64 = 0
-                    for w in 0..c.vs.len() {
-                        if c.vs[w].list || !c.mods[i * n + w] || (own[w] & 3) == 0 || near[i * nv0 + w] < sites[i] { continue }
-                        let used = false
-                        for x in vars { if x == w { used = true } }
-                        if !used && near[i * nv0 + w] > gain {
-                            best = w
-                            gain = near[i * nv0 + w]
-                        }
-                    }
-                    if best == NONE { break }
-                    vars.push(best)
-                }
             }
             if selfrec && vars.len() > 2 { vars.clear() }
         }
