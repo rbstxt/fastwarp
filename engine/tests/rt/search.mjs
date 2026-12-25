@@ -31,73 +31,137 @@ const plain = [() => ri(60), () => ri(60), () => ri(400) / 4 - 20, () => String(
 const strange = [() => pick([true, false, NaN, Infinity, -Infinity, 'Infinity', 'INFINITY', 'NaN', 'nan', 'true', 'É', 'é', 'İ', 'i̇', 'ß', 'Ω', 'x'.repeat(300), 'X'.repeat(300)])];
 const value = odd => pick(rnd() < odd ? strange : plain)();
 
-// Small whole numbers have a direct position table once a long list is indexed.
-// Exercise that path at its edges, then change the list and index it again so stale positions show up.
-{
-  const newList = () => { const l = e.rt_alloc(16) >>> 0; new DataView(e.memory.buffer).setUint32(l + 12, 1, true); return l; };
-  const indexList = (l, absent) => {
-    for (let k = 0; k < 150; k++) e.rt_list_find(l, enc(absent));
-    assert.notEqual(u32(l + 12) & INDEXED, 0, 'list did not get its search table');
-  };
-  const l = newList(), a = Array.from({length: 200}, (_, i) => 2000 + i);
-  a[0] = -0;
-  a[1] = 7;
-  a[10] = '7';
-  a[49] = '042';
-  a[69] = 42;
-  a[79] = 1023;
-  a[89] = 1024;
-  a[99] = 1.5;
-  a[109] = 'word';
-  for (const v of a) e.rt_list_push(l, enc(v));
-  indexList(l, 9999);
-  const check = (item, want, label) => {
-    assert.equal(e.rt_list_find(l, enc(item)), want, `direct find ${label}`);
-    assert.equal(e.rt_list_has(l, enc(item)), want !== 0 ? 1 : 0, `direct has ${label}`);
-  };
-  check(0, 1, 'zero matches negative zero first');
-  check(-0, 1, 'negative zero uses the zero slot');
-  check(7, 2, 'first duplicate small integer');
-  check(42, 50, 'numeric text before a later number');
-  check('42', 50, 'numeric text item as the query');
-  check(1023, 80, 'last direct slot');
-  check(1024, 90, 'first value past the direct slots');
-  check(1.5, 100, 'fraction falls back to hashing');
-  check('word', 110, 'plain text falls back to hashing');
-  check(1001, 0, 'absent small integer');
-  check(-1, 0, 'negative integer is not direct');
-  e.rt_list_replace(l, enc(2), enc(500));
-  a[1] = 500;
-  indexList(l, 9998);
-  check(7, 11, 'moved first duplicate is not stale');
-  check(500, 2, 'replacement is indexed');
-  e.rt_list_insert(l, enc(1), enc(600));
-  a.unshift(600);
-  indexList(l, 9997);
-  check(500, 3, 'positions shift after insert');
-  check(42, 51, 'numeric text position shifts after insert');
-  e.rt_list_delete(l, enc(1));
-  a.shift();
-  indexList(l, 9996);
-  check(500, 2, 'positions shift after delete');
-  check(42, 50, 'numeric text position shifts after delete');
+// Direct positions follow the hash-table capacity. Compare every edge case with a plain linear search.
+const newList = () => { const l = e.rt_alloc(16) >>> 0; new DataView(e.memory.buffer).setUint32(l + 12, 1, true); return l; };
+const capFor = n => { let slots = 64; while (slots < n * 3) slots *= 2; return slots; };
+const fillList = (l, a) => { for (const v of a) e.rt_list_push(l, enc(v)); };
+const indexList = (l, absent) => {
+  for (let k = 0; k < 150; k++) e.rt_list_find(l, enc(absent));
+  assert.notEqual(u32(l + 12) & INDEXED, 0, 'list did not get its search table');
+};
+const linear = (a, v) => a.findIndex(x => equal(x, v)) + 1;
+const checkSearches = (l, a, queries, label) => {
+  for (const v of queries) {
+    const want = linear(a, v), x = enc(v);
+    const got = e.rt_list_find(l, x), has = e.rt_list_has(l, x);
+    assert.equal(got, want, `${label}: find ${String(v)}`);
+    assert.equal(has !== 0, want !== 0 || a.includes(v), `${label}: contains ${String(v)}`);
+  }
+};
+const absentFor = n => 9e9 + n;
+
+// Just below, at, and just above the direct range at several lengths. Values past
+// the range are present, so this also proves that such a query is not a miss.
+for (const n of [20, 100, 1000]) {
+  const cap = capFor(n), a = [cap - 1, cap, cap + 1];
+  while (a.length < n) a.push((a.length * 37 + 11) % cap);
+  const l = newList();
+  fillList(l, a);
+  indexList(l, absentFor(n));
+  checkSearches(l, a, [0, 1, cap - 2, cap - 1, cap, cap + 1, cap + 2, -1, 1.5, 'word', absentFor(n)], `range length ${n}`);
   e.rt_list_drop(l);
 }
 
-// A list indexed below the direct-table threshold can grow across it by appends.
-// Filling the new direct table must include the items already in the hash table.
+// Numeric spellings, blank text, case-sensitive nonnumeric text, and queries with no plain equality.
 {
-  const l = e.rt_alloc(16) >>> 0;
-  new DataView(e.memory.buffer).setUint32(l + 12, 1, true);
-  e.rt_list_push(l, enc(7));
-  for (let i = 1; i < 100; i++) e.rt_list_push(l, enc(2000 + i));
-  for (let k = 0; k < 150; k++) e.rt_list_find(l, enc(9999));
-  assert.notEqual(u32(l + 12) & INDEXED, 0, 'small list did not get its search table');
-  for (let i = 100; i < 130; i++) e.rt_list_push(l, enc(2000 + i));
-  assert.equal(e.rt_list_find(l, enc(7)), 1, 'grown list fills its table');
-  assert.equal(e.rt_list_find(l, enc(7)), 1, 'grown direct table keeps old positions');
-  assert.equal(e.rt_list_has(l, enc(7)), 1, 'grown direct table answers contains');
+  const cap = capFor(200);
+  const a = [16, 1000, 7, 0, -0, '0x10', '1e3', '-0', '007', '', ' ', 'NaN', 'plain', 1.5, -2];
+  while (a.length < 200) a.push((a.length * 13 + 5) % Math.min(cap, 128));
+  const l = newList();
+  fillList(l, a);
+  indexList(l, absentFor(200));
+  checkSearches(l, a, [
+    0, -0, '0', '-0', 7, '007', 16, '0x10', 1000, '1e3', '', ' ', 'NaN', 'nan', 'Infinity',
+    true, false, NaN, Infinity, -Infinity, 'plain', 'PLAIN', 'É', 'é', cap - 1, cap, cap + 1, absentFor(200)
+  ], 'numeric and text edge');
   e.rt_list_drop(l);
+}
+
+// Booleans and Infinity text keep the whole list out of the table; it must still answer like linear search.
+{
+  const a = [true, false, 'Infinity', Infinity, -Infinity, 1, 0, '0', 'word'];
+  const l = newList();
+  fillList(l, a);
+  for (let k = 0; k < 150; k++) e.rt_list_find(l, enc(absentFor(201)));
+  checkSearches(l, a, [true, false, 1, 0, '0', 'Infinity', Infinity, -Infinity, NaN, 'word', absentFor(201)], 'unindexed edge');
+  e.rt_list_drop(l);
+}
+
+// Grow over the 64-, 128- and 256-slot hash-table resizes. The direct table is
+// reallocated with the same capacity and refilled from the first item each time.
+{
+  const l = newList(), a = [];
+  const checkpoints = new Set([20, 22, 23, 33, 43, 44, 65, 86, 87, 129]);
+  for (let i = 0; i < 129; i++) {
+    a.push(i);
+    e.rt_list_push(l, enc(i));
+    if (checkpoints.has(a.length)) {
+      indexList(l, absentFor(1000 + a.length));
+      const cap = capFor(a.length);
+      checkSearches(l, a, [0, 1, 5, 31, 32, 33, 63, 64, 65, 127, 128, a.length - 1, a.length, cap - 2, cap - 1, cap, cap + 1, absentFor(1000 + a.length)], `growth ${a.length}`);
+    }
+  }
+  e.rt_list_drop(l);
+}
+
+// Shrinking reuses the existing larger table; indexing it again must not leave old positions.
+{
+  const l = newList(), a = Array.from({length: 129}, (_, i) => i);
+  fillList(l, a);
+  indexList(l, absentFor(1300));
+  while (a.length > 20) {
+    a.pop();
+    e.rt_list_delete(l, enc('last'));
+  }
+  indexList(l, absentFor(1301));
+  checkSearches(l, a, [0, 1, 18, 19, 20, 63, 64, 127, 128, 511, absentFor(1301)], 'shrunk list');
+  e.rt_list_drop(l);
+}
+
+// Replacements update both sides of the direct range: a direct item, one past it, and numeric text.
+{
+  const n = 200, cap = capFor(n), a = Array.from({length: n}, (_, i) => (i * 11 + 3) % 97);
+  const l = newList();
+  fillList(l, a);
+  indexList(l, absentFor(1400));
+  a[4] = cap - 1;
+  e.rt_list_replace(l, enc(5), enc(cap - 1));
+  indexList(l, absentFor(1401));
+  checkSearches(l, a, [cap - 1, cap, cap + 1, (4 * 11 + 3) % 97], 'direct replacement');
+  a[5] = cap;
+  e.rt_list_replace(l, enc(6), enc(cap));
+  indexList(l, absentFor(1402));
+  checkSearches(l, a, [cap - 1, cap, cap + 1], 'fallback replacement');
+  a[6] = '007';
+  e.rt_list_replace(l, enc(7), enc('007'));
+  indexList(l, absentFor(1403));
+  checkSearches(l, a, [7, '007', '7', cap - 1, cap], 'numeric text replacement');
+  e.rt_list_drop(l);
+}
+
+// Two lists whose addresses share one search record reuse that record. Neither may inherit the other's positions.
+{
+  const slot = l => (((l >>> 4) ^ (l >>> 10)) >>> 0) % 64;
+  const pool = Array.from({length: 70}, () => newList()), bySlot = new Map();
+  let pair = null;
+  for (const l of pool) {
+    const s = slot(l);
+    if (bySlot.has(s)) { pair = [bySlot.get(s), l]; break; }
+    bySlot.set(s, l);
+  }
+  assert.ok(pair, 'no pair of lists shared a search-record slot');
+  const [la, lb] = pair;
+  const aa = Array.from({length: 45}, (_, i) => i * 2 + 1);
+  const ab = Array.from({length: 45}, (_, i) => i * 2 + 2);
+  fillList(la, aa);
+  fillList(lb, ab);
+  for (let round = 0; round < 2; round++) {
+    indexList(la, absentFor(1500 + round));
+    checkSearches(la, aa, [1, 7, 89, 2, absentFor(1500 + round)], `record reuse A${round}`);
+    indexList(lb, absentFor(1510 + round));
+    checkSearches(lb, ab, [2, 14, 90, 1, absentFor(1510 + round)], `record reuse B${round}`);
+  }
+  for (const l of pool) e.rt_list_drop(l);
 }
 
 let searches = 0, tables = 0, bad = 0;
