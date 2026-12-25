@@ -6,19 +6,19 @@ on:
   workflow_dispatch:
     inputs:
       ids:
-        description: "Comma-separated real project IDs"
-        default: "839537501,1064904414,1206998961"
+        description: "Comma-separated real project IDs; empty chooses twenty pianola projects plus the three profiled ones"
+        default: ""
       probe:
         description: "Run the raw/worker raster equality probe"
         type: boolean
-        default: true
+        default: false
 permissions: { contents: read }
 concurrency:
   group: assetbench-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   probe:
-    if: inputs.probe || github.event_name == 'push'
+    if: inputs.probe
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -50,5 +50,51 @@ jobs:
         with:
           name: asset-probe
           path: engine/out/asset-probe.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install Chromium
+        working-directory: engine/tools/ref
+        run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the renderer copies
+        run: |
+          git fetch -q --depth 1 origin perf/render-extreme:refs/remotes/origin/perf/render-extreme perf/asset-prep:refs/remotes/origin/perf/asset-prep
+          mkdir -p engine/base-web engine/opt-web
+          git archive origin/perf/render-extreme engine/web/render | tar -x -C engine/base-web --strip-components=2
+          git archive origin/perf/asset-prep engine/web/render | tar -x -C engine/opt-web --strip-components=2
+      - name: Fetch the pinned pianola manifest
+        run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - name: Fetch the pinned projects
+        working-directory: engine
+        env:
+          INPUT_IDS: ${{ inputs.ids }}
+        run: |
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json > /dev/null
+          if [ -n "$INPUT_IDS" ]; then
+            IDS="$INPUT_IDS"
+          else
+            IDS=$(node -e 'const m=require("./all.json");const first=m.slice(0,20).map(x=>String(x.id));const targets=["839537501","1064904414","1206998961"];console.log([...new Set(first.concat(targets))].join(","))')
+          fi
+          printf '%s' "$IDS" > selected.ids
+          echo "selected $IDS"
+          node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$IDS"
+      - name: Compare costume preparation
+        working-directory: engine
+        run: IDS="$(cat selected.ids)" node tools/assetbench/compare.mjs --ids "$(cat selected.ids)"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-compare
+          path: engine/out/asset-compare.json
           if-no-files-found: ignore
           retention-days: 7
