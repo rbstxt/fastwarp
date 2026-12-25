@@ -96,6 +96,7 @@ pub struct Wasm {
     pub list_copy: TypedFunc<(i32, i32), ()>,
     pub list_drop: TypedFunc<i32, ()>,
     pub cmd_reset: TypedFunc<(), ()>,
+    pub cmd_seal: TypedFunc<(), ()>,
     pub gc_maybe: TypedFunc<(), ()>,
     pub goto: TypedFunc<(i32, f64, f64), ()>,
     /// Also moves a sprite that is being dragged.
@@ -1015,6 +1016,8 @@ fn clear_dirty(cx: &mut Cx) {
 }
 
 fn draw(cx: &mut Cx) -> Result<()> {
+    let seal = cx.data().wasm().cmd_seal.clone();
+    seal.call(cx.as_context_mut(), ())?;
     let (m, h) = split(cx);
     h.picture_changed = false;
     h.refresh_pointers();
@@ -1252,6 +1255,9 @@ pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
         m.i32(h.cmd + cmd::LINES) | m.i32(h.cmd + cmd::STAMPS) | m.i32(h.cmd + cmd::RUNS) | m.i32(h.cmd + cmd::CLEARED) != 0
     };
     if pen {
+        let seal = cx.data().wasm().cmd_seal.clone();
+        seal.call(cx.as_context_mut(), ())?;
+        let (m, h) = split(cx);
         h.renderer.flush_pen(m, h.cmd);
         // Emptying the buffer would hide these pen changes from sync_redraw.
         request_redraw(cx);
