@@ -24,7 +24,11 @@ export function genAhead(rnd) {
     if (k < .94) return bin(pick(['divide', 'multiply']), one(), num(1 + ri(2)));
     return down(one(), 1 + ri(3)); };
   const call = (name, ...values) => B('procedures_call', Object.fromEntries(values.map((x, i) => ['p' + i, x])), {}, { mutation: { tagName: 'mutation', children: [], proccode: name + ' %s'.repeat(values.length), argumentids: JSON.stringify(values.map((_, i) => 'p' + i)), warp: 'true' } });
+  // 3割は、番号から計算した小数の変数 h も番号に使う。h は負の小数になることがあり、足すと範囲に入る
+  const part = rnd() < .3;
+  const half = is => set('h', bin('subtract', rnd() < .5 ? v(pick(is)) : bin(pick(['multiply', 'multiply', 'divide']), v(pick(is)), num(pick([.5, .25, .3, 1, 2]))), num(ri(10) / 4)));
   const index = is => { const i = v(pick(is)), k = rnd();
+    if (part && is.length && rnd() < .5) return rnd() < .2 ? v('h') : bin('add', v('h'), num(1 + ri(3)));
     if (wide && rnd() < .25) return pick([() => down(i, 1 + ri(3)), () => bin('add', down(i, 2), num(1)), () => bin('add', i, arg('k')), () => bin('subtract', reach(size), i), () => bin('add', bin('mod', i, reach(size)), num(1)), () => arg(pick(args)), () => v('m')])();
     if (k < .5) return i;
     if (k < .7) return bin('add', i, num(ri(3)));
@@ -64,7 +68,7 @@ export function genAhead(rnd) {
   // 番号をひとつ持つループ。前後の「始め」と「進める」も書く
   const loop = (is, d) => { const i = ['i0', 'i1', 'i2', 'i3'].find(x => !is.includes(x)), all = [...is, i], kind = ri(5), from = pick([1, 1, 1, 0, 2]), by = pick([1, 1, 1, 2]), n = pick([size, size, size - 1, 3]);
     if (kind === 0) return [B('control_for_each', { VALUE: reach(n), SUBSTACK: [2, chain([...some(all, d), ...fuel()])] }, f('VARIABLE', i))];
-    const before = rnd() < .5, body = some(all, d), inside = [2, chain(before ? [add(i, num(by)), ...body, ...fuel()] : [...fuel(), ...body, add(i, num(by))])];
+    const before = rnd() < .5, body = part ? [half(all), ...some(all, d)] : some(all, d), inside = [2, chain(before ? [add(i, num(by)), ...body, ...fuel()] : [...fuel(), ...body, add(i, num(by))])];
     const start = wide && rnd() < .15 ? reach(from) : rnd() < .93 ? num(before ? from - by : from) : bin('mod', v('a'), num(4));
     if (wide && kind === 3 && rnd() < .6) return [set(i, start), B('control_repeat_until', { CONDITION: R('operator_or', { OPERAND1: R('operator_equals', rnd() < .5 ? { OPERAND1: v(i), OPERAND2: reach(n) } : { OPERAND1: reach(n), OPERAND2: v(i) }), OPERAND2: R('operator_gt', { OPERAND1: v(i), OPERAND2: num(60) }) }), SUBSTACK: inside })];
     if (wide && kind === 4 && rnd() < .7) {
@@ -90,7 +94,7 @@ export function genAhead(rnd) {
   chain([B('event_whenflagclicked', {}, {}, { topLevel: true }), call('work', ...main), ...between, call('work', given(), given())]);
   const items = () => { const dirty = rnd() < .3; return Array.from({ length: size + pick([-1, 0, 0, 1, 3, 9]) }, () => dirty && rnd() < .15 ? pick(odd) : rnd() < .2 ? (ri(200) - 50) / 4 : ri(30) - 4); };
   const assetId = 'cd21514d0531fdffb22204e0ec5ed84a';
-  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: Object.fromEntries(['a', 'b', 'm', 'fuel', 'i0', 'i1', 'i2', 'i3'].map(n => [n, [n, n === 'fuel' ? 0 : n === 'm' && rnd() < .9 ? 1 + ri(size) : n === 'm' ? pick(grows ? odd : tame) : rnd() < .9 ? ri(5) : pick(odd)]])), lists: { L: ['L', items()], M: ['M', items()] }, broadcasts: {}, comments: {}, currentCostume: 0,
+  return { targets: [{ isStage: true, name: 'Stage', blocks, variables: Object.fromEntries(['a', 'b', 'm', 'h', 'fuel', 'i0', 'i1', 'i2', 'i3'].map(n => [n, [n, n === 'fuel' ? 0 : n === 'm' && rnd() < .9 ? 1 + ri(size) : n === 'm' ? pick(grows ? odd : tame) : rnd() < .9 ? ri(5) : pick(odd)]])), lists: { L: ['L', items()], M: ['M', items()] }, broadcasts: {}, comments: {}, currentCostume: 0,
     costumes: [{ name: 'c', assetId, md5ext: assetId + '.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0 }],
     sounds: [], volume: 100, layerOrder: 0, tempo: 60 }], monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' } };
 }

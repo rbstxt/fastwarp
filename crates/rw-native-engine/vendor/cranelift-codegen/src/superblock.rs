@@ -1,4 +1,4 @@
-//! FastWarp: three passes. The first, `thread_choices`, takes the detour out of loops in scripts that can stop in the middle:
+//! FastWarp: a few passes. The first, `thread_choices`, takes the detour out of loops in scripts that can stop in the middle:
 //! see there. The others let the usual way through an innermost loop profit from what it has already found out.
 //!
 //! A project's loop is made of tests with a cold arm: is the index within the list, is the item a number, is the variable
@@ -10,6 +10,9 @@
 //! for VLIW and Superscalar Compilation" (1993), made from branches that are marked as cold instead of a profile.
 //!
 //! `known_branches` then follows the dominator tree and removes the branches whose condition was decided further up.
+//!
+//! `same_params` leaves out parameters of blocks that only stand for another value. After the copies there are many: a
+//! block that several ways led to before has one way left.
 
 use crate::cursor::{Cursor, FuncCursor};
 use crate::dominator_tree::DominatorTree;
@@ -326,9 +329,9 @@ impl Entry<'_> {
                 && then.block(&func.dfg.value_lists) != other.block(&func.dfg.value_lists)
             {
                 let (condition, turned) = Facts::strip(func, arg);
-                if condition == asked {
+                if let Some(contrary) = is_same_test(func, condition, asked) {
                     let holds = (way == 0) != turned;
-                    return Some((holds != opposite) as u64);
+                    return Some(u64::from((holds != opposite) != contrary));
                 }
             }
             let block = func.layout.inst_block(inst)?;
@@ -752,6 +755,26 @@ impl Facts {
     }
 }
 
+/// Whether two comparisons come to the same (`false`) or to the opposite (`true`). What is computed twice is still two
+/// values when choices are looked for.
+fn is_same_test(func: &Function, a: Value, b: Value) -> Option<bool> {
+    if a == b {
+        return Some(false);
+    }
+    let (ValueDef::Result(a, _), ValueDef::Result(b, _)) = (func.dfg.value_def(a), func.dfg.value_def(b)) else { return None };
+    match (func.dfg.insts[a], func.dfg.insts[b]) {
+        (InstructionData::FloatCompare { args: [x, y], cond, .. }, InstructionData::FloatCompare { args, cond: other, .. }) => {
+            let cond = if args == [x, y] { cond } else if args == [y, x] { cond.swap_args() } else { return None };
+            (cond == other).then_some(false).or((cond.complement() == other).then_some(true))
+        }
+        (InstructionData::IntCompare { args: [x, y], cond, .. }, InstructionData::IntCompare { args, cond: other, .. }) => {
+            let cond = if args == [x, y] { cond } else if args == [y, x] { cond.swap_args() } else { return None };
+            (cond == other).then_some(false).or((cond.complement() == other).then_some(true))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a comparison only holds between numbers.
 fn is_ordered(cond: FloatCC) -> bool {
     use FloatCC::*;
@@ -851,6 +874,90 @@ pub fn known_branches(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Dom
     changed
 }
 
+/// Leaves out parameters of blocks that get the same value from everywhere, and those that always get the same as another one
+/// of their block. `remove_constant_phis` only knows values that are no parameters themselves. A value and its copy are both
+/// alive for a while, and in a loop that hands both on each round moves one of them, often through memory.
+pub fn same_params(func: &mut Function, domtree: &DominatorTree) -> bool {
+    let mut ways: FxHashMap<Block, Vec<(Inst, usize)>> = FxHashMap::default();
+    for &block in domtree.cfg_rpo() {
+        let Some(inst) = func.layout.last_inst(block) else { continue };
+        for (i, call) in func.dfg.insts[inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables).iter().enumerate() {
+            if call.len(&func.dfg.value_lists) != 0 {
+                ways.entry(call.block(&func.dfg.value_lists)).or_default().push((inst, i));
+            }
+        }
+    }
+    let mut stands: FxHashMap<Value, Value> = FxHashMap::default();
+    let find = |stands: &FxHashMap<Value, Value>, mut value: Value| {
+        while let Some(&other) = stands.get(&value) {
+            value = other;
+        }
+        value
+    };
+    // What each way hands over, one after the other.
+    let mut given: Vec<Option<Value>> = Vec::new();
+    loop {
+        let mut changed = false;
+        for &block in domtree.cfg_rpo().skip(1) {
+            let Some(ways) = ways.get(&block) else { continue };
+            let params = func.dfg.block_params(block);
+            given.clear();
+            for &(inst, i) in ways {
+                let call = func.dfg.insts[inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)[i];
+                given.extend(call.args(&func.dfg.value_lists).map(|arg| match arg {
+                    BlockArg::Value(value) => Some(find(&stands, func.dfg.resolve_aliases(value))),
+                    _ => None,
+                }));
+            }
+            for (j, &param) in params.iter().enumerate() {
+                if stands.contains_key(&param) {
+                    continue;
+                }
+                let mut only = None;
+                let one = given.chunks_exact(params.len()).all(|way| match way[j] {
+                    None => false,
+                    Some(value) => value == param || *only.get_or_insert(value) == value,
+                });
+                let same = if one { only } else {
+                    params[..j].iter().enumerate().find(|&(i, other)| {
+                        given.chunks_exact(params.len()).all(|way| way[j].is_some() && (way[i] == way[j] || way[i] == Some(*other) && way[j] == Some(param)))
+                            && !stands.contains_key(other)
+                            && func.dfg.value_type(*other) == func.dfg.value_type(param)
+                    }).map(|(_, other)| *other)
+                };
+                if let Some(same) = same {
+                    stands.insert(param, same);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if stands.is_empty() {
+        return false;
+    }
+    for (&block, ways) in &ways {
+        let params = func.dfg.block_params(block).to_vec();
+        if !params.iter().any(|param| stands.contains_key(param)) {
+            continue;
+        }
+        for &(inst, i) in ways {
+            let dfg = &mut func.dfg;
+            let call = &mut dfg.insts[inst].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)[i];
+            let args: Vec<BlockArg> = call.args(&dfg.value_lists).zip(&params).filter(|(_, param)| !stands.contains_key(param)).map(|(arg, _)| arg).collect();
+            *call = BlockCall::new(block, args, &mut dfg.value_lists);
+        }
+        // From the right: each one removed moves what is after it.
+        for param in params.iter().rev().filter(|param| stands.contains_key(param)) {
+            func.dfg.remove_block_param(*param);
+            func.dfg.change_to_alias(*param, find(&stands, *param));
+        }
+    }
+    true
+}
+
 /// Puts arms that call something, where the other way does not, out of the way of the loop around them. In between, a call takes
 /// all registers for floats from the loop's values, however seldom it is made: they would stay in memory for all of the loop.
 /// That a branch leads away from calls is a good guess in general (Ball and Larus, "Branch Prediction for Free", 1993).
@@ -868,19 +975,20 @@ pub fn calls_aside(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Domina
     let mut below: FxHashMap<Block, Below> = FxHashMap::default();
     for &block in domtree.cfg_postorder() {
         let own = Below {
-            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()),
+            // Or whatever way it goes on: a way that only may call has a branch of its own to the call.
+            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()) || cfg.succ_iter(block).next().is_some() && cfg.succ_iter(block).all(|next| below.get(&next).is_some_and(|b| b.calls)),
             rounds: loops.is_loop_header(block).is_some() || cfg.succ_iter(block).any(|next| loops.is_loop_header(next).is_some() && domtree.block_dominates(next, block)),
         };
         // What it dominates comes before it.
         let all = below.entry(block).or_default();
-        *all = Below { calls: all.calls || own.calls, rounds: all.rounds || own.rounds };
+        *all = Below { calls: own.calls, rounds: all.rounds || own.rounds };
         let all = *all;
         if let Some(above) = domtree.idom(block) {
             children.entry(above).or_default().push(block);
             // What comes after the loop is not of it.
             if loops.innermost_loop(above) == loops.innermost_loop(block) || loops.is_loop_header(block).is_some() {
                 let above = below.entry(above).or_default();
-                *above = Below { calls: above.calls || all.calls, rounds: above.rounds || all.rounds };
+                above.rounds |= all.rounds;
             }
         }
     }

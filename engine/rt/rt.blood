@@ -68,6 +68,8 @@ pub const C_ONES: u64 = 88
 pub const C_COLORS: u64 = 92
 pub const C_UNDEF: u64 = 136
 pub const C_SPELLED: u64 = 120
+pub const SPELLED_BYTES: u64 = 131072
+pub const SPELLED_MASK: u64 = 8191
 pub const C_JOINS: u64 = 124
 pub const C_NAMED: u64 = 128
 pub const C_LOOK: u64 = 132
@@ -951,13 +953,27 @@ priv fn string_value_inner(v: u64) -> u64 needs { std.Unsafe, Heap } {
     if is_bool(v) {
         return box_str_ptr(rd32(ctrl(if (v & 1u64) == 1u64 { C_TRUE } else { C_FALSE })))
     }
-    // Recently spelled numbers; emptied by every collection.
-    let slot: u64 = rd32(ctrl(C_SPELLED)).to_u64() + ((v ^ (v >> 21u64) ^ (v >> 43u64)) & 2047u64) * 16u64
+    // 最近綴った数。回収ごとに空にする
+    let base: u64 = rd32(ctrl(C_SPELLED)).to_u64()
+    let home: u64 = ((v * 0x9e37_79b9_7f4a_7c15u64) >> 51u64) & SPELLED_MASK
+    let slot: u64 = base + home * 16u64
     if rd64(slot) == v && rd64(slot + 8u64) != 0u64 { return rd64(slot + 8u64) }
     let text: u64 = number_string(std.f64.from_bits(v))
     wr64(slot, v)
     wr64(slot + 8u64, text)
     text
+}
+
+// コンパイラが調べた槽へ、数の文字列を入れる
+@overflow(wrap)
+@export("rt_spell_at")
+pub fn rt_spell_at(v: u64, slot: u64) -> u64 {
+    provide { std.Unsafe, Heap } {
+        let text: u64 = number_string(std.f64.from_bits(v))
+        wr64(slot, v)
+        wr64(slot + 8u64, text)
+        text
+    }
 }
 
 // A string that is exactly how a finite number prints becomes that number.
@@ -3919,11 +3935,14 @@ priv fn fold_ascii(c: u32) -> u32 {
 // scripts without upper and lower case. One other item, and the list is searched as before.
 //
 // A record: 0 list  4 table  8 slots - 1  12 items in the table  16 items read since the last change
-//   24 answers from the table  28 how often the list must be read through before a table pays
+//   20 direct positions within the table range (1: too few items fit it)  24 answers from the table
+//   28 how often the list must be read through before a table pays
 // A slot of the table: hash in the upper half, position + 1 in the lower. An equal later item is left out.
 const SEEKS: u64 = 64
 const SEEK_SIZE: u64 = 32
 const SEEK_FROM: u64 = 16
+// A direct table has as many slots as the hash table beside it, but never more than 16 MiB.
+const SEEK_DIRECT_MAX_SLOTS: u64 = 0x40_0000u64
 
 @overflow(wrap)
 @inline(always)
@@ -3980,6 +3999,28 @@ priv fn seek_hash_text(p: u64) -> u64 needs { std.Unsafe, Heap } {
     seek_mix(h).to_u64() | 0x2_0000_0000u64
 }
 
+// The direct-table key of a nonnegative whole number below `slots`, as a number or numeric text.
+@overflow(wrap)
+priv fn seek_small_index(v: u64, slots: u64) -> u32 needs { std.Unsafe, Heap } {
+    if is_bool(v) { return 0xffff_ffffu32 }
+    let x: f64 = std.f64.from_bits(v)
+    if is_str(v) {
+        let p: u64 = str_ptr(v)
+        if string_cmp_nan(p) { return 0xffff_ffffu32 }
+        x = string_num(p)
+    }
+    if x - x != 0.0 || x < 0.0 || x >= slots.to_f64() || x != x.floor() { return 0xffff_ffffu32 }
+    x.to_u32()
+}
+
+// Only the first position of the same number goes into the direct table. pos is one-based.
+@overflow(wrap)
+@inline(always)
+priv fn seek_direct_put(direct: u64, dk: u32, pos: u64) needs { std.Unsafe, Heap } {
+    let dp: u64 = direct + dk.to_u64() * 4u64
+    if rd32(dp) == 0u32 { wr32(dp, pos.to_u32()) }
+}
+
 @overflow(wrap)
 priv fn seek_same(other: u64, item: u64, text: bool) -> bool needs { std.Unsafe, Heap } {
     let a: u32 = compare_number(other)
@@ -4025,8 +4066,11 @@ priv fn seek_fill(l: u64, r: u64) -> bool needs { std.Unsafe, Heap } {
         let slots: u64 = 64u64
         while slots < len * 3u64 { slots = slots * 2u64 }
         if table != 0u64 { fixed_free_inner(table.to_u32()) }
+        let old_direct: u32 = rd32(r + 20u64)
+        if old_direct > 1u32 { fixed_free_inner(old_direct) }
         wr32(r + 4u64, 0u32)
         wr32(r + 12u64, 0u32)
+        wr32(r + 20u64, 0u32)
         if slots > 0x800_0000u64 { return false }
         table = block_alloc(slots * 8u64).to_u64()
         if table == 0u64 { return false }
@@ -4034,9 +4078,21 @@ priv fn seek_fill(l: u64, r: u64) -> bool needs { std.Unsafe, Heap } {
         wr32(r + 4u64, table.to_u32())
         wr32(r + 8u64, mask.to_u32())
     }
+    let slots: u64 = mask + 1u64
     let i: u64 = rd32(r + 12u64).to_u64()
-    if i == 0u64 { zero_bytes(table, (mask + 1u64) * 8u64) }
+    let full: bool = i == 0u64
+    let direct: u64 = rd32(r + 20u64).to_u64()
+    if full {
+        zero_bytes(table, slots * 8u64)
+        if direct == 0u64 && slots <= SEEK_DIRECT_MAX_SLOTS {
+            direct = fixed_alloc_inner((slots * 4u64).to_u32()).to_u64()
+            if direct != 0u64 { wr32(r + 20u64, direct.to_u32()) }
+        } else if direct > 1u64 {
+            zero_bytes(direct, slots * 4u64)
+        }
+    }
     let data: u64 = list_data(l)
+    let small: u64 = 0u64
     while i < len {
         let v: u64 = rd64(data + i * 8u64)
         let h: u64 = seek_hash(v)
@@ -4044,6 +4100,18 @@ priv fn seek_fill(l: u64, r: u64) -> bool needs { std.Unsafe, Heap } {
         let found: u64 = seek_probe(table, mask, data, v, h)
         i += 1u64
         if (found & LOW32) == 0u64 { wr64(table + (found >> 32u64) * 8u64, (h << 32u64) | i) }
+        if direct > 1u64 {
+            let dk: u32 = seek_small_index(v, slots)
+            if dk != 0xffff_ffffu32 {
+                small += 1u64
+                seek_direct_put(direct, dk, i)
+            }
+        }
+    }
+    // The extra table pays when at least half of the items can use it. 1 means: do not try again before a resize.
+    if full && direct > 1u64 && small * 2u64 < len {
+        fixed_free_inner(direct.to_u32())
+        wr32(r + 20u64, 1u32)
     }
     wr32(r + 12u64, len.to_u32())
     true
@@ -4055,9 +4123,12 @@ priv fn seek_refuse(l: u64, r: u64) needs { std.Unsafe, Heap } {
     list_stir(l)
     let table: u32 = rd32(r + 4u64)
     if table != 0u32 { fixed_free_inner(table) }
+    let direct: u32 = rd32(r + 20u64)
+    if direct > 1u32 { fixed_free_inner(direct) }
     wr32(r + 4u64, 0u32)
     wr32(r + 12u64, 0u32)
     wr32(r + 16u64, 0u32)
+    wr32(r + 20u64, 0u32)
     wr32(r + 28u64, 4096u32)
 }
 
@@ -4093,6 +4164,8 @@ priv fn seek_count(l: u64, read: u64) needs { std.Unsafe, Heap } {
     if rd32(r) != l.to_u32() {
         let table: u32 = rd32(r + 4u64)
         if table != 0u32 { fixed_free_inner(table) }
+        let direct: u32 = rd32(r + 20u64)
+        if direct > 1u32 { fixed_free_inner(direct) }
         zero_bytes(r, SEEK_SIZE)
         wr32(r, l.to_u32())
         wr32(r + 28u64, 32u32)
@@ -4122,10 +4195,20 @@ priv fn seek_count(l: u64, read: u64) needs { std.Unsafe, Heap } {
 priv fn seek_number(l: u64, item: u64) -> f64 needs { std.Unsafe, Heap } {
     let r: u64 = seek_record(l)
     let x: f64 = std.f64.from_bits(item)
-    if x - x != 0.0 || rd32(r) != l.to_u32() || rd32(r + 12u64) != list_len(l) { return -1.0 }
+    if rd32(r) != l.to_u32() || rd32(r + 12u64) != list_len(l) { return -1.0 }
+    let mask: u64 = rd32(r + 8u64).to_u64()
+    let direct: u64 = rd32(r + 20u64).to_u64()
+    if direct > 1u64 {
+        // The exact round trip also rejects negative, fractional, huge and non-finite numbers.
+        let xi: u32 = x.to_u32()
+        if xi.to_f64() == x && xi.to_u64() <= mask {
+            wr32(r + 24u64, rd32(r + 24u64) + 1u32)
+            return rd32(direct + xi.to_u64() * 4u64).to_f64()
+        }
+    }
+    if x - x != 0.0 { return -1.0 }
     wr32(r + 24u64, rd32(r + 24u64) + 1u32)
     let table: u64 = rd32(r + 4u64).to_u64()
-    let mask: u64 = rd32(r + 8u64).to_u64()
     let data: u64 = list_data(l)
     let hash: u64 = seek_mix((x + 0.0).to_bits()).to_u64()
     let i: u64 = hash & mask
@@ -4163,9 +4246,25 @@ priv fn list_find(l: u32, item: u64) -> f64 needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
+@inline(always)
 @export("rt_list_find")
 pub fn rt_list_find(l: u32, item: u64) -> f64 {
     provide { std.Unsafe, Heap } {
+        // Lists this short cannot have a table yet: read counts above SEEK_FROM are what make one.
+        if l != 0u32 {
+            let a: u64 = l.to_u64()
+            if list_len(a) <= SEEK_FROM { return list_find_inner(l, item) }
+            if (list_flags(a) & INDEXED) != 0u32 {
+                // 索引の効いた数値探しは、呼び出しをもう一段挟まずここで終わらせる。
+                if is_num(item) {
+                    let quick: f64 = seek_number(a, item)
+                    if quick >= 0.0 { return quick }
+                }
+                let known: f64 = list_seek(a, item)
+                if known >= 0.0 { return known }
+                return list_find_inner(l, item)
+            }
+        }
         list_find(l, item)
     }
 }
@@ -4180,6 +4279,10 @@ pub fn rt_list_has(l: u32, item: u64) -> u32 {
         let data: u64 = list_data(a)
         if len == 0u64 || data == 0u64 { return 0u32 }
         if (list_flags(a) & INDEXED) != 0u32 {
+            if is_num(item) {
+                let quick: f64 = seek_number(a, item)
+                if quick >= 0.0 { return if quick != 0.0 { 1u32 } else { 0u32 } }
+            }
             let known: f64 = list_seek(a, item)
             if known >= 0.0 { return if known != 0.0 { 1u32 } else { 0u32 } }
         }
@@ -5679,7 +5782,7 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     let pages: u64 = rd32(ctrl(C_PAGES)).to_u64()
     let space: u32 = rd32(ctrl(C_STR_SPACE))
     let from: u8 = space.to_u8() + 1u8
-    zero_bytes(rd32(ctrl(C_SPELLED)).to_u64(), 32768u64)
+    zero_bytes(rd32(ctrl(C_SPELLED)).to_u64(), SPELLED_BYTES)
     zero_bytes(rd32(ctrl(C_JOINS)).to_u64(), 65536u64)
     zero_bytes(rd32(ctrl(C_NAMED)).to_u64(), 16384u64)
     wr32(ctrl(C_LETTER_SET), 0u32)
@@ -6701,8 +6804,8 @@ pub fn rt_init() {
             wr16(ones + i * 32u64 + 16u64, i.to_u16())
         }
         wr32(ctrl(C_ONES), ones.to_u32())
-        let spelled: u64 = grab(32768u64, 16u32)
-        zero_bytes(spelled, 32768u64)
+        let spelled: u64 = grab(SPELLED_BYTES, 16u32)
+        zero_bytes(spelled, SPELLED_BYTES)
         wr32(ctrl(C_SPELLED), spelled.to_u32())
         let joins: u64 = grab(65536u64, 16u32)
         zero_bytes(joins, 65536u64)
@@ -6795,6 +6898,8 @@ pub fn root(flag: u32) -> u32 {
         rt_list_delete_run(0u32, sv, 0)
         let _ = rt_join_run(sv, sv, 0)
         provide { std.Unsafe, Heap, ListMem } {
+            let one: f64 = 1.0
+            let _ = rt_spell_at(one.to_bits(), rd32(ctrl(C_SPELLED)).to_u64())
             let _ = join_run_new(sv, sv, 0)
             let _ = insert_delete_far(0u32, sv, sv, sv)
             let _ = delete_insert_far(0u32, sv, sv, sv)

@@ -40,7 +40,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: { args: ["2024 300 30", "31 120 60", "5 400 40 num", "777 400 40 num"] }
+      matrix: { args: ["2024 300 30", "31 120 60", "5 400 40 num", "777 400 40 num", "23 200 40 num", "47 200 40 num"] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -53,6 +53,11 @@ jobs:
       - run: node compiler/test/fold.mjs 901 120
       - run: node compiler/test/recursion.mjs 77 400
       - run: node compiler/test/search.mjs 1 1500
+      - run: node compiler/test/textfast.mjs
+      - run: node compiler/test/gridloops.mjs
+      - run: node compiler/test/hostwrites.mjs
+      - run: node compiler/test/listloops.mjs
+      - run: node compiler/test/fractions.mjs
       - run: node ../tools/native-bench/fuzz-calls.mjs 1 1500 --browser
       - run: node ../tools/native-bench/fuzz-runs.mjs 1 1000 --browser
 

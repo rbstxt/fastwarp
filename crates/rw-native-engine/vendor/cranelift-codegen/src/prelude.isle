@@ -231,6 +231,9 @@
 (extern constructor f64_min f64_min)
 (decl pure partial f64_max (Ieee64 Ieee64) Ieee64)
 (extern constructor f64_max f64_max)
+;; FastWarp: the same, if it is neither NaN nor zero.
+(decl pure partial f64_but_zero (Ieee64) Ieee64)
+(extern constructor f64_but_zero f64_but_zero)
 (decl pure f64_neg (Ieee64) Ieee64)
 (extern constructor f64_neg f64_neg)
 (decl pure f64_abs (Ieee64) Ieee64)

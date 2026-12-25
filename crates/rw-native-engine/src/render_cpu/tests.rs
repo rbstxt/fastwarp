@@ -302,6 +302,9 @@ fn full_logs_are_painted_beside_the_scripts() {
                 renderer.flush_pen(&world.mem, CMD);
             }
             full += beside.pen.away as i32;
+            if random(5) == 0 {
+                beside.rest(std::time::Instant::now() + std::time::Duration::from_micros([0, 200, 1_000_000][random(3)]));
+            }
             if random(6) == 0 {
                 let (left, top) = (random(480), random(360));
                 let asked = super::pen::Rect { left, right: (left + random(200)).min(480), top, bottom: (top + random(200)).min(360) };

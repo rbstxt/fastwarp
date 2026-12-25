@@ -1124,6 +1124,10 @@ macro_rules! isle_common_prelude_methods {
             a.maximum(b).non_nan()
         }
 
+        fn f64_but_zero(&mut self, n: Ieee64) -> Option<Ieee64> {
+            (n.as_f64() != 0.0).then_some(n)?.non_nan()
+        }
+
         fn f64_neg(&mut self, n: Ieee64) -> Ieee64 {
             -n
         }
