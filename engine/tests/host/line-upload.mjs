@@ -1,4 +1,4 @@
-// Pen lines are uploaded once into a small ring of buffer slots, straight out of wasm memory.
+// Pen lines are uploaded into one large ring of buffer memory, straight out of wasm memory.
 import assert from 'node:assert/strict';
 import {createRenderer} from '../../web/render/index.js';
 
@@ -25,25 +25,26 @@ const memory = new ArrayBuffer(1 << 20);
 const f32 = new Float32Array(memory);
 for (let i = 0; i < f32.length; i++) f32[i] = i + 0.5;
 const views = {buffer: memory};
-const slotBytes = 32768 * 10 * 4;
+const lineCount = 20000;
+const uploadBytes = lineCount * 40;
 const before = calls.bufferData.length;
 const offsets = [];
-for (let i = 0; i < 5; i++) {
-    offsets.push(renderer._uploadLines(views, 0, 100));
-    renderer._drawLines(100, offsets[i]);
+for (let i = 0; i < 11; i++) {
+    offsets.push(renderer._uploadLines(views, 0, lineCount));
+    renderer._drawLines(lineCount, offsets[i]);
 }
-assert.deepEqual(offsets, [0, slotBytes, slotBytes * 2, slotBytes * 3, 0]);
+assert.deepEqual(offsets, [...Array(10)].map((_, i) => i * uploadBytes).concat(0));
 assert.equal(calls.bufferData.length - before, 1, 'the ring is sized once, not for every upload');
-assert.equal(calls.bufferSubData.length, 5);
+assert.equal(calls.bufferSubData.length, 11);
 for (const [, at, view] of calls.bufferSubData) {
-    assert.equal(at % slotBytes, 0);
+    assert.equal(at % 40, 0);
     assert.equal(view.buffer, memory, 'the view is straight over wasm memory');
     assert.equal(view.byteOffset, 0);
-    assert.equal(view.length, 1000);
+    assert.equal(view.length, lineCount * 10);
 }
 assert.deepEqual(calls.bufferSubData.map(call => call[1]), offsets);
 const pointerStarts = calls.vertexAttribPointer.filter(call => call[0] === 2).map(call => call[5]);
-assert.deepEqual(pointerStarts.slice(-5), offsets);
-assert.equal(calls.drawArraysInstanced.length, 5);
-assert.ok(calls.drawArraysInstanced.every(call => call[3] === 100));
-console.log('line upload ring: 5 uploads, 4 slots, one sizing PASS');
+assert.deepEqual(pointerStarts.slice(-11), offsets);
+assert.equal(calls.drawArraysInstanced.length, 11);
+assert.ok(calls.drawArraysInstanced.every(call => call[3] === lineCount));
+console.log('line upload ring: continuous offsets, one sizing, wrap PASS');

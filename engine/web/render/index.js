@@ -13,10 +13,9 @@ import {texelBits, pickTexel} from './texel-bits.js';
 
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
-const LINE_SLOT_LINES = 32768;
-const LINE_RING_SLOTS = 4;
-const LINE_SLOT_BYTES = LINE_SLOT_LINES * FLOATS_PER_LINE * 4;
-const MOST_LINES = LINE_SLOT_LINES;
+const LINE_RING_BYTES = 8 * 1024 * 1024;
+const LINE_BYTES = FLOATS_PER_LINE * 4;
+const MOST_LINES = Math.floor(LINE_RING_BYTES / LINE_BYTES);
 const INSTANCE_STRIDE = 32;
 const INSTANCE_CAPACITY = 8192;
 const BG = [1, 1, 1, 1];
@@ -386,7 +385,7 @@ class Renderer {
         this._glActiveTexture = 0;
         this._clearR = NaN; this._clearG = NaN; this._clearB = NaN; this._clearA = NaN;
         this._lineView = null;
-        this._lineSlot = 0;
+        this._lineWriteAt = 0;
         this._lineAttribOffset = -1;
         this._lineBufferBytes = 0;
         this._segmentPool = [];
@@ -1146,13 +1145,14 @@ class Renderer {
     _uploadLines (v, linesPtr, lineCount) {
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
-        const slot = this._lineSlot;
-        this._lineSlot = (slot + 1) & (LINE_RING_SLOTS - 1);
-        const at = slot * LINE_SLOT_BYTES;
+        const bytes = floats * 4;
+        let at = this._lineWriteAt;
+        if (at + bytes > LINE_RING_BYTES) at = 0;
+        this._lineWriteAt = at + bytes;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        if (this._lineBufferBytes < LINE_SLOT_BYTES * LINE_RING_SLOTS) {
-            gl.bufferData(gl.ARRAY_BUFFER, LINE_SLOT_BYTES * LINE_RING_SLOTS, gl.STREAM_DRAW);
-            this._lineBufferBytes = LINE_SLOT_BYTES * LINE_RING_SLOTS;
+        if (this._lineBufferBytes < LINE_RING_BYTES) {
+            gl.bufferData(gl.ARRAY_BUFFER, LINE_RING_BYTES, gl.STREAM_DRAW);
+            this._lineBufferBytes = LINE_RING_BYTES;
         }
         gl.bufferSubData(gl.ARRAY_BUFFER, at, this._lineFloats(v, linesPtr, floats));
         return at;
