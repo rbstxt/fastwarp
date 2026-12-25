@@ -132,7 +132,7 @@ const blankSvgRow = () => ({
     same: Object.fromEntries(METHODS.map(x => [x, 0])),
     ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow'].map(x => [x, 0]))
 });
-const addSvgRow = (row, key, value, pixels, bytes) => {
+const addSvgRow = (row, value, pixels, bytes) => {
     row.count++;
     row.pixels += pixels;
     row.bytes += bytes;
@@ -198,7 +198,7 @@ async function probeSvgCostume (bytes, table, totals) {
     }
     const key = keyOf(features(raw));
     table.svg[key] ||= blankSvgRow();
-    addSvgRow(table.svg[key], key, out, pixels, bytes.length);
+    addSvgRow(table.svg[key], out, pixels, bytes.length);
     totals.costumes++;
     totals.pixels += pixels;
     totals.bytes += bytes.length;
