@@ -71,7 +71,7 @@ export function createHostImports (runtime) {
     return {
         now: () => runtime.warpNow(),
         // The clock itself in milliseconds; compiled code makes days since 2000 from it.
-        days: env.now === systemClock ? systemClock : () => env.now(),
+        days: env.now === systemClock ? Date.now : () => env.now(),
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
