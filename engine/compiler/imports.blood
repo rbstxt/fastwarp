@@ -231,7 +231,7 @@ pub fn import_table() -> Vec<str> {
         "rt_fix10:f>f",
         "rt_send:Ii>i",
         "rt_busy:i>i",
-        "rt_pass:f>i",
+        "rt_pass:ifiii>i",
         "rt_tick:ff>i",
         "rt_has_letter:Ii>i",
         "rt_list_delete_run:iII>",
