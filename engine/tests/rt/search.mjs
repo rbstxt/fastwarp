@@ -31,6 +31,75 @@ const plain = [() => ri(60), () => ri(60), () => ri(400) / 4 - 20, () => String(
 const strange = [() => pick([true, false, NaN, Infinity, -Infinity, 'Infinity', 'INFINITY', 'NaN', 'nan', 'true', 'É', 'é', 'İ', 'i̇', 'ß', 'Ω', 'x'.repeat(300), 'X'.repeat(300)])];
 const value = odd => pick(rnd() < odd ? strange : plain)();
 
+// Small whole numbers have a direct position table once a long list is indexed.
+// Exercise that path at its edges, then change the list and index it again so stale positions show up.
+{
+  const newList = () => { const l = e.rt_alloc(16) >>> 0; new DataView(e.memory.buffer).setUint32(l + 12, 1, true); return l; };
+  const indexList = (l, absent) => {
+    for (let k = 0; k < 150; k++) e.rt_list_find(l, enc(absent));
+    assert.notEqual(u32(l + 12) & INDEXED, 0, 'list did not get its search table');
+  };
+  const l = newList(), a = Array.from({length: 200}, (_, i) => 2000 + i);
+  a[0] = -0;
+  a[1] = 7;
+  a[10] = '7';
+  a[49] = '042';
+  a[69] = 42;
+  a[79] = 1023;
+  a[89] = 1024;
+  a[99] = 1.5;
+  a[109] = 'word';
+  for (const v of a) e.rt_list_push(l, enc(v));
+  indexList(l, 9999);
+  const check = (item, want, label) => {
+    assert.equal(e.rt_list_find(l, enc(item)), want, `direct find ${label}`);
+    assert.equal(e.rt_list_has(l, enc(item)), want !== 0 ? 1 : 0, `direct has ${label}`);
+  };
+  check(0, 1, 'zero matches negative zero first');
+  check(-0, 1, 'negative zero uses the zero slot');
+  check(7, 2, 'first duplicate small integer');
+  check(42, 50, 'numeric text before a later number');
+  check('42', 50, 'numeric text item as the query');
+  check(1023, 80, 'last direct slot');
+  check(1024, 90, 'first value past the direct slots');
+  check(1.5, 100, 'fraction falls back to hashing');
+  check('word', 110, 'plain text falls back to hashing');
+  check(1001, 0, 'absent small integer');
+  check(-1, 0, 'negative integer is not direct');
+  e.rt_list_replace(l, enc(2), enc(500));
+  a[1] = 500;
+  indexList(l, 9998);
+  check(7, 11, 'moved first duplicate is not stale');
+  check(500, 2, 'replacement is indexed');
+  e.rt_list_insert(l, enc(1), enc(600));
+  a.unshift(600);
+  indexList(l, 9997);
+  check(500, 3, 'positions shift after insert');
+  check(42, 51, 'numeric text position shifts after insert');
+  e.rt_list_delete(l, enc(1));
+  a.shift();
+  indexList(l, 9996);
+  check(500, 2, 'positions shift after delete');
+  check(42, 50, 'numeric text position shifts after delete');
+  e.rt_list_drop(l);
+}
+
+// A list indexed below the direct-table threshold can grow across it by appends.
+// Filling the new direct table must include the items already in the hash table.
+{
+  const l = e.rt_alloc(16) >>> 0;
+  new DataView(e.memory.buffer).setUint32(l + 12, 1, true);
+  e.rt_list_push(l, enc(7));
+  for (let i = 1; i < 100; i++) e.rt_list_push(l, enc(2000 + i));
+  for (let k = 0; k < 150; k++) e.rt_list_find(l, enc(9999));
+  assert.notEqual(u32(l + 12) & INDEXED, 0, 'small list did not get its search table');
+  for (let i = 100; i < 130; i++) e.rt_list_push(l, enc(2000 + i));
+  assert.equal(e.rt_list_find(l, enc(7)), 1, 'grown list fills its table');
+  assert.equal(e.rt_list_find(l, enc(7)), 1, 'grown direct table keeps old positions');
+  assert.equal(e.rt_list_has(l, enc(7)), 1, 'grown direct table answers contains');
+  e.rt_list_drop(l);
+}
+
 let searches = 0, tables = 0, bad = 0;
 const lists = Array.from({ length: 90 }, () => { const l = e.rt_alloc(16) >>> 0; new DataView(e.memory.buffer).setUint32(l + 12, 1, true); return { l, a: [], odd: pick([0, 0, 0, 0, .02, .3]), numbers: rnd() < .4 }; });
 for (let round = 0; round < rounds && !bad; round++) {

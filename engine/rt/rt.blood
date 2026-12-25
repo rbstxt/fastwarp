@@ -3681,11 +3681,15 @@ priv fn fold_ascii(c: u32) -> u32 {
 // scripts without upper and lower case. One other item, and the list is searched as before.
 //
 // A record: 0 list  4 table  8 slots - 1  12 items in the table  16 items read since the last change
-//   24 answers from the table  28 how often the list must be read through before a table pays
+//   20 direct positions for small whole numbers  24 answers from the table
+//   28 how often the list must be read through before a table pays
 // A slot of the table: hash in the upper half, position + 1 in the lower. An equal later item is left out.
 const SEEKS: u64 = 64
 const SEEK_SIZE: u64 = 32
 const SEEK_FROM: u64 = 16
+const SEEK_DIRECT_FROM: u32 = 128u32
+const SEEK_DIRECT_SLOTS: u64 = 1024u64
+const SEEK_DIRECT_BYTES: u32 = 4096u32
 
 @overflow(wrap)
 @inline(always)
@@ -3742,6 +3746,31 @@ priv fn seek_hash_text(p: u64) -> u64 needs { std.Unsafe, Heap } {
     seek_mix(h).to_u64() | 0x2_0000_0000u64
 }
 
+// 数として等しい小さな整数なら、その直接表の鍵。
+@overflow(wrap)
+priv fn seek_small_index(v: u64) -> u32 needs { std.Unsafe, Heap } {
+    if is_bool(v) { return 0xffff_ffffu32 }
+    let x: f64 = std.f64.from_bits(v)
+    if is_str(v) {
+        let p: u64 = str_ptr(v)
+        if string_cmp_nan(p) { return 0xffff_ffffu32 }
+        x = string_num(p)
+    }
+    if x - x != 0.0 || x < 0.0 || x >= SEEK_DIRECT_SLOTS.to_f64() || x != x.floor() { return 0xffff_ffffu32 }
+    x.to_u32()
+}
+
+// 同じ数の最初の位置だけを直接表に入れる。posは1始まり。
+@overflow(wrap)
+@inline(always)
+priv fn seek_direct_put(direct: u64, v: u64, pos: u64) needs { std.Unsafe, Heap } {
+    let dk: u32 = seek_small_index(v)
+    if dk != 0xffff_ffffu32 {
+        let dp: u64 = direct + dk.to_u64() * 4u64
+        if rd32(dp) == 0u32 { wr32(dp, pos.to_u32()) }
+    }
+}
+
 @overflow(wrap)
 priv fn seek_same(other: u64, item: u64, text: bool) -> bool needs { std.Unsafe, Heap } {
     let a: u32 = compare_number(other)
@@ -3796,9 +3825,29 @@ priv fn seek_fill(l: u64, r: u64) -> bool needs { std.Unsafe, Heap } {
         wr32(r + 4u64, table.to_u32())
         wr32(r + 8u64, mask.to_u32())
     }
+    let direct: u64 = rd32(r + 20u64).to_u64()
+    let fresh: bool = false
+    if direct == 0u64 && len >= SEEK_DIRECT_FROM.to_u64() {
+        direct = fixed_alloc_inner(SEEK_DIRECT_BYTES).to_u64()
+        if direct != 0u64 {
+            wr32(r + 20u64, direct.to_u32())
+            fresh = true
+        }
+    }
     let i: u64 = rd32(r + 12u64).to_u64()
-    if i == 0u64 { zero_bytes(table, (mask + 1u64) * 8u64) }
+    if i == 0u64 {
+        zero_bytes(table, (mask + 1u64) * 8u64)
+        if direct != 0u64 && !fresh { zero_bytes(direct, SEEK_DIRECT_BYTES.to_u64()) }
+    }
     let data: u64 = list_data(l)
+    if fresh {
+        // 追加だけで育った表では、索引済みの前の部分も直接表に入れる。
+        let j: u64 = 0u64
+        while j < i {
+            seek_direct_put(direct, rd64(data + j * 8u64), j + 1u64)
+            j += 1u64
+        }
+    }
     while i < len {
         let v: u64 = rd64(data + i * 8u64)
         let h: u64 = seek_hash(v)
@@ -3806,6 +3855,7 @@ priv fn seek_fill(l: u64, r: u64) -> bool needs { std.Unsafe, Heap } {
         let found: u64 = seek_probe(table, mask, data, v, h)
         i += 1u64
         if (found & LOW32) == 0u64 { wr64(table + (found >> 32u64) * 8u64, (h << 32u64) | i) }
+        if direct != 0u64 { seek_direct_put(direct, v, i) }
     }
     wr32(r + 12u64, len.to_u32())
     true
@@ -3817,9 +3867,12 @@ priv fn seek_refuse(l: u64, r: u64) needs { std.Unsafe, Heap } {
     list_stir(l)
     let table: u32 = rd32(r + 4u64)
     if table != 0u32 { fixed_free_inner(table) }
+    let direct: u32 = rd32(r + 20u64)
+    if direct != 0u32 { fixed_free_inner(direct) }
     wr32(r + 4u64, 0u32)
     wr32(r + 12u64, 0u32)
     wr32(r + 16u64, 0u32)
+    wr32(r + 20u64, 0u32)
     wr32(r + 28u64, 4096u32)
 }
 
@@ -3855,6 +3908,8 @@ priv fn seek_count(l: u64, read: u64) needs { std.Unsafe, Heap } {
     if rd32(r) != l.to_u32() {
         let table: u32 = rd32(r + 4u64)
         if table != 0u32 { fixed_free_inner(table) }
+        let direct: u32 = rd32(r + 20u64)
+        if direct != 0u32 { fixed_free_inner(direct) }
         zero_bytes(r, SEEK_SIZE)
         wr32(r, l.to_u32())
         wr32(r + 28u64, 32u32)
@@ -3884,7 +3939,16 @@ priv fn seek_count(l: u64, read: u64) needs { std.Unsafe, Heap } {
 priv fn seek_number(l: u64, item: u64) -> f64 needs { std.Unsafe, Heap } {
     let r: u64 = seek_record(l)
     let x: f64 = std.f64.from_bits(item)
-    if x - x != 0.0 || rd32(r) != l.to_u32() || rd32(r + 12u64) != list_len(l) { return -1.0 }
+    if rd32(r) != l.to_u32() || rd32(r + 12u64) != list_len(l) { return -1.0 }
+    let direct: u64 = rd32(r + 20u64).to_u64()
+    if direct != 0u64 && x >= 0.0 && x < SEEK_DIRECT_SLOTS.to_f64() {
+        let xi: u32 = x.to_u32()
+        if xi.to_f64() == x {
+            wr32(r + 24u64, rd32(r + 24u64) + 1u32)
+            return rd32(direct + xi.to_u64() * 4u64).to_f64()
+        }
+    }
+    if x - x != 0.0 { return -1.0 }
     wr32(r + 24u64, rd32(r + 24u64) + 1u32)
     let table: u64 = rd32(r + 4u64).to_u64()
     let mask: u64 = rd32(r + 8u64).to_u64()
@@ -3925,9 +3989,18 @@ priv fn list_find(l: u32, item: u64) -> f64 needs { std.Unsafe, Heap } {
 }
 
 @overflow(wrap)
+@inline(always)
 @export("rt_list_find")
 pub fn rt_list_find(l: u32, item: u64) -> f64 {
     provide { std.Unsafe, Heap } {
+        // 索引の効いた数値探しは、呼び出しをもう一段挟まずここで終わらせる。
+        if l != 0u32 {
+            let a: u64 = l.to_u64()
+            if (list_flags(a) & INDEXED) != 0u32 && is_num(item) {
+                let quick: f64 = seek_number(a, item)
+                if quick >= 0.0 { return quick }
+            }
+        }
         list_find(l, item)
     }
 }
@@ -3942,6 +4015,10 @@ pub fn rt_list_has(l: u32, item: u64) -> u32 {
         let data: u64 = list_data(a)
         if len == 0u64 || data == 0u64 { return 0u32 }
         if (list_flags(a) & INDEXED) != 0u32 {
+            if is_num(item) {
+                let quick: f64 = seek_number(a, item)
+                if quick >= 0.0 { return if quick != 0.0 { 1u32 } else { 0u32 } }
+            }
             let known: f64 = list_seek(a, item)
             if known >= 0.0 { return if known != 0.0 { 1u32 } else { 0u32 } }
         }

@@ -692,6 +692,17 @@ pub fn integer(mut c: C, i: u64) {
         }
         return
     }
+    // 正の整数kより小さいと分かっている負でない整数は、kで割ってもそのまま。
+    if n.op == Op.Mod && c.ns[n.b].op == Op.Num {
+        let kf = c.ns[n.b].f
+        if kf > 0.0 && kf <= 2147483647.0 && kf == kf.floor() {
+            let a = int_bounds(c, n.a)
+            if a.lo <= a.hi && a.lo >= 0 && a.hi < kf.to_i64() {
+                integer(mut c, n.a)
+                return
+            }
+        }
+    }
     integer(mut c, n.a)
     integer(mut c, n.b)
     match n.op {
