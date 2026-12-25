@@ -16,7 +16,7 @@ on:
         type: boolean
         default: true
       patch:
-        description: "Diagnostic renderer patch: empty, no-simple, no-blob, no-nearest, base-base, or opt-opt"
+        description: "Diagnostic renderer patch: empty, no-simple, no-blob, no-nearest, no-decode, base-base, or opt-opt"
         default: ""
       repetitions:
         description: "Number of cold-browser comparison repetitions"
@@ -85,8 +85,9 @@ jobs:
             base-base) git archive origin/perf/render-extreme engine/web/render | tar -x -C engine/opt-web --strip-components=2 ;;
             opt-opt) git archive origin/perf/asset-prep engine/web/render | tar -x -C engine/base-web --strip-components=2 ;;
             no-simple) sed -i 's/let simple = simpleNormalizedSvg(svgText)/let simple = null/' engine/opt-web/render/costumes.js ;;
-            no-blob) sed -i "s/if (typeof Blob === 'function'/if (false \&\& typeof Blob === 'function'/" engine/opt-web/render/costumes.js ;;
-            no-nearest) sed -i 's/silhouette.update(canvas, false, true)/silhouette.update(canvas)/' engine/opt-web/render/costumes.js ;;
+            no-blob) sed -i "s/if (blobSafe \&\& typeof Blob === 'function'/if (false \&\& typeof Blob === 'function'/" engine/opt-web/render/costumes.js ;;
+            no-nearest) sed -i 's/const generation = this.outlineGeneration, nearest = !costume.photo;/const generation = this.outlineGeneration, nearest = false;/;s/if (!costume.photo) {/if (false) {/' engine/opt-web/render/costumes.js ;;
+            no-decode) sed -i 's/if (costume.source.decode)/if (false \&\& costume.source.decode)/' engine/opt-web/render/costumes.js ;;
           esac
       - name: Fetch the pinned pianola manifest
         run: |
