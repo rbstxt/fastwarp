@@ -2,7 +2,7 @@
 # x_* below. The projects and recordings are fetched at their pinned versions in the job and
 # are never committed, cached or uploaded; only result JSON is uploaded.
 name: yieldreplay
-on: {push: {branches: [bench/yields]}}
+on: {push: {branches: [bench/yields-shortabl]}}
 permissions: {contents: read}
 jobs:
   replay:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        id: ["1274137785", "1311913398", "1206998961", "1253944873", "307476661", "1146991627", "727212640"]
+        id: ["1311913398", "307476661", "727212640"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,13 +28,13 @@ jobs:
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$ID" --part 0/1 >/dev/null
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
           mkdir -p out
-          variants="main final lean helper"
-          for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          variants="main coreend lean helpertrim"
+          for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
             case $(( (k - 1) % 4 + 1 )) in
-              1) order="main final lean helper" ;;
-              2) order="final lean helper main" ;;
-              3) order="lean helper main final" ;;
-              4) order="helper main final lean" ;;
+              1) order="main coreend lean helpertrim" ;;
+              2) order="coreend lean helpertrim main" ;;
+              3) order="lean helpertrim main coreend" ;;
+              4) order="helpertrim main coreend lean" ;;
             esac
             for v in $order; do
               rm -rf dist
