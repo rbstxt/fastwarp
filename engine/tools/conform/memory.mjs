@@ -86,7 +86,7 @@ const GL_INIT = `(() => {
   const proto = window.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
   if (!proto) return;
   const live = new Map();
-  const st = window.__glMem = {live, created: 0, deleted: 0, peak: 0};
+  const st = window.__glMem = {live, created: 0, deleted: 0, peak: 0, programs: {created: 0, linked: 0, deleted: 0}, buffers: 0};
   const FORMAT_BYTES = {6408: 4, 6407: 3, 6409: 2, 6406: 1, 6403: 1, 33321: 1, 33329: 1, 32856: 4, 34842: 8, 34843: 12, 34836: 4, 34837: 8, 35898: 4};
   const bytesFor = (format, w, h) => w * h * (FORMAT_BYTES[format] || 4);
   const dims = source => {
@@ -121,6 +121,10 @@ const GL_INIT = `(() => {
     proto[name] = function (...args) { return fn(orig, this, args); };
   };
   wrap('createTexture', (orig, gl, args) => { const t = orig.apply(gl, args); if (t) { st.created++; entryOf(t); } return t; });
+  wrap('createProgram', (orig, gl, args) => { st.programs.created++; return orig.apply(gl, args); });
+  wrap('linkProgram', (orig, gl, args) => { st.programs.linked++; return orig.apply(gl, args); });
+  wrap('deleteProgram', (orig, gl, args) => { st.programs.deleted++; return orig.apply(gl, args); });
+  wrap('createBuffer', (orig, gl, args) => { st.buffers++; return orig.apply(gl, args); });
   wrap('deleteTexture', (orig, gl, args) => {
     const t = args[0], e = t && live.get(t);
     if (e) { live.delete(t); st.deleted++; }
@@ -306,6 +310,10 @@ const metricsOf = run => ({
   texCreated: run.textures ? run.textures.created : null,
   texDeleted: run.textures ? run.textures.deleted : null,
   texPeak: run.textures ? run.textures.peak : null,
+  programs: run.textures && run.textures.programs ? run.textures.programs.created : null,
+  programsLinked: run.textures && run.textures.programs ? run.textures.programs.linked : null,
+  programsDeleted: run.textures && run.textures.programs ? run.textures.programs.deleted : null,
+  buffers: run.textures ? run.textures.buffers : null,
   sounds: run.sounds ? run.sounds.bytes : null,
   soundCount: run.sounds ? run.sounds.count : null
 });
@@ -365,12 +373,12 @@ function summarize(files) {
   out.push('');
   out.push('### Extra columns (after the recorded play)');
   out.push('');
-  out.push('| project | silhouettes TW | silhouettes FW | encoded kept TW | encoded kept FW | SVG text FW | tex bytes TW | tex bytes FW | tex created TW/FW | tex peak TW | tex peak FW | PSS R+G TW | PSS R+G FW |');
-  out.push('|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|');
+  out.push('| project | silhouettes TW | silhouettes FW | encoded kept TW | encoded kept FW | SVG text FW | tex bytes TW | tex bytes FW | tex created TW/FW | tex peak TW | tex peak FW | PSS R+G TW | PSS R+G FW | programs linked TW/FW |');
+  out.push('|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|');
   for (const r of rows) {
     const tw = r.phases.play.tw, bw = r.phases.play.bw;
     const pss = m => m.rendererPss == null ? null : m.rendererPss + m.gpuPss;
-    out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} | ${tw.texCreated ?? '-'}/${bw.texCreated ?? '-'} | ${mb(tw.texPeak)} | ${mb(bw.texPeak)} | ${mb(pss(tw))} | ${mb(pss(bw))} |`);
+    out.push(`| ${r.id} | ${mb(tw.silhouettes)} | ${mb(bw.silhouettes)} | ${mb(tw.encoded)} | ${mb(bw.encoded)} | ${mb(bw.text)} | ${mb(tw.textures)} | ${mb(bw.textures)} | ${tw.texCreated ?? '-'}/${bw.texCreated ?? '-'} | ${mb(tw.texPeak)} | ${mb(bw.texPeak)} | ${mb(pss(tw))} | ${mb(pss(bw))} | ${tw.programsLinked ?? '-'}/${bw.programsLinked ?? '-'} |`);
   }
   out.push('');
   out.push('### Project sizes (numbers only)');

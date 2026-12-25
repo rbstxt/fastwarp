@@ -322,7 +322,7 @@
     if (!st) return null;
     let bytes = 0;
     for (const e of st.live.values()) bytes += e.bytes;
-    return {count: st.live.size, bytes, created: st.created, deleted: st.deleted, peak: st.peak};
+    return {count: st.live.size, bytes, created: st.created, deleted: st.deleted, peak: st.peak, programs: st.programs, buffers: st.buffers};
   };
 
   window.MemoryBench = {
