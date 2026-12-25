@@ -31,6 +31,9 @@ roxmltree = "0.20"
 svgtypes = "0.15"
 zune-jpeg = "0.4"
 gif = "0.13"
+# The sums in a PNG that is made to be read at once.
+crc32fast = "1"
+simd-adler32 = "0.3"
 
 # For engine.rs, which makes code executable itself; both come with wasmtime.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
