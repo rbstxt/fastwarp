@@ -714,7 +714,19 @@ pub fn index(mut c: C, i: u64) {
         c.i32(n.f.to_i64() - 1)
         return
     }
-    if fits(c, i) { integer(mut c, i) } else {
+    if fits(c, i) {
+        if n.op == Op.Add {
+            if c.ns[n.b].op == Op.Num && c.ns[n.b].f == 1.0 && fits(c, n.a) {
+                integer(mut c, n.a)
+                return
+            }
+            if c.ns[n.a].op == Op.Num && c.ns[n.a].f == 1.0 && fits(c, n.b) {
+                integer(mut c, n.b)
+                return
+            }
+        }
+        integer(mut c, i)
+    } else {
         nf(mut c, i)
         whole_index(mut c)
     }
@@ -724,7 +736,7 @@ pub fn index(mut c: C, i: u64) {
 
 /// 積んであるf64の番号を、小数を捨ててi32にする。大きすぎる値とNaNは、環境ごとに違う整数になることがある。
 /// どれも1を引けば長さ以上なので、すぐに長さと比べる所でだけ使う。x64ではtrunc_satの半分の手間で済む。
-fn whole_index(mut c: C) {
+pub fn whole_index(mut c: C) {
     if !c.relaxed {
         c.b(0xFC)
         c.b(2)
@@ -1057,6 +1069,67 @@ pub fn nf(mut c: C, i: u64) {
             integer(mut c, i)
             c.b(0xB7)
             return
+        }
+        if (n.op is .Floor | .Ceil | .Round) && !c.cold {
+            let fk = find_floor(c, i)
+            if fk != NONE {
+                c.get_(c.floors[fk].floc)
+                return
+            }
+        }
+        // ループ外へ持ち上げた floor(u) の変数 x に対する u - x や (x + 1) - u を再利用する
+        if n.op == Op.Sub && !c.cold && c.floors.len() != 0 {
+            let a = c.ns[n.a]
+            let b = c.ns[n.b]
+            if a.op == Op.Var && b.op == Op.Var && (c.have[b.a] & 32) != 0 && b.a < c.hvar.len() && c.hvar[b.a] < c.floors.len() {
+                let fm = c.floors[c.hvar[b.a]]
+                if fm.v == a.a {
+                    c.get_(fm.lo_loc)
+                    return
+                }
+            }
+            if b.op == Op.Var && a.op == Op.Add {
+                let x = NONE
+                if c.ns[a.a].op == Op.Var && c.ns[a.b].op == Op.Num && c.ns[a.b].f == 1.0 { x = c.ns[a.a].a }
+                else if c.ns[a.b].op == Op.Var && c.ns[a.a].op == Op.Num && c.ns[a.a].f == 1.0 { x = c.ns[a.b].a }
+                if x != NONE && (c.have[x] & 32) != 0 && x < c.hvar.len() && c.hvar[x] < c.floors.len() {
+                    let fm = c.floors[c.hvar[x]]
+                    if fm.v == b.a {
+                        c.get_(fm.hi_loc)
+                        return
+                    }
+                }
+            }
+        }
+        // (2の累乗 * 整数式) / 定数 -> 整数式 / (定数 / 2の累乗) (IEEE-754でビット一致)
+        if n.op == Op.Div && c.ns[n.a].op == Op.Mul && c.ns[n.b].op == Op.Num {
+            let d = c.ns[n.b].f
+            if d != 0.0 && d - d == 0.0 {
+                let ma = c.ns[n.a]
+                let k1: f64 = 0.0
+                let other: u64 = NONE
+                if c.ns[ma.a].op == Op.Num && halves(c.ns[ma.a].f.abs()) && fits(c, ma.b) && (c.ns[ma.b].m & 56) == 0 {
+                    k1 = c.ns[ma.a].f
+                    other = ma.b
+                } else if c.ns[ma.b].op == Op.Num && halves(c.ns[ma.b].f.abs()) && fits(c, ma.a) && (c.ns[ma.a].m & 56) == 0 {
+                    k1 = c.ns[ma.b].f
+                    other = ma.a
+                }
+                if other != NONE {
+                    let q = d / k1
+                    if q != 0.0 && q - q == 0.0 && q * k1 == d {
+                        nx(mut c, other)
+                        if halves(q.abs()) {
+                            c.f64(1.0 / q)
+                            c.b(0xA2)
+                        } else {
+                            c.f64(q)
+                            c.b(0xA3)
+                        }
+                        return
+                    }
+                }
+            }
         }
         nx(mut c, n.a)
         let k = small_modulus(c, n)
@@ -1454,8 +1527,53 @@ fn redo(mut c: C, i: u64, strict: bool) {
     free(mut c, TD, t)
 }
 
+/// 式iが確実に有限の数値(NaN・無限・文字列でない)と分かるか
+pub fn finite_expr(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Num { return n.f - n.f == 0.0 }
+    if n.op == Op.Var {
+        return !c.vs[n.a].list && (c.locd[n.a] != NONE || (c.vs[n.a].m & 62) == 0 || (c.have[n.a] & 8) != 0)
+    }
+    if (n.m & 56) == 0 && fits(c, i) { return true }
+    if n.op == Op.Sub && c.ns[n.a].op == Op.Num && c.ns[n.a].f == 0.0 { return finite_expr(c, n.b) }
+    if n.op == Op.Div && finite_expr(c, n.a) && c.ns[n.b].op == Op.Num && c.ns[n.b].f - c.ns[n.b].f == 0.0 && c.ns[n.b].f.abs() >= 1.0 { return true }
+    if n.op == Op.Mul {
+        if finite_expr(c, n.a) && c.ns[n.b].op == Op.Num && c.ns[n.b].f == c.ns[n.b].f && c.ns[n.b].f.abs() <= 1.0 { return true }
+        if finite_expr(c, n.b) && c.ns[n.a].op == Op.Num && c.ns[n.a].f == c.ns[n.a].f && c.ns[n.a].f.abs() <= 1.0 { return true }
+    }
+    if n.op is .Add | .Sub {
+        let small_a = ((c.ns[n.a].m & 56) == 0 && fits(c, n.a)) || (c.ns[n.a].op == Op.Div && (c.ns[c.ns[n.a].a].m & 56) == 0 && fits(c, c.ns[n.a].a) && c.ns[c.ns[n.a].b].op == Op.Num && c.ns[c.ns[n.a].b].f.abs() >= 1.0 && c.ns[c.ns[n.a].b].f - c.ns[c.ns[n.a].b].f == 0.0)
+        if small_a && c.ns[n.b].op == Op.Num && c.ns[n.b].f == c.ns[n.b].f && c.ns[n.b].f.abs() <= 1000000000000.0 { return true }
+        let small_b = ((c.ns[n.b].m & 56) == 0 && fits(c, n.b)) || (c.ns[n.b].op == Op.Div && (c.ns[c.ns[n.b].a].m & 56) == 0 && fits(c, c.ns[n.b].a) && c.ns[c.ns[n.b].b].op == Op.Num && c.ns[c.ns[n.b].b].f.abs() >= 1.0 && c.ns[c.ns[n.b].b].f - c.ns[c.ns[n.b].b].f == 0.0)
+        if small_b && c.ns[n.a].op == Op.Num && c.ns[n.a].f == c.ns[n.a].f && c.ns[n.a].f.abs() <= 1000000000000.0 { return true }
+    }
+    if n.op is .Abs | .Floor | .Ceil | .Round { return finite_expr(c, n.a) }
+    false
+}
+
+/// 式iがnfで計算しても途中・結果ともにNaNにならない純粋な数値式か
+fn non_nan_expr(c: C, i: u64) -> bool {
+    if finite_expr(c, i) { return true }
+    let n = c.ns[i]
+    if n.op == Op.Var { return !c.vs[n.a].list && (c.vs[n.a].m & 60) == 0 }
+    if n.op is .Add | .Sub {
+        return (finite_expr(c, n.a) && non_nan_expr(c, n.b)) || (non_nan_expr(c, n.a) && finite_expr(c, n.b))
+    }
+    if n.op == Op.Mul {
+        if finite_expr(c, n.a) && finite_expr(c, n.b) { return true }
+        if non_nan_expr(c, n.a) && c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f - c.ns[n.b].f == 0.0 { return true }
+        if non_nan_expr(c, n.b) && c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0 && c.ns[n.a].f - c.ns[n.a].f == 0.0 { return true }
+    }
+    if n.op == Op.Div {
+        if c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0 && c.ns[n.a].f - c.ns[n.a].f == 0.0 && non_nan_expr(c, n.b) { return true }
+    }
+    if n.op is .Abs | .Floor | .Ceil | .Round { return non_nan_expr(c, n.a) }
+    false
+}
+
 /// 速い経路のNaNが、正しい答えのNaNとは限らない演算か
-fn rough(c: C, n: N) -> bool {
+fn rough(c: C, i: u64, n: N) -> bool {
+    if non_nan_expr(c, i) { return false }
     (shaky(c, n.a) && !fits(c, n.a)) || (is_binary(n.op) && shaky(c, n.b) && !fits(c, n.b))
 }
 
@@ -1472,18 +1590,18 @@ pub fn numx(mut c: C, i: u64) {
         cast(mut c, n.m)
         return
     }
-    if is_arith(n.op) && rough(c, n) {
+    if is_arith(n.op) && rough(c, i, n) {
         redo(mut c, i, true)
         return
     }
-    if (n.m & 4) != 0 { chk(mut c) }
+    if (n.m & 4) != 0 && !non_nan_expr(c, i) { chk(mut c) }
 }
 
 /// 演算の結果。NaNはNaNのまま
 fn numn(mut c: C, i: u64) {
     pre(mut c, i)
     nf(mut c, i)
-    if is_arith(c.ns[i].op) && rough(c, c.ns[i]) { redo(mut c, i, false) }
+    if is_arith(c.ns[i].op) && rough(c, i, c.ns[i]) { redo(mut c, i, false) }
 }
 
 /// f64のまま保存してよい式か
@@ -2795,8 +2913,44 @@ fn compare(mut c: C, n: N, forks: bool) {
     let hb = n.op == Op.Eq && const_num(a) && honest_nan(c, n.b)
     let ba = c.bail[n.a] && !fits(c, n.a) && !ha && !na
     let bb = c.bail[n.b] && !fits(c, n.b) && !hb && !nb
-    // 等号で、片方が必ず数値、もう片方が変換の要らない葉なら、NaN(と空文字)は偽でよい
-    let easy = n.op == Op.Eq && ((!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0))
+    // 等号で、片方が必ず数値(NaNでない)、もう片方が数値だけのリスト要素か変換の要らない葉なら、範囲外(空文字)とNaNは偽でよい
+    let numa = !ba && !ha && (a.op != Op.Num || a.f == a.f)
+    let numb = !bb && !hb && (b.op != Op.Num || b.f == b.f)
+    let geta = a.op == Op.Get && (a.m & 48) == 0 && plain_index(c, a.b)
+    let getb = b.op == Op.Get && (b.m & 48) == 0 && plain_index(c, b.b)
+    if n.op == Op.Eq && ((numb && geta) || (numa && getb)) {
+        let g = if numb && geta { a } else { b }
+        let other = if numb && geta { n.b } else { n.a }
+        if place_of(c, g.b) != NONE || in_bounds(c, g.a, g.b) {
+            nf(mut c, n.a)
+            nf(mut c, n.b)
+            c.b(0x61)
+            return
+        }
+        // 範囲内ならそのまま比べ、範囲外(空文字)は数値と等しくないので0を返す
+        let k = local(mut c, TD)
+        let imm = c.ns[other].op == Op.Num
+        if !imm {
+            nf(mut c, other)
+            c.set_(k)
+        }
+        let got = index_local(mut c, g.a, g.b)
+        let t = got.0
+        inside(mut c, g.a, t)
+        c.b(0x04)
+        c.b(TI)
+        elem(mut c, g.a, t)
+        c.mem(F64LD, 0)
+        if imm { nf(mut c, other) } else { c.get_(k) }
+        c.b(0x61)
+        c.b(0x05)
+        c.i32(0)
+        c.b(0x0B)
+        if got.1 { free(mut c, TI, t) }
+        free(mut c, TD, k)
+        return
+    }
+    let easy = n.op == Op.Eq && ((numa && is_leaf(b.op) && (b.m & 48) == 0) || (numb && is_leaf(a.op) && (a.m & 48) == 0))
     if easy || (!ba && !bb) {
         nf(mut c, n.a)
         nf(mut c, n.b)
@@ -2853,6 +3007,38 @@ fn compare(mut c: C, n: N, forks: bool) {
     free(mut c, TI, r)
     free(mut c, TD, x)
     free(mut c, TD, y)
+}
+
+/// 0始まりの添字ローカルidxで「数値だけのリスト要素 = 定数」を調べ、範囲内かつ等しいとき直接br_if depthへ飛ぶ
+pub fn branch_if_item_eq_at(mut c: C, list: u64, num: f64, idx: u64, depth: u64) {
+    inside(mut c, list, idx)
+    if_(mut c)
+    elem(mut c, list, idx)
+    c.mem(F64LD, 0)
+    c.f64(num)
+    c.b(0x61)
+    c.b(0x0D)
+    leb(mut c.o, depth + 1)
+    end(mut c)
+}
+
+/// 式iが「数値だけのリスト要素 = 定数」なら、範囲内かつ等しいとき直接br_if depthへ飛ぶ
+pub fn branch_if_item_eq(mut c: C, i: u64, depth: u64) -> bool {
+    let n = c.ns[i]
+    if n.op != Op.Eq || c.imp[i] { return false }
+    let a = c.ns[n.a]
+    let b = c.ns[n.b]
+    let ga = a.op == Op.Get && (a.m & 48) == 0 && plain_index(c, a.b) && b.op == Op.Num && b.f == b.f
+    let gb = b.op == Op.Get && (b.m & 48) == 0 && plain_index(c, b.b) && a.op == Op.Num && a.f == a.f
+    if !ga && !gb { return false }
+    let g = if ga { a } else { b }
+    let num = if ga { b.f } else { a.f }
+    if place_of(c, g.b) != NONE || in_bounds(c, g.a, g.b) { return false }
+    let got = index_local(mut c, g.a, g.b)
+    let t = got.0
+    branch_if_item_eq_at(mut c, g.a, num, t, depth)
+    if got.1 { free(mut c, TI, t) }
+    true
 }
 
 /// 比較の片側。真偽値と分かっていて相手が数値なら、TurboWarpは真偽値を数値として比べる
