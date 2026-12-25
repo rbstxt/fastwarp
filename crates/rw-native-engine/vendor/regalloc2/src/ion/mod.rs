@@ -23,6 +23,7 @@ pub(crate) mod reg_traversal;
 use reg_traversal::*;
 pub(crate) mod requirement;
 use requirement::*;
+mod known_moves;
 pub(crate) mod redundant_moves;
 use redundant_moves::*;
 pub(crate) mod liveranges;
@@ -102,7 +103,10 @@ impl<'a, F: Function> Env<'a, F> {
             self.dump_state();
         }
         let moves = self.apply_allocations_and_insert_moves();
-        Ok(self.resolve_inserted_moves(moves))
+        let mut edits = self.resolve_inserted_moves(moves);
+        // FastWarp: by all of the code, not block by block.
+        self.leave_out_known_moves(&mut edits);
+        Ok(edits)
     }
 }
 
