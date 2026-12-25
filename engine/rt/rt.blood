@@ -4888,6 +4888,39 @@ pub fn rt_pen_plan() -> u32 {
     }
 }
 
+@overflow(wrap)
+@inline(always)
+priv fn line_words_same(a: u64, b: u64) -> bool needs { std.Unsafe, Heap } {
+    if rd64(a) != rd64(b) { return false }
+    if rd64(a + 8u64) != rd64(b + 8u64) { return false }
+    if rd64(a + 16u64) != rd64(b + 16u64) { return false }
+    if rd64(a + 24u64) != rd64(b + 24u64) { return false }
+    rd64(a + 32u64) == rd64(b + 32u64)
+}
+
+/// Finds the middle span of lines whose bits differ from the frame before.
+/// Writes the first differing index and the end index at out_ptr; both are count when nothing differs.
+@overflow(wrap)
+@export("rt_pen_diff_lines")
+pub fn rt_pen_diff_lines(now_ptr: u32, old_ptr: u32, count: u32, out_ptr: u32) {
+    provide { std.Unsafe, Heap } {
+        let now: u64 = now_ptr.to_u64()
+        let old: u64 = old_ptr.to_u64()
+        let first: u32 = 0u32
+        while first < count && line_words_same(now + first.to_u64() * 40u64, old + first.to_u64() * 40u64) {
+            first += 1u32
+        }
+        let end: u32 = count
+        if first < count {
+            while end > first + 1u32 && line_words_same(now + (end - 1u32).to_u64() * 40u64, old + (end - 1u32).to_u64() * 40u64) {
+                end -= 1u32
+            }
+        }
+        wr32(out_ptr.to_u64(), first)
+        wr32(out_ptr.to_u64() + 4u64, end)
+    }
+}
+
 /// Leaves out the pen lines that cannot be seen: transparent ones and those beyond one side of the stage.
 /// Nothing is copied before the first of them. Result: (kept << 1) | (1 if they are at `out_ptr`, else 0).
 @overflow(wrap)
@@ -7546,6 +7579,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_pen_repeats()
         let _ = rt_pen_plan()
         let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0u32)
+        rt_pen_diff_lines(0u32, 0u32, 0u32, 0u32)
         let _ = rt_pen_prep_stamps(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32, 0u32)
         rt_pen_down(0u32)
         rt_pen_up(0u32)

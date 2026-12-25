@@ -24,6 +24,7 @@ try {
     for (const row of result.results) {
         console.log(JSON.stringify({
             lines: row.count,
+            change: row.change,
             colours: row.colours,
             beforeOwn: row.before.ownMedian,
             afterOwn: row.after.ownMedian,
@@ -31,6 +32,7 @@ try {
             afterUploadOwn: row.after.uploadOwnMedian,
             beforeUploadGL: row.before.uploadGlMedian,
             afterUploadGL: row.after.uploadGlMedian,
+            afterDiff: row.after.diffMedian,
             beforeTotal: row.before.totalMedian,
             afterTotal: row.after.totalMedian
         }));

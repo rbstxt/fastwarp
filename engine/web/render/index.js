@@ -391,6 +391,7 @@ class Renderer {
         this._lineUniformW = NaN;
         this._lineUniformH = NaN;
         this._lineUniformQ = NaN;
+        this._lineMirrorValid = false;
         this._lineBufferBytes = 0;
         this._segmentPool = [];
         this._frameSeq = 0;
@@ -889,6 +890,7 @@ class Renderer {
         this._cmdAddr = -1;
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
+        this._lineMirrorValid = false;
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
@@ -1079,6 +1081,7 @@ class Renderer {
             if (settleMode === 1) return;
         }
 
+        const mirrorLines = canScan && needClear && !sift && totalLines > 0 && typeof this.rt.rt_pen_diff_lines === 'function';
         this.penChanged = this.drew = true;
         this.forgetLook();
         this.costumes.nextPass();
@@ -1093,6 +1096,7 @@ class Renderer {
             gl.clear(gl.COLOR_BUFFER_BIT);
             this.penSilDirty = this.penEmpty = true;
         }
+        if (mirrorLines) v = this._uploadLineMirror(v, cmdPtr, linesPtr0, totalLines);
         let usedStamps = false;
         for (let r = startRun; r < runCount; r++) {
             const ri = (runsPtr0 + r * 12) >>> 2;
@@ -1120,8 +1124,12 @@ class Renderer {
                         }
                     }
                     this.penEmpty = false;
-                    const uploadedAt = this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                    this._drawLines(part, uploadedAt);
+                    if (mirrorLines) {
+                        this._drawLines(part, at * LINE_BYTES);
+                    } else {
+                        const uploadedAt = this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
+                        this._drawLines(part, uploadedAt);
+                    }
                 }
             } else {
                 this.penEmpty = false;
@@ -1146,6 +1154,38 @@ class Renderer {
         return (this._lineView = new Float32Array(v.buffer, byteOffset, floats));
     }
 
+    _uploadLineMirror (v, cmdPtr, linesPtr, lineCount) {
+        const gl = this.gl;
+        const bytes = lineCount * LINE_BYTES;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+        if (this._lineBufferBytes < bytes) {
+            let size = 65536;
+            while (size < bytes) size *= 2;
+            gl.bufferData(gl.ARRAY_BUFFER, size, gl.STREAM_DRAW);
+            this._lineBufferBytes = size;
+            this._lineWriteAt = 0;
+            this._lineMirrorValid = false;
+        }
+        let first = 0;
+        let end = lineCount;
+        const di = (cmdPtr + 64) >>> 2;
+        if (this._lineMirrorValid && v.u32[di + 9] === 1 && v.u32[di + 1] === lineCount) {
+            v = this._ensurePenPack(v, 8);
+            if (this._penPackPtr) {
+                this.rt.rt_pen_diff_lines(linesPtr, v.u32[di], lineCount, this._penPackPtr);
+                const oi = this._penPackPtr >>> 2;
+                first = v.u32[oi];
+                end = v.u32[oi + 1];
+            }
+        }
+        if (first < end) {
+            const count = end - first;
+            gl.bufferSubData(gl.ARRAY_BUFFER, first * LINE_BYTES, this._lineFloats(v, linesPtr + first * LINE_BYTES, count * FLOATS_PER_LINE));
+        }
+        this._lineMirrorValid = true;
+        return v;
+    }
+
     _uploadLines (v, linesPtr, lineCount) {
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
@@ -1163,6 +1203,7 @@ class Renderer {
         if (at + bytes > capacity) at = 0;
         this._lineWriteAt = at + bytes;
         gl.bufferSubData(gl.ARRAY_BUFFER, at, this._lineFloats(v, linesPtr, floats));
+        this._lineMirrorValid = false;
         return at;
     }
 
@@ -2546,6 +2587,7 @@ class Renderer {
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
+        this._lineMirrorValid = false;
     }
 
     // Things the runtime cannot see have changed: the pen layer, a costume's outline.

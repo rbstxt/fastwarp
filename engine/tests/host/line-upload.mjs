@@ -54,4 +54,62 @@ const pointerStarts = calls.vertexAttribPointer.filter(call => call[0] === 2).ma
 assert.deepEqual(pointerStarts.slice(-11), offsets);
 assert.equal(calls.drawArraysInstanced.length, 11);
 assert.ok(calls.drawArraysInstanced.every(call => call[3] === lineCount));
-console.log('line upload ring: continuous offsets, one sizing, wrap PASS');
+
+// A cleared redraw updates only the differing span of the mirror in later frames.
+{
+    const mirrorMemory = new ArrayBuffer(1 << 20);
+    const u32 = new Uint32Array(mirrorMemory);
+    const mv = {buffer: mirrorMemory, u32};
+    const nowPtr = 4096;
+    const oldPtr = 65536;
+    const outPtr = 1024;
+    const cmdPtr = 2048;
+    const lines = 100;
+    const di = (cmdPtr + 64) >>> 2;
+    const oi = outPtr >>> 2;
+    const rt = {
+        memory: {buffer: mirrorMemory},
+        rt_pen_diff_lines (now, old, count, out) {
+            const w = new Uint32Array(mirrorMemory);
+            let first = count;
+            let end = count;
+            for (let line = 0; line < count; line++) {
+                let same = true;
+                for (let k = 0; k < 10; k++) if (w[(now >>> 2) + line * 10 + k] !== w[(old >>> 2) + line * 10 + k]) same = false;
+                if (!same) {
+                    if (first === count) first = line;
+                    end = line + 1;
+                }
+            }
+            w[out >>> 2] = first;
+            w[(out + 4) >>> 2] = end;
+        }
+    };
+    renderer.rt = rt;
+    renderer._penPackPtr = outPtr;
+    renderer._penPackCap = 8;
+    for (let i = 0; i < lines * 10; i++) {
+        u32[(nowPtr >>> 2) + i] = i + 7;
+        u32[(oldPtr >>> 2) + i] = i + 7;
+    }
+    u32[di] = oldPtr;
+    u32[di + 1] = lines;
+    u32[di + 9] = 1;
+    const beforeMirror = calls.bufferSubData.length;
+    renderer._lineMirrorValid = false;
+    renderer._uploadLineMirror(mv, cmdPtr, nowPtr, lines);
+    assert.equal(calls.bufferSubData.length, beforeMirror + 1, 'first mirror frame uploads all lines');
+    assert.equal(calls.bufferSubData.at(-1)[1], 0);
+    renderer._uploadLineMirror(mv, cmdPtr, nowPtr, lines);
+    assert.equal(calls.bufferSubData.length, beforeMirror + 1, 'an identical redraw uploads nothing');
+    u32[(nowPtr >>> 2) + 37 * 10 + 3] ^= 1;
+    u32[(nowPtr >>> 2) + 42 * 10 + 8] ^= 1;
+    renderer._uploadLineMirror(mv, cmdPtr, nowPtr, lines);
+    assert.equal(calls.bufferSubData.length, beforeMirror + 2, 'a partial redraw uploads one span');
+    assert.equal(calls.bufferSubData.at(-1)[1], 37 * 40);
+    assert.equal(calls.bufferSubData.at(-1)[2].length, 6 * 10);
+    assert.equal(u32[oi], 37, 'the differing span starts at the first changed line');
+    renderer.rt = null;
+}
+
+console.log('line upload ring and mirror: continuous offsets, one sizing, wrap, diff spans PASS');
