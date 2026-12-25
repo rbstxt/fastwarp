@@ -242,20 +242,6 @@ export const proveSolid = costume => {
  * The shader asks, for each place on screen, which place of the costume shows there; this follows the
  * edge of the box the other way.
  */
-// Boundary points in middle-centered coordinates, kept for callers that cache them.
-export const boxPath = box => {
-    const [left, top, right, bottom] = box;
-    const steps = 24, path = new Float64Array((steps * 4 + 1) * 2);
-    for (let i = 0; i <= steps * 4; i++) {
-        const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
-        const x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
-        const y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
-        path[i * 2] = (x * 2) - 1;
-        path[i * 2 + 1] = (y * 2) - 1;
-    }
-    return path;
-};
-
 const fisheyeEdge = (fixed, lo, hi, q, minimum) => {
     if (fixed === 0) return 0;
     const loSq = lo * lo, hiSq = hi * hi;
@@ -268,7 +254,7 @@ const fisheyeEdge = (fixed, lo, hi, q, minimum) => {
 
 const placeMoved = v => Math.max(0, Math.min(1, (v + 1) / 2));
 
-export const moveBox = (box, fisheye, whirled, path = null) => {
+export const moveBox = (box, fisheye, whirled) => {
     if (!box.length) return box;
     const L = (box[0] * 2) - 1, T = (box[1] * 2) - 1, R = (box[2] * 2) - 1, B = (box[3] * 2) - 1;
     let x0, x1, y0, y1;

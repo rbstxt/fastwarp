@@ -161,14 +161,10 @@ in vec2 a_skinSize;
 in vec4 a_texture;
 in vec4 a_part;
 in vec4 a_limit;
-#if !defined(FISHEYE) && !defined(WHIRL) && !defined(PIXELATE) && !defined(MOSAIC)
-out highp vec2 v_uv;
-#else
 out highp vec2 v_texCoord;
 flat out highp vec4 v_uvRect;
-#endif
 flat out vec4 v_fx1;
-flat out vec4 v_texture;
+flat out highp vec4 v_texture;
 flat out highp vec4 v_limit;
 flat out vec4 v_fx0;
 flat out vec2 v_skinSize;
@@ -178,12 +174,8 @@ void main() {
     vec2 corner = vec2(0.5 - at.x, at.y - 0.5);
     vec2 world = a_modelA.xy * corner.x + a_modelA.zw * corner.y + a_modelB;
     gl_Position = vec4(world * u_place.xy + u_place.zw, 1.0 - a_texture.z / 8192.0, 1.0); // later is nearer
-#if !defined(FISHEYE) && !defined(WHIRL) && !defined(PIXELATE) && !defined(MOSAIC)
-    v_uv = a_uvRect.xy + at * a_uvRect.zw;
-#else
     v_texCoord = at;
     v_uvRect = a_uvRect;
-#endif
     v_fx1 = a_fx1;
     v_texture = a_texture;
     v_limit = a_limit;
@@ -223,14 +215,10 @@ uniform sampler2D u_skin;
 #else
 uniform sampler2D u_skins[${TEXTURE_SLOTS}];
 #endif
-#if !defined(FISHEYE) && !defined(WHIRL) && !defined(PIXELATE) && !defined(MOSAIC)
-in highp vec2 v_uv;
-#else
 in highp vec2 v_texCoord;
 flat in highp vec4 v_uvRect;
-#endif
 flat in highp vec4 v_limit; // the texels of this costume: left, top, right, bottom
-flat in vec4 v_texture; // slot, tint green, order
+flat in highp vec4 v_texture; // slot, tint green, order, texels across the page if one texel is taken as it is
 flat in vec4 v_fx1; // mosaic, brightness, ghost, mask
 flat in vec4 v_fx0; // color, fisheye, whirl, pixelate
 flat in vec2 v_skinSize;
@@ -271,9 +259,6 @@ ${Array.from({length: TEXTURE_SLOTS - 1}, (_, i) => `    case ${i}: return textu
 }
 void main() {
     int mask = int(v_fx1.w);
-#if !defined(FISHEYE) && !defined(WHIRL) && !defined(PIXELATE) && !defined(MOSAIC)
-    highp vec2 uv = clamp(v_uv, v_limit.xy, v_limit.zw);
-#else
     highp vec2 at = v_texCoord;
 #ifdef MOSAIC
     if ((mask & 16) != 0) {
@@ -310,8 +295,11 @@ void main() {
         at = kCenter + r * (vec / vecLength) * kCenter;
     }
 #endif
-    highp vec2 uv = clamp(v_uvRect.xy + at * v_uvRect.zw, v_limit.xy, v_limit.zw);
-#endif
+    // Not worked out per corner: which texel a pixel on the border between two takes hangs on the last bit.
+    highp vec2 uv = at * v_uvRect.zw;
+    // Between the texels of this picture alone, as if it had a texture to itself like in TurboWarp.
+    if (v_texture.w > 0.0) uv = (floor(uv * v_texture.w + 0.001953125) + 0.5) / v_texture.w;
+    uv = clamp(v_uvRect.xy + uv, v_limit.xy, v_limit.zw);
     color = skin(uv);
     if (color.a == 0.0) discard;
     if ((mask & 256) != 0) color.rgb = vec3(v_fx0.x, v_texture.y, v_fx1.y) * color.a;
@@ -780,7 +768,7 @@ class Renderer {
         attr(5, 4, 10); // color fisheye whirl pixelate
         attr(6, 4, 14); // mosaic brightness ghost, effect bits, 256: one color
         attr(7, 2, 18); // logical skin width/height
-        attr(8, 4, 20); // texture slot, tint green, order
+        attr(8, 4, 20); // texture slot, tint green, order, texels across the page
         attr(9, 4, 24); // part of the costume to draw
         attr(10, 4, 28); // edges of the costume in the texture
     }
@@ -1312,6 +1300,7 @@ class Renderer {
                 this.penEmpty = false;
                 usedStamps = true;
                 this._drawStamps(v, stampsPtr0, first, count);
+                if (this.rt) v = this._memoryViews(this.rt.memory);
             }
         }
         // Depth is only of use within one run of stamps: spare the GPU keeping it.
@@ -1617,6 +1606,7 @@ class Renderer {
         d[at + 14] = fx[4]; d[at + 15] = tinted ? tint[2] : fx[5]; d[at + 16] = fx[6]; d[at + 17] = mask;
         d[at + 18] = costume.width; d[at + 19] = costume.height;
         d[at + 20] = slot; d[at + 21] = tint[1]; d[at + 22] = this.batchCount;
+        d[at + 23] = isNearest && variant.inAtlas && place === variant ? variant.textureWidth : 0;
         d[at + 24] = parts[part]; d[at + 25] = parts[part + 1]; d[at + 26] = parts[part + 2]; d[at + 27] = parts[part + 3];
         d[at + 28] = variant.u0; d[at + 29] = variant.v0; d[at + 30] = variant.u1; d[at + 31] = variant.v1;
         if (this.batchCount === INSTANCE_CAPACITY) {
@@ -1987,7 +1977,7 @@ class Renderer {
             const order = this.batchCount;
             const vu = variant.u, vv = variant.v, vuw = variant.uw, vvh = variant.vh;
             const vu0 = variant.u0, vv0 = variant.v0, vu1 = variant.u1, vv1 = variant.v1;
-            const cw = costume.width, ch = costume.height;
+            const cw = costume.width, ch = costume.height, page = isNearest && variant.inAtlas ? variant.textureWidth : 0;
             for (let p = 0; p < nParts; p += 4) {
                 const at = this.batchCount++ * INSTANCE_STRIDE;
                 d[at] = m0; d[at + 1] = m1; d[at + 2] = m4; d[at + 3] = m5;
@@ -1996,7 +1986,7 @@ class Renderer {
                 d[at + 10] = fx0; d[at + 11] = fx1; d[at + 12] = fx2; d[at + 13] = fx3;
                 d[at + 14] = fx4; d[at + 15] = fx5; d[at + 16] = fx6; d[at + 17] = drawMask;
                 d[at + 18] = cw; d[at + 19] = ch;
-                d[at + 20] = slot; d[at + 21] = tintG; d[at + 22] = this.batchCount;
+                d[at + 20] = slot; d[at + 21] = tintG; d[at + 22] = this.batchCount; d[at + 23] = page;
                 d[at + 24] = parts[p]; d[at + 25] = parts[p + 1]; d[at + 26] = parts[p + 2]; d[at + 27] = parts[p + 3];
                 d[at + 28] = vu0; d[at + 29] = vv0; d[at + 30] = vu1; d[at + 31] = vv1;
             }
@@ -2139,8 +2129,9 @@ class Renderer {
         this.drawStats.drawCalls = 0;
         this.drawStats.stamps = 0;
         this.drawStats.lines = 0;
+        this._consumePen(this._memoryViews(memory), cmdPtr);
+        // Afterwards only: room for the pen commands can make the memory grow, and views of before see nothing.
         const v = this._memoryViews(memory);
-        this._consumePen(v, cmdPtr);
         // The browser keeps showing the last picture as long as nothing is drawn.
         if (this._unchanged(v, targetPtrs) && !this.stale && !this.penChanged) return;
         this.stale = this.penChanged = false;
@@ -2261,7 +2252,7 @@ class Renderer {
         d[at + 10] = 0; d[at + 11] = 1; d[at + 12] = 0; d[at + 13] = 0;
         d[at + 14] = 1; d[at + 15] = 0; d[at + 16] = 1; d[at + 17] = 0;
         d[at + 18] = w; d[at + 19] = h;
-        d[at + 20] = slot; d[at + 21] = 0; d[at + 22] = this.batchCount;
+        d[at + 20] = slot; d[at + 21] = 0; d[at + 22] = this.batchCount; d[at + 23] = 0;
         d[at + 24] = 0; d[at + 25] = 0; d[at + 26] = 1; d[at + 27] = 1;
         d[at + 28] = hu; d[at + 29] = hv; d[at + 30] = 1 - hu; d[at + 31] = 1 - hv;
         this.batchArea += w * h;

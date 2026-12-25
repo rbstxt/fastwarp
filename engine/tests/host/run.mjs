@@ -1,7 +1,7 @@
 import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
 import {Input} from '../../web/host/input.js';
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
+import {clearHoles, coverPixels, moveBox} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {makeRuntime} from './fakes.js';
@@ -508,20 +508,19 @@ console.log('ok - holes in costumes');
         const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
         return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
     };
-    for (const box of [[], [0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7]]) {
-        if (!box.length) {
-            for (const fisheye of [0.5, 1, 2]) for (const whirled of [false, true]) assert.deepEqual(moveBox(box, fisheye, whirled), []);
-            continue;
-        }
-        const path = boxPath(box);
-        for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2]) {
-            for (const whirled of [false, true]) {
-                const want = referenceMoveBox(box, fisheye, whirled);
-                const got = moveBox(box, fisheye, whirled), cached = moveBox(box, fisheye, whirled, path);
-                for (let i = 0; i < 4; i++) {
-                    assert.ok(Math.abs(got[i] - want[i]) < 1e-12, `moveBox ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
-                    assert.equal(cached[i], got[i], `moveBox cached ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
-                }
+    // Where a place of the costume shows
+    const moved = (x, y, fisheye) => {
+        const length = Math.hypot(x, y), k = length > 0 && length < 1 ? Math.pow(length, (1 / fisheye) - 1) : 1;
+        return [((x * k) + 1) / 2, ((y * k) + 1) / 2];
+    };
+    for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2, 8]) for (const whirled of [false, true]) {
+        assert.deepEqual(moveBox([], fisheye, whirled), []);
+        for (const box of [[0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7], [0.6, 0.55, 0.9, 0.7], [0, 0.1, 0.2, 0.3]]) {
+            const got = moveBox(box, fisheye, whirled), loose = referenceMoveBox(box, fisheye, whirled), what = `moveBox ${box} fisheye ${fisheye} whirled ${whirled}`;
+            assert.ok(got[0] > loose[0] - 1e-9 && got[1] > loose[1] - 1e-9 && got[2] < loose[2] + 1e-9 && got[3] < loose[3] + 1e-9, `${what} is wider than walking along its edge`);
+            for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) {
+                const at = moved((box[0] + ((box[2] - box[0]) * i / 40)) * 2 - 1, (box[1] + ((box[3] - box[1]) * j / 40)) * 2 - 1, fisheye);
+                for (let k = 0; k < 2; k++) assert.ok(Math.max(0, at[k]) >= got[k] - 1e-9 && Math.min(1, at[k]) <= got[k + 2] + 1e-9, `${what} leaves out ${at}`);
             }
         }
     }
