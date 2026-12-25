@@ -164,7 +164,7 @@ pub fn replay(engine: &wasmtime::Engine, modules: crate::engine::Modules, path: 
         progress.frames = frame;
         progress.drifted += (made != recording.passes[frame - 1]) as usize;
         progress.frame_ms = (started.elapsed() - looking).as_secs_f64() * 1000.0;
-        if CHECKPOINTS.contains(&frame) || frame == total || started.elapsed() >= budget {
+        if (CHECKPOINTS.contains(&frame) && first.is_none()) || frame == total || started.elapsed() >= budget {
             let begun = Instant::now();
             let text = state(&mut p)?;
             last = format!("{:08x}", fnv1a(text.as_bytes()));
