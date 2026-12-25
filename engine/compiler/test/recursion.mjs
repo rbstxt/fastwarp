@@ -54,8 +54,41 @@ function project () {
     return {targets, monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}};
 }
 
+// A small fibonacci-shaped warp recursion: one call in the middle and one at the end, with two variables carried through both.
+function ladder () {
+    const blocks = {};
+    const B = (opcode, inputs = {}, fields = {}, extra = {}) => { const id = 'b' + Object.keys(blocks).length; blocks[id] = {opcode, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...extra}; return id; };
+    const seq = ids => { ids.forEach((id, i) => { blocks[id].next = ids[i + 1] ?? null; }); return ids[0]; };
+    const from = id => [3, id, [10, '']];
+    const v = name => from(B('data_variable', {}, {VARIABLE: [name, '']}));
+    const arg = name => from(B('argument_reporter_string_number', {}, {VALUE: [name, null]}));
+    const op = (o, x, y) => from(B('operator_' + o, {NUM1: x, NUM2: y}));
+    const mutation = {tagName: 'mutation', children: [], proccode: 'u %s %s', argumentids: '["D","X"]', warp: 'true'};
+    const call = (d, x) => B('procedures_call', {D: d, X: x}, {}, {mutation});
+    const change = (name, x) => B('data_changevariableby', {VALUE: x}, {VARIABLE: [name, '']});
+    const set = (name, x) => B('data_setvariableto', {VALUE: x}, {VARIABLE: [name, '']});
+    const proto = B('procedures_prototype', {}, {}, {shadow: true, mutation: {...mutation, argumentnames: '["d","x"]', argumentdefaults: '["",""]'}});
+    const top = B('event_whenflagclicked', {}, {}, {topLevel: true});
+    seq([top, set('a', num(0)), call(num(7), num(1)), B('data_addtolist', {ITEM: v('a')}, {LIST: ['out', '']}), B('data_addtolist', {ITEM: v('r')}, {LIST: ['out', '']})]);
+    const base = B('control_if_else', {CONDITION: [2, B('operator_lt', {OPERAND1: arg('d'), OPERAND2: num(2)})], SUBSTACK: [2, change('r', arg('x'))], SUBSTACK2: [2, seq([call(op('subtract', arg('d'), num(1)), arg('x')), call(op('subtract', arg('d'), num(2)), arg('x'))])]});
+    seq([B('procedures_definition', {custom_block: [1, proto]}, {}, {topLevel: true}), change('a', num(1)), base]);
+    for (const b of Object.values(blocks)) for (const f of ['VARIABLE', 'LIST']) if (b.fields[f]) b.fields[f][1] = 'id_' + b.fields[f][0];
+    const costumes = [{name: 'c', assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0}];
+    return {targets: [{isStage: true, name: 'Stage', variables: {id_a: ['a', 0], id_r: ['r', 0]}, lists: {id_out: ['out', []]}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes, sounds: [], volume: 100, layerOrder: 0, tempo: 60}], monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}};
+}
+
 const count = +(process.argv[3] ?? 300);
 let bad = 0, values = 0;
+{
+    const p = ladder(), want = await tw(p), got = bw(p);
+    const [x, y] = [norm(want.out), norm(got.out)];
+    const wrong = x.length !== y.length || x.some((v, i) => !same(v, y[i]));
+    values += x.length;
+    if (wrong) {
+        bad++;
+        console.log(`ladder: out\n  Scratch  ${JSON.stringify(want.out)}\n  FastWarp ${JSON.stringify(got.out)}`);
+    }
+}
 for (let k = 0; k < count; k++) {
     const at = s, p = project(), want = await tw(p), got = bw(p);
     const wrong = Object.keys(want).find(n => { const [x, y] = [norm(want[n]), norm(got[n])]; if (Array.isArray(x)) { values += x.length; return x.length !== y.length || x.some((v, i) => !same(v, y[i])); } return !same(x, y); });
