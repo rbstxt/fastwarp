@@ -458,8 +458,16 @@ export class CostumeStore {
                 await new Promise((resolve, reject) => {
                     let url = null;
                     costume.source.onload = () => {
-                        if (url) URL.revokeObjectURL(url);
-                        resolve();
+                        const loaded = () => {
+                            if (url) URL.revokeObjectURL(url);
+                            resolve();
+                        };
+                        // `load` means the bytes have arrived, not that the picture has been
+                        // decoded. Let the browser decode it asynchronously before the first
+                        // drawImage; drawing an undecoded SVG can otherwise make the main thread
+                        // do that work synchronously.
+                        if (costume.source.decode) costume.source.decode().then(loaded, loaded);
+                        else loaded();
                     };
                     costume.source.onerror = () => {
                         if (url) URL.revokeObjectURL(url);
