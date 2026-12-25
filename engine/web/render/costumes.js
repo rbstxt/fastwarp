@@ -611,16 +611,15 @@ export class CostumeStore {
     _outline (costume, scale) {
         const silhouette = new Silhouette();
         const canvas = this._rasterizeSvgMIP(costume, scale);
-        // Copying a vector-only canvas once more does not change its pixels. Read it directly:
-        // that copy is half of preparing an outline. Photographs inside a drawing can round through
-        // the copy differently, so they keep the exact old path.
-        if (!costume.photo && canvas) {
-            const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
-            silhouette.updatePixels(width, height, canvas.getContext('2d').getImageData(0, 0, width, height).data);
+        // A vector-only canvas copied one-to-one keeps the same pixels with nearest-neighbour
+        // sampling, and that copy is much cheaper than the smoothed one. Photographs inside a
+        // drawing can round through either copy differently, so they keep the exact old path.
+        if (!costume.photo) {
+            silhouette.update(canvas, false, true);
         } else {
             silhouette.update(canvas);
-            silhouette.unlazy();
         }
+        silhouette.unlazy();
         return silhouette;
     }
 

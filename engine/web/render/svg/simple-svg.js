@@ -114,6 +114,11 @@ export const simpleNormalizedSvg = text => {
     if (!viewBox) return null;
     const root = rootTag(text);
     if (!root || !/\swidth\s*=/.test(root) || !/\sheight\s*=/.test(root)) return null;
+    // Baking a transform into path data is mathematically the same affine picture, but not always
+    // bit-for-bit the same raster: the browser concatenates matrices in its own precision while the
+    // normalizer serializes newly computed coordinates. Only a drawing with nothing to bake keeps
+    // the exact rasterization coordinates.
+    if (/\stransform\s*=/i.test(text)) return null;
     if (hasVisibleStroke(text) || needsSanitizer(text) || /<\s*use(?:\s|\/|>)/.test(text)) return null;
     const simple = pixelateImages(text);
     return simple === null ? null : {text: simple, viewBox};
