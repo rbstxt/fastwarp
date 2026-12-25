@@ -666,6 +666,10 @@
         }
       }
       console.log('[REPLAY] frames end');
+      // What waiting for the GPU costs when there is nothing to draw.
+      const idle = [];
+      for (let i = 0; i < 60; i++) { const t = realNow(); ctx.finishGpu(); idle.push(realNow() - t); await yieldToEventLoop(); }
+      const floor = idle.sort((x, y) => x - y)[30];
       if (kind === 'tw') virtualTimers(false);
       checkpoints[frame] = scriptMs;
       if (withStates && states[frame] === undefined) {
@@ -674,7 +678,7 @@
         stateTexts[frame] = text;
       }
       return {
-        id, each, gpu: (() => { const gl = (ctx.runtime.renderer || {}).gl, e = gl && gl.getExtension('WEBGL_debug_renderer_info'); return e ? `${gl.getParameter(e.UNMASKED_RENDERER_WEBGL)} ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}` : null; })(), scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
+        id, each, floor, gpu: (() => { const gl = (ctx.runtime.renderer || {}).gl, e = gl && gl.getExtension('WEBGL_debug_renderer_info'); return e ? `${gl.getParameter(e.UNMASKED_RENDERER_WEBGL)} ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}` : null; })(), scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
         checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
         busy: ctx.busy, results: ctx.results,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
