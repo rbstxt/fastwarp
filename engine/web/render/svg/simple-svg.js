@@ -123,6 +123,10 @@ export const simpleNormalizedSvg = text => {
     // entities in it. Font inlining keys off that spelling, so leave any drawing that names
     // a font to the DOM path instead of guessing which raw spelling it used.
     if (/\sfont-family\s*=/i.test(text)) return null;
+    // A document type can define entities. The DOM normalizer expands those entities before it
+    // looks for images or transforms; this string scan cannot, so it is not the same input.
+    // Namespace prefixes are equally outside the ordinary Scratch spelling the fast path proves.
+    if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text) || /<\/?[\w.-]+:/.test(text)) return null;
     if (hasVisibleStroke(text) || needsSanitizer(text) || /<\s*use(?:\s|\/|>)/.test(text)) return null;
     const simple = pixelateImages(text);
     return simple === null ? null : {text: simple, viewBox};
