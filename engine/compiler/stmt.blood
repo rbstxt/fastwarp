@@ -299,13 +299,42 @@ fn any_pause(c: C, head: u64) -> bool {
     false
 }
 
-/// そのループの周の終わり。止まるときだけ、まだ書いていない変数を書き、次はlからループに入り直す
-fn watch_round(mut c: C, l: u64) {
-    if l == NONE { return }
+/// 次に時計を見るまでの回数(S_LEFT)を、そのループの間だけ置くローカル。見張りの要らないループならNONE
+fn watch_from(mut c: C, watch: bool) -> u64 {
+    if !watch { return NONE }
+    let n = local(mut c, TI)
+    get_io(mut c, S_LEFT)
+    c.set_(n)
+    n
+}
+
+fn watch_to(mut c: C, n: u64) {
+    if n == NONE { return }
+    c.b(0x23)
+    c.b(0)
+    c.get_(n)
+    c.mem(I32ST, S_LEFT)
+    free(mut c, TI, n)
+}
+
+/// そのループの周の終わり。nが尽きたら見張りに聞く。止まるときだけ、まだ書いていない変数を書き、次はlからループに入り直す
+fn watch_round(mut c: C, l: u64, n: u64) {
+    if n == NONE { return }
+    c.get_(n)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(n)
+    c.i32(1)
+    c.b(0x48)
+    if_(mut c)
+    set_io(mut c, S_LEFT, 0)
     c.call_(FSTUCK)
     if_(mut c)
     flush_kept(mut c)
     pause(mut c, l)
+    end(mut c)
+    get_io(mut c, S_LEFT)
+    c.set_(n)
     end(mut c)
 }
 
@@ -1455,7 +1484,7 @@ fn repeat(mut c: C, s: S) {
 }
 
 /// 番号をi32で数える版。条件で終わったら2つ外のブロックの後ろへ抜け、数が大きくなりすぎたら、今までの版が続きをする
-fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, at: u64) {
+fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, at: u64, left: u64) {
     let active = counters(mut c, s, m, before, 0, 0)
     let watched: Vec<u64> = []
     moving_integers(mut c, guesses, m, mut watched)
@@ -1482,7 +1511,7 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
     end(mut c)
     release(mut c)
     list_of(mut c, s.b)
-    watch_round(mut c, at)
+    watch_round(mut c, at, left)
     settle(mut c, top, m)
     c.b(0x0C)
     c.b(0)
@@ -1502,6 +1531,7 @@ fn while_(mut c: C, s: S) {
             at = label(mut c)
             place(mut c, at)
         }
+        let left = watch_from(mut c, watch)
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
         if s.op != Sp.Forever { see(c, s.a, mut m) }
         walk(c, s.b, mut m)
@@ -1521,7 +1551,7 @@ fn while_(mut c: C, s: S) {
             let twice = c.twice
             let mark = c.spilled.len()
             c.twice = true
-            counted_while(mut c, s, m, known, top, guesses, at)
+            counted_while(mut c, s, m, known, top, guesses, at, left)
             c.sure = []
             unspill(mut c, mark)
             c.twice = twice
@@ -1548,7 +1578,7 @@ fn while_(mut c: C, s: S) {
             release(mut c)
         }
         list_of(mut c, s.b)
-        watch_round(mut c, at)
+        watch_round(mut c, at, left)
         settle(mut c, top, m)
         c.b(0x0C)
         c.b(0)
@@ -1559,6 +1589,7 @@ fn while_(mut c: C, s: S) {
         forget_tests(mut c, tests, sets)
         end_counters(mut c, active)
         if guesses.len() != 0 { end(mut c) }
+        watch_to(mut c, left)
         end_flags(mut c, flags)
         c.have = move top
         return
