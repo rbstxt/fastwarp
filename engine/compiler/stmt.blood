@@ -1834,7 +1834,7 @@ fn each(mut c: C, s: S) {
             c.hull[s.a] = Bounds { lo: 1, hi: r.hi }
             active.push(s.a)
         }
-        nested_integers(mut c, s.c, m, mut active, narrow && r.lo > 0)
+        nested_integers(mut c, s.c, NONE, m, mut active, narrow && r.lo > 0)
         let solo = c.solo
         if active.len() != 0 { c.solo = true }
         c.b(0x02)

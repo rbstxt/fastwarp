@@ -549,7 +549,7 @@ pub fn nested_int_ok(mut c: C, head: u64, v: u64, env: Vec<Bounds>, written: boo
     (true, w, span)
 }
 
-fn expr_reads_var(c: C, i: u64, v: u64) -> bool {
+pub fn expr_reads_var(c: C, i: u64, v: u64) -> bool {
     let n = c.ns[i]
     match n.op {
         .Num | .Str | .Arg | .True | .Len => false,

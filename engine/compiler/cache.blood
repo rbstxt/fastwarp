@@ -1250,18 +1250,20 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0) }
-    nested_integers(mut c, loop_stmt.b, m, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
+    nested_integers(mut c, loop_stmt.b, if loop_stmt.op is .Until | .While { loop_stmt.a } else { NONE }, m, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     active
 }
 
 /// 分岐や内側ループの中でだけ整数が代入される変数(読む前に必ず書く)を、外側ループ中 i32 ローカルに保つ。
 /// 一度も代入されなかった周回でも元の値を壊さないよう、無条件代入でないときは 1 ビットの書き戻し印を持つ。
-pub fn nested_integers(mut c: C, body: u64, m: Vec<u64>, mut active: Vec<u64>, must_run: bool) {
+/// again: 周のたびに本体より先に読む条件(なければNONE)。そこで読む変数は、前の周や入口の値が要るので持てない。
+pub fn nested_integers(mut c: C, body: u64, again: u64, m: Vec<u64>, mut active: Vec<u64>, must_run: bool) {
     if breaks(c) || !c.warp || m[c.vs.len()] != 0 { return }
     let env: Vec<Bounds> = []
     let tried: u64 = 0
     for v in 0..c.vs.len() {
         if (m[v] & 22) != 2 || c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 { continue }
+        if again != NONE && expr_reads_var(c, again, v) { continue }
         tried += 1
         if tried > 8 { break }
         if env.len() == 0 {
