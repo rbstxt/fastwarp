@@ -137,6 +137,107 @@ const rasterResizeBitmap = async (image, width, height, scale = 1, quality = 'hi
     return pixels;
 };
 
+
+// Copying an already rasterized canvas through an ImageBitmap can move the readback work away
+// from the canvas that rasterized the drawing. The worker variant is the pipeline that matters;
+// the others separate where a pixel difference first appears.
+const rasterBitmapCopy = async (image, width, height, scale = 1, offscreen = false) => {
+    const w = Math.floor(width * scale), h = Math.floor(height * scale);
+    if (w <= 0 || h <= 0 || w * h > 6000000) return null;
+    const t0 = performance.now();
+    const [first, firstContext] = canvas2d(w, h);
+    firstContext.setTransform(scale, 0, 0, scale, 0, 0);
+    firstContext.drawImage(image, 0, 0);
+    const bitmap = await createImageBitmap(first);
+    const [second, context] = canvas2d(w, h, true, offscreen);
+    context.clearRect(0, 0, w, h);
+    context.drawImage(bitmap, 0, 0, w, h);
+    bitmap.close();
+    const pixels = context.getImageData(0, 0, w, h);
+    pixels.measuredMs = performance.now() - t0;
+    return pixels;
+};
+
+const bitmapCopyWorkerSource = `
+self.onmessage = async event => {
+    const {id, bitmap, width, height} = event.data;
+    try {
+        const canvas = new OffscreenCanvas(width, height);
+        const context = canvas.getContext('2d', {willReadFrequently: true});
+        context.clearRect(0, 0, width, height);
+        context.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+        const pixels = context.getImageData(0, 0, width, height);
+        self.postMessage({id, ok: true, pixels: pixels.data.buffer}, [pixels.data.buffer]);
+    } catch (error) {
+        self.postMessage({id, ok: false, error: String(error && error.message || error)});
+    }
+};
+`;
+let bitmapCopyWorker = null;
+const copyBitmapWorker = (bitmap, width, height) => new Promise((resolve, reject) => {
+    if (!bitmapCopyWorker) bitmapCopyWorker = new Worker(URL.createObjectURL(new Blob([bitmapCopyWorkerSource], {type: 'text/javascript'})));
+    const id = Math.random();
+    const listener = event => {
+        if (event.data.id !== id) return;
+        bitmapCopyWorker.removeEventListener('message', listener);
+        if (!event.data.ok) return reject(new Error(event.data.error));
+        resolve({width, height, data: new Uint8ClampedArray(event.data.pixels)});
+    };
+    bitmapCopyWorker.addEventListener('message', listener);
+    bitmapCopyWorker.postMessage({id, bitmap, width, height}, [bitmap]);
+});
+
+const rasterWorkerBitmapCopy = async (image, width, height, scale = 1) => {
+    const w = Math.floor(width * scale), h = Math.floor(height * scale);
+    if (w <= 0 || h <= 0 || w * h > 6000000) return null;
+    const t0 = performance.now();
+    const [first, firstContext] = canvas2d(w, h);
+    firstContext.setTransform(scale, 0, 0, scale, 0, 0);
+    firstContext.drawImage(image, 0, 0);
+    const bitmap = await createImageBitmap(first);
+    const pixels = await copyBitmapWorker(bitmap, w, h);
+    pixels.measuredMs = performance.now() - t0;
+    return pixels;
+};
+
+const svgWorkerSource = `
+self.onmessage = async event => {
+    const {id, text, width, height, scale} = event.data;
+    try {
+        const bitmap = await createImageBitmap(new Blob([text], {type: 'image/svg+xml'}));
+        const first = new OffscreenCanvas(width, height);
+        const firstContext = first.getContext('2d');
+        firstContext.setTransform(scale, 0, 0, scale, 0, 0);
+        firstContext.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const second = new OffscreenCanvas(width, height);
+        const context = second.getContext('2d', {willReadFrequently: true});
+        context.clearRect(0, 0, width, height);
+        context.drawImage(first, 0, 0, width, height);
+        const pixels = context.getImageData(0, 0, width, height);
+        self.postMessage({id, ok: true, pixels: pixels.data.buffer}, [pixels.data.buffer]);
+    } catch (error) {
+        self.postMessage({id, ok: false, error: String(error && error.message || error)});
+    }
+};
+`;
+let svgWorker = null;
+const rasterSvgWorker = (text, width, height, scale = 1) => new Promise((resolve, reject) => {
+    const w = Math.floor(width * scale), h = Math.floor(height * scale);
+    if (w <= 0 || h <= 0 || w * h > 6000000) return resolve(null);
+    if (!svgWorker) svgWorker = new Worker(URL.createObjectURL(new Blob([svgWorkerSource], {type: 'text/javascript'})));
+    const id = Math.random();
+    const listener = event => {
+        if (event.data.id !== id) return;
+        svgWorker.removeEventListener('message', listener);
+        if (!event.data.ok) return reject(new Error(event.data.error));
+        resolve({width: w, height: h, data: new Uint8ClampedArray(event.data.pixels)});
+    };
+    svgWorker.addEventListener('message', listener);
+    svgWorker.postMessage({id, text, width: w, height: h, scale});
+});
+
 const samePixels = async (a, b) => !!a && !!b && a.width === b.width && a.height === b.height &&
     await hash(a.data) === await hash(b.data);
 
@@ -168,11 +269,11 @@ const features = text => ({
 });
 
 const keyOf = f => [f.transform, f.stroke ? 'stroke' : 'nostroke', f.image ? 'image' : 'noimage', f.text ? 'text' : 'notext'].join('/');
-const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'nudgeDirect', 'stripDirect', 'copyNosmooth', 'copyCopy', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobOutline', 'blobTexture', 'imageStringIndirect', 'imageStringDirect', 'imageStringTexture'];
+const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'nudgeDirect', 'stripDirect', 'copyNosmooth', 'copyCopy', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobOutline', 'blobTexture', 'bitmapCopy', 'offscreenBitmapCopy', 'workerBitmapCopy', 'workerSvgIndirect', 'imageStringIndirect', 'imageStringDirect', 'imageStringTexture'];
 const blankSvgRow = () => ({
     count: 0, pixels: 0, bytes: 0,
     same: Object.fromEntries(METHODS.map(x => [x, 0])),
-    ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'imageString', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'nudgeDirect', 'stripDirect', 'copyNosmooth', 'copyCopy', 'plainBitmap', 'resizeHigh', 'resizeLow'].map(x => [x, 0]))
+    ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'imageString', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'nudgeDirect', 'stripDirect', 'copyNosmooth', 'copyCopy', 'plainBitmap', 'resizeHigh', 'resizeLow', 'bitmapCopy', 'offscreenBitmapCopy', 'workerBitmapCopy', 'workerSvgIndirect'].map(x => [x, 0]))
 });
 const addSvgRow = (row, value, pixels, bytes) => {
     row.count++;
@@ -253,6 +354,21 @@ async function probeSvgCostume (bytes, table, totals) {
         out.blobOutline = await samePixels(blobOutline, normal);
         const blobTexture = rasterDirect(blobImage, width, height);
         out.blobTexture = await samePixels(blobTexture, direct);
+        const bitmapCopy = await time('bitmapCopy', rasterBitmapCopy(image, width, height));
+        out.bitmapCopy = await samePixels(bitmapCopy, normal);
+        const offscreenBitmapCopy = await time('offscreenBitmapCopy', rasterBitmapCopy(image, width, height, 1, true));
+        out.offscreenBitmapCopy = await samePixels(offscreenBitmapCopy, normal);
+        const workerBitmapCopy = await time('workerBitmapCopy', rasterWorkerBitmapCopy(image, width, height));
+        out.workerBitmapCopy = await samePixels(workerBitmapCopy, normal);
+        let workerSvg = null;
+        const workerStart = performance.now();
+        try {
+            workerSvg = await rasterSvgWorker(normalized, width, height);
+            ms.workerSvgIndirect = performance.now() - workerStart;
+        } catch (error) {
+            ms.workerSvgIndirect = performance.now() - workerStart;
+        }
+        out.workerSvgIndirect = await samePixels(workerSvg, normal);
     } catch (error) {
         totals.renderErrors++;
         totals.errors[error.message] = (totals.errors[error.message] || 0) + 1;

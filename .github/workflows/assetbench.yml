@@ -11,6 +11,10 @@ on:
         description: "Run the raw/worker raster equality probe"
         type: boolean
         default: false
+      compare:
+        description: "Run the base/optimized renderer comparison"
+        type: boolean
+        default: true
       patch:
         description: "Diagnostic renderer patch: empty, no-simple, no-blob, no-nearest, base-base, or opt-opt"
         default: ""
@@ -56,6 +60,7 @@ jobs:
           retention-days: 7
 
   compare:
+    if: inputs.compare
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
