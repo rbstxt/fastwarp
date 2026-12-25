@@ -2227,12 +2227,27 @@ pub fn procedure_shapes(mut c: C) {
             // 運ぶと、使わない中間の手続きでも受け渡しの費用がかかってかえって遅い
             let own = Vec.filled<u64>(n + c.ps.len(), 0)
             walk(c, p.body, mut own)
-            for v in 0..c.vs.len() {
-                if selfrec {
-                    if c.mods[i * n + v] { vars.push(v) }
-                } else if !c.vs[v].list && c.mods[i * n + v] && (own[v] & 3) != 0 && near[i * nv0 + v] >= sites[i] { vars.push(v) }
+            if selfrec {
+                for v in 0..c.vs.len() { if c.mods[i * n + v] { vars.push(v) } }
+            } else {
+                // f64の戻り値が増えると受け渡しが高くつくので、得の大きい2個だけに絞る。
+                for _ in 0..2 {
+                    let best = NONE
+                    let gain: u64 = 0
+                    for w in 0..c.vs.len() {
+                        if c.vs[w].list || !c.mods[i * n + w] || (own[w] & 3) == 0 || near[i * nv0 + w] < sites[i] { continue }
+                        let used = false
+                        for x in vars { if x == w { used = true } }
+                        if !used && near[i * nv0 + w] > gain {
+                            best = w
+                            gain = near[i * nv0 + w]
+                        }
+                    }
+                    if best == NONE { break }
+                    vars.push(best)
+                }
             }
-            if vars.len() > (if selfrec { 2 } else { 4 }) { vars.clear() }
+            if selfrec && vars.len() > 2 { vars.clear() }
         }
         c.tailrec.push(tail)
         c.carried.push(move vars)

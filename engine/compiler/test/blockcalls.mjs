@@ -183,7 +183,7 @@ function multiResultFunctions(bytes) {
     }
     at = end;
   }
-  return funcs.filter(i => types[i] > 1).length;
+  return {multi: funcs.filter(i => types[i] > 1).length, maxResults: Math.max(0, ...funcs.map(i => types[i]))};
 }
 
 async function earlyStops() {
@@ -394,7 +394,7 @@ function carryingCostShape() {
     const leaf = paddedLeaf(b), use = b.proc('use %s', ['x']);
     use.define([b.iff(b.cmp('equals', b.arg('x'), 0), [leaf.call()], [b.out('off')])]);
     b.flag(use.call(0));
-    assert.equal(multiResultFunctions(compileSize(b.done()).bytes), 0, 'isolated branch-arm call carries hidden results');
+    assert.equal(multiResultFunctions(compileSize(b.done()).bytes).multi, 0, 'isolated branch-arm call carries hidden results');
   }
 
   // In a straight-line sequence the same block does save writes and reads around the call boundary.
@@ -402,7 +402,24 @@ function carryingCostShape() {
     const b = builder({z0: 0, z1: 0});
     const leaf = paddedLeaf(b);
     b.flag(b.change('z0', 1), leaf.call(), b.out(b.v('z0')), b.change('z1', 1), leaf.call(), b.out(b.v('z1')));
-    assert.ok(multiResultFunctions(compileSize(b.done()).bytes) > 0, 'straight-line call did not carry hidden results');
+    assert.ok(multiResultFunctions(compileSize(b.done()).bytes).multi > 0, 'straight-line call did not carry hidden results');
+  }
+
+  // Non-recursive hidden results are limited to the two floating-point values V8 can return in registers.
+  {
+    const b = builder({z0: 0, z1: 0, z2: 0, z3: 0});
+    const leaf = b.proc('leaf4');
+    leaf.define([
+      b.change('z0', 1), b.change('z1', 1), b.change('z2', 1), b.change('z3', 1),
+      ...Array.from({length: 20}, (_, i) => b.out('x' + i))
+    ]);
+    b.flag(
+      b.change('z0', 1), b.change('z1', 1), leaf.call(), b.out(b.op('add', b.op('add', b.v('z0'), b.v('z1')), b.op('add', b.v('z2'), b.v('z3')))),
+      b.change('z2', 1), b.change('z3', 1), leaf.call(), b.out(b.v('z3'))
+    );
+    const shape = multiResultFunctions(compileSize(b.done()).bytes);
+    assert.ok(shape.multi > 0, 'profitable straight-line calls did not carry hidden results');
+    assert.ok(shape.maxResults <= 2, `non-recursive hidden results exceeded two: ${shape.maxResults}`);
   }
 }
 
