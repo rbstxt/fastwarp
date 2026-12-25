@@ -124,7 +124,9 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
         rewrite(body, signatures[*ty as usize].0.len() as u32, &ops, &cold_arms(&ops, &is_slow, &said), &order)
     };
     let mut functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
-    copy_small(&mut functions, |f| &signatures[types[f] as usize])?;
+    if std::env::var_os("FASTWARP_KEEP_CALLS").is_none() {
+        copy_small(&mut functions, |f| &signatures[types[f] as usize])?;
+    }
     let (mut hints, mut hinted, mut code) = (Vec::new(), 0u32, Vec::with_capacity(module.len()));
     leb_u32(&mut code, functions.len() as u32);
     for (place, &f) in order.old.iter().enumerate() {
