@@ -31,27 +31,6 @@ const hasExternalCssUrl = text => {
     return false;
 };
 
-// Copies an already rasterized drawing and reads it back away from the main thread. The first
-// canvas is transferred as an ImageBitmap; the copy keeps the canvas smoothing choice because a
-// one-to-one copy is not always a plain copy in Chromium's rasterizer.
-const OUTLINE_WORKER_SOURCE = `
-self.onmessage = event => {
-    const {id, bitmap, width, height, nearest} = event.data;
-    try {
-        const canvas = new OffscreenCanvas(width, height);
-        const context = canvas.getContext('2d');
-        context.imageSmoothingEnabled = !nearest;
-        context.clearRect(0, 0, width, height);
-        context.drawImage(bitmap, 0, 0, width, height);
-        bitmap.close();
-        const pixels = context.getImageData(0, 0, width, height);
-        self.postMessage({id, ok: true, pixels: pixels.data.buffer}, [pixels.data.buffer]);
-    } catch (error) {
-        self.postMessage({id, ok: false, error: String(error && error.message || error)});
-    }
-};
-`;
-
 const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
     image.naturalHeight || image.videoHeight || image.height
@@ -231,7 +210,6 @@ export class CostumeStore {
         this.atlasCtx = null;
         this.normalizedSvgs = new Map();
         this.outlineWorker = null;
-        this.outlineWorkerURL = null;
         this.outlineWorkerBad = false;
         this.outlineCallbacks = new Map();
         this.outlineMessage = 0;
@@ -544,7 +522,6 @@ export class CostumeStore {
 
     _outlineWorkerAvailable () {
         return typeof Worker === 'function' && typeof OffscreenCanvas === 'function' &&
-            typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL &&
             typeof createImageBitmap === 'function' && !this.outlineWorkerBad;
     }
 
@@ -552,8 +529,7 @@ export class CostumeStore {
         if (!this._outlineWorkerAvailable()) return null;
         if (this.outlineWorker) return this.outlineWorker;
         try {
-            this.outlineWorkerURL = URL.createObjectURL(new Blob([OUTLINE_WORKER_SOURCE], {type: 'text/javascript'}));
-            const worker = new Worker(this.outlineWorkerURL);
+            const worker = new Worker(new URL('./outline-worker.js', import.meta.url));
             worker.addEventListener('message', event => {
                 const {id, ok, pixels, error} = event.data;
                 const callback = this.outlineCallbacks.get(id);
@@ -626,8 +602,7 @@ export class CostumeStore {
         for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the costume store was reset'));
         this.outlineCallbacks.clear();
         if (this.outlineWorker) this.outlineWorker.terminate();
-        if (this.outlineWorkerURL) URL.revokeObjectURL(this.outlineWorkerURL);
-        this.outlineWorker = this.outlineWorkerURL = null;
+        this.outlineWorker = null;
         this.outlineWorkerBad = false;
     }
 
