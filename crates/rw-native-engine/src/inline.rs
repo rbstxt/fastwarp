@@ -14,6 +14,8 @@ use wasmparser::{BinaryReader, FunctionBody, Operator, ValType};
 /// What is copied has at most so many operators that are not cold, and so many bytes.
 const MOST_BUSY: u32 = 160;
 const MOST_BYTES: usize = 1800;
+/// As many where the function is called from one place only, not counting cold ones. Then the copy is all that runs.
+const MOST_ONCE: (u32, usize) = (800, 6000);
 /// A function grows by at most so many bytes.
 const MOST_GROWTH: usize = 12_000;
 
@@ -49,6 +51,10 @@ pub fn copy_small<'a>(bodies: &mut [Body], signature: impl Fn(usize) -> &'a Sign
         Open,
         Done,
     }
+    let mut places = vec![0u32; bodies.len()];
+    for call in bodies.iter().flat_map(|body| &body.calls).filter(|call| !call.cold) {
+        places[call.function as usize] += 1;
+    }
     let mut states = vec![State::New; bodies.len()];
     let mut open: Vec<(usize, usize)> = Vec::new();
     for first in 0..bodies.len() {
@@ -70,7 +76,8 @@ pub fn copy_small<'a>(bodies: &mut [Body], signature: impl Fn(usize) -> &'a Sign
             open.pop();
             let fits = |g: usize| {
                 let (body, (params, results)) = (&bodies[g], signature(g));
-                states[g] == State::Done && body.plain && body.busy <= MOST_BUSY && body.bytes.len() <= MOST_BYTES && results.len() <= 1 && params.iter().chain(results).all(|&ty| zero(ty).is_some())
+                let (busy, bytes) = if places[g] == 1 { MOST_ONCE } else { (MOST_BUSY, MOST_BYTES) };
+                states[g] == State::Done && body.plain && body.busy <= busy && body.bytes.len() <= bytes && results.len() <= 1 && params.iter().chain(results).all(|&ty| zero(ty).is_some())
             };
             let mut room = MOST_GROWTH;
             let mut copied: Vec<usize> = Vec::new();
