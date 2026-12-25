@@ -5835,9 +5835,9 @@ pub fn rt_send(message: u64, wait: u32) -> u32 {
         }
         let table: u64 = rd32(s + S_TABLE).to_u64()
         let pair: u64 = waited.to_u64() + 8u64
-        at = list
-        while at < end {
-            let p: u64 = rd32(at).to_u64()
+        if n == 1u32 {
+            // The common broadcast has exactly one receiver; do it straight away rather than round a loop.
+            let p: u64 = rd32(list).to_u64()
             if rd32(p + T_PLACE) == NOWHERE {
                 wr32(table + count.to_u64() * 4u64, p.to_u32())
                 wr32(p + T_PLACE, count)
@@ -5856,9 +5856,33 @@ pub fn rt_send(message: u64, wait: u32) -> u32 {
             if wait != 0u32 {
                 wr32(pair, p.to_u32())
                 wr32(pair + 4u64, rd32(p + T_GENERATION))
-                pair += 8u64
             }
-            at += 4u64
+        } else {
+            at = list
+            while at < end {
+                let p: u64 = rd32(at).to_u64()
+                if rd32(p + T_PLACE) == NOWHERE {
+                    wr32(table + count.to_u64() * 4u64, p.to_u32())
+                    wr32(p + T_PLACE, count)
+                    count += 1u32
+                } else {
+                    // Over again, in its place. Whoever waited for the old one goes on, and the pass may be past it already.
+                    thread_clean(p)
+                    if rd32(p + T_WATCH) != 0u32 {
+                        wr32(p + T_WATCH, 0u32)
+                        wr32(s + S_GEN, rd32(s + S_GEN) + 1u32)
+                    }
+                    wr32(p + T_GENERATION, rd32(p + T_GENERATION) + 1u32)
+                    wr32(s + S_AGAIN, 1u32)
+                }
+                wr32(p + T_STATUS, 0u32)
+                if wait != 0u32 {
+                    wr32(pair, p.to_u32())
+                    wr32(pair + 4u64, rd32(p + T_GENERATION))
+                    pair += 8u64
+                }
+                at += 4u64
+            }
         }
         wr32(s + S_COUNT, count)
         no_budget()
@@ -5929,29 +5953,33 @@ pub fn rt_sweep() {
 // back. 0: back to the host. 1: another pass. 2: another, unless rt_tick says that time is up.
 @overflow(wrap)
 @export("rt_pass")
-pub fn rt_pass(until: f64) -> u32 {
+pub fn rt_pass(state: u32, until: f64, active: u32, idle: u32, found: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
-        let passes: u32 = rd32(s + S_PASSES) + 1u32 + rd32(IO + IO_GIVEN) - rd32(IO + IO_BUDGET)
-        wr32(IO + IO_GIVEN, 0u32)
-        wr32(IO + IO_BUDGET, 0u32)
+        let s: u64 = state.to_u64()
+        let given: u32 = rd32(IO + IO_GIVEN)
+        let budget: u32 = rd32(IO + IO_BUDGET)
+        let passes: u32 = rd32(s + S_PASSES) + 1u32 + given - budget
+        if (given | budget) != 0u32 {
+            wr32(IO + IO_GIVEN, 0u32)
+            wr32(IO + IO_BUDGET, 0u32)
+        }
         wr32(s + S_PASSES, passes)
         wr32(s + S_FIRST, 1u32)
         wr32(s + S_NEXT, 0u32)
-        let stopped: u32 = rd32(s + S_STOPPED)
-        let changed: u32 = stopped | (rd32(s + S_AGAIN) << 1u32)
-        wr32(s + S_AGAIN, 0u32)
+        let stopped: u32 = found
+        let again: u32 = rd32(s + S_AGAIN)
+        let changed: u32 = stopped | (again << 1u32)
+        if again != 0u32 { wr32(s + S_AGAIN, 0u32) }
         if rd32(s + S_DETACHED) != 0u32 {
             wr32(s + S_STOPPED, changed)
             return 0u32
         }
         if stopped != 0u32 { rt_sweep() }
-        if changed != 0u32 { wr32(s + S_STOPPED, 2u32) }
-        let active: u32 = rd32(s + S_ACTIVE)
+        wr32(s + S_STOPPED, if changed != 0u32 { 2u32 } else { 0u32 })
         let count: u32 = rd32(s + S_COUNT)
         if until == 0.0 || active == 0u32 || count == 0u32 { return 0u32 }
         // Neither the time, the input nor any variable is different in the next pass: it would go the same way.
-        if changed == 0u32 && active == rd32(s + S_IDLE) { return 0u32 }
+        if changed == 0u32 && active == idle { return 0u32 }
         let seen: u32 = rd32(IO + 20u64) | rd32(CMD + 44u64)
         if until < 0.0 {
             let more: f64 = 0.0 - until - passes.to_f64()
@@ -6195,7 +6223,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_send(sv, 0u32)
         let _ = rt_busy(0u32)
         rt_sweep()
-        let _ = rt_pass(0.0)
+        let _ = rt_pass(0u32, 0.0, 0u32, 0u32, 0u32)
         let _ = rt_tick(0.0, 0.0)
         rt_gc_maybe()
         let _ = rt_look()

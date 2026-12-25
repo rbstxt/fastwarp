@@ -47,19 +47,29 @@ fn place(mut c: C, l: u64) {
     forget_all(mut c)
 }
 
+/// 再開地点にはならない、同じ呼び出しの中だけの状態。ローカルの変数はまだ有効
+fn place_keep(mut c: C, l: u64) {
+    c.b(0x0B)
+    c.places.push(l)
+}
+
 pub fn if_(mut c: C) {
     c.b(0x04)
     c.b(0x40)
     c.nest += 1
 }
+
 pub fn else_(mut c: C) { c.b(0x05) }
 pub fn end(mut c: C) {
     c.b(0x0B)
     c.nest -= 1
 }
 
-/// statusを返して中断する。次はlから
+/// statusを返して中断する。次はlから。戻る前に、ローカルにだけある変数を書き戻す
 fn pause(mut c: C, l: u64) {
+    let before = c.have.clone()
+    flush(mut c)
+    c.have = move before
     c.get_(1)
     c.i32(l.to_i64())
     c.mem(I32ST, 0)
@@ -67,8 +77,10 @@ fn pause(mut c: C, l: u64) {
     c.b(0x0F)
 }
 
-/// 動けるスレッドがこれだけなら、ホストの巡回に戻らずに次の周を始める。前の周でしたことは、次の周の印に持ち越さない
-fn keep_turn(mut c: C, l: u64, quiet: bool) {
+/// 動けるスレッドがこれだけなら、ホストの巡回に戻らずに次の周を始める。前の周でしたことは、次の周の印に持ち越さない。
+/// seenがNONEでなければ、そのループでは描画状態が変わらないと分かっている。最初の1回だけmoreに絵の確認をさせ、
+/// あとは予算の消費と見張りの片付けだけをここに書く。ホストへ戻ればローカルは消えるので、次の入り口ではまた確認する。
+fn keep_turn(mut c: C, l: u64, quiet: bool, seen: u64) {
     if !c.sm || c.warp { return }
     if quiet {
         c.get_(c.noisy)
@@ -81,11 +93,28 @@ fn keep_turn(mut c: C, l: u64, quiet: bool) {
         get_io(mut c, S_BUDGET)
     } else { get_io(mut c, S_BUDGET) }
     if_(mut c)
-    c.call_(FMORE)
+    if seen == NONE {
+        c.call_(FMORE)
+    } else {
+        c.get_(seen)
+        if_(mut c)
+        c.b(0x23)
+        c.b(0)
+        get_io(mut c, S_BUDGET)
+        c.i32(1)
+        c.b(0x6B)
+        c.mem(I32ST, S_BUDGET)
+        set_io(mut c, S_LEFT, 0)
+        set_io(mut c, S_GAP, 0)
+        c.i32(1)
+        c.set_(seen)
+        else_(mut c)
+        c.call_(FMORE)
+        c.set_(seen)
+        end(mut c)
+        c.get_(seen)
+    }
     if_(mut c)
-    c.get_(1)
-    c.i32(l.to_i64())
-    c.mem(I32ST, 0)
     c.i32(0)
     c.set_(c.noisy)
     goto(mut c, l)
@@ -102,6 +131,9 @@ fn idle(mut c: C, l: u64, park: u64) {
         pause(mut c, l)
         return
     }
+    let before = c.have.clone()
+    flush(mut c)
+    c.have = move before
     let parks = park != NONE && !c.inproc
     if parks {
         c.get_(1)
@@ -133,6 +165,70 @@ pub fn noise(mut c: C) {
 
 /// 同じ場所で待ち続ける文か。変えるものがあれば中で印を付ける
 fn waits(o: Sp) -> bool { o is .Set | .If | .Forever | .Until | .While | .WaitUntil | .StopThis }
+
+/// 評価すると必ずnoiseの印が付く式か(副作用ではなく、答えが時間とともに変わりうるかだけを見る)
+fn noisy_expr(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Random | .Days | .Loud | .Current => true,
+        .Get | .Has | .Find => noisy_expr(c, n.b),
+        .Of | .ColorTouch => noisy_expr(c, n.a) || noisy_expr(c, n.b),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => noisy_expr(c, n.a) || noisy_expr(c, n.b),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => noisy_expr(c, n.a),
+        _ => false
+    }
+}
+
+/// この列にたどり着いたとき、中断と中断の間に必ずnoiseの印が付くか。分岐や内側のループは見ない。
+fn noisy_list(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if !s.y && !waits(s.op) { return true }
+        if (s.op is .If | .Repeat | .Until | .While | .For) && noisy_expr(c, s.a) { return true }
+        i = s.nx
+    }
+    false
+}
+
+/// 実行しても描画状態やペンの命令を変えない文か。呼び出しは中が分からないので見ない。
+fn visual_free_stmt(c: C, s: S, depth: u64) -> bool {
+    if depth >= 8 { return false }
+    match s.op {
+        .Set => effect_free(c, s.b),
+        .Push => effect_free(c, s.b),
+        .Del => effect_free(c, s.b),
+        .DelAll => true,
+        .Insert | .Replace => effect_free(c, s.b) && effect_free(c, s.c),
+        .If => effect_free(c, s.a) && visual_free_list(c, s.b, depth + 1) && visual_free_list(c, s.c, depth + 1),
+        .Repeat | .Until | .While => effect_free(c, s.a) && visual_free_list(c, s.b, depth + 1),
+        .Forever => visual_free_list(c, s.b, depth + 1),
+        .Broadcast | .BroadcastWait => effect_free(c, s.a),
+        .StopThis | .Return => true,
+        _ => false
+    }
+}
+
+fn visual_free_list(c: C, head: u64, depth: u64) -> bool {
+    let i = head
+    while i != 0 {
+        if !visual_free_stmt(c, c.ss[i], depth) { return false }
+        i = c.ss[i].nx
+    }
+    true
+}
+
+/// 中断もメッセージもなく、描画も変えない列。こういうループの中では、ホストへ戻るまで
+/// 周回予算をローカルで数えられる。
+fn selfish_list(c: C, head: u64, depth: u64) -> bool {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.y || (s.op is .Broadcast | .BroadcastWait) || !visual_free_stmt(c, s, depth) { return false }
+        i = s.nx
+    }
+    true
+}
 
 fn slot(mut c: C) -> u64 {
     c.slots += 1
@@ -282,13 +378,81 @@ fn spin(mut c: C, l: u64, still: bool, park: u64) {
         end(mut c)
         goto(mut c, l)
     } else {
-        keep_turn(mut c, l, still)
+        keep_turn(mut c, l, still, NONE)
         if still { idle(mut c, l, park) } else { pause(mut c, l) }
     }
 }
 
 /// ループの終わりの中断(TurboWarpのyieldLoop)
 fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp || force { spin(mut c, l, still, park) } else { goto(mut c, l) } }
+
+/// wasmに留まれるときはinsideへ、本当に中断するときはresumeから続ける
+fn spin_split(mut c: C, inside: u64, resume: u64, still: bool, park: u64, seen: u64) {
+    keep_turn(mut c, inside, still, seen)
+    if still { idle(mut c, resume, park) } else { pause(mut c, resume) }
+}
+
+/// 中断を挟まないループの後ろ端から、構造化ループの先頭へ直接戻る。loopnestはloopを開いた直後のnest
+fn back(mut c: C, loopnest: u64) {
+    c.b(0x0C)
+    c.b((c.nest - loopnest).to_u8())
+}
+
+/// ローカルに残っている周回予算を、ほかのコードが見るメモリへ戻す。最初の確認の前なら、
+/// メモリの値はまだ正しいので触らない。
+fn budget_writeback(mut c: C, seen: u64, left: u64) {
+    c.get_(seen)
+    if_(mut c)
+    c.b(0x23)
+    c.b(0)
+    c.get_(left)
+    c.mem(I32ST, S_BUDGET)
+    end(mut c)
+}
+
+/// 何も外へ出ないループの終わり。予算は最初の1回だけメモリで確かめ、あとはローカルで数える。
+fn spin_selfish(mut c: C, inside: u64, resume: u64, still: bool, park: u64, seen: u64, left: u64, loopnest: u64) {
+    if !c.sm || c.warp { return }
+    if still {
+        c.get_(c.noisy)
+        c.get_(1)
+        c.mem(I32LD, 0)
+        c.i32(inside.to_i64())
+        c.b(0x47)
+        c.b(0x72)
+        if_(mut c)
+    }
+    c.get_(seen)
+    if_(mut c)
+    c.get_(left)
+    if_(mut c)
+    c.get_(left)
+    c.i32(1)
+    c.b(0x6B)
+    c.set_(left)
+    c.i32(0)
+    c.set_(c.noisy)
+    back(mut c, loopnest)
+    end(mut c)
+    else_(mut c)
+    get_io(mut c, S_BUDGET)
+    if_(mut c)
+    c.call_(FMORE)
+    if_(mut c)
+    get_io(mut c, S_BUDGET)
+    c.set_(left)
+    c.i32(1)
+    c.set_(seen)
+    c.i32(0)
+    c.set_(c.noisy)
+    back(mut c, loopnest)
+    end(mut c)
+    end(mut c)
+    end(mut c)
+    if still { end(mut c) }
+    budget_writeback(mut c, seen, left)
+    if still { idle(mut c, resume, park) } else { pause(mut c, resume) }
+}
 
 fn retire(mut c: C) {
     c.b(0x08)
@@ -434,11 +598,11 @@ fn in_loop(mut c: C, head: u64, top: u64) {
 }
 
 /// Scratchのブロックが毎回自分で確かめる待ち。ワープ中は確かめ直すだけで、500msたつまでほかのスレッドを動かさない
-fn wait_handle(mut c: C) { let _ = wait_slot(mut c, c.warp) }
+fn wait_handle(mut c: C) { let _ = wait_slot(mut c, c.warp, false) }
 
 /// 待つものがPromiseのブロック。ループの最後にあって実際に待ったなら、ループの終わりの中断は省いてすぐ次の周へ進む(TurboWarpのhasResumedFromPromise)
 fn wait_promise(mut c: C) {
-    let s = wait_slot(mut c, false)
+    let s = wait_slot(mut c, false, false)
     if c.again == NONE { return }
     load_slot(mut c, s, I32LD)
     if_(mut c)
@@ -446,13 +610,20 @@ fn wait_promise(mut c: C) {
     end(mut c)
 }
 
-fn wait_slot(mut c: C, burn: bool) -> u64 {
+fn wait_slot(mut c: C, burn: bool, fresh: bool) -> u64 {
     // 積まれたhandleが終わるまで待つ
     let h = local(mut c, TI)
     let s = slot(mut c)
     c.set_(h)
     store_slot(mut c, s, I32ST, h)
     let l = label(mut c)
+    if fresh && !burn {
+        // 送ったばかりの受け手は、ここで譲るまで動かない。最初の確認を省く
+        c.get_(h)
+        if_(mut c)
+        pause(mut c, l)
+        end(mut c)
+    }
     place(mut c, l)
     load_slot(mut c, s, I32LD)
     c.call_(FBUSY)
@@ -809,10 +980,12 @@ fn one_stmt(mut c: C, i: u64) {
                 }
                 c.set_(c.locd[s.a])
                 c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+                noise(mut c)
                 remember_bounds(mut c, s.a, r)
                 return
             }
             if keep_letter(mut c, s.a, s.b) {
+                noise(mut c)
                 remember_bounds(mut c, s.a, r)
                 c.have[s.a] |= 16
                 return
@@ -862,6 +1035,7 @@ fn one_stmt(mut c: C, i: u64) {
                 if c.warp { remember_bounds(mut c, s.a, r) }
             } else {
                 keep_var(mut c, s.a)
+                noise(mut c)
                 remember_bounds(mut c, s.a, r)
             }
         }
@@ -1082,7 +1256,7 @@ fn one_stmt(mut c: C, i: u64) {
             val(mut c, s.a)
             c.i32(if s.op == Sp.Broadcast { 0 } else { 1 })
             c.call_(FSEND)
-            if s.op == Sp.Broadcast { c.b(0x1A) } else { wait_handle(mut c) }
+            if s.op == Sp.Broadcast { c.b(0x1A) } else { let _ = wait_slot(mut c, c.warp, true) }
         }
         .TimerReset => c.call_(H_TIMER_RESET),
         .Ask => {
@@ -1471,6 +1645,72 @@ fn counted_while(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, g
     end_counters(mut c, active)
 }
 
+/// 本体の途中に中断があるか。ループそのものの後ろ端での中断は含まない。
+fn body_yields(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        if c.ss[i].y { return true }
+        i = c.ss[i].nx
+    }
+    false
+}
+
+/// 中断しうるループでも、wasmに留まる周では変数をローカルのままにする。
+/// 再開ではresumeから入って読み直し、周の途中でホストへ戻るときだけ書き戻す。
+fn while_deferred(mut c: C, s: S) {
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    if s.op != Sp.Forever { see(c, s.a, mut m) }
+    walk(c, s.b, mut m)
+    flush(mut c)
+    let visual_free = (s.op == Sp.Forever || effect_free(c, s.a)) && visual_free_list(c, s.b, 0)
+    let selfish = visual_free && (s.op == Sp.Forever || effect_free(c, s.a)) && selfish_list(c, s.b, 0)
+    let seen = if visual_free { local(mut c, TI) } else { NONE }
+    let left = if selfish { local(mut c, TI) } else { NONE }
+    let loud = (s.op != Sp.Forever && noisy_expr(c, s.a)) || noisy_list(c, s.b)
+    let resume = label(mut c)
+    let top = label(mut c)
+    let done = label(mut c)
+    place(mut c, resume)
+    if seen != NONE {
+        c.i32(0)
+        c.set_(seen)
+    }
+    if left != NONE {
+        c.i32(0)
+        c.set_(left)
+    }
+    let was_deferred = c.deferred
+    c.deferred = true
+    let held = enter_loop(mut c, m)
+    place_keep(mut c, top)
+    let loopnest = c.nest
+    if selfish {
+        c.b(0x03)
+        c.b(0x40)
+        c.nest += 1
+    }
+    if s.op != Sp.Forever {
+        cond(mut c, s.a)
+        if s.op == Sp.While { c.b(0x45) }
+        if_(mut c)
+        let through = c.have.clone()
+        flush(mut c)
+        goto(mut c, done)
+        end(mut c)
+        c.have = move through
+        release(mut c)
+    }
+    in_loop(mut c, s.b, top)
+    settle(mut c, held, m)
+    if selfish { spin_selfish(mut c, top, resume, !loud, parked(mut c, s, false), seen, left, loopnest + 1) } else { spin_split(mut c, top, resume, !loud, parked(mut c, s, false), seen) }
+    if selfish { end(mut c) }
+    c.deferred = was_deferred
+    place(mut c, done)
+    if selfish { budget_writeback(mut c, seen, left) }
+    if left != NONE { free(mut c, TI, left) }
+    if seen != NONE { free(mut c, TI, seen) }
+}
+
 fn while_(mut c: C, s: S) {
     if !s.y {
         let m = Vec.filled<u64>(c.vs.len() + 1, 0)
@@ -1531,6 +1771,10 @@ fn while_(mut c: C, s: S) {
         if guesses.len() != 0 { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
+        return
+    }
+    if !c.warp && !c.deferred && !body_yields(c, s.b) {
+        while_deferred(mut c, s)
         return
     }
     let top = label(mut c)
@@ -1931,6 +2175,7 @@ fn call_stmt(mut c: C, s: S) {
     }
     let f = local(mut c, TI)
     let r = local(mut c, TI)
+    before_call(mut c, q)
     // 子のフレームの大きさは全関数を作り終えてから決まる
     c.b(0x41)
     c.rel.push(CHILD + c.o.len())
@@ -2131,8 +2376,10 @@ fn helpers(mut c: C) {
     // run(func, T, frame): 途中の「スレッド終了」をここで受け止める
     begin(mut c, 3)
     let ty = sigtype(mut c, "ii>i")
-    set_io(mut c, S_LEFT, 0)
-    set_io(mut c, S_GAP, 0)
+    if any_warp(c) {
+        set_io(mut c, S_LEFT, 0)
+        set_io(mut c, S_GAP, 0)
+    }
     c.b(0x06)
     c.b(TI)
     c.get_(1)
@@ -2379,7 +2626,7 @@ fn helpers(mut c: C) {
     trig(mut c, H_COS)
     append(mut c)
     host_or(mut c, RT_SEND, H_BROADCAST)
-    host_or(mut c, RT_BUSY, H_BUSY)
+    busy_or(mut c)
     trig_both(mut c)
     chance(mut c)
     pick(mut c)
@@ -2510,6 +2757,138 @@ fn host_or(mut c: C, own: u64, host: u64) {
     for i in 0..n { c.get_(i) }
     c.call_(host)
     finish(mut c, if sends { "iIi>i" } else { "i>i" }, n)
+}
+
+/// busy(handle)。rtの並びをそのまま見られるときは、モジュールを越えずに済ませる
+fn busy_or(mut c: C) {
+    begin(mut c, 1)
+    let at = local(mut c, TI)
+    let limit = local(mut c, TI)
+    let any = local(mut c, TI)
+    let p = local(mut c, TI)
+    let status = local(mut c, TI)
+    c.get_(0)
+    c.b(0x45)
+    if_(mut c)
+    c.i32(0)
+    c.b(0x0F)
+    end(mut c)
+    // ホストのhandleは小さい番号。rtのスケジューラが無いときもホストに聞く
+    c.get_(0)
+    c.i32(65536)
+    c.b(0x49)
+    c.i32(1240)
+    c.mem(I32LD, 0)
+    c.b(0x45)
+    c.b(0x72)
+    if_(mut c)
+    c.get_(0)
+    c.call_(H_BUSY)
+    c.b(0x0F)
+    end(mut c)
+    c.get_(0)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(at)
+    c.get_(at)
+    c.get_(0)
+    c.mem(I32LD, 0)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0x6A)
+    c.set_(limit)
+    c.i32(0)
+    c.set_(any)
+    // 一つだけ待つのが普通。数を往復せず、その一件を直接調べる
+    c.get_(0)
+    c.mem(I32LD, 0)
+    c.i32(1)
+    c.b(0x46)
+    if_(mut c)
+    c.get_(at)
+    c.mem(I32LD, 0)
+    c.set_(p)
+    c.get_(p)
+    c.mem(I32LD, 44)
+    c.get_(at)
+    c.mem(I32LD, 4)
+    c.b(0x46)
+    c.get_(p)
+    c.mem(I32LD, 40)
+    c.i32(-2)
+    c.b(0x49)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(p)
+    c.mem(I32LD, 12)
+    c.set_(status)
+    c.get_(status)
+    c.b(0x45)
+    c.get_(status)
+    c.i32(2)
+    c.b(0x46)
+    c.b(0x72)
+    if_(mut c)
+    c.i32(1)
+    c.b(0x0F)
+    end(mut c)
+    c.i32(2)
+    c.b(0x0F)
+    end(mut c)
+    c.i32(0)
+    c.b(0x0F)
+    end(mut c)
+    c.b(0x02)
+    c.b(0x40)
+    c.nest += 1
+    c.b(0x03)
+    c.b(0x40)
+    c.nest += 1
+    c.get_(at)
+    c.get_(limit)
+    c.b(0x4F)
+    c.b(0x0D)
+    c.b(1)
+    c.get_(at)
+    c.mem(I32LD, 0)
+    c.set_(p)
+    c.get_(p)
+    c.mem(I32LD, 44)
+    c.get_(at)
+    c.mem(I32LD, 4)
+    c.b(0x46)
+    c.get_(p)
+    c.mem(I32LD, 40)
+    c.i32(-2)
+    c.b(0x49)
+    c.b(0x71)
+    if_(mut c)
+    c.get_(p)
+    c.mem(I32LD, 12)
+    c.set_(status)
+    c.get_(status)
+    c.b(0x45)
+    c.get_(status)
+    c.i32(2)
+    c.b(0x46)
+    c.b(0x72)
+    if_(mut c)
+    c.i32(1)
+    c.b(0x0F)
+    end(mut c)
+    c.i32(2)
+    c.set_(any)
+    end(mut c)
+    c.get_(at)
+    c.i32(8)
+    c.b(0x6A)
+    c.set_(at)
+    c.b(0x0C)
+    c.b(0)
+    end(mut c)
+    end(mut c)
+    c.get_(any)
+    finish(mut c, "i>i", 1)
 }
 
 /// a = a + b
@@ -2657,6 +3036,38 @@ fn settle_wait(mut c: C) {
     finish(mut c, "iii>", 3)
 }
 
+fn any_warp(c: C) -> bool {
+    for i in 0..c.ps.len() { if c.ps[i].warp { return true } }
+    false
+}
+
+/// スレッドを1回動かす。runと同じだが、呼び出しを避けるためここに広げる
+fn run_inline(mut c: C, desc: u64, r: u64, warp_reset: bool) {
+    let ty = sigtype(mut c, "ii>i")
+    if warp_reset {
+        set_io(mut c, S_LEFT, 0)
+        set_io(mut c, S_GAP, 0)
+    }
+    c.b(0x06)
+    c.b(TI)
+    c.nest += 1
+    c.get_(desc)
+    c.mem(I32LD, 4)
+    c.get_(desc)
+    c.mem(I32LD, 8)
+    c.get_(desc)
+    c.mem(I32LD, 0)
+    c.b(0x11)
+    c.u(ty)
+    c.b(0)
+    c.b(0x07)
+    c.b(0)
+    c.i32(0)
+    c.b(0x0B)
+    c.nest -= 1
+    c.set_(r)
+}
+
 /// threads(state, 期限): スレッドの巡回。1周ごとにrt_passに片付けさせ、rt_passがホストに戻れと言うまで周を重ねる。
 /// state: 0 表の番地 4 件数 12 最初の周は0 16 動けるスレッド数 20 そのうち待っているだけの数 24 終わったものがあるか
 ///        28 動かしている記述子 32 次に見る位置 36 並びの世代 40 前の周に書かれた変数の印 48 もう1周いるという印(残りはrtのS_)
@@ -2669,7 +3080,6 @@ fn threads(mut c: C) {
     let i = local(mut c, TI)
     let desc = local(mut c, TI)
     let status = local(mut c, TI)
-    let flags = local(mut c, TI)
     let r = local(mut c, TI)
     let active = local(mut c, TI)
     let idle = local(mut c, TI)
@@ -2677,6 +3087,7 @@ fn threads(mut c: C) {
     let first = local(mut c, TI)
     let mask = local(mut c, TI)
     let one = local(mut c, TI)
+    let warp_reset = any_warp(c)
     c.i32(1)
     c.set_(one)
     c.b(0x03)
@@ -2754,15 +3165,10 @@ fn threads(mut c: C) {
     bump(mut c, i, one)
     put_word(mut c, 0, 32, i)
     get_word(mut c, desc, 12, status)
-    get_word(mut c, desc, 16, flags)
-    // 終わったか止められたもの
+    // 終わったもの
     c.get_(status)
     c.i32(4)
     c.b(0x46)
-    c.get_(flags)
-    c.i32(1)
-    c.b(0x71)
-    c.b(0x72)
     if_(mut c)
     c.i32(1)
     c.set_(stopped)
@@ -2789,29 +3195,77 @@ fn threads(mut c: C) {
     c.b(0x72)
     if_(mut c)
     put_word(mut c, 0, 28, desc)
-    c.get_(desc)
-    c.mem(I32LD, 0)
-    c.get_(desc)
-    c.mem(I32LD, 4)
-    c.get_(desc)
-    c.mem(I32LD, 8)
-    c.call_(FRUN)
-    c.set_(r)
+    run_inline(mut c, desc, r, warp_reset)
     get_word(mut c, desc, 12, status)
-    get_word(mut c, desc, 16, flags)
     // たいていは、中断しただけで何も起きていない
     c.get_(r)
     c.i32(1)
     c.b(0x46)
     c.get_(status)
-    c.get_(flags)
-    c.b(0x72)
     c.get_(mask)
     c.b(0x72)
     c.b(0x45)
     c.b(0x71)
     if_(mut c)
     bump(mut c, active, one)
+    c.b(0x0C)
+    c.b(2)
+    end(mut c)
+    // 終わっただけのものは、状態を置いて次へ。見張り付きでは片付けが要る
+    c.get_(r)
+    c.b(0x45)
+    c.get_(status)
+    c.i32(4)
+    c.b(0x47)
+    c.b(0x71)
+    c.get_(mask)
+    c.b(0x45)
+    c.b(0x71)
+    c.get_(i)
+    c.get_(0)
+    c.mem(I32LD, 4)
+    c.b(0x46)
+    c.b(0x71)
+    c.get_(desc)
+    c.mem(I32LD, 8)
+    c.b(0x45)
+    c.b(0x71)
+    if_(mut c)
+    // 表の終わりで、空のフレームのまま終わった。あとで掃う代わりに、ここで外す
+    c.i32(4)
+    c.set_(status)
+    put_word(mut c, desc, 12, status)
+    c.get_(0)
+    c.mem(I32LD, 4)
+    c.i32(1)
+    c.b(0x6B)
+    c.set_(mask)
+    put_word(mut c, 0, 4, mask)
+    c.get_(desc)
+    c.i32(-1)
+    c.mem(I32ST, 40)
+    c.get_(desc)
+    c.get_(desc)
+    c.mem(I32LD, 44)
+    c.i32(1)
+    c.b(0x6A)
+    c.mem(I32ST, 44)
+    c.get_(0)
+    c.get_(0)
+    c.mem(I32LD, 36)
+    c.i32(1)
+    c.b(0x6A)
+    c.mem(I32ST, 36)
+    c.get_(desc)
+    c.mem(I32LD, 56)
+    c.b(0x45)
+    if_(mut c)
+    c.get_(desc)
+    c.get_(0)
+    c.mem(I32LD, 84)
+    c.mem(I32ST, 56)
+    put_word(mut c, 0, 84, desc)
+    end(mut c)
     c.b(0x0C)
     c.b(2)
     end(mut c)
@@ -2843,11 +3297,6 @@ fn threads(mut c: C) {
     c.get_(status)
     c.i32(4)
     c.b(0x47)
-    c.get_(flags)
-    c.i32(1)
-    c.b(0x71)
-    c.b(0x45)
-    c.b(0x71)
     if_(mut c)
     c.i32(4)
     c.i32(3)
@@ -2865,10 +3314,6 @@ fn threads(mut c: C) {
     c.get_(status)
     c.i32(4)
     c.b(0x46)
-    c.get_(flags)
-    c.i32(1)
-    c.b(0x71)
-    c.b(0x72)
     if_(mut c)
     c.i32(1)
     c.set_(stopped)
@@ -2883,14 +3328,17 @@ fn threads(mut c: C) {
     c.b(0)
     end(mut c)
     end(mut c)
-    put_word(mut c, 0, 16, active)
-    put_word(mut c, 0, 20, idle)
-    put_word(mut c, 0, 24, stopped)
+    c.get_(0)
     c.get_(1)
+    c.get_(active)
+    c.get_(idle)
+    c.get_(stopped)
     c.call_(RT_PASS)
     c.tee_(r)
     c.b(0x45)
     if_(mut c)
+    put_word(mut c, 0, 16, active)
+    put_word(mut c, 0, 20, idle)
     c.b(0x0F)
     end(mut c)
     c.get_(r)
@@ -2903,6 +3351,8 @@ fn threads(mut c: C) {
     c.call_(RT_TICK)
     c.b(0x0D)
     c.b(0)
+    put_word(mut c, 0, 16, active)
+    put_word(mut c, 0, 20, idle)
     end(mut c)
     finish(mut c, "if>", 2)
 }

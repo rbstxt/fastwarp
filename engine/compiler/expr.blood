@@ -800,7 +800,7 @@ fn join_leaves(c: C, i: u64) -> u64 {
 }
 
 /// 値を読むだけで、やり直しても同じになる式か
-fn effect_free(c: C, i: u64) -> bool {
+pub fn effect_free(c: C, i: u64) -> bool {
     let n = c.ns[i]
     match n.op {
         .Call | .Random | .Ext => false,
