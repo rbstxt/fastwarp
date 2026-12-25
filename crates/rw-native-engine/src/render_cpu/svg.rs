@@ -6,7 +6,7 @@
 use super::costume::{Picture, MISSING};
 use resvg::{tiny_skia, usvg};
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use usvg::fontdb;
 
 /// Families that Scratch's editor offers, in the order of scratch-render-fonts, with their files.
@@ -23,50 +23,117 @@ const FAMILIES: [(&str, &[u8]); 7] = [
 
 type Families = Arc<Vec<(String, fontdb::ID)>>;
 
-/// Photos in drawings are decoded here, as browsers do it, and handed on as a PNG.
-fn photos() -> usvg::ImageHrefDataResolverFn<'static> {
+/// Photos in drawings are decoded here, as browsers do it, and handed on as a PNG. `empty`: only their size counts.
+fn photos(empty: bool) -> usvg::ImageHrefDataResolverFn<'static> {
     let others = usvg::ImageHrefResolver::default_data_resolver();
     Box::new(move |mime, data, options| {
         let png = || {
+            if empty {
+                let (width, height) = super::costume::bitmap_size(&data)?;
+                return Some(usvg::ImageKind::PNG(Arc::new(black(width, height)?)));
+            }
             let (width, height, rgba) = super::costume::decode_jpeg(&data)?;
-            let mut out = Vec::new();
-            let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_compression(png::Compression::Fast);
-            encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
-            Some(usvg::ImageKind::PNG(Arc::new(out)))
+            Some(usvg::ImageKind::PNG(Arc::new(stored(width, height, &rgba))))
         };
         if data.starts_with(&[0xFF, 0xD8]) && let Some(picture) = png() { Some(picture) } else { others(mime, data, options) }
     })
 }
 
+/// A PNG without anything on it but black.
+fn black(width: usize, height: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    (encoder.set_color(png::ColorType::Grayscale), encoder.set_depth(png::BitDepth::One), encoder.set_compression(png::Compression::Fast));
+    encoder.write_header().ok()?.write_image_data(&vec![0; width.div_ceil(8) * height]).ok()?;
+    Some(out)
+}
+
+/// A PNG whose pixels are not compressed: it is read again at once.
+fn stored(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
+    const MOST: usize = 0xFFFF;
+    let row = width * 4 + 1;
+    let (size, blocks) = (row * height, (row * height).div_ceil(MOST));
+    let mut out = Vec::with_capacity(size + blocks * 5 + 63);
+    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], write: impl FnOnce(&mut Vec<u8>)) {
+        let at = out.len();
+        out.extend([0; 4]);
+        out.extend(name);
+        write(out);
+        let length = (out.len() - at - 8) as u32;
+        out[at..at + 4].copy_from_slice(&length.to_be_bytes());
+        let sum = crc32fast::hash(&out[at + 4..]);
+        out.extend(sum.to_be_bytes());
+    }
+    out.extend(b"\x89PNG\r\n\x1A\n");
+    chunk(&mut out, b"IHDR", |out| {
+        out.extend((width as u32).to_be_bytes());
+        out.extend((height as u32).to_be_bytes());
+        out.extend([8, 6, 0, 0, 0]);
+    });
+    chunk(&mut out, b"IDAT", |out| {
+        out.extend([0x78, 1]);
+        let mut sum = simd_adler32::Adler32::new();
+        // Room in the block, and what comes after it.
+        let (mut room, mut rest) = (0, size);
+        let mut put = |out: &mut Vec<u8>, mut data: &[u8]| {
+            sum.write(data);
+            while !data.is_empty() {
+                if room == 0 {
+                    room = rest.min(MOST);
+                    rest -= room;
+                    out.push((rest == 0) as u8);
+                    out.extend((room as u16).to_le_bytes());
+                    out.extend((!(room as u16)).to_le_bytes());
+                }
+                let (now, later) = data.split_at(data.len().min(room));
+                out.extend_from_slice(now);
+                room -= now.len();
+                data = later;
+            }
+        };
+        for pixels in rgba.chunks_exact(width * 4) {
+            put(out, &[0]); // no filter
+            put(out, pixels);
+        }
+        out.extend(sum.finish().to_be_bytes());
+    });
+    chunk(&mut out, b"IEND", |_| {});
+    out
+}
+
 /// The fonts of drawings, read when the first drawing with text comes.
 #[derive(Default)]
-pub struct Fonts {
+pub struct Fonts(Mutex<Loaded>);
+
+#[derive(Default)]
+struct Loaded {
     own: Vec<(String, Arc<Vec<u8>>)>,
     loaded: Option<(Arc<fontdb::Database>, Families)>,
 }
 
 impl Fonts {
     /// A font that the project brings along (TTF or OTF).
-    pub fn add(&mut self, family: &str, data: Vec<u8>) {
-        self.own.push((family.into(), Arc::new(data)));
-        self.loaded = None;
+    pub fn add(&self, family: &str, data: Vec<u8>) {
+        let mut fonts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        fonts.own.push((family.into(), Arc::new(data)));
+        fonts.loaded = None;
     }
 
-    fn options(&mut self, text: bool) -> usvg::Options<'static> {
+    /// `empty`: without the pixels of photos.
+    fn options(&self, text: bool, empty: bool) -> usvg::Options<'static> {
         let mut options = usvg::Options {
             font_family: FAMILIES[0].0.into(),
             resources_dir: None,
             // Costumes never link to files: a project must not make this read from the disk.
-            image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), resolve_data: photos() },
+            image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), resolve_data: photos(empty) },
             ..Default::default()
         };
         if !text {
             return options;
         }
-        let own = &self.own;
-        let (database, families) = self.loaded.get_or_insert_with(|| {
+        let mut fonts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Loaded { own, loaded } = &mut *fonts;
+        let (database, families) = loaded.get_or_insert_with(|| {
             let mut database = fontdb::Database::new();
             let mut families = Vec::new();
             let mut load = |name: &str, data: fontdb::Source| {
@@ -74,7 +141,7 @@ impl Fonts {
                     families.push((name.to_string(), *id));
                 }
             };
-            for (name, data) in own {
+            for (name, data) in own.iter() {
                 load(name, fontdb::Source::Binary(data.clone()));
             }
             for (name, data) in FAMILIES {
@@ -166,7 +233,7 @@ fn fast_view_box(text: &str) -> Option<[f64; 4]> {
 }
 
 /// The box that is the costume, and whether it had to be measured because the file does not say.
-pub fn view_box(text: &str, fonts: &mut Fonts) -> Option<([f64; 4], bool)> {
+pub fn view_box(text: &str, fonts: &Fonts) -> Option<([f64; 4], bool)> {
     if let Some(view) = fast_view_box(text) {
         return Some((view, false));
     }
@@ -182,7 +249,7 @@ pub fn view_box(text: &str, fonts: &mut Fonts) -> Option<([f64; 4], bool)> {
     // transformMeasurements: the box of all shapes, with half of the thickest line around it.
     let line = thickest_line(root, Matrix::default(), 1.0);
     drop(document);
-    let Some(tree) = tree(&fixed, fonts) else { return Some(([0.0; 4], true)) };
+    let Some(tree) = tree(&fixed, fonts, true) else { return Some(([0.0; 4], true)) };
     let found = tree.root().has_children().then(|| tree.root().abs_bounding_box());
     let Some(b) = found else { return Some(([0.0; 4], true)) };
     let [x, y, w, h] = [b.x(), b.y(), b.width(), b.height()].map(|v| v as f64);
@@ -190,12 +257,13 @@ pub fn view_box(text: &str, fonts: &mut Fonts) -> Option<([f64; 4], bool)> {
     Some(([x - half, y - half, w + half * 2.0, h + half * 2.0].map(|v| v as f32 as f64), true))
 }
 
-/// A picture of the drawing: `from` is the corner to begin at, `size` the costume's in Scratch units.
-pub fn draw(text: &str, from: [f64; 2], size: [f64; 2], scale: f64, fonts: &mut Fonts) -> Option<Picture> {
+/// A picture of the drawing: `from` is the corner to begin at, `size` the costume's in Scratch units. `shape`: photos have
+/// no colors in it.
+pub fn draw(text: &str, from: [f64; 2], size: [f64; 2], scale: f64, fonts: &Fonts, shape: bool) -> Option<Picture> {
     let (w, h) = ((size[0] * scale) as u32, (size[1] * scale) as u32);
     let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
     // Broken after its first tag: the same stand-in as for a missing file.
-    let tree = tree(&fixup(text), fonts).or_else(|| tree(MISSING, fonts))?;
+    let tree = tree(&fixup(text), fonts, shape).or_else(|| tree(MISSING, fonts, shape))?;
     let scale = scale as f32;
     let place = tiny_skia::Transform::from_scale(scale, scale).pre_translate(-from[0] as f32, -from[1] as f32);
     resvg::render(&tree, place, &mut pixmap.as_mut());
@@ -206,9 +274,9 @@ fn parse(text: &str) -> Option<roxmltree::Document<'_>> {
     roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).ok()
 }
 
-fn tree(fixed: &str, fonts: &mut Fonts) -> Option<usvg::Tree> {
+fn tree(fixed: &str, fonts: &Fonts, empty: bool) -> Option<usvg::Tree> {
     let even = even_lines(fixed);
-    usvg::Tree::from_str(even.as_deref().unwrap_or(fixed), &fonts.options(fixed.contains("<text"))).ok()
+    usvg::Tree::from_str(even.as_deref().unwrap_or(fixed), &fonts.options(fixed.contains("<text"), empty)).ok()
 }
 
 /// fixup-svg-string.js, and from load-svg-string.js what concerns the root's size and embedded images.
@@ -422,7 +490,7 @@ fn split_path(node: roxmltree::Node<'_, '_>, parent: Matrix, matrix: Matrix, wid
 mod tests {
     use super::*;
 
-    fn sized(text: &str) -> Option<([f64; 4], bool)> { view_box(text, &mut Fonts::default()) }
+    fn sized(text: &str) -> Option<([f64; 4], bool)> { view_box(text, &Fonts::default()) }
 
     #[test]
     fn view_boxes() {
@@ -443,7 +511,7 @@ mod tests {
     #[test]
     fn measured_drawings_move_to_the_corner() {
         let rect = "<svg><rect x='10' y='20' width='3' height='2' fill='#ff0000'/></svg>";
-        let p = draw(rect, [10.0, 20.0], [3.0, 2.0], 1.0, &mut Fonts::default()).unwrap();
+        let p = draw(rect, [10.0, 20.0], [3.0, 2.0], 1.0, &Fonts::default(), false).unwrap();
         assert_eq!(p.size(), (3, 2));
         assert!(p.rgba.chunks(4).all(|px| px == [255, 0, 0, 255]));
     }
@@ -452,7 +520,7 @@ mod tests {
     fn stretched_lines_keep_one_width() {
         // A line of width 2 stretched 9 times sideways: Scratch makes both of its directions 2 * sqrt((81 + 1) / 2).
         let svg = "<svg viewBox='0 0 100 60'><g transform='scale(9 1)'><path d='M0 30 L20 30' stroke='#000' stroke-width='2'/></g></svg>";
-        let p = draw(svg, [0.0; 2], [100.0, 60.0], 1.0, &mut Fonts::default()).unwrap();
+        let p = draw(svg, [0.0; 2], [100.0, 60.0], 1.0, &Fonts::default(), false).unwrap();
         let rows = (0..60).filter(|y| p.at(50, *y)[3] > 127).count();
         assert_eq!(rows, 13);
         // Turning and even scaling need nothing.
@@ -462,10 +530,10 @@ mod tests {
     #[test]
     fn repairs_files() {
         let text = "<svg version='1' viewBox='0 0 4 4'><metadata>a & b</metadata><svg:rect width='4' height='4'/></svg>";
-        let p = draw(text, [0.0; 2], [4.0, 4.0], 1.0, &mut Fonts::default()).unwrap();
+        let p = draw(text, [0.0; 2], [4.0, 4.0], 1.0, &Fonts::default(), false).unwrap();
         assert!(p.rgba.chunks(4).all(|px| px[3] == 255));
         // Only one of the sizes is there: both come from the viewBox.
-        let p = draw("<svg width='1' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>", [0.0; 2], [4.0, 4.0], 1.0, &mut Fonts::default()).unwrap();
+        let p = draw("<svg width='1' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>", [0.0; 2], [4.0, 4.0], 1.0, &Fonts::default(), false).unwrap();
         assert!(p.rgba.chunks(4).all(|px| px[3] == 255));
     }
 
@@ -473,13 +541,13 @@ mod tests {
     fn text_and_images_show() {
         for family in ["Sans Serif", "Serif", "Handwriting", "Marker", "Curly", "Pixel", "Scratch", "Arial"] {
             let svg = format!("<svg viewBox='0 0 80 30'><text x='2' y='22' font-family='{family}' font-size='20'>Hi</text></svg>");
-            let p = draw(&svg, [0.0; 2], [80.0, 30.0], 1.0, &mut Fonts::default()).unwrap();
+            let p = draw(&svg, [0.0; 2], [80.0, 30.0], 1.0, &Fonts::default(), false).unwrap();
             assert!(p.rgba.chunks(4).any(|px| px[3] != 0), "{family}");
         }
         // One red texel, enlarged without smoothing.
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
         let svg = format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 4 4'><image width='4' height='4' xlink:href='data:img/png;base64,{png}'/></svg>");
-        let p = draw(&svg, [0.0; 2], [4.0, 4.0], 1.0, &mut Fonts::default()).unwrap();
+        let p = draw(&svg, [0.0; 2], [4.0, 4.0], 1.0, &Fonts::default(), false).unwrap();
         assert!(p.rgba.chunks(4).all(|px| px == [255, 0, 0, 255]), "{:?}", &p.rgba[..8]);
         // A photo keeps the bytes that browsers show: the first of testdata/jpeg.bin that is 8 by 8.
         let all = include_bytes!("testdata/jpeg.bin");
@@ -493,7 +561,7 @@ mod tests {
             (0..4).map(|i| if i > c.len() { '=' } else { b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[n >> (18 - 6 * i) & 63] as char }).collect::<String>()
         }).collect();
         let svg = format!("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 8 8'><image width='8' height='8' xlink:href='data:image/jpeg;base64,{base64}'/></svg>");
-        let p = draw(&svg, [0.0; 2], [8.0, 8.0], 1.0, &mut Fonts::default()).unwrap();
+        let p = draw(&svg, [0.0; 2], [8.0, 8.0], 1.0, &Fonts::default(), false).unwrap();
         assert!(p.rgba == super::super::jpeg::decode(photo).unwrap().2);
     }
 

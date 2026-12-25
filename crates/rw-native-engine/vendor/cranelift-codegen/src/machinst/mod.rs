@@ -393,6 +393,12 @@ pub trait MachInst: Clone + Debug {
         offset
     }
 
+    /// FastWarp: the bytes of a conditional branch, where instructions differ in length and a processor is slower on
+    /// branches that lie across two lines of the cache.
+    fn cond_branch_size(&self) -> Option<CodeOffset> {
+        None
+    }
+
     /// What is the worst-case instruction size emitted by this instruction type?
     fn worst_case_size() -> CodeOffset;
 
