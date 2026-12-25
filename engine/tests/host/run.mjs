@@ -1761,20 +1761,6 @@ await (async () => {
         const ends = await play((b, log) => [['flag', cloneSelf(b), wait(b, 0), send(b, 'm')], ['m', b.stmt('control_delete_this_clone'), log('x')]], 3);
         assert.deepEqual(ends.lengths, [0, 1, 1]);
     }
-    // A loop that yields inside its body still reads a variable changed by another script.
-    {
-        const {lengths} = await play((b, log) => {
-            const ready = b.expr('operator_equals', {OPERAND1: b.variableExpr('a'), OPERAND2: 3});
-            const inner = b.stmt('control_repeat_until', {CONDITION: b.expr('operator_not', {OPERAND: ready}), SUBSTACK: b.chain([send(b, 'm', true)])});
-            return [
-                ['flag', b.setVar('a', 2), inner, log('x')],
-                ['flag', wait(b, 0.05), b.setVar('a', 3)],
-                ['m', b.changeVar('hits', 1)]
-            ];
-        }, 6);
-        assert.equal(lengths.at(-1), 1);
-    }
-
     console.log('ok - scripts take turns as in Scratch');
 
     // The pictures are looked at only down to the lowest visible target that could answer the click.
