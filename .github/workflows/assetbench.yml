@@ -77,6 +77,8 @@ jobs:
         run: |
           git fetch -q --depth 1 origin perf/render-extreme:refs/remotes/origin/perf/render-extreme perf/asset-prep:refs/remotes/origin/perf/asset-prep
           mkdir -p engine/base-web engine/opt-web
+          git rev-parse origin/perf/render-extreme > engine/base-web.sha
+          git rev-parse origin/perf/asset-prep > engine/opt-web.sha
           git archive origin/perf/render-extreme engine/web/render | tar -x -C engine/base-web --strip-components=2
           git archive origin/perf/asset-prep engine/web/render | tar -x -C engine/opt-web --strip-components=2
           case "${{ inputs.patch }}" in

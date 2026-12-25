@@ -1,6 +1,6 @@
 // Runs the two renderer copies in separate Chromium processes against real projects. The report
 // is aggregate counts, timings and hashes only; project pictures never leave the job.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { serve } from '../ref/server.mjs';
 import { launch } from '../conform/common.mjs';
 
@@ -162,7 +162,14 @@ try {
         }
     }
     const totals = sumRuns(runs);
-    const result = {repetitions, totals, runs};
+    const rendererRevision = name => {
+        try {
+            return readFileSync(`../${name}.sha`, 'utf8').trim();
+        } catch {
+            return null;
+        }
+    };
+    const result = {repetitions, totals, renderers: {base: rendererRevision('base-web'), opt: rendererRevision('opt-web')}, runs};
     mkdirSync('out', { recursive: true });
     writeFileSync('out/asset-compare.json', JSON.stringify(result, null, 2));
     console.log('all repetitions', JSON.stringify({ ...totals, base: { ...totals.base, timed: undefined }, opt: { ...totals.opt, timed: undefined } }));
