@@ -40,6 +40,22 @@ export function mock() {
   const ones = alloc(8192);
   for (let i = 0; i < 256; i++) { d().setUint32(ones + i * 32, 1, true); D.setUint16(ones + i * 32 + 16, i, true); }
   D.setUint32(1112, ones, true);
+  // The number spellings that compiled code reads itself.
+  const spelled = alloc(131072), counts = {join: 0, spellAt: 0};
+  D.setUint32(1144, spelled, true);
+  const GOLDEN = 0x9e3779b97f4a7c15n, MASK64 = (1n << 64n) - 1n;
+  const spell = v => {
+    const uv = u(v);
+    if (uv >= TB) return v;
+    d();
+    const home = Number((((uv * GOLDEN) & MASK64) >> 51n) & 8191n);
+    const empty = spelled + home * 16;
+    if (D.getBigUint64(empty, true) === uv && D.getBigUint64(empty + 8, true) !== 0n) return BigInt.asIntN(64, D.getBigUint64(empty + 8, true));
+    const text = enc(String(i2f(v)));
+    D.setBigUint64(empty, uv, true);
+    D.setBigUint64(empty + 8, u(text), true);
+    return text;
+  };
   const io = alloc(512), T = {}, log = [];
   const set = (t, o, x) => d().setFloat64(t + o, x, true), stub = k => (...a) => { log.push([k, ...a]); return 0; };
   // A text whose characters are somewhere else, as the real one keeps what it joins.
@@ -48,7 +64,12 @@ export function mock() {
   // A text with room behind it (rt_join_own): +20 says where the place begins that holds its characters, first how many fit and how many there are.
   const roomy = (q, s) => { d().setUint32(q, s.length, true); D.setUint32(q + 4, 0x100, true); D.setFloat64(q + 8, 0, true); D.setUint32(q + 16, q + 48, true); D.setUint32(q + 20, q + 32, true); D.setUint32(q + 32, 2000, true); D.setUint32(q + 36, s.length, true); for (let i = 0; i < s.length; i++) D.setUint16(q + 48 + i * 2, s.charCodeAt(i), true); };
   const rt = { memory, rt_io: () => io, rt_alloc: alloc, rt_free() {}, rt_root_add() {}, rt_root_remove() {}, rt_num: v => num(dec(v)), rt_bool: v => { v = dec(v); return +(typeof v === 'string' ? !(v === '' || v === '0' || v.toLowerCase() === 'false') : !!v); },
-    rt_eq: (a, b) => +eq(dec(a), dec(b)), rt_lt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x < y), rt_gt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x > y), rt_join: (a, b) => grown('' + dec(a) + dec(b)), rt_join5: (a, b, c, d, e) => grown('' + dec(a) + dec(b) + dec(c) + dec(d) + dec(e)), rt_letter: (i, s) => letterAt(i, s), rt_letter_32: (i, s) => letterAt(i, s), rt_canon: v => { const s = dec(v); return typeof s === 'string' && s !== 'Infinity' && s !== '-Infinity' && s !== 'NaN' && String(+s) === s ? enc(+s) : v; }, rt_fix10: fix10, rt_has_letter: (a, u) => +('' + dec(a)).toLowerCase().includes(String.fromCharCode(u).toLowerCase()), rt_letter_cmp: letterCmp, rt_letter_is: (i, s, u) => letterCmp(i, s, u, 0), rt_eq_join: (a, b, c) => +eq('' + dec(a) + dec(b), dec(c)), rt_length: v => ('' + dec(v)).length, rt_contains: (a, b) => +lo(dec(a)).includes(lo(dec(b))),
+    rt_eq: (a, b) => +eq(dec(a), dec(b)), rt_lt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x < y), rt_gt: (a, b) => +cmp(dec(a), dec(b), (x, y) => x > y), rt_join: (a, b) => { counts.join++; return grown('' + dec(spell(a)) + dec(spell(b))); }, rt_spell_at: (v, slot) => {
+      counts.spellAt++;
+      const text = spell(v), at = Number(BigInt.asUintN(64, slot));
+      D.setBigUint64(at, u(v), true); D.setBigUint64(at + 8, u(text), true);
+      return text;
+    }, rt_join5: (a, b, c, d, e) => grown('' + dec(spell(a)) + dec(spell(b)) + dec(spell(c)) + dec(spell(d)) + dec(spell(e))), rt_letter: (i, s) => letterAt(i, s), rt_letter_32: (i, s) => letterAt(i, s), rt_canon: v => { const s = dec(v); return typeof s === 'string' && s !== 'Infinity' && s !== '-Infinity' && s !== 'NaN' && String(+s) === s ? enc(+s) : v; }, rt_fix10: fix10, rt_has_letter: (a, u) => +('' + dec(a)).toLowerCase().includes(String.fromCharCode(u).toLowerCase()), rt_letter_cmp: letterCmp, rt_letter_is: (i, s, u) => letterCmp(i, s, u, 0), rt_eq_join: (a, b, c) => +eq('' + dec(a) + dec(b), dec(c)), rt_length: v => ('' + dec(v)).length, rt_contains: (a, b) => +lo(dec(a)).includes(lo(dec(b))),
     rt_mod: (n, m) => { let r = n % m; if (r / m < 0) r += m; return r; }, rt_sin: x => fix10(Math.sin(rad(x))), rt_cos: x => fix10(Math.cos(rad(x))), rt_tan: a => fix10(offTan(a)), rt_asin: x => Math.asin(x) * 180 / Math.PI, rt_acos: x => Math.acos(x) * 180 / Math.PI, rt_atan: x => Math.atan(x) * 180 / Math.PI, rt_ln: Math.log, rt_log: x => Math.log(x) / Math.LN10, rt_exp: Math.exp, rt_pow10: x => 10 ** x, rt_random: (r, a, b) => { a = dec(a); b = dec(b); const x = num(a), y = num(b), lo = x <= y ? x : y, hi = x <= y ? y : x, int = v => (typeof v === 'string' ? !v.includes('.') : typeof v === 'boolean' || v !== v || v === Math.floor(v)); return lo === hi ? lo : int(a) && int(b) ? lo + Math.floor(r * (hi + 1 - lo)) : r * (hi - lo) + lo; },
     rt_list_get: (l, i) => { const a = L(l), k = ix(dec(i), a.length); return enc(k < 0 ? '' : a[k]); }, rt_list_push: (l, v) => { const a = L(l); a.push(dec(v)); setL(l, a); }, rt_list_insert: (l, i, v) => { const a = L(l), k = ix(dec(i), a.length + 1); if (k >= 0) { a.splice(k, 0, dec(v)); setL(l, a); } }, rt_list_replace: (l, i, v) => { const a = L(l), k = ix(dec(i), a.length); if (k >= 0) { d().setBigInt64(D.getUint32(l, true) + k * 8, v, true); const x = dec(v); if (typeof x !== 'number' || x !== x) D.setUint32(l + 12, D.getUint32(l + 12, true) & ~1, true); } }, rt_list_delete: (l, i) => { i = dec(i); if (i === 'all') return setL(l, []); const a = L(l), k = ix(i, a.length); if (k >= 0) { a.splice(k, 1); setL(l, a); } }, rt_list_clear: l => setL(l, []),
     // Reuses the text's own memory like the real one, so a text that is wrongly shared changes in the test too.
@@ -57,7 +78,7 @@ export function mock() {
     rt_list_find: (l, v) => { v = dec(v); return L(l).findIndex(x => eq(x, v)) + 1; }, rt_list_has: (l, v) => { v = dec(v); return +L(l).some(x => eq(x, v)); }, rt_list_string: l => { const a = L(l); return enc(a.every(x => typeof x === 'string' && x.length === 1) ? a.join('') : a.join(' ')); },
     rt_goto: (t, x, y) => { set(t, 0, x); set(t, 8, y); },
     rt_goto2: (t, x1, y1, x2, y2) => { set(t, 0, x2); set(t, 8, y2); } };
-  return { memory, rt, intact, h: { sin: Math.sin, cos: Math.cos, tan: offTan, asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow, random: () => Math.random(), now: () => Date.now(), busy: () => 0, delete_clone: () => 0 }, enc, dec, L, alloc, io, log, stub };
+  return { memory, rt, counts, intact, h: { sin: Math.sin, cos: Math.cos, tan: offTan, asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow, random: () => Math.random(), now: () => Date.now(), days: () => Date.now(), busy: () => 0, delete_clone: () => 0 }, enc, dec, L, alloc, io, log, stub };
 }
 // 足りない関数は記録するだけの空関数で埋める
 export function fill(mod, m) { const r = { rt: { ...m.rt }, h: { ...m.h } }; for (const i of WebAssembly.Module.imports(mod)) if (!(i.name in r[i.module])) r[i.module][i.name] = m.stub(i.name); return r; }
