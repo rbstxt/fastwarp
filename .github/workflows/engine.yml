@@ -57,6 +57,7 @@ jobs:
       - run: node compiler/test/gridloops.mjs
       - run: node compiler/test/hostwrites.mjs
       - run: node compiler/test/listloops.mjs
+      - run: node compiler/test/digittext.mjs
       - run: node compiler/test/fractions.mjs
       - run: node ../tools/native-bench/fuzz-calls.mjs 1 1500 --browser
       - run: node ../tools/native-bench/fuzz-runs.mjs 1 1000 --browser

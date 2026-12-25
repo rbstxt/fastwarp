@@ -348,9 +348,9 @@ fn edit_pair(mut c: C, i: u64) -> bool {
     if !apart(c, t.b, s.a) || (t.op == Sp.Insert && !apart(c, t.c, s.a)) { return false }
     laddr(mut c, s.a)
     val(mut c, s.b)
-    if s.op == Sp.Insert { stored(mut c, s.c) }
+    if s.op == Sp.Insert { stored_at(mut c, s.c, c.sens[s.a]) }
     val(mut c, t.b)
-    if t.op == Sp.Insert { stored(mut c, t.c) }
+    if t.op == Sp.Insert { stored_at(mut c, t.c, c.sens[t.a]) }
     c.call_(if s.op == Sp.Insert { RT_LIST_INSERT_DELETE } else { RT_LIST_DELETE_INSERT })
     forget(mut c, s.a)
     drop_items(mut c, s.a)
