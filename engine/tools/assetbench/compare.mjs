@@ -164,7 +164,7 @@ try {
     const totals = sumRuns(runs);
     const rendererRevision = name => {
         try {
-            return readFileSync(`../${name}.sha`, 'utf8').trim();
+            return readFileSync(`${name}.sha`, 'utf8').trim();
         } catch {
             return null;
         }
