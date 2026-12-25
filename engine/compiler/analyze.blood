@@ -103,7 +103,8 @@ fn mark(mut c: C, i: u64) {
 
 /// "5"という文字列と5という数値の違いが外から見える場所へ、値を運ぶ経路だけを求める。
 /// 違いが見えるのは、リストの中身を1つの文字列として読む場所(1文字の文字列だけなら空白なしでつなぐ)と、
-/// 音の名前(数値は番号)と、吹き出し(数値だけ小数を2桁に丸める)。その経路に乗らない値は数値にして速く計算する。
+/// 音の名前(数値は番号)と、数字だけの名前が別の番号に付いているときのコスチュームと背景の名前と、
+/// 吹き出し(数値だけ小数を2桁に丸める)。その経路に乗らない値は数値にして速く計算する。
 /// 吹き出しへ向かう値は、小数のときだけ違いが見えるので、整数の定数は数値のままでよい。
 fn observe(mut c: C) {
     let owner = Vec.filled<u64>(c.ss.len(), NONE)
@@ -227,6 +228,7 @@ fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
         for i in 1..c.ss.len() {
             let s = c.ss[i]
             if s.op is .Sound | .SoundWait { any = true; let _ = taint_expr(mut c, s.a) }
+            if c.conflict && (s.op is .Costume | .Backdrop | .BackdropWait) { any = true; let _ = taint_expr(mut c, s.a) }
         }
     }
     c.changed = any
