@@ -185,7 +185,7 @@ pub struct Starts {
 
 /// A sprite or clone. Compiled code makes and deletes clones too (`inject::make`, `inject::delete`), so what there is of them
 /// is in the runtime's memory (`inject::body`); this one stays when a clone is gone, for the next that gets its memory.
-/// Until then it holds nothing of what a clone starts without.
+/// Until then it holds nothing of what a clone starts without, or else `body::SPECIAL` says so.
 pub struct Target {
     pub sprite: u32,
     pub ptr: u32,
@@ -589,6 +589,8 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
     if h.stage == TargetId::NONE {
         h.stage = h.originals.first().copied().unwrap_or(TargetId::NONE);
     }
+    // Sprites with scripts that something else than a new clone starts.
+    let mut hear = vec![false; count];
     for (index, s) in info.scripts.into_iter().enumerate() {
         let index = index as u32;
         let Some(sprite) = h.sprites.get_mut(s.target as usize) else { continue };
@@ -596,6 +598,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
         sprite.scripts.push(index);
         h.scripts.push(Script { sprite: s.target, local, func: s.func, frame: s.frame });
         let Some(hat) = Hat::NAMES.iter().find(|n| n.0 == s.hat).map(|n| n.1) else { continue };
+        hear[s.target as usize] |= hat != Hat::Clone;
         let starts = &mut h.starts;
         let mut fresh = || {
             starts.push(Starts { restarts: matches!(hat, Hat::Flag | Hat::Broadcast | Hat::Click | Hat::Backdrop), scripts: vec![Vec::new(); count], receivers: Receivers::default() });
@@ -608,8 +611,8 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
         }
     }
     h.extensions.edges = info.edges;
-    for i in 0..count as u32 {
-        install_sprite(cx, i, sprites + i * sprite::SIZE)?;
+    for (i, hears) in hear.into_iter().enumerate() {
+        install_sprite(cx, i as u32, sprites + i as u32 * sprite::SIZE, hears)?;
     }
     let (m, h) = split(cx);
     let mut m = MemMut(m);
@@ -629,15 +632,14 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
 }
 
 /// Tells compiled code what clones of a sprite are like.
-fn install_sprite(cx: &mut Cx, i: u32, at: u32) -> Result<()> {
+fn install_sprite(cx: &mut Cx, i: u32, at: u32, hears: bool) -> Result<()> {
     let h = cx.data();
     let kind = &h.sprites[i as usize];
     let (scripts, id) = (kind.scripts.len() as u32, h.originals[i as usize]);
     let born: Vec<u32> = h.hat(Hat::Clone).map_or(&[][..], |starts| &h.starts(starts).scripts[i as usize]).iter().map(|s| body::RECORDS + h.scripts[*s as usize].local * 4).collect();
-    let hears = h.starts.iter().enumerate().any(|(n, starts)| Some(n as u32) != h.hat(Hat::Clone) && !starts.scripts[i as usize].is_empty());
     let lists = kind.lists.clone();
     let end = lists.iter().copied().min().unwrap_or(kind.vars_size);
-    let mixed = end % 8 != 0 || kind.variables.iter().any(|v| v.1.wrapping_sub(kind.vars) >= end);
+    let mixed = end % 8 != 0 || end + lists.len() as u32 * 16 != kind.vars_size;
     let alloc = h.wasm().alloc.clone();
     let places = alloc.call(cx.as_context_mut(), ((lists.len() + born.len()).max(1) * 4) as i32)? as u32;
     let own = alloc.call(cx.as_context_mut(), (body::RECORDS + scripts * 4) as i32)? as u32;
@@ -646,7 +648,6 @@ fn install_sprite(cx: &mut Cx, i: u32, at: u32) -> Result<()> {
     lists.iter().chain(&born).enumerate().for_each(|(i, place)| m.set_u32(places + i as u32 * 4, *place));
     let target = h.targets.get_mut(id).unwrap();
     target.body = own;
-    m.set_u32(target.ptr + at::SPRITE, i);
     let (lists, count) = (lists.len() as u32, born.len() as u32);
     for (word, value) in [(sprite::OWN, own), (sprite::VARIABLES, if mixed { sprite::MIXED } else { end }), (sprite::LISTS, lists), (sprite::LIST_PLACES, places), (sprite::SCRIPTS, scripts), (sprite::BORN, count), (sprite::BORN_PLACES, places + lists * 4), (sprite::HEARS, hears as u32)] {
         m.set_u32(at + word, value);
@@ -769,14 +770,17 @@ fn count(m: &mut MemMut, word: u32) -> u32 {
     n
 }
 
-/// Notes that the host has something of a sprite or clone: compiled code then leaves it to the host to delete that.
-pub fn know(cx: &mut Cx, id: TargetId) {
+/// Notes that something of the host is about a sprite or clone. Compiled code then leaves it to the host to delete that.
+pub fn know(cx: &mut Cx, id: TargetId) { set_state(cx, id, |_| (body::KNOWN, true)); }
+
+/// Notes whether a clone of it gets something that only the host has. After each change of what `make_clone` copies of a `Target`.
+pub fn effects_changed(cx: &mut Cx, id: TargetId) { set_state(cx, id, |t| (body::SPECIAL, t.is_stage || (t.pitch, t.pan) != (0.0, 0.0) || t.extension != SpriteState::default())); }
+
+fn set_state(cx: &mut Cx, id: TargetId, bit: impl Fn(&Target) -> (u32, bool)) {
     let (m, h) = split(cx);
     let Some(target) = h.targets.get(id) else { return };
-    let special = target.is_stage || (target.pitch, target.pan) != (0.0, 0.0) || target.extension != SpriteState::default();
-    let mut m = MemMut(m);
-    let word = target.body + body::STATE;
-    m.set_u32(word, m.u32(word) & !body::SPECIAL | body::KNOWN | if special { body::SPECIAL } else { 0 });
+    let (mut m, word, (bit, on)) = (MemMut(m), target.body + body::STATE, bit(target));
+    m.set_u32(word, m.u32(word) & !bit | if on { bit } else { 0 });
 }
 
 /// `inject::make` does the same where nothing of it needs the host.
@@ -826,9 +830,7 @@ pub fn make_clone(cx: &mut Cx, source: TargetId) -> Result<()> {
     m.set_f64(ptr + at::VOLUME, 100.0);
     m.set_u32(ptr + at::VARS, vars);
     m.set_u32(body + body::STATE, 0);
-    if (pitch, pan) != (0.0, 0.0) || cx.data().targets.get(id).is_some_and(|t| t.extension != SpriteState::default()) {
-        know(cx, id);
-    }
+    effects_changed(cx, id);
     let list_copy = cx.data().wasm().list_copy.clone();
     for i in 0..cx.data().sprites[number as usize].lists.len() {
         let list = cx.data().sprites[number as usize].lists[i];
@@ -1021,18 +1023,25 @@ pub fn layer(cx: &mut Cx, id: TargetId, mode: i32, amount: f64) {
         0 => under = m.u32(c + ctl::FRONT),
         1 => under = on_stage,
         _ => {
-            let old = std::iter::successors(Some(under), |body| Some(next(&m, *body))).take_while(|body| *body != 0).count();
-            let place = old as f64 + if amount.is_nan() { 0.0 } else { amount };
-            let new = if place > 0.0 { place as usize } else { 0 };
-            for _ in new..old {
-                under = next(&m, under);
+            let amount = if amount.is_nan() { 0.0 } else { amount };
+            // The place counts only where adding it could round the fraction away.
+            let rest = amount - amount.floor();
+            let up = if rest == 0.0 || (1e-6..1.0 - 1e-6).contains(&rest) {
+                amount.floor()
+            } else {
+                let old = std::iter::successors(Some(under), |body| Some(next(&m, *body))).take_while(|body| *body != 0).count() as f64;
+                (old + amount).max(0.0).trunc() - old
+            };
+            let mut left = up.abs();
+            while left > 0.0 && up < 0.0 && under != 0 {
+                (under, left) = (next(&m, under), left - 1.0);
             }
-            for _ in old..new {
+            while left > 0.0 && up > 0.0 {
                 let before = m.u32(if under == 0 { c + ctl::BACK } else { under + body::BEFORE });
                 if before == 0 {
                     break;
                 }
-                under = before;
+                (under, left) = (before, left - 1.0);
             }
             if under == 0 {
                 under = on_stage;
@@ -1289,7 +1298,7 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
             target.pitch = 0.0;
             target.pan = 0.0;
             let ptr = target.ptr;
-            know(cx, id);
+            effects_changed(cx, id);
             clear.call(cx.as_context_mut(), ptr as i32)?;
             say(cx, id, "", false);
         } else {

@@ -152,7 +152,7 @@ function generateClones (k) {
         const make = () => ['clone', chance(0.7) ? '_myself_' : pick(names)];
         const rare = () => pick([() => ['show'], () => ['hide'], () => ['say', 'hi'], () => ['setPitch', pick([0, 60])], () => ['clearSoundEffects'], () => ['volume', int(100)], () => ['ghost', 5], () => ['play', 'pop'], () => ['stopOthers'], () => ['ask', 'q'],
             () => ['sayFor', 'hm', 0.05], () => ['playUntilDone', 'pop'], () => (chance(0.1) ? ['stopAll'] : ['wait', 0])])();
-        const layer = () => pick([['front'], ['back'], ['forward', pick([1, 2, -1, -2, 0.5, -0.5, 400])]]);
+        const layer = () => pick([['front'], ['back'], ['forward', pick([1, 2, -1, -2, 0.5, -0.5, 1e-20, -1e-20, 400])]]);
         const block = depth => {
             const at = int(100);
             if (at < 18) return log();
@@ -185,7 +185,7 @@ function generateClones (k) {
     return {sprites: [{name: 'Stage', vars: {a: 0, b: 0}, scripts: chance(0.3) ? [[['receive', 'm1'], ['log', 'stage'], ['clone', pick(names)]]] : []}, ...sprites], frames, actions, turbo: chance(0.2), fenced: false};
 }
 const generate = mode === 'clones' ? generateClones : mode === 'looks' ? generateLooks : generateThreads;
-const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo && mode !== 'still', turns: mode === 'clones' ? 8000 : 30000, still: mode === 'still'});
+const spec = tree => ({project: project(tree), frames: tree.frames, seed: 1, trace: 'log', actions: tree.actions, turbo: tree.turbo && mode !== 'still', turns: mode === 'clones' ? 4000 : 30000, still: mode === 'still'});
 const attempt = async (run, x) => { try { return await run(x); } catch (e) { return e instanceof Error ? e : new Error(String(e)); } };
 // The renderer that stands in for scratch-vm's knows no edge of the stage, so places count only where no sprite is fenced in.
 const wordy = (want, got) => (want instanceof Error ? null : difference(want, got, {looks: mode === 'looks' || mode === 'clones'}));

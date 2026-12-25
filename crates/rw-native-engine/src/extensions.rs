@@ -151,7 +151,7 @@ pub fn run(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i32> {
                 let before = if kind == 7 { target.extension.shade } else { 0.0 };
                 target.extension.shade = wrap((before + n) % 200.0, 200.0);
             }
-            host::know(cx, id);
+            host::effects_changed(cx, id);
             legacy_pen(cx, id, 0.0, true)?;
         }
         12 => cx.data_mut().extensions.counter += 1.0,
@@ -210,7 +210,7 @@ fn take_pen_color(cx: &mut Cx, id: TargetId) {
     if let Some(target) = cx.data_mut().targets.get_mut(id) {
         target.extension.shade = brightest as f64 / 255.0 * 100.0 / 2.0;
     }
-    host::know(cx, id);
+    host::effects_changed(cx, id);
 }
 
 /// Scratch 2's pen hue and shade, which set saturation and brightness as well.

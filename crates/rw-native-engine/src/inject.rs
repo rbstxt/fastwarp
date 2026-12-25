@@ -88,7 +88,7 @@ pub mod sprite {
     /// The `body` of the sprite itself, and that of the one which "create clone of" its name means, or 0.
     pub const OWN: u32 = 0;
     pub const CALLED: u32 = 4;
-    /// Bytes of its variables, up to where its lists begin; `MIXED` where they do not come after all variables.
+    /// Bytes of its variables, up to where its lists begin; `MIXED` where something comes between or after those.
     pub const VARIABLES: u32 = 8;
     pub const MIXED: u32 = u32::MAX;
     /// How many lists it has, and the address of their places behind the first variable.
@@ -125,7 +125,8 @@ pub mod body {
     /// The thread of each script of the sprite, or 0 before its first start.
     pub const RECORDS: u32 = 40;
 
-    /// Bits of `STATE`: it is gone; the host has something of it, so it has to take it away; a clone of it gets something from the host.
+    /// Bits of `STATE`: it is gone; something of the host is about it, so the host has to delete it; the host has more of it than
+    /// other clones start with, which clones of it get as well, and which the next one in its memory must not find.
     pub const GONE: u32 = 1;
     pub const KNOWN: u32 = 2;
     pub const SPECIAL: u32 = 4;
@@ -856,6 +857,7 @@ fn make(at: Places, numbers: &Numbers, myself: bool) -> Function {
     // A script of one that went in this pass may still be running.
     get!(new, body::PASS);
     ctl!(PASSES).i32_eq().br_if(0);
+    get!(new, body::STATE).i32_const(body::SPECIAL as i32).i32_and().br_if(0);
     get!(sprite, sprite::VARIABLES).local_tee(q).i32_const(sprite::MIXED as i32).i32_eq().br_if(0);
     get!(source, body::BEHIND).local_tee(behind).i32_eqz().br_if(0);
     ctl!(LEN).local_tee(len);
@@ -1016,7 +1018,8 @@ fn delete(at: Places) -> Function {
     get!(sprite, sprite::HEARS).if_(EMPTY);
     count!(LAYOUT, 1);
     c.end();
-    c.local_get(clone).i32_const(body::GONE as i32).i32_store(arg(body::STATE, 2));
+    c.local_get(clone);
+    get!(clone, body::STATE).i32_const(body::GONE as i32).i32_or().i32_store(arg(body::STATE, 2));
     c.local_get(clone);
     ctl!(PASSES).i32_store(arg(body::PASS, 2));
     c.local_get(clone).i32_const(0).i32_store(arg(body::NEXT, 2));

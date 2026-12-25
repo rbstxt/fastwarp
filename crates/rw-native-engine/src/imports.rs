@@ -192,7 +192,7 @@ fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i
     *effect = clamp(value + if change != 0 { *effect } else { 0.0 }, -limit, limit);
     let pitch = target.pitch;
     h.audio.set_pitch(id, pitch, h.clock.now());
-    host::know(cx, id);
+    host::effects_changed(cx, id);
     host::next_frame(cx)
 }
 
@@ -354,7 +354,7 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         {
             (target.pitch, target.pan) = (0.0, 0.0);
             h.audio.set_pitch(id, 0.0, h.clock.now());
-            host::know(&mut cx, id);
+            host::effects_changed(&mut cx, id);
         }
         Ok(())
     });
