@@ -75,6 +75,8 @@ jobs:
         run: |
           node tools/native-bench/thread-cases.mjs
           for args in "1 400 24" "2 1000 10" "3 100 45" "4 200 24 still" "5 500 12 looks"; do node tools/native-bench/fuzz-threads.mjs $args --allow turbowarp; done
+          node tools/native-bench/fuzz-calls.mjs 1 400
+          node tools/native-bench/fuzz-runs.mjs 1 400
       - name: Random projects against TurboWarp
         if: ${{ !cancelled() }}
         env: { FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
@@ -224,7 +226,7 @@ jobs:
             $([ ! -f "$base" ] || echo "--baseline $base --max-regress 1.10") | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Parity
         if: ${{ !cancelled() }}
-        env: { MIN: "2736" } # raise it when more pass
+        env: { MIN: "2782" } # all of them
         run: |
           mkdir -p out; sh tools/native-bench/suite.sh "$RUNNER_TEMP/parity" parity
           node tools/native-bench/parity.mjs "$RUNNER_TEMP/parity" --min "$MIN" --limit 180 --json out/parity.json | tee -a "$GITHUB_STEP_SUMMARY"
@@ -319,7 +321,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/suite.sb3" -d "$dir/assets" && mv "$dir/assets/project.json" "$dir/"
       - run: |
           git init -q "$RUNNER_TEMP/sb3c" && cd "$RUNNER_TEMP/sb3c"
-          git fetch -q --depth 1 https://github.com/LordCat0/sb3c 94b9d9a44ce3850e602d6edea4d8c12c07d913a6
+          git fetch -q --depth 1 https://github.com/LordCat0/sb3c "$(git ls-remote https://github.com/LordCat0/sb3c HEAD | cut -f1)"
           git checkout -q FETCH_HEAD && git log -1 --oneline
           npm ci --ignore-scripts --no-audit --no-fund && node scripts/build.mjs
           cp -r "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/say" && cd "$RUNNER_TEMP/say"
@@ -329,6 +331,20 @@ jobs:
       - run: |
           chmod +x bin/fastwarp-run; lscpu | grep 'Model name'
           FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$RUNNER_TEMP/suite-sb3c" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
+      # The released program that ScratchBench itself downloads, with the arguments that it uses.
+      - name: xyo-cpp
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/xyo" && cd "$RUNNER_TEMP/xyo"
+          for tag in $(git ls-remote --tags --refs https://github.com/pnsk-lab/xyo-cpp 'v*' | sed 's,.*/,,' | sort -rV | head -5); do
+            curl -fsSLO "https://github.com/pnsk-lab/xyo-cpp/releases/download/$tag/xyo-linux-x86_64.tar.gz" && break
+          done
+          curl -fsSLO "https://github.com/pnsk-lab/xyo-cpp/releases/download/$tag/SHA256SUMS.txt"
+          grep xyo-linux-x86_64.tar.gz SHA256SUMS.txt | sed 's,  .*/,  ,' | sha256sum -c -
+          tar xzf xyo-linux-x86_64.tar.gz
+          bin=$(realpath "$(find . -type f -name xyo | head -1)"); echo "xyo-cpp $tag"; ldd "$bin" | grep 'not found' || true
+          cd "$GITHUB_WORKSPACE"
+          XYO_JIT_MODE=hotspot RIVAL_ARGS="run $RUNNER_TEMP/suite.sb3 --print-list output --fps 30" FASTWARP_RUN=bin/fastwarp-run node tools/native-bench/rival.mjs "$RUNNER_TEMP/scratchbench" "$bin" --reps 3 | tee -a "$GITHUB_STEP_SUMMARY"
 
   replay:
     needs: corpus-binary

@@ -11,8 +11,8 @@ joined, survive only in code identifiers, history and the redirects of the old a
 - `web/` — the page that joins the two; `web/blood/` hands a project over to the engine and back.
 
 Workflows: `build.yml` (the site), `rust.yml` (crates), `engine.yml` (engine), and by hand `projects.yml` and `speed.yml`
-(real projects against TurboWarp and their speed). `deploy/old-domains` redirects the two old addresses
-(`rustwarp.1zworks.com` and `bloodwarp.1zworks.com`) to <https://fastwarp.1zworks.com/>.
+(real projects against TurboWarp and their speed). `deploy/old-domains` redirects the earlier addresses
+(`fastwarp.1zworks.com`, `rustwarp.1zworks.com` and `bloodwarp.1zworks.com`) to <https://fastwarp.org/>.
 
 # The user interface
 
@@ -65,7 +65,7 @@ additive change and mention it in your final report.
 - `engine/` – the engine: compiler and runtime in Blood (`engine/compiler/`, `engine/rt/`), JavaScript host
   and WebGL2 renderer in `engine/web/`. See `engine/docs/architecture.md`.
 - `tools/pixeldiff/` – reference screenshots of real TurboWarp and pixel comparison against FastWarp.
-- `deploy/old-domains/` – Cloudflare Worker that redirects the two old host names.
+- `deploy/old-domains/` – Cloudflare Worker that redirects the earlier host names.
 
 ## Assets
 

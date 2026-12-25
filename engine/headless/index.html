@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>FastWarp</title>
+<!-- A project with its picture and nothing around it, for programs that drive a browser. Serve engine/ as the root:
+     /headless/index.html?project=/project.sb3 presses the green flag and logs "[PROJECT] text" for each item that arrives
+     in the list "output", then "[IDLE]" when no script has run for two seconds. -->
+<style>body { margin: 0 } .stage-box { position: relative; width: 480px; height: 360px } .monitor-layer { position: absolute; transform-origin: 0 0 } [hidden] { display: none }</style>
+<div id="project">
+  <div class="stage-box">
+    <canvas width="480" height="360"></canvas>
+    <div class="monitor-layer"></div>
+    <div class="ask-box" hidden><span class="ask-question"></span><input class="ask-input"><button class="ask-submit">✓</button></div>
+  </div>
+</div>
+<script type="module" src="page.js"></script>

@@ -72,6 +72,7 @@ export function generate() {
     if (rnd() < 0.22) {
       return B('control_if', { CONDITION: C(1), SUBSTACK: [2, seq([assign(), rnd() < 0.5 ? assign() : null])] });
     }
+    if (rnd() < 0.1) return B('control_for_each', { VALUE: [1, [6, pick(['2', '3', '2.5', '0', 'abc'])]], SUBSTACK: [2, seq([assign()])] }, { VARIABLE: ['c', 'id_c'] });
     if (rnd() < (calls ? 0.4 : 0.12)) {
       return B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: [2, seq([assign()])] });
     }
@@ -90,7 +91,9 @@ export function generate() {
     calls ? B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: [2, seq([assign()])] }) : null,
     // what may follow: loops that disappear, loops inside loops, a loop that calls a block, assignments
     ...Array.from({ length: ri(4) }, () => {
-      const loop = (times, inside) => B('control_repeat', { TIMES: [1, [6, times]], SUBSTACK: [2, seq(inside)] });
+      const each = pick(['', '', 'a', 'c']);
+      const loop = (times, inside) => each ? B('control_for_each', { VALUE: [1, [6, times]], SUBSTACK: [2, seq(inside)] }, { VARIABLE: [each, 'id_' + each] })
+        : B('control_repeat', { TIMES: [1, [6, times]], SUBSTACK: [2, seq(inside)] });
       const some = () => Array.from({ length: 1 + ri(3) }, statement);
       const k = ri(calls ? 4 : 3);
       if (k === 0) return loop('0', some());

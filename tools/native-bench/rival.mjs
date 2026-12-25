@@ -7,7 +7,7 @@ const {opt, pos: [suite, rival]} = parseArgs(process.argv.slice(2), ['reps'], []
 const LINE = /(\w+) \| ([\d.\-e+]+) \| ([\d.\-e+]+) \| ([\d.\-e+]+) \| ([\d.\-e+]+) \| (.*)$/;
 const commands = {
     native: [process.env.FASTWARP_RUN, ['--engine', 'engine/dist', 'run', suite]],
-    rival: [rival, ['--headless', '--print-say', '--exit-when-done']]
+    rival: [rival, process.env.RIVAL_ARGS?.split(' ') ?? ['--headless', '--print-say', '--exit-when-done']]
 };
 const speeds = {native: {}, rival: {}};
 for (let rep = 0; rep < (opt.reps ?? 3); rep++) for (const [name, [file, args]] of Object.entries(commands)) {

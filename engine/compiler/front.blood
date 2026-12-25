@@ -477,7 +477,7 @@ fn proc(mut c: C, pr: u64, df: u64, code: R, warp: bool) -> u64 {
     let n = c.count(names)
     for k in 0..n {
         let r = scalar(mut c, c.at(names, k))
-        c.params.push(Param { name: r, m: 0, keep: false })
+        c.params.push(Param { name: r, m: 0 })
     }
     let ids = parsed(mut c, c.get(pr, "argumentids"))
     let defs = parsed(mut c, c.get(pr, "argumentdefaults"))

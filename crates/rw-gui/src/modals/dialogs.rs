@@ -408,6 +408,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
     let mut load_id: Option<u64> = None;
     let mut delete_target: Option<(u64, String)> = None;
     let mut export_id: Option<u64> = None;
+    let mut bring_over = false;
     let mut dropdown_anchor: Option<Rect> = None;
     let mut painted_uris: Vec<String> = Vec::new();
 
@@ -447,6 +448,13 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                             &[("APP_NAME", "FastWarp")],
                         );
                         y += paragraph_aligned(ui, area, y, &description, &pal, rtl);
+                        if cfg!(target_arch = "wasm32") {
+                            let (height, clicked) = bring_over_link(ui, area, y, &pal, rtl);
+                            y += height;
+                            if clicked {
+                                bring_over = true;
+                            }
+                        }
 
                         // Interval selector line: "Restore points are created [dropdown]."
                         let template = rw_i18n::t_args(
@@ -1127,6 +1135,9 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
         state.modals.restore_points.interval_minutes = new_interval;
         send(rt, "restorePoints.setInterval", serde_json::json!([new_interval]));
     }
+    if bring_over {
+        send(rt, "restorePoints.bringOver", serde_json::json!([]));
+    }
     if let Some(id) = export_id
         && !state.modals.restore_points.exporting.contains(&id)
     {
@@ -1262,6 +1273,46 @@ fn paragraph_aligned(ui: &Ui, content: Rect, y: f32, value: &str, pal: &Palette,
     };
     galley.paint(ui.painter(), pos2(x, y), pal.text_primary);
     height + 16.0
+}
+
+/// Restore points and settings belong to the address they were made at. This opens the page of the
+/// earlier address, which hands them over. Returns the height and whether it was clicked.
+fn bring_over_link(ui: &Ui, content: Rect, y: f32, pal: &Palette, rtl: bool) -> (f32, bool) {
+    let label = if rw_i18n::locale_code().starts_with("ja") {
+        "以前のURL（fastwarp.1zworks.com）の復元ポイントと設定を引き継ぐ"
+    } else {
+        "Bring over restore points and settings from fastwarp.1zworks.com"
+    };
+    let galley = text::layout(
+        ui.ctx(),
+        label,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(content.width()),
+    );
+    let x = if rtl {
+        content.right() - galley.size.x
+    } else {
+        content.left()
+    };
+    let rect = Rect::from_min_size(pos2(x, y), galley.size);
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with("restore-bring-over"),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    rw_theme::a11y::button(ui.ctx(), "restore.bringOver", label, rect);
+    let height = galley.size.y;
+    galley.paint(ui.painter(), rect.min, pal.link_color);
+    if response.hovered() {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            Stroke::new(1.0, pal.link_color),
+        );
+    }
+    (height + 16.0, response.clicked())
 }
 
 fn restore_interval_label(minutes: u32) -> String {

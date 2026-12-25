@@ -64,6 +64,11 @@ function makeAssetFetcherSB3 (assets) {
     };
 }
 
+// (module (func (drop (i32x4.relaxed_trunc_f64x2_s_zero (v128.const i64x2 0 0))))): not every browser has these instructions.
+const RELAXED = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 26, 1, 24, 0, 253, 12, ...new Array(16).fill(0), 253, 131, 2, 26, 11);
+/** What the compiler may use here, as bwc_parse_for of root.blood takes it. */
+export const features = () => (WebAssembly.validate(RELAXED) ? 1 : 0);
+
 // `config` replaces what the project says about itself: frame rate, stage size, limits and so on.
 export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra = {}}) {
     const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
@@ -80,7 +85,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
     writeBytes(bm, inputPtr, projectBytes);
-    const ctx = bwc.bwc_parse(inputPtr, projectBytes.length) >>> 0;
+    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, features()) >>> 0;
     if (!ctx) throw new Error('bwc_parse failed');
     const staticSize = bwc.bwc_size(ctx) >>> 0;
     const base = rt.rt_alloc(staticSize) >>> 0;

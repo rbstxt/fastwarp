@@ -424,7 +424,9 @@ fn fpure_stmts(c: C, head: u64, depth: u64) -> bool {
     let i = head
     while i != 0 {
         let s = c.ss[i]
-        if s.op == Sp.Set || s.op == Sp.If || s.op == Sp.Repeat || s.op == Sp.Until || s.op == Sp.While {
+        if s.op == Sp.For {
+            if !fpure_stmts(c, s.c, depth + 1) { return false }
+        } else if s.op == Sp.Set || s.op == Sp.If || s.op == Sp.Repeat || s.op == Sp.Until || s.op == Sp.While {
             if s.op != Sp.Set {
                 if !fpure_stmts(c, s.b, depth + 1) { return false }
                 if s.op == Sp.If && !fpure_stmts(c, s.c, depth + 1) { return false }
@@ -451,6 +453,16 @@ fn fstep(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, depth: u64) {
             while k >= 1.0 && !e.fail {
                 frun(mut c, mut e, mut env, s.b, depth + 1)
                 k = k - 1.0
+            }
+        } else if s.op == Sp.For {
+            // 終わりの値は周ごとに見直す。数え上げは、変数を書き換えられても続きから進む
+            let k: f64 = 0.0
+            while !e.fail {
+                let to = fexpr(mut c, mut e, env, s.b)
+                if !(k < fcoerce(mut c, mut e, to)) || e.fail { return }
+                k = k + 1.0
+                env[s.a] = fnumv(k)
+                frun(mut c, mut e, mut env, s.c, depth + 1)
             }
         } else if s.op == Sp.Until || s.op == Sp.While {
             loop {
@@ -725,7 +737,8 @@ fn ftry_closed(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, known: bool) -> bo
 // 書いた変数を最初に書いた順で返す。失敗なら何も変えない
 fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>) -> bool {
     let s = c.ss[i]
-    if e.total == 0 || !fpure_stmts(c, s.b, 0) { return false }
+    let inside = if s.op == Sp.For { s.c } else { s.b }
+    if e.total == 0 || !fpure_stmts(c, inside, 0) { return false }
     let trial = env.clone()
     e.work = 0
     e.fail = false
@@ -739,7 +752,11 @@ fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>)
     }
     // 成功。書いた変数を集め、envへ反映する
     let seen = Vec.filled<bool>(c.vs.len(), false)
-    fcollect_writes(c, s.b, mut seen, mut order, 0)
+    if s.op == Sp.For {
+        seen[s.a] = true
+        order.push(s.a)
+    }
+    fcollect_writes(c, inside, mut seen, mut order, 0)
     for v in order { env[v] = trial[v] }
     true
 }
@@ -762,7 +779,7 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
             } else {
                 env[s.a] = v
             }
-        } else if s.op is .Repeat | .Until | .While {
+        } else if s.op is .Repeat | .Until | .While | .For {
             if s.op == Sp.Repeat && ftry_closed(mut c, mut e, mut env, i, true) {
                 prev = i
                 i = s.nx
@@ -813,18 +830,16 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
             }
             // 畳めない: 中のループは試すが、この本体で書かれる変数は
             // 何周目かで変わるので不明として入る。出たあとの知識も捨てる
-            if s.op == Sp.Repeat { finvalidate(c, mut env, s.b) } else { fclear(c, mut env) }
+            if s.op == Sp.For {
+                finvalidate(c, mut env, s.c)
+                env[s.a] = FV_UNKNOWN
+            } else if s.op == Sp.Repeat { finvalidate(c, mut env, s.b) } else { fclear(c, mut env) }
             let inner = env.clone()
-            c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
+            if s.op == Sp.For { c.ss[i].c = fprocess(mut c, mut e, mut inner, s.c) } else { c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b) }
         } else if s.op == Sp.Forever {
             fclear(c, mut env)
             let inner = env.clone()
             c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
-        } else if s.op == Sp.For {
-            finvalidate(c, mut env, s.c)
-            env[s.a] = FV_UNKNOWN
-            let inner = env.clone()
-            c.ss[i].c = fprocess(mut c, mut e, mut inner, s.c)
         } else if s.op == Sp.If {
             let t1 = env.clone()
             let t2 = env.clone()
@@ -838,7 +853,49 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
         prev = i
         i = s.nx
     }
-    newhead
+    fdrop_dead(mut c, newhead)
+}
+
+/// xを読まないと言い切れる、余計なことをしない式か
+fn funread(c: C, i: u64, x: u64) -> bool {
+    let n = c.ns[i]
+    match n.op {
+        .Num | .Str | .Arg => true,
+        .Var => n.a != x,
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => funread(c, n.a, x) && funread(c, n.b, x),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Not => funread(c, n.a, x),
+        _ => false
+    }
+}
+
+/// 読まれる前にすぐ上書きされる代入を消す。畳んだループの前の初期値などが残っている
+fn fdrop_dead(mut c: C, head: u64) -> u64 {
+    let first = head
+    let prev: u64 = 0
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        let dead = false
+        if s.op == Sp.Set && !s.y && funread(c, s.b, NONE) {
+            let j = s.nx
+            let far: u64 = 0
+            while j != 0 && far < 32 {
+                let t = c.ss[j]
+                if t.op != Sp.Set || t.y || !funread(c, t.b, s.a) { break }
+                if t.a == s.a {
+                    dead = true
+                    break
+                }
+                j = t.nx
+                far += 1
+            }
+        }
+        if dead {
+            if prev == 0 { first = s.nx } else { c.ss[prev].nx = s.nx }
+        } else { prev = i }
+        i = s.nx
+    }
+    first
 }
 
 // 手続きごとの入口

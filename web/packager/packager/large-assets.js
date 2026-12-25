@@ -13,7 +13,7 @@
 const electron = (name) => `https://github.com/electron/electron/releases/download/v22.3.27/electron-v22.3.27-${name}.zip`;
 const nwjs = (name, extension = 'zip') => `https://dl.nwjs.io/v0.68.1/nwjs-v0.68.1-${name}.${extension}`;
 
-// curl -sI -H 'Origin: https://fastwarp.1zworks.com' (and the same command after following the
+// curl -sI -H 'Origin: https://fastwarp.org' (and the same command after following the
 // redirect) shows no Access-Control-Allow-Origin header from either GitHub's Electron releases
 // or dl.nwjs.io/dl.node-webkit.org. Browsers therefore cannot download these files directly
 // from the official releases. They stay in this table as the canonical acquisition locations,

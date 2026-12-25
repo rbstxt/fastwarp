@@ -7,6 +7,7 @@ import {CostumeStore} from './costumes.js';
 import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
+import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './planes.js';
 import {createProgram, spriteSources, uniformLocations, createTexture, setTextureFilter} from './gl.js';
 
 const FLOATS_PER_LINE = 10;
@@ -202,11 +203,6 @@ const MOST_SPLITS = 64;
 // cutting empty margins from a whole-frame picture can give back; draw the whole picture instead.
 const MOST_COVER_SVG_LENGTH = 65536;
 
-const colorMatches = (a, b, offset = 0) => (
-    (a[0] & 0b11111000) === (b[offset + 0] & 0b11111000) &&
-    (a[1] & 0b11111000) === (b[offset + 1] & 0b11111000) &&
-    (a[2] & 0b11110000) === (b[offset + 2] & 0b11110000)
-);
 const maskMatches = (a, b) => (
     a[3] > 0 &&
     (a[0] & 0b11111100) === (b[0] & 0b11111100) &&
@@ -215,7 +211,8 @@ const maskMatches = (a, b) => (
 );
 const packColor = color => ((color[0] & 255) << 16) | ((color[1] & 255) << 8) | (color[2] & 255);
 const unpackColor = packed => [(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255];
-const LOOK_BYTES = 112, LOOK_COLORS = 64; // as in rt.blood
+const LOOK_BYTES = 112, LOOK_COLORS = 64, PLACE_BYTES = 280, MOST_PLACES = 64; // as in rt.blood
+const planeA = newPlane(), planeB = newPlane();
 
 class Renderer {
     constructor (canvas, {width = 480, height = 360, hq = false} = {}) {
@@ -239,11 +236,11 @@ class Renderer {
         this._bounds = new Bounds();
         this._queryStates = new Map();
         this._position = [0, 0];
-        this._candidates = [];
-        this._union = new Bounds();
         this.penReads = 0;
-        this._scene = {layers: [], target: 0, costumes: null, outlines: 0, penReads: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
+        this._penColumns = [];
+        this._scene = {layers: [], same: false, target: 0, costumes: null, outlines: 0, penReads: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
         this._queryBox = new Bounds();
+        this._ahead = {at: 0, target: 0};
         this._rawEffects = new Float64Array(7);
         this._fx = new Float64Array(7);
         this._color = new Uint8ClampedArray(4);
@@ -613,7 +610,7 @@ class Renderer {
         this.rt = null;
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
-        this._candidates.length = this._scene.layers.length = 0;
+        this._scene.layers.length = 0;
         this._scene.target = 0;
         this.covered = false;
         this._viewsBuffer = this._views = null;
@@ -1401,12 +1398,7 @@ class Renderer {
             e[4] === f[fi + 9] && e[5] === f[fi + 10] && e[6] === f[fi + 11]) {
             state.visible = !!n[ii + 25];
             const x = f[fi], y = f[fi + 1];
-            if (state.x !== x || state.y !== y) {
-                state.x = x; state.y = y;
-                moveDrawableAffine(state.affine, x, y, this.hq);
-                aabbFromAffine(state.affine, state.bounds);
-                state.snapped.copy(state.bounds).snapToInt();
-            }
+            if (state.x !== x || state.y !== y) this._moveQuery(state, x, y);
             if (!state.sized) this._sizeOutline(state);
             return state;
         }
@@ -1442,7 +1434,7 @@ class Renderer {
 
     // For a question about one point: gets the outline ready, unless the point is outside the picture
     // whatever the outline is. The size of the outline is known before it is read.
-    _pointInPicture (state, x, y) {
+    _pointInPicture (state, x, y, glimpse = false) {
         const costume = state.costume;
         if (costume.type !== 'bitmap' && !(state.settled && state.silhouetteScale === costume.largestMIPScale)) {
             const scale = costume.largestMIPScale;
@@ -1452,6 +1444,8 @@ class Renderer {
                 const u = Math.floor(local[0] * (width - 1)), v = Math.floor(local[1] * (height - 1));
                 // A linear test also looks one pixel further.
                 if (u < -1 || v < -1 || u >= width || v >= height) return false;
+                const seen = glimpse ? this.costumes.glimpse(costume, u, v) : null;
+                if (seen !== null) return seen ? 2 : false;
             }
         }
         this._readyOutline(state);
@@ -1470,6 +1464,18 @@ class Renderer {
         return b;
     }
 
+    // Fills in what planesMeet reads, unless an effect moves the points of the picture.
+    _plainOutline (state, plane) {
+        const {silhouette, affine} = state;
+        if (!silhouette || (state.mask & (MOVING_EFFECTS | SCATTERING_EFFECTS))) return false;
+        silhouette.unlazy();
+        if (!silhouette._colorData) return false;
+        plane.i0 = affine.i0; plane.i1 = affine.i1; plane.i4 = affine.i4; plane.i5 = affine.i5; plane.i12 = affine.i12; plane.i13 = affine.i13;
+        plane.width = silhouette._width; plane.height = silhouette._height; plane.data = silhouette._colorData; plane.linear = !state.nearestCPU;
+        plane.silhouette = silhouette; silhouette.asked++;
+        return true;
+    }
+
     touchingTargets (memory, targetPtr, otherPtrs) {
         const v = this._memoryViews(memory);
         const target = this._prepareQueryTarget(v, targetPtr);
@@ -1486,10 +1492,15 @@ class Renderer {
         if (!candidates.length) return false;
         this._readyOutline(target);
         for (const c of candidates) this._readyOutline(c.state);
-        for (let x = Math.floor(tb.left); x <= tb.right; x++) {
-            for (let y = Math.floor(tb.bottom); y <= tb.top; y++) {
-                if (!this._touchingCostume(target, x, y)) continue;
-                for (const c of candidates) if (this._touchingCostume(c.state, x, y)) return true;
+        const plain = this._plainOutline(target, planeA);
+        for (const {state, bounds} of candidates) {
+            const left = Math.max(tb.left, bounds.left), right = Math.min(tb.right, bounds.right), bottom = Math.max(tb.bottom, bounds.bottom), top = Math.min(tb.top, bounds.top);
+            if (plain && this._plainOutline(state, planeB)) {
+                if (planesMeet(planeA, planeB, left, right, bottom, top)) return true;
+                continue;
+            }
+            for (let y = bottom; y <= top; y++) {
+                for (let x = left; x <= right; x++) if (this._touchingCostume(target, x, y) && this._touchingCostume(state, x, y)) return true;
             }
         }
         return false;
@@ -1517,12 +1528,15 @@ class Renderer {
         return this._pointInPicture(target, x, y) && this._touchingCostume(target, x, y);
     }
 
-    pick (memory, x, y, targetPtrs) {
+    // Only the sprites from `lowest` up are looked at: -1 when the point is on none of them.
+    // Most sprites are asked for one point only, so their outlines are not read for it.
+    pick (memory, x, y, targetPtrs, lowest = 0) {
         const v = this._memoryViews(memory);
-        for (let i = targetPtrs.length - 1; i >= 0; i--) {
+        for (let i = targetPtrs.length - 1; i >= lowest; i--) {
             const state = this._prepareQueryTarget(v, targetPtrs[i]);
             if (!state.visible || !state.costume || state.fx[6] === 0) continue;
-            if (this._pointInPicture(state, x, y) && this._touchingCostume(state, x, y)) return i;
+            const inside = this._pointInPicture(state, x, y, true);
+            if (inside === 2 || (inside && this._touchingCostume(state, x, y))) return i;
         }
         return -1;
     }
@@ -1533,104 +1547,216 @@ class Renderer {
         this._updatePenSilhouette();
         const scene = this._sceneFor(targetPtr, targetPtrs), v = this._memoryViews(memory), {u32} = v, look = this._look.at >> 2;
         const wanted = u32[look + 7], maskKey = u32[look + 8];
-        const rgb = unpackColor(wanted), maskRgb = maskKey === 0xffffffff ? null : unpackColor(maskKey);
+        const maskRgb = maskKey === 0xffffffff ? null : unpackColor(maskKey);
         u32[look] = 0;
         const target = this._prepareQueryTarget(v, targetPtr);
         if (!target.costume) return false;
         const tb = this._queryBounds(target);
         if (!tb) return false;
 
-        // Topmost first, like scratch-render: sprites, then the pen layer just above the backdrop.
-        const candidates = this._candidates, union = this._union;
-        let count = 0, shared = true;
-        const add = (state, bounds) => {
-            if (!tb.intersects(bounds)) return;
-            const c = candidates[count] ||= {state: null, bounds: new Bounds()};
-            c.bounds.copy(tb).intersection(bounds);
-            // Scratch's candidate bounds intersect inclusively, so squares that only meet at an
-            // edge still contribute the shared pixel row/column (intersection width or height 0).
-            c.state = state;
-            if (count++) union.union(c.bounds);
-            else union.copy(c.bounds);
-        };
         const {layers} = scene;
+        // Topmost first, like scratch-render: sprites, then the pen layer just above the backdrop.
         if (!layers.length) {
             for (let i = targetPtrs.length - 1; i >= 0; i--) {
                 if (i === 0) layers.push(null);
                 const ptr = targetPtrs[i];
                 if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
                 const s = this._prepareQueryTarget(v, ptr);
-                if (s.costume) layers.push(s);
+                // Fully ghosted sprites, such as invisible buttons, do not change what is seen.
+                if (s.costume && s.fx[6] !== 0) layers.push(s);
             }
         }
-        for (let i = 0; i < layers.length; i++) add(layers[i], layers[i] ? layers[i].snapped : tb);
-        const checkingBackground = colorMatches(rgb, [255, 255, 255], 0);
-        if (!checkingBackground && !count) return false;
-        const bounds = checkingBackground ? tb : union;
         this._readyOutline(target);
-        for (let k = 0; k < count; k++) if (candidates[k].state) this._readyOutline(candidates[k].state);
-        const color = this._color, blend = this._blend;
-        const effectMaskNoGhost = target.mask & ~(1 << 6);
-        const small = shared && (tb.width + 1) * (tb.height + 1) <= LOOK_COLORS;
-        const area = small ? tb : bounds;
-        let found = false, kept = 0;
-        for (let y = area.bottom; y <= area.top; y++) {
-            for (let x = area.left; x <= area.right; x++) {
-                const onTarget = maskRgb ?
-                    maskMatches(this._sampleCostume(target, x, y, color, effectMaskNoGhost), maskRgb) :
-                    this._touchingCostume(target, x, y);
-                if (!onTarget) continue;
-                const cell = ((y + scene.middleY) * scene.across) + x + scene.middleX;
-                if (shared && scene.ages[cell] === scene.age) {
-                    const known = scene.colors[cell];
-                    if (small) u32[look + 10 + kept++] = known;
-                    if (((known ^ wanted) & 0xf8f8f0) === 0) {
-                        if (!small) return true;
-                        found = true;
-                    }
-                    continue;
-                }
-                // Composite candidates topmost-first over the white background.
-                color[0] = color[1] = color[2] = 0;
-                let alpha = 1;
-                for (let k = 0; k < count; k++) {
-                    if (alpha === 0) break;
-                    const c = candidates[k];
-                    if (x < c.bounds.left || x > c.bounds.right || y < c.bounds.bottom || y > c.bounds.top) continue;
-                    if (c.state) this._sampleCostume(c.state, x, y, blend);
-                    else this._penScratchColor(x, y, blend);
-                    color[0] += blend[0] * alpha;
-                    color[1] += blend[1] * alpha;
-                    color[2] += blend[2] * alpha;
-                    alpha *= 1 - (blend[3] / 255);
-                }
-                color[0] += 255 * alpha;
-                color[1] += 255 * alpha;
-                color[2] += 255 * alpha;
-                color[3] = 255 * (1 - alpha);
-                if (shared) {
-                    scene.ages[cell] = scene.age;
-                    scene.colors[cell] = packColor(color);
-                    if (small) u32[look + 10 + kept++] = scene.colors[cell];
-                }
-                if (colorMatches(color, rgb, 0)) {
-                    if (!small) return true;
-                    found = true;
-                }
-            }
-        }
-        if (small) {
+        const mask = target.mask & ~(1 << 6);
+        if ((tb.width + 1) * (tb.height + 1) <= LOOK_COLORS) {
+            const kept = this._see(target, tb, maskRgb, mask, scene, u32, look + 10);
             u32[look + 2] = maskKey;
             u32[look + 6] = kept;
             u32[look] = 1;
+            let found = false;
+            for (let i = 0; i < kept; i++) if (((u32[look + 10 + i] ^ wanted) & 0xf8f8f0) === 0) found = true;
+            this._lookAhead(target, targetPtr, maskRgb, mask, scene);
+            return found;
         }
-        return found;
+        const filtered = this._findColor(target, tb, wanted, maskRgb, mask, scene);
+        if (filtered !== null) return filtered;
+        for (let y = tb.bottom; y <= tb.top; y++) {
+            for (let x = tb.left; x <= tb.right; x++) {
+                if (this._covers(target, x, y, maskRgb, mask) && ((this._colorBehind(scene, x, y) ^ wanted) & 0xf8f8f0) === 0) return true;
+            }
+        }
+        return false;
+    }
+
+    // A color can only be seen where one of the pictures has it or is half transparent. Looks at those points alone, or gives
+    // null when a picture does not allow it.
+    _findColor (target, tb, wanted, maskRgb, mask, scene) {
+        // White also shows where there is no picture.
+        if (((0xffffff ^ wanted) & 0xf8f8f0) === 0 || !this._plainOutline(target, planeA)) return null;
+        const {layers} = scene, {left, right, bottom, top} = tb, last = [left, right, bottom, top], straight = straighten(planeA, left, right, bottom, top), {silhouette} = target;
+        for (const state of layers) {
+            if (!state || !state.snapped.intersects(tb)) continue;
+            // Everything under a sprite with an effect has to be looked at, so nothing is won if that is most of the box.
+            if (state.mask) {
+                const box = state.snapped, across = Math.min(right, box.right) - Math.max(left, box.left) + 1, up = Math.min(top, box.top) - Math.max(bottom, box.bottom) + 1;
+                if (across * up * 2 > (right - left + 1) * (top - bottom + 1)) return null;
+            }
+            this._readyOutline(state);
+            if (!this._plainOutline(state, planeB) || !(straight || (Math.abs(planeB.i4) < 1e-9 && Math.abs(planeB.i1) < 1e-9))) return null;
+        }
+        if (maskRgb) planeA.linear = false;
+        const own = !straight ? null : maskRgb && !(mask & COLOR_EFFECTS) ? silhouette.colored(packColor(maskRgb), 0xfcfcfc) : silhouette.outline(planeA.linear);
+        const test = (x, y) => (!maskRgb || this._covers(target, x, y, maskRgb, mask)) && ((this._colorBehind(scene, x, y) ^ wanted) & 0xf8f8f0) === 0;
+        for (const state of layers) {
+            let l = left, r = right, b = bottom, t = top;
+            if (state) {
+                const box = state.snapped;
+                l = Math.max(l, box.left); r = Math.min(r, box.right); b = Math.max(b, box.bottom); t = Math.min(t, box.top);
+                if (l > r || b > t) continue;
+                this._plainOutline(state, planeB);
+            } else {
+                if (!this.penEmpty && this._findInPen(wanted, l, r, b, t, (x, y) => planeCovers(planeA, x, y) && test(x, y))) return true;
+                continue;
+            }
+            // The columns and rows are those of the last box.
+            if (straight && (l !== last[0] || r !== last[1] || b !== last[2] || t !== last[3])) straighten(planeA, l, r, b, t);
+            last[0] = l; last[1] = r; last[2] = b; last[3] = t;
+            const even = straighten(planeB, l, r, b, t);
+            if (!even && !straight) return null;
+            // A color effect changes what the picture looks like, and ghost lets others show through.
+            const seen = !even ? null : state.mask ? planeB.silhouette.outline(false) : planeB.silhouette.colored(wanted, 0xf8f8f0);
+            planeB.linear = false;
+            if (straight ? outlinesMeet(planeA, own, planeB, seen, l, r, b, t, test) : outlinesMeet(planeB, seen, planeA, null, l, r, b, t, test)) return true;
+        }
+        return false;
+    }
+
+    // Asks `test` about the points where the pen layer has the color or is half transparent. That picture changes too often
+    // for an outline. The places are those of _penScratchColor.
+    _findInPen (wanted, left, right, bottom, top, test) {
+        const {_width: width, _height: height, _colorData: data} = this.penSilhouette, columns = this._penColumns;
+        for (let x = left; x <= right; x++) columns[x - left] = Math.max(0, Math.min(width - 1, Math.floor((0.5 + (x / (this.stageWidth / 2) / 2)) * (width - 1))));
+        for (let y = bottom; y <= top; y++) {
+            const row = Math.max(0, Math.min(height - 1, Math.floor((0.5 - (y / (this.stageHeight / 2) / 2)) * (height - 1)))) * width;
+            for (let x = left; x <= right; x++) {
+                const at = (row + columns[x - left]) * 4, alpha = data[at + 3];
+                if (alpha === 0 || (alpha === 255 && ((((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]) ^ wanted) & 0xf8f8f0) !== 0)) continue;
+                if (test(x, y)) return true;
+            }
+        }
+        return false;
+    }
+
+    _covers (target, x, y, maskRgb, mask) {
+        return maskRgb ? maskMatches(this._sampleCostume(target, x, y, this._color, mask), maskRgb) : this._touchingCostume(target, x, y);
+    }
+
+    // The packed color of a point under the sprite that asks, worked out once for each scene.
+    _colorBehind (scene, x, y) {
+        const cell = ((y + scene.middleY) * scene.across) + x + scene.middleX;
+        if (scene.ages[cell] === scene.age) return scene.colors[cell];
+        const color = this._color, blend = this._blend, {layers} = scene;
+        // Composite the layers topmost-first over the white background.
+        color[0] = color[1] = color[2] = 0;
+        let alpha = 1;
+        for (let k = 0; k < layers.length; k++) {
+            if (alpha === 0) break;
+            const state = layers[k];
+            if (state) {
+                const b = state.snapped;
+                if (x < b.left || x > b.right || y < b.bottom || y > b.top) continue;
+                this._readyOutline(state);
+                this._sampleCostume(state, x, y, blend);
+            } else this._penScratchColor(x, y, blend);
+            color[0] += blend[0] * alpha;
+            color[1] += blend[1] * alpha;
+            color[2] += blend[2] * alpha;
+            alpha *= 1 - (blend[3] / 255);
+        }
+        color[0] += 255 * alpha;
+        color[1] += 255 * alpha;
+        color[2] += 255 * alpha;
+        scene.ages[cell] = scene.age;
+        return scene.colors[cell] = packColor(color);
+    }
+
+    // Writes the colors under a small sprite and gives their number.
+    _see (target, tb, maskRgb, mask, scene, u32, at) {
+        const {left, right, bottom, top} = tb, {affine: a, silhouette} = target;
+        let kept = 0;
+        if (maskRgb || !target.nearestCPU || (target.mask & (MOVING_EFFECTS | SCATTERING_EFFECTS)) || !silhouette) {
+            for (let y = bottom; y <= top; y++) {
+                for (let x = left; x <= right; x++) if (this._covers(target, x, y, maskRgb, mask)) u32[at + kept++] = this._colorBehind(scene, x, y);
+            }
+            return kept;
+        }
+        // The same as _touchingCostume for a plain picture.
+        silhouette.unlazy();
+        const {_width: width, _height: height, _colorData: data} = silhouette, {i0, i1, i4, i5, i12, i13} = a;
+        if (!data) return 0;
+        for (let y = bottom; y <= top; y++) {
+            for (let x = left; x <= right; x++) {
+                const lx = Math.fround(0.5 - ((i0 * x) + (i4 * y) + i12)), ly = Math.fround((i1 * x) + (i5 * y) + i13 + 0.5);
+                const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * (width - 1)), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * (height - 1));
+                if (column >= 0 && column < width && row >= 0 && row < height && data[(((row * width) + column) * 4) + 3] > 0) u32[at + kept++] = this._colorBehind(scene, x, y);
+            }
+        }
+        return kept;
+    }
+
+    // Projects that read a picture move a small sprite by the same step again and again and ask for a color each time.
+    // After two such steps in a scene that stays as it is, the colors at the next places are put where rt_saw finds them.
+    // A sprite that goes elsewhere makes it ask here again.
+    _lookAhead (target, targetPtr, maskRgb, mask, scene) {
+        const {rt, _ahead: ahead} = this, look = this._look.at >> 2;
+        let {u32, f64} = this._memoryViews(rt.memory);
+        const ready = u32[look + 75], used = u32[look + 76], {x, y} = target;
+        u32[look + 75] = u32[look + 76] = 0;
+        if (ahead.target !== targetPtr) {
+            Object.assign(ahead, {target: targetPtr, x, y, dx: 0, dy: 0, usualX: 0, usualY: 0, size: 4, misses: 0, rest: 0});
+            return;
+        }
+        if (used) {
+            const last = (ahead.at + ((used - 1) * PLACE_BYTES)) >> 3;
+            ahead.x = f64[last]; ahead.y = f64[last + 1];
+            ahead.usualX = ahead.dx; ahead.usualY = ahead.dy;
+            ahead.size = used === ready ? Math.min(MOST_PLACES, ahead.size * 2) : Math.max(4, used);
+            ahead.misses = 0;
+        } else if (ready) ahead.rest = 4 << Math.min(8, ahead.misses++);
+        const dx = x - ahead.x, dy = y - ahead.y;
+        if (dx === 0 && dy === 0) return;
+        const usual = (dx === ahead.dx && dy === ahead.dy) || (dx === ahead.usualX && dy === ahead.usualY);
+        ahead.x = x; ahead.y = y; ahead.dx = dx; ahead.dy = dy;
+        if (!scene.same || !usual || (ahead.rest && ahead.rest--)) return;
+        if (!ahead.at) {
+            ahead.at = rt.rt_alloc(MOST_PLACES * PLACE_BYTES) >>> 0;
+            ({u32, f64} = this._memoryViews(rt.memory));
+            u32[look + 74] = ahead.at;
+        }
+        let k = 0;
+        for (let at = ahead.at, nextX = x, nextY = y; k < ahead.size; k++, at += PLACE_BYTES) {
+            nextX += dx; nextY += dy;
+            this._moveQuery(target, nextX, nextY);
+            const tb = this._queryBounds(target);
+            if (!tb || (tb.width + 1) * (tb.height + 1) > LOOK_COLORS) break;
+            f64[at >> 3] = nextX; f64[(at >> 3) + 1] = nextY;
+            u32[(at >> 2) + 4] = this._see(target, tb, maskRgb, mask, scene, u32, (at >> 2) + 6);
+        }
+        u32[look + 75] = k;
+    }
+
+    _moveQuery (state, x, y) {
+        state.x = x; state.y = y;
+        moveDrawableAffine(state.affine, x, y, this.hq);
+        aabbFromAffine(state.affine, state.bounds);
+        state.snapped.copy(state.bounds).snapToInt();
     }
 
     // The rt_look block of rt.blood, where the runtime finds what the last question saw.
     bindRuntime (rt) {
         this.rt = rt;
         this._look = {at: rt.rt_look() >>> 0, list: 0, words: 0, room: 0, pointers: null};
+        this._ahead = {at: 0, target: 0};
     }
 
     // Things the runtime cannot see have changed: the pen layer, a costume's outline.
@@ -1659,6 +1785,7 @@ class Renderer {
         }
         same = same && rt.rt_look_others(targetPtr) === 1;
         rt.rt_look_keep(targetPtr, same ? 0 : 1);
+        scene.same = same;
         if (same) return scene;
         scene.layers.length = 0;
         const middleX = Math.ceil(this.stageWidth / 2) + 1, middleY = Math.ceil(this.stageHeight / 2) + 1, cells = ((middleX * 2) + 1) * ((middleY * 2) + 1);

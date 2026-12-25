@@ -1,0 +1,191 @@
+/// 実行時に決まる値の範囲。両端を小さな式の木で持ち、ループの入口で一度だけ計算する。
+///
+/// 計算はf64のまま行う。足し算・掛け算・割り算・切り捨てはどれも単調で、同じ丸めをするので、両端を同じ演算に
+/// 通せば途中の値は必ずその間に入る。足し込み(始め + 幅 * 回数)だけは丸めの回数が違うので、整数で2^52以内のものに限る。
+/// NaNが混ざると比較が偽になり、確かめに失敗するだけで済む。
+namespace bwc
+
+/// 端を表す節。0番は「分からない」
+@derive(Copy)
+pub struct Ln { op: u64, a: u64, b: u64, f: f64 }
+
+pub const LN_NUM: u64 = 1
+/// a: 変数。ループに入る時の値
+pub const LN_VAR: u64 = 2
+/// a: 引数の番号、b: その式の節
+pub const LN_ARG: u64 = 3
+/// a: リスト。入る時の長さ
+pub const LN_LEN: u64 = 4
+pub const LN_ADD: u64 = 5
+pub const LN_SUB: u64 = 6
+pub const LN_MUL: u64 = 7
+pub const LN_DIV: u64 = 8
+pub const LN_MIN: u64 = 9
+pub const LN_MAX: u64 = 10
+pub const LN_FLOOR: u64 = 11
+pub const LN_CEIL: u64 = 12
+
+/// 値の範囲。whole: 必ず整数。端が0なら分からない
+@derive(Copy)
+pub struct Span { lo: u64, hi: u64, whole: bool }
+
+pub fn no_span() -> Span { Span { lo: 0, hi: 0, whole: false } }
+
+pub fn line(mut c: C, op: u64, a: u64, b: u64, f: f64) -> u64 {
+    if c.lines.len() == 0 { c.lines.push(Ln { op: 0, a: 0, b: 0, f: 0.0 }) }
+    for i in 1..c.lines.len() {
+        let x = c.lines[i]
+        if x.op == op && x.a == a && x.b == b && x.f.to_bits() == f.to_bits() { return i }
+    }
+    if c.lines.len() > 240 { return 0 }
+    c.lines.push(Ln { op: op, a: a, b: b, f: f })
+    c.lines.len() - 1
+}
+
+pub fn fixed_line(mut c: C, f: f64) -> u64 { line(mut c, LN_NUM, 0, 0, f + 0.0) }
+
+pub fn is_line(c: C, i: u64, f: f64) -> bool { i != 0 && c.lines[i].op == LN_NUM && c.lines[i].f == f }
+
+/// 定数で、lo以上か
+pub fn line_from(c: C, i: u64, lo: f64) -> bool { i != 0 && c.lines[i].op == LN_NUM && c.lines[i].f >= lo }
+
+pub fn blend(mut c: C, op: u64, a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { return 0 }
+    let x = c.lines[a]
+    let y = c.lines[b]
+    if x.op == LN_NUM && y.op == LN_NUM {
+        return fixed_line(mut c, match op {
+            LN_ADD => x.f + y.f,
+            LN_SUB => x.f - y.f,
+            LN_MUL => x.f * y.f,
+            LN_DIV => x.f / y.f,
+            LN_MIN => if x.f < y.f { x.f } else { y.f },
+            _ => if x.f > y.f { x.f } else { y.f }
+        })
+    }
+    if op is LN_MIN | LN_MAX && a == b { return a }
+    if op is LN_ADD | LN_SUB && y.op == LN_NUM && y.f == 0.0 { return a }
+    if op == LN_ADD && x.op == LN_NUM && x.f == 0.0 { return b }
+    if op is LN_MUL | LN_DIV && y.op == LN_NUM && y.f == 1.0 { return a }
+    if op == LN_MUL && x.op == LN_NUM && x.f == 1.0 { return b }
+    // (x + 3) - 1 のような定数はまとめる。xは整数とは限らないので、元の計算と同じ形でしか使わない端では行わない
+    line(mut c, op, a, b, 0.0)
+}
+
+fn trimmed(mut c: C, op: u64, a: u64) -> u64 {
+    if a == 0 { return 0 }
+    let x = c.lines[a]
+    if x.op == LN_NUM { return fixed_line(mut c, if op == LN_FLOOR { x.f.floor() } else { x.f.ceil() }) }
+    line(mut c, op, a, 0, 0.0)
+}
+
+pub fn known_span(r: Span) -> bool { r.lo != 0 && r.hi != 0 }
+
+pub fn span_of_bounds(mut c: C, r: Bounds) -> Span {
+    if r.lo > r.hi { return no_span() }
+    Span { lo: fixed_line(mut c, r.lo.to_f64()), hi: fixed_line(mut c, r.hi.to_f64()), whole: true }
+}
+
+/// どちらかの範囲に入る値
+pub fn cover(mut c: C, a: Span, b: Span) -> Span {
+    Span { lo: blend(mut c, LN_MIN, a.lo, b.lo), hi: blend(mut c, LN_MAX, a.hi, b.hi), whole: a.whole && b.whole }
+}
+
+/// 上限(下限)が2つ分かっているなら狭い方
+pub fn closer(mut c: C, op: u64, a: u64, b: u64) -> u64 {
+    if a == 0 { return b }
+    if b == 0 { return a }
+    blend(mut c, op, a, b)
+}
+
+pub fn sum_span(mut c: C, a: Span, b: Span, minus: bool) -> Span {
+    let whole = a.whole && b.whole
+    if minus { return Span { lo: blend(mut c, LN_SUB, a.lo, b.hi), hi: blend(mut c, LN_SUB, a.hi, b.lo), whole: whole } }
+    Span { lo: blend(mut c, LN_ADD, a.lo, b.lo), hi: blend(mut c, LN_ADD, a.hi, b.hi), whole: whole }
+}
+
+pub fn product_span(mut c: C, a: Span, b: Span) -> Span {
+    let whole = a.whole && b.whole
+    for turn in 0..2 {
+        let x = if turn == 0 { a } else { b }
+        let y = if turn == 0 { b } else { a }
+        // 決まった数を掛ける
+        if y.lo != 0 && y.lo == y.hi && c.lines[y.lo].op == LN_NUM {
+            let lo = blend(mut c, LN_MUL, x.lo, y.lo)
+            let hi = blend(mut c, LN_MUL, x.hi, y.lo)
+            return if c.lines[y.lo].f >= 0.0 { Span { lo: lo, hi: hi, whole: whole } } else { Span { lo: hi, hi: lo, whole: whole } }
+        }
+    }
+    if line_from(c, a.lo, 0.0) && line_from(c, b.lo, 0.0) { return Span { lo: blend(mut c, LN_MUL, a.lo, b.lo), hi: blend(mut c, LN_MUL, a.hi, b.hi), whole: whole } }
+    if !known_span(a) || !known_span(b) { return Span { lo: 0, hi: 0, whole: whole } }
+    let p = blend(mut c, LN_MUL, a.lo, b.lo)
+    let q = blend(mut c, LN_MUL, a.lo, b.hi)
+    let r = blend(mut c, LN_MUL, a.hi, b.lo)
+    let s = blend(mut c, LN_MUL, a.hi, b.hi)
+    let least = blend(mut c, LN_MIN, blend(mut c, LN_MIN, p, q), blend(mut c, LN_MIN, r, s))
+    let most = blend(mut c, LN_MAX, blend(mut c, LN_MAX, p, q), blend(mut c, LN_MAX, r, s))
+    Span { lo: least, hi: most, whole: whole }
+}
+
+/// 正の数で割る。除数が正かどうかは呼ぶ側が確かめる
+pub fn quotient_span(mut c: C, a: Span, b: Span) -> Span {
+    if b.lo == b.hi { return Span { lo: blend(mut c, LN_DIV, a.lo, b.lo), hi: blend(mut c, LN_DIV, a.hi, b.lo), whole: false } }
+    if !known_span(a) || !known_span(b) { return no_span() }
+    let p = blend(mut c, LN_DIV, a.lo, b.lo)
+    let q = blend(mut c, LN_DIV, a.lo, b.hi)
+    let r = blend(mut c, LN_DIV, a.hi, b.lo)
+    let s = blend(mut c, LN_DIV, a.hi, b.hi)
+    Span { lo: blend(mut c, LN_MIN, p, q), hi: blend(mut c, LN_MAX, r, s), whole: false }
+}
+
+pub fn round_span(mut c: C, o: Op, a: Span) -> Span {
+    let down = if o == Op.Ceil { LN_CEIL } else { LN_FLOOR }
+    let up = if o == Op.Floor { LN_FLOOR } else { LN_CEIL }
+    Span { lo: trimmed(mut c, down, a.lo), hi: trimmed(mut c, up, a.hi), whole: true }
+}
+
+pub fn floor_line(mut c: C, a: u64) -> u64 { trimmed(mut c, LN_FLOOR, a) }
+pub fn ceil_line(mut c: C, a: u64) -> u64 { trimmed(mut c, LN_CEIL, a) }
+
+/// 使う節だけを順に計算し、ローカルに置く。戻り値は節ごとのローカル
+pub fn write_lines(mut c: C, used: Vec<bool>) -> Vec<u64> {
+    let at = Vec.filled<u64>(c.lines.len(), NONE)
+    for i in 1..c.lines.len() {
+        if !used[i] { continue }
+        let x = c.lines[i]
+        if x.op == LN_NUM { continue }
+        if x.op == LN_VAR { read(mut c, x.a) } else if x.op == LN_ARG { nx(mut c, x.b) } else if x.op == LN_LEN {
+            read(mut c, x.a)
+            c.b(0xB8)
+        } else {
+            push_line(mut c, at, x.a)
+            if x.op < LN_FLOOR { push_line(mut c, at, x.b) }
+            c.b(match x.op {
+                LN_ADD => 0xA0,
+                LN_SUB => 0xA1,
+                LN_MUL => 0xA2,
+                LN_DIV => 0xA3,
+                LN_MIN => 0xA4,
+                LN_MAX => 0xA5,
+                LN_FLOOR => 0x9C,
+                _ => 0x9B
+            })
+        }
+        let l = local(mut c, TD)
+        c.set_(l)
+        at[i] = l
+    }
+    at
+}
+
+pub fn push_line(mut c: C, at: Vec<u64>, i: u64) { if c.lines[i].op == LN_NUM { c.f64(c.lines[i].f) } else { c.get_(at[i]) } }
+
+/// iとその下の節に印を付ける
+pub fn use_line(c: C, i: u64, mut used: Vec<bool>) {
+    if i == 0 || used[i] { return }
+    used[i] = true
+    let x = c.lines[i]
+    if x.op < LN_ADD { return }
+    use_line(c, x.a, mut used)
+    if x.op < LN_FLOOR { use_line(c, x.b, mut used) }
+}

@@ -14,11 +14,12 @@ deploy/release.sh /tmp/new /tmp/live
 The script publishes twice: first the new files next to the live page, then, once they have arrived, the new page.
 A single `wrangler deploy` serves the new page while some of its files are still missing for a few seconds.
 
-`wrangler.jsonc` publishes `web/dist` for `fastwarp.1zworks.com`. The two old host names redirect to it through
+`wrangler.jsonc` publishes `web/dist` for `fastwarp.org`. The earlier host names redirect to it through
 the Worker in [`deploy/old-domains/`](../deploy/old-domains/_worker.js):
 
-- `rustwarp.1zworks.com` and `bloodwarp.1zworks.com` answer with a 301 to the same path on
-  `https://fastwarp.1zworks.com/`; BloodWarp's `/?id=<project>` and `/?project=<project>` become `/<project>`.
+- `fastwarp.1zworks.com`, `rustwarp.1zworks.com` and `bloodwarp.1zworks.com` answer with a 301 to the same path on
+  `https://fastwarp.org/`; BloodWarp's `/?id=<project>` and `/?project=<project>` become `/<project>`.
+- Scripts and other files on `fastwarp.1zworks.com` are passed on, for tabs opened before the move.
 - `/sw.js` on the old hosts returns a worker that unregisters itself and clears `rustwarp-*` caches.
 
 Deploy that Worker from `deploy/old-domains/` with `wrangler deploy`; its tests are in `test.mjs` and run in
