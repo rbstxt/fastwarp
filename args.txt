@@ -1,1 +1,1 @@
-5 x_before,x_after pen_coloronly.sb3
+5 x_before,x_after pen_line.sb3 pen_color.sb3 pen_size.sb3 pen_up.sb3 pen_coloronly.sb3 probe_arith.sb3 probe_same.sb3 probe_new.sb3
