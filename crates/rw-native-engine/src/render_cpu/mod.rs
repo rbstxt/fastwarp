@@ -277,6 +277,9 @@ fn sample(state: &State, picture: &Picture, size: [f64; 2], mask: u32, x: f64, y
 /// Gives a costume's file again, by its global id.
 pub use crate::render::Source;
 
+/// So much memory may be needed for a while to decode pictures that somebody will likely ask for.
+const SPARE: usize = 384 << 20;
+
 #[derive(Default)]
 struct Costumes {
     all: Vec<Option<Costume>>,
@@ -348,7 +351,7 @@ impl Costumes {
     fn for_stamps(&self) -> Costumes { Costumes { all: self.all.clone(), files: self.files.clone(), ..Costumes::default() } }
 
     /// Decodes large pictures that are not there yet on another thread: as they were shown, or at least at this scale.
-    /// `spare`: only as far as that takes no more memory than the project has needed before.
+    /// `spare`: only as far as that takes no more memory than the project has needed before, or little for a while.
     fn decode_beside(&self, wanted: impl IntoIterator<Item = u32>, least: f64, spare: bool) {
         let mut wanted: Vec<_> = wanted.into_iter().filter_map(|id| {
             let costume = self.get(id).filter(|costume| costume.heavy)?;
@@ -357,7 +360,7 @@ impl Costumes {
         }).collect();
         if spare && !wanted.is_empty() {
             let (Some(now), Some(most)) = crate::engine::rss_mb() else { return };
-            let mut room = (((most - now) * 1e6) as usize).saturating_sub(4 << 20);
+            let mut room = (((most - now) * 1e6) as usize).saturating_sub(4 << 20).max(SPARE);
             // On the way there are a few copies of the pixels, of which a photo has five or so in each byte.
             let need = |costume: &Costume| costume.length * 40 + (costume.size[0] * costume.size[1]) as usize * 32;
             wanted.sort_by_key(|(_, costume, _)| need(costume));
@@ -470,8 +473,8 @@ pub struct CpuRenderer {
     near: Vec<(usize, Bounds)>,
     /// By their place among the targets.
     seen: Vec<Option<Seen>>,
-    /// The first frame is over.
-    begun: bool,
+    /// Large costumes that were shown, and decoded beside the scripts if there was memory.
+    prepared: Vec<u32>,
 }
 
 impl Default for CpuRenderer {
@@ -505,7 +508,7 @@ impl CpuRenderer {
             other_row: Vec::new(),
             near: Vec::new(),
             seen: Vec::new(),
-            begun: false,
+            prepared: Vec::new(),
         }
     }
 
@@ -1080,14 +1083,13 @@ impl Renderer for CpuRenderer {
     /// picture that Scratch has made of it.
     fn draw_frame(&mut self, mem: &[u8], cmd: u32, targets: &[u32]) {
         self.flush_pen(mem, cmd);
-        let first = !std::mem::replace(&mut self.begun, true);
         let mut large = Vec::new();
         for &target in targets {
             if is_visible(mem, target) || is_stage(mem, target) {
                 let look = Look::read(mem, target);
                 if let Some(costume) = self.costumes.get_mut(look.costume) {
                     let changed = costume.show(look.size);
-                    if first && costume.heavy {
+                    if costume.heavy && (changed || !self.prepared.contains(&look.costume)) {
                         large.push(look.costume);
                     }
                     self.costumes.changes += changed as u32;
@@ -1095,7 +1097,8 @@ impl Renderer for CpuRenderer {
             }
         }
         // Where scripts can ask for colors, they will likely do so of these.
-        if !large.is_empty() && self.keeps_pen && !self.costumes.colors {
+        if !large.is_empty() && self.keeps_pen {
+            self.prepared.extend(&large);
             self.costumes.decode_beside(large, 0.0, true);
         }
     }
