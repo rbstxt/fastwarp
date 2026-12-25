@@ -19,6 +19,8 @@ pub const CMD: u64 = 2560
 pub const DRAWN: u64 = 2624
 // Set along with the dirty word of any target, so that the host need not look at all of them.
 pub const ANY_DIRTY: u64 = 2604
+// Set along with a pen command count, so that a pass need not read all of them.
+pub const CMD_SEEN: u64 = 2608
 // The word after it is the host's: a thread was started or stopped.
 pub const SCRATCH_TEXT: u64 = 4096
 
@@ -4713,6 +4715,7 @@ priv fn cmd_add_run(kind: u32, first: u32) needs { std.Unsafe, Heap } {
     wr32(rp + 8u64, 1u32)
     wr32(CMD + 28u64, idx + 1u32)
     wr32(CMD + 40u64, kind)
+    wr32(CMD_SEEN, 1u32)
 }
 
 @overflow(wrap)
@@ -4748,6 +4751,7 @@ pub fn rt_cmd_reset() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 0u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_SEEN, 0u32)
     }
 }
 
@@ -4886,6 +4890,7 @@ priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs 
     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
     pen_line_words(t, q, x0in, y0in, x1in, y1in, rdf64(t + 128u64))
     wr32(CMD + 4u64, idx + 1u32)
+    wr32(CMD_SEEN, 1u32)
     cmd_add_run(0u32, idx)
 }
 
@@ -4898,6 +4903,7 @@ pub fn rt_pen_clear() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 1u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_SEEN, 1u32)
     }
 }
 
@@ -5347,6 +5353,7 @@ pub fn rt_pen_stamp(t32: u32) {
         wrf32(q + 56u64, 0.0f32)
         wrf32(q + 60u64, 0.0f32)
         wr32(CMD + 16u64, idx + 1u32)
+        wr32(CMD_SEEN, 1u32)
         cmd_add_run(1u32, idx)
     }
 }
@@ -6812,29 +6819,33 @@ pub fn rt_sweep() {
 // back. 0: back to the host. 1: another pass. 2: another, unless rt_tick says that time is up.
 @overflow(wrap)
 @export("rt_pass")
-pub fn rt_pass(until: f64) -> u32 {
+pub fn rt_pass(state: u32, until: f64, active: u32, idle: u32, found: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        let s: u64 = rd32(ctrl(C_SCHED)).to_u64()
-        let passes: u32 = rd32(s + S_PASSES) + 1u32 + rd32(IO + IO_GIVEN) - rd32(IO + IO_BUDGET)
-        wr32(IO + IO_GIVEN, 0u32)
-        wr32(IO + IO_BUDGET, 0u32)
+        let s: u64 = state.to_u64()
+        let given: u32 = rd32(IO + IO_GIVEN)
+        let budget: u32 = rd32(IO + IO_BUDGET)
+        let passes: u32 = rd32(s + S_PASSES) + 1u32 + given - budget
+        if (given | budget) != 0u32 {
+            wr32(IO + IO_GIVEN, 0u32)
+            wr32(IO + IO_BUDGET, 0u32)
+        }
         wr32(s + S_PASSES, passes)
         wr32(s + S_FIRST, 1u32)
         wr32(s + S_NEXT, 0u32)
-        let stopped: u32 = rd32(s + S_STOPPED)
-        let changed: u32 = stopped | (rd32(s + S_AGAIN) << 1u32)
-        wr32(s + S_AGAIN, 0u32)
+        let stopped: u32 = found
+        let again: u32 = rd32(s + S_AGAIN)
+        let changed: u32 = stopped | (again << 1u32)
+        if again != 0u32 { wr32(s + S_AGAIN, 0u32) }
         if rd32(s + S_DETACHED) != 0u32 {
             wr32(s + S_STOPPED, changed)
             return 0u32
         }
         if stopped != 0u32 { rt_sweep() }
-        if changed != 0u32 { wr32(s + S_STOPPED, 2u32) }
-        let active: u32 = rd32(s + S_ACTIVE)
+        wr32(s + S_STOPPED, if changed != 0u32 { 2u32 } else { 0u32 })
         let count: u32 = rd32(s + S_COUNT)
         if until == 0.0 || active == 0u32 || count == 0u32 { return 0u32 }
         // Neither the time, the input nor any variable is different in the next pass: it would go the same way.
-        if changed == 0u32 && active == rd32(s + S_IDLE) { return 0u32 }
+        if changed == 0u32 && active == idle { return 0u32 }
         let seen: u32 = rd32(IO + 20u64) | rd32(CMD + 44u64)
         if until < 0.0 {
             let more: f64 = 0.0 - until - passes.to_f64()
@@ -6846,7 +6857,7 @@ pub fn rt_pass(until: f64) -> u32 {
             }
             return 1u32
         }
-        if (seen | rd32(CMD + 4u64) | rd32(CMD + 16u64) | rd32(CMD + 28u64) | rd32(CMD + 36u64)) != 0u32 { return 0u32 }
+        if (seen | rd32(CMD_SEEN)) != 0u32 { return 0u32 }
         let left: u32 = rd32(s + S_LEFT)
         if left == 0u32 { return 2u32 }
         wr32(s + S_LEFT, left - 1u32)
@@ -7088,7 +7099,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_delete_clone(0u32)
         rt_clones_flush()
         rt_sweep()
-        let _ = rt_pass(0.0)
+        let _ = rt_pass(0u32, 0.0, 0u32, 0u32, 0u32)
         let _ = rt_tick(0.0, 0.0)
         rt_gc_maybe()
         let _ = rt_look()
