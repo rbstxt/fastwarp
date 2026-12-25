@@ -15,7 +15,6 @@ pub fn analyze(mut c: C) {
         c.changed = false
         kinds(mut c)
     }
-    const_var_bounds(mut c)
     endless(mut c)
     circles(mut c)
     c.changed = true
@@ -828,43 +827,6 @@ pub fn arith_kind(c: C, n: N) -> u64 {
         _ => {}
     }
     m
-}
-
-/// 初期値と全代入がすべて小さな整数定数(負の0なし)だけの変数の範囲
-fn const_var_bounds(mut c: C) {
-    let n = c.vs.len()
-    c.vbounds = Vec.filled<Bounds>(n, unknown_bounds())
-    let wrote = Vec.filled<bool>(n, false)
-    for v in 0..n {
-        if c.vs[v].list || c.vs[v].keep || (c.vs[v].m & 60) != 0 { continue }
-        let bits = std.bytes.load_u64_le(c.img, c.ts[c.vs[v].t].vars + c.vs[v].off)
-        if bits == 0x8000_0000_0000_0000 { continue }
-        let f = f64.from_bits(bits)
-        if f != f || f < -1073741824.0 || f > 1073741823.0 || f != f.floor() { continue }
-        let k = f.to_i64()
-        c.vbounds[v] = Bounds { lo: k, hi: k }
-    }
-    for i in 1..c.ss.len() {
-        let s = c.ss[i]
-        if s.op == Sp.Set {
-            let v = s.a
-            if v >= n || c.vbounds[v].lo > c.vbounds[v].hi { continue }
-            let e = c.ns[s.b]
-            if e.op == Op.Num && e.f == e.f && e.f.to_bits() != 0x8000_0000_0000_0000 && e.f >= -1073741824.0 && e.f <= 1073741823.0 && e.f == e.f.floor() {
-                let k = e.f.to_i64()
-                if k < c.vbounds[v].lo { c.vbounds[v].lo = k }
-                if k > c.vbounds[v].hi { c.vbounds[v].hi = k }
-                wrote[v] = true
-            } else {
-                c.vbounds[v] = unknown_bounds()
-            }
-        } else if s.op == Sp.For {
-            if s.a < n { c.vbounds[s.a] = unknown_bounds() }
-        } else if s.op == Sp.Edge {
-            if s.b < n { c.vbounds[s.b] = unknown_bounds() }
-        }
-    }
-    for v in 0..n { if !wrote[v] { c.vbounds[v] = unknown_bounds() } }
 }
 
 fn kinds(mut c: C) {

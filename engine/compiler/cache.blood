@@ -475,8 +475,7 @@ pub fn var_bounds(c: C, v: u64) -> Bounds {
     let k = c.have[v] >> 8
     if k != 0 { return c.bounds[k - 1] }
     // 合流などで今の範囲が分からなくても、ループを通しての範囲からは出ない
-    if !c.vs[v].list && c.locd[v] != NONE { return c.hull[v] }
-    if v < c.vbounds.len() && c.vbounds[v].lo <= c.vbounds[v].hi { c.vbounds[v] } else { unknown_bounds() }
+    if !c.vs[v].list && c.locd[v] != NONE { c.hull[v] } else { unknown_bounds() }
 }
 
 pub fn remember_bounds(mut c: C, v: u64, r: Bounds) {
@@ -983,7 +982,7 @@ fn steady_floors_expr(c: C, i: u64, m: Vec<u64>, mut found: Vec<(Op, u64)>) {
     let n = c.ns[i]
     if n.op is .Floor | .Ceil | .Round {
         let a = c.ns[n.a]
-        if a.op == Op.Var && !c.vs[a.a].list && (m[a.a] & 102) == 0 && (c.have[a.a] & 1) != 0 && (c.vs[a.a].m & 60) == 0 && found.len() < 4 {
+        if a.op == Op.Var && !c.vs[a.a].list && (m[a.a] & 102) == 0 && (c.have[a.a] & 1) != 0 && found.len() < 4 {
             let dup = false
             for x in found { if x.0 == n.op && x.1 == a.a { dup = true } }
             for x in c.floors { if x.op == n.op && x.v == a.a { dup = true } }
@@ -1033,6 +1032,8 @@ pub fn remember_floors(mut c: C, body: u64, m: Vec<u64>) -> u64 {
         let il = local(mut c, TI)
         let ok = local(mut c, TI)
         read(mut c, x.1)
+        c.b(0xBD)
+        to_num(mut c)
         oper(mut c, x.0)
         c.tee_(fl)
         whole_index(mut c)
@@ -1388,18 +1389,140 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     if loop_stmt.op == Sp.Repeat {
         totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0)
-        // 小さな整数定数しか入らない変数もi32で持ち、内側ループの変換やXMM退避を減らす
-        let added: u64 = 0
-        for v in 0..c.vs.len() {
-            if added >= 6 { break }
-            if c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 || (m[v] & 22) != 2 { continue }
-            if v >= c.vbounds.len() || c.vbounds[v].lo > c.vbounds[v].hi { continue }
-            activate_integer(mut c, v, c.vbounds[v], mut active)
-            c.hull[v] = c.vbounds[v]
-            added += 1
-        }
     }
     active
+}
+
+fn const_writes_walk(c: C, head: u64, mut lo: Vec<i64>, mut hi: Vec<i64>, mut ok: Vec<bool>, mut saw: Vec<bool>, start: u64) -> u64 {
+    let count = start
+    let i = head
+    while i != 0 && count <= 120 {
+        let s = c.ss[i]
+        count += 1
+        match s.op {
+            .Set => {
+                let v = s.a
+                if v < ok.len() && ok[v] {
+                    let e = c.ns[s.b]
+                    if e.op == Op.Num && e.f == e.f && e.f.to_bits() != 0x8000_0000_0000_0000 && e.f >= -1000000000.0 && e.f <= 1000000000.0 && e.f == e.f.floor() {
+                        let k = e.f.to_i64()
+                        if !saw[v] { lo[v] = k; hi[v] = k; saw[v] = true } else {
+                            if k < lo[v] { lo[v] = k }
+                            if k > hi[v] { hi[v] = k }
+                        }
+                    } else {
+                        ok[v] = false
+                    }
+                }
+            }
+            .If => {
+                count = const_writes_walk(c, s.b, mut lo, mut hi, mut ok, mut saw, count)
+                count = const_writes_walk(c, s.c, mut lo, mut hi, mut ok, mut saw, count)
+            }
+            .Repeat | .Until | .While | .Forever => {
+                count = const_writes_walk(c, s.b, mut lo, mut hi, mut ok, mut saw, count)
+            }
+            .For => {
+                if s.a < ok.len() { ok[s.a] = false }
+                count = const_writes_walk(c, s.c, mut lo, mut hi, mut ok, mut saw, count)
+            }
+            .Edge => {
+                if s.b < ok.len() { ok[s.b] = false }
+            }
+            _ => {}
+        }
+        i = s.nx
+    }
+    count
+}
+
+/// ループ内の代入がすべて小さな整数定数(負の0なし)だけの変数と、入口で確かめるべき範囲を集める。
+/// 作品全体ではなくこのループの中だけを見て、入口で実際の値を確かめる(ホスト書き換えにも安全)。
+pub fn const_loop_ints(c: C, s: S, m: Vec<u64>, before: Vec<u64>, guesses: Vec<u64>) -> Vec<(u64, Bounds)> {
+    let found: Vec<(u64, Bounds)> = []
+    if breaks(c) || !c.warp || m[c.vs.len()] != 0 { return found }
+    let n = c.vs.len()
+    let lo = Vec.filled<i64>(n, 0)
+    let hi = Vec.filled<i64>(n, 0)
+    let ok = Vec.filled<bool>(n, true)
+    let saw = Vec.filled<bool>(n, false)
+    if const_writes_walk(c, s.b, mut lo, mut hi, mut ok, mut saw, 0) > 120 { return found }
+    for v in 0..n {
+        if found.len() >= 6 { break }
+        if !ok[v] || !saw[v] || c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 || (m[v] & 22) != 2 { continue }
+        if has_id(guesses, v) { continue }
+        let rlo = if lo[v] < 0 { lo[v] } else { 0 }
+        let rhi = if hi[v] > 0 { hi[v] } else { 0 }
+        if (before[v] >> 8) != 0 {
+            let b0 = c.bounds[(before[v] >> 8) - 1]
+            if b0.lo <= b0.hi && b0.lo >= -1000000000 && b0.hi <= 1000000000 {
+                if b0.lo < rlo { rlo = b0.lo }
+                if b0.hi > rhi { rhi = b0.hi }
+            }
+        }
+        found.push((v, Bounds { lo: rlo, hi: rhi }))
+    }
+    found
+}
+
+/// const_loop_intsの各変数が入口で指定範囲の正確な整数(負の0・小数・NaN・文字列でない)であることを確かめる
+pub fn check_const_ints(mut c: C, cints: Vec<(u64, Bounds)>, before: Vec<u64>, had: bool) -> (Vec<(u64, bool)>, bool) {
+    let has = had
+    let pre: Vec<(u64, bool)> = []
+    for item in cints {
+        let v = item.0
+        let r = item.1
+        if (before[v] >> 8) != 0 {
+            let b0 = c.bounds[(before[v] >> 8) - 1]
+            if b0.lo <= b0.hi && b0.lo >= r.lo && b0.hi <= r.hi {
+                pre.push((NONE, false))
+                continue
+            }
+        }
+        let t = local(mut c, TI)
+        c.get_(c.loc[v])
+        whole_index(mut c)
+        c.tee_(t)
+        c.b(0xB7)
+        c.b(0xBD)
+        c.get_(c.loc[v])
+        c.b(0xBD)
+        c.b(0x51)
+        if has { c.b(0x71) }
+        c.get_(t)
+        c.i32(r.lo)
+        c.b(0x6B)
+        c.i32(r.hi - r.lo + 1)
+        c.b(0x49)
+        c.b(0x71)
+        has = true
+        pre.push((t, true))
+    }
+    (pre, has)
+}
+
+pub fn believe_const(mut c: C, cints: Vec<(u64, Bounds)>, mut known: Vec<u64>) {
+    for item in cints {
+        let v = item.0
+        let r = item.1
+        if (known[v] >> 8) != 0 {
+            let was = c.bounds[(known[v] >> 8) - 1]
+            if was.lo <= was.hi && was.lo >= r.lo && was.hi <= r.hi { continue }
+        }
+        c.bounds.push(r)
+        known[v] = (known[v] & 255) | (c.bounds.len() << 8)
+        c.sure.push(v)
+    }
+}
+
+pub fn const_integers(mut c: C, cints: Vec<(u64, Bounds)>, cpre: Vec<(u64, bool)>, mut active: Vec<u64>) {
+    for k in 0..cints.len() {
+        let v = cints[k].0
+        if c.locd[v] != NONE { continue }
+        let p = if k < cpre.len() { cpre[k].0 } else { NONE }
+        activate_from(mut c, v, cints[k].1, p, mut active)
+        c.hull[v] = cints[k].1
+    }
 }
 
 /// 回数の分からないループで動く候補を、i32のローカルで持つ。周の先頭ではいつも[-lim, lim-1]にあることを
