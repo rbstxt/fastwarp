@@ -128,6 +128,7 @@ export function bw(p) {
   // Relaxed SIMD in one of the two runs of every seed.
   const c = e.bwc_parse_for(q, src.length, process.env.PAUSES ? 0 : 1) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base); const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
   const h = checkHints(b(0)); hinted += h.hints; told += h.told; untold += h.bare;
+  bw.mock = m;
   new Uint8Array(m.memory.buffer).set(b(2), base); const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
   paused += +info.scripts.some(x => x.hat === 'flag' && x.frame);
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
@@ -325,11 +326,12 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const reachBad = +(await (await import('./reach.mjs')).checkReach(bw, tw, rnd, 400));
   const countBad = +(await (await import('./counting.mjs')).checkCounting(bw, tw, rnd, 600));
   const helpersBad = +(await (await import('./helpers.mjs')).checkHelpers(bw, tw, rnd, 1000));
+  const listLoopsBad = +(await (await import('./listloops.mjs')).checkListLoops(bw, tw));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
   console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); console.log(`${hinted} branch hints, all on their branches, in ${told} functions; ${untold} could have had some`); if (process.env.PAUSES) console.log(`${paused} projects compiled to pause`);
-  process.exit(bad || (process.env.PAUSES && !paused) || !items || !hinted || untold * 100 > told || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad ? 1 : 0);
+  process.exit(bad || (process.env.PAUSES && !paused) || !items || !hinted || untold * 100 > told || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad || listLoopsBad ? 1 : 0);
 }

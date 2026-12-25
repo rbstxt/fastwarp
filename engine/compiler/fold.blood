@@ -733,6 +733,277 @@ fn ftry_closed(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, known: bool) -> bo
     true
 }
 
+/// 数だけを扱うループの、平らな命令の列。式の木をたどる fstep より何倍も速く、同じ答えになる。
+/// 命令は1つがu64: 種類8ビット、重さ8ビット、書く所、読む所2つが16ビットずつ。飛び先は書く所に入る。
+/// 重さは fstep が数える仕事と同じになるように付ける
+struct Flat {
+    ops: Vec<u64>, vals: Vec<f64>,
+    /// 変数の置き場所。まだなければNONE
+    slot: Vec<u64>,
+    vars: Vec<u64>,
+    /// 今の所で必ず数の入っている変数か
+    known: Vec<bool>,
+    /// 平らにできないものがあった
+    bad: bool
+}
+
+const L_ADD: u64 = 0
+const L_SUB: u64 = 1
+const L_MUL: u64 = 2
+const L_DIV: u64 = 3
+const L_MOD: u64 = 4
+const L_ABS: u64 = 5
+const L_FLOOR: u64 = 6
+const L_CEIL: u64 = 7
+const L_SQRT: u64 = 8
+const L_ROUND: u64 = 9
+const L_MOVE: u64 = 10
+const L_LT: u64 = 11
+const L_GT: u64 = 12
+const L_EQ: u64 = 13
+/// 真か(0か1に)、偽か
+const L_TRUE: u64 = 14
+const L_FALSE: u64 = 15
+/// くりかえす回数、次の周へ(もうなければ飛ぶ)
+const L_TIMES: u64 = 16
+const L_NEXT: u64 = 17
+/// 数え上げが終わりの値より小さくなければ飛ぶ
+const L_BELOW: u64 = 18
+const L_JUMP: u64 = 19
+/// 偽なら飛ぶ、真なら飛ぶ
+const L_UNLESS: u64 = 20
+const L_IF: u64 = 21
+
+fn lop(mut l: Flat, op: u64, weight: u64, to: u64, a: u64, b: u64) -> u64 {
+    if weight > 255 || to > 65535 || a > 65535 || b > 65535 || l.ops.len() > 65000 { l.bad = true }
+    l.ops.push(op | (weight << 8) | (to << 16) | (a << 32) | (b << 48))
+    l.ops.len() - 1
+}
+
+/// atの命令の飛び先を、次に書く命令にする
+fn lland(mut l: Flat, at: u64) { l.ops[at] = l.ops[at] | (l.ops.len() << 16) }
+
+fn lval(mut l: Flat, x: f64) -> u64 {
+    l.vals.push(x)
+    l.vals.len() - 1
+}
+
+fn lvar(mut l: Flat, env: Vec<FV>, v: u64) -> u64 {
+    if l.slot[v] == NONE {
+        l.slot[v] = lval(mut l, env[v].f)
+        l.vars.push(v)
+    }
+    l.slot[v]
+}
+
+/// 式を平らにする。答えの置き場所と、真偽値かどうか。extra: 最後の命令に足す重さ。to: 答えを置く所、どこでもよければNONE
+fn lexpr(mut l: Flat, c: C, env: Vec<FV>, i: u64, extra: u64, to: u64) -> (u64, bool) {
+    if l.bad { return (0, false) }
+    let n = c.ns[i]
+    let op = NONE
+    match n.op {
+        .Num | .Var | .True => {
+            if n.op == Op.Var && !l.known[n.a] {
+                l.bad = true
+                return (0, false)
+            }
+            let from = if n.op == Op.Var { lvar(mut l, env, n.a) } else { lval(mut l, if n.op == Op.True { 1.0 } else { n.f }) }
+            let at = if to == NONE { lval(mut l, 0.0) } else { to }
+            lop(mut l, L_MOVE, extra + 1, at, from, 0)
+            return (at, n.op == Op.True)
+        }
+        .And | .Or => {
+            let x = lexpr(mut l, c, env, n.a, 0, NONE)
+            let at = lval(mut l, 0.0)
+            lop(mut l, L_TRUE, extra + 1, at, x.0, 0)
+            let skip = lop(mut l, if n.op == Op.And { L_UNLESS } else { L_IF }, 0, 0, at, 0)
+            let y = lexpr(mut l, c, env, n.b, 0, NONE)
+            lop(mut l, L_TRUE, 0, at, y.0, 0)
+            lland(mut l, skip)
+            return (at, true)
+        }
+        .Not => { op = L_FALSE }
+        .Abs => { op = L_ABS }
+        .Floor => { op = L_FLOOR }
+        .Ceil => { op = L_CEIL }
+        .Sqrt => { op = L_SQRT }
+        .Round => { op = L_ROUND }
+        .Add => { op = L_ADD }
+        .Sub => { op = L_SUB }
+        .Mul => { op = L_MUL }
+        .Div => { op = L_DIV }
+        .Mod => { op = L_MOD }
+        .Lt => { op = L_LT }
+        .Gt => { op = L_GT }
+        .Eq => { op = L_EQ }
+        _ => {
+            l.bad = true
+            return (0, false)
+        }
+    }
+    let weight = extra + 1
+    // 変数と数はそのまま読む
+    let x = lleaf(mut l, c, env, n.a)
+    if x == NONE { x = lexpr(mut l, c, env, n.a, 0, NONE).0 } else { weight += 1 }
+    let y: u64 = 0
+    if op < L_ABS || (op >= L_LT && op <= L_EQ) {
+        y = lleaf(mut l, c, env, n.b)
+        if y == NONE { y = lexpr(mut l, c, env, n.b, 0, NONE).0 } else { weight += 1 }
+    }
+    let at = if to == NONE { lval(mut l, 0.0) } else { to }
+    lop(mut l, op, weight, at, x, y)
+    (at, op == L_FALSE || op == L_LT || op == L_GT || op == L_EQ)
+}
+
+/// 変数か数なら、その置き場所。ほかの式ならNONE
+fn lleaf(mut l: Flat, c: C, env: Vec<FV>, i: u64) -> u64 {
+    let n = c.ns[i]
+    if n.op == Op.Num { return lval(mut l, n.f) }
+    if n.op != Op.Var { return NONE }
+    if !l.known[n.a] {
+        l.bad = true
+        return 0
+    }
+    lvar(mut l, env, n.a)
+}
+
+fn lrun(mut l: Flat, c: C, env: Vec<FV>, head: u64, depth: u64) {
+    if depth > 60 { l.bad = true }
+    let i = head
+    while i != 0 && !l.bad {
+        lstep(mut l, c, env, i, 1, depth)
+        i = c.ss[i].nx
+    }
+}
+
+/// weight: 文1つの重さ。いちばん外のループは数えない
+fn lstep(mut l: Flat, c: C, env: Vec<FV>, i: u64, weight: u64, depth: u64) {
+    let s = c.ss[i]
+    let before = l.known.clone()
+    match s.op {
+        .Set => {
+            let to = lvar(mut l, env, s.a)
+            // 真偽値は数ではないので、変数には入れない
+            if lexpr(mut l, c, env, s.b, weight, to).1 { l.bad = true }
+            l.known[s.a] = true
+        }
+        .Repeat => {
+            let n = lexpr(mut l, c, env, s.a, weight, NONE)
+            if s.b == 0 { return }
+            lop(mut l, L_TIMES, 0, n.0, n.0, 0)
+            let next = lop(mut l, L_NEXT, 0, 0, n.0, 0)
+            lrun(mut l, c, env, s.b, depth + 1)
+            lop(mut l, L_JUMP, 0, next, 0, 0)
+            lland(mut l, next)
+            l.known = move before
+        }
+        .For => {
+            let k = lval(mut l, 0.0)
+            let one = lval(mut l, 1.0)
+            if weight != 0 { lop(mut l, L_MOVE, weight, k, lval(mut l, 0.0), 0) }
+            let top = l.ops.len()
+            let end = lexpr(mut l, c, env, s.b, 0, NONE)
+            let out = lop(mut l, L_BELOW, 0, 0, k, end.0)
+            lop(mut l, L_ADD, 0, k, k, one)
+            lop(mut l, L_MOVE, 0, lvar(mut l, env, s.a), k, 0)
+            l.known[s.a] = true
+            lrun(mut l, c, env, s.c, depth + 1)
+            lop(mut l, L_JUMP, 0, top, 0, 0)
+            lland(mut l, out)
+            l.known = move before
+        }
+        .Until | .While => {
+            if weight != 0 {
+                let none = lval(mut l, 0.0)
+                lop(mut l, L_MOVE, weight, none, none, 0)
+            }
+            let top = l.ops.len()
+            let x = lexpr(mut l, c, env, s.a, 0, NONE)
+            let out = lop(mut l, if s.op == Sp.Until { L_IF } else { L_UNLESS }, 0, 0, x.0, 0)
+            lrun(mut l, c, env, s.b, depth + 1)
+            lop(mut l, L_JUMP, 0, top, 0, 0)
+            lland(mut l, out)
+            l.known = move before
+        }
+        .If => {
+            let x = lexpr(mut l, c, env, s.a, weight, NONE)
+            let no = lop(mut l, L_UNLESS, 0, 0, x.0, 0)
+            lrun(mut l, c, env, s.b, depth + 1)
+            let then = l.known.clone()
+            l.known = move before
+            let end = lop(mut l, L_JUMP, 0, 0, 0, 0)
+            lland(mut l, no)
+            lrun(mut l, c, env, s.c, depth + 1)
+            lland(mut l, end)
+            for k in 0..then.len() { if !then[k] { l.known[k] = false } }
+        }
+        _ => { l.bad = true }
+    }
+}
+
+/// 数だけのループなら最後まで計算して true。続けられなくなったら e.fail も立つ。ほかのループなら何もせず false
+fn flat_fold(c: C, mut e: FE, mut env: Vec<FV>, i: u64) -> bool {
+    let l = Flat { ops: [], vals: [], slot: Vec.filled<u64>(env.len(), NONE), vars: [], known: Vec.filled<bool>(env.len(), false), bad: false }
+    for v in 0..env.len() { l.known[v] = env[v].k == FN }
+    lstep(mut l, c, env, i, 0, 0)
+    if l.bad { return false }
+    // 通る道によって、数が入ったり入らなかったりする
+    for v in l.vars { if !l.known[v] { return false } }
+    flat_run(l.ops, mut l.vals, mut e)
+    if !e.fail { for v in l.vars { env[v] = fnumv(l.vals[l.slot[v]]) } }
+    true
+}
+
+fn lnum(x: f64) -> f64 { if x == x { x } else { 0.0 } }
+
+fn flat_run(ops: Vec<u64>, mut vals: Vec<f64>, mut e: FE) {
+    let work: u64 = 0
+    let pc: u64 = 0
+    while pc < ops.len() {
+        let o = ops[pc]
+        pc += 1
+        work += (o >> 8) & 255
+        if work > FOLD_WORK {
+            e.fail = true
+            e.work = FOLD_WORK + 1
+            return
+        }
+        let to = (o >> 16) & 65535
+        let a = vals[(o >> 32) & 65535]
+        let b = vals[o >> 48]
+        let k = o & 255
+        if k == L_ADD { vals[to] = lnum(a) + lnum(b) }
+        else if k == L_SUB { vals[to] = lnum(a) - lnum(b) }
+        else if k == L_MUL { vals[to] = lnum(a) * lnum(b) }
+        else if k == L_DIV { vals[to] = lnum(a) / lnum(b) }
+        else if k == L_MOD { vals[to] = fmod(lnum(a), lnum(b)) }
+        else if k == L_ABS { vals[to] = lnum(a).abs() }
+        else if k == L_FLOOR { vals[to] = lnum(a).floor() }
+        else if k == L_CEIL { vals[to] = lnum(a).ceil() }
+        else if k == L_SQRT { vals[to] = lnum(a).sqrt() }
+        else if k == L_ROUND { vals[to] = fround(lnum(a)) }
+        else if k == L_MOVE { vals[to] = a }
+        else if k == L_TRUE { vals[to] = if a != 0.0 && a == a { 1.0 } else { 0.0 } }
+        else if k == L_FALSE { vals[to] = if a != 0.0 && a == a { 0.0 } else { 1.0 } }
+        else if k == L_TIMES { vals[to] = (lnum(a) + 0.49999999999999994).floor() }
+        else if k == L_NEXT { if a >= 1.0 { vals[(o >> 32) & 65535] = a - 1.0 } else { pc = to } }
+        else if k == L_BELOW { if !(a < lnum(b)) { pc = to } }
+        else if k == L_JUMP { pc = to }
+        else if k == L_UNLESS { if !(a != 0.0 && a == a) { pc = to } }
+        else if k == L_IF { if a != 0.0 && a == a { pc = to } }
+        else if a != a || b != b {
+            // NaNの比べ方は fcompare と同じく畳まない
+            e.fail = true
+            e.work = work
+            return
+        }
+        else if k == L_LT { vals[to] = if a < b { 1.0 } else { 0.0 } }
+        else if k == L_GT { vals[to] = if a > b { 1.0 } else { 0.0 } }
+        else { vals[to] = if a == b { 1.0 } else { 0.0 } }
+    }
+    e.work = work
+}
+
 // ループ1つの畳み込みを試す。成功すれば env は終了時の値になり、
 // 書いた変数を最初に書いた順で返す。失敗なら何も変えない
 fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>) -> bool {
@@ -742,7 +1013,7 @@ fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>)
     let trial = env.clone()
     e.work = 0
     e.fail = false
-    fstep(mut c, mut e, mut trial, i, 0)
+    if !flat_fold(c, mut e, mut trial, i) { fstep(mut c, mut e, mut trial, i, 0) }
     // 畳めなかった仕事にも時間はかかっている
     e.total = if e.work < e.total { e.total - e.work } else { 0 }
     e.work = 0

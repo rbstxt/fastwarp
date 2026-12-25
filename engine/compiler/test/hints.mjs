@@ -34,9 +34,9 @@ export function check (u) {
       for (let k = rd(); k--;) { rd(); p++; }
       while (p < stop) {
         const at = p, op = u[p++];
-        if (op === 2 || op === 3 || op === 4 || op === 6) { type(); open.push(op === 4 ? { at, sides: [false, false], side: 0 } : null); }
+        if (op === 2 || op === 3 || op === 4 || op === 6) { type(); open.push(op === 4 ? { at, sides: [false, false], side: 0, loops: false } : null); if (op === 3) { const x = open.findLast(x => x); if (x && !x.side) x.loops = true; } }
         else if (op === 5) open.at(-1).side = 1;
-        else if (op === 0x0b) { const x = open.pop(); if (x) ifs.set(x.at - start, x.sides); }
+        else if (op === 0x0b) { const x = open.pop(); if (x) ifs.set(x.at - start, x); }
         else if (op === 0x10 || op === 0x11) { const g = rd(); if (op === 0x11) rd(); if (op === 0x11 || g < imports + HELPERS) { const x = open.findLast(x => x); if (x) x.sides[x.side] = true; } }
         else if (op === 0x0e) { for (let k = rd() + 1; k--;) rd(); }
         else if (op === 7 || op === 8 || op === 0x0c || op === 0x0d || (op >= 0x20 && op <= 0x24)) rd();
@@ -51,10 +51,11 @@ export function check (u) {
       const mine = hints.get(f) ?? [];
       let last = -1;
       for (const [at, likely] of mine) {
-        const sides = ifs.get(at);
-        assert(sides, `function ${f}: a hint at ${at}, which is no if`);
+        const x = ifs.get(at), sides = x?.sides;
+        assert(x, `function ${f}: a hint at ${at}, which is no if`);
         assert(at > last, 'hints in order'); last = at;
-        assert(sides[likely ? 1 : 0] && !sides[likely ? 0 : 1], `function ${f}: the hint at ${at} points at the slow side`);
+        // The way into a loop whose values were checked at its entry is likely, whatever the loop calls.
+        assert((likely && x.loops) || (sides[likely ? 1 : 0] && !sides[likely ? 0 : 1]), `function ${f}: the hint at ${at} points at the slow side`);
       }
       total += mine.length;
       if (mine.length) told++;
