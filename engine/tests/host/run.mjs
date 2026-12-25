@@ -1057,6 +1057,76 @@ await (async () => {
         }
     }
 
+    // Such a loop keeps its variables to itself while it goes round. Whoever comes in between finds them as they are, and what he
+    // leaves counts; and it goes on in the loop, and with the variables, that it was left in.
+    {
+        const add = (b, x, y) => b.expr('operator_add', {NUM1: x, NUM2: y});
+        const times = (b, x, y) => b.expr('operator_multiply', {NUM1: x, NUM2: y});
+        const until = (b, condition, ...body) => b.stmt('control_repeat_until', {CONDITION: condition, SUBSTACK: b.chain(body)});
+        const is = (b, x, y) => b.expr('operator_equals', {OPERAND1: x, OPERAND2: y});
+        const start = async (names, make) => {
+            const b = new ProjectBuilder('warp_goes_on');
+            for (const v of [...names, 'go', 'done']) b.variable(v, 0);
+            const v = name => b.variableExpr(name);
+            b.flag([b.callProc(b.procedure('all', [], [...make(b, v), b.setVar('done', 1)], {warp: true, y: 300}), [])]);
+            let t = 1000000;
+            const runtime = await compileBuilt(b, {clock: () => ++t});
+            runtime.greenFlag();
+            const step = () => { stepBuilt(runtime); return Object.fromEntries([...names, 'done'].map(name => [name, readBuiltVar(runtime, name)])); };
+            const set = (name, value) => {
+                runtime.values.refresh();
+                runtime.values.writeF64(builtTarget(runtime).variableAddress(builtTarget(runtime).info.variables.find(x => x.name === name)), value);
+            };
+            return {runtime, step, set};
+        };
+
+        const other = await start(['n', 'rounds', 'seen', 'seenItem', 'seenRounds'], (b, v) => {
+            b.list('l', [0]);
+            b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([
+                b.setVar('seen', v('n')), b.setVar('seenItem', b.itemExpr('l', 1)), b.setVar('seenRounds', v('rounds')), b.setVar('n', 5), b.replaceList('l', 1, 7)])})]);
+            return [until(b, is(b, v('go'), 1), b.changeVar('n', 1), b.changeVar('rounds', 1), b.replaceList('l', 1, add(b, b.itemExpr('l', 1), 2)))];
+        });
+        for (let k = 0, last = {n: 0, rounds: 0}, item = 0; k < 3; k++) {
+            const now = other.step(), rounds = now.rounds - last.rounds;
+            assert.ok(rounds > 1000);
+            assert.deepEqual([now.seen, now.seenItem, now.seenRounds], [last.n, item, last.rounds], 'another script sees what the loop has done');
+            assert.equal(now.n, 5 + rounds, 'the loop goes on with what another script has written');
+            [last, item] = [now, 7 + rounds * 2];
+        }
+
+        const calls = await start(['n', 'm', 'a', 'bad', 'rounds'], (b, v) => {
+            const bump = b.procedure('bump', [['by', 's']], [b.changeVar('n', b.argExpr('by')), b.setVar('m', times(b, v('n'), 2))], {warp: true, y: 600});
+            const not = (x, y) => b.stmt('control_if', {CONDITION: b.expr('operator_not', {OPERAND: is(b, x, y)}), SUBSTACK: b.changeVar('bad', 1)});
+            return [until(b, is(b, v('go'), 1), b.setVar('a', v('n')), b.callProc(bump, [3]), not(v('n'), add(b, v('a'), 3)), b.changeVar('n', 1),
+                not(v('m'), add(b, times(b, v('a'), 2), 6)), b.changeVar('rounds', 1))];
+        });
+        for (let k = 0, last = 0; k < 3; k++) {
+            const now = calls.step();
+            assert.ok(now.rounds > last + 1000);
+            assert.deepEqual([now.bad, now.n, now.m], [0, now.rounds * 4, now.rounds * 8 - 2], 'a block that the loop calls writes its variable');
+            last = now.rounds;
+        }
+
+        // Neither of these can end by its own work.
+        const nested = await start(['inner', 'outer', 'after', 'open'], (b, v) => [
+            until(b, is(b, v('go'), 1), b.changeVar('outer', 1), until(b, is(b, v('open'), 1), b.changeVar('inner', 1)), b.changeVar('after', 1))]);
+        const first = nested.step(), second = nested.step();
+        assert.ok(first.inner > 1000 && second.inner > first.inner + 1000);
+        assert.deepEqual([second.outer, second.after], [1, 0], 'goes on in the inner loop');
+        nested.set('open', 1);
+        const third = nested.step();
+        assert.ok(third.outer > 1000);
+        assert.deepEqual([third.inner, third.after], [second.inner, third.outer], 'then in the outer one');
+        nested.set('open', 0);
+        const fourth = nested.step();
+        assert.ok(fourth.inner > third.inner + 1000);
+        assert.deepEqual([fourth.outer, fourth.after, fourth.done], [third.outer + 1, third.after, 0], 'and in the inner one again');
+        nested.set('open', 1);
+        nested.set('go', 1);
+        const end = nested.step();
+        assert.deepEqual([end.outer, end.after, end.inner, end.done], [fourth.outer, fourth.outer, fourth.inner, 1], 'and comes to its end');
+    }
+
     // So is one that waits for the time of day. The 500 ms are those of the whole turn, not of each block.
     for (const [name, holds, turns] of [['one of 700 ms', [700], 1], ['two of 300 ms', [300, 300], 1], ['one of 300 ms', [300], 0]]) {
         const b = new ProjectBuilder('warp_clock');
