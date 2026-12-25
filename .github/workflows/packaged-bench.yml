@@ -1,0 +1,170 @@
+# Measures projects exported by FastWarp Packager and the published TurboWarp Packager in the
+# same Chromium job. Real projects are fetched at pinned SHA-256, rezipped only in the runner's
+# temporary directory, and never committed, cached or uploaded; only sizes and timing numbers
+# are uploaded. The matrix jobs alternate the order of the two exports' measurements.
+name: Packaged export benchmark
+
+on:
+  push:
+    branches: [bench/packaged, perf/packaged-start]
+  workflow_dispatch:
+    inputs:
+      runs: {description: 'Alternating runs of each export', default: '5'}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  RUST_TOOLCHAIN: '1.100.0'
+  WASM_BINDGEN_VERSION: '0.2.130'
+  BINARYEN_VERSION: '133'
+  GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: pkg
+        with:
+          path: web/pkg
+          key: pkg-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          cache-workspace-crates: false
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        name: Build editor wasm
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
+          sh web/build.sh --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packaged-bench-pkg
+          path: web/pkg
+          retention-days: 2
+
+  web:
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packaged-bench-pkg
+          path: web/pkg
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npx webpack --mode production
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packaged-bench-web-dist
+          path: web/dist
+          retention-days: 2
+
+  measure:
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        project:
+          - small
+          - pen-heavy
+          - picture-heavy
+          - sound-heavy
+          - '1274137785'
+          - '650322979'
+          - '531881458'
+          - '475073453'
+          - '1059423894'
+          - '1143869507'
+          - '621621130'
+          - '1137819146'
+          - '425324462'
+          - '1146991627'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packaged-bench-web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+      - name: Install node dependencies and Chromium
+        run: |
+          (cd web && npm ci)
+          (cd tools/pixeldiff && npm ci && npx playwright install --with-deps chromium)
+      - name: Prepare this project in the runner temporary directory
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          set -e
+          PROJECTS="$RUNNER_TEMP/packaged-projects"
+          mkdir -p "$PROJECTS"
+          node tools/perf/packaged-fixtures.mjs "$PROJECTS"
+          case "$PROJECT" in
+            small|pen-heavy|picture-heavy|sound-heavy)
+              find "$PROJECTS" -name '*.sb3' ! -name "$PROJECT.sb3" -delete
+              ;;
+            *)
+              rm -f "$PROJECTS"/*.sb3
+              git init -q "$RUNNER_TEMP/bench"
+              git -C "$RUNNER_TEMP/bench" fetch -q --depth 1 https://github.com/Mistium/scratch-bench 2e07c81779cbc4d4af0880df99f39cae0358e2cb
+              git -C "$RUNNER_TEMP/bench" checkout -q FETCH_HEAD
+              (cd engine && node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/bench/projects/manifest.json" --corpus "$RUNNER_TEMP/corpus" --root replay --ids "$PROJECT")
+              node tools/perf/packaged-repack.mjs "$RUNNER_TEMP/corpus/replay" "$PROJECTS" "$PROJECT"
+              ;;
+          esac
+          ls -lh "$PROJECTS"
+      - name: Measure both packagers
+        env:
+          RUNS: ${{ inputs.runs || '5' }}
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: >-
+          node tools/perf/packaged-bench.mjs
+          --fastwarp-dist web/dist
+          --projects "$RUNNER_TEMP/packaged-projects"
+          --out perf-results/packaged
+          --runs "$RUNS"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-bench-${{ matrix.project }}
+          path: |
+            perf-results/packaged/packaged-results.json
+            perf-results/packaged/packaged-summary.tsv
+          if-no-files-found: ignore
