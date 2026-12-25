@@ -164,6 +164,8 @@ uniform sampler2D u_skin;
 #else
 uniform sampler2D u_skins[${TEXTURE_SLOTS}];
 #endif
+uniform highp float u_texelScale; // how finely this GPU reads a coordinate; see texel-bits.js
+uniform highp int u_texelShift;
 in highp vec2 v_texCoord;
 flat in highp vec4 v_uvRect;
 flat in highp vec4 v_limit; // the texels of this costume: left, top, right, bottom
@@ -412,7 +414,7 @@ class Renderer {
     _initGL () {
         const gl = this.gl;
         this._depthAttachment = [gl.DEPTH_ATTACHMENT];
-        this.texelBits = texelBits(gl).bits;
+        this._askTexelBits = texelBits(gl);
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -504,7 +506,9 @@ class Renderer {
         this._activeTexture(SPARE_B);
         this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
         this.instancePrograms = new Array(SINGLE * 2).fill(null);
-        for (const features of [0, SINGLE, ALL_FEATURES]) this._finishProgram(features, this._startProgram(features));
+        const first = [0, SINGLE, ALL_FEATURES].map(features => [features, this._startProgram(features)]);
+        this.texelBits = this._askTexelBits().bits;
+        for (const [features, program] of first) this._finishProgram(features, program);
     }
 
     _unbindTexture (tex) {
@@ -705,7 +709,7 @@ class Renderer {
         const defines = FEATURES.filter((_, i) => features & (1 << i)).map(name => `#define ${name}\n`).join('');
         for (const [type, source] of [[gl.VERTEX_SHADER, INSTANCED_VERT], [gl.FRAGMENT_SHADER, INSTANCED_FRAG]]) {
             const shader = gl.createShader(type);
-            gl.shaderSource(shader, source.replace('es\n', `es\n${defines}`).replace('PICK_TEXEL', pickTexel(this.texelBits)));
+            gl.shaderSource(shader, source.replace('es\n', `es\n${defines}`).replace('PICK_TEXEL', pickTexel('u_texelScale', 'u_texelShift')));
             gl.compileShader(shader);
             gl.attachShader(program, shader);
             gl.deleteShader(shader);
@@ -722,6 +726,8 @@ class Renderer {
             throw new Error(`WebGL program link failed: ${gl.getProgramInfoLog(program)} ${gl.getAttachedShaders(program).map(x => gl.getShaderInfoLog(x)).join(' ')}`);
         }
         this._useProgram(program);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_texelScale'), 2 ** this.texelBits);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_texelShift'), this.texelBits - 8);
         const isSingle = (features & SINGLE) !== 0;
         let skinLoc = null;
         if (isSingle) {
