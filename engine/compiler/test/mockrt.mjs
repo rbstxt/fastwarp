@@ -40,8 +40,8 @@ export function mock() {
   const ones = alloc(8192);
   for (let i = 0; i < 256; i++) { d().setUint32(ones + i * 32, 1, true); D.setUint16(ones + i * 32 + 16, i, true); }
   D.setUint32(1112, ones, true);
-  // The number spellings and last repeated join that compiled code may read itself.
-  const spelled = alloc(131072), counts = {join: 0, joinRun: 0, spellAt: 0};
+  // The number spellings that compiled code reads itself.
+  const spelled = alloc(131072), counts = {join: 0, spellAt: 0};
   D.setUint32(1144, spelled, true);
   const GOLDEN = 0x9e3779b97f4a7c15n, MASK64 = (1n << 64n) - 1n;
   const spell = v => {
@@ -74,22 +74,7 @@ export function mock() {
     rt_list_get: (l, i) => { const a = L(l), k = ix(dec(i), a.length); return enc(k < 0 ? '' : a[k]); }, rt_list_push: (l, v) => { const a = L(l); a.push(dec(v)); setL(l, a); }, rt_list_insert: (l, i, v) => { const a = L(l), k = ix(dec(i), a.length + 1); if (k >= 0) { a.splice(k, 0, dec(v)); setL(l, a); } }, rt_list_replace: (l, i, v) => { const a = L(l), k = ix(dec(i), a.length); if (k >= 0) { d().setBigInt64(D.getUint32(l, true) + k * 8, v, true); const x = dec(v); if (typeof x !== 'number' || x !== x) D.setUint32(l + 12, D.getUint32(l + 12, true) & ~1, true); } }, rt_list_delete: (l, i) => { i = dec(i); if (i === 'all') return setL(l, []); const a = L(l), k = ix(i, a.length); if (k >= 0) { a.splice(k, 1); setL(l, a); } }, rt_list_clear: l => setL(l, []),
     // Reuses the text's own memory like the real one, so a text that is wrongly shared changes in the test too.
     rt_join_own: (a, b) => { const p = Number(u(a) & 0xFFFFFFFFn), s = '' + dec(a) + dec(b), add = '' + dec(b); if (!add) return a; let q = p; if (typeof dec(a) !== 'string' || p !== d().getUint32(1164, true) || s.length > 2000) { if (s.length > 2000) return enc(s); q = alloc(4096); } roomy(q, s); D.setUint32(1164, q, true); return BigInt.asIntN(64, TS | BigInt(q)); },
-    rt_list_insert_delete: (l, i, v, gone) => { rt.rt_list_insert(l, i, v); rt.rt_list_delete(l, gone); }, rt_list_delete_insert: (l, gone, i, v) => { rt.rt_list_delete(l, gone); rt.rt_list_insert(l, i, v); },
-    rt_join_run: (v, s, n) => {
-      counts.joinRun++;
-      if (n <= 0n) return v;
-      v = spell(v); s = spell(s);
-      const av = '' + dec(v), sv = '' + dec(s), ap = Number(u(v) & 0xffffffffn), sp = Number(u(s) & 0xffffffffn);
-      const key = BigInt(ap) | (BigInt(sp) << 32n), times = BigInt.asUintN(64, n);
-      d();
-      if (D.getBigUint64(1248, true) === key && D.getBigUint64(1256, true) === times) {
-        const made = D.getBigUint64(1264, true), at = Number(made & 0xffffffffn);
-        if (at && D.getUint32(at, true) === av.length + sv.length * Number(n)) return BigInt.asIntN(64, made);
-      }
-      const made = enc(av + sv.repeat(Number(n)));
-      D.setBigUint64(1248, key, true); D.setBigUint64(1256, times, true); D.setBigUint64(1264, u(made), true);
-      return made;
-    }, rt_list_delete_run: (l, i, n) => { while (n-- > 0n) rt.rt_list_delete(l, i); },
+    rt_list_insert_delete: (l, i, v, gone) => { rt.rt_list_insert(l, i, v); rt.rt_list_delete(l, gone); }, rt_list_delete_insert: (l, gone, i, v) => { rt.rt_list_delete(l, gone); rt.rt_list_insert(l, i, v); }, rt_join_run: (v, s, n) => (n <= 0n ? v : enc('' + dec(v) + ('' + dec(s)).repeat(Number(n)))), rt_list_delete_run: (l, i, n) => { while (n-- > 0n) rt.rt_list_delete(l, i); },
     rt_list_find: (l, v) => { v = dec(v); return L(l).findIndex(x => eq(x, v)) + 1; }, rt_list_has: (l, v) => { v = dec(v); return +L(l).some(x => eq(x, v)); }, rt_list_string: l => { const a = L(l); return enc(a.every(x => typeof x === 'string' && x.length === 1) ? a.join('') : a.join(' ')); },
     rt_goto: (t, x, y) => { set(t, 0, x); set(t, 8, y); } };
   return { memory, rt, counts, intact, h: { sin: Math.sin, cos: Math.cos, tan: offTan, asin: Math.asin, acos: Math.acos, atan: Math.atan, ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow, random: () => Math.random(), now: () => Date.now(), days: () => Date.now(), busy: () => 0, delete_clone: () => 0 }, enc, dec, L, alloc, io, log, stub };

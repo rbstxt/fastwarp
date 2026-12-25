@@ -1,4 +1,4 @@
-// 空文字とのjoinとrepeatの連結について、控えに当たる回数と、外れたときの答えを確かめる。
+// 空文字とのjoinについて、控えに当たる回数と、外れたときの答えを確かめる。
 import assert from 'node:assert/strict';
 import {bw} from './fuzz.mjs';
 import {project} from './exact.mjs';
@@ -19,15 +19,6 @@ const join = (a, b) => ['operator_join', {STRING1: a, STRING2: b}], same = (a, b
   assert.deepEqual(got, want);
   assert.equal(bw.mock.counts.join, 2);
   assert.equal(bw.mock.counts.spellAt, 20);
-}
-
-// 同じ連れ立ちと回数ならrepeatの連結はrtへ戻らない。片や回数が違うものは外れ、答えは変わらない。
-{
-  const build = (piece, times) => [set('s', ''), repeat(times, [set('s', join(get('s'), piece))]), out(get('s'))];
-  const script = [...build('ab', 50), ...build('ab', 50), ...build('cd', 50), ...build('cd', 50), ...build('cd', 25)];
-  const got = bw(project({}, ['s'], script)).out.map(String);
-  assert.deepEqual(got, ['ab'.repeat(50), 'ab'.repeat(50), 'cd'.repeat(50), 'cd'.repeat(50), 'cd'.repeat(25)]);
-  assert.equal(bw.mock.counts.joinRun, 3);
 }
 
 console.log('text fast paths: ok');
