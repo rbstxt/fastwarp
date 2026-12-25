@@ -77,6 +77,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         throw error;
     }));
 
+    // The engine arrives and its compiler gets up to speed while the project is still loading.
+    if (enabled) {
+        idle(async () => {
+            if (runtime.compilerOptions?.enabled === false) return;
+            try {
+                const {engineModules, features, warmUp} = await load();
+                const [, compiler] = await engineModules();
+                await warmUp(compiler, features());
+                perfMark('blood-warm-end');
+            } catch { /* Whoever needs the engine asks again, and sees what is wrong. */ }
+        });
+    }
+
     // ---- Which engine runs it
 
     function whyNot() {
