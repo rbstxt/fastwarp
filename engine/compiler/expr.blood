@@ -3283,6 +3283,138 @@ fn letter(mut c: C, n: N, canon: bool, keep: u64) {
     letter_free(mut c, at)
 }
 
+/// 4字までの語を小文字にする。中身はASCIIだけと分かっている
+fn lower_ascii4(mut c: C, w: u64, x: u64) {
+    let hi: u64 = 0x8000_8000_8000_8000
+    c.get_(w)
+    c.get_(w)
+    c.word(0x0020_0020_0020_0020 | hi)
+    c.b(0x84)
+    c.tee_(x)
+    c.word(0x0061_0061_0061_0061)
+    c.b(0x7D)
+    c.get_(x)
+    c.word(0x007B_007B_007B_007B)
+    c.b(0x7D)
+    c.word(0xFFFF_FFFF_FFFF_FFFF)
+    c.b(0x85)
+    c.b(0x83)
+    c.word(hi)
+    c.b(0x83)
+    c.i64(10)
+    c.b(0x88)
+    c.b(0x84)
+    c.set_(w)
+}
+
+/// 文字列tが、長さlenのASCIIの文字列定数kと小文字で同じか。
+/// 型と長さは調べてある。U+212AだけはASCIIのkに下がるので、kのある語にASCIIでない字に当たったときだけ1字ずつ読む
+fn ascii_word_eq(mut c: C, t: u64, k: u64, len: u64) {
+    let r = c.strs[c.ns[k].a].r
+    let p = local(mut c, TI)
+    let at = local(mut c, TI)
+    let w = local(mut c, TL)
+    let x = local(mut c, TL)
+    let part = local(mut c, TI)
+    let u = local(mut c, TI)
+    let acc = local(mut c, TI)
+    c.get_(t)
+    c.b(0xA7)
+    c.tee_(p)
+    c.mem(I32LD, 16)
+    c.get_(p)
+    c.i32(16)
+    c.b(0x6A)
+    c.get_(p)
+    c.mem(I32LD, 4)
+    c.i32(256)
+    c.b(0x71)
+    c.b(0x1B)
+    c.set_(at)
+    c.i32(1)
+    c.set_(acc)
+    let done = 0u64
+    while done < len {
+        let units = if len - done < 4 { len - done } else { 4 }
+        let mask: u64 = if units == 4 { 0xFFFF_FFFF_FFFF_FFFF } else { (1u64 << (units * 16)) - 1 }
+        let packed: u64 = 0
+        let kelvin = false
+        for j in 0..units {
+            let ch = c.src[r.s + done + j].to_u64()
+            if ch >= 'A' && ch <= 'Z' { ch += 32 }
+            if ch == 'k' { kelvin = true }
+            packed |= ch << (j * 16)
+        }
+        c.get_(at)
+        c.mem(I64LD, done * 2)
+        if units != 4 {
+            c.word(mask)
+            c.b(0x83)
+        }
+        c.set_(w)
+        c.i32(0)
+        c.set_(part)
+        c.get_(w)
+        c.word(0xFF80_FF80_FF80_FF80)
+        c.b(0x83)
+        c.i64(0)
+        c.b(0x51)
+        if_(mut c)
+        lower_ascii4(mut c, w, x)
+        c.get_(w)
+        c.word(packed)
+        c.b(0x51)
+        c.set_(part)
+        else_(mut c)
+        c.i32(if kelvin { 1 } else { 0 })
+        c.set_(part)
+        if kelvin { for j in 0..units {
+            let want = c.src[r.s + done + j].to_u64()
+            if want >= 'A' && want <= 'Z' { want += 32 }
+            c.get_(at)
+            c.mem(I32LD16, (done + j) * 2)
+            c.set_(u)
+            c.get_(u)
+            c.get_(u)
+            c.i32(65)
+            c.b(0x6B)
+            c.i32(26)
+            c.b(0x49)
+            c.i32(32)
+            c.b(0x6C)
+            c.b(0x6A)
+            c.set_(u)
+            c.i32(107)
+            c.get_(u)
+            c.get_(u)
+            c.i32(0x212A)
+            c.b(0x46)
+            c.b(0x1B)
+            c.set_(u)
+            c.get_(part)
+            c.get_(u)
+            c.i32(want.to_i64())
+            c.b(0x46)
+            c.b(0x71)
+            c.set_(part)
+        } }
+        end(mut c)
+        c.get_(acc)
+        c.get_(part)
+        c.b(0x71)
+        c.set_(acc)
+        done += units
+    }
+    c.get_(acc)
+    free(mut c, TI, acc)
+    free(mut c, TI, u)
+    free(mut c, TI, part)
+    free(mut c, TL, x)
+    free(mut c, TL, w)
+    free(mut c, TI, at)
+    free(mut c, TI, p)
+}
+
 /// rtの管理領域(1024)のC_ONES
 const ONES: u64 = 1112
 
@@ -3338,14 +3470,25 @@ fn compare(mut c: C, n: N, forks: bool) {
         let k = if wordy(c, n.a) { n.a } else { n.b }
         let x = if k == n.a { n.b } else { n.a }
         let t = local(mut c, TL)
+        let n = ascii_units(c, k)
+        let packed = n != NONE && n != 0 && n <= 12
+        let direct = n == 0 || packed
         val(mut c, x)
         c.tee_(t)
+        if direct {
+            val(mut c, k)
+            c.b(0x51)
+            c.b(0x04)
+            c.b(TI)
+            c.i32(1)
+            c.b(0x05)
+            c.get_(t)
+        }
         c.i64(TAG_BOOL | 0xFFFF_FFFF)
         c.b(0x56)
         c.b(0x04)
         c.b(TI)
         // ASCIIの文字列と同じになるのは、同じ長さの文字列だけ(小文字にして長さが変わる字はASCIIにならない)
-        let n = ascii_units(c, k)
         if n != NONE {
             c.get_(t)
             c.b(0xA7)
@@ -3355,9 +3498,16 @@ fn compare(mut c: C, n: N, forks: bool) {
             c.b(0x04)
             c.b(TI)
         }
-        c.get_(t)
-        val(mut c, k)
-        c.call_(FEQ)
+        if n == 0 {
+            // 空文字と等しいのは空文字だけ。型と長さはもう調べた
+            c.i32(1)
+        } else if packed {
+            ascii_word_eq(mut c, t, k, n)
+        } else {
+            c.get_(t)
+            val(mut c, k)
+            c.call_(FEQ)
+        }
         if n != NONE {
             c.b(0x05)
             c.i32(0)
@@ -3366,6 +3516,9 @@ fn compare(mut c: C, n: N, forks: bool) {
         c.b(0x05)
         c.i32(0)
         c.b(0x0B)
+        if direct {
+            c.b(0x0B)
+        }
         free(mut c, TL, t)
         return
     }
