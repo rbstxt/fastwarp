@@ -20,7 +20,7 @@ const look = () => page.evaluate(() => {
     return JSON.stringify({read, lists: lists, engine: vm.blood?.status ?? vm.blood?.running ?? null, heap: Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1e6), threads: vm.runtime.threads.length});
 });
 say('before', await within(look(), 5000));
-await within(page.evaluate(() => { setTimeout(() => { if (!location.host.includes('fastwarp')) vm.start(); vm.greenFlag(); }, 0); }), 5000);
+await within(page.evaluate(() => { setTimeout(() => { if (location.host.includes('turbowarp')) vm.start(); vm.greenFlag(); }, 0); }), 5000);
 say('flag');
 let silent = 0, worst = 0;
 const end = Date.now() + minutes * 60000;
@@ -33,6 +33,7 @@ while (Date.now() < end) {
     worst = Math.max(worst, d); if (d > 1000) silent += d;
     say('answered after', d, 'ms', r);
     if (/start!!/.test(r ?? '')) break;
+    if (Date.now() - T0 > 100000 && /bloodwarp/.test(r ?? '')) break;
     await new Promise(r => setTimeout(r, 4000));
 }
 say('longest silence', (worst / 1000).toFixed(1) + 's', 'all silences', (silent / 1000).toFixed(1) + 's');
