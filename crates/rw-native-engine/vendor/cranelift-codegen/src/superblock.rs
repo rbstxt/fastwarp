@@ -1,4 +1,4 @@
-//! FastWarp: three passes. The first, `thread_choices`, takes the detour out of loops in scripts that can stop in the middle:
+//! FastWarp: a few passes. The first, `thread_choices`, takes the detour out of loops in scripts that can stop in the middle:
 //! see there. The others let the usual way through an innermost loop profit from what it has already found out.
 //!
 //! A project's loop is made of tests with a cold arm: is the index within the list, is the item a number, is the variable
@@ -10,10 +10,17 @@
 //! for VLIW and Superscalar Compilation" (1993), made from branches that are marked as cold instead of a profile.
 //!
 //! `known_branches` then follows the dominator tree and removes the branches whose condition was decided further up.
+//!
+//! `join_blocks` and `unused_ways` tidy up before: the first makes one block of those that only follow one another, the second
+//! leaves out what is computed for nothing, with the branches in it.
+//!
+//! `same_params` leaves out parameters of blocks that only stand for another value. After the copies there are many: a
+//! block that several ways led to before has one way left.
 
 use crate::cursor::{Cursor, FuncCursor};
 use crate::dominator_tree::DominatorTree;
 use crate::flowgraph::ControlFlowGraph;
+use crate::inst_predicates::has_lowering_side_effect;
 use crate::ir::condcodes::{CondCode, FloatCC, IntCC};
 use crate::ir::instructions::BlockCall;
 use crate::ir::{Block, BlockArg, Function, Inst, InstBuilder, InstructionData, Opcode, Value, ValueDef};
@@ -178,6 +185,49 @@ pub fn thread_choices(func: &mut Function, mut renew: impl FnMut(&mut Function) 
         carry_out(func, &domtree, &plans);
     }
     true
+}
+
+/// Joins blocks that only follow one another: the one ends with a jump to the other, and nothing else leads there. Where a
+/// comparison is made of several blocks, its answer would else be a parameter of one and the choice in the next.
+pub fn join_blocks(func: &mut Function, cfg: &ControlFlowGraph, domtree: &DominatorTree) -> bool {
+    let mut joined = false;
+    for &block in domtree.cfg_rpo() {
+        // Joined to the one before it by now.
+        if !func.layout.is_block_inserted(block) {
+            continue;
+        }
+        while let Some(last) = func.layout.last_inst(block)
+            && let InstructionData::Jump { destination, .. } = func.dfg.insts[last]
+        {
+            let next = destination.block(&func.dfg.value_lists);
+            if next == block || cfg.pred_iter(next).count() != 1 || func.layout.is_cold(next) != func.layout.is_cold(block) {
+                break;
+            }
+            // `get_exception_handler_address` names the block of such a call.
+            let end = func.layout.last_inst(next).map(|inst| func.dfg.insts[inst].opcode());
+            if matches!(end, Some(Opcode::TryCall | Opcode::TryCallIndirect)) {
+                break;
+            }
+            let args: Option<Vec<Value>> = destination.args(&func.dfg.value_lists).map(|arg| arg.as_value()).collect();
+            let Some(args) = args else { break };
+            func.layout.remove_inst(last);
+            let params = func.dfg.detach_block_params(next);
+            for (i, arg) in args.into_iter().enumerate() {
+                let param = params.get(i, &func.dfg.value_lists).unwrap();
+                func.dfg.change_to_alias(param, arg);
+            }
+            while let Some(inst) = func.layout.first_inst(next) {
+                func.layout.remove_inst(inst);
+                func.layout.append_inst(inst, block);
+            }
+            func.layout.remove_block(next);
+            joined = true;
+        }
+    }
+    if joined {
+        func.dfg.resolve_all_aliases();
+    }
+    joined
 }
 
 /// The blocks from which the choice at the end of this one always goes the same way, which way, and how much there is to
@@ -869,6 +919,214 @@ pub fn known_branches(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Dom
         }
     }
     changed
+}
+
+/// Leaves out parameters of blocks that get the same value from everywhere, and those that always get the same as another one
+/// of their block. `remove_constant_phis` only knows values that are no parameters themselves. A value and its copy are both
+/// alive for a while, and in a loop that hands both on each round moves one of them, often through memory.
+pub fn same_params(func: &mut Function, domtree: &DominatorTree) -> bool {
+    let mut ways: FxHashMap<Block, Vec<(Inst, usize)>> = FxHashMap::default();
+    for &block in domtree.cfg_rpo() {
+        let Some(inst) = func.layout.last_inst(block) else { continue };
+        for (i, call) in func.dfg.insts[inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables).iter().enumerate() {
+            if call.len(&func.dfg.value_lists) != 0 {
+                ways.entry(call.block(&func.dfg.value_lists)).or_default().push((inst, i));
+            }
+        }
+    }
+    let mut stands: FxHashMap<Value, Value> = FxHashMap::default();
+    let find = |stands: &FxHashMap<Value, Value>, mut value: Value| {
+        while let Some(&other) = stands.get(&value) {
+            value = other;
+        }
+        value
+    };
+    // What each way hands over, one after the other.
+    let mut given: Vec<Option<Value>> = Vec::new();
+    loop {
+        let mut changed = false;
+        for &block in domtree.cfg_rpo().skip(1) {
+            let Some(ways) = ways.get(&block) else { continue };
+            let params = func.dfg.block_params(block);
+            given.clear();
+            for &(inst, i) in ways {
+                let call = func.dfg.insts[inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)[i];
+                given.extend(call.args(&func.dfg.value_lists).map(|arg| match arg {
+                    BlockArg::Value(value) => Some(find(&stands, func.dfg.resolve_aliases(value))),
+                    _ => None,
+                }));
+            }
+            for (j, &param) in params.iter().enumerate() {
+                if stands.contains_key(&param) {
+                    continue;
+                }
+                let mut only = None;
+                let one = given.chunks_exact(params.len()).all(|way| match way[j] {
+                    None => false,
+                    Some(value) => value == param || *only.get_or_insert(value) == value,
+                });
+                let same = if one { only } else {
+                    params[..j].iter().enumerate().find(|&(i, other)| {
+                        given.chunks_exact(params.len()).all(|way| way[j].is_some() && (way[i] == way[j] || way[i] == Some(*other) && way[j] == Some(param)))
+                            && !stands.contains_key(other)
+                            && func.dfg.value_type(*other) == func.dfg.value_type(param)
+                    }).map(|(_, other)| *other)
+                };
+                if let Some(same) = same {
+                    stands.insert(param, same);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if stands.is_empty() {
+        return false;
+    }
+    for (&block, ways) in &ways {
+        let params = func.dfg.block_params(block).to_vec();
+        if !params.iter().any(|param| stands.contains_key(param)) {
+            continue;
+        }
+        for &(inst, i) in ways {
+            let dfg = &mut func.dfg;
+            let call = &mut dfg.insts[inst].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)[i];
+            let args: Vec<BlockArg> = call.args(&dfg.value_lists).zip(&params).filter(|(_, param)| !stands.contains_key(param)).map(|(arg, _)| arg).collect();
+            *call = BlockCall::new(block, args, &mut dfg.value_lists);
+        }
+        // From the right: each one removed moves what is after it.
+        for param in params.iter().rev().filter(|param| stands.contains_key(param)) {
+            func.dfg.remove_block_param(*param);
+            func.dfg.change_to_alias(*param, find(&stands, *param));
+        }
+    }
+    true
+}
+
+/// Leaves out parameters of blocks that nothing uses, and then the branches whose two ways do nothing and meet with the same
+/// values. An addition is followed by a look whether it gave NaN, and by another way to add if so: when the sum is
+/// overwritten before anything reads it, only the branch still holds on to all that. (V8 calls it an unused diamond.)
+pub fn unused_ways(func: &mut Function, cfg: &ControlFlowGraph, domtree: &DominatorTree) -> bool {
+    let Some(entry) = func.layout.entry_block() else { return false };
+    // Values that something with an effect needs, and what those are made of.
+    let mut needed: FxHashSet<Value> = FxHashSet::default();
+    let mut todo: Vec<Value> = Vec::new();
+    for &block in domtree.cfg_rpo() {
+        for inst in func.layout.block_insts(block) {
+            let opcode = func.dfg.insts[inst].opcode();
+            if matches!(opcode, Opcode::TryCall | Opcode::TryCallIndirect) {
+                todo.extend(func.dfg.inst_values(inst));
+            } else if opcode.is_terminator() || has_lowering_side_effect(func, inst) {
+                todo.extend(func.dfg.inst_args(inst));
+            }
+        }
+    }
+    while let Some(value) = todo.pop() {
+        if !needed.insert(value) {
+            continue;
+        }
+        match func.dfg.value_def(value) {
+            ValueDef::Result(inst, _) => todo.extend(func.dfg.inst_args(inst)),
+            ValueDef::Param(block, i) if block != entry => {
+                for pred in cfg.pred_iter(block) {
+                    for call in func.dfg.insts[pred.inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
+                        if call.block(&func.dfg.value_lists) == block
+                            && let Some(BlockArg::Value(arg)) = call.args(&func.dfg.value_lists).nth(i)
+                        {
+                            todo.push(arg);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut changed = false;
+    for &block in domtree.cfg_rpo().skip(1) {
+        let params = func.dfg.block_params(block).to_vec();
+        if params.iter().all(|param| needed.contains(param)) {
+            continue;
+        }
+        let mut seen = FxHashSet::default();
+        for pred in cfg.pred_iter(block) {
+            if !seen.insert(pred.inst) {
+                continue;
+            }
+            let dfg = &mut func.dfg;
+            for call in dfg.insts[pred.inst].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables) {
+                if call.block(&dfg.value_lists) == block {
+                    let args: Vec<BlockArg> = call.args(&dfg.value_lists).zip(&params).filter(|(_, param)| needed.contains(param)).map(|(arg, _)| arg).collect();
+                    *call = BlockCall::new(block, args, &mut dfg.value_lists);
+                }
+            }
+        }
+        for param in params.iter().rev().filter(|param| !needed.contains(param)) {
+            func.dfg.remove_block_param(*param);
+        }
+        changed = true;
+    }
+    if changed {
+        for &block in domtree.cfg_rpo() {
+            let mut next = func.layout.first_inst(block);
+            while let Some(inst) = next {
+                next = func.layout.next_inst(inst);
+                let results = func.dfg.inst_results(inst);
+                if !results.is_empty()
+                    && results.iter().all(|result| !needed.contains(result))
+                    && !func.dfg.insts[inst].opcode().is_terminator()
+                    && !has_lowering_side_effect(func, inst)
+                {
+                    func.layout.remove_inst(inst);
+                }
+            }
+        }
+    }
+    for &block in domtree.cfg_rpo() {
+        let Some(last) = func.layout.last_inst(block) else { continue };
+        let InstructionData::Brif { blocks: [then, other], .. } = func.dfg.insts[last] else { continue };
+        let (Some(a), Some(b)) = (leads_to(func, cfg, then), leads_to(func, cfg, other)) else { continue };
+        if a == b {
+            let args: Vec<BlockArg> = a.1.into_iter().map(BlockArg::Value).collect();
+            let destination = BlockCall::new(a.0, args, &mut func.dfg.value_lists);
+            func.dfg.insts[last] = InstructionData::Jump { opcode: Opcode::Jump, destination };
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Where a way ends up behind blocks that do nothing, and with which values, if those are not made on the way.
+fn leads_to(func: &Function, cfg: &ControlFlowGraph, call: BlockCall) -> Option<(Block, Vec<Value>)> {
+    let lists = &func.dfg.value_lists;
+    let mut to = call.block(lists);
+    let mut args: Vec<Value> = call.args(lists).map(|arg| arg.as_value()).collect::<Option<_>>()?;
+    for _ in 0..4 {
+        if cfg.pred_iter(to).count() != 1 {
+            break;
+        }
+        let last = func.layout.last_inst(to)?;
+        let InstructionData::Jump { destination, .. } = func.dfg.insts[last] else { break };
+        if func.layout.block_insts(to).any(|inst| inst != last && has_lowering_side_effect(func, inst)) {
+            break;
+        }
+        let params = func.dfg.block_params(to);
+        let next: Option<Vec<Value>> = destination.args(lists).map(|arg| {
+            let arg = arg.as_value()?;
+            match func.dfg.value_def(arg) {
+                ValueDef::Param(home, i) if home == to => Some(args[i]),
+                ValueDef::Result(inst, _) if func.layout.inst_block(inst) == Some(to) => None,
+                _ => Some(arg),
+            }
+        }).collect();
+        // A value of this block: then it is only skipped by both ways or by none.
+        let Some(next) = next else { break };
+        debug_assert_eq!(params.len(), args.len());
+        args = next;
+        to = destination.block(lists);
+    }
+    Some((to, args))
 }
 
 /// Puts arms that call something, where the other way does not, out of the way of the loop around them. In between, a call takes
