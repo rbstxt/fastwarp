@@ -70,6 +70,28 @@ try {
   const { data, width, height } = (await import('./png.mjs')).pngFromDataURL('data:image/png;base64,' + (await canvas.screenshot()).toString('base64'));
   const p = ((height >> 1) * width + (width >> 1)) * 4;
   assert.ok(data[p] > 240 && data[p + 1] < 20, `the middle of the stage is ${data.subarray(p, p + 3)}`);
+  // A lost WebGL context keeps the player running, and the restore draws the stage again.
+  const lost = await page.evaluate(() => new Promise((resolve, reject) => {
+    const canvas = document.querySelector('canvas');
+    const gl = canvas.getContext('webgl2');
+    const ext = gl && gl.getExtension('WEBGL_lose_context');
+    if (!ext) return reject(new Error('WEBGL_lose_context is not available'));
+    const frames = () => Number(document.querySelector('.bw-monitor-value').textContent);
+    canvas.addEventListener('webglcontextlost', async () => {
+      const at = frames();
+      await new Promise(done => setTimeout(done, 1000));
+      const during = frames();
+      canvas.addEventListener('webglcontextrestored', () => setTimeout(() => resolve({ at, during }), 0), { once: true });
+      ext.restoreContext();
+    }, { once: true });
+    ext.loseContext();
+  }));
+  assert.ok(lost.during > lost.at, `frames went on while the context was lost (${lost.at} -> ${lost.during})`);
+  await page.waitForTimeout(300);
+  assert.ok(Number(await page.textContent('.bw-monitor-value')) > lost.during, 'frames went on after the restore');
+  const again = (await import('./png.mjs')).pngFromDataURL('data:image/png;base64,' + (await canvas.screenshot()).toString('base64'));
+  const q = ((again.height >> 1) * again.width + (again.width >> 1)) * 4;
+  assert.ok(again.data[q] > 240 && again.data[q + 1] < 20, `the middle of the stage after the restore is ${again.data.subarray(q, q + 3)}`);
   await page.click('[data-stop]');
   const stopped = await frames(); await page.waitForTimeout(200); assert.equal(await frames(), stopped);
   assert.equal(await page.evaluate(() => window.ranScript), undefined);

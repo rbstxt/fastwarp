@@ -404,7 +404,9 @@ class Renderer {
         this.penWaiting = false;
         this._calm = null;
         this._clearQuery = null;
-        this._lost = false;
+        // A context can already be lost when the renderer is made (a project loaded while it is
+        // gone): nothing is built then, and the first restore builds everything.
+        this._lost = !!(gl.isContextLost && gl.isContextLost());
         this._disposed = false;
         // Without preventDefault the browser never restores the context.
         this._onContextLost = event => {
@@ -412,12 +414,36 @@ class Renderer {
             this._contextLost();
         };
         this._onContextRestored = () => this._contextRestored();
-        this._initGL();
-        canvas.width = width;
-        canvas.height = height;
-        this.penQuality = 1;
-        this._createPenLayer(width, height);
-        this._setHQ(hq, true);
+        if (this._lost) {
+            canvas.width = width;
+            canvas.height = height;
+            this.penQuality = 1;
+            this.penWidth = Math.max(1, Math.round(width));
+            this.penHeight = Math.max(1, Math.round(height));
+            this.penTexture = this.penFramebuffer = this.penDepth = null;
+            this.penSilhouette = new Silhouette();
+            this.penPixels = new Uint8ClampedArray(this.penWidth * this.penHeight * 4);
+            this.penSilDirty = this.penEmpty = true;
+            this.penLost = true;
+            this._seen = null;
+            this._seenLength = -1;
+            this._targetStates = null;
+            this._stampState = null;
+            this.instancePrograms = [];
+            this.instanceVAOs = [];
+            this.texelBits = 0;
+            this._askTexelBits = null;
+            this.parallelCompile = null;
+            this.costumes.lost = true;
+            this.stale = true;
+        } else {
+            this._initGL();
+            canvas.width = width;
+            canvas.height = height;
+            this.penQuality = 1;
+            this._createPenLayer(width, height);
+            this._setHQ(hq, true);
+        }
         if (typeof canvas.addEventListener === 'function') {
             canvas.addEventListener('webglcontextlost', this._onContextLost);
             canvas.addEventListener('webglcontextrestored', this._onContextRestored);

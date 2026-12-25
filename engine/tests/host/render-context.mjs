@@ -383,4 +383,28 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     console.log('reset and dispose while lost: no GL call, restore ignored after dispose');
 }
 
+// 4. A renderer made while the context is already lost builds nothing until the restore.
+{
+    const fake = createGL();
+    fake.lose();
+    const canvas = createCanvas(fake.gl);
+    const renderer = createRenderer(canvas, {width: 480, height: 360});
+    assert.equal(renderer._lost, true);
+    assert.equal(renderer.texelBits, 0);
+    assert.equal(renderer.penTexture, null);
+    assert.equal(renderer.costumes.lost, true);
+    assert.deepEqual(fake.log.whileLost, [], 'construction while lost made no GL call');
+    assert.equal(renderer.drawFrame(new WebAssembly.Memory({initial: 1}), 0, []), true);
+    fake.restore();
+    canvas.dispatch('webglcontextrestored');
+    assert.equal(renderer._lost, false);
+    assert.ok(renderer.texelBits >= 16 && renderer.texelBits <= 24, 'texel answer asked on the first restore');
+    assert.ok(renderer.penTexture && renderer.penTexture.generation === fake.generation);
+    assert.ok(renderer.quadBuffer.generation === fake.generation);
+    assert.equal(renderer.costumes.lost, false);
+    renderer.dispose();
+    assert.deepEqual(fake.aliveCurrent(), [], 'dispose deletes every object made on the restore');
+    console.log('made while lost: built on the first restore');
+}
+
 console.log('render-context PASS');
