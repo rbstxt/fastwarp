@@ -326,9 +326,9 @@ impl Entry<'_> {
                 && then.block(&func.dfg.value_lists) != other.block(&func.dfg.value_lists)
             {
                 let (condition, turned) = Facts::strip(func, arg);
-                if condition == asked {
+                if let Some(contrary) = is_same_test(func, condition, asked) {
                     let holds = (way == 0) != turned;
-                    return Some((holds != opposite) as u64);
+                    return Some(u64::from((holds != opposite) != contrary));
                 }
             }
             let block = func.layout.inst_block(inst)?;
@@ -749,6 +749,26 @@ impl Facts {
                 Fact::Below => drop(self.below.pop()),
             }
         }
+    }
+}
+
+/// Whether two comparisons come to the same (`false`) or to the opposite (`true`). What is computed twice is still two
+/// values when choices are looked for.
+fn is_same_test(func: &Function, a: Value, b: Value) -> Option<bool> {
+    if a == b {
+        return Some(false);
+    }
+    let (ValueDef::Result(a, _), ValueDef::Result(b, _)) = (func.dfg.value_def(a), func.dfg.value_def(b)) else { return None };
+    match (func.dfg.insts[a], func.dfg.insts[b]) {
+        (InstructionData::FloatCompare { args: [x, y], cond, .. }, InstructionData::FloatCompare { args, cond: other, .. }) => {
+            let cond = if args == [x, y] { cond } else if args == [y, x] { cond.swap_args() } else { return None };
+            (cond == other).then_some(false).or((cond.complement() == other).then_some(true))
+        }
+        (InstructionData::IntCompare { args: [x, y], cond, .. }, InstructionData::IntCompare { args, cond: other, .. }) => {
+            let cond = if args == [x, y] { cond } else if args == [y, x] { cond.swap_args() } else { return None };
+            (cond == other).then_some(false).or((cond.complement() == other).then_some(true))
+        }
+        _ => None,
     }
 }
 
