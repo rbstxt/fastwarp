@@ -214,6 +214,8 @@ function profile (id, what) {
             count.set(name, (count.get(name) ?? 0) + 1);
             if (known && name.startsWith('project:')) places.set(ip, [name, (places.get(ip)?.[1] ?? 0) + 1]);
         }
+        { const own = [...count].filter(([n]) => n.startsWith('project:')).reduce((x, [, n]) => x + n, 0), rest = [...count].filter(([n, k]) => !n.startsWith('project:') && k / all > 0.004).sort((a, b) => b[1] - a[1]).slice(0, 24); console.log('SHARE', path.basename(id), all, JSON.stringify([['project', own], ...rest].map(([n, k]) => [n.slice(0, 70), +(k / all * 100).toFixed(1)]))); }
+        if (process.env.SHARES) return [];
         const share = n => `${(n / all * 100).toFixed(1)}%`, sorted = [...count].sort((a, b) => b[1] - a[1]);
         const out = [`${all} samples`, ...sorted.slice(0, 25).filter(([, n]) => n / all > 0.01).map(([name, n]) => `${share(n)} ${name.slice(0, 110)}`)];
         const hot = sorted.map(([name]) => name).filter(name => name.startsWith('project:')).slice(0, 4), made = wasmFunctions(`/tmp/perf-${pid}.wasm`, hot);

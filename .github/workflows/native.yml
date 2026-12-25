@@ -76,7 +76,7 @@ jobs:
         env: { FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
         run: |
           node tools/native-bench/thread-cases.mjs
-          for args in "1 400 24" "2 1000 10" "3 100 45" "4 200 24 still" "5 500 12 looks"; do node tools/native-bench/fuzz-threads.mjs $args --allow turbowarp; done
+          for args in "1 400 24" "2 1000 10" "3 100 45" "4 200 24 still" "5 500 12 looks" "9 300 24 alone"; do node tools/native-bench/fuzz-threads.mjs $args --allow turbowarp; done
           node tools/native-bench/fuzz-calls.mjs 1 400
           node tools/native-bench/fuzz-runs.mjs 1 400
       - name: Random projects against TurboWarp
@@ -91,7 +91,7 @@ jobs:
         env: { FASTWARP_GC: stress, FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
         run: |
           node tools/native-bench/thread-cases.mjs
-          for args in "6 100 24 looks" "7 100 24 still" "8 100 24"; do node tools/native-bench/fuzz-threads.mjs $args --allow engine,turbowarp; done
+          for args in "6 100 24 looks" "7 100 24 still" "8 100 24" "10 100 24 alone"; do node tools/native-bench/fuzz-threads.mjs $args --allow engine,turbowarp; done
           node tools/native-bench/fuzz.mjs 9 100 30 --allow turbowarp
 
   # The wasm is built on Linux; the jobs for other systems take it from here.
@@ -419,16 +419,7 @@ jobs:
         run: |
           timeout 90 sudo apt-get -q install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'no perf'
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          (cd engine && timeout 400 node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 3 --engine bw --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2>/dev/null | grep rep) || true
-          node -e 'for (const p of Object.values(JSON.parse(require("fs").readFileSync(process.argv[1])).projects)) for (const r of p.runs) console.log("CURVE", p.id, r.engine, JSON.stringify(r.checkpoints))' "$RUNNER_TEMP/replay.json" || true
-          for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" 'insertatlist|deleteoflist|itemnumoflist|contains|repeat|until|broadcast|^if' 70; done
-          for d in engine/corpus/replay/*/; do id=$(basename $d); timeout 60 bin/fastwarp-run "$d" --replay "$RUNNER_TEMP/pianola/recordings/$id.json" --replay-id "$id" --replay-budget 12000 2>&1 | grep -E "^(WAIT|TOUCH)" | head -40 | cut -c1-200 || true; done
-          for d in engine/corpus/replay/*/; do id=$(basename $d); FASTWARP_FRAMES=35 timeout 60 bin/fastwarp-run "$d" --replay "$RUNNER_TEMP/pianola/recordings/$id.json" --replay-id "$id" --replay-budget 12000 2>&1 | grep -E "^FRAME" || true; done
-          echo "FIRST FRAMES"
-          FASTWARP_TIMES=40 FASTWARP_FRAMES=13 CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
-          echo "ALL FRAMES"
-          CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
-          cut -c1-1500 /tmp/pen-stats | awk 'NR<40||NR%50==0' | head -90 || true
+          SHARES=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,') | grep -a "^SHARE" || true
       - if: always()
         run: rm -rf "$RUNNER_TEMP/corpus" engine/corpus
 

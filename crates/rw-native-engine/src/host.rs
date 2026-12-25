@@ -125,6 +125,8 @@ pub struct Sprite {
     pub name: String,
     pub costumes: Vec<String>,
     pub sounds: Vec<Sound>,
+    /// Which sound a text of the project itself means here.
+    pub sound_names: Addresses<Option<usize>>,
     pub variables: Vec<(String, u32)>,
     /// Offsets of the list headers in the block of variables.
     pub lists: Vec<u32>,
@@ -264,6 +266,8 @@ pub struct Host {
     messages: Addresses<Option<u32>>,
     /// The same for texts that name sprites.
     named: Addresses<Option<TargetId>>,
+    /// And for those that name what a sprite may touch.
+    touched: Addresses<Touched>,
     /// The project's own data, which stays where it is.
     pub image: (u32, u32),
     names: HashMap<String, TargetId, std::hash::BuildHasherDefault<NameHasher>>,
@@ -325,11 +329,11 @@ impl std::hash::Hasher for NameHasher {
     }
 }
 
-type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
+pub type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// Addresses are well spread once their low bits are gone.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub struct AddressHasher(u64);
 
 impl std::hash::Hasher for AddressHasher {
     fn finish(&self) -> u64 { self.0 }
@@ -419,6 +423,7 @@ impl Host {
             by_name: HashMap::new(),
             messages: Addresses::default(),
             named: Addresses::default(),
+            touched: Default::default(),
             image: (0, 0),
             names: HashMap::default(),
             targets: Slab::default(),
@@ -556,6 +561,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
             name: t.name,
             costumes: t.costumes.into_iter().map(|c| c.name).collect(),
             sounds: t.sounds.into_iter().map(|s| Sound { there: there(&s.md5ext), seconds: if s.rate > 0.0 { s.sample_count / s.rate } else { 0.0 }, name: s.name }).collect(),
+            sound_names: Addresses::default(),
             lists: t.lists.iter().map(|l| l.addr.wrapping_sub(t.vars)).collect(),
             list_names: t.lists.into_iter().map(|l| l.name).collect(),
             variables: t.variables.into_iter().map(|v| (v.name, v.addr)).collect(),
@@ -1409,23 +1415,47 @@ pub fn answer(cx: &mut Cx, text: &str) -> Result<()> {
 
 // Looking at the picture
 
-pub fn touching(cx: &mut Cx, id: TargetId, object: &str) -> bool {
+pub fn touching(cx: &mut Cx, id: TargetId, object: i64) -> Result<bool> {
+    let own = own_text(cx, object);
+    let what = match own.and_then(|text| cx.data().touched.get(&text)) {
+        Some(known) => *known,
+        None => {
+            let name = name(cx, object)?;
+            let what = match &*name {
+                "_mouse_" => Touched::Mouse,
+                "_edge_" => Touched::Edge,
+                name => Touched::Sprite(cx.data().names.get(name).copied()),
+            };
+            if let Some(text) = own {
+                cx.data_mut().touched.insert(text, what);
+            }
+            what
+        }
+    };
     let (m, h) = split(cx);
-    let Some(target) = h.targets.get(id).filter(|t| !t.is_stage) else { return false };
-    match object {
-        "_mouse_" => h.renderer.touching_point(m, target.ptr, h.input.pointer.0, h.input.pointer.1),
-        "_edge_" => {
+    let Some(target) = h.targets.get(id).filter(|t| !t.is_stage) else { return Ok(false) };
+    Ok(match what {
+        Touched::Mouse => h.renderer.touching_point(m, target.ptr, h.input.pointer.0, h.input.pointer.1),
+        Touched::Edge => {
             let (w, t) = (h.width / 2.0, h.height / 2.0);
             h.renderer.touch_bounds(m, target.ptr).is_some_and(|b| b.left < -w || b.right > w || b.top > t || b.bottom < -t)
         }
-        _ => {
-            let Some(first) = h.names.get(object).and_then(|t| h.targets.get(*t)) else { return false };
+        Touched::Sprite(first) => {
+            let Some(first) = first.and_then(|t| h.targets.get(t)) else { return Ok(false) };
             let (ptr, number) = (target.ptr, first.sprite);
             // The second bit: it is being dragged.
             let others: Vec<u32> = h.family(m, number).iter().copied().filter(|t| Mem(m).u32(t + at::DRAGGABLE) & 2 == 0).collect();
             h.renderer.touching_targets(m, ptr, &others)
         }
-    }
+    })
+}
+
+/// What "touching" asks about.
+#[derive(Clone, Copy)]
+pub enum Touched {
+    Mouse,
+    Edge,
+    Sprite(Option<TargetId>),
 }
 
 /// For both color questions: `rt_saw` has noted which colors are asked for.
