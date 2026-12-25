@@ -444,3 +444,4 @@ jobs:
           for f in *.wasm; do echo "BEGIN $f"; gzip -9c "$f" | base64 -w 76; echo "END $f"; done
 # December 25: math, pen, pictures
 # December 25: loops, longer pen logs
+# December 25: hints, clock loops
