@@ -386,6 +386,42 @@ fn photos_do_not_count_for_shapes() {
     assert!(n > 30);
 }
 
+/// The outline of a large drawing with a photo is there when somebody asks, and is the one that asking would have made.
+#[test]
+fn outlines_are_made_beside_the_scripts() {
+    let all = include_bytes!("testdata/jpeg.bin");
+    let photo = base64_of(&all[4..4 + u32::from_le_bytes(all[..4].try_into().unwrap()) as usize]);
+    let padding = "x".repeat(300_000);
+    let body = format!("<!--{padding}--><circle cx='50' cy='50' r='30' fill='red'/><image x='7' y='4' width='40' transform='rotate(20)' href='data:image/jpeg;base64,{photo}'/>");
+    let new = || {
+        let mut renderer = CpuRenderer::default();
+        drawing(&mut renderer, 0, 90, 90, &body);
+        assert!(renderer.costumes.get(0).unwrap().photo);
+        renderer
+    };
+    let mut world = World::new();
+    world.simple(1, 3.0, 4.0, 0);
+    let (mut asks, mut waits) = (new(), new());
+    waits.touching_is_asked();
+    waits.draw_frame(&world.mem, CMD, &[target(1)]);
+    asks.draw_frame(&world.mem, CMD, &[target(1)]);
+    waits.rest(Instant::now() + std::time::Duration::from_secs(20));
+    let made = |renderer: &CpuRenderer| renderer.costumes.files.outlines_made();
+    if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+        assert_eq!((made(&waits), made(&asks)), (1, 0));
+    }
+    let mut found = 0;
+    for y in -50..50 {
+        for x in -50..50 {
+            let [a, b] = [&mut asks, &mut waits].map(|r| r.touching_point(&world.mem, target(1), x as f64, y as f64));
+            assert_eq!(a, b, "{x} {y}");
+            found += a as i32;
+        }
+    }
+    assert!(found > 2000 && found < 9000, "{found}");
+    assert_eq!(made(&waits), 0);
+}
+
 fn base64_of(data: &[u8]) -> String {
     let digit = |v: u32| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[v as usize & 63] as char;
     data.chunks(3).flat_map(|c| {

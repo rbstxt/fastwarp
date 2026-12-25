@@ -260,6 +260,9 @@ struct Numbers {
     /// The imports that ask for colors, and whether one is called.
     colors: Vec<u32>,
     asks_colors: std::sync::atomic::AtomicBool,
+    /// The host's function that tells whether something touches something, and whether there is a block for it.
+    touching: Option<u32>,
+    asks_touching: std::sync::atomic::AtomicBool,
     /// By their numbers in the table.
     scripts: Vec<u32>,
     /// Custom blocks that can stop in the middle: their functions take and return what those of scripts do.
@@ -290,6 +293,7 @@ pub struct Injected {
     pub globals: u32,
     /// Some block asks what color is somewhere.
     pub asks_colors: bool,
+    pub asks_touching: bool,
     /// For lazy.rs, where the project has scripts.
     pub lazy: Option<LazyPass>,
 }
@@ -333,7 +337,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let find = |id: u8| sections.iter().find(|s| s.0 == id).map(|s| s.1);
     let count = |id| find(id).map_or(Ok(0), |data| read_leb(data, &mut 0));
 
-    let (mut imports, mut known, mut colors) = (0u32, [None; 9], Vec::new());
+    let (mut imports, mut known, mut colors, mut touching) = (0u32, [None; 9], Vec::new(), None);
     if let Some(data) = find(2) {
         for import in ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports() {
             let import = import?;
@@ -346,6 +350,9 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                 }
                 if import.module == "h" && import.name == "touching_color" {
                     colors.push(imports);
+                }
+                if import.module == "h" && import.name == "touching" {
+                    touching = Some(imports);
                 }
                 imports += 1;
             }
@@ -376,7 +383,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let hints = branch_hints(sections.iter().filter(|s| s.0 == 0).map(|s| s.1))?;
     let stuck = stuck(find(10), imports)?;
     let more = more(find(10), imports)?;
-    let numbers = Numbers { stuck, more, now, days, broadcast, busy, asks_first, clones, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let numbers = Numbers { stuck, more, now, days, broadcast, busy, asks_first, clones, colors, asks_colors: Default::default(), touching, asks_touching: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
     // The compiler's `run`, by its place among the functions with code.
     let mut old_run = None;
@@ -458,7 +465,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         };
         section(&mut out, id, &new);
     }
-    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), lazy })
+    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), asks_touching: numbers.asks_touching.load(Relaxed), lazy })
 }
 
 /// The imports, with `rt_list_copy` in place of the function `place`.
@@ -645,6 +652,7 @@ fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Number
                 f if f == clones[1] => _ = s.call(numbers.make(true)),
                 f if f == clones[2] => _ = s.call(numbers.delete()),
                 Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.store(true, Relaxed),
+                Some(f) if numbers.touching == Some(f) => numbers.asks_touching.store(true, Relaxed),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
             },
             Operator::Try { .. } | Operator::TryTable { .. } => caught = true,

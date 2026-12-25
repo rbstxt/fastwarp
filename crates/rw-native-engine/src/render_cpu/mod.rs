@@ -307,10 +307,10 @@ impl Costumes {
         // Where large ones are wanted one after the other, the next can be made ready until it is asked for: at once if there
         // is memory for two, or when this one is done.
         let next = (costume.heavy && self.lacked.replace(id).is_some_and(|last| last + 1 == id)).then_some(id + 1);
-        self.decode_beside(next, scale, true);
+        self.decode_beside(next, scale, true, false);
         let costume = self.all.get(id as usize)?.as_ref()?;
         let picture = self.files.picture(id, costume, scale);
-        self.decode_beside(next, scale, false);
+        self.decode_beside(next, scale, false, false);
         // One that cannot be decoded is noted, or it would be tried for every question.
         if keep || picture.is_none() {
             self.pictures.put(id, scale, picture.clone());
@@ -326,7 +326,7 @@ impl Costumes {
             if let Some(known) = self.pictures.get(id, scale) {
                 return known;
             }
-            self.decode_beside(others, 0.0, true);
+            self.decode_beside(others, 0.0, true, false);
         }
         self.picture(id, scale, true)
     }
@@ -340,10 +340,10 @@ impl Costumes {
             }
         }
         let outline = if costume.photo && !self.pictures.has(id, scale) {
-            self.files.shape(id, costume, scale).map(|shape| Outline::new(&shape))
+            self.files.outline(id, costume, scale)
         } else {
-            self.picture(id, scale, self.colors).map(|picture| Outline::new(&picture))
-        }.map(Arc::new);
+            self.picture(id, scale, self.colors).map(|picture| Arc::new(Outline::new(&picture)))
+        };
         self.outlines.insert(id, (revision, outline.clone()));
         outline
     }
@@ -353,11 +353,17 @@ impl Costumes {
 
     /// Decodes large pictures that are not there yet on another thread: as they were shown, or at least at this scale.
     /// `spare`: only as far as that takes no more memory than the project has needed before, or little for a while.
-    fn decode_beside(&self, wanted: impl IntoIterator<Item = u32>, least: f64, spare: bool) {
+    /// `outlines`: those of drawings with photos, and not the pictures.
+    fn decode_beside(&self, wanted: impl IntoIterator<Item = u32>, least: f64, spare: bool, outlines: bool) {
         let mut wanted: Vec<_> = wanted.into_iter().filter_map(|id| {
             let costume = self.get(id).filter(|costume| costume.heavy)?;
             let scale = costume.asked_scale().unwrap_or(0.0).max(costume.scale_for(least * 100.0).unwrap_or(0.0));
-            (scale > 0.0 && !self.pictures.has(id, scale)).then(|| (id, costume.clone(), scale))
+            let known = if outlines {
+                !costume.photo || matches!(costume.kind, Kind::Bitmap { .. }) || self.outlines.get(&id).is_some_and(|o| o.0 == costume.revision)
+            } else {
+                self.pictures.has(id, scale)
+            };
+            (scale > 0.0 && !known).then(|| (id, costume.clone(), scale))
         }).collect();
         if spare && !wanted.is_empty() {
             let (Some(now), Some(most)) = crate::engine::rss_mb() else { return };
@@ -371,7 +377,7 @@ impl Costumes {
                 fits
             });
         }
-        self.files.ahead(wanted);
+        self.files.ahead(wanted, outlines);
     }
 }
 
@@ -474,8 +480,9 @@ pub struct CpuRenderer {
     near: Vec<(usize, Bounds)>,
     /// By their place among the targets.
     seen: Vec<Option<Seen>>,
-    /// Large costumes that were shown, and decoded beside the scripts if there was memory.
+    /// Large costumes that were shown, and prepared beside the scripts if there was memory.
     prepared: Vec<u32>,
+    asks_touching: bool,
 }
 
 impl Default for CpuRenderer {
@@ -510,6 +517,7 @@ impl CpuRenderer {
             near: Vec::new(),
             seen: Vec::new(),
             prepared: Vec::new(),
+            asks_touching: false,
         }
     }
 
@@ -771,6 +779,7 @@ impl Renderer for CpuRenderer {
 
     fn read_later(&mut self, source: Source) { self.set_source(source); }
     fn colors_are_never_asked(&mut self) { self.never_reads_pen(); }
+    fn touching_is_asked(&mut self) { self.asks_touching = true; }
 
     /// `getBounds`: the hull is measured at the first question and kept until the shape changes.
     fn touch_bounds(&mut self, mem: &[u8], target: u32) -> Option<Bounds> {
@@ -1152,10 +1161,15 @@ impl Renderer for CpuRenderer {
                 }
             }
         }
-        // Where scripts can ask for colors, they will likely do so of these.
-        if !large.is_empty() && self.keeps_pen {
+        // Where scripts can ask for colors or whether something touches, they will likely do so of these.
+        if !large.is_empty() {
             self.prepared.extend(&large);
-            self.costumes.decode_beside(large, 0.0, true);
+            if self.asks_touching {
+                self.costumes.decode_beside(large.iter().copied(), 0.0, true, true);
+            }
+            if self.keeps_pen {
+                self.costumes.decode_beside(large, 0.0, true, false);
+            }
         }
     }
 }
