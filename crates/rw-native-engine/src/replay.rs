@@ -217,7 +217,7 @@ impl Player {
                     self.grab(cx, x, y);
                 }
             } else if let Some((id, from, sprite)) = self.drag
-                && let Some(ptr) = cx.data().targets.get(id).filter(|t| !t.disposed).map(|t| t.ptr)
+                && let Some(ptr) = cx.data().targets.get(id).map(|t| t.ptr)
             {
                 let goto = cx.data().wasm().goto_forced.clone();
                 goto.call(cx.as_context_mut(), (ptr as i32, x - from.0 + sprite.0, y - from.1 + sprite.1))?;
@@ -274,10 +274,12 @@ fn slide(p: &mut NativeProject, target: Option<&str>, id: &str, value: &Json) ->
 /// Every sprite as text, by the rules of the protocol ("State").
 fn state(p: &mut NativeProject) -> Result<String> {
     let (m, h) = (p.mem(), p.store.data());
-    let place = |id: TargetId| h.layers.iter().filter(|t| h.targets.get(**t).is_some_and(|t| !t.is_stage)).position(|t| *t == id).unwrap_or(0);
+    // How many sprites and clones besides the stage are behind one.
+    let layers: Vec<u32> = host::from_front(p.mem(), h).filter(|body| h.targets.get(h.stage).is_none_or(|stage| stage.body != *body)).collect();
+    let place = |body: u32| layers.iter().rev().position(|other| *other == body).unwrap_or(0);
     let (mut stage, mut sprites) = (Vec::new(), Vec::new());
-    for id in h.in_order() {
-        let Some(target) = h.targets.get(*id).filter(|t| !t.disposed) else { continue };
+    for id in host::in_order(p.mem(), h) {
+        let Some(target) = h.targets.get(id) else { continue };
         let (sprite, ptr) = (&h.sprites[target.sprite as usize], target.ptr);
         let mut fields = vec![if target.is_stage { "stage" } else if target.is_original { "sprite" } else { "clone" }.to_owned()];
         if target.is_stage {
@@ -288,7 +290,7 @@ fn state(p: &mut NativeProject) -> Result<String> {
             fields.push((m.i32(ptr + at::VISIBLE) != 0).to_string());
             fields.push(["all around", "left-right", "don't rotate"].get(m.i32(ptr + at::ROTATION_STYLE) as usize).unwrap_or(&"all around").to_string());
             fields.push((m.i32(ptr + at::DRAGGABLE) & 1 != 0).to_string());
-            fields.push(place(*id).to_string());
+            fields.push(place(target.body).to_string());
         }
         fields.push(m.i32(ptr + at::COSTUME).to_string());
         fields.extend((0..7).map(|i| number(m.f64(ptr + EFFECTS + i * 8))));

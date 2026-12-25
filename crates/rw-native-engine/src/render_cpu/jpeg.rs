@@ -268,8 +268,19 @@ fn block(bits: &mut Bits<'_>, b: &mut [i16; 64], scan: &Scan, progressive: bool,
     Some(())
 }
 
-/// jidctint.c: `jpeg_idct_islow`.
-fn idct(b: &[i16; 64], quant: &[u16; 64], out: &mut [u8], stride: usize) {
+/// Eight numbers at once: the compiler makes one instruction of each of these.
+type Eight = [i32; 8];
+
+#[inline(always)]
+fn add(a: Eight, b: Eight) -> Eight { std::array::from_fn(|i| a[i].wrapping_add(b[i])) }
+#[inline(always)]
+fn sub(a: Eight, b: Eight) -> Eight { std::array::from_fn(|i| a[i].wrapping_sub(b[i])) }
+#[inline(always)]
+fn times(a: Eight, by: i32) -> Eight { a.map(|v| v.wrapping_mul(by)) }
+
+/// jidctint.c: one pass of `jpeg_idct_islow` over eight columns.
+#[inline(always)]
+fn pass(v: [Eight; 8], shift: u32) -> [Eight; 8] {
     const F0_298: i32 = 2446;
     const F0_390: i32 = 3196;
     const F0_541: i32 = 4433;
@@ -282,84 +293,86 @@ fn idct(b: &[i16; 64], quant: &[u16; 64], out: &mut [u8], stride: usize) {
     const F2_053: i32 = 16819;
     const F2_562: i32 = 20995;
     const F3_072: i32 = 25172;
-    fn pass(v: [i32; 8], shift: u32) -> [i32; 8] {
-        let m = i32::wrapping_mul;
-        let z1 = m(v[2].wrapping_add(v[6]), F0_541);
-        let (t2, t3) = (z1.wrapping_sub(m(v[6], F1_847)), z1.wrapping_add(m(v[2], F0_765)));
-        let (t0, t1) = (v[0].wrapping_add(v[4]) << 13, v[0].wrapping_sub(v[4]) << 13);
-        let even = [t0.wrapping_add(t3), t1.wrapping_add(t2), t1.wrapping_sub(t2), t0.wrapping_sub(t3)];
-        let (z1, z2, z3, z4) = (v[7].wrapping_add(v[1]), v[5].wrapping_add(v[3]), v[7].wrapping_add(v[3]), v[5].wrapping_add(v[1]));
-        let z5 = m(z3.wrapping_add(z4), F1_175);
-        let (z1, z2) = (m(z1, -F0_899), m(z2, -F2_562));
-        let (z3, z4) = (m(z3, -F1_961).wrapping_add(z5), m(z4, -F0_390).wrapping_add(z5));
-        let odd = [
-            m(v[1], F1_501).wrapping_add(z1).wrapping_add(z4),
-            m(v[3], F3_072).wrapping_add(z2).wrapping_add(z3),
-            m(v[5], F2_053).wrapping_add(z2).wrapping_add(z4),
-            m(v[7], F0_298).wrapping_add(z1).wrapping_add(z3),
-        ];
-        let round = 1 << (shift - 1);
-        std::array::from_fn(|i| {
-            let sum = if i < 4 { even[i].wrapping_add(odd[i]) } else { even[7 - i].wrapping_sub(odd[7 - i]) };
-            sum.wrapping_add(round) >> shift
-        })
+    let z1 = times(add(v[2], v[6]), F0_541);
+    let (t2, t3) = (sub(z1, times(v[6], F1_847)), add(z1, times(v[2], F0_765)));
+    let (t0, t1) = (times(add(v[0], v[4]), 1 << 13), times(sub(v[0], v[4]), 1 << 13));
+    let even = [add(t0, t3), add(t1, t2), sub(t1, t2), sub(t0, t3)];
+    let (z1, z2, z3, z4) = (add(v[7], v[1]), add(v[5], v[3]), add(v[7], v[3]), add(v[5], v[1]));
+    let z5 = times(add(z3, z4), F1_175);
+    let (z1, z2) = (times(z1, -F0_899), times(z2, -F2_562));
+    let (z3, z4) = (add(times(z3, -F1_961), z5), add(times(z4, -F0_390), z5));
+    let odd = [
+        add(add(times(v[1], F1_501), z1), z4),
+        add(add(times(v[3], F3_072), z2), z3),
+        add(add(times(v[5], F2_053), z2), z4),
+        add(add(times(v[7], F0_298), z1), z3),
+    ];
+    let round = |v: Eight| v.map(|v| v.wrapping_add(1 << (shift - 1)) >> shift);
+    let [a, b, c, d] = std::array::from_fn(|i| round(add(even[i], odd[i])));
+    let [h, g, f, e] = std::array::from_fn(|i| round(sub(even[i], odd[i])));
+    [a, b, c, d, e, f, g, h]
+}
+
+#[inline(always)]
+fn turned(v: [Eight; 8]) -> [Eight; 8] { std::array::from_fn(|y| std::array::from_fn(|x| v[x][y])) }
+
+/// jidctint.c: `jpeg_idct_islow`.
+#[inline(always)]
+fn idct(b: &[i16; 64], quant: &[u16; 64], out: &mut [u8], stride: usize) {
+    // Large parts of most pictures have one color in each block.
+    if b[1..].iter().fold(0, |any, v| any | v) == 0 {
+        // Both passes: the first by 4 to the left, the second by 5 to the right, rounded.
+        let v = (b[0] as i32 * quant[0] as i32 * 4 + 16) >> 5;
+        out.chunks_mut(stride).take(8).for_each(|row| row[..8].fill((v + 128).clamp(0, 255) as u8));
+        return;
     }
-    let mut work = [0i32; 64];
-    for x in 0..8 {
-        let column = pass(std::array::from_fn(|y| b[y * 8 + x] as i32 * quant[y * 8 + x] as i32), 11);
-        for y in 0..8 {
-            work[y * 8 + x] = column[y];
-        }
-    }
-    for y in 0..8 {
-        let row = pass(std::array::from_fn(|x| work[y * 8 + x]), 18);
-        for x in 0..8 {
-            out[y * stride + x] = (row[x] + 128).clamp(0, 255) as u8;
-        }
+    let columns: [Eight; 8] = std::array::from_fn(|y| std::array::from_fn(|x| b[y * 8 + x] as i32 * quant[y * 8 + x] as i32));
+    let rows = turned(pass(turned(pass(columns, 11)), 18));
+    for (row, to) in rows.iter().zip(out.chunks_mut(stride)) {
+        let row = row.map(|v| (v + 128).clamp(0, 255) as u8);
+        to[..8].copy_from_slice(&row);
     }
 }
 
-/// jdsample.c: one component at the size of the picture. `width` and `height` are those of `from`, whose rows are `stride`
-/// apart; the result is `across` times as wide and `down` times as high.
-fn enlarge(from: &[u8], stride: usize, (width, height): (usize, usize), across: usize, down: usize) -> Vec<u8> {
-    let to_width = width * across;
-    let mut out = vec![0; to_width * height * down];
+/// jdsample.c: the row `y` of a component at the size of the picture. `width` and `height` are those of `from`, whose rows
+/// are `stride` apart; the result is `across` times as wide and `down` times as high.
+#[inline(always)]
+fn enlarge(from: &[u8], stride: usize, (width, height): (usize, usize), across: usize, down: usize, y: usize, sums: &mut Vec<u16>, to: &mut [u8]) {
     let row = |y: usize| &from[y * stride..][..width];
-    for (y, to) in out.chunks_exact_mut(to_width).enumerate() {
-        let near = row(y / down);
-        // The other row that counts: above for the upper half, below for the lower one.
-        let far = if y % 2 == 0 { row((y / 2).saturating_sub(1)) } else { row((y / 2 + 1).min(height - 1)) };
-        match (across, down) {
-            (1, 1) => to.copy_from_slice(near),
-            (2, 1) if width > 2 => {
-                let at = |x: usize| near[x] as u32;
-                for x in 0..width {
-                    to[2 * x] = if x == 0 { near[0] } else { ((at(x) * 3 + at(x - 1) + 1) >> 2) as u8 };
-                    to[2 * x + 1] = if x == width - 1 { near[x] } else { ((at(x) * 3 + at(x + 1) + 2) >> 2) as u8 };
-                }
+    let near = row(y / down);
+    // The other row that counts: above for the upper half, below for the lower one.
+    let far = if y % 2 == 0 { row((y / 2).saturating_sub(1)) } else { row((y / 2 + 1).min(height - 1)) };
+    match (across, down) {
+        (1, 1) => to[..width].copy_from_slice(near),
+        (2, 1) if width > 2 => {
+            let at = |x: usize| near[x] as u32;
+            for x in 0..width {
+                to[2 * x] = if x == 0 { near[0] } else { ((at(x) * 3 + at(x - 1) + 1) >> 2) as u8 };
+                to[2 * x + 1] = if x == width - 1 { near[x] } else { ((at(x) * 3 + at(x + 1) + 2) >> 2) as u8 };
             }
-            (1, 2) => {
-                let bias = 1 + (y % 2) as u32;
-                for x in 0..width {
-                    to[x] = ((near[x] as u32 * 3 + far[x] as u32 + bias) >> 2) as u8;
-                }
+        }
+        (1, 2) => {
+            let bias = 1 + (y % 2) as u16;
+            for ((to, near), far) in to.iter_mut().zip(near).zip(far) {
+                *to = ((*near as u16 * 3 + *far as u16 + bias) >> 2) as u8;
             }
-            (2, 2) if width > 2 => {
-                let at = |x: usize| near[x] as u32 * 3 + far[x] as u32;
-                for x in 0..width {
-                    let this = at(x);
-                    to[2 * x] = if x == 0 { (this * 4 + 8) >> 4 } else { (this * 3 + at(x - 1) + 8) >> 4 } as u8;
-                    to[2 * x + 1] = if x == width - 1 { (this * 4 + 7) >> 4 } else { (this * 3 + at(x + 1) + 7) >> 4 } as u8;
-                }
+        }
+        (2, 2) if width > 2 => {
+            sums.clear();
+            sums.extend(near.iter().zip(far).map(|(near, far)| *near as u16 * 3 + *far as u16));
+            (to[0], to[2 * width - 1]) = (((sums[0] * 4 + 8) >> 4) as u8, ((sums[width - 1] * 4 + 7) >> 4) as u8);
+            // Between the middles of two samples lie two pixels.
+            for (to, two) in to[1..2 * width - 1].chunks_exact_mut(2).zip(sums.windows(2)) {
+                to[0] = ((two[0] * 3 + two[1] + 7) >> 4) as u8;
+                to[1] = ((two[1] * 3 + two[0] + 8) >> 4) as u8;
             }
-            _ => {
-                for (x, to) in to.iter_mut().enumerate() {
-                    *to = near[x / across];
-                }
+        }
+        _ => {
+            for (to, near) in to.chunks_exact_mut(across).zip(near) {
+                to.fill(*near);
             }
         }
     }
-    out
 }
 
 /// Width, height and RGBA.
@@ -490,43 +503,63 @@ pub fn decode(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
 
-    let mut planes = Vec::new();
-    for c in &components {
-        let quant = c.quant?;
-        let (stride, rows) = (c.stride * 8, c.data.len() / c.stride);
-        let mut samples = vec![0; stride * rows * 8];
-        for (i, b) in c.data.iter().enumerate() {
-            idct(b, &quant, &mut samples[i / c.stride * 8 * stride + i % c.stride * 8..], stride);
-        }
-        if most_h % c.h != 0 || most_v % c.v != 0 {
-            return None;
-        }
-        planes.push((enlarge(&samples, stride, c.size, most_h / c.h, most_v / c.v), c.size.0 * (most_h / c.h)));
-    }
-    let mut out = vec![255; width * height * 4];
-    if let [(grey, stride)] = &planes[..] {
-        for (i, to) in out.chunks_exact_mut(4).enumerate() {
-            to[..3].fill(grey[i / width * stride + i % width]);
-        }
-        return Some((width, height, out));
+    if components.iter().any(|c| c.quant.is_none() || most_h % c.h != 0 || most_v % c.v != 0) {
+        return None;
     }
     // jdapimin.c: `default_decompress_parms`.
-    let ids = [components[0].id, components[1].id, components[2].id];
-    let rgb = !jfif && match adobe { Some(transform) => transform == 0, None => ids == *b"RGB" };
-    for (i, to) in out.chunks_exact_mut(4).enumerate() {
-        let [a, b, c] = std::array::from_fn(|k| planes[k].0[i / width * planes[k].1 + i % width] as i32);
-        let color = if rgb {
-            [a, b, c]
-        } else {
-            const HALF: i32 = 1 << 15;
-            let (b, c) = (b - 128, c - 128);
-            [a + ((91881 * c + HALF) >> 16), a + ((-22554 * b - 46802 * c + HALF) >> 16), a + ((116130 * b + HALF) >> 16)]
-        };
-        for k in 0..3 {
-            to[k] = color[k].clamp(0, 255) as u8;
+    let rgb = components.len() == 3 && !jfif && match adobe { Some(transform) => transform == 0, None => components.iter().map(|c| c.id).eq(*b"RGB") };
+    let out = pixels(components, width, height, most_h, most_v, rgb);
+    Some((width, height, out))
+}
+
+/// From coefficients to RGBA, with what the processor has.
+fn pixels(components: Vec<Component>, width: usize, height: usize, most_h: usize, most_v: usize, rgb: bool) -> Vec<u8> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2")]
+        fn wide(components: Vec<Component>, width: usize, height: usize, most_h: usize, most_v: usize, rgb: bool) -> Vec<u8> { pixels_inner(components, width, height, most_h, most_v, rgb) }
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has it.
+            return unsafe { wide(components, width, height, most_h, most_v, rgb) };
         }
     }
-    Some((width, height, out))
+    pixels_inner(components, width, height, most_h, most_v, rgb)
+}
+
+#[inline(always)]
+fn pixels_inner(components: Vec<Component>, width: usize, height: usize, most_h: usize, most_v: usize, rgb: bool) -> Vec<u8> {
+    // The coefficients go as soon as they are not needed any more.
+    let mut planes = Vec::new();
+    for c in components {
+        let (quant, stride) = (c.quant.unwrap_or([0; 64]), c.stride * 8);
+        let mut samples = vec![0; c.data.len() * 64];
+        for (blocks, rows) in c.data.chunks_exact(c.stride).zip(samples.chunks_exact_mut(stride * 8)) {
+            for (i, b) in blocks.iter().enumerate() {
+                idct(b, &quant, &mut rows[i * 8..], stride);
+            }
+        }
+        planes.push((samples, stride, c.size, most_h / c.h, most_v / c.v));
+    }
+    let mut rows: Vec<Vec<u8>> = planes.iter().map(|plane| vec![0; plane.2.0 * plane.3]).collect();
+    let (mut sums, mut out) = (Vec::new(), vec![255; width * height * 4]);
+    for (y, to) in out.chunks_exact_mut(width * 4).enumerate() {
+        for ((samples, stride, size, across, down), row) in planes.iter().zip(&mut rows) {
+            enlarge(samples, *stride, *size, *across, *down, y, &mut sums, row);
+        }
+        let to = to.chunks_exact_mut(4);
+        match &rows[..] {
+            [a, b, c] if rgb => to.zip(a).zip(b).zip(c).for_each(|(((to, a), b), c)| to[..3].copy_from_slice(&[*a, *b, *c])),
+            [a, b, c] => for (((to, a), b), c) in to.zip(a).zip(b).zip(c) {
+                const HALF: i32 = 1 << 15;
+                let (a, b, c) = (*a as i32, *b as i32 - 128, *c as i32 - 128);
+                let color = [a + ((91881 * c + HALF) >> 16), a + ((-22554 * b - 46802 * c + HALF) >> 16), a + ((116130 * b + HALF) >> 16)];
+                to.copy_from_slice(&[color[0].clamp(0, 255) as u8, color[1].clamp(0, 255) as u8, color[2].clamp(0, 255) as u8, 255]);
+            },
+            [grey, ..] => to.zip(grey).for_each(|(to, grey)| to[..3].fill(*grey)),
+            [] => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]

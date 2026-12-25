@@ -40,6 +40,7 @@ pub fn string_bits(ptr: u32) -> u64 {
 
 /// Little-endian reads and writes; an address outside memory reads as zero and writes nothing, as the
 /// runtime's own functions never trap on any input.
+#[derive(Clone, Copy)]
 pub struct Mem<'a>(pub &'a [u8]);
 
 /// The text of a block's menu: nearly always short and plain, and then kept without asking for memory.
