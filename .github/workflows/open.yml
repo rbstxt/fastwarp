@@ -5,10 +5,10 @@ jobs:
   open:
     strategy: { fail-fast: false, matrix: { include: [ {name: fastwarp, url: "https://fastwarp.org/1438238365"}, {name: fastwarp-vm, url: "https://fastwarp.org/1438238365?engine=vm"}, {name: turbowarp, url: "https://turbowarp.org/1438238365"} ] } }
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - run: npm init -y >/dev/null && npm i playwright@latest >/dev/null 2>&1
-      - run: free -m; ( while sleep 20; do echo "memory in use $(free -m | awk '/Mem/{print $3}') MB"; done ) & xvfb-run -a node open.mjs ${{ matrix.name }} "${{ matrix.url }}" 14
+      - run: npm init -y >/dev/null && npm i playwright@latest pngjs >/dev/null 2>&1
+      - run: free -m; ( while sleep 20; do echo "${{ matrix.name }} memory $(free -m | awk '/Mem/{print $3}') MB"; done ) & xvfb-run -a node open.mjs ${{ matrix.name }} "${{ matrix.url }}" 5
