@@ -288,6 +288,20 @@ async function externallyVisibleReads() {
   }
 }
 
+async function tailArgumentSwap() {
+  // A tail call evaluates all of its arguments before replacing the current frame's arguments.
+  // z is both read before write (in the base case) and changed before the jump (in the recursive case).
+  const b = builder({z: 5});
+  const p = b.proc('tailswap %s %s', ['x', 'y']);
+  p.define([
+    b.iff(b.cmp('equals', b.arg('x'), 0),
+      [b.out(b.v('z')), b.out(b.arg('y'))],
+      [b.change('z', 1), p.call(b.arg('y'), b.op('subtract', b.arg('x'), 1))])
+  ]);
+  b.flag(p.call(5, 2));
+  await check('tail argument simultaneous replacement', b.done());
+}
+
 async function recursiveArgumentCache() {
   // The same argument position means another value one frame down. An item cached there must not
   // answer the outer call after the recursive call returns, even when the list itself never changes.
@@ -409,6 +423,7 @@ await glyphs();
 await argumentListIndexes();
 await argumentIndexValues();
 await externallyVisibleReads();
+await tailArgumentSwap();
 await recursiveArgumentCache();
 boundedInlineProjects();
 const randomValues = await randomListRecursion(+(process.argv[2] ?? 1), +(process.argv[3] ?? 80));
