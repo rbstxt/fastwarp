@@ -296,8 +296,15 @@ export class CostumeStore {
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
+        if (source === this.canvas) this._releaseCanvas();
         if (this.bytes > TEXTURE_BUDGET) this._evict();
         return variant;
+    }
+
+    // The rasterizing canvas is shared by every drawing. After a large picture it would keep the
+    // pixels it was given until the next one; the next call sizes it anyway.
+    _releaseCanvas () {
+        this.canvas.width = this.canvas.height = 0;
     }
 
     _evict () {
@@ -379,7 +386,11 @@ export class CostumeStore {
     openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
 
     async _addBitmap (bytes, cx, cy, res) {
-        const known = imageHeader(bytes), image = known ? null : await decodeImage(bytes);
+        const known = imageHeader(bytes);
+        let image = known ? null : await decodeImage(bytes);
+        // The encoded file is only needed until the picture is decoded; a picture that fails to open
+        // keeps it for the next try.
+        let pending = image ? null : bytes;
         const enlarged = res === 1 ? 2 : 1, effectiveRes = enlarged === 2 ? 2 : res || 2;
         const [pixelWidth, pixelHeight] = (known || imageSize(image)).map(size => size * enlarged);
         const costume = {
@@ -396,9 +407,19 @@ export class CostumeStore {
             silhouette: new Silhouette(),
             maxTextureScale: 1,
             open: async () => {
-                const decoded = image || await decodeImage(bytes);
-                costume.source = enlarged === 2 ? resizeNearest(decoded, pixelWidth, pixelHeight) : decoded;
-                costume.silhouette.update(costume.source);
+                const decoded = image || await decodeImage(pending);
+                let source;
+                if (enlarged === 2) {
+                    source = resizeNearest(decoded, pixelWidth, pixelHeight);
+                    // The enlarged canvas holds the picture now.
+                    if (typeof decoded.close === 'function') decoded.close();
+                } else {
+                    source = decoded;
+                }
+                costume.source = source;
+                costume.silhouette.update(source);
+                image = null;
+                pending = null;
             }
         };
         if (!this.lazy || !known) await this.open(costume);
@@ -635,8 +656,10 @@ export class CostumeStore {
     // what a sprite touches would change with them.
     _outline (costume, scale) {
         const silhouette = new Silhouette();
-        silhouette.update(this._rasterizeSvgMIP(costume, scale));
+        const canvas = this._rasterizeSvgMIP(costume, scale);
+        silhouette.update(canvas);
         silhouette.unlazy();
+        if (canvas === this.canvas) this._releaseCanvas();
         return silhouette;
     }
 
