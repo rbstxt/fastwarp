@@ -1,5 +1,6 @@
 // Targeted parity tests for integer modulo, pure list reads, conditional list writes,
-// local i32 CSE, copy loops, sliding swap loops, and filtered strided-fill loops.
+// local i32 CSE, copy loops, sliding swap loops, filtered strided-fill loops, and
+// shared bounds checks.
 // Each fast path is tested alongside inputs that must miss it, against the real Scratch oracle.
 import assert from 'node:assert/strict';
 
@@ -484,6 +485,84 @@ function filteredFillProject() {
   ]);
 }
 
+// An if whose condition does not read the list, touching L[i] and L[i+1] only in its body: the
+// shared bounds check belongs inside the body, not before the condition, which runs every round.
+// Results must match TurboWarp for in-range and out-of-range indices, a list with strings, an empty
+// list, and a condition that reads the same list.
+function guardedIfBoundsProject() {
+  const b = makeBuilder(
+    { i: 0, j: 0, dx: 0, dy: 0, r: 0, acc: 0 },
+    {
+      L: [0, 0, 0, 0, 0, 0, 0, 0],
+      T: [0, 0, 0, 0, 0, 0, 0, 0],
+      M: [1, 2, 3, 4, 5, 6, 7, 8],
+      S: ['0', 0, 'x', 0, 0, 0, 0, 0],
+      E: [],
+    }
+  );
+  const { op, cmp, v, num, item, set, add, rep, if_, ifelse, repeat } = b;
+  const neigh = (list, len) => [
+    set('i', num(1)),
+    repeat(num(len), [
+      set('j', num(1)),
+      repeat(num(len), [
+        set('dx', op('subtract', v('j'), v('i'))),
+        set('dy', op('multiply', v('dx'), v('dx'))),
+        if_(cmp('lt', op('add', op('multiply', v('dx'), v('dx')), op('multiply', v('dy'), v('dy'))), op('multiply', v('r'), v('r'))), [
+          rep(list, v('i'), op('add', item(list, v('i')), num(1))),
+          rep('T', op('add', v('i'), num(1)), v('j')),
+          add('acc', num(1)),
+        ]),
+        add('j', num(1)),
+      ]),
+      add('i', num(1)),
+    ]),
+  ];
+  return b.build([
+    set('r', num(1.5)),
+    set('acc', num(0)),
+    // Pure numeric list, all indices in range
+    ...neigh('L', 7),
+    // Index past the end: the out-of-range side runs
+    ...neigh('L', 9),
+    // Strings in the list: the fast side is skipped
+    ...neigh('S', 9),
+    // Empty list: only the out-of-range side
+    ...neigh('E', 3),
+    // The condition reads the same list: one check before the condition
+    set('i', num(1)),
+    repeat(num(9), [
+      set('j', num(1)),
+      repeat(num(9), [
+        if_(cmp('gt', item('M', v('j')), num(3)), [
+          rep('M', v('j'), op('add', item('M', v('j')), num(1))),
+          rep('M', op('add', v('j'), num(1)), v('i')),
+        ]),
+        add('j', num(1)),
+      ]),
+      add('i', num(1)),
+    ]),
+    // Both branches touch the list: one check before the condition covers both
+    set('i', num(1)),
+    repeat(num(9), [
+      ifelse(cmp('lt', v('i'), num(4)),
+        [rep('T', v('i'), op('add', item('T', v('i')), num(2))), rep('T', op('add', v('i'), num(1)), num(1))],
+        [rep('T', v('i'), op('subtract', item('T', v('i')), num(1))), rep('T', op('add', v('i'), num(1)), num(2))]),
+      add('i', num(1)),
+    ]),
+    // Condition true in a single round only
+    set('i', num(1)),
+    repeat(num(8), [
+      if_(cmp('equals', v('i'), num(5)), [
+        add('acc', num(1)),
+        rep('L', v('i'), num(42)),
+        rep('L', op('add', v('i'), num(1)), num(43)),
+      ]),
+      add('i', num(1)),
+    ]),
+  ]);
+}
+
 export async function checkListLoops(bw, tw) {
   const cases = [
     ['moduloAndIcse', moduloAndIcseProject()],
@@ -491,6 +570,7 @@ export async function checkListLoops(bw, tw) {
     ['copyLoop', copyLoopProject()],
     ['slidingSwap', slidingSwapProject()],
     ['filteredFill', filteredFillProject()],
+    ['guardedIfBounds', guardedIfBoundsProject()],
   ];
   let bad = 0;
   for (const [name, proj] of cases) {
