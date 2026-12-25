@@ -1,1 +1,1 @@
-5 x_before,x_after str_join.sb3 str_cast.sb3 str_letter.sb3 str_contains.sb3 app_ast.sb3 str_gcheavy.sb3 str_allocgc.sb3
+5 x_before,x_after app_life.sb3 app_brainfuck.sb3 algo_sort.sb3 algo_sieve.sb3 str_cast.sb3 list_append.sb3
