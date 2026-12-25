@@ -4,7 +4,9 @@ use super::costume::{Costume, Picture};
 use super::svg::Fonts;
 use crate::render::Source;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Instant;
 
 /// Bytes of decoded pictures to keep. The least recently used go first; they can be decoded again.
 const PICTURE_BUDGET: usize = 64 << 20;
@@ -75,6 +77,26 @@ pub struct Files {
     pub fonts: Fonts,
     work: Mutex<HashMap<Key, Work>>,
     done: Condvar,
+    /// Threads that decode ahead. It changes under the lock of `work`.
+    beside: AtomicUsize,
+}
+
+struct Beside(Arc<Files>);
+
+impl Beside {
+    fn new(files: &Arc<Files>) -> Beside {
+        let _work = files.work();
+        files.beside.fetch_add(1, Relaxed);
+        Beside(files.clone())
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let _work = self.0.work();
+        self.0.beside.fetch_sub(1, Relaxed);
+        self.0.done.notify_all();
+    }
 }
 
 /// Whoever waits for a picture shall not do so forever when decoding it failed badly.
@@ -136,16 +158,24 @@ impl Files {
     /// The picture of a costume with photos as far as its shape goes: the photos are left empty.
     pub fn shape(&self, id: u32, costume: &Costume, scale: f64) -> Option<Picture> { self.decode(id, costume, scale, true) }
 
+    /// Waits for the pictures that are being decoded, but not longer than this.
+    pub fn rest(&self, until: Instant) {
+        let mut work = self.work();
+        while self.beside.load(Relaxed) != 0 && let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            work = self.done.wait_timeout(work, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
     /// Decodes pictures on another thread, as somebody will likely ask for them. Those that still nobody wants go first
     /// when they get too many.
     pub fn ahead(self: &Arc<Files>, wanted: Vec<(u32, Costume, f64)>) {
         if wanted.is_empty() || std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
             return;
         }
-        let files = self.clone();
+        let files = Beside::new(self);
         // Drawings can be deep. Without a thread, whoever asks decodes them.
         let _ = std::thread::Builder::new().stack_size(16 << 20).spawn(move || for (id, costume, scale) in wanted {
-            files.decode_ahead(id, &costume, scale);
+            files.0.decode_ahead(id, &costume, scale);
             // On the way there were copies much larger than the picture, and each thread keeps what it frees.
             crate::engine::trim();
         });

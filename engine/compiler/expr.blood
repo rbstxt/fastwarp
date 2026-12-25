@@ -1861,8 +1861,6 @@ pub fn tidy(mut c: C, i: u64, preserve: bool) {
     free(mut c, TL, t)
 }
 
-pub fn stored(mut c: C, i: u64) { stored_at(mut c, i, false) }
-
 /// 空文字とのjoinは値を文字列にするだけ。最近綴った数ならrtを呼ばずに控えを返す
 fn cast_join(mut c: C, n: N) -> bool {
     let ea = c.ns[n.a].op == Op.Str && c.strs[c.ns[n.a].a].r.s == c.strs[c.ns[n.a].a].r.e
