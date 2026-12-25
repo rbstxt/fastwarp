@@ -919,6 +919,15 @@ impl Edits {
         self.edits.drain(..).map(|(pos, edit)| (pos.pos, edit))
     }
 
+    /// Only those edits stay for which this is true, by their number.
+    pub fn keep(&mut self, stays: impl Fn(usize) -> bool) {
+        let mut i = 0;
+        self.edits.retain(|_| {
+            i += 1;
+            stays(i - 1)
+        });
+    }
+
     /// Sort edits by the combination of their program position and priority. This is a stable sort
     /// to preserve the order of the moves the parallel move resolver inserts.
     #[inline(always)]

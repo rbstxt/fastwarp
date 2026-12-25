@@ -129,6 +129,14 @@ impl Files {
 
     /// Decodes a picture, or takes it from another thread that has done so or is at it.
     pub fn picture(&self, id: u32, costume: &Costume, scale: f64) -> Option<Arc<Picture>> {
+        let t = Instant::now();
+        let r = self.picture_(id, costume, scale);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        if ms > 3.0 { eprintln!("WAIT picture {id} {:?} bytes {} scale {scale} heavy {} waited {ms:.0} ms thread {:?}", costume.size, costume.length, costume.heavy, std::thread::current().name()); }
+        r
+    }
+
+    fn picture_(&self, id: u32, costume: &Costume, scale: f64) -> Option<Arc<Picture>> {
         let key = (costume.number, scale.to_bits());
         let mut work = self.work();
         loop {
@@ -156,7 +164,13 @@ impl Files {
     }
 
     /// The picture of a costume with photos as far as its shape goes: the photos are left empty.
-    pub fn shape(&self, id: u32, costume: &Costume, scale: f64) -> Option<Picture> { self.decode(id, costume, scale, true) }
+    pub fn shape(&self, id: u32, costume: &Costume, scale: f64) -> Option<Picture> {
+        let t = Instant::now();
+        let r = self.decode(id, costume, scale, true);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        if ms > 3.0 { eprintln!("WAIT shape {id} {:?} bytes {} scale {scale} heavy {} waited {ms:.0} ms", costume.size, costume.length, costume.heavy); }
+        r
+    }
 
     /// Waits for the pictures that are being decoded, but not longer than this.
     pub fn rest(&self, until: Instant) {
@@ -192,7 +206,9 @@ impl Files {
             };
         }
         let _begun = Begun(self, key);
+        let t = Instant::now();
         let Some(picture) = self.decode(id, costume, scale, false) else { return };
+        eprintln!("WAIT ahead {id} {:?} bytes {} scale {scale} took {:.0} ms", costume.size, costume.length, t.elapsed().as_secs_f64() * 1e3);
         let mut work = self.work();
         let ahead = |work: &HashMap<Key, Work>| -> (usize, Option<(u64, Key)>, u64) {
             work.iter().filter_map(|(key, work)| if let Work::Ahead(picture, time) = work { Some((*time, *key, picture.rgba.len())) } else { None })

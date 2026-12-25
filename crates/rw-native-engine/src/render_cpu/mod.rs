@@ -902,6 +902,14 @@ impl Renderer for CpuRenderer {
             let ((left, right), (top, bottom)) = (ends(0, self.pen.width), ends(1, self.pen.height));
             self.paint_pen(pen::Rect { left, right, top, bottom });
         }
+        {
+            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            static N: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+            let n = N[0].fetch_add(1, Relaxed) + 1;
+            let add = |i: usize, x: u64| N[i].fetch_add(x, Relaxed) + x;
+            let all = (add(1, query.targets.len() as u64), add(2, self.near.len() as u64), add(3, same as u64), add(4, ((area.right - area.left + 1.0) * (area.top - area.bottom + 1.0)).max(0.0) as u64), add(5, query.mask.is_some() as u64));
+            if n.is_power_of_two() && n >= 64 { eprintln!("TOUCH calls {n} targets {:.1} near {:.1} same {:.2} area {:.0} masked {:.2}", all.0 as f64 / n as f64, all.1 as f64 / n as f64, all.2 as f64 / n as f64, all.3 as f64 / n as f64, all.4 as f64 / n as f64); }
+        }
         let mut layers = Vec::with_capacity(self.near.len());
         for i in 0..self.near.len() {
             let place = self.near[i].0;

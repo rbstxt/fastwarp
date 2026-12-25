@@ -422,6 +422,7 @@ jobs:
           (cd engine && timeout 400 node tools/conform/replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --reps 3 --engine bw --native ../bin/fastwarp-run --out "$RUNNER_TEMP/replay.json" 2>/dev/null | grep rep) || true
           node -e 'for (const p of Object.values(JSON.parse(require("fs").readFileSync(process.argv[1])).projects)) for (const r of p.runs) console.log("CURVE", p.id, r.engine, JSON.stringify(r.checkpoints))' "$RUNNER_TEMP/replay.json" || true
           for d in engine/corpus/replay/*/; do echo "## $(basename $d)"; node tools/native-bench/shapes.mjs "$d" 'insertatlist|deleteoflist|itemnumoflist|contains|repeat|until|broadcast|^if' 70; done
+          for d in engine/corpus/replay/*/; do id=$(basename $d); timeout 60 bin/fastwarp-run "$d" --replay "$RUNNER_TEMP/pianola/recordings/$id.json" --replay-id "$id" --replay-budget 12000 2>&1 | grep -E "^(WAIT|TOUCH)" | head -40 | cut -c1-200 || true; done
           CALLERS=1 node tools/native-bench/corpus.mjs --perf --engines native --replays "$RUNNER_TEMP/pianola/recordings" $(cd engine/corpus && ls -d replay/*/ | sed 's,/$,,')
           cut -c1-1500 /tmp/pen-stats | awk 'NR<40||NR%50==0' | head -90 || true
       - if: always()
