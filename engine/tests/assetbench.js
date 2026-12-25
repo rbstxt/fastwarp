@@ -31,6 +31,13 @@ const loadImageBlob = text => new Promise((resolve, reject) => {
     image.src = url;
 });
 
+const pixelateImageTags = text => text.replace(/<image\b[^>]*>/g, tag => {
+    const pixelated = 'image-rendering: optimizespeed; image-rendering: pixelated;';
+    const style = /\sstyle\s*=\s*(["'])(.*?)\1/.exec(tag);
+    if (style) return tag.replace(style[0], ` style=${style[1]}${pixelated} ${style[2]}${style[1]}`);
+    return tag.replace(/^<image\b/, `<image style="${pixelated}"`);
+});
+
 const canvas2d = (w, h, read = false, offscreen = false) => {
     const canvas = offscreen ? new OffscreenCanvas(w, h) : document.createElement('canvas');
     if (!offscreen) {
@@ -126,11 +133,11 @@ const features = text => ({
 });
 
 const keyOf = f => [f.transform, f.stroke ? 'stroke' : 'nostroke', f.image ? 'image' : 'noimage', f.text ? 'text' : 'notext'].join('/');
-const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobDirect'];
+const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobDirect', 'imageStringIndirect', 'imageStringDirect'];
 const blankSvgRow = () => ({
     count: 0, pixels: 0, bytes: 0,
     same: Object.fromEntries(METHODS.map(x => [x, 0])),
-    ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow'].map(x => [x, 0]))
+    ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'imageString', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow'].map(x => [x, 0]))
 });
 const addSvgRow = (row, value, pixels, bytes) => {
     row.count++;
@@ -177,6 +184,14 @@ async function probeSvgCostume (bytes, table, totals) {
         const rawImage = await loadImageData(raw);
         const rawBase = rasterIndirect(rawImage, width, height);
         out.rawIndirect = await samePixels(rawBase, normal);
+        t = performance.now();
+        const imageString = pixelateImageTags(raw);
+        ms.imageString = performance.now() - t;
+        const stringImage = await loadImageData(imageString);
+        const stringIndirect = rasterIndirect(stringImage, width, height);
+        out.imageStringIndirect = await samePixels(stringIndirect, normal);
+        const stringDirect = rasterDirect(stringImage, width, height);
+        out.imageStringDirect = await samePixels(stringDirect, normal);
         const direct = await time('direct', rasterDirect(image, width, height));
         out.direct = await samePixels(direct, normal);
         const cpu = await time('cpuDirect', rasterDirect(image, width, height, 1, true));
