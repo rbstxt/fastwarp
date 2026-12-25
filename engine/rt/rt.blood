@@ -68,6 +68,8 @@ pub const C_ONES: u64 = 88
 pub const C_COLORS: u64 = 92
 pub const C_UNDEF: u64 = 136
 pub const C_SPELLED: u64 = 120
+pub const SPELLED_BYTES: u64 = 131072
+pub const SPELLED_MASK: u64 = 8191
 pub const C_JOINS: u64 = 124
 pub const C_NAMED: u64 = 128
 pub const C_LOOK: u64 = 132
@@ -185,16 +187,22 @@ priv fn align16(x: u64) -> u64 {
 
 @overflow(wrap)
 priv fn zero_bytes(addr: u64, bytes: u64) needs { std.Unsafe, Heap } {
-    let n: u64 = bytes / 8u64
+    let z: simd<i32, 4> = std.simd.i32x4.splat(0i32)
     let i: u64 = 0
-    while i < n {
-        wr64(addr + i * 8u64, 0u64)
-        i += 1u64
+    while i + 64u64 <= bytes {
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(addr + i).write(z)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(addr + i + 16u64).write(z)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(addr + i + 32u64).write(z)
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(addr + i + 48u64).write(z)
+        i += 64u64
     }
-    let j: u64 = n * 8u64
-    while j < bytes {
-        wr8(addr + j, 0u8)
-        j += 1u64
+    while i + 16u64 <= bytes {
+        std.ffi.MutPtr.from_raw<simd<i32, 4>>(addr + i).write(z)
+        i += 16u64
+    }
+    while i < bytes {
+        wr8(addr + i, 0u8)
+        i += 1u64
     }
 }
 
@@ -796,8 +804,10 @@ priv fn string_value_inner(v: u64) -> u64 needs { std.Unsafe, Heap } {
     if is_bool(v) {
         return box_str_ptr(rd32(ctrl(if (v & 1u64) == 1u64 { C_TRUE } else { C_FALSE })))
     }
-    // Recently spelled numbers; emptied by every collection.
-    let slot: u64 = rd32(ctrl(C_SPELLED)).to_u64() + ((v ^ (v >> 21u64) ^ (v >> 43u64)) & 2047u64) * 16u64
+    // 最近綴った数。回収ごとに空にする
+    let base: u64 = rd32(ctrl(C_SPELLED)).to_u64()
+    let home: u64 = ((v * 0x9e37_79b9_7f4a_7c15u64) >> 51u64) & SPELLED_MASK
+    let slot: u64 = base + home * 16u64
     if rd64(slot) == v && rd64(slot + 8u64) != 0u64 { return rd64(slot + 8u64) }
     let text: u64 = number_string(std.f64.from_bits(v))
     wr64(slot, v)
@@ -5439,7 +5449,7 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     let pages: u64 = rd32(ctrl(C_PAGES)).to_u64()
     let space: u32 = rd32(ctrl(C_STR_SPACE))
     let from: u8 = space.to_u8() + 1u8
-    zero_bytes(rd32(ctrl(C_SPELLED)).to_u64(), 32768u64)
+    zero_bytes(rd32(ctrl(C_SPELLED)).to_u64(), SPELLED_BYTES)
     zero_bytes(rd32(ctrl(C_JOINS)).to_u64(), 65536u64)
     zero_bytes(rd32(ctrl(C_NAMED)).to_u64(), 16384u64)
     wr32(ctrl(C_LETTER_SET), 0u32)
@@ -6063,8 +6073,8 @@ pub fn rt_init() {
             wr16(ones + i * 32u64 + 16u64, i.to_u16())
         }
         wr32(ctrl(C_ONES), ones.to_u32())
-        let spelled: u64 = grab(32768u64, 16u32)
-        zero_bytes(spelled, 32768u64)
+        let spelled: u64 = grab(SPELLED_BYTES, 16u32)
+        zero_bytes(spelled, SPELLED_BYTES)
         wr32(ctrl(C_SPELLED), spelled.to_u32())
         let joins: u64 = grab(65536u64, 16u32)
         zero_bytes(joins, 65536u64)

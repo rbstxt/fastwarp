@@ -33,6 +33,12 @@ pub const SCRATCH_NUM: i64 = 4480
 /// rtのC_OWNの番地
 pub const OWN_TEXT: i64 = 1164
 
+/// rtのC_SPELLEDとC_RUNの番地
+pub const SPELLED_TABLE: i64 = 1144
+pub const RUN_KEY: i64 = 1248
+pub const RUN_TIMES: i64 = 1256
+pub const RUN_MADE: i64 = 1264
+
 /// 中身の番地がずっと変わらないリストか(クローンごとの複製があるものを除く)
 fn still(c: C, v: u64) -> bool { c.vs[v].fixed && c.vs[v].data != 0 && !c.ts[c.vs[v].t].clonable }
 
