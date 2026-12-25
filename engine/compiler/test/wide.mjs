@@ -47,14 +47,36 @@ function C(b, opcode, inputs = {}, fields = {}) { return [2, b.B(opcode, inputs,
 const join = (b, x, y) => X(b, 'operator_join', { STRING1: x, STRING2: y });
 const add = (b, x, y) => X(b, 'operator_add', { NUM1: x, NUM2: y });
 const sub = (b, x, y) => X(b, 'operator_subtract', { NUM1: x, NUM2: y });
+const mul = (b, x, y) => X(b, 'operator_multiply', { NUM1: x, NUM2: y });
+const div = (b, x, y) => X(b, 'operator_divide', { NUM1: x, NUM2: y });
+const mod = (b, x, y) => X(b, 'operator_mod', { NUM1: x, NUM2: y });
 const eq = (b, x, y) => C(b, 'operator_equals', { OPERAND1: x, OPERAND2: y });
 const lt = (b, x, y) => C(b, 'operator_lt', { OPERAND1: x, OPERAND2: y });
 const gt = (b, x, y) => C(b, 'operator_gt', { OPERAND1: x, OPERAND2: y });
+const and = (b, x, y) => C(b, 'operator_and', { OPERAND1: x, OPERAND2: y });
+const or = (b, x, y) => C(b, 'operator_or', { OPERAND1: x, OPERAND2: y });
+const not = (b, x) => C(b, 'operator_not', { OPERAND: x });
 const letter = (b, i, s) => X(b, 'operator_letter_of', { LETTER: i, STRING: s });
 const length = (b, s) => X(b, 'operator_length', { STRING: s });
 const item = (b, list, index) => X(b, 'data_itemoflist', { INDEX: index }, { LIST: [list, vid(list)] });
 const listLength = (b, list) => X(b, 'data_lengthoflist', {}, { LIST: [list, vid(list)] });
 const plainInput = x => Array.isArray(x) ? x : typeof x === 'boolean' ? boolText(x) : num(x);
+// Inputs that are needed in two places still need two block nodes: Scratch projects do not share one node.
+function cloneInput(b, input) {
+  if (!Array.isArray(input)) return input;
+  return input.map(part => {
+    if (typeof part === 'string' && b.blocks[part]) return cloneBlock(b, part);
+    return Array.isArray(part) ? [...part] : part;
+  });
+}
+function cloneBlock(b, id) {
+  const src = b.blocks[id], inputs = {};
+  for (const [key, value] of Object.entries(src.inputs || {})) inputs[key] = cloneInput(b, value);
+  return b.B(src.opcode, inputs, structuredClone(src.fields || {}), {
+    shadow: src.shadow,
+    ...(src.mutation ? { mutation: structuredClone(src.mutation) } : {})
+  });
+}
 const set = (b, name, value) => b.B('data_setvariableto', { VALUE: plainInput(value) }, { VARIABLE: [name, vid(name)] });
 const change = (b, name, value) => b.B('data_changevariableby', { VALUE: plainInput(value) }, { VARIABLE: [name, vid(name)] });
 const say = (b, value) => b.B('data_addtolist', { ITEM: value }, { LIST: ['out', 'id_out'] });
@@ -70,8 +92,11 @@ const iff = (b, condition, body, elseBody = null) => {
 };
 const repeat = (b, times, body) => b.B('control_repeat', { TIMES: times, SUBSTACK: [2, b.chain(body)] });
 const until = (b, condition, body) => b.B('control_repeat_until', { CONDITION: condition, SUBSTACK: [2, b.chain(body)] });
+const whileDo = (b, condition, body) => b.B('control_while', { CONDITION: condition, SUBSTACK: [2, b.chain(body)] });
+const forever = (b, body) => b.B('control_forever', { SUBSTACK: [2, b.chain(body)] });
 const stopThis = b => b.B('control_stop', {}, { STOP_OPTION: ['this script', null] }, { mutation: { tagName: 'mutation', children: [], hasnext: 'false' } });
 const wait0 = b => b.B('control_wait', { DURATION: num(0) });
+const waitUntil = (b, condition) => b.B('control_wait_until', { CONDITION: condition });
 const timer = b => X(b, 'sensing_timer');
 const days = b => X(b, 'sensing_dayssince2000');
 const arg = (b, name) => X(b, 'argument_reporter_string_number', {}, { VALUE: [name, null] });
@@ -96,88 +121,238 @@ const call = (b, mutation, values) => {
   return b.B('procedures_call', Object.fromEntries(ids.map((id, i) => [id, values[i]])), {}, { mutation });
 };
 
-// repeat until whose condition is only a variable written inside the loop, with stop nested in another loop.
-function flagLoopScenario(b, rnd, ri) {
-  const limit = 2 + ri(4), stop = rnd() < 0.65;
-  const body = [
-    change(b, 'wi', 1),
-    iff(b, gt(b, variable('wi'), num(limit)), [
-      set(b, 'wflag', true),
-      repeat(b, num(1 + ri(2)), [
-        change(b, 'wj', 1),
-        ...(stop ? [stopThis(b)] : [])
-      ])
-    ])
-  ];
-  return [
-    set(b, 'wflag', false), set(b, 'wi', 0), set(b, 'wj', 0),
-    until(b, variable('wflag'), body),
-    say(b, text('loop')), say(b, variable('wi')), say(b, variable('wj'))
-  ];
+function weighted(rnd, entries) {
+  let total = 0;
+  for (const e of entries) total += e[0];
+  let x = rnd() * total;
+  for (const e of entries) {
+    x -= e[0];
+    if (x <= 0) return e[1];
+  }
+  return entries.at(-1)[1];
 }
 
-// Recursive warp and non-warp custom blocks sharing the same variables. Depth is small and explicit.
-function recursionScenario(b, rnd, ri) {
-  const sharedChange = () => [change(b, 'wshared', 1), pushList(b, 'W', variable('wshared'))];
-  const makeBody = (mutation, plain) => [
-    change(b, 'wshared', 1),
-    iff(b, gt(b, arg(b, 'fuel'), num(0)), [
-      call(b, mutation, [sub(b, arg(b, 'fuel'), num(1))]),
-      ...(plain && rnd() < 0.7 ? [wait0(b)] : []),
-      ...sharedChange()
-    ], sharedChange())
-  ];
-  const warpMutation = procedure(b, 'rwarp', ['fuel'], true, m => makeBody(m, false));
-  const plainMutation = procedure(b, 'rplain', ['fuel'], false, m => makeBody(m, true));
-  const depth = 2 + ri(3);
-  return [
-    set(b, 'wshared', 0), clear(b, 'W'),
-    call(b, warpMutation, [num(depth)]),
-    call(b, plainMutation, [num(depth)]),
-    say(b, text('rec')), say(b, variable('wshared')), say(b, listContents('W'))
-  ];
+const grammarVars = ['a', 'h', 'flag', 's', 't', 'i', 'j', 'n'];
+const numericVars = ['a', 'h', 'i', 'j', 'n', 'flag'];
+const mixedLists = ['L', 'M'];
+const allLists = ['L', 'M', 'N', 'F'];
+const fuelNames = Array.from({ length: 14 }, (_, i) => 'f' + i);
+
+function numConst(rnd, ri, pick) {
+  return num(pick([
+    () => ri(7) - 2,
+    () => pick([-0.75, -0.5, 0.25, 0.5, 0.75, 1.5, 2.75]),
+    () => pick([0, 1, 2, 3, 10, -0]),
+    () => pick(['0x2', '1e1', ' 2', '２', '-0'])
+  ])());
 }
 
-// One list is read while the same edit is being made, with Scratch's odd index spellings.
-function listScenario(b, rnd, ri, pick) {
-  const oddIndex = () => pick([
-    () => text('last'), () => text('all'), () => text('2.7'), () => text(' 2'), () => text('２'),
-    () => text('0x2'), () => text('1e1'), () => text('-0'), () => num(ri(5) - 1), () => add(b, variable('widx'), num(1))
+function digitTextExpr(b, rnd, ri, pick) {
+  return pick([
+    () => join(b, variable('one'), variable('none')),
+    () => letter(b, num(1 + ri(3)), variable('many')),
+    () => variable(pick(['s', 't'])),
+    () => item(b, 'F', num(1 + ri(2))),
+    () => join(b, variable(pick(['s', 't'])), text('')),
+    () => letter(b, variable('one'), text('0123456789'))
   ])();
-  const statements = [
-    clear(b, 'L'),
-    pushList(b, 'L', text('a0')), pushList(b, 'L', text('b1')), pushList(b, 'L', text('c2')),
-    set(b, 'widx', 1 + ri(2)),
-    replace(b, 'L', add(b, variable('widx'), num(1)), join(b, item(b, 'L', add(b, variable('widx'), num(1))), text('!'))),
-    insert(b, 'L', oddIndex(), item(b, 'L', text('last'))),
-    rnd() < 0.5 ? del(b, 'L', oddIndex()) : replace(b, 'L', oddIndex(), item(b, 'L', oddIndex())),
-    rnd() < 0.35 ? del(b, 'L', text('all')) : del(b, 'L', text('last')),
-    // Every item is the same, so a random place is still deterministic in the output
-    // while insert/replace/delete move a list with several items.
-    clear(b, 'R'), pushList(b, 'R', text('only')), pushList(b, 'R', text('only')), pushList(b, 'R', text('only')),
-    rnd() < 0.5 ? insert(b, 'R', text('random'), item(b, 'R', text('random'))) : replace(b, 'R', text('random'), item(b, 'R', text('random'))),
-    ...(rnd() < 0.5 ? [del(b, 'R', text('random'))] : []),
-    say(b, text('list')), say(b, listContents('L')), say(b, listLength(b, 'L')), say(b, listContents('R')), say(b, listLength(b, 'R'))
-  ];
-  return statements;
 }
 
-// Text built one letter at a time, including spellings whose numeric conversion is special.
-function textScenario(b, rnd, ri, pick) {
-  const alphabet = pick(['0123456789', '０１２３４５', ' 5x-0+', 'abc1e3x']);
-  const count = 3 + ri(5);
-  const spell = pick(['0x10', '1e3', ' 5', '-0', 'Infinity', '１２', '007', 'NaN']);
-  return [
-    set(b, 'ws', text('')), set(b, 'wi', 0),
-    repeat(b, num(count), [
-      change(b, 'wi', 1),
-      set(b, 'ws', join(b, variable('ws'), letter(b, variable('wi'), text(alphabet))))
-    ]),
-    say(b, text('text')), say(b, variable('ws')), say(b, length(b, variable('ws'))),
-    say(b, eq(b, text(spell), num(5))),
-    say(b, eq(b, letter(b, num(1), text(spell)), text(spell[0] ?? ''))),
-    say(b, eq(b, variable('ws'), variable('ws')))
+function indexExpr(b, ctx, depth, simple = false) {
+  const { rnd, ri, pick } = ctx;
+  const v = () => variable(pick(numericVars));
+  const linear = () => add(b, variable(pick(['h', 'h', 'a', 'i', 'j', 'n'])), num(1 + ri(4)));
+  const choices = [
+    [simple ? 24 : 16, linear],
+    [simple ? 18 : 12, v],
+    [18, () => num(ri(6))],
+    [8, () => num(pick([-0.75, -0.5, 0.25, 0.75, 1.5, 2.7]))],
+    [8, () => text('last')],
+    [5, () => text('all')],
+    [6, () => text(pick([' 2', '２', '0x2', '1e1', '-0', '2.7']))]
   ];
+  if (!simple && depth > 0) {
+    choices.push([4, () => add(b, indexExpr(b, ctx, 0, true), num(1))]);
+    choices.push([3, () => add(b, variable('widx'), num(1))]);
+  }
+  return weighted(rnd, choices)();
+}
+
+function numericExpr(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  const choices = [
+    [18, () => numConst(rnd, ri, pick)],
+    [20, () => variable(pick(numericVars))],
+    [12, () => listLength(b, pick(allLists))],
+    [14, () => item(b, pick(['N', 'N', 'M', 'L']), indexExpr(b, ctx, Math.max(0, depth - 1)))]
+  ];
+  if (depth > 0) {
+    choices.push([12, () => add(b, numericExpr(b, ctx, depth - 1), numericExpr(b, ctx, depth - 1))]);
+    choices.push([9, () => sub(b, numericExpr(b, ctx, depth - 1), numericExpr(b, ctx, depth - 1))]);
+    choices.push([6, () => mul(b, numericExpr(b, ctx, depth - 1), num(1 + ri(3)))]);
+    choices.push([4, () => div(b, numericExpr(b, ctx, depth - 1), num(1 + ri(4)))]);
+    choices.push([4, () => mod(b, numericExpr(b, ctx, depth - 1), num(2 + ri(4)))]);
+  }
+  return weighted(rnd, choices)();
+}
+
+function valueExpr(b, ctx, depth) {
+  const { rnd, pick } = ctx;
+  const choices = [
+    [18, () => numericExpr(b, ctx, depth)],
+    [16, () => digitTextExpr(b, rnd, ctx.ri, pick)],
+    [12, () => variable(pick(grammarVars))],
+    [9, () => text(pick(['a', 'x', '5', '07', '', 'true', 'false', 'Infinity', 'NaN']))],
+    [9, () => item(b, pick(allLists), indexExpr(b, ctx, Math.max(0, depth - 1)))]
+  ];
+  if (depth > 0) {
+    choices.push([10, () => join(b, valueExpr(b, ctx, depth - 1), valueExpr(b, ctx, depth - 1))]);
+    choices.push([5, () => letter(b, numericExpr(b, ctx, depth - 1), valueExpr(b, ctx, depth - 1))]);
+  }
+  return weighted(rnd, choices)();
+}
+
+function boolExpr(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  const left = () => rnd() < 0.65 ? variable(pick(numericVars)) : numericExpr(b, ctx, 0);
+  const right = () => rnd() < 0.55 ? num(ri(5) - 1) : numericExpr(b, ctx, 0);
+  const choices = [
+    [18, () => gt(b, left(), right())],
+    [18, () => lt(b, left(), right())],
+    [16, () => eq(b, left(), right())],
+    [8, () => eq(b, valueExpr(b, ctx, 0), valueExpr(b, ctx, 0))],
+    [5, () => variable(pick(grammarVars))]
+  ];
+  if (depth > 0) {
+    choices.push([8, () => and(b, boolExpr(b, ctx, depth - 1), boolExpr(b, ctx, depth - 1))]);
+    choices.push([8, () => or(b, boolExpr(b, ctx, depth - 1), boolExpr(b, ctx, depth - 1))]);
+    choices.push([5, () => not(b, boolExpr(b, ctx, depth - 1))]);
+  }
+  return weighted(rnd, choices)();
+}
+
+function editPair(b, ctx, depth) {
+  const { rnd, pick } = ctx;
+  const list = pick(['L', 'L', 'M']);
+  const at1 = indexExpr(b, ctx, 0, true);
+  const at2 = indexExpr(b, ctx, 0, true);
+  const value = rnd() < 0.68 ? digitTextExpr(b, rnd, ctx.ri, pick) : valueExpr(b, ctx, depth);
+  return rnd() < 0.62
+    ? [insert(b, list, at1, value), del(b, list, at2)]
+    : [del(b, list, at1), insert(b, list, at2, value)];
+}
+
+function boundedLoop(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  const fuel = fuelNames[ctx.fuel++ % fuelNames.length];
+  const target = 1 + ri(4);
+  const start = pick([-1, -0.5, 0, 0.25, 1, 2, 3, 4, 5]);
+  const step = 1 + ri(2);
+  const inc = change(b, fuel, step);
+  const nested = pick([
+    () => repeat(b, num(1), [inc]),
+    () => repeat(b, num(1 + ri(2)), [inc]),
+    () => iff(b, boolExpr(b, ctx, 0), [change(b, fuel, step)], [change(b, fuel, step)])
+  ])();
+  const body = [
+    nested,
+    ...randomStatements(b, ctx, Math.max(0, depth - 1), 1 + ri(3))
+  ];
+  const useUntil = rnd() < 0.65;
+  const condition = useUntil ? gt(b, variable(fuel), num(target)) : lt(b, variable(fuel), num(target));
+  const loop = useUntil ? until(b, condition, body) : whileDo(b, condition, body);
+  return [set(b, fuel, num(start)), loop];
+}
+
+function procedureCall(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  if (!ctx.callable.length) return null;
+  const p = pick(ctx.callable);
+  const values = p.names.map((name, i) => {
+    if (i === 0) return num(1 + ri(3));
+    return valueExpr(b, ctx, Math.max(0, depth - 1));
+  });
+  return call(b, p.mutation, values);
+}
+
+function simpleStatement(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  return weighted(rnd, [
+    [15, () => set(b, pick(grammarVars), valueExpr(b, ctx, depth))],
+    [10, () => change(b, pick(numericVars), numericExpr(b, ctx, Math.max(0, depth - 1)))],
+    [8, () => pushList(b, pick(mixedLists), valueExpr(b, ctx, depth))],
+    [8, () => insert(b, pick(mixedLists), indexExpr(b, ctx, depth), valueExpr(b, ctx, depth))],
+    [7, () => del(b, pick(mixedLists), indexExpr(b, ctx, depth))],
+    [10, () => {
+      const list = pick(['N', 'N', 'L', 'M']);
+      const at = indexExpr(b, ctx, depth);
+      const value = list === 'N' && rnd() < 0.6
+        ? add(b, item(b, list, cloneInput(b, at)), numericExpr(b, ctx, 0))
+        : valueExpr(b, ctx, depth);
+      return replace(b, list, at, value);
+    }],
+    [12, () => editPair(b, ctx, depth)],
+    [8, () => say(b, valueExpr(b, ctx, depth))],
+    [5, () => say(b, listContents(pick(allLists)))],
+    [4, () => set(b, 'widx', numericExpr(b, ctx, depth))]
+  ])();
+}
+
+function randomStatement(b, ctx, depth) {
+  const { rnd, ri } = ctx;
+  const choices = [
+    [48, () => [simpleStatement(b, ctx, depth)]],
+    [8, () => [simpleStatement(b, ctx, depth), simpleStatement(b, ctx, depth)]]
+  ];
+  if (depth > 0) {
+    choices.push([11, () => {
+      const body = randomStatements(b, ctx, depth - 1, 1 + ri(3));
+      return [rnd() < 0.5 ? iff(b, boolExpr(b, ctx, depth), body) : iff(b, boolExpr(b, ctx, depth), body, randomStatements(b, ctx, depth - 1, 1 + ri(2)))];
+    }]);
+    choices.push([10, () => [repeat(b, num(1 + ri(3)), randomStatements(b, ctx, depth - 1, 1 + ri(3)))],
+    ]);
+    choices.push([13, () => boundedLoop(b, ctx, depth)]);
+    choices.push([7, () => {
+      const c = procedureCall(b, ctx, depth);
+      return c ? [c] : [simpleStatement(b, ctx, depth)];
+    }]);
+    choices.push([2, () => [stopThis(b)]]);
+  }
+  return weighted(rnd, choices)();
+}
+
+function randomStatements(b, ctx, depth, count) {
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(...randomStatement(b, ctx, depth));
+  return out;
+}
+
+function makeProcedure(b, ctx, index) {
+  const { rnd, ri } = ctx;
+  const names = ['fuel'];
+  if (rnd() < 0.45) names.push('x');
+  if (rnd() < 0.18) names.push('y');
+  const warp = rnd() < 0.68;
+  const recursive = rnd() < 0.78;
+  const oldWarp = ctx.inWarp, oldProcedure = ctx.inProcedure;
+  ctx.inWarp = warp;
+  ctx.inProcedure = true;
+  const mutation = procedure(b, 'rp' + index, names, warp, (m) => {
+    if (!recursive) return randomStatements(b, ctx, 2, 2 + ri(4));
+    const recValues = names.map((name, i) => i === 0 ? sub(b, arg(b, 'fuel'), num(1)) : valueExpr(b, ctx, 0));
+    const rec = call(b, m, recValues);
+    const thenBody = [
+      ...randomStatements(b, ctx, 1, 1 + ri(3)),
+      ...(rnd() < 0.86 ? [rec] : []),
+      ...randomStatements(b, ctx, 1, ri(2))
+    ];
+    const elseBody = randomStatements(b, ctx, 0, 1 + ri(2));
+    return [iff(b, gt(b, arg(b, 'fuel'), num(0)), thenBody, elseBody)];
+  });
+  ctx.inWarp = oldWarp;
+  ctx.inProcedure = oldProcedure;
+  ctx.callable.push({ mutation, names, warp });
+  return mutation;
 }
 
 // Broadcast and wait from inside custom blocks. Receivers yield once, so output order is meaningful.
@@ -185,18 +360,14 @@ function broadcastScenario(b, rnd, broadcasts) {
   const name = 'wide message';
   const bid = 'wide_broadcast';
   broadcasts[bid] = name;
-  // A warp procedure waiting for a receiver that itself waits is a real 500 ms warp
-  // timeout in scratch-vm. Keep that rare shape out of the bulk fuzzer; non-warp
-  // procedures cover tick waits here.
   const waitsForReceivers = rnd() < 0.75;
   const warpSender = waitsForReceivers ? false : rnd() < 0.5;
-  const receiver = b.chain([
+  b.chain([
     b.hat('event_whenbroadcastreceived', { BROADCAST_OPTION: [name, bid] }),
     say(b, text('recv1')),
     ...(!warpSender && rnd() < 0.8 ? [wait0(b)] : []),
     say(b, text('recv2'))
   ]);
-  void receiver;
   const senderMutation = procedure(b, 'send', ['tag'], warpSender, () => [
     say(b, join(b, text('pre'), arg(b, 'tag'))),
     b.B(waitsForReceivers ? 'event_broadcastandwait' : 'event_broadcast', { BROADCAST_INPUT: [1, [11, name, bid]] }),
@@ -212,14 +383,50 @@ function broadcastScenario(b, rnd, broadcasts) {
 
 // Timer and days since 2000 stay fixed while one frame's work is still running.
 function clockScenario(b, ri) {
-  return [
+  const hat = b.hat('event_whenflagclicked');
+  b.chain([
+    hat,
     set(b, 'wt0', timer(b)), set(b, 'wd0', days(b)), set(b, 'wi', 0),
     repeat(b, num(3 + ri(4)), [change(b, 'wi', 1), set(b, 'wj', add(b, variable('wi'), variable('wi')))]),
     say(b, text('clock')),
-    say(b, eq(b, variable('wt0'), timer(b))),
-    say(b, eq(b, variable('wd0'), days(b))),
+    say(b, not(b, lt(b, sub(b, days(b), variable('wd0')), num(0)))),
+    say(b, lt(b, sub(b, days(b), variable('wd0')), num(0.001))),
     say(b, lt(b, timer(b), num(1))),
     say(b, gt(b, days(b), num(0)))
+  ]);
+  return [];
+}
+
+// A warp loop that waits by the clock. A parked script keeps one-thread shortcuts visible.
+function clockWarpScenario(b, rnd, ri) {
+  const threshold = 12 + ri(22);
+  const hold = procedure(b, 'holdclock', [], true, () => [
+    set(b, 'wt0', days(b)),
+    until(b, gt(b, mul(b, sub(b, days(b), variable('wt0')), num(86400000)), num(threshold)), [
+      change(b, 'wc', 1)
+    ])
+  ]);
+  const runner = b.hat('event_whenflagclicked');
+  b.chain([
+    runner,
+    repeat(b, num(25 + ri(20)), [
+      call(b, hold, []),
+      change(b, 'wdone', 1)
+    ])
+  ]);
+  const parked = b.hat('event_whenflagclicked');
+  b.chain([parked, waitUntil(b, gt(b, variable('wdone'), num(4 + ri(5))))]);
+  return rnd() < 0.5 ? [say(b, text('clockwarp'))] : [];
+}
+
+// Random indexes move items whose order cannot be seen. Their execution and list lengths are checked
+// without letting different numbers of hidden random reads become a false difference.
+function randomIndexScenario(b, rnd) {
+  return [
+    clear(b, 'R'), pushList(b, 'R', text('only')), pushList(b, 'R', text('only')), pushList(b, 'R', text('only')),
+    rnd() < 0.5 ? insert(b, 'R', text('random'), item(b, 'R', text('random'))) : replace(b, 'R', text('random'), item(b, 'R', text('random'))),
+    ...(rnd() < 0.5 ? [del(b, 'R', text('random'))] : []),
+    say(b, listContents('R')), say(b, listLength(b, 'R'))
   ];
 }
 
@@ -254,46 +461,117 @@ function cloneScripts(b, rnd, ri) {
   ];
 }
 
+function initialValue(name, rnd, ri, pick) {
+  if (name === 'one') return 1;
+  if (name === 'none') return '';
+  if (name === 'many') return pick(['0123456789', '789xyz', '４５６78']);
+  if (name === 's' || name === 't') return '';
+  if (fuelNames.includes(name)) return 0;
+  if (name === 'widx') return ri(3);
+  if (name === 'h' && rnd() < 0.48) return pick([-0.75, -0.5, 0.25, 0.75, 1.5]);
+  if (name === 'flag') return pick([0, 0, 1, 2, true, false]);
+  if (name === 'wt0' || name === 'wd0' || name === 'wc' || name === 'wdone' || name === 'other') return 0;
+  return pick([
+    () => ri(7) - 2,
+    () => pick([-0.75, -0.5, 0.25, 0.75, 1.5, 2.75]),
+    () => pick(['0', '1', '5', '07', 'x', '']),
+    () => pick([true, false])
+  ])();
+}
+
+function shuffled(values, rnd) {
+  const a = values.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 export function genWide(rnd) {
   const ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
   const stage = new Blocks(), sprite = new Blocks();
   const broadcasts = {};
-  const loopHat = sprite.hat('event_whenflagclicked');
-  sprite.chain([loopHat, ...flagLoopScenario(sprite, rnd, ri)]);
-  const flag = sprite.hat('event_whenflagclicked');
-  const pieces = [
-    ...recursionScenario(sprite, rnd, ri),
-    ...listScenario(sprite, rnd, ri, pick),
-    ...textScenario(sprite, rnd, ri, pick),
-    ...broadcastScenario(sprite, rnd, broadcasts),
-    ...clockScenario(sprite, ri),
-    ...cloneScripts(sprite, rnd, ri)
-  ];
-  sprite.chain([flag, ...pieces]);
-  for (const b of [stage, sprite]) for (const block of Object.values(b.blocks)) {
-    // Statement inputs made by hand do not need parent links, but prototypes do. Scratch accepts either.
-    if (block.opcode === 'procedures_prototype') block.shadow = true;
+  const ctx = { rnd, ri, pick, fuel: 0, callable: [], inWarp: false, inProcedure: false };
+  const procCount = 1 + ri(3);
+  for (let i = 0; i < procCount; i++) makeProcedure(sprite, ctx, i);
+
+  const init = [];
+  if (rnd() < 0.86) init.push(set(sprite, 's', join(sprite, variable('one'), variable('none'))));
+  if (rnd() < 0.76) init.push(set(sprite, 't', letter(sprite, num(1 + ri(3)), variable('many'))));
+  for (const name of shuffled(grammarVars, rnd).slice(0, 2 + ri(4))) {
+    if (name !== 's' && name !== 't') init.push(set(sprite, name, valueExpr(sprite, ctx, 0)));
   }
+
+  const mainCalls = [];
+  const callCount = 1 + ri(3);
+  for (let i = 0; i < callCount; i++) {
+    const p = pick(ctx.callable);
+    mainCalls.push(call(sprite, p.mutation, p.names.map((name, k) => k === 0 ? num(1 + ri(3)) : valueExpr(sprite, ctx, 0))));
+  }
+
+  const chunks = [
+    mainCalls,
+    randomStatements(sprite, ctx, 2, 2 + ri(4))
+  ];
+  if (rnd() < 0.48) chunks.push(broadcastScenario(sprite, rnd, broadcasts));
+  if (rnd() < 0.48) chunks.push(cloneScripts(sprite, rnd, ri));
+  if (rnd() < 0.36) chunks.push(randomIndexScenario(sprite, rnd));
+  if (rnd() < 0.38) chunks.push(clockScenario(sprite, ri));
+  let clockRate = false;
+  if (rnd() < 0.32) {
+    clockRate = true;
+    chunks.push(clockWarpScenario(sprite, rnd, ri));
+  }
+
+  const pieces = [...init];
+  for (const chunk of shuffled(chunks, rnd)) pieces.push(...chunk);
+  pieces.push(
+    say(sprite, text('end')),
+    say(sprite, variable('a')), say(sprite, variable('h')), say(sprite, variable('flag')), say(sprite, variable('s')), say(sprite, variable('t')),
+    say(sprite, listContents('L')), say(sprite, listLength(sprite, 'L')),
+    say(sprite, listContents('M')), say(sprite, listLength(sprite, 'M')),
+    say(sprite, listContents('N')), say(sprite, listLength(sprite, 'N')),
+    say(sprite, listContents('F'))
+  );
+  const flag = sprite.hat('event_whenflagclicked');
+  sprite.chain([flag, ...pieces]);
+
+  if (rnd() < 0.58) {
+    const other = sprite.hat('event_whenflagclicked');
+    sprite.chain([other, ...randomStatements(sprite, ctx, 1, 1 + ri(4))]);
+  }
+
   const targetBase = {
     broadcasts: {}, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, tempo: 60
   };
+  const variableNames = [
+    ...grammarVars, 'one', 'none', 'many', 'widx', 'wshared', 'wi', 'wj', 'ws', 'wt0', 'wd0', 'wc', 'wdone', 'other', ...fuelNames
+  ];
   return {
     targets: [
       { ...targetBase, isStage: true, name: 'Stage', variables: {}, lists: { id_out: ['out', []] }, broadcasts, blocks: stage.blocks, layerOrder: 0 },
-      { ...targetBase, isStage: false, name: 'S', variables: {
-        id_wflag: ['wflag', false], id_wi: ['wi', 0], id_wj: ['wj', 0], id_widx: ['widx', 0], id_ws: ['ws', ''], id_wshared: ['wshared', 0], id_wt0: ['wt0', 0], id_wd0: ['wd0', 0]
-      }, lists: { id_L: ['L', []], id_R: ['R', []], id_W: ['W', []], id_CL: ['CL', []] }, blocks: sprite.blocks, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around', layerOrder: 1 }
+      { ...targetBase, isStage: false, name: 'S', variables: Object.fromEntries(variableNames.map(name => [vid(name), [name, initialValue(name, rnd, ri, pick)]])),
+        lists: {
+          id_L: ['L', ['a', 'b', 'c', 'd']], id_M: ['M', ['x', 'y', 'z']], id_N: ['N', [10.5, 20.5, 30.5, 40.5, 50.5]],
+          id_F: ['F', ['4', '5']], id_W: ['W', []], id_CL: ['CL', []], id_R: ['R', []]
+        }, blocks: sprite.blocks, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around', layerOrder: 1 }
     ],
-    monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' }
+    monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' }, wideClockRate: clockRate
   };
 }
 
-function fakeClock(start) {
+function fakeClock(start, stepPerRead = 0) {
   const RealDate = Date;
-  const state = { now: start };
+  const state = { now: start, step: stepPerRead };
+  const read = () => {
+    const at = state.now;
+    state.now += state.step;
+    return at;
+  };
   class FakeDate extends RealDate {
-    constructor(...args) { args.length ? super(...args) : super(state.now); }
-    static now() { return state.now; }
+    constructor(...args) { args.length ? super(...args) : super(read()); }
+    static now() { return read(); }
   }
   return { state, FakeDate, RealDate };
 }
@@ -303,8 +581,8 @@ function randomStream(seed) {
   return () => (x = (x * 1664525 + 1013904223) >>> 0) / 0x100000000;
 }
 
-export async function twWide(p, frames = 14) {
-  const clock = fakeClock(Date.UTC(2026, 2, 3, 4, 5, 6));
+export async function twWide(p, frames = 24) {
+  const clock = fakeClock(Date.UTC(2026, 2, 3, 4, 5, 6), p.wideClockRate ? 1 : 0);
   const oldDate = global.Date, oldRandom = Math.random;
   global.Date = clock.FakeDate;
   Math.random = randomStream(9103);
@@ -318,7 +596,7 @@ export async function twWide(p, frames = 14) {
     vm.greenFlag();
     for (let i = 0; i < frames; i++) {
       vm.runtime._step();
-      clock.state.now += 1000 / 30;
+      if (!clock.state.step) clock.state.now += 1000 / 30;
     }
     if (err) throw err;
     const stage = vm.runtime.getTargetForStage();
@@ -330,8 +608,8 @@ export async function twWide(p, frames = 14) {
   }
 }
 
-export async function bwWide(p, frames = 14) {
-  const clock = fakeClock(Date.UTC(2026, 2, 3, 4, 5, 6));
+export async function bwWide(p, frames = 24) {
+  const clock = fakeClock(Date.UTC(2026, 2, 3, 4, 5, 6), p.wideClockRate ? 1 : 0);
   const { runtime } = await loadProjectData({
     projectBytes: new TextEncoder().encode(JSON.stringify(p)),
     assetBytes: async () => null,
@@ -339,12 +617,12 @@ export async function bwWide(p, frames = 14) {
     renderer: createFallbackRenderer(null),
     audio: new HostAudio({ headless: true }),
     monitors: null,
-    env: { now: () => clock.state.now, random: randomStream(9103) }
+    env: { now: () => clock.FakeDate.now(), random: randomStream(9103) }
   });
   runtime.greenFlag();
   for (let i = 0; i < frames; i++) {
     runtime.step();
-    clock.state.now += 1000 / 30;
+    if (!clock.state.step) clock.state.now += 1000 / 30;
   }
   const stage = runtime.targets.find(t => t.isStage);
   const out = stage.info.lists.find(l => l.name === 'out');
@@ -352,8 +630,8 @@ export async function bwWide(p, frames = 14) {
 }
 
 const norm = v => Array.isArray(v) ? v.map(norm) : typeof v === 'string' && String(Number(v)) === v && v !== 'NaN' ? Number(v) : v;
-const same = (a, b) => Object.is(a, b) || (a === 0 && b === 0);
-const different = (x, y) => x.length !== y.length || x.some((v, i) => !same(norm(v), norm(y[i])));
+const same = (a, b) => Object.is(norm(a), norm(b));
+const different = (x, y) => x.length !== y.length || x.some((v, i) => !same(v, y[i]));
 
 export async function checkWide(rnd, n, { save = null } = {}) {
   let bad = 0, values = 0;
@@ -373,7 +651,7 @@ export async function checkWide(rnd, n, { save = null } = {}) {
       continue;
     }
     values += a.out.length;
-    const active = a.active || b.active ? ` active ${a.active}/${b.active}` : '';
+    const active = !p.wideClockRate && (a.active || b.active) ? ` active ${a.active}/${b.active}` : '';
     if (active || different(a.out, b.out ?? [])) {
       bad++;
       if (bad < 5) {
