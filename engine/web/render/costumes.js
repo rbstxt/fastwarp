@@ -473,7 +473,13 @@ export class CostumeStore {
                         if (url) URL.revokeObjectURL(url);
                         reject(new Error('the drawing cannot be shown'));
                     };
-                    if (typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
+                    // A blob URL carries this document's origin, unlike the opaque data URL
+                    // scratch-render uses. SVG image resource and font lookup is sensitive to
+                    // that context in Chromium, and any text can depend on font resolution.
+                    // Keep those drawings on the original URL form; drawings without text do
+                    // not have that dependency.
+                    const blobSafe = !/<\s*text[\s>]/.test(text);
+                    if (blobSafe && typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
                         url = URL.createObjectURL(new Blob([text], {type: 'image/svg+xml'}));
                         costume.source.src = url;
                     } else {
