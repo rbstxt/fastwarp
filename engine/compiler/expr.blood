@@ -714,6 +714,10 @@ pub fn index(mut c: C, i: u64) {
         c.i32(n.f.to_i64() - 1)
         return
     }
+    if n.op == Op.Var && !c.vs[n.a].list && !c.cold && !breaks(c) && c.locd[n.a] == NONE && (c.have[n.a] & 64) != 0 {
+        c.get_(c.idx_of[n.a])
+        return
+    }
     if fits(c, i) {
         if n.op == Op.Add {
             if c.ns[n.b].op == Op.Num && c.ns[n.b].f == 1.0 && fits(c, n.a) {
@@ -824,9 +828,26 @@ fn effect_free(c: C, i: u64) -> bool {
     }
 }
 
+fn idx_slot(mut c: C, v: u64) -> u64 {
+    if c.idx_of[v] == NONE {
+        c.lt.push(TI)
+        c.idx_of[v] = c.np + c.lt.len() - 1
+    }
+    c.idx_of[v]
+}
+
 /// リストlの0始まりの添字をローカルに積む。再利用なら(ローカル, false)
 fn index_local(mut c: C, l: u64, i: u64) -> (u64, bool) {
     if shared_index(c, l, i) { return (c.idx_loc, false) }
+    let n = c.ns[i]
+    if n.op == Op.Var && !c.vs[n.a].list && !c.cold && !breaks(c) && c.locd[n.a] == NONE {
+        if (c.have[n.a] & 64) != 0 { return (c.idx_of[n.a], false) }
+        let slot = idx_slot(mut c, n.a)
+        index(mut c, i)
+        c.set_(slot)
+        c.have[n.a] |= 64
+        return (slot, false)
+    }
     let t = local(mut c, TI)
     index(mut c, i)
     c.set_(t)

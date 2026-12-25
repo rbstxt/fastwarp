@@ -83,14 +83,14 @@ pub fn need_data(mut c: C, v: u64) {
 pub fn note(mut c: C, v: u64) {
     let l = slot_of(mut c, v)
     c.tee_(l)
-    c.have[v] = (c.have[v] | 1) & (NONE - 56)
+    c.have[v] = (c.have[v] | 1) & (NONE - 120)
 }
 
 /// 積まれた値(f64)を変数へ入れる。中断しない関数専用
 pub fn keep_var(mut c: C, v: u64) {
     let l = slot_of(mut c, v)
     c.set_(l)
-    c.have[v] = (c.have[v] | 5) & (NONE - 56)
+    c.have[v] = (c.have[v] | 5) & (NONE - 120)
 }
 
 /// もしの片側を試し計算する間、書く変数を写しのローカルへ向ける。戻り値は元のローカル
@@ -99,7 +99,7 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
     for i in 0..c.vs.len() {
         if (m[i] & 2) == 0 { continue }
         // 試し計算では各代入の範囲を追わない。
-        c.have[i] &= 199
+        c.have[i] &= 135
         c.lt.push(TD)
         let t = c.np + c.lt.len() - 1
         c.get_(old[i])
@@ -115,7 +115,7 @@ pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
     for i in 0..c.vs.len() {
         if (m[i] & 2) != 0 {
             c.loc[i] = old[i]
-            c.have[i] &= 199
+            c.have[i] &= 135
         }
     }
     was
@@ -244,7 +244,7 @@ pub fn forget_all(mut c: C) { for i in 0..c.have.len() { c.have[i] = 0 } }
 pub fn meet(mut c: C, other: Vec<u64>) {
     for i in 0..c.have.len() {
         let that = if i < other.len() { other[i] } else { 0 }
-        let both = c.have[i] & that & 11
+        let both = c.have[i] & that & 75
         let late = (c.have[i] | that) & 4
         if late != 0 && (both & 1) == 0 { trap_merge() }
         let a = c.have[i] >> 8
@@ -441,11 +441,11 @@ pub fn breaks(c: C) -> bool { c.sm && !c.deferred }
 /// ループの手前で呼ぶ。ループ内で勝手に変わるものを忘れ、残りのうち使うものを先に読み込む。
 /// 戻り値はループの先頭(と出口)で成り立つ状態
 pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
-    let budget: u64 = 64
+    let budget: u64 = 128
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
     for i in 0..c.vs.len() {
-        if (m[i] & 2) != 0 { c.have[i] &= 199 }
+        if (m[i] & 2) != 0 { c.have[i] &= 135 }
         if (m[i] & 4) != 0 {
             c.have[i] = 0
             continue
@@ -615,14 +615,19 @@ fn activate_integer(mut c: C, v: u64, r: Bounds, mut active: Vec<u64>) {
 }
 
 fn activate_from(mut c: C, v: u64, r: Bounds, pre_loc: u64, mut active: Vec<u64>) {
+    let k0 = c.have[v] >> 8
+    let fixed = pre_loc == NONE && k0 != 0 && c.bounds[k0 - 1].lo == c.bounds[k0 - 1].hi
+    let fixed_val: i64 = if fixed { c.bounds[k0 - 1].lo } else { 0 }
     remember_bounds(mut c, v, r)
     c.hull[v] = unknown_bounds()
     let l = local(mut c, TI)
     if pre_loc != NONE {
         c.get_(pre_loc)
+    } else if fixed {
+        c.i32(fixed_val)
     } else {
         c.get_(c.loc[v])
-        let sure = (c.vs[v].m & 60) == 0
+        let sure = (c.vs[v].m & 56) == 0
         for x in c.sure { if x == v { sure = true } }
         if !sure {
             c.b(0xBD)
@@ -1412,7 +1417,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
 }
 
 /// 回数の分からないループで動く候補を、i32のローカルで持つ。周の先頭ではいつも[-lim, lim-1]にあることを
-/// budgetまたはin_reachが確かめ、1周で動く幅はguess_integersが見ている
+/// budgetが確かめ、1周で動く幅はguess_integersが見ている
 pub fn moving_integers(mut c: C, guesses: Vec<u64>, pre: Vec<(u64, bool)>, m: Vec<u64>, mut active: Vec<u64>, lim: i64) {
     for k in 0..guesses.len() {
         let v = guesses[k]
@@ -1421,21 +1426,6 @@ pub fn moving_integers(mut c: C, guesses: Vec<u64>, pre: Vec<(u64, bool)>, m: Ve
         activate_from(mut c, v, Bounds { lo: -lim, hi: lim - 1 }, p, mut active)
         c.hull[v] = Bounds { lo: -lim - 512, hi: lim - 1 + 512 }
     }
-}
-
-/// 周の先頭で、activeのどれかが[-lim, lim-1]を超えていたらdepth個外のブロックへ抜ける。limは2の累乗なので1回の分岐で済む
-pub fn in_reach(mut c: C, active: Vec<u64>, depth: u64, lim: i64) {
-    if active.len() == 0 { return }
-    for k in 0..active.len() {
-        c.get_(c.locd[active[k]])
-        c.i32(lim)
-        c.b(0x6A)
-        if k > 0 { c.b(0x72) }
-    }
-    c.i32(lim * 2)
-    c.b(0x4F)
-    c.b(0x0D)
-    leb(mut c.o, depth)
 }
 
 fn push_uniq(mut xs: Vec<u64>, v: u64) {
@@ -1477,12 +1467,12 @@ fn safe_float_writes(c: C, head: u64, v: u64, m: Vec<u64>, mut need: Vec<u64>) -
 }
 
 /// 入口でNaNでない(増分は有限)と確かめれば、周回中ずっとNaNにならない実数変数と増分変数を集める
-pub fn float_guards(c: C, loop_stmt: S, m: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+pub fn float_guards(c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
     let non_nan: Vec<u64> = []
     let finite: Vec<u64> = []
     if breaks(c) || !c.warp || m[c.vs.len()] != 0 || plain_size(c, loop_stmt.b) > 24 { return (non_nan, finite) }
     for v in 0..c.vs.len() {
-        if c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 || (m[v] & 22) != 2 || (c.vs[v].m & 60) == 0 { continue }
+        if c.vs[v].list || c.locd[v] != NONE || (before[v] >> 8) != 0 || (c.have[v] & 1) == 0 || (m[v] & 22) != 2 || (c.vs[v].m & 60) == 0 { continue }
         let need: Vec<u64> = []
         if safe_float_writes(c, loop_stmt.b, v, m, mut need) {
             non_nan.push(v)

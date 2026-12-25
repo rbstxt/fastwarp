@@ -243,6 +243,7 @@ pub fn begin(mut c: C, np: u64) {
     c.hvar = Vec.filled<u64>(n, NONE)
     c.kept.clear()
     c.gly = Vec.filled<u64>(n, NONE)
+    c.idx_of = Vec.filled<u64>(n, NONE)
 }
 
 fn section(mut m: Vec<u8>, id: u8, body: Vec<u8>) {

@@ -816,7 +816,7 @@ fn one_stmt(mut c: C, i: u64) {
                     c.b(0xAA)
                 }
                 c.set_(c.locd[s.a])
-                c.have[s.a] = (c.have[s.a] | 13) & (NONE - 48)
+                c.have[s.a] = (c.have[s.a] | 13) & (NONE - 112)
                 remember_bounds(mut c, s.a, r)
                 return
             }
@@ -1505,7 +1505,7 @@ fn set_flag_const(mut c: C, flag: u64, k: f64) {
     if c.locd[flag] != NONE {
         c.i32(k.to_i64())
         c.set_(c.locd[flag])
-        c.have[flag] = (c.have[flag] | 13) & (NONE - 48)
+        c.have[flag] = (c.have[flag] | 13) & (NONE - 112)
     } else {
         c.f64(k)
         keep_var(mut c, flag)
@@ -1837,7 +1837,7 @@ fn while_(mut c: C, s: S) {
         let flags = list_flags(mut c, m)
         let none: Vec<u64> = []
         let guesses = if s.op == Sp.Forever { none } else { guess_integers(mut c, s, m, outside, true) }
-        let fg = if s.op == Sp.Forever { (none.clone(), none.clone()) } else { float_guards(c, s, m) }
+        let fg = if s.op == Sp.Forever { (none.clone(), none.clone()) } else { float_guards(c, s, m, outside) }
         let fast = guesses.len() != 0 || fg.0.len() != 0
         if fast {
             let lim = guess_limit(c, s, guesses)
@@ -1972,7 +1972,7 @@ fn each(mut c: C, s: S) {
         c.get_(n)
         if whole_var {
             c.set_(c.locd[s.a])
-            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 16)
+            c.have[s.a] = (c.have[s.a] | 5) & (NONE - 112)
             remember_bounds(mut c, s.a, Bounds { lo: 1, hi: r.hi })
         } else {
         if narrow { c.b(0xB7) }
