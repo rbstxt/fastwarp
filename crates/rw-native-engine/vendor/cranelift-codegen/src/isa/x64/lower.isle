@@ -2962,6 +2962,29 @@
 (rule (lower (fmin $F64 x y))
       (xmm_min_max_seq $F64 true x y))
 
+;; FastWarp: with a constant that is neither NaN nor zero there is no question of -0, and `minsd` and `maxsd` give their
+;; second operand when that is NaN.
+(rule 1 (lower (fmin $F64 x c @ (f64const _ n)))
+      (if-let _ (f64_but_zero n))
+      (x64_minsd c x))
+(rule 2 (lower (fmin $F64 c @ (f64const _ n) x))
+      (if-let _ (f64_but_zero n))
+      (x64_minsd c x))
+(rule 1 (lower (fmax $F64 x c @ (f64const _ n)))
+      (if-let _ (f64_but_zero n))
+      (x64_maxsd c x))
+(rule 2 (lower (fmax $F64 c @ (f64const _ n) x))
+      (if-let _ (f64_but_zero n))
+      (x64_maxsd c x))
+
+;; FastWarp: the constant for NaN as well: then it is the second operand.
+(rule 5 (lower (select $F64 (maybe_uextend (fcmp _ (FloatCC.Unordered) m @ (fmax $F64 x c @ (f64const _ n)) m)) c m))
+      (if-let _ (f64_but_zero n))
+      (x64_maxsd x c))
+(rule 5 (lower (select $F64 (maybe_uextend (fcmp _ (FloatCC.Ordered) m @ (fmax $F64 x c @ (f64const _ n)) m)) m c))
+      (if-let _ (f64_but_zero n))
+      (x64_maxsd x c))
+
 ;; Vector-typed version. We don't use single pseudoinstructions as
 ;; above, because we don't need to generate a mini-CFG. Instead, we
 ;; perform a branchless series of operations.

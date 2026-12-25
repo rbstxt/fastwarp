@@ -326,9 +326,9 @@ impl Entry<'_> {
                 && then.block(&func.dfg.value_lists) != other.block(&func.dfg.value_lists)
             {
                 let (condition, turned) = Facts::strip(func, arg);
-                if condition == asked {
+                if let Some(contrary) = is_same_test(func, condition, asked) {
                     let holds = (way == 0) != turned;
-                    return Some((holds != opposite) as u64);
+                    return Some(u64::from((holds != opposite) != contrary));
                 }
             }
             let block = func.layout.inst_block(inst)?;
@@ -752,6 +752,26 @@ impl Facts {
     }
 }
 
+/// Whether two comparisons come to the same (`false`) or to the opposite (`true`). What is computed twice is still two
+/// values when choices are looked for.
+fn is_same_test(func: &Function, a: Value, b: Value) -> Option<bool> {
+    if a == b {
+        return Some(false);
+    }
+    let (ValueDef::Result(a, _), ValueDef::Result(b, _)) = (func.dfg.value_def(a), func.dfg.value_def(b)) else { return None };
+    match (func.dfg.insts[a], func.dfg.insts[b]) {
+        (InstructionData::FloatCompare { args: [x, y], cond, .. }, InstructionData::FloatCompare { args, cond: other, .. }) => {
+            let cond = if args == [x, y] { cond } else if args == [y, x] { cond.swap_args() } else { return None };
+            (cond == other).then_some(false).or((cond.complement() == other).then_some(true))
+        }
+        (InstructionData::IntCompare { args: [x, y], cond, .. }, InstructionData::IntCompare { args, cond: other, .. }) => {
+            let cond = if args == [x, y] { cond } else if args == [y, x] { cond.swap_args() } else { return None };
+            (cond == other).then_some(false).or((cond.complement() == other).then_some(true))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a comparison only holds between numbers.
 fn is_ordered(cond: FloatCC) -> bool {
     use FloatCC::*;
@@ -868,19 +888,20 @@ pub fn calls_aside(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Domina
     let mut below: FxHashMap<Block, Below> = FxHashMap::default();
     for &block in domtree.cfg_postorder() {
         let own = Below {
-            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()),
+            // Or whatever way it goes on: a way that only may call has a branch of its own to the call.
+            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()) || cfg.succ_iter(block).next().is_some() && cfg.succ_iter(block).all(|next| below.get(&next).is_some_and(|b| b.calls)),
             rounds: loops.is_loop_header(block).is_some() || cfg.succ_iter(block).any(|next| loops.is_loop_header(next).is_some() && domtree.block_dominates(next, block)),
         };
         // What it dominates comes before it.
         let all = below.entry(block).or_default();
-        *all = Below { calls: all.calls || own.calls, rounds: all.rounds || own.rounds };
+        *all = Below { calls: own.calls, rounds: all.rounds || own.rounds };
         let all = *all;
         if let Some(above) = domtree.idom(block) {
             children.entry(above).or_default().push(block);
             // What comes after the loop is not of it.
             if loops.innermost_loop(above) == loops.innermost_loop(block) || loops.is_loop_header(block).is_some() {
                 let above = below.entry(above).or_default();
-                *above = Below { calls: above.calls || all.calls, rounds: above.rounds || all.rounds };
+                above.rounds |= all.rounds;
             }
         }
     }
