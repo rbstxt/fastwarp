@@ -4817,18 +4817,23 @@ priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1i
     let dy2: f64 = y2 - y1
     let rg: u64 = rd64(t + 168u64)
     let ba: u64 = rd64(t + 176u64)
+    let width: u32 = diameter.to_f32().to_bits()
     wr64(q, rg)
     wr64(q + 8u64, ba)
-    wrf32(q + 16u64, diameter.to_f32())
-    wrf32(q + 20u64, std.f64.sqrt(dx1 * dx1 + dy1 * dy1).to_f32())
+    wr32(q + 16u64, width)
+    let dd1: f64 = dx1 * dx1 + dy1 * dy1
+    let len1: f64 = std.f64.sqrt(dd1)
+    wrf32(q + 20u64, len1.to_f32())
     wrf32(q + 24u64, x0.to_f32())
     wrf32(q + 28u64, (-y0).to_f32())
     wrf32(q + 32u64, dx1.to_f32())
     wrf32(q + 36u64, (-dy1).to_f32())
     wr64(q + 40u64, rg)
     wr64(q + 48u64, ba)
-    wrf32(q + 56u64, diameter.to_f32())
-    wrf32(q + 60u64, std.f64.sqrt(dx2 * dx2 + dy2 * dy2).to_f32())
+    wr32(q + 56u64, width)
+    let dd2: f64 = dx2 * dx2 + dy2 * dy2
+    let len2: f64 = if dd2 == dd1 { len1 } else { std.f64.sqrt(dd2) }
+    wrf32(q + 60u64, len2.to_f32())
     wrf32(q + 64u64, x1.to_f32())
     wrf32(q + 68u64, (-y1).to_f32())
     wrf32(q + 72u64, dx2.to_f32())
