@@ -219,6 +219,17 @@ function profile (id, what) {
         const hot = sorted.map(([name]) => name).filter(name => name.startsWith('project:')).slice(0, 4), made = wasmFunctions(`/tmp/perf-${pid}.wasm`, hot);
         // Three samples or so make a place.
         const file = fs.readdirSync('/tmp').find(f => f.startsWith(`perf-${pid}.project.`)), base = parseInt(file?.split('.')[2], 16);
+        // The busiest stretches of machine code: which instructions and registers, no numbers of the project.
+        if (file) for (const name of hot.slice(0, 2)) {
+            const [start, size] = map.find(f => f[2] === name) ?? [];
+            const lines = execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '-M', 'intel', '--no-show-raw-insn', `--adjust-vma=0x${base.toString(16)}`, `--start-address=${start}`, `--stop-address=${start + size}`, '/tmp/' + file], {maxBuffer: 1 << 28}).toString().split('\n')
+                .map(l => /^\s*([0-9a-f]+):\s+(.*)$/.exec(l)).filter(Boolean).map(m => { const ip = parseInt(m[1], 16), n = places.get(ip); return {ip, n: n && n[0] === name ? n[1] : 0, text: m[2].replace(/#.*$/, '').replace(/\s+/g, ' ').replace(/\b([QDX]MM)?(QWORD|DWORD|XMMWORD) PTR /g, '').replace(/^(j\w+|call) 0x([0-9a-f]+)/, (_, j, to) => j + ' ' + (parseInt(to, 16) - start).toString(16)).replace(/0x[0-9a-f]{3,}/g, x => /^0x[0-9a-f]{3}$/.test(x) ? x : '#')}; });
+            const total = lines.reduce((x, l) => x + l.n, 0), keep = new Set();
+            lines.forEach((l, i) => { if (l.n > total / 250) for (let k = i - 8; k < i + 6; k++) keep.add(k); });
+            console.log(`HOT ${path.basename(id)} ${name} ${total} samples of ${all}`);
+            let last = -1, shown = 0;
+            lines.forEach((l, i) => { if (!keep.has(i) || shown > 420) return; if (i !== last + 1) console.log('HOT ...'); last = i; shown++; console.log(`HOT ${l.n || ''}\t${(l.ip - start).toString(16)}\t${l.text}`); });
+        }
         for (const name of hot) {
             const [start, size] = map.find(f => f[2] === name) ?? [], kinds = new Map(), windows = new Map();
             let of = 0;
