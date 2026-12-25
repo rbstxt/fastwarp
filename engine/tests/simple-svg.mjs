@@ -33,6 +33,7 @@ const svg = (body, attrs = 'width="20" height="10" viewBox="0 0 20 10"') =>
 }
 
 assert.equal(simpleNormalizedSvg(svg('<g transform="translate(1 0)"><path d="M1 2L3 4"/></g>')), null);
+assert.equal(simpleNormalizedSvg(svg('<text font-family="Sans Serif">x</text>')), null);
 assert.equal(simpleNormalizedSvg(svg('<path d="M1 2L3 4" stroke="#000"/>')), null);
 assert.equal(simpleNormalizedSvg(svg('<path d="M1 2L3 4" style="stroke:none"/>')), null);
 assert.equal(simpleNormalizedSvg(svg('<image href="https://example.invalid/x.png"/>')), null);

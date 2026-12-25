@@ -119,6 +119,10 @@ export const simpleNormalizedSvg = text => {
     // normalizer serializes newly computed coordinates. Only a drawing with nothing to bake keeps
     // the exact rasterization coordinates.
     if (/\stransform\s*=/i.test(text)) return null;
+    // The DOM serializer spells every font-family attribute with double quotes and decodes
+    // entities in it. Font inlining keys off that spelling, so leave any drawing that names
+    // a font to the DOM path instead of guessing which raw spelling it used.
+    if (/\sfont-family\s*=/i.test(text)) return null;
     if (hasVisibleStroke(text) || needsSanitizer(text) || /<\s*use(?:\s|\/|>)/.test(text)) return null;
     const simple = pixelateImages(text);
     return simple === null ? null : {text: simple, viewBox};
