@@ -128,6 +128,7 @@ export function bw(p) {
   // Relaxed SIMD in one of the two runs of every seed.
   const c = e.bwc_parse_for(q, src.length, process.env.PAUSES ? 0 : 1) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base); const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
   const h = checkHints(b(0)); hinted += h.hints; told += h.told; untold += h.bare;
+  bw.mock = m;
   new Uint8Array(m.memory.buffer).set(b(2), base); const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
   paused += +info.scripts.some(x => x.hat === 'flag' && x.frame);
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
