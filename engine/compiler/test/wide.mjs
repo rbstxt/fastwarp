@@ -137,6 +137,9 @@ const numericVars = ['a', 'h', 'i', 'j', 'n', 'flag'];
 const mixedLists = ['L', 'M'];
 const allLists = ['L', 'M', 'N', 'F'];
 const fuelNames = Array.from({ length: 14 }, (_, i) => 'f' + i);
+const flagNames = ['lf0', 'lf1', 'lf2', 'lf3'];
+const counterNames = ['ci0', 'ci1', 'ci2', 'ci3', 'ci4', 'ci5'];
+const fracNames = ['h', 'fh0', 'fh1', 'fh2', 'fh3'];
 
 function numConst(rnd, ri, pick) {
   return num(pick([
@@ -264,6 +267,88 @@ function boundedLoop(b, ctx, depth) {
   return [set(b, fuel, num(start)), loop];
 }
 
+// Until/while loops whose exit flag is written only inside branches or inner loops, always with
+// integer values. A fuel variable written in every round keeps the loop finite however the flag read
+// behaves, so even a wrong flag read ends the loop, just at a wrong round.
+function flagLoop(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  const flag = pick(flagNames);
+  const fuel = fuelNames[ctx.fuel++ % fuelNames.length];
+  const limit = 1 + ri(3);
+  const writeFlag = rnd() < 0.5 ? () => set(b, flag, num(1)) : () => change(b, flag, num(1));
+  const guard = pick([
+    () => gt(b, variable(fuel), num(limit)),
+    () => lt(b, num(limit), variable(fuel)),
+    () => gt(b, variable(fuel), num(0.5 + ri(3)))
+  ])();
+  let writer = writeFlag();
+  if (rnd() < 0.5) writer = rnd() < 0.5
+    ? iff(b, boolExpr(b, ctx, 0), [writer])
+    : repeat(b, num(1), [writer]);
+  const body = [
+    change(b, fuel, num(1)),
+    iff(b, guard, [writer]),
+    ...randomStatements(b, ctx, Math.max(0, depth - 1), ri(2))
+  ];
+  const flagTest = rnd() < 0.5 ? eq(b, variable(flag), num(1)) : gt(b, variable(flag), num(0));
+  const escape = lt(b, num(limit + 2), variable(fuel));
+  const condition = rnd() < 0.5 ? or(b, flagTest, escape) : or(b, escape, flagTest);
+  const loop = rnd() < 0.72 ? until(b, condition, body) : whileDo(b, not(b, condition), body);
+  return [set(b, flag, num(0)), set(b, fuel, num(0)), loop];
+}
+
+// Counted loops over a counter variable. Inside, a fraction-holding variable is derived from the
+// counter and used in list indexes as "variable + constant", mixed with ordinary statements.
+function counterIndexLoop(b, ctx, depth) {
+  const { rnd, ri, pick } = ctx;
+  const counter = pick(counterNames);
+  const frac = pick(['fh0', 'fh1', 'fh2', 'fh3', 'fh0', 'h']);
+  const acc = pick(['sa0', 'sa1', 'sa2']);
+  const count = 6 + ri(5);
+  const start = pick([0, 0, 1]);
+  const less = pick([0.25, 0.25, 0.5, 0.75, -0.5]);
+  const derive = pick([
+    () => set(b, frac, sub(b, variable(counter), num(less))),
+    () => set(b, frac, sub(b, variable(counter), num(less))),
+    () => set(b, frac, add(b, variable(counter), num(-less)))
+  ])();
+  const k = 2 + ri(2);
+  const l1 = pick(['G', 'G', 'H']);
+  const l2 = pick(['H', 'H', 'G']);
+  const at = j => add(b, variable(frac), num(k + j));
+  // Several list reads and writes in every round, all indexed linearly in the derived variable.
+  // Reads accumulate into a variable; writes go to the scanned lists themselves.
+  const read1 = change(b, acc, item(b, l1, cloneInput(b, at(0))));
+  const second = rnd() < 0.5
+    ? mul(b, item(b, l1, cloneInput(b, at(1))), item(b, l2, cloneInput(b, at(0))))
+    : item(b, l2, cloneInput(b, at(1)));
+  const read2 = change(b, acc, second);
+  const repVal = rnd() < 0.5 ? add(b, variable(counter), num(pick([0.25, 0.5, 1]))) : numericExpr(b, ctx, 0);
+  const write1 = replace(b, l1, cloneInput(b, at(0)), repVal);
+  const write2 = replace(b, l2, cloneInput(b, at(1)), rnd() < 0.5 ? variable(counter) : numericExpr(b, ctx, 0));
+  const use = rnd() < 0.5 ? [read1, read2, write1, write2] : [read1, write1, read2, write2];
+  // Extra noise in the body writes variables only: a list write or a call in the loop would keep
+  // the list analysis away from the scan, which is exactly what these loops are meant to exercise.
+  const noise = [];
+  for (let i = 0, n = ri(2); i < n; i++) {
+    noise.push(rnd() < 0.5
+      ? change(b, pick(numericVars), numericExpr(b, ctx, 0))
+      : set(b, pick(numericVars), numericExpr(b, ctx, Math.max(0, depth - 1))));
+  }
+  const body = [
+    derive,
+    ...use,
+    ...noise,
+    change(b, counter, num(1))
+  ];
+  // Lists whose length changes in the same script are the interesting case, so grow or shrink the
+  // target list before scanning it.
+  const resize = [];
+  if (rnd() < 0.8) resize.push(pushList(b, l1, numericExpr(b, ctx, 0)));
+  if (rnd() < 0.4) resize.push(rnd() < 0.5 ? pushList(b, l2, valueExpr(b, ctx, 0)) : del(b, l2, text('last')));
+  return [...resize, set(b, counter, num(start)), repeat(b, num(count), body)];
+}
+
 function procedureCall(b, ctx, depth) {
   const { rnd, ri, pick } = ctx;
   if (!ctx.callable.length) return null;
@@ -312,6 +397,8 @@ function randomStatement(b, ctx, depth) {
     choices.push([10, () => [repeat(b, num(1 + ri(3)), randomStatements(b, ctx, depth - 1, 1 + ri(3)))],
     ]);
     choices.push([13, () => boundedLoop(b, ctx, depth)]);
+    choices.push([11, () => flagLoop(b, ctx, depth)]);
+    choices.push([ctx.inWarp ? 15 : 6, () => counterIndexLoop(b, ctx, depth)]);
     choices.push([7, () => {
       const c = procedureCall(b, ctx, depth);
       return c ? [c] : [simpleStatement(b, ctx, depth)];
@@ -338,6 +425,9 @@ function makeProcedure(b, ctx, index) {
   ctx.inWarp = warp;
   ctx.inProcedure = true;
   const mutation = procedure(b, 'rp' + index, names, warp, (m) => {
+    // Some warp procedures scan a list in one counted loop instead of recursing. The loop is the
+    // whole body: a counter, a fraction derived from it, and list indexes built on both.
+    if (warp && rnd() < 0.3) return counterIndexLoop(b, ctx, 2);
     if (!recursive) return randomStatements(b, ctx, 2, 2 + ri(4));
     const recValues = names.map((name, i) => i === 0 ? sub(b, arg(b, 'fuel'), num(1)) : valueExpr(b, ctx, 0));
     const rec = call(b, m, recValues);
@@ -471,6 +561,8 @@ function initialValue(name, rnd, ri, pick) {
   if (name === 'h' && rnd() < 0.48) return pick([-0.75, -0.5, 0.25, 0.75, 1.5]);
   if (name === 'flag') return pick([0, 0, 1, 2, true, false]);
   if (name === 'wt0' || name === 'wd0' || name === 'wc' || name === 'wdone' || name === 'other') return 0;
+  if (flagNames.includes(name) || counterNames.includes(name) || name.startsWith('sa')) return 0;
+  if (name.startsWith('fh')) return pick([-0.75, -0.5, 0.25, 0.75, 1.5]);
   return pick([
     () => ri(7) - 2,
     () => pick([-0.75, -0.5, 0.25, 0.75, 1.5, 2.75]),
@@ -532,7 +624,8 @@ export function genWide(rnd) {
     say(sprite, listContents('L')), say(sprite, listLength(sprite, 'L')),
     say(sprite, listContents('M')), say(sprite, listLength(sprite, 'M')),
     say(sprite, listContents('N')), say(sprite, listLength(sprite, 'N')),
-    say(sprite, listContents('F'))
+    say(sprite, listContents('F')), say(sprite, variable('sa0')), say(sprite, variable('sa1')), say(sprite, variable('sa2')),
+    say(sprite, listContents('G'))
   );
   const flag = sprite.hat('event_whenflagclicked');
   sprite.chain([flag, ...pieces]);
@@ -546,7 +639,7 @@ export function genWide(rnd) {
     broadcasts: {}, comments: {}, currentCostume: 0, costumes: [costume], sounds: [], volume: 100, tempo: 60
   };
   const variableNames = [
-    ...grammarVars, 'one', 'none', 'many', 'widx', 'wshared', 'wi', 'wj', 'ws', 'wt0', 'wd0', 'wc', 'wdone', 'other', ...fuelNames
+    ...grammarVars, 'one', 'none', 'many', 'widx', 'wshared', 'wi', 'wj', 'ws', 'wt0', 'wd0', 'wc', 'wdone', 'other', ...fuelNames, ...flagNames, ...counterNames, 'fh0', 'fh1', 'fh2', 'fh3', 'sa0', 'sa1', 'sa2'
   ];
   return {
     targets: [
@@ -554,7 +647,9 @@ export function genWide(rnd) {
       { ...targetBase, isStage: false, name: 'S', variables: Object.fromEntries(variableNames.map(name => [vid(name), [name, initialValue(name, rnd, ri, pick)]])),
         lists: {
           id_L: ['L', ['a', 'b', 'c', 'd']], id_M: ['M', ['x', 'y', 'z']], id_N: ['N', [10.5, 20.5, 30.5, 40.5, 50.5]],
-          id_F: ['F', ['4', '5']], id_W: ['W', []], id_CL: ['CL', []], id_R: ['R', []]
+          id_F: ['F', ['4', '5']], id_W: ['W', []], id_CL: ['CL', []], id_R: ['R', []],
+          id_G: ['G', Array.from({ length: 16 }, (_, i) => i * 10 + 3.5)],
+          id_H: ['H', Array.from({ length: 16 }, (_, i) => -(i * 7 + 2))]
         }, blocks: sprite.blocks, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around', layerOrder: 1 }
     ],
     monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' }, wideClockRate: clockRate
