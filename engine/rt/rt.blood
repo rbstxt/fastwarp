@@ -960,7 +960,38 @@ priv fn string_value_inner(v: u64) -> u64 needs { std.Unsafe, Heap } {
     let home: u64 = ((v * 0x9e37_79b9_7f4a_7c15u64) >> 51u64) & SPELLED_MASK
     let slot: u64 = base + home * 16u64
     if rd64(slot) == v && rd64(slot + 8u64) != 0u64 { return rd64(slot + 8u64) }
+    spell_near(v, slot)
+}
+
+/// 槽は4つで1つの行(64バイト)。自分の槽を別の数に取られていたら、同じ行の残りから探して入れ替える。
+/// どこにもなければ綴って自分の槽へ入れ、そこにいた数は行の空きか隣へ移す
+@overflow(wrap)
+priv fn spell_near(v: u64, slot: u64) -> u64 needs { std.Unsafe, Heap } {
+    let line: u64 = slot & 0xffff_ffff_ffff_ffc0u64
+    let at: u64 = line
+    while at < line + 64u64 {
+        if rd64(at) == v && rd64(at + 8u64) != 0u64 {
+            let known: u64 = rd64(at + 8u64)
+            wr64(at, rd64(slot))
+            wr64(at + 8u64, rd64(slot + 8u64))
+            wr64(slot, v)
+            wr64(slot + 8u64, known)
+            return known
+        }
+        at += 16u64
+    }
     let text: u64 = number_string(std.f64.from_bits(v))
+    let old: u64 = rd64(slot + 8u64)
+    if old != 0u64 {
+        let to: u64 = slot ^ 16u64
+        at = line
+        while at < line + 64u64 {
+            if rd64(at + 8u64) == 0u64 { to = at }
+            at += 16u64
+        }
+        wr64(to, rd64(slot))
+        wr64(to + 8u64, old)
+    }
     wr64(slot, v)
     wr64(slot + 8u64, text)
     text
@@ -970,12 +1001,7 @@ priv fn string_value_inner(v: u64) -> u64 needs { std.Unsafe, Heap } {
 @overflow(wrap)
 @export("rt_spell_at")
 pub fn rt_spell_at(v: u64, slot: u64) -> u64 {
-    provide { std.Unsafe, Heap } {
-        let text: u64 = number_string(std.f64.from_bits(v))
-        wr64(slot, v)
-        wr64(slot + 8u64, text)
-        text
-    }
+    provide { std.Unsafe, Heap } { spell_near(v, slot) }
 }
 
 // A string that is exactly how a finite number prints becomes that number.
@@ -6931,7 +6957,7 @@ pub fn rt_init() {
             wr16(ones + i * 32u64 + 16u64, i.to_u16())
         }
         wr32(ctrl(C_ONES), ones.to_u32())
-        let spelled: u64 = grab(SPELLED_BYTES, 16u32)
+        let spelled: u64 = grab(SPELLED_BYTES, 64u32)
         zero_bytes(spelled, SPELLED_BYTES)
         wr32(ctrl(C_SPELLED), spelled.to_u32())
         let joins: u64 = grab(65536u64, 16u32)

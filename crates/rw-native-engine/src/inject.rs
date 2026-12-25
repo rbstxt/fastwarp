@@ -80,7 +80,11 @@ pub mod ctl {
     pub const LAYERS: u32 = FRONT + 4;
     /// Something that can be seen came or went.
     pub const PICTURE: u32 = LAYERS + 4;
-    pub const END: u32 = PICTURE + 4;
+    /// 1 while the only thread there is runs in `pass`: it may take its next turn without coming back (see `turn`).
+    pub const ALONE: u32 = PICTURE + 4;
+    /// When the passes of this frame end.
+    pub const UNTIL: u32 = (ALONE + 4 + 7) / 8 * 8;
+    pub const END: u32 = UNTIL + 8;
 }
 
 /// A sprite of the project with what its clones have in common.
@@ -241,8 +245,9 @@ fn append(data: &[u8], more: u32, items: impl FnOnce(&mut Vec<u8>)) -> Result<Ve
 
 /// The functions of a module by number, before and after what is added.
 struct Numbers {
-    /// See `stuck`.
+    /// See `stuck` and `more`.
     stuck: Option<u32>,
+    more: Option<u32>,
     now: u32,
     days: Option<u32>,
     broadcast: Option<u32>,
@@ -255,6 +260,9 @@ struct Numbers {
     /// The imports that ask for colors, and whether one is called.
     colors: Vec<u32>,
     asks_colors: std::sync::atomic::AtomicBool,
+    /// The host's function that tells whether something touches something, and whether there is a block for it.
+    touching: Option<u32>,
+    asks_touching: std::sync::atomic::AtomicBool,
     /// By their numbers in the table.
     scripts: Vec<u32>,
     /// Custom blocks that can stop in the middle: their functions take and return what those of scripts do.
@@ -285,6 +293,7 @@ pub struct Injected {
     pub globals: u32,
     /// Some block asks what color is somewhere.
     pub asks_colors: bool,
+    pub asks_touching: bool,
     /// For lazy.rs, where the project has scripts.
     pub lazy: Option<LazyPass>,
 }
@@ -328,7 +337,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let find = |id: u8| sections.iter().find(|s| s.0 == id).map(|s| s.1);
     let count = |id| find(id).map_or(Ok(0), |data| read_leb(data, &mut 0));
 
-    let (mut imports, mut known, mut colors) = (0u32, [None; 9], Vec::new());
+    let (mut imports, mut known, mut colors, mut touching) = (0u32, [None; 9], Vec::new(), None);
     if let Some(data) = find(2) {
         for import in ImportSectionReader::new(BinaryReader::new(data, 0))?.into_imports() {
             let import = import?;
@@ -341,6 +350,9 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
                 }
                 if import.module == "h" && import.name == "touching_color" {
                     colors.push(imports);
+                }
+                if import.module == "h" && import.name == "touching" {
+                    touching = Some(imports);
                 }
                 imports += 1;
             }
@@ -370,7 +382,8 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
     let asks_first = [asks_first(find(10), imports, rt_send, broadcast)?, asks_first(find(10), imports, rt_busy, busy)?];
     let hints = branch_hints(sections.iter().filter(|s| s.0 == 0).map(|s| s.1))?;
     let stuck = stuck(find(10), imports)?;
-    let numbers = Numbers { stuck, now, days, broadcast, busy, asks_first, clones, colors, asks_colors: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
+    let more = more(find(10), imports)?;
+    let numbers = Numbers { stuck, more, now, days, broadcast, busy, asks_first, clones, colors, asks_colors: Default::default(), touching, asks_touching: Default::default(), scripts, blocks, added: imports + types.len() as u32, parts };
     let globals = count(6)?;
     // The compiler's `run`, by its place among the functions with code.
     let mut old_run = None;
@@ -452,7 +465,7 @@ pub fn inject(module: &[u8], at: Places) -> Result<Injected> {
         };
         section(&mut out, id, &new);
     }
-    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), lazy })
+    Ok(Injected { wasm: out, functions, globals, asks_colors: numbers.asks_colors.load(Relaxed), asks_touching: numbers.asks_touching.load(Relaxed), lazy })
 }
 
 /// The imports, with `rt_list_copy` in place of the function `place`.
@@ -537,6 +550,32 @@ fn stuck(code: Option<&[u8]>, imports: u32) -> Result<Option<u32>> {
     Ok(None)
 }
 
+/// The compiler's function that a script asks at the end of a round, where it may take another turn without coming back. It
+/// begins with whether the picture has changed.
+fn more(code: Option<&[u8]>, imports: u32) -> Result<Option<u32>> {
+    use crate::host::{cmd, io};
+    let Some(code) = code else { return Ok(None) };
+    let mut pos = 0;
+    for i in 0..read_leb(code, &mut pos)?.min(64) {
+        let size = read_leb(code, &mut pos)? as usize;
+        let body = &code[pos..pos + size];
+        pos += size;
+        let mut reader = FunctionBody::new(BinaryReader::new(body, 0)).get_operators_reader()?;
+        let mut first = Vec::new();
+        while first.len() < 5 && !reader.eof() {
+            first.push(reader.read()?);
+        }
+        use Operator::*;
+        if let [GlobalGet { global_index: 0 }, I32Load { memarg: a }, GlobalGet { global_index: 0 }, I32Load { memarg: b }, I32Or] = &first[..]
+            && a.offset == io::REDRAW as u64
+            && b.offset == (io::PEN + cmd::LINES) as u64
+        {
+            return Ok(Some(imports + i));
+        }
+    }
+    Ok(None)
+}
+
 /// The function among the first ones that calls `own` and then `host`, and nothing else.
 fn asks_first(code: Option<&[u8]>, imports: u32, own: Option<u32>, host: Option<u32>) -> Result<Option<u32>> {
     let (Some(code), Some(own), Some(host)) = (code, own, host) else { return Ok(None) };
@@ -570,7 +609,7 @@ fn clock(s: &mut InstructionSink, at: u32) { s.i32_const(at as i32).i64_atomic_l
 /// `None`: nothing to change.
 /// `counts`: this may be the compiler's function that looks whether 500 ms are over.
 fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Numbers, hints: &[(u32, bool)]) -> Result<Option<Vec<u8>>> {
-    let Numbers { stuck, now, days, broadcast, busy, asks_first, clones, .. } = *numbers;
+    let Numbers { stuck, more, now, days, broadcast, busy, asks_first, clones, .. } = *numbers;
     let mut hints = hints.iter().peekable();
     if hints.len() == 0 && !body.contains(&0x10) && !(script && body.contains(&0x08)) {
         return Ok(None);
@@ -587,10 +626,10 @@ fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Number
         let mut new = Vec::new();
         let mut s = InstructionSink::new(&mut new);
         let operator = reader.read()?;
-        // The turns that the wasm scheduler lets a lone script take without coming back: none here, and without the
-        // question the script calls nothing for it.
+        // The turns that the wasm scheduler lets a lone script take without coming back.
         if matches!(operator, Operator::I32Load { memarg } if io && memarg.offset == crate::host::io::TURNS as u64) {
-            s.drop().i32_const(0);
+            s.drop();
+            if more.is_some() && at.clock != Source::Host { s.i32_const((at.ctl + ctl::ALONE) as i32).i32_load(arg(0, 2)) } else { s.i32_const(0) };
         }
         io = matches!(operator, Operator::GlobalGet { global_index: 0 });
         counted |= counts && !script && matches!(operator, Operator::I32Store { memarg } if memarg.offset == crate::host::io::WARP_COUNT as u64);
@@ -605,6 +644,7 @@ fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Number
                     s.global_get(0).global_get(0).i32_load(count).i32_const(1).i32_sub().i32_store(count);
                     s.global_get(0).i32_load(count).i32_const(0).i32_gt_s().if_(BlockType::Result(ValType::I32)).i32_const(0).else_().call(f.unwrap()).end();
                 }
+                f if f == more && f.is_some() && at.clock != Source::Host => turn(&mut s, at, now),
                 f if f == days && at.clock == Source::Memory => clock(&mut s, at.ctl + ctl::DAYS),
                 f if f == broadcast || f == asks_first[0] => _ = s.call(numbers.send()),
                 f if f == busy || f == asks_first[1] => _ = s.call(numbers.wait()),
@@ -612,6 +652,7 @@ fn rewrite(body: &[u8], script: bool, counts: bool, at: Places, numbers: &Number
                 f if f == clones[1] => _ = s.call(numbers.make(true)),
                 f if f == clones[2] => _ = s.call(numbers.delete()),
                 Some(f) if numbers.colors.contains(&f) => numbers.asks_colors.store(true, Relaxed),
+                Some(f) if numbers.touching == Some(f) => numbers.asks_touching.store(true, Relaxed),
                 _ => _ = numbers.enter(f).map(|f| s.call(f)),
             },
             Operator::Try { .. } | Operator::TryTable { .. } => caught = true,
@@ -1123,6 +1164,42 @@ fn run(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     f
 }
 
+/// What `pass` does between two turns of the only thread there is, right in its script: leaves 1 if the next turn has begun,
+/// and 0 if the script has to come back.
+fn turn(c: &mut InstructionSink, at: Places, now: u32) {
+    let base = at.ctl as i32;
+    let load = |c: &mut InstructionSink, word: u32| _ = c.i32_const(base).i32_load(arg(word, 2));
+    let of_thread = |c: &mut InstructionSink, word: u32| { load(c, ctl::ACTIVE); c.i32_load(arg(word, 2)); };
+    picture(c, at);
+    load(c, ctl::DETACHED);
+    c.i32_or();
+    load(c, ctl::LEN);
+    c.i32_const(1).i32_xor().i32_or();
+    // Nobody has stopped it or started it anew.
+    of_thread(c, thread::STATE);
+    c.i32_or();
+    of_thread(c, thread::PLACE);
+    c.i32_or().i32_eqz();
+    if at.clock == Source::Recorded {
+        load(c, ctl::PASSES);
+        c.i32_const(1).i32_add();
+        load(c, ctl::LIMIT);
+        c.i32_ne();
+    } else {
+        if at.clock == Source::Memory { clock(c, at.ctl + ctl::NOW) } else { _ = c.call(now) }
+        c.i32_const(base).f64_load(arg(ctl::UNTIL, 3)).f64_lt();
+    }
+    c.i32_and().if_(BlockType::Result(ValType::I32));
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
+    c.i32_const(base);
+    load(c, ctl::PASSES);
+    c.i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
+    load(c, ctl::ACTIVE);
+    c.i32_const(0).i32_store(arg(thread::STREAK, 2));
+    c.i32_const(at.io as i32).i32_const(0).i32_store(arg(crate::host::io::WARP_CLOCK, 2));
+    c.i32_const(1).else_().i32_const(0).end();
+}
+
 /// Leaves 0 unless the picture has changed, or may have.
 fn picture(c: &mut InstructionSink, at: Places) {
     use crate::host::{cmd, io};
@@ -1149,6 +1226,7 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     };
     // Labels are counted from the inside; the comments name them.
 
+    c.i32_const(base).local_get(end).f64_store(arg(ctl::UNTIL, 3));
     c.local_get(resume).if_(EMPTY);
     for (local, word) in [(i, ctl::NEXT), (active, ctl::RUNNING), (idle, ctl::IDLE), (over, ctl::OVER)] {
         c.i32_const(base).i32_load(arg(word, 2)).local_set(local);
@@ -1238,6 +1316,11 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     c.loop_(EMPTY); // alone
     get!(p, LEAF).local_set(leaf);
     get!(p, LEAF_FUNC).local_set(leaf_func);
+    if at.clock != Source::Host {
+        c.i32_const(base);
+        ctl!(LEN).i32_const(1).i32_xor();
+        get!(p, PLACE).i32_or().i32_eqz().i32_store(arg(ctl::ALONE, 2));
+    }
     c.loop_(EMPTY); // whole
     call_any(&mut c, at, numbers, lazy, [p, leaf, leaf_func, r]);
     c.local_get(r).if_(EMPTY);
@@ -1303,6 +1386,7 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
             c.i32_const(base).local_get(local).i32_store(arg(word, 2));
         }
         c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::ALONE, 2));
         c.i32_const(code).return_();
     };
     c.local_get(s).i32_eqz().if_(EMPTY); // nobody stopped it meanwhile
@@ -1340,6 +1424,7 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
     c.end(); // pass
 
     c.i32_const(base).i32_const(0).i32_store(arg(ctl::ACTIVE, 2));
+    c.i32_const(base).i32_const(0).i32_store(arg(ctl::ALONE, 2));
     c.i32_const(base).i32_const(0).i32_store(arg(ctl::FIRST, 2));
     c.i32_const(base);
     ctl!(PASSES).i32_const(1).i32_add().i32_store(arg(ctl::PASSES, 2));
@@ -1381,12 +1466,9 @@ fn pass(at: Places, numbers: &Numbers, lazy: Option<Lazy>) -> Function {
         c.i32_const(base).local_get(k).i32_store(arg(ctl::LEN, 2));
     }
     c.end();
-    // A recording counts the passes that would go the same way too.
-    if at.clock != Source::Recorded {
-        c.local_get(r).if_(EMPTY);
-        c.i32_const(exit::REST).return_();
-        c.end();
-    }
+    c.local_get(r).if_(EMPTY);
+    c.i32_const(exit::REST).return_();
+    c.end();
     picture(&mut c, at);
     ctl!(LEN).i32_eqz().i32_or().if_(EMPTY);
     c.i32_const(exit::LOOK).return_();

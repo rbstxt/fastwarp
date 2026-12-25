@@ -792,6 +792,7 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
                     h.failed(error);
                     let mut words = MemMut(m);
                     words.set_u32(c + ctl::ACTIVE, 0);
+                    words.set_u32(c + ctl::ALONE, 0);
                     // What was counted is lost: one more pass makes up for it.
                     for (word, value) in [(ctl::RUNNING, 1), (ctl::IDLE, 0), (ctl::OVER, 1)] {
                         words.set_u32(c + word, value);
@@ -804,7 +805,13 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         };
         settle(cx)?;
         sync_redraw(cx);
-        if code == exit::REST && limit.is_none() {
+        if code == exit::REST {
+            // The passes that would go the same way count in a recording, as in the engine's own host.
+            if let Some(limit) = limit {
+                let (m, h) = split(cx);
+                MemMut(m).set_u32(c + ctl::PASSES, limit);
+                h.passes = h.passes.map(|(wanted, _)| (wanted, wanted));
+            }
             break;
         }
     }
