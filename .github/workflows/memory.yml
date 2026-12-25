@@ -21,7 +21,7 @@ jobs:
       - id: plan
         env:
           IDS: "${{ inputs.ids }}"
-          BENCH: "1143869507 1137819146 679978803 650322979"
+          BENCH: "1143869507"
         run: |
           node -e '
             const ids = (process.env.IDS || process.env.BENCH).split(/\s+/).filter(Boolean);
@@ -69,8 +69,8 @@ jobs:
         working-directory: engine
         env:
           ID: "${{ matrix.id }}"
-          REPS: "${{ inputs.reps || 3 }}"
-          SECONDS: "${{ inputs.seconds || 60 }}"
+          REPS: "${{ inputs.reps || 1 }}"
+          SECONDS: "${{ inputs.seconds || 20 }}"
         run: |
           mkdir -p out
           node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay --ids "$ID"

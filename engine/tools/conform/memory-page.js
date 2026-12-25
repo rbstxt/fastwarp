@@ -166,17 +166,33 @@
       const u64 = off => Number(dv.getBigUint64(CTRL + off, true));
       const walk = head => {
         let count = 0, bytes = 0;
-        const seen = new Set();
+        const sizes = [], seen = new Set();
         while (head && !seen.has(head) && count < 1e6) {
           seen.add(head);
-          bytes += dv.getUint32(head + 4, true);
+          const size = dv.getUint32(head + 4, true);
+          bytes += size;
+          sizes.push(size);
           count++;
           head = dv.getUint32(head, true);
         }
-        return {count, bytes};
+        sizes.sort((a, b) => b - a);
+        return {count, bytes, sizes: sizes.slice(0, 12)};
+      };
+      const largeFree = () => {
+        let h = u32(68), count = 0, bytes = 0;
+        const sizes = [];
+        while (h && count < 1e5) {
+          const size = dv.getUint32(h + 12, true);
+          bytes += size;
+          sizes.push(size);
+          count++;
+          h = dv.getUint32(h + 8, true);
+        }
+        sizes.sort((a, b) => b - a);
+        return {count, bytes, sizes: sizes.slice(0, 12)};
       };
       wasmInfo = {
-        chunks: walk(u32(72)), free: walk(u32(76)),
+        chunks: walk(u32(72)), free: walk(u32(76)), largeFree: largeFree(),
         allocated: u64(96), threshold: u64(104), bump: u32(16), end: u32(80),
         space: u32(12), pages: u32(84), large: u32(68), largeEnd: u32(116)
       };
