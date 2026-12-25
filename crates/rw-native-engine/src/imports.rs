@@ -333,7 +333,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("touching", |cx, t: i32, object: i64| -> i32 {
         let Some(target) = host::target_at(&cx, t) else { return Ok(0) };
         let object = host::name(&mut cx, object)?;
-        Ok(host::touching(&mut cx, target, &object) as i32)
+        let touches = host::touching(&mut cx, target, &object);
+        crate::ahead::forget_if_changed(&mut cx);
+        Ok(touches as i32)
     });
     h!("touching_color", |cx, t: i32| -> i32 { Ok(host::touching_color(&mut cx, t)? as i32) });
     h!("distance", |cx, t: i32, name: i64| -> f64 { distance(&mut cx, t, name) });
@@ -398,7 +400,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("ext_do", |cx, t: i32, kind: i32, a: i64, b: i64| -> i32 { extensions::run(&mut cx, t, kind, a, b) });
     linker.func_wrap("rt", "rt_bounce", |mut caller: Caller<'_, Host>, t: i32| -> Result<()> {
         let mut cx = caller.as_context_mut();
-        host::target_at(&cx, t).map_or(Ok(()), |t| host::bounce(&mut cx, t))
+        host::target_at(&cx, t).map_or(Ok(()), |t| host::bounce(&mut cx, t))?;
+        crate::ahead::forget_if_changed(&mut cx);
+        Ok(())
     })?;
     Ok(())
 }

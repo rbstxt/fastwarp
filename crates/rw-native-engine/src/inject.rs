@@ -227,6 +227,7 @@ pub struct Places {
     pub ctl: u32,
     pub io: u32,
     pub cmd: u32,
+    pub look: u32,
     /// `Memory`: `ctl::NOW` and `ctl::DAYS` are kept right while scripts run.
     pub clock: Source,
 }
@@ -990,6 +991,7 @@ fn make(at: Places, numbers: &Numbers, myself: bool) -> Function {
     }
     more!(CLONES);
     more!(LAYERS);
+    forget(&mut c, at);
     get!(sprite, sprite::HEARS).if_(EMPTY);
     more!(LAYOUT);
     c.end();
@@ -1070,6 +1072,7 @@ fn delete(at: Places) -> Function {
     }
     count!(CLONES, -1);
     count!(LAYERS, 1);
+    forget(&mut c, at);
     get!(sprite, sprite::HEARS).if_(EMPTY);
     count!(LAYOUT, 1);
     c.end();
@@ -1213,6 +1216,9 @@ fn turn(c: &mut InstructionSink, at: Places, numbers: &Numbers) {
     c.i32_const(at.io as i32).i32_const(0).i32_store(arg(crate::host::io::WARP_CLOCK, 2));
     c.i32_const(1).else_().i32_const(0).end();
 }
+
+/// As `ahead::forget`.
+fn forget(c: &mut InstructionSink, at: Places) { c.i32_const(at.look as i32).i32_const(0).i32_store(arg(crate::ahead::look::VALID, 2)); }
 
 /// Leaves 0 unless the picture has changed and the host has to know.
 fn picture(c: &mut InstructionSink, at: Places, numbers: &Numbers) {
