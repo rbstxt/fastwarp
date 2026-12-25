@@ -951,6 +951,7 @@ name = "rw-native-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "gif",
  "libc",
  "libm",
@@ -963,6 +964,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "simd-adler32",
  "svgtypes",
  "wasm-encoder",
  "wasmparser 0.244.0",
