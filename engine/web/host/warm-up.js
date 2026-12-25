@@ -1,8 +1,8 @@
 // The compiler is WebAssembly itself, and the first project it compiles runs on code that the browser has not
-// optimized yet: two to four times as long as later ones. So while a project is still on its way, a worker
+// optimized yet: two to four times as long as later ones. So before a project is compiled, a worker
 // compiles a made-up one a few times. Browsers optimize a WebAssembly.Module once for all the threads that
 // use it; the worker has a memory of its own and nothing that it makes is kept.
-const TIME = 100, GIVE_UP = 3000;
+const TIME = 60, GIVE_UP = 1000;
 
 // Runs in the worker, from its text: it can use nothing from outside.
 function work () {

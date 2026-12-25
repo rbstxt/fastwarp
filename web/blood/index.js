@@ -11,6 +11,8 @@
 // Everything hooks in from outside (methods of `vm.runtime` and `vm.renderer`), so that the rest of
 // the editor stays as it is in RustWarp.
 
+import runtimeUrl from '../../engine/dist/rt.wasm';
+import compilerUrl from '../../engine/dist/bwc.wasm';
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
 
@@ -72,15 +74,24 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const state = () => `${revision}/${drift}`;
 
-    const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood" */ './engine.js')).then(modules => (tools = modules)).catch(error => {
+    const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood", webpackPrefetch: true */ './engine.js')).then(modules => (tools = modules)).catch(error => {
         engine = null;
         throw error;
     }));
 
-    // The engine arrives and its compiler gets up to speed while the project is still loading.
     if (enabled) {
-        idle(async () => {
-            if (runtime.compilerOptions?.enabled === false) return;
+        const wanted = () => runtime.compilerOptions?.enabled !== false;
+        // While the project loads, the processor is busy but the line may not be: the engine is only
+        // downloaded then, after everything else, and waits in the browser's cache.
+        idle(() => {
+            if (!wanted()) return;
+            for (const url of [compilerUrl, runtimeUrl]) {
+                fetch(url, {priority: 'low'}).then(response => response.arrayBuffer()).catch(() => {});
+            }
+        });
+        // Between the end of loading and the compile there is time to get the compiler up to speed.
+        runtime.once('PROJECT_LOADED', async () => {
+            if (!wanted()) return;
             try {
                 const {engineModules, features, warmUp} = await load();
                 const [, compiler] = await engineModules();
