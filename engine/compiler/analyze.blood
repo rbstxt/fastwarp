@@ -2163,28 +2163,6 @@ pub fn procedure_shapes(mut c: C) {
             }
         }
     }
-    // 呼び出しの引数によく渡される変数は、手続きの答えを入れる変数になりやすい
-    let passed = Vec.filled<u64>(c.vs.len(), 0)
-    for i in 0..c.ns.len() {
-        if c.ns[i].op != Op.Call { continue }
-        let k = c.ns[i].a
-        let p = c.ps[c.args[k]]
-        for j in 0..p.an {
-            let a = c.args[k + 1 + j]
-            if c.ns[a].op == Op.Var { passed[c.ns[a].a] += 1 }
-        }
-    }
-    for i in 0..c.ss.len() {
-        if c.ss[i].op != Sp.Call { continue }
-        let k = c.ss[i].a
-        let p = c.ps[c.args[k]]
-        for j in 0..p.an {
-            let a = c.args[k + 1 + j]
-            if c.ns[a].op == Op.Var { passed[c.ns[a].a] += 1 }
-        }
-    }
-    let uses = Vec.filled<u64>(c.vs.len(), 0)
-    for i in 0..c.ns.len() { if c.ns[i].op == Op.Var { uses[c.ns[i].a] += 1 } }
     for i in 0..c.ps.len() {
         let p = c.ps[i]
         // preが副作用のある部分を呼び先専用の一時変数に変える前に展開の可否を決める。
@@ -2192,43 +2170,21 @@ pub fn procedure_shapes(mut c: C) {
         let simple = p.warp && !p.y && !p.ret && p.an <= 1 && s.nx == 0 && s.op == Sp.Set && !c.imp[s.b] && cost(c, s.b) <= 2
         c.inlineable.push(simple)
         let vars: Vec<u64> = []
-        let shaped = p.warp && !p.y && !p.ret && p.an < 997 && !canstop[i] && recursive_body(c, i, p.body) == 1
+        let base = p.warp && !p.y && !p.ret && p.an < 997 && !canstop[i]
         let tail = p.warp && !p.y && !p.ret && p.an < 997 && tail_body(c, i, p.body, 0)
-        if shaped {
+        if base {
+            let selfrec = recursive_body(c, i, p.body) == 1
+            let n = c.vs.len() + 1
+            // 自分の体(その場に書く呼び先を含む)で読むか書く変数だけを隠す。呼び先が使うだけの変数を
+            // 運ぶと、使わない中間の手続きでも受け渡しの費用がかかってかえって遅い
+            let own = Vec.filled<u64>(n + c.ps.len(), 0)
+            walk(c, p.body, mut own)
             for v in 0..c.vs.len() {
-                if c.mods[i * (c.vs.len() + 1) + v] { vars.push(v) }
+                if selfrec {
+                    if c.mods[i * n + v] { vars.push(v) }
+                } else if !c.vs[v].list && c.mods[i * n + v] && (own[v] & 3) != 0 { vars.push(v) }
             }
-            if vars.len() > 2 { vars.clear() }
-        } else if p.warp && !p.y && !p.ret && p.an + 1 < 997 && !canstop[i] {
-            for v in 0..c.vs.len() {
-                if !c.vs[v].list && c.mods[i * (c.vs.len() + 1) + v] { vars.push(v) }
-            }
-            if vars.len() != 1 {
-                let old = vars.clone()
-                vars.clear()
-                let best = NONE
-                let count = 1
-                for v in old {
-                    if passed[v] > count {
-                        best = v
-                        count = passed[v]
-                    }
-                }
-                if best != NONE { vars.push(best) }
-                for _ in 0..3 {
-                    best = NONE
-                    count = 1
-                    for v in old {
-                        let taken = false
-                        for x in vars { if x == v { taken = true } }
-                        if !taken && uses[v] > count {
-                            best = v
-                            count = uses[v]
-                        }
-                    }
-                    if best != NONE { vars.push(best) }
-                }
-            }
+            if vars.len() > (if selfrec { 2 } else { 4 }) { vars.clear() }
         }
         c.tailrec.push(tail)
         c.carried.push(move vars)
