@@ -1477,11 +1477,10 @@ fn branch(mut c: C, s: S) {
     place(mut c, done)
 }
 
-/// repeatの周回。入口のhaveはtop、残りの回数はnにある。guessesとcintsは、整数だと確かめた変数
-fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, pre: Vec<(u64, bool)>, cints: Vec<(u64, Bounds)>, cpre: Vec<(u64, bool)>, r: Bounds, n: u64, narrow: bool) {
+/// repeatの周回。入口のhaveはtop、残りの回数はnにある。guessesは、整数だと確かめた変数
+fn rounds(mut c: C, s: S, m: Vec<u64>, before: Vec<u64>, top: Vec<u64>, guesses: Vec<u64>, pre: Vec<(u64, bool)>, r: Bounds, n: u64, narrow: bool) {
     let active = counters(mut c, s, m, before, r.hi, r.lo)
     steady_integers(mut c, guesses, pre, m, mut active, NEAR)
-    const_integers(mut c, cints, cpre, mut active)
     step_integers(mut c, s.b, m, before, mut active)
     let texts = own_texts(mut c, s, s.b, m)
     let sets = c.letters.len()
@@ -1627,8 +1626,6 @@ fn repeat(mut c: C, s: S) {
         let top = enter_loop(mut c, m)
         let flags = list_flags(mut c, m)
         let guesses = guess_integers(mut c, s, m, outside, r.lo > r.hi || r.hi > MANY)
-        let cints = if r.lo > r.hi || r.hi >= FEW { const_loop_ints(c, s, m, outside, guesses) } else { [] }
-        let branched = false
         if guesses.len() != 0 {
             c.get_(n)
             if narrow {
@@ -1644,68 +1641,22 @@ fn repeat(mut c: C, s: S) {
             }
             let chk = check_integers(mut c, guesses, outside, NEAR, true)
             let pre = chk.0
-            let cchk = check_const_ints(mut c, cints, outside, true)
-            let cpre = cchk.0
             c.rel.push(LIKELY + c.o.len())
             if_(mut c)
             let known = believe(mut c, guesses, outside, NEAR)
-            believe_const(mut c, cints, mut known)
             let twice = c.twice
             let mark = c.spilled.len()
             c.twice = true
-            rounds(mut c, s, m, known, top, guesses, pre, cints, cpre, Bounds { lo: FEW, hi: MANY }, n, narrow)
+            rounds(mut c, s, m, known, top, guesses, pre, Bounds { lo: FEW, hi: MANY }, n, narrow)
             c.sure = []
             unspill(mut c, mark)
             c.twice = twice
             else_(mut c)
             c.have = top.clone()
             free_pre(mut c, pre)
-            free_pre(mut c, cpre)
-            branched = true
-        } else if cints.len() != 0 {
-            let cchk = check_const_ints(mut c, cints, outside, false)
-            let cpre = cchk.0
-            if cchk.1 {
-                if r.lo > r.hi || r.lo < FEW {
-                    c.get_(n)
-                    if narrow {
-                        c.i32(FEW)
-                        c.b(0x4E)
-                    } else {
-                        c.i64(FEW.to_u64())
-                        c.b(0x59)
-                    }
-                    c.b(0x71)
-                }
-                c.rel.push(LIKELY + c.o.len())
-                if_(mut c)
-                let known = outside.clone()
-                believe_const(mut c, cints, mut known)
-                let twice = c.twice
-                let mark = c.spilled.len()
-                c.twice = true
-                rounds(mut c, s, m, known, top, [], [], cints, cpre, r, n, narrow)
-                c.sure = []
-                unspill(mut c, mark)
-                c.twice = twice
-                else_(mut c)
-                c.have = top.clone()
-                free_pre(mut c, cpre)
-                branched = true
-            } else {
-                rounds(mut c, s, m, outside, top, [], [], cints, cpre, r, n, narrow)
-                free_pre(mut c, cpre)
-                end_flags(mut c, flags)
-                c.have = move top
-                settle(mut c, outside, m)
-                end(mut c)
-                meet(mut c, outside)
-                free(mut c, ty, n)
-                return
-            }
         }
-        rounds(mut c, s, m, outside, top, [], [], [], [], r, n, narrow)
-        if branched { end(mut c) }
+        rounds(mut c, s, m, outside, top, [], [], r, n, narrow)
+        if guesses.len() != 0 { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
         settle(mut c, outside, m)
