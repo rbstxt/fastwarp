@@ -2,7 +2,7 @@
 # x_* below. The projects and recordings are fetched at their pinned versions in the job and
 # are never committed, cached or uploaded; only result JSON is uploaded.
 name: yieldreplay
-on: {push: {branches: [bench/yields]}}
+on: {push: {branches: [bench/yields-repeat]}}
 permissions: {contents: read}
 jobs:
   replay:
@@ -29,8 +29,8 @@ jobs:
           node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$ID"
           mkdir -p out
           variants="main final noshort fullshort lean"
-          for k in 1 2 3 4 5; do
-            case $k in
+          for k in 1 2 3 4 5 6 7 8 9 10; do
+            case $(( (k - 1) % 5 + 1 )) in
               1) order="main final noshort fullshort lean" ;;
               2) order="final noshort fullshort lean main" ;;
               3) order="noshort fullshort lean main final" ;;
