@@ -888,19 +888,20 @@ pub fn calls_aside(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Domina
     let mut below: FxHashMap<Block, Below> = FxHashMap::default();
     for &block in domtree.cfg_postorder() {
         let own = Below {
-            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()),
+            // Or whatever way it goes on: a way that only may call has a branch of its own to the call.
+            calls: func.layout.block_insts(block).any(|inst| func.dfg.insts[inst].opcode().is_call()) || cfg.succ_iter(block).next().is_some() && cfg.succ_iter(block).all(|next| below.get(&next).is_some_and(|b| b.calls)),
             rounds: loops.is_loop_header(block).is_some() || cfg.succ_iter(block).any(|next| loops.is_loop_header(next).is_some() && domtree.block_dominates(next, block)),
         };
         // What it dominates comes before it.
         let all = below.entry(block).or_default();
-        *all = Below { calls: all.calls || own.calls, rounds: all.rounds || own.rounds };
+        *all = Below { calls: own.calls, rounds: all.rounds || own.rounds };
         let all = *all;
         if let Some(above) = domtree.idom(block) {
             children.entry(above).or_default().push(block);
             // What comes after the loop is not of it.
             if loops.innermost_loop(above) == loops.innermost_loop(block) || loops.is_loop_header(block).is_some() {
                 let above = below.entry(above).or_default();
-                *above = Below { calls: above.calls || all.calls, rounds: above.rounds || all.rounds };
+                above.rounds |= all.rounds;
             }
         }
     }

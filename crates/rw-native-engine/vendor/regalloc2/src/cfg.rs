@@ -167,9 +167,10 @@ impl CFGInfo {
     }
 }
 
-/// Marks blocks as cold that only lie between cold ones: those that are entered only from cold blocks (not counting
-/// the back edges of loops), and those that only lead to cold ones. The client marks single blocks, and an empty one
-/// in between that counts as hot would have every value that is in memory around it loaded and stored again.
+/// Marks blocks as cold that only lie between cold ones: those that are entered only from cold blocks, and those that
+/// only lead to cold ones. The client marks single blocks, and an empty one in between that counts as hot would have
+/// every value that is in memory around it loaded and stored again. A loop does not count as cold because of the way
+/// into it: that is gone once, and what its rounds need is to be in registers.
 fn propagate_cold<F: Function>(f: &F, cold: &mut [bool]) {
     let all = |blocks: &[Block], cold: &[bool]| !blocks.is_empty() && blocks.iter().all(|b| cold[b.index()]);
     let entry = f.entry_block().index();
@@ -178,12 +179,8 @@ fn propagate_cold<F: Function>(f: &F, cold: &mut [bool]) {
         let mut changed = false;
         for b in 0..cold.len() {
             if !cold[b] && b != entry {
-                let mut entered = false;
-                let from_cold = f.block_preds(Block::new(b)).iter().filter(|p| p.index() < b).all(|p| {
-                    entered = true;
-                    cold[p.index()]
-                });
-                if entered && from_cold {
+                let preds = f.block_preds(Block::new(b));
+                if !preds.is_empty() && preds.iter().all(|p| cold[p.index()]) {
                     cold[b] = true;
                     changed = true;
                 }
