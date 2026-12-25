@@ -401,14 +401,19 @@ class Renderer {
         this._penPackPtr = 0;
         this._penPackCap = 0;
         this._penSettled = false;
+        this.penWaiting = false;
         this._calm = null;
         this._clearQuery = null;
+        this._lost = false;
+        this._disposed = false;
+        this._onContextLost = () => this._contextLost();
         this._initGL();
         canvas.width = width;
         canvas.height = height;
         this.penQuality = 1;
         this._createPenLayer(width, height);
         this._setHQ(hq, true);
+        if (typeof canvas.addEventListener === 'function') canvas.addEventListener('webglcontextlost', this._onContextLost);
     }
 
     _initGL () {
@@ -725,6 +730,8 @@ class Renderer {
         if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
             throw new Error(`WebGL program link failed: ${gl.getProgramInfoLog(program)} ${gl.getAttachedShaders(program).map(x => gl.getShaderInfoLog(x)).join(' ')}`);
         }
+        const previous = this.instancePrograms[features];
+        if (previous && previous.program && previous.program !== program) gl.deleteProgram(previous.program);
         this._useProgram(program);
         gl.uniform1f(gl.getUniformLocation(program, 'u_texelScale'), 2 ** this.texelBits);
         gl.uniform1i(gl.getUniformLocation(program, 'u_texelShift'), this.texelBits - 8);
@@ -807,7 +814,7 @@ class Renderer {
             gl.deleteTexture(this._calm.tex);
             gl.deleteFramebuffer(this._calm.fb);
             gl.deleteRenderbuffer(this._calm.rb);
-            gl.deleteQuery(this._calm.query);
+            if (this._calm.query) gl.deleteQuery(this._calm.query);
             this._calm.tex = this._calm.fb = this._calm.rb = this._calm.query = null;
             this._calm.busy = this._calm.armed = false;
             this._calm.next = 0;
@@ -864,6 +871,33 @@ class Renderer {
         return this.costumes.addCostume(globalId, data);
     }
 
+    // Working memory the renderer holds in the runtime's wasm memory: the pen pack, the lists of what
+    // the look block saw, and the places looked at ahead. A replaced project must get all of it back,
+    // and the views over the old memory must not keep it alive.
+    _releaseRuntime () {
+        const rt = this.rt;
+        if (rt) {
+            if (this._penPackPtr) rt.rt_free(this._penPackPtr);
+            if (this._ahead && this._ahead.at) rt.rt_free(this._ahead.at);
+            if (this._look) {
+                if (this._look.list) rt.rt_free(this._look.list);
+                if (this._look.words) rt.rt_free(this._look.words);
+            }
+        }
+        this.rt = null;
+        this._cmdAddr = -1;
+        this._penPackPtr = this._penPackCap = 0;
+        this._penSettled = false;
+        this.penWaiting = false;
+        this._ahead = {at: 0, target: 0};
+        if (this._look) {
+            this._look.list = this._look.words = this._look.room = 0;
+            this._look.pointers = null;
+        }
+        this._viewsBuffer = this._views = null;
+        this._lineView = null;
+    }
+
     // Forget the previous project: its textures, bubbles and pen marks.
     reset (width = this.stageWidth, height = this.stageHeight, projectFonts = null) {
         if (this.video) this.video.dispose();
@@ -876,18 +910,20 @@ class Renderer {
         this.costumes.lazy = !!this.lazy;
         this.costumes.eagerSvg = !!this.eagerSvg;
         this.costumes.onOutline = () => this.forgetLook();
-        this.rt = null;
-        this._cmdAddr = -1;
-        this._penPackPtr = this._penPackCap = 0;
-        this._penSettled = false;
+        this._releaseRuntime();
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
         this._targetStateMap.clear();
+        this._targetStates = null;
+        this._stampState = null;
+        this._seen = null;
+        this._seenLength = -1;
         this._scene.layers.length = 0;
         this._scene.target = 0;
+        this._scene.costumes = null;
         this.covered = false;
-        this._viewsBuffer = this._views = null;
+        this.stale = true;
         this.setStageSize(width, height);
         this._createPenLayer(Math.round(width * this.penQuality), Math.round(height * this.penQuality));
     }
@@ -951,6 +987,7 @@ class Renderer {
     // Async GPU occlusion query for repeated non-clearing pen draws (zero CPU stall).
     // Returns 1 if settled (skip draw), 2 if armed (call _penSettle after draw), 0 otherwise.
     _penAgain (k) {
+        if (this._lost) return 0;
         const gl = this.gl;
         let c = this._calm;
         if (!c) {
@@ -996,7 +1033,7 @@ class Renderer {
 
     _penSettle () {
         const c = this._calm;
-        if (!c || !c.armed) return;
+        if (this._lost || !c || !c.armed) return;
         const gl = this.gl;
         c.armed = false;
         c.busy = true;
@@ -1014,15 +1051,43 @@ class Renderer {
         this._bindFramebuffer(null);
     }
 
+    // A stamp whose costume's picture is not open yet has no variant to draw. Skipping it would leave
+    // it out of the pen layer for good: the host resets the command buffer afterwards, and the next
+    // frame may be skipped as a repeat. Hold the commands until the picture is there, as a frame
+    // waits for its pictures; true when something has to be opened first.
+    _penNeedsImages (v, ci) {
+        const {costumes, unready} = this.costumes;
+        if (!unready.size) return false;
+        const {u32, f32} = v, runs = u32[ci + 6] >>> 2, runCount = u32[ci + 7], stamps = u32[ci + 3] >>> 2;
+        if (!u32[ci + 4]) return false;
+        let held = false;
+        for (let r = 0; r < runCount; r++) {
+            const ri = runs + r * 3;
+            if (u32[ri] !== 1) continue;
+            for (let i = u32[ri + 1], end = i + u32[ri + 2]; i < end; i++) {
+                const at = stamps + (i * 16);
+                if (f32[at + 12] >= 99.81) continue; // fully transparent: never drawn
+                const costume = costumes[Math.round(f32[at])];
+                if (costume && !costume.imageLoaded) {
+                    this.costumes.open(costume);
+                    held = true;
+                }
+            }
+        }
+        return held;
+    }
+
+    // True when the commands were drawn (or had nothing to draw), false when held for a picture.
     _consumePen (v, cmdPtr) {
+        this.penWaiting = false;
         const ci = cmdPtr >>> 2;
         const runsPtr0 = v.u32[ci + 6];
         const runCount = v.u32[ci + 7];
         const cleared = v.i32[ci + 9];
-        if (!cleared && !runCount) return;
+        if (!cleared && !runCount) return true;
         if (cleared && !runCount) {
             this._penSettled = false;
-            if (this.penEmpty) return;
+            if (this.penEmpty) return true;
             this.penChanged = this.drew = true;
             this.forgetLook();
             const gl = this.gl;
@@ -1032,17 +1097,19 @@ class Renderer {
             gl.clear(gl.COLOR_BUFFER_BIT);
             this.penSilDirty = this.penEmpty = true;
             this._bindFramebuffer(null);
-            return;
+            return true;
         }
+        this.penWaiting = this._penNeedsImages(v, ci);
+        if (this.penWaiting) return false;
         let plan = 0;
         const lost = this.penLost;
         this.penLost = false;
         if (!lost && this.rt) {
             plan = this.rt.rt_pen_plan();
         }
-        if (plan === 1) return; // exact repeat after clear
+        if (plan === 1) return true; // exact repeat after clear
         if (plan !== 3) this._penSettled = false;
-        else if (this._penSettled) return;
+        else if (this._penSettled) return true;
 
         let startRun = 0, skipPartial = 0;
         let needClear = !!cleared;
@@ -1067,7 +1134,7 @@ class Renderer {
         if (plan === 3) {
             const repeatCount = v.u32[(cmdPtr + 104) >>> 2]; // DRAWN_REPEAT
             settleMode = this._penAgain(repeatCount);
-            if (settleMode === 1) return;
+            if (settleMode === 1) return true;
         }
 
         this.penChanged = this.drew = true;
@@ -1125,10 +1192,11 @@ class Renderer {
         if (usedStamps && this.penDepth) gl.invalidateFramebuffer(gl.FRAMEBUFFER, this._depthAttachment);
         this._bindFramebuffer(null);
         if (settleMode === 2) this._penSettle();
+        return true;
     }
 
     flushPen (memory, cmdPtr) {
-        this._consumePen(this._memoryViews(memory), cmdPtr);
+        return this._consumePen(this._memoryViews(memory), cmdPtr);
     }
 
     _lineFloats (v, byteOffset, floats) {
@@ -1832,8 +1900,8 @@ class Renderer {
 
     /** Null if everything this frame shows can be drawn, else a promise for when it can. */
     missingImages (memory, cmdPtr, targetPtrs) {
-        const {costumes, unready, lazy} = this.costumes;
-        if (!lazy || !unready.size) return null;
+        const {costumes, unready} = this.costumes;
+        if (!unready.size) return null;
         const v = this._memoryViews(memory), {i32, u32, f32} = v, ci = cmdPtr >>> 2, wanted = new Set();
         const want = costume => { if (costume && !costume.imageLoaded) wanted.add(costume); };
         for (const ptr of targetPtrs) {
@@ -1848,7 +1916,7 @@ class Renderer {
     // Async GPU check for whether every texel of a variant is fully opaque (alpha == 1.0).
     // Never stalls the CPU; result is read on a later frame once available.
     _isFullSolid (variant) {
-        if (!variant || variant.partial) return false;
+        if (this._lost || !variant || variant.partial) return false;
         if (variant.fullSolid !== undefined) return variant.fullSolid;
         const gl = this.gl;
         if (variant._solidQuery) {
@@ -1904,11 +1972,11 @@ class Renderer {
         this.drawStats.drawCalls = 0;
         this.drawStats.stamps = 0;
         this.drawStats.lines = 0;
-        this._consumePen(this._memoryViews(memory), cmdPtr);
+        if (!this._consumePen(this._memoryViews(memory), cmdPtr)) return false;
         // Afterwards only: room for the pen commands can make the memory grow, and views of before see nothing.
         const v = this._memoryViews(memory);
         // The browser keeps showing the last picture as long as nothing is drawn.
-        if (this._unchanged(v, targetPtrs) && !this.stale && !this.penChanged) return;
+        if (this._unchanged(v, targetPtrs) && !this.stale && !this.penChanged) return true;
         this.stale = this.penChanged = false;
         this.drew = true;
 
@@ -2008,6 +2076,7 @@ class Renderer {
         this.drawStats.totalDrawCalls += this.drawStats.drawCalls;
         this.drawStats.totalStamps += this.drawStats.stamps;
         this.drawStats.totalLines += this.drawStats.lines;
+        return true;
     }
 
     _drawPenLayer (fbScaleX, fbScaleY) {
@@ -2505,6 +2574,7 @@ class Renderer {
 
     // The rt_look block of rt.blood, where the runtime finds what the last question saw.
     bindRuntime (rt) {
+        this._releaseRuntime();
         this.rt = rt;
         this._cmdAddr = rt.rt_cmd() >>> 0;
         this._look = {at: rt.rt_look() >>> 0, list: 0, words: 0, room: 0, pointers: null};
@@ -2578,31 +2648,64 @@ class Renderer {
         };
     }
 
-    dispose () {
+    // The context is gone: every object made in it is invalid, and the ones still referenced here
+    // (queries and fences in flight, a costume's solid check) would outlive it. Let them go.
+    _contextLost () {
+        if (this._disposed) return;
         const gl = this.gl;
+        this._lost = true;
+        this._dropQueries();
+        for (const fence of this.fences) if (fence) gl.deleteSync(fence);
+        this.fences.length = 0;
+    }
+
+    _dropQueries () {
+        const gl = this.gl;
+        if (this._calm && this._calm.query) {
+            gl.deleteQuery(this._calm.query);
+            this._calm.query = null;
+            this._calm.busy = this._calm.armed = false;
+        }
+        this.costumes.dropQueries();
+    }
+
+    dispose () {
+        if (this._disposed) return;
+        this._disposed = true;
+        const gl = this.gl;
+        if (typeof this.canvas.removeEventListener === 'function') this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
         if (this.video) this.video.dispose();
+        this._releaseRuntime();
         this.costumes.dispose();
         this.bubbles.dispose();
+        resetDocumentFonts(null);
+        for (const fence of this.fences) if (fence) gl.deleteSync(fence);
+        this.fences.length = 0;
         for (const program of this._programs.values()) gl.deleteProgram(program);
-        if (this.solidProgram) gl.deleteProgram(this.solidProgram);
-        if (this.lineProgram) gl.deleteProgram(this.lineProgram);
+        this._programs.clear();
+        this._quadUniforms.clear();
+        if (this.solidProgram) { gl.deleteProgram(this.solidProgram); this.solidProgram = null; }
+        if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; }
         if (this._calm) {
             gl.deleteProgram(this._calm.program);
             if (this._calm.tex) gl.deleteTexture(this._calm.tex);
             if (this._calm.fb) gl.deleteFramebuffer(this._calm.fb);
             if (this._calm.rb) gl.deleteRenderbuffer(this._calm.rb);
             if (this._calm.query) gl.deleteQuery(this._calm.query);
+            this._calm = null;
         }
         if (this._clearQuery) {
             gl.deleteProgram(this._clearQuery.program);
             gl.deleteFramebuffer(this._clearQuery.fb);
             gl.deleteRenderbuffer(this._clearQuery.rb);
+            this._clearQuery = null;
         }
         for (const entry of this.instancePrograms) if (entry && entry.program) gl.deleteProgram(entry.program);
-        if (this._dummyTex) gl.deleteTexture(this._dummyTex);
-        if (this.nearestSampler) gl.deleteSampler(this.nearestSampler);
-        if (this.linearSampler) gl.deleteSampler(this.linearSampler);
-        if (this.penDepth) gl.deleteRenderbuffer(this.penDepth);
+        this.instancePrograms.fill(null);
+        if (this._dummyTex) { gl.deleteTexture(this._dummyTex); this._dummyTex = null; }
+        if (this.nearestSampler) { gl.deleteSampler(this.nearestSampler); this.nearestSampler = null; }
+        if (this.linearSampler) { gl.deleteSampler(this.linearSampler); this.linearSampler = null; }
+        if (this.penDepth) { gl.deleteRenderbuffer(this.penDepth); this.penDepth = null; }
         gl.deleteTexture(this.penTexture);
         gl.deleteFramebuffer(this.penFramebuffer);
         gl.deleteBuffer(this.quadBuffer);
