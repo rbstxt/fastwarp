@@ -3447,6 +3447,22 @@ pub fn rt_list_insert_delete(l: u32, idx: u64, v: u64, gone: u64) {
         let a: u64 = l.to_u64()
         let len: u32 = list_len(a)
         if len < list_limit() {
+            // Two neighbours trading places, as every step of a bubble sort does.
+            if is_num(idx) && is_num(gone) {
+                let first: f64 = std.f64.from_bits(idx)
+                let last: f64 = std.f64.from_bits(gone)
+                if first >= 1.0 && last >= 1.0 && first < last && last <= len.to_f64() + 1.0 {
+                    let at: u32 = first.to_u32()
+                    if last.to_u32() == at + 2u32 {
+                        let p: u64 = list_data(a) + at.to_u64() * 8u64
+                        wr64(p, rd64(p - 8u64))
+                        wr64(p - 8u64, v)
+                        list_stir(a)
+                        list_note_value(a, v)
+                        return
+                    }
+                }
+            }
             let at: i64 = list_position(idx, len.to_u64() + 1u64)
             let out: i64 = list_position(gone, len.to_u64() + 1u64)
             if at >= 0 && out >= 0 {
@@ -4557,26 +4573,66 @@ priv fn pen_rgb(t: u64, packed: u32) needs { std.Unsafe, Heap } {
         return
     }
     wr32(t + T_PEN, packed + 1u32)
-    let slot: u64 = rd32(ctrl(C_COLORS)).to_u64() + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
+    let colors: u64 = rd32(ctrl(C_COLORS)).to_u64()
+    let shifts: u32 = rd32(colors + SHIFTS)
     let rg: u64 = 0u64
     let b: u32 = 0u32
-    if rd32(slot) == packed + 1u32 {
-        let gb: u64 = rd64(slot + 8u64)
-        rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
-        b = (gb >> 32u64).to_u32()
-    } else {
-        let there: u32 = round_trip(packed)
-        let tones: u64 = rd32(ctrl(C_COLORS)).to_u64() + TONES + 4096u64
-        let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
-        let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
+    if shifts != 0u32 {
+        let there: u32 = shifted(shifts.to_u64(), packed)
+        let tones: u64 = colors + TONES + 4096u64
+        rg = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64).to_u64() | (rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64).to_u64() << 32u64)
         b = rd32(tones + (there & 255u32).to_u64() * 4u64)
-        rg = r.to_u64() | (g.to_u64() << 32u64)
-        wr32(slot, packed + 1u32)
-        wr32(slot + 4u64, r)
-        wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
+    } else {
+        let slot: u64 = colors + (((packed ^ (packed >> 9u32)) & 16383u32) * 16u32).to_u64()
+        if rd32(slot) == packed + 1u32 {
+            let gb: u64 = rd64(slot + 8u64)
+            rg = rd32(slot + 4u64).to_u64() | (gb << 32u64)
+            b = (gb >> 32u64).to_u32()
+        } else {
+            let there: u32 = round_trip(packed)
+            let tones: u64 = colors + TONES + 4096u64
+            let g: u32 = rd32(tones + ((there >> 8u32) & 255u32).to_u64() * 4u64)
+            let r: u32 = rd32(tones + ((there >> 16u32) & 255u32).to_u64() * 4u64)
+            b = rd32(tones + (there & 255u32).to_u64() * 4u64)
+            rg = r.to_u64() | (g.to_u64() << 32u64)
+            wr32(slot, packed + 1u32)
+            wr32(slot + 4u64, r)
+            wr64(slot + 8u64, g.to_u64() | (b.to_u64() << 32u64))
+            let missed: u32 = rd32(colors + SHIFTS + 4u64) + 1u32
+            wr32(colors + SHIFTS + 4u64, missed)
+            if missed == MANY_COLORS { room_for_all_colors(colors) }
+        }
     }
     pen_opaque(t, rg, b.to_u64())
     pen_shade(t, rg, b)
+}
+
+// A picture of more colours than are remembered above gets half a byte for each there is, 8 MB in all: the round trip
+// only ever lowers a channel by one or leaves it. Bits 0 to 2 are what blue, green and red lose, bit 3 says it is known.
+const SHIFTS: u64 = TONES + 5120
+const MANY_COLORS: u32 = 65536
+
+@overflow(wrap)
+priv fn room_for_all_colors(colors: u64) needs { std.Unsafe, Heap } {
+    let all: u64 = grab(8388608u64, 16u32)
+    if all == 0u64 { return }
+    zero_bytes(all, 8388608u64)
+    wr32(colors + SHIFTS, all.to_u32())
+}
+
+@overflow(wrap)
+priv fn shifted(shifts: u64, packed: u32) -> u32 needs { std.Unsafe, Heap } {
+    let at: u64 = shifts + (packed >> 1u32).to_u64()
+    let half: u32 = (packed & 1u32) * 4u32
+    let both: u32 = rd8(at).to_u32()
+    let known: u32 = both >> half
+    if (known & 8u32) != 0u32 {
+        return packed - ((known & 1u32) | ((known & 2u32) << 7u32) | ((known & 4u32) << 14u32))
+    }
+    let there: u32 = round_trip(packed)
+    let lost: u32 = packed - there
+    wr8(at, (both | ((8u32 | (lost & 1u32) | ((lost >> 7u32) & 2u32) | ((lost >> 14u32) & 4u32)) << half)).to_u8())
+    there
 }
 
 const TONES: u64 = 262144
@@ -4600,8 +4656,10 @@ priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
     let ri: u32 = (packed >> 16u32) & 255u32
     let gi: u32 = (packed >> 8u32) & 255u32
     let bi: u32 = packed & 255u32
-    let low: u32 = std.num.min(ri, std.num.min(gi, bi))
-    let high: u32 = std.num.max(ri, std.num.max(gi, bi))
+    let lower: u32 = if gi < bi { gi } else { bi }
+    let low: u32 = if ri < lower { ri } else { lower }
+    let higher: u32 = if gi < bi { bi } else { gi }
+    let high: u32 = if ri < higher { higher } else { ri }
     let v: f64 = rdf64(tones + 2048u64 + high.to_u64() * 8u64)
     let m: u32 = (v * 255.0).to_u32()
     let rf: f64 = rdf64(tones + ri.to_u64() * 8u64)
@@ -4621,7 +4679,7 @@ priv fn round_trip(packed: u32) -> u32 needs { std.Unsafe, Heap } {
     let ii: u32 = sixth.to_u32()
     let part: f64 = sixth - ii.to_f64()
     // Black has neither.
-    let s: f64 = std.num.min(span / (if high == 0u32 { 1.0 } else { top }) * 100.0 / 100.0, 1.0)
+    let s: f64 = least(span / (if high == 0u32 { 1.0 } else { top }) * 100.0 / 100.0, 1.0)
     let p: u32 = (v * (1.0 - s) * 255.0).to_u32()
     // Between them, the odd sixths fall and the even ones rise.
     let q: u32 = (v * (1.0 - s * (if (ii & 1u32) != 0u32 { part } else { 1.0 - part })) * 255.0).to_u32()
@@ -4645,8 +4703,8 @@ priv fn pen_hsv_from_rgb(t: u64, ri: u32, gi: u32, bi: u32) needs { std.Unsafe, 
     let rf: f64 = ri.to_f64() / 255.0
     let gf: f64 = gi.to_f64() / 255.0
     let bf: f64 = bi.to_f64() / 255.0
-    let x: f64 = std.num.min(rf, std.num.min(gf, bf))
-    let v: f64 = std.num.max(rf, std.num.max(gf, bf))
+    let x: f64 = least(rf, least(gf, bf))
+    let v: f64 = most(rf, most(gf, bf))
     let h: f64 = 0.0
     let s: f64 = 0.0
     if x != v {
@@ -4856,7 +4914,17 @@ pub fn rt_pen_stamp(t32: u32) {
     }
 }
 
-// Targets. Private cache at +200: valid, center offset x/y, half extents x/y.
+/// The smaller one, or the other one if one is not a number. What std.num.min does, which calls a function to compare.
+@overflow(wrap)
+priv fn least(a: f64, b: f64) -> f64 { if b < a || a != a { b } else { a } }
+
+@overflow(wrap)
+priv fn most(a: f64, b: f64) -> f64 { if b > a || a != a { b } else { a } }
+
+/// sin(pi) of doubles, in single precision.
+const SINE_OF_PI: f64 = 0.00000000000000012246468525851679
+
+// Targets. Private cache at +200: valid (2: not worked out, but far from the fence), center offset x/y, half extents x/y.
 @overflow(wrap)
 priv fn target_invalidate(t: u64) needs { std.Unsafe, Heap } {
     wr32(t + 200u64, 0u32)
@@ -4888,10 +4956,11 @@ priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
     let dir: f64 = if style == 2u32 { 90.0 } else if style == 1u32 { 90.0 } else { rdf64(t + 16u64) }
     let flip: f64 = if style == 1u32 && rdf64(t + 16u64) < 0.0 { -1.0 } else { 1.0 }
     let rotation: f64 = (270.0 - dir) * std.f64.PI / 180.0
+    let straight: bool = dir == 90.0
     // scratch-render keeps every step in Float32Arrays, and the fence rounds with ceil/floor,
     // so the same rounding has to happen at the same places.
-    let c: f64 = single(std.f64.cos(rotation))
-    let s: f64 = single(std.f64.sin(rotation))
+    let c: f64 = if straight { -1.0 } else { single(std.f64.cos(rotation)) }
+    let s: f64 = if straight { SINE_OF_PI } else { single(std.f64.sin(rotation)) }
     let sizex: f64 = single(flip * rdf64(t + 24u64))
     let sizey: f64 = single(rdf64(t + 24u64))
     let adjx: f64 = single((centerx - width / 2.0) * sizex / 100.0)
@@ -4908,9 +4977,9 @@ priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
     wrf64(t + 232u64, hy)
     // Positions inside this box cannot touch the fence. Slightly small on purpose; the
     // exact rule decides near the edge.
-    let inset: f64 = (std.num.min(hx * 2.0, hy * 2.0) / 2.0).floor()
-    let sx: f64 = rdf64(IO + 32u64) / 2.0 - std.num.min(15.0, inset)
-    let sy: f64 = rdf64(IO + 40u64) / 2.0 - std.num.min(15.0, inset)
+    let inset: f64 = (least(hx * 2.0, hy * 2.0) / 2.0).floor()
+    let sx: f64 = rdf64(IO + 32u64) / 2.0 - least(15.0, inset)
+    let sy: f64 = rdf64(IO + 40u64) / 2.0 - least(15.0, inset)
     wrf32(t + 204u64, (0.01 - sx - cx - hx).to_f32())
     wrf32(t + 244u64, (sx - cx + hx - 0.01).to_f32())
     wrf32(t + 248u64, (0.01 - sy - cy - hy).to_f32())
@@ -4919,45 +4988,35 @@ priv fn target_compute_cache(t: u64) -> bool needs { std.Unsafe, Heap } {
     true
 }
 
+/// Whether the sprite cannot touch the fence there, however it is turned: its middle is no further from its position
+/// than the costume's middle is from the rotation center, and the fence lets it leave by all but 15 at most.
 @overflow(wrap)
-priv fn fenced_position(t: u64, nx: f64, ny: f64) needs { std.Unsafe, Heap } {
-    if rd32(IO + 48u64) == 0u32 || !target_compute_cache(t) {
-        wrf64(SCRATCH_NUM, nx)
-        wrf64(SCRATCH_NUM + 8u64, ny)
-        return
-    }
+priv fn far_from_fence(t: u64, x: f64, y: f64) -> bool needs { std.Unsafe, Heap } {
+    let m: u64 = target_metrics_entry(t)
+    if m == 0u64 { return false }
+    let off: f64 = (std.f64.abs(rdf64(m + 16u64) - rdf64(m) * 0.5) + std.f64.abs(rdf64(m + 24u64) - rdf64(m + 8u64) * 0.5)) * rdf64(t + 24u64) * 0.0101 + 15.1
+    std.f64.abs(x) + off < rdf64(IO + 32u64) * 0.5 && std.f64.abs(y) + off < rdf64(IO + 40u64) * 0.5
+}
+
+/// How far the middle of the sprite's edge may be from the middle of the stage, `half` being half the size of that.
+@overflow(wrap)
+priv fn fence_at(t: u64, half: f64) -> f64 needs { std.Unsafe, Heap } {
+    half - least(15.0, least(rdf64(t + 224u64), rdf64(t + 232u64)).floor())
+}
+
+/// The fence for one axis: `at` is where the sprite is, `to` where it wants to go, `center` and `half` belong to its box and
+/// `fence` is what fence_at gives.
+@overflow(wrap)
+priv fn fenced(at: f64, to: f64, center: f64, half: f64, fence: f64) -> f64 {
     // A drawable sits on whole pixels: Math.round of the position.
-    let x: f64 = (rdf64(t) + 0.5).floor()
-    let y: f64 = (rdf64(t + 8u64) + 0.5).floor()
-    let dx: f64 = nx - x
-    let dy: f64 = ny - y
-    let cx: f64 = rdf64(t + 208u64)
-    let cy: f64 = rdf64(t + 216u64)
-    let hx: f64 = rdf64(t + 224u64)
-    let hy: f64 = rdf64(t + 232u64)
-    let mx: f64 = single(cx + x)
-    let my: f64 = single(cy + y)
-    let left: f64 = mx - hx
-    let right: f64 = mx + hx
-    let top: f64 = my + hy
-    let bottom: f64 = my - hy
-    let inset: f64 = (std.num.min(hx * 2.0, hy * 2.0) / 2.0).floor()
-    let sx: f64 = rdf64(IO + 32u64) / 2.0 - std.num.min(15.0, inset)
-    let sy: f64 = rdf64(IO + 40u64) / 2.0 - std.num.min(15.0, inset)
-    let outx: f64 = nx
-    let outy: f64 = ny
-    if right + dx < -sx {
-        outx = (x - (sx + right)).ceil()
-    } else if left + dx > sx {
-        outx = (x + (sx - left)).floor()
-    }
-    if top + dy < -sy {
-        outy = (y - (sy + top)).ceil()
-    } else if bottom + dy > sy {
-        outy = (y + (sy - bottom)).floor()
-    }
-    wrf64(SCRATCH_NUM, outx)
-    wrf64(SCRATCH_NUM + 8u64, outy)
+    let here: f64 = (at + 0.5).floor()
+    let by: f64 = to - here
+    let middle: f64 = single(center + here)
+    let low: f64 = middle - half
+    let high: f64 = middle + half
+    if high + by < -fence { return (here - (fence + high)).ceil() }
+    if low + by > fence { return (here + (fence - low)).floor() }
+    to
 }
 
 @overflow(wrap)
@@ -4974,10 +5033,14 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
     let oy: f64 = rdf64(t + 8u64)
     let nx: f64 = x
     let ny: f64 = y
-    if rd32(t + 200u64) != 1u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
-        fenced_position(t, x, y)
-        nx = rdf64(SCRATCH_NUM)
-        ny = rdf64(SCRATCH_NUM + 8u64)
+    if rd32(t + 200u64) == 0u32 && far_from_fence(t, x, y) {
+        // Projects that stamp change the costume before every move. The box is worked out for the second one.
+        wr32(t + 200u64, 2u32)
+    } else if rd32(t + 200u64) != 1u32 || !(x > rdf32(t + 204u64).to_f64() && x < rdf32(t + 244u64).to_f64() && y > rdf32(t + 248u64).to_f64() && y < rdf32(t + 252u64).to_f64()) {
+        if rd32(IO + 48u64) != 0u32 && target_compute_cache(t) {
+            nx = fenced(ox, x, rdf64(t + 208u64), rdf64(t + 224u64), fence_at(t, rdf64(IO + 32u64) * 0.5))
+            ny = fenced(oy, y, rdf64(t + 216u64), rdf64(t + 232u64), fence_at(t, rdf64(IO + 40u64) * 0.5))
+        }
     }
     wrf64(t, nx)
     wrf64(t + 8u64, ny)
@@ -5053,13 +5116,13 @@ pub fn rt_size(t32: u32, size: f64) {
         if t32 == 0u32 || rd32(t32.to_u64() + 124u64) != 0u32 { return }
         let t: u64 = t32.to_u64()
         // Without fencing only a negative size is refused.
-        let out: f64 = std.num.max(0.0, size / 100.0) * 100.0
+        let out: f64 = most(0.0, size / 100.0) * 100.0
         let m: u64 = target_metrics_entry(t)
         if m != 0u64 && rd32(IO + 48u64) != 0u32 {
             let w: f64 = rdf64(m)
             let h: f64 = rdf64(m + 8u64)
-            let minscale: f64 = std.num.min(1.0, std.num.max(5.0 / w, 5.0 / h))
-            let maxscale: f64 = std.num.min((1.5 * rdf64(IO + 32u64)) / w, (1.5 * rdf64(IO + 40u64)) / h)
+            let minscale: f64 = least(1.0, most(5.0 / w, 5.0 / h))
+            let maxscale: f64 = least((1.5 * rdf64(IO + 32u64)) / w, (1.5 * rdf64(IO + 40u64)) / h)
             out = clamp_js(size / 100.0, minscale, maxscale) * 100.0
         }
         wrf64(t + 24u64, out)
@@ -5071,6 +5134,15 @@ pub fn rt_size(t32: u32, size: f64) {
 priv fn set_costume_index(t: u64, index: f64) needs { std.Unsafe, Heap } {
     let count: i32 = rd32(t + 192u64).to_i32()
     if count <= 0 { return }
+    let same: u32 = rd32(t + 96u64)
+    let whole: i32 = index.to_i32_sat()
+    if whole >= 0 && whole < count && whole.to_f64() == index {
+        if whole.to_u32() == same { mark_dirty(t) } else {
+            wr32(t + 96u64, whole.to_u32())
+            target_invalidate(t)
+        }
+        return
+    }
     let muti: f64 = round_js(index)
     if muti != muti || muti == std.f64.INFINITY || muti == std.f64.NEG_INFINITY || muti == 0.0 { muti = 0.0 }
     let range: f64 = count.to_f64()
@@ -5225,7 +5297,7 @@ pub fn rt_costume_index(t32: u32, index: f64) {
 // Ghost stops at 0 and 100 and brightness at -100 and 100. The other effects go on forever.
 @overflow(wrap)
 priv fn effect_store(t: u64, effect: u32, value: f64) needs { std.Unsafe, Heap } {
-    let v: f64 = if effect < 5u32 { value } else { std.num.min(100.0, std.num.max(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
+    let v: f64 = if effect < 5u32 { value } else { least(100.0, most(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
     wrf64(t + 40u64 + effect.to_u64() * 8u64, v)
     mark_dirty(t)
 }
@@ -5303,10 +5375,10 @@ pub fn rt_bounce(t32: u32) {
         let bottom: f64 = y + cy - hy
         let sw: f64 = rdf64(IO + 32u64)
         let sh: f64 = rdf64(IO + 40u64)
-        let dl: f64 = std.num.max(0.0, sw / 2.0 + left)
-        let dt: f64 = std.num.max(0.0, sh / 2.0 - top)
-        let dr: f64 = std.num.max(0.0, sw / 2.0 - right)
-        let db: f64 = std.num.max(0.0, sh / 2.0 + bottom)
+        let dl: f64 = most(0.0, sw / 2.0 + left)
+        let dt: f64 = most(0.0, sh / 2.0 - top)
+        let dr: f64 = most(0.0, sw / 2.0 - right)
+        let db: f64 = most(0.0, sh / 2.0 + bottom)
         let edge: u32 = 0u32
         let mind: f64 = std.f64.INFINITY
         if dl < mind { mind = dl; edge = 0u32 }
@@ -5317,13 +5389,18 @@ pub fn rt_bounce(t32: u32) {
         let radians: f64 = (90.0 - rdf64(t + 16u64)) * std.f64.PI / 180.0
         let dx: f64 = std.f64.cos(radians)
         let dy: f64 = -std.f64.sin(radians)
-        if edge == 0u32 { dx = std.num.max(0.2, std.f64.abs(dx)) }
-        if edge == 1u32 { dy = std.num.max(0.2, std.f64.abs(dy)) }
-        if edge == 2u32 { dx = 0.0 - std.num.max(0.2, std.f64.abs(dx)) }
-        if edge == 3u32 { dy = 0.0 - std.num.max(0.2, std.f64.abs(dy)) }
+        if edge == 0u32 { dx = most(0.2, std.f64.abs(dx)) }
+        if edge == 1u32 { dy = most(0.2, std.f64.abs(dy)) }
+        if edge == 2u32 { dx = 0.0 - most(0.2, std.f64.abs(dx)) }
+        if edge == 3u32 { dy = 0.0 - most(0.2, std.f64.abs(dy)) }
         dir_inner(t32, std.f64.atan2(dy, dx) * 180.0 / std.f64.PI + 90.0)
-        fenced_position(t, rdf64(t), rdf64(t + 8u64))
-        target_goto_inner(t, rdf64(SCRATCH_NUM), rdf64(SCRATCH_NUM + 8u64), 0u32)
+        let x: f64 = rdf64(t)
+        let y: f64 = rdf64(t + 8u64)
+        if rd32(IO + 48u64) != 0u32 && target_compute_cache(t) {
+            x = fenced(x, x, rdf64(t + 208u64), rdf64(t + 224u64), fence_at(t, rdf64(IO + 32u64) * 0.5))
+            y = fenced(y, y, rdf64(t + 216u64), rdf64(t + 232u64), fence_at(t, rdf64(IO + 40u64) * 0.5))
+        }
+        target_goto_inner(t, x, y, 0u32)
     }
 }
 
@@ -5995,9 +6072,10 @@ pub fn rt_init() {
         let named: u64 = grab(16384u64, 16u32)
         zero_bytes(named, 16384u64)
         wr32(ctrl(C_NAMED), named.to_u32())
-        let colors: u64 = grab(TONES + 5120u64, 16u32)
+        let colors: u64 = grab(SHIFTS + 8u64, 16u32)
         zero_bytes(colors, TONES)
         fill_tones(colors + TONES)
+        wr64(colors + SHIFTS, 0u64)
         wr32(ctrl(C_COLORS), colors.to_u32())
         wr64(ctrl(C_RNG), 0x243f_6a88_85a3_08d3u64)
         let look: u64 = grab(320u64, 16u32)

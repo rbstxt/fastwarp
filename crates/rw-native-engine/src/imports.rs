@@ -70,6 +70,13 @@ fn clone(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
     }
 }
 
+/// "Create clone of" a sprite that the compiler already knows, by its number in the project.
+fn clone_at(cx: &mut Cx, index: i32) -> Result<()> {
+    let h = cx.data();
+    let source = h.sprites.get(index as usize).and_then(|sprite| h.target_named(&sprite.name));
+    source.map_or(Ok(()), |source| host::make_clone(cx, source))
+}
+
 fn delete_clone(cx: &mut Cx, ptr: i32) -> Result<i32> {
     let h = cx.data();
     let Some(id) = h.target_at(ptr).filter(|t| h.targets.get(*t).is_some_and(|t| !t.is_original)) else { return Ok(0) };
@@ -306,6 +313,11 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("busy", |cx, handle: i32| -> i32 { Ok(host::busy(&mut cx, handle)) });
     h!("broadcast", |cx, _t: i32, message: i64, wait: i32| -> i32 { broadcast(&mut cx, message, wait) });
     h!("clone", |cx, t: i32, name: i64| -> () { clone(&mut cx, t, name) });
+    h!("clone_myself", |cx, t: i32| -> () {
+        let this = cx.data().target_at(t);
+        this.map_or(Ok(()), |this| host::make_clone(&mut cx, this))
+    });
+    h!("clone_at", |cx, index: i32| -> () { clone_at(&mut cx, index) });
     h!("delete_clone", |cx, t: i32| -> i32 { delete_clone(&mut cx, t) });
     h!("stop_others", |cx, t: i32| -> () {
         let (target, active) = (cx.data().target_at(t), scheduler::active(&cx));

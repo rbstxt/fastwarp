@@ -24,6 +24,6 @@ runs:
         apt update && apt install -y --no-install-recommends clang-20 lld-20
         mkdir -p "$HOME/.blood/bin" && ln -s "$(command -v wasm-ld-20)" "$HOME/.blood/bin/wasm-ld"
         gh release download v0.0.19 -R anomalyco/blood -p blood-0.0.19-linux-x86_64.tar.gz -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood"
-        curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+        curl -fsSL --retry 6 --retry-all-errors https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
         sh "$RUNNER_TEMP/install.sh" --version 0.0.19 --archive "$RUNNER_TEMP/blood/blood-0.0.19-linux-x86_64.tar.gz" --checksums "$RUNNER_TEMP/blood/SHA256SUMS.txt"
         sh build.sh

@@ -4,7 +4,6 @@ namespace bwc
 pub fn analyze(mut c: C) {
     known_of(mut c)
     clones(mut c)
-    if c.conflict { taint(mut c) }
     observe(mut c)
     plain_constants(mut c)
     plain_arguments(mut c)
@@ -67,65 +66,46 @@ fn clone_walk(mut c: C, head: u64, t: u64) {
     }
 }
 
-/// コスチューム切り替えに文字列のまま届きうる変数・リスト・引数に印を付ける
-fn taint(mut c: C) {
-    c.changed = true
-    while c.changed {
-        c.changed = false
-        for i in 1..c.ss.len() {
-            let s = c.ss[i]
-            if s.op is .Costume | .Backdrop | .BackdropWait { mark(mut c, s.a) }
-            if s.op == Sp.Set && c.vs[s.a].keep { mark(mut c, s.b) }
-            if s.op == Sp.Push && c.vs[s.a].keep { mark(mut c, s.b) }
-            if (s.op is .Insert | .Replace) && c.vs[s.a].keep { mark(mut c, s.c) }
-            if s.op == Sp.Call { mark_args(mut c, s.a) }
-        }
-        for i in 0..c.ns.len() { if c.ns[i].op == Op.Call { mark_args(mut c, c.ns[i].a) } }
-    }
-}
-
-fn mark_args(mut c: C, k: u64) {
-    let p = c.ps[c.args[k]]
-    for i in 0..p.an { if c.params[p.a0 + i].keep { mark(mut c, c.args[k + 1 + i]) } }
-}
-
-fn mark(mut c: C, i: u64) {
-    let n = c.ns[i]
-    if (n.op is .Var | .Get) && !c.vs[n.a].keep {
-        c.vs[n.a].keep = true
-        c.changed = true
-    }
-    if n.op == Op.Arg && !c.params[n.a].keep {
-        c.params[n.a].keep = true
-        c.changed = true
-    }
-}
-
 /// "5"という文字列と5という数値の違いが外から見える場所へ、値を運ぶ経路だけを求める。
 /// 違いが見えるのは、リストの中身を1つの文字列として読む場所(1文字の文字列だけなら空白なしでつなぐ)と、
-/// 音の名前(数値は番号)と、吹き出し(数値だけ小数を2桁に丸める)。その経路に乗らない値は数値にして速く計算する。
+/// 音の名前(数値は番号)と、吹き出し(数値だけ小数を2桁に丸める)と、数字だけの名前が別の番号に付いているときの
+/// コスチュームと背景の名前。その経路に乗らない値は数値にして速く計算する。
 /// 吹き出しへ向かう値は、小数のときだけ違いが見えるので、整数の定数は数値のままでよい。
+/// コスチュームへ向かう定数と初期値も、そういう名前と同じものだけを文字列のまま持てばよい。
 fn observe(mut c: C) {
     let owner = Vec.filled<u64>(c.ss.len(), NONE)
     for p in 0..c.ps.len() { mark_owner(c, c.ps[p].body, p, mut owner) }
-    flow(mut c, owner, true)
-    let said = c.sens.clone()
+    flow(mut c, owner, SEEN_NAME)
+    let named = c.sens.clone()
+    let named_args = c.psens.clone()
+    let named_returns = c.retsens.clone()
+    for v in 0..c.vs.len() { c.vs[v].keep = named[v] }
+    seen(mut c, 8)
+    flow(mut c, owner, SEEN_BUBBLE)
+    c.said = c.sens.clone()
     let said_args = c.psens.clone()
-    for i in 0..c.ns.len() {
-        if c.ns[i].op == Op.Str { c.ns[i].c = (c.ns[i].c & 1) | ((c.ns[i].c & 2) << 1) }
-    }
-    flow(mut c, owner, false)
+    let said_returns = c.retsens.clone()
+    seen(mut c, 4)
+    flow(mut c, owner, SEEN_TYPE)
     // 正規表記の文字列のうち、違いが見えないものを数値の定数へ戻す
     for i in 0..c.ns.len() {
         let flags = c.ns[i].c
         if c.ns[i].op != Op.Str || (flags & 1) == 0 || (flags & 2) != 0 { continue }
         let v = number(c, c.strs[c.ns[i].a].r)
-        if !v.ok || !v.canon || ((flags & 4) != 0 && fraction(v.v)) { continue }
+        if !v.ok || !v.canon || ((flags & 4) != 0 && fraction(v.v)) || ((flags & 8) != 0 && conflicts(c, c.strs[c.ns[i].a].r)) { continue }
         c.ns[i] = N { op: .Num, m: if v.v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v.v }
     }
     c.exact = c.sens.clone()
-    for v in 0..c.vs.len() { if said[v] { c.sens[v] = true } }
-    for v in 0..c.params.len() { if said_args[v] { c.psens[v] = true } }
+    for v in 0..c.vs.len() { if c.said[v] || named[v] { c.sens[v] = true } }
+    for v in 0..c.params.len() { if said_args[v] || named_args[v] { c.psens[v] = true } }
+    for p in 0..c.ps.len() { if said_returns[p] || named_returns[p] { c.retsens[p] = true } }
+}
+
+/// flowが定数に付けた印(2)を、bへ移す
+fn seen(mut c: C, b: u64) {
+    for i in 0..c.ns.len() {
+        if c.ns[i].op == Op.Str && (c.ns[i].c & 2u64) != 0u64 { c.ns[i].c = (c.ns[i].c & ~2u64) | b }
+    }
 }
 
 /// 数値としてしか使われない文字列の定数("0x800"、"1.0"、"abc"など)を、先に数値にする。
@@ -204,18 +184,30 @@ fn fraction(x: f64) -> bool { x.abs() != std.f64.INFINITY && x != x.floor() }
 /// 変数・リストの初期値を文字列のまま持つか
 fn typed(c: C, i: u64, r: R) -> bool {
     if c.exact[i] { return true }
-    if !c.sens[i] { return false }
+    if !c.said[i] { return false }
     let v = number(c, r)
     v.ok && fraction(v.v)
 }
 
+/// flowがたどり始める場所: コスチュームと背景の名前、吹き出し、値の種類が見えるところ
+const SEEN_NAME: u64 = 0
+const SEEN_BUBBLE: u64 = 1
+const SEEN_TYPE: u64 = 2
+
 /// 見える場所から代入を逆にたどり、通る変数・リスト(sens)、引数(psens)、戻り値(retsens)、定数(N.cの2)に印を付ける
-fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
+fn flow(mut c: C, owner: Vec<u64>, from: u64) {
     c.sens = Vec.filled<bool>(c.vs.len(), false)
     c.psens = Vec.filled<bool>(c.params.len(), false)
     c.retsens = Vec.filled<bool>(c.ps.len(), false)
     let any = false
-    if bubbles {
+    if from == SEEN_NAME {
+        if c.conflict {
+            for i in 1..c.ss.len() {
+                let s = c.ss[i]
+                if s.op is .Costume | .Backdrop | .BackdropWait { any = true; let _ = taint_expr(mut c, s.a) }
+            }
+        }
+    } else if from == SEEN_BUBBLE {
         for i in 1..c.ss.len() {
             let s = c.ss[i]
             if s.op is .Say | .SayFor { any = true; let _ = taint_expr(mut c, s.a) }

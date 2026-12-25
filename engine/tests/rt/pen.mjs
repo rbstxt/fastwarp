@@ -55,6 +55,23 @@ for (let n = 0; n < steps && bad < 5; n++) {
 }
 console.log(`pen colours: ${lines} lines, ${bad} bad`);
 
+// A picture of very many colours: past some number of them every colour there is has its own place. Each is set
+// twice, to be worked out and then remembered, with its neighbour (they share a byte) in between.
+{
+  const t = sprite(), pen = new Pen(), step = +(process.env.COLOR_STEP ?? 37);
+  let seen = 0, wrong = 0;
+  for (let c = ri(step); c < 16777216 && wrong < 5; c += step) {
+    for (const x of [c, c ^ 1, c]) {
+      e.rt_pen_color(t, bits(x)); e.rt_pen_down(t); pen.color(x);
+      const d = view(), at = d.getUint32(cmd, true) + (d.getUint32(cmd + 4, true) - 1) * 40, want = pen.rgba();
+      if ([0, 1, 2, 3].some(i => d.getFloat32(at + i * 4, true) !== want[i])) { wrong++; console.log(`colour ${x} is wrong`); }
+    }
+    if (++seen % 1000 === 0) e.rt_cmd_reset();
+  }
+  console.log(`all colours, one in ${step}: ${seen} seen, ${wrong} bad`);
+  bad += wrong;
+}
+
 // Costumes by name: the first of those with the same name, however many there are, or none
 const text = s => { const p = e.rt_alloc(16 + s.length * 2 + 8), d = view(); d.setUint32(p, s.length, true); d.setUint32(p + 4, 0, true); d.setFloat64(p + 8, 0, true); for (let i = 0; i < s.length; i++) d.setUint16(p + 16 + i * 2, s.charCodeAt(i), true); return 0xfffa000000000000n | BigInt(p); };
 let searches = 0, lost = 0, base = 0;

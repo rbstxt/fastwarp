@@ -716,11 +716,22 @@ pub fn index(mut c: C, i: u64) {
     }
     if fits(c, i) { integer(mut c, i) } else {
         nf(mut c, i)
-        c.b(0xFC)
-        c.b(2)
+        whole_index(mut c)
     }
     c.i32(1)
     c.b(0x6B)
+}
+
+/// 積んであるf64の番号を、小数を捨ててi32にする。大きすぎる値とNaNは、環境ごとに違う整数になることがある。
+/// どれも1を引けば長さ以上なので、すぐに長さと比べる所でだけ使う。x64ではtrunc_satの半分の手間で済む。
+fn whole_index(mut c: C) {
+    if !c.relaxed {
+        c.b(0xFC)
+        c.b(2)
+        return
+    }
+    // f64x2.splat、i32x4.relaxed_trunc_f64x2_s_zero、i32x4.extract_lane 0
+    for x in [0xFDu8, 0x14u8, 0xFDu8, 0x83u8, 0x02u8, 0xFDu8, 0x1Bu8, 0x00u8] { c.b(x) }
 }
 
 /// リスト要素の番地を積む(tは0始まりの添字を持つi32ローカル)
@@ -1492,7 +1503,7 @@ pub fn strung(c: C, i: u64) -> bool {
 pub fn stored_at(mut c: C, i: u64, preserve: bool) {
     if c.ns[i].op == Op.Letter && !preserve {
         pre(mut c, i)
-        letter(mut c, c.ns[i], true)
+        letter(mut c, c.ns[i], true, NONE)
         return
     }
     val(mut c, i)
@@ -1584,7 +1595,7 @@ pub fn val(mut c: C, i: u64) {
             }
         }
         .Letter => {
-            letter(mut c, n, false)
+            letter(mut c, n, false, NONE)
         }
         .CosName => {
             c.addr(c.names)
@@ -1780,7 +1791,7 @@ pub fn cond(mut c: C, i: u64) {
             c.call_(RT_LIST_HAS)
         }
         .Contains => {
-            if !has_letter(mut c, n) {
+            if !in_letters(mut c, n) && !has_letter(mut c, n) {
                 val(mut c, n.a)
                 val(mut c, n.b)
                 c.call_(RT_CONTAINS)
@@ -2066,11 +2077,7 @@ fn same_glyph(mut c: C, x: u64, k: u64) {
     if keep && (c.have[n.a] & 16) != 0 { c.get_(c.gly[n.a]) } else {
         only_unit(mut c, x)
         if keep {
-            if c.gly[n.a] == NONE {
-                c.lt.push(TI)
-                c.gly[n.a] = c.np + c.lt.len() - 1
-            }
-            c.tee_(c.gly[n.a])
+            c.tee_(glyph_local(mut c, n.a))
             c.have[n.a] |= 16
         }
     }
@@ -2082,12 +2089,53 @@ fn same_glyph(mut c: C, x: u64, k: u64) {
     c.b(0x46)
 }
 
+/// 変数vの値である1文字を覚えるローカル
+fn glyph_local(mut c: C, v: u64) -> u64 {
+    if c.gly[v] == NONE {
+        c.lt.push(TI)
+        c.gly[v] = c.np + c.lt.len() - 1
+    }
+    c.gly[v]
+}
+
+/// どこかで1文字の定数と等しいか比べられる変数に印を付ける
+pub fn find_glyphs(mut c: C) {
+    c.held = Vec.filled<bool>(c.vs.len(), false)
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if n.op != Op.Eq { continue }
+        if c.ns[n.a].op == Op.Var && glyph(c, n.b) != 0 { c.held[c.ns[n.a].a] = true }
+        if c.ns[n.b].op == Op.Var && glyph(c, n.a) != 0 { c.held[c.ns[n.b].a] = true }
+    }
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if n.op == Op.Contains && c.ns[n.a].op == Op.Str && c.ns[n.b].op == Op.Var { c.held[c.ns[n.b].a] = true }
+    }
+}
+
+/// 取り出した1文字を変数vへ入れ、すぐ後で定数の1文字と比べるために、その文字も覚えておく。
+/// 数字は数値として入るが、数字と比べる定数はglyphが断るので、文字のまま覚えてよい
+pub fn keep_letter(mut c: C, v: u64, i: u64) -> bool {
+    if c.ns[i].op != Op.Letter || c.cold || c.sens[v] || breaks(c) || !c.held[v] || c.vs[v].list { return false }
+    pre(mut c, i)
+    let k = glyph_local(mut c, v)
+    letter(mut c, c.ns[i], true, k)
+    c.b(0xBF)
+    keep_var(mut c, v)
+    true
+}
+
 /// 値が長さ1の文字列ならその文字、でなければ-1
 fn only_unit(mut c: C, x: u64) {
+    val(mut c, x)
+    unit_of(mut c)
+}
+
+/// 積まれた値(i64)を、長さ1の文字列ならその文字、でなければ-1に置き換える
+fn unit_of(mut c: C) {
     let t = local(mut c, TL)
     let h = local(mut c, TL)
     let p = local(mut c, TI)
-    val(mut c, x)
     c.tee_(t)
     c.i64(TAG_BOOL | 0xFFFF_FFFF)
     c.b(0x56)
@@ -2278,6 +2326,113 @@ fn set_has(mut c: C, x: Letters, text: u64, unit: u64) {
 }
 
 /// 1文字が含まれるか。区切り文字かどうかを1文字ずつ調べる処理に多い。1文字の文字列は作らず、文字のまま探す
+/// 決まったASCIIの文字列に、変数や取り出した1文字が含まれるか。含まれる文字(大文字と小文字の両方)を128ビットの表にしておき、
+/// 相手が1文字ならその1ビットを見る。1桁の数は、その数字の文字として調べる。ほかはrtに任せる
+fn in_letters(mut c: C, n: N) -> bool {
+    let whole = c.ns[n.a]
+    let part = c.ns[n.b]
+    if whole.op != Op.Str || c.cold || !(part.op is .Var | .Arg | .Letter) || (part.op == Op.Var && c.vs[part.a].list) { return false }
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let r = c.strs[whole.a].r
+    for q in r.s..r.e {
+        let x = c.src[q]
+        if x < ' ' || x >= 127 || x == 92 { return false }
+        let other = if (x | 32) >= 'a' && (x | 32) <= 'z' { x ^ 32 } else { x }
+        for y in [x, other] {
+            if y < 64 { lo |= 1u64 << y.to_u64() } else { hi |= 1u64 << (y.to_u64() - 64) }
+        }
+    }
+    let v = local(mut c, TL)
+    let u = local(mut c, TI)
+    let known = part.op == Op.Var && !breaks(c) && (c.have[part.a] & 17) == 17
+    if known {
+        c.get_(c.gly[part.a])
+        c.tee_(u)
+        c.i32(0)
+        c.b(0x48)
+        c.b(0x04)
+        c.b(0x40)
+    }
+    val(mut c, n.b)
+    c.tee_(v)
+    c.i64(TAG_BOOL | 0xFFFF_FFFF)
+    c.b(0x56)
+    c.b(0x04)
+    c.b(TI)
+    c.get_(v)
+    unit_of(mut c)
+    c.b(0x05)
+    // 1桁の数。-0も"0"と読む。真偽値とNaNは、元に戻すと等しくならない
+    c.get_(v)
+    c.b(0xBF)
+    c.b(0xFC)
+    c.b(0x02)
+    c.tee_(u)
+    c.b(0xB7)
+    c.get_(v)
+    c.b(0xBF)
+    c.b(0x61)
+    c.get_(u)
+    c.i32(10)
+    c.b(0x49)
+    c.b(0x71)
+    c.b(0x04)
+    c.b(TI)
+    c.get_(u)
+    c.i32(48)
+    c.b(0x6A)
+    c.b(0x05)
+    c.i32(-1)
+    c.b(0x0B)
+    c.b(0x0B)
+    c.set_(u)
+    if known { c.b(0x0B) } else {
+        if part.op == Op.Var && !breaks(c) {
+            c.get_(u)
+            c.set_(glyph_local(mut c, part.a))
+            c.have[part.a] |= 16
+        }
+    }
+    c.get_(u)
+    c.i32(128)
+    c.b(0x49)
+    c.b(0x04)
+    c.b(TI)
+    if lo == 0 || hi == 0 {
+        c.i64(if lo == 0 { hi } else { lo })
+        c.get_(u)
+        c.b(0xAD)
+        c.b(0x88)
+        c.b(0xA7)
+        c.get_(u)
+        c.i32(64)
+        c.b(if lo == 0 { 0x4F } else { 0x49 })
+        c.b(0x71)
+    } else {
+        c.i64(hi)
+        c.i64(lo)
+        c.get_(u)
+        c.i32(64)
+        c.b(0x71)
+        c.b(0x1B)
+        c.get_(u)
+        c.b(0xAD)
+        c.b(0x88)
+        c.b(0xA7)
+        c.i32(1)
+        c.b(0x71)
+    }
+    c.b(0x05)
+    val(mut c, n.a)
+    if known { val(mut c, n.b) } else { c.get_(v) }
+    c.call_(RT_CONTAINS)
+    c.b(0x0B)
+    free(mut c, TL, v)
+    free(mut c, TI, u)
+    true
+}
+
 fn has_letter(mut c: C, n: N) -> bool {
     let part = c.ns[n.b]
     if part.op == Op.Str {
@@ -2431,10 +2586,7 @@ fn letter_unit(mut c: C, at: LetterAt) {
     c.b(0x0D)
     c.b(0)
     c.get_(at.index)
-    if !at.narrow {
-        c.b(0xFC)
-        c.b(2)
-    }
+    if !at.narrow { whole_index(mut c) }
     c.i32(1)
     c.b(0x6B)
     c.tee_(at.unit)
@@ -2484,8 +2636,8 @@ fn letter_free(mut c: C, at: LetterAt) {
 }
 
 /// 1文字を取り出す。canonなら、数字は数値にする。文字列そのもので範囲内、U+00FFまでの文字なら、
-/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる
-fn letter(mut c: C, n: N, canon: bool) {
+/// rtが持つ1文字の文字列の表(番地はONES)を指すだけで済む。ほかはrtに任せる。keepはその文字も入れるローカル
+fn letter(mut c: C, n: N, canon: bool, keep: u64) {
     let w = whole(c, n.a)
     let at = letter_operands(mut c, n)
     let k = at.unit
@@ -2495,6 +2647,7 @@ fn letter(mut c: C, n: N, canon: bool) {
     c.b(0x40)
     letter_unit(mut c, at)
     c.tee_(k)
+    if keep != NONE { c.tee_(keep) }
     c.i32(255)
     c.b(0x4B)
     c.b(0x0D)
@@ -2531,6 +2684,14 @@ fn letter(mut c: C, n: N, canon: bool) {
     letter_again(mut c, at)
     c.call_(if w || at.narrow { RT_LETTER } else { RT_LETTER_32 })
     if canon { c.call_(FCANON) }
+    if keep != NONE {
+        let t = local(mut c, TL)
+        c.tee_(t)
+        unit_of(mut c)
+        c.set_(keep)
+        c.get_(t)
+        free(mut c, TL, t)
+    }
     c.b(0x0B)
     letter_free(mut c, at)
 }

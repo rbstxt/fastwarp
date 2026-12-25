@@ -7,6 +7,7 @@ import {CostumeStore} from './costumes.js';
 import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
+import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './planes.js';
 import {createProgram, spriteSources, uniformLocations, createTexture, setTextureFilter} from './gl.js';
 
 const FLOATS_PER_LINE = 10;
@@ -211,30 +212,7 @@ const maskMatches = (a, b) => (
 const packColor = color => ((color[0] & 255) << 16) | ((color[1] & 255) << 8) | (color[2] & 255);
 const unpackColor = packed => [(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255];
 const LOOK_BYTES = 112, LOOK_COLORS = 64, PLACE_BYTES = 280, MOST_PLACES = 64; // as in rt.blood
-
-/** The picture of a sprite on the stage, for asking which points it covers without the general way of _touchingCostume. */
-const newPlane = () => ({i0: 0.5, i1: 0.5, i4: 0.5, i5: 0.5, i12: 0.5, i13: 0.5, width: 0, height: 0, data: null, linear: false});
 const planeA = newPlane(), planeB = newPlane();
-const planeCovers = ({i0, i1, i4, i5, i12, i13, width, height, data, linear}, x, y) => {
-    const lx = Math.fround(0.5 - ((i0 * x) + (i4 * y) + i12)), ly = Math.fround((i1 * x) + (i5 * y) + i13 + 0.5);
-    const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * (width - 1)), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * (height - 1));
-    if (column < -1 || row < -1 || column >= width || row >= height) return false;
-    const at = (((row * width) + column) * 4) + 3;
-    if (column >= 0 && row >= 0 && data[at] > 0) return true;
-    if (!linear) return false;
-    // A linear test also looks one pixel further.
-    const further = column + 1 < width;
-    if (row >= 0 && further && data[at + 4] > 0) return true;
-    if (row + 1 >= height) return false;
-    const next = at + (width * 4);
-    return (column >= 0 && data[next] > 0) || (further && data[next + 4] > 0);
-};
-function planesMeet (a, b, left, right, bottom, top) {
-    for (let y = bottom; y <= top; y++) {
-        for (let x = left; x <= right; x++) if (planeCovers(a, x, y) && planeCovers(b, x, y)) return true;
-    }
-    return false;
-}
 
 class Renderer {
     constructor (canvas, {width = 480, height = 360, hq = false} = {}) {
@@ -259,6 +237,7 @@ class Renderer {
         this._queryStates = new Map();
         this._position = [0, 0];
         this.penReads = 0;
+        this._penColumns = [];
         this._scene = {layers: [], same: false, target: 0, costumes: null, outlines: 0, penReads: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
         this._queryBox = new Bounds();
         this._ahead = {at: 0, target: 0};
@@ -1493,6 +1472,7 @@ class Renderer {
         if (!silhouette._colorData) return false;
         plane.i0 = affine.i0; plane.i1 = affine.i1; plane.i4 = affine.i4; plane.i5 = affine.i5; plane.i12 = affine.i12; plane.i13 = affine.i13;
         plane.width = silhouette._width; plane.height = silhouette._height; plane.data = silhouette._colorData; plane.linear = !state.nearestCPU;
+        plane.silhouette = silhouette; silhouette.asked++;
         return true;
     }
 
@@ -1582,7 +1562,8 @@ class Renderer {
                 const ptr = targetPtrs[i];
                 if (ptr === targetPtr || !v.i32[(ptr >> 2) + 25]) continue;
                 const s = this._prepareQueryTarget(v, ptr);
-                if (s.costume) layers.push(s);
+                // Fully ghosted sprites, such as invisible buttons, do not change what is seen.
+                if (s.costume && s.fx[6] !== 0) layers.push(s);
             }
         }
         this._readyOutline(target);
@@ -1597,9 +1578,70 @@ class Renderer {
             this._lookAhead(target, targetPtr, maskRgb, mask, scene);
             return found;
         }
+        const filtered = this._findColor(target, tb, wanted, maskRgb, mask, scene);
+        if (filtered !== null) return filtered;
         for (let y = tb.bottom; y <= tb.top; y++) {
             for (let x = tb.left; x <= tb.right; x++) {
                 if (this._covers(target, x, y, maskRgb, mask) && ((this._colorBehind(scene, x, y) ^ wanted) & 0xf8f8f0) === 0) return true;
+            }
+        }
+        return false;
+    }
+
+    // A color can only be seen where one of the pictures has it or is half transparent. Looks at those points alone, or gives
+    // null when a picture does not allow it.
+    _findColor (target, tb, wanted, maskRgb, mask, scene) {
+        // White also shows where there is no picture.
+        if (((0xffffff ^ wanted) & 0xf8f8f0) === 0 || !this._plainOutline(target, planeA)) return null;
+        const {layers} = scene, {left, right, bottom, top} = tb, last = [left, right, bottom, top], straight = straighten(planeA, left, right, bottom, top), {silhouette} = target;
+        for (const state of layers) {
+            if (!state || !state.snapped.intersects(tb)) continue;
+            // Everything under a sprite with an effect has to be looked at, so nothing is won if that is most of the box.
+            if (state.mask) {
+                const box = state.snapped, across = Math.min(right, box.right) - Math.max(left, box.left) + 1, up = Math.min(top, box.top) - Math.max(bottom, box.bottom) + 1;
+                if (across * up * 2 > (right - left + 1) * (top - bottom + 1)) return null;
+            }
+            this._readyOutline(state);
+            if (!this._plainOutline(state, planeB) || !(straight || (Math.abs(planeB.i4) < 1e-9 && Math.abs(planeB.i1) < 1e-9))) return null;
+        }
+        if (maskRgb) planeA.linear = false;
+        const own = !straight ? null : maskRgb && !(mask & COLOR_EFFECTS) ? silhouette.colored(packColor(maskRgb), 0xfcfcfc) : silhouette.outline(planeA.linear);
+        const test = (x, y) => (!maskRgb || this._covers(target, x, y, maskRgb, mask)) && ((this._colorBehind(scene, x, y) ^ wanted) & 0xf8f8f0) === 0;
+        for (const state of layers) {
+            let l = left, r = right, b = bottom, t = top;
+            if (state) {
+                const box = state.snapped;
+                l = Math.max(l, box.left); r = Math.min(r, box.right); b = Math.max(b, box.bottom); t = Math.min(t, box.top);
+                if (l > r || b > t) continue;
+                this._plainOutline(state, planeB);
+            } else {
+                if (!this.penEmpty && this._findInPen(wanted, l, r, b, t, (x, y) => planeCovers(planeA, x, y) && test(x, y))) return true;
+                continue;
+            }
+            // The columns and rows are those of the last box.
+            if (straight && (l !== last[0] || r !== last[1] || b !== last[2] || t !== last[3])) straighten(planeA, l, r, b, t);
+            last[0] = l; last[1] = r; last[2] = b; last[3] = t;
+            const even = straighten(planeB, l, r, b, t);
+            if (!even && !straight) return null;
+            // A color effect changes what the picture looks like, and ghost lets others show through.
+            const seen = !even ? null : state.mask ? planeB.silhouette.outline(false) : planeB.silhouette.colored(wanted, 0xf8f8f0);
+            planeB.linear = false;
+            if (straight ? outlinesMeet(planeA, own, planeB, seen, l, r, b, t, test) : outlinesMeet(planeB, seen, planeA, null, l, r, b, t, test)) return true;
+        }
+        return false;
+    }
+
+    // Asks `test` about the points where the pen layer has the color or is half transparent. That picture changes too often
+    // for an outline. The places are those of _penScratchColor.
+    _findInPen (wanted, left, right, bottom, top, test) {
+        const {_width: width, _height: height, _colorData: data} = this.penSilhouette, columns = this._penColumns;
+        for (let x = left; x <= right; x++) columns[x - left] = Math.max(0, Math.min(width - 1, Math.floor((0.5 + (x / (this.stageWidth / 2) / 2)) * (width - 1))));
+        for (let y = bottom; y <= top; y++) {
+            const row = Math.max(0, Math.min(height - 1, Math.floor((0.5 - (y / (this.stageHeight / 2) / 2)) * (height - 1)))) * width;
+            for (let x = left; x <= right; x++) {
+                const at = (row + columns[x - left]) * 4, alpha = data[at + 3];
+                if (alpha === 0 || (alpha === 255 && ((((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]) ^ wanted) & 0xf8f8f0) !== 0)) continue;
+                if (test(x, y)) return true;
             }
         }
         return false;

@@ -113,7 +113,9 @@ pub const RT_HAS_LETTER: u64 = 109
 pub const RT_LIST_DELETE_RUN: u64 = 110
 pub const RT_JOIN_RUN: u64 = 111
 pub const RT_LETTERS: u64 = 112
-pub const IMPORTS: u64 = 113
+pub const H_CLONE_MYSELF: u64 = 113
+pub const H_CLONE_AT: u64 = 114
+pub const IMPORTS: u64 = 115
 
 pub fn import_table() -> Vec<str> {
     [
@@ -229,6 +231,8 @@ pub fn import_table() -> Vec<str> {
         "rt_has_letter:Ii>i",
         "rt_list_delete_run:iII>",
         "rt_join_run:III>I",
-        "rt_letters:I>i"
+        "rt_letters:I>i",
+        "clone_myself:i>",
+        "clone_at:i>"
     ]
 }

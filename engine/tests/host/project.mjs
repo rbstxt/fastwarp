@@ -8,7 +8,7 @@ import createFallbackRenderer from '../../web/host/fallback-renderer.js';
 export const get = v => ['data_variable', {}, {VARIABLE: v}], set = (v, x) => ['data_setvariableto', {VALUE: x}, {VARIABLE: v}], add = v => ['data_changevariableby', {VALUE: 1}, {VARIABLE: v}];
 export const item = i => ['data_itemoflist', {INDEX: get(i)}, {LIST: 'in'}], repeat = (n, body) => ['control_repeat', {TIMES: n, SUBSTACK: body}];
 
-function build (names, lists, script, sprites, warp) {
+function build (names, lists, script, sprites, warp, backdrops) {
     let id = 0;
     const blocks = {};
     const input = (x, k) => (Array.isArray(x) ? (/^SUBSTACK/.test(k) ? [2, chain(x)] : [3, make(x), [10, '']]) : [1, [10, String(x)]]);
@@ -28,17 +28,17 @@ function build (names, lists, script, sprites, warp) {
     chain([['event_whenflagclicked', {}, {}, {topLevel: true}], ...script]);
     const costume = {assetId: 'cd21514d0531fdffb22204e0ec5ed84a', md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg', dataFormat: 'svg', rotationCenterX: 0, rotationCenterY: 0};
     return {targets: [{isStage: true, name: 'Stage', variables: Object.fromEntries(names.map(v => [v, [v, 0]])), lists: Object.fromEntries(Object.entries(lists).map(([k, x]) => [k, [k, x]])), broadcasts: {}, blocks: sprites.length ? {} : blocks, comments: {}, currentCostume: 0,
-        costumes: [{name: 'c', ...costume}], sounds: [], volume: 100, layerOrder: 0, tempo: 60}, ...sprites.map(({costumes = 1, ...sprite}, i) => ({isStage: false, name: `s${i}`, variables: {}, lists: {}, broadcasts: {}, blocks: i ? {} : blocks, comments: {}, currentCostume: 0,
-            costumes: Array.from({length: costumes}, (_, k) => ({name: `c${k}`, ...costume})), sounds: [], volume: 100, layerOrder: i + 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around', ...sprite}))],
+        costumes: backdrops.map(name => ({name, ...costume})), sounds: [], volume: 100, layerOrder: 0, tempo: 60}, ...sprites.map(({costumes = 1, ...sprite}, i) => ({isStage: false, name: `s${i}`, variables: {}, lists: {}, broadcasts: {}, blocks: i ? {} : blocks, comments: {}, currentCostume: 0,
+            costumes: (Array.isArray(costumes) ? costumes : Array.from({length: costumes}, (_, k) => `c${k}`)).map(name => ({name, ...costume})), sounds: [], volume: 100, layerOrder: i + 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around', ...sprite}))],
     monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}};
 }
 
 const wasm = name => new Uint8Array(fs.readFileSync(process.env.DIST ? `${process.env.DIST}/${name}.wasm` : new URL(`../../dist/${name}.wasm`, import.meta.url)));
 /** What the list "out" holds when the script has ended. The script belongs to the first of the sprites, if there are any;
- * `warp` has it run without screen refresh. */
-export async function run (names, lists, script, {env = {}, sprites = [], renderer = createFallbackRenderer(null), warp = false} = {}) {
+ * `warp` has it run without screen refresh. A sprite's `costumes` are a count or names. */
+export async function run (names, lists, script, {env = {}, sprites = [], renderer = createFallbackRenderer(null), warp = false, backdrops = ['c']} = {}) {
     const {runtime} = await loadProjectData({
-        projectBytes: new TextEncoder().encode(JSON.stringify(build(names, lists, script, sprites, warp))), assetBytes: async () => null, rtBytes: wasm('rt'), bwcBytes: wasm('bwc'),
+        projectBytes: new TextEncoder().encode(JSON.stringify(build(names, lists, script, sprites, warp, backdrops))), assetBytes: async () => null, rtBytes: wasm('rt'), bwcBytes: wasm('bwc'),
         renderer, audio: new HostAudio({headless: true}), monitors: null, env
     });
     runtime.greenFlag();
