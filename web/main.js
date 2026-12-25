@@ -556,7 +556,10 @@ async function main() {
         if (err || fallbackMessage) captureCrash(err?.stack || msg);
     };
     window.addEventListener('error', event => {
-        handleRuntimeCrash(event.error, event.message);
+        // Without an exception nothing of ours has failed: the browser says so when a
+        // ResizeObserver has to finish in the next frame, and for the scripts that an in-app
+        // browser puts into the page ("Script error.").
+        if (event.error) handleRuntimeCrash(event.error, event.message);
     });
     window.addEventListener('unhandledrejection', event => {
         handleRuntimeCrash(event.reason);

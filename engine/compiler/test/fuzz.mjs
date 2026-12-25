@@ -1,6 +1,6 @@
 // ランダムなプロジェクトを本物のTurboWarpと自作コンパイラで走らせ、出力リストを突き合わせる
 // usage: node fuzz.mjs [seed] [件数] [大きさ] [num]   num: 数値の代入とifが続く形を多く作る(batch.blood用)
-import fs from 'fs'; import { createRequire } from 'module'; import { mock, fill } from './mockrt.mjs';
+import fs from 'fs'; import { createRequire } from 'module'; import { mock, fill } from './mockrt.mjs'; import { check as checkHints } from './hints.mjs';
 const root = new URL('../../', import.meta.url).pathname, req = createRequire(import.meta.url);
 const quiet = console.warn; console.warn = console.info = () => {}; const VM = req(root + 'tools/ref/dist/vm.cjs');
 const bwc = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
@@ -30,13 +30,16 @@ export function gen(n) {
     // A few texts joined: letters around the seams, and the length.
     const joined = d => [3, B('operator_join', { STRING1: d && rnd() < .4 ? joined(d - 1) : piece(), STRING2: d && rnd() < .3 ? joined(d - 1) : piece() }), [10, '']], piece = () => pick([get, get, () => [1, [10, pick([' ', '', 'aZ', '7', '\u00e9x'])]], () => [3, B('data_itemoflist', { INDEX: at() }, { LIST: [pick(['L', 'K']), ''] }), [10, '']], () => E(1, pr)])();
     const all = '+-a.Zz09 \t\u00e9K\u212a\u3042b', one = () => [3, B('operator_letter_of', { LETTER: rnd() < .8 ? [1, [7, String(ri(rnd() < .5 ? 6 : 24))]] : E(1, pr), STRING: pick([() => [1, [10, all]], () => joined(1), () => [3, B('operator_join', { STRING1: [1, [10, all]], STRING2: get() }), [10, '']], get])() }), [10, '']];
-    const test = () => { const side = rnd() < .5 ? one : get, [x, y] = rnd() < .8 ? [side(), ch()] : [ch(), side()]; return [2, B(pick(['operator_equals', 'operator_equals', 'operator_equals', 'operator_lt', 'operator_gt']), { OPERAND1: x, OPERAND2: y })]; };
+    const sets = ['0123456789', '+-*/', 'abcdefghijklmnopqrstuvwxyz', 'aK. z9', 'Z', '', ' \t', '[]{}()', 'i\u0131', '+-5\u3042'];
+    const test = () => { const side = rnd() < .5 ? one : get; if (rnd() < .3) return [2, B('operator_contains', { STRING1: [1, [10, pick(sets)]], STRING2: rnd() < .85 ? side() : E(1, pr) })]; const [x, y] = rnd() < .8 ? [side(), ch()] : [ch(), side()]; return [2, B(pick(['operator_equals', 'operator_equals', 'operator_equals', 'operator_lt', 'operator_gt']), { OPERAND1: x, OPERAND2: y })]; };
     const say = () => B('data_addtolist', { ITEM: test() }, { LIST: ['out', ''] }), some = () => [2, seq(Array.from({ length: 1 + ri(2) }, () => pick([say, say, put, () => S(0, pr)])()))];
     return seq([put(), ...Array.from({ length: 3 + ri(5) }, () => pick([say, say, put, () => B('control_if', { CONDITION: test(), SUBSTACK: some() }), () => B('control_if_else', { CONDITION: test(), SUBSTACK: some(), SUBSTACK2: some() }), () => d > 0 ? B('control_repeat', { TIMES: [1, [6, '2']], SUBSTACK: some() }) : say()])())]); };
   // An item moved inside a list: insert and delete side by side, whose positions may read the same list.
   const P = pr => { const l = { LIST: [pick(['L', 'M', 'K']), ''] }, len = () => [3, B('data_lengthoflist', {}, { LIST: [...l.LIST] }), [10, '']], where = () => pick([at, at, len, () => E(1, pr), () => [1, [10, pick(['last', 'random_', 'all', '0', '2.7', '-1'])]]])();
     const put = () => B('data_insertatlist', { INDEX: where(), ITEM: E(2, pr) }, { LIST: [...l.LIST] }), cut = () => B('data_deleteoflist', { INDEX: where() }, { LIST: [...l.LIST] });
     return seq(rnd() < .5 ? [put(), cut()] : [cut(), put()]); };
+  // A short count, written as a number (the loop is laid out turn by turn) or as the length of a text (it stays a loop).
+  const times = n => rnd() < .5 ? [1, [6, String(n)]] : [3, B('operator_length', { STRING: [1, [10, 'x'.repeat(n)]] }), [10, '']];
   // Text grown at its end inside a loop, with and without other places that may hold the same text.
   const T = pr => { const v = pick(['a', 'b', 'c']), w = pick(['a', 'b', 'c', 'd']), get = x => [3, B('data_variable', {}, { VARIABLE: [x, ''] }), [10, '']];
     const set = (x, y) => B('data_setvariableto', { VALUE: y }, { VARIABLE: [x, ''] }), join = (x, y) => [3, B('operator_join', { STRING1: x, STRING2: y }), [10, '']], letter = () => [3, B('operator_letter_of', { LETTER: at(), STRING: get(v) }), [10, '']];
@@ -44,7 +47,7 @@ export function gen(n) {
     let whole = false; const piece = () => pick([() => [1, [10, pick(['x', 'ab', '', '7', 'long piece'])]], () => whole ? get(pick([v, w])) : letter(), letter, () => [1, [7, String(ri(200) / 4)]]])();
     const add = () => set(v, pick([() => join(get(v), piece()), () => join(get(v), piece()), () => join(join(get(v), piece()), piece()), () => join(get(v), join(piece(), piece())), () => join(piece(), get(v))])());
     const keep = () => pick([() => set(w, get(v)), () => set(w, join(get(v), [1, [10, '']])), () => set(v, get(w)), () => set(v, [1, [10, '']]), () => B('data_addtolist', { ITEM: get(v) }, { LIST: ['out', ''] }), () => B('data_addtolist', { ITEM: [3, B('operator_length', { STRING: get(v) }), [10, '']] }, { LIST: ['out', ''] }), () => B('control_if', { CONDITION: [2, B('operator_equals', { OPERAND1: get(v), OPERAND2: get(w) })], SUBSTACK: [2, add()] }), () => set(w, letter())])();
-    const loop = depth => B('control_repeat', { TIMES: [1, [6, String(1 + ri(4))]], SUBSTACK: [2, seq(Array.from({ length: 1 + ri(3) }, () => pick([add, add, add, () => rnd() < .5 ? keep() : add(), () => depth ? loop(0) : add()])()))] });
+    const loop = depth => B('control_repeat', { TIMES: times(1 + ri(4)), SUBSTACK: [2, seq(Array.from({ length: 1 + ri(3) }, () => pick([add, add, add, () => rnd() < .5 ? keep() : add(), () => depth ? loop(0) : add()])()))] });
     const say = x => B('data_addtolist', { ITEM: get(x) }, { LIST: ['out', ''] });
     const first = [set(v, piece()), set(w, piece()), loop(1)]; whole = true;
     return seq([...first, ...(rnd() < .5 ? [set(w, get(v)), loop(0)] : []), say(v), say(w)]); };
@@ -54,7 +57,7 @@ export function gen(n) {
     if (k === 8) return o(C(3, pr)); if (k === 9) return pr ? o(E(2, pr)) : B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: pick(['f %s %b', 'g %s %b']), argumentids: '["A","Q"]', warp: 'false' } });
     const sub = () => [2, seq(Array.from({ length: 1 + ri(3) }, () => S(d - 1, pr)))];
     if (k === 10) return B('control_if', { CONDITION: C(2, pr), SUBSTACK: sub() }); if (k === 11) return B('control_if_else', { CONDITION: C(2, pr), SUBSTACK: sub(), SUBSTACK2: sub() });
-    if (k === 12) return B('control_repeat', { TIMES: [1, [6, pick(['0', '1', '2', '3', '2.5', '1.4', '-1'])]], SUBSTACK: sub() }); return B('control_for_each', { VALUE: [1, [6, String(ri(4))]], SUBSTACK: sub() }, { VARIABLE: ['n', ''] }); };
+    if (k === 12) return B('control_repeat', { TIMES: rnd() < .6 ? times(ri(4)) : [1, [6, pick(['0', '1', '2', '3', '2.5', '1.4', '-1'])]], SUBSTACK: sub() }); return B('control_for_each', { VALUE: [1, [6, String(ri(4))]], SUBSTACK: sub() }, { VARIABLE: ['n', ''] }); };
   const top = B('event_whenflagclicked', {}, {}, { topLevel: true }); const call = () => B('procedures_call', { A: E(2), Q: C(1) }, {}, { mutation: { tagName: 'mutation', children: [], proccode: 'f %s %b', argumentids: '["A","Q"]', warp: 'true' } });
   seq([top, ...Array.from({ length: n }, () => S(2, false)), call()]);
   for (const [code, warp] of [['f %s %b', 'true'], ['g %s %b', 'false']]) { const p = B('procedures_prototype', {}, {}, { shadow: true, mutation: { tagName: 'mutation', children: [], proccode: code, argumentids: '["A","Q"]', argumentnames: '["p","q"]', argumentdefaults: '["","false"]', warp } }); const df = B('procedures_definition', { custom_block: [1, p] }, {}, { topLevel: true }); seq([df, ...(warp === 'true' && rnd() < .5 ? [T(true)] : []), ...Array.from({ length: 4 }, () => S(1, true))]); }
@@ -104,12 +107,31 @@ export async function tw(p, frames = 40) {
   vm.runtime.currentStepTime = 1000 / 30; let err; vm.on('COMPILE_ERROR', (t, e) => { err = e; }); await vm.loadProject(JSON.stringify(p)); vm.greenFlag(); for (let i = 0; i < frames; i++) vm.runtime._step(); if (err) throw err;
   return Object.fromEntries(vm.runtime.targets.flatMap(t => Object.values(t.variables)).filter(v => v.type !== 'broadcast_msg').map(v => [v.name, v.value]));
 }
+// PAUSES=1: every custom block without screen refresh starts with a loop that never ends, behind a condition that never
+// holds. Scratch would leave such a loop after 500 ms, so the whole block is compiled as one that can pause, and the
+// loops in it that never pause must still answer the same.
+const pausing = p => {
+  p = structuredClone(p);
+  for (const { blocks } of p.targets) for (const [k, b] of Object.entries(blocks)) {
+    if (b.opcode !== 'procedures_definition' || String(blocks[b.inputs.custom_block[1]].mutation.warp) !== 'true') continue;
+    const block = (opcode, inputs, next = null) => ({ opcode, next, parent: null, inputs, fields: {}, shadow: false, topLevel: false });
+    blocks[k + '_if'] = block('control_if', { CONDITION: [2, k + '_down'], SUBSTACK: [2, k + '_ever'] }, b.next);
+    blocks[k + '_down'] = block('sensing_mousedown', {}); blocks[k + '_ever'] = block('control_forever', {});
+    b.next = k + '_if';
+  }
+  return p;
+};
+let paused = 0, hinted = 0, told = 0, untold = 0;
 export function bw(p) {
+  if (process.env.PAUSES) p = pausing(p);
   const e = new WebAssembly.Instance(bwc, {}).exports; e.__wasm_call_ctors?.(); const src = Buffer.from(JSON.stringify(p)), q = e.bwc_alloc(src.length) >>> 0; new Uint8Array(e.memory.buffer).set(src, q);
-  const c = e.bwc_parse(q, src.length) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base); const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
+  // Relaxed SIMD in one of the two runs of every seed.
+  const c = e.bwc_parse_for(q, src.length, process.env.PAUSES ? 0 : 1) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base); const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
+  const h = checkHints(b(0)); hinted += h.hints; told += h.told; untold += h.bare;
   new Uint8Array(m.memory.buffer).set(b(2), base); const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
+  paused += +info.scripts.some(x => x.hat === 'flag' && x.frame);
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
-  const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); return o;
+  const D = new DataView(m.memory.buffer), o = {}; for (const v of info.targets.flatMap(t => t.variables)) o[v.name] = m.dec(D.getBigInt64(v.addr, true)); for (const v of info.targets.flatMap(t => t.lists)) o[v.name] = m.L(v.addr); if (!m.intact()) throw Error('wrote outside a list'); return o;
 }
 // 整数化されやすい剰余漸化式を狙う小さなwarp作品。最後に変数と逆数を出し、±0まで比べる。
 // nestedなら、入れ子のrepeatとfor eachの中で足し込む作品にする(整数の範囲の証明を外側のループ全体で試す)。
@@ -298,6 +320,9 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const modBad = +(await fuzzModulo(600)) + +(await fuzzModulo(600, true));
   const typeBad = +(await (await import('./types.mjs')).checkTypes(bw, tw, rnd, 400));
   const readBad = +(await (await import('./shared.mjs')).checkShared(bw, tw, rnd, 400));
+  const steadyBad = +(await (await import('./steady.mjs')).checkSteady(bw, tw, rnd, 600));
+  const aheadBad = +(await (await import('./ahead.mjs')).checkAhead(bw, tw, rnd, 600));
+  const reachBad = +(await (await import('./reach.mjs')).checkReach(bw, tw, rnd, 400));
   const countBad = +(await (await import('./counting.mjs')).checkCounting(bw, tw, rnd, 600));
   const helpersBad = +(await (await import('./helpers.mjs')).checkHelpers(bw, tw, rnd, 1000));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
@@ -305,5 +330,6 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
-  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); process.exit(bad || !items || modBad || typeBad || readBad || countBad || helpersBad ? 1 : 0);
+  console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); console.log(`${hinted} branch hints, all on their branches, in ${told} functions; ${untold} could have had some`); if (process.env.PAUSES) console.log(`${paused} projects compiled to pause`);
+  process.exit(bad || (process.env.PAUSES && !paused) || !items || !hinted || untold * 100 > told || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad ? 1 : 0);
 }

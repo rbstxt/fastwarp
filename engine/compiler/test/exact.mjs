@@ -52,9 +52,13 @@ function numbers (run) {
   const divisors = [2, 4, 0.5, -8, 1024, 2 ** 1000, 2 ** -1000, 2 ** 1023, 2 ** -1022, 2 ** -1023, 3, 0];
   const checks = [
     ...ks.map(k => [`mod ${k}`, x => two('mod', x, k), n => mod(n, k)]),
+    // By a number that is only known while running.
+    ...[360, 1, 7, 0.1, 2.5, 1e9, 1e11, 1e-11, -3].map(k => [`mod variable ${k}`, x => two('mod', x, two('add', two('multiply', get('i'), 0), k)), n => mod(n, k)]),
     ...ks.slice(0, 9).map(k => [`mod ${k} = 0`, x => same(two('mod', x, k), 0), n => mod(n, k) === 0]),
     ...divisors.map(k => [`/ ${k}`, x => two('divide', x, k), n => n / k]),
     ['sin', x => math('sin', x), degrees(Math.sin)], ['cos', x => math('cos', x), degrees(Math.cos)],
+    // Of the same angle, both are worked out at once.
+    ['sin - cos', x => two('subtract', math('sin', x), math('cos', x)), n => number(degrees(Math.sin)(n)) - number(degrees(Math.cos)(n))],
     // By zero: the infinities, and NaN, which counts as 0 in the next block.
     ...[['mod 3', x => two('mod', x, 3), n => mod(n, 3)], ['/ 2', x => two('divide', x, 2), n => n / 2], ['cos', x => math('cos', x), degrees(Math.cos)]]
       .map(([name, block, answer]) => [`/ 0 ${name}`, x => block(two('divide', x, 0)), n => answer(number(n / 0))])
@@ -64,6 +68,25 @@ function numbers (run) {
   for (const [name, block, answer] of checks) {
     const got = run(project({ in: values.map(v => (Object.is(v, -0) ? '-0' : String(v))) }, ['i', 'x'], [set('i', 1), repeat(values.length, [set('x', two('multiply', item('in', get('i')), 1)), out(block(get('x'))), add('i', 1)])])).out;
     values.forEach((v, i) => { const want = answer(number(v)); assert.ok(Object.is(got[i], want), `${name} of ${inspect(v)}: Scratch ${inspect(want)} / FastWarp ${inspect(got[i])}`); count++; });
+  }
+  return count;
+}
+
+// The answer for the last angle is kept: the same blocks for the same variable or expression share it. Each pair of
+// angles takes turns, also with an angle seen before, so that a kept answer has to be told from the one that is wanted.
+function angles (run) {
+  const values = [0, '-0', 30, 90, 180, 360, -90, 1e-300, 0.1, 47.3, 1234567.8, 1e9, 1e300, 'NaN', 'x', '', ' 30 ', 'Infinity', '-Infinity'], turn = two('add', get('a'), 5);
+  const uses = [math('sin', get('a')), math('cos', get('a')), math('cos', get('b')), math('sin', get('b')), math('sin', get('a')), math('sin', turn), math('cos', turn), math('sin', turn), math('cos', two('subtract', get('b'), get('a')))];
+  let count = 0;
+  for (const x of values) {
+    const got = run(project({ in: values.map(String) }, ['a', 'b', 'i'], [...uses.map(out), set('i', 1), repeat(values.length, [
+      set('a', item('in', get('i'))), set('b', x), repeat(2, uses.map(out)), set('b', get('a')), set('a', x), ...uses.map(out), add('i', 1)
+    ])])).out;
+    const sin = degrees(Math.sin), cos = degrees(Math.cos), want = [];
+    const all = (p, q) => { const a = number(p), b = number(q); want.push(sin(a), cos(a), cos(b), sin(b), sin(a), sin(a + 5), cos(a + 5), sin(a + 5), cos(number(b - a))); };
+    all(0, 0); for (const y of values) { all(y, x); all(y, x); all(x, y); }
+    got.forEach((g, i) => assert.ok(Object.is(g, want[i]), `angles with ${inspect(x)}, ${i}: Scratch ${inspect(want[i])} / FastWarp ${inspect(g)}`));
+    assert.equal(got.length, want.length); count += want.length;
   }
   return count;
 }
@@ -132,5 +155,5 @@ function spelled (run) {
   return want.length;
 }
 
-export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}, numbers as texts: ${spelled(run)}`); }
+export function checkExact (run) { console.log(`exact numbers: ${numbers(run)}, angles: ${angles(run)}, comparisons in loops: ${texts(run)}, growing texts: ${growing(run)}, numbers as texts: ${spelled(run)}`); }
 if (process.argv[1] === new URL(import.meta.url).pathname) checkExact((await import('./fuzz.mjs')).bw);

@@ -1,5 +1,6 @@
 import {loadProject, loadSB3File} from './loader.js';
 import HostAudio from './audio.js';
+import {pageRandom} from './runtime.js';
 import Monitors from './monitors.js';
 import Interpolator from './interpolate.js';
 import createFallbackRenderer from './fallback-renderer.js';
@@ -51,7 +52,7 @@ export class Player {
         if (!headless && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitStage()).observe(this.stageBox);
         this.env = {
             perfNow: () => performance.now(),
-            random: () => Math.random(),
+            random: pageRandom,
             username: () => ''
         };
         this.installInput();
@@ -323,6 +324,7 @@ export function setupPage () {
     const params = new URLSearchParams(location.search);
     const headless = params.has('headless');
     const root = document.querySelector('#player');
+    if (!root) return; // a page with controls of its own, such as headless/index.html
     const player = new Player(root, {headless});
 
     const $ = selector => root.querySelector(selector);

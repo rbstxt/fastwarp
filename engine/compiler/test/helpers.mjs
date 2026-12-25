@@ -43,6 +43,7 @@ export async function checkHelpers(bw, tw, rnd, n) {
     const p = genHelpers(rnd); let a;
     // 長くなりすぎる文字列は、JavaScriptの方が扱えない
     try { a = await tw(p, 5); } catch (x) { if (!(x instanceof RangeError)) throw x; skipped++; continue; }
+    if (Object.values(a).flat().some(x => String(x).length > 1e6)) { skipped++; continue; }
     let b; try { b = bw(p); } catch (x) { b = { out: [String(x)] }; }
     values += a.out.length;
     const x = JSON.stringify(a.out.map(String)), y = JSON.stringify((b.out ?? []).map(String));

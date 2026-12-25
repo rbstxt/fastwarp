@@ -70,7 +70,7 @@ handoff; the engine's compiler, runtime, host and renderer are under `engine/`.
 | `web/` | JS host page, TurboWarp runtime wiring and the webpack build. | scratch-gui `src/` runtime code |
 | `web/blood/` | Project handoff between `scratch-vm` and the engine, including fallback rules. | — |
 | `web/addons/` | Addon settings catalog, manifests and upstream userscripts. | scratch-gui addon bundles |
-| `deploy/old-domains/` | Cloudflare Worker that redirects `rustwarp.1zworks.com` and `bloodwarp.1zworks.com` to `https://fastwarp.1zworks.com/` (tests in `test.mjs`). | — |
+| `deploy/old-domains/` | Cloudflare Worker that redirects `fastwarp.1zworks.com`, `rustwarp.1zworks.com` and `bloodwarp.1zworks.com` to `https://fastwarp.org/` (tests in `test.mjs`). | — |
 | `assets/gui/` | Images mirrored from `reference/scratch-gui/src` at the same relative paths. | scratch-gui assets |
 | `tools/pixeldiff/` | Reference TurboWarp captures and pixel comparison. | running TurboWarp in a browser |
 | `tools/verify/` | Portable Playwright verification suites and the zoom pixel ratchet. | — |

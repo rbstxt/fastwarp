@@ -124,7 +124,7 @@ async function projectInfo(id) {
     }
 }
 
-function withProjectCard(page, {id, title, author}) {
+function withProjectCard(page, {id, title, author}, origin) {
     const set = (name, value) => ['meta[property="og:' + name + '"]', {element: tag => { tag.setAttribute('content', value); }}];
     const remove = name => [`meta[property="og:${name}"]`, {element: tag => { tag.remove(); }}];
     const handlers = [
@@ -139,7 +139,7 @@ function withProjectCard(page, {id, title, author}) {
             const add = (name, value) => {
                 head.append(`<meta property="og:${name}" content="${value.replace(/[&"<>]/g, c => `&#${c.charCodeAt(0)};`)}">`, {html: true});
             };
-            add('url', `https://fastwarp.1zworks.com/${id}`);
+            add('url', `${origin}/${id}`);
             if (author) add('author', author);
         }}],
     ];
@@ -148,14 +148,14 @@ function withProjectCard(page, {id, title, author}) {
 
 export default {
     async fetch(request, env) {
-        const {pathname} = new URL(request.url);
+        const {pathname, origin} = new URL(request.url);
         if (pathname.startsWith(RETRY_PREFIX)) {
             return fetchRetriedAsset(request, env, pathname);
         }
         const project = PROJECT_RE.exec(pathname);
         if (project) {
             const [page, info] = await Promise.all([env.ASSETS.fetch(request), projectInfo(project[1])]);
-            return info && page.status === 200 ? withProjectCard(page, info) : page;
+            return info && page.status === 200 ? withProjectCard(page, info, origin) : page;
         }
         if (!isAssetPath(pathname)) {
             // Extensionless page routes (/addons, /packager, /editor, /<id>/editor, ...)

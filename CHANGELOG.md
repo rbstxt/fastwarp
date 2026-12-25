@@ -7,8 +7,9 @@ All notable changes to FastWarp are documented here. The format follows
 ## [Unreleased]
 
 - The editor (released as RustWarp up to 0.1.0) and the engine that compiles, runs and draws projects are now one
-  project, FastWarp, at <https://fastwarp.1zworks.com/>. Releases up to 0.1.0 describe the editor before that; its Web
-  address, branch names and release workflow no longer apply. The old addresses redirect here.
+  project, FastWarp, at <https://fastwarp.org/>. Releases up to 0.1.0 describe the editor before that; its Web
+  address, branch names and release workflow no longer apply. The old addresses redirect here, and "Restore Points" brings
+  over the restore points and settings a browser kept for the earlier one.
 
 ## [0.1.0] - 2026-11-29
 

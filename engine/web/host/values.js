@@ -56,7 +56,7 @@ export class Values {
     }
 
     refresh () {
-        this._views();
+        if (!this.i32.length) this._views();
     }
 
     readF64 (ptr) {

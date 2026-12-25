@@ -3,6 +3,9 @@ import CloudProvider from './cloud-provider.js';
 import {download, withExtension} from './download.js';
 
 const PACKAGER = location.origin;
+// Where FastWarp was before: what a browser keeps belongs to the address it was made at. The page there
+// (deploy/old-domains) hands it to the window that opened it.
+const EARLIER = 'https://fastwarp.1zworks.com';
 const USERNAME_KEY = 'tw:username';
 const CLOUD_KEY = 'tw:cloud';
 
@@ -250,6 +253,25 @@ export function editorActions(
         }, 'Export to Packager');
     });
 
+    let earlier = null;
+    window.addEventListener('message', event => {
+        const kept = event.data?.fastwarpKept;
+        if (event.origin !== EARLIER || !earlier || event.source !== earlier || !kept) return;
+        enqueue(async () => {
+            let answer = {error: 'failed'};
+            try {
+                const added = await RestorePoints.addRestorePoints(kept.restorePoints);
+                const settings = Object.entries(kept.settings ?? {})
+                    .filter(([key, value]) => key.startsWith('tw:') && typeof value === 'string');
+                for (const [key, value] of settings) localStorage.setItem(key, value);
+                answer = {restorePoints: added, settings: settings.length};
+                await updateRestorePoints();
+            } finally {
+                event.source.postMessage({fastwarpTaken: answer}, EARLIER);
+            }
+        }, 'Bring over from the earlier address');
+    });
+
     return {
         rememberDeletion,
         markEnteredEditor,
@@ -293,6 +315,9 @@ export function editorActions(
             },
             'procedures.enableReturn': () => emit('procedureReturnsEnabled'),
             'restorePoints.list': updateRestorePoints,
+            'restorePoints.bringOver': () => {
+                earlier = window.open(`${EARLIER}/bring-over`, 'fastwarp-bring-over', 'width=480,height=360');
+            },
             'restorePoints.create': () => createRestorePoint(RestorePoints.TYPE_MANUAL),
             'restorePoints.getThumbnail': async id => {
                 try {

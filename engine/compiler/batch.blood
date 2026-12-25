@@ -6,7 +6,7 @@
 /// 数値以外の値はf64で読むと必ずNaNで、ここで使う演算はNaNを伝えるので、見落としはない。
 namespace bwc
 
-const NO: u64 = 100000
+pub const NO: u64 = 100000
 
 /// 数値の式の手間。ここで扱えない式なら大きな値。topは、必ず評価される場所か(割り算やリストは分岐の片側では計算しない)
 fn pure_num(c: C, i: u64, top: bool) -> u64 {
@@ -193,7 +193,7 @@ fn quick_if(mut c: C, s: S, acc: u64, mut seen: Vec<bool>) {
 
 /// headから始まる、まとめて計算できる文の列の終わり(その次の文)。まとめる値打ちがなければheadを返す
 pub fn batch_end(c: C, head: u64) -> u64 {
-    if c.sm || c.cold || c.solo { return head }
+    if breaks(c) || c.cold || c.solo { return head }
     let i = head
     let sum: u64 = 0
     let gain: u64 = 0

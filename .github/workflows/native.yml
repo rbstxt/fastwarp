@@ -77,6 +77,8 @@ jobs:
         run: |
           node tools/native-bench/thread-cases.mjs
           for args in "1 400 24" "2 1000 10" "3 100 45" "4 200 24 still" "5 500 12 looks"; do node tools/native-bench/fuzz-threads.mjs $args --allow turbowarp; done
+          node tools/native-bench/fuzz-calls.mjs 1 400
+          node tools/native-bench/fuzz-runs.mjs 1 400
       - name: Random projects against TurboWarp
         if: ${{ !cancelled() }}
         env: { FASTWARP_MATH: legacy, FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }
@@ -226,7 +228,7 @@ jobs:
             $([ ! -f "$base" ] || echo "--baseline $base --max-regress 1.10") | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Parity
         if: ${{ !cancelled() }}
-        env: { MIN: "2736" } # raise it when more pass
+        env: { MIN: "2782" } # all of them
         run: |
           mkdir -p out; sh tools/native-bench/suite.sh "$RUNNER_TEMP/parity" parity
           node tools/native-bench/parity.mjs "$RUNNER_TEMP/parity" --min "$MIN" --limit 180 --json out/parity.json | tee -a "$GITHUB_STEP_SUMMARY"

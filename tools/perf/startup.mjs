@@ -184,7 +184,7 @@ async function main() {
     try {
         const targets = [
             {name: proxy ? 'RustWarp loopback' : 'RustWarp production', rustwarp: true,
-                url: `${proxy?.origin || 'https://fastwarp.1zworks.com'}/editor?perf=1`},
+                url: `${proxy?.origin || 'https://fastwarp.org'}/editor?perf=1`},
             {name: 'TurboWarp production', rustwarp: false, url: 'https://turbowarp.org/editor'},
         ];
         const output = process.env.PERF_OUTPUT || 'perf-results/production';

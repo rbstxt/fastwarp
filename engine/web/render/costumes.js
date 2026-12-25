@@ -531,6 +531,39 @@ export class CostumeStore {
         return silhouette;
     }
 
+    // Whether the outline covers a texel, from drawing only its neighbourhood where the pixels are read, which
+    // does not wait for the GPU. Edges come out a little different there, so near one the answer is null, as it
+    // is for a drawing made smaller, where the thinnest lines do not come out alike.
+    glimpse (costume, x, y) {
+        const scale = costume.largestMIPScale;
+        if (costume.type === 'bitmap' || !costume.imageLoaded || scale < 1 || costume.silhouetteScale === scale ||
+            (costume.early && costume.early.scale === scale)) return null;
+        const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+        // Two texels around the four that a question looks at, enlarged so that no line is too thin to show.
+        const zoom = 8, side = 6 * zoom;
+        if (!this.keyhole) {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = side;
+            this.keyhole = canvas.getContext('2d', {willReadFrequently: true});
+        }
+        const context = this.keyhole;
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.clearRect(0, 0, side, side);
+        context.setTransform(scale * zoom, 0, 0, scale * zoom, (2 - x) * zoom, (2 - y) * zoom);
+        context.drawImage(costume.source, 0, 0);
+        const {data} = context.getImageData(0, 0, side, side);
+        // Half covered here is at least touched there.
+        if (x >= 0 && y >= 0 && x < width && y < height) {
+            let sum = 0;
+            for (let row = 2 * zoom; row < 3 * zoom; row++) {
+                for (let column = 2 * zoom; column < 3 * zoom; column++) sum += data[(((row * side) + column) * 4) + 3];
+            }
+            if (sum >= 128 * zoom * zoom) return true;
+        }
+        for (let at = 3; at < data.length; at += 4) if (data[at]) return null;
+        return false;
+    }
+
     // Read only when a project asks, because most costumes are only ever drawn.
     silhouetteFor (costume, scaleX = 100, scaleY = 100) {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;

@@ -193,6 +193,7 @@ pub fn finish(mut c: C, sig: str, np: u64) {
         c.o.push(0x00)
     }
     c.o.push(0x0B)
+    hints(mut c, h.len())
     leb(mut c.code, h.len() + c.o.len())
     c.code.append_copy(h)
     let base = c.code.len()
@@ -237,6 +238,7 @@ pub fn begin(mut c: C, np: u64) {
     c.own = Vec.filled<bool>(n, false)
     c.spine = NONE
     c.memos.clear()
+    c.letters.clear()
     c.kept.clear()
     c.gly = Vec.filled<u64>(n, NONE)
 }
@@ -305,6 +307,13 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     leb(mut el, scripts)
     for i in 0..scripts { leb(mut el, FIRST + i) }
     section(mut m, 9, el)
+    if c.hinted != 0 {
+        let b: Vec<u8> = []
+        name(mut b, "metadata.code.branch_hint")
+        leb(mut b, c.hinted)
+        b.append_copy(c.hint)
+        section(mut m, 0, b)
+    }
     let head: Vec<u8> = []
     leb(mut head, c.nfun)
     m.push(10)
@@ -320,9 +329,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
 /// 関数名。プロファイラとスタックトレースのため
 fn names(c: C) -> Vec<u8> {
     let b: Vec<u8> = []
-    leb(mut b, 20 + c.scripts.len() + c.ps.len())
-    let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy"]
-    for i in 0..20u64 {
+    leb(mut b, 23 + c.scripts.len() + c.ps.len())
+    let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "random", "pick"]
+    for i in 0..23u64 {
         leb(mut b, FSTART + i)
         name(mut b, fixed[i])
     }

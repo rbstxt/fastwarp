@@ -182,6 +182,16 @@ export class Input {
     get mouseX () { this.runtime.values.refresh(); return this.runtime.values.readF64(this.io() + 0); }
     get mouseY () { this.runtime.values.refresh(); return this.runtime.values.readF64(this.io() + 8); }
 
+    // The place in `ptrs` of the lowest visible target that a click could start or drag, or -1. What is
+    // under a click makes no difference below it.
+    lowestAnswer (ptrs) {
+        const rt = this.runtime, scripts = rt.scriptsByHat.get('click');
+        return ptrs.findIndex(ptr => {
+            const target = rt.targetByPtr.get(ptr);
+            return !target || ((target.isStage || target.visible) && (target.draggable || Boolean(scripts?.[target.infoIndex])));
+        });
+    }
+
     pick (canvasX, canvasY) {
         const rt = this.runtime;
         if (!rt.renderer || !rt.renderer.pick) return rt.getTargetForStage();
@@ -190,8 +200,9 @@ export class Input {
         // pick walks them in reverse and returns an index into this same array.
         const ptrs = rt.targetPointersBackToFront();
         // Looking at the pictures can mean waiting for the GPU. Where nothing answers a click, it makes no difference.
-        if (!rt.scriptsByHat.has('click') && !rt.targets.some(target => target.draggable)) return rt.getTargetForStage();
-        const index = rt.renderer.pick(rt.memory, this.pointerX, this.pointerY, ptrs) | 0;
+        const lowest = this.lowestAnswer(ptrs);
+        if (lowest < 0) return rt.getTargetForStage();
+        const index = rt.renderer.pick(rt.memory, this.pointerX, this.pointerY, ptrs, lowest) | 0;
         return rt.targetByPtr.get(ptrs[index]) || rt.getTargetForStage();
     }
 }

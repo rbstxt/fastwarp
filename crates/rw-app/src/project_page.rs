@@ -227,11 +227,7 @@ pub fn sections(
     // `tw.home.description` の `<p>`（render-interface.jsx:282-292）。
     // `<p> { font-size: 1rem; line-height: 1.5em }`（css/typography.css:10-12）で
     // `interface.css:6-11` の `p { margin: 0 }` なので、`.section` の 8px だけが効く。
-    let intro = rw_i18n::t_args(
-        "tw.home.description",
-        "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-        &[("APP_NAME", "FastWarp")],
-    );
+    let intro = introduction();
     let size = rw_theme::typography::PARAGRAPH_FONT_SIZE * rw_theme::player_rem_scale(ui.ctx());
     let intro_style = TextStyle::gui(size).line_height(size * 1.5); // css/typography.css:10-12
     let intro_layout = text::layout(ui.ctx(), &intro, intro_style, Overflow::Wrap(col_w));
@@ -356,11 +352,7 @@ pub fn pixel_capture_sections(
         ),
     );
 
-    let intro = rw_i18n::t_args(
-        "tw.home.description",
-        "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-        &[("APP_NAME", "FastWarp")],
-    );
+    let intro = introduction();
     let intro_layout = text::layout(
         ui.ctx(),
         &intro,
@@ -2299,9 +2291,14 @@ pub fn extract_scratch_id(input: &str) -> Option<String> {
     }
     // Known Scratch / TurboWarp / FastWarp project URLs only — never steal digits from arbitrary `.sb3` URLs!
     let lower = trimmed.to_ascii_lowercase();
-    let after_host = ["scratch.mit.edu/projects/", "turbowarp.org/", "fastwarp.1zworks.com/"]
-        .iter()
-        .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
+    let after_host = [
+        "scratch.mit.edu/projects/",
+        "turbowarp.org/",
+        "fastwarp.org/",
+        "fastwarp.1zworks.com/",
+    ]
+    .iter()
+    .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
     let digits: String = after_host
         .split(|c: char| !c.is_ascii_digit())
         .find(|s| !s.is_empty())?
@@ -2339,6 +2336,17 @@ pub fn scratch_user_url(username: &str) -> String {
 /// `https://scratch.mit.edu/studios/<id>/`（`featured-projects.jsx:79`）。
 pub fn scratch_studio_url(studio_id: &str) -> String {
     format!("https://scratch.mit.edu/studios/{studio_id}/")
+}
+
+/// `tw.home.description`. The translations are TurboWarp's and say that projects are compiled to
+/// JavaScript, by that name in every language; FastWarp compiles them to WebAssembly.
+fn introduction() -> String {
+    rw_i18n::t_args(
+        "tw.home.description",
+        "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
+        &[("APP_NAME", "FastWarp")],
+    )
+    .replace("JavaScript", "WebAssembly")
 }
 
 #[cfg(test)]
@@ -2487,6 +2495,10 @@ mod tests {
         );
         assert_eq!(
             extract_scratch_id("https://turbowarp.org/60917032/editor").as_deref(),
+            Some("60917032")
+        );
+        assert_eq!(
+            extract_scratch_id("https://fastwarp.org/60917032/editor").as_deref(),
             Some("60917032")
         );
         assert_eq!(

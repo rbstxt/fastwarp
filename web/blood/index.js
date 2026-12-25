@@ -52,6 +52,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let broken = false;
     let held = false; // somebody films scratch-render's canvas
     let picked = null; // the sprite or clone last pointed at
+    let clicking = false;
     let dragged = null;
     let size = null;
     let pausedAt = 0;
@@ -880,7 +881,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             }
             if (device === 'keyboard' && data.key) pressKey(session, data);
         }
-        original.postIOData(device, data);
+        // scratch-vm asks what is under a click only to start scripts.
+        clicking = true;
+        try {
+            original.postIOData(device, data);
+        } finally {
+            clicking = false;
+        }
         if (session && !pausedAt && device === 'mouse' && typeof data.x !== 'number') {
             // Pointer lock and some input addons move scratch-vm's mouse object without sending
             // canvas coordinates. Mirror the resulting Scratch coordinates into the engine too.
@@ -922,9 +929,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             if (!session || !size) return methods.pick(x, y, ...rest);
             const {twin} = session;
             const pointers = twin.targetPointersBackToFront();
-            const at = renderer.pick(twin.memory,
+            const lowest = clicking ? twin.input.lowestAnswer(pointers) : 0;
+            const at = lowest < 0 ? -1 : renderer.pick(twin.memory,
                 Math.floor(twin.stageWidth * ((x / size[0]) - 0.5)),
-                Math.ceil(twin.stageHeight * (0.5 - (y / size[1]))), pointers);
+                Math.ceil(twin.stageHeight * (0.5 - (y / size[1]))), pointers, lowest);
             picked = twin.targetFromPtr(pointers[at]) ?? twin.getTargetForStage();
             if (picked.isStage) return -1;
             const {target} = session.pairs.find(pair => pair.twin === picked.original);

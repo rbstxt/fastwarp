@@ -36,7 +36,7 @@ If this is set to an empty string, the link is removed.
 */
 
 export const APP_NAME = 'FastWarp Packager';
-export const WEBSITE = 'https://fastwarp.1zworks.com/packager';
+export const WEBSITE = 'https://fastwarp.org/packager';
 export const COPYRIGHT_NOTICE = `Copyright (C) 2021-2024 Thomas Weber
 
 The Source Code Form of this program is available under the terms of the

@@ -4,9 +4,9 @@ namespace bwc
 pub fn analyze(mut c: C) {
     known_of(mut c)
     clones(mut c)
-    if c.conflict { taint(mut c) }
     observe(mut c)
     plain_constants(mut c)
+    plain_arguments(mut c)
     fold_pass(mut c)
     layout(mut c)
     return_shapes(mut c)
@@ -16,6 +16,7 @@ pub fn analyze(mut c: C) {
         kinds(mut c)
     }
     endless(mut c)
+    circles(mut c)
     c.changed = true
     while c.changed {
         c.changed = false
@@ -65,65 +66,46 @@ fn clone_walk(mut c: C, head: u64, t: u64) {
     }
 }
 
-/// コスチューム切り替えに文字列のまま届きうる変数・リスト・引数に印を付ける
-fn taint(mut c: C) {
-    c.changed = true
-    while c.changed {
-        c.changed = false
-        for i in 1..c.ss.len() {
-            let s = c.ss[i]
-            if s.op is .Costume | .Backdrop | .BackdropWait { mark(mut c, s.a) }
-            if s.op == Sp.Set && c.vs[s.a].keep { mark(mut c, s.b) }
-            if s.op == Sp.Push && c.vs[s.a].keep { mark(mut c, s.b) }
-            if (s.op is .Insert | .Replace) && c.vs[s.a].keep { mark(mut c, s.c) }
-            if s.op == Sp.Call { mark_args(mut c, s.a) }
-        }
-        for i in 0..c.ns.len() { if c.ns[i].op == Op.Call { mark_args(mut c, c.ns[i].a) } }
-    }
-}
-
-fn mark_args(mut c: C, k: u64) {
-    let p = c.ps[c.args[k]]
-    for i in 0..p.an { if c.params[p.a0 + i].keep { mark(mut c, c.args[k + 1 + i]) } }
-}
-
-fn mark(mut c: C, i: u64) {
-    let n = c.ns[i]
-    if (n.op is .Var | .Get) && !c.vs[n.a].keep {
-        c.vs[n.a].keep = true
-        c.changed = true
-    }
-    if n.op == Op.Arg && !c.params[n.a].keep {
-        c.params[n.a].keep = true
-        c.changed = true
-    }
-}
-
 /// "5"という文字列と5という数値の違いが外から見える場所へ、値を運ぶ経路だけを求める。
 /// 違いが見えるのは、リストの中身を1つの文字列として読む場所(1文字の文字列だけなら空白なしでつなぐ)と、
-/// 音の名前(数値は番号)と、吹き出し(数値だけ小数を2桁に丸める)。その経路に乗らない値は数値にして速く計算する。
+/// 音の名前(数値は番号)と、吹き出し(数値だけ小数を2桁に丸める)と、数字だけの名前が別の番号に付いているときの
+/// コスチュームと背景の名前。その経路に乗らない値は数値にして速く計算する。
 /// 吹き出しへ向かう値は、小数のときだけ違いが見えるので、整数の定数は数値のままでよい。
+/// コスチュームへ向かう定数と初期値も、そういう名前と同じものだけを文字列のまま持てばよい。
 fn observe(mut c: C) {
     let owner = Vec.filled<u64>(c.ss.len(), NONE)
     for p in 0..c.ps.len() { mark_owner(c, c.ps[p].body, p, mut owner) }
-    flow(mut c, owner, true)
-    let said = c.sens.clone()
+    flow(mut c, owner, SEEN_NAME)
+    let named = c.sens.clone()
+    let named_args = c.psens.clone()
+    let named_returns = c.retsens.clone()
+    for v in 0..c.vs.len() { c.vs[v].keep = named[v] }
+    seen(mut c, 8)
+    flow(mut c, owner, SEEN_BUBBLE)
+    c.said = c.sens.clone()
     let said_args = c.psens.clone()
-    for i in 0..c.ns.len() {
-        if c.ns[i].op == Op.Str { c.ns[i].c = (c.ns[i].c & 1) | ((c.ns[i].c & 2) << 1) }
-    }
-    flow(mut c, owner, false)
+    let said_returns = c.retsens.clone()
+    seen(mut c, 4)
+    flow(mut c, owner, SEEN_TYPE)
     // 正規表記の文字列のうち、違いが見えないものを数値の定数へ戻す
     for i in 0..c.ns.len() {
         let flags = c.ns[i].c
         if c.ns[i].op != Op.Str || (flags & 1) == 0 || (flags & 2) != 0 { continue }
         let v = number(c, c.strs[c.ns[i].a].r)
-        if !v.ok || !v.canon || ((flags & 4) != 0 && fraction(v.v)) { continue }
+        if !v.ok || !v.canon || ((flags & 4) != 0 && fraction(v.v)) || ((flags & 8) != 0 && conflicts(c, c.strs[c.ns[i].a].r)) { continue }
         c.ns[i] = N { op: .Num, m: if v.v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v.v }
     }
     c.exact = c.sens.clone()
-    for v in 0..c.vs.len() { if said[v] { c.sens[v] = true } }
-    for v in 0..c.params.len() { if said_args[v] { c.psens[v] = true } }
+    for v in 0..c.vs.len() { if c.said[v] || named[v] { c.sens[v] = true } }
+    for v in 0..c.params.len() { if said_args[v] || named_args[v] { c.psens[v] = true } }
+    for p in 0..c.ps.len() { if said_returns[p] || named_returns[p] { c.retsens[p] = true } }
+}
+
+/// flowが定数に付けた印(2)を、bへ移す
+fn seen(mut c: C, b: u64) {
+    for i in 0..c.ns.len() {
+        if c.ns[i].op == Op.Str && (c.ns[i].c & 2u64) != 0u64 { c.ns[i].c = (c.ns[i].c & ~2u64) | b }
+    }
 }
 
 /// 数値としてしか使われない文字列の定数("0x800"、"1.0"、"abc"など)を、先に数値にする。
@@ -141,6 +123,47 @@ fn plain_constants(mut c: C) {
             as_number(mut c, n.b, false)
         }
     }
+}
+
+/// 計算にしか使われない引数へ渡す文字列の定数も、先に数値にする。引数は手続きの外から見えない。
+/// 空欄のまま呼ぶ書き方が多く、そのままでは使うたびに空文字を数値へ直すことになる
+fn plain_arguments(mut c: C) {
+    if c.params.len() == 0 { return }
+    // 数値として読む場所にある式
+    let counts = Vec.filled<bool>(c.ns.len(), false)
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        if is_arith(n.op) {
+            counts[n.a] = true
+            if is_binary(n.op) { counts[n.b] = true }
+        }
+    }
+    for i in 1..c.ss.len() {
+        let s = c.ss[i]
+        if s.op is .Goto | .Move | .Wait && s.a != NONE { counts[s.a] = true }
+        if s.op is .Goto | .PenParam | .PenParamAdd && s.b != NONE { counts[s.b] = true }
+    }
+    // 呼び出しの引数は、渡す先の引数が計算にしか使われなければ数値でよい
+    let calls: Vec<u64> = []
+    for i in 0..c.ns.len() { if c.ns[i].op == Op.Call { calls.push(c.ns[i].a) } }
+    for i in 1..c.ss.len() { if c.ss[i].op == Sp.Call { calls.push(c.ss[i].a) } }
+    let into = Vec.filled<u64>(c.ns.len(), NONE)
+    for k in calls {
+        let p = c.ps[c.args[k]]
+        for j in 0..p.an { into[c.args[k + 1 + j]] = p.a0 + j }
+    }
+    let plain = Vec.filled<bool>(c.params.len(), true)
+    let again = true
+    while again {
+        again = false
+        for i in 0..c.ns.len() {
+            let n = c.ns[i]
+            if n.op != Op.Arg || !plain[n.a] || counts[i] || (into[i] != NONE && plain[into[i]]) { continue }
+            plain[n.a] = false
+            again = true
+        }
+    }
+    for i in 0..c.ns.len() { if into[i] != NONE && plain[into[i]] { as_number(mut c, i, true) } }
 }
 
 fn as_number(mut c: C, i: u64, cast: bool) {
@@ -161,18 +184,30 @@ fn fraction(x: f64) -> bool { x.abs() != std.f64.INFINITY && x != x.floor() }
 /// 変数・リストの初期値を文字列のまま持つか
 fn typed(c: C, i: u64, r: R) -> bool {
     if c.exact[i] { return true }
-    if !c.sens[i] { return false }
+    if !c.said[i] { return false }
     let v = number(c, r)
     v.ok && fraction(v.v)
 }
 
+/// flowがたどり始める場所: コスチュームと背景の名前、吹き出し、値の種類が見えるところ
+const SEEN_NAME: u64 = 0
+const SEEN_BUBBLE: u64 = 1
+const SEEN_TYPE: u64 = 2
+
 /// 見える場所から代入を逆にたどり、通る変数・リスト(sens)、引数(psens)、戻り値(retsens)、定数(N.cの2)に印を付ける
-fn flow(mut c: C, owner: Vec<u64>, bubbles: bool) {
+fn flow(mut c: C, owner: Vec<u64>, from: u64) {
     c.sens = Vec.filled<bool>(c.vs.len(), false)
     c.psens = Vec.filled<bool>(c.params.len(), false)
     c.retsens = Vec.filled<bool>(c.ps.len(), false)
     let any = false
-    if bubbles {
+    if from == SEEN_NAME {
+        if c.conflict {
+            for i in 1..c.ss.len() {
+                let s = c.ss[i]
+                if s.op is .Costume | .Backdrop | .BackdropWait { any = true; let _ = taint_expr(mut c, s.a) }
+            }
+        }
+    } else if from == SEEN_BUBBLE {
         for i in 1..c.ss.len() {
             let s = c.ss[i]
             if s.op is .Say | .SayFor { any = true; let _ = taint_expr(mut c, s.a) }
@@ -534,12 +569,64 @@ fn layout(mut c: C) {
     }
     align(mut c)
     for t in 0..c.ts.len() { target(mut c, t) }
+    turn_places(mut c)
     // 全部0のリスト。sがリストの番地、eが要素数
     align(mut c)
     for b in c.blank {
         putrel(mut c, b.s, c.img.len() + c.zeros)
         for i in 0..c.vs.len() { if c.vs[i].list && c.ts[c.vs[i].t].vars + c.vs[i].off == b.s { c.vs[i].data = c.img.len() + c.zeros } }
         c.zeros += b.e * 8
+    }
+}
+
+/// sinとcosの表と、最後の角度と答えを覚える場所(角度、sin、cos)を用意する(expr.bloodのtrigとturned)。
+/// 覚えるのは、変数や引数の角度と、同じ式が何度も出てくる角度。同じ式の角度は場所を共有し、
+/// sinとcosの両方を使うなら、turnsの最下位のビットを立てる(一度に求める)。
+fn turn_places(mut c: C) {
+    align(mut c)
+    c.turn_at = c.img.len()
+    for x in turn_table() { c.img.push_u64_le(x.to_bits()) }
+    c.img.resize_u8(c.img.len() + 24, 0)
+    c.turns = Vec.filled<u64>(c.ns.len(), 0)
+    // 同じ角度の仲間。of: 仲間の番号+1、uses: 使い方(1 sin、2 cos)、count: 何か所か
+    let of = Vec.filled<u64>(c.ns.len(), 0)
+    let firsts: Vec<u64> = []
+    let uses: Vec<u64> = []
+    let count: Vec<u64> = []
+    for i in 1..c.ns.len() {
+        let n = c.ns[i]
+        if !(n.op is .Sin | .Cos) { continue }
+        let k = firsts.len()
+        let g = NONE
+        for _ in 0..64u64 {
+            if k == 0 { break }
+            k -= 1
+            if same_expr(c, c.ns[firsts[k]].a, n.a) {
+                g = k
+                break
+            }
+        }
+        if g == NONE {
+            g = firsts.len()
+            firsts.push(i)
+            uses.push(0)
+            count.push(0)
+        }
+        uses[g] |= if n.op == Op.Sin { 1 } else { 2 }
+        count[g] += 1
+        of[i] = g + 1
+    }
+    let at = Vec.filled<u64>(firsts.len(), 0)
+    for i in 1..of.len() {
+        if of[i] == 0 { continue }
+        let g = of[i] - 1
+        if count[g] < 2 && !(c.ns[c.ns[i].a].op is .Var | .Arg) { continue }
+        if at[g] == 0 {
+            at[g] = c.img.len()
+            // 覚えていない時の中身は、角度0の答え
+            for x in [0.0f64, 0.0f64, 1.0f64] { c.img.push_u64_le(x.to_bits()) }
+        }
+        c.turns[i] = at[g] | (if uses[g] == 3 { 1 } else { 0 })
     }
 }
 
@@ -670,6 +757,7 @@ fn target(mut c: C, t: u64) {
     // 既定のペン色 #4C97FF 相当ではなく、HSV(66.66,100,100)=(0,0,1)
     c.img.put_u32_le(at + 176, 0x3F80_0000)
     c.img.put_u32_le(at + 180, 0x3F80_0000)
+    c.img.put_u32_le(at + 268, 0x3F80_0000)
     putrel(mut c, at + 184, g.vars)
     put32(mut c, at + 188, g.cbase)
     put32(mut c, at + 192, g.ccount)
@@ -687,10 +775,43 @@ fn grow(mut c: C, v: u64, m: u64) {
 }
 
 /// 入れたあとの種類。storedが数値へ直すことがある
-fn kept(c: C, i: u64) -> u64 { c.ns[i].m | (if strung(c, i) { 1 } else { 0 }) }
+pub fn kept(c: C, i: u64) -> u64 { c.ns[i].m | (if strung(c, i) { 1 } else { 0 }) }
 
 /// 必ずある要素か: 長さの変わらないリストの、範囲内の定数の番号
 fn present(c: C, n: N) -> bool { c.vs[n.a].fixed && fixed_index(c, n.b) && c.ns[n.b].f < (c.vs[n.a].n + 1).to_f64() }
+
+/// 演算の答えの種類を、中の値の種類から求める
+pub fn arith_kind(c: C, n: N) -> u64 {
+    let m = n.m
+    match n.op {
+        .Add | .Sub => {
+            let a = numk(c.ns[n.a].m)
+            let b = numk(c.ns[n.b].m)
+            m = 3 | (if (a & b & 2) != 0 { 4 } else { 0 })
+        }
+        .Mul => {
+            let a = numk(c.ns[n.a].m)
+            let b = numk(c.ns[n.b].m)
+            let ka = c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0
+            let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0
+            m = 3 | (if ((a & 2) != 0 && !kb) || ((b & 2) != 0 && !ka) { 4 } else { 0 })
+        }
+        .Div => {
+            let a = numk(c.ns[n.a].m)
+            let x = c.ns[n.a].f
+            let ka = c.ns[n.a].op == Op.Num && x == x && x != 0.0 && x.abs() != std.f64.INFINITY
+            let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
+            m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
+        }
+        .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
+        .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
+        .Round | .Floor | .Ceil | .Abs => { m = numk(c.ns[n.a].m) }
+        .Atan => { m = 1 }
+        .Exp | .Pow10 => { m = 3 }
+        _ => {}
+    }
+    m
+}
 
 fn kinds(mut c: C) {
     for i in 0..c.ns.len() {
@@ -700,30 +821,7 @@ fn kinds(mut c: C) {
             .Var => { m = c.vs[n.a].m }
             .Get => { m = c.vs[n.a].m | (if present(c, n) { 0 } else { 8 }) }
             .Arg => { m = c.params[n.a].m }
-            .Add | .Sub => {
-                let a = numk(c.ns[n.a].m)
-                let b = numk(c.ns[n.b].m)
-                m = 3 | (if (a & b & 2) != 0 { 4 } else { 0 })
-            }
-            .Mul => {
-                let a = numk(c.ns[n.a].m)
-                let b = numk(c.ns[n.b].m)
-                let ka = c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0
-                let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0
-                m = 3 | (if ((a & 2) != 0 && !kb) || ((b & 2) != 0 && !ka) { 4 } else { 0 })
-            }
-            .Div => {
-                let a = numk(c.ns[n.a].m)
-                let x = c.ns[n.a].f
-                let ka = c.ns[n.a].op == Op.Num && x == x && x != 0.0 && x.abs() != std.f64.INFINITY
-                let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
-                m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
-            }
-            .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
-            .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
-            .Round | .Floor | .Ceil | .Abs => { m = numk(c.ns[n.a].m) }
-            .Atan => { m = 1 }
-            .Exp | .Pow10 => { m = 3 }
+            .Add | .Sub | .Mul | .Div | .Mod | .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 => { m = arith_kind(c, n) }
             .Call => {
                 call_kinds(mut c, n.a)
                 let q = c.args[n.a]
@@ -828,11 +926,12 @@ fn mark_endless(mut c: C, head: u64) {
     }
 }
 
-/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない
+/// bodyを何周しても式の答えが変わらないか。マウスやキーやタイマーも、このスレッドが動いている間は変わらない。
+/// 今の日時は変わるが、進めるのは時間だけで、スレッドの働きではない
 fn unmoved(c: C, i: u64, body: u64) -> bool {
     let n = c.ns[i]
     match n.op {
-        .Num | .Str | .True | .Arg | .Timer | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online => true,
+        .Num | .Str | .True | .Arg | .Timer | .Days | .Current | .MouseX | .MouseY | .MouseDown | .Loud | .LastKey | .User | .UserId | .Online => true,
         .Var | .Len | .Contents => !touched(c, body, n.a),
         .Get | .Has | .Find => !touched(c, body, n.a) && unmoved(c, n.b, body),
         .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => unmoved(c, n.a, body) && unmoved(c, n.b, body),
@@ -893,6 +992,75 @@ fn leaves(c: C, head: u64, body: u64, held: bool) -> bool {
     false
 }
 
+/// ScratchのisRecursiveCallが調べる段の数。呼び出しも、それを囲むifやループも1段と数える
+const WINDOW: u64 = 6
+
+struct Edge { from: u64, to: u64, cost: u64, at: u64 }
+
+/// 互いに呼び合う手続きのうち、調べる段の中に自分への呼び出しが入りうるものを探す。そういう呼び出しには印(c)を、
+/// その輪にいる手続きにはtracedを付ける。何に呼ばれてきたかは、実行中にフレームへ書いて伝える(stmt.bloodのtrace)。
+fn circles(mut c: C) {
+    c.traced = Vec.filled<bool>(c.ps.len(), false)
+    let all: Vec<Edge> = []
+    for i in 0..c.ps.len() { if !c.ps[i].warp { calls_from(c, c.ps[i].body, i, 1, mut all) } }
+    // 行き止まりの手続きへの呼び出しは輪にならない。たいていの作品では、これで何も残らない
+    let more = true
+    while more {
+        more = false
+        let goes = Vec.filled<bool>(c.ps.len(), false)
+        for e in all { goes[e.from] = true }
+        let left: Vec<Edge> = []
+        for e in all { if goes[e.to] { left.push(Edge { from: e.from, to: e.to, cost: e.cost, at: e.at }) } else { more = true } }
+        all = move left
+    }
+    for e in all {
+        if !within(c, all, e.to, e.from, e.cost) { continue }
+        c.ss[e.at].c = 1
+        c.traced[e.from] = true
+        c.traced[e.to] = true
+    }
+}
+
+/// fromからtoへ、costと合わせてWINDOW段以内で行けるか
+fn within(c: C, all: Vec<Edge>, from: u64, to: u64, cost: u64) -> bool {
+    let best = Vec.filled<u64>(c.ps.len(), WINDOW + 1)
+    best[from] = cost
+    let more = true
+    while more {
+        more = false
+        for e in all {
+            if best[e.from] + e.cost < best[e.to] {
+                best[e.to] = best[e.from] + e.cost
+                more = true
+            }
+        }
+    }
+    best[to] <= WINDOW
+}
+
+/// ワープでない、ほかの手続きへの呼び出しを集める。costは、呼び出しとそれを囲む段の数
+fn calls_from(c: C, head: u64, me: u64, cost: u64, mut all: Vec<Edge>) {
+    let i = head
+    while i != 0 && cost <= WINDOW {
+        let s = c.ss[i]
+        match s.op {
+            .If => {
+                calls_from(c, s.b, me, cost + 1, mut all)
+                calls_from(c, s.c, me, cost + 1, mut all)
+            }
+            .Repeat | .Forever | .Until | .While => calls_from(c, s.b, me, cost + 1, mut all),
+            .For => calls_from(c, s.c, me, cost + 1, mut all),
+            .Call => {
+                let q = c.args[s.a]
+                // 値を返す手続きは途中で止まれない
+                if q != me && !c.ps[q].warp && c.ps[q].body != 0 && !c.ps[q].ret && !c.ps[me].ret { all.push(Edge { from: me, to: q, cost: cost, at: i }) }
+            }
+            _ => {}
+        }
+        i = s.nx
+    }
+}
+
 /// 文の列が中断しうるか。各文のyも更新する
 fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
     let any = false
@@ -922,7 +1090,7 @@ fn yields(mut c: C, head: u64, warp: bool, me: u64) -> bool {
             .Ext => { y = ext_waits(s.a) }
             .Call => {
                 let q = c.args[s.a]
-                y = c.ps[q].y || (!warp && q == me)
+                y = c.ps[q].y || (!warp && (q == me || s.c == 1))
             }
             _ => {}
         }

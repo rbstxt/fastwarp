@@ -1056,6 +1056,40 @@ await (async () => {
         }
     }
 
+    // So is one that waits for the time of day. The 500 ms are those of the whole turn, not of each block.
+    for (const [name, holds, turns] of [['one of 700 ms', [700], 1], ['two of 300 ms', [300, 300], 1], ['one of 300 ms', [300], 0]]) {
+        const b = new ProjectBuilder('warp_clock');
+        for (const v of ['from', 'turns', 'saw']) b.variable(v, v === 'saw' ? -1 : 0);
+        const days = () => b.expr('sensing_dayssince2000');
+        const passed = () => b.expr('operator_multiply', {NUM1: b.expr('operator_subtract', {NUM1: days(), NUM2: b.variableExpr('from')}), NUM2: 86400000});
+        const hold = b.procedure('hold', [['ms', 's']], [
+            b.setVar('from', days()),
+            b.stmt('control_repeat_until', {CONDITION: b.expr('operator_gt', {OPERAND1: passed(), OPERAND2: b.argExpr('ms')})})
+        ], {warp: true});
+        b.flag([...holds.map(ms => b.callProc(hold, [ms])), b.setVar('saw', b.variableExpr('turns'))]);
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('turns', 1)})]);
+        let t = 1000000;
+        const runtime = await compileBuilt(b, {clock: () => ++t});
+        runtime.greenFlag();
+        stepBuilt(runtime, 3);
+        assert.equal(readBuiltVar(runtime, 'saw'), turns, `a warp block that waits by the clock, ${name}`);
+    }
+
+    // Deleting at "random" moves the items, unlike "last": what is added next goes behind what is left.
+    {
+        const b = new ProjectBuilder('delete_random');
+        b.list('seen');
+        const fill = b.procedure('fill', [], [b.stmt('control_repeat', {TIMES: 30, SUBSTACK: b.chain([
+            b.clearList('l'), ...['a', 'b', 'c'].map(x => b.addList('l', x)), b.deleteList('l', S('random')), b.addList('l', 'd'),
+            b.addList('seen', b.expr('data_listcontents', {}, {LIST: b.list('l')}))])})], {warp: true});
+        b.flag([b.callProc(fill, [])]);
+        let n = 0;
+        const runtime = await compileBuilt(b, {env: {random: () => (n += 0.37) % 1}});
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.deepEqual([...new Set(readBuiltList(runtime, 'seen'))].sort(), ['abd', 'acd', 'bcd']);
+    }
+
     // "broadcast and wait" in a warp block looks again and again without letting the receiver run, until 500 ms are over.
     {
         const b = new ProjectBuilder('warp_broadcast');
@@ -1235,6 +1269,33 @@ await (async () => {
         assert.ok(brightness > 50 && brightness < 80, `clone uses copied shade mark: brightness ${brightness}`);
         assert.equal(runtime.values.readU32(clone.ptr + TargetOffset.penSet), 0);
         assert.equal(runtime.values.readU32(target.ptr + TargetOffset.penSet) >>> 24, LEGACY_PEN_MARK, 'parent mark stays pending');
+    }
+
+    // Constant clone menus go straight to the original sprite; "_myself_" still means the running target.
+    {
+        const b = new ProjectBuilder('clone_fast_paths');
+        const menu = name => b.block('control_create_clone_of_menu', {fields: {CLONE_OPTION: [name, null]}, shadow: true});
+        b.flag([
+            b.stmt('control_create_clone_of', {CLONE_OPTION: menu('other')}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: menu('_myself_')})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [b.stmt('motion_changexby', {DX: 10})]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const sprite = json.targets.find(target => !target.isStage);
+                json.targets.push({...sprite, name: 'other', blocks: {}, variables: {}, lists: {}, layerOrder: 2});
+            }
+        });
+        const byName = runtime.getSpriteTargetByName.bind(runtime);
+        let lookups = 0;
+        runtime.getSpriteTargetByName = name => (lookups++, byName(name));
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const clones = runtime.targets.filter(target => !target.isStage && !target.isOriginal);
+        assert.deepEqual(clones.map(target => target.name).sort(), ['other', 'tester']);
+        assert.equal(clones.find(target => target.name === 'tester').x, 10);
+        assert.equal(builtTarget(runtime).x, 0);
+        assert.equal(lookups, 0, 'constant clone menus need no name lookup while running');
     }
 
     // Clones start at volume 100 even when the parent has another volume.
@@ -1702,15 +1763,21 @@ await (async () => {
     }
     console.log('ok - scripts take turns as in Scratch');
 
-    // The pictures are looked at only where something could answer the click.
-    for (const [hats, draggable, looks] of [[[], false, 0], [['click'], false, 1], [[], true, 1]]) {
-        let looked = 0;
-        const stage = {ptr: 1}, sprite = {ptr: 2, draggable}, picked = Input.prototype.pick.call({pointerX: 0, pointerY: 0, runtime: {
-            renderer: {pick: () => { looked++; return 1; }}, targetPointersBackToFront: () => [1, 2], targets: [stage, sprite],
-            targetByPtr: new Map([[1, stage], [2, sprite]]), scriptsByHat: new Map(hats.map(hat => [hat, []])), getTargetForStage: () => stage
-        }}, 0, 0);
+    // The pictures are looked at only down to the lowest visible target that could answer the click.
+    for (const [hats, sprite, looks] of [
+        [[], {}, null], [[], {draggable: true}, 1], [[1], {}, 1], [[1], {visible: false}, null],
+        [[1], {visible: false, draggable: true}, null], [[0], {}, 0], [[0, 1], {}, 0]
+    ]) {
+        let looked = null;
+        const plan = [];
+        for (const target of hats) plan[target] = [];
+        const stage = {ptr: 1, isStage: true, infoIndex: 0}, top = {ptr: 2, visible: true, draggable: false, infoIndex: 1, ...sprite};
+        const input = Object.assign(Object.create(Input.prototype), {pointerX: 0, pointerY: 0, runtime: {
+            renderer: {pick: (memory, x, y, ptrs, lowest) => { looked = lowest; return 1; }}, targetPointersBackToFront: () => [1, 2],
+            targetByPtr: new Map([[1, stage], [2, top]]), scriptsByHat: new Map(hats.length ? [['click', plan]] : []), getTargetForStage: () => stage
+        }});
+        assert.equal(input.pick(0, 0), looks === null ? stage : top);
         assert.equal(looked, looks);
-        assert.equal(picked, looks ? sprite : stage);
     }
     console.log('ok - clicks');
 
