@@ -64,16 +64,16 @@ const instrument = renderer => {
     return {renderer, record};
 };
 
-const wrapRuntime = (rt, record) => {
+const wrapRuntime = (rt, record, diff = true) => {
     const wrapped = Object.create(rt);
-    Object.defineProperty(wrapped, 'rt_pen_diff_lines', {value: (...args) => {
+    Object.defineProperty(wrapped, 'rt_pen_diff_lines', {value: diff ? (...args) => {
         const start = performance.now();
         try {
             return rt.rt_pen_diff_lines(...args);
         } finally {
             record.diffMs += performance.now() - start;
         }
-    }});
+    } : null});
     return wrapped;
 };
 
@@ -260,7 +260,7 @@ window.lineBench = {
         const after = instrument(createAfter(document.createElement('canvas'), {width: WIDTH, height: HEIGHT}));
         const rt0 = await loadRuntime();
         before.renderer.bindRuntime(wrapRuntime(rt0.rt, before.record));
-        after.renderer.bindRuntime(wrapRuntime(rt0.rt, after.record));
+        after.renderer.bindRuntime(wrapRuntime(rt0.rt, after.record, false));
         const results = [];
         for (const change of ['part', 'all']) {
             for (const count of [1000, 10000, 100000]) {
