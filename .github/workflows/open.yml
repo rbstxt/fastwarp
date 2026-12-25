@@ -5,10 +5,16 @@ jobs:
   open:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    env: { GH_TOKEN: "${{ github.token }}" }
+    strategy: { fail-fast: false, matrix: { page: ["", "editor", "1220329768", "1445071999", "1438238365"] } }
+    env: { GH_TOKEN: "${{ github.token }}", PAGE: "${{ matrix.page }}", CHROMIUM_PATH: /usr/bin/google-chrome }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - run: npm init -y >/dev/null && npm i playwright@latest pngjs >/dev/null 2>&1
-      - run: gh run download "$(cat run)" -R ${{ github.repository }} -n web-dist -D dist && ls dist | head -3 && (node serve.mjs dist & sleep 6; curl -sI localhost:8123/1438238365 | head -3; ( while sleep 10; do echo "fixed memory $(free -m | awk '/Mem/{print $3}') MB"; done ) & xvfb-run -a node open.mjs fixed "http://localhost:8123/1438238365" 5)
+      - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest pngjs >/dev/null 2>&1
+      - run: |
+          export PW=$PWD/node_modules/playwright
+          if [ "$(cat run)" = live ]; then base=https://fastwarp.org; else
+            gh run download "$(cat run)" -R ${{ github.repository }} -n web-dist -D dist; node serve.mjs dist & sleep 4; base=http://localhost:8123; fi
+          echo "script $(curl -s $base/ | grep -oE 'main\.[0-9a-f]+\.js' | head -1)"
+          if [ "$PAGE" = 1438238365 ]; then xvfb-run -a node open.mjs fixed "$base/$PAGE" 5; else node precheck.mjs $base "/$PAGE"; fi
