@@ -232,3 +232,217 @@ fn paste(body: &Body, base: u32, types: &[ValType], (params, results): &Signatur
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use wasm_encoder::{BlockType, CodeSection, ExportKind, ExportSection, Function, FunctionSection, InstructionSink, Module, TypeSection, ValType};
+
+    struct Maker {
+        random: u64,
+        code: Function,
+        /// By type: i32, i64, f64.
+        locals: Vec<ValType>,
+        /// What the functions made so far take and give back.
+        others: Vec<(Vec<ValType>, Option<ValType>)>,
+        result: Option<ValType>,
+        around: u32,
+    }
+
+    const TYPES: [ValType; 3] = [ValType::I32, ValType::I64, ValType::F64];
+
+    impl Maker {
+        fn below(&mut self, end: u32) -> u32 {
+            self.random = self.random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.random >> 33) as u32 % end
+        }
+
+        fn put(&mut self) -> InstructionSink<'_> { self.code.instructions() }
+
+        fn value(&mut self, ty: ValType, depth: u32) {
+            let own: Vec<u32> = (0..self.locals.len() as u32).filter(|&l| self.locals[l as usize] == ty).collect();
+            let kind = self.below(if depth == 0 { 3 } else { 8 });
+            let calls: Vec<u32> = (0..self.others.len() as u32).filter(|&f| self.others[f as usize].1 == Some(ty)).collect();
+            match kind {
+                0 | 1 if !own.is_empty() => {
+                    let local = own[self.below(own.len() as u32) as usize];
+                    self.put().local_get(local);
+                }
+                3 | 4 if !calls.is_empty() => {
+                    let f = calls[self.below(calls.len() as u32) as usize];
+                    for ty in self.others[f as usize].0.clone() {
+                        self.value(ty, depth - 1);
+                    }
+                    self.put().call(f);
+                }
+                5 => {
+                    // Whether a number is NaN gets a hint.
+                    match self.locals.iter().position(|&own| own == ValType::F64) {
+                        Some(local) if self.below(2) == 0 => _ = self.put().local_get(local as u32).local_get(local as u32).f64_ne(),
+                        _ => self.value(ValType::I32, depth - 1),
+                    }
+                    self.put().if_(BlockType::Result(ty));
+                    self.around += 1;
+                    self.value(ty, depth - 1);
+                    self.put().else_();
+                    self.value(ty, depth - 1);
+                    self.put().end();
+                    self.around -= 1;
+                }
+                6 | 7 => {
+                    self.value(ty, depth - 1);
+                    self.value(ty, depth - 1);
+                    match ty {
+                        ValType::I32 => self.put().i32_add(),
+                        ValType::I64 => self.put().i64_sub(),
+                        _ => self.put().f64_mul(),
+                    };
+                }
+                _ => {
+                    let n = self.below(9) as i32 - 2;
+                    match ty {
+                        ValType::I32 => self.put().i32_const(n),
+                        ValType::I64 => self.put().i64_const(n as i64),
+                        _ => self.put().f64_const((n as f64 / 4.0).into()),
+                    };
+                }
+            }
+        }
+
+        fn leave(&mut self) {
+            if self.below(2) == 0 {
+                if let Some(ty) = self.result {
+                    self.value(ty, 1);
+                }
+                self.put().return_();
+            } else if self.around > 0 {
+                let to = self.below(self.around);
+                self.put().br(to);
+            }
+        }
+
+        fn statements(&mut self, depth: u32) {
+            for _ in 0..1 + self.below(4) {
+                match self.below(if depth == 0 { 2 } else { 5 }) {
+                    2 => {
+                        self.value(ValType::I32, 2);
+                        self.put().if_(BlockType::Empty);
+                        self.around += 1;
+                        self.statements(depth - 1);
+                        if self.below(3) == 0 {
+                            self.leave();
+                        }
+                        self.put().end();
+                        self.around -= 1;
+                    }
+                    3 => {
+                        self.put().block(BlockType::Empty);
+                        self.around += 1;
+                        self.statements(depth - 1);
+                        self.value(ValType::I32, 1);
+                        let to = self.below(self.around);
+                        self.put().br_table([0, to], to / 2);
+                        self.put().end();
+                        self.around -= 1;
+                    }
+                    _ => {
+                        let local = self.below(self.locals.len() as u32);
+                        self.value(self.locals[local as usize], 2);
+                        if self.below(2) == 0 { _ = self.put().local_set(local) } else { _ = self.put().local_tee(local).drop() }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Some functions that each may call the ones before, and one that calls all of them again and again.
+    fn random_module(seed: u64) -> (Vec<u8>, Option<ValType>) {
+        let (mut types, mut functions, mut code, mut exports) = (TypeSection::new(), FunctionSection::new(), CodeSection::new(), ExportSection::new());
+        let mut maker = Maker { random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), code: Function::new([]), locals: Vec::new(), others: Vec::new(), result: None, around: 0 };
+        let count = 3 + maker.below(6);
+        for f in 0..count {
+            let last = f + 1 == count;
+            let params: Vec<ValType> = if last { vec![ValType::I32, ValType::F64] } else { (0..maker.below(4)).map(|_| TYPES[maker.below(3) as usize]).collect() };
+            let own: Vec<ValType> = (0..1 + maker.below(5)).map(|_| TYPES[maker.below(3) as usize]).collect();
+            maker.result = if last { Some(ValType::I64) } else { (maker.below(4) > 0).then(|| TYPES[maker.below(3) as usize]) };
+            maker.locals = params.iter().chain(&own).copied().collect();
+            let counter = maker.locals.len() as u32;
+            maker.code = Function::new_with_locals_types(own.into_iter().chain([ValType::I32]));
+            types.ty().function(params.clone(), maker.result);
+            functions.function(f);
+            if last {
+                maker.put().i32_const(5).local_set(counter).loop_(BlockType::Empty);
+            }
+            maker.statements(2);
+            for g in 0..if last { f } else { 0 } {
+                let (params, result) = maker.others[g as usize].clone();
+                params.iter().for_each(|&ty| maker.value(ty, 1));
+                maker.put().call(g);
+                if let Some(ty) = result {
+                    match maker.locals.iter().position(|&own| own == ty) {
+                        Some(local) => maker.put().local_set(local as u32),
+                        None => maker.put().drop(),
+                    };
+                }
+            }
+            if last {
+                maker.put().local_get(counter).i32_const(1).i32_sub().local_tee(counter).br_if(0).end();
+            }
+            if let Some(ty) = maker.result {
+                maker.value(ty, 2);
+            }
+            maker.put().end();
+            code.function(&maker.code);
+            maker.others.push((params, maker.result));
+        }
+        exports.export("f", ExportKind::Func, count - 1);
+        let mut module = Module::new();
+        module.section(&types).section(&functions).section(&exports).section(&code);
+        (module.finish(), maker.result)
+    }
+
+    /// Modules with copies do the same as without, all that calls a small function has a copy of it, and each hint is
+    /// in front of a branch.
+    #[test]
+    fn copies_do_the_same() {
+        let engine = crate::engine::engine().unwrap();
+        let (mut calls, mut kept) = (0, 0);
+        for seed in 0..std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400) {
+            let wasm = random_module(seed).0;
+            let new = crate::hints::add(&wasm, Some(0)).unwrap().0;
+            let run = |wasm: &[u8]| -> Vec<i64> {
+                let module = wasmtime::Module::new(&engine, wasm).unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+                let mut store = wasmtime::Store::new(&engine, ());
+                let f = wasmtime::Instance::new(&mut store, &module, &[]).unwrap().get_typed_func::<(i32, f64), i64>(&mut store, "f").unwrap();
+                [(0, 0.0), (1, 1.5), (-3, f64::NAN), (7, -0.25)].map(|args| f.call(&mut store, args).unwrap()).to_vec()
+            };
+            assert_eq!(run(&wasm), run(&new), "seed {seed}");
+            let count = |wasm: &[u8]| {
+                let (mut n, mut hinted, mut bodies) = (0, Vec::new(), Vec::new());
+                for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+                    match payload.unwrap() {
+                        wasmparser::Payload::CodeSectionEntry(body) => {
+                            n += crate::exnref::ops(&body).unwrap().iter().filter(|(op, _)| matches!(op, wasmparser::Operator::Call { .. })).count();
+                            bodies.push(body.as_bytes().to_vec());
+                        }
+                        wasmparser::Payload::CustomSection(section) => {
+                            if let wasmparser::KnownCustom::BranchHints(hints) = section.as_known() {
+                                for of in hints {
+                                    let of = of.unwrap();
+                                    hinted.extend(of.hints.into_iter().map(|hint| (of.func as usize, hint.unwrap().func_offset as usize)));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for (f, at) in hinted {
+                    assert!(matches!(bodies[f][at], 0x04 | 0x0D), "seed {seed}: a hint for {:#x}", bodies[f][at]);
+                }
+                n
+            };
+            calls += count(&wasm);
+            kept += count(&new);
+        }
+        assert!(kept * 3 < calls, "{kept} of {calls} calls are left");
+    }
+}
