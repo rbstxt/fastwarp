@@ -1,11 +1,13 @@
 // Branch hints written by the compiler (hints.blood): every one must sit on an `if`, in order, with a side that calls.
-// usage: imported by fuzz.mjs. `check(bytes)` returns how many there are and how many functions could have had some but have none.
+// usage: imported by fuzz.mjs. `check(bytes)` returns how many there are, how many functions have some, and
+// how many have none although calls stand on one side only: right where all those conditions are the project's own, which get no
+// hint, and wrong where the compiler met an instruction it does not know. The first kind is rare.
 import assert from 'node:assert/strict';
 
 const NAME = 'metadata.code.branch_hint', HELPERS = 23;
 
 export function check (u) {
-  let p = 8, imports = 0, hints = new Map(), total = 0, bare = 0;
+  let p = 8, imports = 0, hints = new Map(), total = 0, told = 0, bare = 0;
   const rd = () => { let v = 0, s = 0, b; do { b = u[p++]; v |= (b & 127) << s; s += 7; } while (b & 128); return v >>> 0; };
   const type = () => { if (u[p] === 0x40 || (u[p] >= 0x60 && u[p] < 128)) p++; else rd(); };
   while (p < u.length) {
@@ -55,9 +57,10 @@ export function check (u) {
         assert(sides[likely ? 1 : 0] && !sides[likely ? 0 : 1], `function ${f}: the hint at ${at} points at the slow side`);
       }
       total += mine.length;
-      if (!mine.length && [...ifs.values()].filter(s => s[0] !== s[1]).length > 8) bare++;
+      if (mine.length) told++;
+      else if ([...ifs.values()].filter(s => s[0] !== s[1]).length > 8) { bare++; assert(f >= imports + HELPERS, `helper ${f - imports} has no hints`); }
     }
     p = end;
   }
-  return { hints: total, bare };
+  return { hints: total, told, bare };
 }
