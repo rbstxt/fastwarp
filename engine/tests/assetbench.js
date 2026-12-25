@@ -136,8 +136,8 @@ const addSvgRow = (row, value, pixels, bytes) => {
     row.count++;
     row.pixels += pixels;
     row.bytes += bytes;
-    for (const name of METHODS) row.same[name] += key[name] ? 1 : 0;
-    for (const name in row.ms) row.ms[name] += key.ms[name] || 0;
+    for (const name of METHODS) row.same[name] += value[name] ? 1 : 0;
+    for (const name in row.ms) row.ms[name] += value.ms[name] || 0;
 };
 
 async function probeSvgCostume (bytes, table, totals) {
