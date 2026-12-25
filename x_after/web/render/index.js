@@ -664,6 +664,7 @@ class Renderer {
     }
 
     _consumePen (v, cmdPtr) {
+        if (this.rt && this.rt.rt_cmd_seal) this.rt.rt_cmd_seal();
         const ci = cmdPtr >> 2;
         if (!this._penChanges(v, ci)) return;
         const linesPtr = v.u32[ci];
