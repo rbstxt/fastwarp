@@ -20,8 +20,8 @@ pub const CMD: u64 = 2560
 // pixel-centered 1px dot, 4: some line has alpha <= 0 or starts outside the default
 // 480x360 stage, 8: some line has diameter > 512.
 // CMD_OUTSIDE_COUNT counts lines counted by bit 4.
-pub const CMD_LINE_FLAGS: u64 = CMD + 48
-pub const CMD_OUTSIDE_COUNT: u64 = CMD + 52
+pub const CMD_LINE_FLAGS: u64 = CMD + 52
+pub const CMD_OUTSIDE_COUNT: u64 = CMD + 56
 // The pen commands of the frame before: three times address, count and capacity, like CMD.
 pub const DRAWN: u64 = 2624
 // Metadata for the frame before, after DRAWN's 36 bytes.

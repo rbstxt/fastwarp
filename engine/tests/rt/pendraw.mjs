@@ -140,9 +140,9 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
             if (off) { flags |= 4; outside++; }
             if (l[4] > 512) flags |= 8;
         }
-        const got = u[(cmd + 48) >>> 2];
+        const got = u[(cmd + 52) >>> 2];
         // Saying too much only costs the short cut.
-        if (flags & ~got || (plain && got !== flags) || u[(cmd + 52) >>> 2] !== outside) fail('summary', {got, flags, outside, gotOutside: u[(cmd + 52) >>> 2]});
+        if (flags & ~got || (plain && got !== flags) || u[(cmd + 56) >>> 2] !== outside) fail('summary', {got, flags, outside, gotOutside: u[(cmd + 56) >>> 2]});
         if (!(flags & 7)) {
             painted++;
             const want = new Uint32Array(480 * 360);

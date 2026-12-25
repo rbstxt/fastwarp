@@ -1152,8 +1152,8 @@ class Renderer {
         const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
         const maxDotDiam = Math.max(0, (this.maxPointSize - 2) / this.penQuality);
         const fast480 = !!(this.rt && this._cmdAddr === cmdPtr && this.stageWidth === 480 && this.stageHeight === 360 && this.maxPointSize >= 514 * this.penQuality);
-        const lineFlags = fast480 ? v.u32[ci + 12] : 15;
-        const outsideCount = fast480 ? v.u32[ci + 13] : totalLines;
+        const lineFlags = fast480 ? v.u32[ci + 13] : 15; // CMD_LINE_FLAGS
+        const outsideCount = fast480 ? v.u32[ci + 14] : totalLines; // CMD_OUTSIDE_COUNT
 
         // Instant settle shortcut for repeating non-clearing 1x1 pixel-centered opaque dots (coverage is 0 or 1,
         // so repeating the exact same run is mathematically guaranteed to change 0 pixels).
@@ -2103,11 +2103,18 @@ class Renderer {
         }
         const w = variant.width, h = variant.height;
         if (q.w !== w || q.h !== h) {
+            if (Math.max(w, h) > gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) return variant.fullSolid = false;
             gl.bindRenderbuffer(gl.RENDERBUFFER, q.rb);
             gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, w, h);
             this._bindFramebuffer(q.fb);
             gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, q.rb);
             q.w = w; q.h = h;
+            // Nothing passes a query without a place to draw to, which would read as opaque.
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                q.w = q.h = 0;
+                this._bindFramebuffer(null);
+                return variant.fullSolid = false;
+            }
         } else this._bindFramebuffer(q.fb);
         this._setViewport(w, h);
         this._useProgram(q.program);
@@ -2135,11 +2142,7 @@ class Renderer {
         const v = this._memoryViews(memory);
         this._consumePen(v, cmdPtr);
         // The browser keeps showing the last picture as long as nothing is drawn.
-        if (this.stale || this.penChanged) {
-            this._seenLength = -1;
-        } else if (this._unchanged(v, targetPtrs)) {
-            return;
-        }
+        if (this._unchanged(v, targetPtrs) && !this.stale && !this.penChanged) return;
         this.stale = this.penChanged = false;
         this.drew = true;
 
@@ -2189,9 +2192,10 @@ class Renderer {
             // Check if this opaque unrotated sprite covers the entire stage.
             if (state.fx[6] === 1 && (state.mask & 31) === 0) {
                 const a = state.affine;
-                if (Math.abs(a.m1) < 1e-3 && Math.abs(a.m4) < 1e-3 &&
-                    (Math.abs(a.m0) * 0.5) - Math.abs(a.m12) >= coverW &&
-                    (Math.abs(a.m5) * 0.5) - Math.abs(a.m13) >= coverH &&
+                const lean = Math.abs(a.m1) + Math.abs(a.m4);
+                if (lean < 1e-3 &&
+                    (Math.abs(a.m0) * 0.5) - Math.abs(a.m12) - lean >= coverW &&
+                    (Math.abs(a.m5) * 0.5) - Math.abs(a.m13) - lean >= coverH &&
                     this._isFullSolid(state.variant)) {
                     coverAt = i;
                 }
