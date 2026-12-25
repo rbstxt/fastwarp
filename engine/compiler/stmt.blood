@@ -3005,8 +3005,6 @@ fn send_or(mut c: C) {
     c.i32(1)
     c.b(0x4F)
     if_(mut c)
-    c.i32(1)
-    if_(mut c)
     // ここまで読むだけ。全部そろったので、rt_sendの一件の道と同じことをする
     c.get_(waited)
     c.i32(1)
@@ -3065,7 +3063,6 @@ fn send_or(mut c: C) {
     end(mut c)
     c.get_(waited)
     c.b(0x0F)
-    end(mut c)
     end(mut c)
     end(mut c)
     end(mut c)
@@ -3590,6 +3587,14 @@ fn threads(mut c: C) {
     c.mem(I32LD, 60)
     c.b(0x45)
     c.b(0x71)
+    // 待っているものがあれば、終わる前にしたことを同じフレームで見せるため、もう1周いる
+    c.get_(idle)
+    c.b(0x45)
+    c.b(0x71)
+    c.get_(0)
+    c.mem(I32LD, 52)
+    c.b(0x45)
+    c.b(0x71)
     if_(mut c)
     // 表の終わりで、空のフレームのまま終わった。自分を入れ直したために表の顔が変わっておらず、
     // クローンの体の片付けがいなければ、あとで掃う代わりにここで外す
@@ -3739,8 +3744,10 @@ fn threads(mut c: C) {
     c.b(0)
     c.i32(0)
     c.mem(I32ST, S_BUDGET + 4)
+    put_word(mut c, 0, 56, passes)
     c.i32(1)
     c.set_(first)
+    put_word(mut c, 0, 12, first)
     c.i32(0)
     c.set_(i)
     c.get_(0)

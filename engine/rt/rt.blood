@@ -6724,7 +6724,7 @@ pub fn rt_pass(state: u32, until: f64, active: u32, idle: u32, found: u32) -> u3
 }
 
 // The host was asked for the time, which takes longer than a short pass. While passes are short, it is asked less and less
-// often, at least at every 256th.
+// often, at least at every 32nd.
 @overflow(wrap)
 @export("rt_tick")
 pub fn rt_tick(now: f64, until: f64) -> u32 {
@@ -6739,7 +6739,7 @@ pub fn rt_tick(now: f64, until: f64) -> u32 {
         let same: u32 = 0u32
         if since == 0.0 {
             same = rd32(s + S_SAME) + 1u32
-            if same >= 4u32 && every < 256u32 { every *= 2u32 }
+            if same >= 4u32 && every < 32u32 { every *= 2u32 }
         } else {
             wrf64(s + S_LAST, now)
             if !(since < 2.0) { every = 1u32 }

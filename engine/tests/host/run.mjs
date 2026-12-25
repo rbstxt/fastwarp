@@ -1717,6 +1717,14 @@ await (async () => {
         assert.deepEqual(lengths, [1, 2, 3, 3]);
     }
 
+    // The last script of a pass ends after what it did ended another one's wait, which goes on in the same frame.
+    {
+        const until = b => b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('a'), OPERAND2: S(1)})});
+        const {lengths} = await play((b, log) => [['flag', until(b), log('x')], ['m', b.setVar('a', 1)]], 4,
+            {act: {2: runtime => runtime.startHats('broadcast', 'm')}});
+        assert.deepEqual(lengths, [0, 0, 1, 1]);
+    }
+
     // Whoever waits for a script goes on in the frame in which that script's promise is kept.
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', volume(b)]], 3)).lengths, [0, 1, 1]);
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', ask(b)]], 4, {act: {2: runtime => runtime.submitAnswer('')}})).lengths, [0, 0, 1, 1]);
