@@ -171,10 +171,13 @@ export class HostRuntime {
             target.layerOrder = +targetInfo.layerOrder || 0;
             return target;
         });
+        this.targetsByName = new Map();
+        this.originalTargets = entries;
         for (const target of entries) {
             this.targets.push(target);
             this.executableTargets.push(target);
             this.bodies.set(target.ptr, target.body);
+            if (!target.isStage && !this.targetsByName.has(target.name)) this.targetsByName.set(target.name, target);
         }
         this.executableTargets.sort((a, b) => (b.isStage - a.isStage) || (a.layerOrder - b.layerOrder));
     }
@@ -225,7 +228,13 @@ export class HostRuntime {
         this.values.refresh();
         this._setRedraw(!!value, this.values.i32);
     }
-    requestRedraw () { this.redrawRequested = true; }
+    requestRedraw () {
+        const values = this.values;
+        values.refresh();
+        const {i32} = values, at = (this.ioPtr + 20) >> 2;
+        this.pictureChanged = true;
+        if (!i32[at]) i32[at] = 1;
+    }
 
     _setRedraw (value, i32) {
         if (value) this.pictureChanged = true;
@@ -305,11 +314,7 @@ export class HostRuntime {
     }
 
     getSpriteTargetByName (name) {
-        name = String(name);
-        for (const target of this.targets) {
-            if (!target.isStage && target.name === name) return target;
-        }
-        return null;
+        return this.targetsByName.get(String(name)) || null;
     }
 
     targetFromPtr (ptr) {
@@ -394,19 +399,27 @@ export class HostRuntime {
         const index = siblings.lastIndexOf(target);
         if (index !== -1) takeOut(siblings, index);
         this.changeCloneCounter(-1);
-        const {gone} = target.original;
+        const {original} = target, {gone} = original;
         target.body.full = true;
         gone.push(target.body);
-        this.thinned.add(target.original);
+        if (!original.body.inThinned) {
+            original.body.inThinned = true;
+            this.thinned.add(original);
+        }
         if (this.monitors && this.monitors.targetDisposed) this.monitors.targetDisposed(target);
         this.pictureChanged = true;
-        if (target.visible) this.requestRedraw();
+        const values = this.values;
+        values.refresh();
+        if (values.i32[(target.ptr + TargetOffset.visible) >> 2]) this.requestRedraw();
     }
 
     flushPendingMemoryFrees () {
         // A script can still be unwinding after delete_this_clone, so nothing is freed until frame end.
         if (!this.thinned.size) return;
-        for (const original of this.thinned) original.emptyGone();
+        for (const original of this.thinned) {
+            original.body.inThinned = false;
+            original.emptyGone();
+        }
         this.thinned.clear();
     }
 
@@ -441,8 +454,7 @@ export class HostRuntime {
             if (!target.isOriginal) this.disposeTarget(target);
             else {
                 survivors.push(target);
-                target.soundEffects.pitch = 0;
-                target.soundEffects.pan = 0;
+                target.clearSoundEffects();
                 if (this.audio) this.audio.updateTarget(target);
                 if (this.rt.rt_effects_clear) this.rt.rt_effects_clear(target.ptr);
                 this.say(target, '', false);

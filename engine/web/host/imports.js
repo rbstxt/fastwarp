@@ -83,8 +83,9 @@ export function createHostImports (runtime) {
     };
 
     return {
-        now: () => runtime.warpNow(),
+        now: env.now === systemClock ? systemClock : () => runtime.warpNow(),
         days: env.now === systemClock ? systemDays() : () => (env.now() - 946684800000) / 86400000,
+        time: env.now === systemClock ? systemClock : () => env.now(),
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,
         ln: Math.log, log10: Math.log10, exp: Math.exp, pow: Math.pow,
@@ -122,16 +123,22 @@ export function createHostImports (runtime) {
         },
 
         clone: (ptr, value) => {
-            const self = target(ptr);
-            if (!self) return;
             const name = str(value);
-            const cloneSource = name === '_myself_' ? self : runtime.getSpriteTargetByName(name);
+            const cloneSource = name === '_myself_' ? target(ptr) : runtime.getSpriteTargetByName(name);
             if (cloneSource) cloneSource.makeClone();
         },
+        clone_myself: ptr => {
+            const self = target(ptr);
+            if (self) self.makeClone();
+        },
+        clone_at: index => {
+            const source = runtime.originalTargets[index | 0];
+            if (source) source.makeClone();
+        },
         delete_clone: ptr => {
-            const t = target(ptr);
-            if (!t || t.isOriginal) return 0;
             const place = runtime.scheduler.activePlace;
+            const t = place && place.target.ptr === (ptr >>> 0) ? place.target : target(ptr);
+            if (!t || t.disposed || t.isOriginal) return 0;
             runtime.disposeTarget(t, place);
             // A script that has restarted itself is no longer among those that end here: it goes on until it waits.
             return place && !place.inThreads ? 0 : 1;
@@ -240,11 +247,12 @@ export function createHostImports (runtime) {
             const t = target(ptr);
             if (!t) return 0;
             const name = (which | 0) === 0 ? 'pitch' : 'pan';
-            let next = +value + (change ? t.soundEffects[name] : 0);
+            const effects = t.ownSoundEffects();
+            let next = +value + (change ? effects[name] : 0);
             const limits = runtime.miscLimits ?
                 (name === 'pitch' ? [-360, 360] : [-100, 100]) :
                 (name === 'pitch' ? [-1000, 1000] : [-100, 100]);
-            t.soundEffects[name] = clamp(next, limits[0], limits[1]);
+            effects[name] = clamp(next, limits[0], limits[1]);
             if (runtime.audio) runtime.audio.updateTarget(t);
             return nextFrame();
         },

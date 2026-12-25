@@ -270,6 +270,7 @@ export class HostAudio {
     }
 
     stopTarget (target) {
+        if (!this.players.size) return;
         for (const player of [...this.players]) {
             if (player.target === target && player.waiting) this.stopPlayer(player);
         }
@@ -291,8 +292,11 @@ export class HostAudio {
     }
 
     clearEffects (target) {
-        target.soundEffects.pitch = 0;
-        target.soundEffects.pan = 0;
+        if (target.clearSoundEffects) target.clearSoundEffects();
+        else {
+            target.soundEffects.pitch = 0;
+            target.soundEffects.pan = 0;
+        }
         this.updateTarget(target);
     }
 
