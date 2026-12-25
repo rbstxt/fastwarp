@@ -600,6 +600,7 @@
       ctx.drawInsideMs = 0;
       const checkpoints = {}, states = {}, stateTexts = {};
       const driftFrames = [];
+      const each = [];
       let scriptMs = 0, drawMs = 0, frameMs = 0, checkMs = 0, drifted = 0, next = 0;
       const total = Math.min(recording.frames, recording.passes.length, maxFrames || Infinity);
       seed(1);
@@ -639,7 +640,9 @@
         if (withDrawing && ctx.drawInsideMs === drawBefore) ctx.drawTarget();
         const finishStart = performance.now();
         ctx.finishGpu();
-        drawMs += (ctx.drawInsideMs - drawBefore) + (performance.now() - finishStart);
+        const finished = performance.now();
+        drawMs += (ctx.drawInsideMs - drawBefore) + (finished - finishStart);
+        each.push([stepped - t - drawInside, ctx.drawInsideMs - drawBefore, finished - finishStart].map(x => Math.round(x * 1000) / 1000));
         const wantedPasses = recording.passes[frame] ?? 1;
         if (ctx.passesOf() !== wantedPasses) {
           drifted++;
@@ -671,7 +674,7 @@
         stateTexts[frame] = text;
       }
       return {
-        id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
+        id, each, gpu: (() => { const gl = (ctx.runtime.renderer || {}).gl, e = gl && gl.getExtension('WEBGL_debug_renderer_info'); return e ? `${gl.getParameter(e.UNMASKED_RENDERER_WEBGL)} ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}` : null; })(), scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
         checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
         busy: ctx.busy, results: ctx.results,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
