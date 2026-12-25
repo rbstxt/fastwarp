@@ -290,6 +290,59 @@ fn spin(mut c: C, l: u64, still: bool, park: u64) {
     }
 }
 
+/// 途中に止まる所がなく、500msの見張りだけが止めるワープのループか
+fn only_watched(c: C, s: S) -> bool { s.y && c.warp && s.c == 1 && s.b != 0 && (s.op is .Until | .While | .Forever) && !any_pause(c, s.b) }
+
+fn any_pause(c: C, head: u64) -> bool {
+    let i = head
+    while i != 0 {
+        if c.ss[i].y { return true }
+        i = c.ss[i].nx
+    }
+    false
+}
+
+/// そのループ。見張りに止められるまでは止まらないループと変わらないので、そのように作り、変数はローカルに置いたままにする。
+/// 次に時計を見るまでの回数(S_LEFT)も、ループの間はローカルに置く
+fn watched_while(mut c: C, s: S) {
+    let at = label(mut c)
+    place(mut c, at)
+    let left = local(mut c, TI)
+    get_io(mut c, S_LEFT)
+    c.set_(left)
+    c.patrol = s.b
+    c.patrol_at = at
+    c.patrol_left = left
+    while_(mut c, S { op: s.op, a: s.a, b: s.b, c: s.c, d: s.d, y: false, nx: s.nx })
+    c.patrol = NONE
+    c.b(0x23)
+    c.b(0)
+    c.get_(left)
+    c.mem(I32ST, S_LEFT)
+    free(mut c, TI, left)
+}
+
+/// その周の終わり。回数が尽きたら見張りに聞く。止まるときだけ、まだ書いていない変数を書き、次はループに入り直す
+fn patrol(mut c: C) {
+    let left = c.patrol_left
+    c.get_(left)
+    c.i32(1)
+    c.b(0x6B)
+    c.tee_(left)
+    c.i32(1)
+    c.b(0x48)
+    if_(mut c)
+    set_io(mut c, S_LEFT, 0)
+    c.call_(FSTUCK)
+    if_(mut c)
+    flush_kept(mut c)
+    pause(mut c, c.patrol_at)
+    end(mut c)
+    get_io(mut c, S_LEFT)
+    c.set_(left)
+    end(mut c)
+}
+
 /// ループの終わりの中断(TurboWarpのyieldLoop)
 fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp || force { spin(mut c, l, still, park) } else { goto(mut c, l) } }
 
@@ -429,6 +482,7 @@ pub fn list_of(mut c: C, head: u64) {
         i = c.ss[i].nx
     }
     drop_reads(mut c, kept)
+    if head == c.patrol { patrol(mut c) }
 }
 
 /// 中断しうるループの本体
@@ -805,7 +859,7 @@ fn one_stmt(mut c: C, i: u64) {
     if !quiet(s) { flush(mut c) }
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
-    let defer_stores = c.sm && c.warp && !c.deferred && !s.y && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    let defer_stores = c.sm && c.warp && !c.deferred && (!s.y || only_watched(c, s)) && (s.op is .Repeat | .Until | .While | .Forever | .For)
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
@@ -1539,6 +1593,10 @@ fn while_(mut c: C, s: S) {
         if guesses.len() != 0 { end(mut c) }
         end_flags(mut c, flags)
         c.have = move top
+        return
+    }
+    if only_watched(c, s) {
+        watched_while(mut c, s)
         return
     }
     let top = label(mut c)
