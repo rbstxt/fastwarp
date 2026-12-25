@@ -1410,6 +1410,7 @@ fn repeat(mut c: C, s: S) {
             let pre = chk.0
             let cchk = check_const_ints(mut c, cints, outside, true)
             let cpre = cchk.0
+            c.rel.push(LIKELY + c.o.len())
             if_(mut c)
             let known = believe(mut c, guesses, outside, NEAR)
             believe_const(mut c, cints, mut known)
@@ -1440,6 +1441,7 @@ fn repeat(mut c: C, s: S) {
                     }
                     c.b(0x71)
                 }
+                c.rel.push(LIKELY + c.o.len())
                 if_(mut c)
                 let known = outside.clone()
                 believe_const(mut c, cints, mut known)
@@ -1675,6 +1677,7 @@ fn while_(mut c: C, s: S) {
             let pre = chk.0
             let has = check_floats(mut c, fg.0, fg.1, chk.1)
             if !has { c.i32(1) }
+            c.rel.push(LIKELY + c.o.len())
             if_(mut c)
             let known = believe(mut c, guesses, outside, lim / 2)
             let twice = c.twice

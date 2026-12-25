@@ -54,7 +54,8 @@ export function check (u) {
         const sides = ifs.get(at);
         assert(sides, `function ${f}: a hint at ${at}, which is no if`);
         assert(at > last, 'hints in order'); last = at;
-        assert(sides[likely ? 1 : 0] && !sides[likely ? 0 : 1], `function ${f}: the hint at ${at} points at the slow side`);
+        // The way into a loop whose values were checked is likely without a call on the other side.
+        assert(likely ? sides[1] || !sides[0] : sides[0] && !sides[1], `function ${f}: the hint at ${at} points at the slow side`);
       }
       total += mine.length;
       if (mine.length) told++;
