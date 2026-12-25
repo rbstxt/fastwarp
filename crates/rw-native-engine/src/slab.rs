@@ -16,6 +16,8 @@ impl<T> Key<T> {
     /// Finds nothing in any slab.
     pub const NONE: Key<T> = Key(u32::MAX, 0, std::marker::PhantomData);
 
+    pub fn slot(self) -> u32 { self.0 }
+
     /// The key as a number that is not 0. Keeps 20 bits of the slot and 11 of its generation, which is
     /// enough for keys that are not kept for long.
     pub fn number(self) -> i32 { ((self.1 & 0x7FF) << 20 | (self.0 + 1) & 0xF_FFFF) as i32 }
@@ -51,6 +53,9 @@ impl<T> Slab<T> {
         self.free.push(key.0);
         Some(value)
     }
+    /// The key of what is in a slot now.
+    #[inline]
+    pub fn key_at(&self, slot: u32) -> Option<Key<T>> { self.slots.get(slot as usize).filter(|s| s.1.is_some()).map(|s| Key(slot, s.0, std::marker::PhantomData)) }
     /// Leaves the value where it is, but only the new key finds it.
     pub fn rename(&mut self, key: Key<T>) -> Option<Key<T>> {
         let slot = self.slots.get_mut(key.0 as usize).filter(|s| s.0 == key.1 && s.1.is_some())?;

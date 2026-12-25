@@ -22,6 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use wasmtime::{Instance, ResourceLimiter, Store};
 
+pub use rt::LIST_ROOTS;
+
 /// Fixed addresses and offsets in `rt.blood`.
 mod rt {
     /// Its stack grows down to scratch space that never holds an address while memory is asked for.
