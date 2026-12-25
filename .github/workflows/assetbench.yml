@@ -11,6 +11,9 @@ on:
         description: "Run the raw/worker raster equality probe"
         type: boolean
         default: false
+      patch:
+        description: "Diagnostic renderer patch: empty, no-simple, no-blob, or no-nearest"
+        default: ""
 permissions: { contents: read }
 concurrency:
   group: assetbench-${{ github.ref }}
@@ -68,6 +71,11 @@ jobs:
           mkdir -p engine/base-web engine/opt-web
           git archive origin/perf/render-extreme engine/web/render | tar -x -C engine/base-web --strip-components=2
           git archive origin/perf/asset-prep engine/web/render | tar -x -C engine/opt-web --strip-components=2
+          case "${{ inputs.patch }}" in
+            no-simple) sed -i 's/let simple = simpleNormalizedSvg(svgText)/let simple = null/' engine/opt-web/render/costumes.js ;;
+            no-blob) sed -i "s/if (typeof Blob === 'function'/if (false \&\& typeof Blob === 'function'/" engine/opt-web/render/costumes.js ;;
+            no-nearest) sed -i 's/silhouette.update(canvas, false, true)/silhouette.update(canvas)/' engine/opt-web/render/costumes.js ;;
+          esac
       - name: Fetch the pinned pianola manifest
         run: |
           git init -q "$RUNNER_TEMP/pianola"
