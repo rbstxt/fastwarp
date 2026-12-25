@@ -80,7 +80,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     if (rt.rt_init) rt.rt_init();
     // The state behind "item random of list" (C_RNG in rt.blood); it must not be zero.
     const random = (env && env.random) || Math.random;
-    new Uint32Array(rt.memory.buffer).set([(random() * 0x100000000) | 1, random() * 0x100000000], (1024 + 40) >>> 2);
+    new Uint32Array(rt.memory.buffer).set([(random() * 0x100000000) | 1, random() * 0x100000000], (1024 + 40) >> 2);
     t0 = now();
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;

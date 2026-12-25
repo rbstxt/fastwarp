@@ -131,14 +131,12 @@ export function createHostImports (runtime) {
             if (self) self.makeClone();
         },
         clone_at: index => {
-            runtime.syncClones();
             const source = runtime.originalTargets[index | 0];
             if (source) source.makeClone();
         },
         delete_clone: ptr => {
-            runtime.syncClones();
             const place = runtime.scheduler.activePlace;
-            const t = place && place.target && place.target.ptr === (ptr >>> 0) ? place.target : target(ptr);
+            const t = place && place.target.ptr === (ptr >>> 0) ? place.target : target(ptr);
             if (!t || t.disposed || t.isOriginal) return 0;
             runtime.disposeTarget(t, place);
             // A script that has restarted itself is no longer among those that end here: it goes on until it waits.
@@ -155,7 +153,6 @@ export function createHostImports (runtime) {
         touching_color: ptr => {
             const {renderer} = runtime;
             if (!renderer || !renderer.touchingColor) return 0;
-            runtime.syncClones();
             runtime.flushPenForReadback();
             return renderer.touchingColor(runtime.memory, runtime.cmdPtr, ptr >>> 0, runtime.targetPointersBackToFront()) ? 1 : 0;
         },
