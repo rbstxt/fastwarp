@@ -15,8 +15,18 @@ extern service ListMem {
 pub const CTRL: u64 = 1024
 pub const IO: u64 = 2048
 pub const CMD: u64 = 2560
+// How many of the pending pen lines are transparent or start outside the default 480x360 stage.
+pub const CMD_OUTSIDE_COUNT: u64 = CMD + 56
 // The pen commands of the frame before: three times address, count and capacity, like CMD.
 pub const DRAWN: u64 = 2624
+// Metadata for the frame before, after DRAWN's 36 bytes.
+// 1: DRAWN came from a cleared frame; 0: from a non-cleared one; 2: none/invalid.
+pub const DRAWN_CLEARED: u64 = DRAWN + 36
+pub const DRAWN_REPEAT: u64 = DRAWN + 40
+pub const DRAWN_SKIP_RUNS: u64 = DRAWN + 44
+pub const DRAWN_SKIP_LINES: u64 = DRAWN + 48
+pub const DRAWN_SKIP_STAMPS: u64 = DRAWN + 52
+pub const DRAWN_SKIP_PARTIAL: u64 = DRAWN + 56
 // Set along with the dirty word of any target, so that the host need not look at all of them.
 pub const ANY_DIRTY: u64 = 2604
 // Set along with a pen command count, so that a pass need not read all of them.
@@ -4722,18 +4732,18 @@ priv fn cmd_add_run(kind: u32, first: u32) needs { std.Unsafe, Heap } {
 @export("rt_cmd")
 pub fn rt_cmd() -> u32 { CMD.to_u32() }
 
-/// Empties the pen commands. Those that wiped the pen layer first are kept for rt_pen_repeats, by
-/// trading places with the ones kept before.
+/// Empties the pen commands, keeping the last frame's commands in DRAWN for planning.
 @overflow(wrap)
 @export("rt_cmd_reset")
 pub fn rt_cmd_reset() {
     provide { std.Unsafe, Heap } {
-        if (rd32(CMD + 28u64) | rd32(CMD + 36u64)) != 0u32 {
-            let whole: bool = rd32(CMD + 28u64) != 0u32 && rd32(CMD + 36u64) != 0u32
-            for k in 0u64..3u64 {
-                let now: u64 = CMD + k * 12u64
-                let old: u64 = DRAWN + k * 12u64
-                if whole {
+        let cleared: bool = rd32(CMD + 36u64) != 0u32
+        let has_runs: bool = rd32(CMD + 28u64) != 0u32
+        if has_runs || cleared {
+            if cleared && has_runs {
+                for k in 0u64..3u64 {
+                    let now: u64 = CMD + k * 12u64
+                    let old: u64 = DRAWN + k * 12u64
                     let ptr: u32 = rd32(old)
                     let cap: u32 = rd32(old + 8u64)
                     wr32(old, rd32(now))
@@ -4741,9 +4751,33 @@ pub fn rt_cmd_reset() {
                     wr32(old + 8u64, rd32(now + 8u64))
                     wr32(now, ptr)
                     wr32(now + 8u64, cap)
-                } else {
-                    wr32(old + 4u64, 0u32)
                 }
+                wr32(DRAWN_CLEARED, 1u32)
+                wr32(DRAWN_REPEAT, 0u32)
+            } else if has_runs {
+                if rd32(DRAWN_CLEARED) == 0u32 && drawn_equals() {
+                    wr32(DRAWN_REPEAT, rd32(DRAWN_REPEAT) + 1u32)
+                } else {
+                    for k in 0u64..3u64 {
+                        let now: u64 = CMD + k * 12u64
+                        let old: u64 = DRAWN + k * 12u64
+                        let ptr: u32 = rd32(old)
+                        let cap: u32 = rd32(old + 8u64)
+                        wr32(old, rd32(now))
+                        wr32(old + 4u64, rd32(now + 4u64))
+                        wr32(old + 8u64, rd32(now + 8u64))
+                        wr32(now, ptr)
+                        wr32(now + 8u64, cap)
+                    }
+                    wr32(DRAWN_CLEARED, 0u32)
+                    wr32(DRAWN_REPEAT, 1u32)
+                }
+            } else {
+                wr32(DRAWN + 4u64, 0u32)
+                wr32(DRAWN + 16u64, 0u32)
+                wr32(DRAWN + 28u64, 0u32)
+                wr32(DRAWN_CLEARED, 1u32)
+                wr32(DRAWN_REPEAT, 0u32)
             }
         }
         wr32(CMD + 4u64, 0u32)
@@ -4751,12 +4785,28 @@ pub fn rt_cmd_reset() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 0u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_OUTSIDE_COUNT, 0u32)
         wr32(CMD_SEEN, 0u32)
     }
 }
 
 @overflow(wrap)
 priv fn same_bytes(a: u64, b: u64, bytes: u64) -> bool needs { std.Unsafe, Heap } {
+    // O(1) fast reject: on 3D pen renderers the top rows are usually identical, so a
+    // linear scan would walk megabytes before the first changed pixel. Probe four
+    // aligned 8-byte words first; any difference rejects without affecting exactness.
+    if bytes >= 64u64 {
+        let align: u64 = 0xffff_ffff_ffff_fff8u64
+        let q: u64 = bytes >> 2u64
+        let p1: u64 = (bytes >> 1u64) & align
+        let p2: u64 = q & align
+        let p3: u64 = (q * 3u64) & align
+        let last: u64 = bytes - 8u64
+        if rd64(a + last) != rd64(b + last) { return false }
+        if rd64(a + p1) != rd64(b + p1) { return false }
+        if rd64(a + p2) != rd64(b + p2) { return false }
+        if rd64(a + p3) != rd64(b + p3) { return false }
+    }
     let i: u64 = 0
     while i + 32u64 <= bytes {
         let d: u64 = (rd64(a + i) ^ rd64(b + i)) | (rd64(a + i + 8u64) ^ rd64(b + i + 8u64)) | (rd64(a + i + 16u64) ^ rd64(b + i + 16u64)) | (rd64(a + i + 24u64) ^ rd64(b + i + 24u64))
@@ -4770,21 +4820,417 @@ priv fn same_bytes(a: u64, b: u64, bytes: u64) -> bool needs { std.Unsafe, Heap 
     true
 }
 
+/// Whether all three command arrays in DRAWN equal the ones waiting in CMD.
+@overflow(wrap)
+priv fn drawn_equals() -> bool needs { std.Unsafe, Heap } {
+    for k in 0u32..3u32 {
+        let at: u64 = k.to_u64() * 12u64
+        if rd32(CMD + at + 4u64) != rd32(DRAWN + at + 4u64) { return false }
+        if !same_bytes(rd32(CMD + at).to_u64(), rd32(DRAWN + at).to_u64(), rd32(DRAWN + at + 4u64).to_u64() * cmd_item_size(k)) { return false }
+    }
+    true
+}
+
 /// Whether the waiting pen commands wipe the pen layer and draw just what is on it.
 @overflow(wrap)
 @export("rt_pen_repeats")
 pub fn rt_pen_repeats() -> u32 {
     provide { std.Unsafe, Heap } {
         if rd32(CMD + 36u64) == 0u32 || rd32(CMD + 28u64) == 0u32 { return 0u32 }
-        for k in 0u32..3u32 {
-            let at: u64 = k.to_u64() * 12u64
-            if rd32(CMD + at + 4u64) != rd32(DRAWN + at + 4u64) { return 0u32 }
-        }
-        for k in 0u32..3u32 {
-            let at: u64 = k.to_u64() * 12u64
-            if !same_bytes(rd32(CMD + at).to_u64(), rd32(DRAWN + at).to_u64(), rd32(CMD + at + 4u64).to_u64() * cmd_item_size(k)) { return 0u32 }
-        }
+        if rd32(DRAWN_CLEARED) != 1u32 { return 0u32 }
+        if !drawn_equals() { return 0u32 }
         1u32
+    }
+}
+
+/// Plans how much of the pen draw can be skipped.
+/// 1: exact repeat after a clear; 2: growing prefix after a clear (see DRAWN_SKIP_*);
+/// 3: exact non-clearing repeat (see DRAWN_REPEAT); 0: draw normally.
+@overflow(wrap)
+@export("rt_pen_plan")
+pub fn rt_pen_plan() -> u32 {
+    provide { std.Unsafe, Heap } {
+        let cleared: bool = rd32(CMD + 36u64) != 0u32
+        let has_runs: bool = rd32(CMD + 28u64) != 0u32
+        let drawn_cleared: u32 = rd32(DRAWN_CLEARED)
+        if cleared && has_runs && drawn_cleared == 1u32 && drawn_equals() { return 1u32 }
+        if cleared && drawn_cleared == 1u32 {
+            let d_lines: u32 = rd32(DRAWN + 4u64)
+            let c_lines: u32 = rd32(CMD + 4u64)
+            let d_stamps: u32 = rd32(DRAWN + 16u64)
+            let c_stamps: u32 = rd32(CMD + 16u64)
+            let d_runs: u32 = rd32(DRAWN + 28u64)
+            let c_runs: u32 = rd32(CMD + 28u64)
+            if d_runs > 0u32 && d_runs <= c_runs && d_lines <= c_lines && d_stamps <= c_stamps && (d_lines < c_lines || d_stamps < c_stamps) {
+                if !same_bytes(rd32(CMD).to_u64(), rd32(DRAWN).to_u64(), d_lines.to_u64() * 40u64) { return 0u32 }
+                if !same_bytes(rd32(CMD + 12u64).to_u64(), rd32(DRAWN + 12u64).to_u64(), d_stamps.to_u64() * 64u64) { return 0u32 }
+                let drp: u64 = rd32(DRAWN + 24u64).to_u64()
+                let crp: u64 = rd32(CMD + 24u64).to_u64()
+                if d_runs > 1u32 && !same_bytes(crp, drp, (d_runs - 1u32).to_u64() * 12u64) { return 0u32 }
+                let k: u64 = (d_runs - 1u32).to_u64()
+                let dk: u64 = drp + k * 12u64
+                let ck: u64 = crp + k * 12u64
+                if rd32(ck) != rd32(dk) || rd32(ck + 4u64) != rd32(dk + 4u64) || rd32(ck + 8u64) < rd32(dk + 8u64) { return 0u32 }
+                if rd32(ck + 8u64) == rd32(dk + 8u64) {
+                    wr32(DRAWN_SKIP_RUNS, d_runs)
+                    wr32(DRAWN_SKIP_PARTIAL, 0u32)
+                } else {
+                    wr32(DRAWN_SKIP_RUNS, d_runs - 1u32)
+                    wr32(DRAWN_SKIP_PARTIAL, rd32(dk + 8u64))
+                }
+                wr32(DRAWN_SKIP_LINES, d_lines)
+                wr32(DRAWN_SKIP_STAMPS, d_stamps)
+                return 2u32
+            }
+        }
+        if !cleared && has_runs && drawn_cleared == 0u32 && drawn_equals() { return 3u32 }
+        0u32
+    }
+}
+
+/// Leaves out the pen lines that cannot be seen: transparent ones and those beyond one side of the stage.
+/// Nothing is copied before the first of them. Result: (kept << 1) | (1 if they are at `out_ptr`, else 0).
+@overflow(wrap)
+@export("rt_pen_scan_lines")
+pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, half_h: f64, out_ptr: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let hw: f32 = half_w.to_f32()
+        let hh: f32 = half_h.to_f32()
+        let nhw: f32 = -hw
+        let nhh: f32 = -hh
+        let base: u64 = lines_ptr.to_u64() + first.to_u64() * 40u64
+        let out: u64 = out_ptr.to_u64()
+        let i: u32 = 0u32
+        let kept: u32 = 0u32
+        let compacting: bool = false
+        while i < count {
+            let pu: u64 = base + i.to_u64() * 40u64
+            let a: f32 = rdf32(pu + 12u64)
+            let visible: bool = if !(a > 0.0f32) {
+                false
+            } else {
+                let x0: f32 = rdf32(pu + 24u64)
+                let y0: f32 = rdf32(pu + 28u64)
+                if x0 > nhw && x0 < hw && y0 > nhh && y0 < hh {
+                    true
+                } else {
+                    let r: f32 = rdf32(pu + 16u64) * 0.5f32 + 1.5f32
+                    let x1: f32 = x0 + rdf32(pu + 32u64)
+                    let y1: f32 = y0 + rdf32(pu + 36u64)
+                    let lo_x: f32 = nhw - r
+                    let hi_x: f32 = hw + r
+                    let lo_y: f32 = nhh - r
+                    let hi_y: f32 = hh + r
+                    !((x0 < lo_x && x1 < lo_x) || (x0 > hi_x && x1 > hi_x) ||
+                      (y0 < lo_y && y1 < lo_y) || (y0 > hi_y && y1 > hi_y))
+                }
+            }
+            if !visible {
+                if !compacting {
+                    compacting = true
+                    copy_bytes(out, base, i.to_u64() * 40u64)
+                    kept = i
+                }
+            } else if compacting {
+                let qu: u64 = out + kept.to_u64() * 40u64
+                wr64(qu, rd64(pu))
+                wr64(qu + 8u64, rd64(pu + 8u64))
+                wr64(qu + 16u64, rd64(pu + 16u64))
+                wr64(qu + 24u64, rd64(pu + 24u64))
+                wr64(qu + 32u64, rd64(pu + 32u64))
+                kept += 1u32
+            }
+            i += 1u32
+        }
+        if compacting { (kept << 1u32) | 1u32 } else { count << 1u32 }
+    }
+}
+
+/// Prepares 64-byte pen stamp records into 80-byte draw records, matching the JS
+/// `_drawStamps` pipeline (computeDrawableAffine, aabbFromAffine, stage clamp/cull,
+/// convertEffects). Returns the number of kept stamps packed at `out_ptr + kept * 80`.
+/// 80-byte record: [0]m0 [4]m1 [8]m4 [12]m5 [16]m12 [20]m13
+/// [24]fx0 [28]fx1 [32]fx2 [36]fx3 [40]fx4 [44]fx5 [48]fx6 [52]mask
+/// [56]gid(u32) [60]flags(u32) [64]dsx [68]dsy [72]area [76]rdir
+/// flags: bit0 = rdir multiple of 90, bit1 = area > 4000, bit2 = 100% scale,
+/// bits 4..10 = effect mask (so JS reads `flags >>> 4`).
+@overflow(wrap)
+@export("rt_pen_prep_stamps")
+pub fn rt_pen_prep_stamps(stamps_ptr: u32, first: u32, count: u32, half_w: f64, half_h: f64, q: f64, hq: u32, out_ptr: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let metrics_base: u32 = rd32(ctrl(C_METRICS))
+        let metrics_count: u32 = rd32(ctrl(C_METRICS_COUNT))
+        if count == 0u32 || metrics_base == 0u32 || metrics_count == 0u32 { return 0u32 }
+        let base: u64 = stamps_ptr.to_u64() + first.to_u64() * 64u64
+        let out: u64 = out_ptr.to_u64()
+        let nhw: f64 = -half_w
+        let nhh: f64 = -half_h
+        let exact_half: bool = (half_w * q).floor() == half_w * q && (half_h * q).floor() == half_h * q
+        let high_q: bool = hq != 0u32
+        let mcount: f64 = metrics_count.to_f64()
+
+        // Cached affine for the common move-only case (same costume, direction, size, rotation style).
+        let cache_gid: u32 = 0xffff_ffffu32
+        let cache_dir: f32 = 0.0f32
+        let cache_size: f32 = 0.0f32
+        let cache_rot: i32 = -1
+        let cache_sx: f64 = 0.0
+        let cache_sy: f64 = 0.0
+        let cache_rdir: f64 = 0.0
+        let cache_m0: f64 = 0.0
+        let cache_m1: f64 = 0.0
+        let cache_m4: f64 = 0.0
+        let cache_m5: f64 = 0.0
+        let cache_offx: f64 = 0.0
+        let cache_offy: f64 = 0.0
+        let cache_width: f64 = 0.0
+        let cache_height: f64 = 0.0
+        let cache_cx: f64 = 0.0
+        let cache_cy: f64 = 0.0
+
+        // Cached direction -> f32-rounded rotation matrix, as in math.js.
+        let rot_dir: f64 = 90.0
+        let rot00: f64 = -1.0
+        let rot01: f64 = SINE_OF_PI
+        let rot10: f64 = -SINE_OF_PI
+        let rot11: f64 = -1.0
+
+        // Cached effect conversion, as in effects.js.
+        let fx_valid: bool = false
+        let last_e0: f64 = 0.0
+        let last_e1: f64 = 0.0
+        let last_e2: f64 = 0.0
+        let last_e3: f64 = 0.0
+        let last_e4: f64 = 0.0
+        let last_e5: f64 = 0.0
+        let last_e6: f64 = 0.0
+        let last_fx0: f64 = 0.0
+        let last_fx1: f64 = 0.0
+        let last_fx2: f64 = 0.0
+        let last_fx3: f64 = 0.0
+        let last_fx4: f64 = 0.0
+        let last_fx5: f64 = 0.0
+        let last_fx6: f64 = 0.0
+        let last_mask: u32 = 0u32
+
+        let kept: u32 = 0u32
+        let i: u32 = 0u32
+        while i < count {
+            let p: u64 = base + i.to_u64() * 64u64
+            let e6: f64 = rdf32(p + 48u64).to_f64()
+            if !(e6 >= 99.81) {
+                let gid_f: f32 = rdf32(p)
+                if gid_f >= -0.5f32 {
+                    let gid_d: f64 = (gid_f.to_f64() + 0.5).floor()
+                    if gid_d >= 0.0 && gid_d < mcount {
+                        let gid: u32 = gid_d.to_u32()
+                        let x: f64 = rdf32(p + 4u64).to_f64()
+                        let y: f64 = rdf32(p + 8u64).to_f64()
+                        let dir: f64 = rdf32(p + 12u64).to_f64()
+                        let size: f64 = rdf32(p + 16u64).to_f64()
+                        let rot: i32 = rdf32(p + 20u64).to_i32()
+                        let dir_f: f32 = dir.to_f32()
+                        let size_f: f32 = size.to_f32()
+                        let m0: f64 = 0.0
+                        let m1: f64 = 0.0
+                        let m4: f64 = 0.0
+                        let m5: f64 = 0.0
+                        let m12: f64 = 0.0
+                        let m13: f64 = 0.0
+                        let offx: f64 = 0.0
+                        let offy: f64 = 0.0
+                        let rdir: f64 = 0.0
+                        let sx: f64 = 0.0
+                        let sy: f64 = 0.0
+                        if gid == cache_gid && dir_f == cache_dir && size_f == cache_size && rot == cache_rot {
+                            // moveDrawableAffine: only the translation changes.
+                            m0 = cache_m0; m1 = cache_m1; m4 = cache_m4; m5 = cache_m5
+                            offx = cache_offx; offy = cache_offy; rdir = cache_rdir
+                            sx = cache_sx; sy = cache_sy
+                            let xf: f64 = single(if high_q { x } else { round_js(x) })
+                            let yf: f64 = single(if high_q { y } else { round_js(y) })
+                            m12 = single(offx + xf)
+                            m13 = single(offy + yf)
+                        } else {
+                            let width: f64 = 0.0
+                            let height: f64 = 0.0
+                            let cx: f64 = 0.0
+                            let cy: f64 = 0.0
+                            if gid != cache_gid {
+                                let me: u64 = metrics_base.to_u64() + gid.to_u64() * 32u64
+                                width = rdf64(me)
+                                height = rdf64(me + 8u64)
+                                cx = rdf64(me + 16u64)
+                                cy = rdf64(me + 24u64)
+                                cache_width = width; cache_height = height; cache_cx = cx; cache_cy = cy
+                            } else {
+                                width = cache_width; height = cache_height; cx = cache_cx; cy = cache_cy
+                            }
+                            sx = single(size)
+                            sy = single(size)
+                            rdir = dir
+                            if rot == 2i32 {
+                                rdir = 90.0
+                            } else if rot == 1i32 {
+                                rdir = 90.0
+                                sx = single((if dir < 0.0 { -1.0 } else { 1.0 }) * size)
+                            }
+                            let cr00: f64 = -1.0
+                            let cr01: f64 = SINE_OF_PI
+                            let cr10: f64 = -SINE_OF_PI
+                            let cr11: f64 = -1.0
+                            if rdir == 90.0 {
+                                // fixed 90-degree rotation from math.js
+                            } else if rdir == rot_dir {
+                                cr00 = rot00; cr01 = rot01; cr10 = rot10; cr11 = rot11
+                            } else {
+                                let radians: f64 = (270.0 - rdir) * (std.f64.PI / 180.0)
+                                cr00 = single(std.f64.cos(radians))
+                                cr01 = single(std.f64.sin(radians))
+                                cr10 = single(-std.f64.sin(radians))
+                                cr11 = cr00
+                                rot_dir = rdir
+                                rot00 = cr00; rot01 = cr01; rot10 = cr10; rot11 = cr11
+                            }
+                            let xf: f64 = single(if high_q { x } else { round_js(x) })
+                            let yf: f64 = single(if high_q { y } else { round_js(y) })
+                            let adj0: f64 = single(((cx - width / 2.0) * sx) / 100.0)
+                            let adj1: f64 = single((((cy - height / 2.0) * sy) / 100.0) * -1.0)
+                            let sc0: f64 = single((width * sx) / 100.0)
+                            let sc1: f64 = single((height * sy) / 100.0)
+                            m0 = single(sc0 * cr00)
+                            m1 = single(sc0 * cr01)
+                            m4 = single(sc1 * cr10)
+                            m5 = single(sc1 * cr11)
+                            offx = cr00 * adj0 + cr10 * adj1
+                            offy = cr01 * adj0 + cr11 * adj1
+                            m12 = single(offx + xf)
+                            m13 = single(offy + yf)
+                            cache_gid = gid; cache_dir = dir_f; cache_size = size_f; cache_rot = rot
+                            cache_sx = sx; cache_sy = sy; cache_rdir = rdir
+                            cache_m0 = m0; cache_m1 = m1; cache_m4 = m4; cache_m5 = m5
+                            cache_offx = offx; cache_offy = offy
+                        }
+                        let hx: f64 = 0.5 * (std.f64.abs(m0) + std.f64.abs(m4))
+                        let hy: f64 = 0.5 * (std.f64.abs(m1) + std.f64.abs(m5))
+                        let left: f64 = m12 - hx
+                        let right: f64 = m12 + hx
+                        let bottom: f64 = m13 - hy
+                        let top: f64 = m13 + hy
+                        if !(exact_half && (right <= nhw || left >= half_w || top <= nhh || bottom >= half_h)) {
+                            let bl: f64 = if left < nhw { nhw } else if left > half_w { half_w } else { left }
+                            let br: f64 = if right < nhw { nhw } else if right > half_w { half_w } else { right }
+                            let bb: f64 = if bottom < nhh { nhh } else if bottom > half_h { half_h } else { bottom }
+                            let bt: f64 = if top < nhh { nhh } else if top > half_h { half_h } else { top }
+                            if !((br * q).ceil() <= (bl * q).floor() || (bt * q).ceil() <= (bb * q).floor()) {
+                                let e0: f64 = rdf32(p + 24u64).to_f64()
+                                let e1: f64 = rdf32(p + 28u64).to_f64()
+                                let e2: f64 = rdf32(p + 32u64).to_f64()
+                                let e3: f64 = rdf32(p + 36u64).to_f64()
+                                let e4: f64 = rdf32(p + 40u64).to_f64()
+                                let e5: f64 = rdf32(p + 44u64).to_f64()
+                                let fx0: f64 = 0.0
+                                let fx1: f64 = 0.0
+                                let fx2: f64 = 0.0
+                                let fx3: f64 = 0.0
+                                let fx4: f64 = 0.0
+                                let fx5: f64 = 0.0
+                                let fx6: f64 = 0.0
+                                let mask: u32 = 0u32
+                                if !fx_valid || e0 != last_e0 || e1 != last_e1 || e2 != last_e2 || e3 != last_e3 || e4 != last_e4 || e5 != last_e5 || e6 != last_e6 {
+                                    fx0 = e0
+                                    fx1 = if e1 == e1 { 1.0 } else { e1 }
+                                    fx2 = -e2
+                                    fx3 = if e3 == e3 { 0.0 } else { e3 }
+                                    fx4 = if e4 == e4 { 1.0 } else { e4 }
+                                    fx5 = e5
+                                    fx6 = if e6 == e6 { 1.0 } else { e6 }
+                                    if e0 != 0.0 && e0 == e0 {
+                                        mask |= 1u32
+                                        fx0 = (e0 / 200.0) % 1.0
+                                    }
+                                    if e1 != 0.0 && e1 == e1 {
+                                        mask |= 2u32
+                                        let v: f64 = (e1 + 100.0) / 100.0
+                                        fx1 = if v > 0.0 { v } else if v != v { v } else { 0.0 }
+                                    }
+                                    if e2 != 0.0 && e2 == e2 {
+                                        mask |= 4u32
+                                        fx2 = -e2 * std.f64.PI / 180.0
+                                    }
+                                    if e3 != 0.0 && e3 == e3 {
+                                        mask |= 8u32
+                                        fx3 = std.f64.abs(e3) / 10.0
+                                    }
+                                    if e4 != 0.0 && e4 == e4 {
+                                        mask |= 16u32
+                                        let m: f64 = round_js((std.f64.abs(e4) + 10.0) / 10.0)
+                                        fx4 = if m < 1.0 { 1.0 } else if m > 512.0 { 512.0 } else { m }
+                                    }
+                                    if e5 != 0.0 && e5 == e5 {
+                                        mask |= 32u32
+                                        let v: f64 = if e5 < -100.0 { -100.0 } else { e5 }
+                                        fx5 = (if v > 100.0 { 100.0 } else { v }) / 100.0
+                                    }
+                                    if e6 != 0.0 && e6 == e6 {
+                                        mask |= 64u32
+                                        let v: f64 = if e6 < 0.0 { 0.0 } else { e6 }
+                                        let v2: f64 = if v > 100.0 { 100.0 } else { v }
+                                        fx6 = 1.0 - v2 / 100.0
+                                    }
+                                    last_e0 = e0; last_e1 = e1; last_e2 = e2; last_e3 = e3
+                                    last_e4 = e4; last_e5 = e5; last_e6 = e6
+                                    last_fx0 = fx0; last_fx1 = fx1; last_fx2 = fx2; last_fx3 = fx3
+                                    last_fx4 = fx4; last_fx5 = fx5; last_fx6 = fx6
+                                    last_mask = mask
+                                    fx_valid = true
+                                } else {
+                                    fx0 = last_fx0; fx1 = last_fx1; fx2 = last_fx2; fx3 = last_fx3
+                                    fx4 = last_fx4; fx5 = last_fx5; fx6 = last_fx6
+                                    mask = last_mask
+                                }
+                                if !(fx6 < 0.0019) {
+                                    let dsx: f64 = sx * q
+                                    let dsy: f64 = sy * q
+                                    let area: f64 = (br - bl) * (bt - bb)
+                                    let mut_flags: u32 = 0u32
+                                    if (rdir % 90.0) == 0.0 { mut_flags |= 1u32 }
+                                    if area > 4000.0 { mut_flags |= 2u32 }
+                                    let adx: f64 = std.f64.abs(dsx)
+                                    let ady: f64 = std.f64.abs(dsy)
+                                    if adx > 99.0 && adx < 101.0 && ady > 99.0 && ady < 101.0 { mut_flags |= 4u32 }
+                                    mut_flags |= (mask & 127u32) << 4u32
+                                    let o: u64 = out + kept.to_u64() * 80u64
+                                    wrf32(o, m0.to_f32())
+                                    wrf32(o + 4u64, m1.to_f32())
+                                    wrf32(o + 8u64, m4.to_f32())
+                                    wrf32(o + 12u64, m5.to_f32())
+                                    wrf32(o + 16u64, m12.to_f32())
+                                    wrf32(o + 20u64, m13.to_f32())
+                                    wrf32(o + 24u64, fx0.to_f32())
+                                    wrf32(o + 28u64, fx1.to_f32())
+                                    wrf32(o + 32u64, fx2.to_f32())
+                                    wrf32(o + 36u64, fx3.to_f32())
+                                    wrf32(o + 40u64, fx4.to_f32())
+                                    wrf32(o + 44u64, fx5.to_f32())
+                                    wrf32(o + 48u64, fx6.to_f32())
+                                    wrf32(o + 52u64, mask.to_f32())
+                                    wr32(o + 56u64, gid)
+                                    wr32(o + 60u64, mut_flags)
+                                    wrf32(o + 64u64, dsx.to_f32())
+                                    wrf32(o + 68u64, dsy.to_f32())
+                                    wrf32(o + 72u64, area.to_f32())
+                                    wrf32(o + 76u64, rdir.to_f32())
+                                    kept += 1u32
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1u32
+        }
+        kept
     }
 }
 
@@ -4820,15 +5266,22 @@ priv fn pen_line_words_off(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in
     let dx: f64 = x1 - x0
     let dy: f64 = y1 - y0
     let len: f64 = std.f64.sqrt(dx * dx + dy * dy)
+    let diamf: f32 = diameter.to_f32()
+    let x0f: f32 = x0.to_f32()
+    let ny0f: f32 = (-y0).to_f32()
+    let ba: u64 = rd64(t + 176u64)
     // Target RGBA is already premultiplied as required by the contract.
     wr64(q, rd64(t + 168u64))
-    wr64(q + 8u64, rd64(t + 176u64))
-    wrf32(q + 16u64, diameter.to_f32())
+    wr64(q + 8u64, ba)
+    wrf32(q + 16u64, diamf)
     wrf32(q + 20u64, len.to_f32())
-    wrf32(q + 24u64, x0.to_f32())
-    wrf32(q + 28u64, (-y0).to_f32())
+    wrf32(q + 24u64, x0f)
+    wrf32(q + 28u64, ny0f)
     wrf32(q + 32u64, dx.to_f32())
     wrf32(q + 36u64, (-dy).to_f32())
+    let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
+    let outside: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
+    if outside { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + 1u32) }
 }
 
 // 同じ色と太さで真ん中の点を分かつ2本。色と中点の計算を1回にする。
@@ -4847,15 +5300,20 @@ priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1i
     let dy2: f64 = y2 - y1
     let rg: u64 = rd64(t + 168u64)
     let ba: u64 = rd64(t + 176u64)
-    let width: u32 = diameter.to_f32().to_bits()
+    let diamf: f32 = diameter.to_f32()
+    let x0f: f32 = x0.to_f32()
+    let ny0f: f32 = (-y0).to_f32()
+    let x1f: f32 = x1.to_f32()
+    let ny1f: f32 = (-y1).to_f32()
+    let width: u32 = diamf.to_bits()
     wr64(q, rg)
     wr64(q + 8u64, ba)
     wr32(q + 16u64, width)
     let dd1: f64 = dx1 * dx1 + dy1 * dy1
     let len1: f64 = std.f64.sqrt(dd1)
     wrf32(q + 20u64, len1.to_f32())
-    wrf32(q + 24u64, x0.to_f32())
-    wrf32(q + 28u64, (-y0).to_f32())
+    wrf32(q + 24u64, x0f)
+    wrf32(q + 28u64, ny0f)
     wrf32(q + 32u64, dx1.to_f32())
     wrf32(q + 36u64, (-dy1).to_f32())
     wr64(q + 40u64, rg)
@@ -4864,10 +5322,15 @@ priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1i
     let dd2: f64 = dx2 * dx2 + dy2 * dy2
     let len2: f64 = if dd2 == dd1 { len1 } else { std.f64.sqrt(dd2) }
     wrf32(q + 60u64, len2.to_f32())
-    wrf32(q + 64u64, x1.to_f32())
-    wrf32(q + 68u64, (-y1).to_f32())
+    wrf32(q + 64u64, x1f)
+    wrf32(q + 68u64, ny1f)
     wrf32(q + 72u64, dx2.to_f32())
     wrf32(q + 76u64, (-dy2).to_f32())
+    let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
+    let outside0: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
+    let outside1: bool = !(a > 0.0f32) || !(x1f > -240.0f32 && x1f < 240.0f32 && ny1f > -180.0f32 && ny1f < 180.0f32)
+    let oc: u32 = (if outside0 { 1u32 } else { 0u32 }) + (if outside1 { 1u32 } else { 0u32 })
+    if oc != 0u32 { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + oc) }
 }
 
 @overflow(wrap)
@@ -4903,6 +5366,7 @@ pub fn rt_pen_clear() {
         wr32(CMD + 28u64, 0u32)
         wr32(CMD + 36u64, 1u32)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_OUTSIDE_COUNT, 0u32)
         wr32(CMD_SEEN, 1u32)
     }
 }
@@ -6984,6 +7448,9 @@ pub fn rt_init() {
 
         zero_bytes(CMD, 100u64)
         wr32(CMD + 40u64, 0xffff_ffffu32)
+        wr32(CMD_OUTSIDE_COUNT, 0u32)
+        zero_bytes(DRAWN_CLEARED, 28u64)
+        wr32(DRAWN_CLEARED, 2u32)
 
         let empty: u32 = fixed_string_constant("")
         let t: u32 = fixed_string_constant("true")
@@ -7077,6 +7544,9 @@ pub fn root(flag: u32) -> u32 {
         rt_bounce(0u32)
         rt_pen_clear()
         let _ = rt_pen_repeats()
+        let _ = rt_pen_plan()
+        let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0u32)
+        let _ = rt_pen_prep_stamps(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32, 0u32)
         rt_pen_down(0u32)
         rt_pen_up(0u32)
         rt_pen_size(0u32, 1.0)
