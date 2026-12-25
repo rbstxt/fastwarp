@@ -757,7 +757,7 @@ impl<I: VCodeInst> VCode<I> {
                     .sum();
                 if count <= MAX_LOOP_INSTS {
                     insts[first] = count;
-                    inside[first..last[first]].fill(true);
+                    inside[first..last[first]].fill(count <= 2 * MAX_SHORT_INSTS);
                 }
             }
             next_loop = first;
