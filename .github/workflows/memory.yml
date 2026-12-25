@@ -7,30 +7,26 @@ on:
   workflow_dispatch:
     inputs:
       ids: { description: "Project IDs separated by spaces (empty: the bench list)", default: "" }
-      reps: { description: "Runs per engine", default: "1" }
-      seconds: { description: "Seconds of recorded play", default: "5" }
-      shards: { description: "Parallel jobs", default: "14" }
+      reps: { description: "Runs per engine", default: "3" }
+      seconds: { description: "Seconds of recorded play", default: "60" }
 permissions: { contents: read }
 defaults: { run: { working-directory: engine } }
 
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    outputs: { shards: "${{ steps.plan.outputs.shards }}" }
+    outputs: { ids: "${{ steps.plan.outputs.ids }}" }
     steps:
       - uses: actions/checkout@v4
       - id: plan
         env:
           IDS: "${{ inputs.ids }}"
-          SHARDS: "${{ inputs.shards || 14 }}"
           BENCH: "1274137785 650322979 531881458 475073453 1059423894 1143869507 621621130 1137819146 425324462 1146991627 318213127 324569477 1311913398 206806888 481420453 548530933 679978803 428363521 588966846 1365489671 404180855 600000221 557412338 290745095 307476661 1240409773 1380923071 1352688600 1333224299 443393622 486632504 868871493 164324717 622435399 1314014925 1201938491 1064904414 839537501 1297090962 310372816 1293827690"
         run: |
           node -e '
             const ids = (process.env.IDS || process.env.BENCH).split(/\s+/).filter(Boolean);
             if (ids.some(id => !/^\d+$/.test(id))) throw new Error("bad id");
-            const n = Math.max(1, Math.min(ids.length, +process.env.SHARDS || 14));
-            const parts = Array.from({length: n}, (_, i) => ({shard: i, ids: ids.filter((_, k) => k % n === i).join(" ")}));
-            console.log("shards=" + JSON.stringify(parts));' >> "$GITHUB_OUTPUT"
+            console.log("ids=" + JSON.stringify(ids));' >> "$GITHUB_OUTPUT"
 
   build:
     runs-on: ubuntu-24.04
@@ -46,11 +42,11 @@ jobs:
   measure:
     needs: [plan, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: 16
-      matrix: { include: "${{ fromJSON(needs.plan.outputs.shards) }}" }
+      matrix: { id: "${{ fromJSON(needs.plan.outputs.ids) }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,29 +61,26 @@ jobs:
           git init -q "$RUNNER_TEMP/pianola"
           git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
           git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
-      - name: Make the manifest of this shard
+      - name: Make the manifest of this project
         working-directory: engine
-        env: { IDS: "${{ matrix.ids }}" }
-        run: node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" "$RUNNER_TEMP/manifest.json" --ids "$(echo "$IDS" | tr ' ' ,)" > /dev/null
-      - name: Measure each project in both engines
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" "$RUNNER_TEMP/manifest.json" --ids "$ID" > /dev/null
+      - name: Measure the project in both engines
         working-directory: engine
         env:
-          IDS: "${{ matrix.ids }}"
+          ID: "${{ matrix.id }}"
           REPS: "${{ inputs.reps || 3 }}"
           SECONDS: "${{ inputs.seconds || 60 }}"
         run: |
           mkdir -p out
-          for id in $IDS; do
-            node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay --ids "$id"
-            timeout 900 node tools/conform/memory.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --reps "$REPS" --seconds "$SECONDS" --corpus-root replay --out "out/memory-$id.json" || echo "::warning::$id did not finish"
-            rm -rf "corpus/replay/$id"
-          done
-      - name: Remove the fetched projects
+          node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay --ids "$ID"
+          timeout 900 node tools/conform/memory.mjs --manifest "$RUNNER_TEMP/manifest.json" --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$ID" --reps "$REPS" --seconds "$SECONDS" --corpus-root replay --out "out/memory-$ID.json" || echo "::warning::$ID did not finish"
+      - name: Remove the fetched project
         if: always()
         run: rm -rf corpus/replay
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "memory-${{ matrix.shard }}", path: engine/out/memory-*.json, if-no-files-found: ignore, retention-days: 7 }
+        with: { name: "memory-${{ matrix.id }}", path: engine/out/memory-*.json, if-no-files-found: ignore, retention-days: 7 }
 
   summary:
     needs: measure

@@ -80,6 +80,25 @@ const browserMemory = dir => {
   return {...by, total: tree.reduce((sum, p) => sum + p.rss, 0), processes: tree.length};
 };
 
+// Stops the browser of a run that did not close in time (and everything it started).
+const killBrowser = dir => {
+  const all = readProc();
+  if (!all) return;
+  const main = all.find(p => p.cmd.includes(dir) && !/--type=/.test(p.cmd));
+  if (!main) return;
+  const kids = new Map();
+  for (const p of all) {
+    if (!kids.has(p.ppid)) kids.set(p.ppid, []);
+    kids.get(p.ppid).push(p);
+  }
+  const stack = [main];
+  while (stack.length) {
+    const p = stack.pop();
+    for (const k of kids.get(p.pid) || []) stack.push(k);
+    try { process.kill(p.pid, 'SIGKILL'); } catch (_) { /* already gone */ }
+  }
+};
+
 // ---- GL calls, to count live textures and their bytes ---------------------------------------
 
 const GL_INIT = `(() => {
@@ -216,11 +235,11 @@ async function runOnce(engine, entry, recording, {seconds, corpusId, corpusDir})
     await page.addScriptTag({url: `http://127.0.0.1:${port}/tools/conform/memory-page.js`});
 
     if (engine === 'bw') {
-      await page.waitForSelector('.cover-start:not([hidden])', {timeout: 180_000});
-      await withTimeout(page.evaluate(() => MemoryBench.settleBW(45_000)), 60_000, 'settleBW');
+      await page.waitForSelector('.cover-start:not([hidden])', {timeout: 120_000});
+      await withTimeout(page.evaluate(() => MemoryBench.settleBW(25_000)), 35_000, 'settleBW');
     } else {
-      await withTimeout(page.evaluate(id => ref.load(id, {virtual: false}), corpusId), 180_000, 'load');
-      await withTimeout(page.evaluate(() => MemoryBench.settleTW(45_000)), 60_000, 'settleTW');
+      await withTimeout(page.evaluate(id => ref.load(id, {virtual: false}), corpusId), 120_000, 'load');
+      await withTimeout(page.evaluate(() => MemoryBench.settleTW(25_000)), 35_000, 'settleTW');
     }
     log('loaded');
 
@@ -256,7 +275,15 @@ async function runOnce(engine, entry, recording, {seconds, corpusId, corpusDir})
     result.error = String(error && error.stack || error).slice(0, 1200);
     log(`error: ${result.error.split('\n')[0]}`);
   } finally {
-    if (context) await Promise.race([context.close().catch(() => {}), new Promise(done => setTimeout(done, 10_000))]);
+    if (context) {
+      const closed = await Promise.race([
+        context.close().then(() => true).catch(() => true),
+        new Promise(done => setTimeout(() => done(false), 10_000))
+      ]);
+      if (!closed) log('browser did not close; stopping it');
+    }
+    killBrowser(userDataDir);
+    await new Promise(done => setTimeout(done, 150));
     try { rmSync(userDataDir, {recursive: true, force: true}); } catch (_) { /* best effort */ }
   }
   return result;

@@ -249,8 +249,10 @@
       }
     };
     vm.postIOData('mouse', {...client(0, 0), canvasWidth: runtime.stageWidth, canvasHeight: runtime.stageHeight});
+    const recFps = recording.framerate || 30;
     state.tick = () => {
-      const time = (realNow() - state.t0) * (recording.framerate || 30) / 1000;
+      const started = realNow();
+      const time = (started - state.t0) * recFps / 1000;
       while (state.next < recording.inputs.length && recording.inputs[state.next].frame <= time) {
         const ev = recording.inputs[state.next++];
         if (!(state.next === 1 && ev.type === 'greenFlag')) apply(ev);
@@ -258,6 +260,9 @@
       state.mouseHold();
       runtime._step();
       state.frame++;
+      // Like a player that waits for the GPU: never queue frames ahead of what is drawn.
+      try { const gl = renderer.gl; if (gl) gl.finish(); } catch (_) { /* lost context */ }
+      if (state.on) state.timer = setTimeout(state.tick, Math.max(0, 1000 / recFps - (realNow() - started)));
     };
     window.__memTW = state;
     return true;
@@ -377,13 +382,13 @@
       s.t0 = realNow();
       s.on = true;
       ref.vm.greenFlag();
-      s.timer = setInterval(s.tick, 1000 / (s.recording.framerate || 30));
+      s.timer = setTimeout(s.tick, 0);
     },
     stopTW () {
       const s = window.__memTW;
       if (!s) return 0;
       s.on = false;
-      clearInterval(s.timer);
+      clearTimeout(s.timer);
       s.timer = 0;
       return s.frame;
     },
