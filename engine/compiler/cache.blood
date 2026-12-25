@@ -1197,10 +1197,19 @@ fn plain_size(c: C, head: u64) -> u64 {
     size
 }
 
+/// 式iが、変数を整数で持てばi32だけで計算できる形か。引数などが混ざるとf64での計算になり、持ち替える分だけ損をする
+fn whole_like(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Num { return n.f == n.f.floor() }
+    if n.op is .Var | .Len { return true }
+    (n.op is .Add | .Sub | .Mul | .Mod) && whole_like(c, n.a) && whole_like(c, n.b)
+}
+
 /// 番号の式iが、vの1次式か
 fn offset_of(c: C, i: u64, v: u64) -> bool {
     let n = c.ns[i]
     if n.op == Op.Var { return n.a == v }
+    if n.op == Op.Mul && !(whole_like(c, n.a) && whole_like(c, n.b)) { return false }
     (n.op is .Add | .Sub | .Mul) && (offset_of(c, n.a, v) || offset_of(c, n.b, v))
 }
 
@@ -1584,19 +1593,24 @@ pub fn const_loop_ints(c: C, s: S, m: Vec<u64>, before: Vec<u64>, guesses: Vec<u
     let ok = Vec.filled<bool>(n, true)
     let saw = Vec.filled<bool>(n, false)
     if const_writes_walk(c, s.b, mut lo, mut hi, mut ok, mut saw, 0) > 120 { return found }
+    // 確かめるには、確かめに落ちたときの版も要る。大きな本体を2つ持つと、関数全体が遅くなる
+    let small = plain_size(c, s.b) <= 24
     for v in 0..n {
         if found.len() >= 6 { break }
         if !ok[v] || !saw[v] || c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 || (m[v] & 22) != 2 { continue }
         if has_id(guesses, v) { continue }
         let rlo = if lo[v] < 0 { lo[v] } else { 0 }
         let rhi = if hi[v] > 0 { hi[v] } else { 0 }
+        let known = false
         if (before[v] >> 8) != 0 {
             let b0 = c.bounds[(before[v] >> 8) - 1]
             if b0.lo <= b0.hi && b0.lo >= -1000000000 && b0.hi <= 1000000000 {
+                known = true
                 if b0.lo < rlo { rlo = b0.lo }
                 if b0.hi > rhi { rhi = b0.hi }
             }
         }
+        if !known && !small { continue }
         found.push((v, Bounds { lo: rlo, hi: rhi }))
     }
     found
