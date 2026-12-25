@@ -332,105 +332,6 @@ fn collect_stmt_offs(c: C, s: S, mut hits: Vec<(u64, u64, i64)>) {
     }
 }
 
-fn has_offs(hits: Vec<(u64, u64, i64)>, l: u64, v: u64) -> bool {
-    for h in hits {
-        if h.0 == l && h.1 == v { return true }
-    }
-    false
-}
-
-/// (v + lo - 1) <u len && (v + hi - 1) <u len を積む (lo == hi のときは1回だけ)
-fn emit_bounds_check(mut c: C, m: Vec<u64>, l: u64, v: u64, lo: i64, hi: i64) {
-    split(mut c, m)
-    need_data(mut c, l)
-    let tv = local(mut c, TI)
-    let tlen = local(mut c, TI)
-    push_var_i32(mut c, v)
-    c.set_(tv)
-    read(mut c, l)
-    c.set_(tlen)
-    c.get_(tv)
-    if lo - 1 != 0 {
-        c.i32(lo - 1)
-        c.b(0x6A)
-    }
-    c.get_(tlen)
-    c.b(0x49)
-    if hi != lo {
-        c.get_(tv)
-        if hi - 1 != 0 {
-            c.i32(hi - 1)
-            c.b(0x6A)
-        }
-        c.get_(tlen)
-        c.b(0x49)
-        c.b(0x71)
-    }
-    free(mut c, TI, tlen)
-    free(mut c, TI, tv)
-}
-
-/// 条件がリストを読まない if: 条件を先に評価し、真のときだけ本体の入口で1回の境界検査を行う。
-/// 条件が偽の周では本体の要素に触れないので、そこに検査を増やさない
-fn coalesce_if_body(mut c: C, s: S, l: u64, v: u64, lo: i64, hi: i64) -> bool {
-    if const_cond(c, s.a) >= 0 { return false }
-    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
-    walk(c, s.b, mut m)
-    walk(c, s.c, mut m)
-    c.forks = true
-    cond(mut c, s.a)
-    let t = local(mut c, TI)
-    c.set_(t)
-    split(mut c, m)
-    c.get_(t)
-    free(mut c, TI, t)
-    let saved_lc = lcache_enter_branch(mut c)
-    let saved_bc = c.bchecked.clone()
-    c.rel.push(FAIR + c.o.len())
-    if_(mut c)
-    release(mut c)
-    let before = c.have.clone()
-    emit_bounds_check(mut c, m, l, v, lo, hi)
-    let twice = c.twice
-    let mark = c.spilled.len()
-    c.twice = true
-    let saved_lc2 = lcache_enter_branch(mut c)
-    let saved_bc2 = c.bchecked.clone()
-    let before2 = c.have.clone()
-    if_(mut c)
-    c.bchecked.push(IxRange { l: l, v: v, lo: lo, hi: hi })
-    list_of(mut c, s.b)
-    settle(mut c, before2, m)
-    let inner = std.mem.take(mut c.have)
-    unspill(mut c, mark)
-    c.twice = twice
-    c.bchecked = saved_bc2.clone()
-    lcache_reset_branch(mut c, saved_lc2)
-    c.have = before2.clone()
-    else_(mut c)
-    c.apiece = true
-    list_of(mut c, s.b)
-    c.apiece = false
-    settle(mut c, before2, m)
-    end(mut c)
-    meet(mut c, inner)
-    lcache_exit_branch(mut c, saved_lc2, saved_bc2, m)
-    settle(mut c, before, m)
-    let then = std.mem.take(mut c.have)
-    c.bchecked = saved_bc.clone()
-    lcache_reset_branch(mut c, saved_lc)
-    c.have = before.clone()
-    if s.c != 0 {
-        else_(mut c)
-        list_of(mut c, s.c)
-        settle(mut c, before, m)
-    }
-    end(mut c)
-    meet(mut c, then)
-    lcache_exit_branch(mut c, saved_lc, saved_bc, m)
-    true
-}
-
 /// 非 proven ループで同じリスト L の L[v + lo] .. L[v + hi] を複数回参照するとき、
 /// 1 回の境界検査で全体を範囲内と確定させるガードを張る (失敗時は通常の文へ)。
 pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
@@ -440,27 +341,17 @@ pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
     if s.op == Sp.If && (has_call(c, s.a) || s.b == 0) { return false }
     if s.op == Sp.Set && has_call(c, s.b) { return false }
     if s.op == Sp.Replace && (has_call(c, s.b) || has_call(c, s.c)) { return false }
-    let cond_hits: Vec<(u64, u64, i64)> = []
-    let then_hits: Vec<(u64, u64, i64)> = []
-    let else_hits: Vec<(u64, u64, i64)> = []
+    let hits: Vec<(u64, u64, i64)> = []
+    collect_stmt_offs(c, s, mut hits)
     if s.op == Sp.If {
-        collect_list_offs(c, s.a, mut cond_hits)
-        if s.b != 0 && c.ss[s.b].nx == 0 { collect_stmt_offs(c, c.ss[s.b], mut then_hits) }
-        if s.c != 0 && c.ss[s.c].nx == 0 { collect_stmt_offs(c, c.ss[s.c], mut else_hits) }
         let cur = s.b
         let cnt: u64 = 0
         while cur != 0 && cnt < 4 {
-            collect_stmt_offs(c, c.ss[cur], mut then_hits)
+            collect_stmt_offs(c, c.ss[cur], mut hits)
             cur = c.ss[cur].nx
             cnt += 1
         }
-    } else {
-        collect_stmt_offs(c, s, mut then_hits)
     }
-    let hits: Vec<(u64, u64, i64)> = []
-    for i in 0..cond_hits.len() { hits.push(cond_hits[i]) }
-    for i in 0..then_hits.len() { hits.push(then_hits[i]) }
-    for i in 0..else_hits.len() { hits.push(else_hits[i]) }
     if hits.len() < 2 { return false }
     // 同じ (l, v) で 2 回以上アクセスされているペアを探す
     let best_l: u64 = NONE
@@ -491,25 +382,46 @@ pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
         }
     }
     if best_cnt < 2 || best_l == NONE { return false }
+    // 同じ位置だけへの複数回のアクセスは、検査が1回減るだけ。本体をもう一度書くと
+    // ループの中のコードが増え、x64のV8ではかえって遅くなる(実プロジェクトの計測)
+    if best_hi == best_lo { return false }
     let rv = var_bounds(c, best_v)
     if rv.lo > rv.hi || rv.lo + best_lo - 1 < -2147483648 || rv.hi + best_hi - 1 > 2147483647 { return false }
     // すでに c.bchecked に含まれていれば何もしない
     for b in c.bchecked {
         if b.l == best_l && b.v == best_v && best_lo >= b.lo && best_hi <= b.hi { return false }
     }
-    // if の条件がこのリストを読まないなら、条件の前に検査を置くと、本体を通らない周にも検査が付く。
-    // 本体だけなら本体の入口で検査し(条件が真のときだけ検査する)、別の枝だけなら条件の前には出さない
-    if s.op == Sp.If && !has_offs(cond_hits, best_l, best_v) {
-        let in_then = has_offs(then_hits, best_l, best_v)
-        let in_else = has_offs(else_hits, best_l, best_v)
-        if in_then && !in_else { return coalesce_if_body(mut c, s, best_l, best_v, best_lo, best_hi) }
-        if in_else && !in_then { return false }
-    }
     // 1 回の境界検査: (v + lo - 1) <u len && (v + hi - 1) <u len
     // (lo == hi のときは 1 回だけ)
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
     walk_one(c, s, mut m)
-    emit_bounds_check(mut c, m, best_l, best_v, best_lo, best_hi)
+    split(mut c, m)
+    need_data(mut c, best_l)
+    let tv = local(mut c, TI)
+    let tlen = local(mut c, TI)
+    push_var_i32(mut c, best_v)
+    c.set_(tv)
+    read(mut c, best_l)
+    c.set_(tlen)
+    c.get_(tv)
+    if best_lo - 1 != 0 {
+        c.i32(best_lo - 1)
+        c.b(0x6A)
+    }
+    c.get_(tlen)
+    c.b(0x49)
+    if best_hi != best_lo {
+        c.get_(tv)
+        if best_hi - 1 != 0 {
+            c.i32(best_hi - 1)
+            c.b(0x6A)
+        }
+        c.get_(tlen)
+        c.b(0x49)
+        c.b(0x71)
+    }
+    free(mut c, TI, tlen)
+    free(mut c, TI, tv)
 
     let twice = c.twice
     let mark = c.spilled.len()

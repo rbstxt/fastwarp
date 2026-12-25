@@ -485,10 +485,10 @@ function filteredFillProject() {
   ]);
 }
 
-// An if whose condition does not read the list, touching L[i] and L[i+1] only in its body: the
-// shared bounds check belongs inside the body, not before the condition, which runs every round.
-// Results must match TurboWarp for in-range and out-of-range indices, a list with strings, an empty
-// list, and a condition that reads the same list.
+// An if whose condition does not read the list, touching L[i] and L[i+1] only in its body. Its
+// bounds check must not run before the condition (which runs every round) and must not duplicate
+// the body inside the loop; results must match TurboWarp for in-range and out-of-range indices, a
+// list with strings, an empty list, and a condition that reads the same list.
 function guardedIfBoundsProject() {
   const b = makeBuilder(
     { i: 0, j: 0, dx: 0, dy: 0, r: 0, acc: 0 },
