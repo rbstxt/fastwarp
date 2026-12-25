@@ -595,3 +595,65 @@ fn pictures_agree_with_touching() {
         assert!(painted > 300 && other * 6 < painted, "{direction} {size} {effects:?}: {other} of {painted}");
     }
 }
+
+/// A renderer that knows the scene from the questions before says the same as one that has never seen it.
+#[test]
+fn colors_do_not_depend_on_earlier_questions() {
+    let new = || {
+        let mut renderer = CpuRenderer::default();
+        drawing(&mut renderer, 0, 480, 360, "<rect width='480' height='300' fill='#8040c0'/>");
+        // A comb: its teeth end somewhere in the middle of 64 points.
+        let teeth: String = (0..13).map(|i| format!("<rect x='{}' width='{}' height='30' fill='#f00'/>", i * 11, 1 + i % 7)).collect();
+        drawing(&mut renderer, 1, 150, 30, &teeth);
+        drawing(&mut renderer, 2, 40, 24, "<ellipse cx='20' cy='12' rx='20' ry='12' fill='#0f0'/>");
+        renderer
+    };
+    let (mut world, mut kept) = (World::new(), new());
+    world.simple(0, 0.0, 0.0, 0);
+    let mut seed = 1u32;
+    let mut random = |n: i32| {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        (seed >> 16) as i32 % n
+    };
+    let targets: Vec<u32> = (0..4).map(target).collect();
+    let mut found = 0;
+    for i in 0..3000 {
+        // Mostly only the asker moves, a point at a time. It is often at its own size, and seldom turned.
+        if i % 40 == 0 {
+            for other in 2..4 {
+                world.simple(other, (random(400) - 200) as f64, (random(300) - 150) as f64, 2);
+            }
+        }
+        if i % 10 == 0 {
+            let size = [100.0, 100.0, 101.0, 57.0, 200.0, -100.0][random(6) as usize];
+            world.set(1, (random(480) - 240) as f64 + [0.0, 0.5][random(2) as usize], (random(360) - 180) as f64, [90.0, 90.0, -90.0, 33.0][random(4) as usize], size, 1 + random(2), random(3), true, &[0.0; 7]);
+        } else if i % 3 == 0 {
+            let x = f64::from_le_bytes(world.mem[target(1) as usize..][..8].try_into().unwrap());
+            world.f64(target(1) as usize, x + 1.0);
+        }
+        let color = [0x00FF00, 0x8040C0, 0xFFFFFF, 0xFF0000][random(4) as usize];
+        let query = ColorQuery { cmd: 0, target: target(1), color, mask: None, targets: &targets };
+        // The slow way: every point that touches, one after the other.
+        let mut fresh = new();
+        let seen = kept.touching_color(&world.mem, &query);
+        assert_eq!(seen, fresh.touching_color(&world.mem, &query), "question {i}");
+        found += seen as i32;
+        if i % 100 == 0 {
+            let place = kept.prepare(&world.mem, target(1)).unwrap();
+            kept.outline(place);
+            let state = &kept.states[place];
+            let (outline, size) = (state.outline.clone().unwrap(), kept.size_of(place));
+            let mut columns = Columns::default();
+            if outline.columns(&state.affine, state.nearest, [-240, 240, -180, 180], &mut columns) {
+                for y in -180..=180 {
+                    let mut row = [0u64; 8];
+                    outline.touching_columns(&state.affine, state.nearest, y as f64, -240, &columns, &mut row);
+                    for x in 0..=480 {
+                        assert_eq!(row[x >> 6] >> (x & 63) & 1 != 0, state.touching(size, x as f64 - 240.0, y as f64), "{x} {y} of question {i}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(found > 500 && found < 2500, "{found}");
+}

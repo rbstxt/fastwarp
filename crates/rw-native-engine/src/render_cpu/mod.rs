@@ -22,10 +22,11 @@ mod svg;
 use crate::render::{Bounds, ColorQuery, CostumeSpec, Metrics, Renderer};
 use costume::{Costume, Kind, Picture};
 use effects::{convert, transform_color, transform_point, GHOST, PIXELATE, SHAPE};
-use math::{clamp, clamp_u8, floor_i32, intersection, meets, snap, union, Affine, Pose};
-use outline::{Hull, Outline, Reach};
+use math::{ceil, clamp, clamp_u8, floor, floor_i32, intersection, meets, snap, union, Affine, Pose};
+use outline::{Columns, Hull, Outline, Reach};
 use painter::{Painter, Stage};
 use pictures::{Files, Pictures};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -237,8 +238,8 @@ impl State {
                 }
             } else {
                 let (a, b) = ((low - start) / step, (high - start) / step);
-                from = from.max(math::floor(a.min(b)) - 1.0);
-                to = to.min(math::ceil(a.max(b)) + 1.0);
+                from = from.max(floor(a.min(b)) - 1.0);
+                to = to.min(ceil(a.max(b)) + 1.0);
             }
         }
         if !(from <= to) {
@@ -433,7 +434,7 @@ struct Asker {
     /// One bit per point; rows are filled when they are needed.
     rows: Vec<u64>,
     done: Vec<bool>,
-    columns: Vec<i32>,
+    columns: Columns,
     /// `columns` holds for all rows.
     straight: bool,
 }
@@ -705,7 +706,7 @@ impl CpuRenderer {
 /// The whole points of two boxes that both reach, as first and last column and row.
 fn whole(a: &Bounds) -> Option<[i32; 4]> {
     // Never larger than the stage, so the numbers are small.
-    (a.left <= a.right && a.bottom <= a.top).then(|| [a.left.ceil() as i32, a.right.floor() as i32, a.bottom.ceil() as i32, a.top.floor() as i32])
+    (a.left <= a.right && a.bottom <= a.top).then(|| [ceil(a.left) as i32, floor(a.right) as i32, ceil(a.bottom) as i32, floor(a.top) as i32])
         .filter(|[l, r, b, t]| l <= r && b <= t)
 }
 
@@ -897,7 +898,7 @@ impl Renderer for CpuRenderer {
             let (a, b) = (self.pen_state.affine.local(area.left, area.bottom), self.pen_state.affine.local(area.right, area.top));
             let ends = |k: usize, n: usize| {
                 let (low, high) = (a[k].min(b[k]) as f64 * (n - 1) as f64, a[k].max(b[k]) as f64 * (n - 1) as f64);
-                ((low.floor() - 1.0).max(0.0) as usize, (high.floor() + 2.0).clamp(0.0, n as f64) as usize)
+                ((floor(low) - 1.0).max(0.0) as usize, (floor(high) + 2.0).clamp(0.0, n as f64) as usize)
             };
             let ((left, right), (top, bottom)) = (ends(0, self.pen.width), ends(1, self.pen.height));
             self.paint_pen(pen::Rect { left, right, top, bottom });
@@ -911,14 +912,14 @@ impl Renderer for CpuRenderer {
             }
             let state = &self.states[place];
             // Casting stops at the ends of i32.
-            let area = [state.aabb.left.floor() as i32, state.aabb.right.ceil() as i32, state.aabb.bottom.floor() as i32, state.aabb.top.ceil() as i32];
+            let area = [floor(state.aabb.left) as i32, ceil(state.aabb.right) as i32, floor(state.aabb.bottom) as i32, ceil(state.aabb.top) as i32];
             let Some(picture) = self.costumes.asked_picture(state.look.costume, self.near[i + 1..].iter().filter(|n| n.0 != PEN).map(|n| self.states[n.0].look.costume)) else { continue };
             layers.push(Layer { state: place, size: self.size_of(place), picture: Some(picture), area });
         }
 
         let scene = &mut self.scene;
         same &= scene.changes == self.costumes.changes;
-        let (middle_x, middle_y) = ((self.width / 2.0).ceil() as i32 + 1, (self.height / 2.0).ceil() as i32 + 1);
+        let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
         let across = middle_x as usize * 2 + 1;
         let cells = across * (middle_y as usize * 2 + 1);
         if scene.cells.len() != cells {
@@ -941,11 +942,17 @@ impl Renderer for CpuRenderer {
         let size = self.costumes.get(self.states[asker].look.costume).map_or([0.0; 2], |c| c.size);
         // The color a point shows, from what is known already or put together now.
         let (states, pen_layer, pen_state, pen_size) = (&self.states, &self.pen.layer, &self.pen_state, (self.pen.width, self.pen.height));
-        let cells = &mut self.scene.cells;
-        let mut shows = |x: i32, y: i32| {
-            let cell = &mut cells[(y + middle_y) as usize * across + (x + middle_x) as usize];
-            if whole_scene && *cell & 0xFF000000 == age {
-                return (*cell ^ want) & 0xF8F8F0 == 0;
+        let cells = Cell::from_mut(&mut self.scene.cells[..]).as_slice_of_cells();
+        let cell_of = |x: i32, y: i32| (y + middle_y) as usize * across + (x + middle_x) as usize;
+        // Whether all points from `x0` to `x1` are known to show other colors. Without a branch for each point.
+        let shows_not = |x0: i32, x1: i32, y: i32| {
+            let differs = |cell: &Cell<u32>| (cell.get() & 0xFF000000 == age) & ((cell.get() ^ want) & 0xF8F8F0 != 0);
+            cells[cell_of(x0, y)..=cell_of(x1, y)].iter().fold(true, |all, cell| all & differs(cell))
+        };
+        let shows = |x: i32, y: i32| {
+            let cell = &cells[cell_of(x, y)];
+            if whole_scene && cell.get() & 0xFF000000 == age {
+                return (cell.get() ^ want) & 0xF8F8F0 == 0;
             }
             let (fx, fy) = (x as f64, y as f64);
             let mut color = [0u8; 3];
@@ -979,7 +986,7 @@ impl Renderer for CpuRenderer {
             let [r, g, b] = color.map(|c| clamp_u8(c as f64 + 255.0 * alpha) as u32);
             let rgb = r << 16 | g << 8 | b;
             if whole_scene {
-                *cell = age | rgb;
+                cell.set(age | rgb);
             }
             (rgb ^ want) & 0xF8F8F0 == 0
         };
@@ -1029,6 +1036,13 @@ impl Renderer for CpuRenderer {
             }
             for (i, word) in row.iter().enumerate() {
                 let (mut word, first) = (*word, left + i as i32 * 64);
+                // The next color of several, or a question again after nothing happened, finds the points behind it known.
+                if whole_scene && word.count_ones() >= 8 {
+                    let (x0, x1) = ((first + word.trailing_zeros() as i32).max(from), (first + 63 - word.leading_zeros() as i32).min(to));
+                    if x0 > x1 || shows_not(x0, x1, y) {
+                        continue;
+                    }
+                }
                 while word != 0 {
                     let x = first + word.trailing_zeros() as i32;
                     if x >= from && x <= to && shows(x, y) {
