@@ -1,1 +1,1 @@
-5 x_before,x_after worddyn.sb3
+5 x_before,x_after worddyn.sb3 emptycmp.sb3 app_life.sb3 app_brainfuck.sb3 algo_sort.sb3 algo_sieve.sb3 str_cast.sb3 list_append.sb3

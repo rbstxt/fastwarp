@@ -33,9 +33,7 @@ export class VideoLayer {
 
     updateFrame (imageData) {
         const gl = this.gl, renderer = this.renderer;
-        renderer._activeTexture(0);
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        renderer.boundTextures[0] = this.texture;
+        renderer._bindSpare(this.texture);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imageData);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -65,12 +63,7 @@ export class VideoLayer {
         gl.uniformMatrix4fv(l.u_modelMatrix, false, this.model);
         gl.uniform2f(l.u_skinSize, this.width, this.height);
         gl.uniform1f(l.u_ghost, this.ghost);
-        renderer._activeTexture(0);
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.bindSampler(0, renderer.nearestSampler);
-        renderer.boundTextures[0] = this.texture;
-        renderer.boundSamplers[0] = renderer.nearestSampler;
-        gl.uniform1i(l.u_skin, 0);
+        gl.uniform1i(l.u_skin, renderer._bindSpare(this.texture, renderer.nearestSampler));
         renderer._bindVertexArray(renderer.spriteVAO);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         renderer.drawStats.drawCalls++;
