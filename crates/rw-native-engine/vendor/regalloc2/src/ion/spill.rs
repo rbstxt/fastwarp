@@ -13,15 +13,17 @@
 //! Spillslot allocation.
 
 use super::{
-    AllocRegResult, Env, LiveRangeKey, PRegIndex, RegTraversalIter, SpillSetIndex, SpillSlotData,
-    SpillSlotIndex,
+    AllocRegResult, Env, LiveBundleIndex, LiveBundleVec, LiveRangeKey, PRegIndex, RegTraversalIter, SpillSetIndex,
+    SpillSlotData, SpillSlotIndex, VRegIndex,
 };
-use crate::{Allocation, Function, SpillSlot};
+use crate::{Allocation, FxHashMap, FxHashSet, Function, ProgPoint, SpillSlot};
+use alloc::vec::Vec;
 
 impl<'a, F: Function> Env<'a, F> {
     pub fn try_allocating_regs_for_spilled_bundles(&mut self) {
         trace!("allocating regs for spilled bundles");
         let mut scratch = core::mem::take(&mut self.ctx.scratch_conflicts);
+        let mut in_memory = Vec::new();
         for i in 0..self.ctx.spilled_bundles.len() {
             let bundle = self.ctx.spilled_bundles[i]; // don't borrow self
 
@@ -65,7 +67,9 @@ impl<'a, F: Function> Env<'a, F> {
                 }
             }
 
-            if !success {
+            if !success && !self.ctx.bundles[bundle].cached_stack() {
+                in_memory.push(bundle);
+            } else if !success {
                 trace!(
                     "spilling bundle {:?}: marking spillset {:?} as required",
                     bundle,
@@ -74,7 +78,78 @@ impl<'a, F: Function> Env<'a, F> {
                 self.ctx.spillsets[self.ctx.bundles[bundle].spillset].required = true;
             }
         }
+        self.keep_in_free_regs(&in_memory, &mut scratch);
         self.ctx.scratch_conflicts = scratch;
+    }
+
+    /// FastWarp: all that is left of a value between its uses is one bundle, and that rarely finds a register that is free
+    /// all the time. Here each piece between two uses is tried by itself, so that a value that is needed again a few
+    /// instructions later is not loaded from where it was just stored. Only what is free is taken.
+    fn keep_in_free_regs(&mut self, in_memory: &[LiveBundleIndex], scratch: &mut LiveBundleVec) {
+        let mut gaps = Vec::new();
+        for &bundle in in_memory {
+            // What is cold, and what is found no register for.
+            let spillset = self.ctx.bundles[bundle].spillset;
+            let before = self.ctx.bundles.len();
+            for gap in self.gaps_of(bundle) {
+                let ranges = &self.ctx.bundles[gap].ranges;
+                let (first, last) = (ranges.first().unwrap().range, ranges.last().unwrap().range);
+                let cfg = &self.ctx.cfginfo;
+                let depth = cfg.approx_loop_depth[cfg.insn_block[first.from.inst().index()].index()];
+                if self.full_clobbers_in(gap).next().is_some() {
+                    self.ctx.spillsets[spillset].required = true;
+                } else {
+                    gaps.push((core::cmp::Reverse(depth), last.to.to_index() - first.from.to_index(), gap));
+                }
+            }
+            if self.ctx.bundles.len() > before || gaps.last().is_none_or(|gap| gap.2 != bundle) {
+                self.ctx.spillsets[spillset].required = true;
+            }
+        }
+        gaps.sort_unstable();
+
+        // The registers in which the value comes and goes on: then nothing has to be moved at all.
+        let mut beside: FxHashMap<(VRegIndex, ProgPoint, bool), LiveBundleIndex> = FxHashMap::default();
+        let mut seen: FxHashSet<VRegIndex> = FxHashSet::default();
+        for &(_, _, gap) in &gaps {
+            let vreg = self.ctx.ranges[self.ctx.bundles[gap].ranges[0].index].vreg;
+            if seen.insert(vreg) {
+                for entry in &self.ctx.vregs[vreg].ranges {
+                    let range = &self.ctx.ranges[entry.index];
+                    beside.insert((vreg, range.range.from, true), range.bundle);
+                    beside.insert((vreg, range.range.to, false), range.bundle);
+                }
+            }
+        }
+        for (_, _, gap) in gaps {
+            let ranges = &self.ctx.bundles[gap].ranges;
+            let vreg = self.ctx.ranges[ranges[0].index].vreg;
+            let (from, to) = (ranges.first().unwrap().range.from, ranges.last().unwrap().range.to);
+            let class = self.ctx.spillsets[self.ctx.bundles[gap].spillset].class;
+            let limit = self.ctx.bundles[gap].limit.map(|l| l as usize);
+            let reg_of = |bundle: Option<&LiveBundleIndex>| self.ctx.bundles[*bundle.filter(|bundle| bundle.is_valid())?].allocation.as_reg();
+            let came = reg_of(beside.get(&(vreg, from, false)));
+            let goes = reg_of(beside.get(&(vreg, to, true)));
+            let mut found = false;
+            let saved = &self.env.non_preferred_regs_by_class[class as usize];
+            let all = RegTraversalIter::new(self.env, class, None, None, gap.index(), limit);
+            let near = came.into_iter().chain(goes).filter(|preg| preg.hw_enc() < limit.unwrap_or(usize::MAX));
+            for preg in near.chain(all) {
+                // Not one that would first have to be saved for the caller.
+                if saved.contains(preg) && self.ctx.pregs[preg.index()].allocations.btree.is_empty() {
+                    continue;
+                }
+                let reg = PRegIndex::new(preg.index());
+                if let AllocRegResult::Allocated(_) = self.try_to_allocate_bundle_to_reg(gap, reg, Some(0), scratch) {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                let spillset = self.ctx.bundles[gap].spillset;
+                self.ctx.spillsets[spillset].required = true;
+            }
+        }
     }
 
     pub fn spillslot_can_fit_spillset(
