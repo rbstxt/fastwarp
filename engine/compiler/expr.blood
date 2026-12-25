@@ -3426,8 +3426,7 @@ fn pre(mut c: C, i: u64) {
         lift_text(mut c, n.a)
         return
     }
-    if n.op == Op.Not { pre(mut c, n.a); return }
-    if (n.op is .Key | .Touching | .TouchColor | .Dist) { lift(mut c, n.a) }
+    if (n.op is .Not | .Key | .Touching | .TouchColor | .Dist) { lift(mut c, n.a) }
 }
 
 fn lift(mut c: C, i: u64) {
