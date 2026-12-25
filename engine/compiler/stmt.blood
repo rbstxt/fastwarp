@@ -3475,7 +3475,7 @@ fn settle_wait(mut c: C) {
     finish(mut c, "iii>", 3)
 }
 
-/// pass(state, until, active, idle, stopped): untilが0の周だけ呼ぶ。変化のない普通の周は、
+/// pass(state, until, active, idle, stopped): 時計付きの周だけ呼ぶ。変化のない普通の周は、
 /// rt_passと同じ片付けをプロジェクトのモジュールで済ませる。少しでも違えばrtへ送る。条件は短絡する。
 fn pass_or(mut c: C) {
     begin(mut c, 5)
