@@ -404,16 +404,50 @@ class Renderer {
         this.penWaiting = false;
         this._calm = null;
         this._clearQuery = null;
-        this._lost = false;
+        // A context can already be lost when the renderer is made (a project loaded while it is
+        // gone): nothing is built then, and the first restore builds everything.
+        this._lost = !!(gl.isContextLost && gl.isContextLost());
         this._disposed = false;
-        this._onContextLost = () => this._contextLost();
-        this._initGL();
-        canvas.width = width;
-        canvas.height = height;
-        this.penQuality = 1;
-        this._createPenLayer(width, height);
-        this._setHQ(hq, true);
-        if (typeof canvas.addEventListener === 'function') canvas.addEventListener('webglcontextlost', this._onContextLost);
+        // Without preventDefault the browser never restores the context.
+        this._onContextLost = event => {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            this._contextLost();
+        };
+        this._onContextRestored = () => this._contextRestored();
+        if (this._lost) {
+            canvas.width = width;
+            canvas.height = height;
+            this.penQuality = 1;
+            this.penWidth = Math.max(1, Math.round(width));
+            this.penHeight = Math.max(1, Math.round(height));
+            this.penTexture = this.penFramebuffer = this.penDepth = null;
+            this.penSilhouette = new Silhouette();
+            this.penPixels = new Uint8ClampedArray(this.penWidth * this.penHeight * 4);
+            this.penSilDirty = this.penEmpty = true;
+            this.penLost = true;
+            this._seen = null;
+            this._seenLength = -1;
+            this._targetStates = null;
+            this._stampState = null;
+            this.instancePrograms = [];
+            this.instanceVAOs = [];
+            this.texelBits = 0;
+            this._askTexelBits = null;
+            this.parallelCompile = null;
+            this.costumes.lost = true;
+            this.stale = true;
+        } else {
+            this._initGL();
+            canvas.width = width;
+            canvas.height = height;
+            this.penQuality = 1;
+            this._createPenLayer(width, height);
+            this._setHQ(hq, true);
+        }
+        if (typeof canvas.addEventListener === 'function') {
+            canvas.addEventListener('webglcontextlost', this._onContextLost);
+            canvas.addEventListener('webglcontextrestored', this._onContextRestored);
+        }
     }
 
     _initGL () {
@@ -513,6 +547,7 @@ class Renderer {
         this.instancePrograms = new Array(SINGLE * 2).fill(null);
         const first = [0, SINGLE, ALL_FEATURES].map(features => [features, this._startProgram(features)]);
         this.texelBits = this._askTexelBits().bits;
+        this._askTexelBits = null;
         for (const [features, program] of first) this._finishProgram(features, program);
     }
 
@@ -543,6 +578,7 @@ class Renderer {
     }
 
     _resetUnits () {
+        if (this._lost) return;
         const gl = this.gl;
         for (let u = 0; u < TEXTURE_SLOTS; u++) {
             const old = this.unitTex[u];
@@ -789,32 +825,41 @@ class Renderer {
 
     _createPenLayer (width, height) {
         const gl = this.gl;
-        if (this.penTexture) {
-            this._unbindTexture(this.penTexture);
-            gl.deleteTexture(this.penTexture);
+        if (!this._lost) {
+            if (this.penTexture) {
+                this._unbindTexture(this.penTexture);
+                gl.deleteTexture(this.penTexture);
+            }
+            if (this.penFramebuffer) gl.deleteFramebuffer(this.penFramebuffer);
         }
-        if (this.penFramebuffer) gl.deleteFramebuffer(this.penFramebuffer);
         this.penWidth = Math.max(1, Math.round(width));
         this.penHeight = Math.max(1, Math.round(height));
-        this._activeTexture(SPARE_B);
-        this.penTexture = createTexture(gl, this.penWidth, this.penHeight, gl.NEAREST);
-        this.penFramebuffer = gl.createFramebuffer();
-        this._bindFramebuffer(this.penFramebuffer);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.penTexture, 0);
-        if (this.penDepth) { gl.deleteRenderbuffer(this.penDepth); this.penDepth = null; }
-        this._setClearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        this._bindFramebuffer(null);
+        if (this._lost) {
+            // No GL calls while the context is gone; the layer is made on restore.
+            this.penTexture = this.penFramebuffer = this.penDepth = null;
+        } else {
+            this._activeTexture(SPARE_B);
+            this.penTexture = createTexture(gl, this.penWidth, this.penHeight, gl.NEAREST);
+            this.penFramebuffer = gl.createFramebuffer();
+            this._bindFramebuffer(this.penFramebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.penTexture, 0);
+            if (this.penDepth) { gl.deleteRenderbuffer(this.penDepth); this.penDepth = null; }
+            this._setClearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            this._bindFramebuffer(null);
+        }
         this.penSilhouette = new Silhouette();
         this.penPixels = new Uint8ClampedArray(this.penWidth * this.penHeight * 4);
         this.penSilDirty = this.penEmpty = true;
         this.penLost = true; // whatever was drawn before
         this._penSettled = false;
         if (this._calm && this._calm.tex) {
-            gl.deleteTexture(this._calm.tex);
-            gl.deleteFramebuffer(this._calm.fb);
-            gl.deleteRenderbuffer(this._calm.rb);
-            if (this._calm.query) gl.deleteQuery(this._calm.query);
+            if (!this._lost) {
+                gl.deleteTexture(this._calm.tex);
+                gl.deleteFramebuffer(this._calm.fb);
+                gl.deleteRenderbuffer(this._calm.rb);
+                if (this._calm.query) gl.deleteQuery(this._calm.query);
+            }
             this._calm.tex = this._calm.fb = this._calm.rb = this._calm.query = null;
             this._calm.busy = this._calm.armed = false;
             this._calm.next = 0;
@@ -910,6 +955,7 @@ class Renderer {
         this.costumes.lazy = !!this.lazy;
         this.costumes.eagerSvg = !!this.eagerSvg;
         this.costumes.onOutline = () => this.forgetLook();
+        this.costumes.lost = this._lost;
         this._releaseRuntime();
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
@@ -1080,6 +1126,7 @@ class Renderer {
     // True when the commands were drawn (or had nothing to draw), false when held for a picture.
     _consumePen (v, cmdPtr) {
         this.penWaiting = false;
+        if (this._lost) return true; // the pen layer comes back blank; the host may reset the commands
         const ci = cmdPtr >>> 2;
         const runsPtr0 = v.u32[ci + 6];
         const runCount = v.u32[ci + 7];
@@ -1966,6 +2013,10 @@ class Renderer {
     }
 
     drawFrame (memory, cmdPtr, targetPtrs) {
+        // Nothing can be drawn into a lost context. The host still resets its pen commands and clears
+        // the dirty marks, so the scripts run on as if the frame had been drawn; stale stays set for
+        // the first frame after the restore.
+        if (this._lost) return true;
         this._frameSeq++;
         this.splits = this.examined = 0;
         this.costumes.nextPass();
@@ -2130,6 +2181,7 @@ class Renderer {
     // True while the GPU still has two drawn frames to finish. Going on would only pile up work that
     // reaches the screen later and later.
     isBehind () {
+        if (this._lost) return false;
         const gl = this.gl, waiting = this.fences;
         while (waiting.length && gl.clientWaitSync(waiting[0], 0, 0) !== gl.TIMEOUT_EXPIRED) gl.deleteSync(waiting.shift());
         return waiting.length >= 2;
@@ -2137,6 +2189,7 @@ class Renderer {
 
     // Marks the end of a frame for isBehind, if anything was drawn in it.
     submit () {
+        if (this._lost) { this.drew = false; return; }
         if (!this.drew) return;
         this.drew = false;
         const gl = this.gl;
@@ -2145,6 +2198,7 @@ class Renderer {
     }
 
     finish () {
+        if (this._lost) return;
         const gl = this.gl;
         const pixel = this._finishPixel || (this._finishPixel = new Uint8Array(4));
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
@@ -2155,7 +2209,7 @@ class Renderer {
     }
 
     _updatePenSilhouette () {
-        if (!this.penSilDirty) return;
+        if (this._lost || !this.penSilDirty) return;
         const gl = this.gl;
         this._bindFramebuffer(this.penFramebuffer);
         gl.readPixels(0, 0, this.penWidth, this.penHeight, gl.RGBA, gl.UNSIGNED_BYTE, this.penPixels);
@@ -2648,15 +2702,108 @@ class Renderer {
         };
     }
 
+    // Drops every reference to objects made in the context and every cached piece of GL state. The
+    // objects are invalid once the context is lost, and after a restore the old ones must never be
+    // used again; what is rebuilt does so with the caches as they are on a fresh renderer.
+    _forgetGL () {
+        this.quadBuffer = this.spriteVAO = this.instanceBuffer = null;
+        this.instanceVAOs = [];
+        this.solidProgram = this.solidPlaceLoc = this.solidVAO = this.solidBuffer = null;
+        this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
+        this._emptyVAO = this.nearestSampler = this.linearSampler = this._dummyTex = null;
+        this._depthAttachment = null;
+        this.unitTex.fill(null);
+        this.unitFilter.fill(null);
+        this.unitFlush.fill(0);
+        this.unitLru.fill(0);
+        this._flushGen = 1;
+        this._unitTick = 1;
+        this._segUnitCount = 0;
+        this._segUnit0 = -1;
+        this._spareSampler = null;
+        this.segments.length = 0;
+        this._segmentPool.length = 0;
+        this.segmentStart = 0;
+        this.pointedAt = -1;
+        this.solidCount = 0;
+        this.batchCount = 0;
+        this.batchArea = 0;
+        this.batchFeatures = 0;
+        this.splits = this.examined = 0;
+        this._programs.clear();
+        this._quadUniforms.clear();
+        this.instancePrograms = [];
+        this.texelBits = 0;
+        this._askTexelBits = null;
+        this.parallelCompile = null;
+        this._glProgram = null;
+        this._glFramebuffer = null;
+        this._glVAO = null;
+        this._glViewportW = -1;
+        this._glViewportH = -1;
+        this._glActiveTexture = 0;
+        this._clearR = this._clearG = this._clearB = this._clearA = NaN;
+        this._lastBatchTex = null;
+        this._lastBatchFilter = null;
+        this._lastBatchSlot = -1;
+        this._solidPx = this._solidPy = this._solidOx = this._solidOy = NaN;
+        this._calm = null;
+        this._clearQuery = null;
+        this.penTexture = this.penFramebuffer = this.penDepth = null;
+        this.fences.length = 0;
+        this.drew = false;
+        this.penSilDirty = this.penEmpty = true;
+        this.penLost = true;
+        this._penSettled = false;
+        this.penWaiting = false;
+        this._seen = null;
+        this._seenLength = -1;
+        this._targetStates = null;
+        this._stampState = null;
+        this._targetStateMap.clear();
+        this._queryStates.clear();
+        this._scene.layers.length = 0;
+        this._scene.same = false;
+        this._scene.target = 0;
+        this._scene.costumes = null;
+        this._scene.ages = new Uint32Array(0);
+        this._scene.colors = new Uint32Array(0);
+        this.stale = true;
+    }
+
     // The context is gone: every object made in it is invalid, and the ones still referenced here
-    // (queries and fences in flight, a costume's solid check) would outlive it. Let them go.
+    // (queries and fences in flight, a costume's solid check) would outlive it. Let them go. From now
+    // until the restore nothing is drawn and no GL call is made; the scripts run on.
     _contextLost () {
-        if (this._disposed) return;
+        if (this._disposed || this._lost) return;
         const gl = this.gl;
         this._lost = true;
         this._dropQueries();
         for (const fence of this.fences) if (fence) gl.deleteSync(fence);
         this.fences.length = 0;
+        this._forgetGL();
+        this.costumes.forgetGL();
+        this.bubbles.forgetGL();
+        if (this.video) this.video.forgetGL();
+    }
+
+    // Everything is made again: programs, samplers, buffers, vertex arrays, the texel answer, the pen
+    // layer (its old pixels are gone; it starts cleared), and the costume and bubble textures from the
+    // pictures kept in memory. The next frame draws in full.
+    _contextRestored () {
+        if (this._disposed || !this._lost) return;
+        this._forgetGL();
+        this.costumes.forgetGL();
+        this.bubbles.forgetGL();
+        if (this.video) this.video.forgetGL();
+        this._lost = false;
+        this._initGL();
+        this._createPenLayer(Math.round(this.stageWidth * this.penQuality), Math.round(this.stageHeight * this.penQuality));
+        this.penLost = true;
+        this.stale = true;
+        this.costumes.restore();
+        this.bubbles.restore();
+        if (this.video) this.video.restore();
     }
 
     _dropQueries () {
@@ -2673,7 +2820,10 @@ class Renderer {
         if (this._disposed) return;
         this._disposed = true;
         const gl = this.gl;
-        if (typeof this.canvas.removeEventListener === 'function') this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+        if (typeof this.canvas.removeEventListener === 'function') {
+            this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+            this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
+        }
         if (this.video) this.video.dispose();
         this._releaseRuntime();
         this.costumes.dispose();
@@ -2701,23 +2851,24 @@ class Renderer {
             this._clearQuery = null;
         }
         for (const entry of this.instancePrograms) if (entry && entry.program) gl.deleteProgram(entry.program);
-        this.instancePrograms.fill(null);
+        this.instancePrograms = [];
         if (this._dummyTex) { gl.deleteTexture(this._dummyTex); this._dummyTex = null; }
         if (this.nearestSampler) { gl.deleteSampler(this.nearestSampler); this.nearestSampler = null; }
         if (this.linearSampler) { gl.deleteSampler(this.linearSampler); this.linearSampler = null; }
         if (this.penDepth) { gl.deleteRenderbuffer(this.penDepth); this.penDepth = null; }
-        gl.deleteTexture(this.penTexture);
-        gl.deleteFramebuffer(this.penFramebuffer);
-        gl.deleteBuffer(this.quadBuffer);
-        gl.deleteBuffer(this.instanceBuffer);
-        if (this.solidBuffer) gl.deleteBuffer(this.solidBuffer);
-        if (this.linePositionBuffer) gl.deleteBuffer(this.linePositionBuffer);
-        gl.deleteBuffer(this.lineDataBuffer);
-        gl.deleteVertexArray(this.spriteVAO);
-        if (this.solidVAO) gl.deleteVertexArray(this.solidVAO);
+        if (this.penTexture) { gl.deleteTexture(this.penTexture); this.penTexture = null; }
+        if (this.penFramebuffer) { gl.deleteFramebuffer(this.penFramebuffer); this.penFramebuffer = null; }
+        if (this.quadBuffer) { gl.deleteBuffer(this.quadBuffer); this.quadBuffer = null; }
+        if (this.instanceBuffer) { gl.deleteBuffer(this.instanceBuffer); this.instanceBuffer = null; }
+        if (this.solidBuffer) { gl.deleteBuffer(this.solidBuffer); this.solidBuffer = null; }
+        if (this.linePositionBuffer) { gl.deleteBuffer(this.linePositionBuffer); this.linePositionBuffer = null; }
+        if (this.lineDataBuffer) { gl.deleteBuffer(this.lineDataBuffer); this.lineDataBuffer = null; }
+        if (this.spriteVAO) { gl.deleteVertexArray(this.spriteVAO); this.spriteVAO = null; }
+        if (this.solidVAO) { gl.deleteVertexArray(this.solidVAO); this.solidVAO = null; }
         for (const vao of this.instanceVAOs) if (vao) gl.deleteVertexArray(vao);
-        if (this.lineVAO) gl.deleteVertexArray(this.lineVAO);
-        gl.deleteVertexArray(this._emptyVAO);
+        this.instanceVAOs = [];
+        if (this.lineVAO) { gl.deleteVertexArray(this.lineVAO); this.lineVAO = null; }
+        if (this._emptyVAO) { gl.deleteVertexArray(this._emptyVAO); this._emptyVAO = null; }
     }
 }
 
