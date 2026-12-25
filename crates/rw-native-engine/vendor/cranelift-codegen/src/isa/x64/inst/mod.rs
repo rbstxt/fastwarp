@@ -1407,6 +1407,14 @@ impl MachInst for Inst {
         }
     }
 
+    fn cond_branch_size(&self) -> Option<CodeOffset> {
+        match self {
+            Self::JmpCond { .. } => Some(6),
+            Self::JmpCondOr { .. } => Some(12),
+            _ => None,
+        }
+    }
+
     fn is_low_level_branch(&self) -> bool {
         match self {
             &Self::WinchJmpIf { .. } => true,

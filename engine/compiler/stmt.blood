@@ -24,7 +24,10 @@ pub const FBUSY: u64 = IMPORTS + 19
 pub const FBOTH: u64 = IMPORTS + 20
 pub const FRANDOM: u64 = IMPORTS + 21
 pub const FPICK: u64 = IMPORTS + 22
-pub const FIRST: u64 = IMPORTS + 23
+pub const FCLONE_AT: u64 = IMPORTS + 23
+pub const FCLONE_MYSELF: u64 = IMPORTS + 24
+pub const FDELETE_CLONE: u64 = IMPORTS + 25
+pub const FIRST: u64 = IMPORTS + 26
 
 fn label(mut c: C) -> u64 {
     c.labels += 1
@@ -342,6 +345,11 @@ fn watch_round(mut c: C, l: u64, n: u64) {
 fn loop_end(mut c: C, l: u64, force: bool, still: bool, park: u64) { if !c.warp || force { spin(mut c, l, still, park) } else { goto(mut c, l) } }
 
 fn retire(mut c: C) {
+    if !c.inproc {
+        c.i32(0)
+        c.b(0x0F)
+        return
+    }
     c.b(0x08)
     c.b(0)
 }
@@ -1110,20 +1118,20 @@ fn one_stmt(mut c: C, i: u64) {
         }
         .Clone => {
             if is_text(c, s.a, "_myself_") {
-                self_only(mut c, H_CLONE_MYSELF)
+                self_only(mut c, FCLONE_MYSELF)
             } else {
                 let n = c.ns[s.a]
                 let at = if n.op == Op.Str { clone_target(mut c, c.strs[n.a].r) } else { 0 }
                 if at != 0 {
                     c.i32(at.to_i64())
-                    c.call_(H_CLONE_AT)
+                    c.call_(FCLONE_AT)
                 } else {
                     valued(mut c, H_CLONE, s.a)
                 }
             }
         }
         .DeleteClone => {
-            self_only(mut c, H_DELETE_CLONE)
+            self_only(mut c, FDELETE_CLONE)
             if_(mut c)
             retire(mut c)
             end(mut c)
@@ -2444,6 +2452,21 @@ fn helpers(mut c: C) {
     trig_both(mut c)
     chance(mut c)
     pick(mut c)
+    clone_or(mut c, RT_CLONE_AT, H_CLONE_AT)
+    clone_or(mut c, RT_CLONE_MYSELF, H_CLONE_MYSELF)
+    host_or(mut c, RT_DELETE_CLONE, H_DELETE_CLONE)
+}
+
+/// clone_at / clone_myself: まずrtに頼み、0以外ならホストに頼む
+fn clone_or(mut c: C, own: u64, host: u64) {
+    begin(mut c, 1)
+    c.get_(0)
+    c.call_(own)
+    if_(mut c)
+    c.get_(0)
+    c.call_(host)
+    end(mut c)
+    finish(mut c, "i>", 1)
 }
 
 /// 0以上1未満の乱数。ホストに聞かずに作れるなら、rtのrng_nextと同じxorshift64*。状態(rtのC_RNG)も共有する
