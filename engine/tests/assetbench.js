@@ -75,6 +75,41 @@ const rasterDirect = (image, width, height, scale = 1, read = false, offscreen =
     return pixels;
 };
 
+
+// Reading a canvas directly can make Chromium rasterize it differently. These variants first
+// use the canvas as an image in small or exact copies, then read it or the copy.
+const rasterNudgedDirect = (image, width, height, scale = 1, whole = true) => {
+    const w = Math.floor(width * scale), h = Math.floor(height * scale);
+    if (w <= 0 || h <= 0 || w * h > 6000000) return null;
+    const t0 = performance.now();
+    const [canvas, context] = canvas2d(w, h);
+    context.setTransform(scale, 0, 0, scale, 0, 0);
+    context.drawImage(image, 0, 0);
+    const [nudge, nudgeContext] = canvas2d(1, 1);
+    if (whole) nudgeContext.drawImage(canvas, 0, 0, 1, 1);
+    else nudgeContext.drawImage(canvas, 0, 0);
+    const pixels = context.getImageData(0, 0, w, h);
+    pixels.measuredMs = performance.now() - t0;
+    return pixels;
+};
+
+const rasterCopyVariant = (image, width, height, scale = 1, mode = 'plain') => {
+    const w = Math.floor(width * scale), h = Math.floor(height * scale);
+    if (w <= 0 || h <= 0 || w * h > 6000000) return null;
+    const t0 = performance.now();
+    const [first, firstContext] = canvas2d(w, h);
+    firstContext.setTransform(scale, 0, 0, scale, 0, 0);
+    firstContext.drawImage(image, 0, 0);
+    const [second, context] = canvas2d(w, h, true);
+    if (mode === 'nosmooth') context.imageSmoothingEnabled = false;
+    if (mode === 'copy') context.globalCompositeOperation = 'copy';
+    context.clearRect(0, 0, w, h);
+    context.drawImage(first, 0, 0, w, h);
+    const pixels = context.getImageData(0, 0, w, h);
+    pixels.measuredMs = performance.now() - t0;
+    return pixels;
+};
+
 const rasterPlainBitmap = async (image, width, height, scale = 1) => {
     const w = Math.floor(width * scale), h = Math.floor(height * scale);
     if (w <= 0 || h <= 0 || w * h > 6000000) return null;
@@ -133,11 +168,11 @@ const features = text => ({
 });
 
 const keyOf = f => [f.transform, f.stroke ? 'stroke' : 'nostroke', f.image ? 'image' : 'noimage', f.text ? 'text' : 'notext'].join('/');
-const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobOutline', 'blobTexture', 'imageStringIndirect', 'imageStringDirect', 'imageStringTexture'];
+const METHODS = ['rawIndirect', 'direct', 'cpuDirect', 'offscreenDirect', 'nudgeDirect', 'stripDirect', 'copyNosmooth', 'copyCopy', 'plainBitmap', 'resizeHigh', 'resizeLow', 'blobOutline', 'blobTexture', 'imageStringIndirect', 'imageStringDirect', 'imageStringTexture'];
 const blankSvgRow = () => ({
     count: 0, pixels: 0, bytes: 0,
     same: Object.fromEntries(METHODS.map(x => [x, 0])),
-    ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'imageString', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'plainBitmap', 'resizeHigh', 'resizeLow'].map(x => [x, 0]))
+    ms: Object.fromEntries(['parse', 'load', 'serialize', 'encode', 'imageString', 'indirect', 'direct', 'cpuDirect', 'offscreenDirect', 'nudgeDirect', 'stripDirect', 'copyNosmooth', 'copyCopy', 'plainBitmap', 'resizeHigh', 'resizeLow'].map(x => [x, 0]))
 });
 const addSvgRow = (row, value, pixels, bytes) => {
     row.count++;
@@ -199,6 +234,14 @@ async function probeSvgCostume (bytes, table, totals) {
         out.cpuDirect = await samePixels(cpu, normal);
         const offscreen = await time('offscreenDirect', rasterDirect(image, width, height, 1, true, true));
         out.offscreenDirect = await samePixels(offscreen, normal);
+        const nudged = await time('nudgeDirect', rasterNudgedDirect(image, width, height));
+        out.nudgeDirect = await samePixels(nudged, normal);
+        const stripped = await time('stripDirect', rasterNudgedDirect(image, width, height, 1, false));
+        out.stripDirect = await samePixels(stripped, normal);
+        const copyNosmooth = await time('copyNosmooth', rasterCopyVariant(image, width, height, 1, 'nosmooth'));
+        out.copyNosmooth = await samePixels(copyNosmooth, normal);
+        const copyCopy = await time('copyCopy', rasterCopyVariant(image, width, height, 1, 'copy'));
+        out.copyCopy = await samePixels(copyCopy, normal);
         const plainBitmap = await time('plainBitmap', rasterPlainBitmap(image, width, height));
         out.plainBitmap = await samePixels(plainBitmap, normal);
         const resizeHigh = await time('resizeHigh', rasterResizeBitmap(image, width, height, 1, 'high'));
