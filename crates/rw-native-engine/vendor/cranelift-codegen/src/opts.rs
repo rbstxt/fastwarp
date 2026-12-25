@@ -420,6 +420,11 @@ impl<'a, 'b, 'c> generated_code::Context for IsleContext<'a, 'b, 'c> {
         self.ctx.func.dfg.constants.insert(n.into())
     }
 
+    /// FastWarp: 2^64 / d, rounded up. Not for 1.
+    fn fraction_of_u64(&mut self, d: u32) -> u64 {
+        u64::MAX / u64::from(d) + 1
+    }
+
     fn div_const_magic_u32(&mut self, d: u32) -> generated_code::DivConstMagicU32 {
         let div_const::MU32 {
             mul_by,

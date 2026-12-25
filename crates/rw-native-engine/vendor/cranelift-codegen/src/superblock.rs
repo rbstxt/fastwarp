@@ -1,4 +1,5 @@
-//! FastWarp: two passes that let the usual way through an innermost loop profit from what it has already found out.
+//! FastWarp: three passes. The first, `thread_choices`, takes the detour out of loops in scripts that can stop in the middle:
+//! see there. The others let the usual way through an innermost loop profit from what it has already found out.
 //!
 //! A project's loop is made of tests with a cold arm: is the index within the list, is the item a number, is the variable
 //! free to be written. The arms come back to the usual way, and behind each such place nothing that was tested or loaded
@@ -60,13 +61,18 @@ pub fn split_loops(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Domina
         return false;
     }
 
+    carry_out(func, domtree, &plans);
+    true
+}
+
+fn carry_out(func: &mut Function, domtree: &DominatorTree, plans: &[Plan]) {
     let mut copied: FxHashMap<Block, usize> = FxHashMap::default();
     for (i, plan) in plans.iter().enumerate() {
         copied.extend(plan.copied.iter().map(|&block| (block, i)));
     }
     let mut preds: FxHashMap<Block, Vec<(Inst, usize)>> = FxHashMap::default();
     let mut outside: FxHashMap<Value, Vec<Inst>> = FxHashMap::default();
-    let in_loop: FxHashMap<Block, usize> = plans.iter().enumerate().flat_map(|(i, plan)| plan.blocks.iter().map(move |&block| (block, i))).collect();
+    let in_loop: FxHashMap<Block, usize> = plans.iter().enumerate().flat_map(|(i, plan)| if plan.leads.is_some() { &plan.copied } else { &plan.blocks }.iter().map(move |&block| (block, i))).collect();
     for &block in domtree.cfg_rpo() {
         let home = in_loop.get(&block).copied();
         for inst in func.layout.block_insts(block) {
@@ -83,14 +89,13 @@ pub fn split_loops(func: &mut Function, cfg: &ControlFlowGraph, domtree: &Domina
         }
     }
     let mut splitter = Splitter { func, preds, outside, copied, in_loop };
-    for plan in &plans {
+    for plan in plans {
         splitter.split(plan);
     }
-    true
 }
 
 struct Plan {
-    /// All of the loop.
+    /// All of the loop; for `thread_choices` only the blocks whose way changes.
     blocks: Vec<Block>,
     /// Cold blocks of the loop.
     cold: FxHashSet<Block>,
@@ -98,6 +103,8 @@ struct Plan {
     joined: FxHashSet<Block>,
     /// What can come after these before the next round.
     copied: Vec<Block>,
+    /// Where the copy of a single block always leads: the number of its destination. Then it is as cold as the original.
+    leads: Option<usize>,
 }
 
 fn plan(func: &Function, cfg: &ControlFlowGraph, header: Block, blocks: &[Block], left: &mut usize) -> Option<Plan> {
@@ -134,7 +141,150 @@ fn plan(func: &Function, cfg: &ControlFlowGraph, header: Block, blocks: &[Block]
         }
     }
     *left -= size;
-    Some(Plan { blocks: blocks.to_vec(), cold, joined, copied })
+    Some(Plan { blocks: blocks.to_vec(), cold, joined, copied, leads: None })
+}
+
+/// What is copied of blocks that only decide where to go on, in instructions, and how often that is repeated.
+const MOST_OF_CHOICE: usize = 8;
+const MOST_ROUNDS: usize = 6;
+
+/// Leads the ways into a block that only chooses, for which the choice is known, to where they go. The compiler puts all
+/// of a script that can stop in the middle into one loop around a `br_table`: each round of the script's own loops goes
+/// through that, with a number that was a constant the line before. Whether anything was changed.
+pub fn thread_choices(func: &mut Function, mut renew: impl FnMut(&mut Function) -> (ControlFlowGraph, DominatorTree)) -> bool {
+    let mut left = MOST_OF_FUNCTION;
+    for round in 0..MOST_ROUNDS {
+        let (cfg, domtree) = renew(func);
+        let mut plans = Vec::new();
+        // Each block takes part in one plan of a round.
+        let mut busy = FxHashSet::default();
+        for &block in domtree.cfg_rpo() {
+            let Some((ways, way, size)) = known_ways(func, &cfg, block) else { continue };
+            if size > left || busy.contains(&block) || ways.iter().any(|from| busy.contains(from)) {
+                continue;
+            }
+            left -= size;
+            busy.insert(block);
+            busy.extend(ways.iter().copied());
+            let of_one = |block| core::iter::once(block).collect::<FxHashSet<Block>>();
+            plans.push(Plan { blocks: ways.clone(), cold: ways.into_iter().collect(), joined: of_one(block), copied: alloc::vec![block], leads: Some(way) });
+        }
+        if plans.is_empty() {
+            return round > 0;
+        }
+        carry_out(func, &domtree, &plans);
+    }
+    true
+}
+
+/// The blocks from which the choice at the end of this one always goes the same way, which way, and how much there is to
+/// copy. Only the first such way.
+fn known_ways(func: &Function, cfg: &ControlFlowGraph, block: Block) -> Option<(Vec<Block>, usize, usize)> {
+    let last = func.layout.last_inst(block)?;
+    let choice = match func.dfg.insts[last] {
+        InstructionData::Brif { arg, .. } | InstructionData::BranchTable { arg, .. } => arg,
+        _ => return None,
+    };
+    if func.dfg.num_block_params(block) == 0 {
+        return None;
+    }
+    let mut size = 0;
+    for inst in func.layout.block_insts(block) {
+        size += 1;
+        let opcode = func.dfg.insts[inst].opcode();
+        if size > MOST_OF_CHOICE || inst != last && (opcode.can_trap() || opcode.can_load() || opcode.can_store() || opcode.other_side_effects() || opcode.is_call()) {
+            return None;
+        }
+    }
+    let mut ways: Vec<(Block, usize)> = Vec::new();
+    for pred in cfg.pred_iter(block) {
+        if pred.block == block || ways.iter().any(|(from, _)| *from == pred.block) {
+            continue;
+        }
+        let mut found = None;
+        for call in func.dfg.insts[pred.inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables) {
+            if call.block(&func.dfg.value_lists) != block {
+                continue;
+            }
+            let args: Vec<BlockArg> = call.args(&func.dfg.value_lists).collect();
+            let Some(value) = known_value(func, block, &args, choice, 0) else {
+                found = None;
+                break;
+            };
+            let way = match func.dfg.insts[last] {
+                InstructionData::BranchTable { table, .. } => {
+                    let ways = func.dfg.jump_tables[table].all_branches().len() as u64;
+                    if value + 1 < ways { value as usize + 1 } else { 0 }
+                }
+                _ => (value == 0) as usize,
+            };
+            if found.is_some_and(|other| other != way) {
+                found = None;
+                break;
+            }
+            found = Some(way);
+        }
+        if let Some(way) = found {
+            ways.push((pred.block, way));
+        }
+    }
+    let &(_, way) = ways.first()?;
+    Some((ways.into_iter().filter(|(_, other)| *other == way).map(|(from, _)| from).collect(), way, size))
+}
+
+/// The value of an integer in a block when that is entered with these arguments, if it is a constant then.
+fn known_value(func: &Function, block: Block, args: &[BlockArg], value: Value, depth: usize) -> Option<u64> {
+    if depth > 4 {
+        return None;
+    }
+    let bits = func.dfg.value_type(value).bits();
+    if !func.dfg.value_type(value).is_int() || bits > 64 {
+        return None;
+    }
+    let cut = |x: u64, bits: u32| if bits < 64 { x & ((1 << bits) - 1) } else { x };
+    let inst = match func.dfg.value_def(value) {
+        ValueDef::Param(home, i) if home == block => match args.get(i)? {
+            BlockArg::Value(arg) => return constant(func, *arg),
+            _ => return None,
+        },
+        ValueDef::Result(inst, _) => inst,
+        _ => return None,
+    };
+    let of = |value| known_value(func, block, args, value, depth + 1);
+    match func.dfg.insts[inst] {
+        InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(cut(imm.bits() as u64, bits)),
+        InstructionData::Unary { opcode: Opcode::Uextend, arg } => of(arg),
+        InstructionData::Unary { opcode: Opcode::Ireduce, arg } => Some(cut(of(arg)?, bits)),
+        InstructionData::IntCompare { opcode: Opcode::Icmp, args: [a, b], cond } => {
+            let width = func.dfg.value_type(a).bits();
+            let (a, b) = (of(a)?, of(b)?);
+            let signed = |x: u64| (x << (64 - width)) as i64;
+            Some(match cond {
+                IntCC::Equal => a == b,
+                IntCC::NotEqual => a != b,
+                IntCC::SignedLessThan => signed(a) < signed(b),
+                IntCC::SignedGreaterThanOrEqual => signed(a) >= signed(b),
+                IntCC::SignedGreaterThan => signed(a) > signed(b),
+                IntCC::SignedLessThanOrEqual => signed(a) <= signed(b),
+                IntCC::UnsignedLessThan => a < b,
+                IntCC::UnsignedGreaterThanOrEqual => a >= b,
+                IntCC::UnsignedGreaterThan => a > b,
+                IntCC::UnsignedLessThanOrEqual => a <= b,
+            } as u64)
+        }
+        _ => None,
+    }
+}
+
+fn constant(func: &Function, value: Value) -> Option<u64> {
+    let bits = func.dfg.value_type(value).bits();
+    match func.dfg.value_def(value) {
+        ValueDef::Result(inst, _) => match func.dfg.insts[inst] {
+            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(if bits < 64 { imm.bits() as u64 & ((1 << bits) - 1) } else { imm.bits() as u64 }),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The block that makes a value. Nothing for a value that stands for others.
@@ -162,7 +312,9 @@ impl Splitter<'_> {
         for &block in &plan.copied {
             let copy = func.dfg.make_block();
             func.layout.append_block(copy);
-            func.layout.set_cold(copy);
+            if plan.leads.is_none() || func.layout.is_cold(block) {
+                func.layout.set_cold(copy);
+            }
             copy_of.insert(block, copy);
             for i in 0..func.dfg.num_block_params(block) {
                 let param = func.dfg.block_params(block)[i];
@@ -172,7 +324,15 @@ impl Splitter<'_> {
             let mut next = func.layout.first_inst(block);
             while let Some(inst) = next {
                 next = func.layout.next_inst(inst);
-                let new = func.dfg.clone_inst(inst);
+                let new = match plan.leads {
+                    // With a list of arguments of its own. A jump table would not be copied, but shared.
+                    Some(way) if next.is_none() => {
+                        let to = func.dfg.insts[inst].branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)[way];
+                        let destination = to.deep_clone(&mut func.dfg.value_lists);
+                        func.dfg.make_inst(InstructionData::Jump { opcode: Opcode::Jump, destination })
+                    }
+                    _ => func.dfg.clone_inst(inst),
+                };
                 func.layout.append_inst(new, copy);
                 func.srclocs[new] = func.srclocs[inst];
                 for i in 0..func.dfg.inst_results(inst).len() {
