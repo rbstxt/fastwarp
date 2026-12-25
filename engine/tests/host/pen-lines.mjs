@@ -85,6 +85,22 @@ function randomPairsProject() {
     return [b.json(), points];
 }
 
+function staleColorProject(paired) {
+    const b = new ProjectBuilder(paired ? 'pen-lines-stale-color' : 'pen-lines-stale-color-split');
+    const down = b.stmt('pen_penDown');
+    const color = b.stmt('pen_setPenColorToColor', { COLOR: 0xff0000 });
+    const warm = b.stmt('motion_gotoxy', { X: 0, Y: 0 });
+    const size = b.stmt('pen_setPenSizeTo', { SIZE: 1 });
+    const warm2 = b.stmt('motion_gotoxy', { X: 0, Y: 0 });
+    const menu = b.block('pen_menu_colorParam', { fields: { colorParam: ['color', null] }, shadow: true });
+    const hue = b.stmt('pen_setPenColorParamTo', { COLOR_PARAM: menu, VALUE: 50 });
+    const g1 = b.stmt('motion_gotoxy', { X: 10, Y: 5 });
+    const x2 = paired ? 11 : b.expr('operator_add', { NUM1: b.expr('motion_xposition'), NUM2: 1 });
+    const g2 = b.stmt('motion_gotoxy', { X: x2, Y: 6 });
+    b.flag([down, color, warm, size, warm2, hue, g1, g2]);
+    return b.json();
+}
+
 function repeatingProject() {
     const b = new ProjectBuilder('pen-lines-repeat');
     const down = b.stmt('pen_penDown');
@@ -205,6 +221,11 @@ assert.equal(missLines, 3);
 const mt = new DataView(miss.target.buffer, miss.target.byteOffset);
 assert.equal(mt.getFloat64(0, true), 20);
 assert.equal(mt.getFloat64(8, true), 7);
+const stalePair = await run(false, staleColorProject(true));
+const staleSplit = await run(false, staleColorProject(false));
+assert.deepEqual(stalePair.lines, staleSplit.lines);
+assert.deepEqual(stalePair.runs, staleSplit.runs);
+
 const repeated = await run(false, repeatingProject());
 const repeatLines = new Uint32Array(repeated.header.buffer, repeated.header.byteOffset)[1];
 assert.equal(repeatLines, 21);
@@ -289,4 +310,4 @@ for (let i = 0; i < randomPoints.length; i++) {
     assert.deepEqual(fields(randomHit.lines, i + 1), line(1, Math.sqrt(dx * dx + dy * dy), x0, y0, dx, dy));
     px = nx; py = ny;
 }
-console.log('pen-lines: pair bytes, pen-up miss, variables, clones, drag, stage, invisibility, arena and random input ok');
+console.log('pen-lines: pair bytes, stale colour, pen-up miss, variables, clones, drag, stage, invisibility, arena and random input ok');
