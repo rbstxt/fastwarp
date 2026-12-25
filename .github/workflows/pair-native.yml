@@ -1,0 +1,76 @@
+# Two builds of FastWarp Native play the same projects and ScratchBench on the same machine, in turns.
+name: pair-native
+on: { push: { branches: [bench/pair-native] } }
+permissions: { contents: read, actions: read }
+jobs:
+  binary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy: { matrix: { which: [OLD, NEW] } }
+    env: { CARGO_INCREMENTAL: "0" }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        run: . ./pair.env; echo "ref=${${{ matrix.which }}}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with: { ref: "${{ steps.ref.outputs.ref }}" }
+      - uses: ./.github/actions/engine-wasm
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: native-corpus, cache-workspace-crates: false }
+      - run: |
+          build() { cargo build --release --locked --manifest-path crates/rw-native-engine/Cargo.toml; }
+          build && crates/rw-native-engine/target/release/fastwarp-run precompile && build
+      - uses: actions/upload-artifact@v4
+        with: { name: "native-${{ matrix.which }}", path: crates/rw-native-engine/target/release/fastwarp-run, if-no-files-found: error, retention-days: 2 }
+  replay:
+    needs: binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { path: bin }
+      - run: |
+          chmod +x bin/*/fastwarp-run; lscpu | grep Model
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - working-directory: engine
+        env: { PART: "${{ matrix.part }}" }
+        run: |
+          . ../pair.env
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" --part 0/1 > ids.txt
+          for id in $(awk -v p="$PART" -v all="$IDS" 'all != "" || NR % 8 == p' ids.txt); do
+            node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" > /dev/null || continue
+            for k in 1 2 3 4; do for v in $([ $(((k + PART) % 2)) = 0 ] && echo OLD NEW || echo NEW OLD); do
+              timeout 60 ../bin/native-$v/fastwarp-run "corpus/replay/$id" --replay "$RUNNER_TEMP/pianola/recordings/$id.json" --replay-id "$id" --replay-budget 12000 2>/dev/null | grep PROJECT | cut -d'|' -f1-7 | sed "s/^/PAIR $v /" || echo "PAIR $v $id did not finish"
+            done; done
+            rm -rf "corpus/replay/$id"
+          done
+  bench:
+    needs: binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3] } }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { path: bin }
+      - run: |
+          chmod +x bin/*/fastwarp-run; lscpu | grep Model
+          sh tools/native-bench/suite.sh "$RUNNER_TEMP/suite" | tail -1
+          for k in 1 2 3 4 5; do for v in $([ $((k % 2)) = 0 ] && echo OLD NEW || echo NEW OLD); do
+            timeout 120 bin/native-$v/fastwarp-run run "$RUNNER_TEMP/suite" --unpaced --exit-when-idle --list output 2>/dev/null | grep '^\[PROJECT\]' | sed "s/^/BENCH $v /" || true
+          done; done
