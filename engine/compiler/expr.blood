@@ -668,6 +668,100 @@ fn round(mut c: C) {
     free(mut c, TD, r)
 }
 
+fn integer64(mut c: C, i: u64) {
+    let r = int_bounds(c, i)
+    if r.lo <= r.hi {
+        integer(mut c, i)
+        c.b(0xAD)
+        return
+    }
+    let n = c.ns[i]
+    if n.op == Op.Mul {
+        integer(mut c, n.a)
+        c.b(0xAD)
+        integer(mut c, n.b)
+        c.b(0xAD)
+        c.b(0x7E)
+        return
+    }
+    integer64(mut c, n.a)
+    integer64(mut c, n.b)
+    c.b(0x7C)
+}
+
+pub const NO_LIN: u64 = NONE - 1
+
+/// 式が (変数 + 定数) か定数に畳めるなら (変数番号またはNONE, 定数)、そうでなければ (NO_LIN, 0)
+pub fn linear_var(c: C, i: u64) -> (u64, i64) {
+    let r = int_bounds(c, i)
+    if r.lo <= r.hi && r.lo == r.hi { return (NONE, r.lo) }
+    let n = c.ns[i]
+    if n.op == Op.Var { return (n.a, 0) }
+    if n.op == Op.Add {
+        let la = linear_var(c, n.a)
+        let lb = linear_var(c, n.b)
+        if la.0 != NONE && la.0 != NO_LIN && lb.0 == NONE {
+            let off = la.1 + lb.1
+            if off >= -1000000000 && off <= 1000000000 { return (la.0, off) }
+        }
+        if lb.0 != NONE && lb.0 != NO_LIN && la.0 == NONE {
+            let off = lb.1 + la.1
+            if off >= -1000000000 && off <= 1000000000 { return (lb.0, off) }
+        }
+    }
+    if n.op == Op.Sub {
+        let la = linear_var(c, n.a)
+        let lb = linear_var(c, n.b)
+        if la.0 != NONE && la.0 != NO_LIN && lb.0 == NONE {
+            let off = la.1 - lb.1
+            if off >= -1000000000 && off <= 1000000000 { return (la.0, off) }
+        }
+    }
+    (NO_LIN, 0)
+}
+
+fn emit_var_int(mut c: C, v: u64, node: u64) {
+    let r = var_bounds(c, v)
+    if r.lo == r.hi { c.i32(r.lo) } else if c.locd[v] != NONE { c.get_(c.locd[v]) } else if (c.vs[v].m & 56) != 0 {
+        // The variable may still hold a numeric string; bounds only give its range.
+        if node != NONE {
+            vs(mut c, node)
+        } else {
+            read(mut c, v)
+            c.b(0xBD)
+        }
+        to_num(mut c)
+        c.b(0xFC)
+        c.b(2)
+    } else {
+        read(mut c, v)
+        c.b(0xFC)
+        c.b(2)
+    }
+}
+
+pub fn emit_var_plus(mut c: C, v: u64, off: i64) {
+    emit_var_int(mut c, v, NONE)
+    if off != 0 {
+        c.i32(off)
+        c.b(0x6A)
+    }
+}
+
+fn icse_get(c: C, tag: u8, v: u64, off: i64, k: i64, m: i64) -> u64 {
+    for e in c.icse {
+        if e.tag == tag && e.v == v && e.off == off && e.k == k && e.m == m { return e.loc }
+    }
+    NONE
+}
+
+fn icse_put(mut c: C, tag: u8, v: u64, off: i64, k: i64, m: i64) {
+    if c.cold || c.icse.len() >= 16 { return }
+    let loc = local(mut c, TI)
+    c.tee_(loc)
+    c.icse.push(Icse { tag: tag, v: v, off: off, k: k, m: m, loc: loc })
+}
+
 /// int_boundsで全ての段の値がi32に収まると分かった式だけを積む。
 pub fn integer(mut c: C, i: u64) {
     let n = c.ns[i]
@@ -680,25 +774,165 @@ pub fn integer(mut c: C, i: u64) {
         return
     }
     if n.op == Op.Var {
-        let r = var_bounds(c, n.a)
-        if r.lo == r.hi { c.i32(r.lo) } else if c.locd[n.a] != NONE { c.get_(c.locd[n.a]) } else if (c.vs[n.a].m & 56) != 0 {
-            // The variable may still hold a numeric string; bounds only give its range.
-            vs(mut c, i)
-            to_num(mut c)
-            c.b(0xAA)
-        } else {
-            read(mut c, n.a)
-            c.b(0xAA)
-        }
+        emit_var_int(mut c, n.a, i)
         return
+    }
+    if n.op == Op.Mod {
+        let ra = int_bounds(c, n.a)
+        let rb = int_bounds(c, n.b)
+        if ra.lo > ra.hi {
+            if rb.lo == rb.hi && rb.lo > 0 && (rb.lo & (rb.lo + 1)) == 0 {
+                let k = rb.lo
+                let p: i64 = 0
+                let w = k + 1
+                while w > 1 {
+                    w = w >> 1
+                    p += 1
+                }
+                let wa = wide_nonneg_bounds(c, n.a)
+                if wa.lo <= wa.hi && (wa.hi >> p) < k {
+                    let x = local(mut c, TL)
+                    let t = local(mut c, TI)
+                    integer64(mut c, n.a)
+                    c.tee_(x)
+                    c.b(0xA7)
+                    c.i32(k)
+                    c.b(0x71)
+                    c.get_(x)
+                    c.i64(p.to_u64())
+                    c.b(0x88)
+                    c.b(0xA7)
+                    c.b(0x6A)
+                    c.tee_(t)
+                    c.i32(k)
+                    c.b(0x6B)
+                    c.get_(t)
+                    c.get_(t)
+                    c.i32(k)
+                    c.b(0x4F)
+                    c.b(0x1B)
+                    free(mut c, TI, t)
+                    free(mut c, TL, x)
+                    return
+                }
+            }
+            integer64(mut c, n.a)
+            integer(mut c, n.b)
+            c.b(0xAD)
+            c.b(0x82)
+            c.b(0xA7)
+            return
+        }
+        if rb.lo == rb.hi && rb.lo > 0 {
+            let k = rb.lo
+            let la = linear_var(c, n.a)
+            let lin = la.0 != NONE && la.0 != NO_LIN
+            if lin {
+                let hit = icse_get(c, 0, la.0, la.1, k, 0)
+                if hit != NONE {
+                    c.get_(hit)
+                    return
+                }
+            }
+            if ra.hi < k {
+                if lin { emit_var_plus(mut c, la.0, la.1) } else { integer(mut c, n.a) }
+                return
+            }
+            let q = ra.lo / k
+            if ra.hi < (q + 1) * k {
+                if lin && la.1 - q * k >= -2147483648 && la.1 - q * k <= 2147483647 {
+                    emit_var_plus(mut c, la.0, la.1 - q * k)
+                } else {
+                    integer(mut c, n.a)
+                    if q > 0 {
+                        c.i32(q * k)
+                        c.b(0x6B)
+                    }
+                }
+                return
+            }
+            if ra.hi < (q + 2) * k {
+                let t = local(mut c, TI)
+                if lin && la.1 - q * k >= -2147483648 && la.1 - q * k <= 2147483647 {
+                    emit_var_plus(mut c, la.0, la.1 - q * k)
+                } else {
+                    integer(mut c, n.a)
+                    if q > 0 {
+                        c.i32(q * k)
+                        c.b(0x6B)
+                    }
+                }
+                c.tee_(t)
+                c.i32(k)
+                c.b(0x6B)
+                c.get_(t)
+                c.get_(t)
+                c.i32(k)
+                c.b(0x4F)
+                c.b(0x1B)
+                free(mut c, TI, t)
+                if lin { icse_put(mut c, 0, la.0, la.1, k, 0) }
+                return
+            }
+            if lin { emit_var_plus(mut c, la.0, la.1) } else { integer(mut c, n.a) }
+            c.i32(k)
+            c.b(0x70)
+            if lin { icse_put(mut c, 0, la.0, la.1, k, 0) }
+            return
+        }
+        integer(mut c, n.a)
+        integer(mut c, n.b)
+        c.b(0x70)
+        return
+    }
+    if n.op == Op.Mul {
+        let ra = int_bounds(c, n.a)
+        let rb = int_bounds(c, n.b)
+        let ca = ra.lo <= ra.hi && ra.lo == ra.hi
+        let cb = rb.lo <= rb.hi && rb.lo == rb.hi
+        if ca != cb {
+            let m = if ca { ra.lo } else { rb.lo }
+            let x = if ca { n.b } else { n.a }
+            let xn = c.ns[x]
+            if xn.op == Op.Mod {
+                let rmod = int_bounds(c, xn.b)
+                if rmod.lo == rmod.hi && rmod.lo > 0 {
+                    let la = linear_var(c, xn.a)
+                    if la.0 != NONE && la.0 != NO_LIN {
+                        let hit = icse_get(c, 1, la.0, la.1, rmod.lo, m)
+                        if hit != NONE {
+                            c.get_(hit)
+                            return
+                        }
+                        integer(mut c, x)
+                        c.i32(m)
+                        c.b(0x6C)
+                        icse_put(mut c, 1, la.0, la.1, rmod.lo, m)
+                        return
+                    }
+                }
+            }
+            let la = linear_var(c, x)
+            if la.0 != NONE && la.0 != NO_LIN {
+                let hit = icse_get(c, 2, la.0, la.1, 0, m)
+                if hit != NONE {
+                    c.get_(hit)
+                    return
+                }
+                emit_var_plus(mut c, la.0, la.1)
+                c.i32(m)
+                c.b(0x6C)
+                icse_put(mut c, 2, la.0, la.1, 0, m)
+                return
+            }
+        }
     }
     integer(mut c, n.a)
     integer(mut c, n.b)
     match n.op {
         .Add => c.b(0x6A),
         .Sub => c.b(0x6B),
-        .Mul => c.b(0x6C),
-        _ => c.b(0x70)
+        _ => c.b(0x6C)
     }
 }
 
@@ -714,7 +948,19 @@ pub fn index(mut c: C, i: u64) {
         c.i32(n.f.to_i64() - 1)
         return
     }
-    if fits(c, i) { integer(mut c, i) } else {
+    if fits(c, i) {
+        if n.op == Op.Add {
+            if c.ns[n.b].op == Op.Num && c.ns[n.b].f == 1.0 && fits(c, n.a) {
+                integer(mut c, n.a)
+                return
+            }
+            if c.ns[n.a].op == Op.Num && c.ns[n.a].f == 1.0 && fits(c, n.b) {
+                integer(mut c, n.b)
+                return
+            }
+        }
+        integer(mut c, i)
+    } else {
         nf(mut c, i)
         whole_index(mut c)
     }
@@ -724,7 +970,7 @@ pub fn index(mut c: C, i: u64) {
 
 /// 積んであるf64の番号を、小数を捨ててi32にする。大きすぎる値とNaNは、環境ごとに違う整数になることがある。
 /// どれも1を引けば長さ以上なので、すぐに長さと比べる所でだけ使う。x64ではtrunc_satの半分の手間で済む。
-fn whole_index(mut c: C) {
+pub fn whole_index(mut c: C) {
     if !c.relaxed {
         c.b(0xFC)
         c.b(2)
@@ -745,13 +991,40 @@ fn elem(mut c: C, l: u64, t: u64) {
 
 /// 固定長のリストで、どの周でも1始まりの添字が範囲内と分かる場合。
 pub fn in_bounds(c: C, l: u64, i: u64) -> bool {
-    if is_cleared(c, l, i) { return true }
+    if is_cleared(c, l, i) || is_bchecked(c, l, i) { return true }
     if !c.vs[l].fixed { return false }
     let r = int_bounds(c, i)
     r.lo >= 1 && r.lo <= r.hi && r.hi <= c.vs[l].n.to_i64()
 }
 
 fn load_known(mut c: C, n: N, op: u8) {
+    if op == F64LD && is_pure_list(c, n.a) {
+        let la = linear_var(c, n.b)
+        if la.0 != NONE && la.0 != NO_LIN {
+            let hit = lcache_get(c, n.a, la.0, la.1)
+            if hit != NONE {
+                c.get_(hit)
+                return
+            }
+            let rv = var_bounds(c, la.0)
+            read_data(mut c, n.a)
+            if rv.lo >= 1 && la.1 >= 0 && la.1 <= 16 {
+                emit_var_plus(mut c, la.0, -1)
+                c.i32(3)
+                c.b(0x74)
+                c.b(0x6A)
+                c.mem(F64LD, (la.1 * 8).to_u64())
+            } else {
+                emit_var_plus(mut c, la.0, la.1 - 1)
+                c.i32(3)
+                c.b(0x74)
+                c.b(0x6A)
+                c.mem(F64LD, 0)
+            }
+            lcache_put(mut c, n.a, la.0, la.1)
+            return
+        }
+    }
     read_data(mut c, n.a)
     index(mut c, n.b)
     c.i32(3)
@@ -800,7 +1073,7 @@ fn join_leaves(c: C, i: u64) -> u64 {
 }
 
 /// 値を読むだけで、やり直しても同じになる式か
-fn effect_free(c: C, i: u64) -> bool {
+pub fn effect_free(c: C, i: u64) -> bool {
     let n = c.ns[i]
     match n.op {
         .Call | .Random | .Ext => false,
@@ -1057,6 +1330,13 @@ pub fn nf(mut c: C, i: u64) {
             integer(mut c, i)
             c.b(0xB7)
             return
+        }
+        if (n.op is .Floor | .Ceil | .Round) && !c.cold {
+            let fk = find_floor(c, i)
+            if fk != NONE {
+                c.get_(c.floors[fk].floc)
+                return
+            }
         }
         nx(mut c, n.a)
         let k = small_modulus(c, n)
@@ -1454,8 +1734,53 @@ fn redo(mut c: C, i: u64, strict: bool) {
     free(mut c, TD, t)
 }
 
+/// 式iが確実に有限の数値(NaN・無限・文字列でない)と分かるか
+pub fn finite_expr(c: C, i: u64) -> bool {
+    let n = c.ns[i]
+    if n.op == Op.Num { return n.f - n.f == 0.0 }
+    if n.op == Op.Var {
+        return !c.vs[n.a].list && (c.locd[n.a] != NONE || (c.vs[n.a].m & 62) == 0 || (c.have[n.a] & 8) != 0)
+    }
+    if (n.m & 56) == 0 && fits(c, i) { return true }
+    if n.op == Op.Sub && c.ns[n.a].op == Op.Num && c.ns[n.a].f == 0.0 { return finite_expr(c, n.b) }
+    if n.op == Op.Div && finite_expr(c, n.a) && c.ns[n.b].op == Op.Num && c.ns[n.b].f - c.ns[n.b].f == 0.0 && c.ns[n.b].f.abs() >= 1.0 { return true }
+    if n.op == Op.Mul {
+        if finite_expr(c, n.a) && c.ns[n.b].op == Op.Num && c.ns[n.b].f == c.ns[n.b].f && c.ns[n.b].f.abs() <= 1.0 { return true }
+        if finite_expr(c, n.b) && c.ns[n.a].op == Op.Num && c.ns[n.a].f == c.ns[n.a].f && c.ns[n.a].f.abs() <= 1.0 { return true }
+    }
+    if n.op is .Add | .Sub {
+        let small_a = ((c.ns[n.a].m & 56) == 0 && fits(c, n.a)) || (c.ns[n.a].op == Op.Div && (c.ns[c.ns[n.a].a].m & 56) == 0 && fits(c, c.ns[n.a].a) && c.ns[c.ns[n.a].b].op == Op.Num && c.ns[c.ns[n.a].b].f.abs() >= 1.0 && c.ns[c.ns[n.a].b].f - c.ns[c.ns[n.a].b].f == 0.0)
+        if small_a && c.ns[n.b].op == Op.Num && c.ns[n.b].f == c.ns[n.b].f && c.ns[n.b].f.abs() <= 1000000000000.0 { return true }
+        let small_b = ((c.ns[n.b].m & 56) == 0 && fits(c, n.b)) || (c.ns[n.b].op == Op.Div && (c.ns[c.ns[n.b].a].m & 56) == 0 && fits(c, c.ns[n.b].a) && c.ns[c.ns[n.b].b].op == Op.Num && c.ns[c.ns[n.b].b].f.abs() >= 1.0 && c.ns[c.ns[n.b].b].f - c.ns[c.ns[n.b].b].f == 0.0)
+        if small_b && c.ns[n.a].op == Op.Num && c.ns[n.a].f == c.ns[n.a].f && c.ns[n.a].f.abs() <= 1000000000000.0 { return true }
+    }
+    if n.op is .Abs | .Floor | .Ceil | .Round { return finite_expr(c, n.a) }
+    false
+}
+
+/// 式iがnfで計算しても途中・結果ともにNaNにならない純粋な数値式か
+fn non_nan_expr(c: C, i: u64) -> bool {
+    if finite_expr(c, i) { return true }
+    let n = c.ns[i]
+    if n.op == Op.Var { return !c.vs[n.a].list && (c.vs[n.a].m & 60) == 0 }
+    if n.op is .Add | .Sub {
+        return (finite_expr(c, n.a) && non_nan_expr(c, n.b)) || (non_nan_expr(c, n.a) && finite_expr(c, n.b))
+    }
+    if n.op == Op.Mul {
+        if finite_expr(c, n.a) && finite_expr(c, n.b) { return true }
+        if non_nan_expr(c, n.a) && c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f - c.ns[n.b].f == 0.0 { return true }
+        if non_nan_expr(c, n.b) && c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0 && c.ns[n.a].f - c.ns[n.a].f == 0.0 { return true }
+    }
+    if n.op == Op.Div {
+        if c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0 && c.ns[n.a].f - c.ns[n.a].f == 0.0 && non_nan_expr(c, n.b) { return true }
+    }
+    if n.op is .Abs | .Floor | .Ceil | .Round { return non_nan_expr(c, n.a) }
+    false
+}
+
 /// 速い経路のNaNが、正しい答えのNaNとは限らない演算か
-fn rough(c: C, n: N) -> bool {
+fn rough(c: C, i: u64, n: N) -> bool {
+    if non_nan_expr(c, i) { return false }
     (shaky(c, n.a) && !fits(c, n.a)) || (is_binary(n.op) && shaky(c, n.b) && !fits(c, n.b))
 }
 
@@ -1472,23 +1797,24 @@ pub fn numx(mut c: C, i: u64) {
         cast(mut c, n.m)
         return
     }
-    if is_arith(n.op) && rough(c, n) {
+    if is_arith(n.op) && rough(c, i, n) {
         redo(mut c, i, true)
         return
     }
-    if (n.m & 4) != 0 { chk(mut c) }
+    if (n.m & 4) != 0 && !non_nan_expr(c, i) { chk(mut c) }
 }
 
 /// 演算の結果。NaNはNaNのまま
-fn numn(mut c: C, i: u64) {
+pub fn numn(mut c: C, i: u64) {
     pre(mut c, i)
     nf(mut c, i)
-    if is_arith(c.ns[i].op) && rough(c, c.ns[i]) { redo(mut c, i, false) }
+    if is_arith(c.ns[i].op) && rough(c, i, c.ns[i]) { redo(mut c, i, false) }
 }
 
 /// f64のまま保存してよい式か
 pub fn plain_number(c: C, i: u64) -> bool {
     let n = c.ns[i]
+    if n.op == Op.Get && in_bounds(c, n.a, n.b) && is_pure_list(c, n.a) { return true }
     is_arith(n.op) || (is_leaf(n.op) && small(n.m)) || (n.op == Op.Call && numeric_coarse(n.m) && !c.ps[c.args[n.a]].y) || (n.op is .Num | .Len | .Find | .StrLen | .Random | .X | .Y | .Dir | .Size | .CosNum | .BackNum | .Timer | .MouseX | .MouseY | .Days | .Current | .Dist | .Loud | .Volume | .Spot)
 }
 
@@ -1820,6 +2146,9 @@ pub fn cond(mut c: C, i: u64) {
         let l = c.memos[k].loc
         // 片側だけで読み込んだ変数は、合流した後では当てにできない
         let before = c.have.clone()
+        let imark = c.icse.len()
+        let lmark = c.lcache.len()
+        let bmark = c.bchecked.len()
         c.get_(l)
         c.i32(2)
         c.b(0x49)
@@ -1832,6 +2161,8 @@ pub fn cond(mut c: C, i: u64) {
         c.memos[k].node = i
         c.tee_(l)
         c.b(0x0B)
+        trunc_icse(mut c, imark)
+        trunc_lcache(mut c, lmark, bmark)
         c.have = move before
         return
     }
@@ -1842,6 +2173,36 @@ pub fn cond(mut c: C, i: u64) {
         .Num => c.i32(if n.f != 0.0 { 1 } else { 0 }),
         .Lt | .Gt | .Eq => compare(mut c, n, forks),
         .Not => {
+            let inner = c.ns[n.a]
+            if inner.op == Op.Eq && !c.imp[n.a] {
+                if fits(c, inner.a) && fits(c, inner.b) {
+                    integer(mut c, inner.a)
+                    integer(mut c, inner.b)
+                    c.b(0x47)
+                    return
+                }
+                let a = c.ns[inner.a]
+                let b = c.ns[inner.b]
+                if !(a.op is .Join | .Letter) && !(b.op is .Letter) && !is_bool(a.op) && !is_bool(b.op) && glyph(c, inner.a) == 0 && glyph(c, inner.b) == 0 && !wordy(c, inner.a) && !wordy(c, inner.b) {
+                    let na = numeral(c, a)
+                    let nb = numeral(c, b)
+                    if (na || !texty(a.op)) && (nb || !texty(b.op)) {
+                        let pa = a.op == Op.Get && in_bounds(c, a.a, a.b) && is_pure_list(c, a.a)
+                        let pb = b.op == Op.Get && in_bounds(c, b.a, b.b) && is_pure_list(c, b.a)
+                        let ha = const_num(b) && honest_nan(c, inner.a)
+                        let hb = const_num(a) && honest_nan(c, inner.b)
+                        let ba = c.bail[inner.a] && !fits(c, inner.a) && !ha && !na && !pa
+                        let bb = c.bail[inner.b] && !fits(c, inner.b) && !hb && !nb && !pb
+                        let easy = (!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0)
+                        if easy || (!ba && !bb) {
+                            nf(mut c, inner.a)
+                            nf(mut c, inner.b)
+                            c.b(0x62)
+                            return
+                        }
+                    }
+                }
+            }
             c.forks = forks
             cond(mut c, n.a)
             c.b(0x45)
@@ -1859,9 +2220,16 @@ pub fn cond(mut c: C, i: u64) {
             c.b(0x04)
             c.b(TI)
             let before = c.have.clone()
+            let imark = c.icse.len()
+            let lmark = c.lcache.len()
+            let bmark = c.bchecked.len()
             if n.op == Op.And { cond(mut c, n.b) } else { c.i32(1) }
+            trunc_icse(mut c, imark)
+            trunc_lcache(mut c, lmark, bmark)
             c.b(0x05)
             if n.op == Op.And { c.i32(0) } else { cond(mut c, n.b) }
+            trunc_icse(mut c, imark)
+            trunc_lcache(mut c, lmark, bmark)
             c.b(0x0B)
             meet(mut c, before)
         }
@@ -2873,10 +3241,48 @@ fn compare(mut c: C, n: N, forks: bool) {
     // NaNどうしや大小では文字列順が効くので、そのときは厳密な経路を残す。
     let ha = n.op == Op.Eq && const_num(b) && honest_nan(c, n.a)
     let hb = n.op == Op.Eq && const_num(a) && honest_nan(c, n.b)
-    let ba = c.bail[n.a] && !fits(c, n.a) && !ha && !na
-    let bb = c.bail[n.b] && !fits(c, n.b) && !hb && !nb
-    // 等号で、片方が必ず数値、もう片方が変換の要らない葉なら、NaN(と空文字)は偽でよい
-    let easy = n.op == Op.Eq && ((!ba && is_leaf(b.op) && (b.m & 48) == 0) || (!bb && is_leaf(a.op) && (a.m & 48) == 0))
+    let pa = a.op == Op.Get && in_bounds(c, a.a, a.b) && is_pure_list(c, a.a)
+    let pb = b.op == Op.Get && in_bounds(c, b.a, b.b) && is_pure_list(c, b.a)
+    let ba = c.bail[n.a] && !fits(c, n.a) && !ha && !na && !pa
+    let bb = c.bail[n.b] && !fits(c, n.b) && !hb && !nb && !pb
+    // 等号で、片方が必ず数値(NaNでない)、もう片方が数値だけのリスト要素か変換の要らない葉なら、範囲外(空文字)とNaNは偽でよい
+    let numa = !ba && !ha && (a.op != Op.Num || a.f == a.f)
+    let numb = !bb && !hb && (b.op != Op.Num || b.f == b.f)
+    let geta = a.op == Op.Get && (a.m & 48) == 0 && plain_index(c, a.b)
+    let getb = b.op == Op.Get && (b.m & 48) == 0 && plain_index(c, b.b)
+    if n.op == Op.Eq && ((numb && geta) || (numa && getb)) {
+        let g = if numb && geta { a } else { b }
+        let other = if numb && geta { n.b } else { n.a }
+        if place_of(c, g.b) != NONE || in_bounds(c, g.a, g.b) {
+            nf(mut c, n.a)
+            nf(mut c, n.b)
+            c.b(0x61)
+            return
+        }
+        // 範囲内ならそのまま比べ、範囲外(空文字)は数値と等しくないので0を返す
+        let k = local(mut c, TD)
+        let imm = c.ns[other].op == Op.Num
+        if !imm {
+            nf(mut c, other)
+            c.set_(k)
+        }
+        let got = index_local(mut c, g.a, g.b)
+        let t = got.0
+        inside(mut c, g.a, t)
+        c.b(0x04)
+        c.b(TI)
+        elem(mut c, g.a, t)
+        c.mem(F64LD, 0)
+        if imm { nf(mut c, other) } else { c.get_(k) }
+        c.b(0x61)
+        c.b(0x05)
+        c.i32(0)
+        c.b(0x0B)
+        if got.1 { free(mut c, TI, t) }
+        free(mut c, TD, k)
+        return
+    }
+    let easy = n.op == Op.Eq && ((numa && is_leaf(b.op) && (b.m & 48) == 0) || (numb && is_leaf(a.op) && (a.m & 48) == 0))
     if easy || (!ba && !bb) {
         nf(mut c, n.a)
         nf(mut c, n.b)

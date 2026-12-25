@@ -784,24 +784,40 @@ fn present(c: C, n: N) -> bool { c.vs[n.a].fixed && fixed_index(c, n.b) && c.ns[
 pub fn arith_kind(c: C, n: N) -> u64 {
     let m = n.m
     match n.op {
-        .Add | .Sub => {
+        .Add => {
             let a = numk(c.ns[n.a].m)
             let b = numk(c.ns[n.b].m)
             m = 3 | (if (a & b & 2) != 0 { 4 } else { 0 })
+        }
+        .Sub => {
+            let a = numk(c.ns[n.a].m)
+            let b = numk(c.ns[n.b].m)
+            if c.ns[n.a].op == Op.Num && c.ns[n.a].f == 0.0 {
+                m = b
+            } else {
+                m = 3 | (if (a & b & 2) != 0 { 4 } else { 0 })
+            }
         }
         .Mul => {
             let a = numk(c.ns[n.a].m)
             let b = numk(c.ns[n.b].m)
             let ka = c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0
             let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0
-            m = 3 | (if ((a & 2) != 0 && !kb) || ((b & 2) != 0 && !ka) { 4 } else { 0 })
+            let sa = c.ns[n.a].op == Op.Num && c.ns[n.a].f == c.ns[n.a].f && c.ns[n.a].f.abs() <= 1.0
+            let sb = c.ns[n.b].op == Op.Num && c.ns[n.b].f == c.ns[n.b].f && c.ns[n.b].f.abs() <= 1.0
+            if (sa && (b & 6) == 0) || (sb && (a & 6) == 0) {
+                m = 1
+            } else {
+                m = 3 | (if ((a & 2) != 0 && !kb) || ((b & 2) != 0 && !ka) { 4 } else { 0 })
+            }
         }
         .Div => {
             let a = numk(c.ns[n.a].m)
             let x = c.ns[n.a].f
             let ka = c.ns[n.a].op == Op.Num && x == x && x != 0.0 && x.abs() != std.f64.INFINITY
-            let kb = c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f.abs() != std.f64.INFINITY
-            m = if ka { 3 } else { if kb { a | 2 } else { 7 } }
+            let y = c.ns[n.b].f
+            let kb = c.ns[n.b].op == Op.Num && y != 0.0 && y.abs() != std.f64.INFINITY
+            m = if kb && y.abs() >= 1.0 && (a & 6) == 0 { 1 } else if ka { 3 } else if kb { a | 2 } else { 7 }
         }
         .Mod | .Sqrt | .Asin | .Acos | .Ln | .Log | .Tan => { m = 7 }
         .Sin | .Cos => { m = if (numk(c.ns[n.a].m) & 2) != 0 { 5 } else { 1 } }
@@ -1844,6 +1860,32 @@ fn bounded(lo: i64, hi: i64) -> Bounds {
     Bounds { lo: lo, hi: hi }
 }
 
+/// f64で誤差なく表せる非負整数の上限(2^52 - 1)。剰余の割られる数に使う
+pub const WIDE_INT: i64 = 4503599627370495
+
+pub fn wide_nonneg_bounds(c: C, i: u64) -> Bounds {
+    let r = int_bounds(c, i)
+    if r.lo <= r.hi { return if r.lo >= 0 { r } else { unknown_bounds() } }
+    let n = c.ns[i]
+    if n.op == Op.Mul {
+        let a = int_bounds(c, n.a)
+        let b = int_bounds(c, n.b)
+        if a.lo >= 0 && a.lo <= a.hi && b.lo >= 0 && b.lo <= b.hi {
+            let hi = a.hi * b.hi
+            if hi <= WIDE_INT { return Bounds { lo: a.lo * b.lo, hi: hi } }
+        }
+        return unknown_bounds()
+    }
+    if n.op == Op.Add {
+        let a = wide_nonneg_bounds(c, n.a)
+        let b = wide_nonneg_bounds(c, n.b)
+        if a.lo <= a.hi && b.lo <= b.hi && a.hi + b.hi <= WIDE_INT {
+            return Bounds { lo: a.lo + b.lo, hi: a.hi + b.hi }
+        }
+    }
+    unknown_bounds()
+}
+
 /// 各段で範囲を検査する。i32同士の和・差・積は解析中のi64では溢れない。
 /// 乗算と剰余は -0 が生じない符号の組み合わせに限る。
 pub fn int_bounds(c: C, i: u64) -> Bounds {
@@ -1857,16 +1899,29 @@ pub fn int_bounds(c: C, i: u64) -> Bounds {
         if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
     }
     if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
-    let a = int_bounds(c, n.a)
-    if a.lo > a.hi { return unknown_bounds() }
     let b = int_bounds(c, n.b)
     if b.lo > b.hi { return unknown_bounds() }
+    if n.op == Op.Mod {
+        if b.lo <= 0 { return unknown_bounds() }
+        let a = wide_nonneg_bounds(c, n.a)
+        if a.lo < 0 || a.lo > a.hi { return unknown_bounds() }
+        return bounded(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+    }
+    let a = int_bounds(c, n.a)
+    if a.lo > a.hi { return unknown_bounds() }
     if n.op == Op.Add { return bounded(a.lo + b.lo, a.hi + b.hi) }
     if n.op == Op.Sub { return bounded(a.lo - b.hi, a.hi - b.lo) }
-    if a.lo < 0 || b.lo < 0 { return unknown_bounds() }
-    if n.op == Op.Mul { return bounded(a.lo * b.lo, a.hi * b.hi) }
-    if b.lo == 0 { return unknown_bounds() }
-    bounded(0, if a.hi < b.hi { a.hi } else { b.hi - 1 })
+    // -0は片方が0で、もう片方が負のときだけ生まれる
+    if (a.lo < 0 && b.lo <= 0 && b.hi >= 0) || (b.lo < 0 && a.lo <= 0 && a.hi >= 0) { return unknown_bounds() }
+    let p = a.lo * b.lo
+    let q = a.lo * b.hi
+    let r = a.hi * b.lo
+    let s = a.hi * b.hi
+    let lo = if p < q { p } else { q }
+    let lo2 = if r < s { r } else { s }
+    let hi = if p > q { p } else { q }
+    let hi2 = if r > s { r } else { s }
+    bounded(if lo < lo2 { lo } else { lo2 }, if hi > hi2 { hi } else { hi2 })
 }
 
 /// 0: 代入と条件分岐だけ、1: 自己再帰あり、2: その他。costが扱う式は

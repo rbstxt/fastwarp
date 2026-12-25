@@ -172,6 +172,7 @@ struct Arm {
     /// The same, less what hardly ever runs.
     usually_calls: bool,
     loads: bool,
+    loops: bool,
     tests_nan: bool,
     constants: u32,
     operators: u32,
@@ -247,7 +248,10 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool, said: &std::collections
                 open.push(Open { at: Some(i), undecided: (!nan).then_some(i), arms: Default::default(), has_else: false });
             }
             Operator::BrIf { .. } if is_nan(&ops[..i]).is_some() => cold[i] = Cold::Then,
-            Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => open.push(Open { at: None, undecided: None, arms: Default::default(), has_else: false }),
+            Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => {
+                arm.loops |= matches!(op, Operator::Loop { .. });
+                open.push(Open { at: None, undecided: None, arms: Default::default(), has_else: false });
+            }
             Operator::Else => {
                 if let Some(o) = open.last_mut() {
                     o.has_else = true;
@@ -268,10 +272,12 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool, said: &std::collections
                         Cold::None
                     };
                 }
-                // What is seen here has more to it than what the compiler says, which goes by calls alone.
+                // What is seen here has more to it than what the compiler says, which goes by calls alone. An arm that is a loop of
+                // the project is not slow because of the calls in there: most of the time may be spent in it.
                 if let Some(at) = o.undecided
                     && cold[at] == Cold::None
                     && let Some(likely) = said.get(&at)
+                    && !o.arms[*likely as usize].loops
                 {
                     cold[at] = if *likely { Cold::Else } else { Cold::Then };
                 }
@@ -282,6 +288,7 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool, said: &std::collections
                         to.calls |= arm.calls;
                         to.usually_calls |= arm.usually_calls && seldom != Some(cold);
                         to.loads |= arm.loads;
+                        to.loops |= arm.loops;
                         to.operators += arm.operators;
                     }
                 }

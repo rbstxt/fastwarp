@@ -990,10 +990,17 @@ pub fn proven(mut c: C, s: S) -> bool {
     if_(mut c)
     release(mut c)
     let before = c.have.clone()
+    let prev_pure = c.pure_list.clone()
+    c.pure_list = Vec.filled<bool>(c.vs.len(), false)
+    for k in 0..p.ids.len() {
+        let v = p.ids[k]
+        if c.vs[v].list && p.pure[k] && ((m[v] & 9) != 0 || (c.vs[v].m & ODD) == 0) { c.pure_list[v] = true }
+    }
     c.ahead = true
     any_loop(mut c, s)
     release(mut c)
     settle(mut c, before, m)
+    c.pure_list = move prev_pure
     unspill(mut c, mark)
     c.twice = twice
     forget_cleared(mut c)
@@ -1158,3 +1165,6 @@ pub fn is_cleared(c: C, l: u64, i: u64) -> bool { i < c.cleared.len() && c.clear
 
 /// 式xをリストlへ追加するとき、置き場所が足りると入口で確かめてあるか
 pub fn has_room(c: C, l: u64, x: u64) -> bool { x < c.cleared.len() && c.cleared[x] == c.vs.len() + l + 1 }
+
+/// リストlは全部が数値(NaNなし)と分かっているか
+pub fn is_pure_list(c: C, l: u64) -> bool { (c.vs[l].m & ODD) == 0 || (l < c.pure_list.len() && c.pure_list[l]) }
