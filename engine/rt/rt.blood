@@ -74,6 +74,9 @@ pub const C_LOOK: u64 = 132
 pub const C_ALLOCATED: u64 = 96
 pub const C_THRESHOLD: u64 = 104
 pub const C_FIXED_LIMIT: u64 = 112
+// Blocks of over a megabyte: the free ones by address, and where the newest piece of memory ends.
+pub const C_LARGE: u64 = 68
+pub const C_LARGE_END: u64 = 116
 // The text header that only the variable now being appended to holds, or 0. Compiled loops
 // clear it at their start (address 1164 in the compiler).
 pub const C_OWN: u64 = 140
@@ -221,6 +224,153 @@ priv fn grab(bytes: u64, align: u32) -> u64 needs { std.Unsafe, Heap } {
     Heap.alloc(bytes.to_u32(), align).to_u64()
 }
 
+// Blocks of over a megabyte, which is to say big lists. A list that grows leaves its old places behind, each
+// too small for the next one: by size class they would add up to more than the list itself. So these know their
+// size in bytes (header: class, state, next-free, size), join with free neighbours, are cut to fit, and grow
+// where they are if there is room behind them.
+const LARGE_BYTES: u64 = 1048576u64
+const LARGE_CLASS: u32 = 0xffff_ffffu32
+
+@overflow(wrap)
+priv fn large_size(need: u64) -> u64 { (need + 65535u64) & 0xffff_ffff_ffff_0000u64 }
+
+@overflow(wrap)
+priv fn large_take(h: u64, size: u64) -> u32 needs { std.Unsafe, Heap } {
+    wr32(h, LARGE_CLASS)
+    wr32(h + 4u64, 0x5ac3_0001u32)
+    wr32(h + 8u64, 0u32)
+    wr32(h + 12u64, size.to_u32())
+    (h + 16u64).to_u32()
+}
+
+// The free block behind `prev` (the first one for 0).
+@overflow(wrap)
+priv fn large_next(prev: u64) -> u64 needs { std.Unsafe, Heap } {
+    if prev == 0u64 { rd32(ctrl(C_LARGE)).to_u64() } else { rd32(prev + 8u64).to_u64() }
+}
+
+@overflow(wrap)
+priv fn large_link(prev: u64, h: u64) needs { std.Unsafe, Heap } {
+    if prev == 0u64 { wr32(ctrl(C_LARGE), h.to_u32()) } else { wr32(prev + 8u64, h.to_u32()) }
+}
+
+// Takes `size` bytes from the front of the free block `h`, which follows `prev`. Answers how many it took: a rest
+// too small to be of use stays with them.
+@overflow(wrap)
+priv fn large_cut(prev: u64, h: u64, size: u64) -> u64 needs { std.Unsafe, Heap } {
+    let has: u64 = rd32(h + 12u64).to_u64()
+    let next: u64 = rd32(h + 8u64).to_u64()
+    if has - size <= LARGE_BYTES {
+        large_link(prev, next)
+        return has
+    }
+    let rest: u64 = h + size
+    wr32(rest + 4u64, 0u32)
+    wr32(rest + 8u64, next.to_u32())
+    wr32(rest + 12u64, (has - size).to_u32())
+    large_link(prev, rest)
+    size
+}
+
+@overflow(wrap)
+priv fn large_free(h: u64) needs { std.Unsafe, Heap } {
+    let size: u64 = rd32(h + 12u64).to_u64()
+    let prev: u64 = 0u64
+    let next: u64 = large_next(0u64)
+    while next != 0u64 && next < h {
+        prev = next
+        next = large_next(prev)
+    }
+    wr32(h + 4u64, 0u32)
+    if next == h + size {
+        size += rd32(next + 12u64).to_u64()
+        next = rd32(next + 8u64).to_u64()
+    }
+    wr32(h + 8u64, next.to_u32())
+    wr32(h + 12u64, size.to_u32())
+    if prev != 0u64 && prev + rd32(prev + 12u64).to_u64() == h {
+        wr32(prev + 8u64, next.to_u32())
+        wr32(prev + 12u64, (rd32(prev + 12u64).to_u64() + size).to_u32())
+    } else {
+        large_link(prev, h)
+    }
+}
+
+// New memory, up to C_LARGE_END. It starts right behind what came before unless something else took memory in
+// between: the module's allocator puts 16 bytes of its own before each piece, for giving it back, which never happens.
+@overflow(wrap)
+priv fn large_grab(size: u64) -> u64 needs { std.Unsafe, Heap } {
+    let h: u64 = grab(size, 16u32)
+    if h == 0u64 || h + size > 0xffff_fff0u64 { return 0u64 }
+    let before: u64 = rd32(ctrl(C_LARGE_END)).to_u64()
+    wr32(ctrl(C_LARGE_END), (h + size).to_u32())
+    if before != 0u64 && h == before + 16u64 { before } else { h }
+}
+
+@overflow(wrap)
+priv fn large_alloc(need: u64) -> u32 needs { std.Unsafe, Heap } {
+    let size: u64 = large_size(need)
+    let best: u64 = 0u64
+    let before: u64 = 0u64
+    let prev: u64 = 0u64
+    let h: u64 = large_next(0u64)
+    while h != 0u64 {
+        let has: u64 = rd32(h + 12u64).to_u64()
+        if has >= size && (best == 0u64 || has < rd32(best + 12u64).to_u64()) {
+            best = h
+            before = prev
+        }
+        prev = h
+        h = large_next(h)
+    }
+    if best != 0u64 {
+        let took: u64 = large_cut(before, best, size)
+        return large_take(best, took)
+    }
+    let made: u64 = large_grab(size)
+    if made == 0u64 { return 0u32 }
+    large_take(made, rd32(ctrl(C_LARGE_END)).to_u64() - made)
+}
+
+// Makes the block of `ptr` at least `bytes` long without moving it. Answers how many bytes it has then, 0 if it
+// cannot or is not a large one.
+@overflow(wrap)
+priv fn large_extend(ptr: u64, bytes: u64) -> u64 needs { std.Unsafe, Heap } {
+    let h: u64 = ptr - 16u64
+    if rd32(h) != LARGE_CLASS || rd32(h + 4u64) != 0x5ac3_0001u32 { return 0u64 }
+    let has: u64 = rd32(h + 12u64).to_u64()
+    let size: u64 = large_size(bytes + 16u64)
+    if size > has {
+        let end: u64 = h + has
+        let prev: u64 = 0u64
+        let next: u64 = large_next(0u64)
+        while next != 0u64 && next < end {
+            prev = next
+            next = large_next(next)
+        }
+        let room: u64 = if next == end { rd32(next + 12u64).to_u64() } else { 0u64 }
+        if has + room < size {
+            // Nothing but free memory up to the end of it all: more of that.
+            if end + room != rd32(ctrl(C_LARGE_END)).to_u64() { return 0u64 }
+            let more: u64 = size - has - room
+            let made: u64 = large_grab(more)
+            if made == 0u64 { return 0u64 }
+            let last: u64 = rd32(ctrl(C_LARGE_END)).to_u64()
+            if made != end + room {
+                let _ = large_take(made, last - made)
+                large_free(made)
+                return 0u64
+            }
+            if room != 0u64 { large_link(prev, large_next(next)) }
+            has = last - h
+        } else {
+            has += large_cut(prev, next, size - has)
+        }
+        wr32(h + 12u64, has.to_u32())
+    }
+    has - 16u64
+}
+
 // Non-moving allocator used for list storage, frames, the static image and command
 // buffers. Four size classes per power of two, one free list per class, so both
 // operations are O(1). Blocks have a 16 byte header: class, state, next-free.
@@ -228,6 +378,7 @@ priv fn grab(bytes: u64, align: u32) -> u64 needs { std.Unsafe, Heap } {
 @overflow(wrap)
 priv fn block_alloc(bytes: u64) -> u32 needs { std.Unsafe, Heap } {
     let need: u64 = bytes + 16u64
+    if need > LARGE_BYTES { return large_alloc(need) }
     let class: u64 = 0u64
     let size: u64 = 32u64
     if need > 32u64 {
@@ -275,6 +426,10 @@ priv fn fixed_free_inner(ptr: u32) needs { std.Unsafe, Heap } {
     if ptr < 16u32 || (ptr & 15u32) != 0u32 { return }
     let h: u64 = ptr.to_u64() - 16u64
     if rd32(h + 4u64) != 0x5ac3_0001u32 { return }
+    if rd32(h) == LARGE_CLASS {
+        large_free(h)
+        return
+    }
     let head: u64 = CLASSES + rd32(h).to_u64() * 4u64
     wr32(h + 4u64, 0u32)
     wr32(h + 8u64, rd32(head))
@@ -3044,6 +3199,28 @@ priv fn list_copy_bwd(dst: u64, src: u64, words: u64) needs { std.Unsafe, Heap, 
     }
 }
 
+// How many items a full list gets room for. Big ones grow by less, for while they move they need both places.
+@overflow(wrap)
+priv fn list_roomier(cap: u64) -> u64 {
+    if cap < 1048576u64 { return cap * 2u64 }
+    if cap < 16777216u64 { return cap + cap / 2u64 }
+    cap + cap / 4u64
+}
+
+// Room for `nc` items in the place where the list is, if it is a big one with free memory behind it.
+@overflow(wrap)
+priv fn list_extend(l: u64, nc: u64) -> bool needs { std.Unsafe, Heap } {
+    let data: u64 = list_data(l)
+    if data == 0u64 || (list_flags(l) & STATIC) != 0u32 { return false }
+    let gap: u64 = list_gap(l).to_u64()
+    if (list_cap(l).to_u64() + gap) * 8u64 <= LARGE_BYTES { return false }
+    let has: u64 = large_extend(data - gap * 8u64, (nc + gap) * 8u64)
+    if has == 0u64 { return false }
+    let lim: u32 = list_limit()
+    wr32(l + 8u64, if lim != 0xffff_ffffu32 && nc > lim.to_u64() { lim } else { nc.to_u32() })
+    true
+}
+
 @overflow(wrap)
 priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap, ListMem } {
     let cap: u32 = list_cap(l)
@@ -3059,12 +3236,19 @@ priv fn list_grow_inner(l: u64, mincap: u32) -> bool needs { std.Unsafe, Heap, L
         return true
     }
     let needcap: u64 = if mincap.to_u64() > len { mincap.to_u64() } else { len }
-    let newcap64: u64 = if cap.to_u64() * 2u64 > needcap { cap.to_u64() * 2u64 } else { needcap }
+    let want: u64 = list_roomier(cap.to_u64())
+    let newcap64: u64 = if want > needcap { want } else { needcap }
     let nc: u64 = if newcap64 < 4u64 { 4u64 } else { newcap64 }
-    if nc > 0x1fff_ffffu64 { return false }
-    let bytes: u64 = nc * 8u64
-    if bytes > 0xffff_ffffu64 { return false }
-    let ndata: u32 = block_alloc(bytes)
+    if nc > 0x1fff_ffffu64 { nc = 0x1fff_ffffu64 }
+    if nc < needcap { return false }
+    if nc * 8u64 > LARGE_BYTES && list_extend(l, nc) { return true }
+    let ndata: u32 = block_alloc(nc * 8u64)
+    if ndata == 0u32 && nc > needcap {
+        // Memory is running out. A little room is better than none.
+        nc = needcap + (nc - needcap) / 8u64
+        if list_extend(l, nc) { return true }
+        ndata = block_alloc(nc * 8u64)
+    }
     if ndata == 0u32 { return false }
     let old: u64 = list_data(l)
     if old != 0u64 && len != 0u64 { list_copy_fwd(ndata.to_u64(), old, len) }
@@ -3204,8 +3388,8 @@ priv fn list_insert_realloc(l: u64, index: u64, v: u64) -> bool needs { std.Unsa
     let len: u32 = list_len(l)
     let cap: u32 = list_cap(l)
     let mincap: u64 = len.to_u64() + 1u64
-    let doubled: u64 = cap.to_u64() * 2u64
-    let want: u64 = if doubled > mincap { doubled } else { mincap }
+    let roomier: u64 = list_roomier(cap.to_u64())
+    let want: u64 = if roomier > mincap { roomier } else { mincap }
     let nc: u64 = if want < 4u64 { 4u64 } else { want }
     if nc > 0x1fff_ffffu64 { return false }
     let bytes: u64 = nc * 8u64
