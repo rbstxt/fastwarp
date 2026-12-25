@@ -900,7 +900,6 @@ fn uses(mut c: C, i: u64) { if c.ns[i].op == Op.Arg { c.used_args[c.ns[i].a] += 
 /// bail: 速い数値計算がNaN(=やり直しの合図)を出しうるか。imp: 2回評価してはいけないものを含むか
 fn flags(mut c: C) {
     c.used_args = Vec.filled<u64>(c.params.len(), 0)
-    c.used_places = Vec.filled<u64>(c.params.len(), 0)
     for i in 0..c.ns.len() {
         let n = c.ns[i]
         let b = false
@@ -910,7 +909,6 @@ fn flags(mut c: C) {
             .Get => {
                 b = (n.m & 60) != 0
                 p = c.imp[n.b]
-                if c.ns[n.b].op == Op.Arg { c.used_places[c.ns[n.b].a] += 1 }
             }
             .Add | .Sub | .Mul | .Div | .Mod => {
                 uses(mut c, n.a)

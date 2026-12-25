@@ -577,7 +577,7 @@ fn put(mut c: C, h: (u64, bool)) {
 
 /// 持っている値をリストlのk番目として覚える
 fn learn(mut c: C, l: u64, k: u64, h: (u64, bool)) {
-    let at = item_at(mut c, l, k, NONE)
+    let at = item_at(mut c, l, k)
     if at == NONE { return }
     c.get_(h.0)
     if !h.1 { c.b(0xBF) }
@@ -649,11 +649,9 @@ fn replace_at(mut c: C, l: u64, k: u64, x: u64) {
         c.mem(if h.1 { F64ST } else { I64ST }, k * 8)
         unmark(mut c, l, h, m)
         stir(mut c, l)
-        // 引数を添字にして覚えた要素は、この決まった番号と重なっているかもしれない
-        for q in 0..c.els.len() { if c.els[q].v == l && c.els[q].a != NONE && c.vs.len() + q < c.have.len() { c.have[c.vs.len() + q] = 0 } }
         learn(mut c, l, k, h)
         if n == NONE {
-            let at = item_at(mut c, l, k, NONE)
+            let at = item_at(mut c, l, k)
             if at != NONE {
                 else_(mut c)
                 nothing(mut c)
@@ -2201,27 +2199,11 @@ fn inline_small(mut c: C, k: u64, p: P) -> bool {
     let q = c.args[k]
     if !in_place(c, q) || c.inlining[q] { return false }
     let args = args_to_locals(mut c, k, p)
-    // 数値の演算に何度も使う引数は、入り口で一度だけ数値にしておく。元の値はそのまま残る
-    let argsn: Vec<u64> = []
-    for i in 0..p.an {
-        let q = p.a0 + i
-        if c.used_args[q] >= 2 && (c.params[q].m & 60) != 0 {
-            let t = local(mut c, TD)
-            c.get_(args[i])
-            cast(mut c, c.params[q].m)
-            c.set_(t)
-            argsn.push(t)
-        } else {
-            argsn.push(NONE)
-        }
-    }
     let was = c.inlined.clone()
-    let wasn = c.inlinedn.clone()
     let base = c.inline_base
     let twice = c.twice
     let mark = c.spilled.len()
     c.inlined = args.clone()
-    c.inlinedn = argsn.clone()
     c.inline_base = p.a0
     c.twice = true
     c.deep += 1
@@ -2237,16 +2219,13 @@ fn inline_small(mut c: C, k: u64, p: P) -> bool {
     unspill(mut c, mark)
     c.twice = twice
     c.inlined = move was
-    c.inlinedn = move wasn
     c.inline_base = base
     for t in args { free(mut c, TD, t) }
-    for t in argsn { if t != NONE { free(mut c, TD, t) } }
     true
 }
 
 /// その場に書く手続きの大きさの上限。式と文の数
 pub const SMALL: u64 = 40
-const SOLO: u64 = 60
 const LARGE: u64 = 100000
 
 /// 手続きpをその場に書いたときの、式と文の数を求める。書けないものはLARGE。中断も途中の終了もせず、ループもない本体に限る。
@@ -2257,7 +2236,7 @@ fn weigh(mut c: C, p: u64) {
     let q = c.ps[p]
     c.fits[p] = ASKED
     let size = if q.body == 0 || q.y || q.ret { LARGE } else { weight_of(mut c, q.body) }
-    c.fits[p] = if size > SOLO { LARGE } else { size }
+    c.fits[p] = if size > SMALL { LARGE } else { size }
 }
 
 const UNKNOWN: u64 = 1000001
@@ -2274,7 +2253,7 @@ fn placed_size(c: C, head: u64) -> u64 {
             .If => { sum += placed_size(c, s.b) + placed_size(c, s.c) }
             .Repeat | .Until | .While | .Forever => { sum += placed_size(c, s.b) }
             .For => { sum += placed_size(c, s.c) }
-            .Call => { if c.fits[c.args[s.a]] <= inline_size(c, c.args[s.a]) { sum += c.fits[c.args[s.a]] } }
+            .Call => { if c.fits[c.args[s.a]] <= SMALL { sum += c.fits[c.args[s.a]] } }
             _ => {}
         }
         i = s.nx
@@ -2285,7 +2264,7 @@ fn placed_size(c: C, head: u64) -> u64 {
 fn weight_of(mut c: C, head: u64) -> u64 {
     let size: u64 = 0
     let i = head
-    while i != 0 && size <= SOLO {
+    while i != 0 && size <= SMALL {
         let s = c.ss[i]
         size += 1
         match s.op {
@@ -2299,7 +2278,7 @@ fn weight_of(mut c: C, head: u64) -> u64 {
             .Call => {
                 let q = c.args[s.a]
                 weigh(mut c, q)
-                size += if c.fits[q] > inline_size(c, q) { 6 } else { c.fits[q] }
+                size += if c.fits[q] > SMALL { 6 } else { c.fits[q] }
                 for j in 0..c.ps[q].an { size += nodes(c, c.args[s.a + 1 + j]) }
             }
             _ => { return LARGE }
@@ -2507,22 +2486,10 @@ fn script(mut c: C, i: u64) {
 
 /// 数値でないかもしれない引数を何度も計算に使うなら、数値にしたものを頭で1回だけ作っておく
 fn copy_args(mut c: C) {
-    c.argi = []
     c.argn = []
     let p = c.ps[c.p]
     for i in 0..p.an {
         let q = p.a0 + i
-        if c.used_places[q] < 2 || (c.params[q].m & 60) != 0 {
-            c.argi.push(NONE)
-        } else {
-            let t = local(mut c, TI)
-            c.get_(1 + i)
-            whole_index(mut c)
-            c.i32(1)
-            c.b(0x6B)
-            c.set_(t)
-            c.argi.push(t)
-        }
         let m = c.params[q].m
         if (m & 60) == 0 || c.used_args[q] < 2 {
             c.argn.push(NONE)
@@ -4087,8 +4054,6 @@ pub fn emit(mut c: C) -> Vec<u8> {
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
     mod_sets(mut c)
     c.fits = Vec.filled<u64>(c.ps.len(), UNKNOWN)
-    c.calls = Vec.filled<u64>(c.ps.len(), 0)
-    for i in 1..c.ss.len() { if c.ss[i].op == Sp.Call { c.calls[c.args[c.ss[i].a]] += 1 } }
     c.inlining = Vec.filled<bool>(c.ps.len(), false)
     for i in 0..c.ps.len() { weigh(mut c, i) }
     procedure_shapes(mut c)

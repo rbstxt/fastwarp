@@ -225,7 +225,6 @@ pub fn begin(mut c: C, np: u64) {
     c.tight = false
     c.tailok = false
     c.argn.clear()
-    c.argi.clear()
     c.again = NONE
     c.small = false
     c.idx_src = NONE

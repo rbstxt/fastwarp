@@ -277,11 +277,11 @@ pub fn drop_items(mut c: C, v: u64) {
 }
 
 /// リストvのk番目を覚える場所。els の番号で、印はhaveの変数の後ろに並ぶ。多すぎるときはNONE
-pub fn item_at(mut c: C, v: u64, k: u64, a: u64) -> u64 {
-    for i in 0..c.els.len() { if c.els[i].v == v && c.els[i].k == k && c.els[i].a == a { return i } }
+pub fn item_at(mut c: C, v: u64, k: u64) -> u64 {
+    for i in 0..c.els.len() { if c.els[i].v == v && c.els[i].k == k { return i } }
     if c.els.len() >= 300 { return NONE }
     c.lt.push(TD)
-    c.els.push(El { v: v, k: k, a: a, loc: c.np + c.lt.len() - 1 })
+    c.els.push(El { v: v, k: k, loc: c.np + c.lt.len() - 1 })
     c.els.len() - 1
 }
 
@@ -344,17 +344,10 @@ fn trap_merge() {
     if x == 1 { return }
 }
 
-/// 引数を添字にして覚えた要素は、再帰で同じローカルが上書きされるので、手続きを呼んだら忘れる
-pub fn drop_dynamic(mut c: C) {
-    let n = c.vs.len()
-    for i in 0..c.els.len() { if c.els[i].a != NONE && n + i < c.have.len() { c.have[n + i] = 0 } }
-}
-
 /// 呼び出し先が書き換えるものを忘れる
 pub fn after_call(mut c: C, p: u64) {
     clear_icse(mut c)
     clear_lcache(mut c)
-    drop_dynamic(mut c)
     let n = c.vs.len() + 1
     for i in 0..(n - 1) { if c.mods[p * n + i] { c.have[i] = 0 } }
     for i in 0..c.els.len() { if c.pokes[p * n + c.els[i].v] && n - 1 + i < c.have.len() { c.have[n - 1 + i] = 0 } }
@@ -399,8 +392,7 @@ pub fn quiet(s: S) -> bool {
 }
 
 /// 今の関数から文として呼んだとき、手続きpを呼ばずにその場に書くか。walkと実際の書き出しで同じ答えになる
-pub fn inline_size(c: C, p: u64) -> u64 { if c.calls[p] == 1 { 60 } else { SMALL } }
-pub fn in_place(c: C, p: u64) -> bool { c.small && p != c.p && c.fits[p] <= inline_size(c, p) }
+pub fn in_place(c: C, p: u64) -> bool { c.small && p != c.p && c.fits[p] <= SMALL }
 
 /// 文の列が触るもの。1: 読む 2: この関数が書く(ローカルも更新される) 4: 知らないうちに変わる(呼び出し・挿入・削除) 8: 中身を読む 16: 呼び先が触る 32: 要素を書き換える 64: 代入が複数ある
 pub fn walk(c: C, head: u64, mut m: Vec<u64>) {
