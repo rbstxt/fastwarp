@@ -536,6 +536,18 @@ section('numbers as texts and back', () => {
 
 section('text operators', () => {
   const rt = sharedRT;
+  // Medium-length keys use the same small-join cache as shorter ones. Inputs of 33
+  // units or a one-character append must miss that cache.
+  {
+    const a = rt.enc('engine.camera'), b = rt.enc('.start');
+    const one = BigInt.asUintN(64, rt.e.rt_join(a, b)), two = BigInt.asUintN(64, rt.e.rt_join(a, b));
+    check(one === two && rt.readstr(one) === 'engine.camera.start', 'medium join cache hit', rt.readstr(one));
+    const longA = rt.enc('engine.camera.with.a.longer.prefix'), longB = rt.enc('.start');
+    const long1 = BigInt.asUintN(64, rt.e.rt_join(longA, longB)), long2 = BigInt.asUintN(64, rt.e.rt_join(longA, longB));
+    check(long1 !== long2 && rt.readstr(long1) === 'engine.camera.with.a.longer.prefix.start', 'overlong join misses cache', rt.readstr(long1));
+    const app1 = BigInt.asUintN(64, rt.e.rt_join(a, rt.enc('x'))), app2 = BigInt.asUintN(64, rt.e.rt_join(a, rt.enc('x')));
+    check(app1 !== app2 && rt.readstr(app1) === 'engine.camerax', 'one-character append misses small join cache', rt.readstr(app1));
+  }
   for (let i = 0; i < 2000; i++) {
     const v = [randValue(), randValue(), randValue(), randValue(), randValue()];
     const got = rt.readstr(rt.e.rt_join5(...v.map(x => rt.enc(x))));
