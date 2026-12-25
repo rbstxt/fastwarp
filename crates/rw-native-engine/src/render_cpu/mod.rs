@@ -980,7 +980,13 @@ impl Renderer for CpuRenderer {
             let b = snap(clamp(probe.fast, half_width, half_height));
             (b.right - b.left != 0.0 && b.top - b.bottom != 0.0 && [b.left, b.right, b.top, b.bottom].iter().all(|v| v.is_finite()) && is_small(&b)).then_some(b)
         };
-        let mut boxes: Vec<Bounds> = places.iter().map_while(|place| go(&mut probe, *place)).collect();
+        let mut moves = Vec::with_capacity(places.len());
+        let mut boxes: Vec<Bounds> = Vec::with_capacity(places.len());
+        for place in places {
+            let Some(asked) = go(&mut probe, *place) else { break };
+            moves.push((probe.affine, probe.aabb));
+            boxes.push(asked);
+        }
         // What there is behind all of them. The last question has made sure of the other sprites.
         self.near.clear();
         let Some(mut all) = boxes.iter().copied().reduce(|a, b| union(&a, &b)) else { return };
@@ -1018,10 +1024,39 @@ impl Renderer for CpuRenderer {
         let (middle_x, middle_y) = (ceil(self.width / 2.0) as i32 + 1, ceil(self.height / 2.0) as i32 + 1);
         let (across, age, size) = (middle_x as usize * 2 + 1, self.scene.age << 24, self.size_of(asker));
         let behind = Behind { states: &self.states, layers, pen: &self.pen.layer, pen_state: &self.pen_state, pen_size: (self.pen.width, self.pen.height) };
-        for (place, asked) in places.iter().zip(&boxes) {
-            go(&mut probe, *place);
+        // Where the matrix comes out the same, so does all else: positions are rounded to whole pixels.
+        let mut last = None;
+        for ((affine, aabb), asked) in moves.iter().zip(&boxes) {
+            (probe.affine, probe.aabb) = (*affine, *aabb);
+            let here = Some((affine.m12, affine.m13));
+            if last == here {
+                let from = ends.len().checked_sub(2).map_or(0, |k| ends[k]);
+                seen.extend_from_within(from..);
+                ends.push(seen.len());
+                continue;
+            }
+            last = here;
             let area = if query.mask.is_some() { intersection(asked, &snap(probe.aabb)) } else { *asked };
             let [left, right, bottom, top] = whole(&area).unwrap_or([0, -1, 0, -1]);
+            let covered = |x: i32, y: i32| match (&picture, query.mask) {
+                (Some(picture), Some(mask)) => {
+                    let c = sample(&probe, picture, size, probe.mask & !GHOST, x as f64, y as f64);
+                    c[3] > 0 && (((c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32) ^ mask) & 0xFCFCFC == 0
+                }
+                _ => probe.touching(size, x as f64, y as f64),
+            };
+            let row = |y: i32| (y + middle_y) as usize * across + (left + middle_x) as usize;
+            let width = (right - left + 1).max(0) as usize;
+            // Mostly it is all the same color, and one point of it is enough.
+            let color = if width > 0 { self.scene.cells[row(bottom)] } else { 0 };
+            let same = |cells: &[u32]| cells.iter().fold(0, |odd, cell| odd | (cell ^ color)) & 0xFFF8F8F0 == 0;
+            if color & 0xFF000000 == age && (bottom..=top).all(|y| same(&self.scene.cells[row(y)..][..width])) {
+                if covered((left + right) / 2, (bottom + top) / 2) || (bottom..=top).any(|y| (left..=right).any(|x| covered(x, y))) {
+                    seen.push(color & 0xF8F8F0);
+                }
+                ends.push(seen.len());
+                continue;
+            }
             let first = seen.len();
             for y in bottom..=top {
                 for x in left..=right {
@@ -1029,19 +1064,8 @@ impl Renderer for CpuRenderer {
                     if *cell & 0xFF000000 != age {
                         *cell = age | behind.color(x, y);
                     }
-                    // Mostly it is all the same color, and one point of it is enough.
                     let color = *cell & 0xF8F8F0;
-                    if seen[first..].contains(&color) {
-                        continue;
-                    }
-                    let covered = match (&picture, query.mask) {
-                        (Some(picture), Some(mask)) => {
-                            let c = sample(&probe, picture, size, probe.mask & !GHOST, x as f64, y as f64);
-                            c[3] > 0 && (((c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32) ^ mask) & 0xFCFCFC == 0
-                        }
-                        _ => probe.touching(size, x as f64, y as f64),
-                    };
-                    if covered {
+                    if !seen[first..].contains(&color) && covered(x, y) {
                         seen.push(color);
                     }
                 }
