@@ -805,7 +805,13 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         };
         settle(cx)?;
         sync_redraw(cx);
-        if code == exit::REST && limit.is_none() {
+        if code == exit::REST {
+            // The passes that would go the same way count in a recording, as in the engine's own host.
+            if let Some(limit) = limit {
+                let (m, h) = split(cx);
+                MemMut(m).set_u32(c + ctl::PASSES, limit);
+                h.passes = h.passes.map(|(wanted, _)| (wanted, wanted));
+            }
             break;
         }
     }
