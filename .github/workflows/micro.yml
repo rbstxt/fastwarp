@@ -10,5 +10,4 @@ jobs:
         with: {node-version: 26}
       - run: |
           echo "## $(lscpu | grep 'Model name')"
-          node turns.mjs 5 c_main,c_rec a_algo_fib.sb3 a_algo_ack.sb3
-          node turns.mjs 4 r_before,r_after-hints-only,r_after a_str_*.sb3 a_list_*.sb3 a_app_ast.sb3 a_raycast.sb3 a_math_expsqrt.sb3
+          node turns.mjs 6 r_before,r_after a_app_ast.sb3 a_str_cast.sb3 a_list_search.sb3 a_brainfuck.sb3 a_algo_sort.sb3 a_life.sb3
