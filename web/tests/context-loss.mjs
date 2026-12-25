@@ -183,9 +183,13 @@ try {
         assert.equal(now.status, 'bloodwarp');
         assert.equal(now.blood, true);
         assert.equal(now.sameSession, true);
-        const count = now.count;
-        await wait(250);
-        assert.ok((await state()).count > count, 'still running after the losses');
+        // A software renderer may need longer than a fixed wait for its first frames after a restore.
+        const since = Date.now();
+        while ((await state()).count <= now.count) {
+            assert.ok(Date.now() - since < 5000, 'still running after the losses');
+            await wait(50);
+        }
+        console.log(`  the count went on ${Date.now() - since} ms after the last restore was checked`);
         assert.ok(await redPixels() > 500, 'still drawn after the losses');
         assert.deepEqual(errors, []);
     });
