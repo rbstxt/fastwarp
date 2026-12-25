@@ -81,7 +81,10 @@ pub fn need_data(mut c: C, v: u64) {
 
 /// 積まれた値をローカルに控える(スタックには残す)。このあとメモリへも書くこと
 pub fn note(mut c: C, v: u64) {
-    if !c.vs[v].list { drop_icse_var(mut c, v) }
+    if !c.vs[v].list {
+        drop_icse_var(mut c, v)
+        drop_lcache_var(mut c, v)
+    }
     let l = slot_of(mut c, v)
     c.tee_(l)
     c.have[v] = (c.have[v] | 1) & (NONE - 16)
@@ -90,6 +93,7 @@ pub fn note(mut c: C, v: u64) {
 /// 積まれた値(f64)を変数へ入れる。中断しない関数専用
 pub fn keep_var(mut c: C, v: u64) {
     drop_icse_var(mut c, v)
+    drop_lcache_var(mut c, v)
     let l = slot_of(mut c, v)
     c.set_(l)
     c.have[v] = (c.have[v] | 5) & (NONE - 16)
@@ -148,6 +152,7 @@ pub fn shadow(mut c: C, m: Vec<u64>) -> Vec<u64> {
 /// 写しをやめて元のローカルに戻す。途中で初めて読んだ変数の割り当ては残す。戻り値は写しのローカル
 pub fn unshadow(mut c: C, m: Vec<u64>, old: Vec<u64>) -> Vec<u64> {
     clear_icse(mut c)
+    clear_lcache(mut c)
     let was = c.loc.clone()
     for i in 0..c.vs.len() {
         if (m[i] & 2) != 0 {
@@ -167,6 +172,19 @@ fn cached(mut c: C, v: u64) {
 }
 
 fn write_back(mut c: C, v: u64) {
+    if !c.vs[v].list && c.locd[v] != NONE && c.locd_flag[v] != NONE {
+        c.get_(c.locd_flag[v])
+        if_(mut c)
+        c.get_(c.locd[v])
+        c.b(0xB7)
+        c.set_(c.loc[v])
+        end(mut c)
+        let off = vaddr(mut c, v)
+        c.get_(c.loc[v])
+        c.mem(F64ST, off)
+        wrote(mut c, v)
+        return
+    }
     let off = vaddr(mut c, v)
     cached(mut c, v)
     c.mem(F64ST, off)
@@ -215,6 +233,7 @@ pub fn split(mut c: C, m: Vec<u64>) {
 /// 道の終わり: 合流先で有効といえない変数を書く
 pub fn settle(mut c: C, before: Vec<u64>, m: Vec<u64>) {
     clear_icse(mut c)
+    clear_lcache(mut c)
     for i in 0..c.have.len() {
         if (c.have[i] & 4) != 0 && ((before[i] & 1) == 0 || (m[i] & 4) != 0) {
             write_back(mut c, i)
@@ -239,7 +258,12 @@ pub fn before_call(mut c: C, p: u64) {
 }
 
 pub fn forget(mut c: C, v: u64) {
-    if !c.vs[v].list { drop_icse_var(mut c, v) }
+    if !c.vs[v].list {
+        drop_icse_var(mut c, v)
+        drop_lcache_var(mut c, v)
+    } else {
+        drop_lcache_list(mut c, v)
+    }
     c.have[v] = 0
 }
 
@@ -281,12 +305,14 @@ pub fn set_length(mut c: C, v: u64, n: u64) { c.have[v] = (c.have[v] & 255) | (i
 
 pub fn forget_all(mut c: C) {
     clear_icse(mut c)
+    clear_lcache(mut c)
     for i in 0..c.have.len() { c.have[i] = 0 }
 }
 
 /// 合流: どちらの道でも有効なものだけ残す
 pub fn meet(mut c: C, other: Vec<u64>) {
     clear_icse(mut c)
+    clear_lcache(mut c)
     for i in 0..c.have.len() {
         let that = if i < other.len() { other[i] } else { 0 }
         let both = c.have[i] & that & 3
@@ -306,6 +332,7 @@ fn trap_merge() {
 /// 呼び出し先が書き換えるものを忘れる
 pub fn after_call(mut c: C, p: u64) {
     clear_icse(mut c)
+    clear_lcache(mut c)
     let n = c.vs.len() + 1
     for i in 0..(n - 1) { if c.mods[p * n + i] { c.have[i] = 0 } }
     for i in 0..c.els.len() { if c.pokes[p * n + c.els[i].v] && n - 1 + i < c.have.len() { c.have[n - 1 + i] = 0 } }
@@ -476,6 +503,7 @@ pub fn breaks(c: C) -> bool { c.sm && !c.deferred }
 /// 戻り値はループの先頭(と出口)で成り立つ状態
 pub fn enter_loop(mut c: C, m: Vec<u64>) -> Vec<u64> {
     clear_icse(mut c)
+    clear_lcache(mut c)
     let budget: u64 = 64
     split(mut c, m)
     for i in 0..c.els.len() { if (m[c.els[i].v] & 38) != 0 && c.vs.len() + i < c.have.len() { c.have[c.vs.len() + i] = 0 } }
@@ -1222,7 +1250,42 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
     }
     mod_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     if loop_stmt.op == Sp.Repeat { totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0) }
+    nested_integers(mut c, loop_stmt.b, m, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     active
+}
+
+/// 分岐や内側ループの中でだけ整数が代入される変数(読む前に必ず書く)を、外側ループ中 i32 ローカルに保つ。
+/// 一度も代入されなかった周回でも元の値を壊さないよう、無条件代入でないときは 1 ビットの書き戻し印を持つ。
+pub fn nested_integers(mut c: C, body: u64, m: Vec<u64>, mut active: Vec<u64>, must_run: bool) {
+    if breaks(c) || !c.warp || m[c.vs.len()] != 0 { return }
+    let env: Vec<Bounds> = []
+    let tried: u64 = 0
+    for v in 0..c.vs.len() {
+        if (m[v] & 22) != 2 || c.vs[v].list || c.locd[v] != NONE || (c.have[v] & 1) == 0 { continue }
+        tried += 1
+        if tried > 8 { break }
+        if env.len() == 0 {
+            env = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+            for x in 0..c.vs.len() {
+                if c.vs[x].list { continue }
+                if c.locd[x] != NONE { env[x] = c.hull[x] } else if (m[x] & 6) == 0 { env[x] = var_bounds(c, x) }
+            }
+        }
+        let res = nested_int_ok(mut c, body, v, env, false)
+        if !res.0 || res.2.lo > res.2.hi { continue }
+        let l = local(mut c, TI)
+        c.i32(0)
+        c.set_(l)
+        c.locd[v] = l
+        c.hull[v] = res.2
+        if !res.1 || !must_run {
+            let f = local(mut c, TI)
+            c.i32(0)
+            c.set_(f)
+            c.locd_flag[v] = f
+        }
+        active.push(v)
+    }
 }
 
 /// 回数の分からないループで動く候補を、i32のローカルで持つ。周の先頭ではいつもNEAR以内にあることをin_reachが確かめ、
@@ -1251,17 +1314,31 @@ pub fn in_reach(mut c: C, active: Vec<u64>, depth: u64) {
 /// 整数で持っていた変数を、f64のローカルへ戻す
 pub fn give_back(mut c: C, active: Vec<u64>) {
     for v in active {
-        cached(mut c, v)
-        c.set_(c.loc[v])
+        if c.locd_flag[v] != NONE {
+            c.get_(c.locd_flag[v])
+            if_(mut c)
+            c.get_(c.locd[v])
+            c.b(0xB7)
+            c.set_(c.loc[v])
+            end(mut c)
+        } else {
+            cached(mut c, v)
+            c.set_(c.loc[v])
+        }
     }
 }
 
 pub fn end_counters(mut c: C, active: Vec<u64>) {
     clear_icse(mut c)
+    clear_lcache(mut c)
     give_back(mut c, active)
     for v in active {
         free(mut c, TI, c.locd[v])
         c.locd[v] = NONE
+        if c.locd_flag[v] != NONE {
+            free(mut c, TI, c.locd_flag[v])
+            c.locd_flag[v] = NONE
+        }
     }
 }
 

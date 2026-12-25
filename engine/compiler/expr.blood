@@ -689,10 +689,10 @@ fn integer64(mut c: C, i: u64) {
     c.b(0x7C)
 }
 
-const NO_LIN: u64 = NONE - 1
+pub const NO_LIN: u64 = NONE - 1
 
 /// 式が (変数 + 定数) か定数に畳めるなら (変数番号またはNONE, 定数)、そうでなければ (NO_LIN, 0)
-fn linear_var(c: C, i: u64) -> (u64, i64) {
+pub fn linear_var(c: C, i: u64) -> (u64, i64) {
     let r = int_bounds(c, i)
     if r.lo <= r.hi && r.lo == r.hi { return (NONE, r.lo) }
     let n = c.ns[i]
@@ -740,7 +740,7 @@ fn emit_var_int(mut c: C, v: u64, node: u64) {
     }
 }
 
-fn emit_var_plus(mut c: C, v: u64, off: i64) {
+pub fn emit_var_plus(mut c: C, v: u64, off: i64) {
     emit_var_int(mut c, v, NONE)
     if off != 0 {
         c.i32(off)
@@ -979,13 +979,40 @@ fn elem(mut c: C, l: u64, t: u64) {
 
 /// 固定長のリストで、どの周でも1始まりの添字が範囲内と分かる場合。
 pub fn in_bounds(c: C, l: u64, i: u64) -> bool {
-    if is_cleared(c, l, i) { return true }
+    if is_cleared(c, l, i) || is_bchecked(c, l, i) { return true }
     if !c.vs[l].fixed { return false }
     let r = int_bounds(c, i)
     r.lo >= 1 && r.lo <= r.hi && r.hi <= c.vs[l].n.to_i64()
 }
 
 fn load_known(mut c: C, n: N, op: u8) {
+    if op == F64LD && is_pure_list(c, n.a) {
+        let la = linear_var(c, n.b)
+        if la.0 != NONE && la.0 != NO_LIN {
+            let hit = lcache_get(c, n.a, la.0, la.1)
+            if hit != NONE {
+                c.get_(hit)
+                return
+            }
+            let rv = var_bounds(c, la.0)
+            read_data(mut c, n.a)
+            if rv.lo >= 1 && la.1 >= 0 && la.1 <= 16 {
+                emit_var_plus(mut c, la.0, -1)
+                c.i32(3)
+                c.b(0x74)
+                c.b(0x6A)
+                c.mem(F64LD, (la.1 * 8).to_u64())
+            } else {
+                emit_var_plus(mut c, la.0, la.1 - 1)
+                c.i32(3)
+                c.b(0x74)
+                c.b(0x6A)
+                c.mem(F64LD, 0)
+            }
+            lcache_put(mut c, n.a, la.0, la.1)
+            return
+        }
+    }
     read_data(mut c, n.a)
     index(mut c, n.b)
     c.i32(3)
@@ -1976,6 +2003,8 @@ pub fn cond(mut c: C, i: u64) {
         // 片側だけで読み込んだ変数は、合流した後では当てにできない
         let before = c.have.clone()
         let imark = c.icse.len()
+        let lmark = c.lcache.len()
+        let bmark = c.bchecked.len()
         c.get_(l)
         c.i32(2)
         c.b(0x49)
@@ -1989,6 +2018,7 @@ pub fn cond(mut c: C, i: u64) {
         c.tee_(l)
         c.b(0x0B)
         trunc_icse(mut c, imark)
+        trunc_lcache(mut c, lmark, bmark)
         c.have = move before
         return
     }
@@ -2047,11 +2077,15 @@ pub fn cond(mut c: C, i: u64) {
             c.b(TI)
             let before = c.have.clone()
             let imark = c.icse.len()
+            let lmark = c.lcache.len()
+            let bmark = c.bchecked.len()
             if n.op == Op.And { cond(mut c, n.b) } else { c.i32(1) }
             trunc_icse(mut c, imark)
+            trunc_lcache(mut c, lmark, bmark)
             c.b(0x05)
             if n.op == Op.And { c.i32(0) } else { cond(mut c, n.b) }
             trunc_icse(mut c, imark)
+            trunc_lcache(mut c, lmark, bmark)
             c.b(0x0B)
             meet(mut c, before)
         }
