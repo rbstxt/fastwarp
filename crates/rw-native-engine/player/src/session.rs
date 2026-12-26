@@ -3,7 +3,7 @@
 
 use crate::overlay::{Color, NullSound, SoundOut};
 use anyhow::{Context, Result};
-use rw_native_engine::engine::{self, Modules};
+use rw_native_engine::engine::{self, Engine, Modules};
 use rw_native_engine::host::{self, Hat, Settings, TargetId, at, io};
 use rw_native_engine::render_cpu::CpuRenderer;
 use rw_native_engine::sb3::ProjectFiles;
@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use wasmtime::{AsContextMut, Engine};
 
 /// Deep stack matching `bin/fastwarp-run.rs` so recursive custom blocks never overflow.
 pub const STACK: usize = engine::WASM_STACK + (4 << 20);
@@ -520,7 +519,8 @@ impl MouseDragger {
                 && let Some(ptr) = cx.data().targets.get(id).map(|t| t.ptr)
             {
                 let goto = cx.data().wasm().goto_forced.clone();
-                goto.call(cx.as_context_mut(), (ptr as i32, x - from.0 + sprite.0, y - from.1 + sprite.1))?;
+                drop(cx);
+                goto.call(&mut project.store, (ptr as i32, x - from.0 + sprite.0, y - from.1 + sprite.1))?;
                 return Ok(true);
             }
             return Ok(false);
@@ -1178,7 +1178,8 @@ fn apply_twconfig_to_project(project: &mut NativeProject, cfg: &TwConfig, defaul
         h.turbo = turbo;
     }
     let io_ptr = project.store.data().io;
-    let mut m = host::mem_mut(&mut project.cx());
+    let mut cx = project.cx();
+    let mut m = host::mem_mut(&mut cx);
     m.set_f64(io_ptr + io::STAGE_WIDTH, cfg.width);
     m.set_f64(io_ptr + io::STAGE_HEIGHT, cfg.height);
     m.set_i32(io_ptr + io::FENCING, cfg.fencing as i32);

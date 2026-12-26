@@ -23,6 +23,7 @@ pub struct Launch {
     pub engine_dir: Option<PathBuf>,
     pub timing: bool,
     pub turbo: bool,
+    pub fps: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -397,6 +398,13 @@ impl PlayerApp {
         }
 
         match self.ui.hit_test(lx, ly) {
+            Hit::Flag if self.modifiers.shift_key() => {
+                // Shift+clicking the green flag toggles Turbo Mode, matching Scratch / TurboWarp.
+                let next = !self.ui.turbo;
+                self.ui.set_turbo(next);
+                self.session.send(Command::SetTurbo(next));
+                self.sync_overlay_and_redraw();
+            }
             Hit::Flag => self.session.send(Command::GreenFlag),
             Hit::Pause => self.session.send(Command::SetPaused(!self.ui.paused)),
             Hit::Stop => self.session.send(Command::Stop),
@@ -452,9 +460,12 @@ impl PlayerApp {
                 self.update_ime_allowed();
                 self.sync_overlay_and_redraw();
             }
-            SessionEvent::Loaded { name, width, height, turbo, .. } => {
+            SessionEvent::Loaded { name, width, height, turbo, framerate: _ } => {
                 self.ui.set_loaded(name.clone(), width, height, turbo);
                 self.painter.set_stage_size(width as f32, height as f32);
+                if let Some(fps) = self.launch.fps {
+                    self.session.send(Command::SetFramerate(fps));
+                }
                 if let Some(w) = &self.window {
                     w.set_title(&format!("{name} - {}", self.ui.lang.strings().app_title));
                 }
@@ -466,7 +477,8 @@ impl PlayerApp {
                 self.sync_overlay_and_redraw();
             }
             SessionEvent::Notice(msg) => {
-                self.ui.notice = Some(msg);
+                self.ui.set_notice(Some(msg));
+                self.sync_overlay_and_redraw();
             }
             SessionEvent::Ask(ask) => {
                 self.ui.set_ask(ask);
@@ -813,7 +825,7 @@ impl WgpuOverlayPainter {
         });
 
         let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_system_fonts();
+        load_ui_fonts(&mut db);
 
         Some(Self {
             surface,
@@ -940,7 +952,42 @@ impl Painter for WgpuOverlayPainter {
             }
         }
         self.queue.submit(Some(encoder.finish()));
-        frame.present();
+        self.queue.present(frame);
+    }
+}
+
+/// Loads platform UI fonts (including Japanese CJK where present) without requiring `fontdb`'s system-fonts scan.
+fn load_ui_fonts(db: &mut resvg::usvg::fontdb::Database) {
+    #[cfg(target_os = "macos")]
+    let paths: &[&str] = &[
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ];
+    #[cfg(target_os = "windows")]
+    let paths: &[&str] = &[
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        r"C:\Windows\Fonts\YuGothB.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let paths: &[&str] = &[
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ];
+    for path in paths {
+        if let Ok(bytes) = std::fs::read(path) {
+            db.load_font_data(bytes);
+        }
+    }
+    if let Some(family) = db.faces().find_map(|f| f.families.first().map(|(name, _)| name.clone())) {
+        db.set_sans_serif_family(family);
     }
 }
 

@@ -608,6 +608,20 @@ impl Ui {
         }
     }
 
+    pub fn set_notice(&mut self, notice: Option<String>) {
+        if self.notice != notice {
+            self.notice = notice;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_turbo(&mut self, turbo: bool) {
+        if self.turbo != turbo {
+            self.turbo = turbo;
+            self.dirty = true;
+        }
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> Hit {
         for region in self.hits.iter().rev() {
             if region.contains(x, y) {
@@ -654,6 +668,7 @@ impl Ui {
                 stroke: Some((Color::rgb(42, 48, 60), 1.0)),
             }));
             self.build_monitors();
+            self.build_notice();
             self.build_ask_box();
         } else {
             self.build_center_card();
@@ -888,10 +903,18 @@ impl Ui {
             fill: if hovered { ACCENT_BLUE_HOVER } else { ACCENT_BLUE },
             stroke: None,
         }));
+        self.overlay.items.push(Draw::Icon(Icon {
+            x: bx + 14.0,
+            y: y + (bh - 16.0) * 0.5,
+            w: 16.0,
+            h: 16.0,
+            kind: IconKind::OpenFile,
+            color: Color::rgb(255, 255, 255),
+        }));
         self.overlay.items.push(Draw::Text(Text {
-            x: bx,
+            x: bx + 20.0,
             y,
-            w: bw,
+            w: bw - 24.0,
             h: bh,
             text: label.to_owned(),
             size: 14.0,
@@ -901,6 +924,36 @@ impl Ui {
             clip: None,
         }));
         self.hits.push(HitRegion { x: bx, y, w: bw, h: bh, hit: Hit::OpenButton });
+    }
+
+    fn build_notice(&mut self) {
+        let Some(notice) = &self.notice else { return };
+        let [sx, sy, sw, _] = self.layout.stage_rect();
+        let w = (sw - 24.0).clamp(160.0, 560.0);
+        let h = 28.0;
+        let x = sx + (sw - w) * 0.5;
+        let y = sy + 8.0;
+        self.overlay.items.push(Draw::Rect(Rect {
+            x,
+            y,
+            w,
+            h,
+            radius: 6.0,
+            fill: ERROR_BG,
+            stroke: Some((ERROR_BORDER, 1.0)),
+        }));
+        self.overlay.items.push(Draw::Text(Text {
+            x: x + 10.0,
+            y,
+            w: w - 20.0,
+            h,
+            text: notice.clone(),
+            size: 12.0,
+            color: TEXT_LIGHT,
+            align: Align::Center,
+            bold: false,
+            clip: Some([x + 8.0, y, w - 16.0, h]),
+        }));
     }
 
     fn build_drop_overlay(&mut self) {

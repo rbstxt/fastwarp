@@ -12,12 +12,13 @@ mod window;
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 struct Cli {
     file: Option<PathBuf>,
     engine: Option<PathBuf>,
     timing: bool,
     turbo: bool,
+    fps: Option<f64>,
     shoot: Option<PathBuf>,
     frames: u64,
 }
@@ -32,6 +33,14 @@ where
         match arg.as_str() {
             "--timing" => cli.timing = true,
             "--turbo" => cli.turbo = true,
+            "--fps" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--fps requires a number"))?;
+                let fps = val.parse::<f64>().map_err(|_| anyhow::anyhow!("invalid --fps value: {val}"))?;
+                if !fps.is_finite() || fps < 0.0 {
+                    bail!("invalid --fps value: {val}");
+                }
+                cli.fps = Some(fps);
+            }
             "--engine" => {
                 let dir = iter.next().ok_or_else(|| anyhow::anyhow!("--engine requires a directory"))?;
                 cli.engine = Some(PathBuf::from(dir));
@@ -75,6 +84,7 @@ fn main() -> Result<()> {
         engine_dir: cli.engine,
         timing: cli.timing,
         turbo: cli.turbo,
+        fps: cli.fps,
     })
 }
 
