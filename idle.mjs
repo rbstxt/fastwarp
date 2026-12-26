@@ -140,11 +140,12 @@ const probeReadbackFloor = async () => {
 };
 
 
-const fastEngine = port => async () => {
+const fastEngine = port => async (lightMeasure = false) => {
         const page = await open(`http://localhost:${port}/${id}?fps=60`);
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
         await page.waitForTimeout(2500);
-        await page.evaluate(() => {
+        await page.evaluate(lightMeasure => {
+            window.__lightMeasure = lightMeasure;
             const px = new Uint8Array(4);
             const bloodStep = vm.runtime._step;
             let script = 0;
@@ -162,6 +163,21 @@ const fastEngine = port => async () => {
                         visible: monitors.filter(record => record.visible).length,
                         visibleOpcodes: monitors.filter(record => record.visible).map(record => `${record.opcode}:${record.mode || ''}`).sort()
                     };
+                }
+                if (lightMeasure) {
+                    if (!scheduler.__idleScript) {
+                        scheduler.__idleScript = true;
+                        const run = scheduler.stepThreads;
+                        scheduler.stepThreads = function (...args) {
+                            const start = performance.now();
+                            try {
+                                return run.apply(this, args);
+                            } finally {
+                                script = performance.now() - start;
+                            }
+                        };
+                    }
+                    return;
                 }
                 window.__wrapOwn(twin, 'updateFrameIO', 'engine:updateFrameIO');
                 window.__wrapOwn(twin, 'syncClones', 'engine:syncClones');
@@ -286,7 +302,7 @@ const fastEngine = port => async () => {
                 const before = session?.frame;
                 installMethodSpies(session);
                 script = 0;
-                window.__beginOps();
+                if (!lightMeasure) window.__beginOps();
                 const started = performance.now();
                 const result = bloodStep.apply(this, arguments);
                 if (session && session.frame > before) {
@@ -294,9 +310,9 @@ const fastEngine = port => async () => {
                     const readStart = performance.now();
                     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
                     const readback = performance.now() - readStart;
-                    window.__recordOp('readback', readback);
+                    if (!lightMeasure) window.__recordOp('readback', readback);
                     const total = performance.now() - started;
-                    const ops = window.__finishOps();
+                    const ops = lightMeasure ? {} : window.__finishOps();
                     if (window.frameRows) frameRows.push({
                         at: +(started - t0).toFixed(1),
                         script: +script.toFixed(4),
@@ -307,10 +323,10 @@ const fastEngine = port => async () => {
                         ops
                     });
                     window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
-                } else window.__discardOps();
+                } else if (!lightMeasure) window.__discardOps();
                 return result;
             };
-        });
+        }, lightMeasure);
         return page;
 };
 
@@ -356,11 +372,14 @@ const aggregate = frames => {
     return Object.fromEntries(Object.entries(parts).sort((a, b) => b[1].median - a[1].median));
 };
 
-const sequence = ORDER;
+// One alternating pair keeps the detailed operation breakdown; two further pairs measure
+// the same total with almost all spies off, so the comparison is not mostly instrumentation.
+const ROUNDS = 6;
 let floorDone = false;
 const profiled = new Set();
-for (let round = 0; round < sequence.length; round++) {
-    const name = sequence[round];
+for (let round = 0; round < ROUNDS; round++) {
+    const name = ORDER[round % ORDER.length];
+    const lightMeasure = round >= 2;
     try {
         browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
         if (!floorDone) {
@@ -368,7 +387,7 @@ for (let round = 0; round < sequence.length; round++) {
             console.log('FLOOR', JSON.stringify({id, ...(await probeReadbackFloor())}));
         }
         const began = performance.now();
-        const page = await engines[name]();
+        const page = await engines[name](lightMeasure);
         const load = Math.round(performance.now() - began - 2500);
         await page.evaluate(() => go());
         await page.waitForTimeout(WARM_MS);
@@ -377,7 +396,7 @@ for (let round = 0; round < sequence.length; round++) {
         await page.waitForTimeout(MEASURE_MS);
         const {frames, size, monitorInfo} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(0, 300), size: window.size, monitorInfo: window.__monitorInfo}));
         const after = await usage();
-        if (!profiled.has(name)) {
+        if (!lightMeasure && !profiled.has(name)) {
             profiled.add(name);
             const profile = await profilePage(page);
             console.log('PROFILE', JSON.stringify({id, name, profile}));
@@ -387,7 +406,7 @@ for (let round = 0; round < sequence.length; round++) {
         const readback = frames.map(f => f.readback);
         const sorted = [...total].sort((a, b) => a - b);
         console.log('ROW', JSON.stringify({
-            id, name, round, size: size?.join('x'), load, monitorInfo,
+            id, name, round, mode: lightMeasure ? 'light' : 'detail', size: size?.join('x'), load, monitorInfo,
             frames: frames.length,
             script: +mean(script).toFixed(3),
             scriptMedian: +med(script).toFixed(3),
