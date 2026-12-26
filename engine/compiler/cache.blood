@@ -525,8 +525,8 @@ fn see_call(c: C, k: u64, placed: bool, mut m: Vec<u64>) {
                 let i = w * 64 + bit
                 if i < n {
                     if ((mw >> bit) & 1) != 0 {
-                        // 自己再帰の戻り値はローカルを直接更新する。
-                        if p == c.p && p < c.carried.len() && c.carried[p].len() != 0 { m[i] |= 2 } else { m[i] |= 4 }
+                        // 隠し戻り値はローカルを直接更新し、ほかは呼び出しの陰で変わる
+                        if carries(c, p, i) { m[i] |= 82 } else { m[i] |= 4 }
                     }
                     if ((pw >> bit) & 1) != 0 { m[i] |= 32 }
                     if ((aw >> bit) & 1) != 0 { m[i] |= 16 }

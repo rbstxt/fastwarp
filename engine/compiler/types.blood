@@ -1,7 +1,7 @@
 /// 共有する型。Cがコンパイル1回分の全状態。
 namespace bwc
 
-/// JSONのテープ。kind: 0 null 1 true 2 false 3 number 4 string 5 array 6 object 7 未解析の配列。8はflagで、文字列ならescape、配列なら全0
+/// JSONのテープ。kind: 0 null 1 true 2 false 3 number 4 string 5 array 6 object 7 未解析の配列。8はflagで、文字列ならescape、配列なら全0。7と15のnxは次の位置ではなく要素数
 @derive(Copy)
 pub struct J { k: u32, s: u32, e: u32, nx: u32 }
 

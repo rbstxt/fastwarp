@@ -49,7 +49,8 @@ function decodeBwcResult (bwc, res) {
     for (let i = 0; i < 8; i++) words.push(dv.getUint32(res + i * 4, true));
     const [wasmPtr, wasmLen, imagePtr, imageLen, infoPtr, infoLen, errorPtr, errorLen] = words;
     return {
-        wasm: viewBytes(memory, wasmPtr, wasmLen),
+        wasm: readBytes(memory, wasmPtr, wasmLen),
+        // Not a copy: compileProject moves it on at once and lets go of it, or it would keep the whole memory of the compiler.
         image: viewBytes(memory, imagePtr, imageLen),
         info: utf8decode.decode(readBytes(memory, infoPtr, infoLen)),
         error: utf8decode.decode(readBytes(memory, errorPtr, errorLen))
@@ -121,6 +122,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     });
 
     runtime.image = {from: base, to: base + output.image.length};
+    output.image = null;
 
     t0 = now();
     const rtImport = {};
