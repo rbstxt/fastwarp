@@ -118,6 +118,7 @@ console.log('40 generated projects with external edits passed');
 // preserve untouched cells and distinguish both calls made in one frame.
 for (const unsafe of [false, true]) {
     const b = new ProjectBuilder();
+    b.variable('frame', 'initial');
     b.list('marks', [0, 0, 0, 0]);
     const counter = () => b.variableExpr('frame');
     const index = () => b.argExpr('cell');
@@ -145,23 +146,38 @@ for (const unsafe of [false, true]) {
     const runs = [];
     for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
         const {runtime, info} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
+        // compileProject skips loadProjectData's root registration.
+        for (const target of info.targets) {
+            if (target.varsSize) runtime.rt.rt_root_add(target.vars, target.varsSize);
+            for (const list of target.lists) runtime.rt.rt_list_root(list.addr);
+        }
         const t = runtime.targets.find(t => t.info.name === 'tester');
         const l = runtime.targets[0].info.lists[0].addr;
         runs.push({runtime, t, l, info});
     }
-    for (const [i, v] of [1, 2, 3, 4, 7, 2, '8', 9, 10, 11, -0, 0, NaN, 12, 13].entries()) {
+    let prior = 0n;
+    for (const [i, v] of [1, 2, 3, 4, 7, 2, '8', 9, 10, 11, -0, 0, NaN, 12, 13,
+        'frame-A', 'frame-B', 'frame-C', 'frame-A', 'FRAME-A', '', ' ', 'NaN', 'Infinity', '0', 1, '印', '印2', '印'].entries()) {
         const states = runs.map(({runtime: r, t, l}) => {
             t.writeVariable(t.info.variables.find(x => x.name === 'frame'), v);
             if (i === 7) r.rt.rt_list_delete(l, r.values.jsToBits(2));
             if (i === 8) r.rt.rt_list_clear(l);
             if (i === 9) for (const x of [0, 0, '']) r.rt.rt_list_push(l, r.values.jsToBits(x));
             if (i === 13) r.rt.rt_list_replace(l, r.values.jsToBits(1), r.values.jsToBits('012'));
+            if (i >= 15) {
+                // Force a moving collection with both the variable and list rooted.
+                const mem = new DataView(r.memory.buffer);
+                mem.setBigUint64(1024 + 104, 0n, true);
+                r.rt.rt_gc_maybe();
+            }
             r.greenFlag();
             r.step();
             return [t.info.variables.map(x => t.readVariable(x)), r.values.listItems(l)];
         });
         assert.deepEqual(states[1], states[0]);
         assert.deepEqual(states[2], states[0]);
+        if (i === 15) prior = runs[2].runtime.projectExports.reuse_hits.value;
+        if (i === 17 && !unsafe) assert.ok(runs[2].runtime.projectExports.reuse_hits.value > prior);
         if (i === 3 && !unsafe) assert.ok(runs[2].runtime.projectExports.reuse_hits.value >= 4n);
     }
 }
