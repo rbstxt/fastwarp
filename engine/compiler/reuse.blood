@@ -37,7 +37,7 @@ fn record_expr(c: C, i: u64, mut a: Scan) -> bool {
             true }
         .Key => {
             a.keys = true
-            record_expr(c, n.a, mut a)
+            direct_key(c, n.a) != NONE
         }
         .MouseX | .MouseY | .MouseDown => { a.mouse = true
             true }

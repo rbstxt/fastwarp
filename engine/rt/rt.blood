@@ -7711,6 +7711,24 @@ priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Uns
         }
         let src = if list { list_data(l) } else { l }
         let len: u32 = if list { list_len(l) } else { 1 }
+        // 読み取り専用リストは先頭の位置と共有。更新のたびに世代を進める。
+        if f == 5 {
+            let primary = rd32(row + 32).to_u64()
+            if primary != 0 {
+                let generation = rd32(primary + 36)
+                if generation == 0 || generation == 0xffffffffu32 { return false }
+                if action == 1 { wr32(row + 36, generation) }
+                if rd32(primary + 40) == 0 || rd32(row + 36) != generation { return false }
+                h = primary + 8
+                if action == 1 {
+                    if rd32(h + 8) != len || !record_equal(src, rd32(h).to_u64(), len.to_u64()) { return false }
+                    continue
+                }
+            } else if action == 1 && rd32(row + 36) != 0xffffffffu32 {
+                wr32(row + 40, 0)
+                wr32(row + 36, rd32(row + 36) + 1)
+            }
+        }
         let n = rd32(h + 8)
         let version = rd32(row + 28).to_u64()
         if action == 0 {
@@ -7725,6 +7743,7 @@ priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Uns
             if !record_space(d, h, bytes, true) { return false }
             if bytes != 0 { copy_bytes(rd32(h).to_u64(), src, bytes) }
             wr32(h + 8, len)
+            if f == 5 { wr32(row + 40, 1) }
             if list {
                 wr32(h + 12, list_flags(l) & ALLNUM)
                 // ホストの編集やクローンは版を共有できないので、常に値も確認する
@@ -8011,6 +8030,7 @@ priv fn position_record(base: u64, pos: u32) -> u64 needs { std.Unsafe, Heap } {
     for j in 0..rd32(base).to_u64() {
         let at = 768 + 64 * j
         copy_bytes(d + at, base + at, 8)
+        if rd32(base + at + 4) == 5 { wr32(d + at + 32, (base + at).to_u32()) }
         wr32(d + at + 28, rd32(base + at + 28))
         wr32(d + at + 56, rd32(base + at + 56))
     }

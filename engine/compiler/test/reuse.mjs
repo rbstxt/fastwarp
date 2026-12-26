@@ -182,3 +182,40 @@ for (const unsafe of [false, true]) {
     }
 }
 console.log('stamp sets and call positions passed');
+
+// A second call may append to a run begun before the unit.
+{
+    const b = new ProjectBuilder();
+    const move = x => b.stmt('motion_gotoxy', {X: x, Y: 10});
+    const p = b.procedure('draw', [['x', 's']], [
+        b.stmt('control_repeat', {TIMES: 12, SUBSTACK: b.chain([move(b.argExpr('x')), move(0)])})
+    ], {warp: true});
+    b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([
+        b.stmt('pen_clear'), b.stmt('pen_penUp'), move(0), b.stmt('pen_penDown'),
+        b.callProc(p, [10]), b.callProc(p, [20]), b.stmt('pen_penUp')
+    ])})]);
+    const projectBytes = Buffer.from(JSON.stringify(b.json()));
+    const runs = [];
+    for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
+        const {runtime: r} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
+        const frames = [];
+        const draw = r.drawFrame.bind(r);
+        r.drawFrame = () => {
+            const mem = new DataView(r.memory.buffer);
+            frames.push([40, 64, 12].map((stride, k) => {
+                const h = r.cmdPtr + 12 * k;
+                return Buffer.from(new Uint8Array(r.memory.buffer, mem.getUint32(h, true), stride * mem.getUint32(h + 4, true)));
+            }));
+            draw();
+        };
+        r.scheduler.passLimit = 1;
+        r.greenFlag();
+        for (let i = 0; i < 10; i++) r.step();
+        assert.ok(frames.some(f => f[0].length >= 48 * 40));
+        runs.push(frames);
+        if (env.reuse || env.checkReuse) assert.ok(r.projectExports.reuse_hits.value >= 12n);
+    }
+    assert.deepEqual(runs[1], runs[0]);
+    assert.deepEqual(runs[2], runs[0]);
+}
+console.log('pen command streams passed');
