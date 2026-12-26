@@ -49,6 +49,7 @@ import {
 import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
 import {connectBlood} from './blood/index.js';
+import {connectFlagGate} from './flag-gate.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
 import {fixOrderOfItemsInFolders, getFolderFromName, setFolderOfName} from './addons/runtime.js';
@@ -461,6 +462,7 @@ export function createHost(editorCanvas) {
         inEditor: () => inEditor,
         onCompileSettled: () => afterBloodCompile(),
     });
+    const flagGate = connectFlagGate(vm, {inEditor: () => inEditor});
     // Set while a BlockEvent is being applied to the VM. Its synchronous PROJECT_CHANGED must
     // not discard cached workspace frames of unrelated sprites; dispatchBlock already dropped
     // exactly the caches the event can change.
@@ -1011,6 +1013,7 @@ export function createHost(editorCanvas) {
             Number(vm.runtime.stageHeight) || 360,
         );
         perfMark('install-warmup-end');
+        flagGate.projectLoaded();
         vm.start();
         perfMark('install-end');
         if (opts.autoplay) vm.greenFlag();
