@@ -102,6 +102,7 @@ const DRAG_DISTANCE=3,DRAG_HOLD_MS=400
 
 import {names,analyze} from './profile.mjs'
 analyze(project)
+if(recording)console.log('INPUT',id,recording.frames,...recording.inputs.slice(0,12).map(i=>i.frame))
 for(const mode of ['checkReuse','off','reuse']){
 let seed=1
 const env={log(){},random:()=> (seed=seed*16807%2147483647)/2147483647,[mode]:true}
@@ -112,7 +113,7 @@ if(recording){setupBWInput(ctx,recording);runtime.scheduler.timer={start(){},tim
 else runtime.greenFlag()
 for(let f=0;f<240;f++){
  if(recording){ctx.frame=f;runtime.scheduler.passLimit=recording.passes[f]??1
- while(f<60&&recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
+ while(f<2&&recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
  const before=runtime.projectExports.reuse_hits?.value
  const start=performance.now();runtime.step();if(f>=60){ms+=performance.now()-start;if(runtime.projectExports.reuse_hits?.value!==before)frames++}
  await new Promise(r=>setImmediate(r))
@@ -134,7 +135,7 @@ if(info.records){
 }
 let total=0
  const bank=get(d+56)
- if(bank)for(let k=1;k<16;k++){const slot=get(bank+k*4);if(slot)total+=get(slot+24)}
+ if(bank)for(let k=1;k<16;k++){const slot=get(bank+k*4);if(slot){total+=get(slot+24);console.log('POS',id,get(d+28),k,get(slot+40),get(slot+24),get(slot+12),get(slot+20),get(slot+752))}}
  console.log('HITS',id,get(d+28),get(d+24),total,get(d+24)+total)
  console.log('UNIT',id,get(d+28),get(d+40),get(d+24),get(d+12),get(d+20),get(d+8),get(d+748),get(d+752),...a)
  }
