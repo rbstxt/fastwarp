@@ -5,7 +5,7 @@ const FROM = [0, 1, 10, 60, 120];
 const ORDER = ['fast', 'look', 'rival', 'look', 'fast'];
 const PORT = {skip: 8124, lookcpu: 8126, sized: 8124, cpu: 8124, warmsized: 8125, look: 8126, fast: 8124, split: 8124, warm: 8125, warmsplit: 8125};
 for (const id of process.argv.slice(2)) for (const name of ORDER) {
-    const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+    const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']});
     try {
         const page = await browser.newPage({viewport: {width: 1280, height: 800}}), fast = !name.startsWith('rival');
         await page.addInitScript(name => {

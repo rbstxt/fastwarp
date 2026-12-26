@@ -3,7 +3,7 @@ on: { push: { branches: ["bench/gc"] } }
 permissions: { contents: read, actions: read }
 jobs:
   gc:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
