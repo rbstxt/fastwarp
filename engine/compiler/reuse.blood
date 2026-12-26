@@ -1,34 +1,67 @@
-/// 外部状態に触れない手続きの直前の結果。文字列の番地はGCを越えて使わない。
+/// 手続きの入出力表。値とペンの命令列はrtが保持する。
 namespace bwc
 
-pub struct Replay { base: u64, inputs: Vec<u64>, outputs: Vec<u64>, check: u64 }
+pub struct Replay { base: u64 }
+struct Scan { visited: Vec<bool>, drawing: bool, loops: bool, mouse: bool, lists: Vec<bool> }
 
-fn stable_expr(c: C, i: u64, mut items: Vec<u64>) -> bool {
+fn record_expr(c: C, i: u64, mut a: Scan) -> bool {
+    if i == NONE { return true }
     let n = c.ns[i]
     match n.op {
-        .Num | .Arg | .True | .Len => true,
-        .Get => {
-            // 固定添字なら、リスト自体の代わりにその値を照合する
-            if c.ns[n.b].op != Op.Num || items.len() >= 16 { return false }
-            items.push(i)
-            true
-        }
-        .Var => !c.vs[n.a].list,
-        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => stable_expr(c, n.a, mut items) && stable_expr(c, n.b, mut items),
-        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not => stable_expr(c, n.a, mut items),
+        .Num | .Str | .Arg | .True | .Var | .Len => true,
+        .X | .Y | .Dir | .Size => { a.drawing = true
+            true }
+        .MouseX | .MouseY | .MouseDown => { a.mouse = true
+            true }
+        .Get | .Has | .Find => { a.lists[n.a] = true
+            record_expr(c, n.b, mut a) }
+        .Contents => { a.lists[n.a] = true
+            true }
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => record_expr(c, n.a, mut a) && record_expr(c, n.b, mut a),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => record_expr(c, n.a, mut a),
         _ => false
     }
 }
 
-fn stable_body(c: C, first: u64, mut items: Vec<u64>) -> bool {
+fn record_body(c: C, first: u64, mut a: Scan) -> bool {
     let i = first
     while i != 0 {
         let s = c.ss[i]
         if s.y { return false }
         let ok = match s.op {
-            .Set => !c.vs[s.a].list && stable_expr(c, s.b, mut items),
-            .Repeat => stable_expr(c, s.a, mut items) && stable_body(c, s.b, mut items),
-            .If => stable_expr(c, s.a, mut items) && stable_body(c, s.b, mut items) && stable_body(c, s.c, mut items),
+            .Set | .Push | .Del => record_expr(c, s.b, mut a),
+            .DelAll => true,
+            .Insert | .Replace => record_expr(c, s.b, mut a) && record_expr(c, s.c, mut a),
+            .If => record_expr(c, s.a, mut a) && record_body(c, s.b, mut a) && record_body(c, s.c, mut a),
+            .Repeat | .Until | .While => {
+                a.loops = true
+                record_expr(c, s.a, mut a) && record_body(c, s.b, mut a)
+            }
+            .For => {
+                a.loops = true
+                record_expr(c, s.b, mut a) && record_body(c, s.c, mut a)
+            }
+            .Goto => {
+                a.drawing = true
+                record_expr(c, s.a, mut a) && record_expr(c, s.b, mut a)
+            }
+            .PenDown | .PenUp | .PenClear | .PenStamp => { a.drawing = true
+            true }
+            .Move | .Dir | .PenSize | .PenSizeAdd | .PenColor => { a.drawing = true
+            record_expr(c, s.a, mut a) }
+            .PenParam | .PenParamAdd => { a.drawing = true
+            record_expr(c, s.b, mut a) }
+            .Call => {
+                let q = c.args[s.a]
+                let p = c.ps[q]
+                if p.y || p.ret { return false }
+                for j in 0..p.an { if !record_expr(c, c.args[s.a + 1 + j], mut a) { return false } }
+                if !a.visited[q] {
+                    a.visited[q] = true
+                    if !record_body(c, p.body, mut a) { return false }
+                }
+                true
+            }
             _ => false
         }
         if !ok { return false }
@@ -37,139 +70,140 @@ fn stable_body(c: C, first: u64, mut items: Vec<u64>) -> bool {
     true
 }
 
-fn global_slot(mut c: C, op: u8, slot: u64) {
-    c.b(op)
-    leb(mut c.o, slot)
-}
-
-fn input_bits(mut c: C, v: u64) {
-    if v >= c.vs.len() + c.ps[c.p].an {
-        let n = c.ns[v - c.vs.len() - c.ps[c.p].an]
-        laddr(mut c, n.a)
-        c.f64(c.ns[n.b].f)
-        c.b(0xBD)
-        c.call_(RT_LIST_GET)
-    } else if v >= c.vs.len() {
-        c.get_(1 + (v - c.vs.len()))
-        c.b(0xBD)
-    } else {
-        let off = vaddr(mut c, v)
-        if c.vs[v].list {
-            c.mem(I32LD, off + 4)
-            c.b(0xAD)
-        } else { c.mem(I64LD, off) }
+/// ワープループ内の呼び出しには記録を置かない
+pub fn discover(mut c: C, head: u64) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Call {
+            let q = c.args[s.a]
+            if !c.units[q] {
+                c.units[q] = true
+                discover(mut c, c.ps[q].body)
+            }
+        }
+        if s.op == Sp.If || (s.y && (s.op is .Repeat | .Until | .While | .Forever)) { discover(mut c, s.b) }
+        if s.op == Sp.If || (s.y && s.op == Sp.For) { discover(mut c, s.c) }
+        i = s.nx
     }
 }
 
 pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
-    let r = Replay { base: 0, inputs: [], outputs: [], check: NONE }
-    if !c.replay || c.p == NONE || c.sm != single || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return r }
-    let i = first
-    let costly = false
-    while i != 0 {
-        let s = c.ss[i]
-        if s.op == Sp.Repeat && c.ns[s.a].op == Op.Num && c.ns[s.a].f >= 128.0 { costly = true }
-        if single { break }
-        i = s.nx
-    }
-    if !costly { return r }
+    let skip = Replay { base: 0 }
+    if !c.replay || c.p == NONE || !c.units[c.p] || c.sm != single || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return skip }
+    let p = c.ps[c.p]
+    let a = Scan { visited: Vec.filled<bool>(c.ps.len(), false), drawing: false, loops: single, mouse: false, lists: Vec.filled<bool>(c.vs.len(), false) }
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
-    let items: Vec<u64> = []
-    let seen = Vec.filled<u64>(c.vs.len() + 1, 0)
     if single {
-        // 中断できる関数の引数はフレーム内。まず引数なしだけ扱う
         let s = c.ss[first]
-        if c.ps[c.p].an != 0 || s.y || !stable_body(c, s.b, mut items) { return r }
+        if p.an != 0 || !record_expr(c, s.a, mut a) || !record_body(c, s.b, mut a) { return skip }
         walk_one(c, s, mut m)
-        i = 0
     } else {
-        if !stable_body(c, first, mut items) { return r }
-        walk(c, first, mut m)
-        i = first
+        if !record_body(c, first, mut a) || !a.loops { return skip }
+        let n = c.vs.len() + 1
+        for v in 0..c.vs.len() {
+            let k = c.p * n + v
+            if c.acc[k] { m[v] = 1 }
+            if c.pokes[k] || c.mods[k] { m[v] |= 2 }
+        }
     }
-    // 先頭の代入より前に読まない変数は結果だけにする
-    while i != 0 && c.ss[i].op == Sp.Set {
+    if a.visited[c.p] { return skip }
+    let seen = Vec.filled<u64>(c.vs.len() + 1, 0)
+    let i = if single { 0 } else { first }
+    while i != 0 && (c.ss[i].op is .Set | .DelAll) {
         let s = c.ss[i]
-        see(c, s.b, mut seen)
-        if seen[s.a] == 0 { m[s.a] = 0 }
+        if s.op == Sp.Set { see(c, s.b, mut seen) }
+        if seen[s.a] == 0 && !a.lists[s.a] { m[s.a] = 2 }
         seen[s.a] = 2
         i = s.nx
     }
-    for v in 0..c.vs.len() {
-        if m[v] != 0 { r.inputs.push(v) }
-        if (seen[v] & 2) != 0 || (m[v] & 2) != 0 { r.outputs.push(v) }
-    }
-    for a in 0..c.ps[c.p].an { r.inputs.push(c.vs.len() + a) }
-    for item in items { r.inputs.push(c.vs.len() + c.ps[c.p].an + item) }
-    let slots = 1 + r.inputs.len() + r.outputs.len()
-    if r.outputs.len() == 0 || slots > 48 || c.record_slots + slots > 4096 { return r }
+    let n = p.an
+    for v in 0..c.vs.len() { if m[v] != 0 || a.lists[v] { n += 1 } }
+    let bytes = 768 + 64 * n
+    if c.record_slots + bytes > 524288 { return skip }
+    let base = c.records + c.record_slots
+    c.record_slots += bytes
+    put32(mut c, base, n)
+    put32(mut c, base + 4, if c.verify_replay { 1 } else { 0 })
+    put32(mut c, base + 8, (if a.drawing { 1 } else { 0 }) + (if a.mouse { 2 } else { 0 }))
+    put32(mut c, base + 28, c.p)
+    putrel(mut c, base + 32, c.records)
+    put32(mut c, base + 36, bytes)
     if single { flush(mut c) }
-    r.base = 4 + c.record_slots
-    c.record_slots += slots
-    global_slot(mut c, 0x23, r.base)
-    c.b(0xA7)
-    for k in 0..r.inputs.len() {
-        input_bits(mut c, r.inputs[k])
-        global_slot(mut c, 0x23, r.base + 1 + k)
-        c.b(0x51)
-        c.b(0x71)
+    let at = base + 768
+    for j in 0..p.an {
+        putrel(mut c, at, at + 56)
+        put32(mut c, at + 4, 1)
+        c.addr(at + 56)
+        c.get_(1 + j)
+        c.mem(F64ST, 0)
+        at += 64
     }
-    if c.verify_replay {
-        r.check = local(mut c, TI)
-        c.tee_(r.check)
+    for v in 0..c.vs.len() {
+        if m[v] == 0 && !a.lists[v] { continue }
+        let x = c.vs[v]
+        let write = (m[v] & 38) != 0
+        let read = a.lists[v] || m[v] != 2 || single
+        let flags = (if read { 1 } else { 0 }) + (if write { 2 } else { 0 }) + (if x.list { 4 } else { 0 })
+        put32(mut c, at + 4, flags)
+        if x.list { putrel(mut c, at + 28, c.records - 8 * (c.vs.len() - v)) }
+        if x.t == c.t && c.ts[x.t].clonable {
+            c.addr(at)
+            laddr(mut c, v)
+            c.mem(I32ST, 0)
+        } else { putrel(mut c, at, c.ts[x.t].vars + x.off) }
+        at += 64
     }
+    c.addr(base)
+    c.get_(0)
+    c.b(0x10)
+    c.u(IMPORTS)
     if_(mut c)
-    global_slot(mut c, 0x23, 3)
+    c.b(0x23)
+    c.u(3)
     c.i64(1)
     c.b(0x7C)
-    global_slot(mut c, 0x24, 3)
-    if !c.verify_replay {
-        for k in 0..r.outputs.len() {
-            let off = vaddr(mut c, r.outputs[k])
-            global_slot(mut c, 0x23, r.base + 1 + r.inputs.len() + k)
-            c.mem(I64ST, off)
-        }
-        if single { else_(mut c) } else { c.b(0x0F) }
+    c.b(0x24)
+    c.u(3)
+    if c.verify_replay { end(mut c) } else if single { else_(mut c) } else {
+        c.b(0x0F)
+        end(mut c)
     }
-    if !single || c.verify_replay { end(mut c) }
-    c.i64(0)
-    global_slot(mut c, 0x24, r.base)
-    for k in 0..r.inputs.len() {
-        input_bits(mut c, r.inputs[k])
-        global_slot(mut c, 0x24, r.base + 1 + k)
-    }
-    r
+    Replay { base: base }
 }
 
 pub fn replay_end(mut c: C, r: Replay) {
     if r.base == 0 { return }
     flush(mut c)
-    for k in 0..r.outputs.len() {
-        let slot = r.base + 1 + r.inputs.len() + k
-        if c.verify_replay {
-            c.get_(r.check)
-            input_bits(mut c, r.outputs[k])
-            global_slot(mut c, 0x23, slot)
-            c.b(0x52)
-            c.b(0x71)
-            if_(mut c)
-            c.b(0x00)
-            end(mut c)
-        }
-        input_bits(mut c, r.outputs[k])
-        global_slot(mut c, 0x24, slot)
-    }
-    c.i32(1)
-    for k in 0..(r.inputs.len() + r.outputs.len()) {
-        global_slot(mut c, 0x23, r.base + 1 + k)
-        c.i64(TAG_BOOL)
-        c.b(0x54)
-        c.b(0x71)
-    }
-    c.b(0xAD)
-    global_slot(mut c, 0x24, r.base)
+    c.addr(r.base)
+    c.get_(0)
+    c.b(0x10)
+    c.u(IMPORTS + 1)
+    if_(mut c)
+    c.b(0x00)
+    end(mut c)
     if c.sm && !c.verify_replay {
         end(mut c)
         forget_all(mut c)
+    }
+}
+
+/// 外からの書き換えは版を未確定にする。中断しないループは入口だけでよい。
+pub fn version_barrier(mut c: C, s: S) {
+    if !c.replay || c.deferred || (!c.sm && c.p != NONE) { return }
+    if s.op is .Push | .Del | .DelAll | .Insert | .Replace {
+        c.addr(c.records - 8 * (c.vs.len() - s.a))
+        c.i32(0)
+        c.mem(I32ST, 0)
+    } else if s.op is .Repeat | .Until | .While | .Forever | .For | .Call {
+        let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+        walk_one(c, s, mut m)
+        for v in 0..c.vs.len() {
+            if c.vs[v].list && (m[v] & 38) != 0 {
+                c.addr(c.records - 8 * (c.vs.len() - v))
+                c.i32(0)
+                c.mem(I32ST, 0)
+            }
+        }
     }
 }
