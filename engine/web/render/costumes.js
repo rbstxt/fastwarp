@@ -576,14 +576,10 @@ export class CostumeStore {
                     costume.photo = text.includes('<image');
                 }
                 await new Promise((resolve, reject) => {
-                    let url = null, decoding = null;
+                    let url = null;
                     costume.source.onload = () => {
-                        const loaded = () => {
-                            if (url) URL.revokeObjectURL(url);
-                            resolve();
-                        };
-                        if (decoding) decoding.then(loaded, loaded);
-                        else loaded();
+                        if (url) URL.revokeObjectURL(url);
+                        resolve();
                     };
                     costume.source.onerror = () => {
                         if (url) URL.revokeObjectURL(url);
@@ -600,10 +596,10 @@ export class CostumeStore {
                     } else {
                         costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
                     }
-                    // `load` means the bytes have arrived, not that the picture has been
-                    // decoded. Ask for decoding while that load is still in flight; waiting for
-                    // the load event first can make the request a no-op for a vector drawing.
-                    if (costume.source.decode) decoding = costume.source.decode().catch(() => {});
+                    // The picture is not decoded here, on purpose: every decode stands in the
+                    // browser's one queue, and a project opens hundreds of drawings before its
+                    // start. Drawing the picture rasterizes it there and then, which is what
+                    // scratch-render does for every drawing but the one being shown.
                 });
             }
         };
