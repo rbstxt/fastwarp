@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ProjectBuilder} from '../../tests/projects/builder.mjs';
-import {compileProject} from '../../web/host/loader.js';
+import {compileProject, compileProjectArtifacts} from '../../web/host/loader.js';
+import {check} from './hints.mjs';
 
 const wasm = name => readFileSync(new URL('../../dist/' + name + '.wasm', import.meta.url));
 const rtBytes = wasm('rt'), bwcBytes = wasm('bwc');
@@ -32,6 +33,8 @@ for (let i = 0; i < 60; i++) {
         b.setVar('input', 1.0000000000000002), call(i + 1), call(i + 1)]);
     const bytes = Buffer.from(JSON.stringify(b.json()));
     const off = await run(bytes, {random: () => 0.25});
+    // The two more imports move every function: the branch hints must move with them.
+    check((await compileProjectArtifacts({projectBytes: bytes, rtBytes, bwcBytes, featureFlags: 3})).output.wasm);
     for (const mode of ['reuse', 'checkReuse']) {
         const result = await run(bytes, {[mode]: true, random: () => 0.25});
         assert.deepEqual(result.vars, off.vars);
