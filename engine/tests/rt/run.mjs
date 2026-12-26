@@ -1195,6 +1195,7 @@ section('undefined', () => {
 
 // The collector passes over eight numbers at a time, and marks a list that holds no text any more.
 section('collection of long lists', () => {
+  const rt = new RT();
   const l = rt.e.rt_alloc(16), push = v => rt.e.rt_list_push(l, v), num = x => { const f = new DataView(new ArrayBuffer(8)); f.setFloat64(0, x); return f.getBigUint64(0); };
   for (const [k, v] of [[0, 0], [1, 0], [2, 0], [3, 1]]) rt.u32[l / 4 + k] = v;
   rt.e.rt_list_root(l);
