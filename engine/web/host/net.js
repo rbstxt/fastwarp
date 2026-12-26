@@ -108,17 +108,39 @@ export async function fetchBytes (url, isSound = false) {
     }
 }
 
-const compile = url => request(url, async response =>
-    (WebAssembly.compileStreaming && (response.headers.get('content-type') || '').startsWith('application/wasm') ?
-        WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer())));
+const rawModules = new WeakMap();
+
+const compile = (url, keepBytes = false) => request(url, async response => {
+    if (WebAssembly.compileStreaming && (response.headers.get('content-type') || '').startsWith('application/wasm')) {
+        let copy = null;
+        if (keepBytes) try { copy = response.clone(); } catch (_) { copy = null; }
+        const module = await WebAssembly.compileStreaming(response);
+        if (copy) rawModules.set(module, copy.arrayBuffer().then(b => new Uint8Array(b), () => null));
+        return module;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const module = await WebAssembly.compile(bytes);
+    if (keepBytes) rawModules.set(module, Promise.resolve(bytes));
+    return module;
+});
 
 // The compiled runtime and compiler; compiling happens while they download, on other threads.
 export function engine () {
     if (!state.engine) {
-        state.engine = Promise.all(ENGINE.map(compile));
+        state.engine = Promise.all([compile(ENGINE[0], true), compile(ENGINE[1])]);
         state.engine.catch(() => { state.engine = null; });
     }
     return state.engine;
+}
+
+/** The bytes of a module engine() compiled, for reading its exports; null when they are not known. */
+export async function engineRawBytes (source) {
+    if (!source) return null;
+    if (typeof source.then === 'function') source = await source;
+    if (source instanceof Uint8Array) return source;
+    if (source instanceof ArrayBuffer) return new Uint8Array(source);
+    const pending = rawModules.get(source);
+    return pending ? await pending : null;
 }
 
 // Finds the assets in project data as it arrives. This only decides what to fetch early, so a wrong

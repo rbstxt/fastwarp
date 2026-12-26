@@ -3,7 +3,8 @@ import HostRuntime from './runtime.js';
 import createHostImports from './imports.js';
 import HostAudio from './audio.js';
 import {readSB3} from './zip.js';
-import {engine, openSource} from './net.js';
+import {engine, engineRawBytes, openSource} from './net.js';
+import {warmRuntimeExports} from './precompile.js';
 import {customFontSet} from '../render/fonts.js';
 
 const utf8 = new TextEncoder();
@@ -135,14 +136,6 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         h: createHostImports(runtime)
     });
     timing.instantiate += now() - t0;
-    // V8 compiles wasm functions on their first call. The generated module's warm entry calls each
-    // script and procedure while a guard makes it return at once, so Liftoff compiles them now,
-    // during loading, without running any script.
-    if (runtime.projectExports.warm) {
-        const t1 = now();
-        runtime.projectExports.warm();
-        timing.warm = now() - t1;
-    }
     return {runtime, info, output, timing, base};
 }
 
@@ -240,6 +233,28 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
     return result;
 }
 
+// V8 compiles wasm functions on their first call. Make that machine code while loading, within a
+// small share of the time loading has taken: the project's scripts and procedures through the
+// generated warm entry (whose guards return at once, running nothing), and the runtime's exported
+// functions on a throwaway instance of the same module.
+async function warmProject (result, rtBytes, elapsed, now) {
+    const timing = result.timing;
+    const warmStart = now();
+    let budget = Math.min(30, elapsed * 0.02);
+    if (result.runtime.projectExports.warm && budget > 0 && result.output.wasm.length / 30000 <= budget) {
+        try {
+            const w0 = now();
+            result.runtime.projectExports.warm();
+            budget -= now() - w0;
+        } catch (_) { /* only a speed-up */ }
+    }
+    if (budget > 0) {
+        const raw = await engineRawBytes(rtBytes);
+        if (raw) await warmRuntimeExports(rtBytes, raw, budget, now);
+    }
+    timing.warm = now() - warmStart;
+}
+
 // Blocks that look at the pictures themselves, which must then all be ready before the start.
 const LOOKS = /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce|videoSensing_(?:videoOn|whenMotionGreaterThan))"/;
 export const looksAtPictures = bytes => bytes.length > 0x4000000 || LOOKS.test(new TextDecoder('latin1').decode(bytes));
@@ -249,6 +264,8 @@ export const looksAtPictures = bytes => bytes.length > 0x4000000 || LOOKS.test(n
 async function loadChecked (options) {
     const {projectBytes} = options, head = utf8decode.decode(projectBytes.subarray(0, 200));
     if (!/^\s*\{\s*"targets"/.test(head)) checkProject(projectBytes);
+    const now = options.env && options.env.perfNow ? options.env.perfNow : () => performance.now();
+    const begin = now();
     try {
         const result = await loadProjectData(options);
         result.looksAtPictures = looksAtPictures(projectBytes);
@@ -262,6 +279,7 @@ async function loadChecked (options) {
                 if (left) await Promise.race([costumes.finishOutlines(), new Promise(resolve => setTimeout(resolve, left))]);
             }
         }
+        if (!options.env || options.env.warm !== false) await warmProject(result, options.rtBytes, now() - begin, now);
         return result;
     } catch (error) {
         checkProject(projectBytes);
