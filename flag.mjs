@@ -3,11 +3,12 @@ import {chromium} from 'playwright';
 const [url, ...ids] = process.argv.slice(2);
 for (const id of ids) {
     const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])]});
+    const kill = setTimeout(() => { console.log("ROW", JSON.stringify({id, error: "hung at " + where})); process.exit(0); }, 100000); let where = "goto";
     try {
         const page = await browser.newPage({viewport: {width: 1280, height: 800}});
         await page.goto(`${url}/${id}?fps=60`, {waitUntil: 'load', timeout: 60000});
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
-        await page.waitForTimeout(3000);
+        where = "loaded";         await page.waitForTimeout(3000); where = "flag";
         const out = await page.evaluate(async () => {
             const steps = [], own = vm.runtime._step; let t0 = 0;
             vm.runtime._step = function () { const s = vm.blood.session(), t = performance.now(), r = own.apply(this, arguments); if (s && steps.length < 12) steps.push([Math.round(t - t0), Math.round((performance.now() - t) * 10) / 10]); return r; };
@@ -20,6 +21,6 @@ for (const id of ids) {
         });
         console.log('ROW', JSON.stringify({id, ...out}));
     } catch (e) { console.log('ROW', JSON.stringify({id, error: String(e).slice(0, 200)})); }
-    await browser.close();
+    clearTimeout(kill); await browser.close();
 }
 process.exit(0);
