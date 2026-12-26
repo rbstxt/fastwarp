@@ -196,6 +196,7 @@ pub fn write_info(mut c: C) {
         c.field_(g.j, "name", "\"\"")
         c.w(if t == 0 { ",\"isStage\":true,\"ptr\":" } else { ",\"isStage\":false,\"ptr\":" })
         c.ptr(g.at)
+        if g.reads { c.w(",\"readsPictures\":true") }
         c.w(",\"vars\":")
         c.ptr(g.vars)
         c.w(",\"varsSize\":")
