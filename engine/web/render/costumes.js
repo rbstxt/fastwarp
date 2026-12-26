@@ -110,8 +110,10 @@ class TextureAtlas {
         }
         if (!page) {
             // Progressive atlas page sizing: start at 512 (1 MB) so lightweight projects skip 16 MB
-            // zero-fill GPU stalls on frame 0, then grow 1024 -> 2048 for texture-heavy projects.
-            const want = this.pages.length === 0 ? 512 : this.pages.length === 1 ? 1024 : this.pageSize;
+            // zero-fill GPU stalls on frame 0, keep to 1024 (4 MB) pages while a few hold everything,
+            // and only then use 2048 pages. A 2048 page that is mostly empty wastes up to 12 MB more
+            // than the pictures in it.
+            const want = this.pages.length === 0 ? 512 : this.pages.length <= 3 ? 1024 : this.pageSize;
             const need = Math.max(want, cellW, cellH);
             const size = Math.min(this.pageSize, need <= 512 ? 512 : need <= 1024 ? 1024 : this.pageSize);
             if (onSpare) onSpare();
