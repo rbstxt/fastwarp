@@ -147,31 +147,62 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
     console.log(`sprites: ${told} seen, ${drawn} drawn, ${bad - start} bad`);
 }
 
-// Lines: which are left out
+// Lines: which are left out, and that runs keep their order while the lines are sent at once
 {
-    const start = bad, lines = e.rt_alloc(3000 * 40), out = e.rt_alloc(3000 * 40), halfW = 240, halfH = 180;
-    let whole = 0, left = 0;
+    const start = bad, t = sprite(), g = e.rt_alloc(32 + 1024 * 12) >>> 0;
+    let left = 0, parts = 0;
+    const pushLine = odd => {
+        e.rt_pen_down(t);
+        const wild = rnd() < odd, a = wild ? pick([0, 0, 0.5, 1]) : 1, far = wild && rnd() < 0.5, dot = rnd() < 0.5;
+        const x = rnd() * 480 - 240 + (far ? pick([-480, 480, 300, -241]) : 0), y = rnd() * 360 - 180 + (far ? pick([360, -360, 181]) : 0);
+        const dx = dot ? pick([0, -0]) : rnd() * 600 - 300, dy = dot ? 0 : rnd() * 600 - 300, u = U();
+        F().set([rnd() * a, rnd() * a, rnd() * a, a, pick([1, 2, 5.5, 100, wild ? 1000 : 3]), Math.hypot(dx, dy), x, y, dx, dy], (u[cmd >>> 2] >>> 2) + (u[(cmd + 4) >>> 2] - 1) * 10);
+    };
     for (let round = 0; round < rounds * 4; round++) {
-        const count = 1 + ri(60), first = ri(5), odd = pick([0, 0.05, 0.3, 1]), g = F(), at = (lines >>> 2) + first * 10;
+        e.rt_cmd_reset();
+        const odd = pick([0, 0.05, 0.6, 1]), count = 1 + ri(80), dense = rnd();
         for (let i = 0; i < count; i++) {
-            const wild = rnd() < odd, a = wild ? pick([0, 0, 0.5, 1]) : 1, far = wild && rnd() < 0.5, dot = rnd() < 0.5;
-            const x = rnd() * 480 - 240 + (far ? pick([-480, 480, 300, -241]) : 0), y = rnd() * 360 - 180 + (far ? pick([360, -360, 181]) : 0);
-            const dx = dot ? pick([0, -0]) : rnd() * 600 - 300, dy = dot ? 0 : rnd() * 600 - 300;
-            g.set([rnd() * a, rnd() * a, rnd() * a, a, pick([1, 2, 5.5, 100, wild ? 1000 : 3]), Math.hypot(dx, dy), x, y, dx, dy], at + i * 10);
+            if (rnd() < 0.15 * dense) { D()[t >>> 3] = i; e.rt_pen_stamp(t); continue; }
+            pushLine(odd);
         }
-        const result = e.rt_pen_scan_lines(lines, first, count, halfW, halfH, out), kept = result >>> 1, from = result & 1 ? out >>> 2 : at;
-        if (!(result & 1)) whole++;
+        if (rnd() < 0.5) U()[(cmd + 56) >>> 2] = ri(count);
+        const u = U(), c = cmd >>> 2, lines = u[c] >>> 2, runs = u[c + 6] >>> 2, runCount = u[c + 7], halfW = pick([240, 240, 320]), halfH = 180, most = pick([200000, 200000, 1024 + ri(9), 7]);
+        const from = ri(Math.min(3, runCount)), skip = Math.min(u[runs + from * 3 + 2] - 1, ri(3));
+        const want = [], sifted = halfW !== 240 || u[(cmd + 56) >>> 2] * 2 >= u[c + 1];
+        for (let r = from; r < runCount; r++) {
+            const [kind, first, many] = u.subarray(runs + r * 3, runs + r * 3 + 3), s = r === from ? skip : 0;
+            for (let i = first + s; i < first + many; i++) {
+                if (kind) { want.push('stamp ' + i); continue; }
+                const l = [...F().subarray(lines + i * 10, lines + i * 10 + 10)], ra = l[4] / 2 + 1.4142135623730951, beyond = (a, b, half) => (a < -half - ra && b < -half - ra) || (a > half + ra && b > half + ra);
+                want.push({l, must: l[3] > 0 && !beyond(l[6], l[6] + l[8], halfW) && !beyond(l[7], l[7] + l[9], halfH)});
+            }
+        }
+        u.set([from, skip], g >>> 2);
+        const got = [];
+        for (let more = 1; more;) {
+            more = e.rt_pen_gather(g, halfW, halfH, most);
+            const v = U(), h = g >>> 2, at = v[h + 2] >>> 2, many = v[h + 3];
+            if (many > most) fail('too many lines at once', many, most);
+            parts++;
+            let last = -1;
+            for (let r = 0; r < v[h + 4]; r++) {
+                const [kind, first, n] = v.subarray(h + 8 + r * 3, h + 11 + r * 3);
+                if (kind === last && kind === 0) fail('two runs of lines side by side');
+                last = kind;
+                for (let i = first; i < first + n; i++) got.push(kind ? 'stamp ' + i : [...F().subarray(at + i * 10, at + i * 10 + 10)]);
+            }
+        }
         let k = 0;
-        for (let i = 0; i < count; i++) {
-            const l = [...g.subarray(at + i * 10, at + i * 10 + 10)], here = k < kept && l.every((x, j) => Object.is(x, g[from + k * 10 + j]));
-            // As far as the square that a line is drawn as can reach.
-            const r = l[4] / 2 + 1.4142135623730951, beyond = (a, b, half) => (a < -half - r && b < -half - r) || (a > half + r && b > half + r);
-            if (here) k++;
-            else if (l[3] > 0 && !beyond(l[6], l[6] + l[8], halfW) && !beyond(l[7], l[7] + l[9], halfH)) { fail('line left out', {i, count}, l); break; } else left++;
+        for (const w of want) {
+            const x = got[k];
+            if (typeof w === 'string' ? x === w : Array.isArray(x) && w.l.every((y, j) => Object.is(y, x[j]))) { k++; continue; }
+            if (typeof w === 'string' || w.must || !sifted) { fail('left out', w, 'round', round); break; }
+            left++;
         }
-        if (k !== kept) fail('lines kept', kept, 'instead of', k, count);
+        if (k !== got.length) fail('drawn', got.length, 'instead of', k);
     }
-    console.log(`lines: ${whole} times all of them, ${left} left out, ${bad - start} bad`);
+    e.rt_cmd_reset();
+    console.log(`lines: ${left} left out, ${parts} times sent, ${bad - start} bad`);
 }
 
 // The number of lines that may not show, counted while they are recorded

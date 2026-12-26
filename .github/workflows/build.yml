@@ -64,6 +64,7 @@ jobs:
           path: web/pkg
           retention-days: 14
 
+  # What a merge waits for: projects open and run, and nothing that people saved is lost.
   web:
     needs: wasm
     runs-on: ubuntu-latest
@@ -138,6 +139,52 @@ jobs:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5176 editor.html /tmp/http-context.log web/tests/context-loss.mjs
+      - name: Restore points come over from the earlier address
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5191 editor.html /tmp/http-bring-over.log web/tests/bring-over.mjs
+      - name: Player page test
+        env:
+          PROJECT_PAGE_TIMEOUT_MS: "120000"
+          SMOKE_SPA_FALLBACK: "1"
+          PROJECT_PAGE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5183 60917032 /tmp/http-project-page.log web/tests/project-page.mjs
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            /tmp/http*.log
+            web/tests/out
+          if-no-files-found: ignore
+
+  # The rest of the editor and the packager, after a merge and by hand: nobody waits for these.
+  rest:
+    needs: web
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - name: Install Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
       - name: Packaged project runs offline
         env:
           SMOKE_TIMEOUT_MS: "120000"
@@ -149,11 +196,6 @@ jobs:
           SMOKE_LOG_CONSOLE: "1"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5173 editor.html /tmp/http.log web/tests/host-smoke.mjs
-      - name: Restore points come over from the earlier address
-        env:
-          SMOKE_TIMEOUT_MS: "120000"
-          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
-        run: bash .github/scripts/run-web-smoke.sh 5191 editor.html /tmp/http-bring-over.log web/tests/bring-over.mjs
       - name: Addons prefetch intent test
         env:
           SMOKE_TIMEOUT_MS: "120000"
@@ -164,12 +206,6 @@ jobs:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5187 editor.html /tmp/http-pinch-zoom.log web/tests/pinch-zoom.mjs
-      - name: Player page test
-        env:
-          PROJECT_PAGE_TIMEOUT_MS: "120000"
-          SMOKE_SPA_FALLBACK: "1"
-          PROJECT_PAGE_GPU_ARGS: ${{ env.GPU_ARGS }}
-        run: bash .github/scripts/run-web-smoke.sh 5183 60917032 /tmp/http-project-page.log web/tests/project-page.mjs
       - name: SVG text font loading test
         env:
           SMOKE_TIMEOUT_MS: "120000"
@@ -206,7 +242,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: logs
+          name: logs-rest
           path: |
             /tmp/http*.log
             web/tests/out
