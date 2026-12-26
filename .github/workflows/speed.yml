@@ -10,6 +10,7 @@ on:
       runner: { description: "macOS runner label", default: "macos-15" }
       kind: { description: "speed or rehearse", default: "speed" }
       budget: { description: "rehearsal budget in milliseconds", default: "1500" }
+      settle: { description: "idle rehearsal tail in milliseconds", default: "150" }
       stop_at_flag: { description: "terminate rehearsal at the green flag", default: "true" }
       frames: { description: "frames to step after the flag in rehearsal mode", default: "180" }
       delays: { description: "comma-separated milliseconds between loading and the flag in rehearsal mode", default: "0,2000" }
@@ -109,12 +110,14 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: cd tools/ref && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --only-shell chromium
       - name: Make the pre-rehearsal player
-        env: { BUDGET: "${{ inputs.budget }}", STOP_AT_FLAG: "${{ inputs.stop_at_flag }}" }
+        env: { BUDGET: "${{ inputs.budget }}", SETTLE: "${{ inputs.settle }}", STOP_AT_FLAG: "${{ inputs.stop_at_flag }}" }
         run: |
           node -e '
-            if (!/^\d+$/.test(process.env.BUDGET)) throw new Error("bad budget");
+            if (!/^\d+$/.test(process.env.BUDGET) || !/^\d+$/.test(process.env.SETTLE)) throw new Error("bad budget or settle");
             const fs = require("fs"), file = "web/host/warmup.js";
             fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/WARMUP_BUDGET_MS = \d+/, `WARMUP_BUDGET_MS = ${process.env.BUDGET}`));
+            const worker = "web/host/warmup-worker.js";
+            fs.writeFileSync(worker, fs.readFileSync(worker, "utf8").replace(/const settle = Math\.min\(150, total \* 0\.2\);/, `const settle = Math.min(${process.env.SETTLE}, total * 0.2);`));
             if (process.env.STOP_AT_FLAG === "false") {
               const fs = require("fs"), player = "web/host/player.js";
               fs.writeFileSync(player, fs.readFileSync(player, "utf8")
