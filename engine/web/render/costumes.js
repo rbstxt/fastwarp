@@ -404,7 +404,11 @@ export class CostumeStore {
         this.closed.delete(costume);
         if (costume.opening) {
             const entry = costume._entry;
-            if (entry && lane < entry.lane) entry.lane = lane;
+            if (entry && lane < entry.lane) {
+                entry.lane = lane;
+                // A warming picture a frame now waits for leaves the line it was standing in.
+                if (this.queued.includes(entry)) this._pump();
+            }
             return costume.opening;
         }
         const entry = {costume, lane, done: null};
@@ -417,27 +421,38 @@ export class CostumeStore {
 
     // Starts what there is room for, the most needed first, the rest in the order it came.
     // The opening itself starts at once: a caller waiting synchronously, as a frame or a
-    // context restore does, finds the picture already on its way.
+    // context restore does, finds the picture already on its way. What a frame or the start
+    // waits for never stands in line: the browser parses far faster in parallel than one
+    // line of four would ever drain, so the room limit is only for the warming nobody asked
+    // for, which must leave the browser's picture pipeline free for the next demand.
     _pump () {
-        while (this.inflight < OPEN_ROOM && this.queued.length) {
-            let best = 0;
-            for (let i = 1; i < this.queued.length; i++) {
-                if (this.queued[i].lane < this.queued[best].lane) best = i;
+        for (let i = 0; i < this.queued.length; i++) {
+            if (this.queued[i].lane < 2) {
+                this._startOpening(this.queued.splice(i, 1)[0]);
+                i--;
             }
-            const entry = this.queued.splice(best, 1)[0], costume = entry.costume;
-            this.inflight++;
-            costume.open()
-                .catch(error => console.warn(`costume ${costume.id}: ${error.message}`))
-                .then(() => {
-                    this.inflight--;
-                    costume._entry = null;
-                    costume.imageLoaded = true;
-                    this._outlineChanged();
-                    this.unready.delete(costume);
-                    entry.done();
-                    this._pump();
-                });
         }
+        while (this.inflight < OPEN_ROOM && this.queued.length) {
+            const entry = this.queued.shift();
+            this.inflight++;
+            entry.capped = true;
+            this._startOpening(entry);
+        }
+    }
+
+    _startOpening (entry) {
+        const costume = entry.costume;
+        costume.open()
+            .catch(error => console.warn(`costume ${costume.id}: ${error.message}`))
+            .then(() => {
+                if (entry.capped) this.inflight--;
+                costume._entry = null;
+                costume.imageLoaded = true;
+                this._outlineChanged();
+                this.unready.delete(costume);
+                entry.done();
+                this._pump();
+            });
     }
 
     /** Opens the next costumes nobody has asked for yet. Null when all are open. */

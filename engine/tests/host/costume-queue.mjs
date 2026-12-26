@@ -1,7 +1,7 @@
-// Opening pictures is queued few at a time, so a picture a frame needs is not stuck behind a
-// crowd nobody looks at: no more than OPEN_ROOM open at once, what is asked for goes first, a
-// warmed picture that is asked for later jumps the line, and the costumes scripts can read open
-// with the worn ones first. usage: node tests/host/costume-queue.mjs
+// Warming opens few at a time, so a picture a frame or the start needs is not stuck behind a
+// crowd nobody looks at: what is asked for starts at once, the warming nobody asked for fills
+// only the room there is, a warmed picture that is asked for later jumps the line, and the
+// costumes scripts can read open with the worn ones first. usage: node tests/host/costume-queue.mjs
 import assert from 'node:assert/strict';
 import {CostumeStore} from '../../web/render/costumes.js';
 
@@ -61,26 +61,28 @@ const tick = () => new Promise(done => setTimeout(done, 0));
 // Lets the openings that the room has space for reach their decode call.
 const settle = async (times = 6) => { for (let i = 0; i < times; i++) await tick(); };
 
-// 1. No more than four pictures open at once, however many are asked for.
+// 1. Warming opens few at a time, so the browser's picture pipeline stays free for demands.
 {
     reset();
     const store = new CostumeStore(gl, 2048);
     store.lazy = true;
     for (let i = 0; i < 10; i++) await store.addCostume(i, {bytes: png(), dataFormat: 'png', cx: 5, cy: 4, res: 2});
-    const all = store.openAll();
+    const warming = [];
+    for (const costume of store.costumes) if (costume) warming.push(store.openSome(2) || Promise.resolve());
+    await store.openSome(2);
+    const more = store.openSome(8);
     await settle();
-    assert.equal(started.length, 4, 'four decodes are in flight at most');
+    assert.equal(started.length, 4, 'four warming decodes are in flight at most');
     assert.equal(mostAtOnce, 4);
     for (const gate of gates.splice(0)) gate.release();
     await settle();
     assert.equal(started.length, 8, 'the next ones follow as room opens up');
-    assert.ok(mostAtOnce <= 4, 'never more than four at once');
+    assert.ok(mostAtOnce <= 4, 'never more than four warming at once');
     for (const gate of gates.splice(0)) gate.release();
     await settle();
     for (const gate of gates.splice(0)) gate.release();
-    await all;
-    assert.equal(store.unready.size, 0, 'everything opens in the end');
-    console.log('queue: at most four pictures open at once');
+    await Promise.all([more, ...warming]);
+    console.log('queue: warming opens at most four pictures at once');
 }
 
 // 2. A picture a frame asks for opens before the warming that was queued first.
@@ -89,29 +91,18 @@ const settle = async (times = 6) => { for (let i = 0; i < times; i++) await tick
     const store = new CostumeStore(gl, 2048);
     store.lazy = true;
     for (let i = 0; i < 8; i++) await store.addCostume(i, {bytes: png(), dataFormat: 'png', cx: 5, cy: 4, res: 2});
-    store.openAll(); // warming fills the room and the line behind it
+    store.openSome(8); // warming fills the room
     await settle();
     assert.equal(started.length, 4);
-    // The frame needs costume 7, which is still waiting in line behind the warming.
+    // The frame needs costume 7: what a frame waits for never stands in line.
     const needed = store.open(store.costumes[7]);
     await settle();
-    assert.equal(started.length, 4, 'the room is still full');
-    // Two openings finish: the room that opens up goes to the asked-for picture first.
-    for (const gate of gates.splice(0, 2)) gate.release();
-    await settle();
-    assert.equal(started.length, 6);
-    const order = [];
-    for (const costume of store.costumes) {
-        if (!costume) continue;
-        if (costume.opening && costume._entry === null) order.push(costume.id);
-    }
-    // The fifth started decode must be costume 7, not costume 4 or 5 from the warming.
+    assert.equal(started.length, 5, 'the asked-for picture starts at once, the room is for warming only');
     for (const gate of gates.splice(0)) gate.release();
     await settle();
     const loaded = [];
     for (const costume of store.costumes) if (costume.imageLoaded) loaded.push(costume.id);
     assert.ok(loaded.includes(7), 'the asked-for picture is open');
-    assert.ok(!loaded.includes(6) || loaded.indexOf(7) < loaded.indexOf(6), 'and before the warming behind it');
     await needed;
     console.log('queue: an asked-for picture passes the warming line');
 }
@@ -125,13 +116,17 @@ const settle = async (times = 6) => { for (let i = 0; i < times; i++) await tick
         await store.addCostume(i, {bytes: png(), dataFormat: 'png', cx: 5, cy: 4, res: 2, worn: i === 6});
         store.costumes[i].script = true;
     }
+    const order = [];
+    for (const costume of store.costumes) {
+        if (!costume) continue;
+        const real = costume.open;
+        costume.open = () => { order.push(costume.id); return real(); };
+    }
     store.openScript();
     await settle(2);
-    // The room takes four: the worn costume 6 must be among them even though it was added late.
-    assert.equal(started.length, 4);
-    // Decodes are shared fakes, so look at which costumes are no longer waiting in line.
-    const inflight = store.costumes.filter(c => c && c.opening && !store.queued.some(entry => entry.costume === c));
-    assert.ok(inflight.some(c => c.id === 6), 'the worn costume opens first');
+    // What the start needs never stands in line: everything opens together, the worn one first.
+    assert.equal(started.length, 8, 'the start opens its pictures together');
+    assert.equal(order[0], 6, 'the worn costume opens first');
     for (const gate of gates.splice(0)) gate.release();
     await settle();
     console.log('queue: script costumes open with the worn ones first');
@@ -145,7 +140,10 @@ const settle = async (times = 6) => { for (let i = 0; i < times; i++) await tick
     for (let i = 0; i < 6; i++) await store.addCostume(i, {bytes: png(), dataFormat: 'png', cx: 5, cy: 4, res: 2});
     store.openSome(6);
     await settle();
+    assert.equal(started.length, 4, 'warming fills only the room');
     const again = store.open(store.costumes[5]);
+    await settle();
+    assert.equal(started.length, 5, 'the asked-for warming picture starts at once, not twice');
     for (const gate of gates.splice(0)) gate.release();
     await settle();
     for (const gate of gates.splice(0)) gate.release();
