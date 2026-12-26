@@ -17,7 +17,11 @@ const usage = async () => {
     const kb = execFileSync('ps', ['-o', 'rss=', '-p', processInfo.map(p => p.id).join(',')], {encoding: 'utf8'}).trim().split(/\s+/);
     return {cpu: processInfo.reduce((a, p) => a + p.cpuTime, 0) * 1000, mb: Math.round(kb.reduce((a, k) => a + +k, 0) / 1024)};
 };
-const med = list => list.length ? [...list].sort((a, b) => a - b)[list.length >> 1] : NaN;
+const med = list => {
+    if (!list.length) return NaN;
+    const sorted = [...list].sort((a, b) => a - b), middle = list.length >> 1;
+    return list.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
 const mean = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : NaN;
 
 const spy = () => {
@@ -372,9 +376,9 @@ const aggregate = frames => {
     return Object.fromEntries(Object.entries(parts).sort((a, b) => b[1].median - a[1].median));
 };
 
-// One alternating pair keeps the detailed operation breakdown; two further pairs measure
+// One alternating pair keeps the detailed operation breakdown; four further pairs measure
 // the same total with almost all spies off, so the comparison is not mostly instrumentation.
-const ROUNDS = 6;
+const ROUNDS = 10;
 const measuredRows = [];
 let floorDone = false;
 const profiled = new Set();
