@@ -143,6 +143,29 @@ export class HostTarget {
     get varsPtr () { return this.dv.getUint32(this.ptr + TargetOffset.vars, true); }
 
     setVolume (value) { this.setF64(TargetOffset.volume, value); }
+
+    // Copies state already validated by scratch-vm straight into the static image's target,
+    // as a fresh compile of project.json would have written it.
+    setLookState (state) {
+        const number = (value, fallback) => {
+            const n = +value;
+            return Number.isFinite(n) ? n : fallback;
+        };
+        this.setF64(TargetOffset.x, number(state.x, 0));
+        this.setF64(TargetOffset.y, number(state.y, 0));
+        this.setF64(TargetOffset.direction, number(state.direction, 90));
+        this.setF64(TargetOffset.size, number(state.size, 100));
+        this.setF64(TargetOffset.volume, number(state.volume, 100));
+        this.setI32(TargetOffset.costume, number(state.costumeIndex, 0) | 0);
+        this.setI32(TargetOffset.visible, state.visible ? 1 : 0);
+        this.setI32(TargetOffset.draggable, (this.i32(TargetOffset.draggable) & 2) | (state.draggable ? 1 : 0));
+        this.setI32(TargetOffset.rotationStyle, number(state.rotationStyle, 0) | 0);
+        if (state.effects) {
+            for (let i = 0; i < state.effects.length && i < 7; i++) {
+                this.setF64(TargetOffset.effects + i * 8, number(state.effects[i], 0));
+            }
+        }
+    }
     // Draggable is bit 0 and dragging bit 1 of one word: rt_goto reads it there to refuse
     // script motion during a drag, like scratch-vm setXY's `if (this.dragging && !force) return`.
     setDraggable (value) {

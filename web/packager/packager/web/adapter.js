@@ -10,13 +10,20 @@ import {readAsURL, readAsArrayBuffer} from '../../common/readers.js';
 import defaultIcon from '../images/default-icon.png';
 
 class WebAdapter {
+  async scaffoldingManifest (abortTarget) {
+    if (!this._scaffoldingManifest) {
+      const manifestURL = new URL('/packager/scaffolding-manifest.json', location.origin).href;
+      this._scaffoldingManifest = request({
+        url: manifestURL,
+        type: 'json',
+        abortTarget
+      });
+    }
+    return this._scaffoldingManifest;
+  }
+
   async fetchLocalScaffolding (asset, type, progressCallback, abortTarget) {
-    const manifestURL = new URL('/packager/scaffolding-manifest.json', location.origin).href;
-    const manifest = await request({
-      url: manifestURL,
-      type: 'json',
-      abortTarget
-    });
+    const manifest = await this.scaffoldingManifest(abortTarget);
     const file = manifest[asset.localScaffolding];
     if (!file) throw new Error(`Missing scaffolding asset in manifest: ${asset.localScaffolding}`);
     return request({
@@ -24,6 +31,17 @@ class WebAdapter {
       type,
       estimatedSize: asset.estimatedSize,
       progressCallback,
+      abortTarget
+    });
+  }
+
+  async fetchPackagerBinary (name, abortTarget) {
+    const manifest = await this.scaffoldingManifest(abortTarget);
+    const file = manifest.binaries && manifest.binaries[name];
+    if (!file) throw new Error(`Missing packager binary in manifest: ${name}`);
+    return request({
+      url: new URL(`/${file}`, location.origin).href,
+      type: 'arraybuffer',
       abortTarget
     });
   }

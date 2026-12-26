@@ -9,6 +9,16 @@ module.exports.pitch = function (request) {
     this.cacheable(false);
     const callback = this.async();
     const workerFilename = new URLSearchParams(this.query).get('name');
+    if (this._module && this._module.layer === 'min') {
+        // The min scaffolding is selected only after project analysis proves that no custom
+        // extension URL is present. Exported projects cannot add another extension later.
+        if (workerFilename) {
+            return callback(null, `module.exports = function () {
+                throw new Error('custom extensions are not used by this project');
+            };`);
+        }
+        return callback(null, 'module.exports = "";');
+    }
     const name = workerFilename ? 'packager-extension-worker' : 'packager-iframe-extension-worker';
     const filename = '[name].[contenthash].js';
     const child = this._compilation.createChildCompiler(name, {filename});

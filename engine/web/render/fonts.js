@@ -1,9 +1,10 @@
 // Scratch's fonts, packaged from scratch-render-fonts.
 // Licences: LICENSES/OFL-fonts.txt and LICENSES/scratch-render-fonts.txt.
 /* global BW_FONTS */
-const FILES = typeof BW_FONTS === 'object' ? BW_FONTS : Object.fromEntries(
+const DEFAULT_FILES = Object.fromEntries(
     ['Sans Serif', 'Serif', 'Handwriting', 'Marker', 'Curly', 'Pixel', 'Scratch']
         .map(name => [name, `/web/render/fonts/${name.toLowerCase().replace(' ', '-')}.woff2`]));
+const files = () => (typeof BW_FONTS === 'object' && BW_FONTS ? BW_FONTS : DEFAULT_FILES);
 const faces = new Map();
 const documentFaces = new Map();
 let documentOwner = null;
@@ -92,7 +93,7 @@ export function customFontSet (entries, assetBytes) {
 }
 
 const load = async name => {
-    const response = await fetch(FILES[name]);
+    const response = await fetch(files()[name]);
     if (!response.ok) throw new Error(`font ${name}: HTTP ${response.status}`);
     const blob = new Blob([await response.arrayBuffer()], {type: 'font/woff2'});
     const url = await new Promise((resolve, reject) => {
@@ -111,7 +112,7 @@ export async function fontsFor (svgText, projectFonts = null) {
         const custom = projectFonts?.get(name);
         if (custom) {
             found[name] = await projectFonts.load(custom);
-        } else if (Object.hasOwn(FILES, name)) {
+        } else if (Object.hasOwn(files(), name)) {
             if (!faces.has(name)) faces.set(name, load(name).catch(error => { console.warn(error); faces.delete(name); return ''; }));
             found[name] = await faces.get(name);
         }

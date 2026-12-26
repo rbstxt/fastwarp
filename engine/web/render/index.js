@@ -284,8 +284,7 @@ void main() {
 }`;
 // Words of a target that decide its picture: x, y, direction, size, effects, costume, visible,
 // rotation style, costume base and count.
-const SEEN = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 47, 48];
-const SEEN_WORDS = SEEN.length;
+
 // Draws that begin at this picture or later share one description of the instance buffer.
 const SHARED_PLACE = 256;
 const WHOLE = [0, 0, 1, 1];
@@ -336,7 +335,6 @@ class Renderer {
         this._affine = new Affine();
         this._bounds = new Bounds();
         this._queryStates = new Map();
-        this._targetStateMap = new Map();
         this._position = [0, 0];
         this.penReads = 0;
         this._penColumns = [];
@@ -435,9 +433,7 @@ class Renderer {
             this.penPixels = new Uint8ClampedArray(this.penWidth * this.penHeight * 4);
             this.penSilDirty = this.penEmpty = true;
             this.penLost = true;
-            this._seen = null;
-            this._seenLength = -1;
-            this._targetStates = null;
+            this._forgetSeen();
             this._stampState = null;
             this.instancePrograms = [];
             this.instanceVAOs = [];
@@ -1071,6 +1067,7 @@ class Renderer {
         const rt = this.rt;
         if (rt) {
             if (this._penPackPtr) rt.rt_free(this._penPackPtr);
+            if (this._sprites && this._sprites.at) rt.rt_free(this._sprites.at);
             if (this._ahead && this._ahead.at) rt.rt_free(this._ahead.at);
             if (this._look) {
                 if (this._look.list) rt.rt_free(this._look.list);
@@ -1078,6 +1075,7 @@ class Renderer {
             }
         }
         this.rt = null;
+        this._sprites = null;
         this._cmdAddr = -1;
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
@@ -1109,11 +1107,8 @@ class Renderer {
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
-        this._targetStateMap.clear();
-        this._targetStates = null;
         this._stampState = null;
-        this._seen = null;
-        this._seenLength = -1;
+        this._forgetSeen();
         this._scene.layers.length = 0;
         this._scene.target = 0;
         this._scene.costumes = null;
@@ -1453,33 +1448,6 @@ class Renderer {
         return out;
     }
 
-    // Whether what was worked out for this place in the order last time still holds, once moved. Most
-    // sprites of most pictures stand still or only move.
-    _stillReady (v, ptr, state, fbScaleX, fbScaleY) {
-        const f = v.f64, n = v.i32, fi = ptr >>> 3, ii = ptr >>> 2, e = state.rawEffects, {costume, variant} = state;
-        const gid = n[ii + 47] + n[ii + 24];
-        if (!variant || state.direction !== f[fi + 2] || state.size !== f[fi + 3] || state.rotationStyle !== n[ii + 27] ||
-            state.globalCostume !== gid || costume !== this.costumes.costumes[gid] ||
-            state.stageHQ !== this.hq || state.fbScaleX !== fbScaleX || state.fbScaleY !== fbScaleY ||
-            (costume.varArr ? (variant.level < 16 ? costume.varArr[variant.level] : costume.variants.get(variant.level)) : costume.bitmapVariant) !== variant) return false;
-        variant.holder.lastUse = this.costumes.time;
-        state.visible = !!n[ii + 25];
-        state.isStage = !!n[ii + 31];
-        const x = f[fi], y = f[fi + 1];
-        if (state.x !== x || state.y !== y) {
-            state.x = x; state.y = y;
-            moveDrawableAffine(state.affine, x, y, this.hq);
-            aabbFromAffine(state.affine, state.bounds);
-        }
-        let same = true;
-        for (let k = 0; k < 7; k++) if (e[k] !== f[fi + 5 + k]) { e[k] = f[fi + 5 + k]; same = false; }
-        if (!same) {
-            state.mask = convertEffects(e, state.fx);
-            state.nearest = this.costumes.useNearest(costume, state.drawableScaleX, state.drawableScaleY, state.renderDirection, state.mask);
-        }
-        return true;
-    }
-
     _newTargetState () {
         return {rawEffects: new Float64Array(7), fx: new Float64Array(7), affine: new Affine(), bounds: new Bounds()};
     }
@@ -1781,7 +1749,8 @@ class Renderer {
             v = this._ensurePenPack(v, count * 80);
             if (this._penPackPtr) {
                 const kept = this.rt.rt_pen_prep_stamps(stampsPtr, first, count, halfW, halfH, q, this.hq ? 1 : 0, this._penPackPtr);
-                if (kept > 0) this._emitPreparedStamps(v, this._penPackPtr, kept, halfW, halfH);
+                this._emitPrepared(v, this._penPackPtr, 0, kept, 20, halfW, halfH);
+                this.drawStats.stamps += kept;
                 this._flushInstances();
                 this.penSilDirty = true;
                 return;
@@ -1876,21 +1845,22 @@ class Renderer {
         if (count) this.penSilDirty = true;
     }
 
-    _emitPreparedStamps (v, ptr, kept, halfW, halfH) {
-        const f32 = v.f32, u32 = v.u32, costumes = this.costumes.costumes, store = this.costumes;
+    // Hands records `from` to `to` of rt_pen_prep_stamps (20 words each) or rt_sprites_prep (24) to the batch.
+    _emitPrepared (v, ptr, from, to, words, halfW, halfH) {
+        const f32 = v.f32, f64 = v.f64, u32 = v.u32, sprites = words === 24, costumes = this.costumes.costumes, store = this.costumes;
         const time = store.time, frameSeq = this._frameSeq;
         const stageArea = this.stageWidth * this.stageHeight;
         const stageArea3 = stageArea * 3, stageAreaQ = stageArea * 0.25;
         const nearestS = this.nearestSampler, linearS = this.linearSampler;
         const unitTex = this.unitTex, unitFilter = this.unitFilter, unitFlush = this.unitFlush, unitLru = this.unitLru;
         const d = this.instanceData, tint = this._tint;
-        const base0 = ptr >>> 2;
+        const base0 = (ptr >>> 2) + (from * words);
         let lastTex = null, lastFilter = null, lastSlot = -1;
-        for (let i = 0, o = base0; i < kept; i++, o += 20) {
+        for (let i = from, o = base0; i < to; i++, o += words) {
             const gid = u32[o + 14];
             const costume = costumes[gid];
             if (!costume) continue;
-            const dsx = f32[o + 16], dsy = f32[o + 17];
+            const dsx = sprites ? f64[(o >>> 1) + 10] : f32[o + 16], dsy = sprites ? f64[(o >>> 1) + 11] : f32[o + 17];
             let variant;
             if (costume.type === 'bitmap') {
                 variant = costume.bitmapVariant;
@@ -1919,11 +1889,12 @@ class Renderer {
                 }
             }
             if (!variant) {
-                if (costume.imageLoaded === false) this.penLost = true;
+                // Its image is still decoding: look again next frame.
+                if (costume.imageLoaded === false) { if (sprites) this.stale = true; else this.penLost = true; }
                 continue;
             }
             const flags = u32[o + 15];
-            const mask = flags >>> 4;
+            const mask = (flags >>> 4) & 127;
             const area = f32[o + 18];
             const isNearest = costume.type === 'bitmap' || ((flags & 5) === 5 && (mask & 30) === 0);
             if (costume._fSeq !== frameSeq) { costume._fSeq = frameSeq; costume._fUses = 1; costume._fArea = area; }
@@ -1955,7 +1926,6 @@ class Renderer {
                 costume._fUses--; costume._fArea -= area;
                 this._addInstance(state);
                 lastTex = null;
-                this.drawStats.stamps++;
                 continue;
             }
 
@@ -2052,7 +2022,6 @@ class Renderer {
                 }
                 if (sp && sp.length) this._addSolidRaw(m0, m1, m4, m5, m12, m13, sp, order);
             }
-            this.drawStats.stamps++;
         }
     }
 
@@ -2086,25 +2055,25 @@ class Renderer {
 
     // Whether every target looks as it did in the frame before. Scripts often set things to what they
     // are already.
-    _unchanged (v, targetPtrs) {
-        const need = targetPtrs.length * SEEN_WORDS;
-        if (!this._seen || this._seen.length < need) {
-            this._seen = new Int32Array(need * 2);
-            this._seenLength = -1;
+    _unchanged (targetPtrs) {
+        const many = targetPtrs.length, mem = this._sprites, rt = this.rt;
+        if (!rt) return false;
+        if (!mem.at || mem.room < many) {
+            if (mem.at) rt.rt_free(mem.at);
+            const room = Math.max(64, many * 2);
+            mem.at = rt.rt_alloc(8 + (room * (4 + 112 + 96))) >>> 0;
+            mem.room = mem.at ? room : 0;
+            mem.records = mem.at;
+            mem.seen = mem.records + (room * 96);
+            mem.list = mem.seen + 8 + (room * 112);
+            mem.pointers = null;
+            this._memoryViews(rt.memory).i32[mem.seen >>> 2] = -1;
         }
-        const seen = this._seen, i32 = v.i32;
-        let at = 0, same = true;
-        for (let i = 0; i < targetPtrs.length; i++) {
-            const ii = targetPtrs[i] >>> 2;
-            if (!i32[ii + 25] && !i32[ii + 31]) continue; // hidden
-            for (let k = 0; k < SEEN.length; k++) {
-                const word = i32[ii + SEEN[k]];
-                if (seen[at] !== word) { seen[at] = word; same = false; }
-                at++;
-            }
+        if (mem.pointers !== targetPtrs) {
+            this._memoryViews(rt.memory).u32.set(targetPtrs, mem.list >>> 2);
+            mem.pointers = targetPtrs;
         }
-        if (at !== this._seenLength) { this._seenLength = at; same = false; }
-        return same;
+        return rt.rt_sprites_same(mem.list, many, mem.seen) === 1;
     }
 
     /** Null if everything this frame shows can be drawn, else a promise for when it can. */
@@ -2170,103 +2139,54 @@ class Renderer {
         this.drawStats.lines = 0;
         if (!this._consumePen(this._memoryViews(memory), cmdPtr)) return false;
         // Afterwards only: room for the pen commands can make the memory grow, and views of before see nothing.
-        const v = this._memoryViews(memory);
         // The browser keeps showing the last picture as long as nothing is drawn.
-        if (this._unchanged(v, targetPtrs) && !this.stale && !this.penChanged) return true;
+        if (this._unchanged(targetPtrs) && !this.stale && !this.penChanged) return true;
         this.stale = this.penChanged = false;
         this.drew = true;
 
         const fbScaleX = this.canvas.width / this.stageWidth;
         const fbScaleY = this.canvas.height / this.stageHeight;
-        const states = this._targetStates || (this._targetStates = []);
         const placeX = 2 / this.stageWidth, placeY = 2 / this.stageHeight;
         const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
-        const nTargets = targetPtrs.length;
+        // Without a project there are no sprites, only the empty stage.
+        const records = this.rt ? this._sprites.records : 0;
+        const count = this.rt ? this.rt.rt_sprites_prep(this._sprites.list, targetPtrs.length, halfW, halfH, fbScaleX, fbScaleY, this.hq ? 1 : 0, records) : 0;
+        const v = this._memoryViews(memory), {u32} = v;
 
-        // Prepare target states in order (preserving SVG rasterization order) and detect the topmost
-        // fullscreen opaque sprite that hides everything behind it (including clear, backdrop, and pen).
-        const stateMap = this._targetStateMap;
-        if (stateMap.size > Math.max(512, nTargets * 2)) stateMap.clear();
-        let coverAt = -1;
-        const coverW = halfW - 1e-3, coverH = halfH - 1e-3;
-        const i32 = v.i32;
-        for (let i = 0; i < nTargets; i++) {
-            const ptr = targetPtrs[i];
-            const ii = ptr >>> 2;
-            if (!i32[ii + 25] && !i32[ii + 31]) {
-                states[i] = null;
-                continue;
-            }
-            let state = stateMap.get(ptr);
-            if (!state) {
-                state = this._newTargetState();
-                stateMap.set(ptr, state);
-            }
-            states[i] = state;
-            const ready = this._stillReady(v, ptr, state, fbScaleX, fbScaleY);
-            if (!ready) this._targetState(v, ptr, state);
-            const costume = this.costumes.costumes[state.globalCostume];
-            if (!ready) state.variant = null;
-            if (!costume || (!state.visible && !state.isStage)) {
-                state._draw = false;
-                continue;
-            }
-            if (!ready) this._prepareCostumeState(state, costume, fbScaleX, fbScaleY);
-            if (!state.variant) {
-                // Its image is still decoding: look again next frame.
-                if (costume.imageLoaded === false) this.stale = true;
-                state._draw = false;
-                continue;
-            }
-            state._draw = true;
-            // Check if this opaque unrotated sprite covers the entire stage.
-            if (state.fx[6] === 1 && (state.mask & 31) === 0) {
-                const a = state.affine;
-                const lean = Math.abs(a.m1) + Math.abs(a.m4);
-                if (lean < 1e-3 &&
-                    (Math.abs(a.m0) * 0.5) - Math.abs(a.m12) - lean >= coverW &&
-                    (Math.abs(a.m5) * 0.5) - Math.abs(a.m13) - lean >= coverH &&
-                    this._isFullSolid(state.variant)) {
-                    coverAt = i;
-                }
+        // The topmost opaque sprite over the whole stage hides everything behind it: the clear, the backdrop and the pen.
+        // The stage comes first in the order; the pen layer lies just above it.
+        let first = 0, stage = 0, covered = false;
+        for (let i = 0, o = (records >>> 2) + 15; i < count; i++, o += 24) {
+            const flags = u32[o];
+            if ((flags & 8) !== 0) stage = i + 1;
+            if ((flags & 2048) === 0) continue;
+            const costume = this.costumes.costumes[u32[o - 1]];
+            const variant = costume && this.costumes.variantFor(costume, v.f64[(o - 15 >>> 1) + 10], v.f64[(o - 15 >>> 1) + 11]);
+            if (variant && this._isFullSolid(variant)) {
+                first = i;
+                covered = true;
             }
         }
 
         const gl = this.gl;
         this._bindFramebuffer(null);
         this._setViewport(this.canvas.width, this.canvas.height);
-        if (coverAt < 0) {
+        if (!covered) {
             this._setClearColor(BG[0] * BG[3], BG[1] * BG[3], BG[2] * BG[3], BG[3]);
             gl.clear(gl.COLOR_BUFFER_BIT);
         }
 
-        // The pen layer lies just above the backdrop, whether or not the backdrop has anything to show.
-        // While it is empty (or hidden behind a fullscreen opaque sprite) there is nothing to draw for it.
         this._placeX = placeX;
         this._placeY = placeY;
         this._placeOx = 0;
         this._placeOy = 0;
-        let penShown = coverAt > 0;
-        const startI = coverAt >= 0 ? coverAt : 0;
-        for (let i = startI; i < nTargets; i++) {
-            const state = states[i];
-            if ((!state || !state.isStage) && !penShown) {
-                penShown = true;
-                if (this.video) this.video.draw(fbScaleX, fbScaleY);
-                if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
-            }
-            if (!state || !state._draw) continue;
-            // Frustum-cull sprites completely outside the stage (unless scattering/moving effects apply).
-            if ((state.mask & (MOVING_EFFECTS | SCATTERING_EFFECTS)) === 0) {
-                const b = state.bounds;
-                if (b.right < -halfW || b.left > halfW || b.top < -halfH || b.bottom > halfH) continue;
-            }
-            this._addInstance(state);
-        }
-        if (!penShown) {
+        if (first < stage) this._emitPrepared(v, records, first, stage, 24, halfW, halfH);
+        // While the pen layer is empty or hidden there is nothing to draw for it.
+        if (first < stage || !covered) {
             if (this.video) this.video.draw(fbScaleX, fbScaleY);
             if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
         }
+        this._emitPrepared(v, records, Math.max(first, stage), count, 24, halfW, halfH);
         this._flushInstances();
         this._drawBubbles(v, targetPtrs, fbScaleX, fbScaleY);
         this.drawStats.totalDrawCalls += this.drawStats.drawCalls;
@@ -2776,11 +2696,15 @@ class Renderer {
         this._releaseRuntime();
         this.rt = rt;
         this._cmdAddr = rt.rt_cmd() >>> 0;
+        this._sprites = {at: 0, room: 0, records: 0, seen: 0, list: 0, pointers: null};
         this._look = {at: rt.rt_look() >>> 0, list: 0, words: 0, room: 0, pointers: null};
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
     }
+
+    // What the last frame looked like.
+    _forgetSeen () { if (this.rt && this._sprites && this._sprites.at) this._memoryViews(this.rt.memory).i32[this._sprites.seen >>> 2] = -1; }
 
     // Things the runtime cannot see have changed: the pen layer, a costume's outline.
     forgetLook () { if (this.rt) this._memoryViews(this.rt.memory).u32[this._look.at >>> 2] = 0; }
@@ -2901,11 +2825,8 @@ class Renderer {
         this.penLost = true;
         this._penSettled = false;
         this.penWaiting = false;
-        this._seen = null;
-        this._seenLength = -1;
-        this._targetStates = null;
+        this._forgetSeen();
         this._stampState = null;
-        this._targetStateMap.clear();
         this._queryStates.clear();
         this._scene.layers.length = 0;
         this._scene.same = false;

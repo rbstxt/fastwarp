@@ -36,6 +36,11 @@ getFonts.buildCss = sources => Object.fromEntries(Object.entries(sources).map(([
 
 getFonts.load = () => {
     if (fonts) return Promise.resolve(fonts);
+    if (globalThis.FASTWARP_PACKAGED_FONT_CSS) {
+        fonts = globalThis.FASTWARP_PACKAGED_FONT_CSS;
+        installStyle(fonts);
+        return Promise.resolve(fonts);
+    }
     if (!loading) {
         loading = retryImport(() => retryImport(() => import(/* webpackChunkName: "render-fonts" */ './render-fonts-data.js')))
             .then(module => {

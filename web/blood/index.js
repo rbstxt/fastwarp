@@ -14,6 +14,9 @@
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
 import {afterPaint, startWarmup} from '../../engine/web/host/warmup.js';
+import {
+    EFFECTS, ROTATION_STYLES, copyRuntimeState, copyTargetState, findScratchVariable, projectSignature,
+} from './target-state.js';
 import {sameMonitorText} from '../monitor-format.js';
 import {monitorStructureVersion} from '../monitor-structure.js';
 
@@ -27,8 +30,6 @@ const HAT_OPCODES = {
     event_whenbackdropswitchesto: 'backdrop',
     event_whengreaterthan: 'greater',
 };
-const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'];
-const ROTATION_STYLES = ['all around', 'left-right', "don't rotate"];
 // How often the sprite pane is told where sprites are, in ms.
 const PANE_INTERVAL = 100;
 // A shown list longer than this is compared less often than every frame.
@@ -41,12 +42,13 @@ const RESTORE_WAIT = 5000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null, precompiled: packagedPrecompiled = null, prepareFallback: packagedPrepareFallback = null, projectBytes: packagedProjectBytes = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
     let engine = null; // a promise of the modules in ./engine, once somebody needs them
     let tools = null; // the modules themselves
+    let precompiledSignature = null; // the project the packaged artifact was compiled from
     let renderer = null; // BloodWarp's
     let session = null; // the project now running, or null while scratch-vm is in charge
     let prepared = null; // {state, promise} for the next green flag
@@ -80,6 +82,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         quiet++;
         try { return action(); } finally { quiet--; }
     };
+    const prepareFallback = async () => {
+        if (typeof packagedPrepareFallback !== 'function') return;
+        try {
+            await packagedPrepareFallback();
+        } catch (error) {
+            console.warn('[FastWarp] scratch-vm fallback preparation failed', error);
+        }
+    };
     const now = () => (pausedAt || Date.now()) - pausedFor;
 
     const state = () => `${revision}/${drift}`;
@@ -88,6 +98,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         engine = null;
         throw error;
     }));
+
+    // A packaged player always compiles the project it carries: the engine modules and the
+    // runtime wasm are read and compiled while the project itself is still loading, instead
+    // of after the click on the launch screen. Both answers are cached, so the compile that
+    // needs them later does none of this work again.
+    if (enabled && !inEditor()) {
+        load().then(modules => modules.engineModules(), () => {});
+    }
 
     // ---- Which engine runs it
 
@@ -213,24 +231,55 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     }
 
     async function compile(wanted) {
+        compile.stage = 'modules';
         const compileStart = perfMark('blood-compile-start');
         const {createRenderer, loadProjectData, HostAudio, engineModules} = await load();
         perfMark('blood-modules-end');
-        if (wanted !== state() || session) return null;
+        if (wanted !== state() || session) {
+            if (!compile.nulls) console.info(`[FastWarp] compile skipped: state moved (${wanted} → ${state()}${session ? ', session' : ''})`);
+            compile.nulls = (compile.nulls || 0) + 1;
+            return null;
+        }
         if (usesAddonBlocks()) return refuse('addon blocks');
+        compile.stage = 'engine-modules';
         const [rtBytes, bwcBytes] = await engineModules();
         perfMark('blood-engine-modules-end');
-        if (wanted !== state() || session) return null;
+        if (wanted !== state() || session) {
+            if (!compile.nulls) console.info(`[FastWarp] compile skipped: state moved (${wanted} → ${state()}${session ? ', session' : ''})`);
+            compile.nulls = (compile.nulls || 0) + 1;
+            return null;
+        }
         const from = revision;
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
-        const jsonStart = perfMark('blood-tojson-start');
-        const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
-        perfSpan('blood-tojson', jsonStart);
-        perfMark('blood-tojson-end');
+        // A packaged artifact that matches the project carries everything the compile needs, and
+        // the stripped bytes it was built from hold the same blocks: the live project, its restored
+        // megabytes of values included, is never serialized again.
+        let precompiled = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
+        if (precompiled) {
+            const signature = projectSignature(runtime);
+            if (!precompiledSignature) precompiledSignature = signature;
+            else if (signature !== precompiledSignature) precompiled = null;
+        }
+        let projectBytes = null;
+        if (precompiled && packagedProjectBytes) {
+            try {
+                projectBytes = await packagedProjectBytes();
+            } catch (error) {
+                projectBytes = null;
+            }
+        }
+        if (!projectBytes) {
+            const jsonStart = perfMark('blood-tojson-start');
+            projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+            perfSpan('blood-tojson', jsonStart);
+            perfMark('blood-tojson-end');
+        }
         const assetsStart = perfMark('blood-assets-map-start');
         const assets = assetsByName();
         perfSpan('blood-assets-map', assetsStart);
+        // A packaged export without the compiler can only run the project it was compiled from.
+        if (!precompiled && !bwcBytes) return refuse('compiler not available');
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
@@ -239,9 +288,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
+        compile.stage = 'load-data';
         const loadStart = perfMark('blood-load-data-start');
         const result = await loadProjectData({
-            projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
+            projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(), precompiled,
             assetBytes: async name => {
                 if (assets.has(name)) return assets.get(name);
                 if (packagedAssetBytes) {
@@ -276,12 +326,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         // The sounds are decoded once everything needed for the first picture is done.
         idle(() => audio.begin());
         const next = {
-            state: wanted, revision: from, twin, info, audio, pairs,
+            state: wanted, revision: from, twin, info, audio, pairs, precompiled: Boolean(precompiled),
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false, warmupSource: result.warmupSource,
         };
+        compile.stage = 'open-costumes';
         next.ready = openCostumes(next, result.pictureAccess);
         rehearseCompiled(next);
+        next.ready.then(() => { if (compile.stage === 'open-costumes') compile.stage = 'done'; }, () => {});
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
         return next;
@@ -455,6 +507,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         runtime._refreshTargets = true;
         runtime._emitProjectRunStatus(0);
         vm.renderer.draw();
+        if (packagedPrepareFallback) prepareFallback();
     }
 
     function penPicture({twin}) {
@@ -564,25 +617,29 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const pairOf = target => session?.pairs.find(pair => pair.target === target);
 
-    function pushVariable(target, id) {
-        const pair = pairOf(target);
-        const mine = target?.variables[id];
-        if (!pair || !mine) return;
-        const {twin} = pair;
+    function pushVariableTo(target, twin, id) {
+        const mine = findScratchVariable(target, id);
+        if (!mine) return;
         const variable = twin.variableById(id);
         if (variable) return twin.writeVariable(variable, mine.value);
         const list = twin.listById(id);
         if (!list) return;
-        const {rt, values} = session.twin;
+        const rt = twin.runtime.rt;
+        const {values} = twin;
         rt.rt_list_clear(list.addr >>> 0);
-        for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
+        if (Array.isArray(mine.value)) for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
         values.refresh();
+    }
+
+    function pushVariable(target, id) {
+        const pair = pairOf(target);
+        if (pair) pushVariableTo(target, pair.twin, id);
     }
 
     // `keys`: which of the sprite's numbers were changed from outside.
     function pushLook(target, keys, twin = pairOf(target)?.twin) {
         if (!twin) return;
-        const {rt} = session.twin;
+        const rt = twin.runtime.rt;
         // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
         if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
@@ -592,7 +649,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (keys.has('draggable')) twin.setDraggable(target.draggable);
         if (keys.has('currentCostume')) rt.rt_costume_index(twin.ptr, target.currentCostume);
         if (keys.has('effects')) EFFECTS.forEach((name, index) => rt.rt_effect_set(twin.ptr, index, target.effects[name]));
-        session.twin.pictureChanged = true;
+        twin.pictureChanged = true;
+    }
+
+    // A precompiled artifact starts with the state frozen at packaging time. Replace it with
+    // the state scratch-vm has now, before the engine takes over.
+    function syncPrecompiledState(next) {
+        for (const {target, twin} of next.pairs) copyTargetState(target, twin);
+        copyRuntimeState(runtime, next.twin, next.pairs);
     }
 
     // Scripts clicked while the project runs belong to scratch-vm, but work on the same numbers.
@@ -945,7 +1009,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         perfMark('blood-flag-started');
     }
 
-    async function greenFlag() {
+    async function greenFlag(retries = 0) {
         const turn = ++flagTurn;
         stopWarmup('flag');
         const reason = whyNot();
@@ -954,7 +1018,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             session.twin.stopAll();
             detach();
         } else original.stopAll();
-        if (reason || refused.revision === revision) return original.greenFlag();
+        if (reason || refused.revision === revision) {
+            await prepareFallback();
+            return original.greenFlag();
+        }
         flagPreparing++;
         flagWaiting = turn;
         try {
@@ -962,15 +1029,42 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             const next = await prepare();
             perfMark('blood-flag-prepared');
             if (turn !== flagTurn) return;
-            // It may have been edited in the meantime.
-            if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
+            // It may have been edited in the meantime. A retry is only worthwhile while the
+            // project keeps changing underneath the compile; otherwise scratch-vm takes over
+            // rather than looping silently.
+            if (!next) {
+                if (refused.revision !== revision && retries < 8) return greenFlag(retries + 1);
+                if (refused.revision !== revision) console.warn('[FastWarp] the project changed under every compile; scratch-vm runs it');
+                await prepareFallback();
+                return original.greenFlag();
+            }
             await next.ready;
             perfMark('blood-flag-ready');
             if (turn !== flagTurn) return;
-            if (next.disposed || next.state !== state()) return greenFlag();
+            if (next.disposed || next.state !== state()) {
+                if (retries < 8) return greenFlag(retries + 1);
+                console.warn('[FastWarp] the project changed under every compile; scratch-vm runs it');
+                await prepareFallback();
+                return original.greenFlag();
+            }
             // The context went away while the project was loading: scratch-vm runs it now, and the
             // engine takes it back on a later green flag once the context has returned.
-            if (contextLost) return original.greenFlag();
+            if (contextLost) {
+                await prepareFallback();
+                return original.greenFlag();
+            }
+            if (next.precompiled) {
+                try {
+                    syncPrecompiledState(next);
+                } catch (error) {
+                    next.disposed = true;
+                    next.twin.dispose?.();
+                    next.audio.dispose();
+                    refuse(String(error?.message ?? error));
+                    await prepareFallback();
+                    return original.greenFlag();
+                }
+            }
             next.audio.begin();
             perfMark('blood-flag-audio');
             attach(next);
@@ -1159,6 +1253,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         pull,
         pushVariable: (target, id) => session && pushVariable(target, id),
         session: () => session,
+        /** Where a start is stuck, for regression tests. */
+        debug: () => ({
+            state: state(), revision, drift, refused: {...refused},
+            flagWaiting, flagTurn, flagPreparing, prepared: Boolean(prepared),
+            compileStage: compile.stage || null, compileNulls: compile.nulls || 0,
+            session: Boolean(session), contextLost, broken, enabled,
+        }),
     };
     if (!enabled) return api;
 
@@ -1258,7 +1359,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     };
     wrapRenderer(vm.renderer);
     runtime.on('PROJECT_CHANGED', () => { if (!quiet) revision++; });
-    runtime.on('PROJECT_LOADED', () => { revision++; });
+    runtime.on('PROJECT_LOADED', () => {
+        revision++;
+        if (!precompiledSignature) {
+            const candidate = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
+            if (candidate) precompiledSignature = projectSignature(runtime);
+        }
+    });
     runtime.fontManager?.on('change', () => { if (!quiet) revision++; });
     runtime.on('ANSWER', answer => {
         if (!session) return;

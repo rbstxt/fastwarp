@@ -114,12 +114,10 @@ export default {
         estimatedSize: 7000000,
         useBuildId: true,
     },
-    // FastWarp always embeds the instrument samples because its engine must be able to run a
-    // project offline after any extension is enabled. This entry intentionally shares the same file.
     'scaffolding-min': {
         src: 'local-scaffolding',
-        localScaffolding: 'scaffolding',
-        estimatedSize: 7000000,
+        localScaffolding: 'scaffolding-min',
+        estimatedSize: 5000000,
         useBuildId: true,
     },
     addons: {

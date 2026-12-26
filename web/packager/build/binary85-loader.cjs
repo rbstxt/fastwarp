@@ -28,20 +28,15 @@ const encode = bytes => {
     return Buffer.from(output).toString('latin1');
 };
 
+const {deflateSync} = require('node:zlib');
+
 const mime = resourcePath => {
     if (resourcePath.endsWith('.wasm')) return 'application/wasm';
     if (resourcePath.endsWith('.woff2')) return 'font/woff2';
     return 'application/octet-stream';
 };
 
-module.exports = function binary85Loader(source) {
-    this.cacheable();
-    const text = encode(source);
-    const length = source.length;
-    const type = mime(this.resourcePath);
-    return `module.exports = (function() {
-        var text = ${JSON.stringify(text)};
-        var padded = new ArrayBuffer(Math.floor(text.length / 5) * 4);
+const DECODE = `var padded = new ArrayBuffer(Math.floor(text.length / 5) * 4);
         var view = new DataView(padded);
         var value = function(code) {
             if (code === 0x28) code = 0x3c;
@@ -56,8 +51,27 @@ module.exports = function binary85Loader(source) {
                 value(text.charCodeAt(i + 1)) * 85 +
                 value(text.charCodeAt(i))
             ), true);
-        }
-        return URL.createObjectURL(new Blob([padded.slice(0, ${length})], {type: ${JSON.stringify(type)}}));
+        }`;
+
+module.exports = function binary85Loader(source) {
+    this.cacheable();
+    const type = mime(this.resourcePath);
+    const compressed = deflateSync(source, {level: 9});
+    // Wasm compresses well; mp3 and woff2 usually do not. Only pay for pako when the
+    // compressed representation is smaller even after base85's 25% expansion.
+    const useCompression = compressed.length * 5 + 512 < source.length * 4;
+    const embedded = useCompression ? compressed : source;
+    const text = encode(embedded);
+    const length = embedded.length;
+    const makeBytes = useCompression
+        ? `var bytes = require('pako').inflate(new Uint8Array(padded, 0, ${length}));
+        if (bytes.length !== ${source.length}) throw new Error('embedded binary length mismatch');`
+        : `var bytes = padded.slice(0, ${length});`;
+    return `module.exports = (function() {
+        var text = ${JSON.stringify(text)};
+        ${DECODE}
+        ${makeBytes}
+        return URL.createObjectURL(new Blob([bytes], {type: ${JSON.stringify(type)}}));
     })();`;
 };
 module.exports.raw = true;
