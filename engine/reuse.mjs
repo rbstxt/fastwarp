@@ -132,6 +132,7 @@ for(const t of project.targets){
  if(String(m.warp)!=='true')continue
  const p=P[idx++],names=JSON.parse(m.argumentnames||'[]'),types=m.proccode.match(/%[bsn]/g)||[]
  p.a=names.length
+ if(process.env.FOCUS && !process.env.FOCUS.split(",").includes(String(p.i)))continue
  let last=b
  while(B[last.next])last=B[last.next]
  function log(after,val,level){
@@ -150,10 +151,10 @@ for(const t of project.targets){
 }
 const stack=[],args=[],bits=new Float64Array(1),u=new BigUint64Array(bits.buffer)
 function val(x){if(typeof x!=='number')return x;bits[0]=x;return u[0]}
-let total=0,start,save=0,calls=0
-function tick(){let dt=performance.now()-start;total+=dt;if(stack.at(-1)?.hit)save+=dt}
+let keyMs=0;let total=0,start,save=0,calls=0
+function tick();const mark=performance.now(){let dt=performance.now()-start;total+=dt;if(stack.at(-1)?.hit)save+=dt}
 function log(level,x,t){
- tick()
+ tick();const mark=performance.now()
  if(level==='warn')args.push(val(x))
  else if(level==='log'){
  const p=P[+x];if(!p)throw Error('marker')
@@ -166,11 +167,13 @@ function log(level,x,t){
  }p.bad=true;return null}).filter(Boolean)
  for(const [own,e,l] of p.entries){
  const z=own?t:runtime.targets[0]
- if(l){const n=z.listLength(e);a.push(n);if(n>30000){p.bad=true;continue}
+ if(l){const n=z.listLength(e);a.push(n);const mem=runtime.memory.buffer,h=new Uint32Array(mem,z.variableAddress(e),4)
+ if(h[3]&1){a.push(Buffer.from(new Uint8Array(mem,h[0],8*n)));continue}
+ if(n>30000){p.bad=true;continue}
  for(const y of z.readListItems(e,0,n))a.push(val(y))
  }else a.push(val(z.readVariable(e)))
  }
- const j=p.h.findIndex(b=>a.length===b.length&&a.every((v,i)=>v===b[i]))
+ const j=p.h.findIndex(b=>a.length===b.length&&a.every((v,i)=>v===b[i]||(Buffer.isBuffer(v)&&Buffer.isBuffer(b[i])&&v.equals(b[i]))))
  ;[1,4,16].forEach((n,i)=>{if(j>=0&&j<n)p.k[i]++})
  stack.push({p,a,time:total,hit:stack.at(-1)?.hit||(!p.bad&&j>=0)})
  }else{
@@ -178,7 +181,7 @@ function log(level,x,t){
  if(!q||q.p.i!==+x){stack.length=0;start=performance.now();return}
  q.p.ms+=total-q.time;q.p.h.unshift(q.a);q.p.h.length=Math.min(16,q.p.h.length)
  }
- start=performance.now()
+ keyMs+=performance.now()-mark;start=performance.now()
 }
 const {runtime}=await loadProjectData({projectBytes:Buffer.from(JSON.stringify(project)),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env:{log}})
 const ctx={runtime,interval:1000/(recording?.framerate||30)};let next=0,f=0
@@ -194,6 +197,6 @@ for(;f<Math.min(180,recording?.frames??180)&&performance.now()-begin<15000&&call
  await new Promise(r=>setImmediate(r))
 }
 const pct=x=>+(100*x/total).toFixed(3)
-console.log('RESULT',id,f,calls,pct(save),+!!recording,total.toFixed(3))
+console.log('RESULT',id,f,calls,pct(save),+!!recording,total.toFixed(3),keyMs.toFixed(3))
 for(const p of P.slice(1))if(p.n)console.log('PROC',id,p.i,pct(p.ms),p.n,...p.k,p.a,p.r.size,p.w.size,+p.s,+p.bad)
 process.exit()
