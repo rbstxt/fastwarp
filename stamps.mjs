@@ -31,14 +31,15 @@ const visit = async (port, mode) => {
                     v = R._memoryViews(R.rt.memory);
                     if (r === false || !v.i32[i + 9] || !v.u32[i + 7] || n++ % 10) return r;
                     R.penLost = true; pen(v, cmd); const a = read(); R.penLost = true; pen(v, cmd); const same = read(), all = R.costumes.costumes, kept = all.map(c => c && [c.cover, c.noCover]);
-                    const again = change => { for (const c of all) if (c && c.cover) { c.cover = {...c.cover, fisheye: undefined, grid: null, gridSolid: null}; change(c.cover); } R.penLost = true; pen(v, cmd); const p = read(); all.forEach((c, k) => { if (c) [c.cover, c.noCover] = kept[k]; }); return p; };
-                    const onlyParts = again(c => { c.solid = []; c.unproven = false; });
-                    const onlySolid = again(c => { c.box = [0, 0, 1, 1]; c.cells = c.box; c.filled = c.filled.map(() => 1); });
-                    const onlyBox = again(c => { c.solid = []; c.unproven = false; c.cells = c.box; c.filled = c.filled.map(() => 1); });
-                    const nothing = again(c => { c.solid = []; c.unproven = false; c.box = [0, 0, 1, 1]; c.cells = c.box; c.filled = c.filled.map(() => 1); });
                     for (const c of all) if (c) { c.cover = null; c.noCover = true; }
                     R.penLost = true; pen(v, cmd);
                     const b = read();
+                    // The same uncropped picture moved by far less than a pixel: what differs hangs on the last bits of a number.
+                    const moved = (dx, dy) => {
+                        const flush = R._flushInstances; R._flushInstances = function () { for (let k = 0; k < this.batchCount; k++) { this.instanceData[k * 32 + 4] += dx; this.instanceData[k * 32 + 5] += dy; } return flush.call(this); };
+                        R.penLost = true; pen(v, cmd); delete R._flushInstances; return read();
+                    };
+                    const shift1 = moved(0.002, 0.0007), shift2 = moved(-0.0005, 0.0005);
                     all.forEach((c, k) => { if (c) [c.cover, c.noCover] = kept[k]; });
                     R.penLost = true;
                     const W = R.penWidth, diff = (p, q) => {
@@ -49,7 +50,7 @@ const visit = async (port, mode) => {
                         }
                         return {any, over8, over32, most, at};
                     };
-                    compared.push({t: Math.round(performance.now() - t0), covers: kept.filter(k => k && k[0]).length, control: diff(a, same).any, crop: diff(a, b), onlyParts: diff(onlyParts, b), onlySolid: diff(onlySolid, b), onlyBox: diff(onlyBox, b), nothing: diff(nothing, b)});
+                    compared.push({t: Math.round(performance.now() - t0), covers: kept.filter(k => k && k[0]).length, control: diff(a, same).any, crop: diff(a, b), shift1: diff(shift1, b), shift2: diff(shift2, b)});
                     return r;
                 };
             }
