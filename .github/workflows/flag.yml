@@ -1,11 +1,11 @@
 name: Flag
-on: { push: { branches: ["bench/flag"] } }
+on: { push: { branches: ["bench/flag2"] } }
 permissions: { contents: read, actions: read }
 jobs:
   hang:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
-    strategy: { fail-fast: false, matrix: { ids: ["743194173 1080709866", "821524636 1240409773", "871320560 899032011"] } }
+    strategy: { fail-fast: false, matrix: { ids: ["1095218133 1378604841", "548530933"] } }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
