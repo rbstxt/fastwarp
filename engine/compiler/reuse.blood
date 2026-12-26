@@ -3,26 +3,32 @@ namespace bwc
 
 pub struct Replay { base: u64, inputs: Vec<u64>, outputs: Vec<u64>, check: u64 }
 
-fn stable_expr(c: C, i: u64) -> bool {
+fn stable_expr(c: C, i: u64, mut items: Vec<u64>) -> bool {
     let n = c.ns[i]
     match n.op {
         .Num | .Arg | .True | .Len => true,
+        .Get => {
+            // 固定添字なら、リスト自体の代わりにその値を照合する
+            if c.ns[n.b].op != Op.Num || items.len() >= 16 { return false }
+            items.push(i)
+            true
+        }
         .Var => !c.vs[n.a].list,
-        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => stable_expr(c, n.a) && stable_expr(c, n.b),
-        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not => stable_expr(c, n.a),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or => stable_expr(c, n.a, mut items) && stable_expr(c, n.b, mut items),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not => stable_expr(c, n.a, mut items),
         _ => false
     }
 }
 
-fn stable_body(c: C, first: u64) -> bool {
+fn stable_body(c: C, first: u64, mut items: Vec<u64>) -> bool {
     let i = first
     while i != 0 {
         let s = c.ss[i]
         if s.y { return false }
         let ok = match s.op {
-            .Set => !c.vs[s.a].list && stable_expr(c, s.b),
-            .Repeat => stable_expr(c, s.a) && stable_body(c, s.b),
-            .If => stable_expr(c, s.a) && stable_body(c, s.b) && stable_body(c, s.c),
+            .Set => !c.vs[s.a].list && stable_expr(c, s.b, mut items),
+            .Repeat => stable_expr(c, s.a, mut items) && stable_body(c, s.b, mut items),
+            .If => stable_expr(c, s.a, mut items) && stable_body(c, s.b, mut items) && stable_body(c, s.c, mut items),
             _ => false
         }
         if !ok { return false }
@@ -37,7 +43,13 @@ fn global_slot(mut c: C, op: u8, slot: u64) {
 }
 
 fn input_bits(mut c: C, v: u64) {
-    if v >= c.vs.len() {
+    if v >= c.vs.len() + c.ps[c.p].an {
+        let n = c.ns[v - c.vs.len() - c.ps[c.p].an]
+        laddr(mut c, n.a)
+        c.f64(c.ns[n.b].f)
+        c.b(0xBD)
+        c.call_(RT_LIST_GET)
+    } else if v >= c.vs.len() {
         c.get_(1 + (v - c.vs.len()))
         c.b(0xBD)
     } else {
@@ -62,15 +74,16 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
     }
     if !costly { return r }
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    let items: Vec<u64> = []
     let seen = Vec.filled<u64>(c.vs.len() + 1, 0)
     if single {
         // 中断できる関数の引数はフレーム内。まず引数なしだけ扱う
         let s = c.ss[first]
-        if c.ps[c.p].an != 0 || s.y || !stable_body(c, s.b) { return r }
+        if c.ps[c.p].an != 0 || s.y || !stable_body(c, s.b, mut items) { return r }
         walk_one(c, s, mut m)
         i = 0
     } else {
-        if !stable_body(c, first) { return r }
+        if !stable_body(c, first, mut items) { return r }
         walk(c, first, mut m)
         i = first
     }
@@ -87,6 +100,7 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
         if (seen[v] & 2) != 0 || (m[v] & 2) != 0 { r.outputs.push(v) }
     }
     for a in 0..c.ps[c.p].an { r.inputs.push(c.vs.len() + a) }
+    for item in items { r.inputs.push(c.vs.len() + c.ps[c.p].an + item) }
     let slots = 1 + r.inputs.len() + r.outputs.len()
     if r.outputs.len() == 0 || slots > 48 || c.record_slots + slots > 4096 { return r }
     if single { flush(mut c) }

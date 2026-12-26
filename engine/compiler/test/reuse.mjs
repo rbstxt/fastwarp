@@ -38,7 +38,6 @@ for (let i = 0; i < 60; i++) {
         assert.equal(result.hits, impure ? undefined : 2n);
     }
 }
-console.log('60 cases passed');
 
 // The wait makes the procedure resumable. Only the straight-through loop is reusable.
 for (const mode of ['reuse', 'checkReuse']) {
@@ -57,3 +56,21 @@ for (const mode of ['reuse', 'checkReuse']) {
     assert.equal(t.readVariable(t.info.variables.find(v => v.name === 'total')), 3);
     assert.equal(runtime.projectExports.reuse_hits?.value, 2n);
 }
+
+for (const mode of ['reuse', 'checkReuse']) {
+    const b = new ProjectBuilder();
+    b.list('data', [1, 2]);
+    const p = b.procedure('read', [['seed', 's']], [
+        b.setVar('value', b.argExpr('seed')),
+        b.stmt('control_repeat', {TIMES: 300, SUBSTACK: b.changeVar('value', b.itemExpr('data', 1))})
+    ], {warp: true});
+    const call = () => b.callProc(p, [0]);
+    b.flag([call(), call(), b.replaceList('data', 1, 3), call(), b.setVar('afterReplace', b.variableExpr('value')),
+        b.insertList('data', 1, 4), call(), b.setVar('afterInsert', b.variableExpr('value')),
+        b.deleteList('data', 1), call(), b.setVar('afterDelete', b.variableExpr('value')),
+        b.clearList('data'), b.addList('data', 5), call(), call()]);
+    const result = await run(Buffer.from(JSON.stringify(b.json())), {[mode]: true});
+    assert.deepEqual(result.vars, [1500, 900, 1200, 900]);
+    assert.equal(result.hits, 2n);
+}
+console.log('60 scalar cases, resumable loop and list edits passed');
