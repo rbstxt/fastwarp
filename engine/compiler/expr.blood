@@ -777,6 +777,40 @@ pub fn integer(mut c: C, i: u64) {
         emit_var_int(mut c, n.a, i)
         return
     }
+    if n.op is .Floor | .Round | .Ceil {
+        let q: (u64, i64) = if n.op == Op.Ceil { (NONE, 0) } else { quotient_const(c, n.a) }
+        if q.0 != NONE {
+            let r = int_bounds(c, q.0)
+            if r.lo >= 0 && r.lo <= r.hi {
+                let d = q.1
+                let h = if n.op == Op.Round { d / 2 } else { 0 }
+                if d == 1 {
+                    integer(mut c, q.0)
+                } else if n.op == Op.Floor || r.hi + h <= 2147483647 {
+                    integer(mut c, q.0)
+                    if h > 0 {
+                        c.i32(h)
+                        c.b(0x6A)
+                    }
+                    c.i32(d)
+                    c.b(0x6E)
+                } else {
+                    integer(mut c, q.0)
+                    c.b(0xAD)
+                    if h > 0 {
+                        c.i64(h.to_u64())
+                        c.b(0x7C)
+                    }
+                    c.i64(d.to_u64())
+                    c.b(0x80)
+                    c.b(0xA7)
+                }
+                return
+            }
+        }
+        integer(mut c, n.a)
+        return
+    }
     if n.op == Op.Mod {
         let ra = int_bounds(c, n.a)
         let rb = int_bounds(c, n.b)
@@ -1347,6 +1381,11 @@ pub fn nf(mut c: C, i: u64) {
                 c.get_(c.floors[fk].floc)
                 return
             }
+        }
+        if (n.op is .Floor | .Ceil | .Round) && fits(c, i) {
+            integer(mut c, i)
+            c.b(0xB7)
+            return
         }
         nx(mut c, n.a)
         let k = small_modulus(c, n)
