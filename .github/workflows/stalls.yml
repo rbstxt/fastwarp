@@ -9,7 +9,7 @@ on:
         required: false
       build_run:
         description: "Build workflow run with the web-dist artifact"
-        default: "51903276458"
+        default: "51907851002"
         required: false
 permissions: { contents: read, actions: read }
 jobs:
@@ -24,11 +24,12 @@ jobs:
       - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest >/dev/null 2>&1
       - run: |
           IDS="${{ github.event.inputs.ids || '1218578255 206806888' }}"
-          NEW="${{ github.event.inputs.build_run || '51903276458' }}"
+          NEW="${{ github.event.inputs.build_run || '51907851002' }}"
           echo "measuring: $IDS"
           echo "web-dist run: $NEW"
           until gh run download "$NEW" -R ${{ github.repository }} -n web-dist -D new; do sleep 20; done
           git clone -q https://github.com/TurboTurboWarp/1.git rival && git -C rival checkout -q 682ce7a
+          (cd rival && PUPPETEER_SKIP_DOWNLOAD=1 npm ci --ignore-scripts >/dev/null 2>&1 && node tools/build-svg.mjs && test -s dist/svg.js)
           perl -pi -e 's/^let cur = null/window.__cur = () => cur;\nlet cur = null/; s/frame = 1000 \/ player\.core\.info\.fps/frame = 1000 \/ (+new URLSearchParams(location.search).get("fps") || player.core.info.fps)/' rival/web/app.js
           PORT=8124 node serve.mjs new & node rival/tools/serve.mjs 8137 & sleep 4
           n=0; for id in $IDS; do n=$((n+1)); node stalls.mjs $id $n; done
