@@ -94,6 +94,21 @@ fn leaf_v(mut c: C, i: u64) {
 /// 積まれたf64がNaNなら0にする
 fn chk(mut c: C) {
     let t = local(mut c, TD)
+    // 自分との比較でNaNだけを消す。負の0と無限大はビットのまま残す。
+    if c.relaxed {
+        c.tee_(t)
+        wide(mut c, 0x14)
+        c.get_(t)
+        wide(mut c, 0x14)
+        c.get_(t)
+        wide(mut c, 0x14)
+        wide(mut c, 0x47)
+        wide(mut c, 0x4E)
+        wide(mut c, 0x21)
+        c.b(0)
+        free(mut c, TD, t)
+        return
+    }
     c.tee_(t)
     c.f64(0.0)
     c.get_(t)
