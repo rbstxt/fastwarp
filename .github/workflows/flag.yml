@@ -2,10 +2,9 @@ name: Flag
 on: { push: { branches: ["bench/flag"] } }
 permissions: { contents: read, actions: read }
 jobs:
-  flag:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04], ids: ["743194173", "1248526359", "481420453", "1240409773"], part: [1, 2] } }
+  hang:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -15,6 +14,5 @@ jobs:
       - run: |
           . ./runs
           gh run download $NEW -R ${{ github.repository }} -n web-dist -D new
-          gh run download $OLD -R ${{ github.repository }} -n web-dist -D old
-          PORT=8124 node serve.mjs new & PORT=8125 node serve.mjs old & sleep 4
-          for r in 1 2; do for i in ${{ matrix.ids }}; do echo OLD; node flag.mjs http://localhost:8125 $i; echo NEW; node flag.mjs http://localhost:8124 $i; done; done
+          PORT=8124 node serve.mjs new & sleep 3
+          timeout 150 node hang.mjs http://localhost:8124 743194173
