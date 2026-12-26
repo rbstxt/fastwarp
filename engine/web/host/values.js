@@ -148,7 +148,9 @@ export class Values {
     }
 
     readValue (ptr) {
-        return this.bitsToJS(this.readValueBits(ptr));
+        this._views();
+        if (this.dv.getUint16(ptr + 6, true) < 0xFFF9) return this.dv.getFloat64(ptr, true);
+        return this.bitsToJS(this.dv.getBigUint64(ptr, true));
     }
 
     writeValue (ptr, value) {
