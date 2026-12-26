@@ -161,8 +161,8 @@ jobs:
 
   measure:
     needs: [resolve, build, plan]
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -185,7 +185,7 @@ jobs:
         working-directory: tools/pixeldiff
         run: |
           npm ci
-          npx playwright install chromium
+          npx playwright install --with-deps chromium
       - name: Measure project load (${{ matrix.group }})
         env:
           LOAD_SPEED_BASE: perf-dist/base
@@ -220,7 +220,7 @@ jobs:
       - name: Combine summaries
         run: |
           : > combined.md
-          for group in synthetic appel minecraft; do
+          for group in synthetic appel minecraft brief; do
             if [ -f "load-results/load-speed-$group/summary.md" ]; then
               cat "load-results/load-speed-$group/summary.md" >> combined.md
               echo >> combined.md
