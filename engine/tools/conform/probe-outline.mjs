@@ -58,12 +58,12 @@ async function runOne(entry, recording, corpusId, budget) {
       store.costumes.forEach((c, i) => {
         if (!c) return;
         idx.set(c, i);
-        costumes.push({i, type: c.type, photo: !!c.photo, w: +c.width.toFixed(2), h: +c.height.toFixed(2), worn: !!c.worn, early: c.early ? c.early.scale : null, sscale: c.silhouetteScale, largest: c.largestMIPScale, loaded: !!c.imageLoaded, maxTex: c.maxTextureScale});
+        costumes.push({i, type: c.type, photo: !!c.photo, w: +c.width.toFixed(2), h: +c.height.toFixed(2), worn: !!c.worn, early: c.prepared && c.prepared.size ? [...c.prepared.keys()].join(',') : null, sscale: c.silhouetteScale, largest: c.largestMIPScale, loaded: !!c.imageLoaded, maxTex: c.maxTextureScale, prepPx: c.prepared && c.prepared.size ? [...c.prepared.values()].reduce((a,b)=>a+(b.pixels||0),0) : 0});
       });
       P.costumeCount = costumes.length;
-      const stats = {costumes: costumes.length, svg: costumes.filter(c => c.type === 'svg').length, bitmap: costumes.filter(c => c.type === 'bitmap').length, photo: costumes.filter(c => c.photo).length, early: {}, sscale: {}, largest: {}, loaded: costumes.filter(c => c.loaded).length};
+      const stats = {costumes: costumes.length, svg: costumes.filter(c => c.type === 'svg').length, bitmap: costumes.filter(c => c.type === 'bitmap').length, photo: costumes.filter(c => c.photo).length, early: {}, sscale: {}, largest: {}, loaded: costumes.filter(c => c.loaded).length, prepPx: costumes.reduce((a,c)=>a+c.prepPx,0)};
       for (const c of costumes) {
-        if (c.early != null) stats.early[c.early] = (stats.early[c.early] || 0) + 1;
+        if (c.early != null) for (const k of c.early.split(',')) stats.early[k] = (stats.early[k] || 0) + 1;
         if (c.sscale) stats.sscale[c.sscale] = (stats.sscale[c.sscale] || 0) + 1;
         if (c.largest) stats.largest[c.largest] = (stats.largest[c.largest] || 0) + 1;
       }
@@ -87,7 +87,7 @@ async function runOne(entry, recording, corpusId, budget) {
         };
       };
       wrapStore('_outline', function (orig, a) {
-        const [costume, scale] = a, before = {largest: costume.largestMIPScale, sscale: costume.silhouetteScale, early: costume.early ? costume.early.scale : null};
+        const [costume, scale] = a, before = {largest: costume.largestMIPScale, sscale: costume.silhouetteScale, early: costume.prepared && costume.prepared.size ? [...costume.prepared.keys()].join(',') : null};
         const rec = {frame: P.frame, phase: P.phase, costume: idx.get(costume), scale, w: Math.floor(costume.width * scale), h: Math.floor(costume.height * scale), photo: !!costume.photo, before, ctx: P.stack[P.stack.length - 1] ?? null, stack: new Error().stack.split('\n').slice(2, 7).map(s => s.trim().replace(/^at /, '').replace(/ \(file:[^)]*\)/, ''))};
         P.outlines.push(rec);
         P.outlineCtx = rec;
@@ -113,10 +113,13 @@ async function runOne(entry, recording, corpusId, budget) {
       });
       wrapStore('silhouetteFor', function (orig, a) {
         P.silCalls++;
-        const [costume, sx, sy] = a, before = {largest: costume.largestMIPScale, sscale: costume.silhouetteScale, early: costume.early ? costume.early.scale : null};
+        const [costume, sx, sy] = a, before = {largest: costume.largestMIPScale, sscale: costume.silhouetteScale, early: costume.prepared && costume.prepared.size ? [...costume.prepared.keys()].join(',') : null};
         const res = orig.apply(this, a);
         if (before.sscale !== costume.silhouetteScale || before.largest !== costume.largestMIPScale) {
-          P.silBuilds.push({frame: P.frame, phase: P.phase, costume: idx.get(costume), sx, sy, before, after: {largest: costume.largestMIPScale, sscale: costume.silhouetteScale, early: costume.early ? costume.early.scale : null}, ctx: P.stack[P.stack.length - 1] ?? null, stack: new Error().stack.split('\n').slice(2, 8).map(s => s.trim().replace(/^at /, '').replace(/ \(file:[^)]*\)/, ''))});
+          let h32 = 0x811c9dc5;
+          const data = costume.silhouette && costume.silhouette._colorData;
+          if (data) for (let i = 0; i < data.length; i++) { h32 ^= data[i]; h32 = Math.imul(h32, 0x01000193); }
+          P.silBuilds.push({frame: P.frame, phase: P.phase, costume: idx.get(costume), sx, sy, before, after: {largest: costume.largestMIPScale, sscale: costume.silhouetteScale, early: costume.prepared && costume.prepared.size ? [...costume.prepared.keys()].join(',') : null}, ctx: P.stack[P.stack.length - 1] ?? null, hash: data ? (h32 >>> 0).toString(16) : null, stack: new Error().stack.split('\n').slice(2, 8).map(s => s.trim().replace(/^at /, '').replace(/ \(file:[^)]*\)/, ''))});
         }
         return res;
       });
@@ -136,7 +139,7 @@ async function runOne(entry, recording, corpusId, budget) {
         const res = orig.apply(this, a);
         // Record when the early outline actually arrives.
         const job = store.outlineTail;
-        if (job && job.then) job.then(() => { rec.arrived = P.frame; rec.phaseAt = P.phase; rec.early = costume.early ? costume.early.scale : null; });
+        if (job && job.then) job.then(() => { rec.arrived = P.frame; rec.phaseAt = P.phase; rec.early = costume.prepared && costume.prepared.size ? [...costume.prepared.keys()].join(',') : null; });
         return res;
       });
       wrapStore('prepareOutline', function (orig, a) {
