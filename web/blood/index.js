@@ -196,6 +196,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     }
 
     async function compile(wanted) {
+        compile.stage = 'modules';
         const compileStart = perfMark('blood-compile-start');
         const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
         perfMark('blood-modules-end');
@@ -205,6 +206,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             return null;
         }
         if (usesAddonBlocks()) return refuse('addon blocks');
+        compile.stage = 'engine-modules';
         const [rtBytes, bwcBytes] = await engineModules();
         perfMark('blood-engine-modules-end');
         if (wanted !== state() || session) {
@@ -241,6 +243,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
+        compile.stage = 'load-data';
         const loadStart = perfMark('blood-load-data-start');
         const result = await loadProjectData({
             projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(), precompiled,
@@ -282,7 +285,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false,
         };
+        compile.stage = 'open-costumes';
         next.ready = openCostumes(next, needsPictures);
+        next.ready.then(() => { if (compile.stage === 'open-costumes') compile.stage = 'done'; }, () => {});
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
         return next;
@@ -1132,6 +1137,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         pull,
         pushVariable: (target, id) => session && pushVariable(target, id),
         session: () => session,
+        /** Where a start is stuck, for regression tests. */
+        debug: () => ({
+            state: state(), revision, drift, refused: {...refused},
+            flagWaiting, flagTurn, flagPreparing, prepared: Boolean(prepared),
+            compileStage: compile.stage || null, compileNulls: compile.nulls || 0,
+            session: Boolean(session), contextLost, broken, enabled,
+        }),
     };
     if (!enabled) return api;
 

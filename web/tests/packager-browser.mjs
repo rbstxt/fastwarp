@@ -24,7 +24,10 @@ const browser = await chromium.launch({
 
 const watch = (page, name, errors) => {
     page.setDefaultTimeout(timeout);
-    page.on('pageerror', error => errors.push(`${name}: ${error.stack ?? error.message}`));
+    page.on('pageerror', error => {
+        console.log(`[${name}:pageerror] ${error.stack ?? error.message}`);
+        errors.push(`${name}: ${error.stack ?? error.message}`);
+    });
     page.on('console', message => {
         console.log(`[${name}:${message.type()}] ${message.text()}`);
         if (message.type() === 'error') errors.push(`${name}: ${message.text()}`);
@@ -277,7 +280,22 @@ const runRestartAfterDetach = async (url, name) => {
     });
     await page.waitForTimeout(50);
     await page.evaluate(() => window.scaffolding.greenFlag());
-    await page.waitForFunction(() => window.vm?.blood?.running === true);
+    try {
+        await page.waitForFunction(() => window.vm?.blood?.running === true);
+    } catch (error) {
+        console.error('restart engine state', JSON.stringify(await page.evaluate(() => ({
+            debug: window.vm?.blood?.debug?.(),
+            deferred: window.scaffolding?._deferredCostumes ? {
+                deferring: window.scaffolding._deferredCostumes.deferring,
+                tasks: window.scaffolding._deferredCostumes.tasks.size,
+                materializing: Boolean(window.scaffolding._deferredCostumes.materializing),
+                materialized: window.scaffolding._deferredCostumes.materialized,
+            } : null,
+            error: document.getElementById('error-message')?.textContent,
+            stack: document.getElementById('error-stack')?.textContent,
+        })).catch(String)));
+        throw error;
+    }
     const state = await page.evaluate(() => {
         const session = window.vm.blood.session();
         const read = name => {

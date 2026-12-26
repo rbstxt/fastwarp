@@ -203,10 +203,29 @@ const measureOne = async (browser, url, closeServer) => {
         const cdp = await context.newCDPSession(page);
         await cdp.send('Emulation.setCPUThrottlingRate', {rate: 4}).catch(() => {});
         await page.goto(url, {waitUntil: 'domcontentloaded', timeout: 60000});
-        await page.waitForFunction(() => {
-            const probe = window.__packagedProbe;
-            return probe && probe.firstFrameAt !== null && probe.firstStepAt !== null;
-        }, null, {timeout: 60000});
+        page.on('pageerror', error => console.error(`[measure pageerror] ${error.message}`));
+        try {
+            await page.waitForFunction(() => {
+                const probe = window.__packagedProbe;
+                return probe && probe.firstFrameAt !== null && probe.firstStepAt !== null;
+            }, null, {timeout: 60000});
+        } catch (error) {
+            console.error('measure stuck', JSON.stringify(await page.evaluate(() => ({
+                probe: window.__packagedProbe ? {
+                    projectLoadedAt: window.__packagedProbe.projectLoadedAt,
+                    firstFrameAt: window.__packagedProbe.firstFrameAt,
+                    clickAt: window.__packagedProbe.clickAt,
+                    startedAt: window.__packagedProbe.startedAt,
+                    firstStepAt: window.__packagedProbe.firstStepAt,
+                    error: window.__packagedProbe.error,
+                } : null,
+                debug: window.vm?.blood?.debug?.(),
+                threads: window.vm?.runtime?.threads?.length,
+                error: document.getElementById('error-message')?.textContent,
+                stack: document.getElementById('error-stack')?.textContent,
+            })).catch(String)));
+            throw error;
+        }
         return await page.evaluate(() => {
             const probe = window.__packagedProbe;
             return {
