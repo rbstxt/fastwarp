@@ -71,18 +71,38 @@ const probeSource = `(() => {
     Object.defineProperty(window, '__packagedProbe', {value: probe, configurable: true});
     const now = () => performance.now();
     let hooked = false;
+    let scaffoldingValue;
+    Object.defineProperty(window, 'scaffolding', {
+        configurable: true,
+        get: () => scaffoldingValue,
+        set(value) {
+            scaffoldingValue = value;
+            if (value && typeof value.loadProject === 'function' && !value.loadProject.__packagedWrapped) {
+                const loadProject = value.loadProject.bind(value);
+                const wrapped = (...args) => loadProject(...args).then(result => {
+                    if (probe.projectLoadedAt === null) probe.projectLoadedAt = now();
+                    return result;
+                });
+                wrapped.__packagedWrapped = true;
+                value.loadProject = wrapped;
+            }
+            hook();
+        },
+    });
     const hook = () => {
         const scaffolding = window.scaffolding;
         const vm = window.vm;
         if (!scaffolding || !vm || hooked) return;
         hooked = true;
         try {
-            if (typeof scaffolding.loadProject === 'function') {
+            if (typeof scaffolding.loadProject === 'function' && !scaffolding.loadProject.__packagedWrapped) {
                 const loadProject = scaffolding.loadProject.bind(scaffolding);
-                scaffolding.loadProject = (...args) => loadProject(...args).then(result => {
+                const wrappedLoad = (...args) => loadProject(...args).then(result => {
                     if (probe.projectLoadedAt === null) probe.projectLoadedAt = now();
                     return result;
                 });
+                wrappedLoad.__packagedWrapped = true;
+                scaffolding.loadProject = wrappedLoad;
             }
             const renderer = vm.renderer;
             if (renderer && typeof renderer.draw === 'function') {
@@ -125,6 +145,9 @@ const probeSource = `(() => {
     };
     const tick = () => {
         hook();
+        if (probe.projectLoadedAt !== null && probe.firstFrameAt === null && window.vm?.blood?.running === true) {
+            probe.firstFrameAt = now();
+        }
         const launch = document.getElementById('launch');
         if (launch && !launch.hidden && probe.launchVisibleAt === null) probe.launchVisibleAt = now();
         if (launch && !launch.hidden && probe.clickAt === null) {
