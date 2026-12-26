@@ -186,6 +186,12 @@ fn quote(mut c: C, r: R) {
 pub fn write_info(mut c: C) {
     c.w("{")
     config(mut c)
+    if c.replay {
+        c.w(",\"records\":")
+        c.ptr(c.records)
+        c.w(",\"recordBytes\":")
+        c.n(c.record_slots)
+    }
     c.w(",\"customFonts\":")
     fonts(mut c)
     c.w(",\"targets\":[")

@@ -139,7 +139,9 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         rt = runtimeModule;
         initializeRt(rt, env);
         t0 = now();
-        const compiled = compileArtifactsWith(rt, compilerModule, projectBytes);
+        // 2: results of procedures are kept and used again where that takes less time, 4: every reuse is checked by running
+        // the procedure as well, 8: all of them, whatever they take.
+        const compiled = compileArtifactsWith(rt, compilerModule, projectBytes, features() | (env?.checkReuse ? 4 : env?.reuse === 'all' ? 10 : env?.reuse ? 2 : 0));
         output = compiled.output;
         base = compiled.base;
         staticSize = compiled.staticSize;

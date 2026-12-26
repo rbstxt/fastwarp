@@ -301,6 +301,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 throw new Error(`missing asset ${name}`);
             },
             env: {
+                reuse: true,
                 now,
                 perfNow: () => performance.now(),
                 random: () => Math.random(),
