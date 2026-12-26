@@ -59,20 +59,27 @@ export const makeProject = () => ({
     },
 });
 
-export const makeAdapter = scaffolding => ({
-    getCachedAsset: async () => null,
-    cacheAsset: async () => {},
-    fetchLocalScaffolding: async () => scaffolding,
-    fetchPackagerBinary: async name => {
-        if (name === 'rt.wasm' || name === 'bwc.wasm') {
-            const bytes = fs.readFileSync(path.join(webRoot, '..', 'engine', 'dist', name));
-            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        }
-        return new Uint8Array([1, 2, 3, 4]).buffer;
-    },
-    getAppIcon: async () => new ArrayBuffer(0),
-    readAsURL: async value => String(value),
-    fetchExtensionScript: async () => {
-        throw new Error('not used in tests');
-    },
-});
+export const makeAdapter = scaffolding => {
+    const adapter = {
+        scaffoldingFetches: [],
+        getCachedAsset: async () => null,
+        cacheAsset: async () => {},
+        fetchLocalScaffolding: async asset => {
+            adapter.scaffoldingFetches.push(asset.localScaffolding);
+            return scaffolding;
+        },
+        fetchPackagerBinary: async name => {
+            if (name === 'rt.wasm' || name === 'bwc.wasm') {
+                const bytes = fs.readFileSync(path.join(webRoot, '..', 'engine', 'dist', name));
+                return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            }
+            return new Uint8Array([1, 2, 3, 4]).buffer;
+        },
+        getAppIcon: async () => new ArrayBuffer(0),
+        readAsURL: async value => String(value),
+        fetchExtensionScript: async () => {
+            throw new Error('not used in tests');
+        },
+    };
+    return adapter;
+};

@@ -47,20 +47,23 @@ const loadPackager = async t => {
     return {modules, Packager, setAdapter};
 };
 
-const packageSb3 = async (t, arrayBuffer, usesMusic = false) => {
+const packageSb3Detailed = async (t, arrayBuffer, analysis = {}) => {
     const {Packager, setAdapter} = await loadPackager(t);
-    setAdapter(makeAdapter('window.Scaffolding={};'));
+    const adapter = makeAdapter('window.Scaffolding={};');
+    setAdapter(adapter);
     const packager = new Packager();
     packager.project = {
         ...makeProject(),
         arrayBuffer,
         type: 'sb3',
-        analysis: {...makeProject().analysis, usesMusic},
+        analysis: {...makeProject().analysis, usesOmittedExtensions: false, ...analysis},
     };
     packager.options = Packager.DEFAULT_OPTIONS();
     const result = await packager.package();
-    return decode(result.data);
+    return {html: decode(result.data), adapter};
 };
+const packageSb3 = async (t, arrayBuffer, usesMusic = false) =>
+    (await packageSb3Detailed(t, arrayBuffer, {usesMusic})).html;
 
 test('music sample use requires a music block, not just the extension entry', async t => {
     const modules = await makePackagerModuleCopy(t);
@@ -165,6 +168,17 @@ test('a precompiled artifact starts the same project as a fresh compile', {skip:
     const x = runtime => runtime.targets.find(target => !target.isStage).x;
     assert.equal(x(packaged.runtime), 10);
     assert.equal(x(packaged.runtime), x(fresh.runtime));
+});
+
+test('scaffolding selection keeps full extension support only for projects that can use it', {skip: !canRun}, async t => {
+    const {default: JSZip} = await import('@turbowarp/jszip');
+    const bytes = await makeSb3(JSZip);
+    const plain = await packageSb3Detailed(t, bytes);
+    assert.deepEqual(plain.adapter.scaffoldingFetches, ['scaffolding-min']);
+    const hardware = await packageSb3Detailed(t, bytes, {usesOmittedExtensions: true});
+    assert.deepEqual(hardware.adapter.scaffoldingFetches, ['scaffolding']);
+    const custom = await packageSb3Detailed(t, bytes, {extensions: ['https://example.com/extension.js']});
+    assert.deepEqual(custom.adapter.scaffoldingFetches, ['scaffolding']);
 });
 
 test('projects that need music or a built-in font keep them in the export', {skip: !canRun}, async t => {
