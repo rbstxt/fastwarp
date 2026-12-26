@@ -14,6 +14,7 @@
 // when opened with `?perf=1` (web/perf-marks.js). `LOAD_SPEED_PROFILE=1` additionally records a
 // V8 CPU profile of one head sample per scenario and reports the largest self-time functions.
 
+import {createHash} from 'node:crypto';
 import {appendFile, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -41,6 +42,16 @@ const SCENARIOS = {
     'appel-editor': {kind: 'public', id: PUBLIC_APPEL, path: id => `/${id}/editor`, mode: 'editor', minTargets: 20, minCostumes: 300},
     'appel-player': {kind: 'public', id: PUBLIC_APPEL, path: id => `/${id}`, mode: 'player', minTargets: 20, minCostumes: 300},
     'minecraft-editor': {kind: 'public', id: PUBLIC_MINECRAFT, path: id => `/${id}/editor`, mode: 'editor', minTargets: 20, minCostumes: 500},
+    // Picture-reading projects used by the open-needed bench branch. The numbers are the
+    // costume/target counts checked when these scenarios were chosen; validation treats them
+    // as minimums because a project author can technically update a shared project.
+    'pic-1240409773': {kind: 'public', id: '1240409773', path: id => `/${id}`, mode: 'player', minTargets: 9, minCostumes: 554, mustBlood: true},
+    'pic-622435399': {kind: 'public', id: '622435399', path: id => `/${id}`, mode: 'player', minTargets: 32, minCostumes: 2432, mustBlood: true},
+    'pic-322341152': {kind: 'public', id: '322341152', path: id => `/${id}`, mode: 'player', minTargets: 37, minCostumes: 1132, mustBlood: true},
+    'pic-1268851318': {kind: 'public', id: '1268851318', path: id => `/${id}`, mode: 'player', minTargets: 13, minCostumes: 739, mustBlood: true},
+    'pic-531881458': {kind: 'public', id: '531881458', path: id => `/${id}`, mode: 'player', minTargets: 14, minCostumes: 622, mustBlood: true},
+    'pic-335899468': {kind: 'public', id: '335899468', path: id => `/${id}`, mode: 'player', minTargets: 9, minCostumes: 572, mustBlood: true},
+    'pic-843162693': {kind: 'public', id: '843162693', path: id => `/${id}`, mode: 'player', minTargets: 16, minCostumes: 313, mustBlood: true},
 };
 const DEFAULT_SCENARIOS = [
     'synthetic-editor', 'synthetic-player', 'synthetic-sb3',
@@ -286,6 +297,74 @@ function installProbe() {
         LB.ticks = LB.readTicks();
         return LB.ticks;
     };
+    LB.startFrameCapture = count => {
+        const state = LB.frameCapture = {result: null, done: null};
+        state.done = (async () => {
+            const frames = [];
+            let copy = null;
+            let context = null;
+            let width = 0;
+            let height = 0;
+            let lastFrame = -1;
+            let captureDeadline = null;
+            const globalDeadline = performance.now() + 180000;
+            const hex = buffer => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+            while (frames.length < count && performance.now() < globalDeadline) {
+                await LB.nextFrames(1);
+                const blood = currentVm?.blood;
+                const session = blood?.session?.();
+                const canvas = blood?.canvas;
+                const frame = session?.frame || 0;
+                if (!session || !canvas || !frame || frame === lastFrame) continue;
+                if (captureDeadline === null) captureDeadline = performance.now() + 30000;
+                if (performance.now() > captureDeadline) break;
+                if (!copy || canvas.width !== width || canvas.height !== height) {
+                    width = canvas.width;
+                    height = canvas.height;
+                    copy = document.createElement('canvas');
+                    copy.width = width;
+                    copy.height = height;
+                    context = copy.getContext('2d', {willReadFrequently: true});
+                }
+                context.drawImage(canvas, 0, 0);
+                const image = context.getImageData(0, 0, width, height);
+                const pixels = image.data;
+                let sum = 0;
+                let minimum = 255;
+                let maximum = 0;
+                for (let at = 0; at < pixels.length; at += 4) {
+                    const light = (pixels[at] + pixels[at + 1] + pixels[at + 2]) / 3;
+                    sum += light;
+                    if (light < minimum) minimum = light;
+                    if (light > maximum) maximum = light;
+                }
+                const digest = await crypto.subtle.digest('SHA-256', pixels.buffer);
+                frames.push({
+                    frame,
+                    hash: hex(digest),
+                    mean: +(sum / (pixels.length / 4)).toFixed(3),
+                    minimum: +minimum.toFixed(1),
+                    maximum: +maximum.toFixed(1),
+                });
+                lastFrame = frame;
+            }
+            if (frames.length < count) throw new Error(`captured only ${frames.length}/${count} Blood frames`);
+            if (!(width > 0 && height > 0)) throw new Error(`bad capture canvas size ${width}x${height}`);
+            if (frames.every(frame => frame.mean === 0 && frame.maximum === 0)) {
+                throw new Error('every captured frame was black; copying the WebGL canvas failed');
+            }
+            state.result = {width, height, frames};
+            return state.result;
+        })();
+        // The result is awaited through readFrameCapture; this prevents an unhandled rejection if
+        // the page is closed before that point.
+        state.done.catch(() => {});
+        return true;
+    };
+    LB.readFrameCapture = async () => {
+        if (!LB.frameCapture) throw new Error('frame capture was not started');
+        return LB.frameCapture.done;
+    };
     LB.collect = () => {
         sample();
         const vm = currentVm;
@@ -344,7 +423,7 @@ const launchArgs = [
     '--enable-precise-memory-info',
 ];
 
-async function newContext(browser, synthetic) {
+async function newContext(browser, synthetic, seedRandom = false) {
     const context = await browser.newContext({
         viewport: VIEWPORT,
         deviceScaleFactor: 1,
@@ -354,6 +433,19 @@ async function newContext(browser, synthetic) {
         serviceWorkers: 'block',
     });
     await context.addInitScript(installProbe);
+    if (seedRandom) {
+        // Frame-picture comparison runs use one deterministic stream on both sides. Timed
+        // samples keep the browser's normal Math.random.
+        await context.addInitScript(() => {
+            let state = 0x6d2b79f5;
+            Math.random = () => {
+                state ^= state << 13;
+                state ^= state >>> 17;
+                state ^= state << 5;
+                return (state >>> 0) / 4294967296;
+            };
+        });
+    }
     if (synthetic) {
         // The synthetic project only exists in memory here; its ID route is served to the page
         // exactly like the real hosts would answer, so no project bytes touch disk or artifacts.
@@ -415,7 +507,7 @@ function attachDiagnostics(page) {
     return diagnostics;
 }
 
-async function runLoad(page, scenario, synthetic, origin, diagnostics) {
+async function runLoad(page, scenario, synthetic, origin, diagnostics, captureFrames = 0) {
     const id = scenario.kind === 'synthetic' ? SYNTHETIC_ID : scenario.id;
     if (scenario.kind === 'sb3') {
         await page.goto(`${origin}/editor?perf=1&nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
@@ -438,6 +530,9 @@ async function runLoad(page, scenario, synthetic, origin, diagnostics) {
         });
     } else {
         await page.goto(`${origin}${scenario.path(id)}?perf=1&nosw=1`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    }
+    if (captureFrames > 0) {
+        await page.evaluate(count => window.__loadBench.startFrameCapture(count), captureFrames);
     }
     await page.evaluate(() => window.__loadBench.markProjectPainted(1));
     const started = await page.evaluate(() => window.__loadBench.waitStarted());
@@ -466,6 +561,9 @@ function validateSample(scenario, synthetic, result, diagnostics) {
         if (state.targets < (scenario.minTargets ?? 1)) throw new Error(`only ${state.targets} targets loaded`);
         if (state.costumes < (scenario.minCostumes ?? 1)) throw new Error(`only ${state.costumes} costumes loaded`);
         if (!result.engine) throw new Error('green flag did not start the project');
+        if (scenario.mustBlood && result.engine !== 'bloodwarp') {
+            throw new Error(`project did not run in BloodWarp: engine=${result.engine} status=${result.state.bloodStatus}`);
+        }
         return checks;
     }
     const expected = synthetic.info;
@@ -480,14 +578,15 @@ function validateSample(scenario, synthetic, result, diagnostics) {
     return checks;
 }
 
-async function measureSample(browser, {side, pair, origin, scenarioName, scenario, synthetic}) {
-    const context = await newContext(browser, scenario.kind === 'synthetic' ? synthetic : null);
+async function measureSample(browser, {side, pair, origin, scenarioName, scenario, synthetic, captureFrames = 0}) {
+    const context = await newContext(browser, scenario.kind === 'synthetic' ? synthetic : null, captureFrames > 0);
     const diagnostics = {pageErrors: [], consoleErrors: [], consoleWarnings: []};
     try {
         const page = await context.newPage();
         Object.assign(diagnostics, attachDiagnostics(page));
         const started = Date.now();
-        const result = await runLoad(page, scenario, synthetic, origin, diagnostics);
+        const result = await runLoad(page, scenario, synthetic, origin, diagnostics, captureFrames);
+        if (captureFrames > 0) result.frameCapture = await page.evaluate(() => window.__loadBench.readFrameCapture());
         return {
             side,
             pair,
@@ -673,7 +772,11 @@ const signed = (value, digits = 1) => (Number.isFinite(value) ? `${value >= 0 ? 
 const mib = bytes => (Number.isFinite(bytes) ? (bytes / 1048576).toFixed(1) : '—');
 const displayName = name => POINT_LABELS[name.slice('point:'.length)] || name.replace(/^rustwarp:/, '');
 
-function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, scenariosRun, synthetic, profiles, failure}) {
+function captureSequenceDigest(capture) {
+    return createHash('sha256').update(capture.frames.map(frame => frame.hash).join('\n')).digest('hex');
+}
+
+function buildSummary({baseSha, headSha, browserVersion, platform, pairs, samples, scenariosRun, synthetic, profiles, captures = [], failure}) {
     const lines = [];
     lines.push('## Project load speed (base vs head, same runner)');
     lines.push('');
@@ -708,6 +811,18 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
                 `sounds ${sampleCheck.checks.sounds}, VM blocks ${sampleCheck.checks.blocks}, engine ${engines}; ` +
                 `${baseSamples.length} base + ${headSamples.length} head samples, 0 failures.`);
         }
+        lines.push('');
+        const relative = (sideSamples, point) => median(sideSamples.map(sample =>
+            sample.points[point] - sample.points.flagSent,
+        ).filter(Number.isFinite));
+        const baseFrame = relative(baseSamples, 'bloodStarted');
+        const headFrame = relative(headSamples, 'bloodStarted');
+        const basePainted = relative(baseSamples, 'startedPainted');
+        const headPainted = relative(headSamples, 'startedPainted');
+        lines.push('| key timing (ms from the green flag) | base | head | Δ |');
+        lines.push('| --- | ---: | ---: | ---: |');
+        lines.push(`| first Blood frame reached | ${fmt(baseFrame)} | ${fmt(headFrame)} | ${signed(headFrame - baseFrame)} |`);
+        lines.push(`| first started frame painted (2 rAF) | ${fmt(basePainted)} | ${fmt(headPainted)} | ${signed(headPainted - basePainted)} |`);
         lines.push('');
         lines.push('| checkpoint (ms from start) | base | head | Δ |');
         lines.push('| --- | ---: | ---: | ---: |');
@@ -744,6 +859,40 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         lines.push(`| wasm memory peak, median of per-sample maxima | ${mib(base.memory.wasmPeakMedian)} | ${mib(head.memory.wasmPeakMedian)} |`);
         lines.push(`| JS heap at end of sample, median | ${mib(base.memory.heapEndMedian)} | ${mib(head.memory.heapEndMedian)} |`);
         lines.push('');
+        const baseCapture = captures.find(capture => capture.scenario === scenarioName && capture.side === 'base');
+        const headCapture = captures.find(capture => capture.scenario === scenarioName && capture.side === 'head');
+        if (baseCapture || headCapture) {
+            lines.push('first 30 frame pictures (canvas pixels; SHA-256, no pictures stored):');
+            lines.push('');
+            if (baseCapture?.captureError) lines.push(`- base capture failed: ${baseCapture.captureError}`);
+            if (headCapture?.captureError) lines.push(`- head capture failed: ${headCapture.captureError}`);
+            const baseFrames = baseCapture?.frameCapture;
+            const headFrames = headCapture?.frameCapture;
+            if (baseFrames && headFrames) {
+                const count = Math.min(baseFrames.frames.length, headFrames.frames.length);
+                let equal = 0;
+                let firstMismatch = null;
+                for (let index = 0; index < count; index++) {
+                    if (baseFrames.frames[index].hash === headFrames.frames[index].hash) equal++;
+                    else if (firstMismatch === null) {
+                        firstMismatch = {
+                            index: index + 1,
+                            baseFrame: baseFrames.frames[index].frame,
+                            headFrame: headFrames.frames[index].frame,
+                            baseHash: baseFrames.frames[index].hash,
+                            headHash: headFrames.frames[index].hash,
+                        };
+                    }
+                }
+                lines.push(`- exact frame-hash matches: ${equal}/${count}`);
+                lines.push(`- base sequence SHA-256: \`${captureSequenceDigest(baseFrames)}\` (${baseFrames.width}×${baseFrames.height})`);
+                lines.push(`- head sequence SHA-256: \`${captureSequenceDigest(headFrames)}\` (${headFrames.width}×${headFrames.height})`);
+                if (firstMismatch) {
+                    lines.push(`- first mismatch at picture ${firstMismatch.index}: base frame ${firstMismatch.baseFrame} \`${firstMismatch.baseHash}\`, head frame ${firstMismatch.headFrame} \`${firstMismatch.headHash}\``);
+                }
+            }
+            lines.push('');
+        }
     }
     if (profiles.length > 0) {
         lines.push('### CPU profile (head, top self-time functions, ms)');
@@ -773,6 +922,10 @@ async function main() {
     if (!Number.isInteger(pairs) || pairs < 1 || pairs > 20) {
         throw new Error(`pairs must be an integer from 1 to 20, got ${pairs}`);
     }
+    const captureFrameCount = Number(process.env.LOAD_SPEED_CAPTURE_FRAMES ?? 0);
+    if (!Number.isInteger(captureFrameCount) || captureFrameCount < 0 || captureFrameCount > 120) {
+        throw new Error(`capture frames must be an integer from 0 to 120, got ${captureFrameCount}`);
+    }
     const baseDir = resolve(process.env.LOAD_SPEED_BASE ?? 'perf-dist/base');
     const headDir = resolve(process.env.LOAD_SPEED_HEAD ?? 'perf-dist/head');
     const outputDir = resolve(process.env.LOAD_SPEED_OUTPUT ?? 'perf-results/load');
@@ -801,6 +954,7 @@ async function main() {
     let failure = null;
     const samples = [];
     const profiles = [];
+    const captures = [];
     try {
         browser = await chromium.launch({channel: 'chromium', headless: true, args: launchArgs});
         browserVersion = browser.version();
@@ -847,6 +1001,35 @@ async function main() {
                 }
             }
         }
+        if (!profileOnly && captureFrameCount > 0) {
+            await writeFile(join(outputDir, 'captures.jsonl'), '');
+            for (const [scenarioIndex, scenarioName] of scenariosRun.entries()) {
+                const scenario = SCENARIOS[scenarioName];
+                const order = scenarioIndex % 2 === 0 ? ['base', 'head'] : ['head', 'base'];
+                for (const side of order) {
+                    console.log(`[capture] ${scenarioName} ${side}: first ${captureFrameCount} frames`);
+                    try {
+                        const capture = await measureSample(browser, {
+                            side,
+                            pair: 0,
+                            origin: servers[side].origin,
+                            scenarioName,
+                            scenario,
+                            synthetic,
+                            captureFrames: captureFrameCount,
+                        });
+                        captures.push(capture);
+                        await appendFile(join(outputDir, 'captures.jsonl'), JSON.stringify(capture) + '\n');
+                        console.log(`  captured ${capture.frameCapture.frames.length} frames, canvas ${capture.frameCapture.width}x${capture.frameCapture.height}`);
+                    } catch (error) {
+                        const captureError = error?.stack || String(error);
+                        captures.push({side, scenario: scenarioName, captureError});
+                        await appendFile(join(outputDir, 'captures.jsonl'), JSON.stringify({side, scenario: scenarioName, captureError}) + '\n');
+                        console.error(`  capture failed: ${captureError.split('\n')[0]}`);
+                    }
+                }
+            }
+        }
     } catch (error) {
         failure = error?.stack || String(error);
         console.error(error?.stack || String(error));
@@ -866,6 +1049,7 @@ async function main() {
         scenariosRun,
         synthetic,
         profiles,
+        captures,
         failure,
     });
     const payload = {
@@ -879,6 +1063,7 @@ async function main() {
         fixture: synthetic.info,
         samples,
         profiles,
+        captures,
         failure: failure ? String(failure) : null,
     };
     await writeFile(join(outputDir, 'results.json'), JSON.stringify(payload, null, 2) + '\n');
@@ -887,6 +1072,17 @@ async function main() {
         await appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
     }
     console.log(summary);
+    if (captureFrameCount > 0) {
+        for (const scenarioName of scenariosRun) {
+            for (const side of ['base', 'head']) {
+                const capture = captures.find(entry => entry.scenario === scenarioName && entry.side === side);
+                if (!capture?.frameCapture) {
+                    console.error(`missing ${side} frame capture for ${scenarioName}`);
+                    process.exitCode = 1;
+                }
+            }
+        }
+    }
     if (failure) process.exitCode = 1;
 }
 

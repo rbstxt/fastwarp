@@ -1,0 +1,208 @@
+# Measures the green-flag-to-first-frame cost of opening pictures before scripts start, for the
+# open-needed change. Both builds are measured on the same runner in alternating order. Public
+# projects are fetched by the browser from Scratch during the run; the script returns only timings,
+# counts and SHA-256 frame hashes. No project bytes or pictures are committed or uploaded.
+name: Open Needed Speed
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit (default: main before perf/open-needed)"
+        default: "5e669601"
+      head:
+        description: "Head commit (empty: this workflow's commit)"
+        default: ""
+      pairs:
+        description: "Pairs per project (A B B A ...); each pair measures base and head once"
+        default: "3"
+
+concurrency:
+  group: open-needed-speed-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.sha.outputs.base }}
+      head: ${{ steps.sha.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: sha
+        name: Resolve commits
+        env:
+          BASE_REF: ${{ inputs.base }}
+          HEAD_REF: ${{ inputs.head }}
+        run: |
+          base=$(git rev-parse --verify "${BASE_REF:-5e669601}^{commit}")
+          head=$(git rev-parse --verify "${HEAD_REF:-$GITHUB_SHA}^{commit}")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "base: $base"
+          echo "head: $head"
+
+  build:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: base
+            ref: ${{ needs.resolve.outputs.base }}
+          - side: head
+            ref: ${{ needs.resolve.outputs.head }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        id: pkg
+        with:
+          path: web/pkg
+          key: pkg-${{ matrix.side }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          cache-workspace-crates: false
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - if: steps.pkg.outputs.cache-hit != 'true'
+        name: Build editor wasm
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
+          sh web/build.sh --release
+      - name: Build engine wasm
+        if: hashFiles('engine/build.sh') != ''
+        uses: ./.github/actions/engine-wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npx webpack --mode production
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-${{ matrix.side }}
+          path: web/dist
+          retention-days: 2
+
+  measure:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - pic-1240409773
+          - pic-622435399
+          - pic-322341152
+          - pic-1268851318
+          - pic-531881458
+          - pic-335899468
+          - pic-843162693
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-base
+          path: perf-dist/base
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-head
+          path: perf-dist/head
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Install Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Measure ${{ matrix.project }}
+        env:
+          LOAD_SPEED_BASE: perf-dist/base
+          LOAD_SPEED_HEAD: perf-dist/head
+          LOAD_SPEED_BASE_SHA: ${{ needs.resolve.outputs.base }}
+          LOAD_SPEED_HEAD_SHA: ${{ needs.resolve.outputs.head }}
+          LOAD_SPEED_PAIRS: ${{ inputs.pairs || '3' }}
+          LOAD_SPEED_PROFILE: "0"
+          LOAD_SPEED_SCENARIOS: ${{ matrix.project }}
+          LOAD_SPEED_CAPTURE_FRAMES: "30"
+          LOAD_SPEED_OUTPUT: perf-results/open-needed/${{ matrix.project }}
+          GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: node tools/perf/project-load.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-needed-${{ matrix.project }}
+          path: perf-results/open-needed/${{ matrix.project }}
+          retention-days: 14
+          if-no-files-found: ignore
+
+  report:
+    needs: [resolve, measure]
+    if: always() && needs.measure.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: open-needed-pic-*
+          merge-multiple: false
+          path: open-results
+      - name: Combine summaries
+        run: |
+          : > combined.md
+          find open-results -name summary.md -print | sort | while read -r summary; do
+            cat "$summary" >> combined.md
+            echo >> combined.md
+          done
+          cat combined.md
+          cat combined.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: open-needed-summary
+          path: |
+            open-results/*/summary.md
+            open-results/*/results.json
+            open-results/*/captures.jsonl
+          retention-days: 14
+          if-no-files-found: ignore
