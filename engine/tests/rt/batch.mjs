@@ -47,15 +47,15 @@ for (let round = 0; round < rounds; round++) {
             if (first !== group.next) fail('pictures left out between draws', first, group.next);
             group.next = first + count;
             for (let i = first; i < first + count; i++) {
-                const d = group.data.slice(i * 32, (i + 1) * 32), slot = d[20];
-                if (d[22] !== i + 1) fail('order', d[22], i + 1);
+                const d = group.data.slice(i * 29, (i + 1) * 29), w = new Uint32Array(d.buffer, d.byteOffset, 29);
+                const packed = w[28], slot = packed & 15, mask = (packed >>> 4) & 511;
                 if ((features & 32) && slot !== unit) fail('one texture was promised', slot, unit);
-                if ((d[17] & 31 & ~features) !== 0) fail('the program lacks an effect', d[17], features);
-                d[20] = 0; d[22] = 0;
+                if ((mask & 31 & ~features) !== 0) fail('the program lacks an effect', mask, features);
+                w[28] = packed & ~15;
                 made.pictures.push({d, unit: units[slot]});
             }
         },
-        gl: {bindBuffer () {}, depthMask () {}, disable () {}, bufferData: (target, data, usage, from, count) => { group = {data: data.slice(from, from + count), next: 0}; made.total = (made.total || 0) + (count / 32); }}
+        gl: {bindBuffer () {}, depthMask () {}, disable () {}, bufferData: (target, data, usage, from, count) => { group = {data: data.slice(from, from + count), next: 0}; made.total = (made.total || 0) + (count / 29); }}
     };
     // The store: pictures are made when they are first asked for, and sometimes a texture goes.
     const holders = new Set();
@@ -198,11 +198,15 @@ for (let round = 0; round < rounds; round++) {
                 if (((mask & 31) === 8 || (draw & 31) === 8) && costume.width / fx[3] <= 3 && costume.height / fx[3] <= 3) { across = costume.width / fx[3]; down = costume.height / fx[3]; draw &= ~8; }
                 const tinted = (draw & 256) !== 0, first = expected.length;
                 const put = (part, place) => {
-                    const d = new Float32Array(32);
-                    d.set(input.slice(o, o + 6), 0);
-                    d.set([place.u, place.v, place.uw, place.vh, tinted ? tint[0] : fx[0], fx[1], fx[2], fx[3], fx[4], tinted ? tint[2] : fx[5], fx[6], draw, costume.width, costume.height, 0, tint[1], 0,
-                        nearest && variant.inAtlas && place === variant ? variant.textureWidth : 0, ...part, variant.u0, variant.v0, variant.u1, variant.v1], 6);
-                    expected.push({d, texture: variant.texture, linear: !nearest, i});
+                    const d = new Float32Array(29);
+                    d.set([...part, variant.u0, variant.v0, variant.u1, variant.v1,
+                        place.u, place.v, place.uw, place.vh,
+                        tinted ? tint[0] : fx[0], fx[1], fx[2], fx[3],
+                        input[o], input[o + 1], input[o + 2], input[o + 3], input[o + 4], input[o + 5],
+                        costume.width, costume.height,
+                        fx[4], tinted ? tint[2] : fx[5], fx[6], tint[1]]);
+                    const across = nearest && variant.inAtlas && place === variant ? variant.textureWidth : 0;
+                    expected.push({d, packed: (draw << 4) | (across << 13), texture: variant.texture, linear: !nearest, i});
                 };
                 if (across || down) {
                     for (let y = 0; y < down; y++) for (let x = 0; x < across; x++) put([x / across, y / down, Math.min(1, (x + 1) / across), Math.min(1, (y + 1) / down)], {
@@ -224,9 +228,10 @@ for (let round = 0; round < rounds; round++) {
         for (const [from, to, layer] of [[0, cut, false], [cut, count, layerAt >= 0]]) {
             if (layer) {
                 batch.addLayer(stageW, stageH, 0.001, 0.002, true);
-                const d = new Float32Array(32);
-                d.set([-stageW, 0, 0, -stageH, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, stageW, stageH, 0, 0, 0, 0, 0, 0, 1, 1, 0.001, 0.002, 1 - 0.001, 1 - 0.002]);
-                expected.push({d, texture: 'pen', linear: false, i: 'layer'});
+                const d = new Float32Array(29);
+                d.set([0, 0, 1, 1, 0.001, 0.002, 1 - 0.001, 1 - 0.002, 0, 0, 1, 1, 0, 1, 0, 0,
+                    -stageW, 0, 0, -stageH, 0, 0, stageW, stageH, 1, 0, 1, 0]);
+                expected.push({d, packed: 0, texture: 'pen', linear: false, i: 'layer'});
             }
             const wasExamined = store.costumes.map(c => c.cover);
             const pre = store.costumes.map(c => c.cover && c.cover.opaque && c.cover.opaque.slice());
@@ -247,8 +252,10 @@ for (let round = 0; round < rounds; round++) {
         for (let k = 0; k < expected.length; k++) {
             const a = made.pictures[k], b = expected[k];
             if (!a.unit || a.unit.texture !== b.texture || a.unit.linear !== b.linear) { fail('texture of', b.i, a.unit && a.unit.linear, b.linear); break; }
-            const off = b.d.findIndex((x, j) => !(Object.is(x, a.d[j]) || Math.abs(x - a.d[j]) < 2e-6 * Math.max(1, Math.abs(x)) || (x === 0 && a.d[j] === 0)));
-            if (off >= 0) { fail('word', off, 'of', b.i, a.d[off], 'for', b.d[off], 'mask', b.d[17], 'round', round, 'frame', frame); break; }
+            const off = b.d.findIndex((x, j) => j < 28 && !(Object.is(x, a.d[j]) || Math.abs(x - a.d[j]) < 2e-6 * Math.max(1, Math.abs(x)) || (x === 0 && a.d[j] === 0)));
+            if (off >= 0) { fail('word', off, 'of', b.i, a.d[off], 'for', b.d[off], 'round', round, 'frame', frame); break; }
+            const packed = new Uint32Array(a.d.buffer, a.d.byteOffset, 29)[28];
+            if (packed !== b.packed) { fail('packed', b.i, packed, 'for', b.packed, 'round', round, 'frame', frame); break; }
         }
         pictures += expected.length;
         // Solid parts: those that were used must be among the expected, with the same places
