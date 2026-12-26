@@ -21,7 +21,7 @@ try {
         const task = () => new Promise(done => setTimeout(done, 0));
         try {
             const {createRenderer} = await import('/web/render/index.js');
-            const {fillCommandBuffer, writeTarget, TARGETS, CMD} = window.renderTestInternals;
+            const {fillCommandBuffer, writeTarget, inRuntime, TARGETS} = window.renderTestInternals;
             const W = 480, H = 360;
             const canvas = document.createElement('canvas');
             document.body.appendChild(canvas);
@@ -42,24 +42,24 @@ try {
                 for (let i = 0; i < 400 && !costume.imageLoaded; i++) await new Promise(done => setTimeout(done, 10));
                 if (!costume.imageLoaded) throw new Error(`costume ${id} did not load`);
             }
-            const memory = new WebAssembly.Memory({initial: 48});
+            const written = new WebAssembly.Memory({initial: 48});
             const ops = [
                 {type: 'line', color: [1, 0.2, 0.3, 0.9], diameter: 6, x0: -200, y0: -120, x1: 180, y1: 110},
                 {type: 'line', color: [0.1, 0.4, 1, 0.7], diameter: 12, x0: 150, y0: -130, x1: -160, y1: 100},
                 {type: 'stamp', costume: 0, x: -120, y: 80, direction: 30, size: 160, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0]}
             ];
-            fillCommandBuffer(memory, ops);
-            const f64 = new Float64Array(memory.buffer), i32 = new Int32Array(memory.buffer);
+            fillCommandBuffer(written, ops);
+            const f64 = new Float64Array(written.buffer), i32 = new Int32Array(written.buffer);
             const targets = [
                 {costume: 0, x: -90, y: 40, direction: 20, size: 150, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0], visible: true, isStage: true},
                 {costume: 1, x: 80, y: -30, direction: 90, size: 70, rotationStyle: 0, effects: [55, 0, 0, 0, 0, 0, 0], visible: true},
                 {costume: 0, x: 120, y: 90, direction: -30, size: 180, rotationStyle: 0, effects: [0, 35, 0, 0, 0, 0, 0], visible: true}
             ];
-            const ptrs = targets.map((spec, index) => {
+            const {memory, cmd, ptrs} = await inRuntime(renderer, written, targets.map((spec, index) => {
                 const ptr = TARGETS + index * 256;
                 writeTarget(f64, i32, ptr, spec);
                 return ptr;
-            });
+            }));
             renderer.setBubble(ptrs[2], 'Hello!', false);
             const read = () => {
                 const pixels = new Uint8Array(W * H * 4);
@@ -68,7 +68,7 @@ try {
                 return pixels;
             };
             const picture = () => ({
-                drawn: renderer.drawFrame(memory, CMD, ptrs),
+                drawn: renderer.drawFrame(memory, cmd, ptrs),
                 atlas: renderer.costumes.atlas.pages.length,
                 bubble: !!renderer.bubbles.bubbles.get(ptrs[2])?.texture,
                 calls: renderer.drawStats.drawCalls,
@@ -92,7 +92,7 @@ try {
             try {
                 const bounds = renderer.touchBounds(memory, ptrs[2]);
                 during = {
-                    drawn: renderer.drawFrame(memory, CMD, ptrs),
+                    drawn: renderer.drawFrame(memory, cmd, ptrs),
                     bounds: bounds && {left: bounds.left, right: bounds.right, bottom: bounds.bottom, top: bounds.top}
                 };
             } catch (error) {
