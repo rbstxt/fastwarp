@@ -22,12 +22,6 @@ jobs:
   measure:
     runs-on: macos-15
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {ids: "1218578255 1330686165", offset: 0}
-          - {ids: "414675446", offset: 1}
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +35,9 @@ jobs:
           echo "candidate web-dist run: $NEW"
           until gh run download "$BASE" -R ${{ github.repository }} -n web-dist -D base; do sleep 20; done
           until gh run download "$NEW" -R ${{ github.repository }} -n web-dist -D branch; do sleep 20; done
-          PORT=8124 node serve.mjs base & PORT=8125 node serve.mjs branch & sleep 4
-          n=${{ matrix.offset }}
-          for id in ${{ matrix.ids }}; do n=$((n+1)); node idle.mjs "$id" "$n"; done
+          PORT=8124 node serve.mjs base & PORT=8125 node serve.mjs branch & sleep 2
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:8124/ >/dev/null
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:8125/ >/dev/null
+          IDS="${{ github.event.inputs.ids || '1218578255 414675446 1330686165' }}"
+          n=0
+          for id in $IDS; do n=$((n+1)); node idle.mjs "$id" "$n"; done
