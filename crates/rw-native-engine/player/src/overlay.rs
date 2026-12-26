@@ -81,6 +81,7 @@ pub enum IconKind {
     FullscreenExit,
     Check,
     OpenFile,
+    Options,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

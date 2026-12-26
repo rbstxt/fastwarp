@@ -3,6 +3,7 @@
 
 use crate::overlay::Color;
 use crate::picture::Mailbox;
+use crate::prefs::{Prefs, Switch};
 use crate::sound::SoundSystem;
 use crate::stage::StageRenderer;
 use anyhow::{Context, Result};
@@ -16,6 +17,7 @@ use serde_json::Value as Json;
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -34,8 +36,7 @@ pub enum Command {
     GreenFlag,
     Stop,
     SetPaused(bool),
-    SetTurbo(bool),
-    SetFramerate(f64),
+    SetPrefs(Prefs),
     SetMuted(bool),
     Key {
         name: String,
@@ -111,10 +112,8 @@ pub enum SessionEvent {
     },
     Loaded {
         name: String,
-        width: f64,
-        height: f64,
-        turbo: bool,
-        framerate: f64,
+        /// What the project itself asks for.
+        own: TwConfig,
     },
     Error(String),
     Notice(String),
@@ -152,17 +151,6 @@ impl Default for TwConfig {
             width: 480.0,
             height: 360.0,
         }
-    }
-}
-
-impl TwConfig {
-    /// Step interval in seconds, following `runtime.js`: 0 means 60 fps, >250 clamps to 250, <0 clamps to 1.
-    pub fn step_interval(&self) -> Duration {
-        framerate_to_interval(self.framerate)
-    }
-
-    pub fn effective_framerate(&self) -> f64 {
-        effective_framerate(self.framerate)
     }
 }
 
@@ -457,7 +445,7 @@ impl SessionHandle {
     pub fn spawn<F>(
         engine_dir: Option<PathBuf>,
         timing: bool,
-        default_turbo: bool,
+        prefs: Prefs,
         mailbox: Mailbox,
         on_event: F,
     ) -> Result<(Self, JoinHandle<()>)>
@@ -471,7 +459,7 @@ impl SessionHandle {
             .stack_size(STACK)
             .spawn(move || {
                 let _timer_guard = HighResTimer::acquire();
-                run_session(q, engine_dir, timing, default_turbo, mailbox, on_event);
+                run_session(q, engine_dir, timing, prefs, mailbox, on_event);
             })?;
         Ok((Self { queue }, join))
     }
@@ -1157,6 +1145,8 @@ fn read_builtin(
 
 struct ActiveProject {
     project: NativeProject,
+    own: TwConfig,
+    quality: Arc<AtomicBool>,
     /// Its own output, so that no sound of the last project reaches the next one.
     sound: SoundSystem,
     monitors: MonitorTracker,
@@ -1187,7 +1177,7 @@ fn run_session<F>(
     queue: Arc<CommandQueue>,
     engine_dir: Option<PathBuf>,
     timing: bool,
-    default_turbo: bool,
+    mut prefs: Prefs,
     mailbox: Mailbox,
     on_event: F,
 ) where
@@ -1235,6 +1225,16 @@ fn run_session<F>(
                     quit = true;
                     break;
                 }
+                Command::SetPrefs(new) => {
+                    prefs = new;
+                    if let Some(a) = &mut active {
+                        apply_settings(&mut a.project, &a.own, &prefs, &a.quality);
+                        a.pacer
+                            .set_interval(framerate_to_interval(prefs.framerate(&a.own)));
+                        a.sound.control().set_master_volume(prefs.volume as f32);
+                        a.needs_step = true; // to be seen
+                    }
+                }
                 Command::SetMuted(on) => {
                     muted = on;
                     if let Some(a) = &active {
@@ -1263,28 +1263,14 @@ fn run_session<F>(
                     }
                     let (eng, mods) = engine_pair.as_ref().unwrap();
                     let opened = catch_unwind(AssertUnwindSafe(|| {
-                        open_project(
-                            eng,
-                            mods,
-                            &path,
-                            default_turbo,
-                            muted,
-                            &mailbox,
-                            origin.elapsed(),
-                        )
+                        open_project(eng, mods, &path, &prefs, muted, &mailbox, origin.elapsed())
                     }));
                     match opened {
                         Ok(Ok((mut loaded, cfg))) => {
                             if let Some(t0) = stats.open_started {
                                 stats.load_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
                             }
-                            on_event(SessionEvent::Loaded {
-                                name,
-                                width: cfg.width,
-                                height: cfg.height,
-                                turbo: loaded.project.store.data().turbo,
-                                framerate: cfg.effective_framerate(),
-                            });
+                            on_event(SessionEvent::Loaded { name, own: cfg });
                             if let Some(snaps) = loaded.monitors.sync(&mut loaded.project, true) {
                                 on_event(SessionEvent::Monitors(snaps));
                             }
@@ -1398,7 +1384,7 @@ fn open_project(
     eng: &Engine,
     mods: &Modules,
     path: &Path,
-    default_turbo: bool,
+    prefs: &Prefs,
     muted: bool,
     mailbox: &Mailbox,
     now: Duration,
@@ -1413,20 +1399,22 @@ fn open_project(
     };
     let options = Options {
         settings: Settings {
-            turbo: cfg.turbo || default_turbo,
+            turbo: prefs.is_on(&cfg, Switch::Turbo),
+            list_limit: !prefs.is_on(&cfg, Switch::EndlessLists),
             ..Settings::default()
         },
         ..Options::default()
     };
-    let mut renderer = StageRenderer::new(mailbox.clone());
-    renderer.set_high_quality(cfg.hq);
+    let renderer = StageRenderer::new(mailbox.clone());
+    let quality = renderer.quality_switch();
     let mut project =
         NativeProject::load_once(eng, modules, json, &options, &files, Box::new(renderer))?;
     // Ensure `_twconfig_` settings from `project.json` take effect consistently.
-    apply_twconfig_to_project(&mut project, &cfg, default_turbo);
+    apply_settings(&mut project, &cfg, prefs, &quality);
     let monitors = MonitorTracker::from_info(&project.info);
     let mut sound = SoundSystem::new();
     sound.control().set_muted(muted);
+    sound.control().set_master_volume(prefs.volume as f32);
     sound.load_project(
         &Info::parse(&project.info)?,
         Arc::new(move |name| files.asset(name).map(|bytes| bytes.into_owned())),
@@ -1441,10 +1429,12 @@ fn open_project(
     engine::trim();
     let has_edge_hats = project.store.data().hat(Hat::Touching).is_some()
         || project.store.data().hat(Hat::Greater).is_some();
-    let interval = cfg.step_interval();
+    let interval = framerate_to_interval(prefs.framerate(&cfg));
     Ok((
         ActiveProject {
             project,
+            own: cfg.clone(),
+            quality,
             sound,
             monitors,
             dragger: MouseDragger::default(),
@@ -1461,25 +1451,40 @@ fn open_project(
     ))
 }
 
-fn apply_twconfig_to_project(project: &mut NativeProject, cfg: &TwConfig, default_turbo: bool) {
-    let turbo = cfg.turbo || default_turbo;
-    let step_ms = 1000.0 / cfg.effective_framerate();
+/// The project's own settings, and before them the user's. May be called while the project runs.
+fn apply_settings(
+    project: &mut NativeProject,
+    own: &TwConfig,
+    prefs: &Prefs,
+    quality: &AtomicBool,
+) {
+    let on = |switch| prefs.is_on(own, switch);
+    quality.store(on(Switch::SharpPen), Relaxed);
     {
         let h = project.store.data_mut();
-        h.width = cfg.width;
-        h.height = cfg.height;
-        h.step_ms = step_ms;
-        h.turbo = turbo;
+        h.width = own.width;
+        h.height = own.height;
+        h.step_ms = 1000.0 / effective_framerate(prefs.framerate(own));
+        h.turbo = on(Switch::Turbo);
     }
     let io_ptr = project.store.data().io;
     let mut cx = project.cx();
+    host::set_max_clones(&mut cx, prefs.max_clones(own));
     let mut m = host::mem_mut(&mut cx);
-    m.set_f64(io_ptr + io::STAGE_WIDTH, cfg.width);
-    m.set_f64(io_ptr + io::STAGE_HEIGHT, cfg.height);
-    m.set_i32(io_ptr + io::FENCING, cfg.fencing as i32);
-    m.set_i32(io_ptr + io::MISC_LIMITS, cfg.misc_limits as i32);
-    m.set_i32(io_ptr + io::HQ_PEN, cfg.hq as i32);
-    m.set_i32(io_ptr + io::TURBO, turbo as i32);
+    m.set_f64(io_ptr + io::STAGE_WIDTH, own.width);
+    m.set_f64(io_ptr + io::STAGE_HEIGHT, own.height);
+    m.set_i32(io_ptr + io::FENCING, !on(Switch::OffStage) as i32);
+    m.set_i32(io_ptr + io::MISC_LIMITS, !on(Switch::NoMiscLimits) as i32);
+    m.set_i32(io_ptr + io::HQ_PEN, on(Switch::SharpPen) as i32);
+    m.set_i32(io_ptr + io::TURBO, on(Switch::Turbo) as i32);
+    m.set_u32(
+        io_ptr + io::LIST_LIMIT,
+        if on(Switch::EndlessLists) {
+            u32::MAX
+        } else {
+            host::LIST_LIMIT
+        },
+    );
 }
 
 fn handle_project_command<F>(
@@ -1514,17 +1519,6 @@ where
         }
         Command::SetPaused(paused) => {
             set_paused(a, paused, now, on_event);
-        }
-        Command::SetTurbo(turbo) => {
-            a.project.store.data_mut().turbo = turbo;
-            let io_ptr = a.project.store.data().io;
-            host::mem_mut(&mut a.project.cx()).set_i32(io_ptr + io::TURBO, turbo as i32);
-        }
-        Command::SetFramerate(fps) => {
-            let effective = effective_framerate(fps);
-            a.project.store.data_mut().step_ms = 1000.0 / effective;
-            a.pacer
-                .set_interval(Duration::from_secs_f64(1.0 / effective));
         }
         Command::Key { name, down } => {
             if down {
@@ -1576,7 +1570,7 @@ where
                 }
             }
         }
-        Command::Open(_) | Command::SetMuted(_) | Command::Quit => {}
+        Command::Open(_) | Command::SetPrefs(_) | Command::SetMuted(_) | Command::Quit => {}
     }
     Ok(())
 }
@@ -1699,7 +1693,7 @@ mod tests {
         assert!(!cfg.fencing);
         assert!(!cfg.misc_limits);
         assert!(cfg.max_clones >= 1_000_000.0);
-        assert_eq!(cfg.effective_framerate(), 60.0);
+        assert_eq!(effective_framerate(cfg.framerate), 60.0);
     }
 
     #[test]

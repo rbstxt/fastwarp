@@ -6,6 +6,8 @@ use crate::picture::{Bubble, Line, Look, Mailbox, Picture, Run, Stamp};
 use rw_native_engine::render::{Bounds, ColorQuery, CostumeSpec, Metrics, Renderer, Source};
 use rw_native_engine::render_cpu::{CostumeCatalog, CpuRenderer};
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
 const LINE_BYTES: usize = std::mem::size_of::<Line>();
@@ -20,6 +22,8 @@ pub struct StageRenderer {
     picture: Picture,
     stage: [f32; 2],
     high_quality: bool,
+    /// What `high_quality` should be, set from outside while the project owns the renderer.
+    wanted_quality: Arc<AtomicBool>,
     asks_colors: bool,
     asks_touching: bool,
     bubbles: HashMap<u32, (String, bool)>,
@@ -38,6 +42,7 @@ impl StageRenderer {
             picture: Picture::default(),
             stage: [480.0, 360.0],
             high_quality: false,
+            wanted_quality: Arc::default(),
             asks_colors: true,
             asks_touching: false,
             bubbles: HashMap::new(),
@@ -49,10 +54,16 @@ impl StageRenderer {
         }
     }
 
-    pub fn set_high_quality(&mut self, on: bool) {
+    /// Turns the "high quality pen" on and off from the next frame on.
+    pub fn quality_switch(&self) -> Arc<AtomicBool> {
+        self.wanted_quality.clone()
+    }
+
+    fn set_high_quality(&mut self, on: bool) {
         if self.high_quality != on {
             self.high_quality = on;
             self.cpu.set_high_quality(on);
+            self.sent_first = false;
         }
     }
 
@@ -307,6 +318,7 @@ impl Renderer for StageRenderer {
     }
 
     fn draw_frame(&mut self, mem: &[u8], cmd: u32, targets: &[u32]) {
+        self.set_high_quality(self.wanted_quality.load(Relaxed));
         self.copy_pen(mem, cmd);
         // CpuRenderer::draw_frame only updates SVG mip scales for touching/color queries and logs pen commands
         // when color questions exist. When a project asks neither, calling it does useless work on every frame.

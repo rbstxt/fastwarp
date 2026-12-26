@@ -651,6 +651,13 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
     crate::scheduler::install(cx, scripts)
 }
 
+/// How many clones there may be from now on.
+pub fn set_max_clones(cx: &mut Cx, most: u32) {
+    let (m, h) = split(cx);
+    h.max_clones = most;
+    MemMut(m).set_u32(h.threads.ctl + ctl::MOST, most);
+}
+
 /// Tells compiled code what clones of a sprite are like.
 fn install_sprite(cx: &mut Cx, i: u32, at: u32, hears: bool) -> Result<()> {
     let h = cx.data();

@@ -5,6 +5,7 @@
 mod gpu;
 mod overlay;
 mod picture;
+mod prefs;
 mod present;
 mod session;
 mod sound;
@@ -31,6 +32,7 @@ struct Cli {
     engine: Option<PathBuf>,
     timing: bool,
     turbo: bool,
+    options: bool,
     fps: Option<f64>,
     shoot: Option<PathBuf>,
     frames: u64,
@@ -49,6 +51,7 @@ where
         match arg.as_str() {
             "--timing" => cli.timing = true,
             "--turbo" => cli.turbo = true,
+            "--options" => cli.options = true,
             "--fps" => {
                 let val = iter
                     .next()
@@ -117,6 +120,7 @@ fn main() -> Result<()> {
         engine_dir: cli.engine,
         timing: cli.timing,
         turbo: cli.turbo,
+        options: cli.options,
         fps: cli.fps,
     })
 }

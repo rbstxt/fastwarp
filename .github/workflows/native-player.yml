@@ -81,7 +81,7 @@ jobs:
             kill -0 $app || { echo "the player ended by itself"; exit 1; }
             ps -o rss=,time= -p $app || true; kill $app; wait $app || true
           }
-          look welcome; look project default.sb3; look pen tools/pixeldiff/fixtures/costume-latency.sb3
+          look welcome; look options --options --fps 60 default.sb3; look project default.sb3; look pen tools/pixeldiff/fixtures/costume-latency.sb3
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "screens-${{ runner.os }}", path: screens, if-no-files-found: ignore, retention-days: 7 }

@@ -2,6 +2,7 @@
 //! drag-and-drop, macOS `application:openURLs:`.
 
 use crate::picture::Mailbox;
+use crate::prefs::{Prefs, Switch};
 use crate::present::Presenter;
 use crate::session::{Command, SessionEvent, SessionHandle};
 use crate::ui::{BAR_HEIGHT, DEFAULT_STAGE_H, DEFAULT_STAGE_W, Hit, Language, Screen, Ui};
@@ -23,6 +24,8 @@ pub struct Launch {
     pub engine_dir: Option<PathBuf>,
     pub timing: bool,
     pub turbo: bool,
+    /// Starts with the options open.
+    pub options: bool,
     pub fps: Option<f64>,
 }
 
@@ -114,12 +117,20 @@ pub fn run(launch: Launch) -> Result<()> {
     #[cfg(target_os = "macos")]
     macos_open::install(proxy.clone());
 
+    let mut prefs = Prefs::load();
+    // The command line counts for this start only.
+    let kept = prefs.clone();
+    if launch.turbo {
+        prefs.turbo = Some(true);
+    }
+    prefs.fps = launch.fps.or(prefs.fps);
+    let saves = prefs == kept;
     let mailbox = Mailbox::default();
     let session_proxy = proxy.clone();
     let (session, session_join) = SessionHandle::spawn(
         launch.engine_dir.clone(),
         launch.timing,
-        launch.turbo,
+        prefs.clone(),
         mailbox.clone(),
         move |ev| {
             let _ = session_proxy.send_event(AppEvent::Session(ev));
@@ -146,8 +157,11 @@ pub fn run(launch: Launch) -> Result<()> {
         active_slider: None,
         visible: true,
         startup_opened: false,
+        saves,
     };
 
+    app.ui.set_prefs(prefs);
+    app.ui.open_options(app.launch.options);
     event_loop.run_app(&mut app).context("event loop failed")?;
     app.session.send(Command::Quit);
     let _ = session_join.join();
@@ -173,6 +187,8 @@ struct PlayerApp {
     active_slider: Option<ActiveSlider>,
     visible: bool,
     startup_opened: bool,
+    /// Whether changed options are kept for the next start.
+    saves: bool,
 }
 
 impl PlayerApp {
@@ -181,6 +197,27 @@ impl PlayerApp {
         self.active_slider = None;
         self.pointer_on_stage = false;
         self.session.send(Command::Open(path));
+    }
+
+    fn change_prefs(&mut self, change: impl FnOnce(&mut Prefs)) {
+        let mut prefs = self.ui.prefs.clone();
+        change(&mut prefs);
+        if self.saves {
+            prefs.save();
+        }
+        self.session.send(Command::SetPrefs(prefs.clone()));
+        self.ui.set_prefs(prefs);
+        self.sync_overlay_and_redraw();
+    }
+
+    fn flip(&mut self, switch: Switch) {
+        let own = self.ui.own.clone();
+        self.change_prefs(|prefs| prefs.toggle(&own, switch));
+    }
+
+    fn show_options(&mut self, open: bool) {
+        self.ui.open_options(open);
+        self.sync_overlay_and_redraw();
     }
 
     fn open_file_dialog(&mut self) {
@@ -331,6 +368,14 @@ impl PlayerApp {
                 self.toggle_fullscreen();
                 true
             }
+            Key::Named(NamedKey::Escape) if self.ui.options_open => {
+                self.show_options(false);
+                true
+            }
+            Key::Character(s) if primary && s.as_str() == "," => {
+                self.show_options(!self.ui.options_open);
+                true
+            }
             Key::Named(NamedKey::Escape)
                 if self.ui.fullscreen && !self.ui.ask_field.is_composing() =>
             {
@@ -450,13 +495,20 @@ impl PlayerApp {
             return;
         }
 
-        match self.ui.hit_test(lx, ly) {
+        let hit = self.ui.hit_test(lx, ly);
+        if self.ui.options_open && matches!(hit, Hit::Stage | Hit::Background) {
+            // This click only closes the options.
+            self.show_options(false);
+            return;
+        }
+        match hit {
+            Hit::Options => self.show_options(!self.ui.options_open),
+            Hit::PickRate(rate) => self.change_prefs(|prefs| prefs.fps = rate),
+            Hit::PickVolume(volume) => self.change_prefs(|prefs| prefs.volume = volume),
+            Hit::Flip(switch) => self.flip(switch),
             Hit::Flag if self.modifiers.shift_key() => {
                 // Shift+clicking the green flag toggles Turbo Mode, matching Scratch / TurboWarp.
-                let next = !self.ui.turbo;
-                self.ui.set_turbo(next);
-                self.session.send(Command::SetTurbo(next));
-                self.sync_overlay_and_redraw();
+                self.flip(Switch::Turbo);
             }
             Hit::Flag => self.session.send(Command::GreenFlag),
             Hit::Pause => self.session.send(Command::SetPaused(!self.ui.paused)),
@@ -490,7 +542,7 @@ impl PlayerApp {
                 });
                 self.session.send(Command::MonitorSlider { id, value: val });
             }
-            Hit::MonitorList { .. } | Hit::Toolbar | Hit::Background => {}
+            Hit::MonitorList { .. } | Hit::OptionsPanel | Hit::Toolbar | Hit::Background => {}
             Hit::Stage => {
                 if self.ui.screen == Screen::Running {
                     self.pointer_on_stage = true;
@@ -532,17 +584,8 @@ impl PlayerApp {
                 self.update_ime_allowed();
                 self.sync_overlay_and_redraw();
             }
-            SessionEvent::Loaded {
-                name,
-                width,
-                height,
-                turbo,
-                framerate: _,
-            } => {
-                self.ui.set_loaded(name.clone(), width, height, turbo);
-                if let Some(fps) = self.launch.fps {
-                    self.session.send(Command::SetFramerate(fps));
-                }
+            SessionEvent::Loaded { name, own } => {
+                self.ui.set_loaded(name.clone(), own);
                 if let Some(w) = &self.window {
                     w.set_title(&format!("{name} - {}", self.ui.lang.strings().app_title));
                 }

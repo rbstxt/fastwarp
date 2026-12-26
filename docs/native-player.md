@@ -43,16 +43,25 @@ not try to catch up. While the window cannot be seen the scripts go on (as sound
 | --- | --- |
 | `main.rs`, `window.rs` | window, events, file dialog, drag and drop, command line |
 | `session.rs` | the scripts' thread: load, green flag, stop, pause, frame times, input, questions, monitors |
+| `prefs.rs` | the options, and the file that keeps them |
 | `picture.rs` | what goes from the scripts to the drawing thread |
 | `stage.rs` | `StageRenderer`, the engine's `Renderer`: questions go to `CpuRenderer`, frames into the mailbox |
 | `gpu/` | costumes as textures, pen layer, sprites with effects, bubbles, the overlay; also off screen for tests |
 | `ui.rs` | the overlay: welcome, buttons, monitors, the question, messages |
 | `sound/` | decoder, mixer and output; music and drums |
 
+## Options
+
+The button with the two sliders (or Cmd/Ctrl+`,`) opens them: frame rate, volume, high quality pen, turbo mode, and Scratch's
+limits on clones, the edges of the stage, sizes and lists. `prefs.rs` holds them. They go before what the project asks for in
+TurboWarp's settings comment, take effect at once and are kept in `options.json` in the user's folder for settings. All are off
+at first, so a project runs as in Scratch.
+
 ## Command line
 
 `fastwarp-native-player [PROJECT.sb3]` plays a file without asking. `--shoot OUT.png --frames N PROJECT.sb3` plays N frames in made-up
-time without a window and writes the picture the GPU made; the checks use it. `--timing` prints load time, frame times and memory at the end.
+time without a window and writes the picture the GPU made; the checks use it. `--fps N`, `--turbo` and
+`--options` (starts with the options open) count for one start. `--timing` prints load time, frame times and memory at the end.
 
 ## Checks
 

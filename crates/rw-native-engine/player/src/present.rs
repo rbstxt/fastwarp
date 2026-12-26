@@ -512,6 +512,14 @@ fn write_icon_svg(out: &mut String, kind: IconKind, x: f32, y: f32, w: f32, h: f
                 "<g transform=\"translate({x:.2},{y:.2}) scale({sx:.4},{sy:.4})\"><path fill=\"none\" stroke=\"{col}\" stroke-opacity=\"{alpha:.3}\" stroke-width=\"2.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M4 12.5l5.5 5.5L20 6.5\"/></g>"
             );
         }
+        IconKind::Options => {
+            let sx = w / 24.0;
+            let sy = h / 24.0;
+            let _ = write!(
+                out,
+                "<g transform=\"translate({x:.2},{y:.2}) scale({sx:.4},{sy:.4})\" stroke=\"{col}\" stroke-opacity=\"{alpha:.3}\" stroke-width=\"2\" stroke-linecap=\"round\" fill=\"none\"><path d=\"M3 7h9M18 7h3M3 17h3M12 17h9\"/><circle cx=\"15\" cy=\"7\" r=\"3\"/><circle cx=\"9\" cy=\"17\" r=\"3\"/></g>"
+            );
+        }
         IconKind::OpenFile => {
             let sx = w / 24.0;
             let sy = h / 24.0;

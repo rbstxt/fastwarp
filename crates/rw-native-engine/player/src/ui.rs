@@ -4,7 +4,8 @@
 //! `Overlay` is only rebuilt when something visible changes, keeping idle frames completely free.
 
 use crate::overlay::{Align, Color, Draw, Icon, IconKind, Overlay, Rect, Text};
-use crate::session::{AskPrompt, MonitorMode, MonitorSnapshot};
+use crate::prefs::{Prefs, RATES, SWITCHES, Switch, VOLUMES};
+use crate::session::{AskPrompt, MonitorMode, MonitorSnapshot, TwConfig};
 
 /// Default Scratch stage dimensions in stage units.
 pub const DEFAULT_STAGE_W: f64 = 480.0;
@@ -122,6 +123,11 @@ pub struct Strings {
     pub list_length_prefix: &'static str,
     pub paused_badge: &'static str,
     pub turbo_badge: &'static str,
+    pub own_rate: &'static str,
+    pub volume: &'static str,
+    /// In the order of `SWITCHES`.
+    pub switches: [&'static str; SWITCHES.len()],
+    pub rate_hint: &'static str,
     pub err_scratch1: &'static str,
     pub err_scratch2: &'static str,
     pub err_sprite: &'static str,
@@ -143,6 +149,17 @@ static JA: Strings = Strings {
     list_length_prefix: "長さ",
     paused_badge: "一時停止",
     turbo_badge: "ターボ",
+    own_rate: "作品の設定",
+    volume: "音量",
+    switches: [
+        "高画質ペン（拡大しても線がきれい）",
+        "ターボモード",
+        "クローン数を無制限にする",
+        "スプライトを画面の外まで動かせる",
+        "その他の制限を解除（大きさなど）",
+        "リストの20万件制限を解除",
+    ],
+    rate_hint: "FPSを変えると、動きまで速くなる作品もあります",
     err_scratch1: "Scratch 1.4のプロジェクトは開けません。Scratch 3.0 (.sb3) を選んでください。",
     err_scratch2: "Scratch 2.0のプロジェクトは開けません。Scratch 3.0 (.sb3) を選んでください。",
     err_sprite: "スプライトファイルは開けません。プロジェクト (.sb3) を選んでください。",
@@ -164,6 +181,17 @@ static EN: Strings = Strings {
     list_length_prefix: "length",
     paused_badge: "Paused",
     turbo_badge: "Turbo",
+    own_rate: "Project",
+    volume: "Volume",
+    switches: [
+        "High quality pen (sharp when enlarged)",
+        "Turbo mode",
+        "Unlimited clones",
+        "Let sprites leave the stage",
+        "Remove other limits (size and more)",
+        "Remove the 200,000 item list limit",
+    ],
+    rate_hint: "Some projects also move faster at another FPS",
     err_scratch1: "This is a Scratch 1.4 project. Only Scratch 3.0 (.sb3) files can be opened.",
     err_scratch2: "This is a Scratch 2.0 project. Only Scratch 3.0 (.sb3) files can be opened.",
     err_sprite: "This is a sprite file, not a project. Please choose an .sb3 project.",
@@ -446,6 +474,13 @@ pub enum Hit {
     Stop,
     Sound,
     Fullscreen,
+    /// Opens and closes the options.
+    Options,
+    /// The options themselves, between the things to click.
+    OptionsPanel,
+    PickRate(Option<f64>),
+    PickVolume(f64),
+    Flip(Switch),
     OpenButton,
     AskInput,
     AskSubmit,
@@ -517,7 +552,10 @@ pub struct Ui {
     pub project_name: String,
     pub paused: bool,
     pub muted: bool,
-    pub turbo: bool,
+    pub prefs: Prefs,
+    /// The settings of the project itself.
+    pub own: TwConfig,
+    pub options_open: bool,
     pub fullscreen: bool,
     pub bar_revealed: bool,
     pub file_hovered: bool,
@@ -544,7 +582,9 @@ impl Ui {
             project_name: String::new(),
             paused: false,
             muted: false,
-            turbo: false,
+            prefs: Prefs::default(),
+            own: TwConfig::default(),
+            options_open: false,
             fullscreen: false,
             bar_revealed: false,
             file_hovered: false,
@@ -619,7 +659,9 @@ impl Ui {
     /// Updates fullscreen top-bar auto-reveal and button hover highlight. Returns true if the overlay changed.
     pub fn on_pointer_move(&mut self, x: f32, y: f32) -> bool {
         if self.fullscreen {
-            let reveal = if self.bar_revealed {
+            let reveal = if self.options_open {
+                true
+            } else if self.bar_revealed {
                 y <= BAR_HEIGHT + 8.0
             } else {
                 y <= FULLSCREEN_REVEAL_TOP
@@ -644,6 +686,10 @@ impl Ui {
             | Hit::Stop
             | Hit::Sound
             | Hit::Fullscreen
+            | Hit::Options
+            | Hit::PickRate(_)
+            | Hit::PickVolume(_)
+            | Hit::Flip(_)
             | Hit::OpenButton
             | Hit::AskSubmit) => Some(h),
             _ => None,
@@ -666,13 +712,13 @@ impl Ui {
         self.dirty = true;
     }
 
-    pub fn set_loaded(&mut self, name: String, width: f64, height: f64, turbo: bool) {
+    pub fn set_loaded(&mut self, name: String, own: TwConfig) {
         self.project_name = name;
         self.screen = Screen::Running;
-        self.turbo = turbo;
         self.paused = false;
         self.notice = None;
-        self.set_stage_size(width, height);
+        self.set_stage_size(own.width, own.height);
+        self.own = own;
         self.dirty = true;
     }
 
@@ -732,9 +778,16 @@ impl Ui {
         }
     }
 
-    pub fn set_turbo(&mut self, turbo: bool) {
-        if self.turbo != turbo {
-            self.turbo = turbo;
+    pub fn set_prefs(&mut self, prefs: Prefs) {
+        if self.prefs != prefs {
+            self.prefs = prefs;
+            self.dirty = true;
+        }
+    }
+
+    pub fn open_options(&mut self, open: bool) {
+        if self.options_open != open {
+            self.options_open = open;
             self.dirty = true;
         }
     }
@@ -801,6 +854,9 @@ impl Ui {
 
         if self.layout.bar_visible {
             self.build_toolbar();
+        }
+        if self.options_open {
+            self.build_options();
         }
         true
     }
@@ -895,9 +951,20 @@ impl Ui {
             self.fullscreen,
         );
 
+        let right_options_x = (right_sound_x - gap - btn_size).max(104.0);
+        self.push_bar_button(
+            right_options_x,
+            btn_y,
+            btn_size,
+            Hit::Options,
+            IconKind::Options,
+            TEXT_LIGHT,
+            self.options_open,
+        );
+
         // Project name (and status badge) centered in the remaining space.
         let title_x = 8.0 + (btn_size + gap) * 3.0 + 8.0;
-        let title_w = (right_sound_x - title_x - 8.0).max(0.0);
+        let title_w = (right_options_x - title_x - 8.0).max(0.0);
         if title_w > 24.0 {
             let s = self.lang.strings();
             let mut title = if self.project_name.is_empty() {
@@ -909,7 +976,7 @@ impl Ui {
                 title.push_str("  [");
                 title.push_str(s.paused_badge);
                 title.push(']');
-            } else if self.turbo && self.screen == Screen::Running {
+            } else if self.prefs.is_on(&self.own, Switch::Turbo) && self.screen == Screen::Running {
                 title.push_str("  [");
                 title.push_str(s.turbo_badge);
                 title.push(']');
@@ -967,6 +1034,171 @@ impl Ui {
             h: size,
             hit,
         });
+    }
+
+    fn build_options(&mut self) {
+        const WIDTH: f32 = 312.0;
+        const ROW: f32 = 26.0;
+        const EDGE: f32 = 10.0;
+        let s = self.lang.strings();
+        let x = (self.layout.win_w - WIDTH - 6.0).max(0.0);
+        let mut y = BAR_HEIGHT + 4.0;
+        let height = ROW * (SWITCHES.len() as f32 + 2.0) + EDGE * 2.0 + 18.0;
+        self.overlay.items.push(Draw::Rect(Rect {
+            x,
+            y,
+            w: WIDTH,
+            h: height,
+            radius: 10.0,
+            fill: BAR_BG,
+            stroke: Some((BAR_BORDER, 1.0)),
+        }));
+        self.hits.push(HitRegion {
+            x,
+            y,
+            w: WIDTH,
+            h: height,
+            hit: Hit::OptionsPanel,
+        });
+        y += EDGE;
+        let rates = RATES.map(|rate| {
+            let label = rate.map_or(s.own_rate.to_owned(), |fps| fps.to_string());
+            (label, Hit::PickRate(rate), self.prefs.fps == rate)
+        });
+        self.push_choices(x + EDGE, y, ROW, "FPS", &rates);
+        y += ROW;
+        let volumes = VOLUMES.map(|volume| {
+            let label = format!("{:.0}%", volume * 100.0);
+            (label, Hit::PickVolume(volume), self.prefs.volume == volume)
+        });
+        self.push_choices(x + EDGE, y, ROW, s.volume, &volumes);
+        y += ROW;
+        for (switch, label) in SWITCHES.into_iter().zip(s.switches) {
+            let (hit, on) = (Hit::Flip(switch), self.prefs.is_on(&self.own, switch));
+            if self.hovered.as_ref() == Some(&hit) {
+                self.overlay.items.push(Draw::Rect(Rect {
+                    x: x + 4.0,
+                    y,
+                    w: WIDTH - 8.0,
+                    h: ROW,
+                    radius: 5.0,
+                    fill: BTN_HOVER,
+                    stroke: None,
+                }));
+            }
+            self.overlay.items.push(Draw::Rect(Rect {
+                x: x + EDGE,
+                y: y + 5.0,
+                w: 16.0,
+                h: 16.0,
+                radius: 4.0,
+                fill: if on { ACCENT_BLUE } else { BG_COLOR },
+                stroke: Some((if on { ACCENT_BLUE } else { TEXT_MUTED }, 1.0)),
+            }));
+            if on {
+                self.overlay.items.push(Draw::Icon(Icon {
+                    x: x + EDGE + 2.0,
+                    y: y + 7.0,
+                    w: 12.0,
+                    h: 12.0,
+                    kind: IconKind::Check,
+                    color: Color::rgb(255, 255, 255),
+                }));
+            }
+            self.push_label(
+                x + EDGE + 24.0,
+                y,
+                WIDTH - EDGE * 2.0 - 24.0,
+                ROW,
+                label,
+                12.5,
+                TEXT_LIGHT,
+                Align::Left,
+            );
+            self.hits.push(HitRegion {
+                x,
+                y,
+                w: WIDTH,
+                h: ROW,
+                hit,
+            });
+            y += ROW;
+        }
+        self.push_label(
+            x + EDGE,
+            y + 2.0,
+            WIDTH - EDGE * 2.0,
+            18.0,
+            s.rate_hint,
+            11.0,
+            TEXT_MUTED,
+            Align::Left,
+        );
+    }
+
+    /// A row of which one is picked.
+    fn push_choices(
+        &mut self,
+        x: f32,
+        y: f32,
+        h: f32,
+        label: &str,
+        choices: &[(String, Hit, bool)],
+    ) {
+        const SIZE: f32 = 60.0;
+        self.push_label(x, y, 48.0, h, label, 12.5, TEXT_LIGHT, Align::Left);
+        for (i, (name, hit, picked)) in choices.iter().enumerate() {
+            let left = x + 48.0 + i as f32 * (SIZE + 1.0);
+            let hovered = self.hovered.as_ref() == Some(hit);
+            self.overlay.items.push(Draw::Rect(Rect {
+                x: left,
+                y: y + 2.0,
+                w: SIZE,
+                h: h - 4.0,
+                radius: 5.0,
+                fill: if *picked {
+                    ACCENT_BLUE
+                } else if hovered {
+                    BTN_ACTIVE
+                } else {
+                    BTN_HOVER
+                },
+                stroke: None,
+            }));
+            self.push_label(left, y, SIZE, h, name, 11.5, TEXT_LIGHT, Align::Center);
+            self.hits.push(HitRegion {
+                x: left,
+                y,
+                w: SIZE,
+                h,
+                hit: hit.clone(),
+            });
+        }
+    }
+
+    fn push_label(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        text: &str,
+        size: f32,
+        color: Color,
+        align: Align,
+    ) {
+        self.overlay.items.push(Draw::Text(Text {
+            x,
+            y,
+            w,
+            h,
+            text: text.to_owned(),
+            size,
+            color,
+            align,
+            bold: false,
+            clip: Some([x, y, w, h]),
+        }));
     }
 
     fn build_center_card(&mut self) {
@@ -1734,6 +1966,34 @@ mod tests {
     }
 
     #[test]
+    fn options_open_flip_and_show() {
+        let mut ui = Ui::new(Language::Ja, 960.0, 720.0 + BAR_HEIGHT);
+        assert_eq!(ui.hit_test(876.0, 18.0), Hit::Options);
+        let closed = ui.overlay.items.len();
+        ui.open_options(true);
+        assert!(ui.rebuild_if_dirty() && ui.overlay.items.len() > closed);
+        let found = |ui: &Ui, hit: &Hit| {
+            ui.hits
+                .iter()
+                .any(|r| r.hit == *hit && ui.hit_test(r.x + r.w * 0.5, r.y + r.h * 0.5) == *hit)
+        };
+        for hit in [
+            Hit::PickRate(Some(60.0)),
+            Hit::PickRate(None),
+            Hit::PickVolume(0.5),
+            Hit::Flip(Switch::SharpPen),
+            Hit::Flip(Switch::EndlessLists),
+        ] {
+            assert!(found(&ui, &hit), "{hit:?}");
+        }
+        // The edge of the panel is not the stage.
+        assert_eq!(ui.hit_test(944.0, BAR_HEIGHT + 8.0), Hit::OptionsPanel);
+        ui.open_options(false);
+        ui.rebuild_if_dirty();
+        assert_eq!(ui.overlay.items.len(), closed);
+    }
+
+    #[test]
     fn overlay_hit_tests_cover_toolbar_welcome_ask_and_monitors() {
         let mut ui = Ui::new(Language::Ja, 960.0, 720.0 + BAR_HEIGHT);
         assert_eq!(ui.hit_test(20.0, 18.0), Hit::Flag);
@@ -1763,7 +2023,7 @@ mod tests {
 
         // Running with a slider monitor and an ask prompt.
         ui.set_fullscreen(false);
-        ui.set_loaded("demo".into(), 480.0, 360.0, false);
+        ui.set_loaded("demo".into(), TwConfig::default());
         ui.set_monitors(vec![MonitorSnapshot {
             id: "v1".into(),
             mode: MonitorMode::Slider,
