@@ -35,7 +35,8 @@ export function startWarmup (source, runtime, {
     WorkerImpl = null,
     workerURL = new URL('./warmup-worker.js', import.meta.url),
     watchVisibility = true,
-    timeoutSlack = 1000
+    timeoutSlack = 1000,
+    maxMemoryBytes = WARMUP_MAX_RT_MEMORY_BYTES
 } = {}) {
     if (!WorkerImpl && typeof Worker !== 'function') return null;
     if (!warmupEligible(source, runtime)) return null;
@@ -102,6 +103,7 @@ export function startWarmup (source, runtime, {
             image: image.buffer,
             metrics: metrics.buffer,
             metricCount: source.metricCount || 0,
+            maxMemoryBytes,
             info: source.info
         }, [image.buffer, metrics.buffer]);
     } catch (error) {
