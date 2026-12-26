@@ -49,22 +49,32 @@ fn input_bits(mut c: C, v: u64) {
     }
 }
 
-pub fn replay_begin(mut c: C, first: u64) -> Replay {
+pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
     let r = Replay { base: 0, inputs: [], outputs: [], check: NONE }
-    if !c.replay || c.p == NONE || c.sm || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return r }
+    if !c.replay || c.p == NONE || c.sm != single || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return r }
     let i = first
     let costly = false
     while i != 0 {
         let s = c.ss[i]
         if s.op == Sp.Repeat && c.ns[s.a].op == Op.Num && c.ns[s.a].f >= 128.0 { costly = true }
+        if single { break }
         i = s.nx
     }
-    if !costly || !stable_body(c, first) { return r }
+    if !costly { return r }
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
-    walk(c, first, mut m)
-    // 先頭の代入より前に読まない変数は結果だけにする
     let seen = Vec.filled<u64>(c.vs.len() + 1, 0)
-    i = first
+    if single {
+        // 中断できる関数の引数はフレーム内。まず引数なしだけ扱う
+        let s = c.ss[first]
+        if c.ps[c.p].an != 0 || s.y || !stable_body(c, s.b) { return r }
+        walk_one(c, s, mut m)
+        i = 0
+    } else {
+        if !stable_body(c, first) { return r }
+        walk(c, first, mut m)
+        i = first
+    }
+    // 先頭の代入より前に読まない変数は結果だけにする
     while i != 0 && c.ss[i].op == Sp.Set {
         let s = c.ss[i]
         see(c, s.b, mut seen)
@@ -79,6 +89,7 @@ pub fn replay_begin(mut c: C, first: u64) -> Replay {
     for a in 0..c.ps[c.p].an { r.inputs.push(c.vs.len() + a) }
     let slots = 1 + r.inputs.len() + r.outputs.len()
     if r.outputs.len() == 0 || slots > 48 || c.record_slots + slots > 4096 { return r }
+    if single { flush(mut c) }
     r.base = 4 + c.record_slots
     c.record_slots += slots
     global_slot(mut c, 0x23, r.base)
@@ -104,9 +115,9 @@ pub fn replay_begin(mut c: C, first: u64) -> Replay {
             global_slot(mut c, 0x23, r.base + 1 + r.inputs.len() + k)
             c.mem(I64ST, off)
         }
-        c.b(0x0F)
+        if single { else_(mut c) } else { c.b(0x0F) }
     }
-    end(mut c)
+    if !single || c.verify_replay { end(mut c) }
     c.i64(0)
     global_slot(mut c, 0x24, r.base)
     for k in 0..r.inputs.len() {
@@ -143,4 +154,8 @@ pub fn replay_end(mut c: C, r: Replay) {
     }
     c.b(0xAD)
     global_slot(mut c, 0x24, r.base)
+    if c.sm && !c.verify_replay {
+        end(mut c)
+        forget_all(mut c)
+    }
 }

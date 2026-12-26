@@ -39,3 +39,21 @@ for (let i = 0; i < 60; i++) {
     }
 }
 console.log('60 cases passed');
+
+// The wait makes the procedure resumable. Only the straight-through loop is reusable.
+for (const mode of ['reuse', 'checkReuse']) {
+    const b = new ProjectBuilder();
+    const p = b.procedure('pause', [], [
+        b.stmt('control_wait', {DURATION: 0}),
+        b.setVar('n', b.expr('sensing_mousex')),
+        b.stmt('control_repeat', {TIMES: 501, SUBSTACK: b.chain([b.setVar('n', b.expr('operator_subtract', {NUM1: 1, NUM2: b.variableExpr('n')}))])}),
+        b.changeVar('total', b.variableExpr('n'))
+    ], {warp: true});
+    b.flag([b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.callProc(p, [])})]);
+    const {runtime} = await compileProject({projectBytes: Buffer.from(JSON.stringify(b.json())), rtBytes, bwcBytes, env: {[mode]: true}});
+    runtime.greenFlag();
+    for (let i = 0; i < 10; i++) runtime.step();
+    const t = runtime.targets.find(t => !t.isStage);
+    assert.equal(t.readVariable(t.info.variables.find(v => v.name === 'total')), 3);
+    assert.equal(runtime.projectExports.reuse_hits?.value, 2n);
+}
