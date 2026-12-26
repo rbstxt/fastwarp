@@ -265,6 +265,7 @@ const fastEngine = port => async () => {
                 window.frameRows = [];
                 window.t0 = performance.now();
                 window.__stats = {hostDraw: 0, renderDraw: 0, drew: 0, unchanged: 0, same: 0, penHeld: 0};
+                window.__webgpu = {getCurrentTexture: 0, submit: 0, submits: 0};
             };
             vm.runtime._step = function () {
                 const session = vm.blood.session();
