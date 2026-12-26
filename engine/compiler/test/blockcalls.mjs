@@ -342,6 +342,114 @@ async function externallyVisibleReads() {
   }
 }
 
+async function numericArguments() {
+  // A large warp procedure is called, not inlined. Its argument is numeric-only there, while the
+  // caller still uses the original text as text. Conversion at the boundary must be exactly CAST_NUMBER.
+  for (const x of ['007', ' -0 ', 'NaN', '1e2', '', 'abc', ' 0x10 ']) {
+    const b = builder();
+    const feed = b.proc('feed', ['x']);
+    const hot = b.proc('hot', ['x']);
+    hot.define([
+      b.out(b.op('add', b.arg('x'), 1)),
+      b.out(b.op('subtract', b.arg('x'), 1)),
+      b.out(b.op('multiply', b.arg('x'), 2)),
+      b.out(b.op('divide', 1, b.arg('x'))),
+      b.out(b.op('mod', b.arg('x'), 3)),
+      ...Array.from({length: 10}, (_, i) => b.out(b.op('add', b.arg('x'), i)))
+    ]);
+    feed.define([b.out(b.join(b.arg('x'), '!')), hot.call(b.arg('x'))]);
+    b.flag(feed.call(b.str(x)));
+    await check('numeric-only argument conversion ' + JSON.stringify(x), b.done());
+  }
+
+  // Boolean values can be plugged into a string-or-number input. Numeric conversion happens once,
+  // before the callee reads the argument as f64.
+  for (const x of [true, false]) {
+    const b = builder();
+    const feed = b.proc('feed', ['x']);
+    const hot = b.proc('hot', ['x']);
+    hot.define([
+      b.out(b.op('add', b.arg('x'), 1)),
+      ...Array.from({length: 12}, (_, i) => b.out(b.op('multiply', b.arg('x'), i + 1)))
+    ]);
+    feed.define([b.out(b.join(b.arg('x'), '!')), hot.call(b.arg('x'))]);
+    b.flag(feed.call(b.bool(x)));
+    await check('numeric-only boolean argument ' + x, b.done());
+  }
+
+  // A small callee is inlined. Its numeric-only argument is converted before being kept in the
+  // inline argument local, with the same result as a real call.
+  {
+    const b = builder();
+    const feed = b.proc('feed', ['x']);
+    const small = b.proc('small', ['x']);
+    small.define([b.out(b.op('add', b.arg('x'), 1)), b.out(b.op('divide', 1, b.arg('x')))]);
+    feed.define([b.out(b.join(b.arg('x'), '!')), small.call(b.arg('x'))]);
+    b.flag(feed.call(b.str(' -0 ')));
+    await check('numeric-only argument in inlined call', b.done());
+  }
+
+  // A yielding callee stores its arguments in its frame. The numeric-only slot holds the converted
+  // number across the wait, not the original string or boolean.
+  {
+    const b = builder();
+    const feed = b.proc('feed', ['x']);
+    const slow = b.proc('slow', ['x'], false);
+    slow.define([
+      ['control_wait', {DURATION: b.num(0)}],
+      b.out(b.op('add', b.arg('x'), 1)),
+      b.out(b.op('divide', 1, b.arg('x'))),
+      ...Array.from({length: 8}, (_, i) => b.out(b.op('multiply', b.arg('x'), i + 1)))
+    ]);
+    feed.define([b.out(b.join(b.arg('x'), '!')), slow.call(b.arg('x'))]);
+    b.flag(feed.call(b.str('007')));
+    await check('numeric-only argument in yielding call', b.done());
+  }
+
+  // Direct pass-through must propagate the callee's non-numeric use backwards. Without that,
+  // outer's argument would be converted before echo can observe the original text.
+  {
+    const b = builder();
+    const outer = b.proc('outer', ['x']);
+    const middle = b.proc('middle', ['x']);
+    const echo = b.proc('echo', ['x']);
+    echo.define([b.out(b.join(b.arg('x'), '!'))]);
+    middle.define([echo.call(b.arg('x'))]);
+    outer.define([middle.call(b.arg('x')), b.out(b.op('add', b.arg('x'), 1))]);
+    b.flag(outer.call(b.str('007')));
+    await check('numeric-only direct pass propagation', b.done());
+  }
+
+  // A return block is never numeric-only itself. A direct pass into it therefore also disqualifies
+  // the caller's argument, even when every use in the caller is numeric.
+  {
+    const b = builder();
+    const outer = b.proc('outer', ['x']);
+    const ret = b.proc('ret', ['x']);
+    ret.mutation.return = '1';
+    ret.define([['procedures_return', {VALUE: b.arg('x')}]]);
+    outer.define([b.out(b.join(ret.call(b.arg('x')), '!')), b.out(b.op('add', b.arg('x'), 1))]);
+    b.flag(outer.call(b.str('007')));
+    await check('numeric-only pass into return procedure', b.done());
+  }
+
+  // Recursion passes a numeric-only parameter on unchanged. The control parameter is compared and
+  // is not numeric-only, but x keeps its converted value (including the sign of zero) at the base case.
+  {
+    const b = builder();
+    const rec = b.proc('rec', ['d', 'x']);
+    rec.define([
+      b.iff(b.cmp('lt', b.arg('d'), 1),
+        [b.out(b.op('divide', 1, b.arg('x'))), b.out(b.op('add', b.arg('x'), 1))],
+        [rec.call(b.op('subtract', b.arg('d'), 1), b.arg('x'))])
+    ]);
+    const feed = b.proc('feed', ['x']);
+    feed.define([b.out(b.join(b.arg('x'), '!')), rec.call(3, b.arg('x'))]);
+    b.flag(feed.call(b.str(' -0 ')));
+    await check('numeric-only argument through recursion', b.done());
+  }
+}
+
 async function tailArgumentSwap() {
   // A tail call evaluates all of its arguments before replacing the current frame's arguments.
   // z is both read before write (in the base case) and changed before the jump (in the recursive case).
@@ -496,6 +604,7 @@ await argumentListIndexes();
 await argumentIndexValues();
 await comparedTextIndexes();
 await externallyVisibleReads();
+await numericArguments();
 await tailArgumentSwap();
 await recursiveArgumentCache();
 boundedInlineProjects();
