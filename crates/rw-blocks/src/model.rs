@@ -2506,24 +2506,7 @@ impl<'a> ParentRef<'a> {
     }
 }
 
-fn parent_map(workspace: &Workspace) -> BTreeMap<&str, ParentRef<'_>> {
-    let mut parents = BTreeMap::new();
-    for (id, block) in &workspace.blocks {
-        if let Some(next) = &block.next {
-            parents.insert(next.as_str(), ParentRef::Next(id.as_str()));
-        }
-        for (name, input) in &block.inputs {
-            for child in input.active.iter().chain(input.shadow.iter()) {
-                parents.insert(child.as_str(), ParentRef::Input(id.as_str(), name.as_str()));
-            }
-        }
-    }
-    parents
-}
-
-/// The old side of a diff is only looked up by id, so it does not need the sorted order of
-/// [`parent_map`].
-fn old_parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRef<'_>> {
+fn parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRef<'_>> {
     let mut parents = rustc_hash::FxHashMap::with_capacity_and_hasher(
         workspace.blocks.len(),
         Default::default(),
@@ -2543,7 +2526,7 @@ fn old_parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRe
 
 pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     let mut events = Vec::new();
-    let old_parents = old_parent_map(before);
+    let old_parents = parent_map(before);
     let new_parents = parent_map(after);
     for (id, var) in &after.variables {
         if let Some(old) = before.variables.get(id) {
@@ -2606,11 +2589,16 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
             events.push(json!({"type":"create","blockId":id,"ids":ids,"xml":xml}));
         }
     }
-    for (id, parent) in &new_parents {
-        if old_parents.get(id) == Some(parent) {
-            continue;
+    // Emit reparenting moves in child-id order, as the sorted parent map used to.
+    let mut reparented: Vec<(&str, ParentRef<'_>)> = Vec::new();
+    for (&id, &parent) in &new_parents {
+        if old_parents.get(id) != Some(&parent) {
+            reparented.push((id, parent));
         }
-        if before.blocks.contains_key(*id) || before.blocks.contains_key(parent.parent()) {
+    }
+    reparented.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (id, parent) in reparented {
+        if before.blocks.contains_key(id) || before.blocks.contains_key(parent.parent()) {
             let mut event = json!({"type":"move","blockId":id});
             parent.event(&mut event, "newParentId", "newInputName");
             events.push(event);

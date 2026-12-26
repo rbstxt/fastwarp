@@ -955,12 +955,21 @@ impl Layout {
             translated_scripts: Vec::new(),
         };
         let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
-        let mut width_cache: FxHashMap<String, f32> = FxHashMap::default();
+        let mut width_cache = WidthCache::default();
         let mut measures: FxHashMap<&str, Arc<Measure>> =
             FxHashMap::with_capacity_and_hasher(block_count, Default::default());
         let mut visiting: FxHashSet<&str> = FxHashSet::default();
         let mut row_cache = RowCache::default();
         let mut block_color_cache: FxHashMap<usize, [Color32; 3]> = FxHashMap::default();
+        // `editor-square-inputs` settings, resolved once instead of per block.
+        let square_theme = settings
+            .as_deref()
+            .filter(|settings| settings.enabled("editor-square-inputs"));
+        let square_inputs = [
+            square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "text")),
+            square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "number")),
+            square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "color")),
+        ];
         let mut static_measure_cache: FxHashMap<String, Arc<Measure>> = FxHashMap::default();
         let mut stroke_cache: FxHashMap<(usize, [u8; 4]), Arc<Measure>> = FxHashMap::default();
         let default_def = Definition::default();
@@ -1002,6 +1011,7 @@ impl Layout {
                                 &mut row_cache,
                                 &mut block_color_cache,
                                 &choices,
+                                square_inputs,
                                 rtl,
                                 debugger_blocks,
                                 flatten,
@@ -2434,35 +2444,33 @@ fn resolve_menu_label(
         .unwrap_or_else(|| value.to_owned())
 }
 
-fn cached_width(
-    ctx: &Context,
-    text: &str,
-    style: TextStyle,
-    cache: &mut FxHashMap<String, f32>,
-) -> f32 {
+/// Shaped label widths for one layout build, split by bidi direction.
+///
+/// The shaped width can differ per direction (a trailing space advances differently inside a
+/// bidi embedding, scratch-blocks/core/field.js:641-648), so only runs with the same direction
+/// override share a cache entry.
+#[derive(Default)]
+struct WidthCache {
+    plain: FxHashMap<String, f32>,
+    ltr: FxHashMap<String, f32>,
+    rtl: FxHashMap<String, f32>,
+}
+
+fn cached_width(ctx: &Context, text: &str, style: TextStyle, cache: &mut WidthCache) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    // The shaped width can differ per direction (a trailing space advances differently inside a
-    // bidi embedding, scratch-blocks/core/field.js:641-648), so only runs without a direction
-    // override share the plain-text cache entry.
-    if style.direction.is_none() {
-        if let Some(&w) = cache.get(text) {
-            return w;
-        }
-        let w = text::measure_width(ctx, text, style);
-        if text.len() <= 256 {
-            cache.insert(text.to_owned(), w);
-        }
-        return w;
-    }
-    let key = format!("{text}\u{0}{}", style.resolved_direction().is_rtl());
-    if let Some(&w) = cache.get(&key) {
+    let map = match style.direction {
+        None => &mut cache.plain,
+        Some(_) if style.resolved_direction().is_rtl() => &mut cache.rtl,
+        Some(_) => &mut cache.ltr,
+    };
+    if let Some(&w) = map.get(text) {
         return w;
     }
     let w = text::measure_width(ctx, text, style);
     if text.len() <= 256 {
-        cache.insert(key, w);
+        map.insert(text.to_owned(), w);
     }
     w
 }
@@ -2480,30 +2488,26 @@ impl Measure {
         settings: Option<&rw_addons::SettingsStore>,
         text_style: TextStyle,
         measured: &FxHashMap<&str, Arc<Measure>>,
-        width_cache: &mut FxHashMap<String, f32>,
+        width_cache: &mut WidthCache,
         row_cache: &mut RowCache,
         block_color_cache: &mut FxHashMap<usize, [Color32; 3]>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+        square_inputs: [bool; 3],
         rtl: bool,
         debugger_blocks: bool,
         flatten: Flatten,
     ) -> Self {
-        let square_setting = match block.opcode.as_str() {
-            "text" | "argument_editor_string_number" => Some("text"),
+        let square = match block.opcode.as_str() {
+            "text" | "argument_editor_string_number" => square_inputs[0],
             "math_number"
             | "math_integer"
             | "math_whole_number"
             | "math_positive_number"
             | "math_angle"
-            | "note" => Some("number"),
-            "colour_picker" => Some("color"),
-            _ => None,
+            | "note" => square_inputs[1],
+            "colour_picker" => square_inputs[2],
+            _ => false,
         };
-        let square = settings.is_some_and(|settings| {
-            settings.enabled("editor-square-inputs")
-                && square_setting
-                    .is_some_and(|key| settings.bool_setting("editor-square-inputs", key))
-        });
         let shape = if square {
             Shape::Square
         } else {
