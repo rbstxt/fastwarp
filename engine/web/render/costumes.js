@@ -403,34 +403,36 @@ export class CostumeStore {
             if (entry && lane < entry.lane) entry.lane = lane;
             return costume.opening;
         }
-        const entry = {costume, lane, start: null};
+        const entry = {costume, lane, done: null};
         costume._entry = entry;
-        costume.opening = new Promise(resolve => { entry.start = resolve; })
-            .then(() => costume.open())
-            .catch(error => console.warn(`costume ${costume.id}: ${error.message}`))
-            .then(() => {
-                this.inflight--;
-                costume._entry = null;
-                costume.imageLoaded = true;
-                this._outlineChanged();
-                this.unready.delete(costume);
-                this._pump();
-            });
+        costume.opening = new Promise(resolve => { entry.done = resolve; });
         this.queued.push(entry);
         this._pump();
         return costume.opening;
     }
 
     // Starts what there is room for, the most needed first, the rest in the order it came.
+    // The opening itself starts at once: a caller waiting synchronously, as a frame or a
+    // context restore does, finds the picture already on its way.
     _pump () {
         while (this.inflight < OPEN_ROOM && this.queued.length) {
             let best = 0;
             for (let i = 1; i < this.queued.length; i++) {
                 if (this.queued[i].lane < this.queued[best].lane) best = i;
             }
-            const entry = this.queued.splice(best, 1)[0];
+            const entry = this.queued.splice(best, 1)[0], costume = entry.costume;
             this.inflight++;
-            entry.start();
+            costume.open()
+                .catch(error => console.warn(`costume ${costume.id}: ${error.message}`))
+                .then(() => {
+                    this.inflight--;
+                    costume._entry = null;
+                    costume.imageLoaded = true;
+                    this._outlineChanged();
+                    this.unready.delete(costume);
+                    entry.done();
+                    this._pump();
+                });
         }
     }
 
