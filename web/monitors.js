@@ -1,6 +1,7 @@
 // Monitor actions, opcode labels, virtualized list monitors, and geometry follow
 // TurboWarp scratch-gui (Copyright Scratch Foundation and TurboWarp contributors, GPL-3.0).
 import {exportList, importList, parseListText} from './monitor-list.js';
+import {formatMonitorValue, safeStringify} from './monitor-format.js';
 import {createMonitorLayout} from './monitor-layout.js';
 import {animateDrop} from './dom-drop.js';
 import {guiText, guiTextArgs} from './i18n.js';
@@ -83,28 +84,6 @@ function listScrollMetrics(length, viewportHeight) {
 // (`components/monitor/list-monitor-scroller.jsx:23-32`).
 function listLengthLabel(length) {
     return guiTextArgs('gui.monitor.listMonitor.listLength', 'length {length}', {length});
-}
-
-function safeStringify(input) {
-    if (typeof input === 'object' && input !== null) {
-        const seen = new WeakSet();
-        return JSON.stringify(input, (_, v) => {
-            if (typeof v === 'object' && v !== null) {
-                if (seen.has(v)) return Array.isArray(v) ? '[...]' : '{...}';
-                seen.add(v);
-            }
-            return v;
-        });
-    }
-    if (Object.is(input, -0)) return '-0';
-    return `${input}`;
-}
-
-function formatMonitorValue(value) {
-    if (typeof value === 'number' && !Object.is(value, -0)) {
-        value = Number(value.toFixed(6));
-    }
-    return safeStringify(value);
 }
 
 function lookupExtensionColor(vm, opcode) {

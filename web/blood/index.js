@@ -13,6 +13,7 @@
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
+import {sameMonitorText} from '../monitor-format.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -699,9 +700,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             current.shown.set(record.id, items);
             return items;
         };
-        // Which monitors are shown, what they belong to and which variable or list they read rarely
-        // changes. Rebuilding it only after the monitor state was touched keeps a project with many
-        // hidden monitors from walking all of them every frame.
         let visibleEntries = null;
         const entries = () => {
             const state = runtime._monitorState;
@@ -724,7 +722,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 for (const entry of entries()) {
                     const {record, owner} = entry;
                     const value = owner && read(record, owner, entry);
-                    if (value !== undefined && !Object.is(value, record.value)) runtime.requestUpdateMonitor({id: record.id, value});
+                    if (value !== undefined && !Object.is(value, record.value)) {
+                        if (record.mode !== 'slider' && sameMonitorText(value, record.value)) record.value = value;
+                        else runtime.requestUpdateMonitor({id: record.id, value});
+                    }
                 }
             },
             setVisible(id, visible) {
