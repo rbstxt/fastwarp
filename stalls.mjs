@@ -243,15 +243,15 @@ const engines = {
             window.go = () => {
                 window.frameRows = [];
                 window.t0 = performance.now();
+                try {
+                    const gl0 = vm.blood.session()?.twin.renderer.gl;
+                    if (gl0) {
+                        const ext = gl0.getExtension('WEBGL_debug_renderer_info');
+                        window.glInfo = ext ? gl0.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl0.getParameter(gl0.RENDERER);
+                    }
+                } catch (e) {}
                 vm.greenFlag();
             };
-            try {
-                const gl0 = vm.blood.session()?.twin.renderer.gl;
-                if (gl0) {
-                    const ext = gl0.getExtension('WEBGL_debug_renderer_info');
-                    window.glInfo = ext ? gl0.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl0.getParameter(gl0.RENDERER);
-                }
-            } catch (e) {}
             vm.runtime._step = function () {
                 const session = vm.blood.session(), before = session?.frame;
                 installMethodSpies(session);
