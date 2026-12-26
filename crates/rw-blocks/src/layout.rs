@@ -1424,7 +1424,40 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                         if let Some(entry) = caches.row_measure_cache.get(&row_hash)
                             && entry.sig.matches(block, def_ptr, &measures, &chain)
                         {
-                            shared = Some(Arc::clone(&entry.measure));
+                            let mut cloned = (*entry.template).clone();
+                            let mut children_ok = true;
+                            let mut children =
+                                Vec::with_capacity(entry.child_names.len());
+                            for (name, (_, offset)) in
+                                entry.child_names.iter().zip(&entry.template.children)
+                            {
+                                let Some(name) = name else {
+                                    children_ok = false;
+                                    break;
+                                };
+                                let Some(child) = block
+                                    .inputs
+                                    .get(name)
+                                    .and_then(|input| input.visible())
+                                else {
+                                    children_ok = false;
+                                    break;
+                                };
+                                children.push((child.clone(), *offset));
+                            }
+                            if children_ok {
+                                cloned.children = children;
+                                for port in &mut cloned.ports {
+                                    match &mut port.socket {
+                                        Socket::Next(parent)
+                                        | Socket::Input(parent, _) => {
+                                            parent.clear();
+                                            parent.push_str(id);
+                                        }
+                                    }
+                                }
+                                shared = Some(Arc::new(cloned));
+                            }
                         }
                     }
                     let measure = match shared {
@@ -1454,11 +1487,27 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                             if let Some(key) = static_key {
                                 caches.static_measure_cache.insert(key, measure.clone());
                             } else if block.mutation.is_none() {
+                                let child_names = measure
+                                    .children
+                                    .iter()
+                                    .map(|(child_id, _)| {
+                                        block
+                                            .inputs
+                                            .iter()
+                                            .find(|(_, input)| {
+                                                input.visible().is_some_and(|visible| {
+                                                    visible == child_id
+                                                })
+                                            })
+                                            .map(|(name, _)| name.clone())
+                                    })
+                                    .collect();
                                 caches.row_measure_cache.insert(
                                     row_hash,
                                     RowEntry {
                                         sig: row_sig(block, def_ptr, &measures, &chain),
-                                        measure: Arc::clone(&measure),
+                                        template: Arc::clone(&measure),
+                                        child_names,
                                     },
                                 );
                             }
@@ -3036,7 +3085,10 @@ struct StackMetrics {
 
 struct RowEntry {
     sig: RowSig,
-    measure: Arc<Measure>,
+    template: Arc<Measure>,
+    /// Input name for each inline child in `template.children`, so a clone for another block can
+    /// point at that block's own input child ids.
+    child_names: Vec<Option<String>>,
 }
 
 struct RowSig {
