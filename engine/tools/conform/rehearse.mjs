@@ -1,0 +1,258 @@
+// usage: node tools/conform/rehearse.mjs [--reps 3] [--frames 240] [--out out/rehearse/all.json] [ids...]
+// Measures the first frames of the real player with and without the rehearsal worker. `engine/oldweb`
+// is a copy of engine/web with the base revision's host files; projects come from engine/corpus and
+// are never written anywhere else.
+import { existsSync } from 'node:fs';
+import { serve } from '../ref/server.mjs';
+import { allIds, launch, median, quantile, round, writeJson, parseArgs } from './common.mjs';
+
+const { opt, pos } = parseArgs();
+const ids = pos.length ? pos : allIds.slice(0, 12);
+const reps = +(opt.reps ?? 3);
+const frameCount = +(opt.frames ?? 240);
+const delays = String(opt.delays ?? '0,2000').split(',').map(x => +x).filter(x => Number.isFinite(x) && x >= 0);
+if (!reps || !frameCount || !delays.length) throw new Error('bad reps, frames or delays');
+const variants = opt.old === 'false' ? ['new'] : ['new', 'old'];
+
+const sum = xs => xs.reduce((a, b) => a + b, 0);
+const cpuStats = frames => {
+    const cpu = frames.map(frame => frame.cpu).filter(x => Number.isFinite(x));
+    if (!cpu.length) return {count: 0, total: null, mean: null, median: null, p95: null, max: null};
+    return {
+        count: cpu.length,
+        total: round(sum(cpu), 3),
+        mean: round(sum(cpu) / cpu.length, 3),
+        median: round(median(cpu), 3),
+        p95: round(quantile(cpu, 0.95), 3),
+        max: round(Math.max(...cpu), 3)
+    };
+};
+const segment = (frames, first, last) => cpuStats(frames.slice(first - 1, last));
+
+function pageUrl(server, variant) {
+    const dir = variant === 'old' ? 'oldweb' : 'web';
+    return `http://127.0.0.1:${server.address().port}/${dir}/index.html`;
+}
+
+async function sampleMemory(page) {
+    return await page.evaluate(async () => {
+        const out = {jsHeap: performance.memory ? performance.memory.usedJSHeapSize : null, measureMemory: null};
+        if (performance.measureMemory) {
+            try {
+                const measured = await performance.measureMemory();
+                out.measureMemory = measured.bytes || null;
+            } catch (_) { /* not available in every headless configuration */ }
+        }
+        return out;
+    }).catch(() => ({jsHeap: null, measureMemory: null}));
+}
+
+async function measure(server, variant, id, delay, {memory = false} = {}) {
+    const started = Date.now();
+    let browser = null, page = null;
+    try {
+        browser = await launch();
+        page = await browser.newPage({viewport: {width: 480, height: 360}});
+        const errors = [];
+        page.on('pageerror', error => errors.push(String(error).slice(0, 500)));
+        page.on('console', message => { if (message.type() === 'error') errors.push(message.text().slice(0, 500)); });
+        await page.goto(pageUrl(server, variant));
+        await page.waitForFunction(() => window.ref && window.ref.player, null, {timeout: 10000});
+
+        const opened = await page.evaluate(async ([id, variantDir]) => {
+            const player = window.ref.player;
+            const {loadProject} = await import(`/${variantDir}/host/loader.js`);
+            const start = performance.now();
+            const result = await player.open(options => loadProject(id, Object.assign(options, {saved: true})), () => {});
+            const end = performance.now();
+            return {
+                loadMs: end - start,
+                compileMs: result.timing.compile,
+                instantiateMs: result.timing.instantiate,
+                assetsMs: result.timing.assets,
+                framerate: result.runtime.config.framerate
+            };
+        }, [id, variant === 'old' ? 'oldweb' : 'web']);
+
+        const setup = await page.evaluate(() => {
+            const player = window.ref.player;
+            const runtime = player.runtime;
+            const measure = window.measure = {
+                frames: [], flagAt: null, warmupStarts: 0, warmupOutcomes: [], warmupCancels: []
+            };
+            const step = runtime.step.bind(runtime);
+            runtime.step = () => {
+                const start = performance.now();
+                const result = step();
+                const end = performance.now();
+                measure.frames.push({start, end, cpu: end - start, threads: runtime.threads.length});
+                return result;
+            };
+            const greenFlag = runtime.greenFlag.bind(runtime);
+            runtime.greenFlag = () => {
+                measure.flagAt = performance.now();
+                return greenFlag();
+            };
+            let current = null;
+            const watch = warmup => {
+                if (!warmup || warmup.__watched) return;
+                warmup.__watched = true;
+                warmup.outcome.then(outcome => {
+                    measure.warmupOutcomes.push({time: performance.now(), reason: outcome.reason});
+                });
+                const cancel = warmup.cancel.bind(warmup);
+                warmup.cancel = reason => {
+                    measure.warmupCancels.push({time: performance.now(), reason});
+                    cancel(reason);
+                };
+            };
+            Object.defineProperty(player, 'warmup', {
+                configurable: true,
+                get: () => current,
+                set: warmup => {
+                    current = warmup;
+                    if (warmup) {
+                        measure.warmupStarts++;
+                        watch(warmup);
+                    }
+                }
+            });
+            return {framerate: runtime.config.framerate, threads: runtime.threads.length};
+        });
+
+        const memoryBefore = memory ? await sampleMemory(page) : null;
+        if (delay) await page.waitForTimeout(delay);
+        const beforeFlag = await page.evaluate(() => ({
+            warmupStarts: window.measure.warmupStarts,
+            warmupOutcomes: window.measure.warmupOutcomes.slice(),
+            warmupActive: Boolean(window.ref.player.warmup),
+            frames: window.measure.frames.length
+        }));
+        const memoryDuring = memory ? await sampleMemory(page) : null;
+
+        await page.evaluate(() => {
+            window.measure.clickedAt = performance.now();
+            document.querySelector('[data-flag]').click();
+        });
+        await page.waitForFunction(() => window.measure.flagAt && window.measure.frames.some(frame => frame.start >= window.measure.flagAt), null, {timeout: 10000});
+        await page.evaluate(() => window.ref.player.stopLoop());
+
+        const stepped = await page.evaluate(async frameCount => {
+            const player = window.ref.player;
+            const runtime = player.runtime;
+            const measure = window.measure;
+            const postFlag = () => measure.frames.filter(frame => frame.start >= measure.flagAt);
+            const start = performance.now();
+            let steps = 0;
+            while (postFlag().length < frameCount && performance.now() - start < 30000) {
+                runtime.step();
+                steps++;
+                if ((steps & 15) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            return {
+                frames: measure.frames,
+                flagAt: measure.flagAt,
+                clickedAt: measure.clickedAt,
+                warmupStarts: measure.warmupStarts,
+                warmupOutcomes: measure.warmupOutcomes,
+                warmupCancels: measure.warmupCancels,
+                postFlag: postFlag().length,
+                elapsed: performance.now() - start
+            };
+        }, frameCount);
+
+        if (memory) {
+            const endOfWarmup = stepped.warmupOutcomes.length ? stepped.warmupOutcomes.at(-1).time : stepped.flagAt;
+            const wait = Math.max(0, endOfWarmup + 5000 - await page.evaluate(() => performance.now()));
+            if (wait) await page.waitForTimeout(wait);
+        }
+        const memoryAfter = memory ? await sampleMemory(page) : null;
+        const refErrors = await page.evaluate(() => window.ref.errors || []).catch(() => []);
+        errors.push(...refErrors.map(error => String(error).slice(0, 500)));
+
+        const frames = stepped.frames.filter(frame => frame.start >= stepped.flagAt).slice(0, frameCount);
+        const first = frames[0] || null;
+        const result = {
+            ok: frames.length >= Math.min(frameCount, 20) && first,
+            id, variant, delay,
+            loadMs: round(opened.loadMs), compileMs: round(opened.compileMs), instantiateMs: round(opened.instantiateMs), assetsMs: round(opened.assetsMs),
+            warmupBeforeFlag: beforeFlag.warmupStarts,
+            warmupActiveAtFlag: beforeFlag.warmupActive,
+            warmupOutcomes: stepped.warmupOutcomes,
+            warmupCancels: stepped.warmupCancels,
+            flagToFirstMs: first ? round(first.end - stepped.flagAt, 3) : null,
+            firstClickMs: first ? round(first.end - stepped.clickedAt, 3) : null,
+            firstFrameCpuMs: first ? round(first.cpu, 3) : null,
+            frames1_20: segment(frames, 1, 20),
+            frames21_120: segment(frames, 21, 120),
+            frames121_240: segment(frames, 121, 240),
+            late: cpuStats(frames.slice(120)),
+            stepped: frames.length,
+            errors,
+            memory: memory ? {before: memoryBefore, during: memoryDuring, after5s: memoryAfter} : null,
+            wallMs: Date.now() - started
+        };
+        return result;
+    } catch (error) {
+        return {ok: false, id, variant, delay, error: String(error && error.stack || error).slice(0, 800), wallMs: Date.now() - started};
+    } finally {
+        if (browser) await browser.close().catch(() => {});
+    }
+}
+
+const server = await serve();
+try {
+    const runs = [];
+    for (const id of ids) {
+        for (let rep = 0; rep < reps; rep++) {
+            const order = rep % 2 ? [...variants].reverse() : variants;
+            for (const variant of order) {
+                for (const delay of delays) {
+                    const memory = rep === 0 && delay === Math.max(...delays);
+                    const result = await measure(server, variant, id, delay, {memory});
+                    runs.push({rep, ...result});
+                    const key = `${id} ${variant} ${delay}ms rep${rep}`;
+                    if (!result.ok) console.error(`${key} FAILED ${result.error || result.errors?.join('; ') || 'incomplete'}`);
+                    else console.error(`${key} first ${result.flagToFirstMs}ms cpu1-20 ${result.frames1_20.total}ms cpu21-120 ${result.frames21_120.total}ms`);
+                }
+            }
+        }
+    }
+
+    const projects = {};
+    for (const id of ids) {
+        projects[id] = {};
+        for (const delay of delays) {
+            projects[id][delay] = {};
+            for (const variant of variants) {
+                const good = runs.filter(run => run.id === id && run.variant === variant && run.delay === delay && run.ok);
+                const pick = key => good.map(run => {
+                    if (key.startsWith('frames')) return run[key].total;
+                    if (key === 'late') return run.late.total;
+                    return run[key];
+                }).filter(x => Number.isFinite(x));
+                const stats = key => {
+                    const values = pick(key);
+                    return values.length ? {median: round(median(values)), min: round(Math.min(...values)), max: round(Math.max(...values)), n: values.length} : null;
+                };
+                projects[id][delay][variant] = {
+                    ok: good.length,
+                    flagToFirstMs: stats('flagToFirstMs'),
+                    firstFrameCpuMs: stats('firstFrameCpuMs'),
+                    frames1_20Ms: stats('frames1_20'),
+                    frames21_120Ms: stats('frames21_120'),
+                    lateMs: stats('late'),
+                    loadMs: stats('loadMs')
+                };
+            }
+        }
+    }
+
+    const output = {options: {ids, reps, frameCount, delays, variants}, projects, runs};
+    const outFile = opt.out ?? `out/rehearse/${ids.length === 1 ? ids[0] : 'all'}.json`;
+    writeJson(outFile, output);
+    console.log('RESULT ' + JSON.stringify({projects}));
+    console.log(`wrote ${outFile}`);
+} finally {
+    server.close();
+}
