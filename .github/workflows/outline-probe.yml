@@ -1,0 +1,29 @@
+name: outline-probe-old
+on: { push: { branches: [bench/outline-probe-old] } }
+permissions: { contents: read, actions: read }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: gh run download 51879742000 -n wasm -D engine/dist
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - working-directory: engine
+        env:
+          IDS: "1122164995 1044907724 1128672364 1353042777 552647396 360865219"
+        run: |
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" > ids.txt
+          mkdir -p out
+          for id in $(cat ids.txt); do node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" || continue; done
+          node tools/conform/probe-outline.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$IDS" --corpus-root replay --out out/probe.json
+      - uses: actions/upload-artifact@v4
+        with: { name: outline-probe, path: engine/out/probe.json, if-no-files-found: error, retention-days: 7 }
