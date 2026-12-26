@@ -707,8 +707,10 @@ export class HostRuntime {
 
     _syncTargets (i32, cmd) {
         this.targetsClean = false;
-        this.syncClones();
-        i32 = this.values.i32;
+        if (i32[this.scheduler.s + S_UNMAT]) {
+            this.syncClones();
+            i32 = this.values.i32;
+        }
         i32[cmd + 11] = 0;
         // Hiding a sprite asks for no redraw, but its bubble goes with it and comes back with it.
         for (const target of this.speakers) {
@@ -717,6 +719,8 @@ export class HostRuntime {
             target.bubble.shown = visible;
             this._setRedraw(true, i32);
         }
+        // Once both flags are set, no dirty sprite can request anything more.
+        if (this.pictureChanged && i32[(this.ioPtr + 20) >>> 2]) return;
         for (const target of this.targets) {
             if (target.disposed) continue;
             if (i32[target.dirtyWord] && (i32[(target.ptr + TargetOffset.visible) >>> 2] || target.isStage)) {
@@ -778,11 +782,12 @@ export class HostRuntime {
 
     _step () {
         // Remove threads killed outside the previous sequencer pass, mirroring runtime._step.
-        this.scheduler.sweep();
+        const scheduler = this.scheduler;
+        if (scheduler.stopped) scheduler.sweep();
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
         if (this.waits.length || this.unsays.length) this._keepPromises();
-        this.syncClones();
+        if (scheduler.i32[scheduler.s + S_UNMAT]) this.syncClones();
         // Edge-activated hats are evaluated before every execution pass.
         if (this.scriptsByHat.has('touching')) this.startHats('touching', null, null, true);
         if (this.scriptsByHat.has('greater')) this.startHats('greater', null, null, true);
@@ -793,7 +798,7 @@ export class HostRuntime {
             this.clearTargetDirty();
         }
         this.redrawRequested = false;
-        const doneScripts = this.scheduler.stepThreads();
+        const doneScripts = scheduler.stepThreads();
         if (this.extensions.lines) this.extensions.endFrame();
         this.flushPendingMemoryFrees();
         if (this.monitors && this.monitors.update) this.monitors.update();

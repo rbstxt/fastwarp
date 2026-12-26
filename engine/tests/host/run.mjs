@@ -55,6 +55,25 @@ import {ProjectBuilder, S} from '../projects/builder.mjs';
     assert.equal(runtime.threads.length, 0);
 }
 
+// A pen redraw already requests both flags. A script-only wait sets just the IO flag.
+{
+    const {runtime, targets} = makeRuntime({scriptSpecs: [], behaviors: {}});
+    const {i32} = runtime.values, cmd = runtime.cmdPtr >>> 2, sprite = targets[1];
+    const word = sprite.dirtyWord;
+    let reads = 0;
+    Object.defineProperty(sprite, 'dirtyWord', {get () { reads++; return word; }});
+    i32[word] = i32[cmd + 11] = i32[cmd + 1] = 1;
+    i32[(sprite.ptr + TargetOffset.visible) >>> 2] = 1;
+    runtime.syncVisualRedraw();
+    assert.equal(reads, 0);
+    runtime.pictureChanged = false;
+    i32[cmd + 1] = 0;
+    i32[cmd + 11] = 1;
+    runtime.syncVisualRedraw();
+    assert.equal(runtime.pictureChanged, true);
+    assert.equal(reads, 1);
+}
+
 function* hostProgram (thread, runtime, script, log) {
     const waitThreads = function* (threads) {
         while (true) {
