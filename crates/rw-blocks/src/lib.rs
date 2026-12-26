@@ -1141,10 +1141,11 @@ impl Editor {
     /// Fill in scripts deferred by the layout builder, nearest to the visible workspace first,
     /// within a small per-frame time budget.
     fn advance_deferred_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
-        if !self.layout.deferred_pending()
-            || !self.workspace_rect.is_positive()
-            || ctx.cumulative_frame_nr() < self.deferred_ready_at
-        {
+        if !self.layout.deferred_pending() || !self.workspace_rect.is_positive() {
+            return;
+        }
+        if ctx.cumulative_frame_nr() < self.deferred_ready_at {
+            ctx.request_repaint();
             return;
         }
         let viewport = self.viewport(self.workspace_rect, self.view(self.workspace_rect));
