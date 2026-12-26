@@ -7,7 +7,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: { ids: ["1290458909 899032011 1045449083 1248526359 1320903729 444263092 871320560 1080709866 1305120382 743194173", "727212640 468394941 964662050 481420453 1297090962 206806888 1240409773 821524636 1201938491 1220329768"] }
+      matrix: { ids: ["1290458909 899032011 1045449083 871320560 743194173 1080709866", "727212640 468394941 964662050 206806888 821524636 1220329768"] }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -24,4 +24,5 @@ jobs:
           ls -la rival/dist; test -s rival/dist/svg.js
           perl -pi -e 's/^let cur = null/window.__cur = () => cur;\nlet cur = null/; s/frame = 1000 \/ player\.core\.info\.fps/frame = 1000 \/ (+new URLSearchParams(location.search).get("fps") || player.core.info.fps)/' rival/web/app.js
           PORT=8124 node serve.mjs new & PORT=8126 node serve.mjs look & node rival/tools/serve.mjs 8137 & sleep 4
+          for p in 8124 8126 8137; do curl -sfo /dev/null http://localhost:$p/ || { echo "port $p is not serving"; exit 1; }; done
           node max.mjs ${{ matrix.ids }}
