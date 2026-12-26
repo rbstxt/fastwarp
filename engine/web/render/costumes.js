@@ -219,6 +219,7 @@ export class CostumeStore {
         this.outlineCallbacks = new Map();
         this.outlineMessage = 0;
         this.outlineJobs = new Set();
+        this.outlineTail = null;
         this.outlineGeneration = 0;
         this.onSpare = null;
         this.onDeleteTexture = null;
@@ -507,24 +508,7 @@ export class CostumeStore {
                 await new Promise((resolve, reject) => {
                     let url = null, decoding = null;
                     costume.source.onload = () => {
-                        const loaded = async () => {
-                            // Chromium can draw an SVG photograph before the raster inside it has
-                            // finished decoding, and the partially decoded pixels are not the later
-                            // ones. Rasterizing the image itself through createImageBitmap is the
-                            // asynchronous image-decoding path; when it settles, the raster resource
-                            // in this image is decoded for the canvas draws that follow.
-                            if (costume.photo && typeof createImageBitmap === 'function') {
-                                try {
-                                    const bitmap = await createImageBitmap(costume.source, {
-                                        resizeWidth: Math.max(1, Math.floor(costume.width)),
-                                        resizeHeight: Math.max(1, Math.floor(costume.height)),
-                                        resizeQuality: 'high'
-                                    });
-                                    bitmap.close();
-                                } catch (error) {
-                                    // A browser without SVG bitmaps still has the old synchronous path.
-                                }
-                            }
+                        const loaded = () => {
                             if (url) URL.revokeObjectURL(url);
                             resolve();
                         };
@@ -646,14 +630,19 @@ export class CostumeStore {
     }
 
     // Rasterizes on the main thread exactly as the synchronous path does, then lets a worker do
-    // the copy whose pixels are read back. The expensive GPU wait leaves the main thread.
+    // the copy whose pixels are read back. The expensive GPU wait leaves the main thread. Each
+    // picture still waits for the picture before it, as it did when the whole loop was synchronous:
+    // embedded raster images decode while that work is in flight, and the order of canvas draws
+    // cannot change their pixels.
     _prepareOutlineInWorker (costume, scale) {
-        const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
-        const canvas = this._rasterizeSvgMIP(costume, scale);
-        if (!canvas) return;
-        const generation = this.outlineGeneration, nearest = !costume.photo;
+        const generation = this.outlineGeneration, nearest = !costume.photo, previous = this.outlineTail;
         const done = (async () => {
             try {
+                if (previous) await previous;
+                if (generation !== this.outlineGeneration) return;
+                const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+                const canvas = this._rasterizeSvgMIP(costume, scale);
+                if (!canvas) return;
                 const bitmap = await createImageBitmap(canvas);
                 if (generation !== this.outlineGeneration) {
                     bitmap.close();
@@ -669,6 +658,7 @@ export class CostumeStore {
             }
         })();
         this.outlineJobs.add(done);
+        this.outlineTail = done;
         done.then(() => this.outlineJobs.delete(done));
     }
 
@@ -683,6 +673,7 @@ export class CostumeStore {
         if (this.outlineWorker) this.outlineWorker.terminate();
         this.outlineWorker = null;
         this.outlineWorkerBad = false;
+        this.outlineTail = null;
     }
 
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
