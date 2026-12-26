@@ -378,7 +378,7 @@ const aggregate = frames => {
 
 // One alternating pair keeps the detailed operation breakdown; four further pairs measure
 // the same total with almost all spies off, so the comparison is not mostly instrumentation.
-const ROUNDS = 10;
+const ROUNDS = 6;
 const measuredRows = [];
 let floorDone = false;
 const profiled = new Set();
@@ -422,6 +422,8 @@ for (let round = 0; round < ROUNDS; round++) {
             readbackMedian: +med(readback).toFixed(3),
             core: +mean(core).toFixed(3),
             coreMedian: +med(core).toFixed(3),
+            fixed: +mean(core.map((value, index) => value - (script[index] || 0))).toFixed(3),
+            fixedMedian: +med(core.map((value, index) => value - (script[index] || 0))).toFixed(3),
             p95: +sorted[Math.floor(sorted.length * .95)]?.toFixed(2),
             worst: total.length ? +Math.max(...total).toFixed(1) : null,
             cpu: Math.round(after.cpu - before.cpu),
@@ -451,6 +453,8 @@ for (const row of measuredRows) {
     group.readbackMedian.push(row.readbackMedian);
     (group.core ||= []).push(row.core);
     (group.coreMedian ||= []).push(row.coreMedian);
+    (group.fixed ||= []).push(row.fixed);
+    (group.fixedMedian ||= []).push(row.fixedMedian);
     group.cpu += row.cpu;
 }
 for (const group of Object.values(summaryGroups)) {
@@ -461,6 +465,77 @@ for (const group of Object.values(summaryGroups)) {
     group.readbackMedian = +med(group.readbackMedian).toFixed(3);
     group.core = +mean(group.core).toFixed(3);
     group.coreMedian = +med(group.coreMedian).toFixed(3);
+    group.fixed = +mean(group.fixed).toFixed(3);
+    group.fixedMedian = +med(group.fixedMedian).toFixed(3);
 }
 console.log('SUMMARY', JSON.stringify({id, groups: summaryGroups}));
+
+// The rival once, with the same artificial readback separated. Its loop calls step and draw
+// separately, so script is the player step and fixed is what remains outside script and readback.
+try {
+    browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+    const page = await open(`http://localhost:8137/web/?fps=60#${id}`);
+    await page.waitForFunction(() => !document.getElementById('start').hidden, null, {timeout: 60000, polling: 200});
+    await page.waitForTimeout(2500);
+    await page.evaluate(() => {
+        const {player, canvas} = __cur();
+        const px = new Uint8Array(4);
+        const step = player.step.bind(player);
+        const draw = player.draw.bind(player);
+        canvas.width = player.width;
+        canvas.height = player.height;
+        player.renderer.invalidate();
+        player.draw();
+        const gl = player.renderer.gl;
+        let started = 0;
+        let stepped = 0;
+        player.step = () => {
+            started = performance.now();
+            step();
+            stepped = performance.now();
+        };
+        player.draw = () => {
+            const result = draw();
+            const readStart = performance.now();
+            gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            const readback = performance.now() - readStart;
+            if (window.frameRows) frameRows.push({
+                script: +(stepped - started).toFixed(4),
+                total: +(performance.now() - started).toFixed(4),
+                readback: +readback.toFixed(4),
+            });
+            window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+            return result;
+        };
+        window.go = () => {
+            window.frameRows = [];
+            document.getElementById('start').hidden = true;
+            player.greenFlag();
+        };
+    });
+    await page.evaluate(() => go());
+    await page.waitForTimeout(WARM_MS);
+    await page.evaluate(() => { window.frameRows = []; });
+    await page.waitForTimeout(MEASURE_MS);
+    const frames = await page.evaluate(() => (window.frameRows || []).slice(0, WANT_FRAMES));
+    const script = frames.map(frame => frame.script);
+    const total = frames.map(frame => frame.total);
+    const readback = frames.map(frame => frame.readback);
+    const core = frames.map(frame => frame.total - frame.readback);
+    const fixed = frames.map(frame => frame.total - frame.readback - frame.script);
+    console.log('RIVAL', JSON.stringify({
+        id,
+        frames: frames.length,
+        scriptMedian: +med(script).toFixed(3),
+        totalMedian: +med(total).toFixed(3),
+        readbackMedian: +med(readback).toFixed(3),
+        coreMedian: +med(core).toFixed(3),
+        fixedMedian: +med(fixed).toFixed(3),
+    }));
+} catch (error) {
+    console.log('RIVAL', JSON.stringify({id, error: String(error).slice(0, 240)}));
+} finally {
+    await browser?.close();
+}
+
 process.exit(0);
