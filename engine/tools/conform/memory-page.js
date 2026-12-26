@@ -227,6 +227,12 @@
       textures: gl || null,
       sounds: {count: sounds, bytes: soundBytes},
       atlasBytes: store.bytes || 0,
+      canvasInfo: {
+        canvas: [renderer.canvas.width, renderer.canvas.height, renderer.canvas.clientWidth, renderer.canvas.clientHeight],
+        viewport: [innerWidth, innerHeight], dpr: devicePixelRatio,
+        stage: [runtime.stageWidth, runtime.stageHeight], pen: [renderer.penWidth, renderer.penHeight],
+        hq: !!renderer.hq, quality: renderer.penQuality
+      },
       scriptErrors: runtime.errors ? runtime.errors.length : 0,
       unsupported: runtime.info.unsupported ? runtime.info.unsupported.length : 0,
       lists: wasmInfo ? wasmInfo.lists : null,
@@ -380,6 +386,11 @@
     }
     return {
       wasmBytes: 0,
+      canvasInfo: {
+        canvas: [renderer.canvas.width, renderer.canvas.height, renderer.canvas.clientWidth, renderer.canvas.clientHeight],
+        viewport: [innerWidth, innerHeight], dpr: devicePixelRatio,
+        stage: [runtime.stageWidth, runtime.stageHeight]
+      },
       heapBytes: 0,
       scriptErrors: (ref.errors || []).length,
       unsupported: 0,
