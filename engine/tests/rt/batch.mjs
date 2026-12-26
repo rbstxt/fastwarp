@@ -43,7 +43,10 @@ for (let round = 0; round < rounds; round++) {
         _drawSolids: (data, from, count) => { made.solids.push(...data.slice(from, from + (count * 12))); made.hiding.push(made.pictures.length); },
         _drawInstances: (features, unit, first, count) => {
             draws++;
-            if (!instancePrograms[features]) fail('a program that is not ready');
+            if (!instancePrograms[features]) {
+                if (!(features & 32)) fail('a program that is not ready');
+                instancePrograms[features] = {ready: true}; // separate drawing compiles its one-texture program on demand
+            }
             if (first !== group.next) fail('pictures left out between draws', first, group.next);
             group.next = first + count;
             for (let i = first; i < first + count; i++) {

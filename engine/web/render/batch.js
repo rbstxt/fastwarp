@@ -3,9 +3,10 @@
 import {findCover, proveSolid} from './cover.js';
 
 // As in rt.blood.
-const HEADER = 512, CMDS = 6, SOLIDS = 7, COVERED = 10, EXAMINED = 11, GENERATION = 12, TIME = 14, FRAME = 15, LINES = 16, RESUME = 17,
+const HEADER = 576, CMDS = 6, SOLIDS = 7, COVERED = 10, EXAMINED = 11, GENERATION = 12, TIME = 14, FRAME = 15, LINES = 16, RESUME = 17,
     ANSWER = 18, NO_COVER = 19, PROVE = 20, HIDING = 21, MOST = 22, COSTUMES = 23, COSTUME_COUNT = 24, VARIANTS = 25, HOLDERS = 26, INSTANCES = 27,
-    SOLID = 28, LIST = 29, STAGE = 30, WHOLE = 32, UNIT = 36, READY = 368, WANT = 432, ANY_WANTED = 127;
+    SOLID = 28, LIST = 29, STAGE = 30, WHOLE = 32, UNIT = 36, READY = 368, WANT = 432, ANY_WANTED = 127,
+    SPLIT_AREA = 128, SPLIT_PICTURES = 130, SCALE = 132; // byte offsets 512/520/528 in rt.blood
 const COSTUME_BYTES = 128, VARIANT_BYTES = 48, HOLDER_BYTES = 12, COVER_BYTES = 512, INSTANCE_BYTES = 128;
 const LIST_BYTES = 1024 * 12, SOLID_BYTES = 4096 * 48;
 const MOST_INSTANCES = 8192, FIRST_INSTANCES = 1024;
@@ -15,6 +16,9 @@ const MOST_COVER_SVG_LENGTH = 65536;
 export const UNITS = 14;
 const NONE = 0xffffffff;
 export const PEN = 0; // the holder that is the pen layer
+// High feature bits in a draw command. SINGLE names the existing one-texture shader in index.js;
+// SEPARATE is a control bit from rt.blood, never a shader define.
+const SINGLE = 32, SEPARATE = 64, MULTI_TEXTURE = 128;
 
 export class Batch {
     constructor (renderer, rt) {
@@ -27,12 +31,15 @@ export class Batch {
         this.freeVariants = [];
         this.room = {[COSTUMES]: 0, [VARIANTS]: 0, [HOLDERS]: 0};
         const list = rt.rt_alloc(LIST_BYTES) >>> 0, instances = rt.rt_alloc(FIRST_INSTANCES * INSTANCE_BYTES) >>> 0;
-        const {u32, f32} = this._views(), h = this.at >>> 2;
+        const {u32, f32, f64} = this._views(), h = this.at >>> 2;
         u32[h + LIST] = list;
         u32[h + INSTANCES] = instances;
         u32[h + MOST] = FIRST_INSTANCES;
         u32[h + GENERATION] = 1;
         f32[h + WHOLE + 2] = f32[h + WHOLE + 3] = 1;
+        f64[(this.at + (SPLIT_AREA * 4)) >>> 3] = 0;
+        u32[h + SPLIT_PICTURES] = 0;
+        f64[(this.at + (SCALE * 4)) >>> 3] = 1;
         for (let i = 0; i < UNITS; i++) u32[h + UNIT + (i * 4)] = NONE;
         this._grow(HOLDERS, 64, HOLDER_BYTES);
         this._grow(VARIANTS, 64, VARIANT_BYTES);
@@ -192,6 +199,9 @@ export class Batch {
         v.u32[h + TIME] = store.time;
         v.u32[h + LINES] = renderer.drawStats.lines;
         v.f64[(this.at + (STAGE * 4)) >>> 3] = renderer.stageWidth * renderer.stageHeight;
+        const canvas = renderer.canvas || {width: renderer.stageWidth, height: renderer.stageHeight};
+        const scaleX = canvas.width / renderer.stageWidth, scaleY = canvas.height / renderer.stageHeight;
+        v.f64[(this.at + (SCALE * 4)) >>> 3] = scaleX > 0 && scaleY > 0 ? scaleX * scaleY : 1;
         for (let at = from, need; (need = rt.rt_batch(this.at, records, at, to, stride)) !== 0;) {
             v = this._views();
             at = v.u32[h + RESUME];
@@ -255,6 +265,28 @@ export class Batch {
         u32[h + MOST] = had * 2;
     }
 
+    /** The one-texture program, once it can be used without stopping the frame; null while it compiles. */
+    _separateProgram (features) {
+        const wanted = features | SINGLE, {renderer} = this;
+        if (!renderer.parallelCompile) return wanted;
+        return renderer._programFor(wanted, features) === wanted ? wanted : null;
+    }
+
+    /** Draws one batch range in order, joining only neighboring pictures that share a texture unit. */
+    _drawSeparate (features, first, count) {
+        const {renderer} = this, {u32, f32} = this._views();
+        const instances = u32[(this.at >>> 2) + INSTANCES] >>> 2, end = first + count;
+        let runFirst = first, unit = Math.round(f32[instances + (first * 32) + 20]);
+        for (let i = first + 1; i < end; i++) {
+            const next = Math.round(f32[instances + (i * 32) + 20]);
+            if (next === unit) continue;
+            renderer._drawInstances(features, unit, runFirst, i - runFirst);
+            runFirst = i;
+            unit = next;
+        }
+        renderer._drawInstances(features, unit, runFirst, end - runFirst);
+    }
+
     /** Puts the pen layer into the batch. */
     addLayer (width, height, texelX, texelY, nearest) {
         this.textures[PEN] = this.renderer.penTexture;
@@ -275,8 +307,17 @@ export class Batch {
         gl.bufferData(gl.ARRAY_BUFFER, f32, gl.STREAM_DRAW, u32[h + INSTANCES] >>> 2, count * (INSTANCE_BYTES / 4));
         for (let at = u32[h + LIST] >>> 2, end = at + (u32[h + CMDS] * 3); at < end; at += 3) {
             const word = u32[at], a = (word >>> 8) & 255, b = word >>> 16;
-            if ((word & 255) === 1) renderer._drawInstances(a, b, u32[at + 1], u32[at + 2]);
-            else renderer._bindUnit(a, this.textures[u32[at + 1]], b !== 0);
+            if ((word & 255) === 1) {
+                const features = a & ~(SEPARATE | MULTI_TEXTURE), first = u32[at + 1], count = u32[at + 2];
+                if ((a & SEPARATE) !== 0 && count > 1 && (features & SINGLE) === 0) {
+                    const separate = this._separateProgram(features);
+                    if (separate !== null) {
+                        this._drawSeparate(separate, first, count);
+                        continue;
+                    }
+                }
+                renderer._drawInstances(features, b, first, count);
+            } else renderer._bindUnit(a, this.textures[u32[at + 1]], b !== 0);
         }
         if (hiding) {
             gl.depthMask(true);

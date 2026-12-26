@@ -5592,6 +5592,9 @@ const B_UNIT: u64 = 144         // 14個×16: 絵の持ち主(NONE = 空), 補�
 const B_READY: u64 = 368        // u8×64 使えるプログラム
 const B_WANT: u64 = 432         // u8×64 欲しいプログラム
 const B_ANY_WANTED: u64 = 508
+const B_SPLIT_AREA: u64 = 512       // f64 いまの描画列の絵の面積(切り分ける前)の合計
+const B_SPLIT_PICTURES: u64 = 520   // その面積を出した絵(切り分ける前)の数
+const B_SCALE: u64 = 528          // f64 描画先1ステップあたりの画素数、縦横の積
 const BATCH_UNITS: u64 = 14
 const BATCH_LIST: u32 = 1024u32
 const BATCH_SOLIDS: u32 = 4096u32
@@ -6065,6 +6068,8 @@ priv fn end_segment(b: u64) needs { std.Unsafe, Heap } {
             wr32(b + B_ANY_WANTED, 1u32)
         }
     }
+    // 128は、この並びが複数のテクスチャを使った印。64に換えるかは、全部の数がそろう最後に決める。
+    if rd32(b + B_UNITS) == 2u32 { features |= 128u32 }
     batch_command(b, 1u32 | (features << 8u32) | (one << 16u32), first, count)
     wr32(b + B_UNITS, 0u32)
     wr32(b + B_SEG, first + count)
@@ -6316,6 +6321,9 @@ pub fn rt_batch(batch: u32, records: u32, from: u32, to: u32, stride: u32) -> u3
                 if across == 0.0 { wrf64(b + B_AREA, rdf64(b + B_AREA) + area) }
                 if count != 0u32 || across > 0.0 {
                     let slot: u32 = acquire_unit(b, holder, if nearest { 0u32 } else { 1u32 })
+                    let split_area: f64 = std.f64.abs((rdf32(o).to_f64() * rdf32(o + 12u64).to_f64()) - (rdf32(o + 4u64).to_f64() * rdf32(o + 8u64).to_f64()))
+                    wrf64(b + B_SPLIT_AREA, rdf64(b + B_SPLIT_AREA) + split_area)
+                    wr32(b + B_SPLIT_PICTURES, rd32(b + B_SPLIT_PICTURES) + 1u32)
                     let order: u32 = rd32(b + B_COUNT)
                     let made: u32 = order
                     let columns: u32 = if across > 0.0 { across.ceil().to_u32() } else { count }
@@ -6453,6 +6461,8 @@ pub fn rt_batch_layer(batch: u32, w: f64, h: f64, hu: f64, hv: f64, nearest: u32
         wrf32(d + 124u64, (1.0 - hv).to_f32())
         wr32(b + B_COUNT, at + 1u32)
         wrf64(b + B_AREA, rdf64(b + B_AREA) + w * h)
+        wrf64(b + B_SPLIT_AREA, rdf64(b + B_SPLIT_AREA) + w * h)
+        wr32(b + B_SPLIT_PICTURES, rd32(b + B_SPLIT_PICTURES) + 1u32)
         0u32
     }
 }
@@ -6464,6 +6474,21 @@ pub fn rt_batch_end(batch: u32) -> u32 {
     provide { std.Unsafe, Heap } {
         let b: u64 = batch.to_u64()
         end_segment(b)
+        // TurboWarpと同じく、少数ならテクスチャごとの描画に分ける。大きい絵では、多くても
+        // 画素ごとのテクスチャ選びをやめる方が安い。面積と数は切り分ける前の絵について数える。
+        let pictures: u32 = rd32(b + B_SPLIT_PICTURES)
+        let separate: bool = pictures != 0u32 && (pictures <= 20u32 || rdf64(b + B_SPLIT_AREA) * rdf64(b + B_SCALE) > 20000.0 * pictures.to_f64())
+        let list: u64 = rd32(b + B_LIST).to_u64()
+        for i in 0u32..rd32(b + B_CMDS) {
+            let at: u64 = list + i.to_u64() * 12u64
+            let word: u32 = rd32(at)
+            if (word & 255u32) == 1u32 {
+                let multi: bool = (word & (128u32 << 8u32)) != 0u32
+                word &= ~(128u32 << 8u32)
+                if separate && multi { word |= 64u32 << 8u32 }
+                wr32(at, word)
+            }
+        }
         // 奥行きの検査が得になるのは、絵がステージを何重にも覆うとき
         let much: bool = rdf64(b + B_AREA) > rdf64(b + B_STAGE) * 3.0
         let hiding: bool = much && rd32(b + B_SOLIDS) != 0u32
@@ -6480,6 +6505,8 @@ pub fn rt_batch_next(batch: u32) {
         let b: u64 = batch.to_u64()
         for at in [B_COUNT, B_SEG, B_FEATURES, B_UNITS, B_CMDS, B_SOLIDS] { wr32(b + at, 0u32) }
         wrf64(b + B_AREA, 0.0)
+        wrf64(b + B_SPLIT_AREA, 0.0)
+        wr32(b + B_SPLIT_PICTURES, 0u32)
     }
 }
 
