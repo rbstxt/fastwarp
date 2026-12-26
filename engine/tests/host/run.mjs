@@ -736,6 +736,10 @@ console.log('ok - holes in costumes');
         runtime.step();
         assert.equal(lines.length, 0);
         assert.equal(taken.length, 1000);
+        for (const value of [-0, NaN, Infinity, -Infinity, true, false, 'text']) {
+            ext.run(sprite.ptr, 48, BigInt.asIntN(64, runtime.values.jsToBits(value)), 0n);
+            assert.deepEqual(taken.at(-1), ['log', value, 'Sprite1']);
+        }
         assert.deepEqual(taken[999], ['warn', 999, 'Sprite1']);
     } finally {
         Object.assign(console, real);
