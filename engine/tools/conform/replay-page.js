@@ -606,6 +606,16 @@
       const total = Math.min(recording.frames, recording.passes.length, maxFrames || Infinity);
       seed(1);
       if (kind === 'tw') virtualTimers(true);
+      const mem = () => ctx.runtime.memory.buffer.byteLength;
+      const before = mem();
+      let reads=0, readMs=0, growth;
+      for (const proto of [CanvasRenderingContext2D.prototype,OffscreenCanvasRenderingContext2D.prototype]) {
+        const get = proto.getImageData;
+        proto.getImageData = function(...args) {
+          const t=performance.now(); reads++;
+          try { return get.apply(this,args); } finally {readMs+=performance.now()-t;}
+        };
+      }
       let frame = 0;
       console.log('[REPLAY] frames start');
       const start = realNow();
@@ -637,6 +647,7 @@
         else ctx.runtime.step();
         const stepped = performance.now();
         const drawInside = ctx.drawInsideMs - drawBefore;
+        if (!frame) growth=mem()-before;
         scriptMs += stepped - t - drawInside;
         if (withDrawing && ctx.drawInsideMs === drawBefore) ctx.drawTarget();
         const finishStart = performance.now();
@@ -674,7 +685,7 @@
       }
       return {
         id, scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, driftFrames,
-        checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
+        growth, reads, readMs, checkpoints, states, stateTexts, trace: ctx.trace, steps: ctx.steps,
         busy: ctx.busy, results: ctx.results,
         line: line(id, { scriptMs, drawMs, frameMs, frames: frame, recorded: total, drifted, states, checkpoints }),
       };

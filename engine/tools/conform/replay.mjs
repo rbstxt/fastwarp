@@ -153,8 +153,10 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
     await page.addScriptTag({ url: `http://127.0.0.1:${s.address().port}/tools/conform/replay-page.js` });
     await page.evaluate(async id => {
       Replay.install();
+      window.loadStart = performance.now();
       return ref.load(id, { virtual: false, seed: 1 });
     }, corpusId);
+    result.load = await page.evaluate(() => performance.now()-loadStart);
     await page.evaluate(([kind, rec, withDrawing]) => Replay.prepare(kind, rec, { withDrawing }), [engine, recording, !!draw]);
 
     // Collect the page's replay log, so a frame that never finishes can be cut into a bound.
