@@ -107,7 +107,7 @@ const num=new Uint8Array(8),nv=new DataView(num.buffer)
 function put(h,v){ if(typeof v==='number'){nv.setFloat64(0,v===v?v:NaN);h.update(num)}else h.update(typeof v+String(v)+'\0') }
 function pen(r,h){const m=new DataView(r.memory.buffer);[40,64,12].forEach((stride,k)=>{const c=r.cmdPtr+12*k,n=m.getUint32(c+4,true);h.update(new Uint8Array(r.memory.buffer,m.getUint32(c,true),stride*n))})}
 const out={}
-for(const mode of ['off','reuse','checkReuse','off2']){
+for(const mode of (process.env.MODES||'off,reuse,checkReuse,off2').split(',')){
  let seed=1,time=1e6
  const env={log(){},now:()=>1.7e12+time,perfNow:()=>time,random:()=>(seed=seed*16807%2147483647)/2147483647,[mode]:true}
  let where='load',marks=[],ms=0,per=[]

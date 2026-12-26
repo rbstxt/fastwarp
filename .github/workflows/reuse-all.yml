@@ -4,7 +4,14 @@ on:
     branches: [bench/reuse-all]
 permissions: { contents: read }
 jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
   check:
+    needs: wasm
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
