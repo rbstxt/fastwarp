@@ -1970,7 +1970,7 @@ priv fn join_texts(ap: u64, bp: u64) -> u64 needs { std.Unsafe, Heap } {
         let made: u64 = grown(ap, bp, front, back)
         if made != 0u64 { return made }
     }
-    if total <= 16u64 && !(blen == 1u64 && total >= 4u64) {
+    if total <= 32u64 && !(blen == 1u64 && total >= 4u64) {
         // Short texts are joined over and over (digits, padding, file-name like
         // keys). A string never moves or changes before the next collection, which
         // empties this table, so the two addresses stand for the two texts.

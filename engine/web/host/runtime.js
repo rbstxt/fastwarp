@@ -675,7 +675,11 @@ export class HostRuntime {
             !n.getInt32(at + 28, true) && !n.getInt32(at + 36, true)) return;
         // Emptying the buffer would hide these pen changes from syncVisualRedraw.
         this.requestRedraw();
-        if (this.renderer && this.renderer.flushPen) this.renderer.flushPen(this.memory, this.cmdPtr);
+        if (this.renderer && this.renderer.flushPen && this.renderer.flushPen(this.memory, this.cmdPtr) === false) {
+            // A picture the pen needs is still opening: keep the commands for the frame that will draw them.
+            this.renderer.stale = true;
+            return;
+        }
         if (this.rt.rt_cmd_reset) this.rt.rt_cmd_reset();
     }
 
@@ -748,11 +752,18 @@ export class HostRuntime {
             return;
         }
         this.pictureChanged = false;
+        let held = false;
         // With interpolation the picture is drawn between steps; only the pen has to keep up here.
         if (this.deferDraw) {
-            this.renderer.flushPen(this.memory, this.cmdPtr);
-            this.undrawn = true;
-        } else if (this.renderer.drawFrame) this.renderer.drawFrame(this.memory, this.cmdPtr, targets);
+            if (this.renderer.flushPen(this.memory, this.cmdPtr) === false) held = true;
+            else this.undrawn = true;
+        } else if (this.renderer.drawFrame) held = this.renderer.drawFrame(this.memory, this.cmdPtr, targets) === false;
+        if (held) {
+            // A picture is still opening: the commands and the frame stay for the draw that follows.
+            this.renderer.stale = true;
+            this.pictureChanged = true;
+            return;
+        }
         if (this.rt.rt_cmd_reset) this.rt.rt_cmd_reset();
         this.clearTargetDirty();
     }
