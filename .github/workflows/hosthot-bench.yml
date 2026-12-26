@@ -1,0 +1,25 @@
+name: hosthot-bench
+on: { push: { branches: [bench/hosthot] } }
+permissions: { contents: read, actions: read }
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: |
+          gh run download 51871340035 -n wasm -D old && gh run download 51876837340 -n wasm -D new
+          for v in old:51871340035 new:51876837340; do
+            sha=$(gh run view "${v#*:}" --json headSha -q .headSha)
+            git fetch -q --depth 1 origin "$sha"
+            mkdir -p "js/${v%%:*}"
+            git archive "$sha" engine/web | tar -x -C "js/${v%%:*}"
+          done
+          ls old new js/old/engine/web/render js/new/engine/web/render | head -20
+      - run: |
+          echo "## $(lscpu | grep 'Model name')"
+          node bench/planebench.mjs js/old/engine/web/render js/new/engine/web/render
+          DIST=old node bench/scanbench.mjs js/old/engine/web/render js/new/engine/web/render
