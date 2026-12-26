@@ -20,7 +20,6 @@ jobs:
           . ./pair.env
           for v in old:$OLD new:$NEW; do
             sha=$(gh run view "${v#*:}" --json headSha -q .headSha)
-            if [ "$v" = new ] && [ -n "${NEWJS:-}" ]; then sha=$NEWJS; fi
             git fetch -q --depth 1 origin "$sha"
             mkdir -p "js/${v%%:*}"
             git archive "$sha" engine/web | tar -x -C "js/${v%%:*}"
