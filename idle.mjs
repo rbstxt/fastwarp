@@ -155,6 +155,14 @@ const fastEngine = port => async () => {
                 const renderer = twin.renderer;
                 const scheduler = twin.scheduler;
                 window.__wrapOwn(twin, 'step', 'engine:step');
+                if (!window.__monitorInfo) {
+                    const monitors = [...(vm.runtime._monitorState?.map?.values?.() || [])];
+                    window.__monitorInfo = {
+                        total: monitors.length,
+                        visible: monitors.filter(record => record.visible).length,
+                        visibleOpcodes: monitors.filter(record => record.visible).map(record => `${record.opcode}:${record.mode || ''}`).sort()
+                    };
+                }
                 window.__wrapOwn(twin, 'updateFrameIO', 'engine:updateFrameIO');
                 window.__wrapOwn(twin, 'syncClones', 'engine:syncClones');
                 window.__wrapOwn(twin, 'startHats', 'engine:startHats');
@@ -352,7 +360,7 @@ for (let round = 0; round < sequence.length; round++) {
         const before = await usage();
         await page.evaluate(() => reset());
         await page.waitForTimeout(MEASURE_MS);
-        const {frames, size} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(0, 300), size: window.size}));
+        const {frames, size, monitorInfo} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(0, 300), size: window.size, monitorInfo: window.__monitorInfo}));
         const after = await usage();
         if (!profiled.has(name)) {
             profiled.add(name);
@@ -364,7 +372,7 @@ for (let round = 0; round < sequence.length; round++) {
         const readback = frames.map(f => f.readback);
         const sorted = [...total].sort((a, b) => a - b);
         console.log('ROW', JSON.stringify({
-            id, name, round, size: size?.join('x'), load,
+            id, name, round, size: size?.join('x'), load, monitorInfo,
             frames: frames.length,
             script: +mean(script).toFixed(3),
             scriptMedian: +med(script).toFixed(3),
