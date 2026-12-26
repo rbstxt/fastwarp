@@ -39,7 +39,7 @@ const RESTORE_WAIT = 5000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null, precompiled: packagedPrecompiled = null, prepareFallback: packagedPrepareFallback = null} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null, precompiled: packagedPrecompiled = null, prepareFallback: packagedPrepareFallback = null, projectBytes: packagedProjectBytes = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -94,6 +94,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         engine = null;
         throw error;
     }));
+
+    // A packaged player always compiles the project it carries: the engine modules and the
+    // runtime wasm are read and compiled while the project itself is still loading, instead
+    // of after the click on the launch screen. Both answers are cached, so the compile that
+    // needs them later does none of this work again.
+    if (enabled && !inEditor()) {
+        load().then(modules => modules.engineModules(), () => {});
+    }
 
     // ---- Which engine runs it
 
@@ -217,22 +225,35 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const from = revision;
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
-        const jsonStart = perfMark('blood-tojson-start');
-        const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
-        perfSpan('blood-tojson', jsonStart);
-        perfMark('blood-tojson-end');
-        const assetsStart = perfMark('blood-assets-map-start');
-        const assets = assetsByName();
-        perfSpan('blood-assets-map', assetsStart);
-        // Scripts that read pictures need every costume open before the start, so their drawings
-        // are parsed while they are added (openAll still opens the images right after the compile).
-        const needsPictures = looksAtPictures(projectBytes);
+        // A packaged artifact that matches the project carries everything the compile needs, and
+        // the stripped bytes it was built from hold the same blocks: the live project, its restored
+        // megabytes of values included, is never serialized again.
         let precompiled = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
         if (precompiled) {
             const signature = projectSignature(runtime);
             if (!precompiledSignature) precompiledSignature = signature;
             else if (signature !== precompiledSignature) precompiled = null;
         }
+        let projectBytes = null;
+        if (precompiled && packagedProjectBytes) {
+            try {
+                projectBytes = await packagedProjectBytes();
+            } catch (error) {
+                projectBytes = null;
+            }
+        }
+        if (!projectBytes) {
+            const jsonStart = perfMark('blood-tojson-start');
+            projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+            perfSpan('blood-tojson', jsonStart);
+            perfMark('blood-tojson-end');
+        }
+        const assetsStart = perfMark('blood-assets-map-start');
+        const assets = assetsByName();
+        perfSpan('blood-assets-map', assetsStart);
+        // Scripts that read pictures need every costume open before the start, so their drawings
+        // are parsed while they are added (openAll still opens the images right after the compile).
+        const needsPictures = looksAtPictures(projectBytes);
         // A packaged export without the compiler can only run the project it was compiled from.
         if (!precompiled && !bwcBytes) return refuse('compiler not available');
         if (!renderer) {

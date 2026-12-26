@@ -396,7 +396,8 @@ class Scaffolding extends EventTarget {
       inEditor: () => false,
       assetBytes: name => this.storage?.loadEmbeddedAsset?.(name),
       precompiled: () => globalThis.FASTWARP_PRECOMPILED_PROJECT || null,
-      prepareFallback: () => this._deferredCostumes.materialize()
+      prepareFallback: () => this._deferredCostumes.materialize(),
+      projectBytes: async () => this._embeddedProjectBytes || null
     });
     this.vm.blood = this.blood;
 
@@ -524,6 +525,11 @@ class Scaffolding extends EventTarget {
   }
 
   loadProject (data) {
+    // The compile reuses these bytes instead of serializing the project again once the
+    // restored values would have made that serialization megabytes larger.
+    this._embeddedProjectBytes = typeof data === 'string' ? new TextEncoder().encode(data) :
+      data instanceof Uint8Array ? data :
+        data instanceof ArrayBuffer ? new Uint8Array(data) : null;
     if (this.deferCostumes && globalThis.FASTWARP_PRECOMPILED_PROJECT &&
         new URLSearchParams(location.search).get('engine') !== 'vm' &&
         this.vm.runtime.compilerOptions?.enabled !== false) {
