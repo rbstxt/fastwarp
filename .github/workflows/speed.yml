@@ -16,6 +16,7 @@ on:
       frames: { description: "frames to step after the flag in rehearsal mode", default: "180" }
       delays: { description: "comma-separated milliseconds between loading and the flag in rehearsal mode", default: "0,2000" }
 permissions: { contents: read, actions: read }
+concurrency: { group: rehearse, cancel-in-progress: true }
 defaults: { run: { working-directory: engine } }
 
 jobs:
@@ -94,6 +95,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix: { part: [1, 2, 3] }
     steps:
       - uses: actions/checkout@v4
