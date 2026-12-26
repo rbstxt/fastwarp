@@ -30,7 +30,7 @@ for (const id of process.argv.slice(2)) for (const name of ORDER) {
                 const own = vm.runtime._step; vm.greenFlag();
                 await sleep(2500);
                 const s = vm.blood.session(); if (!s) throw Error('not on the engine');
-                gl = s.twin.renderer.gl; count = () => s.frame;
+                gl = s.twin.renderer.gl; count = () => s.frame; s.twin.renderer.isBehind = () => false; // fences only pass between tasks: the player would skip its turns here
                 vm.runtime._step = function () { if (!hold.on) return own.apply(this, arguments); };
                 frame = () => own.call(vm.runtime);
             } else {
@@ -53,6 +53,7 @@ for (const id of process.argv.slice(2)) for (const name of ORDER) {
                 if (free.reduce((a, b) => a + b[0] * 30, 0) > 9000) break;
             }
             const mid = l => l.sort((a, b) => a - b)[l.length >> 1];
+            if (count && count() - from < free.length * 38 * 0.9) throw Error(`ran only ${count() - from} of ${free.length * 38}`);
             return {free: mid(free.map(f => f[0])), js: mid(free.map(f => f[1])), tied: mid(tied), ran: count ? count() - from : free.length * 38, asked: free.length * 38, size: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight};
         }, fast);
         console.log('ROW', id, name, 'free', r.free.toFixed(3), 'js', r.js.toFixed(3), 'tied', r.tied.toFixed(3), 'ran', r.ran + '/' + r.asked, r.size);
