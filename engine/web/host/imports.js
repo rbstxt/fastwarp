@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Implementations of every h.* host import used by compiled projects.
 
 import {systemClock} from './runtime.js';

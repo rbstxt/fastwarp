@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Scratch-style variable and list monitors backed directly by wasm memory.
 
 const ROW_HEIGHT = 16;

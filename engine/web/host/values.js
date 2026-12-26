@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // NaN-boxed Scratch values at the wasm boundary.
 
 export const NUMBER_TAG_LIMIT = 0xFFF9000000000000n;

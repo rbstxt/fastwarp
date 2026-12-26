@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 import Values from './values.js';
 import HostTarget, {
     TargetOffset, BODY_BYTES, B_TARGET, B_VARS, B_SPRITE, B_FLAGS, B_PREV, B_NEXT,

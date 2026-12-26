@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Small ZIP reader sufficient for .sb3 files: central directory, stored entries,
 // and deflate entries through the platform DecompressionStream.
 
