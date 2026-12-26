@@ -1792,7 +1792,8 @@ pub fn finite_expr(c: C, i: u64) -> bool {
 
 /// 式iがnfで計算しても途中・結果ともにNaNにならない純粋な数値式か
 fn non_nan_expr(c: C, i: u64) -> bool {
-    if finite_expr(c, i) { return true }
+    // 演算の入力では nx がリスト項目と引数を数値に直す。無限大は残る。
+    if settled(c, i) || finite_expr(c, i) { return true }
     let n = c.ns[i]
     if n.op == Op.Var { return !c.vs[n.a].list && (c.vs[n.a].m & 60) == 0 }
     if n.op is .Add | .Sub {
@@ -1804,6 +1805,7 @@ fn non_nan_expr(c: C, i: u64) -> bool {
         if non_nan_expr(c, n.b) && c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0 && c.ns[n.a].f - c.ns[n.a].f == 0.0 { return true }
     }
     if n.op == Op.Div {
+        if c.ns[n.b].op == Op.Num && c.ns[n.b].f != 0.0 && c.ns[n.b].f - c.ns[n.b].f == 0.0 && non_nan_expr(c, n.a) { return true }
         if c.ns[n.a].op == Op.Num && c.ns[n.a].f != 0.0 && c.ns[n.a].f - c.ns[n.a].f == 0.0 && non_nan_expr(c, n.b) { return true }
     }
     if n.op is .Abs | .Floor | .Ceil | .Round { return non_nan_expr(c, n.a) }
