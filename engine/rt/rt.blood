@@ -4994,6 +4994,212 @@ pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, ha
     }
 }
 
+/// 効果7つ(f64)をシェーダーの値にして `o` から7語(f32)書く。effects.js の convertEffects と同じ。戻り値: 効いている効果の印
+@overflow(wrap)
+priv fn put_effects(o: u64, raw: u64) -> u32 needs { std.Unsafe, Heap } {
+    let e0: f64 = rdf64(raw)
+    let e1: f64 = rdf64(raw + 8u64)
+    let e2: f64 = rdf64(raw + 16u64)
+    let e3: f64 = rdf64(raw + 24u64)
+    let e4: f64 = rdf64(raw + 32u64)
+    let e5: f64 = rdf64(raw + 40u64)
+    let e6: f64 = rdf64(raw + 48u64)
+    let mask: u32 = 0u32
+    let fx0: f64 = e0
+    let fx1: f64 = if e1 == e1 { 1.0 } else { e1 }
+    let fx2: f64 = -e2
+    let fx3: f64 = if e3 == e3 { 0.0 } else { e3 }
+    let fx4: f64 = if e4 == e4 { 1.0 } else { e4 }
+    let fx5: f64 = e5
+    let fx6: f64 = if e6 == e6 { 1.0 } else { e6 }
+    if e0 != 0.0 && e0 == e0 {
+        mask |= 1u32
+        fx0 = (e0 / 200.0) % 1.0
+    }
+    if e1 != 0.0 && e1 == e1 {
+        mask |= 2u32
+        let v: f64 = (e1 + 100.0) / 100.0
+        fx1 = if v > 0.0 { v } else { 0.0 }
+    }
+    if e2 != 0.0 && e2 == e2 {
+        mask |= 4u32
+        fx2 = -e2 * std.f64.PI / 180.0
+    }
+    if e3 != 0.0 && e3 == e3 {
+        mask |= 8u32
+        fx3 = std.f64.abs(e3) / 10.0
+    }
+    if e4 != 0.0 && e4 == e4 {
+        mask |= 16u32
+        let m: f64 = round_js((std.f64.abs(e4) + 10.0) / 10.0)
+        fx4 = if m < 1.0 { 1.0 } else if m > 512.0 { 512.0 } else { m }
+    }
+    if e5 != 0.0 && e5 == e5 {
+        mask |= 32u32
+        fx5 = (if e5 < -100.0 { -100.0 } else if e5 > 100.0 { 100.0 } else { e5 }) / 100.0
+    }
+    if e6 != 0.0 && e6 == e6 {
+        mask |= 64u32
+        fx6 = 1.0 - (if e6 < 0.0 { 0.0 } else if e6 > 100.0 { 100.0 } else { e6 }) / 100.0
+    }
+    wrf32(o, fx0.to_f32())
+    wrf32(o + 4u64, fx1.to_f32())
+    wrf32(o + 8u64, fx2.to_f32())
+    wrf32(o + 12u64, fx3.to_f32())
+    wrf32(o + 16u64, fx4.to_f32())
+    wrf32(o + 20u64, fx5.to_f32())
+    wrf32(o + 24u64, fx6.to_f32())
+    mask
+}
+
+/// Whether every target that shows looks as it did the last time; remembers how it looks now.
+/// `seen`: 8 bytes (how many showed, 0xffff_ffff: nothing remembered), then 112 bytes for each.
+@overflow(wrap)
+@export("rt_sprites_same")
+pub fn rt_sprites_same(ptrs: u32, count: u32, seen: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let at: u64 = seen.to_u64() + 8u64
+        let shown: u32 = 0u32
+        let differ: u64 = 0u64
+        for i in 0..count.to_u64() {
+            let t: u64 = rd32(ptrs.to_u64() + i * 4u64).to_u64()
+            if rd32(t + 100u64) != 0u32 || rd32(t + 124u64) != 0u32 {
+                // x, y, direction and size; the effects; costume and whether it shows; the rest
+                for k in 0u64..4u64 {
+                    let v: u64 = rd64(t + k * 8u64)
+                    differ |= v ^ rd64(at + k * 8u64)
+                    wr64(at + k * 8u64, v)
+                }
+                for k in 5u64..13u64 {
+                    let v: u64 = rd64(t + k * 8u64)
+                    differ |= v ^ rd64(at + k * 8u64 - 8u64)
+                    wr64(at + k * 8u64 - 8u64, v)
+                }
+                let v: u64 = rd32(t + 108u64).to_u64() | (rd32(t + 188u64).to_u64() << 32u64)
+                differ |= v ^ rd64(at + 96u64)
+                wr64(at + 96u64, v)
+                at += 112u64
+                shown += 1u32
+            }
+        }
+        if rd32(seen.to_u64()) != shown { differ = 1u64 }
+        wr32(seen.to_u64(), shown)
+        if differ == 0u64 { 1u32 } else { 0u32 }
+    }
+}
+
+/// Where the targets that show are drawn, back to front, as the renderer hands them to the GPU.
+/// A record is 96 bytes: the 80 of `rt_pen_prep_stamps`, then the exact drawn scales (f64) at 80 and 88.
+/// More flags: bit 3 = the stage, bit 11 = covers the whole stage if its picture is opaque.
+/// Sprites beyond the stage or too faint to change a color are left out. Result: the number of records.
+@overflow(wrap)
+@export("rt_sprites_prep")
+pub fn rt_sprites_prep(ptrs: u32, count: u32, half_w: f64, half_h: f64, fbx: f64, fby: f64, hq: u32, out: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let metrics: u64 = rd32(ctrl(C_METRICS)).to_u64()
+        let most: u32 = rd32(ctrl(C_METRICS_COUNT))
+        let high: bool = hq != 0u32
+        let cover_w: f64 = half_w - 0.001
+        let cover_h: f64 = half_h - 0.001
+        let stage_w: f64 = half_w * 2.0
+        let stage_h: f64 = half_h * 2.0
+        let turned: f64 = 90.0
+        let t00: f64 = -1.0
+        let t01: f64 = SINE_OF_PI
+        let t10: f64 = -SINE_OF_PI
+        let t11: f64 = -1.0
+        let o: u64 = out.to_u64()
+        let kept: u32 = 0u32
+        for i in 0..count.to_u64() {
+            let t: u64 = rd32(ptrs.to_u64() + i * 4u64).to_u64()
+            let stage: bool = rd32(t + 124u64) != 0u32
+            let gid: u32 = rd32(t + 188u64) + rd32(t + 96u64)
+            if (stage || rd32(t + 100u64) != 0u32) && gid < most {
+                let size: f64 = rdf64(t + 24u64)
+                let dir: f64 = rdf64(t + 16u64)
+                let rot: u32 = rd32(t + 108u64)
+                let wide: f64 = if rot == 1u32 && dir < 0.0 { -size } else { size }
+                let rdir: f64 = if rot == 1u32 || rot == 2u32 { 90.0 } else { dir }
+                // computeDrawableAffine in math.js, rounded at the same places
+                let r00: f64 = -1.0
+                let r01: f64 = SINE_OF_PI
+                let r10: f64 = -SINE_OF_PI
+                let r11: f64 = -1.0
+                if rdir != 90.0 {
+                    if rdir != turned {
+                        let angle: f64 = (270.0 - rdir) * (std.f64.PI / 180.0)
+                        t00 = single(std.f64.cos(angle))
+                        t01 = single(std.f64.sin(angle))
+                        t10 = single(-std.f64.sin(angle))
+                        t11 = t00
+                        turned = rdir
+                    }
+                    r00 = t00; r01 = t01; r10 = t10; r11 = t11
+                }
+                let m: u64 = metrics + gid.to_u64() * 32u64
+                let width: f64 = rdf64(m)
+                let height: f64 = rdf64(m + 8u64)
+                let sx: f64 = single(wide)
+                let sy: f64 = single(size)
+                let x: f64 = rdf64(t)
+                let y: f64 = rdf64(t + 8u64)
+                let adj0: f64 = single((rdf64(m + 16u64) - width / 2.0) * sx / 100.0)
+                let adj1: f64 = single(((rdf64(m + 24u64) - height / 2.0) * sy / 100.0) * -1.0)
+                let sc0: f64 = single(width * sx / 100.0)
+                let sc1: f64 = single(height * sy / 100.0)
+                let m0: f64 = single(sc0 * r00)
+                let m1: f64 = single(sc0 * r01)
+                let m4: f64 = single(sc1 * r10)
+                let m5: f64 = single(sc1 * r11)
+                let m12: f64 = single((r00 * adj0 + r10 * adj1) + single(if high { x } else { round_js(x) }))
+                let m13: f64 = single((r01 * adj0 + r11 * adj1) + single(if high { y } else { round_js(y) }))
+                let hx: f64 = 0.5 * (std.f64.abs(m0) + std.f64.abs(m4))
+                let hy: f64 = 0.5 * (std.f64.abs(m1) + std.f64.abs(m5))
+                let mask: u32 = put_effects(o + 24u64, t + 40u64)
+                // Effects that move or scatter the picture keep it within its box, but are drawn anyway, as before.
+                let beyond: bool = (mask & 30u32) == 0u32 &&
+                    (m12 + hx < -half_w || m12 - hx > half_w || m13 + hy < -half_h || m13 - hy > half_h)
+                let ghost: f64 = rdf64(t + 88u64)
+                if !beyond && !(ghost > 99.81) {
+                    let w: f64 = (m12 + hx) - (m12 - hx)
+                    let h: f64 = (m13 + hy) - (m13 - hy)
+                    let dsx: f64 = wide * fbx
+                    let dsy: f64 = size * fby
+                    let ax: f64 = std.f64.abs(dsx)
+                    let ay: f64 = std.f64.abs(dsy)
+                    let flags: u32 = mask << 4u32
+                    if (rdir % 90.0) == 0.0 { flags |= 1u32 }
+                    if w * h > 4000.0 { flags |= 2u32 }
+                    if ax > 99.0 && ax < 101.0 && ay > 99.0 && ay < 101.0 { flags |= 4u32 }
+                    if stage { flags |= 8u32 }
+                    let lean: f64 = std.f64.abs(m1) + std.f64.abs(m4)
+                    if (mask & 31u32) == 0u32 && !(ghost > 0.0) && lean < 0.001 &&
+                        std.f64.abs(m0) * 0.5 - std.f64.abs(m12) - lean >= cover_w &&
+                        std.f64.abs(m5) * 0.5 - std.f64.abs(m13) - lean >= cover_h { flags |= 2048u32 }
+                    wrf32(o, m0.to_f32())
+                    wrf32(o + 4u64, m1.to_f32())
+                    wrf32(o + 8u64, m4.to_f32())
+                    wrf32(o + 12u64, m5.to_f32())
+                    wrf32(o + 16u64, m12.to_f32())
+                    wrf32(o + 20u64, m13.to_f32())
+                    wrf32(o + 52u64, mask.to_f32())
+                    wr32(o + 56u64, gid)
+                    wr32(o + 60u64, flags)
+                    wrf32(o + 64u64, dsx.to_f32())
+                    wrf32(o + 68u64, dsy.to_f32())
+                    wrf32(o + 72u64, ((if w < stage_w { w } else { stage_w }) * (if h < stage_h { h } else { stage_h })).to_f32())
+                    wrf32(o + 76u64, rdir.to_f32())
+                    wrf64(o + 80u64, dsx)
+                    wrf64(o + 88u64, dsy)
+                    o += 96u64
+                    kept += 1u32
+                }
+            }
+        }
+        kept
+    }
+}
+
 /// Prepares 64-byte pen stamp records into 80-byte draw records, matching the JS
 /// `_drawStamps` pipeline (computeDrawableAffine, aabbFromAffine, stage clamp/cull,
 /// convertEffects). Returns the number of kept stamps packed at `out_ptr + kept * 80`.
@@ -6447,6 +6653,38 @@ priv fn gc_range(addr: u64, words: u64, pages: u64, from: u8) needs { std.Unsafe
     for i in 0..words { gc_word(addr + i * 8u64, pages, from) }
 }
 
+/// リスト用。数値だけの8項目はまとめて飛ばす。戻り値: 全項目がNaNでない数値か
+@overflow(wrap)
+priv fn gc_items(addr: u64, words: u64, pages: u64, from: u8) -> bool needs { std.Unsafe, Heap } {
+    let numbers = true
+    let i: u64 = 0u64
+    while i < words {
+        if i + 8u64 <= words {
+            // タグ付きの値はどれもNaNなので、和がNaNでなければ文字列はない
+            let a = addr + i * 8u64
+            let v0: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a).read()
+            let v1: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a + 16u64).read()
+            let v2: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a + 32u64).read()
+            let v3: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a + 48u64).read()
+            let s: simd<f64, 2> = v0 + v1 + v2 + v3
+            if (s == s).bitmask() == 3 {
+                i += 8u64
+                continue
+            }
+        }
+        let end = if i + 8u64 <= words { i + 8u64 } else { words }
+        while i < end {
+            let v = rdf64(addr + i * 8u64)
+            if v != v {
+                numbers = false
+                gc_word(addr + i * 8u64, pages, from)
+            }
+            i += 1u64
+        }
+    }
+    numbers
+}
+
 @overflow(wrap)
 priv fn gc_collect() needs { std.Unsafe, Heap } {
     let pages: u64 = rd32(ctrl(C_PAGES)).to_u64()
@@ -6472,11 +6710,16 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
         gc_range(rd32(node + 4u64).to_u64(), rd32(node + 8u64).to_u64() / 8u64, pages, from)
         node = rd32(node).to_u64()
     }
+    let scanned: u64 = 0u64
     let lnode: u64 = rd32(ctrl(C_LISTROOTS)).to_u64()
     while lnode != 0u64 {
         let l: u64 = rd32(lnode + 4u64).to_u64()
         // ALLNUM lists hold no strings at all.
-        if (list_flags(l) & ALLNUM) == 0u32 { gc_range(list_data(l), list_len(l).to_u64(), pages, from) }
+        if (list_flags(l) & ALLNUM) == 0u32 {
+            let words: u64 = list_len(l).to_u64()
+            // 文字列がもう残っていなければ印を戻し、次からは調べない
+            if gc_items(list_data(l), words, pages, from) { wr32(l + 12u64, list_flags(l) | ALLNUM) } else { scanned += words * 8u64 }
+        }
         lnode = rd32(lnode).to_u64()
     }
 
@@ -6488,7 +6731,10 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     }
     // Next collection after twice the live amount, so its cost stays proportional.
     let live: u64 = rd64(ctrl(C_ALLOCATED))
-    wr64(ctrl(C_THRESHOLD), live + (if live * 2u64 > GC_MIN { live * 2u64 } else { GC_MIN }))
+    let room: u64 = if live * 2u64 > GC_MIN { live * 2u64 } else { GC_MIN }
+    // Lists that hold text are read from end to end. Long ones cost more than what lives: wait longer.
+    let reads: u64 = if scanned / 4u64 > 67108864u64 { 67108864u64 } else { scanned / 4u64 }
+    wr64(ctrl(C_THRESHOLD), live + (if reads > room { reads } else { room }))
 }
 
 @overflow(wrap)
@@ -7605,6 +7851,8 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_pen_plan()
         let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0u32)
         let _ = rt_pen_prep_stamps(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32, 0u32)
+        let _ = rt_sprites_same(0u32, 0u32, 0u32)
+        let _ = rt_sprites_prep(0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0u32, 0u32)
         rt_pen_down(0u32)
         rt_pen_up(0u32)
         rt_pen_size(0u32, 1.0)

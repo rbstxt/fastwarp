@@ -9,7 +9,12 @@
 
 import {TargetOffset, LEGACY_PEN_MARK} from './targets.js';
 
-const PACK = typeof BW_MUSIC === 'string' ? BW_MUSIC : '/web/host/music.pack';
+const packSource = () => {
+    const packed = typeof BW_MUSIC === 'object' && BW_MUSIC;
+    if (typeof BW_MUSIC === 'string') return BW_MUSIC;
+    if (packed && typeof packed.load === 'function') return packed.load();
+    return '/web/host/music.pack';
+};
 const MOST_SOUNDS = 30;
 const SPEECH = 'https://synthesis-service.scratch.mit.edu/synth';
 const SPEECH_TIME = 10000;
@@ -205,8 +210,8 @@ export class Extensions {
 
     /** The table of sounds, fetched when first asked for. */
     music () {
-        return this.pack ||= fetch(PACK).then(async response => {
-            if (!response.ok) throw new Error(`${response.status} ${PACK}`);
+        return this.pack ||= Promise.resolve().then(packSource).then(url => fetch(url)).then(async response => {
+            if (!response.ok) throw new Error(`${response.status} music.pack`);
             const bytes = await response.arrayBuffer(), start = 4 + new DataView(bytes).getUint32(0, true);
             const info = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, start - 4)));
             info.bytes = ([at, length]) => new Uint8Array(bytes, start + at, length);

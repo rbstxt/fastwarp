@@ -81,6 +81,72 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
     console.log(`stamps: ${seen} seen, ${shown} shown, ${bad} bad`);
 }
 
+// Sprites: which are drawn, where, and whether anything changed
+{
+    const start = bad, COSTUMES = 40, metrics = e.rt_metrics(COSTUMES), sizes = [], MOST = 60;
+    for (let i = 0; i < COSTUMES; i++) {
+        const w = pick([0, 2, 33.5, 480, 960, rnd() * 500]), h = pick([0, 2, 21.25, 360, 720, rnd() * 400]);
+        const m = [w, h, pick([w / 2, 0, rnd() * w]), pick([h / 2, 0, rnd() * h])];
+        D().set(m, (metrics >>> 3) + i * 4); sizes.push(m);
+    }
+    const all = Array.from({length: MOST}, sprite), list = e.rt_alloc(MOST * 4), out = e.rt_alloc(MOST * 96), seen = e.rt_alloc(8 + MOST * 112);
+    const affine = new Affine(), bounds = new Bounds(), fx = new Float64Array(7), raw = new Float64Array(7);
+    let told = 0, drawn = 0;
+    const number = () => pick([100, -100, 25, 1e9, -1e9, NaN, Infinity, rnd() * 300 - 150, 99.8, 99.9]);
+    const change = t => {
+        const d = D(), u = U(), at = t >>> 3;
+        u[(t + 188) >>> 2] = ri(COSTUMES); u[(t + 96) >>> 2] = ri(4); u[(t + 108) >>> 2] = pick([0, 0, 1, 2]); u[(t + 100) >>> 2] = rnd() < 0.8 ? 1 : 0;
+        d[at] = pick([0, ri(481) - 240, rnd() * 900 - 450, -0.5]); d[at + 1] = pick([0, ri(361) - 180, rnd() * 700 - 350, 0.5]);
+        d[at + 2] = pick([90, 90, 0, 180, -90, 45, rnd() * 360 - 180]); d[at + 3] = pick([100, 100, 50, 200, 5, rnd() * 300, 100.5, 50.00000001]);
+        for (let k = 0; k < 7; k++) d[at + 5 + k] = rnd() < 0.8 ? 0 : number();
+    };
+    all.forEach(change);
+    for (let round = 0; round < rounds; round++) {
+        const n = 1 + ri(MOST), halfW = pick([240, 240, 320, 213.5]), halfH = 180, fbx = pick([1, 2, 1.5]), fby = pick([fbx, 1]), hq = ri(2);
+        for (const t of all) if (rnd() < 0.3) change(t);
+        U().set(all.slice(0, n), list >>> 2);
+        all.forEach((t, i) => { U()[(t + 124) >>> 2] = i === 0 && round & 1 ? 1 : 0; });
+        const kept = e.rt_sprites_prep(list, n, halfW, halfH, fbx, fby, hq, out);
+        const f = F(), u = U(), d = D();
+        let k = 0;
+        for (let i = 0; i < n; i++) {
+            const t = all[i], at = t >>> 3, stage = u[(t + 124) >>> 2], gid = u[(t + 188) >>> 2] + u[(t + 96) >>> 2];
+            if ((!stage && !u[(t + 100) >>> 2]) || gid >= COSTUMES) continue;
+            told++;
+            const [w, h, cx, cy] = sizes[gid], dir = d[at + 2], size = d[at + 3], rot = u[(t + 108) >>> 2];
+            for (let j = 0; j < 7; j++) raw[j] = d[at + 5 + j];
+            const mask = convertEffects(raw, fx), turn = rot ? 90 : dir, sx = rot === 1 && dir < 0 ? -size : size;
+            computeDrawableAffine(affine, d[at], d[at + 1], turn, sx, size, w, h, cx, cy, !!hq);
+            aabbFromAffine(affine, bounds);
+            if (fx[6] < 0.0019) continue;
+            if ((mask & 30) === 0 && (bounds.right < -halfW || bounds.left > halfW || bounds.top < -halfH || bounds.bottom > halfH)) continue;
+            const o = (out >>> 2) + k * 24, lean = Math.abs(affine.m1) + Math.abs(affine.m4);
+            if (k >= kept || u[o + 14] !== gid) { fail('sprite left out', {i, gid, dir, size, raw: [...raw]}); break; }
+            const area = Math.min(bounds.width, halfW * 2) * Math.min(bounds.height, halfH * 2);
+            const want = [affine.m0, affine.m1, affine.m4, affine.m5, affine.m12, affine.m13, ...fx, mask, , , sx * fbx, size * fby, area, turn];
+            want.forEach((x, j) => { if (!Object.is(f32(x) + 0, f[o + j] + 0)) fail('sprite word', j, x, f[o + j], {gid, dir, size, rot, raw: [...raw]}); });
+            if (d[(o >>> 1) + 10] !== sx * fbx || d[(o >>> 1) + 11] !== size * fby) fail('sprite scale');
+            const near = x => Math.abs(x) > 99 && Math.abs(x) < 101;
+            const covers = fx[6] === 1 && (mask & 31) === 0 && lean < 1e-3 && Math.abs(affine.m0) * 0.5 - Math.abs(affine.m12) - lean >= halfW - 1e-3 &&
+                Math.abs(affine.m5) * 0.5 - Math.abs(affine.m13) - lean >= halfH - 1e-3;
+            const flags = (turn % 90 === 0 ? 1 : 0) | (bounds.width * bounds.height > 4000 ? 2 : 0) | (near(sx * fbx) && near(size * fby) ? 4 : 0) | (stage ? 8 : 0) | mask << 4 | (covers ? 2048 : 0);
+            if (u[o + 15] !== flags) fail('sprite flags', u[o + 15], flags, {dir, size, rot, raw: [...raw]});
+            k++; drawn++;
+        }
+        if (k !== kept) fail('sprites kept', kept, 'instead of', k);
+        e.rt_sprites_same(list, n, seen);
+        if (!e.rt_sprites_same(list, n, seen)) fail('the same sprites seem changed');
+        const t = pick(all.slice(0, n)), shows = u[(t + 100) >>> 2] || u[(t + 124) >>> 2];
+        const [word, size] = pick([[0, 8], [1, 8], [2, 8], [3, 8], [5 + ri(7), 8], [24, 4], [27, 4], [47, 4]]);
+        if (size === 8) d[(t >>> 3) + word] = Object.is(d[(t >>> 3) + word], 12.5) ? 13 : 12.5; else u[(t >>> 2) + word] ^= 1;
+        if (e.rt_sprites_same(list, n, seen) !== (shows ? 0 : 1)) fail('a change was missed', word);
+        d[(t >>> 3) + 4] += 1; u[(t >>> 2) + 26] ^= 1;
+        if (!e.rt_sprites_same(list, n, seen)) fail('volume and dragging do not show');
+        if (size !== 8) u[(t >>> 2) + word] ^= 1;
+    }
+    console.log(`sprites: ${told} seen, ${drawn} drawn, ${bad - start} bad`);
+}
+
 // Lines: which are left out
 {
     const start = bad, lines = e.rt_alloc(3000 * 40), out = e.rt_alloc(3000 * 40), halfW = 240, halfH = 180;

@@ -8,7 +8,7 @@
 
 import VM from 'scratch-vm';
 import Renderer from 'scratch-render';
-import ScratchStorage from '@turbowarp/scratch-storage';
+import ScratchStorage from './packaged-storage.js';
 import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
 import renderFonts from '../../render-fonts.js';

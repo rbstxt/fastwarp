@@ -362,6 +362,22 @@ const setup = async ({hq = false, costumeData = COSTUMES} = {}) => {
     return {reference, ours, oursCanvas, loaded, metrics};
 };
 
+// Moves what was written into `memory` (2048 to TARGETS and on) into a runtime of the renderer's own, above 2 GB if
+// `high`, and returns what drawFrame wants.
+const inRuntime = async (renderer, memory, targets, high = false) => {
+    const e = (await WebAssembly.instantiate(await (await fetch('/dist/rt.wasm')).arrayBuffer(), {})).instance.exports;
+    e.rt_init();
+    if (high) for (let i = 0; i < 2; i++) e.rt_alloc(0x3fff0000);
+    const bytes = memory.buffer.byteLength, base = e.rt_alloc(bytes) >>> 0, {costumes} = renderer.costumes;
+    const metrics = e.rt_metrics(costumes.length) >>> 3, cmd = e.rt_cmd() >>> 0;
+    new Uint8Array(e.memory.buffer).set(new Uint8Array(memory.buffer), base);
+    costumes.forEach((c, i) => new Float64Array(e.memory.buffer).set([c.width, c.height, c.centerX, c.centerY], metrics + (i * 4)));
+    const from = new Uint32Array(memory.buffer), to = new Uint32Array(e.memory.buffer);
+    for (let k = 0; k < 12; k++) to[(cmd >>> 2) + k] = from[(CMD >>> 2) + k] + (k === 0 || k === 3 || k === 6 ? base : 0);
+    renderer.bindRuntime(e);
+    return {memory: e.memory, cmd, ptrs: targets.map(ptr => ptr + base)};
+};
+
 const draw = async (scene, context) => {
     const {reference, ours, oursCanvas} = context;
     const r = reference.renderer;
@@ -394,7 +410,8 @@ const draw = async (scene, context) => {
         writeTarget(f64, i32, ptr, spec);
         return ptr;
     });
-    ours.drawFrame(memory, CMD, ptrs);
+    const moved = await inRuntime(ours, memory, ptrs);
+    ours.drawFrame(moved.memory, moved.cmd, moved.ptrs);
     await wait();
     const diff = compareCanvases(reference.canvas, oursCanvas);
     return {
@@ -406,7 +423,7 @@ const draw = async (scene, context) => {
     };
 };
 
-window.renderTestInternals = {setup, draw, makeScene, makeBenchmarkScene, compareCanvases, fillCommandBuffer, writeTarget, TARGETS, CMD};
+window.renderTestInternals = {setup, draw, makeScene, makeBenchmarkScene, compareCanvases, fillCommandBuffer, writeTarget, inRuntime, TARGETS};
 window.renderTest = {
     async init () {
         if (!window.ref.vm) await window.ref.load('1240343042', {virtual: false});
@@ -427,11 +444,11 @@ window.renderTest = {
         const i32 = new Int32Array(memory.buffer);
         const ptr = TARGETS;
         writeTarget(f64, i32, ptr, {costume: 0, x: 0, y: 0, direction: 90, size: 100, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0], visible: true, isStage: true});
-        const targetPtrs = [ptr];
+        const moved = await inRuntime(context.ours, memory, [ptr]);
         const oursTimes = [];
         for (let i = 0; i < frames; i++) {
             const start = performance.now();
-            context.ours.drawFrame(memory, CMD, targetPtrs);
+            context.ours.drawFrame(moved.memory, moved.cmd, moved.ptrs);
             context.oursCanvas.getContext('webgl2').readPixels(0, 0, 1, 1, context.oursCanvas.getContext('webgl2').RGBA, context.oursCanvas.getContext('webgl2').UNSIGNED_BYTE, new Uint8Array(4));
             oursTimes.push(performance.now() - start);
         }
