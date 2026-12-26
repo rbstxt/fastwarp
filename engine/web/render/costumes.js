@@ -15,14 +15,10 @@ const PAD = 0;
 // raycaster strips (e.g. 40x1076) don't fragment into dozens of standalone WebGL textures.
 const SHARED_SIZE = 512;
 const SHARED_MAX_AREA = 262144;
-// Texels of a variant kept whole instead of measuring its cover first, of a small bitmap, and of the
-// worn drawings made before the first frame. Drawings with more text than this are not measured for
-// cover inside a frame (as batch.js) and are not made ahead of their first use.
+// Texels of a variant kept whole instead of measuring its cover first and of a small bitmap.
 const WHOLE_VARIANT = 4 << 20;
 const MEASURE_SVG_LENGTH = 65536;
 const SMALL_BITMAP = 65536;
-const PREPARE_SVG_COSTUME = 1 << 20;
-const PREPARE_SVG_PIXELS = 4 << 20;
 // Video memory for costume images. Movies can need gigabytes in total but little at a time, so
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;

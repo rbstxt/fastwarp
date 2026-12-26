@@ -65,8 +65,8 @@ const gl = new Proxy({}, {
         costume(19, 'svg', 600, 600, {worn: true}),
         costume(20, 'svg', 600, 600, {worn: true})
     ];
-    assert.equal(store.prepare(), 14, 'worn short drawings and small bitmaps are made, the rest wait');
-    assert.deepEqual(calls, [0, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19], 'the worn drawing, worn bitmap, small bitmap and eleven drawings');
+    assert.equal(store.prepare(), 2, 'the worn bitmap and the small bitmap are made, drawings wait for their first frame');
+    assert.deepEqual(calls, [5, 6], 'the worn bitmap and the small bitmap');
     assert.ok(store.atlasCanvas, 'the shared rasterizing canvas is made ahead of time');
     store.lost = true;
     calls.length = 0;
