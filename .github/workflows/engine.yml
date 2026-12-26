@@ -65,6 +65,7 @@ jobs:
       - run: node compiler/test/deadentry.mjs
       - run: node compiler/test/listloops.mjs
       - run: node compiler/test/digittext.mjs
+      - run: node compiler/test/listinit.mjs
       - run: node compiler/test/fractions.mjs
       - run: node compiler/test/loopends.mjs
       - run: node ../tools/native-bench/fuzz-calls.mjs 1 1500 --browser

@@ -3,6 +3,7 @@ namespace bwc
 
 extern service Heap {
     fn alloc(n: u32, align: u32) -> u32 = "blood_alloc";
+    fn memcpy(dst: u32, src: [u8]) = "memcpy";
 }
 
 fn rd(a: u32) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(a.to_u64()).read() }
@@ -11,13 +12,7 @@ fn wr(a: u32, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(a.to_u
 /// バイト列を確保した領域へ写す
 fn keep(v: Vec<u8>) -> u32 needs { std.Unsafe, Heap } {
     let p = Heap.alloc(v.len().to_u32() + 16, 16)
-    let d: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(p.to_u64())
-    let w: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw<u64>(p.to_u64())
-    let n = v.len() / 8
-    for i in 0..n {
-        w.write_at(i, std.bytes.load_u64_le(v, i * 8))
-    }
-    for i in (n * 8)..v.len() { d.write_at(i, v[i]) }
+    Heap.memcpy(p, v)
     p
 }
 
@@ -32,20 +27,17 @@ pub fn bwc_alloc(n: u32) -> u32 { provide { Heap } { Heap.alloc(n + 16, 16) } }
 
 /// project.jsonを最後まで変換する。番地は0起点で、emitが底上げする
 @export("bwc_parse")
-pub fn bwc_parse(ptr: u32, len: u32) -> u32 { bwc_parse_for(ptr, len, 0) }
+pub fn bwc_parse(input: [u8]) -> u32 { bwc_parse_for(input, 0) }
 
 /// 動かす環境に合わせて変換する。featuresの1: relaxed SIMDが使える
 @export("bwc_parse_for")
-pub fn bwc_parse_for(ptr: u32, len: u32, features: u32) -> u32 {
+pub fn bwc_parse_for(input: [u8], features: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        let src: Vec<u8> = Vec.with_capacity(len.to_u64() + len.to_u64() / 4 + 4096)
-        let s: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(ptr.to_u64())
-        let w: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw<u64>(ptr.to_u64())
-        let words = len.to_u64() / 8
-        for i in 0..words { src.push_u64_le(w.read_at(i)) }
-        for i in (words * 8)..len.to_u64() { src.push(s.add(i).read()) }
-        src.push(' ')
-        let c = C.new(move src)
+        let len = input.len()
+        let bytes = std.bytes.Bytes.with_capacity(len + len / 4 + 4096)
+        bytes.push_bytes(input)
+        bytes.push_byte(' ')
+        let c = C.new(std.bytes.Bytes.into_vec(move bytes))
         c.relaxed = (features & 1) != 0
         // 空文字は必ず0番
         let e = lit(mut c, "")
@@ -120,7 +112,7 @@ pub fn bwc_emit(ctx: u32, base: u32) -> u32 {
 @export("bwc_root")
 pub fn root(x: u32) -> u32 {
     if x == 1 {
-        let c = bwc_parse(bwc_alloc(1), 1)
+        let c = bwc_parse(b" ")
         return bwc_size(bwc_emit(c, 0))
     }
     x

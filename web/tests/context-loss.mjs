@@ -88,6 +88,20 @@ try {
             lost: canvas.getContext('webgl2')?.isContextLost() ?? false,
         };
     });
+    // Waits until the project has counted on from `count`, and returns the state then. A software renderer may need
+    // longer than a fixed wait for its first frames after a restore; five seconds without a step is a stop.
+    const countsOn = async (what, count) => {
+        const since = Date.now();
+        for (;;) {
+            const now = await state();
+            if (now.count > count) {
+                console.log(`  ${what}: ${count} -> ${now.count} after ${Date.now() - since} ms`);
+                return now;
+            }
+            assert.ok(Date.now() - since < 5000, `${what} (${count} -> ${now.count})`);
+            await wait(50);
+        }
+    };
     const until = (what, check, arg = null) => page.waitForFunction(check, arg).catch(async error => {
         throw new Error(`${what}: ${error.message}\n${JSON.stringify(await state())}\n${errors.join('\n')}`);
     });
@@ -159,14 +173,12 @@ try {
         assert.ok(during.count > before.count + 5, `variables went on during the loss (${before.count} -> ${during.count})`);
         assert.equal(await restoreContext(), 'restored');
         assert.ok(Date.now() - lostAt < 4000, 'restored before the fallback');
-        await wait(300);
-        const after = await state();
+        const after = await countsOn('variables went on after the restore', during.count);
         assert.equal(after.lost, false);
         assert.equal(after.status, 'bloodwarp');
         assert.equal(after.blood, true);
         assert.equal(after.shown, true);
         assert.equal(after.sameSession, true, 'the same session carried on after the restore');
-        assert.ok(after.count > during.count, `variables went on after the restore (${during.count} -> ${after.count})`);
         assert.ok(await redPixels() > 500, 'the red sprite is drawn again after the restore');
         assert.deepEqual(errors, []);
     });
@@ -183,13 +195,7 @@ try {
         assert.equal(now.status, 'bloodwarp');
         assert.equal(now.blood, true);
         assert.equal(now.sameSession, true);
-        // A software renderer may need longer than a fixed wait for its first frames after a restore.
-        const since = Date.now();
-        while ((await state()).count <= now.count) {
-            assert.ok(Date.now() - since < 5000, 'still running after the losses');
-            await wait(50);
-        }
-        console.log(`  the count went on ${Date.now() - since} ms after the last restore was checked`);
+        await countsOn('still running after the losses', now.count);
         assert.ok(await redPixels() > 500, 'still drawn after the losses');
         assert.deepEqual(errors, []);
     });
@@ -216,12 +222,10 @@ try {
         await until('scratch-vm runs', () => window.vm.runtime._nonMonitorThreadCount > 0);
         await wait(150);
         const onVm1 = await state();
-        await wait(250);
-        const onVm2 = await state();
+        const onVm2 = await countsOn('scratch-vm runs the project', onVm1.count);
         assert.equal(onVm2.blood, false);
         assert.equal(onVm2.shown, false);
         assert.equal(onVm2.status, 'graphics lost');
-        assert.ok(onVm2.count > onVm1.count, `scratch-vm runs the project (${onVm1.count} -> ${onVm2.count})`);
         assert.ok(await redPixels() > 500, 'scratch-vm draws the stage while it runs');
         // The context comes back: the engine may be used again, and the next green flag runs there.
         assert.equal(await restoreContext(), 'restored');
@@ -234,12 +238,10 @@ try {
         await until('BloodWarp runs again', () => window.vm.blood.running && window.vm.blood.status === 'bloodwarp');
         await wait(150);
         const again1 = await state();
-        await wait(250);
-        const again2 = await state();
+        const again2 = await countsOn('the engine runs the project again', again1.count);
         assert.equal(again2.blood, true);
         assert.equal(again2.shown, true);
         assert.equal(again2.status, 'bloodwarp');
-        assert.ok(again2.count > again1.count, `the engine runs the project again (${again1.count} -> ${again2.count})`);
         assert.ok(await redPixels() > 500, 'the engine draws the stage again');
         assert.deepEqual(errors, []);
     });
@@ -302,10 +304,8 @@ try {
         await until('BloodWarp runs once the context is back', () => window.vm.blood.running && window.vm.blood.status === 'bloodwarp');
         await wait(150);
         const a1 = await state();
-        await wait(250);
-        const a2 = await state();
+        const a2 = await countsOn('the engine runs the project', a1.count);
         assert.equal(a2.status, 'bloodwarp');
-        assert.ok(a2.count > a1.count, `the engine runs the project (${a1.count} -> ${a2.count})`);
         assert.ok(await redPixels() > 500, 'the engine draws the stage');
         assert.deepEqual(errors, []);
     });

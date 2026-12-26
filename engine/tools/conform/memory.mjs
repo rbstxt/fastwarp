@@ -353,6 +353,7 @@ const metricsOf = run => ({
   buffers: run.textures ? run.textures.buffers : null,
   workBytes: run.workBytes ?? null,
   wasmInfo: run.wasmInfo ?? null,
+  wasmPeaks: run.wasmPeaks ?? null,
   listLenBytes: run.lists ? run.lists.lenBytes : null,
   listCount: run.lists ? run.lists.count : null,
   scriptErrors: run.scriptErrors ?? null,

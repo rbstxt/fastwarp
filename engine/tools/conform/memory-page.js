@@ -236,6 +236,7 @@
       scriptErrors: runtime.errors ? runtime.errors.length : 0,
       unsupported: runtime.info.unsupported ? runtime.info.unsupported.length : 0,
       lists: wasmInfo ? wasmInfo.lists : null,
+      wasmPeaks: Object.assign({}, peaks),
       workBytes: (store.canvas ? store.canvas.width * store.canvas.height * 4 : 0) +
         (store.atlasCanvas ? store.atlasCanvas.width * store.atlasCanvas.height * 4 : 0) +
         (store.copyCanvas ? store.copyCanvas.width * store.copyCanvas.height * 4 : 0) +
@@ -421,6 +422,48 @@
     return {count: st.live.size, bytes, created: st.created, deleted: st.deleted, peak: st.peak, programs: st.programs, buffers: st.buffers, kinds};
   };
 
+  // The longest the runtime's free chunk lists get while a project plays (read from its control block).
+  const peaks = {freeChunks: 0, freeChunkBytes: 0, chunks: 0, chunkBytes: 0, largeFree: 0, largeFreeBytes: 0};
+  const samplePeaks = () => {
+    const runtime = ref.player && ref.player.runtime;
+    const memory = runtime && runtime.rt && runtime.rt.memory;
+    if (!memory) return;
+    const dv = new DataView(memory.buffer), CTRL = 1024;
+    const walk = (head, field, bytesField) => {
+      let n = 0, b = 0;
+      const seen = new Set();
+      while (head && !seen.has(head) && n < 1e6) {
+        seen.add(head);
+        b += dv.getUint32(head + 4, true);
+        n++;
+        head = dv.getUint32(head, true);
+      }
+      if (n > peaks[field]) peaks[field] = n;
+      if (b > peaks[bytesField]) peaks[bytesField] = b;
+    };
+    walk(dv.getUint32(CTRL + 72, true), 'chunks', 'chunkBytes');
+    walk(dv.getUint32(CTRL + 76, true), 'freeChunks', 'freeChunkBytes');
+    let h = dv.getUint32(CTRL + 68, true), count = 0, bytes = 0;
+    const seen = new Set();
+    while (h && !seen.has(h) && count < 1e5) {
+      seen.add(h);
+      bytes += dv.getUint32(h + 12, true);
+      count++;
+      h = dv.getUint32(h + 8, true);
+    }
+    if (count > peaks.largeFree) peaks.largeFree = count;
+    if (bytes > peaks.largeFreeBytes) peaks.largeFreeBytes = bytes;
+  };
+  let sampler = 0;
+  const startSampling = () => {
+    if (!sampler) sampler = setInterval(samplePeaks, 100);
+  };
+  const stopSampling = () => {
+    if (sampler) clearInterval(sampler);
+    sampler = 0;
+    samplePeaks();
+  };
+
   window.MemoryBench = {
     async settleBW (timeoutMs = 30000) {
       const until = realNow() + timeoutMs;
@@ -454,11 +497,13 @@
       s.frame = 0;
       s.t0 = realNow();
       s.on = true;
+      startSampling();
     },
     stopBW () {
       const s = window.__memBW;
       if (!s) return 0;
       s.on = false;
+      stopSampling();
       return s.frame;
     },
     startTW () {
@@ -467,6 +512,7 @@
       s.frame = 0;
       s.t0 = realNow();
       s.on = true;
+      startSampling();
       ref.vm.greenFlag();
       s.timer = setTimeout(s.tick, 0);
     },
@@ -476,6 +522,7 @@
       s.on = false;
       clearTimeout(s.timer);
       s.timer = 0;
+      stopSampling();
       return s.frame;
     },
     finish () {
