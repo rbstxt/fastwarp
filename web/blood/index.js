@@ -205,7 +205,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
         const jsonStart = perfMark('blood-tojson-start');
         let projectBytes;
-        if (projectBytesSource?.revision === revision) {
+        if (projectBytesSource?.state === wanted) {
             // Player loads install a project without editing it. Compiling the bytes that
             // were read from its container skips scratch-vm's hydration-sensitive serialize
             // round trip. The compressed source is released after this first compile either way.
@@ -1129,7 +1129,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         pushVariable: (target, id) => session && pushVariable(target, id),
         session: () => session,
         setProjectBytes(read) {
-            projectBytesSource = read ? {revision, read} : null;
+            projectBytesSource = read ? {state: state(), read} : null;
         },
     };
     if (!enabled) return api;

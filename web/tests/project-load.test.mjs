@@ -413,6 +413,17 @@ describe('single-pass project inspection', () => {
         assert.deepEqual(target2.variables.numbers.value, items);
     });
 
+    test('malformed asset entries fall back instead of breaking the duplicate scan', async () => {
+        const malformed = JSON.parse(projectText);
+        malformed.targets[0].costumes = [null];
+        const prepared = await inspectProjectInput(new TextEncoder().encode(JSON.stringify(malformed)));
+        const vm = {
+            runtime: {storage: {}, handleProjectLoaded() {}},
+            async deserializeProject() { assert.fail('must not deserialize an invalid project'); },
+        };
+        assert.equal(await tryFastLoadProject(vm, prepared), 'fallback');
+    });
+
     test('duplicated archive entries are rejected before any project.json parse', async () => {
         const zip = makeZip([
             {name: 'project.json', data: Buffer.from(projectText)},

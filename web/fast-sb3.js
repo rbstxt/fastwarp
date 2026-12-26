@@ -53,9 +53,10 @@ const validationDeepEqual = (a, b) => {
 };
 
 const hasDuplicateAssetItems = items => {
+    if (!Array.isArray(items)) return false;
     const groups = Object.create(null);
-    for (const item of items || []) {
-        const key = `${item.assetId}/${item.name}`;
+    for (const item of items) {
+        const key = `${item?.assetId}/${item?.name}`;
         const group = groups[key];
         if (!group) {
             groups[key] = [item];
