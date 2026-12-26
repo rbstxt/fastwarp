@@ -269,6 +269,41 @@ test('precompiled exports strip initial values and their image restores them', {
     assert.deepEqual(restored[1].lists.path, ['up', 'left']);
 });
 
+test('deferred costumes keep scratch-vm skins off until materialized', async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {DeferredCostumes} = await modules.import('scaffolding/deferred-costumes.js');
+    const listeners = {};
+    const runtime = {targets: [], on(name, callback) { listeners[name] = callback; }};
+    const calls = [];
+    const renderer = {
+        draw() { calls.push('draw'); },
+        requestSnapshot(callback) { calls.push('snapshot'); callback(); },
+        updateDrawableSkinId(drawable, skin) { calls.push(['skin', drawable, skin]); },
+    };
+    const deferred = new DeferredCostumes(runtime, renderer);
+    deferred.begin();
+    const costume = {name: 'c'};
+    let loaded = 0;
+    await runtime.deferCostumeLoading('abc.svg', costume, runtime, 0, async () => {
+        loaded++;
+        costume.skinId = 5;
+    });
+    assert.ok(costume.skinId < 0, 'placeholder skin while deferred');
+    renderer.draw();
+    assert.deepEqual(calls, [], 'draw is skipped while costumes are deferred');
+    runtime.targets.push({drawableID: 3, currentCostume: 0, getCostumes: () => [costume]});
+    await deferred.materialize();
+    assert.equal(loaded, 1);
+    assert.equal(costume.skinId, 5);
+    assert.deepEqual(calls, [['skin', 3, 5], 'draw']);
+    renderer.draw();
+    assert.deepEqual(calls, [['skin', 3, 5], 'draw', 'draw']);
+    runtime.targets[0].getCostumes = () => [{skinId: 7}];
+    const snapshots = [];
+    renderer.requestSnapshot(() => snapshots.push('done'));
+    assert.deepEqual(snapshots, ['done']);
+});
+
 test('readPrecompiledValues rejects missing or broken image data', {skip: !canRun}, async t => {
     const modules = await makePackagerModuleCopy(t);
     const {readPrecompiledValues} = await modules.import('scaffolding/packaged-values.js');

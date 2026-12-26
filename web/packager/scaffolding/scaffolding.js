@@ -19,6 +19,7 @@ import defaultMessages from './messages.json';
 import styles from './style.css';
 import {connectBlood} from '../../blood/index.js';
 import {readPrecompiledValues} from './packaged-values.js';
+import {DeferredCostumes} from './deferred-costumes.js';
 
 const getEventXY = (e) => {
   if (e.touches && e.touches[0]) {
@@ -46,6 +47,7 @@ class Scaffolding extends EventTarget {
     this.editableLists = false;
     this.shouldConnectPeripherals = true;
     this.usePackagedRuntime = false;
+    this.deferCostumes = false;
 
     this.messages = defaultMessages;
 
@@ -374,6 +376,7 @@ class Scaffolding extends EventTarget {
       this.height / 2
     );
     this.vm.attachRenderer(this.renderer);
+    this._deferredCostumes = new DeferredCostumes(this.vm.runtime, this.renderer);
     // TurboWarp-specific renderer extensions
     if (this.renderer.overlayContainer) {
       this._layers.insertBefore(this.renderer.overlayContainer, this._overlaysOuter);
@@ -392,7 +395,8 @@ class Scaffolding extends EventTarget {
     this.blood = connectBlood(this.vm, this._engineCanvas, {
       inEditor: () => false,
       assetBytes: name => this.storage?.loadEmbeddedAsset?.(name),
-      precompiled: () => globalThis.FASTWARP_PRECOMPILED_PROJECT || null
+      precompiled: () => globalThis.FASTWARP_PRECOMPILED_PROJECT || null,
+      prepareFallback: () => this._deferredCostumes.materialize()
     });
     this.vm.blood = this.blood;
 
@@ -520,6 +524,11 @@ class Scaffolding extends EventTarget {
   }
 
   loadProject (data) {
+    if (this.deferCostumes && globalThis.FASTWARP_PRECOMPILED_PROJECT &&
+        new URLSearchParams(location.search).get('engine') !== 'vm' &&
+        this.vm.runtime.compilerOptions?.enabled !== false) {
+      this._deferredCostumes.begin();
+    }
     return loadFonts()
       .then(() => this.vm.loadProject(data))
       .then(() => {

@@ -39,7 +39,7 @@ const RESTORE_WAIT = 5000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null, precompiled: packagedPrecompiled = null} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null, precompiled: packagedPrecompiled = null, prepareFallback: packagedPrepareFallback = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -76,6 +76,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     const quietly = action => {
         quiet++;
         try { return action(); } finally { quiet--; }
+    };
+    const prepareFallback = async () => {
+        if (typeof packagedPrepareFallback !== 'function') return;
+        try {
+            await packagedPrepareFallback();
+        } catch (error) {
+            console.warn('[FastWarp] scratch-vm fallback preparation failed', error);
+        }
     };
     const now = () => (pausedAt || Date.now()) - pausedFor;
 
@@ -409,6 +417,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         runtime._refreshTargets = true;
         runtime._emitProjectRunStatus(0);
         vm.renderer.draw();
+        if (packagedPrepareFallback) prepareFallback();
     }
 
     function penPicture({twin}) {
@@ -871,7 +880,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             session.twin.stopAll();
             detach();
         } else original.stopAll();
-        if (reason || refused.revision === revision) return original.greenFlag();
+        if (reason || refused.revision === revision) {
+            await prepareFallback();
+            return original.greenFlag();
+        }
         flagPreparing++;
         try {
             perfMark('blood-flag-prepare-start');
@@ -879,14 +891,21 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             perfMark('blood-flag-prepared');
             if (turn !== flagTurn) return;
             // It may have been edited in the meantime.
-            if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
+            if (!next) {
+                if (refused.revision !== revision) return greenFlag();
+                await prepareFallback();
+                return original.greenFlag();
+            }
             await next.ready;
             perfMark('blood-flag-ready');
             if (turn !== flagTurn) return;
             if (next.disposed || next.state !== state()) return greenFlag();
             // The context went away while the project was loading: scratch-vm runs it now, and the
             // engine takes it back on a later green flag once the context has returned.
-            if (contextLost) return original.greenFlag();
+            if (contextLost) {
+                await prepareFallback();
+                return original.greenFlag();
+            }
             if (next.precompiled) {
                 try {
                     syncPrecompiledState(next);
@@ -895,6 +914,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                     next.twin.dispose?.();
                     next.audio.dispose();
                     refuse(String(error?.message ?? error));
+                    await prepareFallback();
                     return original.greenFlag();
                 }
             }

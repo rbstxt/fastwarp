@@ -1643,6 +1643,7 @@ cd "$(dirname "$0")"
       scaffolding.resizeMode = ${stringifyForInlineScript(this.options.resizeMode)};
       scaffolding.editableLists = ${this.options.monitors.editableLists};
       scaffolding.usePackagedRuntime = ${this.options.packagedRuntime};
+      scaffolding.deferCostumes = ${!this.options.custom.js && !(this.project.analysis.extensions && this.project.analysis.extensions.length) && !Object.values(this.getAddonOptions()).some((i) => i)};
       scaffolding.setup();
       scaffolding.appendTo(appElement);
 

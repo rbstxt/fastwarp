@@ -23,8 +23,10 @@ export const makePackagerModuleCopy = async testContext => {
         fs.copyFileSync(path.join(webRoot, 'packager', entry), path.join(copyRoot, 'web', 'packager', entry));
     }
     fs.mkdirSync(path.join(copyRoot, 'web', 'packager', 'scaffolding'), {recursive: true});
-    fs.copyFileSync(path.join(webRoot, 'packager', 'scaffolding', 'packaged-values.js'),
-        path.join(copyRoot, 'web', 'packager', 'scaffolding', 'packaged-values.js'));
+    for (const file of ['packaged-values.js', 'deferred-costumes.js']) {
+        fs.copyFileSync(path.join(webRoot, 'packager', 'scaffolding', file),
+            path.join(copyRoot, 'web', 'packager', 'scaffolding', file));
+    }
     fs.mkdirSync(path.join(copyRoot, 'web', 'blood'), {recursive: true});
     fs.copyFileSync(path.join(webRoot, 'blood', 'target-state.js'), path.join(copyRoot, 'web', 'blood', 'target-state.js'));
     fs.cpSync(path.join(webRoot, '..', 'engine', 'web'), path.join(copyRoot, 'engine', 'web'), {

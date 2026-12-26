@@ -24,6 +24,19 @@ test('inline script and style end tags are escaped without changing source meani
     assert.equal(escaping.stringifyForInlineScript({x: '</script>'}), '{"x":"\\u003c/script>"}');
 });
 
+test('deferred costume loader routes scratch-vm costume loads through the runtime hook', async () => {
+    const {createRequire} = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const loader = require('../packager/build/deferred-costume-loader.cjs');
+    const fs = await import('node:fs');
+    const source = fs.readFileSync(new URL('../node_modules/scratch-vm/src/import/load-costume.js', import.meta.url), 'utf8');
+    const output = loader(source);
+    assert.equal(output.includes('const loadCostumeDirect = function (md5ext, costume, runtime, optVersion) {'), true);
+    assert.equal(output.includes('runtime.deferCostumeLoading(md5ext, costume, runtime, optVersion'), true);
+    assert.equal(output.includes('return loadCostumeDirect(md5ext, costume, runtime, optVersion);'), true);
+    assert.throws(() => loader('module.exports = {};'), /load-costume\.js changed/);
+});
+
 test('binary85 loader emits a self-contained blob URL with exact bytes', async () => {
     const {createRequire} = await import('node:module');
     const require = createRequire(import.meta.url);

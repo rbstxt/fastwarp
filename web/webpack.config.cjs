@@ -403,6 +403,10 @@ const makePackagerScaffoldingConfig = (_env, argv = {}) => ({
                         use: [{loader: path.join(__dirname, 'packager', 'build', 'unavailable-extension-loader.cjs')}],
                     },
                     {
+                        test: /scratch-vm[\\/]src[\\/]import[\\/]load-costume\.js$/i,
+                        use: [{loader: path.join(__dirname, 'packager', 'build', 'deferred-costume-loader.cjs')}],
+                    },
+                    {
                         test: /engine[\\/](?:dist|web)[\\/].*\.(?:wasm|pack|woff2)$/i,
                         resourceQuery: {not: [/inline/]},
                         use: [{loader: path.join(__dirname, 'packager', 'build', 'binary85-loader.cjs')}],
