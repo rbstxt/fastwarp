@@ -502,9 +502,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             pull(true);
             return true;
         }
-        let nextPromise = null;
-        if (prepared?.state === state()) nextPromise = prepared.promise;
-        else if (!whyNot() && refused.revision !== revision) nextPromise = prepare();
+        // A compiled project that never started still holds the original list values, so an
+        // in-flight compile can answer without parsing the container again. Do not start one
+        // merely to enter the editor: the untouched bytes are authoritative in every other
+        // no-session state, and compiling here would be work the player did not otherwise need.
+        const nextPromise = prepared?.state === state() ? prepared.promise : null;
         if (!nextPromise) return false;
         const next = await nextPromise;
         // A project switch or a concurrent hydration must not let this old compile clear the
