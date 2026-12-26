@@ -1,0 +1,38 @@
+# Profiles the first frames of seven light ScratchBench projects in FastWarp's engine on Linux.
+# Project files and recordings are fetched only in the job and never committed or uploaded.
+name: ff-prof
+on:
+  workflow_dispatch:
+    inputs:
+      ids: { description: "Project IDs as a JSON array", default: '["625878759"]' }
+      conditions: { description: "Comma-separated conditions", default: "base,nowarm,prof,trace,eager,draw" }
+      ref: { description: "Ref to check out (default: this workflow's ref)", default: "" }
+permissions: { contents: read }
+jobs:
+  prof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { id: "${{ fromJSON(inputs.ids) }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref || github.ref }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+        with: { symbols: "true" }
+      - name: Install the browser harness
+        working-directory: engine/tools/ref
+        run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the project and its recording (not kept)
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/fetch-first.mjs --ids "$ID"
+      - name: Profile the first frames
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}", CONDITIONS: "${{ inputs.conditions }}" }
+        run: node tools/conform/first-prof.mjs --ids "$ID" --recordings corpus/first-recordings --conditions "$CONDITIONS" --reps 1 --out "out/first-$ID.json"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "ff-prof-${{ matrix.id }}", path: "engine/out/first-${{ matrix.id }}.json", if-no-files-found: ignore, retention-days: 14 }
