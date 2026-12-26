@@ -324,7 +324,7 @@ function loadingCostume (width = 100, height = 100) {
     const target2 = sprite(e, 40, 40);
     new Int32Array(e.memory.buffer)[(target2 >>> 2) + 24] = 1;
     e.rt_pen_stamp(target2);
-    assert.ok(renderer.missingImages(e.memory, e.rt_cmd(), []) instanceof Promise, 'missingImages waits for the stamp picture');
+    assert.ok(renderer.missingImages(e.memory, e.rt_cmd(), [target2]) instanceof Promise, 'missingImages waits for a worn or stamped picture');
     await other.costume.opening;
     renderer.dispose();
     assert.deepEqual(fake.alive(), []);
@@ -356,6 +356,26 @@ function loadingCostume (width = 100, height = 100) {
     put();
     runtime.drawFrame();
     assert.equal(resets, 2, 'frame clears them when drawn');
+
+    // A visible costume outside the eager set does not get one missing frame: the host keeps the
+    // whole frame until missingImages says it is open, then draws it.
+    let open = null, draws = 0;
+    let missing = new Promise(resolve => { open = resolve; });
+    runtime.renderer = {
+        stale: false,
+        missingImages: () => { const answer = missing; missing = null; return answer; },
+        drawFrame: () => (draws++, true)
+    };
+    put();
+    runtime.drawFrame();
+    assert.ok(runtime.held instanceof Promise, 'frame held for the missing costume');
+    assert.equal(draws, 0, 'nothing is drawn without its picture');
+    assert.equal(resets, 2, 'its pen commands are kept too');
+    open();
+    await runtime.held;
+    assert.equal(runtime.held, null);
+    assert.equal(draws, 1, 'the same frame is drawn once the costume is open');
+    assert.equal(resets, 3, 'only then are its pen commands consumed');
     console.log('host: held pen commands are kept and the frame is asked for again');
 }
 console.log('render-life PASS');
