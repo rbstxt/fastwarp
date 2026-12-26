@@ -89,6 +89,9 @@ jobs:
     if: inputs.ids != '' && inputs.kind == 'rehearse'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3, 4, 5] }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -127,18 +130,20 @@ jobs:
           node --check oldweb/host/loader.js
           node --check oldweb/host/player.js
       - name: Measure
-        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}" }
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}", PART: "${{ matrix.part }}/5" }
         run: |
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
           ids=$(node -e '
             const ids = process.env.IDS.split(/\s+/).filter(Boolean);
             if (!ids.length || ids.some(id => !/^\d+$/.test(id))) throw new Error("bad id");
-            console.log(ids.join(" "));')
+            const [part, of] = process.env.PART.split("/").map(Number);
+            console.log(ids.filter((_, i) => i % of === part - 1).join(" "));')
+          [ -n "$ids" ] || exit 0
           node tools/corpus/fetch.mjs $ids
           node tools/conform/rehearse.mjs --reps "$REPS" --frames "$FRAMES" --delays 0,2000 --out out/rehearse/all.json $ids
           first=$(printf '%s' "$ids" | awk '{print $1}')
           node tools/conform/rehearse-tier.mjs "$first" --out out/rehearse/tier.json
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: rehearse-numbers, path: engine/out/rehearse/*.json, if-no-files-found: ignore }
+        with: { name: rehearse-numbers-${{ matrix.part }}, path: engine/out/rehearse/*.json, if-no-files-found: ignore }
