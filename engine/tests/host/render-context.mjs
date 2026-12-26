@@ -279,7 +279,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     assert.equal(renderer.penSilDirty, true);
     assert.equal(renderer.texelBits, 16, 'texel answer asked again');
     assert.equal(renderer._calm, null);
-    assert.equal(renderer._clearQuery, null);
+    assert.ok(renderer._clearQuery && renderer._clearQuery.program.generation === fake.generation, 'solid-check program made again on restore');
     assert.equal(renderer.costumes.holders.size, 0, 'costume textures rebuilt on demand');
     assert.ok([...renderer._programs.values()].every(program => program.generation === fake.generation), 'no old sprite program kept');
     assert.equal(renderer.instancePrograms.length, 64);
@@ -304,7 +304,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     assert.ok(large.bitmapVariant._solidQuery && large.bitmapVariant._solidQuery.generation === fake.generation);
     assert.equal(renderer._penAgain(2), 2);
     renderer._penSettle();
-    assert.ok(renderer._calm && renderer._calm.program.generation === fake.generation);
+    assert.ok(renderer._calm && renderer._diffProgram.generation === fake.generation);
     renderer.drew = true; renderer.submit();
     assert.equal(renderer.fences.length, 1);
     renderer.dispose();
