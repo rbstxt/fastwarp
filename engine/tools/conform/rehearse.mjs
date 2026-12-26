@@ -295,6 +295,15 @@ function markdownReport(output) {
 
 const server = await serve();
 try {
+    // The very first Chromium launch pays for executable, font and shader caches that no later
+    // repetition pays again. Keep that one-time cost out of the alternating comparison.
+    const warmBrowser = await launch();
+    try {
+        const page = await warmBrowser.newPage();
+        await page.goto(pageUrl(server, 'new'));
+    } finally {
+        await warmBrowser.close().catch(() => {});
+    }
     const runs = [];
     for (const [projectIndex, id] of ids.entries()) {
         for (let rep = 0; rep < reps; rep++) {

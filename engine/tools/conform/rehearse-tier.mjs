@@ -117,14 +117,15 @@ async function runVariant(server, variant) {
             times: {openStart, openEnd, flagAt, endAt},
             beforeFlag,
             counts: {
-                load: countTiers(inWindow(events.starts, openStart, openEnd)),
-                rehearsal: countTiers(inWindow(events.starts, openEnd, flagAt)),
-                afterFlag: countTiers(inWindow(events.starts, flagAt, endAt)),
-                finishesAfterFlag: countTiers(inWindow(events.finishes, flagAt, endAt))
+                load: countTiers(inWindow(events.finishes, openStart, openEnd)),
+                rehearsal: countTiers(inWindow(events.finishes, openEnd, flagAt)),
+                afterFlag: countTiers(inWindow(events.finishes, flagAt, endAt)),
+                startsAfterFlag: countTiers(inWindow(events.starts, flagAt, endAt))
             },
+            modules: [...new Set(events.finishes.map(event => event.module))].length,
             samples: {
-                rehearsal: inWindow(events.starts, openEnd, flagAt).slice(0, 8).map(event => event.line),
-                afterFlag: inWindow(events.starts, flagAt, endAt).slice(0, 12).map(event => event.line)
+                rehearsal: inWindow(events.finishes, openEnd, flagAt).slice(0, 8).map(event => event.line),
+                afterFlag: inWindow(events.finishes, flagAt, endAt).slice(0, 12).map(event => event.line)
             },
             tracedLines: browserProcess.lines.length,
             compileStarts: events.starts.length,
@@ -150,9 +151,9 @@ try {
         id,
         runs,
         evidence: {
-            liftoffStartsAfterFlagOld: medianAfter('old'),
-            liftoffStartsAfterFlagNew: medianAfter('new'),
-            note: 'Liftoff compilation starts after the flag should approach zero in the new player when the worker-shared module already owns that code.'
+            liftoffCompilesAfterFlagOld: medianAfter('old'),
+            liftoffCompilesAfterFlagNew: medianAfter('new'),
+            note: 'Liftoff compilations after the flag should approach zero in the new player when the worker-shared module already owns that code.'
         }
     };
     const outFile = opt.out ?? 'out/rehearse/tier.json';

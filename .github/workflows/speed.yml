@@ -135,7 +135,7 @@ jobs:
             if (!ids.length || ids.some(id => !/^\d+$/.test(id))) throw new Error("bad id");
             console.log(ids.join(" "));')
           node tools/corpus/fetch.mjs $ids
-          node tools/conform/rehearse.mjs --reps "$REPS" --frames 240 --delays 0,2000 --out out/rehearse/all.json $ids
+          node tools/conform/rehearse.mjs --reps "$REPS" --frames 180 --delays 0,2000 --out out/rehearse/all.json $ids
           first=$(printf '%s' "$ids" | awk '{print $1}')
           node tools/conform/rehearse-tier.mjs "$first" --out out/rehearse/tier.json
       - uses: actions/upload-artifact@v4
