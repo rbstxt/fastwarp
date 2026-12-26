@@ -482,6 +482,7 @@ function installReferenceAPI (player) {
                 fetch: timing.fetch,
                 compile: timing.compile,
                 instantiate: timing.instantiate,
+                warm: timing.warm,
                 assets: timing.assets,
                 framerate: result.runtime.config.framerate,
                 runtimeOptions: {

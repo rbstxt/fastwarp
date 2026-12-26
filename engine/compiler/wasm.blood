@@ -143,15 +143,41 @@ pub fn sigtype(mut c: C, s: str) -> u64 {
     c.types.len() - 1
 }
 
+/// これより短い手続きは入口の見張りを付けない。呼び出しが多いので
+const GUARD_MIN: u64 = 0
+
 /// いま組み立てた関数を確定する
 pub fn finish(mut c: C, sig: str, np: u64) {
     let ty = sigtype(mut c, sig)
     c.ftypes.push(ty)
+    let fidx = IMPORTS + c.ftypes.len() - 1
+    let last = FIRST + c.scripts.len() + c.ps.len()
+    let guard = fidx >= FIRST && fidx < last && (fidx < FIRST + c.scripts.len() || c.o.len() >= GUARD_MIN)
     let h: Vec<u8> = []
     leb(mut h, c.lt.len())
     for t in c.lt {
         h.push(1)
         h.push(t)
+    }
+    if guard {
+        // 読み込み中の呼び出し(大域変数3)は、本体を実行せずに0を返す。関数をLiftoffで作らせるためだけ
+        h.push(0x23)
+        h.push(3)
+        h.push(0x04)
+        h.push(0x40)
+        let k: u64 = 0
+        while sig.byte(k) != '>' { k += 1 }
+        k += 1
+        while k < sig.len() {
+            let x = sig.byte(k)
+            if x == 'i' { h.push(0x41); h.push(0) } else { if x == 'I' { h.push(0x42); h.push(0) } else { h.push(0x44); for _ in 0..8u64 { h.push(0) } } }
+            k += 1
+        }
+        h.push(0x0F)
+        h.push(0x0B)
+        let s0 = c.wsig.len()
+        for i in 0..sig.len() { c.wsig.push(sig.byte(i)) }
+        c.warm.push(Warm { f: fidx, s: R { s: s0, e: c.wsig.len() } })
     }
     if c.sm {
         // 状態で飛び分ける外枠: 開始時の状態 = frame[0]
@@ -261,7 +287,7 @@ fn name(mut o: Vec<u8>, s: str) {
 }
 
 /// モジュール全体。coderelはモジュール内の位置に直す
-pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec<u8> {
+pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64, warm: u64) -> Vec<u8> {
     let m: Vec<u8> = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
     let tab = import_table()
     let im: Vec<u8> = []
@@ -297,14 +323,17 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     let g: Vec<u8> = [1, 0]
     leb(mut g, tag)
     section(mut m, 13, g)
-    section(mut m, 6, [3, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B])
-    let e: Vec<u8> = [2]
+    section(mut m, 6, [4, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B])
+    let e: Vec<u8> = [3]
     name(mut e, "run")
     e.push(0)
     leb(mut e, run)
     name(mut e, "threads")
     e.push(0)
     leb(mut e, threads)
+    name(mut e, "warm")
+    e.push(0)
+    leb(mut e, warm)
     section(mut m, 7, e)
     let s: Vec<u8> = []
     leb(mut s, start)
@@ -335,7 +364,7 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
 /// 関数名。プロファイラとスタックトレースのため
 fn names(c: C) -> Vec<u8> {
     let b: Vec<u8> = []
-    leb(mut b, 26 + c.scripts.len() + c.ps.len())
+    leb(mut b, 27 + c.scripts.len() + c.ps.len())
     let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "random", "pick", "clone_at", "clone_myself", "delete_clone"]
     for i in 0..26u64 {
         leb(mut b, FSTART + i)
@@ -352,6 +381,8 @@ fn names(c: C) -> Vec<u8> {
         leb(mut b, n.len())
         b.append_copy(n)
     }
+    leb(mut b, FIRST + c.scripts.len() + c.ps.len())
+    name(mut b, "warm")
     let o: Vec<u8> = []
     name(mut o, "name")
     o.push(1)

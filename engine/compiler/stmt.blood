@@ -4624,5 +4624,29 @@ pub fn emit(mut c: C) -> Vec<u8> {
         }
     }
     c.coderel = move keep
-    module(mut c, c.scripts.len(), FRUN, FTHREADS, FSTART)
+    // 読み込み中に呼ぶ: 目印を立てて、Liftoffで作っておく関数を順に呼ぶ。本体は入口で0を返す
+    begin(mut c, 0)
+    c.i32(1)
+    c.b(0x24)
+    c.b(3)
+    for w in c.warm {
+        let k = w.s.s
+        while c.wsig[k] != '>' {
+            let x = c.wsig[k]
+            if x == 'i' { c.i32(0) } else { if x == 'I' { c.b(0x42); c.b(0) } else { c.f64(0.0) } }
+            k += 1
+        }
+        c.call_(w.f)
+        k += 1
+        while k < w.s.e {
+            c.b(0x1A)
+            k += 1
+        }
+    }
+    c.i32(0)
+    c.b(0x24)
+    c.b(3)
+    finish(mut c, ">", 0)
+    let warmf = FIRST + c.scripts.len() + c.ps.len()
+    module(mut c, c.scripts.len(), FRUN, FTHREADS, FSTART, warmf)
 }

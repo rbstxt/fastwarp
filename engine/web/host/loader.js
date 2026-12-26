@@ -134,6 +134,14 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         h: createHostImports(runtime)
     });
     timing.instantiate += now() - t0;
+    // V8 compiles wasm functions on their first call. The generated module's warm entry calls each
+    // script and procedure while a guard makes it return at once, so Liftoff compiles them now,
+    // during loading, without running any script.
+    if (runtime.projectExports.warm) {
+        const t1 = now();
+        runtime.projectExports.warm();
+        timing.warm = now() - t1;
+    }
     return {runtime, info, output, timing, base};
 }
 
