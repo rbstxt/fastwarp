@@ -37,10 +37,10 @@ function build (names, lists, script, sprites, warp, backdrops, more) {
 const wasm = name => new Uint8Array(fs.readFileSync(process.env.DIST ? `${process.env.DIST}/${name}.wasm` : new URL(`../../dist/${name}.wasm`, import.meta.url)));
 /** What the list "out" holds when the script has ended. The script belongs to the first of the sprites, if there are any;
  * `warp` has it run without screen refresh. `more` are other scripts beside it: [hat, its fields], then the blocks. A sprite's `costumes` are a count or names. */
-export async function run (names, lists, script, {env = {}, sprites = [], renderer = createFallbackRenderer(null), warp = false, backdrops = ['c'], more = []} = {}) {
+export async function run (names, lists, script, {env = {}, sprites = [], renderer = createFallbackRenderer(null), warp = false, backdrops = ['c'], more = [], config} = {}) {
     const {runtime} = await loadProjectData({
         projectBytes: new TextEncoder().encode(JSON.stringify(build(names, lists, script, sprites, warp, backdrops, more))), assetBytes: async () => null, rtBytes: wasm('rt'), bwcBytes: wasm('bwc'),
-        renderer, audio: new HostAudio({headless: true}), monitors: null, env
+        renderer, audio: new HostAudio({headless: true}), monitors: null, env, config
     });
     runtime.greenFlag();
     for (let k = 0; k < 1e6 && (k < 2 || runtime.threads.length); k++) runtime.step();

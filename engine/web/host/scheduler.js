@@ -926,8 +926,8 @@ export class Scheduler {
         // Measurements that count the passes replace timeElapsed, and see every one.
         const until = limit ? -limit : this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
         // A wait inside a block without screen refresh cannot end in this step. Scratch turns in circles for half a second
-        // and then ends the step; in real time the script says so at once (2), and the step ends without the half second.
-        this.i32[this.io + IO_SPENT] = !limit && this.inRealTime ? 1 : 0;
+        // and then ends the step. With quickWaits, the script says so at once (2), and the step ends without the half second.
+        this.i32[this.io + IO_SPENT] = runtime.quickWaits && !limit && this.inRealTime ? 1 : 0;
         const {threads} = runtime.projectExports;
         let active = Infinity;
         while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 && this.i32[this.io + IO_SPENT] !== 2 &&

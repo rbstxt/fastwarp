@@ -256,7 +256,7 @@ const S_CHANCE: u64 = 424 // i32: 0でなければ、乱数を自分で作って
 const S_STILL: u64 = 412 // i32: 時計が止まっているホストだと分かっていれば1
 const S_SPENT: u64 = 428 // i32: 1なら、結果の決まった空回りを省いてよい。省いたら2にし、ホストはこのステップを終える(rtのIO_SPENT)
 
-/// ワープの中の「待つ」は、答えがこのステップでは変わらないので、本家は500ms空回りし、時間を使い切ってステップを終える。
+/// ワープの中の「送って待つ」「まで待つ」は、答えがこのステップでは変わらないので、本家は500ms空回りし、時間を使い切ってステップを終える。
 /// 空回りを省いて、使い切ったことにしてよいか
 fn spent(mut c: C) {
     get_io(mut c, S_SPENT)
@@ -1128,9 +1128,6 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
                 // 時計が止まっているホストでは、ここで見続けても進まない
                 get_io(mut c, S_STILL)
                 if_(mut c)
-                pause(mut c, l)
-                end(mut c)
-                spent(mut c)
                 pause(mut c, l)
                 end(mut c)
             }
