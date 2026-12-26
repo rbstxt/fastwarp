@@ -25,9 +25,7 @@ mod widgets;
 /// (`tear/rust/tests/blocks_model.rs`).
 #[doc(hidden)]
 pub mod blocks_model {
-    pub use crate::model::{
-        Block, Field, IngestReport, Input, Socket, StringMap, Workspace,
-    };
+    pub use crate::model::{Block, Field, IngestReport, Input, Socket, StringMap, Workspace};
 }
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -680,7 +678,10 @@ impl Editor {
 
     pub fn workspace_drop(&self, pointer: Pos2) -> Option<(Rect, Pos2)> {
         self.workspace_rect.contains(pointer).then(|| {
-            (self.workspace_rect, self.view(self.workspace_rect).world(pointer))
+            (
+                self.workspace_rect,
+                self.view(self.workspace_rect).world(pointer),
+            )
         })
     }
 
@@ -1042,10 +1043,7 @@ impl Editor {
             if self.workspace.blocks.values().any(|b| {
                 b.opcode == "procedures_return"
                     || (b.opcode == "procedures_call"
-                        && b.mutation
-                            .as_ref()
-                            .and_then(|m| m.attr("return"))
-                            .is_some())
+                        && b.mutation.as_ref().and_then(|m| m.attr("return")).is_some())
             }) {
                 state.procedure_returns_enabled = true;
                 self.flyout_dirty = true;
@@ -1186,7 +1184,10 @@ impl Editor {
             self.flyout_dirty = true;
         }
         ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::unique("rw-addon-debugger-blocks"), debugger_blocks)
+            data.insert_temp(
+                egui::Id::unique("rw-addon-debugger-blocks"),
+                debugger_blocks,
+            )
         });
         let motion_xy = (!state.running)
             .then(|| state.editing().filter(|t| !t.is_stage))
@@ -1325,8 +1326,8 @@ impl Editor {
                 let row = rows[idx];
                 let visible_top = categories.top();
                 let visible_bottom = visible_top + rail_h;
-                self.category_scroll += (row.bottom() - visible_bottom).max(0.0)
-                    + (row.top() - visible_top).min(0.0);
+                self.category_scroll +=
+                    (row.bottom() - visible_bottom).max(0.0) + (row.top() - visible_top).min(0.0);
             }
         } else {
             self.category_scroll = category_scroll;
@@ -1478,12 +1479,8 @@ impl Editor {
         self.last_time = ui.input(|input| input.time);
         // Publish the workspace zoom for chrome painters that must match Blink's text
         // antialiasing mode (see `rw_theme::text::lcd_text_enabled`).
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("rw_workspace_zoom"),
-                self.zoom,
-            )
-        });
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("rw_workspace_zoom"), self.zoom));
         if let Some(text) = self.pending_clipboard_text.take() {
             rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
         }
@@ -1670,7 +1667,9 @@ impl Editor {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = browser_text::capture_palette(self, flyout);
-        self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
+        self.draw(
+            ui, outer, workspace, flyout, categories, state, rt, theme, palette,
+        );
         if rw_theme::a11y::enabled() {
             let (rows, extension) = self.category_rects(categories);
             let rail = Rect::from_min_max(categories.min, pos2(categories.max.x, extension.top()));
@@ -1683,12 +1682,8 @@ impl Editor {
                 .rposition(|category| category.y <= workspace_y)
                 .unwrap_or(0);
             let show_selected = !self.hide_flyout_active || self.flyout_category_selected;
-            for (index, (category, row)) in self
-                .flyout
-                .categories
-                .iter()
-                .zip(rows.iter())
-                .enumerate()
+            for (index, (category, row)) in
+                self.flyout.categories.iter().zip(rows.iter()).enumerate()
             {
                 let visible = row.intersect(rail).intersect(ui.clip_rect());
                 if !visible.is_positive() {
@@ -1705,12 +1700,7 @@ impl Editor {
             if self.options.show_zoom_controls {
                 let names = ["Zoom in", "Zoom out", "Reset zoom"];
                 let ids = ["toolbox.zoomIn", "toolbox.zoomOut", "toolbox.zoomReset"];
-                for ((rect, name), id) in self
-                    .zoom_button_rects()
-                    .into_iter()
-                    .zip(names)
-                    .zip(ids)
-                {
+                for ((rect, name), id) in self.zoom_button_rects().into_iter().zip(names).zip(ids) {
                     rw_theme::a11y::button(ui.ctx(), id, name, rect);
                 }
             }
@@ -1766,7 +1756,13 @@ impl Editor {
     /// *screen* space at workspace scale: the offsets already include `workspaceScale`, and the
     /// scale it applies is `(1 - percent) * workspaceScale`, i.e. workspace units scaled down from
     /// the fixed original size rather than from the live zoom.
-    fn draw_dispose_effects(&mut self, ui: &egui::Ui, outer: Rect, workspace: Rect, palette: Palette) {
+    fn draw_dispose_effects(
+        &mut self,
+        ui: &egui::Ui,
+        outer: Rect,
+        workspace: Rect,
+        palette: Palette,
+    ) {
         if self.disposing.is_empty() {
             return;
         }
@@ -1829,7 +1825,10 @@ impl Editor {
                 &painter,
                 layout,
                 outer,
-                View { origin, zoom: scale },
+                View {
+                    origin,
+                    zoom: scale,
+                },
                 self.format,
                 WidgetId::unique((&self.instance_key, "dispose")),
                 None,
@@ -1843,7 +1842,13 @@ impl Editor {
 
     /// The flyout's rectangle after the addon's `margin` transition: `.sa-flyoutClose` moves it
     /// by `calc(0px - var(--sa-flyout-width) - 10px)` (hide-flyout/style.css:38-46).
-    pub(crate) fn slid_flyout_frame(&self, flyout: Rect, rtl: bool, enabled: bool, progress: f32) -> Rect {
+    pub(crate) fn slid_flyout_frame(
+        &self,
+        flyout: Rect,
+        rtl: bool,
+        enabled: bool,
+        progress: f32,
+    ) -> Rect {
         if !enabled {
             return flyout;
         }
@@ -1907,10 +1912,8 @@ impl Editor {
     fn zoom_to(&mut self, point: Pos2, workspace: Rect, zoom: f32) {
         let world = self.exact_view(workspace).world(point);
         self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
-        self.pan = point
-            - workspace.min
-            - self.hide_flyout_origin_offset
-            - world.to_vec2() * self.zoom;
+        self.pan =
+            point - workspace.min - self.hide_flyout_origin_offset - world.to_vec2() * self.zoom;
     }
 
     fn finish(&mut self, before: Workspace, rt: &mut dyn Runtime) {
@@ -1932,17 +1935,30 @@ impl Editor {
     }
 
     fn create_default_broadcasts(&mut self, before: &Workspace) {
-        let broadcasts: Vec<_> = self
-            .workspace
-            .blocks
-            .iter()
-            .filter(|(id, _)| !before.blocks.contains_key(*id))
-            .filter_map(|(id, block)| {
-                let field = block.fields.get("BROADCAST_OPTION")?;
-                (field.id.is_none() && !field.text.is_empty())
-                    .then(|| (id.clone(), field.text.clone()))
-            })
-            .collect();
+        let mut broadcasts = Vec::new();
+        let mut old = before.blocks.iter().peekable();
+        for (id, block) in &self.workspace.blocks {
+            while let Some((old_id, _)) = old.peek() {
+                if old_id.as_str() >= id.as_str() {
+                    break;
+                }
+                old.next();
+            }
+            let is_new = match old.peek() {
+                Some((old_id, _)) if old_id.as_str() == id.as_str() => {
+                    old.next();
+                    false
+                }
+                _ => true,
+            };
+            if is_new
+                && let Some(field) = block.fields.get("BROADCAST_OPTION")
+                && field.id.is_none()
+                && !field.text.is_empty()
+            {
+                broadcasts.push((id.clone(), field.text.clone()));
+            }
+        }
         for (block_id, name) in broadcasts {
             let existing = self
                 .workspace
@@ -2066,8 +2082,9 @@ impl Editor {
         let single = behavior.is_some_and(|behavior| behavior.single_block);
         // Scratch duplicates the shadow arguments on a custom block definition.
         let duplicate_argument = src_shadow && src_opcode.starts_with("argument_reporter_");
-        let is_duplicate =
-            from_flyout || duplicate_argument || behavior.is_some_and(|behavior| behavior.duplicate);
+        let is_duplicate = from_flyout
+            || duplicate_argument
+            || behavior.is_some_and(|behavior| behavior.duplicate);
         let (root, before, hidden_script) = if is_duplicate {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
@@ -2287,11 +2304,7 @@ impl Editor {
             let in_use = workspace.blocks.iter().any(|(other_id, other)| {
                 !deleted.contains(other_id.as_str())
                     && other.opcode == "procedures_call"
-                    && other
-                        .mutation
-                        .as_ref()
-                        .and_then(|m| m.attr("proccode"))
-                        == Some(proccode)
+                    && other.mutation.as_ref().and_then(|m| m.attr("proccode")) == Some(proccode)
             });
             if in_use {
                 return true;
@@ -2374,7 +2387,9 @@ impl Editor {
         let ids = self.workspace.descendants(id);
         for descendant in &ids {
             if let Some(block) = self.workspace.blocks.get(*descendant) {
-                doomed.blocks.insert((*descendant).to_owned(), block.clone());
+                doomed
+                    .blocks
+                    .insert((*descendant).to_owned(), block.clone());
             }
         }
         doomed.comments.extend(
@@ -2407,7 +2422,12 @@ impl Editor {
     }
 
     fn heal_next(&mut self, id: &str) {
-        let Some(next) = self.workspace.blocks.get(id).and_then(|block| block.next.clone()) else {
+        let Some(next) = self
+            .workspace
+            .blocks
+            .get(id)
+            .and_then(|block| block.next.clone())
+        else {
             return;
         };
         let parent = self.workspace.parent_of(id);
@@ -2552,7 +2572,8 @@ mod tests {
                     <next><block id="move" type="motion_movesteps"/></next>
                 </block>
                 <block id="other" type="motion_turnright" x="20" y="180"/>
-            </xml>"#.into(),
+            </xml>"#
+                .into(),
         });
         let mut frame = |editor: &mut Editor, events: &[Event]| {
             for event in events {
@@ -2593,7 +2614,10 @@ mod tests {
             &mut editor,
             &[
                 Event::RunningChanged { running: true },
-                Event::ScriptGlow { id: "hat".into(), active: true },
+                Event::ScriptGlow {
+                    id: "hat".into(),
+                    active: true,
+                },
             ],
         );
         // Warm the stack glow once. Subsequent frames have position updates and a changing
@@ -2611,7 +2635,10 @@ mod tests {
                         y: 0.0,
                         direction: 90.0,
                     },
-                    Event::BlockGlow { id: "move".into(), active: tick % 2 == 0 },
+                    Event::BlockGlow {
+                        id: "move".into(),
+                        active: tick % 2 == 0,
+                    },
                 ],
             );
         }
@@ -2631,8 +2658,14 @@ mod tests {
         // their authored shape at the new on-screen radius (bug #1208). It does not need to
         // rebuild the measured layout: positions are zoom-independent and only the baked
         // triangles change. A sub-bucket change only invalidates culling.
-        assert_eq!(layouts, 0, "crossing a flatten bucket reuses the measured layout");
-        assert!(outlines > 0, "crossing a flatten bucket re-triangulates the outlines");
+        assert_eq!(
+            layouts, 0,
+            "crossing a flatten bucket reuses the measured layout"
+        );
+        assert!(
+            outlines > 0,
+            "crossing a flatten bucket re-triangulates the outlines"
+        );
         assert!(visibility > 0, "a zoom rebuild also invalidates culling");
 
         editor.zoom = 0.85;
@@ -2836,7 +2869,11 @@ mod tests {
             editor.pan.y += 14.0;
             frame(&mut editor, &[]);
             let (_, walks, rasters) = take();
-            assert_eq!((walks, rasters), (0, 0), "scrolling must not rebuild the glow");
+            assert_eq!(
+                (walks, rasters),
+                (0, 0),
+                "scrolling must not rebuild the glow"
+            );
         }
 
         // Zooming rebuilds the layout when it crosses a flatten bucket, but the local texture
@@ -2868,7 +2905,11 @@ mod tests {
             }],
         );
         let (_, walks, rasters) = take();
-        assert_eq!((walks, rasters), (0, 0), "blink on reuses the cached texture");
+        assert_eq!(
+            (walks, rasters),
+            (0, 0),
+            "blink on reuses the cached texture"
+        );
 
         // Rebuilding the same script's layout produces new Measure allocations; the shape hash
         // ignores flattening details, so the cached tiles still match.
@@ -2876,9 +2917,14 @@ mod tests {
         frame(&mut editor, &[]);
         let (layouts, walks, rasters) = take();
         assert!(layouts > 0);
-        assert!(walks > 0, "a new layout re-identifies the script shape once");
-        assert_eq!(rasters, 0, "an unchanged script shape reuses its cached glow");
-
+        assert!(
+            walks > 0,
+            "a new layout re-identifies the script shape once"
+        );
+        assert_eq!(
+            rasters, 0,
+            "an unchanged script shape reuses its cached glow"
+        );
     }
 
     /// Loading a project must not reset the block palette's scroll position: upstream's
@@ -3016,19 +3062,36 @@ mod tests {
         frame(
             &mut editor,
             &mut runtime,
-            vec![egui::Event::PointerMoved(block_screen), button(block_screen, true)],
+            vec![
+                egui::Event::PointerMoved(block_screen),
+                button(block_screen, true),
+            ],
         );
-        frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(flyout_pt)]);
-        assert!(editor.drag.is_some(), "the drag must be in progress over the flyout");
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(flyout_pt)],
+        );
+        assert!(
+            editor.drag.is_some(),
+            "the drag must be in progress over the flyout"
+        );
         assert!(
             editor.drag_would_delete(flyout_pt, flyout, categories),
             "the dragged block would be deleted on release"
         );
         frame(&mut editor, &mut runtime, vec![button(flyout_pt, false)]);
         assert!(editor.drag.is_none());
-        assert_eq!(editor.block_count(), 0, "dropping on the flyout deletes the block");
+        assert_eq!(
+            editor.block_count(),
+            0,
+            "dropping on the flyout deletes the block"
+        );
         assert!(
-            runtime.0.iter().any(|event| event["type"] == "delete" && event["blockId"] == "mv"),
+            runtime
+                .0
+                .iter()
+                .any(|event| event["type"] == "delete" && event["blockId"] == "mv"),
             "the VM receives a delete event for the dropped block: {:?}",
             runtime.0
         );
@@ -3041,15 +3104,29 @@ mod tests {
         });
         frame(&mut editor, &mut runtime, vec![]);
         assert_eq!(editor.block_count(), 1);
-        let rail_block = editor.layout.block("mv2").expect("restored block is laid out").at;
+        let rail_block = editor
+            .layout
+            .block("mv2")
+            .expect("restored block is laid out")
+            .at;
         let block_screen = editor.view(workspace).point(rail_block + vec2(24.0, 12.0));
         frame(
             &mut editor,
             &mut runtime,
-            vec![egui::Event::PointerMoved(block_screen), button(block_screen, true)],
+            vec![
+                egui::Event::PointerMoved(block_screen),
+                button(block_screen, true),
+            ],
         );
-        frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(rail_pt)]);
-        assert!(editor.drag.is_some(), "the drag must be in progress over the rail");
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(rail_pt)],
+        );
+        assert!(
+            editor.drag.is_some(),
+            "the drag must be in progress over the rail"
+        );
         frame(&mut editor, &mut runtime, vec![button(rail_pt, false)]);
         assert_eq!(
             editor.block_count(),
@@ -3216,7 +3293,11 @@ mod tests {
                 "zoom {zoom}: 4 CSS px of travel must pass DRAG_RADIUS (3 px) and start the drag"
             );
             editor.cancel_drag();
-            run(&mut editor, &mut runtime, vec![button(start + vec2(4.0, 0.0), false)]);
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![button(start + vec2(4.0, 0.0), false)],
+            );
 
             // A press that never leaves the radius stays a press (and would land as a click).
             run(
@@ -3233,7 +3314,11 @@ mod tests {
                 editor.drag.is_none(),
                 "zoom {zoom}: 2 CSS px of travel must stay inside DRAG_RADIUS (3 px)"
             );
-            run(&mut editor, &mut runtime, vec![button(start + vec2(2.0, 0.0), false)]);
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![button(start + vec2(2.0, 0.0), false)],
+            );
         }
     }
 
@@ -3311,7 +3396,11 @@ mod tests {
         );
         assert!(!editor.workspace.blocks.contains_key("hat"));
         assert!(editor.workspace.blocks.contains_key("move"));
-        assert_eq!(editor.disposing.len(), 1, "the delete animation must be spawned");
+        assert_eq!(
+            editor.disposing.len(),
+            1,
+            "the delete animation must be spawned"
+        );
         let effect = &editor.disposing[0];
         assert_eq!(
             effect.workspace.blocks.len(),
@@ -3319,8 +3408,15 @@ mod tests {
             "healed follower stays on the workspace and is not cloned into the dispose animation"
         );
         assert_eq!(effect.origin, origin, "clone.translateX_/Y_ is getSvgXY()");
-        assert_eq!(effect.bbox, bounds.size(), "clone.bBox_ is the block's bounds");
-        assert!((effect.scale - scale).abs() < 1e-6, "workspaceScale is captured");
+        assert_eq!(
+            effect.bbox,
+            bounds.size(),
+            "clone.bBox_ is the block's bounds"
+        );
+        assert!(
+            (effect.scale - scale).abs() < 1e-6,
+            "workspaceScale is captured"
+        );
         // 0% of the animation: no drift yet, full scale, so the first frame is pixel-identical to
         // the frame the stack was deleted from.
         assert!((1.0 - 0.0) * effect.scale > 0.0);
@@ -3329,7 +3425,11 @@ mod tests {
         // does.
         now += 0.100;
         run(&mut editor, &mut runtime, now, vec![]);
-        assert_eq!(editor.disposing.len(), 1, "the clone is still animating at 100 ms");
+        assert_eq!(
+            editor.disposing.len(),
+            1,
+            "the clone is still animating at 100 ms"
+        );
         now += 0.060;
         run(&mut editor, &mut runtime, now, vec![]);
         assert!(
@@ -3778,14 +3878,10 @@ mod tests {
         Theme::default().install(&ctx);
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let palette = Palette::new(&Theme::default(), false, false);
-            let layout = Layout::build(
-                ui.ctx(),
-                &ws,
-                &Definitions::new(),
-                palette,
-                None,
-                |_, _| Vec::new(),
-            );
+            let layout =
+                Layout::build(ui.ctx(), &ws, &Definitions::new(), palette, None, |_, _| {
+                    Vec::new()
+                });
             let fields = widgets::tab_fields(&ws, &layout, "a");
             assert!(fields.len() <= 4);
         })
@@ -3968,14 +4064,10 @@ mod tests {
         Theme::default().install(&ctx);
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let palette = Palette::new(&Theme::default(), false, false);
-            let layout = Layout::build(
-                ui.ctx(),
-                &ws,
-                &Definitions::new(),
-                palette,
-                None,
-                |_, _| Vec::new(),
-            );
+            let layout =
+                Layout::build(ui.ctx(), &ws, &Definitions::new(), palette, None, |_, _| {
+                    Vec::new()
+                });
             let h_px = layout.block("def").unwrap().bounds.height() * START_SCALE;
             assert!(
                 (45.0..=76.0).contains(&h_px),
@@ -4171,8 +4263,14 @@ mod tests {
         assert_eq!(block_texts(&editor, "item"), vec!["item", "of", "! List"]);
         assert_eq!(block_texts(&editor, "goto_menu"), vec!["random position"]);
         assert_eq!(block_texts(&editor, "stop"), vec!["stop", "this script"]);
-        assert_eq!(block_texts(&editor, "key"), vec!["when", "up arrow", "key pressed"]);
-        assert_eq!(block_texts(&editor, "fx"), vec!["change", "color", "effect by"]);
+        assert_eq!(
+            block_texts(&editor, "key"),
+            vec!["when", "up arrow", "key pressed"]
+        );
+        assert_eq!(
+            block_texts(&editor, "fx"),
+            vec!["change", "color", "effect by"]
+        );
         assert_eq!(category_name(&editor, "motion"), "Motion");
         assert_eq!(category_name(&editor, "looks"), "Looks");
         assert_eq!(category_name(&editor, "variables"), "Variables");
@@ -4201,8 +4299,14 @@ mod tests {
         // Dropdown labels on blocks
         assert_eq!(block_texts(&editor, "goto_menu"), vec!["どこかの場所"]);
         assert_eq!(block_texts(&editor, "stop"), vec!["このスクリプトを止める"]);
-        assert_eq!(block_texts(&editor, "key"), vec!["上向き矢印", "キーが押されたとき"]);
-        assert_eq!(block_texts(&editor, "fx"), vec!["色", "の効果を", "ずつ変える"]);
+        assert_eq!(
+            block_texts(&editor, "key"),
+            vec!["上向き矢印", "キーが押されたとき"]
+        );
+        assert_eq!(
+            block_texts(&editor, "fx"),
+            vec!["色", "の効果を", "ずつ変える"]
+        );
         // Categories
         assert_eq!(category_name(&editor, "motion"), "動き");
         assert_eq!(category_name(&editor, "looks"), "見た目");
@@ -4259,8 +4363,12 @@ mod tests {
             opcode: "looks_backdrops".into(),
             ..Default::default()
         };
-        let backdrop_arg = &definitions::definition(&defs, "looks_backdrops").unwrap().rows[0].1[0];
-        let backdrop_opts = toolbox::menu_options(&editor.workspace, &state, &backdrop_block, backdrop_arg);
+        let backdrop_arg = &definitions::definition(&defs, "looks_backdrops")
+            .unwrap()
+            .rows[0]
+            .1[0];
+        let backdrop_opts =
+            toolbox::menu_options(&editor.workspace, &state, &backdrop_block, backdrop_arg);
         assert!(backdrop_opts.contains(&("次の背景".into(), "next backdrop".into())));
 
         let sensing_of_block = model::Block {
@@ -4268,7 +4376,8 @@ mod tests {
             ..Default::default()
         };
         let sensing_of_arg = &definitions::definition(&defs, "sensing_of").unwrap().rows[0].1[0];
-        let sensing_of_opts = toolbox::menu_options(&editor.workspace, &state, &sensing_of_block, sensing_of_arg);
+        let sensing_of_opts =
+            toolbox::menu_options(&editor.workspace, &state, &sensing_of_block, sensing_of_arg);
         assert!(sensing_of_opts.contains(&("背景 #".into(), "backdrop #".into())));
         assert!(sensing_of_opts.contains(&("背景の名前".into(), "backdrop name".into())));
 
@@ -4299,7 +4408,11 @@ mod tests {
         assert_eq!(category_name(&editor, "variables"), "المتغيرات");
         assert_eq!(category_name(&editor, "myBlocks"), "لبناتي");
         assert!(flyout_buttons(&editor).contains(&"إنشاء متغير".to_owned()));
-        assert!(block_texts(&editor, "move").iter().any(|t| t.contains("تحرك")));
+        assert!(
+            block_texts(&editor, "move")
+                .iter()
+                .any(|t| t.contains("تحرك"))
+        );
         assert!(block_texts(&editor, "def").iter().any(|t| t.contains("عر")));
 
         // 4. Live switch back to English (`en`)
@@ -4644,7 +4757,10 @@ mod tests {
         .drop_without_applying_deltas();
 
         let rect = screen.translate(Vec2::splat(1.0));
-        let categories = Rect::from_min_max(rect.min, pos2(rect.left() + CATEGORY_WIDTH, screen.bottom()));
+        let categories = Rect::from_min_max(
+            rect.min,
+            pos2(rect.left() + CATEGORY_WIDTH, screen.bottom()),
+        );
         let flyout = Rect::from_min_max(
             categories.right_top(),
             pos2(categories.right() + FLYOUT_WIDTH, rect.bottom()),
@@ -4654,7 +4770,14 @@ mod tests {
         // Category rail row -> PointingHand
         let (cat_rects, ext_btn) = editor.category_rects(categories);
         assert_eq!(
-            editor.desired_cursor(cat_rects[0].center(), true, false, workspace, flyout, categories),
+            editor.desired_cursor(
+                cat_rects[0].center(),
+                true,
+                false,
+                workspace,
+                flyout,
+                categories
+            ),
             Some(egui::CursorIcon::PointingHand)
         );
         assert_eq!(
@@ -4672,7 +4795,9 @@ mod tests {
 
         // Workspace block body -> Grab; editable number input -> Text
         let mv_bounds = editor.layout.block("mv").unwrap().bounds;
-        let mv_pt = editor.view(workspace).point(mv_bounds.left_center() + vec2(12.0, 0.0));
+        let mv_pt = editor
+            .view(workspace)
+            .point(mv_bounds.left_center() + vec2(12.0, 0.0));
         assert_eq!(
             editor.desired_cursor(mv_pt, true, false, workspace, flyout, categories),
             Some(egui::CursorIcon::Grab)
@@ -4778,12 +4903,10 @@ mod tests {
         let custom_cat = &editor.flyout.categories[custom_idx];
         assert!(
             editor.flyout_scroll
-                >= (custom_cat.y * START_SCALE)
-                    .min(editor.flyout_limit(Rect::from_min_size(
-                        Pos2::ZERO,
-                        vec2(FLYOUT_WIDTH, screen.height()),
-                    )))
-                    - 1.0
+                >= (custom_cat.y * START_SCALE).min(editor.flyout_limit(Rect::from_min_size(
+                    Pos2::ZERO,
+                    vec2(FLYOUT_WIDTH, screen.height()),
+                ))) - 1.0
         );
         let custom_row_h = editor.category_row_height_at(custom_idx);
         assert!(
@@ -4792,8 +4915,10 @@ mod tests {
             en_row0 + 8.0,
             custom_row_h
         );
-        let (cat_rects, _) =
-            editor.category_rects(Rect::from_min_size(Pos2::ZERO, vec2(CATEGORY_WIDTH, screen.height())));
+        let (cat_rects, _) = editor.category_rects(Rect::from_min_size(
+            Pos2::ZERO,
+            vec2(CATEGORY_WIDTH, screen.height()),
+        ));
         assert_eq!(
             cat_rects[0].height(),
             en_row0,
@@ -4803,10 +4928,8 @@ mod tests {
     }
 
     fn install_test_addons(ctx: &Context, json: &str) {
-        let store = rw_addons::SettingsStore::from_local_storage(
-            json,
-            rw_addons::Capabilities::default(),
-        );
+        let store =
+            rw_addons::SettingsStore::from_local_storage(json, rw_addons::Capabilities::default());
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::unique("rw-active-addons"), Arc::new(store));
         });
@@ -4856,8 +4979,14 @@ mod tests {
             xml: r#"<xml><block id="hf_blk" type="motion_movesteps" x="280" y="80"/></xml>"#.into(),
         });
         run(&mut editor, &mut state, pos2(650.0, 350.0));
-        assert!(!editor.options.show_flyout, "flyout must be closed when hovering workspace");
-        let closed_x = editor.view(editor.workspace_rect).point(pos2(280.0, 80.0)).x;
+        assert!(
+            !editor.options.show_flyout,
+            "flyout must be closed when hovering workspace"
+        );
+        let closed_x = editor
+            .view(editor.workspace_rect)
+            .point(pos2(280.0, 80.0))
+            .x;
         assert!(
             closed_x > CATEGORY_WIDTH + FLYOUT_WIDTH + 100.0,
             "block at x=280 must stay to the right of the 310px flyout, got closed_x={closed_x}"
@@ -4865,8 +4994,14 @@ mod tests {
 
         // Hover category rail -> flyout opens cleanly with zero horizontal block jump
         run(&mut editor, &mut state, pos2(30.0, 160.0));
-        assert!(editor.options.show_flyout, "flyout must open on category rail hover");
-        let open_x = editor.view(editor.workspace_rect).point(pos2(280.0, 80.0)).x;
+        assert!(
+            editor.options.show_flyout,
+            "flyout must open on category rail hover"
+        );
+        let open_x = editor
+            .view(editor.workspace_rect)
+            .point(pos2(280.0, 80.0))
+            .x;
         assert!(
             (open_x - closed_x).abs() < 0.01,
             "workspace block jumped on flyout open: closed_x={closed_x}, open_x={open_x}"
@@ -4875,7 +5010,10 @@ mod tests {
         // Disabling hide-flyout must also keep screen X unchanged
         install_test_addons(&ctx, r#"{"hide-flyout":{"enabled":false}}"#);
         run(&mut editor, &mut state, pos2(650.0, 350.0));
-        let disabled_x = editor.view(editor.workspace_rect).point(pos2(280.0, 80.0)).x;
+        let disabled_x = editor
+            .view(editor.workspace_rect)
+            .point(pos2(280.0, 80.0))
+            .x;
         assert!(
             (disabled_x - closed_x).abs() < 0.01,
             "workspace block jumped when disabling hide-flyout: closed_x={closed_x}, disabled_x={disabled_x}"
@@ -4923,7 +5061,10 @@ mod tests {
         let three_quarters = crate::addon_hooks::css_ease_pub(0.75);
         assert!((quarter - 0.4085).abs() < 0.002, "ease(0.25) = {quarter}");
         assert!((half - 0.8024).abs() < 0.002, "ease(0.5) = {half}");
-        assert!((three_quarters - 0.9605).abs() < 0.002, "ease(0.75) = {three_quarters}");
+        assert!(
+            (three_quarters - 0.9605).abs() < 0.002,
+            "ease(0.75) = {three_quarters}"
+        );
         // Monotonic, and symmetric-ish flattening at the end (the curve ends flat).
         assert!(quarter < half && half < three_quarters);
         assert!(crate::addon_hooks::css_ease_pub(0.9) > three_quarters);
@@ -4953,24 +5094,61 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
 
         // Setup frame: `onmouseleave(null, 0)` leaves the palette closed and fully off-screen.
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.0,
+            pos2(650.0, 350.0),
+        );
         let flyout_full = editor.flyout_open_rect();
-        assert!(flyout_full.is_positive(), "the toolbox must report the open flyout rect");
+        assert!(
+            flyout_full.is_positive(),
+            "the toolbox must report the open flyout rect"
+        );
         let closed = editor.slid_flyout(flyout_full);
         assert!(
-            (closed.right() - (flyout_full.left() - addon_hooks::FLYOUT_HIDDEN_MARGIN)).abs() < 0.01,
+            (closed.right() - (flyout_full.left() - addon_hooks::FLYOUT_HIDDEN_MARGIN)).abs()
+                < 0.01,
             "closed flyout must sit one width + 10px left of the rail: closed={closed:?} open={flyout_full:?}"
         );
 
         // mouseenter on the category rail: the default 0.3s `margin` transition starts.
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, pos2(30.0, 160.0));
-        assert!(editor.flyout_visible(), "hovering the rail opens the palette");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.05,
+            pos2(30.0, 160.0),
+        );
+        assert!(
+            editor.flyout_visible(),
+            "hovering the rail opens the palette"
+        );
         let started = editor.flyout_progress();
-        assert!(started < 0.05, "the slide must start from the closed margin, got {started}");
+        assert!(
+            started < 0.05,
+            "the slide must start from the closed margin, got {started}"
+        );
 
         // ~90ms into the 0.3s transition CSS `ease` has covered 0.5133 of the distance
         // (cubic-bezier(0.25, 0.1, 0.25, 1) at x = 0.3).
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.14, pos2(30.0, 160.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.14,
+            pos2(30.0, 160.0),
+        );
         let eased = editor.flyout_progress();
         assert!(
             (f64::from(eased) - crate::addon_hooks::css_ease_pub(0.3)).abs() < 0.02,
@@ -4978,24 +5156,74 @@ mod tests {
         );
         // The Verify suite pairs each published `progress` with the instant it was computed at
         // (`slideElapsedMs` / `slideSeq`); 50ms -> 140ms is 90ms into the first transition.
-        assert!((editor.flyout_elapsed - 0.09).abs() < 1e-6, "elapsed = {}", editor.flyout_elapsed);
-        assert_eq!(editor.flyout_seq, 1, "starting the slide must bump its sequence");
+        assert!(
+            (editor.flyout_elapsed - 0.09).abs() < 1e-6,
+            "elapsed = {}",
+            editor.flyout_elapsed
+        );
+        assert_eq!(
+            editor.flyout_seq, 1,
+            "starting the slide must bump its sequence"
+        );
 
         // The transition finishes at 0.3s exactly (getSpeedValue()["default"] = "0.3").
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.36, pos2(30.0, 160.0));
-        assert!((editor.flyout_progress() - 1.0).abs() < 1e-6, "palette must be fully open after 0.3s");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.36,
+            pos2(30.0, 160.0),
+        );
+        assert!(
+            (editor.flyout_progress() - 1.0).abs() < 1e-6,
+            "palette must be fully open after 0.3s"
+        );
         // A finished transition keeps reporting its full duration, not the idle 0.
-        assert!((editor.flyout_elapsed - 0.3).abs() < 1e-6, "elapsed = {}", editor.flyout_elapsed);
+        assert!(
+            (editor.flyout_elapsed - 0.3).abs() < 1e-6,
+            "elapsed = {}",
+            editor.flyout_elapsed
+        );
 
         // mouseleave closes over the same 0.3s and starts from the open margin.
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.4, pos2(650.0, 350.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.4,
+            pos2(650.0, 350.0),
+        );
         assert!(!editor.flyout_visible(), "leaving the palette closes it");
         let closing = editor.flyout_progress();
-        assert!(closing > 0.95, "the closing slide starts at the open margin, got {closing}");
+        assert!(
+            closing > 0.95,
+            "the closing slide starts at the open margin, got {closing}"
+        );
         assert_eq!(editor.flyout_seq, 2, "the close is a new transition");
-        assert!(editor.flyout_elapsed < 1e-6, "the close restarts the elapsed time");
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.75, pos2(650.0, 350.0));
-        assert!(editor.flyout_progress() < 1e-6, "palette must be fully closed after 0.3s");
+        assert!(
+            editor.flyout_elapsed < 1e-6,
+            "the close restarts the elapsed time"
+        );
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.75,
+            pos2(650.0, 350.0),
+        );
+        assert!(
+            editor.flyout_progress() < 1e-6,
+            "palette must be fully closed after 0.3s"
+        );
     }
 
     /// `speed: none` must not animate (`getSpeedValue()` returns `"0"`, userscript.js:19).
@@ -5021,11 +5249,46 @@ mod tests {
             ..Default::default()
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.016, pos2(30.0, 160.0));
-        assert_eq!(editor.flyout_progress(), 1.0, "speed none jumps straight to the open margin");
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.032, pos2(650.0, 350.0));
-        assert_eq!(editor.flyout_progress(), 0.0, "speed none jumps straight to the closed margin");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.0,
+            pos2(650.0, 350.0),
+        );
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.016,
+            pos2(30.0, 160.0),
+        );
+        assert_eq!(
+            editor.flyout_progress(),
+            1.0,
+            "speed none jumps straight to the open margin"
+        );
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.032,
+            pos2(650.0, 350.0),
+        );
+        assert_eq!(
+            editor.flyout_progress(),
+            0.0,
+            "speed none jumps straight to the closed margin"
+        );
     }
 
     /// A block drag out of the palette keeps it open until the mouseup that drops the block
@@ -5052,8 +5315,26 @@ mod tests {
             ..Default::default()
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.016, pos2(30.0, 160.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.0,
+            pos2(650.0, 350.0),
+        );
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.016,
+            pos2(30.0, 160.0),
+        );
         assert!(editor.flyout_visible());
         let flyout = editor.slid_flyout(editor.flyout_open_rect());
         let template = editor.flyout.layout.scripts.first().unwrap();
@@ -5085,7 +5366,10 @@ mod tests {
             },
         )
         .drop_without_applying_deltas();
-        assert!(editor.press.is_some(), "pressing a flyout block arms a press");
+        assert!(
+            editor.press.is_some(),
+            "pressing a flyout block arms a press"
+        );
         // Move well past the threshold and towards the workspace (out of the scroll cone).
         let to = pos2(from.x + 220.0, from.y + 40.0);
         ctx.run_ui(
@@ -5101,9 +5385,21 @@ mod tests {
             },
         )
         .drop_without_applying_deltas();
-        assert!(editor.drag.is_some(), "moving past the threshold starts the drag");
+        assert!(
+            editor.drag.is_some(),
+            "moving past the threshold starts the drag"
+        );
         let outside = pos2(600.0, 300.0);
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, outside);
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.05,
+            outside,
+        );
         assert!(
             editor.flyout_visible(),
             "the palette stays open while the block is being dragged"
@@ -5152,7 +5448,16 @@ mod tests {
             ..Default::default()
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(30.0, 160.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.0,
+            pos2(30.0, 160.0),
+        );
         assert!(editor.flyout_visible());
         // Click the 32x32 lock: `translate(calc(250px - 15px - 32px), 3px)` (style.css:63-68).
         let flyout = editor.slid_flyout(editor.flyout_open_rect());
@@ -5192,8 +5497,20 @@ mod tests {
         .drop_without_applying_deltas();
         assert!(editor.flyout_locked(), "clicking the lock pins the palette");
         // Locked: leaving the palette keeps it open (userscript.js:83).
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, pos2(650.0, 350.0));
-        assert!(editor.flyout_visible(), "a locked palette stays open after mouseleave");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.05,
+            pos2(650.0, 350.0),
+        );
+        assert!(
+            editor.flyout_visible(),
+            "a locked palette stays open after mouseleave"
+        );
 
         // `lockLoad: true` starts locked (`autoLock()`, userscript.js:49-61).
         install_test_addons(
@@ -5202,7 +5519,16 @@ mod tests {
         );
         let mut editor = Editor::default();
         // Point at the workspace so the initial setup (not a rail hover) decides the state.
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.1, pos2(650.0, 350.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.1,
+            pos2(650.0, 350.0),
+        );
         assert!(editor.flyout_locked(), "lockLoad starts the palette locked");
         assert!(editor.flyout_visible(), "a locked palette starts open");
     }
@@ -5233,17 +5559,38 @@ mod tests {
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
         // The addon clears the selected item's highlight on setup (userscript.js:141-143).
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.0,
+            pos2(650.0, 350.0),
+        );
         assert!(!editor.flyout_visible(), "category-click starts closed");
-        assert!(!editor.category_highlighted(), "the initial category is deselected");
+        assert!(
+            !editor.category_highlighted(),
+            "the initial category is deselected"
+        );
 
         assert!(!editor.flyout_category_click("motion", true));
-        assert!(editor.flyout_visible(), "the first category click opens the palette");
+        assert!(
+            editor.flyout_visible(),
+            "the first category click opens the palette"
+        );
         assert!(editor.category_highlighted());
 
-        assert!(editor.flyout_category_click("motion", true), "the second click closes it");
+        assert!(
+            editor.flyout_category_click("motion", true),
+            "the second click closes it"
+        );
         assert!(!editor.flyout_visible());
-        assert!(!editor.category_highlighted(), "closing deselects the category");
+        assert!(
+            !editor.category_highlighted(),
+            "closing deselects the category"
+        );
 
         // A different category reopens it.
         assert!(!editor.flyout_category_click("looks", true));
@@ -5275,26 +5622,101 @@ mod tests {
             ..Default::default()
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(30.0, 160.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.0,
+            pos2(30.0, 160.0),
+        );
         assert!(editor.flyout_visible());
         state.tab = rw_core::EditorTab::Costumes;
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.016, pos2(30.0, 160.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.016,
+            pos2(30.0, 160.0),
+        );
         // Leaving the Code tab does not close by itself; re-activating it does.
-        assert!(editor.flyout_visible(), "the addon only reacts to ACTIVATE_TAB on the code tab");
+        assert!(
+            editor.flyout_visible(),
+            "the addon only reacts to ACTIVATE_TAB on the code tab"
+        );
         state.tab = rw_core::EditorTab::Code;
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.032, pos2(30.0, 160.0));
-        assert!(!editor.flyout_visible(), "activating the code tab closes the palette");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.032,
+            pos2(30.0, 160.0),
+        );
+        assert!(
+            !editor.flyout_visible(),
+            "activating the code tab closes the palette"
+        );
         // A locked palette survives the tab switch (`onmouseleave` returns early, userscript.js:83).
         // Park the pointer in the workspace first so the next rail hover is a real mouseenter.
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, pos2(650.0, 350.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.05,
+            pos2(650.0, 350.0),
+        );
         editor.set_flyout_lock_for_test(true);
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.06, pos2(30.0, 160.0));
-        assert!(editor.flyout_visible(), "the locked palette opens on rail hover");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.06,
+            pos2(30.0, 160.0),
+        );
+        assert!(
+            editor.flyout_visible(),
+            "the locked palette opens on rail hover"
+        );
         state.tab = rw_core::EditorTab::Sounds;
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.07, pos2(30.0, 160.0));
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.07,
+            pos2(30.0, 160.0),
+        );
         state.tab = rw_core::EditorTab::Code;
-        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.08, pos2(30.0, 160.0));
-        assert!(editor.flyout_visible(), "a locked palette stays open across tab switches");
+        hide_flyout_frame(
+            &ctx,
+            &mut editor,
+            &mut state,
+            &mut rt,
+            &theme,
+            screen,
+            0.08,
+            pos2(30.0, 160.0),
+        );
+        assert!(
+            editor.flyout_visible(),
+            "a locked palette stays open across tab switches"
+        );
     }
 
     #[test]
@@ -5345,8 +5767,14 @@ mod tests {
         let menu = Rect::from_min_max(pos2(flyout.left(), panel.top() + 1.0), flyout.right_top());
         assert_eq!(menu.height(), 181.0);
         let button = input::columns_button_rect(menu, false);
-        assert_eq!(button, Rect::from_min_size(menu.min + vec2(7.0, 147.0), vec2(294.0, 28.0)));
-        assert_eq!(input::columns_button_rect(menu, true).left(), menu.left() + 9.0);
+        assert_eq!(
+            button,
+            Rect::from_min_size(menu.min + vec2(7.0, 147.0), vec2(294.0, 28.0))
+        );
+        assert_eq!(
+            input::columns_button_rect(menu, true).left(),
+            menu.left() + 9.0
+        );
         let (rects, _) = editor.category_rects(menu);
         for (id, offset) in [
             ("motion", vec2(4.0, 4.0)),
@@ -5354,8 +5782,16 @@ mod tests {
             ("operators", vec2(159.0, 32.0)),
             ("myBlocks", vec2(159.0, 88.0)),
         ] {
-            let index = editor.flyout.categories.iter().position(|category| category.id == id).unwrap();
-            assert_eq!(rects[index], Rect::from_min_size(menu.min + offset, vec2(147.0, 28.0)));
+            let index = editor
+                .flyout
+                .categories
+                .iter()
+                .position(|category| category.id == id)
+                .unwrap();
+            assert_eq!(
+                rects[index],
+                Rect::from_min_size(menu.min + offset, vec2(147.0, 28.0))
+            );
         }
 
         editor.on_event(&Event::ToolboxUpdate {
@@ -5369,10 +5805,18 @@ mod tests {
         let extended_menu = Rect::from_min_max(menu.min, flyout.right_top());
         assert_eq!(extended_menu.height(), 217.0);
         let (rects, _) = editor.category_rects(extended_menu);
-        let pen = editor.flyout.categories.iter().position(|category| category.id == "pen").unwrap();
+        let pen = editor
+            .flyout
+            .categories
+            .iter()
+            .position(|category| category.id == "pen")
+            .unwrap();
         assert_eq!(rects[pen].min, menu.min + vec2(4.0, 152.0));
 
-        install_test_addons(&ctx, r#"{"columns":{"enabled":true},"editor-compact":{"enabled":true}}"#);
+        install_test_addons(
+            &ctx,
+            r#"{"columns":{"enabled":true},"editor-compact":{"enabled":true}}"#,
+        );
         frame(&mut editor);
         let flyout = editor.hide_flyout_open_rect;
         let compact_menu = Rect::from_min_max(menu.min, flyout.right_top());
@@ -5387,10 +5831,7 @@ mod tests {
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
-        install_test_addons(
-            &ctx,
-            r#"{"editor-searchable-dropdowns":{"enabled":true}}"#,
-        );
+        install_test_addons(&ctx, r#"{"editor-searchable-dropdowns":{"enabled":true}}"#);
         let mut editor = Editor::default();
         let mut rt = RecordingRuntime::default();
         let mut state = AppState {
@@ -5515,8 +5956,14 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert!(editor.field.is_none(), "Enter should commit and close dropdown");
-        assert_eq!(editor.workspace.blocks["b6_of"].fields["PROPERTY"].text, "s2_secret");
+        assert!(
+            editor.field.is_none(),
+            "Enter should commit and close dropdown"
+        );
+        assert_eq!(
+            editor.workspace.blocks["b6_of"].fields["PROPERTY"].text,
+            "s2_secret"
+        );
         assert!(
             rt.0.iter().any(|ev| {
                 ev["type"] == "change"
@@ -5567,10 +6014,7 @@ mod tests {
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
-        install_test_addons(
-            &ctx,
-            r#"{"editor-searchable-dropdowns":{"enabled":true}}"#,
-        );
+        install_test_addons(&ctx, r#"{"editor-searchable-dropdowns":{"enabled":true}}"#);
         let mut editor = Editor::default();
         let mut rt = DynMenuRuntime::default();
         let mut state = AppState {
@@ -5695,7 +6139,10 @@ mod tests {
             .layout
             .block("b6_dyn_m")
             .expect("b6_dyn_m shadow menu must be laid out inside b6_dyn");
-        let click_pt = editor.view(editor.workspace_rect).rect(menu_placed.bounds).center();
+        let click_pt = editor
+            .view(editor.workspace_rect)
+            .rect(menu_placed.bounds)
+            .center();
         let btn = |pressed| egui::Event::PointerButton {
             pos: click_pt,
             button: PointerButton::Primary,
@@ -5709,10 +6156,17 @@ mod tests {
         );
         run(&mut editor, &mut rt, vec![btn(false)]);
         assert_eq!(
-            editor.field.as_ref().map(|f| (f.block.as_str(), f.field.arg.name.as_str())),
+            editor
+                .field
+                .as_ref()
+                .map(|f| (f.block.as_str(), f.field.arg.name.as_str())),
             Some(("b6_dyn_m", "dynMenu"))
         );
-        run(&mut editor, &mut rt, vec![egui::Event::Text("BetaDyn".into())]);
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Text("BetaDyn".into())],
+        );
         run(
             &mut editor,
             &mut rt,
@@ -5736,7 +6190,10 @@ mod tests {
             }],
         );
         assert!(editor.field.is_none());
-        assert_eq!(editor.workspace.blocks["b6_dyn_m"].fields["dynMenu"].text, "BetaDyn");
+        assert_eq!(
+            editor.workspace.blocks["b6_dyn_m"].fields["dynMenu"].text,
+            "BetaDyn"
+        );
         assert!(
             rt.events.iter().any(|ev| {
                 ev["type"] == "change"
@@ -5824,7 +6281,10 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert!(!text_ys.is_empty(), "expected label text visuals on motion_movesteps");
+            assert!(
+                !text_ys.is_empty(),
+                "expected label text visuals on motion_movesteps"
+            );
             for y in text_ys {
                 assert!(
                     (y - expected_y).abs() < 1e-3,
@@ -5835,7 +6295,10 @@ mod tests {
         .drop_without_applying_deltas();
 
         // SVG dominant-baseline="middle" shifts baseline by +x_height/2 (field.js:252).
-        assert_eq!(render::middle_baseline_offset(Some(8.0), 1.0, 18.0, 14.0), 4.0);
+        assert_eq!(
+            render::middle_baseline_offset(Some(8.0), 1.0, 18.0, 14.0),
+            4.0
+        );
         // Fallback when x-height is unavailable uses baseline - line_height / 2.
         assert_eq!(render::middle_baseline_offset(None, 1.0, 18.0, 14.0), 5.0);
     }

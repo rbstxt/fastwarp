@@ -84,8 +84,7 @@ impl Editor {
             && pointer.is_some_and(|pos| response.rect.contains(pos))
             && ui.rect_contains_pointer(response.rect)
             && self.field.as_ref().is_some_and(|edit| {
-                layout::is_menu(&edit.field.arg)
-                    && edit.field.arg.kind != "field_numberdropdown"
+                layout::is_menu(&edit.field.arg) && edit.field.arg.kind != "field_numberdropdown"
             })
         {
             self.field = None;
@@ -145,8 +144,7 @@ impl Editor {
                 } else {
                     None
                 };
-                if drag.snap.as_ref().map(|snap| &snap.dock)
-                    != snap.as_ref().map(|snap| &snap.dock)
+                if drag.snap.as_ref().map(|snap| &snap.dock) != snap.as_ref().map(|snap| &snap.dock)
                 {
                     drag.preview = snap.as_ref().and_then(|snap| {
                         connect::preview(
@@ -418,35 +416,37 @@ impl Editor {
                     return;
                 }
                 let flyout_viewport = self.viewport(flyout, self.flyout_view(flyout));
-                self.press = Some(if content_hit
-                    && let Some(block) = self.flyout.layout.hit_in(at, flyout_viewport)
-                {
-                    let is_shadow = self
-                        .flyout
-                        .workspace
-                        .blocks
-                        .get(&block.id)
-                        .is_some_and(|b| b.shadow);
-                    Press::Block {
-                        id: if is_shadow {
-                            self.flyout
-                                .layout
-                                .scripts
-                                .iter()
-                                .find(|s| s.blocks.iter().any(|b| b.id == block.id))
-                                .map_or_else(|| block.id.clone(), |s| s.root.clone())
-                        } else {
-                            block.id.clone()
-                        },
-                        from_flyout: true,
-                        at: pointer,
-                    }
-                } else {
-                    Press::FlyoutScroll {
-                        start: pointer.y,
-                        scroll: self.flyout_scroll,
-                    }
-                });
+                self.press = Some(
+                    if content_hit
+                        && let Some(block) = self.flyout.layout.hit_in(at, flyout_viewport)
+                    {
+                        let is_shadow = self
+                            .flyout
+                            .workspace
+                            .blocks
+                            .get(&block.id)
+                            .is_some_and(|b| b.shadow);
+                        Press::Block {
+                            id: if is_shadow {
+                                self.flyout
+                                    .layout
+                                    .scripts
+                                    .iter()
+                                    .find(|s| s.blocks.iter().any(|b| b.id == block.id))
+                                    .map_or_else(|| block.id.clone(), |s| s.root.clone())
+                            } else {
+                                block.id.clone()
+                            },
+                            from_flyout: true,
+                            at: pointer,
+                        }
+                    } else {
+                        Press::FlyoutScroll {
+                            start: pointer.y,
+                            scroll: self.flyout_scroll,
+                        }
+                    },
+                );
             } else if workspace.contains(pointer) {
                 let at = self.view(workspace).world(pointer);
                 if let Some((id, _)) = self
@@ -483,8 +483,9 @@ impl Editor {
                     self.editing_comment_before = Some(self.workspace.clone());
                     self.editing_comment = Some(id);
                     return;
-                } else if let Some(block) =
-                    self.layout.hit_in(at, self.viewport(workspace, self.view(workspace)))
+                } else if let Some(block) = self
+                    .layout
+                    .hit_in(at, self.viewport(workspace, self.view(workspace)))
                 {
                     self.press = Some(Press::Block {
                         id: block.id.clone(),
@@ -624,7 +625,9 @@ impl Editor {
             drag.snap = snap;
         }
         if released {
-            if self.script_drop_zone.is_some_and(|zone| zone.contains(pointer))
+            if self
+                .script_drop_zone
+                .is_some_and(|zone| zone.contains(pointer))
                 && let Some(drag) = &self.drag
             {
                 if drag.before.is_some()
@@ -694,10 +697,15 @@ impl Editor {
                             let header = comment_header(comment);
                             if delta.length() >= 3.0 {
                                 comment.at = original + delta;
-                                if self.addon_settings.as_deref().is_some_and(|settings| settings.enabled("tw-straighten-comments"))
-                                    && let Some(block) = comment.block.as_deref().and_then(|id| self.layout.block(id))
+                                if self.addon_settings.as_deref().is_some_and(|settings| {
+                                    settings.enabled("tw-straighten-comments")
+                                }) && let Some(block) = comment
+                                    .block
+                                    .as_deref()
+                                    .and_then(|id| self.layout.block(id))
                                 {
-                                    comment.at.y = block.bounds.center().y - comment_header(comment).height() * 0.5;
+                                    comment.at.y = block.bounds.center().y
+                                        - comment_header(comment).height() * 0.5;
                                 }
                             } else if (!rtl && click.x < header.left() + 32.0)
                                 || (rtl && click.x > header.right() - 32.0)
@@ -770,9 +778,9 @@ impl Editor {
                     Some(egui::CursorIcon::Grabbing)
                 }
                 Press::ResizeComment { .. } => Some(egui::CursorIcon::ResizeNwSe),
-                Press::FlyoutScroll { .. } | Press::Scrollbar { .. } | Press::MiddleCandidate { .. } => {
-                    None
-                }
+                Press::FlyoutScroll { .. }
+                | Press::Scrollbar { .. }
+                | Press::MiddleCandidate { .. } => None,
             };
         }
         if !inside {
@@ -1012,7 +1020,11 @@ impl Editor {
                 &self.definitions,
             );
             if let Some(script_idx) = fast_translate_script
-                && self.layout.scripts.get(script_idx).is_some_and(|s| s.root == drag.root)
+                && self
+                    .layout
+                    .scripts
+                    .get(script_idx)
+                    .is_some_and(|s| s.root == drag.root)
             {
                 self.layout.translate_script(script_idx, delta);
                 self.layout.bring_script_to_front(script_idx);
@@ -1248,11 +1260,8 @@ impl Editor {
                 .iter()
                 .find(|s| s.blocks.iter().any(|b| b.id == block.id))
                 .map_or_else(|| block.id.clone(), |s| s.root.clone());
-            let vm_id = toolbox::canonical_flyout_id(
-                &self.flyout.workspace,
-                &root_id,
-                &self.definitions,
-            );
+            let vm_id =
+                toolbox::canonical_flyout_id(&self.flyout.workspace, &root_id, &self.definitions);
             self.ensure_flyout_block_registered(&root_id, &vm_id, rt);
             self.flyout_report_map.insert(vm_id.clone(), root_id);
             send(
@@ -1351,7 +1360,13 @@ impl Editor {
         }
     }
 
-    fn shortcuts(&mut self, ui: &egui::Ui, workspace: Rect, state: &AppState, rt: &mut dyn Runtime) {
+    fn shortcuts(
+        &mut self,
+        ui: &egui::Ui,
+        workspace: Rect,
+        state: &AppState,
+        rt: &mut dyn Runtime,
+    ) {
         let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             let shift_command = command | egui::Modifiers::SHIFT;
@@ -1495,7 +1510,10 @@ impl Editor {
             EXTENSION_HEIGHT
         };
         let extension = Rect::from_min_max(
-            pos2(categories.left(), (categories.bottom() - ext_h).max(categories.top())),
+            pos2(
+                categories.left(),
+                (categories.bottom() - ext_h).max(categories.top()),
+            ),
             categories.max,
         );
         let count = self.flyout.categories.len();
@@ -1503,24 +1521,25 @@ impl Editor {
         if columns {
             let row_h = columns_row_height(compact);
             // scratch-gui/src/addons/addons/columns/style.css:8-10 (columns: 2, column-gap: 0.5rem, padding: 0.25rem)
-            let col_w =
-                (categories.width() - 2.0 * COLUMNS_MENU_PADDING - COLUMNS_COLUMN_GAP).max(20.0)
-                    * 0.5;
+            let col_w = (categories.width() - 2.0 * COLUMNS_MENU_PADDING - COLUMNS_COLUMN_GAP)
+                .max(20.0)
+                * 0.5;
             let rtl = rw_i18n::is_rtl();
             for i in 0..count {
                 let (row, col) = columns_category_row_col(&self.flyout.categories, i);
-                let section_padding =
-                    if is_columns_builtin_category(&self.flyout.categories[i].id) {
-                        0.0
-                    } else {
-                        2.0 * COLUMNS_MENU_PADDING
-                    };
+                let section_padding = if is_columns_builtin_category(&self.flyout.categories[i].id)
+                {
+                    0.0
+                } else {
+                    2.0 * COLUMNS_MENU_PADDING
+                };
                 let visual_col = if rtl { 1 - col } else { col };
                 let x = categories.left()
                     + COLUMNS_MENU_PADDING
                     + visual_col as f32 * (col_w + COLUMNS_COLUMN_GAP);
-                let y = categories.top() + COLUMNS_MENU_PADDING + section_padding + row as f32 * row_h
-                    - self.category_scroll;
+                let y =
+                    categories.top() + COLUMNS_MENU_PADDING + section_padding + row as f32 * row_h
+                        - self.category_scroll;
                 rects.push(Rect::from_min_size(pos2(x, y), vec2(col_w, row_h)));
             }
         } else if compact.active {
@@ -1735,7 +1754,10 @@ pub(super) const COLUMNS_BORDER: f32 = 1.0;
 pub(super) fn columns_footer_height(categories: &[toolbox::Category]) -> f32 {
     // columns/style.css:13-22 reserves 2rem with an empty second menu and 2.25rem
     // with extensions. editor-compact/userstyle.css excludes columns from its button override.
-    let padding = if categories.iter().all(|c| is_columns_builtin_category(&c.id)) {
+    let padding = if categories
+        .iter()
+        .all(|c| is_columns_builtin_category(&c.id))
+    {
         32.0
     } else {
         36.0
@@ -1749,7 +1771,10 @@ pub(super) fn columns_menu_height(
 ) -> f32 {
     // columns/style.css:7-22 gives the extension grid the same top padding as
     // the primary menu, with its bottom padding accounted for by the footer.
-    let extension_padding = if categories.iter().all(|c| is_columns_builtin_category(&c.id)) {
+    let extension_padding = if categories
+        .iter()
+        .all(|c| is_columns_builtin_category(&c.id))
+    {
         0.0
     } else {
         COLUMNS_MENU_PADDING

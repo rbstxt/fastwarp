@@ -186,14 +186,16 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
 
 fn play(cx: &mut Cx, id: TargetId, index: Option<usize>, wait: i32) -> Result<i32> {
     let Some(index) = index else { return Ok(0) };
-    let h = cx.data_mut();
+    let (m, h) = split(cx);
     let target = h.targets.get(id).unwrap();
     let sound = &h.sprites[target.sprite as usize].sounds[index];
     if !sound.there {
         return Ok(0);
     }
+    let (sprite, seconds, pitch, pan) = (target.sprite, sound.seconds, target.pitch, target.pan);
+    let volume = crate::values::Mem(m).f64(target.ptr + at::VOLUME);
     let now = h.clock.now();
-    let player = h.audio.play(id, (target.sprite, index as u32), sound.seconds, target.pitch, wait != 0, now);
+    let player = h.audio.play(id, (sprite, index as u32), seconds, pitch, pan, volume, wait != 0, now);
     host::know(cx, id);
     Ok(if wait != 0 { host::new_handle(cx, Handle::Promise(Promise::Sound(player))) } else { 0 })
 }
@@ -201,12 +203,15 @@ fn play(cx: &mut Cx, id: TargetId, index: Option<usize>, wait: i32) -> Result<i3
 fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i32 {
     let limit = if cx.data_mut().has_misc_limits() { 360.0 } else { 1000.0 };
     let Some(id) = host::target_at(cx, ptr) else { return 0 };
-    let h = cx.data_mut();
+    let (m, h) = split(cx);
     let Some(target) = h.targets.get_mut(id) else { return 0 };
     let (effect, limit) = if which == 0 { (&mut target.pitch, limit) } else { (&mut target.pan, 100.0) };
     *effect = clamp(value + if change != 0 { *effect } else { 0.0 }, -limit, limit);
-    let pitch = target.pitch;
-    h.audio.set_pitch(id, pitch, h.clock.now());
+    let (pitch, pan, vol) = (target.pitch, target.pan, crate::values::Mem(m).f64(target.ptr + at::VOLUME));
+    if which == 0 {
+        h.audio.set_pitch(id, pitch, h.clock.now());
+    }
+    h.audio.set_effects(id, pitch, pan, vol);
     host::effects_changed(cx, id);
     host::next_frame(cx)
 }
@@ -214,7 +219,13 @@ fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i
 fn volume(cx: &mut Cx, ptr: i32, value: f64, change: i32) -> i32 {
     let Some(id) = host::target_at(cx, ptr) else { return 0 };
     let before = if change != 0 { host::f64_of(cx, id, at::VOLUME) } else { 0.0 };
-    mem_mut(cx).set_f64(ptr as u32 + at::VOLUME, clamp(before + value, 0.0, 100.0));
+    let vol = clamp(before + value, 0.0, 100.0);
+    mem_mut(cx).set_f64(ptr as u32 + at::VOLUME, vol);
+    let h = cx.data_mut();
+    if let Some(target) = h.targets.get(id) {
+        let (pitch, pan) = (target.pitch, target.pan);
+        h.audio.set_effects(id, pitch, pan, vol);
+    }
     host::next_frame(cx)
 }
 
@@ -364,12 +375,14 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("sound_effect", |cx, t: i32, which: i32, value: f64, change: i32| -> i32 { Ok(sound_effect(&mut cx, t, which, value, change)) });
     h!("sound_effects_clear", |cx, t: i32| -> () {
         let id = host::target_at(&cx, t);
-        let h = cx.data_mut();
+        let (m, h) = split(&mut cx);
         if let Some(id) = id
             && let Some(target) = h.targets.get_mut(id)
         {
             (target.pitch, target.pan) = (0.0, 0.0);
+            let vol = crate::values::Mem(m).f64(target.ptr + at::VOLUME);
             h.audio.set_pitch(id, 0.0, h.clock.now());
+            h.audio.set_effects(id, 0.0, 0.0, vol);
             host::effects_changed(&mut cx, id);
         }
         Ok(())
@@ -382,7 +395,11 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         }
         Ok(())
     });
-    linker.func_wrap("h", "monitor", |_t: i32, _id: i64, _visible: i32| {})?;
+    h!("monitor", |cx, _t: i32, id: i64, visible: i32| -> () {
+        let id = text(&mut cx, id)?;
+        cx.data_mut().set_monitor_visible(id, visible != 0);
+        Ok(())
+    });
     h!("say", |cx, t: i32, value: i64, think: i32| -> () { say(&mut cx, t, value, think) });
     // The end of "say for 2 seconds": `sleep` has seen to it.
     linker.func_wrap("h", "unsay", |_t: i32, _value: i64| {})?;

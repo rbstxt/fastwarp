@@ -102,7 +102,7 @@ const T_ENDED = 14;
 const T_BODY = 15;
 const T_BYTES = 64;
 
-const IO_BUDGET = 104, IO_GIVEN = 105;
+const IO_BUDGET = 104, IO_GIVEN = 105, IO_SPENT = 107;
 
 /** The place of a script in one sprite or clone. */
 class Place {
@@ -925,9 +925,12 @@ export class Scheduler {
         }
         // Measurements that count the passes replace timeElapsed, and see every one.
         const until = limit ? -limit : this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
+        // A wait inside a block without screen refresh cannot end in this step. Scratch turns in circles for half a second
+        // and then ends the step. With quickWaits, the script says so at once (2), and the step ends without the half second.
+        this.i32[this.io + IO_SPENT] = runtime.quickWaits && !limit && this.inRealTime ? 1 : 0;
         const {threads} = runtime.projectExports;
         let active = Infinity;
-        while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 &&
+        while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 && this.i32[this.io + IO_SPENT] !== 2 &&
                (limit ? this.i32[s + S_PASSES] < limit : this.timer.timeElapsed() < WORK_TIME &&
                (runtime.turboMode || !runtime.redrawRequested))) {
             let failed = false;

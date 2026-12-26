@@ -1,0 +1,114 @@
+# FastWarp Native Player (docs/native-player.md): checks it on three systems and keeps the apps as artifacts. Started by
+# hand on main, it publishes them as the latest release, under the version in player/Cargo.toml.
+name: Native Player
+on:
+  push:
+    branches: [feat/native-player, "player/**"]
+    paths: ["crates/rw-native-engine/player/**", .github/workflows/native-player.yml]
+  pull_request: { paths: ["crates/rw-native-engine/**", .github/workflows/native-player.yml] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "native-player-${{ github.ref }}", cancel-in-progress: true }
+env: { CARGO_TERM_COLOR: always, CARGO_INCREMENTAL: "0", CARGO_PROFILE_DEV_DEBUG: "0", MANIFEST: crates/rw-native-engine/Cargo.toml }
+defaults: { run: { shell: bash } }
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/upload-artifact@v4
+        with: { name: engine-wasm, path: engine/dist/*.wasm, if-no-files-found: error, retention-days: 7 }
+
+  # Quick: tells within minutes whether a change compiles and passes its tests.
+  check:
+    needs: engine
+    strategy: { fail-fast: false, matrix: { os: [macos-15, windows-2025, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - &libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev mesa-vulkan-drivers pkg-config
+      - &toolchain
+        uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.100.0" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: player-check, cache-on-failure: true }
+      - uses: actions/download-artifact@v4
+        with: { name: engine-wasm, path: engine/dist }
+      - run: cargo test --locked --profile fast -p fastwarp-native-player --manifest-path "$MANIFEST" -- --nocapture ${{ runner.os == 'Windows' && '--test-threads=1' || '' }}
+
+  app:
+    needs: engine
+    strategy: { fail-fast: false, matrix: { os: [macos-15, windows-2025, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - *libraries
+      - *toolchain
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: crates/rw-native-engine, shared-key: player-app, cache-on-failure: true }
+      - uses: actions/download-artifact@v4
+        with: { name: engine-wasm, path: engine/dist }
+      - name: Build
+        run: |
+          cargo build --release --locked --manifest-path "$MANIFEST" --bin fastwarp-run
+          crates/rw-native-engine/target/release/fastwarp-run precompile
+          cargo build --release --locked --manifest-path "$MANIFEST" -p fastwarp-native-player
+      - name: Pack
+        run: |
+          mkdir out; built=crates/rw-native-engine/target/release/fastwarp-native-player
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rw-native-engine/player/Cargo.toml)
+          name="FastWarp Native Player" licenses="$PWD/pack/$name/Licenses"
+          mkdir -p "$licenses" && cp LICENSE engine/LICENSES/* "$licenses/"
+          case "$RUNNER_OS" in
+            macOS)
+              sh crates/rw-native-engine/player/macos/bundle.sh "$built" "app/$name.app" "$version" "$licenses"
+              ditto -c -k --keepParent "app/$name.app" out/FastWarp-Native-Player-macOS-arm64.zip ;;
+            Windows)
+              cp "$built.exe" "pack/$name/$name.exe" && (cd pack && 7z a -tzip ../out/FastWarp-Native-Player-Windows-x64.zip "$name" > /dev/null) ;;
+            Linux)
+              strip "$built" && cp "$built" "pack/$name/" && tar -C pack -czf out/FastWarp-Native-Player-Linux-x64.tar.gz "$name" ;;
+          esac
+          ls -l out
+      # Starts the real window, without and with a project, and looks whether it stays up.
+      - name: Open the window
+        run: |
+          mkdir screens; built="$PWD/crates/rw-native-engine/target/release/fastwarp-native-player"
+          (cd web/default-project && 7z a -tzip ../../default.sb3 . > /dev/null)
+          "$built" --shoot screens/shoot.png --frames 30 default.sb3
+          [ "$RUNNER_OS" = Linux ] && { sudo apt-get install -y --no-install-recommends xvfb imagemagick libxkbcommon-x11-0 > /dev/null; Xvfb :9 -screen 0 1280x900x24 & export DISPLAY=:9; sleep 2; }
+          look() {
+            name=$1; shift; "$built" --timing "$@" & app=$!; sleep 8
+            case "$RUNNER_OS" in macOS) screencapture -x "screens/$name.png" ;; Linux) import -window root "screens/$name.png" ;; esac
+            kill -0 $app || { echo "the player ended by itself"; exit 1; }
+            ps -o rss=,time= -p $app || true; kill $app; wait $app || true
+          }
+          look welcome; look options --options --fps 60 default.sb3; look project default.sb3; look pen tools/pixeldiff/fixtures/costume-latency.sb3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "screens-${{ runner.os }}", path: screens, if-no-files-found: ignore, retention-days: 7 }
+      - uses: actions/upload-artifact@v4
+        with: { name: "FastWarp-Native-Player-${{ runner.os }}-${{ runner.arch }}", path: out/*, if-no-files-found: error, retention-days: 14 }
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [check, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: FastWarp-Native-Player-*, path: out, merge-multiple: true }
+      # `engine-*` releases are never the latest (engine-release.yml), so /releases/latest stays the player.
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rw-native-engine/player/Cargo.toml)
+          (cd out && sha256sum FastWarp-* | tee SHA256SUMS.txt)
+          gh release create "native-player-v$version" out/* --target "$GITHUB_SHA" --latest --title "FastWarp Native Player $version" --notes-file crates/rw-native-engine/player/RELEASE.md

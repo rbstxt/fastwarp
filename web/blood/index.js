@@ -183,6 +183,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         fencing: runtime.runtimeOptions.fencing !== false,
         miscLimits: runtime.runtimeOptions.miscLimits !== false,
         listLimit: runtime.runtimeOptions.listLimit === true,
+        quickWaits: true,
         width: runtime.stageWidth,
         height: runtime.stageHeight,
     });
@@ -206,7 +207,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     async function compile(wanted) {
         compile.stage = 'modules';
         const compileStart = perfMark('blood-compile-start');
-        const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
+        const {createRenderer, loadProjectData, HostAudio, engineModules} = await load();
         perfMark('blood-modules-end');
         if (wanted !== state() || session) {
             if (!compile.nulls) console.info(`[FastWarp] compile skipped: state moved (${wanted} → ${state()}${session ? ', session' : ''})`);
@@ -251,16 +252,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const assetsStart = perfMark('blood-assets-map-start');
         const assets = assetsByName();
         perfSpan('blood-assets-map', assetsStart);
-        // Scripts that read pictures need every costume open before the start, so their drawings
-        // are parsed while they are added (openAll still opens the images right after the compile).
-        const needsPictures = looksAtPictures(projectBytes);
         // A packaged export without the compiler can only run the project it was compiled from.
         if (!precompiled && !bwcBytes) return refuse('compiler not available');
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
         }
-        renderer.eagerSvg = needsPictures;
+        renderer.eagerSvg = false;
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
@@ -307,7 +305,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             settings: null, disposed: false,
         };
         compile.stage = 'open-costumes';
-        next.ready = openCostumes(next, needsPictures);
+        next.ready = openCostumes(next, result.pictureAccess);
         next.ready.then(() => { if (compile.stage === 'open-costumes') compile.stage = 'done'; }, () => {});
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
@@ -321,15 +319,15 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         return null;
     }
 
-    // Opens the pictures nobody has needed yet. Scripts that look at pictures wait until all are open.
-    async function openCostumes(next, needed) {
+    // Opens first the pictures a script can read, then the rest when the browser is idle.
+    async function openCostumes(next, access) {
         const {costumes} = renderer;
-        if (needed) {
-            const start = perfMark('blood-open-all-start');
+        if (access && access.asked) {
+            const start = perfMark('blood-open-needed-start');
             try {
-                return await costumes.openAll();
+                await costumes.openScript();
             } finally {
-                perfSpan('blood-open-all', start);
+                perfSpan('blood-open-needed', start);
             }
         }
         const more = async () => {
@@ -666,6 +664,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         twin.miscLimits = next.miscLimits;
         twin.listLimit = next.listLimit;
         twin.config.maxClones = next.maxClones;
+        twin.config.hq = next.hq;
         twin.config.framerate = next.framerate;
         twin.currentStepTime = 1000 / (next.framerate || 60);
         if (first || last.hq !== next.hq) renderer.setHQ(next.hq);

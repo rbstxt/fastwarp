@@ -50,7 +50,8 @@ impl<V> StringMap<V> {
     }
 
     fn position(&self, key: &str) -> Result<usize, usize> {
-        self.entries.binary_search_by(|(name, _)| name.as_str().cmp(key))
+        self.entries
+            .binary_search_by(|(name, _)| name.as_str().cmp(key))
     }
 
     pub fn get(&self, key: &str) -> Option<&V> {
@@ -352,10 +353,7 @@ pub struct IngestReport {
 
 impl IngestReport {
     pub fn is_clean(&self) -> bool {
-        self.dropped_roots == 0
-            && self.cycles == 0
-            && self.shared == 0
-            && self.dangling == 0
+        self.dropped_roots == 0 && self.cycles == 0 && self.shared == 0 && self.dangling == 0
     }
 
     /// One-line, user-facing description of what was repaired. `None` when nothing was repaired.
@@ -526,9 +524,7 @@ impl PartialEq for Xml {
                 pair
             } else if inline_len > 0 {
                 inline_len -= 1;
-                inline[inline_len]
-                    .take()
-                    .expect("inline comparison stack")
+                inline[inline_len].take().expect("inline comparison stack")
             } else {
                 break;
             };
@@ -839,8 +835,7 @@ mod workspace_xml {
         for attr in start.attributes() {
             let attr = attr.map_err(|error| error.to_string())?;
             let local = attr.key.local_name();
-            let key = std::str::from_utf8(local.as_ref())
-                .map_err(|error| error.to_string())?;
+            let key = std::str::from_utf8(local.as_ref()).map_err(|error| error.to_string())?;
             let value = attr
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|error| error.to_string())?;
@@ -879,15 +874,11 @@ mod workspace_xml {
                 }
                 Event::End(_) => parser.end()?,
                 Event::Text(text) => {
-                    let decoded = text
-                        .xml10_content()
-                        .map_err(|error| error.to_string())?;
+                    let decoded = text.xml10_content().map_err(|error| error.to_string())?;
                     parser.text(&decoded);
                 }
                 Event::CData(data) => {
-                    let decoded = data
-                        .xml10_content()
-                        .map_err(|error| error.to_string())?;
+                    let decoded = data.xml10_content().map_err(|error| error.to_string())?;
                     parser.text(&decoded);
                 }
                 Event::GeneralRef(reference) => parser.reference(&reference)?,
@@ -995,12 +986,7 @@ mod workspace_xml {
                         text: String::new(),
                     });
                 }
-                "comment"
-                    if matches!(
-                        self.stack.last(),
-                        Some(Frame::Root | Frame::Block(_))
-                    ) =>
-                {
+                "comment" if matches!(self.stack.last(), Some(Frame::Root | Frame::Block(_))) => {
                     let mut id = None;
                     let mut x = 0.0;
                     let mut y = 0.0;
@@ -1064,8 +1050,8 @@ mod workspace_xml {
                         }
                         Ok(())
                     })?;
-                    let mut id = id
-                        .unwrap_or_else(|| format!("@{}-{index}", self.workspace.roots.len()));
+                    let mut id =
+                        id.unwrap_or_else(|| format!("@{}-{index}", self.workspace.roots.len()));
                     while self.workspace.blocks.contains_key(&id)
                         || !self.root_seen.insert(id.clone())
                     {
@@ -1084,9 +1070,7 @@ mod workspace_xml {
                         attrs,
                     }));
                 }
-                "value" | "statement"
-                    if matches!(self.stack.last(), Some(Frame::Block(_))) =>
-                {
+                "value" | "statement" if matches!(self.stack.last(), Some(Frame::Block(_))) => {
                     let mut name = None;
                     for_each_attr(start, |key, value| {
                         if key == "name" {
@@ -1196,9 +1180,7 @@ mod workspace_xml {
                     variable_type,
                     text,
                 } => {
-                    if let (Some(name), Some(Frame::Block(block))) =
-                        (name, self.stack.last_mut())
-                    {
+                    if let (Some(name), Some(Frame::Block(block))) = (name, self.stack.last_mut()) {
                         block.fields.insert(
                             name,
                             Field {
@@ -1215,9 +1197,7 @@ mod workspace_xml {
                     active,
                     shadow,
                 } => {
-                    if let (Some(name), Some(Frame::Block(block))) =
-                        (name, self.stack.last_mut())
-                    {
+                    if let (Some(name), Some(Frame::Block(block))) = (name, self.stack.last_mut()) {
                         block.inputs.insert(
                             name,
                             Input {
@@ -1304,48 +1284,56 @@ impl Workspace {
     /// once from the roots, and every attached comment names an existing block. The repairing walk
     /// below would leave such a workspace untouched, so the caller can skip it.
     fn ingest_is_clean_forest(&self) -> bool {
-        let mut roots: rustc_hash::FxHashSet<&str> =
-            rustc_hash::FxHashSet::with_capacity_and_hasher(self.roots.len(), Default::default());
-        for root in &self.roots {
-            if !self.blocks.contains_key(root) || !roots.insert(root.as_str()) {
-                return false;
-            }
+        let n = self.blocks.len();
+        let mut index: rustc_hash::FxHashMap<&str, u32> =
+            rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
+        let mut blocks: Vec<&Block> = Vec::with_capacity(n);
+        for (i, (id, block)) in self.blocks.iter().enumerate() {
+            index.insert(id.as_str(), i as u32);
+            blocks.push(block);
         }
         for comment in self.comments.values() {
             if comment
                 .block
                 .as_deref()
-                .is_some_and(|id| !self.blocks.contains_key(id))
+                .is_some_and(|id| !index.contains_key(id))
             {
                 return false;
             }
         }
-        let mut visited: rustc_hash::FxHashSet<&str> =
-            rustc_hash::FxHashSet::with_capacity_and_hasher(self.blocks.len(), Default::default());
-        let mut stack: Vec<&str> = self.roots.iter().map(String::as_str).collect();
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                return false;
-            }
-            let Some(block) = self.blocks.get(id) else {
+        let mut visited = vec![false; n];
+        let mut stack: Vec<u32> = Vec::with_capacity(n);
+        for root in &self.roots {
+            let Some(&i) = index.get(root.as_str()) else {
                 return false;
             };
+            stack.push(i);
+        }
+        let mut seen = 0usize;
+        while let Some(i) = stack.pop() {
+            let i = i as usize;
+            if visited[i] {
+                return false;
+            }
+            visited[i] = true;
+            seen += 1;
+            let block = blocks[i];
             for input in block.inputs.values() {
                 for child in input.active.iter().chain(input.shadow.iter()) {
-                    if !self.blocks.contains_key(child) {
+                    let Some(&child_i) = index.get(child.as_str()) else {
                         return false;
-                    }
-                    stack.push(child.as_str());
+                    };
+                    stack.push(child_i);
                 }
             }
             if let Some(next) = &block.next {
-                if !self.blocks.contains_key(next) {
+                let Some(&next_i) = index.get(next.as_str()) else {
                     return false;
-                }
-                stack.push(next.as_str());
+                };
+                stack.push(next_i);
             }
         }
-        visited.len() == self.blocks.len()
+        seen == n
     }
 
     #[cfg(test)]
@@ -1370,16 +1358,28 @@ impl Workspace {
         // 1. Drop edges that point at blocks the payload does not contain.
         let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
         for block in self.blocks.values_mut() {
-            if block.next.as_ref().is_some_and(|next| !present.contains(next)) {
+            if block
+                .next
+                .as_ref()
+                .is_some_and(|next| !present.contains(next))
+            {
                 block.next = None;
                 report.dangling += 1;
             }
             for input in block.inputs.values_mut() {
-                if input.active.as_ref().is_some_and(|id| !present.contains(id)) {
+                if input
+                    .active
+                    .as_ref()
+                    .is_some_and(|id| !present.contains(id))
+                {
                     input.active = None;
                     report.dangling += 1;
                 }
-                if input.shadow.as_ref().is_some_and(|id| !present.contains(id)) {
+                if input
+                    .shadow
+                    .as_ref()
+                    .is_some_and(|id| !present.contains(id))
+                {
                     input.shadow = None;
                     report.dangling += 1;
                 }
@@ -1639,10 +1639,12 @@ impl Workspace {
             let Some(code) = mutation.attr("proccode") else {
                 continue;
             };
-            let kinds = parse_proccode(code).into_iter().filter_map(|part| match part {
-                ProcPart::Arg(kind) => Some(kind),
-                ProcPart::Label(_) => None,
-            });
+            let kinds = parse_proccode(code)
+                .into_iter()
+                .filter_map(|part| match part {
+                    ProcPart::Arg(kind) => Some(kind),
+                    ProcPart::Label(_) => None,
+                });
             let ids = mutation.argument_list("argumentids");
             let names = mutation.argument_list("argumentnames");
             let mut seen_slots = BTreeSet::new();
@@ -1721,7 +1723,10 @@ impl Workspace {
                 .collect();
             self.blocks.retain(|id, _| reachable.contains(id));
             self.comments.retain(|_, comment| {
-                comment.block.as_ref().is_none_or(|id| reachable.contains(id))
+                comment
+                    .block
+                    .as_ref()
+                    .is_none_or(|id| reachable.contains(id))
             });
         }
     }
@@ -1794,7 +1799,9 @@ impl Workspace {
                     tag,
                     attrs,
                     children: Vec::with_capacity(
-                        (child_count as usize).min(r.remaining() / 8).min(MAX_PREALLOC),
+                        (child_count as usize)
+                            .min(r.remaining() / 8)
+                            .min(MAX_PREALLOC),
                     ),
                     text,
                 };
@@ -1885,6 +1892,8 @@ impl Workspace {
         }
 
         let block_count = r.u32()? as usize;
+        let mut decoded_blocks: Vec<(Id, Block)> =
+            Vec::with_capacity(block_count.min(r.remaining() / 8).min(MAX_PREALLOC));
         for _ in 0..block_count {
             let id = get_str(r.u32()?)?;
             let opcode = get_str(r.u32()?)?;
@@ -1894,7 +1903,11 @@ impl Workspace {
             let shadow = (flags & 1) != 0;
             let has_next = (flags & 2) != 0;
             let has_mutation = (flags & 4) != 0;
-            let next = if has_next { Some(get_str(r.u32()?)?) } else { None };
+            let next = if has_next {
+                Some(get_str(r.u32()?)?)
+            } else {
+                None
+            };
 
             let field_count = r.u16()? as usize;
             let mut fields = StringMap::new();
@@ -1936,7 +1949,7 @@ impl Workspace {
                 None
             };
 
-            workspace.blocks.insert(
+            decoded_blocks.push((
                 id,
                 Block {
                     opcode,
@@ -1948,8 +1961,11 @@ impl Workspace {
                     mutation,
                     attrs: BTreeMap::new(),
                 },
-            );
+            ));
         }
+        // BTreeMap::from_iter sorts and bulk-builds the tree; inserting ten thousand blocks one
+        // by one spends most of its time in tree node splits.
+        workspace.blocks = decoded_blocks.into_iter().collect();
 
         let mut seen_roots = BTreeSet::new();
         workspace
@@ -2507,10 +2523,8 @@ impl<'a> ParentRef<'a> {
 }
 
 fn parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRef<'_>> {
-    let mut parents = rustc_hash::FxHashMap::with_capacity_and_hasher(
-        workspace.blocks.len(),
-        Default::default(),
-    );
+    let mut parents =
+        rustc_hash::FxHashMap::with_capacity_and_hasher(workspace.blocks.len(), Default::default());
     for (id, block) in &workspace.blocks {
         if let Some(next) = &block.next {
             parents.insert(next.as_str(), ParentRef::Next(id.as_str()));
@@ -2522,6 +2536,51 @@ fn parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRef<'_
         }
     }
     parents
+}
+
+enum MergeItem<'a> {
+    Old(&'a str, &'a Block),
+    New(&'a str, &'a Block),
+    Both(&'a str, &'a Block, &'a Block),
+}
+
+/// Walk two sorted block maps together. Both maps are BTreeMaps keyed by block id, so the diff
+/// only needs a linear merge instead of a random tree lookup per block.
+fn merge_blocks<'a>(
+    before: &'a BTreeMap<Id, Block>,
+    after: &'a BTreeMap<Id, Block>,
+    mut visit: impl FnMut(MergeItem<'a>),
+) {
+    let mut old = before.iter().peekable();
+    let mut new = after.iter().peekable();
+    loop {
+        match (old.peek(), new.peek()) {
+            (Some((old_id, _)), Some((new_id, _))) => match old_id.cmp(new_id) {
+                std::cmp::Ordering::Less => {
+                    let (id, block) = old.next().expect("peeked");
+                    visit(MergeItem::Old(id.as_str(), block));
+                }
+                std::cmp::Ordering::Greater => {
+                    let (id, block) = new.next().expect("peeked");
+                    visit(MergeItem::New(id.as_str(), block));
+                }
+                std::cmp::Ordering::Equal => {
+                    let (id, old_block) = old.next().expect("peeked");
+                    let (_, new_block) = new.next().expect("peeked");
+                    visit(MergeItem::Both(id.as_str(), old_block, new_block));
+                }
+            },
+            (Some(_), None) => {
+                let (id, block) = old.next().expect("peeked");
+                visit(MergeItem::Old(id.as_str(), block));
+            }
+            (None, Some(_)) => {
+                let (id, block) = new.next().expect("peeked");
+                visit(MergeItem::New(id.as_str(), block));
+            }
+            (None, None) => break,
+        }
+    }
 }
 
 pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
@@ -2539,56 +2598,57 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
             events.push(json!({"type":"var_create","varId":id,"varType":var.kind,"varName":var.name,"isLocal":var.local,"isCloud":var.cloud}));
         }
     }
-    for (id, block) in &before.blocks {
-        let parent = old_parents.get(id.as_str());
-        let Some(new) = after.blocks.get(id) else {
-            if let Some(parent) = parent.filter(|p| after.blocks.contains_key(p.parent())) {
+    merge_blocks(&before.blocks, &after.blocks, |item| match item {
+        MergeItem::Old(id, _) => {
+            if let Some(parent) = old_parents
+                .get(id)
+                .filter(|p| after.blocks.contains_key(p.parent()))
+            {
                 let mut event = json!({"type":"move","blockId":id});
                 parent.event(&mut event, "oldParentId", "oldInputName");
                 events.push(event);
             }
-            continue;
-        };
-        if let Some(parent) = parent.filter(|p| Some(*p) != new_parents.get(id.as_str())) {
-            let mut event = json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)});
-            parent.event(&mut event, "oldParentId", "oldInputName");
-            events.push(event);
-        } else if parent.is_none() && !new_parents.contains_key(id.as_str()) && new.at != block.at {
-            events.push(json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)}));
         }
-    }
+        MergeItem::Both(id, block, new) => {
+            let parent = old_parents.get(id);
+            if let Some(parent) = parent.filter(|p| Some(*p) != new_parents.get(id)) {
+                let mut event =
+                    json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)});
+                parent.event(&mut event, "oldParentId", "oldInputName");
+                events.push(event);
+            } else if parent.is_none() && !new_parents.contains_key(id) && new.at != block.at {
+                events
+                    .push(json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)}));
+            }
+        }
+        MergeItem::New(..) => {}
+    });
     for (id, comment) in &before.comments {
         if !after.comments.contains_key(id) {
             events.push(json!({"type":"comment_delete","commentId":id,"blockId":comment.block,"text":comment.text,
                 "xy":{"x":comment.at.x,"y":comment.at.y},"width":comment.size.x,"height":comment.size.y,"minimized":comment.minimized}));
         }
     }
-    for id in before
-        .blocks
-        .keys()
-        .filter(|id| !after.blocks.contains_key(*id))
-    {
-        if old_parents
-            .get(id.as_str())
-            .is_none_or(|p| after.blocks.contains_key(p.parent()))
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::Old(id, _) = item
+            && old_parents
+                .get(id)
+                .is_none_or(|p| after.blocks.contains_key(p.parent()))
         {
             let (_, ids) = before.block_xml(id, |id| !after.blocks.contains_key(id));
             events.push(json!({"type":"delete","blockId":id,"ids":ids}));
         }
-    }
-    for id in after
-        .blocks
-        .keys()
-        .filter(|id| !before.blocks.contains_key(*id))
-    {
-        if new_parents
-            .get(id.as_str())
-            .is_none_or(|p| before.blocks.contains_key(p.parent()))
+    });
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::New(id, _) = item
+            && new_parents
+                .get(id)
+                .is_none_or(|p| before.blocks.contains_key(p.parent()))
         {
             let (xml, ids) = after.block_xml(id, |id| !before.blocks.contains_key(id));
             events.push(json!({"type":"create","blockId":id,"ids":ids,"xml":xml}));
         }
-    }
+    });
     // Emit reparenting moves in child-id order, as the sorted parent map used to.
     let mut reparented: Vec<(&str, ParentRef<'_>)> = Vec::new();
     for (&id, &parent) in &new_parents {
@@ -2606,46 +2666,43 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     }
     // Scratch VM clears the old port's active block on detach. Re-attach the
     // preserved shadow when the input becomes empty so it still runs its default.
-    for (parent_id, block) in &after.blocks {
-        let Some(old) = before.blocks.get(parent_id) else {
-            continue;
-        };
-        for (name, input) in &block.inputs {
-            let Some(shadow) = &input.shadow else {
-                continue;
-            };
-            if input.active.is_none()
-                && old
-                    .inputs
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::Both(parent_id, old, block) = item {
+            for (name, input) in &block.inputs {
+                let Some(shadow) = &input.shadow else {
+                    continue;
+                };
+                if input.active.is_none()
+                    && old.inputs.get(name).is_some_and(|old| {
+                        old.active.is_some() && old.shadow.as_ref() == Some(shadow)
+                    })
+                {
+                    events.push(json!({"type":"move","blockId":shadow,"newParentId":parent_id,"newInputName":name}));
+                }
+            }
+        }
+    });
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::Both(id, old, new) = item {
+            if old.mutation != new.mutation {
+                events.push(json!({"type":"change","blockId":id,"element":"mutation",
+                    "oldValue":old.mutation.as_ref().map(Xml::to_xml),"newValue":new.mutation.as_ref().map(Xml::to_xml)}));
+            }
+            for (name, field) in &new.fields {
+                let old_value = old
+                    .fields
                     .get(name)
-                    .is_some_and(|old| old.active.is_some() && old.shadow.as_ref() == Some(shadow))
-            {
-                events.push(json!({"type":"move","blockId":shadow,"newParentId":parent_id,"newInputName":name}));
+                    .map(|f| f.id.as_ref().unwrap_or(&f.text));
+                if old_value != Some(field.id.as_ref().unwrap_or(&field.text)) {
+                    events.push(
+                        json!({"type":"change","blockId":id,"element":"field","name":name,
+                        "oldValue":old_value,
+                        "newValue":field.id.as_ref().unwrap_or(&field.text)}),
+                    );
+                }
             }
         }
-    }
-    for (id, new) in &after.blocks {
-        let Some(old) = before.blocks.get(id) else {
-            continue;
-        };
-        if old.mutation != new.mutation {
-            events.push(json!({"type":"change","blockId":id,"element":"mutation",
-                "oldValue":old.mutation.as_ref().map(Xml::to_xml),"newValue":new.mutation.as_ref().map(Xml::to_xml)}));
-        }
-        for (name, field) in &new.fields {
-            let old_value = old
-                .fields
-                .get(name)
-                .map(|f| f.id.as_ref().unwrap_or(&f.text));
-            if old_value != Some(field.id.as_ref().unwrap_or(&field.text)) {
-                events.push(
-                    json!({"type":"change","blockId":id,"element":"field","name":name,
-                    "oldValue":old_value,
-                    "newValue":field.id.as_ref().unwrap_or(&field.text)}),
-                );
-            }
-        }
-    }
+    });
     for (id, comment) in &after.comments {
         if let Some(old) = before.comments.get(id) {
             if comment.at != old.at {
@@ -2708,7 +2765,10 @@ mod tests {
         );
         assert_eq!(destination.comments["note-copy"].text, "Walk");
         let mut expected = original.comments;
-        expected.insert("note-copy".into(), destination.comments["note-copy"].clone());
+        expected.insert(
+            "note-copy".into(),
+            destination.comments["note-copy"].clone(),
+        );
         assert_eq!(destination.comments, expected);
     }
 
@@ -2763,10 +2823,11 @@ mod tests {
     /// The length stays modest so these behavioural tests remain quick; the graph-repair
     /// behaviour under test does not depend on the chain being thousands long.
     fn chain(blocks: usize) -> String {
-        let mut xml =
-            String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
+        let mut xml = String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
         for index in 1..blocks {
-            xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
+            xml.push_str(&format!(
+                "<block id=\"b{index}\" type=\"motion_movesteps\"><next>"
+            ));
         }
         for _ in 1..=blocks {
             xml.push_str("</next></block>");
@@ -2812,7 +2873,10 @@ mod tests {
         let mut next = workspace.roots.first().cloned();
         while let Some(id) = next {
             assert!(seen.insert(id.clone()), "walk revisited {id}");
-            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+            next = workspace
+                .blocks
+                .get(&id)
+                .and_then(|block| block.next.clone());
         }
         assert_eq!(seen.len(), 3);
     }
@@ -2838,7 +2902,10 @@ mod tests {
         let mut report = IngestReport::default();
         workspace.finish_ingest(&mut report);
         assert_eq!(workspace.blocks.len(), 3);
-        assert!(report.shared >= 1, "shared child must be reported: {report:?}");
+        assert!(
+            report.shared >= 1,
+            "shared child must be reported: {report:?}"
+        );
         // Exactly one parent may own `b`, so every later traversal is a forest walk.
         let owners = workspace
             .blocks
@@ -2912,7 +2979,10 @@ mod tests {
             elapsed < std::time::Duration::from_millis(500),
             "deep ingest took {elapsed:?}"
         );
-        assert!(report.is_clean(), "deep input must not be repaired: {report:?}");
+        assert!(
+            report.is_clean(),
+            "deep input must not be repaired: {report:?}"
+        );
         // Everything kept hangs off the single root; nothing was promoted to an overlapping root.
         assert_eq!(workspace.roots, vec!["e0".to_string()]);
         assert_eq!(workspace.descendants("e0").len(), workspace.blocks.len());
@@ -2976,7 +3046,10 @@ mod tests {
         while let Some(id) = next {
             assert!(visited.insert(id.clone()), "cycle survived");
             walked += 1;
-            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+            next = workspace
+                .blocks
+                .get(&id)
+                .and_then(|block| block.next.clone());
         }
         assert_eq!(walked, 2);
     }
@@ -3010,11 +3083,8 @@ mod tests {
         assert_eq!(map.len(), 3);
         let reversed: Vec<&str> = map.iter().rev().map(|(k, _)| k.as_str()).collect();
         assert_eq!(reversed, vec!["ZED", "MID", "ALPHA"]);
-        let same: StringMap<i32> = StringMap::from([
-            ("ZED".into(), 2),
-            ("ALPHA".into(), 8),
-            ("MID".into(), 16),
-        ]);
+        let same: StringMap<i32> =
+            StringMap::from([("ZED".into(), 2), ("ALPHA".into(), 8), ("MID".into(), 16)]);
         assert_eq!(map, same);
         map.clear();
         assert!(map.is_empty());
@@ -3168,9 +3238,8 @@ mod tests {
     }
 
     fn deep_mutation_xml(depth: usize) -> String {
-        let mut xml = String::from(
-            "<xml><block id=\"m\" type=\"procedures_call\"><mutation proccode=\"p\">",
-        );
+        let mut xml =
+            String::from("<xml><block id=\"m\" type=\"procedures_call\"><mutation proccode=\"p\">");
         for level in 0..depth {
             xml.push_str(&format!("<a level=\"{level}\">"));
         }
@@ -3239,9 +3308,7 @@ mod tests {
         let mut xml = String::with_capacity(depth * 96 + 128);
         xml.push_str("<xml>");
         for level in 0..=depth {
-            xml.push_str(&format!(
-                "<block id=\"n{level}\" type=\"control_forever\">"
-            ));
+            xml.push_str(&format!("<block id=\"n{level}\" type=\"control_forever\">"));
             if level == depth {
                 xml.push_str("<field name=\"LEAF\">value</field>");
             } else {
@@ -3263,12 +3330,18 @@ mod tests {
         let binary = workspace_binary_with_mutation_depth(depth);
         on_small_stack(move || {
             let mut workspace = Workspace::parse(&xml).expect("deep mutation XML parses");
-            let mutation = workspace.blocks["m"].mutation.as_ref().expect("mutation kept");
+            let mutation = workspace.blocks["m"]
+                .mutation
+                .as_ref()
+                .expect("mutation kept");
             assert_eq!(mutation_depth_and_count(mutation), (depth, depth + 1));
             assert_eq!(mutation.attr("proccode"), Some("p"));
 
             let original = workspace.clone();
-            assert_eq!(original, workspace, "cloned deep mutation must compare equal");
+            assert_eq!(
+                original, workspace,
+                "cloned deep mutation must compare equal"
+            );
             workspace
                 .blocks
                 .get_mut("m")
@@ -3284,7 +3357,10 @@ mod tests {
             assert_eq!(reparsed.blocks, workspace.blocks);
             assert_ne!(reparsed.blocks, original.blocks);
             let cloned = workspace.blocks["m"].mutation.as_ref().unwrap().clone();
-            assert_eq!(cloned.to_xml(), workspace.blocks["m"].mutation.as_ref().unwrap().to_xml());
+            assert_eq!(
+                cloned.to_xml(),
+                workspace.blocks["m"].mutation.as_ref().unwrap().to_xml()
+            );
 
             let (mut from_binary, _) =
                 Workspace::from_binary_reported(&binary).expect("deep binary mutation decodes");
@@ -3327,8 +3403,14 @@ mod tests {
             let leaf = format!("n{depth}");
             let leaf_id = leaf.as_str();
             assert_eq!(workspace.blocks[leaf_id].fields["LEAF"].text, "value");
-            workspace.blocks.get_mut(leaf_id).unwrap().fields.get_mut("LEAF").unwrap().text =
-                "edited".into();
+            workspace
+                .blocks
+                .get_mut(leaf_id)
+                .unwrap()
+                .fields
+                .get_mut("LEAF")
+                .unwrap()
+                .text = "edited".into();
             let (saved, ids) = workspace.block_xml("n0", |_| true);
             assert_eq!(ids.len(), depth + 1);
             let reparsed =
@@ -3391,12 +3473,18 @@ mod tests {
             Workspace::from_binary_reported(&payload).expect("cycle payload decodes");
         assert_eq!(workspace.blocks.len(), 2);
         assert_eq!(report.cycles, 1, "the repair must survive on the report");
-        assert!(report.notice().is_some(), "a repaired binary load must notify");
+        assert!(
+            report.notice().is_some(),
+            "a repaired binary load must notify"
+        );
         let mut seen = BTreeSet::new();
         let mut next = workspace.roots.first().cloned();
         while let Some(id) = next {
             assert!(seen.insert(id.clone()), "binary cycle survived");
-            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+            next = workspace
+                .blocks
+                .get(&id)
+                .and_then(|block| block.next.clone());
         }
     }
 
@@ -3615,14 +3703,20 @@ mod tests {
             assert!(input.active.is_none());
         }
         assert_eq!(
-            workspace.blocks[&workspace.blocks["timer"].inputs["arg0"].shadow.clone().unwrap()]
+            workspace.blocks[&workspace.blocks["timer"].inputs["arg0"]
+                .shadow
+                .clone()
+                .unwrap()]
                 .fields["TEXT"]
                 .text,
             "timer1",
             "argumentdefaults fill the shadow value"
         );
         assert_eq!(
-            workspace.blocks[&workspace.blocks["addon"].inputs["arg0"].shadow.clone().unwrap()]
+            workspace.blocks[&workspace.blocks["addon"].inputs["arg0"]
+                .shadow
+                .clone()
+                .unwrap()]
                 .fields["TEXT"]
                 .text,
             "",

@@ -119,6 +119,21 @@ impl Fonts {
         fonts.loaded = None;
     }
 
+    /// Bounding box width and height of an SVG document rendered with these fonts.
+    pub fn measure_svg(&self, svg: &str) -> Option<(f32, f32)> {
+        let tree = usvg::Tree::from_str(svg, &self.options(svg.contains("<text"), true)).ok()?;
+        let b = tree.root().abs_bounding_box();
+        Some((b.width(), b.height()))
+    }
+
+    /// Renders an SVG document into premultiplied RGBA8 pixels at `scale`, using these fonts.
+    pub fn render_svg(&self, svg: &str, width: u32, height: u32, scale: f32) -> Option<Vec<u8>> {
+        let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+        let tree = usvg::Tree::from_str(svg, &self.options(svg.contains("<text"), false)).ok()?;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        Some(pixmap.take())
+    }
+
     /// `empty`: without the pixels of photos.
     fn options(&self, text: bool, empty: bool) -> usvg::Options<'static> {
         let mut options = usvg::Options {

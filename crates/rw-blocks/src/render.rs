@@ -321,8 +321,10 @@ fn decide_text_batch_build(
         };
     }
 
-    let viewport_uncovered =
-        state.packed_world.is_some_and(|pw| !pw.contains_rect(world)) || missing_visible_script;
+    let viewport_uncovered = state
+        .packed_world
+        .is_some_and(|pw| !pw.contains_rect(world))
+        || missing_visible_script;
     let scale_matches = (effective_scale - state.built_scale).abs() < 0.01;
 
     if scale_matches {
@@ -841,7 +843,9 @@ pub(crate) fn draw(
             view,
             slot,
             glowing_scripts,
-            |source, rect, flip_x, tint| paint_svg_tinted(&painter, source, rect, flip_x, true, tint),
+            |source, rect, flip_x, tint| {
+                paint_svg_tinted(&painter, source, rect, flip_x, true, tint)
+            },
         );
     }
 }
@@ -878,7 +882,8 @@ fn draw_cat_faces(
 ) {
     const EARS: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/ears.svg");
     const FACE: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/face.svg");
-    const BLINK: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/blink.svg");
+    const BLINK: egui::ImageSource<'static> =
+        egui::include_image!("../assets/cat-blocks/blink.svg");
     // userscript.js:118-136 (hover blink), 139-182 (per-ear flick), 183-185 (RTL face
     // translation), 197-223 (elliptical cursor tracking), 253-255 (face center).
     let ctx = painter.ctx();
@@ -931,17 +936,15 @@ fn draw_cat_faces(
         };
         let right_pad = pad_world(crate::geometry::CAT_EAR_RIGHT_X);
         let left_pad = pad_world(crate::geometry::CAT_EAR_LEFT_X);
-        let pointer_on_pad = |pad: Rect| {
-            pointer.is_some_and(|p| painter.clip_rect().contains(p) && pad.contains(p))
-        };
+        let pointer_on_pad =
+            |pad: Rect| pointer.is_some_and(|p| painter.clip_rect().contains(p) && pad.contains(p));
 
         // Per-ear flick state: (was_hover_left, flick_left, was_hover_right, flick_right).
         let ear_id = slot.with(("cat-ears", &script.root));
-        let (mut was_left, mut flick_left, mut was_right, mut flick_right) = ctx
-            .data(|data| {
-                data.get_temp::<(bool, f64, bool, f64)>(ear_id)
-                    .unwrap_or_default()
-            });
+        let (mut was_left, mut flick_left, mut was_right, mut flick_right) = ctx.data(|data| {
+            data.get_temp::<(bool, f64, bool, f64)>(ear_id)
+                .unwrap_or_default()
+        });
         let over_left = pointer_on_pad(left_pad);
         let over_right = pointer_on_pad(right_pad);
         if over_left && !was_left {
@@ -955,7 +958,9 @@ fn draw_cat_faces(
         if over_left != was_left || over_right != was_right {
             was_left = over_left;
             was_right = over_right;
-            ctx.data_mut(|data| data.insert_temp(ear_id, (was_left, flick_left, was_right, flick_right)));
+            ctx.data_mut(|data| {
+                data.insert_temp(ear_id, (was_left, flick_left, was_right, flick_right))
+            });
         }
         let left_flicking = now < flick_left;
         let right_flicking = now < flick_right;
@@ -974,9 +979,8 @@ fn draw_cat_faces(
         }
         // Only the face blinks; hovering the ears no longer triggers it
         // (`userscript.js:121-127` reads `svgFace.eye`, and `:282-286` skips the flick pads).
-        let face_hovered = pointer.is_some_and(|p| {
-            painter.clip_rect().contains(p) && face.contains(p)
-        });
+        let face_hovered =
+            pointer.is_some_and(|p| painter.clip_rect().contains(p) && face.contains(p));
         let id = slot.with(("cat-blink", &script.root));
         let (was_hovered, mut blink_until) = ctx
             .data(|data| data.get_temp::<(bool, f64)>(id))
@@ -1002,7 +1006,11 @@ fn draw_cat_faces(
             // Left flick uses `[0]`, right flick uses `[1]`; if both are held, prefer the most
             // recent frame by the later deadline.
             let flick = if left_flicking && right_flicking {
-                if flick_left >= flick_right { &flicks[0] } else { &flicks[1] }
+                if flick_left >= flick_right {
+                    &flicks[0]
+                } else {
+                    &flicks[1]
+                }
             } else if left_flicking {
                 &flicks[0]
             } else {
@@ -1021,7 +1029,9 @@ fn draw_cat_faces(
                 block.measure.colors[0],
                 Stroke::new(view.zoom, block.measure.colors[2]),
             );
-            painter.with_clip_rect(painter.clip_rect().intersect(ears)).add(egui::Shape::mesh(mesh));
+            painter
+                .with_clip_rect(painter.clip_rect().intersect(ears))
+                .add(egui::Shape::mesh(mesh));
         }
         emit(EARS, ears, outline.rtl, Color32::WHITE);
         let face = face.translate(look);
@@ -1327,10 +1337,7 @@ pub(crate) fn media_for_theme_and_icons(
     media_for_theme(bare, effective_theme)
 }
 
-pub(crate) fn media_for_theme(
-    file: &str,
-    theme: BlockTheme,
-) -> Option<egui::ImageSource<'static>> {
+pub(crate) fn media_for_theme(file: &str, theme: BlockTheme) -> Option<egui::ImageSource<'static>> {
     let file = file.strip_prefix("media://").unwrap_or(file);
     if let Some(bytes) = theme.media_override(file) {
         return Some(egui::ImageSource::Bytes {
@@ -1564,7 +1571,8 @@ impl CallbackTrait for PaintWorkspace {
             .expect("block renderer initialized");
 
         // Auto-GC GPU buffers whose CPU `Layout` was dropped, plus stale per-slot atlases.
-        gpu.solid_batches.retain(|_, b| b.source.strong_count() != 0);
+        gpu.solid_batches
+            .retain(|_, b| b.source.strong_count() != 0);
         #[cfg(target_arch = "wasm32")]
         {
             gpu.text_batches.retain(|_, b| b.source.strong_count() != 0);
@@ -1591,10 +1599,10 @@ impl CallbackTrait for PaintWorkspace {
         // batch after a compaction.
         if !self.solid.indices.is_empty() {
             let key = self.solid_key();
-            let (mut vertex_capacity, mut index_capacity) = gpu
-                .solid_batches
-                .get(&key)
-                .map_or((0, 0), |batch| (batch.vertex_capacity, batch.index_capacity));
+            let (mut vertex_capacity, mut index_capacity) =
+                gpu.solid_batches.get(&key).map_or((0, 0), |batch| {
+                    (batch.vertex_capacity, batch.index_capacity)
+                });
             let need_recreate = vertex_capacity < self.solid.vertices.len()
                 || index_capacity < self.solid.indices.len();
             if need_recreate {
@@ -1666,7 +1674,10 @@ impl CallbackTrait for PaintWorkspace {
                                 vertices,
                                 indices,
                             } if *revision > batch.uploaded_revision => {
-                                write_vertices(vertices.start, &self.solid.vertices[vertices.clone()]);
+                                write_vertices(
+                                    vertices.start,
+                                    &self.solid.vertices[vertices.clone()],
+                                );
                                 write_indices(
                                     indices.start as usize,
                                     &self.solid.indices
@@ -1680,7 +1691,10 @@ impl CallbackTrait for PaintWorkspace {
                                     if v_range.start < v_range.end
                                         && v_range.end <= self.solid.vertices.len()
                                     {
-                                        write_vertices(v_range.start, &self.solid.vertices[v_range]);
+                                        write_vertices(
+                                            v_range.start,
+                                            &self.solid.vertices[v_range],
+                                        );
                                     }
                                 }
                             }
@@ -1820,24 +1834,21 @@ impl CallbackTrait for PaintWorkspace {
                 }
             }
 
-            let missing_visible_script = gpu
-                .text_batches
-                .get(&batch_key)
-                .is_some_and(|existing| {
-                    !existing.chunked
-                        && existing.zoom_state.packed_world.is_some()
-                        && self.visibility.scripts.iter().any(|&(idx, _)| {
-                            !self
-                                .text
-                                .script_run_ranges
+            let missing_visible_script = gpu.text_batches.get(&batch_key).is_some_and(|existing| {
+                !existing.chunked
+                    && existing.zoom_state.packed_world.is_some()
+                    && self.visibility.scripts.iter().any(|&(idx, _)| {
+                        !self
+                            .text
+                            .script_run_ranges
+                            .get(idx)
+                            .is_none_or(Range::is_empty)
+                            && existing
+                                .script_vertex_ranges
                                 .get(idx)
                                 .is_none_or(Range::is_empty)
-                                && existing
-                                    .script_vertex_ranges
-                                    .get(idx)
-                                    .is_none_or(Range::is_empty)
-                        })
-                });
+                    })
+            });
 
             let decision = decide_text_batch_build(
                 gpu.text_batches
@@ -2048,15 +2059,15 @@ impl CallbackTrait for PaintWorkspace {
             None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
         };
         let flags = u32::from(self.format.is_srgb());
-        let (grid_workspace, grid_flyout) = self.grid.and_then(|grid| grid.cover).map_or(
-            ([0.0; 4], [0.0; 4]),
-            |cover| {
-                let workspace = cover.workspace.to_array().map(|c| f32::from(c) / 255.0);
-                let mut flyout = cover.flyout.to_array().map(|c| f32::from(c) / 255.0);
-                flyout[3] = GridCover::OPACITY;
-                (workspace, flyout)
-            },
-        );
+        let (grid_workspace, grid_flyout) =
+            self.grid
+                .and_then(|grid| grid.cover)
+                .map_or(([0.0; 4], [0.0; 4]), |cover| {
+                    let workspace = cover.workspace.to_array().map(|c| f32::from(c) / 255.0);
+                    let mut flyout = cover.flyout.to_array().map(|c| f32::from(c) / 255.0);
+                    flyout[3] = GridCover::OPACITY;
+                    (workspace, flyout)
+                });
         let uniform = Uniform {
             size: vp_size,
             pan: [pan.x, pan.y],
@@ -2090,7 +2101,11 @@ impl CallbackTrait for PaintWorkspace {
                         resource: buffer.as_entire_binding(),
                     }],
                 });
-                Uniforms { uploaded: None, buffer, binding }
+                Uniforms {
+                    uploaded: None,
+                    buffer,
+                    binding,
+                }
             });
         if draw.uploaded.as_ref().map(bytemuck::bytes_of) != Some(bytemuck::bytes_of(&uniform)) {
             queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
@@ -2770,12 +2785,7 @@ fn collect_run_items(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn text_chunk_key(
-    chunk: &PackItem,
-    x: f32,
-    build_scale: f32,
-    raster_origin_x: f32,
-) -> AtlasKey {
+fn text_chunk_key(chunk: &PackItem, x: f32, build_scale: f32, raster_origin_x: f32) -> AtlasKey {
     let mut key = chunk.key.clone();
     if chunk.raster_scale == 1.0 {
         let x_px = f64::from(x) * f64::from(build_scale) + f64::from(raster_origin_x);
@@ -2808,9 +2818,10 @@ fn emit_text_run_quads(
         };
         for chunk in &raster.chunks {
             let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
-            let Some(&g) = atlas
-                .entries
-                .get(&text_chunk_key(chunk, x, build_scale, raster_origin_x))
+            let Some(&g) =
+                atlas
+                    .entries
+                    .get(&text_chunk_key(chunk, x, build_scale, raster_origin_x))
             else {
                 continue;
             };
@@ -3000,9 +3011,7 @@ fn pack_text_items(
         }
 
         let mut ok = false;
-        if use_external_copy
-            && let Some(canvas) = text::rasterize_atlas_canvas(bw, bh, &draws)
-        {
+        if use_external_copy && let Some(canvas) = text::rasterize_atlas_canvas(bw, bh, &draws) {
             for &(src_x, src_y, dst_x, dst_y, copy_w, copy_h) in &copy_regions {
                 queue.copy_external_image_to_texture(
                     &wgpu::CopyExternalImageSourceInfo {
@@ -3242,7 +3251,8 @@ fn build_text_batch(
     now: f64,
     preserve_debounce: Option<(f32, f64)>,
 ) -> Option<GpuTextBatch> {
-    let full_scene = should_pack_full_scene(scene.unique_strings.len(), scene.runs.len(), build_scale);
+    let full_scene =
+        should_pack_full_scene(scene.unique_strings.len(), scene.runs.len(), build_scale);
     let limits = text_cell_limits(atlas.shelf.width, atlas.shelf.height);
 
     let mut cache: RasterCache = FxHashMap::default();
@@ -3386,8 +3396,7 @@ fn build_text_batch(
         contents: bytemuck::cast_slice(&idxs),
         usage: wgpu::BufferUsages::INDEX,
     });
-    let (last_requested_scale, scale_changed_at) =
-        preserve_debounce.unwrap_or((build_scale, now));
+    let (last_requested_scale, scale_changed_at) = preserve_debounce.unwrap_or((build_scale, now));
     let packed_world = overflowed.then_some(world);
     let chunked = !full_scene;
     Some(GpuTextBatch {
@@ -3412,11 +3421,7 @@ fn build_text_batch(
         chunk_vertex_ranges,
         chunk_index_ranges,
         chunk_text_revision: Vec::new(),
-        raster_cache: if chunked {
-            cache
-        } else {
-            FxHashMap::default()
-        },
+        raster_cache: if chunked { cache } else { FxHashMap::default() },
     })
 }
 
@@ -3958,12 +3963,8 @@ mod tests {
         let scale = f64::from(X_HEIGHT_SAMPLE_SCALE);
         for (zoom, expected) in [(1.0_f64, 4.0), (2.0, 8.0), (3.0, 13.0)] {
             let sample_ascent = (8.45 * zoom * scale).round();
-            let offset = middle_baseline_offset(
-                Some(sample_ascent),
-                X_HEIGHT_SAMPLE_SCALE,
-                0.0,
-                0.0,
-            );
+            let offset =
+                middle_baseline_offset(Some(sample_ascent), X_HEIGHT_SAMPLE_SCALE, 0.0, 0.0);
             assert_eq!(offset.round(), expected);
         }
     }
@@ -3994,7 +3995,10 @@ mod tests {
         let layout_advance = 24.0;
         let raster_advance = 25.0;
         let offset = centered_text_offset(layout_advance, raster_advance);
-        assert_eq!(left + offset + raster_advance / 2.0, left + layout_advance / 2.0);
+        assert_eq!(
+            left + offset + raster_advance / 2.0,
+            left + layout_advance / 2.0
+        );
     }
 
     #[test]
@@ -4034,7 +4038,10 @@ mod tests {
             let egui::ImageSource::Bytes { uri, .. } = src else {
                 panic!("expected bytes source for {file}");
             };
-            assert!(uri.starts_with("bytes://blockly-hc/"), "unexpected uri {uri}");
+            assert!(
+                uri.starts_with("bytes://blockly-hc/"),
+                "unexpected uri {uri}"
+            );
         }
         let ext_files = [
             "extensions/pen-block-icon.svg",
@@ -4060,7 +4067,12 @@ mod tests {
     fn editor_theme3_dark_icons_override_switches_turn_repeat_and_extension_icons() {
         use super::{BlockTheme, media_for_theme_and_icons};
 
-        for icon in ["rotate-right.svg", "rotate-left.svg", "repeat.svg", "media://repeat.svg"] {
+        for icon in [
+            "rotate-right.svg",
+            "rotate-left.svg",
+            "repeat.svg",
+            "media://repeat.svg",
+        ] {
             // editor-theme3 `text: "black"` / `"colorOnWhite"` (`dark_icons = true`) on Three theme
             // must resolve to the black HighContrast SVG bytes (`#000` fill, distinct URI).
             let dark = media_for_theme_and_icons(icon, BlockTheme::Three, Some(true))
@@ -4068,7 +4080,10 @@ mod tests {
             let egui::ImageSource::Bytes { uri, bytes } = dark else {
                 panic!("expected bytes source for dark {icon}");
             };
-            assert!(uri.starts_with("bytes://blockly-hc/"), "expected hc uri for {icon}, got {uri}");
+            assert!(
+                uri.starts_with("bytes://blockly-hc/"),
+                "expected hc uri for {icon}, got {uri}"
+            );
             let svg = std::str::from_utf8(&bytes).unwrap();
             assert!(svg.contains("#000"), "expected dark fill in {icon} SVG");
 
@@ -4091,7 +4106,10 @@ mod tests {
         let egui::ImageSource::Bytes { uri, .. } = zoom else {
             panic!("expected bytes source for zoom-in.svg");
         };
-        assert!(uri.starts_with("bytes://blockly/"), "unexpected override for zoom-in.svg: {uri}");
+        assert!(
+            uri.starts_with("bytes://blockly/"),
+            "unexpected override for zoom-in.svg: {uri}"
+        );
     }
 
     #[test]
@@ -4117,7 +4135,10 @@ mod tests {
                 );
                 // When zoomed out (`px_per_wu < 1.0`), core never inflates beyond 0 and coverage attenuates linearly.
                 if px_per_wu < 1.0 {
-                    assert_eq!(world_half, 0.0, "zoom={zoom} ppp={ppp}: subpixel core must not inflate");
+                    assert_eq!(
+                        world_half, 0.0,
+                        "zoom={zoom} ppp={ppp}: subpixel core must not inflate"
+                    );
                     assert!((coverage - px_per_wu).abs() < 1e-5);
                 } else {
                     assert!((coverage - 1.0).abs() < 1e-5);
@@ -4174,9 +4195,15 @@ mod tests {
         // px instead of 1.
         let diagonal = 2.0_f32.sqrt();
         let fill_inside = coverage([-diagonal * 0.5, 0.0, diagonal, 2.0]);
-        assert!((fill_inside - 1.0).abs() < 1e-5, "diagonal fill {fill_inside}");
+        assert!(
+            (fill_inside - 1.0).abs() < 1e-5,
+            "diagonal fill {fill_inside}"
+        );
         let fill_edge = coverage([0.0, 0.0, diagonal, 2.0]);
-        assert!((fill_edge - 0.5).abs() < 1e-5, "diagonal fill edge {fill_edge}");
+        assert!(
+            (fill_edge - 0.5).abs() < 1e-5,
+            "diagonal fill edge {fill_edge}"
+        );
     }
 
     #[test]
@@ -4186,7 +4213,10 @@ mod tests {
             let half = width * 0.5;
             let core = (half - 0.5).max(0.0);
             let ramp = width.min(1.0) * (1.0 + core - distance.abs()).clamp(0.0, 1.0);
-            let edges = [(-half - distance + 0.375) * 4.0, (half - distance + 0.375) * 4.0];
+            let edges = [
+                (-half - distance + 0.375) * 4.0,
+                (half - distance + 0.375) * 4.0,
+            ];
             let [lo, hi] = edges.map(|edge| edge.ceil().clamp(0.0, 4.0));
             let [a, b] = edges.map(|edge| (edge - edge.round()).abs());
             let t = ((a.min(b) - 0.125) / 0.125).clamp(0.0, 1.0);
@@ -4223,7 +4253,12 @@ mod tests {
 
         assert_eq!(ATLAS_PAD, 1 << (ATLAS_MIPS - 1));
         assert_eq!(ATLAS_PAD, 16);
-        const { assert!(CELL_BORDER >= 2, "cell border must leave >=1px transparent guard ring inside clip") };
+        const {
+            assert!(
+                CELL_BORDER >= 2,
+                "cell border must leave >=1px transparent guard ring inside clip"
+            )
+        };
 
         let mut shelf = AtlasShelf::new(256, 256);
         assert_eq!(shelf.generation, 1);
@@ -4231,7 +4266,9 @@ mod tests {
         let (x0, y0) = shelf.alloc(100, 32).expect("first alloc fits");
         assert_eq!((x0, y0), (ATLAS_PAD, ATLAS_PAD));
 
-        let (x1, y1) = shelf.alloc(80, 40).expect("second alloc fits on same shelf");
+        let (x1, y1) = shelf
+            .alloc(80, 40)
+            .expect("second alloc fits on same shelf");
         assert_eq!(y1, y0);
         assert!(
             x1 >= x0 + 100 + ATLAS_PAD,

@@ -254,6 +254,15 @@ const S_LAST: u64 = 400 // f64: 前に時計を見た時刻
 const S_SAME: u64 = 408 // i32: 続けて同じ時刻だった回数
 const S_CHANCE: u64 = 424 // i32: 0でなければ、乱数を自分で作ってよい(ホストのMath.randomが差し替えられていない)
 const S_STILL: u64 = 412 // i32: 時計が止まっているホストだと分かっていれば1
+const S_SPENT: u64 = 428 // i32: 1なら、結果の決まった空回りを省いてよい。省いたら2にし、ホストはこのステップを終える(rtのIO_SPENT)
+
+/// ワープの中の「送って待つ」「まで待つ」は、答えがこのステップでは変わらないので、本家は500ms空回りし、時間を使い切ってステップを終える。
+/// 空回りを省いて、使い切ったことにしてよいか
+fn spent(mut c: C) {
+    get_io(mut c, S_SPENT)
+    if_(mut c)
+    set_io(mut c, S_SPENT, 2)
+}
 
 fn get_io(mut c: C, off: u64) {
     c.b(0x23)
@@ -555,6 +564,8 @@ fn wait_slot(mut c: C, burn: bool, fresh: bool) -> u64 {
         c.i32(1)
         c.b(0x46)
         if_(mut c)
+        spent(mut c)
+        c.b(0x05)
         c.b(0x03)
         c.b(0x40)
         c.nest += 1
@@ -562,6 +573,7 @@ fn wait_slot(mut c: C, burn: bool, fresh: bool) -> u64 {
         c.b(0x45)
         c.b(0x0D)
         c.b(0)
+        end(mut c)
         end(mut c)
         end(mut c)
     }
@@ -1128,6 +1140,12 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
             cond(mut c, s.a)
             c.b(0x45)
             if_(mut c)
+            // 変数だけを見る条件は、ほかのスレッドが動くまで変わらない
+            if c.warp && parked(mut c, s, false) != NONE {
+                spent(mut c)
+                pause(mut c, l)
+                end(mut c)
+            }
             spin(mut c, l, true, parked(mut c, s, false))
             end(mut c)
         }
