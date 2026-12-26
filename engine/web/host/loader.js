@@ -129,9 +129,17 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     for (const [key, value] of Object.entries(rt)) rtImport[key] = value;
     if (renderer && renderer.touchBounds) rtImport.rt_bounce = ptr => runtime.bounce(runtime.targetFromPtr(ptr));
     Object.assign(rtImport, rtImportsExtra);
+    const h = createHostImports(runtime);
+    if (window.importCounts) for (const [key, fn] of Object.entries(h)) {
+        if (typeof fn === 'function') h[key] = (...args) => {
+            const counts = window.importCounts;
+            counts[key] = (counts[key] || 0) + 1;
+            return fn(...args);
+        };
+    }
     runtime.projectExports = await instantiateWasm(output.wasm, {
         rt: rtImport,
-        h: createHostImports(runtime)
+        h
     });
     timing.instantiate += now() - t0;
     return {runtime, info, output, timing, base};
