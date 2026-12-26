@@ -576,7 +576,9 @@ export class CostumeStore {
                 this.atlasCanvas = document.createElement('canvas');
                 this.atlasCanvas.width = SHARED_SIZE;
                 this.atlasCanvas.height = SHARED_SIZE;
-                this.atlasCtx = this.atlasCanvas.getContext('2d');
+                // Kept off the GPU: there every kind of drawing first needs a pipeline of its own, which
+                // can take a hundred milliseconds for a picture of 30 pixels.
+                this.atlasCtx = this.atlasCanvas.getContext('2d', {willReadFrequently: true});
             }
             canvas = this.atlasCanvas;
             context = this.atlasCtx;
