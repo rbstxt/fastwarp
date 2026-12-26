@@ -1943,6 +1943,17 @@ pub fn wide_nonneg_bounds(c: C, i: u64) -> Bounds {
     unknown_bounds()
 }
 
+/// 式が「整数式 ÷ 正の整数定数」なら (割られる式, 除数)、そうでなければ (NONE, 0)
+pub fn quotient_const(c: C, i: u64) -> (u64, i64) {
+    let n = c.ns[i]
+    if n.op != Op.Div { return (NONE, 0) }
+    let d = c.ns[n.b]
+    if d.op != Op.Num { return (NONE, 0) }
+    let f = d.f
+    if !(f >= 1.0 && f <= 2147483647.0 && f == f.floor()) { return (NONE, 0) }
+    (n.a, f.to_i64())
+}
+
 /// 各段で範囲を検査する。i32同士の和・差・積は解析中のi64では溢れない。
 /// 乗算と剰余は -0 が生じない符号の組み合わせに限る。
 pub fn int_bounds(c: C, i: u64) -> Bounds {
@@ -1954,6 +1965,22 @@ pub fn int_bounds(c: C, i: u64) -> Bounds {
     if n.op == Op.Len {
         let k = c.vs[n.a].n
         if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
+    }
+    if n.op is .Floor | .Round | .Ceil {
+        let a = int_bounds(c, n.a)
+        if a.lo <= a.hi { return a }
+        if n.op != Op.Ceil {
+            let q = quotient_const(c, n.a)
+            if q.0 != NONE {
+                let x = int_bounds(c, q.0)
+                if x.lo >= 0 && x.lo <= x.hi {
+                    let d = q.1
+                    let h = if n.op == Op.Round { d / 2 } else { 0 }
+                    return bounded((x.lo + h) / d, (x.hi + h) / d)
+                }
+            }
+        }
+        return unknown_bounds()
     }
     if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
     let b = int_bounds(c, n.b)

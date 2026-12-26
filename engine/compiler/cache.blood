@@ -741,6 +741,22 @@ pub fn env_bounds(c: C, i: u64, env: Vec<Bounds>) -> Bounds {
         let k = c.vs[n.a].n
         if c.vs[n.a].fixed && k <= 2147483647 { return Bounds { lo: k.to_i64(), hi: k.to_i64() } }
     }
+    if n.op is .Floor | .Round | .Ceil {
+        let a = env_bounds(c, n.a, env)
+        if a.lo <= a.hi { return a }
+        if n.op != Op.Ceil {
+            let q = quotient_const(c, n.a)
+            if q.0 != NONE {
+                let x = env_bounds(c, q.0, env)
+                if x.lo >= 0 && x.lo <= x.hi {
+                    let d = q.1
+                    let h = if n.op == Op.Round { d / 2 } else { 0 }
+                    return bounded_range((x.lo + h) / d, (x.hi + h) / d)
+                }
+            }
+        }
+        return unknown_bounds()
+    }
     if !(n.op is .Add | .Sub | .Mul | .Mod) { return unknown_bounds() }
     let b = env_bounds(c, n.b, env)
     if b.lo > b.hi { return unknown_bounds() }
