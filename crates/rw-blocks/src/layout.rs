@@ -6487,7 +6487,7 @@ mod tests {
         while layout.cover_pending() {
             layout.prefetch(world, COVER_PREFETCH_BLOCKS);
         }
-        assert_matches_fresh(&layout, world, true);
+        assert!(!assert_matches_fresh(&layout, world, true));
     }
 
     #[test]

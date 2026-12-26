@@ -6128,7 +6128,7 @@ mod tests {
         assert!(
             variable.instances.iter().any(|location| matches!(
                 location,
-                rw_addons::blocks::Location::Block { block, .. } if block == "s1_123"
+                rw_addons::blocks::Location::Block { block, .. } if block.as_str() == "s1_123"
             )),
             "find bar must see blocks of a deferred script: {:?}",
             variable.instances
