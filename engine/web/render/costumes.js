@@ -298,26 +298,18 @@ export class CostumeStore {
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
-<<<<<<< HEAD
-        if (source === this.canvas) this._releaseCanvas();
-=======
         if (source === this.canvas && this._largeCanvas()) this._releaseCanvas();
->>>>>>> perf/tab-memory
         if (this.bytes > TEXTURE_BUDGET) this._evict();
         return variant;
     }
 
     // The rasterizing canvas is shared by every drawing. After a large picture it would keep the
-<<<<<<< HEAD
-    // pixels it was given until the next one; the next call sizes it anyway.
-=======
     // pixels it was given until the next one; the next call sizes it anyway. Small ones keep their
     // room, which the next drawing of that size reuses without a new allocation.
     _largeCanvas () {
         return this.canvas.width * this.canvas.height > 1000000;
     }
 
->>>>>>> perf/tab-memory
     _releaseCanvas () {
         this.canvas.width = this.canvas.height = 0;
     }
@@ -422,13 +414,10 @@ export class CostumeStore {
             silhouette: new Silhouette(),
             maxTextureScale: 1,
             open: async () => {
-<<<<<<< HEAD
-=======
                 // A second call has nothing left to decode: the picture is already there, or its
                 // file was let go once it was decoded.
                 if (sourceReady(costume)) return;
                 if (!image && !pending) throw new Error('the picture was let go and its file is gone');
->>>>>>> perf/tab-memory
                 const decoded = image || await decodeImage(pending);
                 let source;
                 if (enlarged === 2) {
@@ -682,11 +671,7 @@ export class CostumeStore {
         const canvas = this._rasterizeSvgMIP(costume, scale);
         silhouette.update(canvas);
         silhouette.unlazy();
-<<<<<<< HEAD
-        if (canvas === this.canvas) this._releaseCanvas();
-=======
         if (canvas === this.canvas && this._largeCanvas()) this._releaseCanvas();
->>>>>>> perf/tab-memory
         return silhouette;
     }
 
