@@ -390,6 +390,42 @@ try {
         await vm(() => window.vm.greenFlag());
         await until('runs again', () => window.vm.runtime._nonMonitorThreadCount > 0);
     });
+    await section('a timer hat that keeps firing does not hold the green flag back', async () => {
+        const json = project();
+        // True again two frames after each reset, whether or not the flag has been clicked.
+        Object.assign(json.targets[1].blocks, {
+            timer: block('event_whengreaterthan', {next: 'reset', topLevel: true, x: 0, y: 800, inputs: {VALUE: number(0)}, fields: {WHENGREATERTHANMENU: ['TIMER', null]}}),
+            reset: block('sensing_resettimer', {parent: 'timer', next: 'fired'}),
+            fired: block('data_changevariableby', {parent: 'reset', inputs: {VALUE: number(1)}, fields: {VARIABLE: ['last', 'last']}}),
+        });
+        json.targets[0].variables.last[1] = 0;
+        await openJson(json);
+        await until('the hat fires', () => Number(window.vm.runtime.targets[0].variables.last.value) > 2);
+        await vm(() => {
+            // An engine that takes several frames to get ready, as on a slow computer.
+            const {instantiate} = WebAssembly;
+            WebAssembly.instantiate = async (...args) => {
+                await new Promise(resolve => setTimeout(resolve, 300));
+                return instantiate.apply(WebAssembly, args);
+            };
+            window.instantiateAgain = () => { WebAssembly.instantiate = instantiate; };
+            window.vm.greenFlag();
+        });
+        try {
+            await until('BloodWarp starts', () => window.vm.blood.running);
+        } finally {
+            await vm(() => window.instantiateAgain());
+        }
+        await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 5);
+        assert.equal((await state()).status, 'bloodwarp');
+        // A stop while the engine gets ready lets scratch-vm go on.
+        await openJson(json);
+        await vm(() => { window.vm.greenFlag(); window.vm.stopAll(); });
+        const fired = (await state()).last;
+        await until('the hat fires again', () => Number(window.vm.runtime.targets[0].variables.last.value) > 2);
+        assert.ok(Number((await state()).last) > Number(fired));
+        assert.equal(await vm(() => window.vm.blood.running), false);
+    });
     await section('switching the compiler off switches BloodWarp off', async () => {
         await open();
         await vm(() => { window.vm.setCompilerOptions({enabled: false}); window.vm.greenFlag(); });
