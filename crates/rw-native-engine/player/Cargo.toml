@@ -1,0 +1,21 @@
+[package]
+name = "fastwarp-native-player"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "FastWarp Native Player: a window that plays .sb3 files on FastWarp Native"
+
+# Every dependency costs start-up time, memory and size: see docs/native-player.md before adding one.
+[dependencies]
+rw-native-engine = { path = ".." }
+anyhow = "1"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+pollster = "0.4"
+log = "0.4"
+cpal = "0.18"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "adpcm", "mp3", "id3v1", "id3v2"] }
+# Pictures of the interface and speech bubbles; the versions that the engine has already.
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
