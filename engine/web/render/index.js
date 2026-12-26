@@ -14,9 +14,8 @@ import {texelBits, pickTexel} from './texel-bits.js';
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
-const LINE_RING_MIN_BYTES = 1024 * 1024;
-const LINE_RING_MAX_BYTES = 8 * 1024 * 1024;
-const MOST_LINES = Math.floor(LINE_RING_MAX_BYTES / LINE_BYTES);
+const MOST_LINES = 200000; // sent to the GPU at once
+const GATHER_BYTES = 32 + (1024 * 12), GATHERED = 8; // as in rt.blood; the words before the list
 const INSTANCE_STRIDE = 32;
 const STAMPS_AT_ONCE = 4096;
 const BG = [1, 1, 1, 1];
@@ -352,10 +351,8 @@ class Renderer {
         this._glViewportH = -1;
         this._glActiveTexture = 0;
         this._clearR = NaN; this._clearG = NaN; this._clearB = NaN; this._clearA = NaN;
-        this._lineView = null;
-        this._lineWriteAt = 0;
         this._lineAttribOffset = -1;
-        this._lineBufferBytes = 0;
+        this._gather = 0;
         this._placeX = 0;
         this._placeY = 0;
         this._placeOx = 0;
@@ -597,9 +594,7 @@ class Renderer {
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
         this.lineDataBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, LINE_RING_MIN_BYTES, gl.STREAM_DRAW);
-        this._lineBufferBytes = LINE_RING_MIN_BYTES;
-        this._lineWriteAt = 0;
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(FLOATS_PER_LINE), gl.STREAM_DRAW);
         this._lineAttribOffset = -1;
         gl.enableVertexAttribArray(2);
         gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
@@ -610,7 +605,6 @@ class Renderer {
         gl.enableVertexAttribArray(4);
         gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
         gl.vertexAttribDivisor(4, 1);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(FLOATS_PER_LINE));
     }
 
     _dropLine () {
@@ -964,6 +958,12 @@ class Renderer {
         }
         if (rt) {
             if (this._penPackPtr) rt.rt_free(this._penPackPtr);
+            if (this._gather) {
+                const pack = this._memoryViews(rt.memory).u32[(this._gather >>> 2) + 5];
+                if (pack) rt.rt_free(pack);
+                rt.rt_free(this._gather);
+                this._gather = 0;
+            }
             if (this._sprites && this._sprites.at) rt.rt_free(this._sprites.at);
             if (this._ahead && this._ahead.at) rt.rt_free(this._ahead.at);
             if (this._look) {
@@ -983,7 +983,6 @@ class Renderer {
             this._look.pointers = null;
         }
         this._viewsBuffer = this._views = null;
-        this._lineView = null;
     }
 
     // Forget the previous project: its textures, bubbles and pen marks.
@@ -1195,14 +1194,7 @@ class Renderer {
             needClear = false;
         }
 
-        const linesPtr0 = v.u32[ci];
-        const totalLines = v.u32[ci + 1];
         const stampsPtr0 = v.u32[ci + 3];
-        const canScan = !!this.rt;
-        const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
-        // The runtime counts them against the default stage.
-        const outside = this.rt && this._cmdAddr === cmdPtr && this.stageWidth === 480 && this.stageHeight === 360 ? v.u32[ci + 14] : totalLines; // CMD_OUTSIDE_COUNT
-        const sift = canScan && outside * 2 >= totalLines;
 
         let settleMode = 0;
         if (plan === 3) {
@@ -1226,37 +1218,22 @@ class Renderer {
             this.penSilDirty = this.penEmpty = true;
         }
         let usedStamps = false;
-        for (let r = startRun; r < runCount; r++) {
-            const ri = (runsPtr0 + r * 12) >>> 2;
-            const kind = v.u32[ri];
-            let first = v.u32[ri + 1];
-            let count = v.u32[ri + 2];
-            if (r === startRun && skipPartial) {
-                first += skipPartial;
-                count -= skipPartial;
-            }
-            if (!count) continue;
-            if (kind === 0) {
-                for (let at = first, end = first + count; at < end; at += MOST_LINES) {
-                    const part = Math.min(MOST_LINES, end - at);
-                    if (sift) {
-                        v = this._ensurePenPack(v, part * 40);
-                        const scanned = this._penPackPtr ? this.rt.rt_pen_scan_lines(linesPtr0, at, part, halfW, halfH, this._penPackPtr) : 0;
-                        if (scanned & 1) {
-                            const kept = scanned >>> 1;
-                            if (!kept) continue;
-                            this.penEmpty = false;
-                            const byteOffset = this._uploadLines(v, this._penPackPtr, kept);
-                            this._drawLines(kept, byteOffset);
-                            continue;
-                        }
-                    }
-                    this.penEmpty = false;
-                    const byteOffset = this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                    this._drawLines(part, byteOffset);
+        const gather = this._gather ||= this.rt.rt_alloc(GATHER_BYTES) >>> 0;
+        v = this._memoryViews(this.rt.memory);
+        v.u32[gather >>> 2] = startRun;
+        v.u32[(gather >>> 2) + 1] = skipPartial;
+        for (let more = 1; more;) {
+            more = this.rt.rt_pen_gather(gather, this.stageWidth * 0.5, this.stageHeight * 0.5, MOST_LINES);
+            v = this._memoryViews(this.rt.memory);
+            const [, , lines, lineCount, runs] = v.u32.subarray(gather >>> 2, (gather >>> 2) + 5);
+            if (runs) this.penEmpty = false;
+            if (lineCount) this._uploadLines(v, lines, lineCount);
+            for (let r = 0; r < runs; r++) {
+                const at = (gather >>> 2) + GATHERED + (r * 3), first = v.u32[at + 1], count = v.u32[at + 2];
+                if (v.u32[at] === 0) {
+                    this._drawLines(first, count);
+                    continue;
                 }
-            } else {
-                this.penEmpty = false;
                 usedStamps = true;
                 this._drawStamps(stampsPtr0, first, count);
                 v = this._memoryViews(this.rt.memory);
@@ -1273,44 +1250,23 @@ class Renderer {
         return this._consumePen(this._memoryViews(memory), cmdPtr);
     }
 
-    _lineFloats (v, byteOffset, floats) {
-        const view = this._lineView;
-        if (view && view.buffer === v.buffer && view.byteOffset === byteOffset && view.length === floats) return view;
-        return (this._lineView = new Float32Array(v.buffer, byteOffset, floats));
-    }
-
-    _uploadLines (v, linesPtr, lineCount) {
-        if (!lineCount) return 0;
+    // All lines of a frame in one go: writing between draws into a buffer that the GPU still reads makes it wait or copy.
+    _uploadLines (v, at, count) {
         if (!this.lineDataBuffer) this._initLine();
         const gl = this.gl;
-        const floats = lineCount * FLOATS_PER_LINE;
-        const bytes = floats * 4;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        const wanted = Math.min(LINE_RING_MAX_BYTES, Math.max(LINE_RING_MIN_BYTES, bytes * 4));
-        if (this._lineBufferBytes < wanted) {
-            let size = LINE_RING_MIN_BYTES;
-            while (size < bytes * 4 && size < LINE_RING_MAX_BYTES) size *= 2;
-            gl.bufferData(gl.ARRAY_BUFFER, size, gl.STREAM_DRAW);
-            this._lineBufferBytes = size;
-            this._lineWriteAt = 0;
-        }
-        const capacity = this._lineBufferBytes;
-        let at = this._lineWriteAt;
-        if (at + bytes > capacity) at = 0;
-        this._lineWriteAt = at + bytes;
-        gl.bufferSubData(gl.ARRAY_BUFFER, at, this._lineFloats(v, linesPtr, floats));
-        return at;
+        gl.bufferData(gl.ARRAY_BUFFER, v.f32, gl.STREAM_DRAW, at >>> 2, count * FLOATS_PER_LINE);
     }
 
-    _drawLines (count, byteOffset = 0) {
-        const gl = this.gl;
+    _drawLines (first, count) {
+        const gl = this.gl, byteOffset = first * LINE_BYTES;
         if (!this.lineProgram) this._initLine();
         if (this._lineAttribOffset !== byteOffset) {
             this._bindVertexArray(this.lineVAO);
             gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, byteOffset);
-            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, byteOffset + 16);
-            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, byteOffset + 24);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, LINE_BYTES, byteOffset);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, LINE_BYTES, byteOffset + 16);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, LINE_BYTES, byteOffset + 24);
             this._lineAttribOffset = byteOffset;
         }
         this._useProgram(this.lineProgram);

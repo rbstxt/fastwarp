@@ -4936,61 +4936,127 @@ pub fn rt_pen_plan() -> u32 {
     }
 }
 
-/// Leaves out the pen lines that cannot be seen: transparent ones and those beyond one side of the stage.
-/// Nothing is copied before the first of them. Result: (kept << 1) | (1 if they are at `out_ptr`, else 0).
+/// 見えない線を除いて `out` に詰める: 透明なもの、ステージのどれか一辺の外にあるもの。戻り値: 残った数
 @overflow(wrap)
-@export("rt_pen_scan_lines")
-pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, half_h: f64, out_ptr: u32) -> u32 {
-    provide { std.Unsafe, Heap } {
-        let hw: f32 = half_w.to_f32()
-        let hh: f32 = half_h.to_f32()
-        let nhw: f32 = -hw
-        let nhh: f32 = -hh
-        let base: u64 = lines_ptr.to_u64() + first.to_u64() * 40u64
-        let out: u64 = out_ptr.to_u64()
-        let i: u32 = 0u32
-        let kept: u32 = 0u32
-        let compacting: bool = false
-        while i < count {
-            let pu: u64 = base + i.to_u64() * 40u64
-            let a: f32 = rdf32(pu + 12u64)
-            let visible: bool = if !(a > 0.0f32) {
-                false
-            } else {
-                let x0: f32 = rdf32(pu + 24u64)
-                let y0: f32 = rdf32(pu + 28u64)
-                if x0 > nhw && x0 < hw && y0 > nhh && y0 < hh {
-                    true
-                } else {
-                    let r: f32 = rdf32(pu + 16u64) * 0.5f32 + 1.5f32
-                    let x1: f32 = x0 + rdf32(pu + 32u64)
-                    let y1: f32 = y0 + rdf32(pu + 36u64)
-                    let lo_x: f32 = nhw - r
-                    let hi_x: f32 = hw + r
-                    let lo_y: f32 = nhh - r
-                    let hi_y: f32 = hh + r
-                    !((x0 < lo_x && x1 < lo_x) || (x0 > hi_x && x1 > hi_x) ||
-                      (y0 < lo_y && y1 < lo_y) || (y0 > hi_y && y1 > hi_y))
-                }
-            }
+priv fn keep_lines(base: u64, count: u32, hw: f32, hh: f32, out: u64) -> u32 needs { std.Unsafe, Heap } {
+    let kept: u32 = 0u32
+    for i in 0u32..count {
+        let p: u64 = base + i.to_u64() * 40u64
+        if rdf32(p + 12u64) > 0.0f32 {
+            let x0: f32 = rdf32(p + 24u64)
+            let y0: f32 = rdf32(p + 28u64)
+            let visible: bool = x0 > -hw && x0 < hw && y0 > -hh && y0 < hh
             if !visible {
-                if !compacting {
-                    compacting = true
-                    copy_bytes(out, base, i.to_u64() * 40u64)
-                    kept = i
-                }
-            } else if compacting {
-                let qu: u64 = out + kept.to_u64() * 40u64
-                wr64(qu, rd64(pu))
-                wr64(qu + 8u64, rd64(pu + 8u64))
-                wr64(qu + 16u64, rd64(pu + 16u64))
-                wr64(qu + 24u64, rd64(pu + 24u64))
-                wr64(qu + 32u64, rd64(pu + 32u64))
+                let r: f32 = rdf32(p + 16u64) * 0.5f32 + 1.5f32
+                let x1: f32 = x0 + rdf32(p + 32u64)
+                let y1: f32 = y0 + rdf32(p + 36u64)
+                visible = !((x0 < -hw - r && x1 < -hw - r) || (x0 > hw + r && x1 > hw + r) ||
+                    (y0 < -hh - r && y1 < -hh - r) || (y0 > hh + r && y1 > hh + r))
+            }
+            if visible {
+                let q: u64 = out + kept.to_u64() * 40u64
+                for k in 0u64..5u64 { wr64(q + k * 8u64, rd64(p + k * 8u64)) }
                 kept += 1u32
             }
-            i += 1u32
         }
-        if compacting { (kept << 1u32) | 1u32 } else { count << 1u32 }
+    }
+    kept
+}
+
+// 1コマのペンの命令を、線を1回で送れる形にまとめたもの(rt_pen_gather)
+const G_RUN: u64 = 0            // 次に見る区間
+const G_SKIP: u64 = 4           // その区間のうち済んだ数
+const G_LINES: u64 = 8          // 送る線の番地
+const G_LINE_COUNT: u64 = 12
+const G_RUNS: u64 = 16
+const G_PACK: u64 = 20
+const G_PACK_ROOM: u64 = 24     // 線の数
+const G_LIST: u64 = 32          // 種類, 最初, 数。線の「最初」は送る線の中の番号
+const GATHER_RUNS: u32 = 1024u32
+
+/// Goes through the waiting pen commands from G_RUN and G_SKIP on: lines that show go side by side to G_LINES, at most
+/// `limit` of them, so that a frame sends its lines once; runs with nothing between them become one.
+/// `at`: 32 + 1024 * 12 bytes that start as zeros. Result: 1 if there is more to draw after these.
+@overflow(wrap)
+@export("rt_pen_gather")
+pub fn rt_pen_gather(at: u32, half_w: f64, half_h: f64, limit: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let g: u64 = at.to_u64()
+        let most: u32 = limit
+        let lines: u64 = rd32(CMD).to_u64()
+        let total: u32 = rd32(CMD + 4u64)
+        let run_count: u32 = rd32(CMD + 28u64)
+        // 数えてあるのは既定の大きさのステージに対してだけ
+        let outside: u32 = if half_w == 240.0 && half_h == 180.0 { rd32(CMD_OUTSIDE_COUNT) } else { total }
+        let sift: bool = total != 0u32 && outside * 2u32 >= total
+        if sift {
+            let want: u32 = if total < most { total } else { most }
+            if rd32(g + G_PACK_ROOM) < want {
+                fixed_free_inner(rd32(g + G_PACK))
+                let room: u32 = if want < 1024u32 { 1024u32 } else { want + want / 4u32 }
+                if room > most { room = most }
+                let p: u32 = fixed_alloc_inner(room * 40u32)
+                wr32(g + G_PACK, p)
+                wr32(g + G_PACK_ROOM, if p != 0u32 { room } else { 0u32 })
+            }
+            sift = rd32(g + G_PACK) != 0u32
+            if sift && rd32(g + G_PACK_ROOM) < most { most = rd32(g + G_PACK_ROOM) }
+        }
+        let pack: u64 = rd32(g + G_PACK).to_u64()
+        let r: u32 = rd32(g + G_RUN)
+        let skip: u32 = rd32(g + G_SKIP)
+        let n: u32 = 0u32
+        let made: u32 = 0u32
+        let begin: u32 = 0u32
+        let last_kind: u32 = 2u32
+        let last_end: u32 = 0u32
+        while r < run_count && made < GATHER_RUNS {
+            // 命令の列を大きくすると番地が変わるので、毎回読む
+            let run: u64 = rd32(CMD + 24u64).to_u64() + r.to_u64() * 12u64
+            let kind: u32 = rd32(run)
+            let first: u32 = rd32(run + 4u64) + skip
+            let count: u32 = if rd32(run + 8u64) > skip { rd32(run + 8u64) - skip } else { 0u32 }
+            let done: u32 = count
+            if kind == 0u32 {
+                if done > most - n { done = most - n }
+                if count != 0u32 && done == 0u32 { break }
+                if sift {
+                    first = n
+                    n += keep_lines(lines + (rd32(run + 4u64) + skip).to_u64() * 40u64, done, half_w.to_f32(), half_h.to_f32(), pack + n.to_u64() * 40u64)
+                } else {
+                    if n == 0u32 { begin = first }
+                    first = n
+                    n += done
+                }
+            }
+            let shown: u32 = if kind == 0u32 { n - first } else { done }
+            if shown != 0u32 {
+                if kind == last_kind && first == last_end {
+                    let e: u64 = g + G_LIST + (made - 1u32).to_u64() * 12u64
+                    wr32(e + 8u64, rd32(e + 8u64) + shown)
+                } else {
+                    let e: u64 = g + G_LIST + made.to_u64() * 12u64
+                    wr32(e, kind)
+                    wr32(e + 4u64, first)
+                    wr32(e + 8u64, shown)
+                    made += 1u32
+                }
+                last_kind = kind
+                last_end = first + shown
+            }
+            if done < count {
+                skip += done
+                break
+            }
+            skip = 0u32
+            r += 1u32
+        }
+        wr32(g + G_RUN, r)
+        wr32(g + G_SKIP, skip)
+        wr32(g + G_LINES, if sift { rd32(g + G_PACK) } else { (lines + begin.to_u64() * 40u64).to_u32() })
+        wr32(g + G_LINE_COUNT, n)
+        wr32(g + G_RUNS, made)
+        if r < run_count { 1u32 } else { 0u32 }
     }
 }
 
@@ -8778,7 +8844,7 @@ pub fn root(flag: u32) -> u32 {
         rt_pen_clear()
         let _ = rt_pen_repeats()
         let _ = rt_pen_plan()
-        let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0u32)
+        let _ = rt_pen_gather(0u32, 0.0, 0.0, 0u32)
         let _ = rt_pen_prep_stamps(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32, 0u32)
         let _ = rt_sprites_same(0u32, 0u32, 0u32)
         let _ = rt_sprites_prep(0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0u32, 0u32)
