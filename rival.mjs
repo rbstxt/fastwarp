@@ -56,6 +56,10 @@ for (const name of ORDER) {
             const total = frames.map(f => f[2]), script = frames.map(f => f[1]), late = total.filter(t => t > 1000 / 60).length, sorted = [...total].sort((x, y) => x - y);
             console.log('ROW', JSON.stringify({id, name, run, size: size?.join('x'), load, first: +(frames[0][0] + frames[0][2]).toFixed(1), frames: frames.length, script: +mean(script).toFixed(3), total: +mean(total).toFixed(3), median: +med(total).toFixed(3), p95: +sorted[Math.floor(sorted.length * .95)].toFixed(2), worst: +Math.max(...total).toFixed(1), late, cpu: Math.round(b.cpu - a.cpu), mb: b.mb}));
         }
+        // What the stage shows at the end, as 12 by 9 mean colours: do both play the same thing?
+        const canvas = (await page.evaluateHandle(name => name === 'rival' ? __cur().canvas : vm.blood.session().twin.renderer.gl.canvas, name)).asElement();
+        const shot = await canvas.screenshot({timeout: 15000}).catch(() => null);
+        if (shot) console.log('ROW', JSON.stringify({id, name, run: 2, look: await page.evaluate(async url => { const i = new Image(); i.src = url; await i.decode(); const c = new OffscreenCanvas(12, 9).getContext('2d'); c.imageSmoothingQuality = 'high'; c.drawImage(i, 0, 0, 12, 9); return [...c.getImageData(0, 0, 12, 9).data].filter((_, k) => k % 4 < 3).join(' '); }, 'data:image/png;base64,' + shot.toString('base64'))}));
     } catch (e) { console.log('ROW', JSON.stringify({id, name, error: String(e).slice(0, 200)})); }
     await browser?.close();
 }
