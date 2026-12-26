@@ -147,7 +147,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
                 if (!warmup || warmup.__watched) return;
                 warmup.__watched = true;
                 warmup.outcome.then(outcome => {
-                    measure.warmupOutcomes.push({time: performance.now(), reason: outcome.reason});
+                    measure.warmupOutcomes.push({time: performance.now(), reason: outcome.reason, steps: outcome.steps, ms: outcome.ms});
                 });
                 const cancel = warmup.cancel.bind(warmup);
                 warmup.cancel = reason => {
