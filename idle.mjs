@@ -45,7 +45,7 @@ const spy = () => {
     window.__recordOp = record;
     window.__webgpu = {getCurrentTexture: 0, submit: 0, submits: 0};
     try {
-        const gpuContext = navigator.gpu?.wslsGetPreferredCanvasFormat && GPUCanvasContext?.prototype;
+        const gpuContext = typeof GPUCanvasContext === 'undefined' ? null : GPUCanvasContext.prototype;
         if (gpuContext?.getCurrentTexture) {
             const getTexture = gpuContext.getCurrentTexture;
             gpuContext.getCurrentTexture = function (...args) {
