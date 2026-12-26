@@ -1250,6 +1250,35 @@ section('undefined', () => {
   check(rt.dec(again) === 'undefined' && rt.e.rt_bool(again) === 0, 'undefined survives collection', '');
 });
 
+// The collector passes over eight numbers at a time, and marks a list that holds no text any more.
+section('collection of long lists', () => {
+  const rt = new RT();
+  const l = rt.e.rt_alloc(16), push = v => rt.e.rt_list_push(l, v), num = x => { const f = new DataView(new ArrayBuffer(8)); f.setFloat64(0, x); return f.getBigUint64(0); };
+  for (const [k, v] of [[0, 0], [1, 0], [2, 0], [3, 1]]) rt.u32[l / 4 + k] = v;
+  rt.e.rt_list_root(l);
+  const collect = () => { rt.enc('pressure'); rt.u64[(CTRL + 104) / 8] = 0n; rt.e.rt_gc_maybe(); };
+  const at = i => rt.u64[rt.u32[l / 4] / 8 + i], numbers = () => rt.u32[l / 4 + 3] & 1;
+  for (let lane = 0; lane < 29; lane++) {
+    rt.e.rt_list_clear(l);
+    for (let i = 0; i < 29; i++) push(i === lane ? rt.enc('text ' + lane) : num([1.5, Infinity, -Infinity, -0][i % 4]));
+    const before = at(lane);
+    collect();
+    check(at(lane) !== before && rt.dec(at(lane)) === 'text ' + lane, 'text among numbers is moved', lane);
+    check(numbers() === 0, 'a list with text is not marked', lane);
+    rt.u64[rt.u32[l / 4] / 8 + lane] = num(7);
+    collect();
+    check(numbers() === 1, 'a list left with numbers is marked', lane);
+    check(Array.from({length: 29}, (_, i) => at(i) === num(i === lane ? 7 : [1.5, Infinity, -Infinity, -0][i % 4])).every(Boolean), 'numbers stay', lane);
+  }
+  rt.e.rt_list_clear(l);
+  for (let i = 0; i < 16; i++) push(num(1));
+  rt.u32[l / 4 + 3] &= ~1;
+  rt.u64[rt.u32[l / 4] / 8 + 3] = num(NaN);
+  collect();
+  check(numbers() === 0, 'a list with NaN is not marked', '');
+  rt.e.rt_list_unroot(l);
+});
+
 // A costume is chosen, then the sprite goes to two places: only for the second does the runtime work out its box.
 section('fence after a new costume', () => {
   // Its own numbers: later sections depend on where the shared ones stand.

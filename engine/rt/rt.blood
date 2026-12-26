@@ -6471,6 +6471,38 @@ priv fn gc_range(addr: u64, words: u64, pages: u64, from: u8) needs { std.Unsafe
     for i in 0..words { gc_word(addr + i * 8u64, pages, from) }
 }
 
+/// リスト用。数値だけの8項目はまとめて飛ばす。戻り値: 全項目がNaNでない数値か
+@overflow(wrap)
+priv fn gc_items(addr: u64, words: u64, pages: u64, from: u8) -> bool needs { std.Unsafe, Heap } {
+    let numbers = true
+    let i: u64 = 0u64
+    while i < words {
+        if i + 8u64 <= words {
+            // タグ付きの値はどれもNaNなので、和がNaNでなければ文字列はない
+            let a = addr + i * 8u64
+            let v0: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a).read()
+            let v1: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a + 16u64).read()
+            let v2: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a + 32u64).read()
+            let v3: simd<f64, 2> = std.ffi.Ptr.from_raw<simd<f64, 2>>(a + 48u64).read()
+            let s: simd<f64, 2> = v0 + v1 + v2 + v3
+            if (s == s).bitmask() == 3 {
+                i += 8u64
+                continue
+            }
+        }
+        let end = if i + 8u64 <= words { i + 8u64 } else { words }
+        while i < end {
+            let v = rdf64(addr + i * 8u64)
+            if v != v {
+                numbers = false
+                gc_word(addr + i * 8u64, pages, from)
+            }
+            i += 1u64
+        }
+    }
+    numbers
+}
+
 @overflow(wrap)
 priv fn gc_collect() needs { std.Unsafe, Heap } {
     let pages: u64 = rd32(ctrl(C_PAGES)).to_u64()
@@ -6496,11 +6528,16 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
         gc_range(rd32(node + 4u64).to_u64(), rd32(node + 8u64).to_u64() / 8u64, pages, from)
         node = rd32(node).to_u64()
     }
+    let scanned: u64 = 0u64
     let lnode: u64 = rd32(ctrl(C_LISTROOTS)).to_u64()
     while lnode != 0u64 {
         let l: u64 = rd32(lnode + 4u64).to_u64()
         // ALLNUM lists hold no strings at all.
-        if (list_flags(l) & ALLNUM) == 0u32 { gc_range(list_data(l), list_len(l).to_u64(), pages, from) }
+        if (list_flags(l) & ALLNUM) == 0u32 {
+            let words: u64 = list_len(l).to_u64()
+            // 文字列がもう残っていなければ印を戻し、次からは調べない
+            if gc_items(list_data(l), words, pages, from) { wr32(l + 12u64, list_flags(l) | ALLNUM) } else { scanned += words * 8u64 }
+        }
         lnode = rd32(lnode).to_u64()
     }
 
@@ -6512,7 +6549,10 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     }
     // Next collection after twice the live amount, so its cost stays proportional.
     let live: u64 = rd64(ctrl(C_ALLOCATED))
-    wr64(ctrl(C_THRESHOLD), live + (if live * 2u64 > GC_MIN { live * 2u64 } else { GC_MIN }))
+    let room: u64 = if live * 2u64 > GC_MIN { live * 2u64 } else { GC_MIN }
+    // Lists that hold text are read from end to end. Long ones cost more than what lives: wait longer.
+    let reads: u64 = if scanned / 4u64 > 67108864u64 { 67108864u64 } else { scanned / 4u64 }
+    wr64(ctrl(C_THRESHOLD), live + (if reads > room { reads } else { room }))
 }
 
 @overflow(wrap)
