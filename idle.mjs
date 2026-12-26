@@ -94,13 +94,22 @@ const open = async url => {
 const probeReadbackFloor = async () => {
     const page = await open('about:blank');
     const result = await page.evaluate(async () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 480;
-        canvas.height = 360;
-        document.body.appendChild(canvas);
-        const gl = canvas.getContext('webgl2');
         const px = new Uint8Array(4);
-        const measure = draw => new Promise(resolve => {
+        const summarize = rows => {
+            const sorted = [...rows].sort((a, b) => a - b);
+            return {
+                median: +sorted[sorted.length >> 1].toFixed(4),
+                mean: +(rows.reduce((a, b) => a + b, 0) / rows.length).toFixed(4),
+                p95: +sorted[Math.floor(sorted.length * .95)].toFixed(4)
+            };
+        };
+        const measure = (attributes, draw) => new Promise(resolve => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 480;
+            canvas.height = 360;
+            document.body.appendChild(canvas);
+            const gl = canvas.getContext('webgl2', attributes);
+            if (!gl) return resolve(null);
             const rows = [];
             const frame = () => {
                 if (draw) {
@@ -110,26 +119,29 @@ const probeReadbackFloor = async () => {
                 const start = performance.now();
                 gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
                 rows.push(performance.now() - start);
-                if (rows.length < 150) requestAnimationFrame(frame);
-                else resolve(rows.slice(30));
+                if (rows.length < 100) requestAnimationFrame(frame);
+                else {
+                    canvas.remove();
+                    resolve(summarize(rows.slice(20)));
+                }
             };
             requestAnimationFrame(frame);
         });
-        const summarize = rows => {
-            const sorted = [...rows].sort((a, b) => a - b);
-            return {
-                median: +sorted[sorted.length >> 1].toFixed(4),
-                mean: +(rows.reduce((a, b) => a + b, 0) / rows.length).toFixed(4),
-                p95: +sorted[Math.floor(sorted.length * .95)].toFixed(4)
-            };
+        const variants = {
+            exact: {alpha: false, depth: true, antialias: false},
+            nodepth: {alpha: false, depth: false, antialias: false},
+            alpha: {alpha: true, depth: true, antialias: false},
+            desynchronized: {alpha: false, depth: true, antialias: false, desynchronized: true},
         };
-        const idle = await measure(false);
-        const clear = await measure(true);
-        return {idle: summarize(idle), clear: summarize(clear)};
+        const out = {};
+        for (const [name, attributes] of Object.entries(variants)) out[name] = await measure(attributes, false);
+        out.exactClear = await measure(variants.exact, true);
+        return out;
     });
     await page.close();
     return result;
 };
+
 
 const fastEngine = port => async () => {
         const page = await open(`http://localhost:${port}/${id}?fps=60`);
