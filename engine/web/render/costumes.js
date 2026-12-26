@@ -19,8 +19,9 @@ const SHARED_MAX_AREA = 262144;
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;
 const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
-// How many pictures open at most at once. Decodes run on shared browser threads, so even the
-// ones that only wait keep the lanes busy that a needed picture would use.
+// How many warming pictures open at most at once. The browser parses pictures on shared
+// threads, so even the openings that only wait keep the lanes busy that a needed picture
+// would use; the ones a frame or the start waits for never stand in line at all.
 const OPEN_ROOM = 4;
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
@@ -213,9 +214,8 @@ export class CostumeStore {
         this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
-        // Opening a picture queues a decode in the browser, and decodes are answered in the order
-        // they were asked for. With dozens in flight a picture the next frame needs would wait
-        // behind every one nobody looks at yet, so few open at once and the ones asked for first.
+        // The warming nobody asked for opens few at a time, so the browser's picture pipeline is
+        // free when a frame or the start asks for a picture of its own; those never wait here.
         this.queued = [];
         this.inflight = 0;
         // Counts the changes to what a costume's outline is read from.
