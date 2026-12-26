@@ -375,6 +375,7 @@ const aggregate = frames => {
 // One alternating pair keeps the detailed operation breakdown; two further pairs measure
 // the same total with almost all spies off, so the comparison is not mostly instrumentation.
 const ROUNDS = 6;
+const measuredRows = [];
 let floorDone = false;
 const profiled = new Set();
 for (let round = 0; round < ROUNDS; round++) {
@@ -405,7 +406,7 @@ for (let round = 0; round < ROUNDS; round++) {
         const script = frames.map(f => f.script);
         const readback = frames.map(f => f.readback);
         const sorted = [...total].sort((a, b) => a - b);
-        console.log('ROW', JSON.stringify({
+        const row = {
             id, name, round, mode: lightMeasure ? 'light' : 'detail', size: size?.join('x'), load, monitorInfo,
             frames: frames.length,
             script: +mean(script).toFixed(3),
@@ -423,10 +424,32 @@ for (let round = 0; round < ROUNDS; round++) {
             threads: +mean(frames.map(f => f.threads || 0)).toFixed(2),
             passes: +mean(frames.map(f => f.passes || 0)).toFixed(2),
             parts: aggregate(frames)
-        }));
+        };
+        measuredRows.push(row);
+        console.log('ROW', JSON.stringify(row));
     } catch (error) {
         console.log('ROW', JSON.stringify({id, name, round, error: String(error).slice(0, 240)}));
     }
     await browser?.close();
 }
+const summaryGroups = {};
+for (const row of measuredRows) {
+    const key = `${row.name}:${row.mode}`;
+    const group = summaryGroups[key] ||= {rows: 0, total: [], median: [], script: [], scriptMedian: [], readbackMedian: [], cpu: 0};
+    group.rows++;
+    group.total.push(row.total);
+    group.median.push(row.median);
+    group.script.push(row.script);
+    group.scriptMedian.push(row.scriptMedian);
+    group.readbackMedian.push(row.readbackMedian);
+    group.cpu += row.cpu;
+}
+for (const group of Object.values(summaryGroups)) {
+    group.total = +mean(group.total).toFixed(3);
+    group.median = +med(group.median).toFixed(3);
+    group.script = +mean(group.script).toFixed(3);
+    group.scriptMedian = +med(group.scriptMedian).toFixed(3);
+    group.readbackMedian = +med(group.readbackMedian).toFixed(3);
+}
+console.log('SUMMARY', JSON.stringify({id, groups: summaryGroups}));
 process.exit(0);
