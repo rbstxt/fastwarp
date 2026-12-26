@@ -7533,6 +7533,8 @@ pub fn rt_init() {
 pub fn root(flag: u32) -> u32 {
     if flag == 123456789u32 {
         rt_init()
+        let _ = rt_record_enter(0, 0)
+        let _ = rt_record_leave(0, 0)
         let p = rt_alloc(16u32)
         rt_free(p)
         let _ = rt_io()
@@ -7636,4 +7638,219 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_saw(0u32, sv, sv, 0u32)
     }
     0u32
+}
+
+/// 記録用のバッファ。先頭に番地と容量。値の配列はGCの移動対象にも加える。
+@overflow(wrap)
+priv fn record_space(d: u64, h: u64, bytes: u64, values: bool) -> bool needs { std.Unsafe, Heap } {
+    let budget = rd32(d + 32).to_u64()
+    let cap = rd32(h + 4).to_u64()
+    let old = rd32(h)
+    if bytes > cap {
+        let used = rd32(budget).to_u64()
+        if used + bytes > 16777216 { return false }
+        let p = fixed_alloc_inner(bytes.to_u32())
+        if p == 0 { return false }
+        if old != 0 {
+            if values { root_remove_inner(old) }
+            fixed_free_inner(old)
+        }
+        wr32(h, p)
+        wr32(h + 4, bytes.to_u32())
+        wr32(budget, (used + bytes - cap).to_u32())
+    }
+    if values && rd32(h) != 0 {
+        root_add_inner(rd32(h), bytes.to_u32())
+        let node = rd32(ctrl(C_ROOTS)).to_u64()
+        while node != 0 {
+            if rd32(node + 4) == rd32(h) { return true }
+            node = rd32(node).to_u64()
+        }
+        return false
+    }
+    true
+}
+
+/// 数値は符号付きゼロとNaNのビットまで、文字列はUTF-16で照合する。
+@overflow(wrap)
+priv fn record_equal(a: u64, b: u64, n: u64) -> bool needs { std.Unsafe, Heap } {
+    if same_bytes(a, b, n * 8) { return true }
+    for i in 0..n {
+        let x = rd64(a + 8 * i)
+        let y = rd64(b + 8 * i)
+        if x != y {
+            if !is_str(x) || !is_str(y) { return false }
+            let p = str_ptr(x)
+            let q = str_ptr(y)
+            if !utf16_equal_exact(p + 16, str_len(p).to_u64(), q + 16, str_len(q).to_u64()) { return false }
+        }
+    }
+    true
+}
+
+/// 行の+8に入力、+32に結果。0: 照合、1: 保存、2: 復元、3: 復元できるか。
+@overflow(wrap)
+priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Unsafe, Heap } {
+    let bit: u32 = if output { 2 } else { 1 }
+    let matches = true
+    for i in 0..rd32(d).to_u64() {
+        let row = d + 768 + i * 64
+        let f = rd32(row + 4)
+        if (f & bit) == 0 { continue }
+        let l = rd32(row).to_u64()
+        let list = (f & 4) != 0
+        let h = row + (if output { 32u64 } else { 8u64 })
+        let src = if list { list_data(l) } else { l }
+        let len: u32 = if list { list_len(l) } else { 1 }
+        let n = rd32(h + 8)
+        let version = rd32(row + 28).to_u64()
+        if action == 0 {
+            if n != len || !record_equal(src, rd32(h).to_u64(), n.to_u64()) {
+                if matches { wr32(d + 20, i.to_u32() + 1) }
+                wr32(row + 52, rd32(row + 52) + 1)
+                if output || rd32(d + 4) == 0 { return false }
+                matches = false
+            } else if list { wr32(version, rd32(h + 16)) }
+        } else if action == 1 {
+            let bytes = len.to_u64() * 8
+            if !record_space(d, h, bytes, true) { return false }
+            if bytes != 0 { copy_bytes(rd32(h).to_u64(), src, bytes) }
+            wr32(h + 8, len)
+            if list {
+                wr32(h + 12, list_flags(l) & ALLNUM)
+                // ホストの編集やクローンは版を共有できないので、常に値も確認する
+                let k = rd32(version + 4) + 1
+                wr32(version + 4, k)
+                wr32(version, k)
+                wr32(h + 16, k)
+                if output && (f & 1) != 0 && rd32(row + 16) == len && record_equal(src, rd32(row + 8).to_u64(), len.to_u64()) {
+                    wr32(version, rd32(row + 24))
+                    wr32(h + 16, rd32(row + 24))
+                }
+            }
+        } else if action == 3 {
+            if list && n > list_cap(l) { return false }
+        } else {
+            if n != 0 { copy_bytes(src, rd32(h).to_u64(), n.to_u64() * 8) }
+            if list {
+                wr32(version, rd32(h + 16))
+                list_stir(l)
+                wr32(l + 4, n)
+                wr32(l + 12, (list_flags(l) & 0xffff_fffeu32) | rd32(h + 12))
+            }
+        }
+    }
+    matches
+}
+
+/// 最初の命令からの記録だけを再生。途中のバッチに追記する場合は通常実行。
+@overflow(wrap)
+priv fn record_pen(d: u64, t: u64, action: u32) -> bool needs { std.Unsafe, Heap } {
+    if (rd32(d + 8) & 1) == 0 { return true }
+    for k in 0u32..3u32 {
+        let a = cmd_ptr(k)
+        let h = d + 656 + k.to_u64() * 16
+        let n = rd32(h + 8)
+        let len = rd32(a + 4)
+        let size = cmd_item_size(k)
+        if action == 0 {
+            if len != n || !same_bytes(rd32(a).to_u64(), rd32(h).to_u64(), size * n.to_u64()) { return false }
+        } else if action == 1 {
+            let bytes = size * len.to_u64()
+            if !record_space(d, h, bytes, false) { return false }
+            if bytes != 0 { copy_bytes(rd32(h).to_u64(), rd32(a).to_u64(), bytes) }
+            wr32(h + 8, len)
+        } else if action == 3 {
+            while rd32(a + 8) < n { if !cmd_grow_inner(k) { return false } }
+        } else {
+            if n != 0 { copy_bytes(rd32(a).to_u64(), rd32(h).to_u64(), size * n.to_u64()) }
+            wr32(a + 4, n)
+        }
+    }
+    if action == 3 { return true }
+    if action == 0 {
+        return same_bytes(t, d + 336, 272) && same_bytes(CMD + 36, d + 704, 16) && rd32(CMD_OUTSIDE_COUNT) == rd32(d + 720) && rd32(IO + 20) == rd32(d + 724)
+    }
+    if action == 1 {
+        copy_bytes(d + 336, t, 272)
+        copy_bytes(d + 704, CMD + 36, 16)
+        wr32(d + 720, rd32(CMD_OUTSIDE_COUNT))
+        wr32(d + 724, rd32(IO + 20))
+    } else {
+        copy_bytes(t, d + 336, 272)
+        copy_bytes(CMD + 36, d + 704, 16)
+        wr32(CMD_OUTSIDE_COUNT, rd32(d + 720))
+        wr32(IO + 20, rd32(d + 724))
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn record_enter(d: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
+    let drawing = (rd32(d + 8) & 1) != 0
+    let mouse = (rd32(d + 8) & 2) != 0
+    wr32(d + 40, rd32(d + 40) + 1)
+    let ready = rd32(d + 12) == 1
+    wr32(d + 12, 0)
+    if drawing && (rd32(CMD + 28) != 0 || rd32(CMD + 4) != 0 || rd32(CMD + 16) != 0) {
+        wr32(d + 20, 0xfffffff1u32)
+        return 0
+    }
+    let hit = ready && rd32(d + 16) == t.to_u32() && record_values(d, false, 0)
+    if ready && mouse && !same_bytes(d + 608, IO, 20) {
+        if hit { wr32(d + 20, 0xfffffff2u32) }
+        wr32(d + 748, rd32(d + 748) + 1)
+        hit = false
+    }
+    if ready && drawing && (!same_bytes(t, d + 64, 272) || !same_bytes(IO + 32, d + 632, 24) || !same_bytes(CMD + 36, d + 728, 16) || rd32(IO + 20) != rd32(d + 744)) {
+        if hit { wr32(d + 20, 0xfffffff3u32) }
+        wr32(d + 752, rd32(d + 752) + 1)
+        hit = false
+    }
+    wr64(d + 48, rd64(ctrl(C_RNG)))
+    if hit && record_values(d, true, 3) && record_pen(d, t, 3) {
+        wr32(d + 24, rd32(d + 24) + 1)
+        if rd32(d + 4) != 0 { wr32(d + 12, 3) } else {
+            let _ = record_values(d, true, 2)
+            let _ = record_pen(d, t, 2)
+            wr32(d + 12, 1)
+        }
+        return 1
+    }
+    if !record_values(d, false, 1) { return 0 }
+    for i in 0..rd32(d).to_u64() {
+        let row = d + 768 + 64 * i
+        if (rd32(row + 4) & 6) == 6 { wr32(rd32(row + 28).to_u64(), 0) }
+    }
+    if mouse { copy_bytes(d + 608, IO, 20) }
+    if drawing {
+        copy_bytes(d + 64, t, 272)
+        copy_bytes(d + 632, IO + 32, 24)
+        copy_bytes(d + 728, CMD + 36, 16)
+        wr32(d + 744, rd32(IO + 20))
+    }
+    wr32(d + 16, t.to_u32())
+    wr32(d + 12, 2)
+    0
+}
+
+@export("rt_record_enter")
+pub fn rt_record_enter(d: u32, t: u32) -> u32 {
+    provide { std.Unsafe, Heap } { record_enter(d.to_u64(), t.to_u64()) }
+}
+
+@export("rt_record_leave")
+pub fn rt_record_leave(table: u32, target: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let d = table.to_u64()
+        let t = target.to_u64()
+        let mode = rd32(d + 12)
+        if mode < 2 { return 0 }
+        wr32(d + 12, 0)
+        if rd64(ctrl(C_RNG)) != rd64(d + 48) { return if mode == 3 { 1 } else { 0 } }
+        let action: u32 = if mode == 3 { 0 } else { 1 }
+        if !record_values(d, true, action) || !record_pen(d, t, action) { return if mode == 3 { 1 } else { 0 } }
+        wr32(d + 12, 1)
+        0
+    }
 }

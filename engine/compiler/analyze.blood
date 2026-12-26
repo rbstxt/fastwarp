@@ -434,7 +434,7 @@ fn coarse_ty(m: u64) -> u32 {
 
 pub fn put32(mut c: C, at: u64, v: u64) { c.img.put_u32_le(at, v.to_u32()) }
 pub fn putf(mut c: C, at: u64, v: f64) { c.img.put_u64_le(at, v.to_bits()) }
-fn putrel(mut c: C, at: u64, v: u64) {
+pub fn putrel(mut c: C, at: u64, v: u64) {
     put32(mut c, at, v)
     c.imgrel.push(at)
 }
@@ -591,6 +591,11 @@ fn layout(mut c: C) {
     turn_places(mut c)
     // 全部0のリスト。sがリストの番地、eが要素数
     align(mut c)
+    if c.replay {
+        c.records = c.img.len() + c.vs.len() * 8
+        c.record_slots = 16
+        c.img.resize_u8(c.records + 524288, 0)
+    }
     for b in c.blank {
         putrel(mut c, b.s, c.img.len() + c.zeros)
         for i in 0..c.vs.len() { if c.vs[i].list && c.ts[c.vs[i].t].vars + c.vs[i].off == b.s { c.vs[i].data = c.img.len() + c.zeros } }

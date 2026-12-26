@@ -90,9 +90,11 @@ pub fn C.tee_(mut c: C, l: u64) {
     c.o.push(0x22)
     c.u(l)
 }
+pub fn shift(c: C) -> u64 { if c.replay { 2 } else { 0 } }
+
 pub fn C.call_(mut c: C, f: u64) {
     c.o.push(0x10)
-    c.u(f)
+    c.u(if f >= IMPORTS { f + shift(c) } else { f })
 }
 
 /// メモリ命令
@@ -264,6 +266,10 @@ fn name(mut o: Vec<u8>, s: str) {
 pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec<u8> {
     let m: Vec<u8> = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
     let tab = import_table()
+    if c.replay {
+        tab.push("rt_record_enter:ii>i")
+        tab.push("rt_record_leave:ii>i")
+    }
     let im: Vec<u8> = []
     leb(mut im, tab.len() + 1)
     name(mut im, "rt")
@@ -297,7 +303,7 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     let g: Vec<u8> = [1, 0]
     leb(mut g, tag)
     section(mut m, 13, g)
-    let extra = if c.record_slots == 0 { 0 } else { c.record_slots + 1 }
+    let extra = if c.record_slots <= 16 { 0 } else { 1 }
     let globals: Vec<u8> = []
     leb(mut globals, 3 + extra)
     for i in 0..3 { globals.append_copy([TI, 1, 0x41, 0, 0x0B]) }
@@ -312,17 +318,17 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     }
     name(mut e, "run")
     e.push(0)
-    leb(mut e, run)
+    leb(mut e, run + shift(c))
     name(mut e, "threads")
     e.push(0)
-    leb(mut e, threads)
+    leb(mut e, threads + shift(c))
     section(mut m, 7, e)
     let s: Vec<u8> = []
-    leb(mut s, start)
+    leb(mut s, start + shift(c))
     section(mut m, 8, s)
     let el: Vec<u8> = [1, 0, 0x41, 0, 0x0B]
     leb(mut el, scripts)
-    for i in 0..scripts { leb(mut el, FIRST + i) }
+    for i in 0..scripts { leb(mut el, FIRST + i + shift(c)) }
     section(mut m, 9, el)
     if c.hinted != 0 {
         let b: Vec<u8> = []
@@ -349,15 +355,15 @@ fn names(c: C) -> Vec<u8> {
     leb(mut b, 26 + c.scripts.len() + c.ps.len())
     let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "random", "pick", "clone_at", "clone_myself", "delete_clone"]
     for i in 0..26u64 {
-        leb(mut b, FSTART + i)
+        leb(mut b, FSTART + i + shift(c))
         name(mut b, fixed[i])
     }
     for i in 0..c.scripts.len() {
-        leb(mut b, FIRST + i)
+        leb(mut b, FIRST + i + shift(c))
         name(mut b, "script $i")
     }
     for p in c.ps {
-        leb(mut b, p.fidx)
+        leb(mut b, p.fidx + shift(c))
         let n: Vec<u8> = []
         for k in p.code.s..p.code.e { if n.len() < 60 { n.push(if c.src[k] >= 32 && c.src[k] < 127 { c.src[k] } else { '?' }) } }
         leb(mut b, n.len())
