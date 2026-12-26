@@ -1006,7 +1006,7 @@ fn flat_run(ops: Vec<u64>, mut vals: Vec<f64>, mut e: FE) {
 
 // ループ1つの畳み込みを試す。成功すれば env は終了時の値になり、
 // 書いた変数を最初に書いた順で返す。失敗なら何も変えない
-fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>) -> bool {
+fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>, mut old: Vec<FV>) -> bool {
     let s = c.ss[i]
     let inside = if s.op == Sp.For { s.c } else { s.b }
     if e.total == 0 || !fpure_stmts(c, inside, 0) { return false }
@@ -1028,7 +1028,10 @@ fn ftry_fold(mut c: C, mut e: FE, mut env: Vec<FV>, i: u64, mut order: Vec<u64>)
         order.push(s.a)
     }
     fcollect_writes(c, inside, mut seen, mut order, 0)
-    for v in order { env[v] = trial[v] }
+    for v in order {
+        old.push(env[v])
+        env[v] = trial[v]
+    }
     true
 }
 
@@ -1057,14 +1060,15 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
                 continue
             }
             let order: Vec<u64> = []
-            let pre = env.clone()
-            if ftry_fold(mut c, mut e, mut env, i, mut order) {
+            let old: Vec<FV> = []
+            if ftry_fold(mut c, mut e, mut env, i, mut order, mut old) {
                 // 値の変わらない代入は省く
                 let outs: Vec<u64> = []
-                for v in order {
+                for k in 0..order.len() {
+                    let v = order[k]
                     let w = env[v]
                     if w.k == FU { continue }
-                    if fsame(w, pre[v]) { continue }
+                    if fsame(w, old[k]) { continue }
                     outs.push(v)
                 }
                 // ループの文を最初の代入に変え、残りを後ろへつなぐ
@@ -1113,9 +1117,8 @@ fn fprocess(mut c: C, mut e: FE, mut env: Vec<FV>, head: u64) -> u64 {
             c.ss[i].b = fprocess(mut c, mut e, mut inner, s.b)
         } else if s.op == Sp.If {
             let t1 = env.clone()
-            let t2 = env.clone()
             c.ss[i].b = fprocess(mut c, mut e, mut t1, s.b)
-            c.ss[i].c = fprocess(mut c, mut e, mut t2, s.c)
+            c.ss[i].c = fprocess(mut c, mut e, mut env, s.c)
             finvalidate(c, mut env, s.b)
             finvalidate(c, mut env, s.c)
         } else {

@@ -73,7 +73,7 @@ fn clone_walk(mut c: C, head: u64, t: u64) {
             if n.op == Op.Str {
                 let r = c.strs[n.a].r
                 if eqs(c, r, "_myself_") { c.ts[t].clonable = true }
-                for k in 1..c.ts.len() { if eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), r) { c.ts[k].clonable = true } }
+                for k in 1..c.ts.len() { if eqr(c, text_node(mut c, c.get(c.ts[k].j, "name")), r) { c.ts[k].clonable = true } }
             } else {
                 for k in 1..c.ts.len() { c.ts[k].clonable = true }
             }
@@ -281,7 +281,7 @@ fn known_of(mut c: C) {
         } else {
             if eqs(c, what, "costume #") || eqs(c, what, "costume name") || eqs(c, what, "volume") { continue }
             for k in 1..c.ts.len() {
-                if t == NONE && eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), who) { t = k }
+                if t == NONE && eqr(c, text_node(mut c, c.get(c.ts[k].j, "name")), who) { t = k }
             }
             if t == NONE { continue }
             // 元のスプライトはメモリの中で動かないので、位置・向き・大きさはその場所から読める
@@ -518,8 +518,9 @@ fn store(mut c: C, at: u64, v: u64) {
 fn json_value(mut c: C, k: u64, r: R, keep: bool) -> u64 {
     if k == 1 { return TAG_BOOL | 1 }
     if k == 2 { return TAG_BOOL }
+    if k == 4 && keep { return literal(mut c, r) }
+    if k == 3 { return number_value(c, r).v.to_bits() }
     let n = number(c, r)
-    if k == 3 { return n.v.to_bits() }
     if k == 4 && n.ok && n.canon && !keep { return n.v.to_bits() }
     if k == 0 { return literal(mut c, R { s: 0, e: 0 }) }
     literal(mut c, r)
@@ -563,7 +564,7 @@ fn layout(mut c: C) {
             if v.init == 0 { continue }
             let j = c.js[v.init]
             let keep = typed(c, i, c.r(v.init)) || (v.keep && conflicts(c, c.r(v.init)))
-            let x = json_value(mut c, j.k, c.r(v.init), keep)
+            let x = json_value(mut c, (j.k & 7).to_u64(), c.r(v.init), keep)
             store(mut c, at, x)
             c.vs[i].m = kind_of(x, j.s == j.e || j.k == 0)
         }
@@ -582,7 +583,7 @@ fn layout(mut c: C) {
             let v = literal(mut c, c.r(c.get(x, "name")))
             store(mut c, c.names + k * 8, v)
             k += 1
-            x = c.js[x].nx
+            x = c.js[x].nx.to_u64()
         }
     }
     align(mut c)
@@ -649,27 +650,12 @@ fn turn_places(mut c: C) {
 }
 
 /// [0,0,…] の要素数。ほかの値があるか短ければ0
-fn all_zero(c: C, j: J) -> u64 {
-    if j.e - j.s < 2048 { return 0 }
-    let n: u64 = 0
-    let p = j.s
-    // "0,0,0,0," を8バイトずつ見る
-    while p + 8 <= j.e && std.bytes.load_u64_le(c.src, p) == 0x2C30_2C30_2C30_2C30 {
-        n += 4
-        p += 8
-    }
-    while p < j.e {
-        if c.src[p] != '0' || (p + 1 < j.e && c.src[p + 1] != ',') { return 0 }
-        n += 1
-        p += 2
-    }
-    if p == j.e { 0 } else { n }
-}
+fn all_zero(c: C, j: J) -> u64 { if j.k == 15 { j.nx.to_u64() } else { 0 } }
 
 fn list(mut c: C, i: u64, at: u64) {
     let v = c.vs[i]
     put32(mut c, at + 12, 3)
-    if v.init == 0 || c.js[v.init].k != 7 { return }
+    if v.init == 0 || !(c.js[v.init].k == 7 || c.js[v.init].k == 15) { return }
     let j = c.js[v.init]
     let blank = all_zero(c, j)
     if blank != 0 {
@@ -681,16 +667,52 @@ fn list(mut c: C, i: u64, at: u64) {
         return
     }
     // 先に中身の数を数えず、要素を一時領域に集める(文字列はイメージに直接置く)
-    let xs: Vec<u64> = Vec.with_capacity((j.e - j.s) / 4 + 16)
-    let p = j.s
+    let xs: Vec<u8> = Vec.with_capacity((j.nx.to_u64() + 1) * 8)
+    let srel: Vec<u64> = []
+    let p = j.s.to_u64()
     let m: u64 = 0
     let last = R { s: 0, e: 0 }
+    let lastn = R { s: 0, e: 0 }
     let before = str_value(mut c, 0)
+    let beforen: u64 = 0
+    let qnum = !v.keep && !c.exact[i]
     while p < j.e {
         let ch = c.src[p]
         if ch == ',' || ch <= ' ' {
             p += 1
             continue
+        }
+        // 引用符付きの1〜3桁の整数は、この形がリストでは特に多い
+        if ch == '"' && qnum && p + 8 <= c.src.len() {
+            let w = std.bytes.load_u64_le(c.src, p)
+            let a = (w >> 8) & 255
+            if a >= 48 && a <= 57 {
+                let b = (w >> 16) & 255
+                if b == 34 {
+                    xs.push_u64_le((a - 48).to_f64().to_bits())
+                    m |= 1
+                    p += 3
+                    if c.src[p] == ',' { p += 1 }
+                    continue
+                }
+                if a != 48 && b >= 48 && b <= 57 {
+                    let d = (w >> 24) & 255
+                    if d == 34 {
+                        xs.push_u64_le(((a - 48) * 10 + b - 48).to_f64().to_bits())
+                        m |= 1
+                        p += 4
+                        if c.src[p] == ',' { p += 1 }
+                        continue
+                    }
+                    if d >= 48 && d <= 57 && ((w >> 32) & 255) == 34 {
+                        xs.push_u64_le(((a - 48) * 100 + (b - 48) * 10 + d - 48).to_f64().to_bits())
+                        m |= 1
+                        p += 5
+                        if c.src[p] == ',' { p += 1 }
+                        continue
+                    }
+                }
+            }
         }
         // 15桁までの整数の近道。先頭の0は文字列なので除く
         let q = if ch == '"' { p + 1 } else { p }
@@ -701,9 +723,10 @@ fn list(mut c: C, i: u64, at: u64) {
             f += 1
         }
         if f > q && (f == q + 1 || c.src[q] != '0') && (if ch == '"' { c.src[f] == '"' && !v.keep && !c.exact[i] } else { c.src[f] == ',' || c.src[f] == ']' }) {
-            xs.push(y.to_f64().to_bits())
+            xs.push_u64_le(y.to_f64().to_bits())
             m |= 1
             p = if ch == '"' { f + 1 } else { f }
+            if c.src[p] == ',' { p += 1 }
             continue
         }
         if ch == '"' {
@@ -715,16 +738,28 @@ fn list(mut c: C, i: u64, at: u64) {
                 before = json_value(mut c, 4, w, keep)
                 last = w
             }
-            xs.push(before)
+            if before >= TAG_STR { srel.push(xs.len() / 8) }
+            xs.push_u64_le(before)
             m |= kind_of(before, e == p + 1)
             p = e + 1
             continue
         }
         let e = p
-        while e < j.e && c.src[e] != ',' && c.src[e] > ' ' { e += 1 }
+        if j.e - j.s >= j.nx * 8 {
+            e = item_end(c, p, j.e.to_u64())
+        } else {
+            while e < j.e && c.src[e] != ',' && c.src[e] > ' ' { e += 1 }
+        }
         let k: u64 = if ch == 'n' { 0 } else { if ch == 't' { 1 } else { if ch == 'f' { 2 } else { 3 } } }
-        let x = json_value(mut c, k, R { s: p, e: e }, v.keep)
-        xs.push(x)
+        let r = R { s: p, e: e }
+        let x = if eqr(c, r, lastn) { beforen } else {
+            let y = json_value(mut c, k, r, v.keep)
+            lastn = r
+            beforen = y
+            y
+        }
+        if x >= TAG_STR { srel.push(xs.len() / 8) }
+        xs.push_u64_le(x)
         m |= kind_of(x, k == 0)
         p = e
     }
@@ -732,20 +767,21 @@ fn list(mut c: C, i: u64, at: u64) {
     if xs.len() == 0 { return }
     align(mut c)
     let d = c.img.len()
-    for x in xs { c.img.push_u64_le(x) }
-    if (m & 56) != 0 { for q in 0..xs.len() { if xs[q] >= TAG_STR { c.imgrel.push(d + q * 8) } } }
-    c.vs[i].n = xs.len()
+    c.img.append_copy(xs)
+    if (m & 56) != 0 { for q in srel { c.imgrel.push(d + q * 8) } }
+    let n = xs.len() / 8
+    c.vs[i].n = n
     c.vs[i].data = d
     putrel(mut c, at, d)
-    put32(mut c, at + 4, xs.len())
-    put32(mut c, at + 8, xs.len())
+    put32(mut c, at + 4, n)
+    put32(mut c, at + 8, n)
     put32(mut c, at + 12, if (m & 60) == 0 { 3 } else { 2 })
 }
 
 fn jnum(c: C, o: u64, k: str, d: f64) -> f64 {
     let n = c.get(o, k)
     if n == 0 { return d }
-    let v = number(c, c.r(n))
+    let v = if c.js[n].k == 3 { number_value(c, c.r(n)) } else { number(c, c.r(n)) }
     if v.ok { v.v } else { d }
 }
 
@@ -1774,11 +1810,9 @@ fn analyze_stmt(mut c: C, i: u64, mut state: Vec<u32>, mut exits: Vec<Vec<u32>>,
             if c.pstat[p] != 2u8 {
                 let _ = state_clear(mut state)
             } else if c.ps[p].y || c.ps[p].logs {
-                let end = c.endst[p].clone()
-                let _ = state_overwrite(mut state, end)
+                let _ = state_overwrite(mut state, c.endst[p])
             } else {
-                let end = c.endst[p].clone()
-                let _ = state_after(mut state, end)
+                let _ = state_after(mut state, c.endst[p])
             }
         }
         .StopThis => { exits.push(state.clone()) }
