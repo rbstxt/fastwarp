@@ -24,6 +24,7 @@ jobs:
       - uses: ./.github/actions/engine-wasm
       - run: |
           mv engine/dist engine/new
+          git fetch -q --depth=1 origin 170b687bb9acee8d372f47e812adf47b4bc62245
           git restore --source=170b687b engine/compiler
       - uses: ./.github/actions/engine-wasm
       - run: |
