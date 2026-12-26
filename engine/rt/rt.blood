@@ -3207,15 +3207,6 @@ priv fn list_set_start(l: u64, data: u64, cap: u32, gap: u32) needs { std.Unsafe
 @overflow(wrap)
 priv fn list_reset(l: u64) needs { std.Unsafe, Heap } {
     let flags: u32 = list_flags(l)
-    if (flags & STATIC) == 0u32 && list_data(l) != 0u64 {
-        // An emptied list gives its room back; a list of the static image keeps it.
-        fixed_free_inner((list_data(l) - list_gap(l).to_u64() * 8u64).to_u32())
-        wr32(l, 0u32)
-        wr32(l + 4u64, 0u32)
-        wr32(l + 8u64, 0u32)
-        wr32(l + 12u64, (flags & 3u32) | ALLNUM)
-        return
-    }
     let gap: u32 = list_gap(l)
     let data: u64 = list_data(l)
     let cap: u32 = list_cap(l)

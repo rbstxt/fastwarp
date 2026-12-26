@@ -298,13 +298,18 @@ export class CostumeStore {
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
-        if (source === this.canvas) this._releaseCanvas();
+        if (source === this.canvas && this._largeCanvas()) this._releaseCanvas();
         if (this.bytes > TEXTURE_BUDGET) this._evict();
         return variant;
     }
 
     // The rasterizing canvas is shared by every drawing. After a large picture it would keep the
-    // pixels it was given until the next one; the next call sizes it anyway.
+    // pixels it was given until the next one; the next call sizes it anyway. Small ones keep their
+    // room, which the next drawing of that size reuses without a new allocation.
+    _largeCanvas () {
+        return this.canvas.width * this.canvas.height > 1000000;
+    }
+
     _releaseCanvas () {
         this.canvas.width = this.canvas.height = 0;
     }
@@ -409,6 +414,10 @@ export class CostumeStore {
             silhouette: new Silhouette(),
             maxTextureScale: 1,
             open: async () => {
+                // A second call has nothing left to decode: the picture is already there, or its
+                // file was let go once it was decoded.
+                if (sourceReady(costume)) return;
+                if (!image && !pending) throw new Error('the picture was let go and its file is gone');
                 const decoded = image || await decodeImage(pending);
                 let source;
                 if (enlarged === 2) {
@@ -542,8 +551,7 @@ export class CostumeStore {
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
     prepareOutline () {
-        // Only the costumes worn at the start: the others are read when a sprite first asks about them.
-        this.outlined ||= this.costumes.filter(costume => costume && costume.worn && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
+        this.outlined ||= this.costumes.filter(costume => costume && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
         while (this.outlined.length) {
             const costume = this.outlined.pop(), size = Math.floor(costume.width) * Math.floor(costume.height);
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
@@ -662,7 +670,7 @@ export class CostumeStore {
         const canvas = this._rasterizeSvgMIP(costume, scale);
         silhouette.update(canvas);
         silhouette.unlazy();
-        if (canvas === this.canvas) this._releaseCanvas();
+        if (canvas === this.canvas && this._largeCanvas()) this._releaseCanvas();
         return silhouette;
     }
 
