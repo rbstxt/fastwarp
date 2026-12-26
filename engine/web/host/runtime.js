@@ -780,6 +780,10 @@ export class HostRuntime {
     }
 
     _step () {
+        if (this.info.records) {
+            const frame = this.info.records + 4;
+            this.values.writeI32(frame, this.values.readI32(frame) + 1);
+        }
         // Remove threads killed outside the previous sequencer pass, mirroring runtime._step.
         this.scheduler.sweep();
         this.updateFrameIO();

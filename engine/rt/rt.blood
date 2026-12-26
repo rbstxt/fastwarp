@@ -7696,10 +7696,19 @@ priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Uns
     for i in 0..rd32(d).to_u64() {
         let row = d + 768 + i * 64
         let f = rd32(row + 4)
-        if (f & bit) == 0 { continue }
+        if (f & bit) == 0 || (f & 8) != 0 { continue }
         let l = rd32(row).to_u64()
         let list = (f & 4) != 0
         let h = row + (if output { 32u64 } else { 8u64 })
+        if (f & 16) != 0 {
+            if !record_stamps(d, row, h, l, output, action) {
+                if matches { wr32(d + 20, i.to_u32() + 1) }
+                wr32(row + 52, rd32(row + 52) + 1)
+                if action != 0 || output { return false }
+                matches = false
+            }
+            continue
+        }
         let src = if list { list_data(l) } else { l }
         let len: u32 = if list { list_len(l) } else { 1 }
         let n = rd32(h + 8)
@@ -7786,12 +7795,11 @@ priv fn record_pen(d: u64, t: u64, action: u32) -> bool needs { std.Unsafe, Heap
 }
 
 @overflow(wrap)
-priv fn record_enter(d: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
+priv fn record_enter(d: u64, t: u64, probe: bool) -> u32 needs { std.Unsafe, Heap } {
     let drawing = (rd32(d + 8) & 1) != 0
     let mouse = (rd32(d + 8) & 2) != 0
-    wr32(d + 40, rd32(d + 40) + 1)
-    let ready = rd32(d + 12) == 1
-    wr32(d + 12, 0)
+    if probe { wr32(d + 40, rd32(d + 40) + 1) }
+    let ready = probe && rd32(d + 12) == 1
     if drawing && (rd32(CMD + 28) != 0 || rd32(CMD + 4) != 0 || rd32(CMD + 16) != 0) {
         wr32(d + 20, 0xfffffff1u32)
         return 0
@@ -7817,6 +7825,8 @@ priv fn record_enter(d: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
         }
         return 1
     }
+    if probe { return 0 }
+    wr32(d + 12, 0)
     if !record_values(d, false, 1) { return 0 }
     for i in 0..rd32(d).to_u64() {
         let row = d + 768 + 64 * i
@@ -7836,13 +7846,14 @@ priv fn record_enter(d: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
 
 @export("rt_record_enter")
 pub fn rt_record_enter(d: u32, t: u32) -> u32 {
-    provide { std.Unsafe, Heap } { record_enter(d.to_u64(), t.to_u64()) }
+    provide { std.Unsafe, Heap } { record_position(d.to_u64(), t.to_u64()) }
 }
 
 @export("rt_record_leave")
 pub fn rt_record_leave(table: u32, target: u32) -> u32 {
     provide { std.Unsafe, Heap } {
-        let d = table.to_u64()
+        let d = rd32(table.to_u64() + 44).to_u64()
+        if d == 0 { return 0 }
         let t = target.to_u64()
         let mode = rd32(d + 12)
         if mode < 2 { return 0 }
@@ -7853,4 +7864,134 @@ pub fn rt_record_leave(table: u32, target: u32) -> u32 {
         wr32(d + 12, 1)
         0
     }
+}
+
+/// 使用箇所を証明できた印だけ、値でなく一致する添字を保存する。
+@overflow(wrap)
+priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u32) -> bool needs { std.Unsafe, Heap } {
+    let value = rd64(rd32(row + 56).to_u64())
+    let x = std.f64.from_bits(value)
+    if !is_num(value) || x != x {
+        wr32(row + 60, 1)
+        return false
+    }
+    let n = list_len(l).to_u64()
+    let src = list_data(l)
+    if action != 1 && n != rd32(h + 8).to_u64() { return false }
+    if action == 3 { return true }
+    if action == 2 {
+        let indexes = rd32(h).to_u64()
+        for j in 0..rd32(h + 12).to_u64() {
+            wr64(src + rd32(indexes + j * 4).to_u64() * 8, value)
+        }
+        list_stir(l)
+        wr32(rd32(row + 28).to_u64(), 0)
+        return true
+    }
+    if action == 1 && !record_space(d, h, n * 4, false) { return false }
+    let indexes = rd32(h).to_u64()
+    let count: u64 = 0
+    let i: u64 = 0
+    let needle = std.simd.f64x2.splat(x)
+    while i < n {
+        if i + 2 <= n {
+            let z = std.ffi.Ptr.from_raw<simd<f64, 2>>(src + i * 8).read()
+            if (z == needle).bitmask() == 0 && (z == z).bitmask() == 3 {
+                i += 2
+                continue
+            }
+        }
+        let bits = rd64(src + i * 8)
+        if !is_num(bits) && !empty_text(bits) {
+            wr32(row + 60, 2)
+            return false
+        }
+        if std.f64.from_bits(bits) == x {
+            // 等しいがビットの違うゼロを上書きしたかは、比較だけでは分からない
+            if bits != value { return false }
+            if action == 1 { wr32(indexes + count * 4, i.to_u32()) }
+            else if count >= rd32(h + 12).to_u64() || rd32(indexes + count * 4).to_u64() != i { return false }
+            count += 1
+        }
+        i += 1
+    }
+    if action == 1 {
+        wr32(h + 8, n.to_u32())
+        wr32(h + 12, count.to_u32())
+        return true
+    }
+    count == rd32(h + 12).to_u64()
+}
+
+/// フレーム内の順番ごとに最大16個。末尾の位置は最後に使えた記録を試す。
+@overflow(wrap)
+priv fn position_record(base: u64, pos: u32) -> u64 needs { std.Unsafe, Heap } {
+    if pos == 0 { return base }
+    let bank = rd32(base + 56).to_u64()
+    if bank == 0 { return 0 }
+    let slot = bank + pos.to_u64() * 4
+    let d = rd32(slot).to_u64()
+    if d == 0 {
+        let bytes = rd32(base + 36)
+        let budget = rd32(base + 32).to_u64()
+        if rd32(budget) + bytes > 16777216 { return 0 }
+        d = fixed_alloc_inner(bytes).to_u64()
+        if d == 0 { return 0 }
+        wr32(budget, rd32(budget) + bytes)
+        wr32(slot, d.to_u32())
+        copy_bytes(d, base, 12)
+        copy_bytes(d + 28, base + 28, 12)
+    }
+    for j in 0..rd32(base).to_u64() {
+        let at = 768 + 64 * j
+        copy_bytes(d + at, base + at, 8)
+        wr32(d + at + 28, rd32(base + at + 28))
+        wr32(d + at + 56, rd32(base + at + 56))
+    }
+    d
+}
+
+@overflow(wrap)
+priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
+    let frame = rd32(rd32(base + 32).to_u64() + 4)
+    if frame != rd32(base + 760) {
+        wr32(base + 760, frame)
+        wr32(base + 756, 0)
+    }
+    let pos = rd32(base + 756)
+    wr32(base + 756, pos + 1)
+    wr32(base + 44, 0)
+    if pos != 0 && !record_space(base, base + 56, 64, false) { return 0 }
+    let d = if pos < 16 { position_record(base, pos) } else { 0u64 }
+    let last = rd32(base + 764)
+    let hit: u32 = 0
+    if d != 0 { hit = record_enter(d, t, true) }
+    if hit == 0 && last != pos {
+        let other = position_record(base, last)
+        if other != 0 && record_enter(other, t, true) != 0 {
+            d = other
+            hit = 1
+        }
+    }
+    let bank = rd32(base + 56).to_u64()
+    if hit == 0 && bank != 0 {
+        let recent = rd32(bank)
+        if recent != pos && recent != last {
+            let other = position_record(base, recent)
+            if other != 0 && record_enter(other, t, true) != 0 {
+                d = other
+                hit = 1
+                wr32(base + 764, recent)
+            }
+        }
+    }
+    if d == 0 { return 0 }
+    if hit == 0 {
+        let _ = record_enter(d, t, false)
+        if bank != 0 { wr32(bank, pos) }
+    } else if pos < 16 && (pos == 0 && d == base || pos != 0 && rd32(rd32(base + 56).to_u64() + pos.to_u64() * 4).to_u64() == d) {
+        wr32(base + 764, pos)
+    }
+    wr32(base + 44, d.to_u32())
+    hit
 }
