@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 18
     strategy:
       fail-fast: false
-      matrix: { part: [0,1,2,3,4,5] }
+      matrix: { part: [0,1,2,3,4,5,6,7,8,9] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,10 +23,8 @@ jobs:
           git -C "$RUNNER_TEMP/p" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
           git -C "$RUNNER_TEMP/p" checkout -q FETCH_HEAD
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/p" all.json > ids
-          printf '%s\n' 486632504:25,28,33,34 548530933:1,5 552647396:13 600000221:58,61,67 622435399:34 868871493:17 1396193141:1 1258942019:2 1236379243: 773642546: 775204207: 1440095571: 833606383: 853184875: > wanted
-          for pair in $(awk -v p="$PART" 'NR%6==p' wanted); do
-            id=${pair%:*}
-            export FOCUS=${pair#*:}
+          (echo '1236379243 395531778 853184875 164324717 775204207 1351734033 1257558625 1321736078 884489591 825356154 1252864080 861549676 895132505 425324462' | tr ' ' '\n'; head -50 ids) | awk '!seen[$0]++' > wanted
+          for id in $(awk -v p="$PART" 'NR%10==p' wanted); do
             if grep -qx "$id" ids; then
               timeout 65 node tools/conform/fetch-replay.mjs --manifest all.json --root replay --ids "$id" >/dev/null 2>&1 || true
               d=corpus/replay/$id
@@ -34,10 +32,9 @@ jobs:
               timeout 75 node tools/corpus/fetch.mjs "$id" >/dev/null 2>&1 || true
               d=corpus/$id
             fi
-            for rep in 1 2 3; do
+
               timeout 110 node --max-old-space-size=2500 reuse.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(PROC|RESULT) [0-9. ]+$' >> "$PART.txt" || echo "FAIL $id" >> "$PART.txt"
-              if test -z "$FOCUS"; then break; fi
-            done
+
           done
       - uses: actions/upload-artifact@v4
         with:

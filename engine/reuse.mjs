@@ -99,104 +99,21 @@ const DRAG_DISTANCE=3,DRAG_HOLD_MS=400
     // The pointer starts at the middle of the stage; touching tests use the same pointer.
     pointer(0, 0);
   };
-let serial=0
-for(const t of project.targets){
- const B=t.blocks, defs=new Map()
- for(const b of Object.values(B))if(b.opcode==='procedures_definition'){
- const m=B[b.inputs.custom_block[1]].mutation
- defs.set(m.proccode,{b,m})
- }
- for(const {b,m} of defs.values()){
- if(String(m.warp)!=='true')continue
- const p={i:P.length,r:new Set,w:new Set,bad:false,s:false,h:[],n:0,k:[0,0,0],ms:0},seen=new Set
- P.push(p)
- function walk(x){
- if(Array.isArray(x)){if([12,13].includes(x[0]))p.r.add(x[2]);return}
- if(!B[x]||seen.has(x))return
- seen.add(x)
- const a=B[x],o=a.opcode,f=a.fields||{},v=(f.LIST||f.VARIABLE)?.[1]
- if(v){
- if(/setvariable|changevariable|addto|delete|insert|replace|for_each/.test(o))p.w.add(v)
- if(!/setvariable|deleteall/.test(o))p.r.add(v)
- }
- if(/^(motion|pen|looks)_/.test(o))p.s=true
- if(!/^(motion|pen|looks|data|operator|argument|procedures|control)_/.test(o)||/random|wait|stop|clone|forever|broadcast|backdrop|Backdro|say|think|layer|Layer|showvariable|hidevariable|showlist|hidelist|^motion_(goto$|pointtowards|glide|ifonedgebounce)/.test(o))p.bad=true
- if(o==='procedures_call')walk(defs.get(a.mutation.proccode)?.b.next)
- for(const i of Object.values(a.inputs||{}))walk(i[1])
- walk(a.next)
- }
- walk(b.next)
- }
- let idx=P.length-[...defs.values()].filter(({m})=>String(m.warp)==='true').length
- for(const {b,m} of defs.values()){
- if(String(m.warp)!=='true')continue
- const p=P[idx++],names=JSON.parse(m.argumentnames||'[]'),types=m.proccode.match(/%[bsn]/g)||[]
- p.a=names.length
- if(process.env.FOCUS && !process.env.FOCUS.split(",").includes(String(p.i)))continue
- let last=b
- while(B[last.next])last=B[last.next]
- function log(after,val,level){
- const x='__probe'+serial++
- B[x]={opcode:'procedures_call',parent:null,next:after.next,inputs:{arg0:val},fields:{},mutation:{tagName:'mutation',children:[],proccode:'\u200b\u200b'+level+'\u200b\u200b %s',argumentids:'["arg0"]',warp:'true'}}
- after.next=x
- }
- log(last,[1,[4,String(p.i)]],'error')
- log(b,[1,[4,String(p.i)]],'log')
- names.forEach((name,j)=>{
- const x='__arg'+serial++
- B[x]={opcode:'argument_reporter_'+(types[j]==='%b'?'boolean':'string_number'),inputs:{},fields:{VALUE:[name,null]},next:null}
- log(b,[2,x],'warn')
- })
- }
-}
-const stack=[],args=[],bits=new Float64Array(1),u=new BigUint64Array(bits.buffer)
-function val(x){if(typeof x!=='number')return x;bits[0]=x;return u[0]}
-let keyMs=0;let total=0,start,save=0,calls=0
-function tick(){let dt=performance.now()-start;total+=dt;if(stack.at(-1)?.hit)save+=dt}
-function log(level,x,t){
- tick();const mark=performance.now()
- if(level==='warn')args.push(val(x))
- else if(level==='log'){
- const p=P[+x];if(!p)throw Error('marker')
- p.n++;calls++
- const a=args.splice(0)
- if(p.s)a.push(...new BigUint64Array(runtime.memory.buffer,t.ptr,23))
- if(!p.entries)p.entries=[...p.r].map(v=>{for(const z of [t,runtime.targets[0]])for(const l of [false,true]){
- const e=(l?z.info.lists:z.info.variables).find(e=>e.id===v)
- if(e)return [z===t,e,l]
- }p.bad=true;return null}).filter(Boolean)
- for(const [own,e,l] of p.entries){
- const z=own?t:runtime.targets[0]
- if(l){const n=z.listLength(e);a.push(n);const mem=runtime.memory.buffer,h=new Uint32Array(mem,z.variableAddress(e),4)
- if(h[3]&1){a.push(Buffer.from(new Uint8Array(mem,h[0],8*n)));continue}
- if(n>30000){p.bad=true;continue}
- for(const y of z.readListItems(e,0,n))a.push(val(y))
- }else a.push(val(z.readVariable(e)))
- }
- const j=p.h.findIndex(b=>a.length===b.length&&a.every((v,i)=>v===b[i]||(Buffer.isBuffer(v)&&Buffer.isBuffer(b[i])&&v.equals(b[i]))))
- ;[1,4,16].forEach((n,i)=>{if(j>=0&&j<n)p.k[i]++})
- stack.push({p,a,time:total,hit:stack.at(-1)?.hit||(!p.bad&&j>=0)})
- }else{
- const q=stack.pop()
- if(!q||q.p.i!==+x){stack.length=0;start=performance.now();return}
- q.p.ms+=total-q.time;q.p.h.unshift(q.a);q.p.h.length=Math.min(16,q.p.h.length)
- }
- keyMs+=performance.now()-mark;start=performance.now()
-}
-const {runtime}=await loadProjectData({projectBytes:Buffer.from(JSON.stringify(project)),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env:{log}})
-const ctx={runtime,interval:1000/(recording?.framerate||30)};let next=0,f=0
+
+for(const mode of ['checkReuse','off','reuse']){
+let seed=1
+const env={log(){},random:()=> (seed=seed*16807%2147483647)/2147483647,[mode]:true}
+const {runtime,timing}=await loadProjectData({projectBytes:read(dir+'/project.json'),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env})
+const ctx={runtime,interval:1000/(recording?.framerate||30)}
+let next=0,ms=0
 if(recording){setupBWInput(ctx,recording);runtime.scheduler.timer={start(){},time:()=>0,timeElapsed:()=>0}}
 else runtime.greenFlag()
-const begin=performance.now(),epoch=Date.now()
-for(;f<Math.min(180,recording?.frames??180)&&performance.now()-begin<15000&&calls<500000;f++){
- if(recording)Date.now=()=>epoch+Math.floor(f*ctx.interval)
+for(let f=0;f<240;f++){
  if(recording){ctx.frame=f;runtime.scheduler.passLimit=recording.passes[f]??1
  while(recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
- start=performance.now();runtime.step();tick()
- if(stack.length){for(const q of stack)q.p.bad=true;stack.length=0}
+ const start=performance.now();runtime.step();if(f>=60)ms+=performance.now()-start
  await new Promise(r=>setImmediate(r))
 }
-const pct=x=>+(100*x/total).toFixed(3)
-console.log('RESULT',id,f,calls,pct(save),+!!recording,total.toFixed(3),keyMs.toFixed(3))
-for(const p of P.slice(1))if(p.n)console.log('PROC',id,p.i,pct(p.ms),p.n,...p.k,p.a,p.r.size,p.w.size,+p.s,+p.bad)
+console.log('RESULT',id,['off','reuse','checkReuse'].indexOf(mode),240,+!!recording,(ms/180).toFixed(5),timing.compile.toFixed(3),Number(runtime.projectExports.reuse_hits?.value??0),+!!runtime.projectExports.reuse_hits)
+}
 process.exit()
