@@ -118,7 +118,7 @@ const spy = () => {
         wrap(proto, 'bindFramebuffer');
         wrap(proto, 'blitFramebuffer', args => ({px: Math.round(Math.abs((args[2] - args[0]) * (args[3] - args[1])))}));
         wrap(proto, 'bufferData', bufferInfo);
-        wrap(proto, 'bufferSubData', args => ({bytes: args[1]?.byteLength || 0}));
+        wrap(proto, 'bufferSubData', args => ({bytes: args[2]?.byteLength || 0}));
         wrap(proto, 'drawArrays', args => drawInfo('drawArrays', args));
         wrap(proto, 'drawElements', args => drawInfo('drawElements', args));
         wrap(proto, 'drawArraysInstanced', args => drawInfo('drawArraysInstanced', args));
