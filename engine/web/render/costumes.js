@@ -110,10 +110,8 @@ class TextureAtlas {
         }
         if (!page) {
             // Progressive atlas page sizing: start at 512 (1 MB) so lightweight projects skip 16 MB
-            // zero-fill GPU stalls on frame 0, keep to 1024 (4 MB) pages while a few hold everything,
-            // and only then use 2048 pages. A 2048 page that is mostly empty wastes up to 12 MB more
-            // than the pictures in it.
-            const want = this.pages.length === 0 ? 512 : this.pages.length <= 3 ? 1024 : this.pageSize;
+            // zero-fill GPU stalls on frame 0, then grow 1024 -> 2048 for texture-heavy projects.
+            const want = this.pages.length === 0 ? 512 : this.pages.length === 1 ? 1024 : this.pageSize;
             const need = Math.max(want, cellW, cellH);
             const size = Math.min(this.pageSize, need <= 512 ? 512 : need <= 1024 ? 1024 : this.pageSize);
             if (onSpare) onSpare();
@@ -298,15 +296,8 @@ export class CostumeStore {
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
-        if (source === this.canvas) this._releaseCanvas();
         if (this.bytes > TEXTURE_BUDGET) this._evict();
         return variant;
-    }
-
-    // The rasterizing canvas is shared by every drawing. After a large picture it would keep the
-    // pixels it was given until the next one; the next call sizes it anyway.
-    _releaseCanvas () {
-        this.canvas.width = this.canvas.height = 0;
     }
 
     _evict () {
@@ -388,11 +379,7 @@ export class CostumeStore {
     openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
 
     async _addBitmap (bytes, cx, cy, res) {
-        const known = imageHeader(bytes);
-        let image = known ? null : await decodeImage(bytes);
-        // The encoded file is only needed until the picture is decoded; a picture that fails to open
-        // keeps it for the next try.
-        let pending = image ? null : bytes;
+        const known = imageHeader(bytes), image = known ? null : await decodeImage(bytes);
         const enlarged = res === 1 ? 2 : 1, effectiveRes = enlarged === 2 ? 2 : res || 2;
         const [pixelWidth, pixelHeight] = (known || imageSize(image)).map(size => size * enlarged);
         const costume = {
@@ -409,19 +396,9 @@ export class CostumeStore {
             silhouette: new Silhouette(),
             maxTextureScale: 1,
             open: async () => {
-                const decoded = image || await decodeImage(pending);
-                let source;
-                if (enlarged === 2) {
-                    source = resizeNearest(decoded, pixelWidth, pixelHeight);
-                    // The enlarged canvas holds the picture now.
-                    if (typeof decoded.close === 'function') decoded.close();
-                } else {
-                    source = decoded;
-                }
-                costume.source = source;
-                costume.silhouette.update(source);
-                image = null;
-                pending = null;
+                const decoded = image || await decodeImage(bytes);
+                costume.source = enlarged === 2 ? resizeNearest(decoded, pixelWidth, pixelHeight) : decoded;
+                costume.silhouette.update(costume.source);
             }
         };
         if (!this.lazy || !known) await this.open(costume);
@@ -542,8 +519,7 @@ export class CostumeStore {
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
     prepareOutline () {
-        // Only the costumes worn at the start: the others are read when a sprite first asks about them.
-        this.outlined ||= this.costumes.filter(costume => costume && costume.worn && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
+        this.outlined ||= this.costumes.filter(costume => costume && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
         while (this.outlined.length) {
             const costume = this.outlined.pop(), size = Math.floor(costume.width) * Math.floor(costume.height);
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
@@ -659,10 +635,8 @@ export class CostumeStore {
     // what a sprite touches would change with them.
     _outline (costume, scale) {
         const silhouette = new Silhouette();
-        const canvas = this._rasterizeSvgMIP(costume, scale);
-        silhouette.update(canvas);
+        silhouette.update(this._rasterizeSvgMIP(costume, scale));
         silhouette.unlazy();
-        if (canvas === this.canvas) this._releaseCanvas();
         return silhouette;
     }
 

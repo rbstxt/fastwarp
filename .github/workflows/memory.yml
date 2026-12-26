@@ -3,7 +3,7 @@
 # committed, cached or uploaded; only the numbers go into the result JSON.
 name: Memory
 on:
-  push: { branches: [bench/memory] }
+  push: { branches: [bench/memory-base] }
   workflow_dispatch:
     inputs:
       ids: { description: "Project IDs separated by spaces (empty: the bench list)", default: "" }
