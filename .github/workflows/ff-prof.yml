@@ -1,7 +1,11 @@
 # Profiles the first frames of seven light ScratchBench projects in FastWarp's engine on Linux.
 # Project files and recordings are fetched only in the job and never committed or uploaded.
 name: ff-prof
-on: { push: { branches: [bench/ff2] } }
+on:
+  workflow_dispatch:
+    inputs:
+      id: { description: "Project ID", default: "625878759" }
+      ref: { description: "Ref to check out (default: this workflow's ref)", default: "" }
 permissions: { contents: read }
 jobs:
   prof:
@@ -9,9 +13,10 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: { id: [318213127, 413927134, 625878759, 258666126, 1044907724, 16586232, 1187984452] }
+      matrix: { id: ["${{ inputs.id }}"] }
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref || github.ref }}" }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm

@@ -102,7 +102,7 @@ const frames = +(opt.frames ?? 3);
 const reps = +(opt.reps ?? 1);
 const corpusRoot = opt['corpus-root'] ?? 'replay';
 const recordDir = opt.recordings ?? 'corpus/first-recordings';
-const conditions = (opt.conditions ?? 'base,trace,eager,nolazy,draw').split(',').map(x => x.trim()).filter(Boolean);
+const conditions = (opt.conditions ?? 'base,prof,trace,eager,nolazy,draw').split(',').map(x => x.trim()).filter(Boolean);
 
 const INSTRUMENT = () => {
   const ff = window.__ff = {
@@ -224,7 +224,7 @@ async function runCondition(id, recording, projectJson, condition, opt) {
   const flags = condition === 'eager' ? '--no-wasm-lazy-compilation' : condition === 'nolazy' ? '--no-lazy' : null;
   const withDrawing = condition === 'draw';
   const trace = condition === 'trace';
-  const profile = condition === 'base';
+  const profile = condition === 'prof';
   const s = await serve(), br = await launchWith(flags);
   const page = await br.newPage({ viewport: { width: 480, height: 360 } });
   page.setDefaultTimeout(120_000);
