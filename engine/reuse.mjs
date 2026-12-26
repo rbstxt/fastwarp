@@ -100,10 +100,12 @@ const DRAG_DISTANCE=3,DRAG_HOLD_MS=400
     pointer(0, 0);
   };
 
-for(const mode of ['checkReuse','off','reuse']){
+import {analyze,start,stop} from './profile.mjs'
+analyze(project)
+for(const mode of ['off']){
 let seed=1
 const env={log(){},random:()=> (seed=seed*16807%2147483647)/2147483647,[mode]:true}
-const {runtime,timing}=await loadProjectData({projectBytes:read(dir+'/project.json'),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env})
+const {runtime,timing}=await loadProjectData({projectBytes:Buffer.from(JSON.stringify(project)),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env})
 const ctx={runtime,interval:1000/(recording?.framerate||30)}
 let next=0,ms=0
 if(recording){setupBWInput(ctx,recording);runtime.scheduler.timer={start(){},time:()=>0,timeElapsed:()=>0}}
@@ -111,9 +113,9 @@ else runtime.greenFlag()
 for(let f=0;f<240;f++){
  if(recording){ctx.frame=f;runtime.scheduler.passLimit=recording.passes[f]??1
  while(recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
- const start=performance.now();runtime.step();if(f>=60)ms+=performance.now()-start
+ if(f===60)await start();const t=performance.now();runtime.step();if(f>=60)ms+=performance.now()-t
  await new Promise(r=>setImmediate(r))
 }
-console.log('RESULT',id,['off','reuse','checkReuse'].indexOf(mode),240,+!!recording,(ms/180).toFixed(5),timing.compile.toFixed(3),Number(runtime.projectExports.reuse_hits?.value??0),+!!runtime.projectExports.reuse_hits)
+await stop(id,ms/180)
 }
 process.exit()
