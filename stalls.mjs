@@ -333,10 +333,59 @@ const engines = {
     }
 };
 
+
+// What the paravirtual device itself costs: big texture uploads, small ones, and a first readback.
+const micro = async page => {
+    return await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 8;
+        const gl = canvas.getContext('webgl2');
+        if (!gl) return {error: 'no webgl2'};
+        const px = new Uint8Array(4), out = {};
+        const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        const time = (label, fn) => {
+            fn();
+            const a = performance.now();
+            sync();
+            out[label] = +(performance.now() - a).toFixed(1);
+        };
+        // Upload N MB as one texture, then wait for the device. Repeated twice: cold and warm.
+        const big = new Uint8Array(1536 * 1536 * 4);
+        for (const round of ['cold', 'warm']) {
+            const tex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1536, 1536, 0, gl.RGBA, gl.UNSIGNED_BYTE, big);
+            time('upload9mb-' + round, () => {});
+            gl.deleteTexture(tex);
+        }
+        // The same bytes in frame-sized pieces, the way atlases grow.
+        {
+            const tex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1536, 1536, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            const piece = new Uint8Array(512 * 512 * 4);
+            time('upload9mb-in-1mb-pieces', () => {
+                for (let i = 0; i < 9; i++) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, (i % 3) * 512, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, piece);
+            });
+            gl.deleteTexture(tex);
+        }
+        // A 3 MB buffer upload, like a frame of pen lines.
+        const lines = new Uint8Array(3 * 1024 * 1024), buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, lines.byteLength, gl.STREAM_DRAW);
+        time('buffer3mb', () => gl.bufferSubData(gl.ARRAY_BUFFER, 0, lines));
+        gl.deleteBuffer(buf);
+        // An empty frame's sync, for scale.
+        time('idle-sync', () => {});
+        time('idle-sync2', () => {});
+        return out;
+    });
+};
 for (const name of ORDER) {
     try {
         browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
         const began = performance.now(), page = await engines[name](), load = Math.round(performance.now() - began - 3000);
+        console.log('MICRO', JSON.stringify({id, name, ...(await micro(page))}));
         for (let run = 1; run <= 2; run++) {
             const before = await usage();
             if (+process.env.PREWAIT) await page.waitForTimeout(+process.env.PREWAIT);
