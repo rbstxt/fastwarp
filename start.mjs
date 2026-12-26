@@ -2,8 +2,8 @@
 // the GPU, and within those the calls that hand over pictures (up) and prepare shaders (prog).
 import {chromium} from 'playwright';
 const FROM = [0, 1, 10, 60, 120];
-const ORDER = ['warmsplit', 'rivalsplit', 'split'];
-const PORT = {fast: 8124, split: 8124, warm: 8125, warmsplit: 8125};
+const ORDER = ['skip', 'fast', 'look', 'warm', 'rival', 'rival', 'warm', 'look', 'fast'];
+const PORT = {skip: 8124, look: 8126, fast: 8124, split: 8124, warm: 8125, warmsplit: 8125};
 for (const id of process.argv.slice(2)) for (const name of ORDER) {
     const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
     try {
@@ -61,6 +61,9 @@ for (const id of process.argv.slice(2)) for (const name of ORDER) {
             const px = new Uint8Array(4), out = []; let script = 0, t0 = 0, before, ops = null, backlog = 0;
             const start = () => { before = {...acc}; };
             const done = (gl, a) => { const b = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = performance.now(); out.push([script, b - a - script, c - b, acc.up - before.up, acc.ups - before.ups, acc.prog - before.prog, acc.draws - before.draws, a - t0]); };
+            // The first read of a canvas makes a pipeline of its own, which no player ever needs: have it made now.
+            for (const c of document.querySelectorAll('canvas')) { if (c.id === 'rustwarp-canvas') continue; const g = c.getContext('webgl2'); if (g) { g.bindFramebuffer(g.FRAMEBUFFER, null); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); } }
+            await new Promise(r => setTimeout(r, 200));
             t0 = performance.now();
             if (fast) {
                 const step = vm.runtime._step;
@@ -86,6 +89,7 @@ for (const id of process.argv.slice(2)) for (const name of ORDER) {
             return {out, ops, backlog};
         }, [fast, name.endsWith('split')]);
         const mean = (l, k) => (l.reduce((a, f) => a + f[k], 0) / l.length).toFixed(2);
+        if (name === 'skip') { await browser.close(); continue; }
         console.log('ROW', id, name, 'load', load, 'frames', r.length, 'first frame begins', r[0][7].toFixed(0));
         if (ops) { console.log('ROW', id, name, 'backlog', backlog.toFixed(1)); for (const [k, [n, sum, most]] of Object.entries(ops).sort((a, b) => b[1][1] - a[1][1]).slice(0, 7)) console.log('ROW', id, name, 'OP', sum.toFixed(1).padStart(7), 'n', String(n).padStart(5), 'most', most.toFixed(1).padStart(6), k); }
         FROM.forEach((a, i) => { const l = r.slice(a, FROM[i + 1] ?? r.length); if (l.length) console.log('ROW', id.padEnd(11), name.padEnd(6), String(a + 1).padStart(4), ['script', 'js', 'gpu', 'up', 'ups', 'prog', 'draws'].map((n, k) => `${n} ${mean(l, k).padStart(7)}`).join('  '), ' worst', Math.max(...l.map(f => f[0] + f[1] + f[2])).toFixed(1)); });

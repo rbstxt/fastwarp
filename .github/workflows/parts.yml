@@ -18,10 +18,11 @@ jobs:
           . ./runs
           until gh run download $NEW -R ${{ github.repository }} -n web-dist -D new; do sleep 20; done
           until gh run download $WARM -R ${{ github.repository }} -n web-dist -D warm; do sleep 20; done
+          until gh run download $LOOK -R ${{ github.repository }} -n web-dist -D look; do sleep 20; done
           git clone -q https://github.com/TurboTurboWarp/1.git rival && git -C rival checkout -q 682ce7a
           git config --global url.https://github.com/.insteadOf ssh://git@github.com/
           mkdir svgdep && (cd svgdep && npm init -y >/dev/null && npm i --ignore-scripts esbuild@0.28.2 'git+https://github.com/TurboWarp/scratch-svg-renderer.git#7c794e3996ae045b217af58f2733ffce9179bcf8' 2>&1 | tail -4; node node_modules/esbuild/install.js; cp ../rival/tools/build-svg.mjs . && mkdir dist && node build-svg.mjs && cp dist/svg.js ../rival/dist/)
           ls -la rival/dist; test -s rival/dist/svg.js
           perl -pi -e 's/^let cur = null/window.__cur = () => cur;\nlet cur = null/; s/frame = 1000 \/ player\.core\.info\.fps/frame = 1000 \/ (+new URLSearchParams(location.search).get("fps") || player.core.info.fps)/' rival/web/app.js
-          PORT=8124 node serve.mjs new & PORT=8125 node serve.mjs warm & node rival/tools/serve.mjs 8137 & sleep 4
+          PORT=8124 node serve.mjs new & PORT=8125 node serve.mjs warm & PORT=8126 node serve.mjs look & node rival/tools/serve.mjs 8137 & sleep 4
           node start.mjs ${{ matrix.ids }}
