@@ -24,9 +24,9 @@ fn C.field_(mut c: C, o: u64, k: str, d: str) {
         c.w(d)
         return
     }
-    if c.js[n].k == 4 { c.w("\"") }
+    if (c.js[n].k & 7) == 4 { c.w("\"") }
     c.raw(c.r(n))
-    if c.js[n].k == 4 { c.w("\"") }
+    if (c.js[n].k & 7) == 4 { c.w("\"") }
 }
 
 /// srcのfrom以降でkを探し、その直後の位置。無ければNONE
@@ -59,12 +59,12 @@ fn config(mut c: C) {
         while i < c.js[cs].nx {
             let n = c.get(i + 1, "text")
             if n != 0 && seek(c, c.r(n), "_twconfig_") != NONE {
-                r = text(mut c, c.r(n))
+                r = text_node(mut c, n)
                 let a = seek(c, r, "{")
                 let b = seek(c, r, "_twconfig_")
                 if a != NONE { r = R { s: a - 1, e: b } }
             }
-            i = c.js[i + 1].nx
+            i = c.js[i + 1].nx.to_u64()
         }
     }
     c.w("\"config\":{\"framerate\":")
@@ -106,7 +106,7 @@ fn fonts(mut c: C) {
         c.w(",\"md5ext\":")
         c.field_(i, "md5ext", "null")
         c.w("}")
-        i = c.js[i].nx
+        i = c.js[i].nx.to_u64()
     }
     c.w("]")
 }
@@ -141,7 +141,7 @@ fn media(mut c: C, o: u64, k: str, sound: bool) {
             c.field_(i, "bitmapResolution", "1")
         }
         c.w("}")
-        i = c.js[i].nx
+        i = c.js[i].nx.to_u64()
     }
     c.w("]")
 }
@@ -277,15 +277,15 @@ pub fn write_info(mut c: C) {
                 c.w("\"")
                 c.raw(c.r(k))
                 c.w("\":")
-                let q = c.js[k + 1].k == 4
+                let q = (c.js[k + 1].k & 7) == 4
                 if q { c.w("\"") }
                 c.raw(c.r(k + 1))
                 if q { c.w("\"") }
             }
-            k = c.js[k + 1].nx
+            k = c.js[k + 1].nx.to_u64()
         }
         c.w("}")
-        i = c.js[i].nx
+        i = c.js[i].nx.to_u64()
     }
     c.w("]}")
 }

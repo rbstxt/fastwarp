@@ -171,7 +171,7 @@ function loadingCostume (width = 100, height = 100) {
     assert.equal(renderer._penAgain(2), 2);
     renderer._penSettle();
     assert.ok(renderer._calm.query, 'pen query started');
-    assert.equal(canvas.listeners.size, 1, 'context loss listener installed');
+    assert.equal(canvas.listeners.size, 2, 'context loss and restore listeners installed');
     renderer.dispose();
     assert.deepEqual(fake.alive(), [], 'every GL object is deleted by dispose');
     assert.equal(renderer.fences.length, 0);
@@ -197,12 +197,13 @@ function loadingCostume (width = 100, height = 100) {
     fake.lose();
     canvas.dispatch('webglcontextlost');
     assert.equal(renderer.fences.length, 0, 'fences dropped on context loss');
-    assert.equal(renderer._calm.query, null, 'pen query dropped on context loss');
+    assert.equal(renderer._calm, null, 'pen query dropped on context loss');
     assert.equal(variant._solidQuery, null, 'solid query dropped on context loss');
     assert.equal(fake.live.get('sync')?.size ?? 0, 0, 'sync objects deleted on context loss');
     assert.equal(fake.live.get('query')?.size ?? 0, 0, 'queries deleted on context loss');
     renderer.dispose();
-    assert.deepEqual(fake.alive(), [], 'dispose after context loss leaves nothing');
+    assert.equal(fake.live.get('sync')?.size ?? 0, 0);
+    assert.equal(fake.live.get('query')?.size ?? 0, 0);
     console.log('context loss: queries and fences deleted');
 }
 

@@ -131,6 +131,11 @@ jobs:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
         run: bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/tests/blood.mjs
+      - name: WebGL context loss test
+        env:
+          SMOKE_TIMEOUT_MS: "120000"
+          SMOKE_GPU_ARGS: ${{ env.GPU_ARGS }}
+        run: bash .github/scripts/run-web-smoke.sh 5176 editor.html /tmp/http-context.log web/tests/context-loss.mjs
       - name: Packaged project runs offline
         env:
           SMOKE_TIMEOUT_MS: "120000"

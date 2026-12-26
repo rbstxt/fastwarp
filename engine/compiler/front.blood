@@ -43,7 +43,7 @@ pub fn konst(mut c: C, r: R, keep: bool) -> u64 {
 /// 入力値やフィールド値。JSONの数値なら数値、文字列は konst の規則に従う
 fn literal_at(mut c: C, n: u64, keep: bool) -> u64 {
     if n != 0 && c.js[n].k == 3 {
-        let v = number(c, c.r(n))
+        let v = number_value(c, c.r(n))
         if v.ok { return num(mut c, v.v) }
         return num(mut c, 0.0)
     }
@@ -56,7 +56,7 @@ fn literal_at(mut c: C, n: u64, keep: bool) -> u64 {
 }
 
 /// JSONの文字列・数値・真偽値の中身
-fn scalar(mut c: C, n: u64) -> R { if c.js[n].k == 4 { text(mut c, c.r(n)) } else { c.r(n) } }
+fn scalar(mut c: C, n: u64) -> R { if (c.js[n].k & 7) == 4 { text_node(mut c, n) } else { c.r(n) } }
 
 fn color(mut c: C, r: R) -> u64 {
     let n = r.e - r.s
@@ -85,7 +85,7 @@ fn variable(mut c: C, id: R, name: R, list: bool) -> u64 {
 }
 
 pub fn add_var(mut c: C, t: u64, id: R, name: R, list: bool, init: u64) -> u64 {
-    c.vs.push(V { t: t, id: id, name: name, list: list, off: 0, m: if init == 0 && !list { 1 } else { 0 }, init: init, keep: false, nogen: false, fixed: list, n: 0, data: 0 })
+    c.vs.push(V { t: t, id: id, name: name, list: list, off: 0, m: if init == 0 && !list { 1 } else { 0 }, init: init, keep: false, nogen: false, fixed: list, n: 0, data: 0, lit: 0 })
     c.insert(tg(t, 1), id, c.vs.len() - 1)
     c.vs.len() - 1
 }
@@ -124,7 +124,7 @@ fn list_place(mut c: C, i: u64, l: u64) -> u64 { if is_text(c, i, "last") { node
 fn input(mut c: C, arr: u64, keep: bool) -> u64 {
     let v = c.at(arr, 1)
     if v == 0 { return num(mut c, 0.0) }
-    if c.js[v].k == 4 {
+    if (c.js[v].k & 7) == 4 {
         let b = block(c, c.r(v))
         if b == 0 { return num(mut c, 0.0) }
         return expr(mut c, b, keep)
@@ -213,7 +213,7 @@ fn ext_stmt(mut c: C, b: u64, o: R) -> u64 {
 fn log_stmt(mut c: C, b: u64) -> u64 {
     let n = c.get(c.get(b, "mutation"), "proccode")
     if n == 0 { return 0 }
-    let code = text(mut c, c.r(n))
+    let code = text_node(mut c, n)
     let names: Vec<str> = ["log", "warn", "error"]
     for i in 0..names.len() {
         let o: Vec<u8> = []
@@ -441,7 +441,7 @@ fn call(mut c: C, b: u64) -> u64 {
         let k = ins + 1
         while k < c.js[ins].nx {
             if eqr(c, c.r(k), idr) { a = k + 1 }
-            k = c.js[k + 1].nx
+            k = c.js[k + 1].nx.to_u64()
         }
         let v = c.at(a, 1)
         if v == 0 || c.js[v].k == 0 {
@@ -461,7 +461,7 @@ fn call(mut c: C, b: u64) -> u64 {
 fn parsed(mut c: C, n: u64) -> u64 {
     if n == 0 { return 0 }
     if c.js[n].k == 5 { return n }
-    let r = text(mut c, c.r(n))
+    let r = text_node(mut c, n)
     if r.e == r.s { return 0 }
     let at = c.js.len()
     let _ = value(mut c, r.s, 9, 0)
@@ -500,7 +500,7 @@ fn s1(mut c: C, op: Sp, b: u64, k: str) -> u64 {
 
 fn sub(mut c: C, b: u64, k: str) -> u64 {
     let v = c.at(c.get(c.get(b, "inputs"), k), 1)
-    if v == 0 || c.js[v].k != 4 { return 0 }
+    if v == 0 || (c.js[v].k & 7) != 4 { return 0 }
     stack(mut c, block(c, c.r(v)))
 }
 
@@ -516,7 +516,7 @@ pub fn stack(mut c: C, b0: u64) -> u64 {
             last = s
         }
         let nx = c.get(b, "next")
-        b = if nx == 0 || c.js[nx].k != 4 { 0 } else { block(c, c.r(nx)) }
+        b = if nx == 0 || (c.js[nx].k & 7) != 4 { 0 } else { block(c, c.r(nx)) }
     }
     head
 }
@@ -849,7 +849,7 @@ pub fn front(mut c: C) {
         while sounds != 0 && x < c.js[sounds].nx {
             let r = scalar(mut c, c.get(x, "name"))
             c.insert(T_NAME, r, i)
-            x = c.js[x].nx
+            x = c.js[x].nx.to_u64()
         }
         variables(mut c, t, c.get(j, "variables"), false)
         variables(mut c, t, c.get(j, "lists"), true)
@@ -860,7 +860,7 @@ pub fn front(mut c: C) {
         let i = casts + 1
         while i < c.js[casts].nx {
             c.insert(T_CAST, c.r(i), i + 1)
-            i = c.js[i + 1].nx
+            i = c.js[i + 1].nx.to_u64()
         }
     }
     for t in 0..n {
@@ -875,7 +875,7 @@ pub fn front(mut c: C) {
         c.p = i
         c.warp = p.warp
         let nx = c.get(p.def, "next")
-        let body = if nx == 0 || c.js[nx].k != 4 { 0 } else { stack(mut c, block(c, c.r(nx))) }
+        let body = if nx == 0 || (c.js[nx].k & 7) != 4 { 0 } else { stack(mut c, block(c, c.r(nx))) }
         c.ps[i].body = body
         i += 1
     }
@@ -895,7 +895,7 @@ fn costume_names(mut c: C, cs: u64) {
             c.insert(T_CONF, r, i)
             c.conflict = true
         }
-        x = c.js[x].nx
+        x = c.js[x].nx.to_u64()
     }
 }
 
@@ -907,7 +907,7 @@ fn variables(mut c: C, t: u64, o: u64, list: bool) {
     while i < c.js[o].nx {
         let name = scalar(mut c, c.at(i + 1, 0))
         let _ = add_var(mut c, t, c.r(i), name, list, c.at(i + 1, 1))
-        i = c.js[i + 1].nx
+        i = c.js[i + 1].nx.to_u64()
     }
 }
 
@@ -916,13 +916,13 @@ fn blocks(mut c: C, t: u64, o: u64) {
     let i = o + 1
     while i < c.js[o].nx {
         if c.js[i + 1].k == 6 { c.insert(tg(t, 0), c.r(i), i + 1) }
-        i = c.js[i + 1].nx
+        i = c.js[i + 1].nx.to_u64()
     }
     c.t = t
     i = o + 1
     while i < c.js[o].nx {
         let b = i + 1
-        i = c.js[b].nx
+        i = c.js[b].nx.to_u64()
         if c.js[b].k != 6 { continue }
         if op_is(c, b, "procedures_definition") {
             let pb = block(c, c.r(c.at(c.get(c.get(b, "inputs"), "custom_block"), 1)))
@@ -943,7 +943,7 @@ fn hats(mut c: C, t: u64, o: u64) {
     let i = o + 1
     while i < c.js[o].nx {
         let b = i + 1
-        i = c.js[b].nx
+        i = c.js[b].nx.to_u64()
         if c.js[b].k != 6 { continue }
         let q = c.r(c.get(b, "opcode"))
         if q.e < q.s + 11 || (c.src[q.s] != 'e' && c.src[q.s] != 'c' && c.src[q.s] != 'v') { continue }
@@ -1004,7 +1004,7 @@ fn hats(mut c: C, t: u64, o: u64) {
             first = stmt(mut c, .Edge, x, v, 0)
         }
         let nx = c.get(b, "next")
-        let body = if nx == 0 || c.js[nx].k != 4 { 0 } else { stack(mut c, block(c, c.r(nx))) }
+        let body = if nx == 0 || (c.js[nx].k & 7) != 4 { 0 } else { stack(mut c, block(c, c.r(nx))) }
         if first != 0 {
             c.ss[first].nx = body
             body = first

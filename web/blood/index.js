@@ -31,6 +31,9 @@ const PANE_INTERVAL = 100;
 // A shown list longer than this is compared less often than every frame.
 const LONG_LIST = 2000;
 const GUEST_LIST_ITEMS = 20000;
+// How long (in ms with the page visible) a lost WebGL context may take to come back before the
+// stage goes back to scratch-vm. Phones restore a context only when the page is shown again.
+const RESTORE_WAIT = 5000;
 
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
@@ -49,7 +52,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let drift = 0; // counts frames in which scratch-vm's scripts may have changed its numbers
     let quiet = 0; // > 0 while changes come from here
     let flagTurn = 0;
-    let broken = false;
+    let broken = false; // the engine canvas's WebGL context is lost: scratch-vm runs until it is back
+    let contextLost = false;
+    let lostTimer = 0;
+    let lostSince = 0;
+    let lostLeft = 0;
     let held = false; // somebody films scratch-render's canvas
     let picked = null; // the sprite or clone last pointed at
     let clicking = false;
@@ -86,6 +93,42 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (runtime.compilerOptions?.enabled === false) return 'compiler disabled';
         return null;
     }
+
+    // ---- When the WebGL context goes away
+
+    const pageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
+    function stopRestoreClock() {
+        if (lostTimer) clearTimeout(lostTimer);
+        lostTimer = 0;
+        lostSince = 0;
+    }
+
+    function armRestoreClock() {
+        if (lostTimer || !contextLost || !session || !pageVisible()) return;
+        lostSince = performance.now();
+        lostTimer = setTimeout(lostContextFallback, Math.max(0, lostLeft));
+    }
+
+    function pauseRestoreClock() {
+        if (!lostTimer) return;
+        clearTimeout(lostTimer);
+        lostTimer = 0;
+        lostLeft = Math.max(0, lostLeft - (performance.now() - lostSince));
+        lostSince = 0;
+    }
+
+    // The context did not come back: hand the stage to scratch-vm as an edit does, so the next
+    // green flag runs there. The engine can be used again once the context does come back.
+    function lostContextFallback() {
+        lostTimer = 0;
+        if (!contextLost || !session) return;
+        lostLeft = Math.max(0, lostLeft - (performance.now() - lostSince));
+        lostSince = 0;
+        if (!pageVisible()) return; // armed again when the page is shown
+        detach();
+    }
+
 
     // Blocks the debugger addon adds are ordinary custom block calls in the project data.
     function usesAddonBlocks() {
@@ -294,6 +337,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         perfMark('blood-attach-start');
         session = next;
         prepared = null;
+        if (contextLost) {
+            lostLeft = RESTORE_WAIT;
+            armRestoreClock();
+        }
         const {twin} = next;
         twin.monitors = monitorsOf(next);
         twin.onAsk = question => {
@@ -326,6 +373,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     function detach() {
         const old = session;
         if (!old) return;
+        stopRestoreClock();
+        lostLeft = RESTORE_WAIT;
         pull(true);
         const pen = penPicture(old);
         session = null;
@@ -355,6 +404,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     function penPicture({twin}) {
         try {
+            if (!renderer || renderer._lost) return null; // the pen layer went with the context
             const {gl, penFramebuffer: framebuffer} = renderer;
             const width = Math.round(twin.stageWidth * renderer.penQuality);
             const height = Math.round(twin.stageHeight * renderer.penQuality);
@@ -814,6 +864,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             perfMark('blood-flag-ready');
             if (turn !== flagTurn) return;
             if (next.disposed || next.state !== state()) return greenFlag();
+            // The context went away while the project was loading: scratch-vm runs it now, and the
+            // engine takes it back on a later green flag once the context has returned.
+            if (contextLost) return original.greenFlag();
             next.audio.begin();
             perfMark('blood-flag-audio');
             attach(next);
@@ -1104,17 +1157,32 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         session.question = null;
         session.twin.submitAnswer(answer);
     });
-    canvas.addEventListener('webglcontextlost', () => {
+    // These listeners were added before the renderer's own (it is made later), so the renderer
+    // answers second: it cancels the loss and rebuilds on the restore. The redraw therefore waits
+    // for a later task. While the context is gone the session keeps running on the renderer's CPU
+    // side; it is handed to scratch-vm only when no restore comes within RESTORE_WAIT visible ms.
+    canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        if (contextLost) return;
+        contextLost = true;
         broken = true;
-        if (!session) return;
-        const old = session;
-        pull(true);
-        session = null;
-        api.running = false;
-        dispose(old);
-        canvas.hidden = true;
-        for (const {target} of old.pairs) target.updateAllDrawableProperties();
-        vm.renderer.draw();
+        stopRestoreClock();
+        lostLeft = RESTORE_WAIT;
+        armRestoreClock();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+        contextLost = false;
+        broken = false;
+        stopRestoreClock();
+        lostLeft = RESTORE_WAIT;
+        setTimeout(() => {
+            if (!contextLost && session && renderer && !renderer._lost && !renderer._disposed) paint();
+        }, 0);
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!contextLost || !session) return;
+        if (pageVisible()) armRestoreClock();
+        else pauseRestoreClock();
     });
     return api;
 }

@@ -31,7 +31,7 @@ jobs:
         timeout-minutes: 3
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
-      - run: node tests/host/render-life.mjs
+      - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
@@ -52,19 +52,43 @@ jobs:
       - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
       - run: node compiler/test/fuzz.mjs ${{ matrix.args }}
       - { run: 'node compiler/test/fuzz.mjs ${{ matrix.args }}', env: { PAUSES: 1 } }
+      - { run: 'node compiler/test/fuzz.mjs ${{ matrix.args }}', env: { PAUSES: 2 } }
       - run: node compiler/test/fold.mjs 901 120
       - run: node compiler/test/recursion.mjs 77 400
+      - run: node compiler/test/blockcalls.mjs 77 200
       - run: node compiler/test/search.mjs 1 1500
       - run: node compiler/test/textfast.mjs
       - run: node compiler/test/gridloops.mjs
       - run: node compiler/test/hostwrites.mjs
+      - run: node compiler/test/cloneends.mjs
       - run: node compiler/test/deadentry.mjs
       - run: node compiler/test/listloops.mjs
       - run: node compiler/test/digittext.mjs
+      - run: node compiler/test/listinit.mjs
       - run: node compiler/test/fractions.mjs
       - run: node compiler/test/loopends.mjs
       - run: node ../tools/native-bench/fuzz-calls.mjs 1 1500 --browser
       - run: node ../tools/native-bench/fuzz-runs.mjs 1 1000 --browser
+
+  # Wide random projects through the real scheduler: clones, broadcasts, pausing custom blocks and lists.
+  # 3000 projects in six pieces; each piece is far below a minute even on the GitHub machines.
+  fuzz-wide:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: wasm, path: engine/dist }
+      - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
+      - run: node compiler/test/fuzz.mjs 101 500 1 wide
+      - run: node compiler/test/fuzz.mjs 1001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 2001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 3001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 4001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 5001 500 1 wide
 
   # Small projects in a browser, against results saved from TurboWarp.
   browser:
@@ -87,5 +111,6 @@ jobs:
         with: { name: font-conformance-pictures, path: engine/out/fonts/*.png, if-no-files-found: ignore }
       - run: node tests/render/glimpse.mjs 1500 && node tests/render/glimpse.mjs 1500 99991
       - run: node tests/render/high.mjs
+      - run: node tests/render/context.mjs
       - run: node tools/conform/player.mjs
       - run: node tools/conform/video.mjs
