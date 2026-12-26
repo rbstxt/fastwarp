@@ -22,7 +22,7 @@ defaults: { run: { working-directory: engine } }
 jobs:
   # A whole table divides the corpus over five Macs.
   measure:
-    if: inputs.ids == ''
+    if: inputs.ids == '' && inputs.kind != 'rehearse'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     strategy:
