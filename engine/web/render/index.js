@@ -583,6 +583,44 @@ class Renderer {
             gl.flush();
         }
         this._bindFramebuffer(null);
+        this._warmOperations();
+    }
+
+    // Behind every first use of an operation the driver may have work of its own: how a canvas is
+    // premultiplied into a texture, how a framebuffer is copied into one, how depth is discarded.
+    // On drivers that build that machinery lazily its cost otherwise lands inside the first frame
+    // that needs it. Run each of them once here, on the smallest data that takes the same path.
+    _warmOperations () {
+        const gl = this.gl;
+        this._activeTexture(SPARE_A);
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        try {
+            if (typeof document !== 'undefined') {
+                const source = document.createElement('canvas');
+                source.width = source.height = 2;
+                const context = source.getContext && source.getContext('2d');
+                if (context && context.fillRect) {
+                    context.fillRect(0, 0, 2, 2);
+                    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+                    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, source);
+                    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+                }
+            }
+        } catch (_) {
+            // Warming is best-effort: the first real upload still works wherever it happens.
+        }
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(16));
+        // The pen settling copy reads a color framebuffer into a texture.
+        const fb = gl.createFramebuffer();
+        this._bindFramebuffer(fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1);
+        this._bindFramebuffer(null);
+        gl.deleteFramebuffer(fb);
+        gl.deleteTexture(tex);
+        gl.flush();
     }
 
     // Drivers build a program's pipeline at its first real draw, inside whatever frame that is.
