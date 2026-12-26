@@ -469,6 +469,7 @@ pub fn list_of(mut c: C, head: u64) {
     let kept = c.kept.len()
     let share = c.warp && !breaks(c) && c.deep == 0
     while i != 0 {
+        if c.replay { version_barrier(mut c, c.ss[i]) }
         let e = batch_end(c, i)
         if e != i {
             clear_lcache(mut c)
@@ -985,6 +986,9 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
     let defer_stores = c.sm && c.warp && !c.deferred && (!s.y || only_watched(c, s)) && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    let record = if c.replay && defer_stores && s.op == Sp.Repeat && !s.y {
+        replay_begin(mut c, i, true)
+    } else { Replay { base: 0, clock: 0 } }
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
@@ -1380,6 +1384,7 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
     if defer_stores {
         flush(mut c)
         c.deferred = false
+        replay_end(mut c, record)
     }
 }
 
@@ -2588,6 +2593,7 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
+    let record = replay_begin(mut c, first, false)
     c.small = warp && !y && placed_size(c, first) <= 4000
     let recursive = c.p != NONE && c.carried[c.p].len() != 0
     let looping = c.p != NONE && c.tailrec[c.p]
@@ -2633,11 +2639,12 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
         c.twice = false
     }
     if looping { end(mut c) }
+    replay_end(mut c, record)
     if recursive {
         flush_others(mut c, c.carried[c.p])
         for j in 0..c.carried[c.p].len() { read(mut c, c.carried[c.p][j]) }
     } else { finish_script(mut c) }
-    if c.p != NONE { unroll(mut c, sig, np, c.ps[c.p].fidx) }
+    if c.p != NONE { unroll(mut c, sig, np, c.ps[c.p].fidx + shift(c)) }
     finish(mut c, sig, np)
 }
 
@@ -4619,6 +4626,10 @@ fn append(mut c: C) {
 pub fn emit(mut c: C) -> Vec<u8> {
     let k = FIRST + c.scripts.len()
     for i in 0..c.ps.len() { c.ps[i].fidx = k + i }
+    if c.replay {
+        c.units = Vec.filled<bool>(c.ps.len(), false)
+        for s in c.scripts { discover(mut c, s.body) }
+    }
     mod_sets(mut c)
     c.fits = Vec.filled<u64>(c.ps.len(), UNKNOWN)
     c.inlining = Vec.filled<bool>(c.ps.len(), false)

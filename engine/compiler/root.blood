@@ -29,7 +29,7 @@ pub fn bwc_alloc(n: u32) -> u32 { provide { Heap } { Heap.alloc(n + 16, 16) } }
 @export("bwc_parse")
 pub fn bwc_parse(input: [u8]) -> u32 { bwc_parse_for(input, 0) }
 
-/// 動かす環境に合わせて変換する。featuresの1: relaxed SIMDが使える
+/// 動かす環境に合わせて変換する。featuresの1: relaxed SIMD、2: 手続きの結果を再利用、4: ヒット時に再実行して照合、8: 時間を測らずすべての手続きを記録
 @export("bwc_parse_for")
 pub fn bwc_parse_for(input: [u8], features: u32) -> u32 {
     provide { std.Unsafe, Heap } {
@@ -38,6 +38,9 @@ pub fn bwc_parse_for(input: [u8], features: u32) -> u32 {
         bytes.push_bytes(input)
         bytes.push_byte(' ')
         let c = C.new(std.bytes.Bytes.into_vec(move bytes))
+        c.replay = (features & 6) != 0
+        c.verify_replay = (features & 4) != 0
+        c.measured_replay = (features & 12) == 0
         c.relaxed = (features & 1) != 0
         // 空文字は必ず0番
         let e = lit(mut c, "")
