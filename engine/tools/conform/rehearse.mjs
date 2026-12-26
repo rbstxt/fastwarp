@@ -90,6 +90,7 @@ async function sampleMemory(page, browser) {
                 queue.push(...(children.get(pid) || []));
             }
             pageMemory.processRss = total;
+            pageMemory.processes = [...seen].map(pid => ({pid, bytes: rss.get(pid) || 0})).sort((a, b) => b.bytes - a.bytes).slice(0, 6);
         }
     } catch (_) { /* ps is a diagnostic fallback, never the measurement itself */ }
     return pageMemory;
