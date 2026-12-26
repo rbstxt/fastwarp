@@ -18,12 +18,17 @@ export class Affine {
         this.offsetX = 0; this.offsetY = 0;
         this.i0 = 1; this.i1 = 0; this.i4 = 0; this.i5 = 1; this.i12 = 0; this.i13 = 0;
         this.invDirty = false;
+        // The inverse of the linear part, before rounding to f32; it stays when only the position moves.
+        this.linKnown = false; this.linZero = false;
+        this.lin0 = 1; this.lin1 = 0; this.lin4 = 0; this.lin5 = 1;
     }
     copyTo (out) {
         out.m0 = this.m0; out.m1 = this.m1; out.m4 = this.m4; out.m5 = this.m5; out.m12 = this.m12; out.m13 = this.m13;
         out.offsetX = this.offsetX; out.offsetY = this.offsetY;
         out.i0 = this.i0; out.i1 = this.i1; out.i4 = this.i4; out.i5 = this.i5; out.i12 = this.i12; out.i13 = this.i13;
         out.invDirty = this.invDirty;
+        out.linKnown = this.linKnown; out.linZero = this.linZero;
+        out.lin0 = this.lin0; out.lin1 = this.lin1; out.lin4 = this.lin4; out.lin5 = this.lin5;
         return out;
     }
     ensureInverse () {
@@ -31,15 +36,27 @@ export class Affine {
         return this;
     }
     invert () {
+        if (this.linKnown) {
+            if (this.linZero) { this.i12 = 0; this.i13 = 0; } else {
+                this.i12 = Math.fround(-((this.lin0 * this.m12) + (this.lin4 * this.m13)));
+                this.i13 = Math.fround(-((this.lin1 * this.m12) + (this.lin5 * this.m13)));
+            }
+            this.invDirty = false;
+            return this;
+        }
         const det = (this.m0 * this.m5) - (this.m1 * this.m4);
+        this.linKnown = true;
         if (!det) {
+            this.linZero = true;
             this.i0 = 0; this.i1 = 0; this.i4 = 0; this.i5 = 0; this.i12 = 0; this.i13 = 0;
         } else {
+            this.linZero = false;
             const id = 1 / det;
             this.i0 = this.m5 * id;
             this.i1 = -this.m1 * id;
             this.i4 = -this.m4 * id;
             this.i5 = this.m0 * id;
+            this.lin0 = this.i0; this.lin1 = this.i1; this.lin4 = this.i4; this.lin5 = this.i5;
             this.i12 = -((this.i0 * this.m12) + (this.i4 * this.m13));
             this.i13 = -((this.i1 * this.m12) + (this.i5 * this.m13));
         }
@@ -99,6 +116,7 @@ export const computeDrawableAffine = (out, x, y, direction, sizeX, sizeY, skinWi
     out.m12 = Math.fround(out.offsetX + x);
     out.m13 = Math.fround(out.offsetY + y);
     out.invDirty = true;
+    out.linKnown = false;
     return out;
 };
 

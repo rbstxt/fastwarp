@@ -308,6 +308,8 @@ const maskMatches = (a, b) => (
 const packColor = color => ((color[0] & 255) << 16) | ((color[1] & 255) << 8) | (color[2] & 255);
 const unpackColor = packed => [(packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255];
 const LOOK_BYTES = 112, LOOK_COLORS = 64, PLACE_BYTES = 280, MOST_PLACES = 64; // as in rt.blood
+// A drawing this many texels or larger is read as its outline after its first glimpse.
+const GLIMPSE_OUTLINE = 16384;
 const planeA = newPlane(), planeB = newPlane();
 
 class Renderer {
@@ -1777,7 +1779,7 @@ class Renderer {
                 const state = this._stampState || (this._stampState = this._newTargetState());
                 const a = state.affine, b = state.bounds, fx = state.fx;
                 a.m0 = f32[o]; a.m1 = f32[o + 1]; a.m4 = f32[o + 2]; a.m5 = f32[o + 3];
-                a.m12 = f32[o + 4]; a.m13 = f32[o + 5]; a.invDirty = true;
+                a.m12 = f32[o + 4]; a.m13 = f32[o + 5]; a.invDirty = true; a.linKnown = false;
                 aabbFromAffine(a, b);
                 b.left = b.left < -halfW ? -halfW : b.left > halfW ? halfW : b.left;
                 b.right = b.right < -halfW ? -halfW : b.right > halfW ? halfW : b.right;
@@ -2316,7 +2318,10 @@ class Renderer {
                 const u = Math.floor(local[0] * (width - 1)), v = Math.floor(local[1] * (height - 1));
                 // A linear test also looks one pixel further.
                 if (u < -1 || v < -1 || u >= width || v >= height) return false;
-                const seen = glimpse ? this.costumes.glimpse(costume, u, v) : null;
+                // A glimpse draws the whole drawing eight times enlarged, so a large one is read as its outline
+                // after the first time instead.
+                const seen = glimpse && !(width * height >= GLIMPSE_OUTLINE && (costume.glimpses = (costume.glimpses || 0) + 1) > 1)
+                    ? this.costumes.glimpse(costume, u, v) : null;
                 if (seen !== null) return seen ? 2 : false;
             }
         }
@@ -2556,10 +2561,17 @@ class Renderer {
     // Writes the colors under a small sprite and gives their number.
     _see (target, tb, maskRgb, mask, scene, u32, at) {
         const {left, right, bottom, top} = tb, {affine: a, silhouette} = target;
+        const ages = scene.ages, colors = scene.colors, age = scene.age, across = scene.across, base = (scene.middleY * across) + scene.middleX;
         let kept = 0;
         if (maskRgb || !target.nearestCPU || (target.mask & (MOVING_EFFECTS | SCATTERING_EFFECTS)) || !silhouette) {
             for (let y = bottom; y <= top; y++) {
-                for (let x = left; x <= right; x++) if (this._covers(target, x, y, maskRgb, mask)) u32[at + kept++] = this._colorBehind(scene, x, y);
+                const rowAt = (y * across) + base;
+                for (let x = left; x <= right; x++) {
+                    if (this._covers(target, x, y, maskRgb, mask)) {
+                        const cell = rowAt + x;
+                        u32[at + kept++] = ages[cell] === age ? colors[cell] : this._colorBehind(scene, x, y);
+                    }
+                }
             }
             return kept;
         }
@@ -2568,11 +2580,16 @@ class Renderer {
         a.ensureInverse();
         const {_width: width, _height: height, _colorData: data} = silhouette, {i0, i1, i4, i5, i12, i13} = a;
         if (!data) return 0;
+        const wm = width - 1, hm = height - 1;
         for (let y = bottom; y <= top; y++) {
+            const t4 = i4 * y, t5 = i5 * y, rowAt = (y * across) + base;
             for (let x = left; x <= right; x++) {
-                const lx = Math.fround(0.5 - ((i0 * x) + (i4 * y) + i12)), ly = Math.fround((i1 * x) + (i5 * y) + i13 + 0.5);
-                const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * (width - 1)), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * (height - 1));
-                if (column >= 0 && column < width && row >= 0 && row < height && data[(((row * width) + column) * 4) + 3] > 0) u32[at + kept++] = this._colorBehind(scene, x, y);
+                const lx = Math.fround(0.5 - (((i0 * x) + t4) + i12)), ly = Math.fround((((i1 * x) + t5) + i13) + 0.5);
+                const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * wm), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * hm);
+                if (column >= 0 && column < width && row >= 0 && row < height && data[(((row * width) + column) * 4) + 3] > 0) {
+                    const cell = rowAt + x;
+                    u32[at + kept++] = ages[cell] === age ? colors[cell] : this._colorBehind(scene, x, y);
+                }
             }
         }
         return kept;
@@ -2607,12 +2624,28 @@ class Renderer {
             ({u32, f64} = this._memoryViews(rt.memory));
             u32[look + 74] = ahead.at;
         }
+        // The same as _moveQuery and _queryBounds for each place, with what only the position moves worked out once.
+        const affine = target.affine, bounds = target.bounds, snapped = target.snapped, costume = target.costume;
+        if (costume.type !== 'bitmap' && costume.largestMIPScale < 1) this.costumes.outlineScale(costume);
+        const hq = this.hq, ox = affine.offsetX, oy = affine.offsetY;
+        const hx = 0.5 * (Math.abs(affine.m0) + Math.abs(affine.m4)), hy = 0.5 * (Math.abs(affine.m1) + Math.abs(affine.m5));
+        const halfW = this.stageWidth / 2, halfH = this.stageHeight / 2, tb = this._queryBox;
         let k = 0;
         for (let at = ahead.at, nextX = x, nextY = y; k < ahead.size; k++, at += PLACE_BYTES) {
             nextX += dx; nextY += dy;
-            this._moveQuery(target, nextX, nextY);
-            const tb = this._queryBounds(target);
-            if (!tb || (tb.width + 1) * (tb.height + 1) > LOOK_COLORS) break;
+            target.x = nextX; target.y = nextY;
+            const m12 = Math.fround(ox + Math.fround(hq ? nextX : Math.round(nextX)));
+            const m13 = Math.fround(oy + Math.fround(hq ? nextY : Math.round(nextY)));
+            affine.m12 = m12; affine.m13 = m13; affine.invDirty = true;
+            bounds.left = m12 - hx; bounds.right = m12 + hx; bounds.bottom = m13 - hy; bounds.top = m13 + hy;
+            snapped.left = Math.floor(bounds.left); snapped.right = Math.ceil(bounds.right);
+            snapped.bottom = Math.floor(bounds.bottom); snapped.top = Math.ceil(bounds.top);
+            tb.left = Math.floor(Math.min(Math.max(snapped.left, -halfW), halfW));
+            tb.right = Math.ceil(Math.min(Math.max(snapped.right, -halfW), halfW));
+            tb.bottom = Math.floor(Math.min(Math.max(snapped.bottom, -halfH), halfH));
+            tb.top = Math.ceil(Math.min(Math.max(snapped.top, -halfH), halfH));
+            const width = tb.right - tb.left, height = tb.top - tb.bottom;
+            if (!width || !height || (width + 1) * (height + 1) > LOOK_COLORS) break;
             f64[at >>> 3] = nextX; f64[(at >>> 3) + 1] = nextY;
             u32[(at >>> 2) + 4] = this._see(target, tb, maskRgb, mask, scene, u32, (at >>> 2) + 6);
         }
