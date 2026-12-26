@@ -77,7 +77,7 @@ const canvasWith = gl => ({
 
 const hasAllEffects = source => /#define COLOR\b/.test(source) && /#define FISHEYE\b/.test(source) && /#define MOSAIC\b/.test(source);
 const hasEffectsNone = source => /#define COLOR\b/.test(source) === false;
-const hasLine = source => /v_lineThickness/.test(source);
+const hasLine = source => /\bin vec4 v_lineColor/.test(source);
 const hasSprite = source => /u_skins|u_skin\b/.test(source);
 const hasSingle = source => /#define SINGLE\b/.test(source);
 

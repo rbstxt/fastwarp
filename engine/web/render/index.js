@@ -585,6 +585,34 @@ class Renderer {
         this._bindFramebuffer(null);
     }
 
+    // Drivers build a program's pipeline at its first real draw, inside whatever frame that is.
+    // Draw one instance of nothing with each of them here instead: a zeroed instance lands every
+    // vertex on the same point, so nothing is rasterized, but the pipeline is there before the
+    // first frame. Sprites are drawn to the canvas and stamped into the pen layer, so both of
+    // those targets see a draw.
+    _warmPrograms () {
+        if (this._lost || !this.penFramebuffer) return;
+        const gl = this.gl;
+        const entries = [];
+        for (const entry of this.instancePrograms) if (entry && entry.ready) entries.push(entry);
+        if (!entries.length) return;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(INSTANCE_STRIDE));
+        this._instancesFrom(0);
+        for (const fb of [null, this.penFramebuffer]) {
+            this._bindFramebuffer(fb);
+            for (const entry of entries) {
+                this._useProgram(entry.program);
+                gl.uniform4f(entry.placeLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
+                entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
+                gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+            }
+            this._drawQuad(this._dummyTex, 1, 1, 0, 0, 0, 0, 0, 0);
+        }
+        this._bindFramebuffer(null);
+        gl.flush();
+    }
+
     // The pen's line program and buffers. Made while a project with the pen loads, or when a line
     // is drawn without having been told.
     _initLine () {
@@ -649,6 +677,7 @@ class Renderer {
             this.penUsed = true;
             if (!this._lost) this._initLine();
         }
+        this._warmPrograms();
     }
 
     // A replaced project starts over: shaders only it needed are dropped (setNeeds makes them again).
@@ -2915,6 +2944,7 @@ class Renderer {
         this.costumes.restore();
         this.bubbles.restore();
         if (this.video) this.video.restore();
+        this._warmPrograms();
     }
 
     _dropQueries () {
