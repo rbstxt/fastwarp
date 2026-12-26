@@ -399,6 +399,9 @@ pub struct Editor {
     debugger_blocks: bool,
     target_cache: Vec<CachedTarget>,
     layout_dirty: bool,
+    /// Frame number from which deferred script layout may advance; a freshly built layout
+    /// waits one frame so the frame that selected the target does not also do catch-up work.
+    deferred_ready_at: u64,
     /// Bumped whenever `workspace` is replaced or edited, so per-workspace scans run only when
     /// the blocks may have changed.
     workspace_revision: u64,
@@ -580,6 +583,7 @@ impl Editor {
             debugger_blocks: false,
             target_cache: Vec::new(),
             layout_dirty: true,
+            deferred_ready_at: 0,
             workspace_revision: 0,
             procedure_returns_scanned: 0,
             flyout_dirty: true,
@@ -1097,22 +1101,81 @@ impl Editor {
     /// impossible to forget.
     fn rebuild_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
         let solid_allocation = self.layout.take_solid_allocation();
-        let mut layout = Layout::build_with_flatten(
-            ctx,
-            &self.workspace,
-            &self.definitions,
-            palette,
-            None,
-            |block, arg| toolbox::menu_options(&self.workspace, state, block, arg),
-            None,
-            self.flatten,
-        );
+        let viewport = self
+            .workspace_rect
+            .is_positive()
+            .then(|| self.viewport(self.workspace_rect, self.view(self.workspace_rect)));
+        let mut layout = if let Some(viewport) = viewport {
+            Layout::build_with_flatten_deferred(
+                ctx,
+                &self.workspace,
+                &self.definitions,
+                palette,
+                None,
+                |block, arg| toolbox::menu_options(&self.workspace, state, block, arg),
+                None,
+                self.flatten,
+                viewport,
+            )
+        } else {
+            Layout::build_with_flatten(
+                ctx,
+                &self.workspace,
+                &self.definitions,
+                palette,
+                None,
+                |block, arg| toolbox::menu_options(&self.workspace, state, block, arg),
+                None,
+                self.flatten,
+            )
+        };
         if let Some(solid_allocation) = solid_allocation {
             layout.restore_solid_allocation(solid_allocation);
         }
         self.layout = layout;
         self.layout_dirty = false;
+        self.deferred_ready_at = ctx.cumulative_frame_nr().wrapping_add(1);
         self.search_generation = self.search_generation.wrapping_add(1);
+    }
+
+    /// Fill in scripts deferred by the layout builder, nearest to the visible workspace first,
+    /// within a small per-frame time budget.
+    fn advance_deferred_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
+        if !self.layout.deferred_pending()
+            || !self.workspace_rect.is_positive()
+            || ctx.cumulative_frame_nr() < self.deferred_ready_at
+        {
+            return;
+        }
+        let viewport = self.viewport(self.workspace_rect, self.view(self.workspace_rect));
+        let advanced = {
+            let Editor {
+                layout,
+                workspace,
+                definitions,
+                addon_settings,
+                ..
+            } = self;
+            let choices = |block: &crate::model::Block, arg: &crate::definitions::Arg| {
+                toolbox::menu_options(workspace, state, block, arg)
+            };
+            layout.advance_deferred(
+                ctx,
+                workspace,
+                definitions,
+                palette,
+                addon_settings.as_deref(),
+                viewport,
+                4.0,
+                choices,
+            )
+        };
+        if advanced {
+            self.search_generation = self.search_generation.wrapping_add(1);
+        }
+        if self.layout.deferred_pending() {
+            ctx.request_repaint();
+        }
     }
 
     /// Adopt a layout that was built separately (drag/snap paths translate an existing one for
@@ -1665,6 +1728,7 @@ impl Editor {
         }
         state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
+        self.advance_deferred_layout(ui.ctx(), state, palette);
         if rw_theme::a11y::enabled() {
             self.register_workspace_a11y(ui, workspace);
         }

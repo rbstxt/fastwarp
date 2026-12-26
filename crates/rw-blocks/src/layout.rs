@@ -311,6 +311,20 @@ impl SolidBatch {
                 .iter()
                 .map(|script| vec![0..0; script.blocks.len()])
                 .collect();
+            return;
+        }
+        // A deferred script grows chunks (and possibly changes block order) when it is
+        // materialized; reset just that script's slots so `cover` bakes its new chunks.
+        for (si, script) in scripts.iter().enumerate() {
+            if self.chunk_geometry[si].len() != script.chunks.len()
+                || self.baked_blocks[si].len() != script.blocks.len()
+            {
+                self.chunk_geometry[si] = vec![None; script.chunks.len()];
+                self.chunk_complete[si] = vec![false; script.chunks.len()];
+                self.chunk_revision[si] = vec![0; script.chunks.len()];
+                self.baked_blocks[si] = vec![false; script.blocks.len()];
+                self.path_vertices[si] = vec![0..0; script.blocks.len()];
+            }
         }
     }
 
@@ -1074,6 +1088,9 @@ impl SpatialGrid {
             };
             let si = si as u32;
             for (bi, block) in script.blocks.iter().enumerate() {
+                if !block.bounds.is_positive() {
+                    continue;
+                }
                 let bi = bi as u32;
                 let (x0, x1, y0, y1) = Self::cell_range(block.bounds);
                 // Clamp pathological huge blocks so they don't blow up grid insertion
@@ -1119,6 +1136,7 @@ pub(crate) struct Layout {
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
+    deferred: Option<DeferredState>,
 }
 
 /// Spare vertex/index storage moved from one [`SolidBatch`] to the next.
@@ -1220,6 +1238,483 @@ pub(crate) fn context_flatten(ctx: &Context) -> Flatten {
         .unwrap_or(Flatten::CANONICAL)
 }
 
+struct BuildCaches {
+    string_ids: FxHashMap<String, u32>,
+    width_cache: WidthCache,
+    row_cache: RowCache,
+    block_color_cache: FxHashMap<usize, [Color32; 3]>,
+    static_measure_cache: FxHashMap<String, Arc<Measure>>,
+    row_measure_cache: FxHashMap<u64, RowEntry>,
+    stroke_cache: FxHashMap<(usize, [u8; 4]), Arc<Measure>>,
+}
+
+impl Default for BuildCaches {
+    fn default() -> Self {
+        Self {
+            string_ids: FxHashMap::default(),
+            width_cache: WidthCache::default(),
+            row_cache: RowCache::default(),
+            block_color_cache: FxHashMap::default(),
+            static_measure_cache: FxHashMap::default(),
+            row_measure_cache: FxHashMap::default(),
+            stroke_cache: FxHashMap::default(),
+        }
+    }
+}
+
+struct DeferredState {
+    pending: Vec<usize>,
+    caches: BuildCaches,
+    text_style: TextStyle,
+    square_inputs: [bool; 3],
+    rtl: bool,
+    debugger_blocks: bool,
+}
+
+struct ScriptBuildParams<'a, C> {
+    ctx: &'a Context,
+    workspace: &'a Workspace,
+    definitions: &'a Definitions,
+    palette: Palette,
+    appearance: Option<StackAppearance>,
+    choices: &'a C,
+    marker: Option<(&'a str, f32)>,
+    flatten: Flatten,
+    settings: Option<&'a rw_addons::SettingsStore>,
+    debugger_blocks: bool,
+    text_style: TextStyle,
+    square_inputs: [bool; 3],
+    rtl: bool,
+}
+
+fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |duration| duration.as_secs_f64() * 1000.0)
+    }
+}
+
+fn rect_distance_sq(rect: Rect, view: Rect) -> f32 {
+    if !rect.is_positive() {
+        return f32::INFINITY;
+    }
+    let dx = (view.min.x - rect.max.x)
+        .max(rect.min.x - view.max.x)
+        .max(0.0);
+    let dy = (view.min.y - rect.max.y)
+        .max(rect.min.y - view.max.y)
+        .max(0.0);
+    dx * dx + dy * dy
+}
+
+fn script_placeholder_order<'a>(workspace: &'a Workspace, root: &'a str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut seen: FxHashSet<&'a str> = FxHashSet::default();
+    let mut stack: Vec<&'a str> = vec![root];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(block) = workspace.blocks.get(id) else {
+            continue;
+        };
+        out.push(id);
+        if let Some(next) = block.next.as_deref() {
+            stack.push(next);
+        }
+        for child in block
+            .inputs
+            .values()
+            .filter_map(|input| input.visible())
+            .rev()
+        {
+            stack.push(child.as_str());
+        }
+    }
+    out
+}
+
+fn push_script_text_ranges(text_scene: &mut TextScene, script: &Script, run_range: Range<usize>) {
+    text_scene.script_run_ranges.push(run_range);
+    text_scene
+        .chunk_run_ranges
+        .push(script.chunks.iter().map(|chunk| chunk.runs.clone()).collect());
+    text_scene
+        .block_run_ranges
+        .push(script.blocks.iter().map(|block| block.run_range.clone()).collect());
+    text_scene
+        .chunk_block_ranges
+        .push(script.chunks.iter().map(|chunk| chunk.blocks.clone()).collect());
+}
+
+fn set_script_text_ranges(
+    text_scene: &mut TextScene,
+    idx: usize,
+    script: &Script,
+    run_range: Range<usize>,
+) {
+    text_scene.script_run_ranges[idx] = run_range;
+    text_scene.chunk_run_ranges[idx] = script.chunks.iter().map(|chunk| chunk.runs.clone()).collect();
+    text_scene.block_run_ranges[idx] = script
+        .blocks
+        .iter()
+        .map(|block| block.run_range.clone())
+        .collect();
+    text_scene.chunk_block_ranges[idx] =
+        script.chunks.iter().map(|chunk| chunk.blocks.clone()).collect();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
+    params: &ScriptBuildParams<'_, C>,
+    caches: &mut BuildCaches,
+    script_idx: usize,
+    text_scene: &mut TextScene,
+    fallback_images: &mut Vec<ImageInstance>,
+    block_index: &mut FxHashMap<Id, (usize, usize)>,
+    root: &str,
+) -> Option<(Script, Range<usize>)> {
+    let ctx = params.ctx;
+    let workspace = params.workspace;
+    let definitions = params.definitions;
+    let palette = params.palette;
+    let marker = params.marker;
+    let text_style = params.text_style;
+    let square_inputs = params.square_inputs;
+    let rtl = params.rtl;
+    let debugger_blocks = params.debugger_blocks;
+    let flatten = params.flatten;
+    let default_def = Definition::default();
+    let mut measures: FxHashMap<&str, Arc<Measure>> =
+        FxHashMap::with_capacity_and_hasher(workspace.blocks.len().min(1024), Default::default());
+    let mut visiting: FxHashSet<&str> = FxHashSet::default();
+    let mut chain: FxHashMap<&str, StackMetrics> = FxHashMap::default();
+    let mut pending: Vec<(&str, bool)> = vec![(root, false)];
+    while let Some((id, ready)) = pending.pop() {
+        if measures.contains_key(id) {
+            visiting.remove(id);
+            continue;
+        }
+        let Some(block) = workspace.blocks.get(id) else {
+            visiting.remove(id);
+            continue;
+        };
+        if ready {
+            visiting.remove(id);
+            let home = definition(definitions, &block.opcode).unwrap_or(&default_def);
+            let static_key = static_reporter_key(block, home, definitions);
+            let cached = static_key
+                .as_ref()
+                .and_then(|key| caches.static_measure_cache.get(key).cloned());
+            let mut measure = match cached {
+                Some(measure) => measure,
+                None => {
+                    let mut shared = None;
+                    let mut row_hash = 0u64;
+                    let def_ptr = std::ptr::from_ref(home) as usize;
+                    if static_key.is_none() && block.mutation.is_none() {
+                        row_hash = row_key_hash(block, def_ptr, &measures, &chain);
+                        if let Some(entry) = caches.row_measure_cache.get(&row_hash)
+                            && entry.sig.matches(block, def_ptr, &measures, &chain)
+                        {
+                            shared = Some(Arc::clone(&entry.measure));
+                        }
+                    }
+                    let measure = match shared {
+                        Some(measure) => measure,
+                        None => {
+                            let measure = Arc::new(Measure::new(
+                                ctx,
+                                id,
+                                block,
+                                home,
+                                workspace,
+                                definitions,
+                                palette,
+                                params.settings,
+                                text_style,
+                                &measures,
+                                &chain,
+                                &mut caches.width_cache,
+                                &mut caches.row_cache,
+                                &mut caches.block_color_cache,
+                                params.choices,
+                                square_inputs,
+                                rtl,
+                                debugger_blocks,
+                                flatten,
+                            ));
+                            if let Some(key) = static_key {
+                                caches.static_measure_cache.insert(key, measure.clone());
+                            } else if block.mutation.is_none() {
+                                caches.row_measure_cache.insert(
+                                    row_hash,
+                                    RowEntry {
+                                        sig: row_sig(block, def_ptr, &measures, &chain),
+                                        measure: Arc::clone(&measure),
+                                    },
+                                );
+                            }
+                            measure
+                        }
+                    };
+                    measure
+                }
+            };
+            if let Some((marker_id, width)) = marker
+                && id == marker_id
+            {
+                let measure = Arc::make_mut(&mut measure);
+                measure.outline.size.x = measure.outline.size.x.max(width);
+                measure.stack_width = measure.stack_width.max(width);
+                measure.decorations.clear();
+                measure.empty.clear();
+            }
+            let metrics = if let Some(next) = block.next.as_deref()
+                && let Some(next_metrics) = chain.get(next)
+            {
+                StackMetrics {
+                    height: measure.outline.size.y + next_metrics.height,
+                    width: measure.stack_width.max(next_metrics.width),
+                    tail_has_next: next_metrics.tail_has_next,
+                }
+            } else {
+                StackMetrics {
+                    height: measure.stack_height,
+                    width: measure.stack_width,
+                    tail_has_next: measure.tail_has_next,
+                }
+            };
+            chain.insert(id, metrics);
+            measures.insert(id, measure);
+            continue;
+        }
+        if !visiting.insert(id) {
+            continue;
+        }
+        pending.push((id, true));
+        pending.extend(
+            block
+                .inputs
+                .values()
+                .filter_map(|i| i.visible())
+                .chain(block.next.iter())
+                .filter(|child| {
+                    !measures.contains_key(child.as_str())
+                        && !visiting.contains(child.as_str())
+                })
+                .map(|id| (id.as_str(), false)),
+        );
+    }
+    let root_block = workspace.blocks.get(root)?;
+    let appearance = params.appearance.unwrap_or_else(|| {
+        if root_block.shape(definitions) == Shape::Hat
+            || root_block.opcode == "procedures_definition"
+        {
+            StackAppearance::Script
+        } else {
+            StackAppearance::Orphan
+        }
+    });
+    let opacity = params
+        .settings
+        .map_or(1.0, |settings| settings.block_opacity(appearance));
+    let zebra = params.settings.filter(|settings| {
+        settings.enabled("zebra-striping") && appearance != StackAppearance::Flyout
+    });
+
+    let t_start = text_scene.runs.len();
+    let img_start = fallback_images.len();
+    let mut script = Script {
+        opacity,
+        root: root.to_owned(),
+        blocks: Vec::new(),
+        bounds: Rect::NOTHING,
+        image_range: img_start..img_start,
+        chunks: Vec::new(),
+    };
+
+    let mut placed_ids: FxHashSet<&str> = FxHashSet::default();
+    type PlaceEntry<'a> = (&'a str, Pos2, Option<Color32>, Option<(Color32, usize)>);
+    let mut place_stack: Vec<PlaceEntry<'_>> =
+        vec![(root, root_block.at, None, None)];
+    while let Some((id, at, parent_tertiary, surround)) = place_stack.pop() {
+        if !placed_ids.insert(id) {
+            continue;
+        }
+        let Some(measure) = measures.get(id) else {
+            continue;
+        };
+        let Some(block) = workspace.blocks.get(id) else {
+            continue;
+        };
+        let original = measure.colors[0];
+        let depth = surround.map_or(0, |(color, depth)| {
+            if block.shadow || block.opcode == "procedures_prototype" {
+                depth
+            } else if color == original {
+                depth + 1
+            } else {
+                0
+            }
+        });
+        let mut visual = Arc::clone(measure);
+        let mut zebra_shaded = false;
+        if let Some(settings) = zebra.filter(|_| depth % 2 != 0) {
+            zebra_shaded = true;
+            let visual = Arc::make_mut(&mut visual);
+            let shade = |color| settings.zebra_color(color, depth);
+            visual.colors = visual.colors.map(shade);
+            visual.quaternary = shade(visual.quaternary);
+            visual.empty_color = shade(visual.empty_color);
+            visual.arrow_color = shade(visual.arrow_color);
+            for decoration in &mut visual.decorations {
+                match decoration {
+                    Visual::Separator { color, .. } => *color = shade(*color),
+                    Visual::Matrix { off, .. } => *off = shade(*off),
+                    Visual::DropdownBox { fill, border, .. } => {
+                        *fill = shade(*fill);
+                        *border = shade(*border);
+                    }
+                    Visual::Text {
+                        color,
+                        field_group: true,
+                        ..
+                    } => *color = shade(*color),
+                    Visual::Text { .. } => {}
+                    Visual::Image { .. } => {}
+                }
+            }
+        }
+        let stroke = if block.opcode == "colour_picker" {
+            palette.get("colourPickerStroke")
+        } else if renders_as_shadow(block) {
+            parent_tertiary.unwrap_or(visual.colors[2])
+        } else {
+            visual.colors[2]
+        };
+        if visual.colors[2] != stroke {
+            if zebra_shaded {
+                Arc::make_mut(&mut visual).colors[2] = stroke;
+            } else {
+                let key = (Arc::as_ptr(measure) as usize, stroke.to_array());
+                if let Some(cached) = caches.stroke_cache.get(&key) {
+                    visual = Arc::clone(cached);
+                } else {
+                    Arc::make_mut(&mut visual).colors[2] = stroke;
+                    caches.stroke_cache.insert(key, Arc::clone(&visual));
+                }
+            }
+        }
+        let tertiary = if renders_as_shadow(block) {
+            parent_tertiary.unwrap_or(measure.colors[2])
+        } else {
+            measure.colors[2]
+        };
+        let bounds = measure.outline.bounds().translate(at.to_vec2());
+        let block_t_start = text_scene.runs.len();
+        let block_img_start = fallback_images.len();
+        let mut item = PlacedBlock {
+            id: id.to_owned(),
+            at,
+            bounds,
+            ink: bounds.expand(CULL_MARGIN).union(measure.ink_bounds(at)),
+            run_range: block_t_start..block_t_start,
+            image_range: block_img_start..block_img_start,
+            measure: visual,
+            tertiary,
+        };
+        script.bounds = script.bounds.union(item.bounds);
+        let visual = &item.measure;
+        for decoration in &visual.decorations {
+            match decoration {
+                Visual::Text {
+                    text,
+                    at: local_at,
+                    size,
+                    color,
+                    direction,
+                    field_group: _,
+                } => {
+                    if !text.is_empty() {
+                        let string_id = if let Some(&sid) = caches.string_ids.get(text.as_str()) {
+                            sid
+                        } else {
+                            let sid = text_scene.unique_strings.len() as u32;
+                            text_scene.unique_strings.push(text.clone());
+                            caches.string_ids.insert(text.clone(), sid);
+                            sid
+                        };
+                        text_scene.runs.push(TextRun {
+                            string_id,
+                            world_pos: *local_at + at.to_vec2(),
+                            world_size: *size,
+                            world_advance: cached_width(
+                                ctx,
+                                text,
+                                text_style.direction(*direction),
+                                &mut caches.width_cache,
+                            ),
+                            color: *color,
+                            direction: *direction,
+                        });
+                    }
+                }
+                Visual::Separator { .. }
+                | Visual::DropdownBox { .. }
+                | Visual::Matrix { .. } => {}
+                Visual::Image {
+                    source,
+                    rect,
+                    flip_x,
+                } => {
+                    if source != "dropdown-arrow.svg" {
+                        fallback_images.push(ImageInstance {
+                            source: source.clone(),
+                            rect: rect.translate(at.to_vec2()),
+                            opacity,
+                            flip_x: *flip_x,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(next) = block.next.as_deref()
+            && let Some(next_measure) = measures.get(next)
+        {
+            let next_at = at
+                + vec2(
+                    if rtl {
+                        measure.outline.size.x - next_measure.outline.size.x
+                    } else {
+                        0.0
+                    },
+                    measure.outline.size.y,
+                );
+            place_stack.push((next, next_at, Some(tertiary), surround));
+        }
+        place_stack.extend(measure.children.iter().rev().map(|(child, offset)| {
+            let surround = Some((original, depth));
+            (child.as_str(), at + *offset, Some(tertiary), surround)
+        }));
+        item.run_range = block_t_start..text_scene.runs.len();
+        item.image_range = block_img_start..fallback_images.len();
+        block_index.insert(item.id.clone(), (script_idx, script.blocks.len()));
+        script.blocks.push(item);
+    }
+    let t_end = text_scene.runs.len();
+    script.image_range = img_start..fallback_images.len();
+    script.chunks = build_chunks(&script, t_start);
+    Some((script, t_start..t_end))
+}
+
 impl Layout {
     pub fn build(
         ctx: &Context,
@@ -1280,6 +1775,15 @@ impl Layout {
             settings.enabled("custom-block-text")
                 && settings.bool_setting("custom-block-text", "shadow")
         });
+        let square_theme = settings
+            .as_deref()
+            .filter(|settings| settings.enabled("editor-square-inputs"));
+        let square_inputs = [
+            square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "text")),
+            square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "number")),
+            square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "color")),
+        ];
+        let rtl = rw_i18n::is_rtl();
 
         let solid_lineage = Arc::new(());
         let mut result = Self {
@@ -1298,8 +1802,8 @@ impl Layout {
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
+            deferred: None,
         };
-
         let mut text_scene = TextScene {
             unique_strings: Vec::with_capacity(256),
             runs: Vec::with_capacity(block_count * 2),
@@ -1312,14 +1816,87 @@ impl Layout {
             revision: 0,
             translated_scripts: Vec::new(),
         };
-        let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
-        let mut width_cache = WidthCache::default();
-        let mut measures: FxHashMap<&str, Arc<Measure>> =
-            FxHashMap::with_capacity_and_hasher(block_count, Default::default());
-        let mut visiting: FxHashSet<&str> = FxHashSet::default();
-        let mut row_cache = RowCache::default();
-        let mut block_color_cache: FxHashMap<usize, [Color32; 3]> = FxHashMap::default();
-        // `editor-square-inputs` settings, resolved once instead of per block.
+        let mut caches = BuildCaches::default();
+        let params = ScriptBuildParams {
+            ctx,
+            workspace,
+            definitions,
+            palette,
+            appearance,
+            choices: &choices,
+            marker,
+            flatten,
+            settings: settings.as_deref(),
+            debugger_blocks,
+            text_style,
+            square_inputs,
+            rtl,
+        };
+        for root in &workspace.roots {
+            let script_idx = result.scripts.len();
+            let Some((script, run_range)) = build_script(
+                &params,
+                &mut caches,
+                script_idx,
+                &mut text_scene,
+                &mut result.fallback_images,
+                &mut result.block_index,
+                root,
+            ) else {
+                continue;
+            };
+            result.bounds = Some(
+                result
+                    .bounds
+                    .map_or(script.bounds, |bounds| bounds.union(script.bounds)),
+            );
+            push_script_text_ranges(&mut text_scene, &script, run_range);
+            result.scripts.push(script);
+        }
+        result.text = Arc::new(text_scene);
+        result.draw_order = (0..result.scripts.len()).collect();
+        result.spatial = SpatialGrid::build(&result.scripts, &result.draw_order);
+        result
+    }
+
+    /// Like [`Layout::build_with_flatten`], but lays out only the scripts near `viewport` first
+    /// and leaves the rest as lightweight placeholders. [`Layout::advance_deferred`] fills them in
+    /// over later frames; until then search, comments, the accessibility tree and hit-testing
+    /// still see every script (scripts with comments are never deferred).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_with_flatten_deferred(
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        appearance: Option<StackAppearance>,
+        choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+        marker: Option<(&str, f32)>,
+        flatten: Flatten,
+        viewport: Rect,
+    ) -> Self {
+        if workspace.blocks.len() <= WHOLE_GEOMETRY_BLOCKS || marker.is_some() {
+            return Self::build_with_flatten(
+                ctx,
+                workspace,
+                definitions,
+                palette,
+                appearance,
+                choices,
+                marker,
+                flatten,
+            );
+        }
+        #[cfg(test)]
+        crate::LAYOUT_BUILDS.with(|count| count.set(count.get() + 1));
+        let block_count = workspace.blocks.len();
+        let settings = rw_addons::Addons::settings_for(ctx);
+        let debugger_blocks = rw_addons::debugger::addon_blocks_active(ctx);
+        let text_style = block_text_style(settings.as_deref(), FIELD_TEXT_FONT_SIZE);
+        let shadow_text = settings.as_deref().is_some_and(|settings| {
+            settings.enabled("custom-block-text")
+                && settings.bool_setting("custom-block-text", "shadow")
+        });
         let square_theme = settings
             .as_deref()
             .filter(|settings| settings.enabled("editor-square-inputs"));
@@ -1328,144 +1905,153 @@ impl Layout {
             square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "number")),
             square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "color")),
         ];
-        let mut static_measure_cache: FxHashMap<String, Arc<Measure>> = FxHashMap::default();
-        let mut row_measure_cache: FxHashMap<u64, RowEntry> = FxHashMap::default();
-        let mut chain: FxHashMap<&str, StackMetrics> =
-            FxHashMap::with_capacity_and_hasher(block_count, Default::default());
-        let mut stroke_cache: FxHashMap<(usize, [u8; 4]), Arc<Measure>> = FxHashMap::default();
-        let default_def = Definition::default();
         let rtl = rw_i18n::is_rtl();
-
-        for root in &workspace.roots {
-            let mut pending: Vec<(&str, bool)> = vec![(root.as_str(), false)];
-            while let Some((id, ready)) = pending.pop() {
-                if measures.contains_key(id) {
-                    visiting.remove(id);
-                    continue;
-                }
-                let Some(block) = workspace.blocks.get(id) else {
-                    visiting.remove(id);
-                    continue;
-                };
-                if ready {
-                    visiting.remove(id);
-                    let home = definition(definitions, &block.opcode).unwrap_or(&default_def);
-                    let static_key = static_reporter_key(block, home, definitions);
-                    let cached = static_key
-                        .as_ref()
-                        .and_then(|key| static_measure_cache.get(key).cloned());
-                    let mut measure = match cached {
-                        Some(measure) => measure,
-                        None => {
-                            let mut shared = None;
-                            let mut row_hash = 0u64;
-                            let def_ptr = std::ptr::from_ref(home) as usize;
-                            if static_key.is_none() && block.mutation.is_none() {
-                                row_hash = row_key_hash(block, def_ptr, &measures, &chain);
-                                if let Some(entry) = row_measure_cache.get(&row_hash)
-                                    && entry.sig.matches(block, def_ptr, &measures, &chain)
-                                {
-                                    shared = Some(Arc::clone(&entry.measure));
-                                }
-                            }
-                            let measure = match shared {
-                                Some(measure) => measure,
-                                None => {
-                                    let measure = Arc::new(Measure::new(
-                                        ctx,
-                                        id,
-                                        block,
-                                        home,
-                                        workspace,
-                                        definitions,
-                                        palette,
-                                        settings.as_deref(),
-                                        text_style,
-                                        &measures,
-                                        &chain,
-                                        &mut width_cache,
-                                        &mut row_cache,
-                                        &mut block_color_cache,
-                                        &choices,
-                                        square_inputs,
-                                        rtl,
-                                        debugger_blocks,
-                                        flatten,
-                                    ));
-                                    if let Some(key) = static_key {
-                                        static_measure_cache.insert(key, measure.clone());
-                                    } else if block.mutation.is_none() {
-                                        row_measure_cache.insert(
-                                            row_hash,
-                                            RowEntry {
-                                                sig: row_sig(
-                                                    block,
-                                                    def_ptr,
-                                                    &measures,
-                                                    &chain,
-                                                ),
-                                                measure: Arc::clone(&measure),
-                                            },
-                                        );
-                                    }
-                                    measure
-                                }
-                            };
-                            measure
-                        }
-                    };
-                    if let Some((marker_id, width)) = marker
-                        && id == marker_id
-                    {
-                        let measure = Arc::make_mut(&mut measure);
-                        measure.outline.size.x = measure.outline.size.x.max(width);
-                        measure.stack_width = measure.stack_width.max(width);
-                        measure.decorations.clear();
-                        measure.empty.clear();
-                    }
-                    let metrics = if let Some(next) = block.next.as_deref()
-                        && let Some(next_metrics) = chain.get(next)
-                    {
-                        StackMetrics {
-                            height: measure.outline.size.y + next_metrics.height,
-                            width: measure.stack_width.max(next_metrics.width),
-                            tail_has_next: next_metrics.tail_has_next,
-                        }
-                    } else {
-                        StackMetrics {
-                            height: measure.stack_height,
-                            width: measure.stack_width,
-                            tail_has_next: measure.tail_has_next,
-                        }
-                    };
-                    chain.insert(id, metrics);
-                    measures.insert(id, measure);
-                    continue;
-                }
-                if !visiting.insert(id) {
-                    continue;
-                }
-                pending.push((id, true));
-                pending.extend(
-                    block
-                        .inputs
-                        .values()
-                        .filter_map(|i| i.visible())
-                        .chain(block.next.iter())
-                        .filter(|child| {
-                            !measures.contains_key(child.as_str())
-                                && !visiting.contains(child.as_str())
-                        })
-                        .map(|id| (id.as_str(), false)),
-                );
+        let solid_lineage = Arc::new(());
+        let mut result = Self {
+            visibility: Default::default(),
+            scripts: Vec::with_capacity(workspace.roots.len()),
+            draw_order: Vec::with_capacity(workspace.roots.len()),
+            bounds: None,
+            block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
+            solid: std::cell::RefCell::new(Arc::new(SolidBatch::new(solid_lineage.clone()))),
+            solid_lineage,
+            window: Default::default(),
+            cover_pending: Default::default(),
+            cover_dirty: Default::default(),
+            flatten,
+            marker: None,
+            text: Arc::new(TextScene::default()),
+            fallback_images: Vec::new(),
+            spatial: SpatialGrid::default(),
+            deferred: None,
+        };
+        let mut text_scene = TextScene {
+            unique_strings: Vec::with_capacity(256),
+            runs: Vec::with_capacity(block_count * 2),
+            script_run_ranges: Vec::with_capacity(workspace.roots.len()),
+            chunk_run_ranges: Vec::with_capacity(workspace.roots.len()),
+            block_run_ranges: Vec::new(),
+            chunk_block_ranges: Vec::new(),
+            weight: text_style.weight,
+            shadow: shadow_text,
+            revision: 0,
+            translated_scripts: Vec::new(),
+        };
+        let mut state = DeferredState {
+            pending: Vec::new(),
+            caches: BuildCaches::default(),
+            text_style,
+            square_inputs,
+            rtl,
+            debugger_blocks,
+        };
+        let params = ScriptBuildParams {
+            ctx,
+            workspace,
+            definitions,
+            palette,
+            appearance,
+            choices: &choices,
+            marker: None,
+            flatten,
+            settings: settings.as_deref(),
+            debugger_blocks,
+            text_style,
+            square_inputs,
+            rtl,
+        };
+        // Scripts carrying comments are always laid out immediately so their bubbles keep their
+        // anchor and tertiary colour even before the deferred work catches up.
+        let mut parents: FxHashMap<&str, &str> =
+            FxHashMap::with_capacity_and_hasher(block_count, Default::default());
+        for (id, block) in &workspace.blocks {
+            if let Some(next) = &block.next {
+                parents.insert(next.as_str(), id.as_str());
             }
-            visiting.clear();
-            let Some(block) = workspace.blocks.get(root) else {
+            for input in block.inputs.values() {
+                for child in input.active.iter().chain(input.shadow.iter()) {
+                    parents.insert(child.as_str(), id.as_str());
+                }
+            }
+        }
+        let mut commented_roots: FxHashSet<&str> = FxHashSet::default();
+        for comment in workspace.comments.values() {
+            let Some(block) = &comment.block else {
                 continue;
             };
+            let mut root = block.as_str();
+            let mut guard = 0usize;
+            while let Some(&parent) = parents.get(root) {
+                root = parent;
+                guard += 1;
+                if guard > block_count {
+                    break;
+                }
+            }
+            commented_roots.insert(root);
+        }
+        let placeholder_measure = Arc::new(Measure {
+            outline: Outline::default(),
+            cat_flick_outlines: None,
+            colors: [Color32::TRANSPARENT; 3],
+            quaternary: Color32::TRANSPARENT,
+            arrow_color: Color32::TRANSPARENT,
+            empty_color: Color32::TRANSPARENT,
+            decorations: Vec::new(),
+            fields: Vec::new(),
+            ports: Vec::new(),
+            children: Vec::new(),
+            empty: Vec::new(),
+            stack_height: 0.0,
+            stack_width: 0.0,
+            tail_has_next: false,
+        });
+        let near = viewport.expand(200.0);
+        for root in &workspace.roots {
+            let Some(root_block) = workspace.blocks.get(root) else {
+                continue;
+            };
+            let order = script_placeholder_order(workspace, root);
+            let rows = order
+                .iter()
+                .filter(|id| {
+                    workspace
+                        .blocks
+                        .get(**id)
+                        .is_some_and(|block| !block.shadow)
+                })
+                .count()
+                .max(1);
+            let estimated = Rect::from_min_size(
+                root_block.at,
+                vec2(240.0, rows as f32 * 48.0),
+            );
+            let immediate =
+                commented_roots.contains(root.as_str()) || estimated.intersects(near);
+            let script_idx = result.scripts.len();
+            if immediate {
+                if let Some((script, run_range)) = build_script(
+                    &params,
+                    &mut state.caches,
+                    script_idx,
+                    &mut text_scene,
+                    &mut result.fallback_images,
+                    &mut result.block_index,
+                    root,
+                ) {
+                    result.bounds = Some(
+                        result
+                            .bounds
+                            .map_or(script.bounds, |bounds| bounds.union(script.bounds)),
+                    );
+                    push_script_text_ranges(&mut text_scene, &script, run_range);
+                    result.scripts.push(script);
+                }
+                continue;
+            }
             let appearance = appearance.unwrap_or_else(|| {
-                if block.shape(definitions) == Shape::Hat
-                    || block.opcode == "procedures_definition"
+                if root_block.shape(definitions) == Shape::Hat
+                    || root_block.opcode == "procedures_definition"
                 {
                     StackAppearance::Script
                 } else {
@@ -1475,242 +2061,168 @@ impl Layout {
             let opacity = settings
                 .as_deref()
                 .map_or(1.0, |settings| settings.block_opacity(appearance));
-            let zebra = settings.as_deref().filter(|settings| {
-                settings.enabled("zebra-striping") && appearance != StackAppearance::Flyout
-            });
-
-            let t_start = text_scene.runs.len();
-            let img_start = result.fallback_images.len();
-
             let mut script = Script {
                 opacity,
                 root: root.clone(),
-                blocks: Vec::new(),
-                bounds: Rect::NOTHING,
-                image_range: img_start..img_start,
+                blocks: Vec::with_capacity(order.len()),
+                bounds: estimated,
+                image_range: 0..0,
                 chunks: Vec::new(),
             };
-
-            let mut placed_ids: FxHashSet<&str> = FxHashSet::default();
-            type PlaceEntry<'a> = (&'a str, Pos2, Option<Color32>, Option<(Color32, usize)>);
-            let mut place_stack: Vec<PlaceEntry<'_>> =
-                vec![(root.as_str(), block.at, None, None)];
-            while let Some((id, at, parent_tertiary, surround)) = place_stack.pop() {
-                if !placed_ids.insert(id) {
-                    continue;
-                }
-                let Some(measure) = measures.get(id) else {
-                    continue;
-                };
+            for id in order {
                 let Some(block) = workspace.blocks.get(id) else {
                     continue;
                 };
-                let original = measure.colors[0];
-                let depth = surround.map_or(0, |(color, depth)| {
-                    if block.shadow || block.opcode == "procedures_prototype" {
-                        depth
-                    } else if color == original {
-                        depth + 1
-                    } else {
-                        0
-                    }
-                });
-                let mut visual = Arc::clone(measure);
-                let mut zebra_shaded = false;
-                if let Some(settings) = zebra.filter(|_| depth % 2 != 0) {
-                    zebra_shaded = true;
-                    let visual = Arc::make_mut(&mut visual);
-                    let shade = |color| settings.zebra_color(color, depth);
-                    visual.colors = visual.colors.map(shade);
-                    visual.quaternary = shade(visual.quaternary);
-                    visual.empty_color = shade(visual.empty_color);
-                    // The CSS `filter` reaches each input's whole field group
-                    // (`zebra-striping/userscript.js:28-41`): the dropdown chevron and box take
-                    // the same `brightness() saturate()` transform as the block path. Block label
-                    // text (`FieldLabel`) is not a `fieldGroup_` and stays crisp white.
-                    visual.arrow_color = shade(visual.arrow_color);
-                    for decoration in &mut visual.decorations {
-                        match decoration {
-                            Visual::Separator { color, .. } => *color = shade(*color),
-                            Visual::Matrix { off, .. } => *off = shade(*off),
-                            Visual::DropdownBox { fill, border, .. } => {
-                                *fill = shade(*fill);
-                                *border = shade(*border);
-                            }
-                            Visual::Text {
-                                color,
-                                field_group: true,
-                                ..
-                            } => *color = shade(*color),
-                            // Labels (`FieldLabel`) have no fieldGroup_ and keep their text colour.
-                            Visual::Text { .. } => {}
-                            // Multi-colour SVG field icons (green flag, rotate arrows) are left
-                            // untinted; a single brightness/saturate on their fill would not match
-                            // the CSS filter's per-pixel result.
-                            Visual::Image { .. } => {}
-                        }
-                    }
-                }
-                let stroke = if block.opcode == "colour_picker" {
-                    palette.get("colourPickerStroke")
-                } else if renders_as_shadow(block) {
-                    parent_tertiary.unwrap_or(visual.colors[2])
+                let at = if id == root.as_str() {
+                    block.at
                 } else {
-                    visual.colors[2]
+                    Pos2::ZERO
                 };
-                if visual.colors[2] != stroke {
-                    if zebra_shaded {
-                        Arc::make_mut(&mut visual).colors[2] = stroke;
-                    } else {
-                        let key = (Arc::as_ptr(measure) as usize, stroke.to_array());
-                        if let Some(cached) = stroke_cache.get(&key) {
-                            visual = Arc::clone(cached);
-                        } else {
-                            Arc::make_mut(&mut visual).colors[2] = stroke;
-                            stroke_cache.insert(key, Arc::clone(&visual));
-                        }
-                    }
-                }
-                // `Block.getColourTertiary()` (scratch-blocks core/block.js:799-806). A shadow block's
-                // tertiary is overwritten with its parent's when it connects
-                // (`core/block_svg.js:338-346`), which is what `updateColour` then strokes it with
-                // (`core/block_render_svg_vertical.js:503-511`); a shadow colour picker still keeps
-                // that tertiary even though it paints with `colourPickerStroke` (`:512-519`).
-                let tertiary = if renders_as_shadow(block) {
-                    parent_tertiary.unwrap_or(measure.colors[2])
-                } else {
-                    measure.colors[2]
-                };
-                let bounds = measure.outline.bounds().translate(at.to_vec2());
-                let block_t_start = text_scene.runs.len();
-                let block_img_start = result.fallback_images.len();
-                let mut item = PlacedBlock {
+                let item = PlacedBlock {
                     id: id.to_owned(),
                     at,
-                    bounds,
-                    ink: bounds.expand(CULL_MARGIN).union(measure.ink_bounds(at)),
-                    run_range: block_t_start..block_t_start,
-                    image_range: block_img_start..block_img_start,
-                    measure: visual,
-                    tertiary,
+                    bounds: Rect::NOTHING,
+                    ink: Rect::NOTHING,
+                    run_range: 0..0,
+                    image_range: 0..0,
+                    measure: Arc::clone(&placeholder_measure),
+                    tertiary: Color32::TRANSPARENT,
                 };
-                script.bounds = script.bounds.union(item.bounds);
-                let visual = &item.measure;
-                // Collect deduplicated world-space text runs and the images egui paints. Solid shapes
-                // are baked by `cover`.
-                for decoration in &visual.decorations {
-                    match decoration {
-                        Visual::Text {
-                            text,
-                            at: local_at,
-                            size,
-                            color,
-                            direction,
-                            field_group: _,
-                        } => {
-                            if !text.is_empty() {
-                                let string_id = if let Some(&sid) = string_ids.get(text.as_str()) {
-                                    sid
-                                } else {
-                                    let sid = text_scene.unique_strings.len() as u32;
-                                    text_scene.unique_strings.push(text.clone());
-                                    string_ids.insert(text.clone(), sid);
-                                    sid
-                                };
-                                text_scene.runs.push(TextRun {
-                                    string_id,
-                                    world_pos: *local_at + at.to_vec2(),
-                                    world_size: *size,
-                                    world_advance: cached_width(
-                                        ctx,
-                                        text,
-                                        text_style.direction(*direction),
-                                        &mut width_cache,
-                                    ),
-                                    color: *color,
-                                    direction: *direction,
-                                });
-                            }
-                        }
-                        Visual::Separator { .. }
-                        | Visual::DropdownBox { .. }
-                        | Visual::Matrix { .. } => {}
-                        Visual::Image {
-                            source,
-                            rect,
-                            flip_x,
-                        } => {
-                            if source != "dropdown-arrow.svg" {
-                                result.fallback_images.push(ImageInstance {
-                                    source: source.clone(),
-                                    rect: rect.translate(at.to_vec2()),
-                                    opacity,
-                                    flip_x: *flip_x,
-                                });
-                            }
-                        }
-                    }
-                }
-
-                if let Some(next) = block.next.as_deref()
-                    && let Some(next_measure) = measures.get(next)
-                {
-                    let next_at = at
-                        + vec2(
-                            if rtl {
-                                measure.outline.size.x - next_measure.outline.size.x
-                            } else {
-                                0.0
-                            },
-                            measure.outline.size.y,
-                        );
-                    place_stack.push((next, next_at, Some(tertiary), surround));
-                }
-                place_stack.extend(measure.children.iter().rev().map(|(child, offset)| {
-                    let surround = Some((original, depth));
-                    (child.as_str(), at + *offset, Some(tertiary), surround)
-                }));
-                item.run_range = block_t_start..text_scene.runs.len();
-                item.image_range = block_img_start..result.fallback_images.len();
                 result
                     .block_index
-                    .insert(item.id.clone(), (result.scripts.len(), script.blocks.len()));
+                    .insert(item.id.clone(), (script_idx, script.blocks.len()));
                 script.blocks.push(item);
             }
-            let t_end = text_scene.runs.len();
-            script.image_range = img_start..result.fallback_images.len();
-            let chunks = build_chunks(&script, t_start);
-            script.chunks = chunks;
-
-            text_scene.script_run_ranges.push(t_start..t_end);
-
             result.bounds = Some(
                 result
                     .bounds
                     .map_or(script.bounds, |bounds| bounds.union(script.bounds)),
             );
+            push_script_text_ranges(&mut text_scene, &script, 0..0);
             result.scripts.push(script);
+            state.pending.push(script_idx);
         }
-
-        text_scene.chunk_run_ranges = result
-            .scripts
-            .iter()
-            .map(|script| script.chunks.iter().map(|chunk| chunk.runs.clone()).collect())
-            .collect();
-        text_scene.block_run_ranges = result
-            .scripts
-            .iter()
-            .map(|script| script.blocks.iter().map(|block| block.run_range.clone()).collect())
-            .collect();
-        text_scene.chunk_block_ranges = result
-            .scripts
-            .iter()
-            .map(|script| script.chunks.iter().map(|chunk| chunk.blocks.clone()).collect())
-            .collect();
         result.text = Arc::new(text_scene);
         result.draw_order = (0..result.scripts.len()).collect();
         result.spatial = SpatialGrid::build(&result.scripts, &result.draw_order);
+        result.deferred = Some(state);
         result
+    }
+
+    pub(crate) fn deferred_pending(&self) -> bool {
+        self.deferred
+            .as_ref()
+            .is_some_and(|state| !state.pending.is_empty())
+    }
+
+    /// Materialize deferred scripts, nearest to `viewport` first, within a soft time budget.
+    /// Always materializes at least one script; a non-positive budget materializes all of them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn advance_deferred(
+        &mut self,
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        settings: Option<&rw_addons::SettingsStore>,
+        viewport: Rect,
+        budget_ms: f32,
+        choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+    ) -> bool {
+        let mut state = match self.deferred.take() {
+            Some(state) => state,
+            None => return false,
+        };
+        if state.pending.is_empty() {
+            return false;
+        }
+        let start = now_ms();
+        let mut materialized = false;
+        let mut text_arc = std::mem::replace(&mut self.text, Arc::new(TextScene::default()));
+        loop {
+            if state.pending.is_empty() {
+                break;
+            }
+            if materialized && budget_ms > 0.0 && now_ms() - start >= f64::from(budget_ms) {
+                break;
+            }
+            let mut best_pos = 0usize;
+            let mut best_distance = f32::INFINITY;
+            for (pos, &si) in state.pending.iter().enumerate() {
+                let bounds = self
+                    .scripts
+                    .get(si)
+                    .map_or(Rect::NOTHING, |script| script.bounds);
+                let distance = rect_distance_sq(bounds, viewport);
+                if distance < best_distance {
+                    best_distance = distance;
+                    best_pos = pos;
+                    if distance == 0.0 {
+                        break;
+                    }
+                }
+            }
+            let si = state.pending.swap_remove(best_pos);
+            let Some(old_script) = self.scripts.get(si) else {
+                continue;
+            };
+            let root = old_script.root.clone();
+            for block in &old_script.blocks {
+                self.block_index.remove(block.id.as_str());
+            }
+            let params = ScriptBuildParams {
+                ctx,
+                workspace,
+                definitions,
+                palette,
+                appearance: None,
+                choices: &choices,
+                marker: None,
+                flatten: self.flatten,
+                settings,
+                debugger_blocks: state.debugger_blocks,
+                text_style: state.text_style,
+                square_inputs: state.square_inputs,
+                rtl: state.rtl,
+            };
+            let text_scene = Arc::make_mut(&mut text_arc);
+            if let Some((script, run_range)) = build_script(
+                &params,
+                &mut state.caches,
+                si,
+                text_scene,
+                &mut self.fallback_images,
+                &mut self.block_index,
+                &root,
+            ) {
+                set_script_text_ranges(text_scene, si, &script, run_range);
+                self.scripts[si] = script;
+            } else {
+                self.scripts[si].bounds = Rect::NOTHING;
+                self.scripts[si].blocks.clear();
+                self.scripts[si].chunks.clear();
+                self.scripts[si].image_range = 0..0;
+                set_script_text_ranges(text_scene, si, &self.scripts[si], 0..0);
+            }
+            materialized = true;
+        }
+        if materialized {
+            let text = Arc::make_mut(&mut text_arc);
+            text.revision = text.revision.wrapping_add(1);
+            self.bounds = self.scripts.iter().fold(None, |acc: Option<Rect>, script| {
+                Some(acc.map_or(script.bounds, |bounds| bounds.union(script.bounds)))
+            });
+            self.spatial = SpatialGrid::build(&self.scripts, &self.draw_order);
+            self.cover_dirty.set(true);
+            *self.visibility.borrow_mut() = Default::default();
+        }
+        self.text = text_arc;
+        self.deferred = if state.pending.is_empty() {
+            None
+        } else {
+            Some(state)
+        };
+        materialized
     }
 
     /// The geometry [`Layout::cover`] last built.
@@ -1757,6 +2269,11 @@ impl Layout {
             return;
         }
         self.flatten = flatten;
+        if let Some(state) = &mut self.deferred {
+            state.caches.row_measure_cache.clear();
+            state.caches.static_measure_cache.clear();
+            state.caches.stroke_cache.clear();
+        }
         // Row Measures are shared between identical blocks; update each distinct Measure once
         // instead of cloning it for every block that points at it.
         let mut updated: FxHashMap<usize, Arc<Measure>> = FxHashMap::default();
@@ -3885,6 +4402,45 @@ pub(crate) fn block_field_direction(opcode: &str, rtl: bool) -> TextDirection {
     } else {
         block_field_label_direction(rtl)
     }
+}
+
+/// A block's painted label computed from the workspace model without a placed [`Measure`].
+/// Used by the Find Bar for scripts whose layout is still deferred.
+pub(crate) fn block_label_without_measure(
+    definitions: &Definitions,
+    workspace: &Workspace,
+    block: &Block,
+) -> Option<String> {
+    let def = definition(definitions, &block.opcode)?;
+    if def.rows.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (raw, args, _) in &def.rows {
+        let resolved = resolved_message(raw);
+        for token in interpolate(&resolved, args) {
+            match token {
+                Token::Label(text) => parts.push(text.to_string()),
+                Token::Arg(arg) => {
+                    if let Some(field) = block.fields.get(&arg.name) {
+                        parts.push(block_field_display_text(&field.text).into_owned());
+                    } else if let Some(input) =
+                        block.inputs.get(&arg.name).and_then(|input| input.visible())
+                        && let Some(child) = workspace.blocks.get(input)
+                        && let Some(field) = child.fields.values().next()
+                    {
+                        parts.push(field.text.clone());
+                    }
+                }
+            }
+        }
+    }
+    let label = parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!label.is_empty()).then_some(label)
 }
 
 fn block_field_display_text(text: &str) -> std::borrow::Cow<'_, str> {
