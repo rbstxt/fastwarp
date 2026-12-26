@@ -173,3 +173,22 @@ const gl = new Proxy({}, {
     assert.equal(store.canvas.width, 0, 'the rasterizing canvas is emptied after an outline was read');
     console.log('canvas: the rasterizing canvas keeps no large picture');
 }
+
+// 6. Outlines are read ahead only for the costumes worn at the start; the others wait until asked.
+{
+    const store = new CostumeStore(gl, 2048);
+    const svg = (worn) => ({
+        type: 'svg', width: 64, height: 48, centerX: 32, centerY: 24, pixelWidth: 64, pixelHeight: 48,
+        source: {naturalWidth: 64, naturalHeight: 48}, imageLoaded: true, variants: new Map(),
+        silhouette: null, silhouetteScale: 0, largestMIPScale: 0, maxTextureScale: 1, maxLevel: 8, worn
+    });
+    const worn = svg(true), spare = svg(false);
+    store.costumes[0] = worn;
+    store.costumes[1] = spare;
+    assert.equal(store.prepareOutline(), true, 'the worn costume is prepared');
+    assert.ok(worn.early && worn.early.silhouette, 'the worn costume has its outline');
+    assert.equal(spare.early, undefined, 'the costume not worn is left for when it is asked for');
+    assert.equal(store.prepareOutline(), false, 'nothing else is prepared ahead');
+    assert.equal(store.canvas.width, 0, 'the rasterizing canvas is empty again');
+    console.log('outline: only the costumes worn at the start are read ahead');
+}
