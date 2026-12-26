@@ -1986,33 +1986,25 @@ class Renderer {
     // draw a whole scene each frame often draw the same one again.
 
     // Whether every target looks as it did in the frame before. Scripts often set things to what they
-    // are already. Only targets whose dirty word rt set can have changed; the others keep the slots of
-    // their own pointer, so reordering or cloning cannot make one target inherit another's picture.
+    // are already.
     _unchanged (v, targetPtrs) {
-        const stride = SEEN_WORDS + 1;
-        const need = targetPtrs.length * stride;
+        const need = targetPtrs.length * SEEN_WORDS;
         if (!this._seen || this._seen.length < need) {
             this._seen = new Int32Array(need * 2);
             this._seenLength = -1;
         }
         const seen = this._seen, i32 = v.i32;
-        let visible = 0, same = true;
+        let at = 0, same = true;
         for (let i = 0; i < targetPtrs.length; i++) {
-            const ptr = targetPtrs[i] | 0;
-            const ii = ptr >>> 2;
+            const ii = targetPtrs[i] >>> 2;
             if (!i32[ii + 25] && !i32[ii + 31]) continue; // hidden
-            visible++;
-            const at = i * stride;
-            // Target.dirty is word 49 (byte 196). A new or moved slot has no earlier picture either.
-            const first = seen[at] !== ptr;
-            if (!first && !i32[ii + 49]) continue;
-            if (first) { seen[at] = ptr; same = false; }
             for (let k = 0; k < SEEN.length; k++) {
                 const word = i32[ii + SEEN[k]];
-                if (seen[at + 1 + k] !== word) { seen[at + 1 + k] = word; same = false; }
+                if (seen[at] !== word) { seen[at] = word; same = false; }
+                at++;
             }
         }
-        if (visible !== this._seenLength) { this._seenLength = visible; same = false; }
+        if (at !== this._seenLength) { this._seenLength = at; same = false; }
         return same;
     }
 
