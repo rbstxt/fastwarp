@@ -1,0 +1,181 @@
+<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>pen direct test</title>
+<script type="module">
+import '/tests/render/harness.js';
+import {createRenderer} from '/web/render/index.js';
+
+const wait = () => new Promise(resolve => setTimeout(resolve, 0));
+
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80"><rect width="80" height="80" fill="#2a7"/></svg>';
+const bytes = new TextEncoder().encode(svg);
+
+const makeLine = (i, phase) => {
+    const x0 = -220 + ((i * 53 + phase * 71) % 440);
+    const y0 = -160 + ((i * 97 + phase * 43) % 320);
+    const angle = (i * 1.317 + phase * 0.71) % (Math.PI * 2);
+    const length = 80 + (i % 5) * 24;
+    return {
+        type: 'line',
+        color: [[1, 0.05, 0.1, 1], [0.05, 0.2, 1, 1], [1, 0.65, 0, 1]][i % 3],
+        diameter: 2 + (i % 4) * 2,
+        x0, y0,
+        x1: x0 + Math.cos(angle) * length,
+        y1: y0 + Math.sin(angle) * length
+    };
+};
+
+const moveIntoRuntime = (setup, memory, clear) => {
+    const {fillCommandBuffer} = window.renderTestInternals;
+    const counts = fillCommandBuffer(memory, setup.ops);
+    const rt = setup.renderer.rt, into = new Uint8Array(setup.memory.buffer), from = new Uint8Array(memory.buffer);
+    const u32 = new Uint32Array(setup.memory.buffer), ci = setup.cmd >>> 2;
+    const arrays = [
+        [0, 8192, counts.lineCount * 40, counts.lineCount],
+        [3, 500000, counts.stampCount * 64, counts.stampCount],
+        [6, 2048, counts.runCount * 12, counts.runCount]
+    ];
+    for (const [word, at, bytes, count] of arrays) {
+        const ptr = rt.rt_alloc(Math.max(bytes, 16)) >>> 0;
+        if (bytes) into.set(from.subarray(at, at + bytes), ptr);
+        u32[ci + word] = ptr;
+        u32[ci + word + 1] = count;
+        u32[ci + word + 2] = Math.max(count, 1);
+    }
+    u32[ci + 9] = clear ? 1 : 0;
+    u32[ci + 10] = -1;
+    u32[ci + 14] = 0;
+};
+
+
+const createSide = async (canvas, direct) => {
+    const {writeTarget, inRuntime, TARGETS} = window.renderTestInternals;
+    const renderer = createRenderer(canvas, {width: 480, height: 360, hq: false});
+    if (!direct) renderer.penDirect = false;
+    await renderer.addCostume(0, {bytes, dataFormat: 'svg', cx: 40, cy: 40});
+    const costume = renderer.costumes.costumes[0];
+    for (let i = 0; i < 200 && !costume.imageLoaded; i++) await wait();
+    if (!costume.imageLoaded) throw new Error('costume did not load');
+    const targetSpecs = [
+        {costume: 0, x: 0, y: 0, direction: 90, size: 100, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0], visible: true, isStage: true},
+        {costume: 0, x: 20, y: -10, direction: 90, size: 170, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0], visible: true}
+    ];
+    const memory = new WebAssembly.Memory({initial: 32});
+    const ops = Array.from({length: 32}, (_, i) => makeLine(i, 0));
+    window.renderTestInternals.fillCommandBuffer(memory, ops);
+    const f64 = new Float64Array(memory.buffer), i32 = new Int32Array(memory.buffer);
+    const ptrs = targetSpecs.map((spec, index) => {
+        const ptr = TARGETS + index * 256;
+        writeTarget(f64, i32, ptr, spec);
+        return ptr;
+    });
+    const moved = await inRuntime(renderer, memory, ptrs);
+    return {
+        renderer, canvas, memory: moved.memory, cmd: moved.cmd, ptrs: moved.ptrs, ops
+    };
+};
+
+window.penDirectTest = async () => {
+    const {compareCanvases} = window.renderTestInternals;
+    const normalCanvas = document.createElement('canvas');
+    const directCanvas = document.createElement('canvas');
+    document.body.append(normalCanvas, directCanvas);
+    const normal = await createSide(normalCanvas, false);
+    const direct = await createSide(directCanvas, true);
+    const frames = [];
+    const drawOps = (ops, clear, phase = null) => {
+        normal.ops = direct.ops = ops;
+        for (const side of [normal, direct]) {
+            moveIntoRuntime(side, new WebAssembly.Memory({initial: 32}), clear);
+            side.renderer.drawFrame(side.memory, side.cmd, side.ptrs);
+            side.renderer.rt.rt_cmd_reset();
+        }
+        frames.push({phase, clear, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count});
+    };
+    const drawBoth = phase => drawOps(Array.from({length: 32}, (_, i) => makeLine(i, phase)), true, phase);
+
+    // Repeated clear-and-redraw line frames turn direct drawing on and keep it on.
+    drawBoth(0);
+    drawBoth(1);
+    drawBoth(2);
+    const directDiff = compareCanvases(normalCanvas, directCanvas);
+    const deferredAfterClear = direct.renderer._penDeferred && direct.renderer._penDeferred.count;
+
+    // The color-query path is what touching-color uses: it must make the real pen texture first.
+    direct.renderer._updatePenSilhouette();
+    const deferredAfterColorRead = direct.renderer._penDeferred;
+    const readbackDiff = compareCanvases(normalCanvas, directCanvas);
+
+    // Direct drawing can start again after that texture was made.
+    drawBoth(3);
+    const restartedDiff = compareCanvases(normalCanvas, directCanvas);
+    const deferredAfterRestart = direct.renderer._penDeferred && direct.renderer._penDeferred.count;
+
+    // Translucent lines stay on the ordinary texture path because their overlap rounding can differ.
+    const translucent = Array.from({length: 20}, (_, i) => Object.assign(makeLine(i, 4), {color: [0.2, 0.8, 0.4, 0.45], diameter: 8}));
+    drawOps(translucent, true, 'translucent');
+    const translucentDiff = compareCanvases(normalCanvas, directCanvas);
+    const deferredAfterTranslucent = direct.renderer._penDeferred;
+
+    // A non-clearing line frame must keep the deferred lines from the frames before it.
+    drawBoth(5);
+    normal.ops = direct.ops = [Object.assign(makeLine(4, 6), {color: [0, 0, 0, 1], diameter: 9})];
+    for (const side of [normal, direct]) {
+        moveIntoRuntime(side, new WebAssembly.Memory({initial: 32}), false);
+        side.renderer.drawFrame(side.memory, side.cmd, side.ptrs);
+        side.renderer.rt.rt_cmd_reset();
+    }
+    frames.push({phase: 'accumulate', clear: false, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count});
+    const accumulatedDiff = compareCanvases(normalCanvas, directCanvas);
+    const deferredAfterAccumulate = direct.renderer._penDeferred;
+
+    // Resize away from 1:1 pen pixels: the deferred lines must be materialized before accumulating.
+    drawBoth(7);
+    drawBoth(8);
+    drawBoth(9);
+    drawBoth(9);
+    const repeatDiff = compareCanvases(normalCanvas, directCanvas);
+    normal.renderer.resize(960, 720);
+    direct.renderer.resize(960, 720);
+    normal.ops = direct.ops = [Object.assign(makeLine(8, 8), {color: [0.4, 0, 1, 1], diameter: 11})];
+    for (const side of [normal, direct]) {
+        moveIntoRuntime(side, new WebAssembly.Memory({initial: 32}), false);
+        side.renderer.drawFrame(side.memory, side.cmd, side.ptrs);
+        side.renderer.rt.rt_cmd_reset();
+    }
+    frames.push({phase: 'resized-accumulate', clear: false, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count});
+    const resizedDiff = compareCanvases(normalCanvas, directCanvas);
+
+    drawBoth(10);
+    drawBoth(11);
+    drawBoth(12);
+    const zoomedDiff = compareCanvases(normalCanvas, directCanvas);
+    const deferredAfterZoomed = direct.renderer._penDeferred && direct.renderer._penDeferred.count;
+
+    // A clear with nothing after it erases the layer, including anything still deferred.
+    drawOps([], true, 'erase');
+    const erasedDiff = compareCanvases(normalCanvas, directCanvas);
+    const deferredAfterErase = direct.renderer._penDeferred;
+
+    normal.renderer.resize(480, 360);
+    direct.renderer.resize(480, 360);
+    const accumulating = phase => Array.from({length: 6}, (_, i) => Object.assign(makeLine(i, phase), {diameter: 2 + (i % 3)}));
+    drawOps(accumulating(20), false, 'overlay1');
+    drawOps(accumulating(21), false, 'overlay2');
+    drawOps(accumulating(22), false, 'overlay3');
+    const overlayDiff = compareCanvases(normalCanvas, directCanvas);
+    const overlayAfterStart = direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count;
+    drawOps(accumulating(23), false, 'overlay4');
+    const overlayMoreDiff = compareCanvases(normalCanvas, directCanvas);
+    const overlayAfterAppend = direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count;
+    drawOps([], false, 'overlay-quiet');
+    const overlayQuietDiff = compareCanvases(normalCanvas, directCanvas);
+    const overlayAfterQuiet = direct.renderer._penOverlayDeferred;
+
+    normal.renderer.dispose();
+    direct.renderer.dispose();
+    return {
+        frames, directDiff, readbackDiff, restartedDiff, translucentDiff, accumulatedDiff, repeatDiff, resizedDiff, zoomedDiff, erasedDiff, overlayDiff, overlayMoreDiff, overlayQuietDiff,
+        deferredAfterClear, deferredAfterColorRead, deferredAfterRestart, deferredAfterTranslucent,
+        deferredAfterAccumulate, deferredAfterZoomed, deferredAfterErase, overlayAfterStart, overlayAfterAppend, overlayAfterQuiet
+    };
+};
+</script>

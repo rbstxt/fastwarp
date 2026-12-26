@@ -16,6 +16,11 @@ const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
 const MOST_LINES = 200000; // sent to the GPU at once
+const DIRECT_LINE_LIMIT = 100000; // most lines drawn straight to the canvas in one frame
+const DIRECT_LINE_STREAK = 3; // repeated clear-and-redraw frames before direct pen starts
+const DIRECT_ACCUMULATE_STREAK = 3;
+const DIRECT_ACCUMULATE_MAX_LINES = 2048;
+const DIRECT_ACCUMULATE_COST = 400000;
 const GATHER_BYTES = 32 + (1024 * 12), GATHERED = 8; // as in rt.blood; the words before the list
 const INSTANCE_STRIDE = 32;
 const STAMPS_AT_ONCE = 4096;
@@ -29,6 +34,7 @@ const LINE_VERT = `#version 300 es
 precision mediump float;
 uniform vec2 u_stageSize;
 uniform highp float u_penQuality;
+uniform float u_flipY;
 layout(location = 0) in vec2 a_position;
 layout(location = 2) in vec4 a_lineColor;
 layout(location = 3) in highp vec2 a_lineThicknessAndLength;
@@ -54,7 +60,7 @@ void main() {
     position = mat2(normalized.x, normalized.y, -normalized.y, normalized.x) * position;
     position += pts.xy;
     position *= 2.0 / u_stageSize;
-    gl_Position = vec4(position, 0.0, 1.0);
+    gl_Position = vec4(position.x, position.y * u_flipY, 0.0, 1.0);
     v_lineColor = a_lineColor;
     v_lineThickness = tl.x;
     v_lineLength = tl.y;
@@ -72,6 +78,30 @@ void main() {
     line -= ((v_lineThickness - 1.0) * 0.5);
     if (line >= 1.0) discard;
     color = v_lineColor * clamp(1.0 - line, 0.0, 1.0);
+}`;
+
+const LINE_BLOCK_VERT = LINE_VERT
+    .replace('uniform vec2 u_stageSize;', 'uniform highp vec2 u_stageSize;')
+    .replace('out vec4 v_lineColor;', 'flat out vec4 v_lineColor;')
+    .replace('out float v_lineThickness;', 'flat out float v_lineThickness;')
+    .replace('out float v_lineLength;', 'flat out float v_lineLength;')
+    .replace('out vec2 v_texCoord;', 'out vec2 v_texCoord; flat out highp vec4 v_lineAt;')
+    .replace('    v_lineColor = a_lineColor;', '    v_lineAt = vec4(pts.xy, normalized);\n    v_lineColor = a_lineColor;');
+const LINE_BLOCK_FRAG = `#version 300 es
+precision highp float;
+flat in mediump vec4 v_lineColor;
+flat in mediump float v_lineThickness;
+flat in mediump float v_lineLength;
+flat in highp vec4 v_lineAt;
+uniform highp vec2 u_stageSize;
+uniform highp float u_zoom;
+out vec4 color;
+void main() {
+    vec2 p = (floor(gl_FragCoord.xy / u_zoom) + 0.5 - u_stageSize * 0.5) * vec2(1.0, -1.0) - v_lineAt.xy;
+    vec2 q = vec2(dot(v_lineAt.zw, p), dot(vec2(-v_lineAt.w, v_lineAt.z), p));
+    float cover = clamp((v_lineThickness + 1.0) * 0.5 - length(vec2(q.x - clamp(q.x, 0.0, v_lineLength), q.y)), 0.0, 1.0);
+    if (cover <= 0.0) discard;
+    color = v_lineColor * cover;
 }`;
 
 // Fullscreen triangle & occlusion-query helpers (zero CPU readback stall):
@@ -366,6 +396,10 @@ class Renderer {
         this._penPackPtr = 0;
         this._penPackCap = 0;
         this._penSettled = false;
+        this._penDeferred = null;
+        this._penDirectStreak = 0;
+        this._penOverlayDeferred = null;
+        this._penOverlayStreak = 0;
         this.penWaiting = false;
         this._calm = null;
         this._clearQuery = null;
@@ -376,7 +410,8 @@ class Renderer {
         // What the project being drawn needs: set by setNeeds while it loads.
         this.effectsUsed = false;
         this.penUsed = false;
-        this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
+        this.lineProgram = this.lineUniforms = this.lineBlockProgram = this.lineBlockUniforms = null;
+        this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
         // Without preventDefault the browser never restores the context.
         this._onContextLost = event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
@@ -574,6 +609,7 @@ class Renderer {
             this._useProgram(this.lineProgram);
             gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
             gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
+            gl.uniform1f(this.lineUniforms.u_flipY, 1);
             this._bindVertexArray(this.lineVAO);
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
         }
@@ -587,7 +623,7 @@ class Renderer {
         const gl = this.gl;
         if (!this.lineProgram) {
             this.lineProgram = createProgram(gl, LINE_VERT, LINE_FRAG);
-            this.lineUniforms = uniformLocations(gl, this.lineProgram, ['u_stageSize', 'u_penQuality']);
+            this.lineUniforms = uniformLocations(gl, this.lineProgram, ['u_stageSize', 'u_penQuality', 'u_flipY']);
         }
         if (this.lineVAO) return;
         this.lineVAO = gl.createVertexArray();
@@ -612,9 +648,17 @@ class Renderer {
         gl.vertexAttribDivisor(4, 1);
     }
 
+    _initLineBlock () {
+        if (this.lineBlockProgram) return;
+        const gl = this.gl;
+        this.lineBlockProgram = createProgram(gl, LINE_BLOCK_VERT, LINE_BLOCK_FRAG);
+        this.lineBlockUniforms = uniformLocations(gl, this.lineBlockProgram, ['u_stageSize', 'u_penQuality', 'u_flipY', 'u_zoom']);
+    }
+
     _dropLine () {
         const gl = this.gl;
         if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; this.lineUniforms = null; }
+        if (this.lineBlockProgram) { gl.deleteProgram(this.lineBlockProgram); this.lineBlockProgram = null; this.lineBlockUniforms = null; }
         if (this.lineVAO) { gl.deleteVertexArray(this.lineVAO); this.lineVAO = null; }
         if (this.linePositionBuffer) { gl.deleteBuffer(this.linePositionBuffer); this.linePositionBuffer = null; }
         if (this.lineDataBuffer) { gl.deleteBuffer(this.lineDataBuffer); this.lineDataBuffer = null; }
@@ -645,9 +689,10 @@ class Renderer {
         const entry = this.instancePrograms && this.instancePrograms[ALL_FEATURES];
         if (entry && entry.program && !this._lost) this.gl.deleteProgram(entry.program);
         if (this.instancePrograms) this.instancePrograms[ALL_FEATURES] = null;
-        if (this.lineProgram || this.lineVAO) {
+        if (this.lineProgram || this.lineBlockProgram || this.lineVAO) {
             if (this._lost) {
-                this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
+                this.lineProgram = this.lineUniforms = this.lineBlockProgram = this.lineBlockUniforms = null;
+                this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
             } else {
                 this._dropLine();
             }
@@ -891,6 +936,10 @@ class Renderer {
         this.penSilDirty = this.penEmpty = true;
         this.penLost = true; // whatever was drawn before
         this._penSettled = false;
+        this._penDeferred = null;
+        this._penDirectStreak = 0;
+        this._penOverlayDeferred = null;
+        this._penOverlayStreak = 0;
         if (this._calm && this._calm.tex) {
             if (!this._lost) {
                 gl.deleteTexture(this._calm.tex);
@@ -924,6 +973,10 @@ class Renderer {
 
     _setHQ (hq, initial = false) {
         this.stale = true;
+        if (!initial) {
+            this._materializePenDeferred();
+            this._materializePenOverlay();
+        }
         const oldTexture = this.penTexture;
         const oldFramebuffer = this.penFramebuffer;
         const oldQuality = this.penQuality;
@@ -1162,8 +1215,16 @@ class Renderer {
         const runsPtr0 = v.u32[ci + 6];
         const runCount = v.u32[ci + 7];
         const cleared = v.i32[ci + 9];
-        if (!cleared && !runCount) return true;
+        if (!cleared && !runCount) {
+            this._materializePenDeferred();
+            this._materializePenOverlay();
+            return true;
+        }
         if (cleared && !runCount) {
+            this._penDeferred = null;
+            this._penDirectStreak = 0;
+            this._penOverlayDeferred = null;
+            this._penOverlayStreak = 0;
             this._penSettled = false;
             if (this.penEmpty) return true;
             this.penChanged = this.drew = true;
@@ -1189,6 +1250,16 @@ class Renderer {
         if (plan !== 3) this._penSettled = false;
         else if (this._penSettled) return true;
 
+        const lineCount0 = v.u32[ci + 1];
+        const lineOnly = !v.u32[ci + 4] && this._penRunsAreLines(v, ci);
+        if (cleared) {
+            this._penOverlayDeferred = null;
+            this._penOverlayStreak = 0;
+        } else if (plan !== 0 || !lineOnly) {
+            this._materializePenOverlay();
+            this._penOverlayStreak = 0;
+        }
+
         let startRun = 0, skipPartial = 0;
         let needClear = !!cleared;
         if (plan === 2) {
@@ -1207,6 +1278,43 @@ class Renderer {
             settleMode = this._penAgain(repeatCount);
             if (settleMode === 1) return true;
         }
+
+        if (plan === 0 && !cleared && lineOnly) {
+            const zoom = this._penDirectZoom();
+            const cost = zoom ? this._penOverlayCost(v, ci, zoom) : Infinity;
+            const overlay = this._penOverlayDeferred;
+            if (overlay) {
+                if (overlay.cost + cost <= DIRECT_ACCUMULATE_COST && overlay.count + lineCount0 <= DIRECT_ACCUMULATE_MAX_LINES) {
+                    this._appendPenOverlay(v, ci, cost);
+                    return true;
+                }
+                this._materializePenOverlay();
+                this._penOverlayStreak = 0;
+            } else if (cost <= DIRECT_ACCUMULATE_COST / 3) {
+                this._penOverlayStreak++;
+                if (this._penOverlayStreak >= DIRECT_ACCUMULATE_STREAK) {
+                    this._startPenOverlay(v, ci, cost);
+                    return true;
+                }
+            } else {
+                this._penOverlayStreak = 0;
+            }
+        }
+        if (plan === 0 && cleared && lineOnly) this._penDirectStreak++;
+        else this._penDirectStreak = 0;
+        if (this._penDirectStreak >= DIRECT_LINE_STREAK && this._canDeferPenLines(v, ci)) {
+            // A clear-and-redraw frame made only of opaque lines is complete in the line buffer.
+            // Keep it there and draw it straight to the canvas; the texture is made only when needed.
+            this._penDeferred = {count: lineCount0};
+            this._uploadLines(v, v.u32[ci], lineCount0);
+            this.penChanged = this.drew = true;
+            this.forgetLook();
+            this.penSilDirty = true;
+            this.penEmpty = false;
+            return true;
+        }
+        this._materializePenDeferred();
+        this._materializePenOverlay();
 
         this.penChanged = this.drew = true;
         this.forgetLook();
@@ -1251,6 +1359,133 @@ class Renderer {
         return true;
     }
 
+    _penRunsAreLines (v, ci) {
+        const runsPtr = v.u32[ci + 6], runCount = v.u32[ci + 7];
+        for (let r = 0; r < runCount; r++) if (v.u32[(runsPtr >>> 2) + r * 3] !== 0) return false;
+        return runCount > 0;
+    }
+
+    _penDirectZoom () {
+        const zoom = this.canvas.width / this.penWidth;
+        return Number.isInteger(zoom) && zoom >= 1 && this.canvas.height === this.penHeight * zoom ? zoom : 0;
+    }
+
+    _canDeferPenLines (v, ci) {
+        if (this.penDirect === false) return false;
+        const lineCount = v.u32[ci + 1];
+        if (!lineCount || lineCount > DIRECT_LINE_LIMIT) return false;
+        if (!this._penDirectZoom()) return false;
+        // rt's outside count also includes invisible lines. If most lines would be culled, the
+        // ordinary gather path is cheaper than uploading them all for the GPU to clip.
+        if (lineCount > 1024 && v.u32[ci + 14] * 2 >= lineCount) return false;
+        return this._penLinesOpaque(v.f32, v.u32[ci] >>> 2, lineCount);
+    }
+
+    _penLinesOpaque (f32, at, lineCount) {
+        for (let i = 0; i < lineCount; i++) {
+            const alpha = f32[at + i * FLOATS_PER_LINE + 3];
+            // Associative source-over makes translucency mathematically equivalent, but intermediate
+            // texture quantization changes overlapping translucent edges. Keep those on the old path.
+            if (alpha !== 0 && alpha !== 1) return false;
+        }
+        return true;
+    }
+
+    _penOverlayCost (v, ci, zoom) {
+        if (this.penDirect === false) return Infinity;
+        const lineCount = v.u32[ci + 1];
+        if (!lineCount || lineCount > DIRECT_ACCUMULATE_MAX_LINES) return Infinity;
+        const f32 = v.f32, at = v.u32[ci] >>> 2;
+        if (!this._penLinesOpaque(f32, at, lineCount)) return Infinity;
+        const area = (this.penQuality * zoom) ** 2;
+        let cost = lineCount * 400;
+        for (let i = 0; i < lineCount; i++) {
+            const j = at + i * FLOATS_PER_LINE;
+            const width = f32[j + 4];
+            cost += (Math.abs(f32[j + 8]) + Math.abs(f32[j + 9]) + width) * width * area;
+        }
+        return cost;
+    }
+
+    _startPenOverlay (v, ci, cost) {
+        const count = v.u32[ci + 1], at = v.u32[ci] >>> 2;
+        const data = new Float32Array(DIRECT_ACCUMULATE_MAX_LINES * FLOATS_PER_LINE);
+        data.set(v.f32.subarray(at, at + count * FLOATS_PER_LINE));
+        this._penOverlayDeferred = {data, count, cost, baseEmpty: this.penEmpty};
+        this._penOverlayStreak = DIRECT_ACCUMULATE_STREAK;
+        this.penChanged = this.drew = true;
+        this.forgetLook();
+        this.penSilDirty = true;
+        this.penEmpty = false;
+    }
+
+    _appendPenOverlay (v, ci, cost) {
+        const overlay = this._penOverlayDeferred, count = v.u32[ci + 1], at = v.u32[ci] >>> 2;
+        overlay.data.set(v.f32.subarray(at, at + count * FLOATS_PER_LINE), overlay.count * FLOATS_PER_LINE);
+        overlay.count += count;
+        overlay.cost += cost;
+        this.penChanged = this.drew = true;
+        this.forgetLook();
+        this.penSilDirty = true;
+        this.penEmpty = false;
+    }
+
+    _uploadOverlayLines (overlay) {
+        if (!this.lineDataBuffer) this._initLine();
+        const gl = this.gl;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, overlay.data, gl.STREAM_DRAW, 0, overlay.count * FLOATS_PER_LINE);
+    }
+
+    _drawPenOverlay (flipY, directZoom) {
+        const overlay = this._penOverlayDeferred;
+        if (!overlay || !overlay.count) return;
+        this._uploadOverlayLines(overlay);
+        this._drawLines(0, overlay.count, flipY, directZoom);
+    }
+
+    _materializePenOverlay () {
+        const overlay = this._penOverlayDeferred;
+        if (!overlay) return false;
+        this._penOverlayDeferred = null;
+        this._penOverlayStreak = 0;
+        if (this._lost || !this.penFramebuffer) return true;
+        const gl = this.gl;
+        this._unbindPen();
+        this._bindFramebuffer(this.penFramebuffer);
+        this._setViewport(this.penWidth, this.penHeight);
+        if (overlay.count) {
+            this._uploadOverlayLines(overlay);
+            this._drawLines(0, overlay.count, 1);
+        }
+        this._bindFramebuffer(null);
+        this.penSilDirty = true;
+        if (overlay.count) this.penEmpty = false;
+        this._penSettled = false;
+        return true;
+    }
+
+    // The deferred clear-and-redraw batch is the whole pen layer. Make the texture only when the old
+    // path needs it: accumulated drawing, readback for color tests, quality changes, or a quiet frame.
+    _materializePenDeferred () {
+        const deferred = this._penDeferred;
+        if (!deferred) return false;
+        this._penDeferred = null;
+        if (this._lost || !this.penFramebuffer) return true;
+        const gl = this.gl;
+        this._unbindPen();
+        this._bindFramebuffer(this.penFramebuffer);
+        this._setViewport(this.penWidth, this.penHeight);
+        this._setClearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (deferred.count) this._drawLines(0, deferred.count, 1);
+        this._bindFramebuffer(null);
+        this.penSilDirty = true;
+        this.penEmpty = !deferred.count;
+        this._penSettled = false;
+        return true;
+    }
+
     flushPen (memory, cmdPtr) {
         return this._consumePen(this._memoryViews(memory), cmdPtr);
     }
@@ -1263,9 +1498,11 @@ class Renderer {
         gl.bufferData(gl.ARRAY_BUFFER, v.f32, gl.STREAM_DRAW, at >>> 2, count * FLOATS_PER_LINE);
     }
 
-    _drawLines (first, count) {
+    _drawLines (first, count, flipY = 1, directZoom = 0) {
         const gl = this.gl, byteOffset = first * LINE_BYTES;
         if (!this.lineProgram) this._initLine();
+        const block = flipY < 0 && directZoom > 1;
+        if (block) this._initLineBlock();
         if (this._lineAttribOffset !== byteOffset) {
             this._bindVertexArray(this.lineVAO);
             gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
@@ -1274,9 +1511,13 @@ class Renderer {
             gl.vertexAttribPointer(4, 4, gl.FLOAT, false, LINE_BYTES, byteOffset + 24);
             this._lineAttribOffset = byteOffset;
         }
-        this._useProgram(this.lineProgram);
-        gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
-        gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
+        const program = block ? this.lineBlockProgram : this.lineProgram;
+        const uniforms = block ? this.lineBlockUniforms : this.lineUniforms;
+        this._useProgram(program);
+        gl.uniform2f(uniforms.u_stageSize, this.penWidth, this.penHeight);
+        gl.uniform1f(uniforms.u_penQuality, this.penQuality);
+        gl.uniform1f(uniforms.u_flipY, flipY);
+        if (block) gl.uniform1f(uniforms.u_zoom, directZoom);
         this._bindVertexArray(this.lineVAO);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         this.drawStats.drawCalls++;
@@ -1564,7 +1805,27 @@ class Renderer {
         // While the pen layer is empty or hidden there is nothing to draw for it.
         if (first < stage || !covered) {
             if (this.video) this.video.draw(fbScaleX, fbScaleY);
-            if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
+            const directZoom = this._penDirectZoom();
+            if (this._penDeferred && directZoom) {
+                // The batch is ordered. Finish everything below the pen, draw the lines in place,
+                // then let the sprites above it batch as usual.
+                this.flush();
+                this._drawLines(0, this._penDeferred.count, -1, directZoom);
+            } else if (this._penOverlayDeferred && directZoom) {
+                this.flush();
+                if (!this._penOverlayDeferred.baseEmpty) {
+                    this._drawPenLayer(fbScaleX, fbScaleY);
+                    this.flush();
+                }
+                this._drawPenOverlay(-1, directZoom);
+            } else {
+                if (this._penDeferred || this._penOverlayDeferred) {
+                    this._materializePenDeferred();
+                    this._materializePenOverlay();
+                    this._setViewport(this.canvas.width, this.canvas.height);
+                }
+                if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
+            }
         }
         if (this._batch && this._batch.add(records, Math.max(first, stage), count, 96)) this.stale = true;
         this.flush();
@@ -1637,6 +1898,8 @@ class Renderer {
 
     _updatePenSilhouette () {
         if (this._lost || !this.penSilDirty) return;
+        this._materializePenDeferred();
+        this._materializePenOverlay();
         const gl = this.gl;
         this._bindFramebuffer(this.penFramebuffer);
         gl.readPixels(0, 0, this.penWidth, this.penHeight, gl.RGBA, gl.UNSIGNED_BYTE, this.penPixels);
@@ -2063,6 +2326,10 @@ class Renderer {
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
+        this._penDeferred = null;
+        this._penDirectStreak = 0;
+        this._penOverlayDeferred = null;
+        this._penOverlayStreak = 0;
         this._batch = new Batch(this, rt);
     }
 
@@ -2141,7 +2408,8 @@ class Renderer {
         this.quadBuffer = this.spriteVAO = this.instanceBuffer = null;
         this.instanceVAOs = [];
         this.solidProgram = this.solidPlaceLoc = this.solidVAO = this.solidBuffer = null;
-        this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
+        this.lineProgram = this.lineUniforms = this.lineBlockProgram = this.lineBlockUniforms = null;
+        this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
         this._emptyVAO = this.nearestSampler = this.linearSampler = this._dummyTex = null;
         this._depthAttachment = null;
         this.unitFilter.fill(null);
@@ -2170,6 +2438,10 @@ class Renderer {
         this.penSilDirty = this.penEmpty = true;
         this.penLost = true;
         this._penSettled = false;
+        this._penDeferred = null;
+        this._penDirectStreak = 0;
+        this._penOverlayDeferred = null;
+        this._penOverlayStreak = 0;
         this.penWaiting = false;
         this._forgetSeen();
         this._queryStates.clear();
@@ -2248,6 +2520,7 @@ class Renderer {
         this._quadUniforms.clear();
         if (this.solidProgram) { gl.deleteProgram(this.solidProgram); this.solidProgram = null; }
         if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; }
+        if (this.lineBlockProgram) { gl.deleteProgram(this.lineBlockProgram); this.lineBlockProgram = null; this.lineBlockUniforms = null; }
         if (this._calm) {
             if (this._calm.tex) gl.deleteTexture(this._calm.tex);
             if (this._calm.query) gl.deleteQuery(this._calm.query);
