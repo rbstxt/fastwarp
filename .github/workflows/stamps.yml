@@ -5,7 +5,7 @@ jobs:
   stamps:
     runs-on: macos-15
     timeout-minutes: 12
-    strategy: { fail-fast: false, matrix: { id: [871320560, 1445071999, 1444810493, 1440134756] } }
+    strategy: { fail-fast: false, matrix: { id: [871320560] } }
     env: { GH_TOKEN: "${{ github.token }}", ID: "${{ matrix.id }}" }
     steps:
       - uses: actions/checkout@v4
