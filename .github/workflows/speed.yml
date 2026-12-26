@@ -12,6 +12,7 @@ on:
       budget: { description: "rehearsal budget in milliseconds", default: "1500" }
       settle: { description: "idle rehearsal tail in milliseconds", default: "150" }
       stop_at_flag: { description: "terminate rehearsal at the green flag", default: "true" }
+      cancel_delay: { description: "milliseconds to let an active rehearsal run after the flag", default: "0" }
       frames: { description: "frames to step after the flag in rehearsal mode", default: "180" }
       delays: { description: "comma-separated milliseconds between loading and the flag in rehearsal mode", default: "0,2000" }
 permissions: { contents: read, actions: read }
@@ -110,14 +111,21 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: cd tools/ref && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --only-shell chromium
       - name: Make the pre-rehearsal player
-        env: { BUDGET: "${{ inputs.budget }}", SETTLE: "${{ inputs.settle }}", STOP_AT_FLAG: "${{ inputs.stop_at_flag }}" }
+        env: { BUDGET: "${{ inputs.budget }}", SETTLE: "${{ inputs.settle }}", STOP_AT_FLAG: "${{ inputs.stop_at_flag }}", CANCEL_DELAY: "${{ inputs.cancel_delay }}" }
         run: |
           node -e '
-            if (!/^\d+$/.test(process.env.BUDGET) || !/^\d+$/.test(process.env.SETTLE)) throw new Error("bad budget or settle");
+            if (!/^\d+$/.test(process.env.BUDGET) || !/^\d+$/.test(process.env.SETTLE) || !/^\d+$/.test(process.env.CANCEL_DELAY)) throw new Error("bad budget, settle or cancel delay");
             const fs = require("fs"), file = "web/host/warmup.js";
             fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/WARMUP_BUDGET_MS = \d+/, `WARMUP_BUDGET_MS = ${process.env.BUDGET}`));
             const worker = "web/host/warmup-worker.js";
             fs.writeFileSync(worker, fs.readFileSync(worker, "utf8").replace(/const settle = Math\.min\(150, total \* 0\.2\);/, `const settle = Math.min(${process.env.SETTLE}, total * 0.2);`));
+            if (process.env.CANCEL_DELAY !== "0") {
+              const before = `        cancel (reason = 'cancelled') {\n            if (settled) return;\n            end(reason, true);\n        }`;
+              const after = `        cancel (reason = 'cancelled') {\n            if (settled) return;\n            controller.reason = reason;\n            setTimeout(() => end(reason, true), ${process.env.CANCEL_DELAY});\n        }`;
+              const source = fs.readFileSync(file, "utf8");
+              if (!source.includes(before)) throw new Error("cancel block not found");
+              fs.writeFileSync(file, source.replace(before, after));
+            }
             if (process.env.STOP_AT_FLAG === "false") {
               const fs = require("fs"), player = "web/host/player.js";
               fs.writeFileSync(player, fs.readFileSync(player, "utf8")
