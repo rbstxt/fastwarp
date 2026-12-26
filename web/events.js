@@ -739,16 +739,16 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             monitorCacheSize === size &&
             monitorVisibleRecords;
         if (unchangedStructure) {
-            const changed = new Set();
-            const seen = new WeakMap();
+            let changed = null;
             for (let i = 0; i < monitorVisibleRecords.length; i++) {
                 const record = monitorVisibleRecords[i];
                 const revision = monitorRecordVersion(state, record);
-                seen.set(record, revision);
-                if (monitorSeenRecords.get(record) !== revision) changed.add(record.id);
+                if (monitorSeenRecords.get(record) === revision) continue;
+                monitorSeenRecords.set(record, revision);
+                if (!changed) changed = new Set();
+                changed.add(record.id);
             }
-            monitorSeenRecords = seen;
-            stage.updateMonitors(monitorVisibleRecords, changed);
+            if (changed) stage.updateMonitors(monitorVisibleRecords, changed);
             return;
         }
         if (!monitors) monitors = Array.from(stateMap.values());
