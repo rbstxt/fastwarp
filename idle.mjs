@@ -333,7 +333,7 @@ const aggregate = frames => {
     return Object.fromEntries(Object.entries(parts).sort((a, b) => b[1].median - a[1].median));
 };
 
-const sequence = ORDER.concat([...ORDER].reverse());
+const sequence = ORDER;
 let floorDone = false;
 const profiled = new Set();
 for (let round = 0; round < sequence.length; round++) {
