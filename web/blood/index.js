@@ -199,11 +199,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const compileStart = perfMark('blood-compile-start');
         const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
         perfMark('blood-modules-end');
-        if (wanted !== state() || session) return null;
+        if (wanted !== state() || session) {
+            if (!compile.nulls) console.info(`[FastWarp] compile skipped: state moved (${wanted} → ${state()}${session ? ', session' : ''})`);
+            compile.nulls = (compile.nulls || 0) + 1;
+            return null;
+        }
         if (usesAddonBlocks()) return refuse('addon blocks');
         const [rtBytes, bwcBytes] = await engineModules();
         perfMark('blood-engine-modules-end');
-        if (wanted !== state() || session) return null;
+        if (wanted !== state() || session) {
+            if (!compile.nulls) console.info(`[FastWarp] compile skipped: state moved (${wanted} → ${state()}${session ? ', session' : ''})`);
+            compile.nulls = (compile.nulls || 0) + 1;
+            return null;
+        }
         const from = revision;
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
@@ -881,7 +889,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         perfMark('blood-flag-started');
     }
 
-    async function greenFlag() {
+    async function greenFlag(retries = 0) {
         const turn = ++flagTurn;
         const reason = whyNot();
         if (session && !reason && session.revision === revision) return start(session);
@@ -900,16 +908,24 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             const next = await prepare();
             perfMark('blood-flag-prepared');
             if (turn !== flagTurn) return;
-            // It may have been edited in the meantime.
+            // It may have been edited in the meantime. A retry is only worthwhile while the
+            // project keeps changing underneath the compile; otherwise scratch-vm takes over
+            // rather than looping silently.
             if (!next) {
-                if (refused.revision !== revision) return greenFlag();
+                if (refused.revision !== revision && retries < 8) return greenFlag(retries + 1);
+                if (refused.revision !== revision) console.warn('[FastWarp] the project changed under every compile; scratch-vm runs it');
                 await prepareFallback();
                 return original.greenFlag();
             }
             await next.ready;
             perfMark('blood-flag-ready');
             if (turn !== flagTurn) return;
-            if (next.disposed || next.state !== state()) return greenFlag();
+            if (next.disposed || next.state !== state()) {
+                if (retries < 8) return greenFlag(retries + 1);
+                console.warn('[FastWarp] the project changed under every compile; scratch-vm runs it');
+                await prepareFallback();
+                return original.greenFlag();
+            }
             // The context went away while the project was loading: scratch-vm runs it now, and the
             // engine takes it back on a later green flag once the context has returned.
             if (contextLost) {
