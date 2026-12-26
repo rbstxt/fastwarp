@@ -397,17 +397,29 @@ describe('monitor visibility updates', () => {
         assert.equal(monitorsUpdate().length, 2);
     });
 
-    it('reuses the visible monitor list while monitor values change in place', () => {
+    it('forwards only the monitor ids whose records changed', () => {
         const host = setup();
         const {vm, runtime, stageStub} = host;
         const updates = [];
-        stageStub.updateMonitors = monitors => updates.push(monitors);
-        const record = {id: 'm1', visible: true, mode: 'default', opcode: 'data_variable', value: 1};
+        stageStub.updateMonitors = (monitors, changed) => updates.push({monitors, changed});
+        const record = {
+            id: 'm1', visible: true, mode: 'default', opcode: 'data_variable', value: 1,
+            merge(delta) {
+                let changed = false;
+                for (const [key, value] of Object.entries(delta)) {
+                    if (!Object.is(this[key], value)) {
+                        this[key] = value;
+                        changed = true;
+                    }
+                }
+                return changed;
+            },
+        };
         const state = {
             map: new Map([[record.id, record]]),
             set(id, delta) {
                 const current = this.map.get(id);
-                if (current) Object.assign(current, delta);
+                if (current) current.merge(delta);
                 else this.map.set(id, {...delta});
             },
             delete(id) {
@@ -421,16 +433,25 @@ describe('monitor visibility updates', () => {
         const payload = () => ({values: () => Array.from(state.map.values())});
 
         vm.emit('MONITORS_UPDATE', payload());
+        assert.equal(updates.length, 1);
+        assert.equal(updates[0].changed, undefined);
+
+        state.set(record.id, {id: record.id, value: 1});
+        vm.emit('MONITORS_UPDATE', payload());
+        assert.equal(updates.length, 1, 'an unchanged record is not repainted');
+
         state.set(record.id, {id: record.id, value: 2});
         vm.emit('MONITORS_UPDATE', payload());
         assert.equal(updates.length, 2);
-        assert.equal(updates[0], updates[1]);
-        assert.equal(updates[1][0].value, 2);
+        assert.equal(updates[0].monitors, updates[1].monitors);
+        assert.equal(updates[1].monitors[0].value, 2);
+        assert.deepEqual([...updates[1].changed], ['m1']);
 
         state.set(record.id, {id: record.id, visible: false});
         vm.emit('MONITORS_UPDATE', payload());
         assert.equal(updates.length, 3);
-        assert.notEqual(updates[1], updates[2]);
-        assert.equal(updates[2].length, 0);
+        assert.notEqual(updates[1].monitors, updates[2].monitors);
+        assert.equal(updates[2].monitors.length, 0);
+        assert.equal(updates[2].changed, undefined);
     });
 });
