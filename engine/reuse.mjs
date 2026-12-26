@@ -119,6 +119,7 @@ for(let f=0;f<240;f++){
 }
 console.log('RESULT',id,frames,['off','reuse','checkReuse'].indexOf(mode),240,+!!recording,(ms/180).toFixed(5),timing.compile.toFixed(3),Number(runtime.projectExports.reuse_hits?.value??0),+!!runtime.projectExports.reuse_hits)
 if(info.records){
+ console.log("BYTES",id,runtime.values.readI32(info.records),info.recordBytes)
  const mem=new DataView(runtime.memory.buffer),get=a=>mem.getUint32(a,true),addr={}
  for(const z of runtime.targets)for(const e of [...z.info.variables,...z.info.lists])addr[z.variableAddress(e)]=names.get(e.id)||0
  for(let d=info.records+16;d<info.records+info.recordBytes;d+=get(d+36)){
