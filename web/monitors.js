@@ -806,11 +806,13 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                 if (view.monitor.mode === 'list') renderVisibleRows(view, true);
             }
         },
-        update(monitors) {
-            const hidden = new Set(elements.keys());
+        update(monitors, onlyIds = null) {
+            const partial = onlyIds instanceof Set;
+            const hidden = partial ? null : new Set(elements.keys());
             for (const monitor of monitors) {
                 if (!monitor.visible) continue;
-                hidden.delete(monitor.id);
+                if (partial && !onlyIds.has(monitor.id)) continue;
+                if (!partial) hidden.delete(monitor.id);
                 let view = elements.get(monitor.id);
                 if (view?.element.dataset.mode !== monitor.mode) {
                     view?.element.remove();
@@ -911,7 +913,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                     }
                 }
             }
-            for (const id of hidden) {
+            if (!partial) for (const id of hidden) {
                 layout.remove(id);
                 elements.get(id).element.remove();
                 elements.delete(id);

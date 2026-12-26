@@ -1,11 +1,11 @@
-// Shared structural revision for the mutable monitor-state records.
+// Shared structural and per-record revisions for the mutable monitor-state records.
 const versions = new WeakMap();
 
-export function monitorStructureVersion(state) {
-    if (!state || !(state.map instanceof Map)) return 0;
+function revisionsFor(state) {
+    if (!state || !(state.map instanceof Map)) return null;
     const existing = versions.get(state);
-    if (existing) return existing.value;
-    const version = {value: 0};
+    if (existing) return existing;
+    const version = {value: 0, tick: 0, records: new WeakMap()};
     versions.set(state, version);
     const set = state.set.bind(state);
     state.set = (id, delta) => {
@@ -13,6 +13,7 @@ export function monitorStructureVersion(state) {
         const beforeVisible = before?.visible;
         const result = set(id, delta);
         const after = state.map.get(id);
+        if (after) version.records.set(after, ++version.tick);
         if (!before || !after || beforeVisible !== after.visible) version.value++;
         return result;
     };
@@ -30,5 +31,13 @@ export function monitorStructureVersion(state) {
         if (state.map.size !== size) version.value++;
         return result;
     };
-    return version.value;
+    return version;
+}
+
+export function monitorStructureVersion(state) {
+    return revisionsFor(state)?.value || 0;
+}
+
+export function monitorRecordVersion(state, record) {
+    return revisionsFor(state)?.records.get(record) || 0;
 }

@@ -1,7 +1,7 @@
 import {encodeWorkspaceBinary, frameWorkspaceBinary} from './workspace-binary.js';
 import {ProjectRejected} from './project-guard.js';
 import {perfMark, perfSpan} from './perf-marks.js';
-import {monitorStructureVersion} from './monitor-structure.js';
+import {monitorRecordVersion, monitorStructureVersion} from './monitor-structure.js';
 
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
@@ -706,6 +706,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     let monitorCacheVersion = -1;
     let monitorCacheSize = -1;
     let monitorVisibleRecords = null;
+    let monitorSeenRecords = new WeakMap();
     runtime.on('PROJECT_LOADED', () => {
         invalidateBlocksJsonCache();
         lastSentBlocksJsonGeneration = -1;
@@ -720,6 +721,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         monitorCacheVersion = -1;
         monitorCacheSize = -1;
         monitorVisibleRecords = null;
+        monitorSeenRecords = new WeakMap();
         flushPendingTargets();
         emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(runtime.hasCloudData?.())});
     });
@@ -737,7 +739,16 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             monitorCacheSize === size &&
             monitorVisibleRecords;
         if (unchangedStructure) {
-            stage.updateMonitors(monitorVisibleRecords);
+            const changed = new Set();
+            const seen = new WeakMap();
+            for (let i = 0; i < monitorVisibleRecords.length; i++) {
+                const record = monitorVisibleRecords[i];
+                const revision = monitorRecordVersion(state, record);
+                seen.set(record, revision);
+                if (monitorSeenRecords.get(record) !== revision) changed.add(record.id);
+            }
+            monitorSeenRecords = seen;
+            stage.updateMonitors(monitorVisibleRecords, changed);
             return;
         }
         if (!monitors) monitors = Array.from(stateMap.values());
@@ -751,6 +762,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             monitorCacheSize = size;
             monitorVisibleRecords = visible;
         }
+        const seen = new WeakMap();
+        for (let i = 0; i < visible.length; i++) {
+            const record = visible[i];
+            seen.set(record, monitorRecordVersion(state, record));
+        }
+        monitorSeenRecords = seen;
         stage.updateMonitors(visible);
         // Monitor visibility almost never changes; only sync blocks and emit when it does.
         const previous = lastMonitorVisibility;
