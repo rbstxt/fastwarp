@@ -7752,7 +7752,27 @@ priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Uns
     matches
 }
 
-/// 最初の命令からの記録だけを再生。途中のバッチに追記する場合は通常実行。
+/// 末尾の連続区間だけは追記で変わるため、その区間の先頭から保存する。
+@overflow(wrap)
+priv fn pen_prefix(d: u64, save: bool) -> bool needs { std.Unsafe, Heap } {
+    let tail = d + rd32(d + 36).to_u64() - 16
+    let runs = rd32(CMD + 28)
+    if runs != 0 && (rd32(d + 8) & 4) != 0 { return false }
+    for k in 0u32..3u32 {
+        let n = rd32(cmd_ptr(k) + 4)
+        let slot = d + 668 + k.to_u64() * 16
+        if save { wr32(slot, n) } else if rd32(slot) != n { return false }
+    }
+    if save { wr32(tail, rd32(CMD_OUTSIDE_COUNT)) }
+    else if rd32(tail) != rd32(CMD_OUTSIDE_COUNT) { return false }
+    if runs != 0 {
+        let last = rd32(CMD + 24).to_u64() + (runs.to_u64() - 1) * 12
+        if save { copy_bytes(tail + 4, last, 12) }
+        else if !same_bytes(tail + 4, last, 12) { return false }
+    }
+    true
+}
+
 @overflow(wrap)
 priv fn record_pen(d: u64, t: u64, action: u32) -> bool needs { std.Unsafe, Heap } {
     if (rd32(d + 8) & 1) == 0 { return true }
@@ -7762,17 +7782,21 @@ priv fn record_pen(d: u64, t: u64, action: u32) -> bool needs { std.Unsafe, Heap
         let n = rd32(h + 8)
         let len = rd32(a + 4)
         let size = cmd_item_size(k)
+        let start = rd32(h + 12)
+        if k == 2 && start != 0 { start -= 1 }
+        let addr = rd32(a).to_u64() + size * start.to_u64()
         if action == 0 {
-            if len != n || !same_bytes(rd32(a).to_u64(), rd32(h).to_u64(), size * n.to_u64()) { return false }
+            if len != n || n < start || !same_bytes(addr, rd32(h).to_u64(), size * (n - start).to_u64()) { return false }
         } else if action == 1 {
-            let bytes = size * len.to_u64()
+            if len < start { return false }
+            let bytes = size * (len - start).to_u64()
             if !record_space(d, h, bytes, false) { return false }
-            if bytes != 0 { copy_bytes(rd32(h).to_u64(), rd32(a).to_u64(), bytes) }
+            if bytes != 0 { copy_bytes(rd32(h).to_u64(), addr, bytes) }
             wr32(h + 8, len)
         } else if action == 3 {
             while rd32(a + 8) < n { if !cmd_grow_inner(k) { return false } }
         } else {
-            if n != 0 { copy_bytes(rd32(a).to_u64(), rd32(h).to_u64(), size * n.to_u64()) }
+            if n > start { copy_bytes(addr, rd32(h).to_u64(), size * (n - start).to_u64()) }
             wr32(a + 4, n)
         }
     }
@@ -7800,11 +7824,16 @@ priv fn record_enter(d: u64, t: u64, probe: bool) -> u32 needs { std.Unsafe, Hea
     let mouse = (rd32(d + 8) & 2) != 0
     if probe { wr32(d + 40, rd32(d + 40) + 1) }
     let ready = probe && rd32(d + 12) == 1
-    if drawing && (rd32(CMD + 28) != 0 || rd32(CMD + 4) != 0 || rd32(CMD + 16) != 0) {
+    if drawing && !pen_prefix(d, !probe) {
         wr32(d + 20, 0xfffffff1u32)
         return 0
     }
     let hit = ready && rd32(d + 16) == t.to_u32() && record_values(d, false, 0)
+    if (rd32(d + 8) & 8) != 0 {
+        let keys = d + rd32(d + 36).to_u64() - 272
+        if ready && !same_bytes(keys, IO + 128, 256) { hit = false }
+        if !probe { copy_bytes(keys, IO + 128, 256) }
+    }
     if ready && mouse && !same_bytes(d + 608, IO, 20) {
         if hit { wr32(d + 20, 0xfffffff2u32) }
         wr32(d + 748, rd32(d + 748) + 1)

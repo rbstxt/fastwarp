@@ -2,7 +2,7 @@
 namespace bwc
 
 pub struct Replay { base: u64 }
-struct Scan { visited: Vec<bool>, drawing: bool, loops: bool, mouse: bool, lists: Vec<bool>, other: Vec<bool>, pair: Vec<u64>, compared: Vec<bool>, marked: Vec<bool> }
+struct Scan { visited: Vec<bool>, drawing: bool, clears: bool, keys: bool, depth: u64, loops: bool, mouse: bool, lists: Vec<bool>, other: Vec<bool>, pair: Vec<u64>, compared: Vec<bool>, marked: Vec<bool> }
 
 /// 比較と書き込みの相手が一つに決まらない場合は普通の入力として残す。
 fn stamp_pair(mut a: Scan, l: u64, v: u64, write: bool) {
@@ -35,6 +35,10 @@ fn record_expr(c: C, i: u64, mut a: Scan) -> bool {
         .Num | .Str | .Arg | .True | .Var | .Len => true,
         .X | .Y | .Dir | .Size => { a.drawing = true
             true }
+        .Key => {
+            a.keys = true
+            record_expr(c, n.a, mut a)
+        }
         .MouseX | .MouseY | .MouseDown => { a.mouse = true
             true }
         .Get | .Has | .Find => { a.lists[n.a] = true
@@ -59,9 +63,11 @@ fn record_body(c: C, first: u64, mut a: Scan) -> bool {
             continue
         }
         if s.op is .Set | .For | .Replace | .Insert | .Push | .Del | .DelAll { a.other[s.a] = true }
+        if s.op == Sp.PenClear { a.clears = true }
         let ok = match s.op {
             .Set | .Push | .Del => record_expr(c, s.b, mut a),
             .DelAll => true,
+            .StopThis => a.depth != 0,
             .Insert | .Replace => record_expr(c, s.b, mut a) && record_expr(c, s.c, mut a),
             .If => record_expr(c, s.a, mut a) && record_body(c, s.b, mut a) && record_body(c, s.c, mut a),
             .Repeat | .Until | .While => {
@@ -76,11 +82,11 @@ fn record_body(c: C, first: u64, mut a: Scan) -> bool {
                 a.drawing = true
                 record_expr(c, s.a, mut a) && record_expr(c, s.b, mut a)
             }
-            .PenDown | .PenUp | .PenClear | .PenStamp => { a.drawing = true
+            .Show | .Hide | .EffectsClear | .NextCostume | .PenDown | .PenUp | .PenClear | .PenStamp => { a.drawing = true
             true }
-            .Move | .Dir | .PenSize | .PenSizeAdd | .PenColor => { a.drawing = true
+            .Costume | .Size | .SizeAdd | .Move | .Dir | .PenSize | .PenSizeAdd | .PenColor => { a.drawing = true
             record_expr(c, s.a, mut a) }
-            .PenParam | .PenParamAdd => { a.drawing = true
+            .Effect | .EffectAdd | .PenParam | .PenParamAdd => { a.drawing = true
             record_expr(c, s.b, mut a) }
             .Call => {
                 let q = c.args[s.a]
@@ -89,7 +95,9 @@ fn record_body(c: C, first: u64, mut a: Scan) -> bool {
                 for j in 0..p.an { if !record_expr(c, c.args[s.a + 1 + j], mut a) { return false } }
                 if !a.visited[q] {
                     a.visited[q] = true
+                    a.depth += 1
                     if !record_body(c, p.body, mut a) { return false }
+                    a.depth -= 1
                 }
                 true
             }
@@ -123,7 +131,7 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
     let skip = Replay { base: 0 }
     if !c.replay || c.p == NONE || !c.units[c.p] || c.sm != single || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return skip }
     let p = c.ps[c.p]
-    let a = Scan { visited: Vec.filled<bool>(c.ps.len(), false), drawing: false, loops: single, mouse: false, lists: Vec.filled<bool>(c.vs.len(), false), other: Vec.filled<bool>(c.vs.len(), false), pair: Vec.filled<u64>(c.vs.len(), NONE), compared: Vec.filled<bool>(c.vs.len(), false), marked: Vec.filled<bool>(c.vs.len(), false) }
+    let a = Scan { visited: Vec.filled<bool>(c.ps.len(), false), drawing: false, clears: false, keys: false, depth: 0, loops: single, mouse: false, lists: Vec.filled<bool>(c.vs.len(), false), other: Vec.filled<bool>(c.vs.len(), false), pair: Vec.filled<u64>(c.vs.len(), NONE), compared: Vec.filled<bool>(c.vs.len(), false), marked: Vec.filled<bool>(c.vs.len(), false) }
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
     if single {
         let s = c.ss[first]
@@ -150,13 +158,13 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
     }
     let n = p.an
     for v in 0..c.vs.len() { if m[v] != 0 || a.lists[v] { n += 1 } }
-    let bytes = 768 + 64 * n
+    let bytes = 784 + 64 * n + (if a.keys { 256 } else { 0 })
     if c.record_slots + bytes > 524288 { return skip }
     let base = c.records + c.record_slots
     c.record_slots += bytes
     put32(mut c, base, n)
     put32(mut c, base + 4, if c.verify_replay { 1 } else { 0 })
-    put32(mut c, base + 8, (if a.drawing { 1 } else { 0 }) + (if a.mouse { 2 } else { 0 }))
+    put32(mut c, base + 8, (if a.drawing { 1 } else { 0 }) + (if a.mouse { 2 } else { 0 }) + (if a.clears { 4 } else { 0 }) + (if a.keys { 8 } else { 0 }))
     put32(mut c, base + 28, c.p)
     putrel(mut c, base + 32, c.records)
     put32(mut c, base + 36, bytes)
