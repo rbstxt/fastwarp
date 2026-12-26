@@ -487,6 +487,10 @@ class Renderer {
             this.unitFilter[u] = this.nearestSampler;
         }
         this._activeTexture(SPARE_B);
+        // All flat outputs come from per-instance attributes. Let ANGLE keep the
+        // original vertex order on backends that take flat values from vertex zero.
+        const provoking = gl.getExtension('WEBGL_provoking_vertex');
+        if (provoking) provoking.provokingVertexWEBGL(provoking.FIRST_VERTEX_CONVENTION_WEBGL);
         this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
         this.instancePrograms = new Array(SINGLE * 2).fill(null);
         const first = [0, SINGLE];

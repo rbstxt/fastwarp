@@ -14,7 +14,7 @@ const rtBytes = fs.readFileSync(new URL('../../dist/rt.wasm', import.meta.url));
 // using or deleting one then fails. While the context is lost only delete* calls are accepted.
 function createGL () {
     const constants = new Map(), queryState = new Map(), objects = [];
-    const log = {draws: [], calls: 0, whileLost: [], extensions: []};
+    const log = {draws: [], calls: 0, whileLost: [], extensions: [], conventions: []};
     let nextId = 0, generation = 0, lost = false, framebuffer = null;
     const make = kind => {
         const object = {kind, id: ++nextId, generation, alive: true};
@@ -41,7 +41,19 @@ function createGL () {
     };
     const created = kind => () => { check(`create${kind}`, []); return make(kind); };
     const methods = {
-        getExtension: name => { check('getExtension', []); log.extensions.push(name); return null; },
+        getExtension: name => {
+            check('getExtension', []);
+            log.extensions.push(name);
+            if (name !== 'WEBGL_provoking_vertex') return null;
+            const first = Symbol('first');
+            return {
+                FIRST_VERTEX_CONVENTION_WEBGL: first,
+                provokingVertexWEBGL (mode) {
+                    assert.equal(mode, first);
+                    log.conventions.push(generation);
+                }
+            };
+        },
         getShaderParameter: () => true,
         getProgramParameter: (program, pname) => { check('getProgramParameter', [program]); return pname === gl.LINK_STATUS; },
         getUniformLocation: (program, name) => { check('getUniformLocation', [program]); return {kind: 'location', generation, program, name, alive: true}; },
@@ -273,6 +285,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     fake.restore();
     canvas.dispatch('webglcontextrestored');
     assert.equal(renderer._lost, false);
+    assert.deepEqual(fake.log.conventions, [fake.generation - 1, fake.generation], 'first vertex selected on creation and restore');
     assert.equal(fake.log.extensions.filter(name => name === 'KHR_parallel_shader_compile').length, 2, 'extensions asked again');
     assert.notEqual(renderer.quadBuffer, before.quad);
     assert.notEqual(renderer.solidProgram, before.solid);
