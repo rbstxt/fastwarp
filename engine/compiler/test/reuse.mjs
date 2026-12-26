@@ -74,3 +74,42 @@ for (const mode of ['reuse', 'checkReuse']) {
     assert.equal(result.hits, 2n);
 }
 console.log('60 scalar cases, resumable loop and list edits passed');
+
+// Change externally visible values between identical calls, including boxed text.
+let seed = 113;
+const pick = a => a[(seed = (seed * 48271) % 2147483647) % a.length];
+for (let i = 0; i < 40; i++) {
+    const b = new ProjectBuilder();
+    const op = pick(['operator_add', 'operator_subtract', 'operator_multiply', 'operator_divide']);
+    const p = b.procedure('work', [['x', 's']], [
+        b.setVar('a', b.argExpr('x')),
+        b.stmt('control_repeat', {TIMES: pick([129, 175, 200]), SUBSTACK: b.chain([
+            b.setVar('a', b.expr(op, {NUM1: b.variableExpr('a'), NUM2: b.variableExpr('input')})),
+            b.stmt('control_if', {CONDITION: b.expr('operator_lt', {OPERAND1: b.variableExpr('a'), OPERAND2: 0}),
+                SUBSTACK: b.setVar('sometimes', b.variableExpr('a'))})
+        ])})
+    ], {warp: true});
+    b.flag([b.callProc(p, [pick([1, 2, 3])])]);
+    const projectBytes = Buffer.from(JSON.stringify(b.json()));
+    const runs = [];
+    for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
+        const {runtime} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
+        const t = runtime.targets.find(t => !t.isStage);
+        runs.push({runtime, t, entry: name => t.info.variables.find(v => v.name === name)});
+    }
+    for (const x of [0, -0, 1, 1 + Number.EPSILON, NaN, Infinity, -Infinity, '007', 'abc', -2, 3]) {
+        for (let j = 0; j < 3; j++) {
+            const states = runs.map(({runtime, t, entry}) => {
+                t.writeVariable(entry('input'), x);
+                t.writeVariable(entry('sometimes'), 42);
+                runtime.greenFlag();
+                runtime.step();
+                return t.info.variables.map(v => t.readVariable(v));
+            });
+            assert.deepEqual(states[1], states[0]);
+            assert.deepEqual(states[2], states[0]);
+        }
+    }
+    assert.ok(runs[1].runtime.projectExports.reuse_hits.value > 0n);
+}
+console.log('40 generated projects with external edits passed');
