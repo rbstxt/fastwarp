@@ -32,7 +32,7 @@ jobs:
               d=corpus/$id
             fi
 
-              timeout 110 node --max-old-space-size=2500 reuse.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(UNIT|RESULT) [0-9. ]+$' >> "$PART.txt" || echo "FAIL $id" >> "$PART.txt"
+              timeout 110 node --max-old-space-size=2500 reuse.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(UNIT|RESULT|STAMP) [0-9. ]+$' >> "$PART.txt" || echo "FAIL $id" >> "$PART.txt"
 
           done
       - uses: actions/upload-artifact@v4

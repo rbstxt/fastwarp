@@ -122,8 +122,16 @@ if(info.records){
  const mem=new DataView(runtime.memory.buffer),get=a=>mem.getUint32(a,true),addr={}
  for(const z of runtime.targets)for(const e of [...z.info.variables,...z.info.lists])addr[z.variableAddress(e)]=names.get(e.id)||0
  for(let d=info.records+16;d<info.records+info.recordBytes;d+=get(d+36)){
- const a=[];for(let i=0;i<get(d);i++){const h=d+768+i*64;a.push([addr[get(h)]||0,get(h+4),get(h+52)].join('.'))}
- console.log('UNIT',id,get(d+28),get(d+40),get(d+24),get(d+12),get(d+20),get(d+8),get(d+748),get(d+752),...a)
+ const a=[];for(let i=0;i<get(d);i++){const h=d+768+i*64;a.push([addr[get(h)]||0,get(h+4),get(h+52),get(h+60)].join('.'))}
+ if(mode==='checkReuse')for(let i=0;i<get(d);i++){
+ const h=d+768+i*64,flags=get(h+4)
+ if(flags&16){
+ const L=get(h),V=get(h+56),v=runtime.values.readValue(V)
+ const xs=runtime.values.listItems(L,0,get(L+4))
+ console.log('STAMP',id,get(d+28),addr[V]||0,addr[L]||0,+Number.isFinite(v),+(typeof v==='string'),xs.length,xs.filter(x=>typeof x==='string'&&x!=='').length,get(h+60))
+ }
+}
+console.log('UNIT',id,get(d+28),get(d+40),get(d+24),get(d+12),get(d+20),get(d+8),get(d+748),get(d+752),...a)
  }
 }
 }
