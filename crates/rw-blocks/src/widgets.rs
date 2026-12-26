@@ -4733,7 +4733,7 @@ impl Editor {
         value: String,
         rt: &mut dyn Runtime,
     ) {
-        let name = edit.field.arg.name;
+        let name = edit.field.arg.name.clone();
         let variable = edit.field.arg.kind == "field_variable";
         let field = Field {
             text: if variable { label } else { value.clone() },
@@ -5471,7 +5471,7 @@ impl Editor {
                 Block {
                     opcode: "procedures_definition".into(),
                     at,
-                    inputs: BTreeMap::from([(
+                    inputs: crate::model::StringMap::from([(
                         "custom_block".into(),
                         Input {
                             statement: true,
@@ -5561,7 +5561,7 @@ impl Editor {
                         Block {
                             opcode: opcode.into(),
                             shadow: true,
-                            fields: BTreeMap::from([(
+                            fields: crate::model::StringMap::from([(
                                 field.into(),
                                 Field {
                                     text: text.to_owned(),

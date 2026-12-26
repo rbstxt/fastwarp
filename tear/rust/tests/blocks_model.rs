@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rw_blocks::blocks_model::{Block, Field, IngestReport, Input, Socket, Workspace};
+use rw_blocks::blocks_model::{Block, Field, IngestReport, Input, Socket, StringMap, Workspace};
 use tear_pbt::prelude::*;
 
 // ---------------------------------------------------------------------------------------------
@@ -390,7 +390,7 @@ fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
 ///
 /// `b0` (hat) → `b1` → `b2` in a `next` chain, `b3` alone, and `b4` inside `b0`'s `NUM1` input.
 fn edit_base_workspace() -> Workspace {
-    let block = |opcode: &str, next: Option<&str>, inputs: BTreeMap<String, Input>| Block {
+    let block = |opcode: &str, next: Option<&str>, inputs: StringMap<Input>| Block {
         opcode: opcode.to_owned(),
         next: next.map(str::to_owned),
         inputs,
@@ -402,7 +402,7 @@ fn edit_base_workspace() -> Workspace {
         block(
             "event_whenflagclicked",
             Some("b1"),
-            BTreeMap::from([(
+            StringMap::from([(
                 "NUM1".to_owned(),
                 Input {
                     statement: false,
@@ -414,19 +414,19 @@ fn edit_base_workspace() -> Workspace {
     );
     workspace.blocks.insert(
         "b1".to_owned(),
-        block("motion_movesteps", Some("b2"), BTreeMap::new()),
+        block("motion_movesteps", Some("b2"), StringMap::new()),
     );
     workspace.blocks.insert(
         "b2".to_owned(),
-        block("control_forever", None, BTreeMap::new()),
+        block("control_forever", None, StringMap::new()),
     );
     workspace.blocks.insert(
         "b3".to_owned(),
-        block("operator_add", None, BTreeMap::new()),
+        block("operator_add", None, StringMap::new()),
     );
     workspace.blocks.insert(
         "b4".to_owned(),
-        block("math_number", None, BTreeMap::new()),
+        block("math_number", None, StringMap::new()),
     );
     workspace.roots = vec!["b0".to_owned(), "b3".to_owned()];
     workspace
@@ -710,7 +710,7 @@ fn removing_a_block_held_in_the_shadow_slot_clears_that_slot() {
         "parent".to_owned(),
         Block {
             opcode: "motion_movesteps".to_owned(),
-            inputs: BTreeMap::from([(
+            inputs: StringMap::from([(
                 "STEPS".to_owned(),
                 Input {
                     statement: false,

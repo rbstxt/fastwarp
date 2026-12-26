@@ -25,7 +25,9 @@ mod widgets;
 /// (`tear/rust/tests/blocks_model.rs`).
 #[doc(hidden)]
 pub mod blocks_model {
-    pub use crate::model::{Block, Field, IngestReport, Input, Socket, Workspace};
+    pub use crate::model::{
+        Block, Field, IngestReport, Input, Socket, StringMap, Workspace,
+    };
 }
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -397,6 +399,11 @@ pub struct Editor {
     debugger_blocks: bool,
     target_cache: Vec<CachedTarget>,
     layout_dirty: bool,
+    /// Bumped whenever `workspace` is replaced or edited, so per-workspace scans run only when
+    /// the blocks may have changed.
+    workspace_revision: u64,
+    /// Last `workspace_revision` checked for procedure `return` blocks.
+    procedure_returns_scanned: u64,
     flyout_dirty: bool,
     monitor_specs: BTreeMap<Id, Id>,
     monitors: BTreeSet<Id>,
@@ -573,6 +580,8 @@ impl Editor {
             debugger_blocks: false,
             target_cache: Vec::new(),
             layout_dirty: true,
+            workspace_revision: 0,
+            procedure_returns_scanned: 0,
             flyout_dirty: true,
             monitor_specs: BTreeMap::new(),
             monitors: BTreeSet::new(),
@@ -760,6 +769,7 @@ impl Editor {
                 self.pending_binary.clear();
                 self.binary_hash = None;
                 self.workspace = Workspace::default();
+                self.workspace_revision = self.workspace_revision.wrapping_add(1);
                 self.definitions = Definitions::default();
                 self.extension_definitions.clear();
                 self.last_blocks_json.clear();
@@ -956,12 +966,14 @@ impl Editor {
                 .map(|idx| self.target_cache.remove(idx));
             if let Some(cached) = restored {
                 self.workspace = cached.workspace;
+                self.workspace_revision = self.workspace_revision.wrapping_add(1);
                 self.layout = cached.layout;
                 self.binary_hash = cached.binary_hash;
                 self.layout_dirty = false;
                 self.search_generation = self.search_generation.wrapping_add(1);
             } else {
                 self.workspace = Workspace::default();
+                self.workspace_revision = self.workspace_revision.wrapping_add(1);
                 self.layout = Layout::default();
                 self.binary_hash = None;
                 self.layout_dirty = true;
@@ -991,6 +1003,7 @@ impl Editor {
             if self.workspace != next {
                 self.cancel_drag();
                 self.workspace = next;
+                self.workspace_revision = self.workspace_revision.wrapping_add(1);
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
                 self.context_block = None;
@@ -1010,6 +1023,7 @@ impl Editor {
                 self.binary_hash = None;
                 self.cancel_drag();
                 self.workspace = next;
+                self.workspace_revision = self.workspace_revision.wrapping_add(1);
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
                 self.context_block = None;
@@ -1019,18 +1033,23 @@ impl Editor {
                 self.drop_stale_dialog();
             }
         }
+        // Only a changed workspace can introduce a procedure `return` block; scanning every
+        // block on every frame of a large workspace is otherwise wasted work.
         if !state.procedure_returns_enabled
-            && self.workspace.blocks.values().any(|b| {
+            && self.procedure_returns_scanned != self.workspace_revision
+        {
+            self.procedure_returns_scanned = self.workspace_revision;
+            if self.workspace.blocks.values().any(|b| {
                 b.opcode == "procedures_return"
                     || (b.opcode == "procedures_call"
                         && b.mutation
                             .as_ref()
                             .and_then(|m| m.attr("return"))
                             .is_some())
-            })
-        {
-            state.procedure_returns_enabled = true;
-            self.flyout_dirty = true;
+            }) {
+                state.procedure_returns_enabled = true;
+                self.flyout_dirty = true;
+            }
         }
     }
 
@@ -1895,6 +1914,7 @@ impl Editor {
     }
 
     fn finish(&mut self, before: Workspace, rt: &mut dyn Runtime) {
+        self.workspace_revision = self.workspace_revision.wrapping_add(1);
         self.create_default_broadcasts(&before);
         if before == self.workspace {
             return;
@@ -1967,6 +1987,7 @@ impl Editor {
         let prior = match destination {
             UndoEntry::Workspace(workspace) => {
                 let prior = std::mem::replace(&mut self.workspace, workspace);
+                self.workspace_revision = self.workspace_revision.wrapping_add(1);
                 let group = self.new_id();
                 emit_changes(&prior, &self.workspace, &group, rt);
                 UndoEntry::Workspace(prior)
