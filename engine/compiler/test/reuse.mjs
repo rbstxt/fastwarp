@@ -113,3 +113,56 @@ for (let i = 0; i < 40; i++) {
     assert.ok(runs[1].runtime.projectExports.reuse_hits.value > 0n);
 }
 console.log('40 generated projects with external edits passed');
+
+// The same list is visible to another sprite. Replay must write the new counter,
+// preserve untouched cells and distinguish both calls made in one frame.
+for (const unsafe of [false, true]) {
+    const b = new ProjectBuilder();
+    b.list('marks', [0, 0, 0, 0]);
+    const counter = () => b.variableExpr('frame');
+    const index = () => b.argExpr('cell');
+    const equal = () => b.expr('operator_equals', {OPERAND1: b.itemExpr('marks', index()), OPERAND2: counter()});
+    const p = b.procedure('mark', [['cell', 's']], [
+        b.setVar('count', 0),
+        b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.chain([
+            b.stmt('control_if', {CONDITION: b.expr('operator_not', {OPERAND: equal()}),
+                SUBSTACK: b.chain([b.changeVar('count', 1), b.replaceList('marks', index(), counter())])})
+        ])}),
+        ...(unsafe ? [b.setVar('copy', counter())] : [])
+    ], {warp: true});
+    b.flag([b.callProc(p, [1]), b.setVar('first', b.variableExpr('count')), b.callProc(p, [2])]);
+    const json = b.json();
+    const [stage, sprite] = json.targets;
+    stage.lists = sprite.lists;
+    sprite.lists = {};
+    const writer = new ProjectBuilder();
+    writer.flag([writer.replaceList('marks', 1, 7)]);
+    const other = writer.json().targets[1];
+    other.lists = {};
+    other.name = 'writer';
+    json.targets.push(other);
+    const projectBytes = Buffer.from(JSON.stringify(json));
+    const runs = [];
+    for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
+        const {runtime, info} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
+        const t = runtime.targets.find(t => t.info.name === 'tester');
+        const l = runtime.targets[0].info.lists[0].addr;
+        runs.push({runtime, t, l, info});
+    }
+    for (const [i, v] of [1, 2, 3, 4, 7, 2, '8', 9, 10, 11, -0, 0, NaN, 12, 13].entries()) {
+        const states = runs.map(({runtime: r, t, l}) => {
+            t.writeVariable(t.info.variables.find(x => x.name === 'frame'), v);
+            if (i === 7) r.rt.rt_list_delete(l, r.values.jsToBits(2));
+            if (i === 8) r.rt.rt_list_clear(l);
+            if (i === 9) for (const x of [0, 0, '']) r.rt.rt_list_push(l, r.values.jsToBits(x));
+            if (i === 13) r.rt.rt_list_replace(l, r.values.jsToBits(1), r.values.jsToBits('012'));
+            r.greenFlag();
+            r.step();
+            return [t.info.variables.map(x => t.readVariable(x)), r.values.listItems(l)];
+        });
+        assert.deepEqual(states[1], states[0]);
+        assert.deepEqual(states[2], states[0]);
+        if (i === 3 && !unsafe) assert.ok(runs[2].runtime.projectExports.reuse_hits.value >= 4n);
+    }
+}
+console.log('stamp sets and call positions passed');
