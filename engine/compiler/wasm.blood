@@ -297,8 +297,19 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     let g: Vec<u8> = [1, 0]
     leb(mut g, tag)
     section(mut m, 13, g)
-    section(mut m, 6, [3, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B, TI, 1, 0x41, 0, 0x0B])
+    let extra = if c.record_slots == 0 { 0 } else { c.record_slots + 1 }
+    let globals: Vec<u8> = []
+    leb(mut globals, 3 + extra)
+    for i in 0..3 { globals.append_copy([TI, 1, 0x41, 0, 0x0B]) }
+    for i in 0..extra { globals.append_copy([TL, 1, 0x42, 0, 0x0B]) }
+    section(mut m, 6, globals)
     let e: Vec<u8> = [2]
+    if extra != 0 {
+        e[0] = 3
+        name(mut e, "reuse_hits")
+        e.push(3)
+        e.push(3)
+    }
     name(mut e, "run")
     e.push(0)
     leb(mut e, run)
