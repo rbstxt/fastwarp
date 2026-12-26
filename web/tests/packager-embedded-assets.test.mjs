@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
+import vm from 'node:vm';
 import {hasJszip, makeAdapter, makePackagerModuleCopy, makeProject} from './packager-module-utils.mjs';
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,9 +73,10 @@ test('music sample use requires a music block, not just the extension entry', as
     const sprite = blocks => ({isStage: false, variables: {}, comments: {}, blocks});
     assert.equal(analyzeScratch3({targets: [stage, sprite({})], extensions: ['music']}).usesMusic, false);
     assert.equal(analyzeScratch3({targets: [stage, sprite({note: block('music_playNoteForBeats')})], extensions: ['music']}).usesMusic, true);
-    assert.equal(analyzeScratch3({targets: [stage, sprite({note: block('music_setTempo')})], extensions: []}).usesMusic, false);
+    assert.equal(analyzeScratch3({targets: [stage, sprite({note: block('music_setTempo')})], extensions: []}).usesMusic, true);
     assert.equal(analyzeScratch3({targets: [stage, sprite({})], extensions: ['videoSensing']}).usesOmittedExtensions, true);
     assert.equal(analyzeScratch3({targets: [stage, sprite({})], extensions: ['pen']}).usesOmittedExtensions, false);
+    assert.equal(analyzeScratch3({targets: [stage, sprite({camera: block('videoSensing_videoOn')})], extensions: []}).usesOmittedExtensions, true);
 });
 
 test('the shared music pack exposes every scratch-vm instrument sample once', async t => {
@@ -168,6 +170,40 @@ test('a precompiled artifact starts the same project as a fresh compile', {skip:
     const x = runtime => runtime.targets.find(target => !target.isStage).x;
     assert.equal(x(packaged.runtime), 10);
     assert.equal(x(packaged.runtime), x(fresh.runtime));
+});
+
+
+test('the generated precompiled artifact script inflates back to the exact compiled bytes', {skip: !canRun}, async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {decodeBase85ForEmbeddedAsset, generatePrecompiledScript} = await modules.import('packager/packager.js');
+    const {default: pako} = await import('pako');
+    const wasm = new Uint8Array(4096);
+    const image = new Uint8Array(2048);
+    for (let i = 0; i < wasm.length; i++) wasm[i] = i & 15;
+    for (let i = 0; i < image.length; i++) image[i] = i & 3;
+    const source = decodeBase85ForEmbeddedAsset + generatePrecompiledScript({
+        wasm,
+        image,
+        info: '{"targets":[]}',
+        base: 1024,
+        staticSize: 4096,
+    });
+    const context = vm.createContext({
+        FASTWARP_INFLATE: pako.inflate,
+    });
+    vm.runInContext(`${source}
+this.result = {
+        wasm: Array.from(globalThis.FASTWARP_PRECOMPILED_PROJECT.wasm),
+        image: Array.from(globalThis.FASTWARP_PRECOMPILED_PROJECT.image),
+        info: globalThis.FASTWARP_PRECOMPILED_PROJECT.info,
+        base: globalThis.FASTWARP_PRECOMPILED_PROJECT.base,
+        staticSize: globalThis.FASTWARP_PRECOMPILED_PROJECT.staticSize,
+    };`, context);
+    assert.equal(context.result.wasm.join(','), [...wasm].join(','));
+    assert.equal(context.result.image.join(','), [...image].join(','));
+    assert.equal(context.result.info, '{"targets":[]}');
+    assert.equal(context.result.base, 1024);
+    assert.equal(context.result.staticSize, 4096);
 });
 
 test('scaffolding selection keeps full extension support only for projects that can use it', {skip: !canRun}, async t => {

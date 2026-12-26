@@ -50,14 +50,21 @@ export const analyzeScratch3 = (projectData) => {
     .map((i) => i.text);
   // The samples are unreachable when no music block exists, even if the extension is listed:
   // an exported project cannot add blocks, and instrument choice happens only through those blocks.
-  const usesMusic = projectData.extensions.includes('music') && projectData.targets.some(target =>
+  // Scan the blocks rather than trusting the extensions array: scratch-vm derives the extensions
+  // it loads from block opcodes, so a stale or missing array entry is not authoritative.
+  const usesMusic = projectData.targets.some(target =>
     Object.values(target.blocks || {}).some(block => String(block && block.opcode || '').startsWith('music_')));
   const usesSteamworks = projectData.extensions.includes('steamworks');
   const extensions = projectData.extensionURLs ? Object.values(projectData.extensionURLs) : [];
   // The min scaffolding leaves out large extensions that an exported project cannot add after
   // packaging. Pen and music stay because they are small or share the embedded sample pack.
   const omitted = new Set(['wedo2', 'microbit', 'ev3', 'makeymakey', 'boost', 'gdxfor', 'text2speech', 'translate', 'videoSensing']);
-  const usesOmittedExtensions = projectData.extensions.some(extension => omitted.has(extension));
+  const usesOmittedExtensions = projectData.extensions.some(extension => omitted.has(extension)) ||
+    projectData.targets.some(target => Object.values(target.blocks || {}).some(block => {
+      const opcode = String(block && block.opcode || '');
+      const prefix = opcode.slice(0, opcode.indexOf('_'));
+      return omitted.has(prefix);
+    }));
   return {
     ...unknownAnalysis(),
     stageVariables,

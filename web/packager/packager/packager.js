@@ -18,6 +18,7 @@ import {OutdatedPackagerError, UnavailableTargetError} from '../common/errors.js
 import {darken} from './colors.js';
 import {Adapter} from './adapter.js';
 import encodeBigString from './encode-big-string.js';
+import pako from 'pako';
 import {escapeInlineScriptSource, escapeInlineStyleSource, stringifyForInlineScript} from '../escape-inline.js';
 import {precompileProject} from './precompile.js';
 import {analyzePackagedFonts, BUILT_IN_FONTS} from './analyze-fonts.js';
@@ -55,7 +56,7 @@ const removeUnnecessaryEmptyLines = (string) => string.split('\n')
 export const getJSZip = async () => (await import(/* webpackChunkName: "jszip" */ '@turbowarp/jszip')).default;
 
 
-const decodeBase85ForEmbeddedAsset = `
+export const decodeBase85ForEmbeddedAsset = `
   var decodeEmbeddedBase85 = (text, length) => {
     const value = code => {
       if (code === 0x28) code = 0x3c;
@@ -120,10 +121,44 @@ for (const embeddedFontName of Object.keys(embeddedFontData)) {
 }
 `;
 
-const generatePrecompiledScript = precompiled => `
+const compressEmbeddedBinary = bytes => {
+  const compressed = pako.deflate(bytes, {level: 9});
+  // Base85 expands bytes by 25%. Only compressed data that stays smaller after that
+  // expansion is worth inflating when the export starts.
+  return compressed.length * 5 + 256 < bytes.length * 4
+    ? {data: compressed, inflatedLength: bytes.length}
+    : {data: bytes, inflatedLength: 0};
+};
+
+const embeddedBinaryObject = bytes => {
+  const embedded = compressEmbeddedBinary(bytes);
+  return `{text: ${stringifyForInlineScript(encode(embedded.data))}, length: ${embedded.data.length}, inflatedLength: ${embedded.inflatedLength}}`;
+};
+
+export const generatePrecompiledScript = precompiled => `
+const precompiledEmbedded = {
+  wasm: ${embeddedBinaryObject(precompiled.wasm)},
+  image: ${embeddedBinaryObject(precompiled.image)}
+};
+const decodeEmbeddedBinary = spec => {
+  let bytes = decodeEmbeddedBase85(spec.text, spec.length);
+  if (spec.inflatedLength) {
+    bytes = globalThis.FASTWARP_INFLATE(bytes);
+    if (bytes.length !== spec.inflatedLength) throw new Error('embedded compiled project length mismatch');
+  }
+  return bytes;
+};
+let precompiledWasm = null;
+let precompiledImage = null;
 globalThis.FASTWARP_PRECOMPILED_PROJECT = {
-  wasm: decodeEmbeddedBase85(${stringifyForInlineScript(encode(precompiled.wasm))}, ${precompiled.wasm.length}),
-  image: decodeEmbeddedBase85(${stringifyForInlineScript(encode(precompiled.image))}, ${precompiled.image.length}),
+  get wasm() {
+    if (!precompiledWasm) precompiledWasm = decodeEmbeddedBinary(precompiledEmbedded.wasm);
+    return precompiledWasm;
+  },
+  get image() {
+    if (!precompiledImage) precompiledImage = decodeEmbeddedBinary(precompiledEmbedded.image);
+    return precompiledImage;
+  },
   info: ${stringifyForInlineScript(precompiled.info)},
   base: ${precompiled.base >>> 0},
   staticSize: ${precompiled.staticSize >>> 0}

@@ -17,9 +17,10 @@ FastWarp changes in this branch:
 - marks desktop application targets whose official runtimes cannot be fetched cross-origin as
   unavailable instead of downloading them from TurboWarp's server;
 - adapts webpack asset, CSS-module and extension-worker loading so exported single-file HTML works offline;
-- compiles sb3 project data while packaging and embeds the resulting wasm and static image, so supported exports start without the compiler wasm;
+- compiles sb3 project data while packaging and embeds the resulting wasm and static image compressed when deflate wins, so supported exports start without the compiler wasm;
 - builds a reduced scaffolding without custom-extension workers, unused large extensions or duplicate instrument mp3s, selecting the full scaffolding whenever analysis cannot prove those parts absent;
 - embeds only the instrument sample pack and built-in SVG fonts that the serialized project can reach;
+- replaces scratch-storage in packaged scaffolding with a small asset store: exported projects never use its fetch worker, upload machinery or retrying proxy tools;
 - routes monitor and scaffolding variable edits through `vm.setVariableValue` so the engine copy stays synchronized;
 - fixes pointer-lock Y coordinates to use stage height and mirrors unbounded pointer-lock input into the engine;
 - keeps the engine running across dynamic stage-size changes by updating its IO block, renderer projection and pen layer.
