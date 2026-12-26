@@ -119,7 +119,8 @@ flat out vec4 v_fx0;
 flat out vec2 v_skinSize;
 void main() {
     // Only the part of the costume that shows. Texture x runs against stage x.
-    vec2 at = mix(a_part.xy, a_part.zw, a_texCoord);
+    // Not mix(): at 1 it need not give exactly the second value, and pieces side by side must share their corners.
+    vec2 at = vec2(a_texCoord.x < 0.5 ? a_part.x : a_part.z, a_texCoord.y < 0.5 ? a_part.y : a_part.w);
     vec2 corner = vec2(0.5 - at.x, at.y - 0.5);
     vec2 world = a_modelA.xy * corner.x + a_modelA.zw * corner.y + a_modelB;
     gl_Position = vec4(world * u_place.xy + u_place.zw, 1.0 - a_texture.z / 8192.0, 1.0); // later is nearer
@@ -141,7 +142,7 @@ in vec4 a_modelA;
 in vec4 a_modelB; // offset, order
 in vec4 a_part;
 void main() {
-    vec2 at = mix(a_part.xy, a_part.zw, a_texCoord);
+    vec2 at = vec2(a_texCoord.x < 0.5 ? a_part.x : a_part.z, a_texCoord.y < 0.5 ? a_part.y : a_part.w);
     vec2 world = a_modelA.xy * (0.5 - at.x) + a_modelA.zw * (at.y - 0.5) + a_modelB.xy;
     gl_Position = vec4(world * u_place.xy + u_place.zw, 1.0 - a_modelB.z / 8192.0, 1.0);
 }`;
@@ -1434,7 +1435,7 @@ class Renderer {
                 // Only pay the findCover raster/readback cost when THIS costume alone covers multiple
                 // stage-areas in a single frame (so cropping or tinting actually earns back the CPU cost).
                 const stageArea = this.stageWidth * this.stageHeight;
-                if (costume._fArea > stageArea * 3 && this.drawStats.lines < 2000) {
+                if (costume._fArea > stageArea * 3) {
                     if (costume.type === 'svg' && !costume.photo && costume.sourceSize > MOST_COVER_SVG_LENGTH) {
                         costume.noCover = true;
                     } else {
@@ -1833,7 +1834,7 @@ class Renderer {
             const cover = costume.cover;
             const large = (flags & 2) !== 0;
             const needInitCover = !cover && !costume.noCover && (large || (mask & COLOR_EFFECTS) !== 0) &&
-                costume._fArea > stageArea3 && this.drawStats.lines < 2000;
+                costume._fArea > stageArea3;
             const extremePix = (mask & 31) === 8 && costume.width / f32[o + 9] <= 3 && costume.height / f32[o + 9] <= 3;
             if (needInitCover || extremePix) {
                 const state = this._stampState || (this._stampState = this._newTargetState());
