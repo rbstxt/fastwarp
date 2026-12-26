@@ -13,8 +13,10 @@ import {texelBits, pickTexel} from './texel-bits.js';
 
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
-const LINE_CAP_FLOATS = 65536;
-const MOST_LINES = 262144;
+const LINE_BYTES = FLOATS_PER_LINE * 4;
+const LINE_RING_MIN_BYTES = 1024 * 1024;
+const LINE_RING_MAX_BYTES = 8 * 1024 * 1024;
+const MOST_LINES = Math.floor(LINE_RING_MAX_BYTES / LINE_BYTES);
 const INSTANCE_STRIDE = 32;
 const INSTANCE_CAPACITY = 8192;
 const BG = [1, 1, 1, 1];
@@ -385,6 +387,9 @@ class Renderer {
         this._glActiveTexture = 0;
         this._clearR = NaN; this._clearG = NaN; this._clearB = NaN; this._clearA = NaN;
         this._lineView = null;
+        this._lineWriteAt = 0;
+        this._lineAttribOffset = -1;
+        this._lineBufferBytes = 0;
         this._segmentPool = [];
         this._frameSeq = 0;
         this._lastBatchTex = null;
@@ -536,6 +541,86 @@ class Renderer {
         this.texelBits = this._askTexelBits().bits;
         this._askTexelBits = null;
         for (const [features, program] of started) this._finishProgram(features, program);
+        this._initQueries();
+    }
+
+    // What the occlusion queries share: whether anything passed is the whole answer, so the memory
+    // behind it is never read. One largest-size target fits every costume variant and the pen layer,
+    // which means it can be made and validated here instead of inside a frame. A pixel is drawn
+    // through both programs as well, so the driver builds their pipelines before the first frame.
+    _initQueries () {
+        const gl = this.gl;
+        const size = Math.min(2048, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+        const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, size, size);
+        this._bindFramebuffer(fb);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        this._querySize = complete ? size : 0;
+        this._queryFB = fb;
+        this._queryRB = rb;
+        const clearProgram = createProgram(gl, FULL_VERT, CLEAR_FRAG);
+        this._useProgram(clearProgram);
+        gl.uniform1i(gl.getUniformLocation(clearProgram, 'u_tex'), 15);
+        this._clearQuery = {program: clearProgram, originLoc: gl.getUniformLocation(clearProgram, 'u_origin')};
+        this._diffProgram = createProgram(gl, FULL_VERT, DIFF_FRAG);
+        this._useProgram(this._diffProgram);
+        gl.uniform1i(gl.getUniformLocation(this._diffProgram, 'u_a'), 14);
+        gl.uniform1i(gl.getUniformLocation(this._diffProgram, 'u_b'), 15);
+        if (complete) {
+            this._setViewport(1, 1);
+            this._bindVertexArray(this._emptyVAO);
+            this._activeTexture(SPARE_A);
+            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
+            this._activeTexture(SPARE_B);
+            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
+            this._useProgram(clearProgram);
+            gl.uniform2i(this._clearQuery.originLoc, 0, 0);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            this._useProgram(this._diffProgram);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.flush();
+        }
+        this._bindFramebuffer(null);
+    }
+
+    // Drivers build a program's pipeline at its first real draw, inside whatever frame that is.
+    // Draw one instance of nothing with each of them here instead: a zeroed instance lands every
+    // vertex on the same point, so nothing is rasterized, but the pipeline is there before the
+    // first frame. Sprites are drawn to the canvas and stamped into the pen layer, so both of
+    // those targets see a draw.
+    _warmPrograms () {
+        if (this._lost || !this.penFramebuffer) return;
+        const gl = this.gl;
+        const entries = [];
+        for (const entry of this.instancePrograms) if (entry && entry.ready) entries.push(entry);
+        if (!entries.length) return;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(INSTANCE_STRIDE));
+        this._instancesFrom(0);
+        for (const fb of [null, this.penFramebuffer]) {
+            this._bindFramebuffer(fb);
+            for (const entry of entries) {
+                this._useProgram(entry.program);
+                gl.uniform4f(entry.placeLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
+                entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
+                gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+            }
+            this._drawQuad(this._dummyTex, 1, 1, 0, 0, 0, 0, 0, 0);
+        }
+        // Lines are only ever drawn into the pen layer, and its pixel format is not the canvas's:
+        // this draw has to happen there or the pipeline the lines use is never built.
+        if (this.lineProgram && this.lineVAO) {
+            this._bindFramebuffer(this.penFramebuffer);
+            this._useProgram(this.lineProgram);
+            gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
+            gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
+            this._bindVertexArray(this.lineVAO);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+        }
+        this._bindFramebuffer(null);
+        gl.flush();
     }
 
     // The pen's line program and buffers. Made while a project with the pen loads, or when a line
@@ -556,7 +641,10 @@ class Renderer {
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
         this.lineDataBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, LINE_CAP_FLOATS * 4, gl.STREAM_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, LINE_RING_MIN_BYTES, gl.STREAM_DRAW);
+        this._lineBufferBytes = LINE_RING_MIN_BYTES;
+        this._lineWriteAt = 0;
+        this._lineAttribOffset = -1;
         gl.enableVertexAttribArray(2);
         gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
         gl.vertexAttribDivisor(2, 1);
@@ -566,6 +654,7 @@ class Renderer {
         gl.enableVertexAttribArray(4);
         gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
         gl.vertexAttribDivisor(4, 1);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(FLOATS_PER_LINE));
     }
 
     _dropLine () {
@@ -593,6 +682,7 @@ class Renderer {
             this.penUsed = true;
             if (!this._lost) this._initLine();
         }
+        this._warmPrograms();
     }
 
     // A replaced project starts over: shaders only it needed are dropped (setNeeds makes them again).
@@ -916,11 +1006,9 @@ class Renderer {
         if (this._calm && this._calm.tex) {
             if (!this._lost) {
                 gl.deleteTexture(this._calm.tex);
-                gl.deleteFramebuffer(this._calm.fb);
-                gl.deleteRenderbuffer(this._calm.rb);
                 if (this._calm.query) gl.deleteQuery(this._calm.query);
             }
-            this._calm.tex = this._calm.fb = this._calm.rb = this._calm.query = null;
+            this._calm.tex = this._calm.query = null;
             this._calm.busy = this._calm.armed = false;
             this._calm.next = 0;
         }
@@ -1094,16 +1182,10 @@ class Renderer {
     // Async GPU occlusion query for repeated non-clearing pen draws (zero CPU stall).
     // Returns 1 if settled (skip draw), 2 if armed (call _penSettle after draw), 0 otherwise.
     _penAgain (k) {
-        if (this._lost) return 0;
+        if (this._lost || !this._diffProgram) return 0;
         const gl = this.gl;
         let c = this._calm;
-        if (!c) {
-            const program = createProgram(gl, FULL_VERT, DIFF_FRAG);
-            this._useProgram(program);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_a'), 14);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_b'), 15);
-            c = this._calm = {program, tex: null, fb: null, rb: null, query: null, busy: false, armed: false, next: 2};
-        }
+        if (!c) c = this._calm = {tex: null, query: null, busy: false, armed: false, next: 2};
         if (k <= 1) {
             c.busy = c.armed = false;
             c.next = 2;
@@ -1118,17 +1200,12 @@ class Renderer {
             c.next = k * 2;
         }
         if (k < c.next) return 0;
+        // Clipping would miss the rows outside the target, which would read as unchanged.
+        if (this.penWidth > this._querySize || this.penHeight > this._querySize) return 0;
         if (!c.tex) {
             this._activeTexture(SPARE_A);
             c.tex = createTexture(gl, this.penWidth, this.penHeight, gl.NEAREST);
-            c.fb = gl.createFramebuffer();
-            c.rb = gl.createRenderbuffer();
             c.query = gl.createQuery();
-            gl.bindRenderbuffer(gl.RENDERBUFFER, c.rb);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, this.penWidth, this.penHeight);
-            this._bindFramebuffer(c.fb);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, c.rb);
-            this._bindFramebuffer(null);
         }
         this._bindFramebuffer(this.penFramebuffer);
         this._activeTexture(SPARE_A);
@@ -1144,8 +1221,8 @@ class Renderer {
         const gl = this.gl;
         c.armed = false;
         c.busy = true;
-        this._useProgram(c.program);
-        this._bindFramebuffer(c.fb);
+        this._useProgram(this._diffProgram);
+        this._bindFramebuffer(this._queryFB);
         this._setViewport(this.penWidth, this.penHeight);
         this._activeTexture(SPARE_A);
         gl.bindTexture(gl.TEXTURE_2D, c.tex);
@@ -1280,14 +1357,14 @@ class Renderer {
                             const kept = scanned >>> 1;
                             if (!kept) continue;
                             this.penEmpty = false;
-                            this._uploadLines(v, this._penPackPtr, kept);
-                            this._drawLines(kept);
+                            const byteOffset = this._uploadLines(v, this._penPackPtr, kept);
+                            this._drawLines(kept, byteOffset);
                             continue;
                         }
                     }
                     this.penEmpty = false;
-                    this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                    this._drawLines(part);
+                    const byteOffset = this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
+                    this._drawLines(part, byteOffset);
                 }
             } else {
                 this.penEmpty = false;
@@ -1314,17 +1391,39 @@ class Renderer {
     }
 
     _uploadLines (v, linesPtr, lineCount) {
-        if (!lineCount) return;
+        if (!lineCount) return 0;
         if (!this.lineDataBuffer) this._initLine();
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
+        const bytes = floats * 4;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this._lineFloats(v, linesPtr, floats), gl.STREAM_DRAW);
+        const wanted = Math.min(LINE_RING_MAX_BYTES, Math.max(LINE_RING_MIN_BYTES, bytes * 4));
+        if (this._lineBufferBytes < wanted) {
+            let size = LINE_RING_MIN_BYTES;
+            while (size < bytes * 4 && size < LINE_RING_MAX_BYTES) size *= 2;
+            gl.bufferData(gl.ARRAY_BUFFER, size, gl.STREAM_DRAW);
+            this._lineBufferBytes = size;
+            this._lineWriteAt = 0;
+        }
+        const capacity = this._lineBufferBytes;
+        let at = this._lineWriteAt;
+        if (at + bytes > capacity) at = 0;
+        this._lineWriteAt = at + bytes;
+        gl.bufferSubData(gl.ARRAY_BUFFER, at, this._lineFloats(v, linesPtr, floats));
+        return at;
     }
 
-    _drawLines (count) {
+    _drawLines (count, byteOffset = 0) {
         const gl = this.gl;
         if (!this.lineProgram) this._initLine();
+        if (this._lineAttribOffset !== byteOffset) {
+            this._bindVertexArray(this.lineVAO);
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, byteOffset);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, byteOffset + 16);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, byteOffset + 24);
+            this._lineAttribOffset = byteOffset;
+        }
         this._useProgram(this.lineProgram);
         gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
         gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
@@ -2037,28 +2136,11 @@ class Renderer {
             return variant.fullSolid;
         }
         if ((variant._solidSeen = (variant._solidSeen || 0) + 1) < 3) return false;
-        let q = this._clearQuery;
-        if (!q) {
-            const program = createProgram(gl, FULL_VERT, CLEAR_FRAG);
-            this._useProgram(program);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_tex'), 15);
-            q = this._clearQuery = {program, originLoc: gl.getUniformLocation(program, 'u_origin'), fb: gl.createFramebuffer(), rb: gl.createRenderbuffer(), w: 0, h: 0};
-        }
+        const q = this._clearQuery, size = this._querySize;
         const w = variant.width, h = variant.height;
-        if (q.w !== w || q.h !== h) {
-            if (Math.max(w, h) > gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) return variant.fullSolid = false;
-            gl.bindRenderbuffer(gl.RENDERBUFFER, q.rb);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, w, h);
-            this._bindFramebuffer(q.fb);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, q.rb);
-            q.w = w; q.h = h;
-            // Nothing passes a query without a place to draw to, which would read as opaque.
-            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-                q.w = q.h = 0;
-                this._bindFramebuffer(null);
-                return variant.fullSolid = false;
-            }
-        } else this._bindFramebuffer(q.fb);
+        // Clipping would miss the texels outside the target, which would read as opaque.
+        if (!q || !size || w > size || h > size) return variant.fullSolid = false;
+        this._bindFramebuffer(this._queryFB);
         this._setViewport(w, h);
         this._useProgram(q.program);
         const ox = Math.round(variant.u * variant.textureWidth);
@@ -2867,6 +2949,7 @@ class Renderer {
         this.costumes.restore();
         this.bubbles.restore();
         if (this.video) this.video.restore();
+        this._warmPrograms();
     }
 
     _dropQueries () {
@@ -2900,19 +2983,17 @@ class Renderer {
         if (this.solidProgram) { gl.deleteProgram(this.solidProgram); this.solidProgram = null; }
         if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; }
         if (this._calm) {
-            gl.deleteProgram(this._calm.program);
             if (this._calm.tex) gl.deleteTexture(this._calm.tex);
-            if (this._calm.fb) gl.deleteFramebuffer(this._calm.fb);
-            if (this._calm.rb) gl.deleteRenderbuffer(this._calm.rb);
             if (this._calm.query) gl.deleteQuery(this._calm.query);
             this._calm = null;
         }
         if (this._clearQuery) {
             gl.deleteProgram(this._clearQuery.program);
-            gl.deleteFramebuffer(this._clearQuery.fb);
-            gl.deleteRenderbuffer(this._clearQuery.rb);
             this._clearQuery = null;
         }
+        if (this._diffProgram) { gl.deleteProgram(this._diffProgram); this._diffProgram = null; }
+        if (this._queryFB) { gl.deleteFramebuffer(this._queryFB); this._queryFB = null; }
+        if (this._queryRB) { gl.deleteRenderbuffer(this._queryRB); this._queryRB = null; }
         for (const entry of this.instancePrograms) if (entry && entry.program) gl.deleteProgram(entry.program);
         this.instancePrograms = [];
         if (this._dummyTex) { gl.deleteTexture(this._dummyTex); this._dummyTex = null; }
