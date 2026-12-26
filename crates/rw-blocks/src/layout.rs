@@ -380,7 +380,9 @@ impl SolidBatch {
                 chunks
                     .iter()
                     .enumerate()
-                    .filter_map(move |(chunk, geometry)| geometry.is_some().then_some((script, chunk)))
+                    .filter_map(move |(chunk, geometry)| {
+                        geometry.is_some().then_some((script, chunk))
+                    })
             })
     }
 
@@ -445,8 +447,7 @@ impl SolidBatch {
             let available = range.end - range.start;
             if available >= len
                 && best.is_none_or(|b| {
-                    available
-                        < self.free_vertices[b].end - self.free_vertices[b].start
+                    available < self.free_vertices[b].end - self.free_vertices[b].start
                 })
             {
                 best = Some(index);
@@ -477,8 +478,7 @@ impl SolidBatch {
             let available = (range.end - range.start) as usize;
             if available >= len
                 && best.is_none_or(|b| {
-                    available
-                        < (self.free_indices[b].end - self.free_indices[b].start) as usize
+                    available < (self.free_indices[b].end - self.free_indices[b].start) as usize
                 })
             {
                 best = Some(index);
@@ -487,8 +487,7 @@ impl SolidBatch {
         if let Some(index) = best {
             let range = self.free_indices.swap_remove(index);
             if (range.end - range.start) as usize > len {
-                self.free_indices
-                    .push(range.start + len as u32..range.end);
+                self.free_indices.push(range.start + len as u32..range.end);
             }
             range.start as usize
         } else {
@@ -629,11 +628,12 @@ pub(crate) struct Script {
     pub root: Id,
     pub blocks: Vec<PlacedBlock>,
     pub bounds: Rect,
+    /// Width and height of the root block together with everything chained below it.
+    pub stack: Vec2,
     pub image_range: Range<usize>,
     /// Contiguous block groups with precomputed bounds, used for per-frame viewport culling.
     pub chunks: Vec<Chunk>,
 }
-
 
 /// Cached solid geometry for one block visual, in block-local coordinates.
 ///
@@ -728,26 +728,29 @@ enum SolidDecoration {
 }
 
 fn solid_decorations(measure: &Measure) -> impl Iterator<Item = SolidDecoration> {
-    measure.decorations.iter().filter_map(|decoration| match decoration {
-        Visual::Separator { rect, color } => Some(SolidDecoration::Separator {
-            rect: *rect,
-            color: *color,
-        }),
-        Visual::DropdownBox { rect, fill, border } => Some(SolidDecoration::DropdownBox {
-            rect: *rect,
-            fill: *fill,
-            border: *border,
-        }),
-        Visual::Matrix { at, cells, off } => Some(SolidDecoration::Matrix {
-            at: *at,
-            cells: *cells,
-            off: *off,
-        }),
-        Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
-            Some(SolidDecoration::Arrow { rect: *rect })
-        }
-        _ => None,
-    })
+    measure
+        .decorations
+        .iter()
+        .filter_map(|decoration| match decoration {
+            Visual::Separator { rect, color } => Some(SolidDecoration::Separator {
+                rect: *rect,
+                color: *color,
+            }),
+            Visual::DropdownBox { rect, fill, border } => Some(SolidDecoration::DropdownBox {
+                rect: *rect,
+                fill: *fill,
+                border: *border,
+            }),
+            Visual::Matrix { at, cells, off } => Some(SolidDecoration::Matrix {
+                at: *at,
+                cells: *cells,
+                off: *off,
+            }),
+            Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
+                Some(SolidDecoration::Arrow { rect: *rect })
+            }
+            _ => None,
+        })
 }
 
 fn bake_visual(
@@ -788,12 +791,7 @@ fn bake_visual(
     for decoration in &visual.decorations {
         match decoration {
             Visual::Separator { rect, color } => {
-                push_rect(
-                    vertices,
-                    indices,
-                    rect.translate(at.to_vec2()),
-                    *color,
-                );
+                push_rect(vertices, indices, rect.translate(at.to_vec2()), *color);
             }
             Visual::DropdownBox { rect, fill, border } => {
                 push_rounded_rect(
@@ -836,7 +834,6 @@ fn bake_visual(
     }
     path
 }
-
 
 fn bake_geometry_hash(measure: &Measure) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
@@ -905,9 +902,10 @@ fn bake_geometry_matches(a: &Measure, flatten_a: Flatten, b: &Measure, flatten_b
         && a.arrow_color == b.arrow_color
         && a.empty_color == b.empty_color
         && a.empty.len() == b.empty.len()
-        && a.empty.iter().zip(&b.empty).all(|((oa, offa), (ob, offb))| {
-            outline_eq(oa, ob) && offa == offb
-        })
+        && a.empty
+            .iter()
+            .zip(&b.empty)
+            .all(|((oa, offa), (ob, offb))| outline_eq(oa, ob) && offa == offb)
         && solid_decorations(a).eq(solid_decorations(b))
 }
 
@@ -1031,7 +1029,12 @@ impl Measure {
         let mut ink = self.outline.bounds();
         for decoration in &self.decorations {
             match decoration {
-                Visual::Text { at: pos, size, text, .. } => {
+                Visual::Text {
+                    at: pos,
+                    size,
+                    text,
+                    ..
+                } => {
                     // `pos` is the left-anchored top row of the label, and `text` is painted from an
                     // alphabetic baseline ~0.26em below it, so glyph ink extends both above and below
                     // the box. Pad generously: an over-wide box only culls in a few more blocks, a
@@ -1244,7 +1247,9 @@ struct BuildCaches {
     block_color_cache: FxHashMap<usize, [Color32; 3]>,
     static_measure_cache: FxHashMap<String, Arc<Measure>>,
     row_measure_cache: FxHashMap<u64, RowEntry>,
-    stroke_cache: FxHashMap<(usize, [u8; 4]), Arc<Measure>>,
+    /// Recoloured copies, by the address of the original. The original is kept beside the copy so
+    /// that its address cannot be reused by another block's measure while the entry lives.
+    stroke_cache: FxHashMap<(usize, [u8; 4]), (Arc<Measure>, Arc<Measure>)>,
 }
 
 impl Default for BuildCaches {
@@ -1279,15 +1284,27 @@ struct ScriptBuildParams<'a, C> {
 
 fn push_script_text_ranges(text_scene: &mut TextScene, script: &Script, run_range: Range<usize>) {
     text_scene.script_run_ranges.push(run_range);
-    text_scene
-        .chunk_run_ranges
-        .push(script.chunks.iter().map(|chunk| chunk.runs.clone()).collect());
-    text_scene
-        .block_run_ranges
-        .push(script.blocks.iter().map(|block| block.run_range.clone()).collect());
-    text_scene
-        .chunk_block_ranges
-        .push(script.chunks.iter().map(|chunk| chunk.blocks.clone()).collect());
+    text_scene.chunk_run_ranges.push(
+        script
+            .chunks
+            .iter()
+            .map(|chunk| chunk.runs.clone())
+            .collect(),
+    );
+    text_scene.block_run_ranges.push(
+        script
+            .blocks
+            .iter()
+            .map(|block| block.run_range.clone())
+            .collect(),
+    );
+    text_scene.chunk_block_ranges.push(
+        script
+            .chunks
+            .iter()
+            .map(|chunk| chunk.blocks.clone())
+            .collect(),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1345,8 +1362,7 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                         {
                             let mut cloned = (*entry.template).clone();
                             let mut children_ok = true;
-                            let mut children =
-                                Vec::with_capacity(entry.child_names.len());
+                            let mut children = Vec::with_capacity(entry.child_names.len());
                             for (name, (_, offset)) in
                                 entry.child_names.iter().zip(&entry.template.children)
                             {
@@ -1354,10 +1370,8 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                                     children_ok = false;
                                     break;
                                 };
-                                let Some(child) = block
-                                    .inputs
-                                    .get(name)
-                                    .and_then(|input| input.visible())
+                                let Some(child) =
+                                    block.inputs.get(name).and_then(|input| input.visible())
                                 else {
                                     children_ok = false;
                                     break;
@@ -1368,8 +1382,7 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                                 cloned.children = children;
                                 for port in &mut cloned.ports {
                                     match &mut port.socket {
-                                        Socket::Next(parent)
-                                        | Socket::Input(parent, _) => {
+                                        Socket::Next(parent) | Socket::Input(parent, _) => {
                                             parent.clear();
                                             parent.push_str(id);
                                         }
@@ -1414,9 +1427,9 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                                             .inputs
                                             .iter()
                                             .find(|(_, input)| {
-                                                input.visible().is_some_and(|visible| {
-                                                    visible == child_id
-                                                })
+                                                input
+                                                    .visible()
+                                                    .is_some_and(|visible| visible == child_id)
                                             })
                                             .map(|(name, _)| name.clone())
                                     })
@@ -1475,8 +1488,7 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                 .filter_map(|i| i.visible())
                 .chain(block.next.iter())
                 .filter(|child| {
-                    !measures.contains_key(child.as_str())
-                        && !visiting.contains(child.as_str())
+                    !measures.contains_key(child.as_str()) && !visiting.contains(child.as_str())
                 })
                 .map(|id| (id.as_str(), false)),
         );
@@ -1505,14 +1517,16 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
         root: root.to_owned(),
         blocks: Vec::new(),
         bounds: Rect::NOTHING,
+        stack: chain
+            .get(root)
+            .map_or(Vec2::ZERO, |stack| vec2(stack.width, stack.height)),
         image_range: img_start..img_start,
         chunks: Vec::new(),
     };
 
     let mut placed_ids: FxHashSet<&str> = FxHashSet::default();
     type PlaceEntry<'a> = (&'a str, Pos2, Option<Color32>, Option<(Color32, usize)>);
-    let mut place_stack: Vec<PlaceEntry<'_>> =
-        vec![(root, root_block.at, None, None)];
+    let mut place_stack: Vec<PlaceEntry<'_>> = vec![(root, root_block.at, None, None)];
     while let Some((id, at, parent_tertiary, surround)) = place_stack.pop() {
         if !placed_ids.insert(id) {
             continue;
@@ -1581,11 +1595,13 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                 Arc::make_mut(&mut visual).colors[2] = stroke;
             } else {
                 let key = (Arc::as_ptr(measure) as usize, stroke.to_array());
-                if let Some(cached) = caches.stroke_cache.get(&key) {
+                if let Some((_, cached)) = caches.stroke_cache.get(&key) {
                     visual = Arc::clone(cached);
                 } else {
                     Arc::make_mut(&mut visual).colors[2] = stroke;
-                    caches.stroke_cache.insert(key, Arc::clone(&visual));
+                    caches
+                        .stroke_cache
+                        .insert(key, (Arc::clone(measure), Arc::clone(&visual)));
                 }
             }
         }
@@ -1650,9 +1666,7 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                         });
                     }
                 }
-                Visual::Separator { .. }
-                | Visual::DropdownBox { .. }
-                | Visual::Matrix { .. } => {}
+                Visual::Separator { .. } | Visual::DropdownBox { .. } | Visual::Matrix { .. } => {}
                 Visual::Image {
                     source,
                     rect,
@@ -1707,7 +1721,15 @@ impl Layout {
         appearance: Option<StackAppearance>,
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
     ) -> Self {
-        Self::build_with_marker(ctx, workspace, definitions, palette, appearance, choices, None)
+        Self::build_with_marker(
+            ctx,
+            workspace,
+            definitions,
+            palette,
+            appearance,
+            choices,
+            None,
+        )
     }
 
     pub fn build_with_marker(
@@ -1973,9 +1995,11 @@ impl Layout {
             let solid_guard = self.solid.borrow();
             let solid = &**solid_guard;
             self.scripts.iter().enumerate().any(|(si, script)| {
-                script.chunks.iter().enumerate().any(|(ci, chunk)| {
-                    solid.has_chunk(si, ci) && !chunk.ink.intersects(target)
-                })
+                script
+                    .chunks
+                    .iter()
+                    .enumerate()
+                    .any(|(ci, chunk)| solid.has_chunk(si, ci) && !chunk.ink.intersects(target))
             })
         };
         let initial = self.window.get().is_none();
@@ -2132,16 +2156,19 @@ impl Layout {
                 self.bake_chunk_blocks(solid, si, ci, &blocks, true, &mut scratch, true);
             }
             self.maybe_compact(solid);
-            self.cover_pending.set(self.has_missing_chunk(solid, target));
+            self.cover_pending
+                .set(self.has_missing_chunk(solid, target));
         }
         *self.visibility.borrow_mut() = Default::default();
     }
 
     fn has_missing_chunk(&self, solid: &SolidBatch, window: Rect) -> bool {
         self.scripts.iter().enumerate().any(|(si, script)| {
-            script.chunks.iter().enumerate().any(|(ci, chunk)| {
-                chunk.ink.intersects(window) && !solid.is_chunk_complete(si, ci)
-            })
+            script
+                .chunks
+                .iter()
+                .enumerate()
+                .any(|(ci, chunk)| chunk.ink.intersects(window) && !solid.is_chunk_complete(si, ci))
         })
     }
 
@@ -2288,8 +2315,7 @@ impl Layout {
                     path.end = (path.end as isize + delta) as usize;
                 }
             }
-            new_vertices[*si][*ci] =
-                Some(write_v..write_v + geometry.vertices.len());
+            new_vertices[*si][*ci] = Some(write_v..write_v + geometry.vertices.len());
             write_v += geometry.vertices.len();
         }
         let mut by_indices = live;
@@ -2353,7 +2379,15 @@ impl Layout {
                 scratch,
             );
         }
-        bake_visual(&block.measure, block.at, marker, self.flatten, vertices, indices, scratch)
+        bake_visual(
+            &block.measure,
+            block.at,
+            marker,
+            self.flatten,
+            vertices,
+            indices,
+            scratch,
+        )
     }
 
     /// Translate one script's bounds, blocks, solid vertices, text runs, and images by `delta`
@@ -2415,10 +2449,9 @@ impl Layout {
 
     /// Recompute global bounds and spatial hash grid after batch script translations.
     pub(crate) fn rebuild_spatial_index(&mut self) {
-        self.bounds = self
-            .scripts
-            .iter()
-            .fold(None, |acc, s| Some(acc.map_or(s.bounds, |b| b.union(s.bounds))));
+        self.bounds = self.scripts.iter().fold(None, |acc, s| {
+            Some(acc.map_or(s.bounds, |b| b.union(s.bounds)))
+        });
         self.spatial = SpatialGrid::build(&self.scripts, &self.draw_order);
     }
 
@@ -2512,7 +2545,6 @@ impl Layout {
         }
         out
     }
-
 }
 
 #[derive(Clone)]
@@ -2634,9 +2666,6 @@ fn static_field_kind(kind: &str) -> bool {
     )
 }
 
-/// Key under which an input-less, next-less reporter's [`Measure`] can be shared by every block
-/// with the same visible content. Such a block has no ports or children, so nothing in its
-/// `Measure` refers to its own id, and its fields are all static kinds.
 #[derive(Clone, Copy)]
 struct StackMetrics {
     height: f32,
@@ -2652,19 +2681,23 @@ struct RowEntry {
     child_names: Vec<Option<String>>,
 }
 
+/// What a row's own [`Measure`] reads from one child: its shape, its own width (right-to-left
+/// rows place children by it), and its stack's width, height and open end.
+type ChildKey = (u8, f32, f32, f32, bool);
+
 struct RowSig {
     def: usize,
     opcode: String,
     shadow: bool,
     fields: Vec<(String, String, Option<String>, Option<String>)>,
-    inputs: Vec<(String, bool, Option<(u8, f32, f32, bool)>)>,
+    inputs: Vec<(String, bool, Option<ChildKey>)>,
 }
 
 fn visible_child_key(
     input: &crate::model::Input,
     measured: &FxHashMap<&str, Arc<Measure>>,
     chain: &FxHashMap<&str, StackMetrics>,
-) -> Option<(u8, f32, f32, bool)> {
+) -> Option<ChildKey> {
     let child = input.visible()?;
     let measure = measured.get(child.as_str())?;
     let metrics = chain.get(child.as_str()).copied().unwrap_or(StackMetrics {
@@ -2674,6 +2707,7 @@ fn visible_child_key(
     });
     Some((
         measure.outline.shape as u8,
+        measure.outline.size.x,
         metrics.width,
         metrics.height,
         metrics.tail_has_next,
@@ -2703,9 +2737,10 @@ fn row_key_hash(
         input.statement.hash(&mut h);
         match visible_child_key(input, measured, chain) {
             None => 0u8.hash(&mut h),
-            Some((shape, width, height, tail)) => {
+            Some((shape, own_width, width, height, tail)) => {
                 1u8.hash(&mut h);
                 shape.hash(&mut h);
+                hash_f32(&mut h, own_width);
                 hash_f32(&mut h, width);
                 hash_f32(&mut h, height);
                 tail.hash(&mut h);
@@ -2782,6 +2817,9 @@ impl RowSig {
     }
 }
 
+/// Key under which an input-less, next-less reporter's [`Measure`] can be shared by every block
+/// with the same visible content. Such a block has no ports or children, so nothing in its
+/// `Measure` refers to its own id, and its fields are all static kinds.
 fn static_reporter_key(
     block: &Block,
     def: &Definition,
@@ -2818,12 +2856,7 @@ fn static_reporter_key(
     Some(key)
 }
 
-fn rows(
-    block: &Block,
-    def: &Definition,
-    debugger_blocks: bool,
-    cache: &mut RowCache,
-) -> Vec<Row> {
+fn rows(block: &Block, def: &Definition, debugger_blocks: bool, cache: &mut RowCache) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -2870,7 +2903,10 @@ fn rows(
             }
         }
     } else if def.rows.is_empty() {
-        tokens.push((Token::Label(Rc::from(block.opcode.replace('_', " "))), RowAlign::Left));
+        tokens.push((
+            Token::Label(Rc::from(block.opcode.replace('_', " "))),
+            RowAlign::Left,
+        ));
         for name in block.fields.keys() {
             tokens.push((
                 Token::Arg(Rc::new(Arg {
@@ -2961,18 +2997,18 @@ fn output_padding(outer: Shape, inner: Option<Shape>, height: f32, m: BlockMetri
 /// `scratch-gui/src/lib/themes/blocks/high-contrast.js:13-82,135-140`.
 fn high_contrast_quaternary(category: &str, primary: Color32) -> Color32 {
     match category {
-        "motion" => Color32::from_rgb(0xCC, 0xE1, 0xFF),      // high-contrast.js:17
-        "looks" => Color32::from_rgb(0xEE, 0xE5, 0xFF),       // high-contrast.js:23
-        "sounds" => Color32::from_rgb(0xFF, 0xCC, 0xFF),      // high-contrast.js:29
-        "control" => Color32::from_rgb(0xFF, 0xE3, 0xB3),     // high-contrast.js:35
-        "event" => Color32::from_rgb(0xFF, 0xF2, 0xCC),       // high-contrast.js:41
-        "sensing" => Color32::from_rgb(0xC2, 0xE2, 0xF0),     // high-contrast.js:47
-        "pen" => Color32::from_rgb(0xA3, 0xF5, 0xDE),         // high-contrast.js:53
-        "operators" => Color32::from_rgb(0xDA, 0xF1, 0xDA),   // high-contrast.js:59
-        "data" => Color32::from_rgb(0xFF, 0xE5, 0xCC),        // high-contrast.js:65
-        "data_lists" => Color32::from_rgb(0xFF, 0xDD, 0xCC),  // high-contrast.js:71
-        "more" => Color32::from_rgb(0xFF, 0xE5, 0xEA),        // high-contrast.js:77
-        "addons" => Color32::from_rgb(0x9E, 0xE2, 0xDB),      // high-contrast.js:82
+        "motion" => Color32::from_rgb(0xCC, 0xE1, 0xFF), // high-contrast.js:17
+        "looks" => Color32::from_rgb(0xEE, 0xE5, 0xFF),  // high-contrast.js:23
+        "sounds" => Color32::from_rgb(0xFF, 0xCC, 0xFF), // high-contrast.js:29
+        "control" => Color32::from_rgb(0xFF, 0xE3, 0xB3), // high-contrast.js:35
+        "event" => Color32::from_rgb(0xFF, 0xF2, 0xCC),  // high-contrast.js:41
+        "sensing" => Color32::from_rgb(0xC2, 0xE2, 0xF0), // high-contrast.js:47
+        "pen" => Color32::from_rgb(0xA3, 0xF5, 0xDE),    // high-contrast.js:53
+        "operators" => Color32::from_rgb(0xDA, 0xF1, 0xDA), // high-contrast.js:59
+        "data" => Color32::from_rgb(0xFF, 0xE5, 0xCC),   // high-contrast.js:65
+        "data_lists" => Color32::from_rgb(0xFF, 0xDD, 0xCC), // high-contrast.js:71
+        "more" => Color32::from_rgb(0xFF, 0xE5, 0xEA),   // high-contrast.js:77
+        "addons" => Color32::from_rgb(0x9E, 0xE2, 0xDB), // high-contrast.js:82
         _ => {
             // Custom extensions lighten primary by blending 60% white (high-contrast.js:135-140).
             let mix = |c: u8| ((c as f32) * 0.4 + 255.0 * 0.6).round() as u8;
@@ -3181,7 +3217,7 @@ impl Measure {
             .and_then(rw_addons::SettingsStore::cat_blocks)
             .is_some()
             && (define_hat || shape == Shape::Hat))
-        .then_some(crate::geometry::CatEars::Up);
+            .then_some(crate::geometry::CatEars::Up);
         // scratch-gui addons/api.js:503-525 (`BlockSvg.prototype.updateColour`): a
         // `procedures_call` whose procedure code belongs to an addon block takes the addon
         // category's colours (`theme.getBlockColors().addons`) instead of `more`.
@@ -3206,7 +3242,9 @@ impl Measure {
             let ext_override = if def.extension
                 && def.category != "addons"
                 && def.category != "a-b"
-                && settings.color_setting("editor-theme3", "Pen-color").is_none()
+                && settings
+                    .color_setting("editor-theme3", "Pen-color")
+                    .is_none()
             {
                 Some(colors[0])
             } else {
@@ -3349,8 +3387,12 @@ impl Measure {
                     direction: label_direction,
                     field_group: false,
                 });
-                x += cached_width(ctx, leading, text_style.direction(label_direction), width_cache)
-                    + m.padding;
+                x += cached_width(
+                    ctx,
+                    leading,
+                    text_style.direction(label_direction),
+                    width_cache,
+                ) + m.padding;
             }
             if let Some((child_id, _)) = child {
                 children.push((child_id.clone(), vec2(x, 0.0)));
@@ -3378,8 +3420,12 @@ impl Measure {
                     direction: label_direction,
                     field_group: false,
                 });
-                x += cached_width(ctx, trailing, text_style.direction(label_direction), width_cache)
-                    + 0.5 * m.padding;
+                x += cached_width(
+                    ctx,
+                    trailing,
+                    text_style.direction(label_direction),
+                    width_cache,
+                ) + 0.5 * m.padding;
             }
             // The **painted** right edge is `statementEdge + protoWidth + DEFINE_BLOCK_PADDING_RIGHT`
             // (core/block_render_svg_vertical.js:1603-1618); `MIN_BLOCK_X_WITH_STATEMENT` only floors
@@ -3397,444 +3443,464 @@ impl Measure {
             width = define_edge;
             y = body_h;
         } else {
-        for (index, row) in rows.iter().enumerate() {
-            let following = rows.get(index + 1);
-            if let Some(name) = &row.statement {
-                let child = block
-                    .inputs
-                    .get(name)
-                    .and_then(|i| i.visible())
-                    .and_then(|id| measured.get(id.as_str()).map(|cm| (id, cm)));
-                let has_bottom_notch = child.is_none_or(|(cid, _)| metrics(cid).tail_has_next);
-                let height = child.map_or(m.mouth_height, |(cid, _)| {
-                    let cm = metrics(cid);
-                    (cm.height - if has_bottom_notch { m.notch_height } else { 0.0 })
-                        .max(m.mouth_height)
-                });
-                if let Some((child_id, _)) = child {
-                    children.push((child_id.clone(), vec2(m.mouth_edge, y)));
-                    inherited_width =
-                        inherited_width.max(m.mouth_edge + metrics(child_id).width);
-                }
-                ports.push(Port {
-                    socket: Socket::Input(id.to_owned(), name.clone()),
-                    at: pos2(m.mouth_edge + m.notch, y),
-                    statement: true,
-                    check: Value::Null,
-                });
-                if define_hat {
-                    width = if let Some((cid, _)) = child {
-                        m.mouth_edge + metrics(cid).width + m.padding
-                    } else {
-                        width + m.padding
-                    };
-                    y += height + 16.0 * shape_scale.padding;
-                } else {
-                    mouths.push(Mouth {
-                        top: y,
-                        height,
-                        edge: m.mouth_edge,
-                        bottom_notch: has_bottom_notch,
-                    });
-                    y += height;
-                    if following.is_none_or(|row| row.statement.is_some()) {
-                        y += m.mouth_foot;
-                    }
-                }
-                continue;
-            }
-            let after_mouth = index > 0 && rows[index - 1].statement.is_some();
-            let mut height = if shape.reporter() {
-                if shadow_field {
-                    m.shadow_height
-                } else if def.extension {
-                    m.reporter_height + m.padding
-                } else {
-                    m.reporter_height
-                }
-            } else if after_mouth {
-                m.mouth_foot
-            } else if def.extension && shape.previous() {
-                m.stack_height + m.padding
-            } else {
-                m.stack_height
-            };
-            if !row.inline.is_empty() {
-                height = height.max(text_style.size + m.row_padding);
-            }
-            let input = |arg: &Arg| {
-                let child = block
-                    .inputs
-                    .get(&arg.name)
-                    .and_then(|i| i.visible())
-                    .and_then(|child| measured.get(child.as_str()).map(|cm| (child, cm)));
-                let shape = child.map_or_else(
-                    || {
-                        if permits_boolean_only(&arg.check) {
-                            Shape::Boolean
-                        } else {
-                            Shape::Round
-                        }
-                    },
-                    |(_, cm)| cm.outline.shape,
-                );
-                let empty_width = match shape {
-                    Shape::Square => INPUT_SHAPE_SQUARE_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:297,938
-                    Shape::Boolean => INPUT_SHAPE_HEXAGONAL_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:276,936
-                    _ => INPUT_SHAPE_ROUND_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:318,940
-                };
-                let size = child.map_or(
-                    vec2(empty_width * shape_scale.padding, m.socket_height),
-                    |(cid, _)| {
+            for (index, row) in rows.iter().enumerate() {
+                let following = rows.get(index + 1);
+                if let Some(name) = &row.statement {
+                    let child = block
+                        .inputs
+                        .get(name)
+                        .and_then(|i| i.visible())
+                        .and_then(|id| measured.get(id.as_str()).map(|cm| (id, cm)));
+                    let has_bottom_notch = child.is_none_or(|(cid, _)| metrics(cid).tail_has_next);
+                    let height = child.map_or(m.mouth_height, |(cid, _)| {
                         let cm = metrics(cid);
-                        vec2(cm.width, cm.height)
-                    },
-                );
-                (child, shape, size)
-            };
-            let is_value_slot = |arg: &Arg| {
-                arg.kind == "input_value"
-                    || (arg.kind == "field_dropdown"
-                        && !block.fields.contains_key(&arg.name)
-                        && block
-                            .inputs
-                            .get(&arg.name)
-                            .and_then(|i| i.visible())
-                            .is_some())
-            };
-            for token in &row.inline {
-                if let Token::Arg(arg) = token {
-                    height = height.max(if is_value_slot(arg) {
-                        input(arg).2.y + m.row_padding
+                        (cm.height
+                            - if has_bottom_notch {
+                                m.notch_height
+                            } else {
+                                0.0
+                            })
+                        .max(m.mouth_height)
+                    });
+                    if let Some((child_id, _)) = child {
+                        children.push((child_id.clone(), vec2(m.mouth_edge, y)));
+                        inherited_width =
+                            inherited_width.max(m.mouth_edge + metrics(child_id).width);
+                    }
+                    ports.push(Port {
+                        socket: Socket::Input(id.to_owned(), name.clone()),
+                        at: pos2(m.mouth_edge + m.notch, y),
+                        statement: true,
+                        check: Value::Null,
+                    });
+                    if define_hat {
+                        width = if let Some((cid, _)) = child {
+                            m.mouth_edge + metrics(cid).width + m.padding
+                        } else {
+                            width + m.padding
+                        };
+                        y += height + 16.0 * shape_scale.padding;
                     } else {
-                        arg.height
+                        mouths.push(Mouth {
+                            top: y,
+                            height,
+                            edge: m.mouth_edge,
+                            bottom_notch: has_bottom_notch,
+                        });
+                        y += height;
+                        if following.is_none_or(|row| row.statement.is_some()) {
+                            y += m.mouth_foot;
+                        }
+                    }
+                    continue;
+                }
+                let after_mouth = index > 0 && rows[index - 1].statement.is_some();
+                let mut height = if shape.reporter() {
+                    if shadow_field {
+                        m.shadow_height
+                    } else if def.extension {
+                        m.reporter_height + m.padding
+                    } else {
+                        m.reporter_height
+                    }
+                } else if after_mouth {
+                    m.mouth_foot
+                } else if def.extension && shape.previous() {
+                    m.stack_height + m.padding
+                } else {
+                    m.stack_height
+                };
+                if !row.inline.is_empty() {
+                    height = height.max(text_style.size + m.row_padding);
+                }
+                let input = |arg: &Arg| {
+                    let child = block
+                        .inputs
+                        .get(&arg.name)
+                        .and_then(|i| i.visible())
+                        .and_then(|child| measured.get(child.as_str()).map(|cm| (child, cm)));
+                    let shape = child.map_or_else(
+                        || {
+                            if permits_boolean_only(&arg.check) {
+                                Shape::Boolean
+                            } else {
+                                Shape::Round
+                            }
+                        },
+                        |(_, cm)| cm.outline.shape,
+                    );
+                    let empty_width = match shape {
+                        Shape::Square => INPUT_SHAPE_SQUARE_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:297,938
+                        Shape::Boolean => INPUT_SHAPE_HEXAGONAL_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:276,936
+                        _ => INPUT_SHAPE_ROUND_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:318,940
+                    };
+                    let size = child.map_or(
+                        vec2(empty_width * shape_scale.padding, m.socket_height),
+                        |(cid, _)| {
+                            let cm = metrics(cid);
+                            vec2(cm.width, cm.height)
+                        },
+                    );
+                    (child, shape, size)
+                };
+                let is_value_slot = |arg: &Arg| {
+                    arg.kind == "input_value"
+                        || (arg.kind == "field_dropdown"
+                            && !block.fields.contains_key(&arg.name)
+                            && block
+                                .inputs
+                                .get(&arg.name)
+                                .and_then(|i| i.visible())
+                                .is_some())
+                };
+                for token in &row.inline {
+                    if let Token::Arg(arg) = token {
+                        height = height.max(if is_value_slot(arg) {
+                            input(arg).2.y + m.row_padding
+                        } else {
+                            arg.height
+                        });
+                    }
+                }
+                let padding = |token: Option<&Token>| {
+                    if !shape.reporter() || shadow_field {
+                        return m.padding;
+                    }
+                    if let Some(Token::Arg(arg)) =
+                        token.filter(|t| matches!(t, Token::Arg(a) if is_value_slot(a)))
+                    {
+                        let (_, inner, size) = input(arg);
+                        output_padding(shape, Some(inner), size.y + m.row_padding, m)
+                    } else {
+                        output_padding(shape, None, height, m)
+                    }
+                };
+                let dec_start = decorations.len();
+                let field_start = fields.len();
+                let child_start = children.len();
+                let mut x = padding(row.inline.first());
+                // The leading icon occupies one extra grid unit on extension reporters.
+                // scratch-blocks/core/block_render_svg_vertical.js:658-665,1281-1285
+                if def.extension && shape.reporter() && index == 0 {
+                    x += GRID_UNIT;
+                }
+                let cy = y + height / 2.0;
+                for (i, token) in row.inline.iter().enumerate() {
+                    match token {
+                        Token::Label(text) => {
+                            let text = block_field_display_text(text);
+                            decorations.push(Visual::Text {
+                                text: text.to_string(),
+                                // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
+                                at: pos2(x, cy + FIELD_TOP_PADDING),
+                                size: text_style.size,
+                                color: text_color,
+                                direction: label_direction,
+                                field_group: false,
+                            });
+                            x += cached_width(
+                                ctx,
+                                &text,
+                                text_style.direction(label_direction),
+                                width_cache,
+                            );
+                        }
+                        Token::Arg(arg) if is_value_slot(arg) => {
+                            if shape.previous() {
+                                // scratch-blocks/core/block_render_svg_vertical.js:409,901
+                                x = x.max(m.input_and_field_min_x);
+                            }
+                            let (child, slot_shape, size) = input(arg);
+                            ports.push(Port {
+                                socket: Socket::Input(id.to_owned(), arg.name.clone()),
+                                at: pos2(x, cy),
+                                statement: false,
+                                check: arg.check.clone(),
+                            });
+                            let offset = vec2(x, cy - size.y / 2.0);
+                            if let Some((child, _)) = child {
+                                children.push((child.clone(), offset));
+                            } else {
+                                empty.push((
+                                    Outline {
+                                        size,
+                                        shape: slot_shape,
+                                        mouths: Vec::new(),
+                                        define_hat: false,
+                                        rtl,
+                                        scale: shape_scale,
+                                        cat_ears: None,
+                                        flatten,
+                                    },
+                                    offset,
+                                ));
+                            }
+                            x += size.x;
+                        }
+                        Token::Arg(arg) if arg.kind == "field_image" => {
+                            let size = vec2(arg.width, arg.height);
+                            // Only offset the leading extension header icon on row 0; footer icons
+                            // such as BlockType.LOOP `media://repeat.svg` stay vertically centered in
+                            // the C-block footer row (scratch-blocks/core/block_render_svg_vertical.js:718-728).
+                            let icon_y_offset =
+                                if def.extension && shape.previous() && index == 0 && i == 0 {
+                                    GRID_UNIT
+                                } else {
+                                    0.0
+                                };
+                            // scratch-blocks/core/field_image.js:73-74 and
+                            // core/block_render_svg_vertical.js:758-765 require an explicit opt-in.
+                            let flip_x = rtl && arg.flip_rtl;
+                            decorations.push(Visual::Image {
+                                source: arg.src.clone(),
+                                rect: Rect::from_min_size(
+                                    pos2(x, cy - size.y / 2.0 + icon_y_offset),
+                                    size,
+                                ),
+                                flip_x,
+                            });
+                            x += size.x;
+                        }
+                        Token::Arg(arg) if arg.kind == "field_vertical_separator" => {
+                            let is_hat = !shape.previous() && shape.next();
+                            // scratch-blocks/core/block_render_svg_vertical.js:149 (ICON_SEPARATOR_HEIGHT = 40wu)
+                            let sep_h = if is_hat {
+                                ICON_SEPARATOR_HEIGHT - CORNER
+                            } else {
+                                ICON_SEPARATOR_HEIGHT
+                            };
+                            let sep_top = cy - ICON_SEPARATOR_HEIGHT * 0.5;
+                            decorations.push(Visual::Separator {
+                                rect: Rect::from_min_size(pos2(x - 0.5, sep_top), vec2(1.0, sep_h)),
+                                color: colors[1],
+                            });
+                            x += 1.0;
+                        }
+                        Token::Arg(arg) => {
+                            if shape.previous()
+                                && !matches!(
+                                    arg.kind.as_str(),
+                                    "field_label" | "field_label_serializable"
+                                )
+                            {
+                                // scratch-blocks/core/block_render_svg_vertical.js:409,901
+                                x = x.max(m.input_and_field_min_x);
+                            }
+                            let start = x;
+                            let field = block.fields.get(&arg.name);
+                            let value = field
+                                .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+                                .unwrap_or_else(|| arg.default_value());
+                            let menu = is_menu(arg);
+                            let text = if menu {
+                                resolve_menu_label(workspace, block, arg, field, &value, choices)
+                            } else {
+                                field.map(|f| f.text.clone()).unwrap_or(value)
+                            };
+                            if arg.kind == "field_matrix" {
+                                let width = crate::special_fields::MATRIX_WIDTH;
+                                // scratch-blocks/core/field_matrix.js:230-245
+                                decorations.push(Visual::Matrix {
+                                    at: pos2(x + 4.0, cy - 13.0),
+                                    cells: crate::special_fields::matrix(&text),
+                                    off: colors[2],
+                                });
+                                decorations.push(Visual::Image {
+                                    source: "dropdown-arrow.svg".into(),
+                                    rect: Rect::from_min_size(
+                                        pos2(
+                                            x + 38.0,
+                                            cy - FIELD_HEIGHT * 0.5
+                                                + (FIELD_HEIGHT - FIELD_DROPDOWN_ARROW_SIZE) * 0.5,
+                                        ),
+                                        Vec2::splat(FIELD_DROPDOWN_ARROW_SIZE),
+                                    ),
+                                    flip_x: false,
+                                });
+                                fields.push(FieldHit {
+                                    arg: arg.clone(),
+                                    rect: Rect::from_min_size(
+                                        pos2(x, cy - FIELD_HEIGHT * 0.5),
+                                        vec2(width, FIELD_HEIGHT),
+                                    ),
+                                });
+                                x += width
+                                    + if i + 1 == row.inline.len() {
+                                        0.0
+                                    } else {
+                                        PADDING
+                                    };
+                                continue;
+                            }
+                            let color = arg.kind == "field_colour_slider";
+                            let editable = !matches!(
+                                arg.kind.as_str(),
+                                "field_label"
+                                    | "field_label_serializable"
+                                    | "field_variable_getter"
+                                    | "field_image"
+                                    | "field_vertical_separator"
+                                    | "field_colour_slider"
+                            );
+                            let display = if color {
+                                std::borrow::Cow::Borrowed("")
+                            } else {
+                                block_field_display_text(&text)
+                            };
+                            let field_direction = block_field_direction(&block.opcode, rtl);
+                            let text_width = cached_width(
+                                ctx,
+                                &display,
+                                text_style.direction(field_direction),
+                                width_cache,
+                            );
+                            // scratch-blocks/core/block_render_svg_vertical.js:336,342,348,354
+                            let base = text_width
+                                + if editable {
+                                    m.editable_field_padding
+                                } else {
+                                    0.0
+                                };
+                            // Dropdown arrow span: DROPDOWN_ARROW_PADDING(8) + ARROW_SIZE(12) = 20wu
+                            // (scratch-blocks/core/field_dropdown.js:125, block_render_svg_vertical.js:354)
+                            let arrow = if menu {
+                                m.dropdown_arrow_padding + FIELD_DROPDOWN_ARROW_SIZE
+                            } else {
+                                0.0
+                            };
+                            let boxed = menu && !block.shadow;
+                            // BOX_FIELD_PADDING (8wu) on both sides (scratch-blocks/core/field.js:494-497)
+                            let box_padding = if boxed {
+                                2.0 * m.box_field_padding
+                            } else {
+                                0.0
+                            };
+                            let field_width = if color {
+                                m.field_width
+                            } else if menu && input_text {
+                                // field_numberdropdown / field_textdropdown: text pill + dropdown arrow
+                                // (scratch-blocks/core/field_textdropdown.js:76)
+                                (base + arrow).max(m.field_width)
+                            } else if input_text {
+                                base.max(m.field_width)
+                            } else if menu {
+                                base + arrow + box_padding
+                            } else {
+                                base
+                            };
+                            if input_text && !menu && row.inline.len() == 1 {
+                                x = x.max((SHADOW_WIDTH - field_width) / 2.0);
+                            }
+                            let field_left = x;
+                            if boxed {
+                                decorations.push(Visual::DropdownBox {
+                                    rect: Rect::from_min_size(
+                                        pos2(field_left, cy - FIELD_HEIGHT * 0.5),
+                                        vec2(field_width, FIELD_HEIGHT),
+                                    ),
+                                    fill: dropdown_fill,
+                                    border: colors[2],
+                                });
+                            }
+                            decorations.push(Visual::Text {
+                                text: display.into_owned(),
+                                // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
+                                at: pos2(
+                                    field_left + (field_width - text_width - arrow) / 2.0,
+                                    cy + FIELD_TOP_PADDING,
+                                ),
+                                size: text_style.size,
+                                color: text_color,
+                                direction: field_direction,
+                                // `FieldLabel` / `FieldLabelSerializable` create no `fieldGroup_`;
+                                // editable fields, dropdowns and variable pills do.
+                                field_group: !matches!(
+                                    arg.kind.as_str(),
+                                    "field_label" | "field_label_serializable"
+                                ),
+                            });
+                            if menu {
+                                // scratch-blocks/core/field_dropdown.js:125,129 (ARROW_SIZE=12, ARROW_Y=11)
+                                let arrow_x = if input_text {
+                                    field_left + field_width
+                                        - FIELD_DROPDOWN_ARROW_SIZE
+                                        - DROPDOWN_ARROW_PADDING * 0.5
+                                } else {
+                                    field_left
+                                        + base
+                                        + DROPDOWN_ARROW_PADDING * 0.5
+                                        + box_padding * 0.5
+                                };
+                                decorations.push(Visual::Image {
+                                    source: "dropdown-arrow.svg".into(),
+                                    rect: Rect::from_min_size(
+                                        pos2(
+                                            arrow_x,
+                                            cy - FIELD_HEIGHT * 0.5 + FIELD_DROPDOWN_ARROW_Y,
+                                        ),
+                                        Vec2::splat(FIELD_DROPDOWN_ARROW_SIZE),
+                                    ),
+                                    flip_x: false,
+                                });
+                            }
+                            x += field_width;
+                            if arg.kind != "field_variable_getter"
+                                && arg.kind != "field_label_serializable"
+                            {
+                                // scratch-blocks/core/field.js:689: shadow input click target is the full shadow block.
+                                let hit_rect = if shadow_field && row.inline.len() == 1 {
+                                    Rect::from_min_max(
+                                        pos2(0.0, cy - FIELD_HEIGHT * 0.5),
+                                        pos2(
+                                            (x + m.padding).max(m.shadow_width),
+                                            cy + FIELD_HEIGHT * 0.5,
+                                        ),
+                                    )
+                                } else if boxed {
+                                    Rect::from_min_size(
+                                        pos2(field_left, cy - FIELD_HEIGHT * 0.5),
+                                        vec2(field_width, FIELD_HEIGHT),
+                                    )
+                                } else {
+                                    Rect::from_min_max(
+                                        pos2(start - 2.0, cy - FIELD_HEIGHT * 0.5),
+                                        pos2(x + 2.0, cy + FIELD_HEIGHT * 0.5),
+                                    )
+                                };
+                                fields.push(FieldHit {
+                                    arg: arg.clone(),
+                                    rect: hit_rect,
+                                });
+                            }
+                        }
+                    }
+                    if i + 1 != row.inline.len() {
+                        x += m.padding;
+                    }
+                }
+                let row_end = x + padding(row.inline.last());
+                // Single-label procedure reporters use the centered field position within
+                // MIN_BLOCK_X_OUTPUT (scratch-blocks core/block_render_svg_vertical.js:1014–1027,1691–1698).
+                let align = if matches!(
+                    block.opcode.as_str(),
+                    "argument_reporter_string_number" | "argument_reporter_boolean"
+                ) {
+                    RowAlign::Centre
+                } else {
+                    row.align
+                };
+                if align != RowAlign::Left {
+                    aligned_rows.push(AlignedRow {
+                        align,
+                        row_end,
+                        decorations: dec_start..decorations.len(),
+                        fields: field_start..fields.len(),
+                        children: child_start..children.len(),
                     });
                 }
+                width = width.max(row_end);
+                y += height;
             }
-            let padding = |token: Option<&Token>| {
-                if !shape.reporter() || shadow_field {
-                    return m.padding;
-                }
-                if let Some(Token::Arg(arg)) =
-                    token.filter(|t| matches!(t, Token::Arg(a) if is_value_slot(a)))
-                {
-                    let (_, inner, size) = input(arg);
-                    output_padding(shape, Some(inner), size.y + m.row_padding, m)
-                } else {
-                    output_padding(shape, None, height, m)
-                }
-            };
-            let dec_start = decorations.len();
-            let field_start = fields.len();
-            let child_start = children.len();
-            let mut x = padding(row.inline.first());
-            // The leading icon occupies one extra grid unit on extension reporters.
-            // scratch-blocks/core/block_render_svg_vertical.js:658-665,1281-1285
-            if def.extension && shape.reporter() && index == 0 {
-                x += GRID_UNIT;
-            }
-            let cy = y + height / 2.0;
-            for (i, token) in row.inline.iter().enumerate() {
-                match token {
-                    Token::Label(text) => {
-                        let text = block_field_display_text(text);
-                        decorations.push(Visual::Text {
-                            text: text.to_string(),
-                            // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
-                            at: pos2(x, cy + FIELD_TOP_PADDING),
-                            size: text_style.size,
-                            color: text_color,
-                            direction: label_direction,
-                            field_group: false,
-                        });
-                        x += cached_width(
-                            ctx,
-                            &text,
-                            text_style.direction(label_direction),
-                            width_cache,
-                        );
-                    }
-                    Token::Arg(arg) if is_value_slot(arg) => {
-                        if shape.previous() {
-                            // scratch-blocks/core/block_render_svg_vertical.js:409,901
-                            x = x.max(m.input_and_field_min_x);
-                        }
-                        let (child, slot_shape, size) = input(arg);
-                        ports.push(Port {
-                            socket: Socket::Input(id.to_owned(), arg.name.clone()),
-                            at: pos2(x, cy),
-                            statement: false,
-                            check: arg.check.clone(),
-                        });
-                        let offset = vec2(x, cy - size.y / 2.0);
-                        if let Some((child, _)) = child {
-                            children.push((child.clone(), offset));
-                        } else {
-                            empty.push((
-                                Outline {
-                                    size,
-                                    shape: slot_shape,
-                                    mouths: Vec::new(),
-                                    define_hat: false,
-                                    rtl,
-                                    scale: shape_scale,
-                                    cat_ears: None,
-                                    flatten,
-                                },
-                                offset,
-                            ));
-                        }
-                        x += size.x;
-                    }
-                    Token::Arg(arg) if arg.kind == "field_image" => {
-                        let size = vec2(arg.width, arg.height);
-                        // Only offset the leading extension header icon on row 0; footer icons
-                        // such as BlockType.LOOP `media://repeat.svg` stay vertically centered in
-                        // the C-block footer row (scratch-blocks/core/block_render_svg_vertical.js:718-728).
-                        let icon_y_offset = if def.extension && shape.previous() && index == 0 && i == 0
-                        {
-                            GRID_UNIT
-                        } else {
-                            0.0
-                        };
-                        // scratch-blocks/core/field_image.js:73-74 and
-                        // core/block_render_svg_vertical.js:758-765 require an explicit opt-in.
-                        let flip_x = rtl && arg.flip_rtl;
-                        decorations.push(Visual::Image {
-                            source: arg.src.clone(),
-                            rect: Rect::from_min_size(
-                                pos2(x, cy - size.y / 2.0 + icon_y_offset),
-                                size,
-                            ),
-                            flip_x,
-                        });
-                        x += size.x;
-                    }
-                    Token::Arg(arg) if arg.kind == "field_vertical_separator" => {
-                        let is_hat = !shape.previous() && shape.next();
-                        // scratch-blocks/core/block_render_svg_vertical.js:149 (ICON_SEPARATOR_HEIGHT = 40wu)
-                        let sep_h = if is_hat {
-                            ICON_SEPARATOR_HEIGHT - CORNER
-                        } else {
-                            ICON_SEPARATOR_HEIGHT
-                        };
-                        let sep_top = cy - ICON_SEPARATOR_HEIGHT * 0.5;
-                        decorations.push(Visual::Separator {
-                            rect: Rect::from_min_size(pos2(x - 0.5, sep_top), vec2(1.0, sep_h)),
-                            color: colors[1],
-                        });
-                        x += 1.0;
-                    }
-                    Token::Arg(arg) => {
-                        if shape.previous()
-                            && !matches!(
-                                arg.kind.as_str(),
-                                "field_label" | "field_label_serializable"
-                            )
-                        {
-                            // scratch-blocks/core/block_render_svg_vertical.js:409,901
-                            x = x.max(m.input_and_field_min_x);
-                        }
-                        let start = x;
-                        let field = block.fields.get(&arg.name);
-                        let value = field
-                            .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
-                            .unwrap_or_else(|| arg.default_value());
-                        let menu = is_menu(arg);
-                        let text = if menu {
-                            resolve_menu_label(workspace, block, arg, field, &value, choices)
-                        } else {
-                            field.map(|f| f.text.clone()).unwrap_or(value)
-                        };
-                        if arg.kind == "field_matrix" {
-                            let width = crate::special_fields::MATRIX_WIDTH;
-                            // scratch-blocks/core/field_matrix.js:230-245
-                            decorations.push(Visual::Matrix {
-                                at: pos2(x + 4.0, cy - 13.0),
-                                cells: crate::special_fields::matrix(&text),
-                                off: colors[2],
-                            });
-                            decorations.push(Visual::Image {
-                                source: "dropdown-arrow.svg".into(),
-                                rect: Rect::from_min_size(
-                                    pos2(
-                                        x + 38.0,
-                                        cy - FIELD_HEIGHT * 0.5
-                                            + (FIELD_HEIGHT - FIELD_DROPDOWN_ARROW_SIZE) * 0.5,
-                                    ),
-                                    Vec2::splat(FIELD_DROPDOWN_ARROW_SIZE),
-                                ),
-                                flip_x: false,
-                            });
-                            fields.push(FieldHit {
-                                arg: arg.clone(),
-                                rect: Rect::from_min_size(
-                                    pos2(x, cy - FIELD_HEIGHT * 0.5),
-                                    vec2(width, FIELD_HEIGHT),
-                                ),
-                            });
-                            x += width
-                                + if i + 1 == row.inline.len() {
-                                    0.0
-                                } else {
-                                    PADDING
-                                };
-                            continue;
-                        }
-                        let color = arg.kind == "field_colour_slider";
-                        let editable = !matches!(
-                            arg.kind.as_str(),
-                            "field_label"
-                                | "field_label_serializable"
-                                | "field_variable_getter"
-                                | "field_image"
-                                | "field_vertical_separator"
-                                | "field_colour_slider"
-                        );
-                        let display = if color {
-                            std::borrow::Cow::Borrowed("")
-                        } else {
-                            block_field_display_text(&text)
-                        };
-                        let field_direction = block_field_direction(&block.opcode, rtl);
-                        let text_width = cached_width(
-                            ctx,
-                            &display,
-                            text_style.direction(field_direction),
-                            width_cache,
-                        );
-                        // scratch-blocks/core/block_render_svg_vertical.js:336,342,348,354
-                        let base = text_width + if editable { m.editable_field_padding } else { 0.0 };
-                        // Dropdown arrow span: DROPDOWN_ARROW_PADDING(8) + ARROW_SIZE(12) = 20wu
-                        // (scratch-blocks/core/field_dropdown.js:125, block_render_svg_vertical.js:354)
-                        let arrow = if menu {
-                            m.dropdown_arrow_padding + FIELD_DROPDOWN_ARROW_SIZE
-                        } else {
-                            0.0
-                        };
-                        let boxed = menu && !block.shadow;
-                        // BOX_FIELD_PADDING (8wu) on both sides (scratch-blocks/core/field.js:494-497)
-                        let box_padding = if boxed { 2.0 * m.box_field_padding } else { 0.0 };
-                        let field_width = if color {
-                            m.field_width
-                        } else if menu && input_text {
-                            // field_numberdropdown / field_textdropdown: text pill + dropdown arrow
-                            // (scratch-blocks/core/field_textdropdown.js:76)
-                            (base + arrow).max(m.field_width)
-                        } else if input_text {
-                            base.max(m.field_width)
-                        } else if menu {
-                            base + arrow + box_padding
-                        } else {
-                            base
-                        };
-                        if input_text && !menu && row.inline.len() == 1 {
-                            x = x.max((SHADOW_WIDTH - field_width) / 2.0);
-                        }
-                        let field_left = x;
-                        if boxed {
-                            decorations.push(Visual::DropdownBox {
-                                rect: Rect::from_min_size(
-                                    pos2(field_left, cy - FIELD_HEIGHT * 0.5),
-                                    vec2(field_width, FIELD_HEIGHT),
-                                ),
-                                fill: dropdown_fill,
-                                border: colors[2],
-                            });
-                        }
-                        decorations.push(Visual::Text {
-                            text: display.into_owned(),
-                            // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
-                            at: pos2(
-                                field_left + (field_width - text_width - arrow) / 2.0,
-                                cy + FIELD_TOP_PADDING,
-                            ),
-                            size: text_style.size,
-                            color: text_color,
-                            direction: field_direction,
-                            // `FieldLabel` / `FieldLabelSerializable` create no `fieldGroup_`;
-                            // editable fields, dropdowns and variable pills do.
-                            field_group: !matches!(
-                                arg.kind.as_str(),
-                                "field_label" | "field_label_serializable"
-                            ),
-                        });
-                        if menu {
-                            // scratch-blocks/core/field_dropdown.js:125,129 (ARROW_SIZE=12, ARROW_Y=11)
-                            let arrow_x = if input_text {
-                                field_left + field_width
-                                    - FIELD_DROPDOWN_ARROW_SIZE
-                                    - DROPDOWN_ARROW_PADDING * 0.5
-                            } else {
-                                field_left + base + DROPDOWN_ARROW_PADDING * 0.5 + box_padding * 0.5
-                            };
-                            decorations.push(Visual::Image {
-                                source: "dropdown-arrow.svg".into(),
-                                rect: Rect::from_min_size(
-                                    pos2(arrow_x, cy - FIELD_HEIGHT * 0.5 + FIELD_DROPDOWN_ARROW_Y),
-                                    Vec2::splat(FIELD_DROPDOWN_ARROW_SIZE),
-                                ),
-                                flip_x: false,
-                            });
-                        }
-                        x += field_width;
-                        if arg.kind != "field_variable_getter"
-                            && arg.kind != "field_label_serializable"
-                        {
-                            // scratch-blocks/core/field.js:689: shadow input click target is the full shadow block.
-                            let hit_rect = if shadow_field && row.inline.len() == 1 {
-                                Rect::from_min_max(
-                                    pos2(0.0, cy - FIELD_HEIGHT * 0.5),
-                                    pos2(
-                                        (x + m.padding).max(m.shadow_width),
-                                        cy + FIELD_HEIGHT * 0.5,
-                                    ),
-                                )
-                            } else if boxed {
-                                Rect::from_min_size(
-                                    pos2(field_left, cy - FIELD_HEIGHT * 0.5),
-                                    vec2(field_width, FIELD_HEIGHT),
-                                )
-                            } else {
-                                Rect::from_min_max(
-                                    pos2(start - 2.0, cy - FIELD_HEIGHT * 0.5),
-                                    pos2(x + 2.0, cy + FIELD_HEIGHT * 0.5),
-                                )
-                            };
-                            fields.push(FieldHit {
-                                arg: arg.clone(),
-                                rect: hit_rect,
-                            });
-                        }
-                    }
-                }
-                if i + 1 != row.inline.len() {
-                    x += m.padding;
-                }
-            }
-            let row_end = x + padding(row.inline.last());
-            // Single-label procedure reporters use the centered field position within
-            // MIN_BLOCK_X_OUTPUT (scratch-blocks core/block_render_svg_vertical.js:1014–1027,1691–1698).
-            let align = if matches!(
-                block.opcode.as_str(),
-                "argument_reporter_string_number" | "argument_reporter_boolean"
-            ) {
-                RowAlign::Centre
-            } else {
-                row.align
-            };
-            if align != RowAlign::Left {
-                aligned_rows.push(AlignedRow {
-                    align,
-                    row_end,
-                    decorations: dec_start..decorations.len(),
-                    fields: field_start..fields.len(),
-                    children: child_start..children.len(),
-                });
-            }
-            width = width.max(row_end);
-            y += height;
-        }
         }
         if define_hat && y == 0.0 {
             y = m.stack_height;
@@ -3892,7 +3958,10 @@ impl Measure {
         let tail_has_next = shape.next();
         if rtl {
             let mirror_rect = |r: Rect| {
-                Rect::from_min_max(pos2(width - r.max.x, r.min.y), pos2(width - r.min.x, r.max.y))
+                Rect::from_min_max(
+                    pos2(width - r.max.x, r.min.y),
+                    pos2(width - r.min.x, r.max.y),
+                )
             };
             for visual in &mut decorations {
                 match visual {
@@ -3902,12 +3971,8 @@ impl Measure {
                         direction,
                         ..
                     } => {
-                        let tw = cached_width(
-                            ctx,
-                            text,
-                            text_style.direction(*direction),
-                            width_cache,
-                        );
+                        let tw =
+                            cached_width(ctx, text, text_style.direction(*direction), width_cache);
                         at.x = width - (at.x + tw);
                     }
                     Visual::Image { rect, .. }
@@ -4200,7 +4265,10 @@ mod tests {
         let whole = layout.bake(Rect::EVERYTHING);
         let all = LIVE.load(Relaxed).saturating_sub(before + near);
         eprintln!("{blocks} blocks: near the viewport {near} bytes, all of them {all} bytes");
-        assert!(near * 5 < all, "{near} of {all} bytes baked for one viewport");
+        assert!(
+            near * 5 < all,
+            "{near} of {all} bytes baked for one viewport"
+        );
 
         // What the viewport shows is the same as if everything had been baked.
         let mut shown = 0;
@@ -4263,10 +4331,11 @@ mod tests {
     }
 
     fn vertex_matches(a: &SolidVertex, b: &SolidVertex) -> bool {
-        let near = |x: [f32; 2], y: [f32; 2]| {
-            (x[0] - y[0]).abs() <= 5e-2 && (x[1] - y[1]).abs() <= 5e-2
-        };
-        near(a.pos, b.pos) && near(a.normal, b.normal) && near(a.extrude, b.extrude)
+        let near =
+            |x: [f32; 2], y: [f32; 2]| (x[0] - y[0]).abs() <= 5e-2 && (x[1] - y[1]).abs() <= 5e-2;
+        near(a.pos, b.pos)
+            && near(a.normal, b.normal)
+            && near(a.extrude, b.extrude)
             && a.color == b.color
     }
 
@@ -4405,7 +4474,10 @@ mod tests {
             for ((range, color), id) in fills.iter().zip(ids) {
                 let (si, bi) = layout.block_index[id];
                 assert!(
-                    slice_matches(&solid.vertices[range.clone()], &resolved_path(&fresh, si, bi)),
+                    slice_matches(
+                        &solid.vertices[range.clone()],
+                        &resolved_path(&fresh, si, bi)
+                    ),
                     "outline fill of {id} differs from a fresh bake"
                 );
                 let expected = if Some(id) == flash.as_deref() {
@@ -4448,17 +4520,13 @@ mod tests {
             match rng.next() % 6 {
                 0 | 1 => {
                     // Small to moderate scroll.
-                    world = world.translate(vec2(
-                        rng.range(-400.0, 400.0),
-                        rng.range(-400.0, 400.0),
-                    ));
+                    world =
+                        world.translate(vec2(rng.range(-400.0, 400.0), rng.range(-400.0, 400.0)));
                 }
                 2 => {
                     // Big jump: drops everything behind and appends on another script column.
-                    world = world.translate(vec2(
-                        rng.range(-1800.0, 1800.0),
-                        rng.range(-900.0, 900.0),
-                    ));
+                    world =
+                        world.translate(vec2(rng.range(-1800.0, 1800.0), rng.range(-900.0, 900.0)));
                 }
                 3 => {
                     // Zoom in or out around the viewport centre.
@@ -4608,8 +4676,7 @@ mod tests {
         let _locale = rw_i18n::test_util::locale_guard("en");
         let world = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
         for xml in [linear_chain_xml(80), large_workspace_xml(8, 200)] {
-            let mut layout =
-                build_layout_in_current_locale(&xml, Mode::Light, BlockTheme::Three);
+            let mut layout = build_layout_in_current_locale(&xml, Mode::Light, BlockTheme::Three);
             let mut uploaded = Uploaded::default();
             for (step, zoom) in [0.675, 2.0, 0.4, 1.0, 4.0, 0.675].into_iter().enumerate() {
                 // A paint callback of the last frame may still hold the batch.
@@ -4649,24 +4716,24 @@ mod tests {
     #[test]
     fn a_small_workspace_is_baked_once_even_when_the_viewport_moves() {
         let _locale = rw_i18n::test_util::locale_guard("en");
-        let layout = build_layout_in_current_locale(&linear_chain_xml(80), Mode::Light, BlockTheme::Three);
+        let layout =
+            build_layout_in_current_locale(&linear_chain_xml(80), Mode::Light, BlockTheme::Three);
         assert!(layout.block_index.len() <= WHOLE_GEOMETRY_BLOCKS);
         let first = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
         layout.cover(first);
         let baked = layout.solid();
         let total_blocks: usize = layout.scripts.iter().map(|s| s.blocks.len()).sum();
-        assert!(
-            layout
-                .scripts
+        assert!(layout.scripts.iter().enumerate().all(|(si, script)| {
+            script
+                .chunks
                 .iter()
                 .enumerate()
-                .all(|(si, script)| script
-                    .chunks
-                    .iter()
-                    .enumerate()
-                    .all(|(ci, _)| !baked.chunk_indices(si, ci).is_empty()))
+                .all(|(ci, _)| !baked.chunk_indices(si, ci).is_empty())
+        }));
+        assert_eq!(
+            baked.vertices.len(),
+            layout.bake(Rect::EVERYTHING).vertices.len()
         );
-        assert_eq!(baked.vertices.len(), layout.bake(Rect::EVERYTHING).vertices.len());
         assert!(total_blocks > 0);
         crate::OUTLINE_BUILDS.with(|count| count.set(0));
         layout.cover(first.translate(vec2(5000.0, 3000.0)));
@@ -4746,7 +4813,10 @@ mod tests {
         // `Layout::build` reads the active addon settings from the context, like `Editor::show`.
         if let Some(settings) = settings {
             ctx.data_mut(|d| {
-                d.insert_temp(egui::Id::unique("rw-active-addons"), Arc::new(settings.clone()))
+                d.insert_temp(
+                    egui::Id::unique("rw-active-addons"),
+                    Arc::new(settings.clone()),
+                )
             });
         }
         let mut out = None;
@@ -4782,10 +4852,16 @@ mod tests {
     }
 
     fn text_color(block: &PlacedBlock, text: &str) -> Option<Color32> {
-        block.measure.decorations.iter().find_map(|decoration| match decoration {
-            Visual::Text { text: label, color, .. } if label == text => Some(*color),
-            _ => None,
-        })
+        block
+            .measure
+            .decorations
+            .iter()
+            .find_map(|decoration| match decoration {
+                Visual::Text {
+                    text: label, color, ..
+                } if label == text => Some(*color),
+                _ => None,
+            })
     }
 
     #[test]
@@ -4885,7 +4961,8 @@ mod tests {
                 </statement>
             </block>
         </xml>"#;
-        let layout = build_layout_with_settings(xml, Mode::Light, BlockTheme::Three, Some(&settings));
+        let layout =
+            build_layout_with_settings(xml, Mode::Light, BlockTheme::Three, Some(&settings));
         let outer = layout.block("outer").unwrap();
         let inner = layout.block("inner").unwrap();
         assert_ne!(
@@ -4918,7 +4995,8 @@ mod tests {
                 </statement>
             </block>
         </xml>"#;
-        let layout = build_layout_with_settings(xml, Mode::Light, BlockTheme::Three, Some(&settings));
+        let layout =
+            build_layout_with_settings(xml, Mode::Light, BlockTheme::Three, Some(&settings));
         let outer_num = layout.block("outer_num").unwrap();
         let inner_num = layout.block("inner_num").unwrap();
         let unshaded = text_color(outer_num, "10").expect("outer field text");
@@ -5055,12 +5133,7 @@ mod tests {
                 .iter()
                 .any(|v| { v.color == Color32::from_rgb(0xff, 0xff, 0x80).to_array() })
         );
-        for (index, (before, after)) in solid
-            .vertices
-            .iter()
-            .zip(&vertices)
-            .enumerate()
-        {
+        for (index, (before, after)) in solid.vertices.iter().zip(&vertices).enumerate() {
             if !def_vertices.contains(&index) || before.extrude[0].abs() == 1.0 {
                 assert_eq!(before.color, after.color);
             }
@@ -5098,7 +5171,9 @@ mod tests {
         );
         xml.push_str("<block id=\"h0\" type=\"looks_hide\">");
         for index in 1..8 {
-            xml.push_str(&format!("<next><block id=\"h{index}\" type=\"looks_hide\">"));
+            xml.push_str(&format!(
+                "<next><block id=\"h{index}\" type=\"looks_hide\">"
+            ));
         }
         xml.push_str("</block>");
         for _ in 1..8 {
@@ -5291,12 +5366,24 @@ mod tests {
             // `procedures_definition`: fill = more.primary, border = more.tertiary
             let def = layout.block("def").unwrap();
             assert_eq!(def.measure.colors[0], c.primary, "{:?} def fill", c.theme);
-            assert_eq!(def.measure.colors[2], c.tertiary, "{:?} def border", c.theme);
+            assert_eq!(
+                def.measure.colors[2], c.tertiary,
+                "{:?} def border",
+                c.theme
+            );
 
             // `procedures_prototype` (shadow): fill = more.secondary, border = more.tertiary
             let proto = layout.block("proto").unwrap();
-            assert_eq!(proto.measure.colors[0], c.secondary, "{:?} proto fill", c.theme);
-            assert_eq!(proto.measure.colors[2], c.tertiary, "{:?} proto border", c.theme);
+            assert_eq!(
+                proto.measure.colors[0], c.secondary,
+                "{:?} proto fill",
+                c.theme
+            );
+            assert_eq!(
+                proto.measure.colors[2], c.tertiary,
+                "{:?} proto border",
+                c.theme
+            );
 
             // `procedures_prototype` (even if non-shadow): fill = more.secondary, border = more.tertiary
             let proto_ns = layout.block("proto_nonshadow").unwrap();
@@ -5314,7 +5401,11 @@ mod tests {
             // `procedures_call`: fill = more.primary, border = more.tertiary
             let call = layout.block("call").unwrap();
             assert_eq!(call.measure.colors[0], c.primary, "{:?} call fill", c.theme);
-            assert_eq!(call.measure.colors[2], c.tertiary, "{:?} call border", c.theme);
+            assert_eq!(
+                call.measure.colors[2], c.tertiary,
+                "{:?} call border",
+                c.theme
+            );
             assert_eq!(
                 call.measure.empty_color, c.tertiary,
                 "{:?} call empty boolean socket",
@@ -5351,7 +5442,11 @@ mod tests {
             // `argument_editor_*`: textField fill + textFieldText text color
             for id in ["arg_ed_b", "arg_ed_s"] {
                 let ed = layout.block(id).unwrap();
-                assert_eq!(ed.measure.colors[0], c.text_field, "{:?} {id} fill", c.theme);
+                assert_eq!(
+                    ed.measure.colors[0], c.text_field,
+                    "{:?} {id} fill",
+                    c.theme
+                );
                 let text_dec = ed.measure.decorations.iter().find_map(|d| match d {
                     Visual::Text { color, .. } => Some(*color),
                     _ => None,
@@ -5379,12 +5474,16 @@ mod tests {
                 c.theme
             );
             assert!(
-                script_verts.iter().any(|v| v.color == c.secondary.to_array()),
+                script_verts
+                    .iter()
+                    .any(|v| v.color == c.secondary.to_array()),
                 "{:?} GPU batch missing secondary (prototype) fill vertices",
                 c.theme
             );
             assert!(
-                script_verts.iter().any(|v| v.color == c.tertiary.to_array()),
+                script_verts
+                    .iter()
+                    .any(|v| v.color == c.tertiary.to_array()),
                 "{:?} GPU batch missing tertiary border vertices",
                 c.theme
             );
@@ -5540,7 +5639,9 @@ mod tests {
             String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\" x=\"0\" y=\"0\">");
         xml.push_str("<next>");
         for index in 1..blocks {
-            xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
+            xml.push_str(&format!(
+                "<block id=\"b{index}\" type=\"motion_movesteps\"><next>"
+            ));
         }
         // Every `<block>` carries its own `<next>` (empty on the tail), so closing has to unwind
         // the innermost `next` before the block that owns it.
@@ -5593,21 +5694,26 @@ mod tests {
         let at_top = layout.visible_chunks(head.expand(8.0));
         assert!(!at_top.is_empty());
         assert!(at_top.len() < script.chunks.len());
-        assert!(at_top.iter().all(|(_, chunk)| chunk.bounds.min.y <= head.max.y + 16.0));
+        assert!(
+            at_top
+                .iter()
+                .all(|(_, chunk)| chunk.bounds.min.y <= head.max.y + 16.0)
+        );
 
         let at_bottom = layout.visible_chunks(tail.expand(8.0));
         assert!(!at_bottom.is_empty());
         assert!(at_bottom.len() < script.chunks.len());
-        assert!(at_bottom.iter().all(|(_, chunk)| chunk.bounds.max.y >= tail.min.y - 16.0));
+        assert!(
+            at_bottom
+                .iter()
+                .all(|(_, chunk)| chunk.bounds.max.y >= tail.min.y - 16.0)
+        );
 
         // Neither end touches more than half the stack's chunks.
         assert!(at_top.len() + at_bottom.len() < script.chunks.len());
         // The visible text runs of one end are a fraction of the script's runs.
         let run_count = |range: &std::ops::Range<usize>| range.end - range.start;
-        let visible_runs: usize = at_top
-            .iter()
-            .map(|(_, chunk)| run_count(&chunk.runs))
-            .sum();
+        let visible_runs: usize = at_top.iter().map(|(_, chunk)| run_count(&chunk.runs)).sum();
         let total_runs: usize = layout.text.script_run_ranges[0].len();
         assert!(visible_runs * 2 < total_runs);
     }
@@ -5737,8 +5843,16 @@ mod tests {
             "looks_sayforsecs",
             "data_setvariableto",
         ] {
-            assert_eq!(block_field_direction(opcode, true), TextDirection::Rtl, "{opcode}");
-            assert_eq!(block_field_direction(opcode, false), TextDirection::Ltr, "{opcode}");
+            assert_eq!(
+                block_field_direction(opcode, true),
+                TextDirection::Rtl,
+                "{opcode}"
+            );
+            assert_eq!(
+                block_field_direction(opcode, false),
+                TextDirection::Ltr,
+                "{opcode}"
+            );
         }
 
         // Block labels follow the block: RTL for an RTL locale, LTR for an LTR one.
@@ -5824,4 +5938,78 @@ mod tests {
         }
     }
 
+    /// Two loops whose stacks have the same size but start with blocks of different widths. A
+    /// right-to-left row places its child by the child's own width, so the loops must not share
+    /// one row, and each must come out exactly as it does on its own.
+    #[test]
+    fn equal_stacks_keep_their_own_child_positions_in_rtl_locales() {
+        let _locale = rw_i18n::test_util::locale_guard("ar");
+        let number = |id: &str, value: &str| {
+            format!(
+                r#"<shadow id="{id}" type="math_number"><field name="NUM">{value}</field></shadow>"#
+            )
+        };
+        let wide = |id: &str, next: &str| {
+            format!(
+                r#"<block id="{id}" type="motion_gotoxy"><value name="X">{}</value><value name="Y">{}</value>{next}</block>"#,
+                number(&format!("{id}x"), "1234567"),
+                number(&format!("{id}y"), "1234567")
+            )
+        };
+        let narrow =
+            |id: &str, next: &str| format!(r#"<block id="{id}" type="looks_show">{next}</block>"#);
+        let loop_of = |id: &str, body: String| {
+            format!(
+                r#"<block id="{id}" type="control_forever"><statement name="SUBSTACK">{body}</statement></block>"#
+            )
+        };
+        let first = loop_of(
+            "a",
+            wide("aw", &format!("<next>{}</next>", narrow("an", ""))),
+        );
+        let second = loop_of(
+            "b",
+            narrow("bn", &format!("<next>{}</next>", wide("bw", ""))),
+        );
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let place = |xml: &str| {
+            let workspace = Workspace::parse(&format!("<xml>{xml}</xml>")).expect("valid XML");
+            let mut out = Vec::new();
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let layout = Layout::build(
+                    ui.ctx(),
+                    &workspace,
+                    &Definitions::new(),
+                    Palette::new(&theme, false, false),
+                    None,
+                    |_, _| Vec::new(),
+                );
+                out.clear();
+                for script in &layout.scripts {
+                    let root = &script.blocks[0];
+                    for block in &script.blocks {
+                        out.push((block.id.clone(), block.at - root.at, script.stack));
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+            out
+        };
+        let mut alone = place(&first);
+        alone.extend(place(&second));
+        let offset = |id: &str| alone.iter().find(|(block, ..)| block == id).unwrap().1.x;
+        assert_ne!(
+            offset("aw"),
+            offset("bn"),
+            "the first blocks differ in width"
+        );
+
+        let mut together = place(&format!("{first}{second}"));
+        alone.sort_by(|a, b| a.0.cmp(&b.0));
+        together.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(together, alone);
+    }
 }
