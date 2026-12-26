@@ -642,7 +642,12 @@ export class HostRuntime {
         const first = this.getSpriteTargetByName(object);
         if (!first || !this.renderer.touchingTargets) return false;
         this.syncClones();
-        const candidates = first.original.clones.filter(clone => !clone.dragging && !clone.disposed).map(clone => clone.ptr);
+        // No wasm runs while collecting candidates. Read the same drag bit as HostTarget.dragging.
+        const candidates = [], clones = first.original.clones, i32 = this.values.i32;
+        for (let i = 0; i < clones.length; i++) {
+            const clone = clones[i];
+            if (!clone.disposed && !(i32[(clone.ptr + TargetOffset.draggable) >>> 2] & 2)) candidates.push(clone.ptr);
+        }
         return !!this.renderer.touchingTargets(this.memory, target.ptr, candidates);
     }
 

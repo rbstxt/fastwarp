@@ -2132,6 +2132,14 @@ await (async () => {
         assert.equal(runtime.cloneCounter, 2);
         assert.equal(builtTarget(runtime).readVariable(builtTarget(runtime).variableByName('touched')), 1);
         assert.equal(seenCandidates.length, 3, 'touching sees original + 2 surviving clones');
+        const sprite = builtTarget(runtime), [first, second, third] = sprite.original.clones;
+        second.dragging = true;
+        runtime.memory.grow(1);
+        runtime.touchingObject(sprite, 'tester');
+        assert.deepEqual(seenCandidates, [first.ptr, third.ptr]);
+        second.dragging = false;
+        runtime.touchingObject(sprite, 'tester');
+        assert.deepEqual(seenCandidates, [first.ptr, second.ptr, third.ptr]);
     }
 
     {
