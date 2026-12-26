@@ -80,7 +80,12 @@ function makeRuntime (message) {
 async function rehearse (message) {
     const runtime = makeRuntime(message);
     runtime.greenFlag();
-    const end = performance.now() + Math.max(0, +message.budget || 0);
+    const start = performance.now();
+    const total = Math.max(0, +message.budget || 0);
+    // Leave the last slice idle: V8's background tier-up work started by the last steps can
+    // finish before the worker goes away, and the real flag does not have to fight it for a core.
+    const settle = Math.min(150, total * 0.2);
+    const end = start + total - settle;
     let steps = 0, idle = 0;
     const memoryLimit = +message.maxMemoryBytes || Infinity;
     while (performance.now() < end) {
@@ -90,9 +95,11 @@ async function rehearse (message) {
         if (idle >= 2 || runtime.memory.buffer.byteLength > memoryLimit) break;
         if ((steps & 7) === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
+    const quietEnd = Math.min(start + total, performance.now() + settle);
+    while (performance.now() < quietEnd) await new Promise(resolve => setTimeout(resolve, 10));
     runtime.stopAll();
     runtime.dispose?.();
-    return {steps, ms: performance.now() - (end - Math.max(0, +message.budget || 0))};
+    return {steps, ms: performance.now() - start};
 }
 
 globalThis.onmessage = event => {
