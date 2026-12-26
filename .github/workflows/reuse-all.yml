@@ -1,7 +1,7 @@
 name: Reuse on real projects
 on:
   push:
-    branches: [bench/reuse-all]
+    branches: [bench/reuse-few]
 permissions: { contents: read }
 jobs:
   wasm:
@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] }
+      matrix: { part: [0,1,2,3] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,7 +32,7 @@ jobs:
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/p" all.json > ids
           k=0
           for id in $(cat ids153); do
-            k=$((k+1)); [ $((k%16)) = "$PART" ] || continue
+            k=$((k+1)); [ $((k%4)) = "$PART" ] || continue
             if grep -qx "$id" ids; then
               timeout 65 node tools/conform/fetch-replay.mjs --manifest all.json --root replay --ids "$id" >/dev/null 2>&1 || true
               d=corpus/replay/$id

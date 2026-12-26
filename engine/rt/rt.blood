@@ -9215,7 +9215,8 @@ priv fn record_time(base: u64) needs { std.Unsafe, Heap } {
     wrf64(bank + 224, size)
     wr32(bank + 232, runs)
     wr32(base + 44, 0)
-    if sum < 2.0 && runs < 256 { return }
+    // 1回だけでは、始まりの短い場面や最適化前の1回を基準にしてしまう
+    if runs < 8 && sum < 64.0 || sum < 2.0 && runs < 256 { return }
     // ミリ秒。1回あたり1マイクロ秒と、1バイトあたり0.15ナノ秒
     let cost = (runs.to_f64() * 1000.0 + size * 0.15) / 1000000.0
     // 見積もりは粗いので、明らかに割に合わないものだけをここで落とす。残りは実際に使ってみて測る
