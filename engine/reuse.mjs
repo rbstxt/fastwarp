@@ -112,7 +112,7 @@ if(recording){setupBWInput(ctx,recording);runtime.scheduler.timer={start(){},tim
 else runtime.greenFlag()
 for(let f=0;f<240;f++){
  if(recording){ctx.frame=f;runtime.scheduler.passLimit=recording.passes[f]??1
- while(f<2&&recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
+ while(f<60&&recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
  const before=runtime.projectExports.reuse_hits?.value
  const start=performance.now();runtime.step();if(f>=60){ms+=performance.now()-start;if(runtime.projectExports.reuse_hits?.value!==before)frames++}
  await new Promise(r=>setImmediate(r))

@@ -3,6 +3,8 @@ import {promisify} from 'node:util'
 const names=new Map(),units=[],effects=new Map()
 function number(m,v){if(!m.has(v))m.set(v,m.size+1);return m.get(v)}
 export function analyze(project){
+const ops='control_wait control_repeat_until control_while control_forever control_stop control_wait_until operator_random looks_show looks_hide looks_switchcostumeto looks_nextcostume looks_setsizeto looks_changesizeby looks_seteffectto looks_cleargraphiceffects looks_gotofrontback looks_goforwardbackwardlayers motion_goto motion_pointtowards motion_ifonedgebounce sensing_timer sensing_keypressed sensing_mousedown sensing_mousex sensing_mousey sensing_touchingobject sensing_of pen_stamp pen_clear pen_penDown pen_penUp procedures_call control_repeat control_for_each control_if control_if_else event_broadcast data_showvariable data_hidevariable looks_costumenumbername sensing_answer'.split(' ')
+
  for(const t of project.targets){
  const B=t.blocks,defs=new Map()
  for(const b of Object.values(B))if(b.opcode==='procedures_definition'){
@@ -13,12 +15,13 @@ export function analyze(project){
  for(const b of Object.values(B))if(b.mutation&&defs.has(b.mutation.proccode))b.mutation.proccode='U'+defs.get(b.mutation.proccode).n+' '+b.mutation.proccode
  }
  for(const u of units){
- const r=new Set,w=new Set,c=new Set,e=new Set,seen=new Set
+ const types=new Set;const r=new Set,w=new Set,c=new Set,e=new Set,seen=new Set
  function walk(x,d,level=0){
  if(Array.isArray(x)){if([12,13].includes(x[0]))read(x[2]);return}
  if(!u.B[x]||seen.has(x))return
  seen.add(x)
  const b=u.B[x],o=b.opcode,f=b.fields||{},v=(f.LIST||f.VARIABLE)?.[1]
+ if(ops.includes(o))types.add(ops.indexOf(o)+1)
  function read(v){if(!d.has(v))r.add(number(names,v))}
  for(const [k,i] of Object.entries(b.inputs||{}))if(!k.startsWith('SUBSTACK'))walk(i[1],d,level)
  if(v){if(!/setvariable|deleteall/.test(o))read(v)
@@ -36,6 +39,7 @@ export function analyze(project){
  walk(b.next,d,level)
  }
  walk(u.b.next,new Set)
+ console.log("OPS",u.n,+ (String(u.m.warp)==="true"),JSON.parse(u.m.argumentids).length,[...c].join(".")||0,...types)
  u.row=[r,w,c,e].map(s=>[...s].join('.')||'0')
  }
 }
