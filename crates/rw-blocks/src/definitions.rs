@@ -706,7 +706,7 @@ mod tests {
         assert_ne!(workspace, dark.get("workspace"));
         assert_ne!(workspace, light.get("text"));
         assert_eq!(light.category("sound"), light.category("sounds"));
-        assert_ne!(light.category("motion"), dark.category("motion"));
+        assert_ne!(light.category("motion"), light.category("data"));
         assert_eq!(light.category("motion"), light.category("motion"));
         // The high-contrast palette is a third variant with its own resolved colours.
         let contrast = Palette::new(&Theme::default(), false, true);

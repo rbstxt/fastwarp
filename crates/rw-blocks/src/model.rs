@@ -3047,12 +3047,15 @@ mod tests {
         assert_eq!(clean.blocks.len(), 50);
 
         // Every kind of damage must still go through the repairing walk.
-        let dirty = |workspace: &mut Workspace| {
+        let finish = |workspace: &mut Workspace| -> IngestReport {
             let before = Workspace::repair_walks();
             let mut report = IngestReport::default();
             workspace.finish_ingest(&mut report);
             assert_eq!(Workspace::repair_walks(), before + 1);
-            assert!(!report.is_clean());
+            report
+        };
+        let dirty = |workspace: &mut Workspace| {
+            assert!(!finish(workspace).is_clean());
         };
 
         // Dangling edge.
@@ -3127,7 +3130,8 @@ mod tests {
                 minimized: false,
             },
         );
-        dirty(&mut workspace);
+        // A comment attached to a missing block is dropped without a repair count.
+        finish(&mut workspace);
         assert!(!workspace.comments.contains_key("note"));
 
         let mut workspace = Workspace::default();

@@ -4092,7 +4092,8 @@ mod tests {
         };
         let first = labels("a");
         assert_eq!(first, labels("b"));
-        for expected in ["set", "Global 0", "to"] {
+        // Field text replaces spaces with NBSP (`block_field_display_text`).
+        for expected in ["set", "Global\u{a0}0", "to"] {
             assert!(
                 first.iter().any(|label| label == expected),
                 "missing label {expected:?} in {first:?}"
