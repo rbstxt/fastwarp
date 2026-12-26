@@ -270,7 +270,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     // Opens first the pictures a script can read, then the rest when the browser is idle.
     async function openCostumes(next, access) {
         const {costumes} = renderer;
-        if (access && access.looks) {
+        if (access && access.asked) {
             const start = perfMark('blood-open-needed-start');
             try {
                 await costumes.openScript();

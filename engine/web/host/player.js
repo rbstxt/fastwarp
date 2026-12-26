@@ -134,7 +134,7 @@ export class Player {
     openCostumes (access) {
         const {runtime, renderer: {costumes}} = this;
         if (!costumes || !costumes.openSome) return;
-        const needed = Boolean(access && access.looks);
+        const needed = Boolean(access && access.asked);
         const idle = typeof requestIdleCallback === 'function' ? requestIdleCallback : callback => setTimeout(callback, 20);
         const script = costumes.openScript();
         (async () => {
