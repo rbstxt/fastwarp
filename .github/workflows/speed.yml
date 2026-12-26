@@ -8,6 +8,7 @@ on:
       reps: { description: "Repetitions of each project", default: "3" }
       wasm_ref: { description: "Branch whose newest successful Engine wasm to measure (empty: the dispatched branch)", default: "" }
       runner: { description: "macOS runner label", default: "macos-15" }
+      kind: { description: "speed or rehearse", default: "speed" }
 permissions: { contents: read, actions: read }
 defaults: { run: { working-directory: engine } }
 
@@ -22,6 +23,7 @@ jobs:
       matrix: { part: [1, 2, 3, 4, 5] }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - name: Take the newest wasm built on the chosen branch
@@ -49,11 +51,12 @@ jobs:
 
   # A few named projects run on one Mac, so they do not hold the others in the queue.
   measure-ids:
-    if: inputs.ids != ''
+    if: inputs.ids != '' && inputs.kind != 'rehearse'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - name: Take the newest wasm built on the chosen branch
@@ -77,3 +80,49 @@ jobs:
             console.log(ids.join(" "));')
           node tools/corpus/fetch.mjs $ids
           node tools/conform/real.mjs --gpu --frames 150 --skip 30 --limit 10000 --reps "$REPS" $ids
+
+  # Old/new rehearsal comparison. Projects stay in the runner's ignored corpus directory; only numbers leave it.
+  rehearse:
+    if: inputs.ids != '' && inputs.kind == 'rehearse'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Take the newest wasm built on the chosen branch
+        id: wasm
+        env: { GH_TOKEN: "${{ github.token }}", REF: "${{ inputs.wasm_ref || github.ref_name }}" }
+        run: |
+          id=$(gh run list -w engine.yml -b "$REF" -s success -L 1 --json databaseId -q '.[0].databaseId')
+          echo "run=$id" >> "$GITHUB_OUTPUT"
+          gh run view "$id" --json headSha,displayTitle,createdAt -q '"wasm from \(.displayTitle) commit \(.headSha) at \(.createdAt)"'
+      - run: gh run download "${{ steps.wasm.outputs.run }}" -n wasm -D dist
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: cd tools/ref && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --only-shell chromium
+      - name: Make the pre-rehearsal player
+        run: |
+          base=$(git merge-base origin/main HEAD)
+          rm -rf oldweb
+          mkdir oldweb
+          cp -R web/ oldweb/
+          git show "$base:engine/web/host/loader.js" > oldweb/host/loader.js
+          git show "$base:engine/web/host/player.js" > oldweb/host/player.js
+          rm -f oldweb/host/warmup.js oldweb/host/warmup-worker.js
+          node --check oldweb/host/loader.js
+          node --check oldweb/host/player.js
+      - name: Measure
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}" }
+        run: |
+          CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
+          export CHROME
+          ids=$(node -e '
+            const ids = process.env.IDS.split(/\s+/).filter(Boolean);
+            if (!ids.length || ids.some(id => !/^\d+$/.test(id))) throw new Error("bad id");
+            console.log(ids.join(" "));')
+          node tools/corpus/fetch.mjs $ids
+          node tools/conform/rehearse.mjs --reps "$REPS" --frames 240 --delays 0,2000 --out out/rehearse/all.json $ids
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: rehearse-numbers, path: engine/out/rehearse/*.json, if-no-files-found: ignore }
