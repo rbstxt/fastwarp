@@ -6028,11 +6028,10 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
             let yh: f64 = rdf32(t + 252u64).to_f64()
             if x1 > xl && x1 < xh && y1 > yl && y1 < yh && x2 > xl && x2 < xh && y2 > yl && y2 < yh {
                 if rd32(t + 120u64) == 0u32 {
-                    if x2 != rdf64(t) || y2 != rdf64(t + 8u64) {
-                        wrf64(t, x2)
-                        wrf64(t + 8u64, y2)
-                        mark_dirty(t)
-                    }
+                    let dirty: bool = x2 != rdf64(t) || y2 != rdf64(t + 8u64)
+                    wrf64(t, x2)
+                    wrf64(t + 8u64, y2)
+                    if dirty { mark_dirty(t) }
                     return
                 }
                 let state: u32 = rd32(t + T_PEN)
@@ -6049,11 +6048,10 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
                     let diameter: f64 = drawn_pen_size(t)
                     let offset: f64 = if diameter == 1.0 || diameter == 3.0 { 0.5 } else { 0.0 }
                     pen_line_pair_words(t, q, ox, oy, x1, y1, x2, y2, diameter, offset)
-                    if x2 != ox || y2 != oy {
-                        wrf64(t, x2)
-                        wrf64(t + 8u64, y2)
-                        mark_dirty(t)
-                    }
+                    let dirty: bool = x2 != ox || y2 != oy
+                    wrf64(t, x2)
+                    wrf64(t + 8u64, y2)
+                    if dirty { mark_dirty(t) }
                     wr32(CMD + 4u64, idx + 2u32)
                     let rp: u64 = rd32(CMD + 24u64).to_u64() + (runs - 1u32).to_u64() * 12u64
                     wr32(rp + 8u64, rd32(rp + 8u64) + 2u32)
@@ -6116,10 +6114,9 @@ priv fn dir_inner(t32: u32, direction: f64) needs { std.Unsafe, Heap } {
     if direction != direction || direction == std.f64.INFINITY || direction == std.f64.NEG_INFINITY { return }
     let t: u64 = t32.to_u64()
     let wrapped: f64 = wrap_clamp(direction, -179.0, 180.0)
-    if wrapped != rdf64(t + 16u64) {
-        wrf64(t + 16u64, wrapped)
-        target_invalidate(t)
-    }
+    let before: f64 = rdf64(t + 16u64)
+    wrf64(t + 16u64, wrapped)
+    if wrapped != before { target_invalidate(t) }
 }
 
 @overflow(wrap)
@@ -6146,10 +6143,9 @@ pub fn rt_size(t32: u32, size: f64) {
             let maxscale: f64 = least((1.5 * rdf64(IO + 32u64)) / w, (1.5 * rdf64(IO + 40u64)) / h)
             out = clamp_js(size / 100.0, minscale, maxscale) * 100.0
         }
-        if out != rdf64(t + 24u64) {
-            wrf64(t + 24u64, out)
-            target_invalidate(t)
-        }
+        let before: f64 = rdf64(t + 24u64)
+        wrf64(t + 24u64, out)
+        if out != before { target_invalidate(t) }
     }
 }
 
@@ -6324,10 +6320,9 @@ pub fn rt_costume_index(t32: u32, index: f64) {
 priv fn effect_store(t: u64, effect: u32, value: f64) needs { std.Unsafe, Heap } {
     let v: f64 = if effect < 5u32 { value } else { least(100.0, most(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
     let at: u64 = t + 40u64 + effect.to_u64() * 8u64
-    if v != rdf64(at) {
-        wrf64(at, v)
-        mark_dirty(t)
-    }
+    let before: f64 = rdf64(at)
+    wrf64(at, v)
+    if v != before { mark_dirty(t) }
 }
 
 @overflow(wrap)

@@ -1081,6 +1081,15 @@ section('targets motion costumes', () => {
     expectDirty('same position', () => rt.e.rt_goto(T, 12, 34), false);
     expectDirty('new position', () => rt.e.rt_goto(T, 13, 34), true);
 
+    setRaw(-0, -0, -0, 100, 0);
+    rt.e.rt_goto(T, 0, 0);
+    rt.e.rt_dir(T, 0);
+    rt.e.rt_effect_set(T, 0, -0);
+    clearDirty();
+    rt.e.rt_effect_set(T, 0, 0);
+    check(Object.is(rt.f64v[T / 8], 0) && Object.is(rt.f64v[(T + 8) / 8], 0) && Object.is(rt.f64v[(T + 16) / 8], 0) && Object.is(rt.f64v[(T + 40) / 8], 0), 'unchanged state dirty: signed zero is still written', 'a zero sign was lost');
+    check(!dirty(), 'unchanged state dirty: signed zero redraw', 'unexpected dirty flag');
+
     setRaw(12, 34, 90, 100, 0);
     rt.e.rt_dir(T, 90);
     expectDirty('same direction', () => rt.e.rt_dir(T, 90), false);
