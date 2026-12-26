@@ -3,7 +3,7 @@
 `crates/rw-native-engine` は、エンジンの Wasm（`rt.wasm`、`bwc.wasm`、作品から生成された Wasm）を Cranelift で機械語にして実行するネイティブ版です。ブラウザーの `engine/web/host` に当たる部分を Rust で実装し、GPU なしでも動く CPU レンダラーを持ちます。契約は [engine/docs/architecture.md](../../engine/docs/architecture.md)、実装は `crates/rw-native-engine/src/`、説明は [README](../../crates/rw-native-engine/README.md) が根拠です。
 
 > [!NOTE]
-> `crates/rw-native-engine` は実装済みですが、デスクトップアプリ `rw-app` が既定で使うわけではありません。現状のデスクトップ実行は V8 + `scratch-vm` です（[docs/native.md](../native.md)）。また、デスクトップでエンジンを使う提案（[docs/native-app-engine.md](../native-app-engine.md)）は未実装です（[proposals.md](proposals.md)）。
+> FastWarp Native は `crates/rw-native-engine` にあります。旧 V8 ベースのデスクトップアプリおよび `docs/native.md`・`docs/native-app-engine.md` は削除されました。
 
 ## Wasmtime / Cranelift の設定（`engine.rs`）
 

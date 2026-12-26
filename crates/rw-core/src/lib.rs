@@ -347,17 +347,6 @@ pub enum Event {
         #[serde(default)]
         cloud_host: Option<String>,
     },
-    /// The embedded VM's cloud provider wants to send one protocol message. The native shell
-    /// owns the WebSocket connection and fills in the username/project id.
-    CloudSend {
-        method: String,
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(default)]
-        value: Option<serde_json::Value>,
-        #[serde(default)]
-        new_name: Option<String>,
-    },
     DeletionChanged { kind: Option<String> },
     SecurityManagerPrompt {
         id: u64,

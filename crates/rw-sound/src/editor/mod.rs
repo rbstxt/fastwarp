@@ -636,14 +636,6 @@ impl Editor {
         self.selected
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_native_preview(
-        &mut self,
-        play: impl Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>> + 'static,
-    ) {
-        self.player.set_native_preview(play);
-    }
-
     pub fn set_folders_enabled(&mut self, enabled: bool) {
         self.folders_enabled = enabled;
     }

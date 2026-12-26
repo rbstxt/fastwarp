@@ -27,9 +27,7 @@ Deploy that Worker from `deploy/old-domains/` with `wrangler deploy`; its tests 
 
 ## Native desktop
 
-`.github/workflows/` currently has no native release or packaging workflow. Pushing a `v*` tag does not build or
-publish the desktop app; `.github/workflows/rust.yml` only runs the crate tests, Clippy, a native `cargo check -p
-rw-app` and a wasm32 check.
+The legacy V8-based desktop app has been removed. FastWarp Native lives in `crates/rw-native-engine`.
 
 The workspace version is `[workspace.package] version` in `Cargo.toml`; `web/package.json` carries the Web
 package version. Keep them equal when bumping. The 0.1.0 entry in [`CHANGELOG.md`](../CHANGELOG.md) describes the

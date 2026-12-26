@@ -9,16 +9,11 @@ use std::{cell::Cell, rc::Rc};
 
 use crate::audio::AudioBuffer;
 
-#[cfg(not(target_arch = "wasm32"))]
-type NativePreview = dyn Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>>;
-
 struct Playback {
     wall_started_at: f64,
     buffer_duration: f64,
     trim_start: f64,
     trim_end: f64,
-    #[cfg(not(target_arch = "wasm32"))]
-    stop_native: Option<Box<dyn FnOnce()>>,
     #[cfg(target_arch = "wasm32")]
     source: web_sys::AudioBufferSourceNode,
     #[cfg(target_arch = "wasm32")]
@@ -30,8 +25,6 @@ struct Playback {
 #[derive(Default)]
 pub struct Player {
     playback: Option<Playback>,
-    #[cfg(not(target_arch = "wasm32"))]
-    native_preview: Option<Box<NativePreview>>,
     #[cfg(target_arch = "wasm32")]
     context: Option<web_sys::AudioContext>,
     #[cfg(target_arch = "wasm32")]
@@ -39,15 +32,6 @@ pub struct Player {
 }
 
 impl Player {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_native_preview(
-        &mut self,
-        play: impl Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>> + 'static,
-    ) {
-        self.stop();
-        self.native_preview = Some(Box::new(play));
-    }
-
     /// `AudioBufferPlayer.play(trimStart, trimEnd, ...)`。
     /// `trim_start`/`trim_end` は 0..1、`trim_end > trim_start` を前提とする。
     pub fn play(&mut self, buffer: &AudioBuffer, trim_start: f64, trim_end: f64) {
@@ -61,14 +45,6 @@ impl Player {
         if trim_end <= trim_start {
             return;
         }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        let stop_native = self.native_preview.as_ref().and_then(|play| {
-            let frames = buffer.samples.len() as f64;
-            let start = (trim_start * frames).floor() as usize;
-            let end = (trim_end * frames).ceil() as usize;
-            play(&buffer.samples[start..end], buffer.sample_rate)
-        });
 
         #[cfg(target_arch = "wasm32")]
         let (source, ended, onended) = {
@@ -93,8 +69,6 @@ impl Player {
             buffer_duration,
             trim_start,
             trim_end,
-            #[cfg(not(target_arch = "wasm32"))]
-            stop_native,
             #[cfg(target_arch = "wasm32")]
             source,
             #[cfg(target_arch = "wasm32")]
@@ -107,9 +81,7 @@ impl Player {
     /// 再生を止める。`AudioBufferPlayer.stop()` は onended を呼ばない。
     pub fn stop(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(stop) = self.playback.take().and_then(|playback| playback.stop_native) {
-            stop();
-        }
+        let _ = self.playback.take();
         #[cfg(target_arch = "wasm32")]
         if let Some(playback) = self.playback.take() {
             web_sys::AudioScheduledSourceNode::set_onended(&playback.source, None);

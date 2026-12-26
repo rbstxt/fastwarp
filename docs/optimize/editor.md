@@ -49,9 +49,7 @@
 - `crates/rw-stage-render/src/batch.rs` はフラットな `f32` コマンド列を定義します。opcode は `UPDATE_POSITION`(1) から `PEN_STAMP`(13) までで、各コマンドは固定長の `f32` 引数を持ちます。
 - Web では `web/rust-stage-bridge.js` の `FlatCommandBuffer`（初期容量 512、必要に応じて倍増）が 1 フレーム分の drawable / pen 変更を 1 つのバッファにため、`apply_flat_commands` を 1 回だけ呼びます。Wasm が未バインドのときは `fallbackRenderer` へ同じコマンドを再生します。
 - Rust 側は `apply_flat_commands` が `decode_flat_commands` で `DrawableCommand` に変換し `apply_batch` に渡します。`apply_batch` は変更があった項目だけを処理し、各変更で `dirty = true` を立てます。
-- ネイティブの V8 経路（`crates/rw-native-runtime/js/shims.js`）も同じ opcode を共有します。
 - `Drawable` は変換・逆変換・回転中心・肌スケール・凸包などのダーティフラグを個別に持ち、必要なものだけ再計算します。
-- ネイティブのステージ表示（`crates/rw-app/src/native_host.rs`）は `StageRenderer` の `dirty` が立ったときとリサイズ時だけフレームを描画し、egui のテクスチャへアップロードします。
 
 ## 関連ファイル
 
@@ -59,4 +57,3 @@
 - `crates/rw-gui/src/asset_list.rs`
 - `crates/rw-paint/src/{bitmap,onion,text_raster}.rs`、`crates/rw-paint/src/vector/scene.rs`
 - `crates/rw-stage-render/src/{batch,renderer,drawable}.rs`、`web/rust-stage-bridge.js`
-- `crates/rw-app/src/native_host.rs`（ネイティブのステージ表示）
