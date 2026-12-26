@@ -424,6 +424,7 @@ try {
         json.targets[1].blocks.keep = block('data_addtolist', {parent: 'grow', inputs: {ITEM: text('y')}, fields: {LIST: ['seen', 'seen']}});
         json.targets[0].lists.seen = ['seen', []];
         await openJson(json);
+        await vm(() => window.vm.runtime.precompile()); // as the page does after loading a project
         await until('the hat fires often', () => Number(window.vm.runtime.targets[0].variables.last.value) > 60);
         const [before, after, made] = await vm(async () => {
             const {instantiate} = WebAssembly, numbers = () => {
