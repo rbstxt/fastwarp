@@ -1294,38 +1294,38 @@ cd "$(dirname "$0")"
           setProgress(interpolate(${storageProgressStart}, ${storageProgressEnd}, loaded / total));
         };
         ${isZip ? `
-        let zip;
-        // Allow zip to be GC'd after project loads
-        vm.runtime.on('PROJECT_LOADED', () => (zip = null));
-        const findFileInZip = (path) => zip.file(path) || zip.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
+        // The archive stays reachable for the export's lifetime: scratch-vm costume loading
+        // can be deferred until a fallback long after the project has loaded, and the engine
+        // reads its own copies through storage.loadEmbeddedAsset.
+        let archiveBytes = null;
+        let archiveZipPromise = null;
+        const openArchive = () => archiveZipPromise || (archiveZipPromise = Scaffolding.JSZip.loadAsync(archiveBytes));
+        const findFileInZip = (zip, path) => zip.file(path) || zip.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
         storage.addHelper({
           load: (assetType, assetId, dataFormat) => {
-            if (!zip) {
-              throw new Error('Zip is not loaded or has been closed');
-            }
             const path = assetId + '.' + dataFormat;
-            const file = findFileInZip(path);
-            if (!file) {
-              console.error('Asset is not in zip: ' + path);
-              return Promise.resolve(null);
-            }
-            return file
-              .async('uint8array')
-              .then((data) => storage.createAsset(assetType, dataFormat, data, assetId));
+            return openArchive()
+              .then((zip) => findFileInZip(zip, path))
+              .then((file) => {
+                if (!file) {
+                  console.error('Asset is not in zip: ' + path);
+                  return null;
+                }
+                return file
+                  .async('uint8array')
+                  .then((data) => storage.createAsset(assetType, dataFormat, data, assetId));
+              });
           }
         });
         return () => (${getProjectDataFunction})().then(async (data) => {
-          const embeddedArchive = data;
-          let embeddedArchiveZip = null;
+          archiveBytes = data;
           storage.loadEmbeddedAsset = async path => {
-            if (!embeddedArchiveZip) embeddedArchiveZip = Scaffolding.JSZip.loadAsync(embeddedArchive);
-            const archive = await embeddedArchiveZip;
-            const archiveFile = archive.file(path) || archive.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
+            const zip = await openArchive();
+            const archiveFile = findFileInZip(zip, path);
             return archiveFile ? archiveFile.async('uint8array') : null;
           };
-          zip = await Scaffolding.JSZip.loadAsync(data);
-          embeddedArchiveZip = Promise.resolve(zip);
-          const file = findFileInZip('project.json');
+          const zip = await openArchive();
+          const file = findFileInZip(zip, 'project.json');
           if (!file) {
             throw new Error('project.json is not in zip');
           }

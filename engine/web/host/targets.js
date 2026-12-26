@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Host-side view of the fixed 272-byte target structure used by rt.wasm.
 
 let nextCloneId = 1;

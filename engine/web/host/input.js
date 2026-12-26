@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Keyboard and mouse input, following scratch-vm src/io/keyboard.js and mouse.js.
 
 const SPECIAL_KEY_INDEX = {

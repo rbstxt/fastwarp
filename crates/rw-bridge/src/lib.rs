@@ -58,32 +58,12 @@ impl Runtime for NullRuntime {
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-#[cfg(not(target_arch = "wasm32"))]
-thread_local! {
-    static NEXT_NATIVE_RUNTIME: std::cell::RefCell<Option<Box<dyn Runtime>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Register a native runtime to be consumed by the next [`default_runtime`] call on this thread.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn install_next_runtime(rt: Box<dyn Runtime>) {
-    NEXT_NATIVE_RUNTIME.with(|slot| {
-        *slot.borrow_mut() = Some(rt);
-    });
-}
-
 /// 実行環境に合ったランタイムを返す。
 pub fn default_runtime() -> Box<dyn Runtime> {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(rt) = web::WebRuntime::connect() {
             return Box::new(rt);
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(rt) = NEXT_NATIVE_RUNTIME.with(|slot| slot.borrow_mut().take()) {
-            return rt;
         }
     }
     Box::new(NullRuntime::default())

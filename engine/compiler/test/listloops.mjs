@@ -563,8 +563,26 @@ function guardedIfBoundsProject() {
   ]);
 }
 
+function numericWritesProject() {
+  const { build, set, repeat, add, rep, v, num, op, item, push } =
+    makeBuilder({ i: 0 }, { A: [0, 1, 2, 3], B: [1, 2, 3, 4], out: [] });
+  return build([
+    set('i', num(0)),
+    repeat(num(4), [
+      add('i', num(1)),
+      rep('A', v('i'), op('divide', item('A', v('i')), num(0))),
+      rep('B', v('i'), op('add', item('B', v('i')), op('multiply', item('A', v('i')), num(0)))),
+      push('out', item('B', v('i'))),
+    ]),
+    rep('B', v('i'), op('subtract', item('B', v('i')), num(2))),
+    add('i', num(1)),
+    rep('B', v('i'), op('divide', num(0), num(0))),
+  ]);
+}
+
 export async function checkListLoops(bw, tw) {
   const cases = [
+    ['numericWrites', numericWritesProject()],
     ['moduloAndIcse', moduloAndIcseProject()],
     ['replaceSelect', replaceSelectProject()],
     ['copyLoop', copyLoopProject()],

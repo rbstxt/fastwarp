@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 import {begin} from './net.js';
 
 // For some seconds after a release, the new page may be there before its program is. Without the program

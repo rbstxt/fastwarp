@@ -1,7 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const {BannerPlugin, DefinePlugin, ProvidePlugin, sources: {RawSource}} = require('webpack');
+const {BannerPlugin, Compilation, DefinePlugin, ProvidePlugin, sources: {RawSource}} = require('webpack');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const addons = path.join(__dirname, 'addons', 'index.js');
@@ -227,6 +227,15 @@ const makeMainConfig = (_env, argv = {}) => ({
             banner: "if (new URLSearchParams(location.search).get('perf') === '1') performance.mark('rustwarp:bundle-start');",
             include: /^(?:main|addons-entry|packager-entry)\./,
             raw: true,
+        }),
+        // The engine's functions nearly all run in a project's first frames. Chrome compiles them off the
+        // main thread while the file arrives if its first line says so. Added once the file has been
+        // minified, which removes comments, and before its name is made from its contents.
+        new BannerPlugin({
+            banner: '//# allFunctionsCalledOnLoad',
+            include: /^blood\.[^/]*\.js$/,
+            raw: true,
+            stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
         }),
         new DefinePlugin({
             'process.env.SCAFFOLDING_BUILD_ID': JSON.stringify(scaffoldingBuildId),

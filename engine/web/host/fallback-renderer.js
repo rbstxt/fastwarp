@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Headless/no-op implementation of the web/render contract. It lets the host and
 // test harness run before or without the WebGL renderer; it is not a visual renderer.
 

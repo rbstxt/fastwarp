@@ -87,6 +87,8 @@ jobs:
         run: |
           npm ci
           npx webpack --mode production
+          # Chrome only reads the hint in the first line (webpack.config.cjs).
+          for file in dist/blood.*.js; do [ "$(head -n 1 "$file")" = '//# allFunctionsCalledOnLoad' ]; done
       - name: Unit tests
         run: >-
           node --test

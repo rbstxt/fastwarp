@@ -6,6 +6,9 @@ All notable changes to FastWarp are documented here. The format follows
 
 ## [Unreleased]
 
+- The legacy native desktop app (`rw-app`'s V8-based binary, `rw-native-runtime`, `rw-native-extensions`,
+  `rw-native-audio`, `rw-host-core`, `tools/native-parity`, `tools/paper-minecraft`, and `docs/native*.md`) has been
+  removed. FastWarp Native lives in `crates/rw-native-engine`.
 - The editor (released as RustWarp up to 0.1.0) and the engine that compiles, runs and draws projects are now one
   project, FastWarp, at <https://fastwarp.org/>. Releases up to 0.1.0 describe the editor before that; its Web
   address, branch names and release workflow no longer apply. The old addresses redirect here, and "Restore Points" brings

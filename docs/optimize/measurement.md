@@ -23,7 +23,7 @@
 - **`bench_load.mjs`**: 1 ビルド（または本番 URL）と参照 TurboWarp の FP / FCP / TTI / プロジェクト読み込みを冷温で比べる手元用ツール。`--runs`、`--json` など。
 - **`paint-probe.mjs` / `paint-memory.rs`**: UI Speed の CI で、両リビジョンのペイント経路に計測マークを差し込み、専用テストプロセスで全体アロケータを数えて保持ヒープを測る補助（CI 専用。通常のデプロイ wasm には入りません）。
 
-## 3. ネイティブとエンジンの計測（`tools/native-bench/`, `tools/native-parity/`, `engine/tools/`）
+## 3. ネイティブとエンジンの計測（`tools/native-bench/`, `engine/tools/`）
 
 `tools/native-bench/`:
 
@@ -39,7 +39,6 @@
 - `large.mjs`: 大きな手続き内の変数・レジスタ割り当てを試す合成プロジェクト生成器。
 - `startup.mjs`: `fastwarp-run startup <project>` のプロセス起動からスクリプト開始までとピークメモリを、複数バイナリ交互で反復計測します（既定 20 回、中央値と 25–75%）。
 - `suite.sh`: ScratchBench performance または Scratch Parity のプロジェクトを、`.sb3` と展開済み `project.json` + `assets/` としてリポジトリ外の出力先に用意します。
-- `tools/native-parity/run_parity.mjs` と `ceilings.json`: 固定フィクスチャ（ビットマップ・ベクターコスチューム、3 回転スタイル、スケール・回転・重なり・7 効果・ghost・ペン・say/think 吹き出し・CJK テキスト、480×360 と 960×720）を TurboWarp の `scratch-render` と Native の `GpuStageRenderer` / CPU `StageRenderer::render_to_rgba8` で比べ、`>16/255` の割合にフィクスチャごとの上限（計測値 + 0.25 ポイント）を適用します。上限は `--write-ceilings` を明示しない限り緩めません。現在どのワークフローも自動実行していません（`docs/native.md`）。
 
 `engine/tools/` 側:
 
@@ -116,13 +115,12 @@ GitHub 上では、フォークして Actions の該当ワークフローを手�
 - **ソフトウェア GPU の CI ランナー**: `ui.mjs` は GPU 時間や fps を性能の主張にしません。ループバック計測には WAN 遅延や CDN の圧縮時間が含まれません。
 - **合成フィクスチャ**: 291 コスチューム・20,000 ブロックなどの合成プロジェクトは再現性のためのもので、実作品の分布を代表しません。実作品のバイト列はコミット・アップロードされず、計測スクリプトが一時的に取得します。
 - **ネイティブの起動計測**: `fastwarp-run startup` はプロセスの spawn からスクリプト開始までで、ウォームアップの実行を除きます。`measure.mjs` のピークメモリは Linux の `VmHWM` で、OS によって意味が異なります（macOS では別の手段）。
-- **CI の有無**: `tools/native-parity` と `verify.yml` の全ピクセル一致は自動実行されません。手元または手動実行で確かめます。
+- **CI の有無**: `verify.yml` の全ピクセル一致は自動実行されません。手元または手動実行で確かめます。
 
 ## 関連ファイル
 
 - `tools/perf/*.mjs`、`tools/perf/paint-memory.rs`、`tools/perf/startup-server.mjs`
 - `tools/native-bench/*.mjs`、`tools/native-bench/suite.sh`
-- `tools/native-parity/run_parity.mjs`、`tools/native-parity/ceilings.json`
 - `.github/workflows/*.yml`
 - `engine/tools/conform/`、`engine/tools/ref/`
-- [docs/perf.md](../perf.md)、[docs/speed/README.md](../speed/README.md)、[docs/native.md](../native.md)
+- [docs/perf.md](../perf.md)、[docs/speed/README.md](../speed/README.md)
