@@ -4,7 +4,6 @@
 name: ScratchBench
 on:
   workflow_dispatch:
-  pull_request: { paths: ["engine/compiler/*.blood", "engine/rt/**", "engine/web/host/**", "engine/tools/conform/scratchbench.mjs", engine/tools/conform/say-results.mjs, .github/workflows/scratchbench.yml] }
 permissions: { contents: read }
 concurrency: { group: "scratchbench-${{ github.ref }}", cancel-in-progress: true }
 jobs:

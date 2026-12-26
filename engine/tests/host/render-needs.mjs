@@ -81,7 +81,7 @@ const canvasWith = gl => ({
 
 const hasAllEffects = source => /#define COLOR\b/.test(source) && /#define FISHEYE\b/.test(source) && /#define MOSAIC\b/.test(source);
 const hasEffectsNone = source => /#define COLOR\b/.test(source) === false;
-const hasLine = source => /v_lineThickness/.test(source);
+const hasLine = source => /\bin vec4 v_lineColor/.test(source);
 const hasSprite = source => /u_skins|u_skin\b/.test(source);
 const hasSingle = source => /#define SINGLE\b/.test(source);
 
@@ -319,9 +319,9 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
     const renderer = createRenderer(canvasWith(gl), {width: 480, height: 360});
     assert.equal(renderer.lineProgram, null);
     // A pen upload before the first draw makes the line buffers and program too.
-    renderer._uploadLines({buffer: new Float32Array(10).buffer, byteOffset: 0, length: 10}, 0, 1);
+    renderer._uploadLines({f32: new Float32Array(10)}, 0, 1);
     assert.ok(renderer.lineProgram && renderer.lineDataBuffer, 'uploading lines makes the line program and buffer');
-    renderer._drawLines(1);
+    renderer._drawLines(0, 1);
     assert.ok(renderer.lineProgram && links.some(p => hasLine(p._frag || '')), 'a line makes the line program');
     assert.equal(renderer.instancePrograms[31], null, 'no all-effects program yet');
     assert.equal(renderer._programFor(1), 31, 'an effect mix falls back to the all-effects program');

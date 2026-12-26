@@ -22,6 +22,7 @@ jobs:
       - run: node tests/rt/insdel.mjs && node tests/rt/biglists.mjs 1 && node tests/rt/biglists.mjs 2
       - run: node tests/rt/pen.mjs 1 && node tests/rt/pen.mjs 2
       - run: node tests/rt/pendraw.mjs 1 && node tests/rt/pendraw.mjs 2
+      - run: node tests/rt/batch.mjs 1 && node tests/rt/batch.mjs 2
       - run: node tests/rt/search.mjs 1 && node tests/rt/search.mjs 2 && node tests/rt/search.mjs 3
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
       - run: node tests/host/compare.mjs && node tests/host/random.mjs && node tests/host/warp-waits.mjs
@@ -29,10 +30,12 @@ jobs:
       - run: node tests/host/share.mjs 1 600 && node tests/host/share.mjs 2 600 && node tests/host/letters.mjs 1 400 && node tests/host/mod.mjs && node tests/host/costumes.mjs
       - run: for t in run compare random costumes; do node --import ./tests/host/high.mjs tests/host/$t.mjs || exit 1; done
         timeout-minutes: 3
+      - run: for t in run compare random costumes; do node --import ./tests/host/grow.mjs tests/host/$t.mjs || exit 1; done
+        timeout-minutes: 3
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
       - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
-      - run: node --expose-gc tests/host/costume-memory.mjs && node tests/host/render-needs.mjs && node tests/host/memory-growth.mjs && node tests/host/atlas.mjs
+      - run: node --expose-gc tests/host/costume-memory.mjs && node tests/host/render-needs.mjs && node tests/host/line-upload.mjs && node tests/host/memory-growth.mjs && node tests/host/atlas.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
@@ -43,7 +46,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: { args: ["2024 300 30", "31 120 60", "5 400 40 num", "777 400 40 num", "23 200 40 num", "47 200 40 num"] }
+      # Two seeds before a merge, all of them after it.
+      matrix: { args: "${{ fromJSON(github.event_name == 'pull_request' && '[\"2024 300 30\",\"777 400 40 num\"]' || '[\"2024 300 30\",\"31 120 60\",\"5 400 40 num\",\"777 400 40 num\",\"23 200 40 num\",\"47 200 40 num\"]') }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

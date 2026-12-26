@@ -18,7 +18,10 @@ import {OutdatedPackagerError, UnavailableTargetError} from '../common/errors.js
 import {darken} from './colors.js';
 import {Adapter} from './adapter.js';
 import encodeBigString from './encode-big-string.js';
+import pako from 'pako';
 import {escapeInlineScriptSource, escapeInlineStyleSource, stringifyForInlineScript} from '../escape-inline.js';
+import {precompileProject, compressEmbeddedBinary} from './precompile.js';
+import {analyzePackagedFonts, BUILT_IN_FONTS} from './analyze-fonts.js';
 
 const PROGRESS_LOADED_SCRIPTS = 0.1;
 
@@ -51,6 +54,107 @@ const removeUnnecessaryEmptyLines = (string) => string.split('\n')
   .join('\n');
 
 export const getJSZip = async () => (await import(/* webpackChunkName: "jszip" */ '@turbowarp/jszip')).default;
+
+
+export const decodeBase85ForEmbeddedAsset = `
+  var decodeEmbeddedBase85 = (text, length) => {
+    const value = code => {
+      if (code === 0x28) code = 0x3c;
+      if (code === 0x29) code = 0x3e;
+      return code - 0x2a;
+    };
+    const padded = new ArrayBuffer(Math.floor(text.length / 5) * 4);
+    const view = new DataView(padded);
+    for (let i = 0, j = 0; i < text.length; i += 5, j += 4) {
+      view.setUint32(j, (
+        value(text.charCodeAt(i + 4)) * 85 * 85 * 85 * 85 +
+        value(text.charCodeAt(i + 3)) * 85 * 85 * 85 +
+        value(text.charCodeAt(i + 2)) * 85 * 85 +
+        value(text.charCodeAt(i + 1)) * 85 +
+        value(text.charCodeAt(i))
+      ), true);
+    }
+    return new Uint8Array(padded, 0, length);
+  };
+`;
+
+const generateLazyMusicScript = music => `
+globalThis.BW_MUSIC = {
+  url: null,
+  _bytes: null,
+  bytes() {
+    if (!this._bytes) this._bytes = decodeEmbeddedBase85(${stringifyForInlineScript(encode(music))}, ${music.length});
+    return this._bytes;
+  },
+  load() {
+    if (!this.url) this.url = URL.createObjectURL(new Blob([this.bytes()], {type: 'application/octet-stream'}));
+    return this.url;
+  }
+};
+`;
+
+const generatePackagedFontsScript = fonts => `
+const embeddedFontBytes = name => decodeEmbeddedBase85(embeddedFontData[name].text, embeddedFontData[name].length);
+const embeddedFontBase64 = bytes => {
+  let binary = '';
+  for (let at = 0; at < bytes.length; at += 32766) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 32766));
+  }
+  return btoa(binary);
+};
+const embeddedFontData = {
+${fonts.map(({name, bytes}) => `  ${stringifyForInlineScript(name)}: {text: ${stringifyForInlineScript(encode(bytes))}, length: ${bytes.length}}`).join(',\n')}
+};
+globalThis.FASTWARP_PACKAGED_FONT_CSS = {};
+globalThis.BW_FONTS = {};
+const embeddedFontUrls = {};
+const embeddedFontUrl = name => embeddedFontUrls[name] ||= 'data:font/woff2;base64,' + embeddedFontBase64(embeddedFontBytes(name));
+for (const embeddedFontName of Object.keys(embeddedFontData)) {
+  Object.defineProperty(globalThis.BW_FONTS, embeddedFontName, {
+    enumerable: true,
+    get: () => embeddedFontUrl(embeddedFontName),
+  });
+  Object.defineProperty(globalThis.FASTWARP_PACKAGED_FONT_CSS, embeddedFontName, {
+    enumerable: true,
+    get: () => '@font-face {font-family: "' + embeddedFontName + '";src: url("' + embeddedFontUrl(embeddedFontName) + '");}',
+  });
+}
+`;
+
+const embeddedBinaryObject = bytes => {
+  const embedded = compressEmbeddedBinary(bytes);
+  return `{text: ${stringifyForInlineScript(encode(embedded.data))}, length: ${embedded.data.length}, inflatedLength: ${embedded.inflatedLength}}`;
+};
+
+export const generatePrecompiledScript = precompiled => `
+const precompiledEmbedded = {
+  wasm: ${embeddedBinaryObject(precompiled.wasm)},
+  image: ${embeddedBinaryObject(precompiled.image)}
+};
+const decodeEmbeddedBinary = spec => {
+  let bytes = decodeEmbeddedBase85(spec.text, spec.length);
+  if (spec.inflatedLength) {
+    bytes = globalThis.FASTWARP_INFLATE(bytes);
+    if (bytes.length !== spec.inflatedLength) throw new Error('embedded compiled project length mismatch');
+  }
+  return bytes;
+};
+let precompiledWasm = null;
+let precompiledImage = null;
+globalThis.FASTWARP_PRECOMPILED_PROJECT = {
+  get wasm() {
+    if (!precompiledWasm) precompiledWasm = decodeEmbeddedBinary(precompiledEmbedded.wasm);
+    return precompiledWasm;
+  },
+  get image() {
+    if (!precompiledImage) precompiledImage = decodeEmbeddedBinary(precompiledEmbedded.image);
+    return precompiledImage;
+  },
+  info: ${stringifyForInlineScript(precompiled.info)},
+  base: ${precompiled.base >>> 0},
+  staticSize: ${precompiled.staticSize >>> 0}
+};
+`;
 
 const setFileFast = (zip, path, data) => {
   zip.files[path] = data;
@@ -202,6 +306,7 @@ class Packager extends EventTarget {
   constructor () {
     super();
     this.project = null;
+    this.embeddedProject = null;
     this.options = Packager.DEFAULT_OPTIONS();
     this.aborted = false;
     this.used = false;
@@ -303,7 +408,25 @@ class Packager extends EventTarget {
 
   async loadResources () {
     const texts = [COPYRIGHT_HEADER];
-    if (this.project.analysis.usesMusic) {
+    const precompiledPromise = precompileProject(this.project, {
+      loadJSZip: getJSZip,
+      fetchBinary: name => Adapter.fetchPackagerBinary(name),
+    });
+    const musicPromise = this.project.analysis.usesMusic
+      ? Promise.resolve().then(() => Adapter.fetchPackagerBinary('music.pack')).then(buffer => new Uint8Array(buffer)).catch(error => {
+        console.warn('[FastWarp] music samples could not be embedded', error);
+        return null;
+      })
+      : null;
+    const fontsPromise = analyzePackagedFonts(this.project, getJSZip).then(names => Promise.all(names.map(async name => ({
+      name,
+      bytes: new Uint8Array(await Adapter.fetchPackagerBinary(BUILT_IN_FONTS[name])),
+    }))));
+    // Music uses the shared sample pack in both engine and scratch-vm paths, so it does
+    // not need the full scaffolding. Custom extension workers are the part proved absent here.
+    const needsFullScaffolding = this.project.analysis.usesOmittedExtensions !== false ||
+      (this.project.analysis.extensions && this.project.analysis.extensions.length);
+    if (needsFullScaffolding) {
       texts.push(await this.fetchLargeAsset('scaffolding', 'text'));
     } else {
       texts.push(await this.fetchLargeAsset('scaffolding-min', 'text'));
@@ -311,7 +434,30 @@ class Packager extends EventTarget {
     if (Object.values(this.getAddonOptions()).some((i) => i)) {
       texts.push(await this.fetchLargeAsset('addons', 'text'));
     }
+    const [precompiled, music, fonts] = await Promise.all([precompiledPromise, musicPromise, fontsPromise]);
+    if (precompiled && precompiled.projectJson) {
+      await this.replaceProjectJson(precompiled.projectJson);
+    }
+    if (precompiled || music || fonts.length) texts.push(decodeBase85ForEmbeddedAsset);
+    if (precompiled) texts.push(generatePrecompiledScript(precompiled));
+    if (music) texts.push(generateLazyMusicScript(music));
+    if (fonts.length) texts.push(generatePackagedFontsScript(fonts));
     this.script = escapeInlineScriptSource(texts.join('\n'));
+  }
+
+  async replaceProjectJson (projectJson) {
+    const JSZip = await getJSZip();
+    const zip = await JSZip.loadAsync(this.project.arrayBuffer);
+    const file = zip.file('project.json') || zip.file(/^([^/]*\/)?project\.json$/)[0];
+    if (!file) return;
+    zip.file(file.name, projectJson);
+    // Keep the archive deterministic and otherwise identical to the one sbdl produced.
+    const date = new Date('Fri, 31 Dec 2021 00:00:00 GMT');
+    for (const entry of Object.values(zip.files)) entry.date = date;
+    const bytes = await zip.generateAsync({type: 'uint8array', compression: 'DEFLATE'});
+    // Keep the shared project object intact: exporting the same loaded project again must
+    // compile and strip the original values, not the blanks from this export.
+    this.embeddedProject = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
 
   computeWindowSize () {
@@ -1053,7 +1199,7 @@ cd "$(dirname "$0")"
       storageProgressStart = PROGRESS_FETCHED_COMPRESSED;
       storageProgressEnd = PROGRESS_EXTRACTED_COMPRESSED;
 
-      const projectData = new Uint8Array(this.project.arrayBuffer);
+      const projectData = new Uint8Array(this.embeddedProject || this.project.arrayBuffer);
 
       // keep this up-to-date with base85.js
       result.push(`
@@ -1148,38 +1294,38 @@ cd "$(dirname "$0")"
           setProgress(interpolate(${storageProgressStart}, ${storageProgressEnd}, loaded / total));
         };
         ${isZip ? `
-        let zip;
-        // Allow zip to be GC'd after project loads
-        vm.runtime.on('PROJECT_LOADED', () => (zip = null));
-        const findFileInZip = (path) => zip.file(path) || zip.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
+        // The archive stays reachable for the export's lifetime: scratch-vm costume loading
+        // can be deferred until a fallback long after the project has loaded, and the engine
+        // reads its own copies through storage.loadEmbeddedAsset.
+        let archiveBytes = null;
+        let archiveZipPromise = null;
+        const openArchive = () => archiveZipPromise || (archiveZipPromise = Scaffolding.JSZip.loadAsync(archiveBytes));
+        const findFileInZip = (zip, path) => zip.file(path) || zip.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
         storage.addHelper({
           load: (assetType, assetId, dataFormat) => {
-            if (!zip) {
-              throw new Error('Zip is not loaded or has been closed');
-            }
             const path = assetId + '.' + dataFormat;
-            const file = findFileInZip(path);
-            if (!file) {
-              console.error('Asset is not in zip: ' + path);
-              return Promise.resolve(null);
-            }
-            return file
-              .async('uint8array')
-              .then((data) => storage.createAsset(assetType, dataFormat, data, assetId));
+            return openArchive()
+              .then((zip) => findFileInZip(zip, path))
+              .then((file) => {
+                if (!file) {
+                  console.error('Asset is not in zip: ' + path);
+                  return null;
+                }
+                return file
+                  .async('uint8array')
+                  .then((data) => storage.createAsset(assetType, dataFormat, data, assetId));
+              });
           }
         });
         return () => (${getProjectDataFunction})().then(async (data) => {
-          const embeddedArchive = data;
-          let embeddedArchiveZip = null;
+          archiveBytes = data;
           storage.loadEmbeddedAsset = async path => {
-            if (!embeddedArchiveZip) embeddedArchiveZip = Scaffolding.JSZip.loadAsync(embeddedArchive);
-            const archive = await embeddedArchiveZip;
-            const archiveFile = archive.file(path) || archive.file(new RegExp("^([^/]*/)?" + path + "$"))[0];
+            const zip = await openArchive();
+            const archiveFile = findFileInZip(zip, path);
             return archiveFile ? archiveFile.async('uint8array') : null;
           };
-          zip = await Scaffolding.JSZip.loadAsync(data);
-          embeddedArchiveZip = Promise.resolve(zip);
-          const file = findFileInZip('project.json');
+          const zip = await openArchive();
+          const file = findFileInZip(zip, 'project.json');
           if (!file) {
             throw new Error('project.json is not in zip');
           }
@@ -1497,6 +1643,7 @@ cd "$(dirname "$0")"
       scaffolding.resizeMode = ${stringifyForInlineScript(this.options.resizeMode)};
       scaffolding.editableLists = ${this.options.monitors.editableLists};
       scaffolding.usePackagedRuntime = ${this.options.packagedRuntime};
+      scaffolding.deferCostumes = ${!this.options.custom.js && !(this.project.analysis.extensions && this.project.analysis.extensions.length) && !Object.values(this.getAddonOptions()).some((i) => i)};
       scaffolding.setup();
       scaffolding.appendTo(appElement);
 
@@ -1728,14 +1875,14 @@ cd "$(dirname "$0")"
     if (this.options.target !== 'html') {
       let zip;
       if (this.project.type === 'sb3' && this.options.target !== 'zip-one-asset') {
-        zip = await (await getJSZip()).loadAsync(this.project.arrayBuffer);
+        zip = await (await getJSZip()).loadAsync(this.embeddedProject || this.project.arrayBuffer);
         for (const file of Object.keys(zip.files)) {
           zip.files[`assets/${file}`] = zip.files[file];
           delete zip.files[file];
         }
       } else {
         zip = new (await getJSZip());
-        zip.file('project.zip', this.project.arrayBuffer);
+        zip.file('project.zip', this.embeddedProject || this.project.arrayBuffer);
       }
       zip.file('index.html', html);
       zip.file('script.js', this.script);
