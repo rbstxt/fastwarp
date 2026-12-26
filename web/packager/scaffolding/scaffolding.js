@@ -539,6 +539,19 @@ class Scaffolding extends EventTarget {
           this.renderer.draw();
         });
 
+        // The green flag compile is the slow part of the first step, so run it while the
+        // launch screen is still up; the flag then finds it ready instead of compiling.
+        if (this.vm.runtime.compilerOptions?.enabled !== false &&
+            typeof this.vm.runtime.precompile === 'function') {
+          setTimeout(() => {
+            try {
+              this.vm.runtime.precompile();
+            } catch (error) {
+              // scratch-vm runs the project instead.
+            }
+          });
+        }
+
         if (this.shouldConnectPeripherals) {
           this._connectPeripherals();
         }
