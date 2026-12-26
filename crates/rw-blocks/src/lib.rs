@@ -6093,7 +6093,7 @@ mod tests {
     fn editor_defers_large_workspace_layout_and_catches_up_with_search_undo_and_theme_changes() {
         let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
-        let light = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        let light = Theme::new(rw_theme::Mode::Light, rw_theme::Accent::Red, BlockTheme::Three);
         light.install(&ctx);
         let mut editor = Editor::new(None);
         let mut runtime = rw_bridge::NullRuntime::default();
@@ -6168,7 +6168,7 @@ mod tests {
         run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
         assert!(editor.layout.deferred_pending());
         assert!(rw_i18n::set_locale_code("ja"));
-        let dark = Theme::new(Mode::Dark, Accent::Red, BlockTheme::Dark);
+        let dark = Theme::new(rw_theme::Mode::Dark, rw_theme::Accent::Red, BlockTheme::Dark);
         dark.install(&ctx);
         run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &dark, screen);
         assert!(editor.layout.deferred_pending());
