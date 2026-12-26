@@ -189,7 +189,7 @@ const open = async url => {
 
 const engines = {
     fast: async () => {
-        const page = await open(`http://localhost:8124/${id}?fps=60`);
+        const page = await open(`http://localhost:8124/${id}?fps=60${+process.env.OPWARM ? '&opwarm=1' : ''}`);
         if (+process.env.QUERYTEST) await page.evaluate(() => { window.__noquery = true; }).catch(() => {});
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
         await page.evaluate(() => {
@@ -445,6 +445,33 @@ const micro = async page => {
             gl.endQuery(gl.ANY_SAMPLES_PASS);
             time('query-result', () => { gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); gl.getQueryParameter(q, gl.QUERY_RESULT); });
             gl.deleteQuery(q);
+        }
+        // Beyond the timings: exercise the operation families the engine itself uses, so lazy
+        // internal work they trigger is done before the measurement rather than inside a frame.
+        if (new URLSearchParams(location.search).get('opwarm')) {
+            const tex2 = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, tex2);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 64, 64, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            const src = document.createElement('canvas');
+            src.width = src.height = 64;
+            src.getContext('2d').fillRect(0, 0, 64, 64);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, src);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64 * 64 * 4));
+            gl.generateMipmap(gl.TEXTURE_2D);
+            const fb2 = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fb2);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex2, 0);
+            const tex3 = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, tex3);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 64, 64, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, 64, 64);
+            const big = new Uint8Array(64 * 64 * 4);
+            gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, big);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.flush();
+            out.opwarm = 1;
         }
         return out;
     });
