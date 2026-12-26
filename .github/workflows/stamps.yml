@@ -1,0 +1,19 @@
+name: Stamps
+on: { push: { branches: ["bench/stamps"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  stamps:
+    runs-on: macos-15
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { id: [871320560, 1445071999, 1444810493, 1440134756] } }
+    env: { GH_TOKEN: "${{ github.token }}", ID: "${{ matrix.id }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest >/dev/null 2>&1
+      - run: |
+          . ./runs
+          gh run download $OLD -R ${{ github.repository }} -n web-dist -D old & gh run download $NEW -R ${{ github.repository }} -n web-dist -D new & wait
+          PORT=8123 node serve.mjs old & PORT=8124 node serve.mjs new & sleep 4
+          node stamps.mjs $ID
