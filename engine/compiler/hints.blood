@@ -84,7 +84,7 @@ pub fn hints(mut c: C, head: u64) {
         }
     }
     c.hinted += 1
-    leb(mut c.hint, IMPORTS + c.nfun)
+    leb(mut c.hint, IMPORTS + c.nfun + shift(c))
     leb(mut c.hint, found.len())
     for f in found {
         leb(mut c.hint, head + f / 2)

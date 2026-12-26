@@ -21,8 +21,13 @@ function checkProject (bytes) {
     return project;
 }
 
+const moduleOf = async source => {
+    source = await source;
+    return source instanceof WebAssembly.Module ? source : WebAssembly.compile(source);
+};
+
 const instantiateWasm = async (source, imports = {}) => {
-    const result = await WebAssembly.instantiate(await source, imports);
+    const result = await WebAssembly.instantiate(await moduleOf(source), imports);
     return (result.instance || result).exports;
 };
 
@@ -111,13 +116,14 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     let t0 = now();
-    let rt, output, base;
+    let rt, output, base, staticSize;
+    const rtModule = await moduleOf(rtBytes);
     if (precompiled) {
-        rt = await instantiateWasm(rtBytes);
+        rt = await instantiateWasm(rtModule);
         timing.instantiate += now() - t0;
         initializeRt(rt, env);
         t0 = now();
-        const staticSize = precompiled.staticSize >>> 0;
+        staticSize = precompiled.staticSize >>> 0;
         base = rt.rt_alloc(staticSize) >>> 0;
         if (base !== precompiled.base >>> 0) throw new Error('packaged project static base mismatch');
         output = {
@@ -128,14 +134,17 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         };
         timing.compile = now() - t0;
     } else {
-        const [runtimeModule, compilerModule] = await Promise.all([instantiateWasm(rtBytes), instantiateWasm(bwcBytes)]);
+        const [runtimeModule, compilerModule] = await Promise.all([instantiateWasm(rtModule), instantiateWasm(bwcBytes)]);
         timing.instantiate += now() - t0;
         rt = runtimeModule;
         initializeRt(rt, env);
         t0 = now();
-        const compiled = compileArtifactsWith(rt, compilerModule, projectBytes);
+        // 2: results of procedures are kept and used again where that takes less time, 4: every reuse is checked by running
+        // the procedure as well, 8: all of them, whatever they take.
+        const compiled = compileArtifactsWith(rt, compilerModule, projectBytes, features() | (env?.checkReuse ? 4 : env?.reuse === 'all' ? 10 : env?.reuse ? 2 : 0));
         output = compiled.output;
         base = compiled.base;
+        staticSize = compiled.staticSize;
         timing.compile = now() - t0;
     }
 
@@ -161,7 +170,8 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         env
     });
 
-    runtime.image = {from: base, to: base + output.image.length};
+    const imageLength = output.image.length;
+    runtime.image = {from: base, to: base + imageLength};
     output.image = null;
 
     t0 = now();
@@ -169,12 +179,24 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     for (const [key, value] of Object.entries(rt)) rtImport[key] = value;
     if (renderer && renderer.touchBounds) rtImport.rt_bounce = ptr => runtime.bounce(runtime.targetFromPtr(ptr));
     Object.assign(rtImport, rtImportsExtra);
-    runtime.projectExports = await instantiateWasm(output.wasm, {
+    const projectModule = await moduleOf(output.wasm);
+    runtime.projectExports = await instantiateWasm(projectModule, {
         rt: rtImport,
         h: createHostImports(runtime)
     });
     timing.instantiate += now() - t0;
-    return {runtime, info, output, timing, base};
+    const warmupSource = {
+        rtModule,
+        projectModule,
+        base,
+        staticSize,
+        imageLength,
+        wasmLength: output.wasm.length,
+        metricCount: 0,
+        metrics: null,
+        info
+    };
+    return {runtime, info, output, timing, base, warmupSource};
 }
 
 export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, precompiled, onProgress}) {
@@ -281,6 +303,10 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
     // Steps made by hand leave no time for either to arrive.
     if (audio && audio.headless) await Promise.all([result.sounds, renderer.costumes && renderer.costumes.openAll && renderer.costumes.openAll()]);
     runtime.readCostumeMetrics();
+    if (result.warmupSource) {
+        result.warmupSource.metricCount = costumeCount;
+        result.warmupSource.metrics = metricsPtr ? readBytes(rt.memory, metricsPtr, costumeCount * 32) : new Uint8Array(0);
+    }
     if (monitors && monitors.install) monitors.install(info.monitors || []);
     timing.assets = now() - t0;
     return result;

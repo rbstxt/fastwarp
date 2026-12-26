@@ -13,6 +13,15 @@
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
+import {afterPaint, startWarmup} from '../../engine/web/host/warmup.js';
+import {
+    eachProjectBlock,
+    hydrateLazyVmBlocks,
+    hydrateLazyVmBlocksNow,
+    hydrateLazyVmLists,
+    hydrateLazyVmListsNow,
+    markLazyListsMaterialized,
+} from '../lazy-vm-blocks.js';
 import {
     EFFECTS, ROTATION_STYLES, copyRuntimeState, copyTargetState, findScratchVariable, projectSignature,
 } from './target-state.js';
@@ -74,13 +83,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let lastMouseScratchY = 0;
     let lastPane = 0;
     let glowing = [];
+    let activeWarmup = null;
     const refused = {revision: -1, reason: null};
+    let projectBytesSource = null;
 
     const quietly = action => {
         quiet++;
         try { return action(); } finally { quiet--; }
     };
     const prepareFallback = async () => {
+        // scratch-vm cannot execute or precompile a player load until its deferred blocks (and
+        // the extensions those blocks use) and list values have been put back.
+        await hydrateLazyVmBlocks(vm);
+        await hydrateLazyVmLists(vm);
         if (typeof packagedPrepareFallback !== 'function') return;
         try {
             await packagedPrepareFallback();
@@ -155,23 +170,41 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     function usesAddonBlocks() {
         const codes = runtime.addonBlocks;
         if (!codes || Object.keys(codes).length === 0) return false;
-        for (const target of runtime.targets) {
-            if (!target.isOriginal) continue;
-            for (const block of Object.values(target.blocks._blocks)) {
-                if (block.opcode === 'procedures_call' && Object.hasOwn(codes, block.mutation?.proccode)) return true;
-            }
-        }
-        return false;
+        let found = false;
+        eachProjectBlock(vm, block => {
+            if (block.opcode === 'procedures_call' && Object.hasOwn(codes, block.mutation?.proccode)) found = true;
+        });
+        return found;
     }
 
     function usesVideoSensing() {
-        for (const target of runtime.targets) {
-            if (!target.isOriginal) continue;
-            for (const block of Object.values(target.blocks._blocks)) {
-                if (String(block.opcode).startsWith('videoSensing_')) return true;
-            }
-        }
-        return false;
+        let found = false;
+        eachProjectBlock(vm, block => {
+            if (String(block.opcode).startsWith('videoSensing_')) found = true;
+        });
+        return found;
+    }
+
+    // ---- Rehearsing while the player waits for the flag
+
+    function stopWarmup(reason) {
+        const warmup = activeWarmup;
+        activeWarmup = null;
+        if (warmup) warmup.cancel(reason);
+    }
+
+    function rehearseCompiled(next) {
+        if (inEditor() || activeWarmup || !next.warmupSource) return;
+        // Loading paints the project before precompiling it. Waiting until just after a paint keeps
+        // the worker out of that first picture even when a small project compiles very quickly.
+        afterPaint(() => {
+            if (inEditor() || activeWarmup || next.disposed || next.state !== state() || session) return;
+            const warmup = startWarmup(next.warmupSource, next.twin);
+            if (!warmup) return;
+            next.warmup = warmup;
+            activeWarmup = warmup;
+            warmup.outcome.then(() => { if (activeWarmup === warmup) activeWarmup = null; });
+        });
     }
 
     // ---- Compiling
@@ -245,8 +278,20 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 projectBytes = null;
             }
         }
+        if (!projectBytes && projectBytesSource?.state === wanted) {
+            // Player loads install a project without editing it. Compiling the bytes that
+            // were read from its container skips scratch-vm's hydration-sensitive serialize
+            // round trip. The compressed source is released after this first compile either way.
+            projectBytes = await projectBytesSource.read();
+            projectBytesSource = null;
+            if (wanted !== state() || session) return null;
+        }
         if (!projectBytes) {
             const jsonStart = perfMark('blood-tojson-start');
+            // compile() captured scratch-vm's original serializer, so restore deferred player
+            // blocks explicitly before asking it for the edited or repaired project.
+            hydrateLazyVmBlocksNow(vm);
+            await hydrateLazyVmLists(vm, {useEngine: false});
             projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
             perfSpan('blood-tojson', jsonStart);
             perfMark('blood-tojson-end');
@@ -277,6 +322,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 throw new Error(`missing asset ${name}`);
             },
             env: {
+                reuse: true,
                 now,
                 perfNow: () => performance.now(),
                 random: () => Math.random(),
@@ -304,10 +350,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const next = {
             state: wanted, revision: from, twin, info, audio, pairs, precompiled: Boolean(precompiled),
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
-            settings: null, disposed: false,
+            settings: null, disposed: false, warmupSource: result.warmupSource,
         };
         compile.stage = 'open-costumes';
         next.ready = openCostumes(next, result.pictureAccess);
+        rehearseCompiled(next);
         next.ready.then(() => { if (compile.stage === 'open-costumes') compile.stage = 'done'; }, () => {});
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
@@ -395,12 +442,15 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     }
 
     function forget() {
+        stopWarmup('project changed');
         const old = prepared;
         prepared = null;
         old?.promise.then(next => next && next !== session && dispose(next));
     }
 
     function dispose(old) {
+        if (old.warmup) old.warmup.cancel('project changed');
+        if (activeWarmup === old.warmup) activeWarmup = null;
         if (old.disposed) return;
         old.disposed = true;
         old.twin.disposed = true;
@@ -479,7 +529,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         runtime._refreshTargets = true;
         runtime._emitProjectRunStatus(0);
         vm.renderer.draw();
-        if (packagedPrepareFallback) prepareFallback();
+        prepareFallback();
     }
 
     function penPicture({twin}) {
@@ -533,6 +583,44 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     // ---- Keeping both in step
 
+    function copyListValues(current) {
+        const {values} = current.twin;
+        values.refresh();
+        for (const {target, twin} of current.pairs) {
+            for (const list of twin.info.lists ?? []) {
+                const mine = target.variables[list.id];
+                if (!mine) continue;
+                mine.value = twin.readListItems(list, 0, twin.listLength(list));
+                mine._monitorUpToDate = false;
+            }
+        }
+        markLazyListsMaterialized(vm);
+    }
+
+    /**
+     * Copy current list contents out of an active or merely compiled engine project. Entering
+     * the editor uses this instead of the untouched container bytes once scripts may have run.
+     */
+    async function populateLists() {
+        const pending = vm._rwLazyLists;
+        if (session) {
+            pull(true);
+            return true;
+        }
+        // A compiled project that never started still holds the original list values, so an
+        // in-flight compile can answer without parsing the container again. Do not start one
+        // merely to enter the editor: the untouched bytes are authoritative in every other
+        // no-session state, and compiling here would be work the player did not otherwise need.
+        const nextPromise = prepared?.state === state() ? prepared.promise : null;
+        if (!nextPromise) return false;
+        const next = await nextPromise;
+        // A project switch or a concurrent hydration must not let this old compile clear the
+        // new project's deferred-value record.
+        if (!next || next.disposed || vm._rwLazyLists !== pending) return false;
+        copyListValues(next);
+        return true;
+    }
+
     /** Writes what the scripts did into scratch-vm. In full: with every variable and list. */
     function pull(full = false) {
         if (!session) return;
@@ -564,12 +652,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 const mine = target.variables[variable.id];
                 if (mine) mine.value = twin.readVariable(variable);
             }
-            for (const list of twin.info.lists ?? []) {
-                const mine = target.variables[list.id];
-                if (!mine) continue;
-                mine.value = twin.readListItems(list, 0, twin.listLength(list));
-                mine._monitorUpToDate = false;
-            }
         }
         const video = session.twin.videoSensing;
         if (video) {
@@ -584,6 +666,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 }
             }
         }
+        if (full) copyListValues(session);
         if (moved) runtime._refreshTargets = true;
     }
 
@@ -876,6 +959,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         toggleScript: runtime.toggleScript.bind(runtime),
         precompile: runtime.precompile?.bind(runtime),
         toJSON: vm.toJSON.bind(vm),
+        saveProjectSb3: vm.saveProjectSb3.bind(vm),
         postIOData: vm.postIOData.bind(vm),
         postSpriteInfo: vm.postSpriteInfo.bind(vm),
         setVariableValue: vm.setVariableValue.bind(vm),
@@ -884,6 +968,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         quit: vm.quit.bind(vm),
         attachRenderer: vm.attachRenderer.bind(vm),
     };
+
+    // The engine path never waits for scratch-vm's deferred player data.
+    async function precompileOnVm() {
+        await prepareFallback();
+        original.precompile?.();
+    }
 
     function step() {
         const paused = Boolean(runtime.ioDevices.clock._paused);
@@ -983,6 +1073,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     async function greenFlag(retries = 0) {
         const turn = ++flagTurn;
+        stopWarmup('flag');
         const reason = whyNot();
         if (session && !reason && session.revision === revision) return start(session);
         if (session) {
@@ -1222,8 +1313,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         /** Keeps the project on the canvas it is on, for recordings. */
         hold(value) { held = value; },
         pull,
+        populateLists,
         pushVariable: (target, id) => session && pushVariable(target, id),
         session: () => session,
+        setProjectBytes(read) {
+            projectBytesSource = read ? {state: state(), read} : null;
+        },
         /** Where a start is stuck, for regression tests. */
         debug: () => ({
             state: state(), revision, drift, refused: {...refused},
@@ -1279,14 +1374,26 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     runtime.toggleScript = toggleScript;
     runtime.startHats = startHats;
     runtime.precompile = () => {
-        if (!api.willRun) return original.precompile?.();
+        if (!api.willRun) return void precompileOnVm();
         prepare().then(next => {
-            if (!next && refused.revision === revision && runtime.threads.length === 0) original.precompile?.();
+            if (!next && refused.revision === revision && runtime.threads.length === 0) precompileOnVm();
         });
     };
     vm.toJSON = (...options) => {
+        // Saving does not need extension implementations, only the block records; restore those
+        // synchronously before scratch-vm serializes its targets.
+        hydrateLazyVmBlocksNow(vm);
+        hydrateLazyVmListsNow(vm);
         pull(true);
         return original.toJSON(...options);
+    };
+    vm.rwHydrateProjectData = async () => {
+        await hydrateLazyVmBlocks(vm);
+        await hydrateLazyVmLists(vm);
+    };
+    vm.saveProjectSb3 = async type => {
+        await vm.rwHydrateProjectData();
+        return original.saveProjectSb3(type);
     };
     vm.postIOData = postIOData;
     vm.postSpriteInfo = data => {
@@ -1299,7 +1406,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     };
     vm.setVariableValue = (targetId, id, value) => {
         const known = original.setVariableValue(targetId, id, value);
-        if (known && session) pushVariable(runtime.getTargetById(targetId), id);
+        if (known && session) {
+            pushVariable(runtime.getTargetById(targetId), id);
+        } else if (known) {
+            // A monitor edited before the compile must not be represented by the untouched
+            // container bytes. Treat it like a drifted number so an in-flight compile is retried.
+            projectBytesSource = null;
+            drift++;
+        }
         return known;
     };
     vm.startDrag = id => {
@@ -1320,6 +1434,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         flagTurn++;
         detach();
         forget();
+        delete vm._rwLazyLists;
+        delete vm._rwLazyBlockExtensions;
+        projectBytesSource = null;
         revision++;
         return original.quit();
     };

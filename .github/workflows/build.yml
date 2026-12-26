@@ -107,6 +107,7 @@ jobs:
           web/tests/workspace-binary-format.test.mjs
           web/tests/a11y-nav.test.mjs
           web/tests/project-load.test.mjs
+          web/tests/lazy-vm-blocks.test.mjs
           web/tests/page-zoom.test.mjs
           web/tests/packager-options.test.mjs
           web/tests/packager-escape.test.mjs

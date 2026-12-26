@@ -2360,7 +2360,7 @@ pub fn cond(mut c: C, i: u64) {
     }
 }
 
-fn key(mut c: C, a: u64) {
+fn direct_key(c: C, a: u64) -> u64 {
     let n = c.ns[a]
     if n.op == Op.Str {
         let r = c.strs[n.a].r
@@ -2373,15 +2373,19 @@ fn key(mut c: C, a: u64) {
             if x >= 'a' && x <= 'z' { k = x.to_u64() - 32 }
             if x >= 'A' && x <= 'Z' { k = x.to_u64() }
         }
-        if k != NONE {
-            io(mut c)
-            c.mem(I32LD8, 128 + k)
-            return
-        }
+        return k
     }
     if n.op == Op.Num && n.f >= 0.0 && n.f <= 9.0 && n.f == n.f.floor() {
+        return 48 + n.f.to_u64()
+    }
+    NONE
+}
+
+fn key(mut c: C, a: u64) {
+    let k = direct_key(c, a)
+    if k != NONE {
         io(mut c)
-        c.mem(I32LD8, 128 + 48 + n.f.to_u64())
+        c.mem(I32LD8, 128 + k)
         return
     }
     val(mut c, a)
