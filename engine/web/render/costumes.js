@@ -205,8 +205,8 @@ export class CostumeStore {
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
         this.lazy = false;
-        // When the project reads pictures, every costume is opened before its start; parsing the
-        // drawings while they are added overlaps that work with the rest of the compile.
+        // Some hosts still ask for every drawing to be parsed while it is added. The loader instead
+        // marks each costume whose picture a script can read, and only those parse early.
         this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
@@ -348,21 +348,22 @@ export class CostumeStore {
         }
     }
 
-    async addCostume (globalId, {bytes, dataFormat, cx, cy, res = 1, worn = false}) {
+    async addCostume (globalId, {bytes, dataFormat, cx, cy, res = 1, worn = false, script = false}) {
         const format = String(dataFormat || '').toLowerCase();
         const own = this.costumes;
         let costume;
         try {
             if (!bytes) throw new Error('asset missing');
-            costume = await (format === 'svg' ? this._addSvg(bytes, cx, cy) : this._addBitmap(bytes, cx, cy, res));
+            costume = await (format === 'svg' ? this._addSvg(bytes, cx, cy, script) : this._addBitmap(bytes, cx, cy, res));
         } catch (error) {
             // One broken image must not keep the rest of the project from running.
             console.warn(`costume ${globalId}: ${error.message}`);
-            costume = await this._addSvg(MISSING, 20, 20);
+            costume = await this._addSvg(MISSING, 20, 20, script);
         }
         if (own !== this.costumes) return costume;
         costume.id = globalId;
         costume.worn = worn;
+        costume.script = script;
         this.costumes[globalId] = costume;
         if (costume.imageLoaded) return this._metrics(costume);
         this.unready.add(costume);
@@ -399,6 +400,9 @@ export class CostumeStore {
         }
         return work.length ? Promise.all(work) : null;
     }
+
+    /** Opens the costumes the project's scripts can read. */
+    openScript () { return Promise.all([...this.unready].filter(costume => costume.script).map(costume => this.open(costume))); }
 
     /** Opens every costume there is. */
     openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
@@ -448,13 +452,13 @@ export class CostumeStore {
         return costume;
     }
 
-    async _addSvg (bytes, cx, cy) {
+    async _addSvg (bytes, cx, cy, script = false) {
         const text = new TextDecoder().decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
         // Most costumes have a complete viewBox on their root <svg>, which already fixes their
         // size, offset and centre. Those are parsed, normalized, serialized and encoded when the
         // costume is first opened (drawn, or opened by the idle loader) instead of for every
         // costume of the project during the compile.
-        const fast = this.eagerSvg ? null : fastViewBox(text);
+        const fast = this.eagerSvg || script ? null : fastViewBox(text);
         if (fast) return this._svgCostume(text, cx, cy, fast, true);
         const normalized = await this._normalizeSvg(text);
         return this._svgCostume(normalized.text, cx, cy, normalized.viewBox, false);
@@ -605,8 +609,11 @@ export class CostumeStore {
 
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
-    prepareOutline () {
-        this.outlined ||= this.costumes.filter(costume => costume && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
+    prepareOutline (scriptOnly = false) {
+        if (!this.outlined) {
+            const left = costume => costume && costume.type !== 'bitmap' && (!scriptOnly || costume.script);
+            this.outlined = this.costumes.filter(left).sort((a, b) => b.worn - a.worn).reverse();
+        }
         while (this.outlined.length) {
             const costume = this.outlined.pop(), size = Math.floor(costume.width) * Math.floor(costume.height);
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
