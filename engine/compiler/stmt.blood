@@ -985,6 +985,9 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
     if !waits(s.op) { noise(mut c) }
     // 状態機械でも、このループの途中には再開地点が無い。引数はフレームから読み続ける。
     let defer_stores = c.sm && c.warp && !c.deferred && (!s.y || only_watched(c, s)) && (s.op is .Repeat | .Until | .While | .Forever | .For)
+    let record = if c.replay && defer_stores && s.op == Sp.Repeat && !s.y {
+        replay_begin(mut c, i, true)
+    } else { Replay { base: 0, inputs: [], outputs: [], check: NONE } }
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {
@@ -1380,6 +1383,7 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
     if defer_stores {
         flush(mut c)
         c.deferred = false
+        replay_end(mut c, record)
     }
 }
 
@@ -2588,7 +2592,7 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
-    let record = replay_begin(mut c, first)
+    let record = replay_begin(mut c, first, false)
     c.small = warp && !y && placed_size(c, first) <= 4000
     let recursive = c.p != NONE && c.carried[c.p].len() != 0
     let looping = c.p != NONE && c.tailrec[c.p]
