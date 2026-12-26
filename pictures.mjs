@@ -34,8 +34,37 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
                 const own = obj[key];
                 obj[key] = function (...a) { const t = performance.now(), p = own.apply(this, a); const done = () => note(label, t, performance.now() - t, info ? info(this, a) : ''); p.then(done, done); return p; };
             };
+            // Counts the pictures waiting in the browser's decode queue at any moment.
+            const queue = window.decodeQueue = {waiting: 0, most: 0, started: 0, finished: 0};
+            const countAsync = (obj, key) => {
+                const own = obj[key];
+                obj[key] = function (...a) {
+                    queue.started++; queue.waiting++; queue.most = Math.max(queue.most, queue.waiting);
+                    const p = own.apply(this, a);
+                    const done = () => { queue.waiting--; queue.finished++; };
+                    p.then(done, done);
+                    return p;
+                };
+            };
+            countAsync(window, 'createImageBitmap');
+            countAsync(HTMLImageElement.prototype, 'decode');
             lateAsync(window, 'createImageBitmap', 'decode createImageBitmap', (_, a) => size(a[0]));
             lateAsync(HTMLImageElement.prototype, 'decode', 'decode img.decode', t => size(t));
+            // Watches why costumes open: openSome and openAll are background work, anything else was asked for.
+            const opens = window.opens = {openSome: 0, openAll: 0, demand: 0, missed: 0};
+            const poll = setInterval(() => {
+                const c = window.vm?.blood?.session?.()?.twin?.renderer?.costumes ?? window.vm?.blood?.renderer?.costumes;
+                if (!c || c.__counted) return;
+                c.__counted = true;
+                clearInterval(poll);
+                window.costumesAtPatch = {total: Object.keys(c.costumes || {}).length, closed: c.closed?.size ?? -1};
+                const open = c.open;
+                c.open = function () {
+                    const stack = new Error().stack || '';
+                    opens[/openSome/.test(stack) ? 'openSome' : /openAll/.test(stack) ? 'openAll' : 'demand']++;
+                    return open.apply(this, arguments);
+                };
+            }, 5);
             sync(CanvasRenderingContext2D.prototype, 'drawImage', 'draw to canvas', (c, a) => `src ${size(a[0])} -> ${c.canvas.width}x${c.canvas.height}`);
             sync(CanvasRenderingContext2D.prototype, 'getImageData', 'readback getImageData', (c, a) => `${a[2]}x${a[3]}`);
             sync(CanvasRenderingContext2D.prototype, 'putImageData', 'putImageData', () => '');
@@ -89,6 +118,16 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
         if (TRACE) await browser.startTracing(page, {categories: ['toplevel', 'gpu', 'viz', 'cc', 'blink', 'blink.user_timing', 'disabled-by-default-gpu.service', 'v8', 'ui', 'media']});
         const r = await page.evaluate(async SPLIT => {
             acc.phase = 'flag';
+            // What the picture queue looks like at the moment the flag falls.
+            const c = vm.blood?.session?.()?.twin?.renderer?.costumes ?? vm.blood?.renderer?.costumes;
+            const costumeStats = {total: 0, svg: 0, bitmap: 0, opened: 0, closed: c?.closed?.size ?? -1, unready: c?.unready?.size ?? -1, worn: 0, atPatch: window.costumesAtPatch ?? null};
+            if (c) for (const one of Object.values(c.costumes)) {
+                costumeStats.total++;
+                costumeStats[one.type === 'svg' ? 'svg' : 'bitmap']++;
+                if (one.opening || one.imageLoaded) costumeStats.opened++;
+                if (one.worn) costumeStats.worn++;
+            }
+            const queueAtFlag = {...window.decodeQueue}, opens = {...window.opens};
             const px = new Uint8Array(4), frames = []; let t0 = 0;
             const step = vm.runtime._step;
             vm.runtime._step = function () {
@@ -104,7 +143,7 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
             vm.greenFlag();
             await new Promise(r => setTimeout(r, 10000));
             const mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1;
-            return {frames, mem, spans: window.spans, ops: acc.opsDone, backlog: acc.backlog, up: [acc.upN, Math.round(acc.upMB)], big: acc.big};
+            return {frames, mem, spans: window.spans, ops: acc.opsDone, backlog: acc.backlog, up: [acc.upN, Math.round(acc.upMB)], big: acc.big, costumeStats, queueAtFlag, opens, queueEnd: {...window.decodeQueue}};
         }, name.endsWith('split'));
         const mb = rss();
         if (TRACE) {
@@ -123,6 +162,7 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
         console.log('ROW', id, name, 'round', round, 'load', load, 'first', r.frames.length ? r.frames[0].toFixed(0) : 'NONE', 'frames', r.frames.length,
             'maxgap-after-first', worst.toFixed(0), 'maxgap-incl-first', Math.max(worst, r.frames[0] ?? 10000).toFixed(0), 'rssMB', mb, `(${rss.by})`, 'jsheapMB', r.mem);
         console.log('ROW', id, name, 'round', round, 'UPLOADS before flag', loadUp[0], loadUp[1] + 'MB', 'total', r.up[0], r.up[1] + 'MB');
+        if (r.costumeStats) console.log('ROW', id, name, 'round', round, 'COSTUMES', JSON.stringify(r.costumeStats), 'QUEUE-AT-FLAG', JSON.stringify(r.queueAtFlag), 'OPENS', JSON.stringify(r.opens), 'QUEUE-END', JSON.stringify(r.queueEnd));
         for (const b of r.big) console.log('ROW', id, name, 'round', round, 'BIG', b);
         if (r.ops) { console.log('ROW', id, name, 'round', round, 'BACKLOG', r.backlog?.toFixed(1)); for (const [k, [n, sum, most]] of Object.entries(r.ops).sort((a, b) => b[1][1] - a[1][1]).slice(0, 10)) console.log('ROW', id, name, 'round', round, 'OP', sum.toFixed(1), 'n', n, 'most', most.toFixed(1), k); }
         for (const s of loadSpans.sort((a, b) => b[2] - a[2]).slice(0, 12)) console.log('ROW', id, name, 'round', round, 'LOADSPAN', s.join(' | '));

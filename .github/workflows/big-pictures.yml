@@ -1,5 +1,5 @@
 name: Big pictures
-on: { push: { branches: ["bench/big-pictures"] } }
+on: { push: { branches: ["bench/picture-queue"] } }
 permissions: { contents: read, actions: read }
 jobs:
   pictures:
