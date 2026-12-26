@@ -2,10 +2,10 @@
 // Beside it the time with a wait after every frame, and what such a wait costs when nothing but a clear was drawn.
 import {chromium} from 'playwright';
 const pages = {fast: id => `http://localhost:8124/${id}?fps=60`, look: id => `http://localhost:8126/${id}?fps=60`, rival: id => `http://localhost:8137/web/?fps=60#${id}`};
-const ORDER = ['fast', 'rival', 'look', 'look', 'rival', 'fast'];
-let floor = false;
+const ORDER = ['look', 'rival'];
+let floor = true;
 for (const id of process.argv.slice(2)) for (const name of ORDER) {
-    const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+    const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']});
     try {
         const page = await browser.newPage({viewport: {width: 1280, height: 800}}), fast = name !== 'rival';
         if (!floor) {
@@ -41,22 +41,18 @@ for (const id of process.argv.slice(2)) for (const name of ORDER) {
                 player.step = () => { if (!hold.on) step(); }; player.draw = () => { if (!hold.on) return draw(); };
                 frame = () => { step(); draw(); };
             }
-            const wait = () => { const b = gl.getParameter(gl.FRAMEBUFFER_BINDING); if (b) gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); if (b) gl.bindFramebuffer(gl.FRAMEBUFFER, b); };
-            const free = [], tied = [];
             hold.on = true; await sleep(50);
-            const from = count?.();
-            for (let k = 0; k < 8; k++) {
-                wait(); let t = performance.now(); for (let i = 0; i < 30; i++) frame(); const js = performance.now() - t; wait(); free.push([(performance.now() - t) / 30, js / 30]);
-                await sleep(16);
-                wait(); t = performance.now(); for (let i = 0; i < 8; i++) { frame(); wait(); } tied.push((performance.now() - t) / 8);
-                await sleep(16);
-                if (free.reduce((a, b) => a + b[0] * 30, 0) > 9000) break;
-            }
-            const mid = l => l.sort((a, b) => a - b)[l.length >> 1];
-            if (count && count() - from < free.length * 38 * 0.9) throw Error(`ran only ${count() - from} of ${free.length * 38}`);
-            return {free: mid(free.map(f => f[0])), js: mid(free.map(f => f[1])), tied: mid(tied), ran: count ? count() - from : free.length * 38, asked: free.length * 38, size: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight};
+            const tally = {}, seq = [], P = Object.getPrototypeOf(gl); let rec = false, bytes = 0, inst = 0, verts = 0;
+            const size = (n, a) => { const d = a.find(x => x && x.byteLength !== undefined); if (!d) return 0; if (n === 'bufferSubData' && a.length > 4) return a[4] * (d.BYTES_PER_ELEMENT || 1); if (n === 'bufferData' && a.length > 4) return a[4] * (d.BYTES_PER_ELEMENT || 1); return d.byteLength; };
+            for (const n of Object.getOwnPropertyNames(P)) { const d = Object.getOwnPropertyDescriptor(P, n); if (typeof d.value !== 'function') continue; const f = d.value;
+                gl[n] = function (...a) { if (rec) { tally[n] = (tally[n] || 0) + 1; const b = /^buffer|^tex/.test(n) ? size(n, a) : 0; bytes += b;
+                    if (n === 'drawArraysInstanced') { inst += a[3]; verts += a[2] * a[3]; } else if (n === 'drawArrays') verts += a[2]; else if (n === 'drawElementsInstanced') { inst += a[4]; verts += a[1] * a[4]; } else if (n === 'drawElements') verts += a[1];
+                    if (seq.length < 400 && !/uniform|vertexAttrib|getError/.test(n)) seq.push(n + '(' + a.map(x => typeof x === 'number' ? x : x === null ? 'null' : x && x.byteLength !== undefined ? 'B' + x.byteLength : typeof x === 'object' ? (x.__n ??= (window.__k = (window.__k || 0) + 1), x.constructor.name.slice(5, 9) + x.__n) : String(x)).join(',') + ')'); } return f.apply(gl, a); }; }
+            const out = [];
+            for (let k = 0; k < 6; k++) { for (let i = 0; i < 20; i++) frame(); for (const q in tally) delete tally[q]; bytes = inst = verts = 0; seq.length = 0; const c0 = count?.(); rec = true; for (let i = 0; i < 4; i++) frame(); rec = false; out.push({ran: count ? count() - c0 : 4, bytes: bytes / 4 | 0, inst: inst / 4, verts: verts / 4, ...Object.fromEntries(Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 22).map(([a, b]) => [a, b / 4]))}); }
+            return {out, seq: seq.slice(0, 160), attrs: gl.getContextAttributes(), size: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight};
         }, fast);
-        console.log('ROW', id, name, 'free', r.free.toFixed(3), 'js', r.js.toFixed(3), 'tied', r.tied.toFixed(3), 'ran', r.ran + '/' + r.asked, r.size);
+for (const o of r.out) console.log('ROW', id, name, JSON.stringify(o)); console.log('ROW', id, name, 'SEQ', JSON.stringify(r.attrs), r.size, r.seq.join(' '));
     } catch (e) { console.log('ROW', id, name, String(e).slice(0, 160)); }
     await browser.close();
 }
