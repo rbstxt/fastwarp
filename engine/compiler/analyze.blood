@@ -8,6 +8,7 @@ pub fn analyze(mut c: C) {
     plain_constants(mut c)
     plain_arguments(mut c)
     fold_pass(mut c)
+    numeric_params(mut c)
     literal_assigns(mut c)
     layout(mut c)
     return_shapes(mut c)
@@ -40,6 +41,140 @@ pub fn analyze(mut c: C) {
     }
     index_types(mut c)
 }
+
+/// 数値の文脈でしか読まれない手続きの引数を調べる。渡す時に1回だけ数値へ直し、
+/// 手続きの中では変換済みのf64として読む。リストの添字は "last" などの特別な文字列が
+/// あるので数値の文脈とはみなさない。
+struct NumPass { from: u64, p: u64, at: u64 }
+
+fn numeric_call_args(c: C, k: u64, mut ok: Vec<bool>, mut pass: Vec<NumPass>) {
+    let q = c.args[k]
+    let p = c.ps[q]
+    for i in 0..p.an {
+        let e = c.args[k + 1 + i]
+        if c.ns[e].op == Op.Arg {
+            pass.push(NumPass { from: c.ns[e].a, p: q, at: i })
+        } else {
+            numeric_expr(c, e, false, mut ok, mut pass)
+        }
+    }
+}
+
+fn numeric_expr(c: C, i: u64, num: bool, mut ok: Vec<bool>, mut pass: Vec<NumPass>) {
+    let n = c.ns[i]
+    match n.op {
+        .Arg => { if !num { ok[n.a] = false } }
+        .Add | .Sub | .Mul | .Div | .Mod => {
+            numeric_expr(c, n.a, true, mut ok, mut pass)
+            numeric_expr(c, n.b, true, mut ok, mut pass)
+        }
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 => {
+            numeric_expr(c, n.a, true, mut ok, mut pass)
+        }
+        .Letter => {
+            numeric_expr(c, n.a, true, mut ok, mut pass)
+            numeric_expr(c, n.b, false, mut ok, mut pass)
+        }
+        .Get | .Has | .Find => { numeric_expr(c, n.b, false, mut ok, mut pass) }
+        .Lt | .Gt | .Eq | .And | .Or | .Join | .Contains | .ColorTouch | .Of | .Ext | .Random => {
+            numeric_expr(c, n.a, false, mut ok, mut pass)
+            numeric_expr(c, n.b, false, mut ok, mut pass)
+        }
+        .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => { numeric_expr(c, n.a, false, mut ok, mut pass) }
+        .Call => numeric_call_args(c, n.a, mut ok, mut pass),
+        _ => {}
+    }
+}
+
+fn numeric_stmt_expr(c: C, x: u64, num: bool, mut ok: Vec<bool>, mut pass: Vec<NumPass>) {
+    if x != NONE { numeric_expr(c, x, num, mut ok, mut pass) }
+}
+
+fn numeric_stmts(c: C, head: u64, mut ok: Vec<bool>, mut pass: Vec<NumPass>) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set | .Push | .Del => numeric_expr(c, s.b, false, mut ok, mut pass),
+            .Insert | .Replace => {
+                numeric_expr(c, s.b, false, mut ok, mut pass)
+                numeric_expr(c, s.c, false, mut ok, mut pass)
+            }
+            .If => {
+                numeric_expr(c, s.a, false, mut ok, mut pass)
+                numeric_stmts(c, s.b, mut ok, mut pass)
+                numeric_stmts(c, s.c, mut ok, mut pass)
+            }
+            .Repeat => {
+                numeric_expr(c, s.a, true, mut ok, mut pass)
+                numeric_stmts(c, s.b, mut ok, mut pass)
+            }
+            .Until | .While => {
+                numeric_expr(c, s.a, false, mut ok, mut pass)
+                numeric_stmts(c, s.b, mut ok, mut pass)
+            }
+            .Forever => numeric_stmts(c, s.b, mut ok, mut pass),
+            .For => {
+                numeric_expr(c, s.b, true, mut ok, mut pass)
+                numeric_stmts(c, s.c, mut ok, mut pass)
+            }
+            .Wait | .Move | .Dir | .Size | .SizeAdd | .PenSize | .PenSizeAdd | .Vol => numeric_expr(c, s.a, true, mut ok, mut pass),
+            .Goto => {
+                numeric_stmt_expr(c, s.a, true, mut ok, mut pass)
+                numeric_stmt_expr(c, s.b, true, mut ok, mut pass)
+            }
+            .Glide => {
+                numeric_expr(c, s.a, true, mut ok, mut pass)
+                numeric_expr(c, s.b, true, mut ok, mut pass)
+                numeric_expr(c, s.c, true, mut ok, mut pass)
+            }
+            .Effect | .EffectAdd | .Layer | .SoundEffect | .PenParam | .PenParamAdd => numeric_expr(c, s.b, true, mut ok, mut pass),
+            .SayFor => {
+                numeric_expr(c, s.a, false, mut ok, mut pass)
+                numeric_expr(c, s.c, true, mut ok, mut pass)
+            }
+            .Ext => {
+                numeric_expr(c, s.b, false, mut ok, mut pass)
+                numeric_expr(c, s.c, false, mut ok, mut pass)
+            }
+            .Call => numeric_call_args(c, s.a, mut ok, mut pass),
+            .Return => numeric_expr(c, s.a, false, mut ok, mut pass),
+            .WaitUntil | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenColor | .Sound | .SoundWait | .Monitor | .Edge => numeric_expr(c, s.a, false, mut ok, mut pass),
+            _ => {}
+        }
+        i = s.nx
+    }
+}
+
+/// c.pnum[q] が立つ引数は、呼び出し側でCAST_NUMBER済みのf64として渡す。
+fn numeric_params(mut c: C) {
+    let ok = Vec.filled<bool>(c.params.len(), true)
+    let pass: Vec<NumPass> = []
+    for p in 0..c.ps.len() {
+        numeric_stmts(c, c.ps[p].body, mut ok, mut pass)
+    }
+    // 戻り値のある手続きは、暗黙の返しや変換器の替え方を残りなく調べる必要があるので対象から外す。
+    // そこへ直接渡す引数も、下の不動点で外れる。
+    for p in 0..c.ps.len() {
+        if c.ps[p].ret {
+            for i in 0..c.ps[p].an { ok[c.ps[p].a0 + i] = false }
+        }
+    }
+    c.pnum = move ok
+    let again = true
+    while again {
+        again = false
+        for x in pass {
+            if c.pnum[x.from] && !c.pnum[c.ps[x.p].a0 + x.at] {
+                c.pnum[x.from] = false
+                again = true
+            }
+        }
+    }
+}
+
+/// 引数qを呼び出し側で数値にして渡すか
+pub fn numeric_param(c: C, q: u64) -> bool { q < c.pnum.len() && c.pnum[q] }
 
 fn literal_assigns(mut c: C) {
     for i in 1..c.ss.len() {
@@ -926,8 +1061,9 @@ fn kinds(mut c: C) {
 fn call_kinds(mut c: C, k: u64) {
     let p = c.ps[c.args[k]]
     for i in 0..p.an {
-        let m = kept(c, c.args[k + 1 + i])
+        let m0 = kept(c, c.args[k + 1 + i])
         let q = p.a0 + i
+        let m = if numeric_param(c, q) { numk(m0) } else { m0 }
         if (c.params[q].m | m) != c.params[q].m {
             c.params[q].m |= m
             c.changed = true
@@ -946,7 +1082,8 @@ fn flags(mut c: C) {
         let b = false
         let p = false
         match n.op {
-            .Var | .Arg | .X | .Y => { b = (n.m & 60) != 0 }
+            .Var | .X | .Y => { b = (n.m & 60) != 0 }
+            .Arg => { b = !numeric_param(c, n.a) && (n.m & 60) != 0 }
             .Get => {
                 b = (n.m & 60) != 0
                 p = c.imp[n.b]

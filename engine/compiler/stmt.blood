@@ -2269,12 +2269,8 @@ fn glide(mut c: C, s: S) {
 fn args_to_locals(mut c: C, k: u64, p: P) -> Vec<u64> {
     let args: Vec<u64> = []
     for i in 0..p.an {
-        let a = c.args[k + 1 + i]
         let t = local(mut c, TD)
-        if plain_number(c, a) { numn(mut c, a) } else {
-            stored_at(mut c, a, c.psens[p.a0 + i])
-            c.b(0xBF)
-        }
+        pass_arg(mut c, c.args[k + 1 + i], p.a0 + i)
         c.set_(t)
         args.push(t)
     }
@@ -2467,7 +2463,8 @@ fn call_stmt(mut c: C, s: S) {
     c.set_(f)
     for i in 0..p.an {
         c.get_(f)
-        stored_at(mut c, c.args[k + 1 + i], c.psens[p.a0 + i])
+        pass_arg(mut c, c.args[k + 1 + i], p.a0 + i)
+        c.b(0xBD)
         c.mem(I64ST, 16 + i * 8)
     }
     store_slot(mut c, 4, I32ST, f)
@@ -2579,7 +2576,7 @@ fn copy_args(mut c: C) {
     for i in 0..p.an {
         let q = p.a0 + i
         let m = c.params[q].m
-        if (m & 60) == 0 || c.used_args[q] < 2 {
+        if numeric_param(c, q) || (m & 60) == 0 || c.used_args[q] < 2 {
             c.argn.push(NONE)
             continue
         }

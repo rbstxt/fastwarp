@@ -921,6 +921,162 @@ fn mod_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut activ
     }
 }
 
+/// 2つの整数範囲を含む最小の範囲。どちらかが分からなければ、分からない。
+fn union_bounds(a: Bounds, b: Bounds) -> Bounds {
+    if a.lo > a.hi || b.lo > b.hi { return unknown_bounds() }
+    bounded_range(if a.lo < b.lo { a.lo } else { b.lo }, if a.hi > b.hi { a.hi } else { b.hi })
+}
+
+fn inside_bounds(x: Bounds, outer: Bounds) -> bool {
+    x.lo <= x.hi && outer.lo <= outer.hi && x.lo >= outer.lo && x.hi <= outer.hi
+}
+
+/// 式そのものが呼び出しなどで変数を変えうるとき、その変数の範囲を落とす。
+fn drop_expr_writes(c: C, i: u64, mut env: Vec<Bounds>, mut cand: Vec<bool>, mut ok: Vec<bool>) {
+    let w = Vec.filled<u64>(c.vs.len() + 1, 0)
+    see(c, i, mut w)
+    for v in 0..c.vs.len() {
+        if (w[v] & 22) != 0 {
+            env[v] = unknown_bounds()
+            if cand[v] { ok[v] = false }
+        }
+    }
+}
+
+/// 代入以外の文を1つだけ見て、変えうる変数の範囲を落とす。文1つだけを見るため、nxを一時的に切る。
+fn drop_stmt_writes(mut c: C, at: u64, mut env: Vec<Bounds>, mut cand: Vec<bool>, mut ok: Vec<bool>) {
+    let w = Vec.filled<u64>(c.vs.len() + 1, 0)
+    let nx = c.ss[at].nx
+    c.ss[at].nx = 0
+    walk(c, at, mut w)
+    c.ss[at].nx = nx
+    for v in 0..c.vs.len() {
+        if (w[v] & 22) != 0 {
+            env[v] = unknown_bounds()
+            if cand[v] { ok[v] = false }
+        }
+    }
+}
+
+/// 周回先頭の範囲表envから、本体を順に写す。分岐は両側を写して合流で広げる。
+/// 候補へ入る値がすべて整数でi32に収まることだけを確かめ、途中の広い範囲をhullに集める。
+/// 入れ子のループや呼び出しは透過的には写さず、変えうる変数を分からなくするので安全側に落ちる。
+fn propagate_ranges(mut c: C, head: u64, mut env: Vec<Bounds>, mut hull: Vec<Bounds>, mut cand: Vec<bool>, mut ok: Vec<bool>) {
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        if s.op == Sp.Set {
+            drop_expr_writes(c, s.b, mut env, mut cand, mut ok)
+            let r = env_bounds(c, s.b, env)
+            if cand[s.a] {
+                if r.lo > r.hi {
+                    ok[s.a] = false
+                } else {
+                    hull[s.a] = union_bounds(hull[s.a], r)
+                }
+            }
+            env[s.a] = r
+        } else if s.op == Sp.If {
+            drop_expr_writes(c, s.a, mut env, mut cand, mut ok)
+            let yes = env.clone()
+            let no = env.clone()
+            propagate_ranges(mut c, s.b, mut yes, mut hull, mut cand, mut ok)
+            propagate_ranges(mut c, s.c, mut no, mut hull, mut cand, mut ok)
+            for v in 0..c.vs.len() { env[v] = union_bounds(yes[v], no[v]) }
+        } else {
+            drop_stmt_writes(mut c, i, mut env, mut cand, mut ok)
+        }
+        i = s.nx
+    }
+}
+
+/// 本体の任意の整数代入を区間伝播で確かめ、周回を通してi32の整数と証明できた変数を整数ローカルで持つ。
+/// 加算のカウンタや剰余だけでなく、floor/roundの定数除算、条件付き代入、複数回の代入も対象にする。
+/// 入口の範囲が整数であること、1周写した終端が仮定した周回先頭の範囲に戻ること、途中の代入もすべて
+/// 整数のi32範囲に収まることを要求する。小数・NaN・-0・i32を外れる値はenv_boundsが分からないものとして落とす。
+fn range_recurrences(mut c: C, body: u64, m: Vec<u64>, before: Vec<u64>, mut active: Vec<u64>, must_run: bool) {
+    if breaks(c) || !c.warp || m[c.vs.len()] != 0 { return }
+    let cand = Vec.filled<bool>(c.vs.len(), false)
+    let assume = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+    let count: u64 = 0
+    for v in 0..c.vs.len() {
+        if count >= 6 { break }
+        if (m[v] & 2) == 0 || (m[v] & 20) != 0 || c.vs[v].list || c.locd[v] != NONE { continue }
+        if (before[v] >> 8) == 0 || (c.have[v] & 1) == 0 { continue }
+        // A string-valued variable must keep its string when the loop body never runs.
+        if (c.vs[v].m & 56) != 0 && !must_run { continue }
+        cand[v] = true
+        assume[v] = c.bounds[(before[v] >> 8) - 1]
+        count += 1
+    }
+    if count == 0 { return }
+
+    // ループで変わらない変数と、すでに整数化した変数だけは入口の範囲を使う。
+    for v in 0..c.vs.len() {
+        if cand[v] || c.vs[v].list { continue }
+        if c.locd[v] != NONE {
+            assume[v] = c.hull[v]
+        } else if (m[v] & 6) == 0 {
+            assume[v] = saved_bounds(c, before, v)
+        }
+    }
+
+    // 狭い仮定で閉じなければ、符号を保てるときは0を境界にしてi32いっぱいへ、それ以外は
+    // i32全体へ広げて確かめる。加算だけの発散する列は終端が範囲から外れるので採用されない。
+    // 剰余や除算で抑えられた列だけが残る。
+    let step: u64 = 0
+    while step < 7 {
+        let env = assume.clone()
+        let hull = Vec.filled<Bounds>(c.vs.len(), unknown_bounds())
+        let ok = Vec.filled<bool>(c.vs.len(), true)
+        propagate_ranges(mut c, body, mut env, mut hull, mut cand, mut ok)
+        let changed = false
+        for v in 0..c.vs.len() {
+            if !cand[v] { continue }
+            if !ok[v] || env[v].lo > env[v].hi {
+                cand[v] = false
+                assume[v] = unknown_bounds()
+                changed = true
+                continue
+            }
+            if !inside_bounds(env[v], assume[v]) {
+                let joined = union_bounds(assume[v], env[v])
+                // 剰余や除算で抑えられた列は、最初の値と1周後の和集合で閉じることが多い。
+                // 少しずつ広がる列は際限なく試さず、最後は符号を保ってi32いっぱいへ広げて確かめる。
+                if step < 3 && joined.lo <= joined.hi {
+                    assume[v] = joined
+                } else if joined.lo >= 0 {
+                    // 負にならない列は、全体ではなく0からi32の上限へ広げる。floor除算や剰余で
+                    // 抑えられる列はこの仮定で閉じ、外れる列は最後の検査で落ちる。
+                    assume[v] = Bounds { lo: 0, hi: 2147483647 }
+                } else if joined.hi <= 0 {
+                    assume[v] = Bounds { lo: -2147483648, hi: 0 }
+                } else {
+                    assume[v] = Bounds { lo: -2147483648, hi: 2147483647 }
+                }
+                changed = true
+            }
+        }
+        if !changed { break }
+        step += 1
+    }
+
+    // 最後に決まった仮定でもう一度写し、閉じた候補だけを使う。hullには入口と途中の代入を入れる。
+    let env = assume.clone()
+    let hull = assume.clone()
+    let ok = Vec.filled<bool>(c.vs.len(), true)
+    propagate_ranges(mut c, body, mut env, mut hull, mut cand, mut ok)
+    let added: u64 = 0
+    for v in 0..c.vs.len() {
+        if added >= 4 { break }
+        if !cand[v] || !ok[v] || env[v].lo > env[v].hi || !inside_bounds(env[v], assume[v]) { continue }
+        if hull[v].lo > hull[v].hi { continue }
+        activate_integer(mut c, v, assume[v], mut active)
+        c.hull[v] = hull[v]
+        added += 1
+    }
+}
+
 /// 文の列を1度通るとき、vに足される量の範囲。途中のどの時点の和も [lo, hi] に入るよう、いつも0を含める。
 /// vへの代入が v = v ± 範囲の分かる整数 だけでないとき、回数の分からないループで変わるときは分からない。
 /// 入れ子のループと分岐も数える。envは、本体で変わらない変数と、外のfor eachの変数の範囲
@@ -1633,6 +1789,7 @@ pub fn counters(mut c: C, loop_stmt: S, m: Vec<u64>, before: Vec<u64>, count: i6
         totals(mut c, loop_stmt.b, m, before, count, NONE, mut active, min_count > 0)
         const_loop_ints(mut c, loop_stmt.b, m, before, mut active)
     }
+    range_recurrences(mut c, loop_stmt.b, m, before, mut active, loop_stmt.op == Sp.Repeat && min_count > 0)
     active
 }
 

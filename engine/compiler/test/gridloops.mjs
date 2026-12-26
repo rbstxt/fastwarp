@@ -412,4 +412,148 @@ for (const cfg of [
   }
 }
 
+
+// 10. Range propagation for arbitrary integer assignments: mutually dependent updates and
+//     conditional writes may be integerized only while every intermediate value is a safe integer.
+{
+  const b = makeBuilder({ x: 0, y: 0, z: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(1024))], [b.set('x', b.num(512))]),
+    b.set('y', b.num(0)),
+    b.set('z', b.num(0)),
+    b.rep(b.num(80), [
+      b.set('x', b.mathop('floor', b.op('divide', b.v('x'), b.num(2)))),
+      b.set('y', b.op('mod', b.op('add', b.v('x'), b.v('y')), b.num(7))),
+      b.ifelse(b.cmp('gt', b.v('x'), b.num(10)), [
+        b.set('z', b.op('mod', b.v('x'), b.num(5))),
+      ], [
+        b.set('z', b.mathop('floor', b.op('divide', b.v('x'), b.num(3)))),
+      ]),
+    ]),
+  ]);
+  let x = 1024, y = 0, z = 0;
+  for (let i = 0; i < 80; i++) {
+    x = Math.floor(x / 2);
+    y = (x + y) % 7;
+    z = x > 10 ? x % 5 : Math.floor(x / 3);
+  }
+  const out = run(p);
+  assert.equal(out.x, x, 'range-propagated x mismatch');
+  assert.equal(out.y, y, 'range-propagated dependent y mismatch');
+  assert.equal(out.z, z, 'range-propagated conditional z mismatch');
+}
+
+// 11. Negative integers are valid inputs when subtraction itself keeps the recurrence closed.
+{
+  const b = makeBuilder({ x: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(-5))], [b.set('x', b.num(5))]),
+    b.rep(b.num(9), [b.set('x', b.op('subtract', b.num(0), b.v('x')))]),
+  ]);
+  const out = run(p);
+  assert.equal(out.x, 5, 'negative closed recurrence mismatch');
+}
+
+// 12. Mid-loop fractionalization must not be truncated by an integer local.
+{
+  const b = makeBuilder({ x: 0, inv: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(256))], [b.set('x', b.num(512))]),
+    b.rep(b.num(9), [
+      b.ifelse(b.cmp('gt', b.v('x'), b.num(1)), [
+        b.set('x', b.mathop('floor', b.op('divide', b.v('x'), b.num(2)))),
+      ], [
+        b.set('x', b.op('divide', b.v('x'), b.num(2))),
+      ]),
+    ]),
+    b.set('inv', b.op('divide', b.num(1), b.v('x'))),
+  ]);
+  const out = run(p);
+  assert.equal(out.x, 0.5, 'mid-loop fraction was truncated');
+  assert.equal(out.inv, 2, 'mid-loop fraction inverse mismatch');
+}
+
+// 13. -0 must survive a loop even when every value compares equal to zero.
+{
+  const b = makeBuilder({ x: 0, inv: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.op('multiply', b.num(-1), b.num(0)))], [b.set('x', b.num(0))]),
+    b.rep(b.num(9), [b.set('x', b.op('multiply', b.v('x'), b.num(1)))]),
+    b.set('inv', b.op('divide', b.num(1), b.v('x'))),
+  ]);
+  const out = run(p);
+  assert.equal(out.inv, -Infinity, '-0 was converted to +0 in a loop');
+}
+
+// 14. NaN produced inside a loop must remain NaN in the variable itself.
+{
+  const b = makeBuilder({ x: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(0))], [b.set('x', b.num(1))]),
+    b.rep(b.num(9), [b.set('x', b.op('divide', b.v('x'), b.v('x')))]),
+  ]);
+  const out = run(p);
+  assert.ok(Number.isNaN(out.x), 'NaN was truncated or canonicalized in a loop');
+}
+
+// 15. Growth to 2^53 must stay in f64; wrapping into i32 would change the result.
+{
+  const b = makeBuilder({ x: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(33554432))], [b.set('x', b.num(16777216))]), // 2^25 or 2^24
+    b.rep(b.num(28), [b.set('x', b.op('multiply', b.v('x'), b.num(2)))]),
+  ]);
+  const out = run(p);
+  assert.equal(out.x, 9007199254740992, '2^53 growth was wrapped or truncated');
+}
+
+// 16. Negative growth out of i32 must stay in f64; wrapping would change the sign.
+{
+  const b = makeBuilder({ x: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(-1073741824))], [b.set('x', b.num(-1000000000))]),
+    b.rep(b.num(10), [b.set('x', b.op('subtract', b.v('x'), b.num(200000000)))]),
+  ]);
+  const out = run(p);
+  assert.equal(out.x, -3073741824, 'negative out-of-range growth was wrapped');
+}
+
+// 17. A wide but exactly representable modulo dividend must not be narrowed to i32.
+//     x*x is far outside i32 even though x and both assigned results stay inside it.
+{
+  const b = makeBuilder({ x: 0, y: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(123456789))], [b.set('x', b.num(987654321))]),
+    b.set('y', b.num(0)),
+    b.rep(b.num(9), [
+      b.set('x', b.op('mod', b.v('x'), b.num(1000003))),
+      b.set('y', b.op('mod', b.op('multiply', b.v('x'), b.v('x')), b.num(7))),
+    ]),
+  ]);
+  let x = 123456789, y = 0;
+  for (let i = 0; i < 9; i++) {
+    x %= 1000003;
+    y = (x * x) % 7;
+  }
+  const out = run(p);
+  assert.equal(out.x, x, 'wide modulo x mismatch');
+  assert.equal(out.y, y, 'wide modulo dividend was narrowed to i32');
+}
+
+// 18. A variable that escapes the proven i32 recurrence must not lend its unproven
+//     range to another variable. x eventually becomes Infinity, so x % 7 becomes NaN.
+{
+  const b = makeBuilder({ x: 0, y: 0 }, { seed: [0] });
+  const p = b.finish([
+    b.ifelse(b.cmp('equals', b.item('seed', b.num(1)), b.num(0)), [b.set('x', b.num(33554432))], [b.set('x', b.num(16777216))]),
+    b.set('y', b.num(0)),
+    b.rep(b.num(1010), [
+      b.set('y', b.op('mod', b.v('x'), b.num(7))),
+      b.set('x', b.op('multiply', b.v('x'), b.num(2))),
+    ]),
+  ]);
+  const out = run(p);
+  assert.ok(Number.isNaN(out.y), 'unproven dependency range leaked into another integer local');
+}
+
 console.log('gridloops: all fast-path and miss-path tests passed');
