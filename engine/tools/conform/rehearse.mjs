@@ -36,20 +36,22 @@ function pageUrl(server, variant) {
 }
 
 
+const chromiumPids = new WeakMap();
+
 async function chromiumPid(browser) {
-    if (browser.__chromiumPid) return browser.__chromiumPid;
+    if (chromiumPids.has(browser)) return chromiumPids.get(browser);
     let session = null;
     try {
         session = await browser.newBrowserCDPSession();
         const {processInfo} = await session.send('SystemInfo.getProcessInfo');
         const browserProcess = (processInfo || []).find(process => process.type === 'browser');
-        browser.__chromiumPid = browserProcess && browserProcess.id > 0 ? browserProcess.id : null;
+        chromiumPids.set(browser, browserProcess && browserProcess.id > 0 ? browserProcess.id : null);
     } catch (_) {
-        browser.__chromiumPid = null;
+        chromiumPids.set(browser, null);
     } finally {
         if (session) await session.detach().catch(() => {});
     }
-    return browser.__chromiumPid;
+    return chromiumPids.get(browser);
 }
 
 async function sampleMemory(page, browser) {
