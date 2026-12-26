@@ -194,18 +194,6 @@ export class BubbleStore {
             textureScale: 100
         };
     }
-    // Textures went with the context; the bubble canvases stay, so the next draw uploads them again.
-    forgetGL () {
-        for (const bubble of this.bubbles.values()) {
-            bubble.texture = null;
-            bubble.dirty = true;
-        }
-    }
-
-    restore () {
-        this.forgetGL();
-    }
-
     dispose () {
         for (const bubble of this.bubbles.values()) if (bubble.texture) this.gl.deleteTexture(bubble.texture);
         this.bubbles.clear();

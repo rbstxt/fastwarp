@@ -115,14 +115,13 @@ export class Interpolator {
         if (time >= 1) this.arrived = true;
         const moving = !this.arrived;
         if (moving) this.place(time);
-        let drawn;
         try {
-            drawn = renderer.drawFrame(runtime.memory, runtime.cmdPtr, runtime.targetPointersBackToFront());
+            renderer.drawFrame(runtime.memory, runtime.cmdPtr, runtime.targetPointersBackToFront());
         } finally {
             // The project's own numbers are put back before anything else runs.
             if (moving) this.putBack();
         }
-        runtime.undrawn = drawn === false;
+        runtime.undrawn = false;
         if (renderer.submit) renderer.submit();
         return true;
     }
