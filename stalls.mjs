@@ -147,7 +147,7 @@ const spy = () => {
 
     // Time selected engine methods once the page tells us where their instances are. These labels can
     // overlap the lower-level browser calls above; that is intentional, like a small inverted profile.
-    window.__wrapOwn = (object, name) => {
+    window.__wrapOwn = (object, name, info) => {
         try {
             const original = object && object[name];
             if (typeof original !== 'function' || original.__stallWrapped) return;
@@ -156,7 +156,7 @@ const spy = () => {
                 try {
                     return original.apply(this, args);
                 } finally {
-                    record(`fn:${name}`, performance.now() - start);
+                    record(`fn:${name}`, performance.now() - start, info && info(args, object));
                 }
             };
             replacement.__stallWrapped = true;
@@ -188,13 +188,14 @@ const engines = {
                 session.__stallMethods = true;
                 const renderer = session.twin.renderer;
                 for (const name of [
-                    'drawFrame', 'missingImages', 'flushPen', '_consumePen', '_uploadLines', '_drawLines',
-                    '_flushInstances', '_drawPenLayer', '_isFullSolid', '_visibleParts', '_drawBubbles'
+                    'drawFrame', 'missingImages', 'flushPen', '_consumePen', '_uploadLines',
+                    '_flushInstances', '_drawPenLayer', '_isFullSolid', '_visibleParts', '_drawBubbles', '_drawStamps'
                 ]) window.__wrapOwn(renderer, name);
+                window.__wrapOwn(renderer, '_drawLines', args => ({lines: args[0] || 0}));
                 const costumes = renderer.costumes;
                 for (const name of [
                     'variantFor', '_store', '_rasterizeSvgMIP', '_visibleRegion', '_outline', 'silhouetteFor',
-                    'outlineScale', 'prepareOutline', 'prepareNext', 'open', 'openSome'
+                    'outlineScale', 'prepareOutline', 'prepareNext', 'open', 'openSome', '_evict'
                 ]) window.__wrapOwn(costumes, name);
                 if (costumes.atlas) window.__wrapOwn(costumes.atlas, 'insert');
                 if (vm.runtime.rt) window.__wrapOwn(vm.runtime.rt, 'rt_gc_maybe');
@@ -236,7 +237,9 @@ const engines = {
                         script: +script.toFixed(2),
                         total: +total.toFixed(2),
                         ops: timed.ops,
-                        events: timed.events
+                        events: timed.events,
+                        draw: {...session.twin.renderer.drawStats},
+                        heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : undefined
                     });
                     window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
                 } else window.__discardOps();
@@ -317,7 +320,7 @@ for (const name of ORDER) {
                 mb: after.mb
             }));
             frames.forEach((frame, index) => {
-                if (frame.total > 30) console.log('STALL', JSON.stringify({id, name, run, frame: index, at: frame.at, script: frame.script, total: frame.total, ops: frame.ops, events: frame.events}));
+                if (frame.total > 30) console.log('STALL', JSON.stringify({id, name, run, frame: index, at: frame.at, script: frame.script, total: frame.total, ops: frame.ops, events: frame.events, draw: frame.draw, heap: frame.heap}));
             });
             // What the stage shows, as 12 by 9 mean colours: enough to tell whether both play the same thing.
             const shot = await (await page.evaluateHandle(engineName => {
