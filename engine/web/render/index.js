@@ -541,6 +541,48 @@ class Renderer {
         this.texelBits = this._askTexelBits().bits;
         this._askTexelBits = null;
         for (const [features, program] of started) this._finishProgram(features, program);
+        this._initQueries();
+    }
+
+    // What the occlusion queries share: whether anything passed is the whole answer, so the memory
+    // behind it is never read. One largest-size target fits every costume variant and the pen layer,
+    // which means it can be made and validated here instead of inside a frame. A pixel is drawn
+    // through both programs as well, so the driver builds their pipelines before the first frame.
+    _initQueries () {
+        const gl = this.gl;
+        const size = Math.min(2048, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+        const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, size, size);
+        this._bindFramebuffer(fb);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        this._querySize = complete ? size : 0;
+        this._queryFB = fb;
+        this._queryRB = rb;
+        const clearProgram = createProgram(gl, FULL_VERT, CLEAR_FRAG);
+        this._useProgram(clearProgram);
+        gl.uniform1i(gl.getUniformLocation(clearProgram, 'u_tex'), 15);
+        this._clearQuery = {program: clearProgram, originLoc: gl.getUniformLocation(clearProgram, 'u_origin')};
+        this._diffProgram = createProgram(gl, FULL_VERT, DIFF_FRAG);
+        this._useProgram(this._diffProgram);
+        gl.uniform1i(gl.getUniformLocation(this._diffProgram, 'u_a'), 14);
+        gl.uniform1i(gl.getUniformLocation(this._diffProgram, 'u_b'), 15);
+        if (complete) {
+            this._setViewport(1, 1);
+            this._bindVertexArray(this._emptyVAO);
+            this._activeTexture(SPARE_A);
+            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
+            this._activeTexture(SPARE_B);
+            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
+            this._useProgram(clearProgram);
+            gl.uniform2i(this._clearQuery.originLoc, 0, 0);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            this._useProgram(this._diffProgram);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.flush();
+        }
+        this._bindFramebuffer(null);
     }
 
     // The pen's line program and buffers. Made while a project with the pen loads, or when a line
@@ -930,11 +972,9 @@ class Renderer {
         if (this._calm && this._calm.tex) {
             if (!this._lost) {
                 gl.deleteTexture(this._calm.tex);
-                gl.deleteFramebuffer(this._calm.fb);
-                gl.deleteRenderbuffer(this._calm.rb);
                 if (this._calm.query) gl.deleteQuery(this._calm.query);
             }
-            this._calm.tex = this._calm.fb = this._calm.rb = this._calm.query = null;
+            this._calm.tex = this._calm.query = null;
             this._calm.busy = this._calm.armed = false;
             this._calm.next = 0;
         }
@@ -1108,16 +1148,10 @@ class Renderer {
     // Async GPU occlusion query for repeated non-clearing pen draws (zero CPU stall).
     // Returns 1 if settled (skip draw), 2 if armed (call _penSettle after draw), 0 otherwise.
     _penAgain (k) {
-        if (this._lost) return 0;
+        if (this._lost || !this._diffProgram) return 0;
         const gl = this.gl;
         let c = this._calm;
-        if (!c) {
-            const program = createProgram(gl, FULL_VERT, DIFF_FRAG);
-            this._useProgram(program);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_a'), 14);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_b'), 15);
-            c = this._calm = {program, tex: null, fb: null, rb: null, query: null, busy: false, armed: false, next: 2};
-        }
+        if (!c) c = this._calm = {tex: null, query: null, busy: false, armed: false, next: 2};
         if (k <= 1) {
             c.busy = c.armed = false;
             c.next = 2;
@@ -1132,17 +1166,12 @@ class Renderer {
             c.next = k * 2;
         }
         if (k < c.next) return 0;
+        // Clipping would miss the rows outside the target, which would read as unchanged.
+        if (this.penWidth > this._querySize || this.penHeight > this._querySize) return 0;
         if (!c.tex) {
             this._activeTexture(SPARE_A);
             c.tex = createTexture(gl, this.penWidth, this.penHeight, gl.NEAREST);
-            c.fb = gl.createFramebuffer();
-            c.rb = gl.createRenderbuffer();
             c.query = gl.createQuery();
-            gl.bindRenderbuffer(gl.RENDERBUFFER, c.rb);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, this.penWidth, this.penHeight);
-            this._bindFramebuffer(c.fb);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, c.rb);
-            this._bindFramebuffer(null);
         }
         this._bindFramebuffer(this.penFramebuffer);
         this._activeTexture(SPARE_A);
@@ -1158,8 +1187,8 @@ class Renderer {
         const gl = this.gl;
         c.armed = false;
         c.busy = true;
-        this._useProgram(c.program);
-        this._bindFramebuffer(c.fb);
+        this._useProgram(this._diffProgram);
+        this._bindFramebuffer(this._queryFB);
         this._setViewport(this.penWidth, this.penHeight);
         this._activeTexture(SPARE_A);
         gl.bindTexture(gl.TEXTURE_2D, c.tex);
@@ -2073,28 +2102,11 @@ class Renderer {
             return variant.fullSolid;
         }
         if ((variant._solidSeen = (variant._solidSeen || 0) + 1) < 3) return false;
-        let q = this._clearQuery;
-        if (!q) {
-            const program = createProgram(gl, FULL_VERT, CLEAR_FRAG);
-            this._useProgram(program);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_tex'), 15);
-            q = this._clearQuery = {program, originLoc: gl.getUniformLocation(program, 'u_origin'), fb: gl.createFramebuffer(), rb: gl.createRenderbuffer(), w: 0, h: 0};
-        }
+        const q = this._clearQuery, size = this._querySize;
         const w = variant.width, h = variant.height;
-        if (q.w !== w || q.h !== h) {
-            if (Math.max(w, h) > gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) return variant.fullSolid = false;
-            gl.bindRenderbuffer(gl.RENDERBUFFER, q.rb);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, w, h);
-            this._bindFramebuffer(q.fb);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, q.rb);
-            q.w = w; q.h = h;
-            // Nothing passes a query without a place to draw to, which would read as opaque.
-            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-                q.w = q.h = 0;
-                this._bindFramebuffer(null);
-                return variant.fullSolid = false;
-            }
-        } else this._bindFramebuffer(q.fb);
+        // Clipping would miss the texels outside the target, which would read as opaque.
+        if (!q || !size || w > size || h > size) return variant.fullSolid = false;
+        this._bindFramebuffer(this._queryFB);
         this._setViewport(w, h);
         this._useProgram(q.program);
         const ox = Math.round(variant.u * variant.textureWidth);
@@ -2936,19 +2948,17 @@ class Renderer {
         if (this.solidProgram) { gl.deleteProgram(this.solidProgram); this.solidProgram = null; }
         if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; }
         if (this._calm) {
-            gl.deleteProgram(this._calm.program);
             if (this._calm.tex) gl.deleteTexture(this._calm.tex);
-            if (this._calm.fb) gl.deleteFramebuffer(this._calm.fb);
-            if (this._calm.rb) gl.deleteRenderbuffer(this._calm.rb);
             if (this._calm.query) gl.deleteQuery(this._calm.query);
             this._calm = null;
         }
         if (this._clearQuery) {
             gl.deleteProgram(this._clearQuery.program);
-            gl.deleteFramebuffer(this._clearQuery.fb);
-            gl.deleteRenderbuffer(this._clearQuery.rb);
             this._clearQuery = null;
         }
+        if (this._diffProgram) { gl.deleteProgram(this._diffProgram); this._diffProgram = null; }
+        if (this._queryFB) { gl.deleteFramebuffer(this._queryFB); this._queryFB = null; }
+        if (this._queryRB) { gl.deleteRenderbuffer(this._queryRB); this._queryRB = null; }
         for (const entry of this.instancePrograms) if (entry && entry.program) gl.deleteProgram(entry.program);
         this.instancePrograms = [];
         if (this._dummyTex) { gl.deleteTexture(this._dummyTex); this._dummyTex = null; }
