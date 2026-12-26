@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 18
     strategy:
       fail-fast: false
-      matrix: { part: [0,1,2] }
+      matrix: { part: [0,1,2,3,4] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,7 +23,7 @@ jobs:
           git -C "$RUNNER_TEMP/p" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
           git -C "$RUNNER_TEMP/p" checkout -q FETCH_HEAD
           node tools/conform/replay-wide.mjs "$RUNNER_TEMP/p" all.json > ids
-          for id in 1236379243; do
+          for id in $(echo '1236379243 395531778 853184875 164324717 775204207' | cut -d' ' -f$((PART+1))); do
             if grep -qx "$id" ids; then
               timeout 65 node tools/conform/fetch-replay.mjs --manifest all.json --root replay --ids "$id" >/dev/null 2>&1 || true
               d=corpus/replay/$id
@@ -32,7 +32,7 @@ jobs:
               d=corpus/$id
             fi
 
-              timeout 110 node --max-old-space-size=2500 reuse.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(UNIT|RESULT|STAMP|HITS) [0-9. ]+$' >> "$PART.txt" || echo "FAIL $id" >> "$PART.txt"
+              timeout 110 node --max-old-space-size=2500 reuse.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(UNIT|RESULT|STAMP|HITS|BYTES) [0-9. ]+$' >> "$PART.txt" || echo "FAIL $id" >> "$PART.txt"
 
           done
       - uses: actions/upload-artifact@v4
