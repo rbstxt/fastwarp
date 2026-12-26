@@ -5280,7 +5280,7 @@ priv fn pen_line_words_off(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in
     wrf32(q + 32u64, dx.to_f32())
     wrf32(q + 36u64, (-dy).to_f32())
     let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
-    let outside: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
+    let outside: bool = !(a > 0.0f32) || !(std.f32.abs(x0f) < 240.0f32 && std.f32.abs(ny0f) < 180.0f32)
     if outside { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + 1u32) }
 }
 
@@ -5327,8 +5327,8 @@ priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1i
     wrf32(q + 72u64, dx2.to_f32())
     wrf32(q + 76u64, (-dy2).to_f32())
     let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
-    let outside0: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
-    let outside1: bool = !(a > 0.0f32) || !(x1f > -240.0f32 && x1f < 240.0f32 && ny1f > -180.0f32 && ny1f < 180.0f32)
+    let outside0: bool = !(a > 0.0f32) || !(std.f32.abs(x0f) < 240.0f32 && std.f32.abs(ny0f) < 180.0f32)
+    let outside1: bool = !(a > 0.0f32) || !(std.f32.abs(x1f) < 240.0f32 && std.f32.abs(ny1f) < 180.0f32)
     let oc: u32 = (if outside0 { 1u32 } else { 0u32 }) + (if outside1 { 1u32 } else { 0u32 })
     if oc != 0u32 { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + oc) }
 }
