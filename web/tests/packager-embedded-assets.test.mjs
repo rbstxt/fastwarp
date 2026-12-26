@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {createRequire} from 'node:module';
+import {hasJszip, makeAdapter, makePackagerModuleCopy, makeProject} from './packager-module-utils.mjs';
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const hasEngineWasm = () => ['rt.wasm', 'bwc.wasm'].every(name =>
+    fs.existsSync(path.join(webRoot, '..', 'engine', 'dist', name)));
+const canRun = hasJszip() && hasEngineWasm();
+const decode = bytes => new TextDecoder().decode(bytes);
+
+const block = (opcode, more = {}) => ({opcode, next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false, ...more});
+const costume = (id, name, cx = 20, cy = 20) => ({
+    name, bitmapResolution: 1, dataFormat: 'svg', assetId: id, md5ext: `${id}.svg`, rotationCenterX: cx, rotationCenterY: cy,
+});
+const RED = '22222222222222222222222222222222';
+const WHITE = '11111111111111111111111111111111';
+
+const makeSb3 = async (JSZip, {svg = '<rect width="40" height="40" fill="#f00"/>', blocks = {}, extensions = []} = {}) => {
+    const redSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">${svg}</svg>`;
+    const whiteSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect width="480" height="360" fill="white"/></svg>';
+    const project = {
+        targets: [
+            {isStage: true, name: 'Stage', variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume(WHITE, 'white', 240, 180)], sounds: [], volume: 100, layerOrder: 0, tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null},
+            {isStage: false, name: 'Sprite1', variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume(RED, 'red')], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
+        ],
+        monitors: [], extensions, meta: {semver: '3.0.0', vm: '0.2.0', agent: 'packager asset test'},
+    };
+    const zip = new JSZip();
+    zip.file('project.json', JSON.stringify(project));
+    zip.file(`${RED}.svg`, redSvg);
+    zip.file(`${WHITE}.svg`, whiteSvg);
+    const bytes = await zip.generateAsync({type: 'uint8array', compression: 'DEFLATE'});
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+};
+
+const loadPackager = async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const [{setAdapter}, {default: Packager}] = await Promise.all([
+        modules.import('packager/adapter.js'),
+        modules.import('packager/packager.js'),
+    ]);
+    return {modules, Packager, setAdapter};
+};
+
+const packageSb3 = async (t, arrayBuffer, usesMusic = false) => {
+    const {Packager, setAdapter} = await loadPackager(t);
+    setAdapter(makeAdapter('window.Scaffolding={};'));
+    const packager = new Packager();
+    packager.project = {
+        ...makeProject(),
+        arrayBuffer,
+        type: 'sb3',
+        analysis: {...makeProject().analysis, usesMusic},
+    };
+    packager.options = Packager.DEFAULT_OPTIONS();
+    const result = await packager.package();
+    return decode(result.data);
+};
+
+test('music sample use requires a music block, not just the extension entry', async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {analyzeScratch3} = await modules.import('packager/download-project.js');
+    const stage = {isStage: true, variables: {}, comments: {}, blocks: {}};
+    const sprite = blocks => ({isStage: false, variables: {}, comments: {}, blocks});
+    assert.equal(analyzeScratch3({targets: [stage, sprite({})], extensions: ['music']}).usesMusic, false);
+    assert.equal(analyzeScratch3({targets: [stage, sprite({note: block('music_playNoteForBeats')})], extensions: ['music']}).usesMusic, true);
+    assert.equal(analyzeScratch3({targets: [stage, sprite({note: block('music_setTempo')})], extensions: []}).usesMusic, false);
+    assert.equal(analyzeScratch3({targets: [stage, sprite({})], extensions: ['videoSensing']}).usesOmittedExtensions, true);
+    assert.equal(analyzeScratch3({targets: [stage, sprite({})], extensions: ['pen']}).usesOmittedExtensions, false);
+});
+
+test('the shared music pack exposes every scratch-vm instrument sample once', async t => {
+    const bytes = fs.readFileSync(path.join(webRoot, '..', 'engine', 'web', 'host', 'music.pack'));
+    globalThis.BW_MUSIC = {
+        bytes: () => bytes,
+    };
+    t.after(() => { delete globalThis.BW_MUSIC; });
+    const manifestPath = path.join(webRoot, 'packager', 'scaffolding', 'music-manifest.js');
+    const require = createRequire(pathToFileURL(manifestPath));
+    delete require.cache[require.resolve(manifestPath)];
+    // The module is evaluated before the export writes BW_MUSIC; lookups afterwards still work.
+    delete globalThis.BW_MUSIC;
+    const manifest = require(manifestPath);
+    assert.equal(manifest['drums/1-snare.mp3'], undefined);
+    globalThis.BW_MUSIC = {
+        bytes: () => bytes,
+    };
+    assert.equal(Object.keys(manifest).length, 61);
+    assert.ok(manifest['drums/1-snare.mp3']);
+    assert.ok(manifest['instruments/1-piano/24.mp3']);
+    assert.ok(manifest['instruments/21-synth-pad/60.mp3']);
+    const snare = new Uint8Array(await (await fetch(manifest['drums/1-snare.mp3'])).arrayBuffer());
+    assert.equal(snare.length, 5112);
+    assert.deepEqual([...snare.subarray(0, 2)], [0xff, 0xfb]);
+});
+
+test('built-in font analysis named and rewritten fonts and closes open on doubt', {skip: !canRun}, async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {analyzePackagedFonts, BUILT_IN_FONTS} = await modules.import('packager/analyze-fonts.js');
+    const {default: JSZip} = await import('@turbowarp/jszip');
+    const analyze = async svg => analyzePackagedFonts({
+        arrayBuffer: await makeSb3(JSZip, {svg}),
+        type: 'sb3',
+    }, async () => JSZip);
+
+    assert.deepEqual(await analyze('<rect width="40" height="40"/>'), []);
+    assert.deepEqual(await analyze('<text font-family="Pixel" font-size="20">px</text>'), ['Pixel']);
+    assert.deepEqual(await analyze('<text font-family="&quot;Marker&quot;, serif" font-size="20">m</text>'), ['Marker']);
+    assert.deepEqual(await analyze('<text font-size="20">default</text>'), ['Sans Serif']);
+    assert.deepEqual(await analyze('<text font-family="Donegal" font-size="20">legacy</text>'), ['Serif']);
+    const all = await analyze('<text font-family=\'Pixel\' font-size="20">single quotes</text>');
+    assert.deepEqual(new Set(all), new Set(Object.keys(BUILT_IN_FONTS)));
+});
+
+test('a compilable project embeds its compiled engine artifact and omits unreachable samples and fonts', {skip: !canRun}, async t => {
+    const {default: JSZip} = await import('@turbowarp/jszip');
+    const html = await packageSb3(t, await makeSb3(JSZip, {
+        blocks: {
+            flag: block('event_whenflagclicked', {next: 'move', topLevel: true, x: 0, y: 0}),
+            move: block('motion_changexby', {parent: 'flag', inputs: {DX: [1, [4, '10'] ]}}),
+        },
+    }));
+    assert.equal(html.includes('FASTWARP_PRECOMPILED_PROJECT'), true);
+    assert.equal(html.includes('globalThis.BW_MUSIC = {\n  url: null'), false);
+    assert.equal(html.includes('FASTWARP_PACKAGED_FONT_CSS'), false);
+});
+
+test('projects that need music or a built-in font keep them in the export', {skip: !canRun}, async t => {
+    const {default: JSZip} = await import('@turbowarp/jszip');
+    const musicHtml = await packageSb3(t, await makeSb3(JSZip, {
+        extensions: ['music'],
+        blocks: {
+            flag: block('event_whenflagclicked', {next: 'note', topLevel: true, x: 0, y: 0}),
+            note: block('music_playNoteForBeats', {parent: 'flag'}),
+        },
+    }), true);
+    assert.equal(musicHtml.includes('globalThis.BW_MUSIC = {\n  url: null'), true);
+
+    const fontHtml = await packageSb3(t, await makeSb3(JSZip, {
+        svg: '<text font-family="Pixel" font-size="20">px</text>',
+    }));
+    assert.equal(fontHtml.includes('FASTWARP_PACKAGED_FONT_CSS'), true);
+    assert.equal(fontHtml.includes('"Pixel": {text:'), true);
+    assert.equal(fontHtml.includes('"Serif": {text:'), false);
+});

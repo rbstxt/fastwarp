@@ -14,16 +14,28 @@ export const makePackagerModuleCopy = async testContext => {
     fs.mkdirSync(outRoot, {recursive: true});
     const copyRoot = fs.mkdtempSync(path.join(outRoot, 'packager-modules-'));
     testContext.after(() => fs.rmSync(copyRoot, {recursive: true, force: true}));
+    // Keep the repository's relative layout: packager/packager/precompile.js reaches
+    // ..../engine in the real tree, and the same path must work in the copy.
     for (const entry of ['packager', 'common']) {
-        fs.cpSync(path.join(webRoot, 'packager', entry), path.join(copyRoot, entry), {recursive: true});
+        fs.cpSync(path.join(webRoot, 'packager', entry), path.join(copyRoot, 'web', 'packager', entry), {recursive: true});
     }
     for (const entry of ['escape-inline.js', 'options-codec.js']) {
-        fs.copyFileSync(path.join(webRoot, 'packager', entry), path.join(copyRoot, entry));
+        fs.copyFileSync(path.join(webRoot, 'packager', entry), path.join(copyRoot, 'web', 'packager', entry));
     }
+    fs.cpSync(path.join(webRoot, '..', 'engine', 'web'), path.join(copyRoot, 'engine', 'web'), {
+        recursive: true,
+        filter: source => !source.endsWith('music.pack'),
+    });
     fs.writeFileSync(path.join(copyRoot, 'package.json'), '{"type":"module"}\n');
     return {
         root: copyRoot,
-        import: specifier => import(pathToFileURL(path.join(copyRoot, specifier)).href),
+        import: specifier => {
+            // Historical test specifiers treat web/packager/packager as the packager root.
+            const mapped = specifier.startsWith('packager/')
+                ? `packager/packager/${specifier.slice('packager/'.length)}`
+                : `packager/${specifier}`;
+            return import(pathToFileURL(path.join(copyRoot, 'web', mapped)).href);
+        },
     };
 };
 
@@ -51,6 +63,13 @@ export const makeAdapter = scaffolding => ({
     getCachedAsset: async () => null,
     cacheAsset: async () => {},
     fetchLocalScaffolding: async () => scaffolding,
+    fetchPackagerBinary: async name => {
+        if (name === 'rt.wasm' || name === 'bwc.wasm') {
+            const bytes = fs.readFileSync(path.join(webRoot, '..', 'engine', 'dist', name));
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        }
+        return new Uint8Array([1, 2, 3, 4]).buffer;
+    },
     getAppIcon: async () => new ArrayBuffer(0),
     readAsURL: async value => String(value),
     fetchExtensionScript: async () => {

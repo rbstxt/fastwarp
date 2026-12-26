@@ -12,7 +12,10 @@ const unknownAnalysis = () => ({
   stageComments: [],
   usesMusic: true,
   usesSteamworks: false,
-  extensions: []
+  extensions: [],
+  // Scratch 2 conversion is not proved here, so hardware and other large optional extensions
+  // stay available.
+  usesOmittedExtensions: true,
 });
 
 const analyzeScratch2 = (projectData) => {
@@ -33,7 +36,7 @@ const analyzeScratch2 = (projectData) => {
   };
 };
 
-const analyzeScratch3 = (projectData) => {
+export const analyzeScratch3 = (projectData) => {
   const stage = projectData.targets[0];
   if (!stage || !stage.isStage) {
     throw new Error('Project does not have stage');
@@ -45,17 +48,24 @@ const analyzeScratch3 = (projectData) => {
     }));
   const stageComments = Object.values(stage.comments)
     .map((i) => i.text);
-  // TODO: usesMusic has possible false negatives
-  const usesMusic = projectData.extensions.includes('music');
+  // The samples are unreachable when no music block exists, even if the extension is listed:
+  // an exported project cannot add blocks, and instrument choice happens only through those blocks.
+  const usesMusic = projectData.extensions.includes('music') && projectData.targets.some(target =>
+    Object.values(target.blocks || {}).some(block => String(block && block.opcode || '').startsWith('music_')));
   const usesSteamworks = projectData.extensions.includes('steamworks');
   const extensions = projectData.extensionURLs ? Object.values(projectData.extensionURLs) : [];
+  // The min scaffolding leaves out large extensions that an exported project cannot add after
+  // packaging. Pen and music stay because they are small or share the embedded sample pack.
+  const omitted = new Set(['wedo2', 'microbit', 'ev3', 'makeymakey', 'boost', 'gdxfor', 'text2speech', 'translate', 'videoSensing']);
+  const usesOmittedExtensions = projectData.extensions.some(extension => omitted.has(extension));
   return {
     ...unknownAnalysis(),
     stageVariables,
     stageComments,
     usesMusic,
     usesSteamworks,
-    extensions
+    extensions,
+    usesOmittedExtensions
   };
 };
 

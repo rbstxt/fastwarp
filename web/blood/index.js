@@ -35,7 +35,7 @@ const GUEST_LIST_ITEMS = 20000;
 const idle = callback => (typeof requestIdleCallback === 'function' ?
     requestIdleCallback(callback, {timeout: 200}) : setTimeout(callback, 20));
 
-export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null} = {}) {
+export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettled = null, assetBytes: packagedAssetBytes = null, precompiled: packagedPrecompiled = null} = {}) {
     const {runtime} = vm;
     const enabled = new URLSearchParams(location.search).get('engine') !== 'vm' && Boolean(canvas);
 
@@ -172,8 +172,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
         const loadStart = perfMark('blood-load-data-start');
+        const precompiled = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
         const result = await loadProjectData({
-            projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(),
+            projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(), precompiled,
             assetBytes: async name => {
                 if (assets.has(name)) return assets.get(name);
                 if (packagedAssetBytes) {

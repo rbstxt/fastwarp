@@ -108,6 +108,7 @@ jobs:
           web/tests/packager-options.test.mjs
           web/tests/packager-escape.test.mjs
           web/tests/packager.test.mjs
+          web/tests/packager-embedded-assets.test.mjs
           deploy/old-domains/test.mjs
       - name: Check wasm size
         run: |

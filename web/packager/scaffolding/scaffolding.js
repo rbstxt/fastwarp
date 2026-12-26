@@ -387,7 +387,8 @@ class Scaffolding extends EventTarget {
     this._layers.insertBefore(this._engineCanvas, this._overlaysOuter);
     this.blood = connectBlood(this.vm, this._engineCanvas, {
       inEditor: () => false,
-      assetBytes: name => this.storage?.loadEmbeddedAsset?.(name)
+      assetBytes: name => this.storage?.loadEmbeddedAsset?.(name),
+      precompiled: () => globalThis.FASTWARP_PRECOMPILED_PROJECT || null
     });
     this.vm.blood = this.blood;
 

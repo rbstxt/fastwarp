@@ -23,6 +23,14 @@ const STATIC_ASSETS = [
     ['build-sha.txt', path.join(__dirname, 'pkg', 'build-sha.txt')],
 ];
 
+const PACKAGER_BINARY_ASSETS = [
+    ['rt.wasm', path.join(__dirname, '..', 'engine', 'dist', 'rt.wasm')],
+    ['bwc.wasm', path.join(__dirname, '..', 'engine', 'dist', 'bwc.wasm')],
+    ['music.pack', path.join(__dirname, '..', 'engine', 'web', 'host', 'music.pack')],
+    ...['sans-serif', 'serif', 'handwriting', 'marker', 'curly', 'pixel', 'scratch']
+        .map(name => [`${name}.woff2`, path.join(__dirname, '..', 'engine', 'web', 'render', 'fonts', `${name}.woff2`)]),
+];
+
 const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
 const PAINT_FONTS_DIR = path.resolve(__dirname, '..', 'crates', 'rw-paint', 'assets', 'fonts');
 const ADDONS_ASSETS_DIR = path.resolve(__dirname, '..', 'crates', 'rw-addons', 'assets');
@@ -311,7 +319,13 @@ class FastWarpScaffoldingOutputPlugin {
             compilation.hooks.processAssets.tap(
                 {name: 'FastWarpScaffoldingOutputPlugin', stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL},
                 () => {
-                    const manifest = {};
+                    const manifest = {binaries: {}};
+                    for (const [assetName, filePath] of PACKAGER_BINARY_ASSETS) {
+                        if (!fs.existsSync(filePath)) throw new Error(`Missing packager binary asset: ${filePath}`);
+                        const output = `packager/assets/${assetName}`;
+                        compilation.emitAsset(output, new RawSource(fs.readFileSync(filePath)));
+                        manifest.binaries[assetName] = output;
+                    }
                     for (const assetName of Object.keys(compilation.assets)) {
                         if (!/^packager\/.+\.js$/.test(assetName)) continue;
                         const source = compilation.getAsset(assetName).source.source().toString();
@@ -320,9 +334,11 @@ class FastWarpScaffoldingOutputPlugin {
                             new RawSource(`${source}\n// ${scaffoldingBuildId} =^..^=`),
                         );
                         if (/^packager\/scaffolding\.[a-f0-9]+\.js$/.test(assetName)) manifest.scaffolding = assetName;
+                        if (/^packager\/scaffolding-min\.[a-f0-9]+\.js$/.test(assetName)) manifest['scaffolding-min'] = assetName;
                         if (/^packager\/addons\.[a-f0-9]+\.js$/.test(assetName)) manifest.addons = assetName;
                     }
                     if (!manifest.scaffolding) throw new Error('Missing packager scaffolding output');
+                    if (!manifest['scaffolding-min']) throw new Error('Missing packager scaffolding-min output');
                     if (!manifest.addons) throw new Error('Missing packager addons output');
                     compilation.emitAsset(
                         'packager/scaffolding-manifest.json',
@@ -340,6 +356,9 @@ const scaffoldingAliases = {
     'scratch-translate-extension-languages$': path.join(__dirname, 'packager', 'scaffolding', 'scratch-translate-extension-languages', 'languages.json'),
     'scratch-parser$': path.join(__dirname, 'packager', 'scaffolding', 'scratch-parser'),
     'scratch-render-fonts$': path.join(__dirname, 'render-fonts.js'),
+    [path.join(__dirname, 'blood', 'engine.js')]: path.join(__dirname, 'packager', 'scaffolding', 'engine.js'),
+    [path.join(__dirname, 'render-fonts-data.js')]: path.join(__dirname, 'packager', 'scaffolding', 'render-fonts-data.js'),
+    [require.resolve('scratch-vm/src/extensions/scratch3_music/manifest.js')]: path.join(__dirname, 'packager', 'scaffolding', 'music-manifest.js'),
 };
 
 const makePackagerScaffoldingConfig = (_env, argv = {}) => ({
@@ -349,8 +368,9 @@ const makePackagerScaffoldingConfig = (_env, argv = {}) => ({
     target: ['web', 'es2020'],
     devtool: false,
     entry: {
-        scaffolding: './packager/scaffolding/export.js',
-        addons: './packager/addons/index.js',
+        scaffolding: {import: './packager/scaffolding/export.js', layer: 'full'},
+        'scaffolding-min': {import: './packager/scaffolding/export.js', layer: 'min'},
+        addons: {import: './packager/addons/index.js', layer: 'full'},
     },
     output: {
         path: path.join(__dirname, 'dist'),
@@ -358,6 +378,7 @@ const makePackagerScaffoldingConfig = (_env, argv = {}) => ({
         publicPath: '',
         clean: false,
     },
+    experiments: {layers: true},
     module: {
         parser: {
             javascript: {
@@ -370,6 +391,16 @@ const makePackagerScaffoldingConfig = (_env, argv = {}) => ({
             {
                 oneOf: [
                     {resourceQuery: /raw/, type: 'asset/source'},
+                    {
+                        test: /\.mp3$/i,
+                        issuerLayer: 'min',
+                        use: [{loader: path.join(__dirname, 'packager', 'build', 'noop-loader.cjs')}],
+                    },
+                    {
+                        test: /scratch-vm[\\/]src[\\/]extensions[\\/](?:scratch3_wedo2|scratch3_microbit|scratch3_ev3|scratch3_makeymakey|scratch3_boost|scratch3_gdx_for|scratch3_text2speech|scratch3_translate|scratch3_video_sensing)[\\/]index\.js$/i,
+                        issuerLayer: 'min',
+                        use: [{loader: path.join(__dirname, 'packager', 'build', 'unavailable-extension-loader.cjs')}],
+                    },
                     {
                         test: /engine[\\/](?:dist|web)[\\/].*\.(?:wasm|pack|woff2)$/i,
                         resourceQuery: {not: [/inline/]},

@@ -19,6 +19,8 @@ import {darken} from './colors.js';
 import {Adapter} from './adapter.js';
 import encodeBigString from './encode-big-string.js';
 import {escapeInlineScriptSource, escapeInlineStyleSource, stringifyForInlineScript} from '../escape-inline.js';
+import {precompileProject} from './precompile.js';
+import {analyzePackagedFonts, BUILT_IN_FONTS} from './analyze-fonts.js';
 
 const PROGRESS_LOADED_SCRIPTS = 0.1;
 
@@ -51,6 +53,82 @@ const removeUnnecessaryEmptyLines = (string) => string.split('\n')
   .join('\n');
 
 export const getJSZip = async () => (await import(/* webpackChunkName: "jszip" */ '@turbowarp/jszip')).default;
+
+
+const decodeBase85ForEmbeddedAsset = `
+  var decodeEmbeddedBase85 = (text, length) => {
+    const value = code => {
+      if (code === 0x28) code = 0x3c;
+      if (code === 0x29) code = 0x3e;
+      return code - 0x2a;
+    };
+    const padded = new ArrayBuffer(Math.floor(text.length / 5) * 4);
+    const view = new DataView(padded);
+    for (let i = 0, j = 0; i < text.length; i += 5, j += 4) {
+      view.setUint32(j, (
+        value(text.charCodeAt(i + 4)) * 85 * 85 * 85 * 85 +
+        value(text.charCodeAt(i + 3)) * 85 * 85 * 85 +
+        value(text.charCodeAt(i + 2)) * 85 * 85 +
+        value(text.charCodeAt(i + 1)) * 85 +
+        value(text.charCodeAt(i))
+      ), true);
+    }
+    return new Uint8Array(padded, 0, length);
+  };
+`;
+
+const generateLazyMusicScript = music => `
+globalThis.BW_MUSIC = {
+  url: null,
+  _bytes: null,
+  bytes() {
+    if (!this._bytes) this._bytes = decodeEmbeddedBase85(${stringifyForInlineScript(encode(music))}, ${music.length});
+    return this._bytes;
+  },
+  load() {
+    if (!this.url) this.url = URL.createObjectURL(new Blob([this.bytes()], {type: 'application/octet-stream'}));
+    return this.url;
+  }
+};
+`;
+
+const generatePackagedFontsScript = fonts => `
+const embeddedFontBytes = name => decodeEmbeddedBase85(embeddedFontData[name].text, embeddedFontData[name].length);
+const embeddedFontBase64 = bytes => {
+  let binary = '';
+  for (let at = 0; at < bytes.length; at += 32766) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 32766));
+  }
+  return btoa(binary);
+};
+const embeddedFontData = {
+${fonts.map(({name, bytes}) => `  ${stringifyForInlineScript(name)}: {text: ${stringifyForInlineScript(encode(bytes))}, length: ${bytes.length}}`).join(',\n')}
+};
+globalThis.FASTWARP_PACKAGED_FONT_CSS = {};
+globalThis.BW_FONTS = {};
+const embeddedFontUrls = {};
+const embeddedFontUrl = name => embeddedFontUrls[name] ||= 'data:font/woff2;base64,' + embeddedFontBase64(embeddedFontBytes(name));
+for (const embeddedFontName of Object.keys(embeddedFontData)) {
+  Object.defineProperty(globalThis.BW_FONTS, embeddedFontName, {
+    enumerable: true,
+    get: () => embeddedFontUrl(embeddedFontName),
+  });
+  Object.defineProperty(globalThis.FASTWARP_PACKAGED_FONT_CSS, embeddedFontName, {
+    enumerable: true,
+    get: () => '@font-face {font-family: "' + embeddedFontName + '";src: url("' + embeddedFontUrl(embeddedFontName) + '");}',
+  });
+}
+`;
+
+const generatePrecompiledScript = precompiled => `
+globalThis.FASTWARP_PRECOMPILED_PROJECT = {
+  wasm: decodeEmbeddedBase85(${stringifyForInlineScript(encode(precompiled.wasm))}, ${precompiled.wasm.length}),
+  image: decodeEmbeddedBase85(${stringifyForInlineScript(encode(precompiled.image))}, ${precompiled.image.length}),
+  info: ${stringifyForInlineScript(precompiled.info)},
+  base: ${precompiled.base >>> 0},
+  staticSize: ${precompiled.staticSize >>> 0}
+};
+`;
 
 const setFileFast = (zip, path, data) => {
   zip.files[path] = data;
@@ -303,7 +381,25 @@ class Packager extends EventTarget {
 
   async loadResources () {
     const texts = [COPYRIGHT_HEADER];
-    if (this.project.analysis.usesMusic) {
+    const precompiledPromise = precompileProject(this.project, {
+      loadJSZip: getJSZip,
+      fetchBinary: name => Adapter.fetchPackagerBinary(name),
+    });
+    const musicPromise = this.project.analysis.usesMusic
+      ? Promise.resolve().then(() => Adapter.fetchPackagerBinary('music.pack')).then(buffer => new Uint8Array(buffer)).catch(error => {
+        console.warn('[FastWarp] music samples could not be embedded', error);
+        return null;
+      })
+      : null;
+    const fontsPromise = analyzePackagedFonts(this.project, getJSZip).then(names => Promise.all(names.map(async name => ({
+      name,
+      bytes: new Uint8Array(await Adapter.fetchPackagerBinary(BUILT_IN_FONTS[name])),
+    }))));
+    // Music uses the shared sample pack in both engine and scratch-vm paths, so it does
+    // not need the full scaffolding. Custom extension workers are the part proved absent here.
+    const needsFullScaffolding = this.project.analysis.usesOmittedExtensions !== false ||
+      (this.project.analysis.extensions && this.project.analysis.extensions.length);
+    if (needsFullScaffolding) {
       texts.push(await this.fetchLargeAsset('scaffolding', 'text'));
     } else {
       texts.push(await this.fetchLargeAsset('scaffolding-min', 'text'));
@@ -311,6 +407,11 @@ class Packager extends EventTarget {
     if (Object.values(this.getAddonOptions()).some((i) => i)) {
       texts.push(await this.fetchLargeAsset('addons', 'text'));
     }
+    const [precompiled, music, fonts] = await Promise.all([precompiledPromise, musicPromise, fontsPromise]);
+    if (precompiled || music || fonts.length) texts.push(decodeBase85ForEmbeddedAsset);
+    if (precompiled) texts.push(generatePrecompiledScript(precompiled));
+    if (music) texts.push(generateLazyMusicScript(music));
+    if (fonts.length) texts.push(generatePackagedFontsScript(fonts));
     this.script = escapeInlineScriptSource(texts.join('\n'));
   }
 

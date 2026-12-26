@@ -69,30 +69,69 @@ const RELAXED = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3,
 /** What the compiler may use here, as bwc_parse_for of root.blood takes it. */
 export const features = () => (WebAssembly.validate(RELAXED) ? 1 : 0);
 
-// `config` replaces what the project says about itself: frame rate, stage size, limits and so on.
-export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra = {}}) {
-    const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
-    const now = env && env.perfNow ? env.perfNow : () => performance.now();
-    let t0 = now();
-    const [rt, bwc] = await Promise.all([instantiateWasm(rtBytes), instantiateWasm(bwcBytes)]);
-    timing.instantiate += now() - t0;
-
+// The runtime starts the same way for a project compiled now and one compiled when it was
+// packaged. In particular no allocation may happen before the static image's allocation: the
+// compiled wasm contains addresses based on it.
+const initializeRt = (rt, env) => {
     if (rt.rt_init) rt.rt_init();
     // The state behind "item random of list" (C_RNG in rt.blood); it must not be zero.
     const random = (env && env.random) || Math.random;
     new Uint32Array(rt.memory.buffer).set([(random() * 0x100000000) | 1, random() * 0x100000000], (1024 + 40) >>> 2);
-    t0 = now();
+};
+
+const compileArtifactsWith = (rt, bwc, projectBytes, featureFlags = features()) => {
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
     writeBytes(bm, inputPtr, projectBytes);
-    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, features()) >>> 0;
+    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, featureFlags) >>> 0;
     if (!ctx) throw new Error('bwc_parse failed');
     const staticSize = bwc.bwc_size(ctx) >>> 0;
     const base = rt.rt_alloc(staticSize) >>> 0;
     const res = bwc.bwc_emit(ctx, base) >>> 0;
     const output = decodeBwcResult(bwc, res);
     if (output.error) throw new Error(output.error);
-    timing.compile = now() - t0;
+    return {output, base, staticSize};
+};
+
+/** Compiles project JSON to the wasm, static image and info JSON the runtime needs. */
+export async function compileProjectArtifacts ({projectBytes, rtBytes, bwcBytes, env, featureFlags}) {
+    const [rt, bwc] = await Promise.all([instantiateWasm(rtBytes), instantiateWasm(bwcBytes)]);
+    initializeRt(rt, env);
+    return compileArtifactsWith(rt, bwc, projectBytes, featureFlags);
+}
+
+// `config` replaces what the project says about itself: frame rate, stage size, limits and so on.
+export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra = {}, precompiled = null}) {
+    const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
+    const now = env && env.perfNow ? env.perfNow : () => performance.now();
+    let t0 = now();
+    const rt = await instantiateWasm(rtBytes);
+    timing.instantiate += now() - t0;
+    initializeRt(rt, env);
+
+    let output, base;
+    if (precompiled) {
+        t0 = now();
+        const staticSize = precompiled.staticSize >>> 0;
+        base = rt.rt_alloc(staticSize) >>> 0;
+        if (base !== precompiled.base >>> 0) throw new Error('packaged project static base mismatch');
+        output = {
+            wasm: precompiled.wasm instanceof Uint8Array ? precompiled.wasm : new Uint8Array(precompiled.wasm),
+            image: precompiled.image instanceof Uint8Array ? precompiled.image : new Uint8Array(precompiled.image),
+            info: typeof precompiled.info === 'string' ? precompiled.info : JSON.stringify(precompiled.info),
+            error: '',
+        };
+        timing.compile = now() - t0;
+    } else {
+        t0 = now();
+        const bwc = await instantiateWasm(bwcBytes);
+        timing.instantiate += now() - t0;
+        t0 = now();
+        const compiled = compileArtifactsWith(rt, bwc, projectBytes);
+        output = compiled.output;
+        base = compiled.base;
+        timing.compile = now() - t0;
+    }
 
     let info;
     try {
@@ -131,8 +170,8 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     return {runtime, info, output, timing, base};
 }
 
-export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, onProgress}) {
-    const result = await compileProject({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra});
+export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, precompiled, onProgress}) {
+    const result = await compileProject({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, precompiled});
     const {runtime, info, timing} = result;
     const rt = runtime.rt;
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
