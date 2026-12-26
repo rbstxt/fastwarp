@@ -46,7 +46,7 @@ jobs:
             done; done
             for v in old new; do
               rm -rf dist web; cp -r ../$v dist; cp -r ../js/$v/engine/web web
-              timeout 120 node tools/conform/pixelhash.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --corpus-root replay --out "out/$id-$v-pixel.json" || echo "$id $v pixel did not finish"
+              timeout 120 node tools/conform/pixelhash.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --corpus-root replay --budget 60000 --out "out/$id-$v-pixel.json" || echo "$id $v pixel did not finish"
             done
             rm -rf "corpus/replay/$id"
           done
