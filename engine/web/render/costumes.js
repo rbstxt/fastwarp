@@ -515,7 +515,11 @@ export class CostumeStore {
                             // in this image is decoded for the canvas draws that follow.
                             if (costume.photo && typeof createImageBitmap === 'function') {
                                 try {
-                                    const bitmap = await createImageBitmap(costume.source);
+                                    const bitmap = await createImageBitmap(costume.source, {
+                                        resizeWidth: Math.max(1, Math.floor(costume.width)),
+                                        resizeHeight: Math.max(1, Math.floor(costume.height)),
+                                        resizeQuality: 'high'
+                                    });
                                     bitmap.close();
                                 } catch (error) {
                                     // A browser without SVG bitmaps still has the old synchronous path.
