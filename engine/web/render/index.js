@@ -574,6 +574,12 @@ class Renderer {
         gl.enableVertexAttribArray(4);
         gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
         gl.vertexAttribDivisor(4, 1);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(FLOATS_PER_LINE));
+        this._useProgram(this.lineProgram);
+        gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
+        gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+        gl.flush();
     }
 
     _dropLine () {
