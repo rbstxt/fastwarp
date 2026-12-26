@@ -236,6 +236,11 @@ async function runOnce(engine, entry, recording, {seconds, corpusId, corpusDir})
       ? `http://127.0.0.1:${port}/web/index.html?id=${encodeURIComponent(entry.id)}`
       : `http://127.0.0.1:${port}/tools/ref/index.html`;
     await page.goto(pageUrl, {waitUntil: 'domcontentloaded'});
+    if (engine === 'bw') {
+      // The same stage size on screen as TurboWarp's reference page: 480 by 360 CSS pixels, so both
+      // draw the same picture at the same size (the player otherwise fills the window).
+      await page.addStyleTag({content: '.stage-box { width: 480px !important; height: 360px !important; }'});
+    }
     await page.addScriptTag({url: `http://127.0.0.1:${port}/tools/conform/memory-page.js`});
 
     if (engine === 'bw') {
