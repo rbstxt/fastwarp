@@ -23,6 +23,7 @@ jobs:
 
   # Quick: tells within minutes whether a change compiles and passes its tests.
   check:
+    needs: engine
     strategy: { fail-fast: false, matrix: { os: [macos-15, windows-2025, ubuntu-24.04] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -36,7 +37,9 @@ jobs:
         with: { toolchain: "1.100.0" }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: crates/rw-native-engine, shared-key: player-check, cache-on-failure: true }
-      - run: cargo test --locked -p fastwarp-native-player --manifest-path "$MANIFEST"
+      - uses: actions/download-artifact@v4
+        with: { name: engine-wasm, path: engine/dist }
+      - run: cargo test --locked --profile fast -p fastwarp-native-player --manifest-path "$MANIFEST" -- --nocapture
 
   app:
     needs: engine

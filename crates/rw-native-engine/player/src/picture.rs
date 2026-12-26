@@ -1,6 +1,7 @@
 //! What the thread that runs the scripts hands to the one that draws. Everything here is plain numbers, copied out of the
 //! engine's memory at the end of a frame, so that neither thread waits for the other.
 
+use rw_native_engine::render_cpu::CostumeCatalog;
 use std::sync::{Arc, Condvar, Mutex};
 
 /// A line as the runtime writes it (engine/docs/architecture.md): r, g, b, a (premultiplied), thickness, length, x0, -y0, dx, -dy.
@@ -23,6 +24,17 @@ pub struct Pen {
     pub runs: Vec<Run>,
     pub lines: Vec<Line>,
     pub stamps: Vec<Stamp>,
+}
+
+impl Pen {
+    pub fn is_empty(&self) -> bool { !self.wiped && self.runs.is_empty() }
+
+    pub fn clear(&mut self) {
+        self.wiped = false;
+        self.runs.clear();
+        self.lines.clear();
+        self.stamps.clear();
+    }
 }
 
 /// A visible sprite, a clone or the stage.
@@ -49,12 +61,28 @@ pub struct Bubble {
     pub think: bool,
 }
 
-#[derive(Default)]
 pub struct Picture {
+    pub stage: [f32; 2],
+    pub high_quality: bool,
+    /// Present when costumes were added or replaced; the drawing thread installs it once.
+    pub costumes: Option<CostumeCatalog>,
     pub pen: Pen,
     /// From back to front; the pen layer goes above the first, which is the stage.
     pub looks: Vec<Look>,
     pub bubbles: Vec<Bubble>,
+}
+
+impl Default for Picture {
+    fn default() -> Self {
+        Picture {
+            stage: [480.0, 360.0],
+            high_quality: false,
+            costumes: None,
+            pen: Pen::default(),
+            looks: Vec::new(),
+            bubbles: Vec::new(),
+        }
+    }
 }
 
 impl Picture {
@@ -63,9 +91,20 @@ impl Picture {
         if new.pen.wiped {
             std::mem::swap(&mut self.pen, &mut new.pen);
         } else {
-            self.pen.runs.append(&mut new.pen.runs);
+            for run in new.pen.runs.drain(..) {
+                if let Some(last) = self.pen.runs.last_mut().filter(|last| last.stamps == run.stamps) {
+                    last.count += run.count;
+                } else {
+                    self.pen.runs.push(run);
+                }
+            }
             self.pen.lines.append(&mut new.pen.lines);
             self.pen.stamps.append(&mut new.pen.stamps);
+        }
+        self.stage = new.stage;
+        self.high_quality = new.high_quality;
+        if let Some(costumes) = new.costumes.take() {
+            self.costumes = Some(costumes);
         }
         std::mem::swap(&mut self.looks, &mut new.looks);
         std::mem::swap(&mut self.bubbles, &mut new.bubbles);
@@ -74,10 +113,8 @@ impl Picture {
 
     /// Keeps the memory for the next frame.
     pub fn clear(&mut self) {
-        self.pen.wiped = false;
-        self.pen.runs.clear();
-        self.pen.lines.clear();
-        self.pen.stamps.clear();
+        self.costumes = None;
+        self.pen.clear();
         self.looks.clear();
         self.bubbles.clear();
     }
@@ -87,6 +124,7 @@ impl Picture {
 struct Waiting {
     picture: Picture,
     there: bool,
+    repaint: bool,
     closed: bool,
 }
 
@@ -115,14 +153,56 @@ impl Mailbox {
             return None;
         }
         waiting.there = false;
+        waiting.repaint = false;
         std::mem::swap(&mut waiting.picture, drawn);
         Some(())
+    }
+
+    /// Takes a waiting picture without blocking. Returns `true` when one was waiting.
+    pub fn try_take(&self, drawn: &mut Picture) -> bool {
+        let mut waiting = self.0.0.lock().unwrap();
+        if !waiting.there {
+            return false;
+        }
+        drawn.clear();
+        waiting.there = false;
+        waiting.repaint = false;
+        std::mem::swap(&mut waiting.picture, drawn);
+        true
+    }
+
+    /// Wakes a drawing thread blocked in `take_or_repaint` (e.g. after a costume finished decoding).
+    pub fn request_repaint(&self) {
+        let mut waiting = self.0.0.lock().unwrap();
+        waiting.repaint = true;
+        self.0.1.notify_one();
+    }
+
+    /// Waits for either a new picture (`Some(true)`) or a repaint request (`Some(false)`, clearing only `drawn.pen`
+    /// so the previous scene can be redrawn without re-applying pen commands). `None` once closed.
+    pub fn take_or_repaint(&self, drawn: &mut Picture) -> Option<bool> {
+        let mut waiting = self.0.1.wait_while(self.0.0.lock().unwrap(), |w| !w.there && !w.repaint && !w.closed).unwrap();
+        if waiting.there {
+            drawn.clear();
+            waiting.there = false;
+            waiting.repaint = false;
+            std::mem::swap(&mut waiting.picture, drawn);
+            return Some(true);
+        }
+        if waiting.repaint {
+            waiting.repaint = false;
+            drawn.pen.clear();
+            return Some(false);
+        }
+        None
     }
 
     pub fn close(&self) {
         self.0.0.lock().unwrap().closed = true;
         self.0.1.notify_one();
     }
+
+    pub fn is_closed(&self) -> bool { self.0.0.lock().unwrap().closed }
 }
 
 #[cfg(test)]
