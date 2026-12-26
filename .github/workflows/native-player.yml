@@ -74,7 +74,7 @@ jobs:
           mkdir screens; built="$PWD/crates/rw-native-engine/target/release/fastwarp-native-player"
           (cd web/default-project && 7z a -tzip ../../default.sb3 . > /dev/null)
           "$built" --shoot screens/shoot.png --frames 30 default.sb3
-          [ "$RUNNER_OS" = Linux ] && { sudo apt-get install -y --no-install-recommends xvfb imagemagick > /dev/null; Xvfb :9 -screen 0 1280x900x24 & export DISPLAY=:9; sleep 2; }
+          [ "$RUNNER_OS" = Linux ] && { sudo apt-get install -y --no-install-recommends xvfb imagemagick libxkbcommon-x11-0 > /dev/null; Xvfb :9 -screen 0 1280x900x24 & export DISPLAY=:9; sleep 2; }
           look() {
             name=$1; shift; "$built" --timing "$@" & app=$!; sleep 8
             case "$RUNNER_OS" in macOS) screencapture -x "screens/$name.png" ;; Linux) import -window root "screens/$name.png" ;; esac
