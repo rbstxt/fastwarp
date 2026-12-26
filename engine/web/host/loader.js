@@ -91,7 +91,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
     writeBytes(bm, inputPtr, projectBytes);
-    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, features()) >>> 0;
+    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, features() | (env?.checkReuse ? 4 : env?.reuse ? 2 : 0)) >>> 0;
     if (!ctx) throw new Error('bwc_parse failed');
     const staticSize = bwc.bwc_size(ctx) >>> 0;
     const base = rt.rt_alloc(staticSize) >>> 0;

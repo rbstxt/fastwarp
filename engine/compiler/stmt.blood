@@ -2588,6 +2588,7 @@ fn copy_args(mut c: C) {
 
 fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, sig: str) {
     head(mut c, t, warp, y, np, args)
+    let record = replay_begin(mut c, first)
     c.small = warp && !y && placed_size(c, first) <= 4000
     let recursive = c.p != NONE && c.carried[c.p].len() != 0
     let looping = c.p != NONE && c.tailrec[c.p]
@@ -2633,6 +2634,7 @@ fn body(mut c: C, t: u64, warp: bool, y: bool, np: u64, args: u64, first: u64, s
         c.twice = false
     }
     if looping { end(mut c) }
+    replay_end(mut c, record)
     if recursive {
         flush_others(mut c, c.carried[c.p])
         for j in 0..c.carried[c.p].len() { read(mut c, c.carried[c.p][j]) }
