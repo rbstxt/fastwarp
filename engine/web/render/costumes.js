@@ -689,7 +689,7 @@ export class CostumeStore {
     // Asks the worker for an outline a sprite needs now, so that a later question finds it ready. The
     // job itself gives the pixels back when the outline was made on the main thread in the meantime.
     _requestOutline (costume, scale) {
-        if (!this._outlineWorkerAvailable() || !costume.imageLoaded || this.outlineJobs.size > 4) return;
+        if (!this.outlineHints || !this._outlineWorkerAvailable() || !costume.imageLoaded || this.outlineJobs.size > 4) return;
         if (costume.silhouetteScale >= scale || (costume.prepared && costume.prepared.has(scale))) return;
         if (costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return;
         const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale), pixels = width * height;
@@ -930,6 +930,14 @@ export class CostumeStore {
         const scale = costume.largestMIPScale;
         if (costume.type === 'bitmap' || !costume.imageLoaded || scale < 1 || costume.silhouetteScale === scale ||
             (costume.prepared && costume.prepared.has(scale))) return null;
+        if (costume.glimpseScale !== scale) {
+            costume.glimpseScale = scale;
+            costume.glimpses = new Map();
+        }
+        const known = costume.glimpses, key = `${x},${y}`, seen = known.get(key);
+        if (seen !== undefined) return seen;
+        // After a number of different texels the whole outline is cheaper than asking about more.
+        if (known.size >= 32) return null;
         const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
         // Two texels around the four that a question looks at, enlarged so that no line is too thin to show.
         const zoom = 8, side = 6 * zoom;
@@ -950,9 +958,13 @@ export class CostumeStore {
             for (let row = 2 * zoom; row < 3 * zoom; row++) {
                 for (let column = 2 * zoom; column < 3 * zoom; column++) sum += data[(((row * side) + column) * 4) + 3];
             }
-            if (sum >= 128 * zoom * zoom) return true;
+            if (sum >= 128 * zoom * zoom) {
+                known.set(key, true);
+                return true;
+            }
         }
         for (let at = 3; at < data.length; at += 4) if (data[at]) return null;
+        known.set(key, false);
         return false;
     }
 
