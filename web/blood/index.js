@@ -165,6 +165,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         fencing: runtime.runtimeOptions.fencing !== false,
         miscLimits: runtime.runtimeOptions.miscLimits !== false,
         listLimit: runtime.runtimeOptions.listLimit === true,
+        quickWaits: true,
         width: runtime.stageWidth,
         height: runtime.stageHeight,
     });

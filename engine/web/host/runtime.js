@@ -67,7 +67,7 @@ export class HostRuntime {
         this.config = Object.assign({
             framerate: 30, turbo: false, hq: false, interpolation: false,
             maxClones: 300, fencing: true, miscLimits: true,
-            listLimit: false, width: 480, height: 360
+            listLimit: false, quickWaits: false, width: 480, height: 360
         }, info.config || {});
         if (this.config.framerate > 250) this.config.framerate = 250;
         if (this.config.framerate < 0) this.config.framerate = 1;
@@ -78,6 +78,8 @@ export class HostRuntime {
         this.fencing = this.config.fencing !== false;
         this.miscLimits = this.config.miscLimits !== false;
         this.listLimit = this.config.listLimit === true;
+        // Whether a wait that cannot end in this step ends the step at once, without the half second Scratch spins there.
+        this.quickWaits = this.config.quickWaits === true;
         this.errors = [];
         this.targetsClean = false;
         this.pictureChanged = true;
