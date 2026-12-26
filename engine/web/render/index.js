@@ -429,12 +429,12 @@ class Renderer {
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
         // Shared quad geometry, exactly matching scratch-render's position/texture-coordinate pairs.
+        // Drawn as a triangle strip: the two triangles have the same vertices in the same order as the
+        // six-vertex list (v0,v1,v2 and v2,v1,v3).
         const quad = new Float32Array([
             -0.5, -0.5, 1, 0,
             0.5, -0.5, 0, 0,
             -0.5, 0.5, 1, 1,
-            -0.5, 0.5, 1, 1,
-            0.5, -0.5, 0, 0,
             0.5, 0.5, 0, 1
         ]);
         this.quadBuffer = gl.createBuffer();
@@ -565,7 +565,7 @@ class Renderer {
                 gl.uniform1f(entry.firstLoc, 1);
                 entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
                 entry.first = 1;
-                gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
             }
             this._drawQuad(this._dummyTex, 1, 1, 0, 0, 0, 0, 0, 0);
         }
@@ -925,7 +925,7 @@ class Renderer {
         gl.uniformMatrix4fv(locations.u_modelMatrix, false, model);
         gl.uniform2f(locations.u_skinSize, this.penWidth, this.penHeight);
         gl.uniform1i(locations.u_skin, this._bindSpare(oldTexture, this.nearestSampler));
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this._bindFramebuffer(null);
     }
 
@@ -1365,7 +1365,7 @@ class Renderer {
         this._bindVertexArray(this.solidVAO);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.solidBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, from, count * SOLID_STRIDE);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         gl.colorMask(true, true, true, true);
         gl.depthMask(false);
         this.drawStats.drawCalls++;
@@ -1392,7 +1392,7 @@ class Renderer {
             entry.skinUnit = unit;
         }
         this._instancesFrom(first);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         this.drawStats.drawCalls++;
     }
 
@@ -1438,7 +1438,7 @@ class Renderer {
         gl.uniform2f(locations.u_skinSize, width, height);
         gl.uniform1i(locations.u_skin, this._bindSpare(texture, nearest ? this.nearestSampler : this.linearSampler));
         this._bindVertexArray(this.spriteVAO);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.drawStats.drawCalls++;
     }
 
