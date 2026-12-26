@@ -191,7 +191,6 @@ const engines = {
     fast: async () => {
         const page = await open(`http://localhost:8124/${id}?fps=60`);
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
-        await page.waitForTimeout(3000);
         await page.evaluate(() => {
             const px = new Uint8Array(4), step = vm.runtime._step;
             let script = 0;
@@ -266,7 +265,8 @@ const engines = {
                     window.__opPrefix = '';
                     const total = performance.now() - started;
                     const timed = window.__finishOps();
-                    if (window.frameRows) frameRows.push({
+                    const rows = window.frameRows || (window.preRows ||= []);
+                    rows.push({
                         at: +(started - t0).toFixed(1),
                         script: +script.toFixed(2),
                         total: +total.toFixed(2),
@@ -280,6 +280,7 @@ const engines = {
                 return result;
             };
         });
+        await page.waitForTimeout(3000);
         return page;
     },
     rival: async () => {
@@ -345,6 +346,19 @@ for (const name of ORDER) {
             const after = await usage();
             const total = frames.map(f => f.total), script = frames.map(f => f.script), sorted = [...total].sort((a, b) => a - b);
             const late = total.filter(t => t > 1000 / 60).length;
+            const pre = await page.evaluate(() => {
+                const rows = (window.preRows || []).slice(); window.preRows = [];
+                const agg = {};
+                for (const row of rows) for (const [k, v] of Object.entries(row.ops || {})) {
+                    const a = agg[k] ||= {ms: 0, n: 0, px: 0, bytes: 0, items: 0};
+                    a.ms += v.ms; a.n += v.n; a.px += v.px || 0; a.bytes += v.bytes || 0; a.items += v.items || 0;
+                }
+                const worst = rows.reduce((a, r) => Math.max(a, r.total), 0);
+                const out = {};
+                for (const [k, v] of Object.entries(agg)) if (v.ms > 20 || v.px > 100000 || v.bytes > 500000) out[k] = {ms: +v.ms.toFixed(1), n: v.n, px: v.px || undefined, bytes: v.bytes || undefined, items: v.items || undefined};
+                return {frames: rows.length, worst: +worst.toFixed(1), ops: out};
+            });
+            console.log('PRE', JSON.stringify({id, name, run, ...pre}));
             console.log('ROW', JSON.stringify({
                 id, name, run, size: size?.join('x'), gl: glInfo, load,
                 first: frames.length ? +(frames[0].at + frames[0].total).toFixed(1) : null,
@@ -377,7 +391,20 @@ for (const name of ORDER) {
             }, 'data:image/png;base64,' + shot.toString('base64'))}));
         }
     } catch (e) {
-        console.log('ROW', JSON.stringify({id, name, error: String(e).slice(0, 300)}));
+        const pre = await page.evaluate(() => {
+                const rows = (window.preRows || []).slice();
+                const agg = {};
+                for (const row of rows) for (const [k, v] of Object.entries(row.ops || {})) {
+                    const a = agg[k] ||= {ms: 0, n: 0, px: 0, bytes: 0, items: 0};
+                    a.ms += v.ms; a.n += v.n; a.px += v.px || 0; a.bytes += v.bytes || 0; a.items += v.items || 0;
+                }
+                const worst = rows.reduce((a, r) => Math.max(a, r.total), 0);
+                const out = {};
+                for (const [k, v] of Object.entries(agg)) if (v.ms > 20 || v.px > 100000 || v.bytes > 500000) out[k] = {ms: +v.ms.toFixed(1), n: v.n, px: v.px || undefined, bytes: v.bytes || undefined, items: v.items || undefined};
+                return {frames: rows.length, worst: +worst.toFixed(1), ops: out};
+            });
+            console.log('PRE', JSON.stringify({id, name, run, ...pre}));
+            console.log('ROW', JSON.stringify({id, name, error: String(e).slice(0, 300)}));
     }
     await browser?.close();
 }
