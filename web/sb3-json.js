@@ -28,8 +28,9 @@ export function stripBackspaceControlChars(input) {
  * escapes the control character; even runs leave a literal slash sequence behind.
  */
 export function hasBackspaceControlEscapes(bytes) {
-    for (let at = 0; at < bytes.length; at++) {
-        if (bytes[at] !== 0x5c) continue;
+    // TypedArray.indexOf is native and skips the long runs of ordinary JSON bytes; most projects
+    // have few escapes, and the giant projects this guards are exactly where a byte loop shows up.
+    for (let at = bytes.indexOf(0x5c); at !== -1; at = bytes.indexOf(0x5c, at + 1)) {
         let end = at;
         while (end < bytes.length && bytes[end] === 0x5c) end++;
         if ((end - at) % 2 === 1) {

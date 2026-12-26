@@ -79,6 +79,21 @@ const hasDuplicateAssets = input => (input?.targets || []).some(target => (
 // projects keep the slower serialize path instead of approximating them.
 function canCompileOriginalBytes(json) {
     if (hasUnsafeVariableIds(json)) return false;
+    // Monitor coordinates are stored relative to a 480x360 stage. scratch-vm shifts and clamps
+    // them after a project-options comment enlarges the stage; keep such projects on the
+    // serializer so engine monitors land in the same place.
+    const stage = (json?.targets || []).find(target => target?.isStage);
+    for (const comment of Object.values(stage?.comments || {})) {
+        const magic = ' // _twconfig_';
+        const line = String(comment?.text ?? '').split('\n').find(part => part.endsWith(magic));
+        if (!line) continue;
+        try {
+            const options = JSON.parse(line.slice(0, -magic.length));
+            if ((+options.width || 480) !== 480 || (+options.height || 360) !== 360) return false;
+        } catch {
+            return false;
+        }
+    }
     const spriteNames = new Set();
     for (const target of json?.targets || []) {
         if (!target || typeof target !== 'object') return false;
@@ -113,6 +128,45 @@ function canCompileOriginalBytes(json) {
         }
     }
     return true;
+}
+
+// Font deserialization silently drops malformed, duplicate, restricted or missing entries, and
+// lowercases custom asset formats. Once assets have loaded, compare the surviving font manager
+// state rather than guessing; only a project whose font list round-trips unchanged may compile
+// its container bytes.
+function customFontsRoundTrip(json, vm) {
+    const input = json?.customFonts;
+    if (!Array.isArray(input) || input.length === 0) return true;
+    const manager = vm?.runtime?.fontManager;
+    if (!manager) return false;
+    const expected = [];
+    const families = new Set();
+    for (const font of input) {
+        if (!font || typeof font !== 'object') return false;
+        const {system, family, fallback, md5ext} = font;
+        if (typeof system !== 'boolean' || typeof family !== 'string' || typeof fallback !== 'string') return false;
+        const key = family.toLowerCase();
+        if (families.has(key)) return false;
+        families.add(key);
+        if (system) {
+            if (!manager.isValidSystemFont(family)) return false;
+            expected.push(font);
+        } else {
+            if (!manager.isValidCustomFont(family) || typeof md5ext !== 'string') return false;
+            expected.push(font);
+        }
+    }
+    const installed = manager.fonts || [];
+    if (installed.length !== expected.length) return false;
+    return expected.every((font, index) => {
+        const actual = installed[index];
+        if (!actual || actual.system !== font.system || actual.family !== font.family || actual.fallback !== font.fallback) return false;
+        if (font.system) return true;
+        const dot = font.md5ext.indexOf('.');
+        if (dot < 0) return false;
+        const normalized = font.md5ext.slice(0, dot + 1) + font.md5ext.slice(dot + 1).toLowerCase();
+        return actual.asset && `${actual.asset.assetId}.${actual.asset.dataFormat}` === normalized;
+    });
 }
 
 const EOCD_SIG = 0x06054b50;
@@ -652,6 +706,9 @@ export async function tryFastLoadProject(vm, prepared, precheck = null, {lazyBlo
     try {
         const deserializeStart = perfMark('sb3-deserialize-start');
         await vm.deserializeProject(validated, prepared.fastZip);
+        if (prepared.compileOriginalBytes && !customFontsRoundTrip(validated, vm)) {
+            prepared.compileOriginalBytes = false;
+        }
         if (lazyBlockData) installLazyBlocks(vm, lazyBlockData, validated.extensionURLs);
         if (lazyListData) installLazyLists(vm, lazyListData, prepared.readOriginalBytes, prepared.readOriginalBytesSync);
         perfSpan('sb3-deserialize', deserializeStart);
