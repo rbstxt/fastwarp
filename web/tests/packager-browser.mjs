@@ -230,9 +230,12 @@ const runCloudUpdate = async (url, name) => {
     await page.waitForSelector('#launch:not([hidden])');
     await page.evaluate(() => {
         window.__cloudUpdates = [];
-        window.scaffolding.addCloudProviderOverride('cloud', {
-            handleUpdateVariable(name, value) { window.__cloudUpdates.push([name, value]); },
-        });
+        const manager = window.scaffolding.cloudManager;
+        const updateVariable = manager.updateVariable.bind(manager);
+        manager.updateVariable = (name, value) => {
+            window.__cloudUpdates.push([name, value]);
+            return updateVariable(name, value);
+        };
         window.vm.postIOData('cloud', {varUpdate: {name: 'cloud', value: 42}});
     });
     await page.click('#launch');
