@@ -636,35 +636,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn pick_extension_files(ctx: &egui::Context) {
-    let Some(paths) = rfd::FileDialog::new()
-        .add_filter("JavaScript", &["js"])
-        .pick_files()
-    else {
-        return;
-    };
-    let mut loaded = Vec::new();
-    for path in paths {
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        if bytes.is_empty() {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        loaded.push((
-            name,
-            format!("data:application/javascript;base64,{}", base64(&bytes)),
-        ));
-    }
-    if !loaded.is_empty() {
-        PENDING_FILES.with(|slot| *slot.borrow_mut() = Some(loaded));
-        ctx.request_repaint();
-    }
-}
+fn pick_extension_files(_ctx: &egui::Context) {}
 
 #[cfg(target_arch = "wasm32")]
 fn pick_extension_files(ctx: &egui::Context) {

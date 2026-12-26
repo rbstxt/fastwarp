@@ -74,7 +74,6 @@ UI:
 
 ```sh
 cargo build
-cargo run -p rw-app
 cargo build --target wasm32-unknown-unknown -p rw-app --lib
 cargo clippy --workspace --all-targets
 cargo test --workspace
